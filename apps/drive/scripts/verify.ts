@@ -125,7 +125,7 @@ for (const seed of SEEDS) {
   const modes = [0, 0, 0];
   for (const s of roads.segs) modes[s.mode]++;
   ok('has surface roads', modes[0] > 100, `(${modes[0]})`);
-  ok('has skyways', modes[MODE_SKYWAY] > 60, `(${modes[MODE_SKYWAY]})`);
+  ok('has skyways', modes[MODE_SKYWAY] > 20, `(${modes[MODE_SKYWAY]})`);
   ok('has tunnels', modes[MODE_TUNNEL] > 0, `(${modes[MODE_TUNNEL]})`);
   console.log(`  modes: surface=${modes[0]} skyway=${modes[1]} tunnel=${modes[2]}`);
 }

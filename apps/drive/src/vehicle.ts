@@ -3,7 +3,7 @@
 // torque-curve powertrain, auto gearbox, boost, anti-roll, and road/tunnel
 // guardrail collision. Integrated by the caller at a fixed dt.
 import { clamp, lerp } from './noise';
-import { RoadNetwork, MODE_SKYWAY, RoadHit } from './road';
+import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL, MODE_SURFACE, RoadHit } from './road';
 
 export interface SurfaceInfo { h: number; nx: number; ny: number; nz: number; grip: number; roll: number; kind: string; onRoad: boolean; hit: RoadHit | null; }
 
@@ -11,11 +11,11 @@ export const SURFACE_GRIP: Record<string, { grip: number; roll: number }> = {
   asphalt: { grip: 1.0, roll: 0.0 },
   skyway: { grip: 1.0, roll: 0.0 },
   tunnel: { grip: 1.0, roll: 0.0 },
-  gravel: { grip: 0.60, roll: 0.030 },
-  dirt: { grip: 0.55, roll: 0.034 },
-  grass: { grip: 0.62, roll: 0.026 },
-  rock: { grip: 0.52, roll: 0.038 },
-  snow: { grip: 0.36, roll: 0.020 },
+  gravel: { grip: 0.62, roll: 0.024 },
+  dirt: { grip: 0.58, roll: 0.028 },
+  grass: { grip: 0.64, roll: 0.022 },
+  rock: { grip: 0.56, roll: 0.032 },
+  snow: { grip: 0.38, roll: 0.018 },
 };
 
 const WHEEL_R = 0.34;
@@ -27,7 +27,6 @@ const MAX_TRAVEL = 0.30;
 
 const GEARS = [3.4, 2.25, 1.65, 1.25, 0.98, 0.79];
 const FINAL = 3.6;
-const WHEEL_RADIUS = WHEEL_R;
 const MASS = 1250;
 
 function terrainSurface(world: { terrain(x: number, z: number): any }, roads: RoadNetwork, x: number, z: number): SurfaceInfo {
@@ -35,8 +34,7 @@ function terrainSurface(world: { terrain(x: number, z: number): any }, roads: Ro
   if (hit) {
     const onDeck = Math.abs(hit.lateral) <= hit.halfW + 0.15;
     if (onDeck) {
-      const kind = hit.mode === MODE_SKYWAY ? 'skyway' : hit.mode === 2 ? 'tunnel' : 'asphalt';
-      // incline along travel direction from deck slope is handled by raycast sampling
+      const kind = hit.mode === MODE_SKYWAY ? 'skyway' : hit.mode === MODE_TUNNEL ? 'tunnel' : 'asphalt';
       return { h, nx: 0, ny: 1, nz: 0, ...SURFACE_GRIP[kind], kind, onRoad: true, hit };
     }
   }
@@ -79,6 +77,7 @@ export class Vehicle {
   accelLat = 0;
   rollAngle = 0; pitchAngle = 0; // chassis attitude from terrain normal
   private chassisN = { x: 0, y: 1, z: 0 };
+  stuckTime = 0;
 
   constructor(world: any, roads: RoadNetwork) {
     this.world = world; this.roads = roads;
@@ -88,26 +87,35 @@ export class Vehicle {
     this.forward = { x: 0, z: 1 };
   }
 
-  spawnOnRoad(s0 = 0) {
-    // find nearest road sample near the player's current z, or start of road
+  spawnOnRoad(s0 = 0, preferX?: number, preferZ?: number) {
+    // find nearest road sample
     let best: any = null; let bd = Infinity;
     for (const s of (this.roads as any).segs) {
-      if (s.road !== 0) continue;
-      const d = Math.abs(s.s - s0);
+      let d: number;
+      if (preferX !== undefined && preferZ !== undefined) {
+        const dx = s.x - preferX, dz = s.z - preferZ;
+        d = dx * dx + dz * dz;
+        if (s.road !== 0) d += 25; // slight preference for main road when equidistant
+      } else {
+        d = s.road === 0 ? Math.abs(s.s - s0) : Math.abs(s.s - s0) + 5000;
+      }
       if (d < bd) { bd = d; best = s; }
     }
     if (!best) return;
-    this.pos.x = best.x; this.pos.y = best.y + 0.05; this.pos.z = best.z;
+    this.pos.x = best.x; this.pos.y = best.y + 0.8; this.pos.z = best.z;
     this.vel = { x: 0, y: 0, z: 0 };
     this.yaw = Math.atan2(best.tx, best.tz);
     this.yawRate = 0; this.bodyRoll = 0; this.bodyPitch = 0;
     this.gear = 1; this.rpm = 900; this.speed = 0; this.boost = 1;
     this.rollAngle = 0; this.pitchAngle = 0;
+    this.stuckTime = 0;
+    this.airborne = false;
   }
 
   reset() {
     this.vel = { x: 0, y: 0, z: 0 }; this.yawRate = 0; this.bodyRoll = 0; this.bodyPitch = 0;
     this.pos.y += 1.2;
+    this.stuckTime = 0;
   }
 
   private surfaceAt(x: number, z: number): SurfaceInfo { return terrainSurface(this.world, this.roads, x, z); }
@@ -126,7 +134,7 @@ export class Vehicle {
     const absSpeed = Math.abs(vLong);
     // torque curve (peaks around 5200 rpm)
     const gearRatio = GEARS[clamp(this.gear, 1, GEARS.length) - 1] * FINAL;
-    const wheelRpm = (absSpeed / (2 * Math.PI * WHEEL_RADIUS)) * 60 * gearRatio * (this.gear === 0 ? 3.2 : 1);
+    const wheelRpm = (absSpeed / (2 * Math.PI * WHEEL_R)) * 60 * gearRatio * (this.gear === 0 ? 3.2 : 1);
     this.rpm = clamp(Math.max(900, wheelRpm), 800, 7600);
     const tq = (rpm: number) => {
       const n = rpm / 7600;
@@ -136,26 +144,30 @@ export class Vehicle {
     const gearMult = [1.9, 1.42, 1.08, 0.86, 0.72, 0.62][this.gear - 1] ?? 0.62;
     if (this.throttle > 0.01) driveForce += this.throttle * Math.max(0.2, tq(this.rpm)) * 5200 * gearMult;
     if (this.airborne) driveForce *= 0.12;
-    this.boosting = this.boost > 0.01 && this.throttle > 0.5 && !this.handbrake;
+    this.boosting = this.boost > 0.01 && this.throttle > 0.5 && !this.handbrake && this.brake < 0.2;
     if (this.boosting) {
       driveForce *= 1.65;
       this.boost = Math.max(0, this.boost - dt * 0.10);
     } else {
       this.boost = Math.min(1, this.boost + dt * 0.035);
     }
-    // aero drag (F = 1.6 v^2) + rolling resistance on the surface type
+    // aero drag (F = 1.6 v^2) + rolling resistance
     const dragF = 1.62 * vLong * absSpeed;
-    const rollF = (this.onRoad ? 0.02 : 0.055) * MASS * G * (absSpeed > 0.2 ? 1 : 0);
+    const rollF = (this.onRoad ? 0.018 : 0.035) * MASS * G * (absSpeed > 0.2 ? 1 : 0);
     let longForce = driveForce - dragF - Math.sign(vLong) * rollF;
-    // braking
+    // braking / reverse
     if (this.brake > 0.01) {
-      const bf = this.brake * 10500 * (this.onRoad ? 1 : 0.75);
-      longForce -= Math.sign(vLong) * bf * (Math.abs(vLong) > 0.4 ? 1 : 0);
+      if (absSpeed > 1.2) {
+        const bf = this.brake * 10500 * (this.onRoad ? 1 : 0.75);
+        longForce -= Math.sign(vLong) * bf;
+      } else {
+        // reverse
+        longForce -= this.brake * 4200;
+      }
     }
     if (this.handbrake) {
-      longForce -= Math.sign(vLong) * (this.onRoad ? 6000 : 2500) * (Math.abs(vLong) > 0.4 ? 1 : 0);
+      longForce -= Math.sign(vLong) * (this.onRoad ? 6000 : 2500) * (absSpeed > 0.4 ? 1 : 0);
     }
-    if (this.airborne) longForce += 0;
     const aLong = longForce / MASS;
     this.accelLong = lerp(this.accelLong, aLong, 0.08);
     this.vel.x += sin * aLong * dt;
@@ -166,11 +178,11 @@ export class Vehicle {
     const maxSteer = lerp(0.62, 0.055, Math.pow(speedFactor, 0.75));
     const steerInput = this.steer;
     const steerAngle = steerInput * maxSteer;
-    // bicycle-model yaw from front wheel angle
+    // bicycle-model yaw from front wheel angle (positive steerInput = turn right)
     if (!this.airborne) {
-      const grip = this.onRoad ? 1 : 0.82;
-      const turn = (vLong / (WHEELBASE_HALF * 2)) * Math.tan(steerAngle) * grip;
-      const handbrakeSlide = this.handbrake ? 0.45 : 1;
+      const grip = this.onRoad ? 1 : 0.85;
+      const turn = -(vLong / (WHEELBASE_HALF * 2)) * Math.tan(steerAngle) * grip;
+      const handbrakeSlide = this.handbrake ? 1.2 : 1;
       this.yawRate = lerp(this.yawRate, turn * handbrakeSlide, 0.35);
     } else {
       this.yawRate *= 0.985;
@@ -178,10 +190,11 @@ export class Vehicle {
     this.yaw += this.yawRate * dt;
 
     // --- lateral grip / drift ---
-    const gripBase = this.onRoad ? (this.handbrake ? 0.55 : 1) : 0.78;
-    const gripSkill = this.onRoad ? 1 : (this.surfaceKind === 'snow' ? 0.45 : 0.72);
+    const gripBase = this.onRoad ? (this.handbrake ? 0.55 : 1) : 0.68;
+    const surfaceSkill = this.surfaceKind === 'snow' ? 0.42 : this.surfaceKind === 'rock' ? 0.58 : this.surfaceKind === 'gravel' ? 0.72 : 0.70;
+    const gripSkill = this.onRoad ? 1 : surfaceSkill;
     const latGrip = clamp(gripBase * gripSkill, 0, 1);
-    const latKill = this.airborne ? 0.4 : lerp(2.6, 13.0, latGrip) * (this.handbrake ? 0.5 : 1);
+    const latKill = this.airborne ? 0.4 : lerp(2.8, 13.5, latGrip) * (this.handbrake ? 0.45 : 1);
     const dvLat = -vLat * Math.min(1, latKill * dt);
     this.vel.x += right.x * dvLat; this.vel.z += right.z * dvLat;
     this.accelLat = dvLat / Math.max(dt, 1e-4);
@@ -190,7 +203,7 @@ export class Vehicle {
     this.vel.y += -G * dt;
     // impose a hard speed cap so we never explode numerically
     const hv = Math.hypot(this.vel.x, this.vel.z);
-    const maxV = this.onRoad ? 82 : 52;
+    const maxV = this.onRoad ? 82 : 58;
     if (hv > maxV) { this.vel.x *= maxV / hv; this.vel.z *= maxV / hv; }
 
     this.pos.x += this.vel.x * dt;
@@ -199,25 +212,24 @@ export class Vehicle {
 
     // --- wheels: raycast suspension + ground contact ---
     let anyContact = false;
-    let sumSurf = 0;
-    let tiltX = 0, tiltZ = 0;
+    let gn = { x: 0, y: 0, z: 0 }, nC = 0;
+    let gh = 0;
+    let onRoadCount = 0;
     for (let i = 0; i < 4; i++) {
       const w = this.wheels[i];
       const wx = this.pos.x + w.x * cos + w.z * sin;
       const wz = this.pos.z - w.x * sin + w.z * cos;
       const s = this.surfaceAt(wx, wz);
       w.surface = s;
-      const anchorY = this.pos.y;
       const ground = s.h;
-      const gap = anchorY - ground - WHEEL_R;
-      if (gap < REST + MAX_TRAVEL * 0.5) {
+      const gap = this.pos.y - ground - WHEEL_R;
+      if (gap < REST + 0.45) {
         w.contact = true; anyContact = true;
         w.contactH = ground; w.normalY = s.ny; w.nX = s.nx; w.nZ = s.nz;
-        const compression = clamp(REST - gap, 0, MAX_TRAVEL + REST);
-        w.comp = compression / (REST + MAX_TRAVEL);
-        sumSurf += (s.grip);
-        tiltX += s.nx * (w.x < 0 ? -1 : 1);
-        tiltZ += s.nz;
+        const compression = clamp(REST - gap, -0.05, MAX_TRAVEL + REST);
+        w.comp = clamp(compression / (REST + MAX_TRAVEL), 0, 1);
+        gh += ground; gn.x += s.nx; gn.y += s.ny; gn.z += s.nz; nC++;
+        if (s.onRoad) onRoadCount++;
       } else {
         w.contact = false;
         w.comp = 0;
@@ -225,61 +237,85 @@ export class Vehicle {
     }
 
     // chassis support: if wheels touch, push body up on spring/damper
-    if (anyContact) {
+    if (anyContact && nC > 0) {
       this.airborne = false; this.airTime = 0;
-      // ground height = average of contacting wheel heights under wheels
-      let gh = 0, gn = { x: 0, y: 0, z: 0 }, n = 0;
-      let bestH = -Infinity;
-      for (const w of this.wheels) {
-        if (!w.contact || !w.surface) continue;
-        gh += w.contactH; gn.x += w.nX; gn.y += w.normalY; gn.z += w.nZ; n++;
-        bestH = Math.max(bestH, w.contactH);
-      }
-      gh /= n;
-      const inv = 1 / (Math.hypot(gn.x, gn.y, gn.z) || 1);
-      const nY = gn.y * inv;
-      // spring-damper along normal
+      gh /= nC;
+      const invN = 1 / (Math.hypot(gn.x, gn.y, gn.z) || 1);
+      const nY = gn.y * invN;
       const targetH = gh + WHEEL_R + REST - 0.02;
       const pen = targetH - this.pos.y;
-      const k = 3600, damp = 380;
+      const k = 3800, damp = 420;
       let accel = k * pen - damp * this.vel.y;
-      // limit upward correction
-      accel = clamp(accel, -G * 3, 140);
+      accel = clamp(accel, -G * 3, 160);
       this.vel.y += accel * dt;
-      if (this.pos.y < gh + WHEEL_R * 0.75) { this.pos.y = gh + WHEEL_R * 0.75; if (this.vel.y < 0) this.vel.y = 0; }
+      // hard floor: never sink below any wheel's ground or car center
+      let minFloor = -Infinity;
+      for (const w of this.wheels) { if (w.contact) minFloor = Math.max(minFloor, w.contactH + WHEEL_R * 0.72); }
+      const centerFloor = this.surfaceAt(this.pos.x, this.pos.z).h + WHEEL_R * 0.72;
+      const floor = Math.max(minFloor, centerFloor);
+      if (this.pos.y < floor) { this.pos.y = floor; if (this.vel.y < 0) this.vel.y = 0; }
       if (this.vel.y < -1) {
         // landing thud intensity
         if (this.vel.y < -7) this.lastImpact = Math.min(1, -this.vel.y / 22);
       }
-      this.chassisN = { x: gn.x * inv, y: nY, z: gn.z * inv };
+      this.chassisN = { x: gn.x * invN, y: nY, z: gn.z * invN };
       // slope gravity (drive feel on hills)
       const slopeF = -this.chassisN.x * sin - this.chassisN.z * cos;
-      this.vel.x += sin * slopeF * G * dt * 0.9;
-      this.vel.z += cos * slopeF * G * dt * 0.9;
+      const slopeScale = this.onRoad ? 0.9 : 0.55;
+      this.vel.x += sin * slopeF * G * dt * slopeScale;
+      this.vel.z += cos * slopeF * G * dt * slopeScale;
       // attitude
       this.pitchAngle = lerp(this.pitchAngle, -Math.asin(clamp(this.chassisN.z, -1, 1)), 0.14);
       this.rollAngle = lerp(this.rollAngle, Math.asin(clamp(this.chassisN.x, -1, 1)), 0.14);
-      this.onRoad = this.wheels.some(w => w.surface?.onRoad);
-      const srfc = this.wheels[0].surface ?? this.wheels[1].surface ?? this.wheels[2].surface;
+      this.onRoad = onRoadCount >= 2;
+      const srfc = this.wheels.find(w => w.surface?.onRoad)?.surface ?? this.wheels[0].surface ?? this.wheels[1].surface;
       if (srfc) { this.surfaceKind = srfc.onRoad ? (srfc.kind === 'asphalt' ? 'asphalt' : srfc.kind) : srfc.kind; }
     } else {
       this.airborne = true; this.airTime += dt;
       this.pitchAngle = lerp(this.pitchAngle, clamp(-this.vel.y * 0.012, -0.35, 0.35), 0.02);
       this.rollAngle = lerp(this.rollAngle, 0, 0.02);
+      this.onRoad = false;
     }
+    this.bodyRoll = this.rollAngle;
+    this.bodyPitch = this.pitchAngle;
+
     // surface name for the HUD
     const q = this.roads.query(this.pos.x, this.pos.z, 16);
-    this.surfaceName = this.roads.surfaceName(q);
+    if (this.onRoad) {
+      this.surfaceName = this.roads.surfaceName(q);
+    } else {
+      const sk = this.surfaceKind;
+      this.surfaceName = sk === 'snow' ? 'SNOW' : sk === 'rock' ? 'ROCK' : sk === 'gravel' ? 'GRAVEL' : sk === 'dirt' ? 'DIRT' : sk === 'grass' ? 'GRASS' : (q ? this.roads.surfaceName(q) : 'OFF-ROAD');
+    }
 
     // --- guardrail collision on structures ---
     this.collideStructures();
 
     // --- auto gearbox ---
-    const targetGear = clamp(Math.floor(this.rpm / 5200) + 1 + (this.throttle > 0.9 ? 1 : 0), 1, GEARS.length);
-    if (!this.airborne && Math.abs(vLong) < 0.5 && this.throttle < 0.05) { this.gear = 1; }
+    if (!this.airborne && absSpeed < 0.5 && this.throttle < 0.05 && this.brake < 0.05) { this.gear = 1; }
     else if (this.throttle > 0.05) {
       if (this.rpm > 6800) this.gear = Math.min(GEARS.length, this.gear + 1);
-      else if (targetGear < this.gear) this.gear = targetGear;
+      else {
+        const targetGear = clamp(Math.floor(this.rpm / 5200) + 1 + (this.throttle > 0.9 ? 1 : 0), 1, GEARS.length);
+        if (targetGear < this.gear && this.rpm < 3200) this.gear = targetGear;
+      }
+    }
+
+    // stuck detection / auto-unstuck
+    const moving = Math.hypot(this.vel.x, this.vel.z);
+    if (!this.airborne && moving < 1.2 && (this.throttle > 0.1 || this.brake > 0.1)) {
+      this.stuckTime += dt;
+    } else {
+      this.stuckTime = Math.max(0, this.stuckTime - dt * 2);
+    }
+    if (this.stuckTime > 1.6) {
+      // gentle unstuck: nudge up and forward
+      this.pos.y += 0.6;
+      const push = 4.0;
+      this.vel.x += this.forward.x * push * (this.throttle > 0.1 ? 1 : -0.6);
+      this.vel.z += this.forward.z * push * (this.throttle > 0.1 ? 1 : -0.6);
+      this.vel.y = Math.max(this.vel.y, 1.5);
+      this.stuckTime = 0.6;
     }
 
     // wheel spin for visuals
@@ -287,36 +323,71 @@ export class Vehicle {
   }
 
   private collideStructures() {
-    const q = this.roads.query(this.pos.x, this.pos.z, this.roads.mainHalfW + 6);
+    const q = this.roads.query(this.pos.x, this.pos.z, this.roads.mainHalfW + 8);
     if (!q) return;
-    const railLimit = q.halfW + 0.6;
-    const isStructure = q.mode === MODE_SKYWAY;
-    const inTunnel = q.mode === 2;
-    const lat = q.lateral;
-    const bodyLimit = q.halfW - 0.35;
-    if (Math.abs(lat) > bodyLimit && (isStructure || inTunnel)) {
-      // push back toward centerline, kill lateral velocity
-      const sign = Math.sign(lat) || 1;
-      const over = Math.abs(lat) - bodyLimit;
-      const nx = q.nx, nz = q.nz;
-      this.pos.x -= nx * sign * over; this.pos.z -= nz * sign * over;
-      const vn = this.vel.x * nx + this.vel.z * nz;
-      if (vn * sign > 0) {
-        this.vel.x -= nx * vn * 1.25; this.vel.z -= nz * vn * 1.25;
-        this.lastImpact = Math.max(this.lastImpact, Math.min(1, Math.abs(vn) / 18));
-        this.yawRate *= 0.5;
-      }
-    } else if (!isStructure && !inTunnel && Math.abs(lat) > q.halfW + 0.5 && Math.abs(lat) < q.halfW + 0.5 + 0.9) {
-      // low guardrail on surface road: soft nudge, but keep gaps open elsewhere
-      const noGap = Math.floor(q.s / 60) % 5 !== 3;
-      if (noGap) {
-        const sign = Math.sign(lat) || 1;
-        const over = Math.abs(lat) - (q.halfW + 0.5);
-        this.pos.x -= q.nx * sign * over; this.pos.z -= q.nz * sign * over;
+    const inTunnel = q.mode === MODE_TUNNEL
+      && Math.abs(q.lateral) <= q.halfW + 2.5
+      && Math.abs(this.pos.y - q.y) < 5.0;
+    const onSkyway = q.mode === MODE_SKYWAY
+      && Math.abs(q.lateral) <= q.halfW + 1.0
+      && Math.abs(this.pos.y - q.y) < 4.0;
+
+    if (inTunnel) {
+      // solid tunnel walls
+      const limit = q.halfW - 0.6;
+      if (Math.abs(q.lateral) > limit) {
+        const sign = Math.sign(q.lateral) || 1;
+        const over = Math.abs(q.lateral) - limit;
+        this.pos.x -= q.nx * sign * over;
+        this.pos.z -= q.nz * sign * over;
         const vn = this.vel.x * q.nx + this.vel.z * q.nz;
-        if (vn * sign > 0) { this.vel.x -= q.nx * vn * 0.8; this.vel.z -= q.nz * vn * 0.8; }
+        if (vn * sign > 0) {
+          this.vel.x -= q.nx * vn * 1.1;
+          this.vel.z -= q.nz * vn * 1.1;
+          this.lastImpact = Math.max(this.lastImpact, Math.min(1, Math.abs(vn) / 20));
+          this.yawRate *= 0.72;
+        }
+      }
+      return;
+    }
+
+    if (onSkyway) {
+      // guardrails with real gaps (match mesh)
+      const gap = (Math.floor(q.s / 60) % 9 === 4);
+      if (!gap) {
+        const limit = q.halfW - 0.35;
+        if (Math.abs(q.lateral) > limit) {
+          const sign = Math.sign(q.lateral) || 1;
+          const over = Math.abs(q.lateral) - limit;
+          this.pos.x -= q.nx * sign * over;
+          this.pos.z -= q.nz * sign * over;
+          const vn = this.vel.x * q.nx + this.vel.z * q.nz;
+          if (vn * sign > 0) {
+            this.vel.x -= q.nx * vn * 0.85;
+            this.vel.z -= q.nz * vn * 0.85;
+            this.lastImpact = Math.max(this.lastImpact, Math.min(1, Math.abs(vn) / 22));
+            this.yawRate *= 0.6;
+          }
+        }
+      }
+      // in a gap: let the car fly off
+      return;
+    }
+
+    // surface road: soft guardrails with gaps (easy to leave for off-road)
+    if (q.mode === MODE_SURFACE) {
+      const gap = (Math.floor(q.s / 60) % 5 !== 3);
+      if (gap && Math.abs(q.lateral) > q.halfW + 0.15 && Math.abs(q.lateral) < q.halfW + 2.2) {
+        const sign = Math.sign(q.lateral) || 1;
+        const over = Math.abs(q.lateral) - (q.halfW + 0.15);
+        this.pos.x -= q.nx * sign * over * 0.45;
+        this.pos.z -= q.nz * sign * over * 0.45;
+        const vn = this.vel.x * q.nx + this.vel.z * q.nz;
+        if (vn * sign > 0) {
+          this.vel.x -= q.nx * vn * 0.35;
+          this.vel.z -= q.nz * vn * 0.35;
+        }
       }
     }
-    void railLimit;
   }
 }

@@ -86,6 +86,9 @@ function makeWorld(seed: string) {
   lastRoadBuild = performance.now();
   lastRoadX = vehicle.pos.x; lastRoadZ = vehicle.pos.z;
   terrain.update(vehicle.pos.x, vehicle.pos.z);
+  camRig.reset();
+  const loadingEl = document.getElementById('loading');
+  if (loadingEl) loadingEl.textContent = 'READY — ' + world.terrain(vehicle.pos.x, vehicle.pos.z).biome.toUpperCase();
 }
 
 function rebuildRoadMeshes(force = false) {
@@ -142,12 +145,14 @@ function applyNight() {
 
 function respawn() {
   vehicle.reset();
-  vehicle.spawnOnRoad(vehicle.pos.z);
+  vehicle.spawnOnRoad(0, vehicle.pos.x, vehicle.pos.z);
   flash('RECOVERED TO ROAD');
 }
 
 function newWorld() {
-  const s = el.seed.value.trim() || 'alpine-7';
+  const words = ['alpine', 'canyon', 'skyway', 'granite', 'aurora', 'vortex', 'mesa', 'glacier', 'ember', 'neon', 'tundra', 'monsoon'];
+  const s = words[(Math.random() * words.length) | 0] + '-' + ((Math.random() * 900 + 100) | 0);
+  el.seed.value = s;
   makeWorld(s);
   flash('NEW WORLD: ' + s);
 }
@@ -155,13 +160,21 @@ function newWorld() {
 const loadingEl = document.getElementById('loading');
 el.start.addEventListener('click', () => {
   audio.init();
+  const s = el.seed.value.trim() || 'alpine-7';
+  if (s !== world.seedStr) makeWorld(s);
   el.title.style.display = 'none';
   running = true;
   if (loadingEl) loadingEl.style.display = 'none';
 });
 el.newseed.addEventListener('click', () => {
-  const words = ['alpine', 'canyon', 'skyway', 'granite', 'aurora', 'vortex', 'mesa', 'glacier', 'ember', 'neon', 'tundra', 'monsoon'];
-  el.seed.value = words[(Math.random() * words.length) | 0] + '-' + ((Math.random() * 900 + 100) | 0);
+  newWorld();
+});
+el.seed.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    const s = el.seed.value.trim() || 'alpine-7';
+    makeWorld(s);
+    flash('WORLD: ' + s);
+  }
 });
 
 // ---------- gamepad ----------
@@ -216,7 +229,6 @@ function drawMinimap() {
 
 // ---------- loop ----------
 makeWorld('alpine-7');
-if (loadingEl) loadingEl.textContent = 'READY — ' + (world as World).terrain(0, 0).biome.toUpperCase();
 camRig.mode = 1;
 let last = performance.now();
 let acc = 0;

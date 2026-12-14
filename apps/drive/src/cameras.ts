@@ -19,6 +19,7 @@ export class CameraRig {
   constructor(camera: THREE.PerspectiveCamera) { this.camera = camera; }
 
   cycle() { this.mode = ((this.mode + 1) % 4) as CamMode; this.init = false; }
+  reset() { this.init = false; this.look.x = 0; this.look.y = 0; this.chasePos.set(0,0,0); this.chaseLook.set(0,0,0); }
 
   update(dt: number, v: any, ground: (x: number, z: number) => number, orbitInput: boolean) {
     const speed = Math.hypot(v.vel.x, v.vel.z);
@@ -45,7 +46,7 @@ export class CameraRig {
       eye.y += Math.sin(performance.now() * 0.02) * clamp(speed * 0.0012, 0, 0.015);
       this.camera.position.copy(eye);
       // look into the turn apex
-      const apex = yaw + clamp(v.yawRate * 0.12 * clamp(speed / 40, 0, 1), -0.35, 0.35) * -1;
+      const apex = yaw + clamp(v.yawRate * 0.12 * clamp(speed / 40, 0, 1), -0.35, 0.35);
       const dir = new THREE.Vector3(Math.sin(apex) * Math.cos(this.look.y), -Math.sin(this.look.y), Math.cos(apex) * Math.cos(this.look.y));
       // apply body roll/pitch subtly for a seated feel
       dir.applyAxisAngle(fwd, -v.bodyRoll * 0.5);
@@ -80,7 +81,7 @@ export class CameraRig {
       eye.y = v.pos.y + 0.70;
       this.camera.position.copy(eye);
       this.camera.up.set(Math.sin(-v.bodyRoll * 0.7), 1, 0).normalize();
-      const apex = yaw + clamp(v.yawRate * 0.2 * clamp(speed / 40, 0, 1), -0.3, 0.3) * -1;
+      const apex = yaw + clamp(v.yawRate * 0.2 * clamp(speed / 40, 0, 1), -0.3, 0.3);
       const dir = new THREE.Vector3(Math.sin(apex), -Math.sin(this.look.y) - 0.05, Math.cos(apex));
       this.camera.lookAt(this.camera.position.clone().add(dir.multiplyScalar(10)));
     } else {
