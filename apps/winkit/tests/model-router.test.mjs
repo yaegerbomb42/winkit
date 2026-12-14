@@ -1,0 +1,314 @@
+import "./helpers.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+
+const router = await import("../src/lib/providers/router.ts");
+const mr = await import("../src/lib/modelRouter.ts");
+const compiler = await import("../src/lib/agentConfigCompiler.ts");
+
+const profile = (id, models, extra = {}) => ({
+  id,
+  label: id.toUpperCase(),
+  providerId: "openai",
+  protocol: "openai-chat",
+  authScheme: "bearer",
+  baseUrl: "https://api.example.com/v1",
+  model: models[0],
+  models,
+  tierModels: {},
+  enabled: true,
+  modelStates: {},
+  credentialMeta: { hasSecret: true, fingerprint: "f" },
+  ...extra,
+});
+const settingsWith = (profiles, routing) => ({
+  ...router.EMPTY_SETTINGS_V2,
+  profiles: Object.fromEntries(profiles.map((p) => [p.id, p])),
+  routing: { ...router.DEFAULT_ROUTING, ...(routing ?? {}) },
+});
+
+/* ───────────── tier roles ───────────── */
+
+test("tier roles map compiled model tiers and task kinds onto roles", () => {
+  assert.equal(mr.roleForModelTier("frontier"), "architect");
+  assert.equal(mr.roleForModelTier("balanced"), "worker");
+  assert.equal(mr.roleForModelTier("fast"), "compactor");
+  assert.equal(mr.roleForTask("plan"), "architect");
+  assert.equal(mr.roleForTask("review"), "architect");
+  assert.equal(mr.roleForTask("test"), "worker");
+  assert.equal(mr.roleForTask("summarize"), "compactor");
+  assert.equal(mr.roleForTask("memory"), "compactor");
+  assert.equal(mr.roleForTask("unknown-kind"), "worker");
+  assert.equal(mr.classifyTask("plan the migration to v2"), "plan");
+  assert.equal(mr.classifyTask("summarize this thread"), "summarize");
+  assert.equal(mr.classifyTask("fix the typo in the readme"), "format");
+  assert.equal(mr.classifyTask("do something vague"), "edit");
+  assert.equal(mr.roleForPrompt("summarize the session"), "compactor");
+  assert.deepEqual(mr.TIER_ROLES.map((r) => r.id), ["architect", "worker", "compactor"]);
+});
+
+test("a tier assignment heads its failover chain and wins route resolution for that tier", () => {
+  const s = settingsWith([profile("a", ["a1", "a2"]), profile("b", ["b1"]), profile("c", ["c1"], { enabled: false })], {
+    priority: [{ profileId: "a", model: "a2" }],
+    fallback: [{ profileId: "a", model: "a1" }],
+    tiers: { architect: { profileId: "b", model: "b1" } },
+  });
+  const route = mr.tierRoute(s, "architect", { now: 1_000 });
+  assert.equal(route.primary.profileId, "b");
+  assert.equal(route.primary.model, "b1");
+  assert.equal(route.candidates.length, 3, "every active pair stays available for failover");
+  assert.ok(!route.candidates.some((r) => r.profileId === "c"), "disabled providers never appear");
+
+  // The attribute compiler's frontier tier resolves through the architect assignment.
+  const resolved = router.resolveProviderRoute(s, { tier: "frontier" });
+  assert.equal(resolved.profileId, "b");
+  assert.equal(resolved.model, "b1");
+  assert.equal(resolved.source, "routing");
+  // A fast tier has no assignment: the normal priority list applies.
+  assert.equal(router.resolveProviderRoute(s, { tier: "fast" }).profileId, "a");
+
+  // Profile-only assignments are materialized to the profile's default model.
+  const bare = settingsWith([profile("a", ["a1"]), profile("b", ["b1"])], { tiers: { worker: { profileId: "b" } } });
+  assert.equal(mr.tierRoute(bare, "worker").primary.model, "b1");
+  assert.equal(router.tierAssignment(bare.routing, "worker").profileId, "b");
+  assert.equal(router.tierAssignment(bare.routing, "architect"), null);
+
+  // tiers count as configured routing (they beat preset routes).
+  assert.equal(router.routingIsConfigured({ strategy: "priority", priority: [], fallback: [], tiers: { worker: { profileId: "b" } } }), true);
+  assert.equal(router.routingIsConfigured(router.DEFAULT_ROUTING), false);
+});
+
+test("unassigned roles fall back to priority order, and the compactor prefers cheap models", () => {
+  const s = settingsWith([profile("heavy", ["claude-opus-4-1"]), profile("cheap", ["gemini-2.5-flash"]), profile("mid", ["gpt-4.1"])]);
+  const worker = mr.tierRoute(s, "worker");
+  assert.equal(worker.primary.model, "claude-opus-4-1", "profile order is preserved without an assignment");
+  const compactor = mr.tierRoute(s, "compactor");
+  assert.equal(compactor.primary.model, "gemini-2.5-flash", "cheapest active model first");
+  assert.equal(mr.tierRoute(settingsWith([]), "worker"), null);
+  // An explicit assignment still beats the cheap default.
+  const assigned = { ...s, routing: { ...router.DEFAULT_ROUTING, tiers: { compactor: { profileId: "mid", model: "gpt-4.1" } } } };
+  assert.equal(mr.tierRoute(assigned, "compactor").primary.model, "gpt-4.1");
+});
+
+test("withTierAssignment sets and clears roles without mutating the input", () => {
+  const base = { architect: { profileId: "a", model: "a1" } };
+  const added = mr.withTierAssignment(base, "worker", { profileId: "b", model: "b1" });
+  assert.deepEqual(added, { architect: { profileId: "a", model: "a1" }, worker: { profileId: "b", model: "b1" } });
+  assert.deepEqual(base, { architect: { profileId: "a", model: "a1" } }, "input untouched");
+  assert.deepEqual(mr.withTierAssignment(added, "architect", null), { worker: { profileId: "b", model: "b1" } });
+});
+
+/* ───────────── failover + circuit breaker ───────────── */
+
+const refs = [
+  { profileId: "a", model: "m1" },
+  { profileId: "b", model: "m2" },
+];
+
+test("429 fails over to the next provider and opens its circuit with retry-after", async () => {
+  const tried = [];
+  const result = await mr.runWithFailover(
+    refs,
+    async (ref) => {
+      tried.push(ref.profileId);
+      if (ref.profileId === "a") throw new mr.FailoverError("rate limited", { status: 429, retryAfterMs: 20_000 });
+      return "ok";
+    },
+    { now: () => 1_000 },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.ref.profileId, "b");
+  assert.equal(result.value, "ok");
+  assert.deepEqual(tried, ["a", "b"]);
+  assert.equal(result.health["a::m1"].cooldownUntil, 21_000);
+  assert.equal(result.health["a::m1"].lastStatus, 429);
+  assert.equal(result.health["b::m2"].status, "ok");
+  assert.equal(result.health["b::m2"].cooldownUntil, 0);
+});
+
+test("circuit breaker skips cooling candidates and retries the soonest-ready when all are open", async () => {
+  const health = { "a::m1": { status: "error", cooldownUntil: 5_000, failures: 1 } };
+  assert.equal(mr.circuitOpen(health, "a::m1", 1_000), true);
+  assert.equal(mr.circuitOpen(health, "a::m1", 5_001), false);
+  assert.equal(mr.cooldownRemainingMs(health, "a::m1", 1_000), 4_000);
+  assert.equal(mr.cooldownRemainingMs(health, "b::m2", 1_000), 0);
+  const tried = [];
+  const skipped = await mr.runWithFailover(
+    refs,
+    async (ref) => {
+      tried.push(ref.profileId);
+      return "ok";
+    },
+    { health, now: () => 1_000 },
+  );
+  assert.equal(skipped.ok, true);
+  assert.deepEqual(tried, ["b"], "open circuit is not attempted while another is ready");
+
+  const allCooling = { "a::m1": { status: "error", cooldownUntil: 3_000 }, "b::m2": { status: "error", cooldownUntil: 2_000 } };
+  const order = [];
+  await mr.runWithFailover(
+    refs,
+    async (ref) => {
+      order.push(ref.profileId);
+      throw new mr.FailoverError("still down", { status: 503 });
+    },
+    { health: allCooling, now: () => 1_000, maxAttempts: 2 },
+  );
+  assert.deepEqual(order, ["b", "a"], "soonest-ready circuit is attempted first");
+});
+
+test("timeouts and 5xx retry; non-retryable 4xx surfaces immediately", async () => {
+  assert.equal(mr.retryableStatus(undefined), true, "timeout/network");
+  assert.equal(mr.retryableStatus(429), true);
+  assert.equal(mr.retryableStatus(500), true);
+  assert.equal(mr.retryableStatus(401), true);
+  assert.equal(mr.retryableStatus(403), true);
+  assert.equal(mr.retryableStatus(400), false);
+  assert.equal(mr.retryableStatus(404), false);
+
+  const timeoutTried = [];
+  const timeout = await mr.runWithFailover(
+    refs,
+    async (ref) => {
+      timeoutTried.push(ref.profileId);
+      if (ref.profileId === "a") throw new Error("request timed out");
+      return "recovered";
+    },
+    { now: () => 0 },
+  );
+  assert.equal(timeout.ok, true);
+  assert.deepEqual(timeoutTried, ["a", "b"]);
+  assert.equal(timeout.health["a::m1"].cooldownUntil, 5_000, "timeouts back off 5s");
+
+  const badTried = [];
+  const bad = await mr.runWithFailover(
+    refs,
+    async (ref) => {
+      badTried.push(ref.profileId);
+      throw new mr.FailoverError("invalid request", { status: 400 });
+    },
+    { now: () => 0 },
+  );
+  assert.equal(bad.ok, false);
+  assert.deepEqual(badTried, ["a"], "a real client error does not retry other providers");
+  assert.equal(bad.status, 400);
+  assert.equal(bad.health["a::m1"].lastStatus, 400);
+});
+
+test("maxAttempts caps the failover chain and repeated failures escalate the cooldown", async () => {
+  const three = [...refs, { profileId: "c", model: "m3" }];
+  let calls = 0;
+  const capped = await mr.runWithFailover(
+    three,
+    async () => {
+      calls++;
+      throw new mr.FailoverError("down", { status: 500 });
+    },
+    { now: () => 0, maxAttempts: 2 },
+  );
+  assert.equal(capped.attempts.length, calls);
+  assert.equal(capped.ok, false);
+
+  // Second consecutive failure doubles the 5s base window.
+  const health = { "a::m1": { status: "error", failures: 1, cooldownUntil: 0 } };
+  const again = await mr.runWithFailover(refs, async () => {
+    throw new mr.FailoverError("down", { status: 500 });
+  }, { health, now: () => 10_000, maxAttempts: 1 });
+  assert.equal(again.health["a::m1"].cooldownUntil, 20_000);
+
+  const empty = await mr.runWithFailover([], async () => "never");
+  assert.equal(empty.ok, false);
+  assert.equal(empty.error, "no candidate models");
+});
+
+/* ───────────── pricing + savings meter ───────────── */
+
+test("prices resolve by model family with a conservative default", () => {
+  assert.deepEqual(mr.priceForModel("claude-opus-4-1"), { input: 15, output: 75 });
+  assert.deepEqual(mr.priceForModel("claude-sonnet-4-5"), { input: 3, output: 15 });
+  assert.deepEqual(mr.priceForModel("gemini-2.5-flash"), { input: 0.3, output: 2.5 });
+  assert.deepEqual(mr.priceForModel("deepseek/deepseek-chat-v3.1"), { input: 0.28, output: 0.42 });
+  assert.deepEqual(mr.priceForModel("some-unknown-model"), mr.DEFAULT_MODEL_PRICE);
+  assert.deepEqual(mr.priceForModel(""), mr.DEFAULT_MODEL_PRICE);
+});
+
+test("turn cost honours token prices and discounted cache reads, and savings compare to the frontier baseline", () => {
+  const turn = { model: "gemini-2.5-flash", inputTokens: 1_000, outputTokens: 500 };
+  const s = mr.savingsForTurn(turn);
+  assert.ok(Math.abs(s.actual - 0.00155) < 1e-12, String(s.actual)); // (1000*0.3 + 500*2.5) / 1e6
+  assert.ok(Math.abs(s.baseline - 0.0525) < 1e-12, String(s.baseline)); // (1000*15 + 500*75) / 1e6
+  assert.ok(Math.abs(s.saved - 0.05095) < 1e-12, String(s.saved));
+
+  const cached = mr.costForTokens({ inputTokens: 1_000, outputTokens: 0, cacheReadTokens: 1_000 }, { input: 10, output: 0 });
+  assert.ok(Math.abs(cached - 0.001) < 1e-12, "cache reads bill at 10% of input");
+  const written = mr.costForTokens({ inputTokens: 1_000, outputTokens: 0, cacheWriteTokens: 1_000 }, { input: 10, output: 0 });
+  assert.ok(Math.abs(written - 0.0125) < 1e-12, "cache writes bill at 125% of input");
+
+  // Running the same turn on the frontier baseline saves nothing; a pricier model is negative.
+  assert.equal(mr.savingsForTurn({ ...turn, model: mr.BASELINE_FRONTIER_MODEL }).saved, 0);
+  assert.ok(mr.savingsForTurn({ ...turn, model: mr.BASELINE_FRONTIER_MODEL }, "gemini-2.5-flash").saved < 0);
+});
+
+test("the savings summary aggregates turns by role and model with a percentage", () => {
+  const turns = [
+    { model: "gemini-2.5-flash", inputTokens: 1_000, outputTokens: 500, role: "worker" },
+    { model: "claude-opus-4-1", inputTokens: 1_000, outputTokens: 500, role: "architect" },
+  ];
+  const s = mr.summarizeSavings(turns);
+  assert.equal(s.turns, 2);
+  assert.equal(s.inputTokens, 2_000);
+  assert.equal(s.outputTokens, 1_000);
+  assert.ok(Math.abs(s.baselineCost - 0.105) < 1e-12);
+  assert.ok(Math.abs(s.actualCost - 0.05405) < 1e-12);
+  assert.ok(Math.abs(s.saved - 0.05095) < 1e-12);
+  assert.equal(s.savedPct, 48.5);
+  assert.equal(s.byRole.worker.turns, 1);
+  assert.equal(s.byRole.architect.turns, 1);
+  assert.equal(s.byModel["claude-opus-4-1"].saved, 0);
+  assert.equal(mr.summarizeSavings([]).savedPct, 0);
+  assert.equal(mr.summarizeSavings([{ model: "", inputTokens: 10 }]).turns, 0, "model-less turns are ignored");
+});
+
+test("usd formatting stays compact for tiny and large amounts", () => {
+  assert.equal(mr.formatUsd(0), "$0.00");
+  assert.equal(mr.formatUsd(0.0004), "<$0.01");
+  assert.equal(mr.formatUsd(1.234), "$1.23");
+  assert.equal(mr.formatUsd(-0.5), "-$0.50");
+  assert.equal(mr.formatUsd(1234.5), "$1235");
+  assert.equal(mr.formatUsd(Number.NaN), "$0.00");
+});
+
+test("turn estimates and projections come from the compiled plan", () => {
+  const plan = compiler.compileAgentConfig({ Speed: 0, Effort: 100 });
+  const est = mr.estimateTurnTokens(plan);
+  assert.ok(est.inputTokens > 0);
+  assert.ok(est.outputTokens > 0);
+  const projected = mr.projectTurnSavings("gemini-2.5-flash", plan);
+  assert.ok(projected.baseline > projected.actual);
+  assert.ok(projected.saved > 0);
+});
+
+/* ───────────── usage ledger ───────────── */
+
+test("the usage ledger records, notifies, averages and clears turns", () => {
+  mr.clearUsageTurns();
+  let notified = 0;
+  const unsubscribe = mr.subscribeUsage(() => notified++);
+  mr.recordUsageTurn({ model: "gemini-2.5-flash", inputTokens: 400, outputTokens: 100 });
+  mr.recordUsageTurn([
+    { model: "gpt-4.1", inputTokens: 600, outputTokens: 300 },
+    { model: "", inputTokens: 999 },
+  ]);
+  assert.equal(notified, 2);
+  assert.equal(mr.getUsageTurns().length, 2, "model-less turns are dropped");
+  assert.deepEqual(
+    mr.getUsageTurns().map((t) => t.model),
+    ["gemini-2.5-flash", "gpt-4.1"],
+  );
+  assert.deepEqual(mr.averageTurnTokens(mr.getUsageTurns()), { inputTokens: 500, outputTokens: 200 });
+  assert.equal(mr.averageTurnTokens([]), null);
+  unsubscribe();
+  mr.clearUsageTurns();
+  assert.equal(mr.getUsageTurns().length, 0);
+  assert.equal(notified, 2, "unsubscribed listeners are not called");
+});

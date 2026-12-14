@@ -1,0 +1,488 @@
+"use client";
+
+import { Hand, Lock, Maximize2, Play, Power } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { chooseComputeMode, fetchHitl, resolveApproval, resumeAgent, takeOverVm, vncViewerUrl, type HitlStatus } from "@/lib/daemon";
+import { VM_PRESETS, fitVmPreset, getSettings, updateSettings, useSettings, type VmPresetId } from "@/lib/settings";
+import type { DaemonState, Link } from "@/lib/daemon";
+import { classifyError } from "@/lib/errorInfo";
+import {
+  composeResumeNote,
+  deriveHitlUi,
+  detectHandoverRequest,
+  handoverBanner,
+  initialHandover,
+  stripFrames,
+  transitionHandover,
+  type HandoverState,
+  type StepFrame,
+} from "@/lib/hitl";
+import { ErrorBanner } from "./ErrorBanner";
+import { Panel } from "./ui";
+
+export function VmScreen({
+  state,
+  link,
+  agent,
+  busy,
+  buildLine,
+  error,
+  autoStatus = "",
+  onStart,
+  onStop,
+  onSetup,
+}: {
+  state: DaemonState | null;
+  link: Link;
+  agent: boolean;
+  busy: boolean;
+  buildLine: string;
+  error: string;
+  /** Live status while the app pairs and boots compute automatically (empty when idle). */
+  autoStatus?: string;
+  onStart: () => void;
+  onStop: () => void;
+  onSetup: () => void;
+}) {
+  const frame = useRef<HTMLDivElement>(null);
+  const settings = useSettings();
+  const live = link === "online" && state?.vm === "running";
+  // Phase A daemons serve the display only through the authenticated ticket proxy.
+  const proxied = !!state?.vnc;
+  const workspaceId = state?.workspaceId ?? "default";
+  const [viewer, setViewer] = useState<{ key: string; url: string } | null>(null);
+  const [viewerError, setViewerError] = useState("");
+  const [reloads, setReloads] = useState(0);
+  const viewerKey = `${workspaceId}:${reloads}`;
+  const [hitl, setHitl] = useState<HitlStatus | null>(null);
+  const [hitlStale, setHitlStale] = useState(false);
+  const [hitlError, setHitlError] = useState("");
+  const [note, setNote] = useState("");
+  const [actingKind, setActingKind] = useState<"takeover" | "resume" | "approval" | null>(null);
+  const acting = actingKind !== null;
+  const [handover, setHandover] = useState<HandoverState>(initialHandover);
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  // Best-effort step frame: the VNC viewer is daemon-origin, so canvas
+  // capture usually throws cross-origin; the strip then shows timestamped
+  // before/after slots instead of images.
+  const captureFrame = useCallback((kind: StepFrame["kind"]): StepFrame => {
+    let image: string | null = null;
+    try {
+      const canvas = frameRef.current?.contentDocument?.querySelector("canvas");
+      if (canvas) image = canvas.toDataURL("image/jpeg", 0.6);
+    } catch {
+      image = null;
+    }
+    return { kind, at: new Date().toISOString(), image };
+  }, []);
+
+  const host = state ? { platform: state.host.platform, hostCores: state.host.cores, hostMemGb: state.host.memTotal / 1024 ** 3 } : null;
+  const presetOf = (id: VmPresetId) => state?.vmPresets?.find((p) => p.id === id) ?? (host ? fitVmPreset(id, host) : VM_PRESETS[id]);
+  const selected: VmPresetId = settings.vmPreset ?? "recommended";
+  const choosePreset = (id: VmPresetId) => {
+    const p = presetOf(id);
+    // Recommended keeps Auto (the daemon fits it); Light/Heavy are explicit sizes.
+    updateSettings({ vmPreset: id, computeAuto: id === "recommended", cpus: p.cpus, memGb: p.memGb, diskGb: p.diskGb });
+  };
+  const hostedStatus = state?.hosted?.hosted ? state.hosted : null;
+  const adminHosted = !!hostedStatus?.adminWorkspace;
+  const launch = () => {
+    // The hosted Admin VM always starts on its full-box preset: auto sizing
+    // lets the daemon apply it instead of a stale local preset selection.
+    if (adminHosted) updateSettings({ computeAuto: true });
+    else choosePreset(selected);
+    onStart();
+  };
+
+  useEffect(() => {
+    if (!live || !proxied) return;
+    let alive = true;
+    vncViewerUrl(getSettings(), workspaceId)
+      .then((url) => {
+        if (!alive) return;
+        setViewer({ key: viewerKey, url });
+        setViewerError("");
+      })
+      .catch((e: Error) => alive && setViewerError(e.message));
+    return () => {
+      alive = false;
+    };
+  }, [live, proxied, workspaceId, viewerKey]);
+
+  useEffect(() => {
+    // The viewer asks the parent for a fresh ticket when its single-use ticket was consumed and the stream dropped.
+    const onMessage = (e: MessageEvent) => {
+      if (e.data === "winkit:ticket-required") setReloads((n) => n + 1);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const refreshHitl = useCallback(async () => {
+    try {
+      setHitl(await fetchHitl(getSettings()));
+      setHitlStale(false);
+    } catch {
+      // Older daemons have no HITL endpoints, or the daemon is unreachable:
+      // keep the last known lock state but mark it stale so the UI says so.
+      setHitlStale(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!live) return;
+    const first = setTimeout(() => void refreshHitl(), 0);
+    const t = setInterval(() => void refreshHitl(), agent ? 1500 : 5000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, [live, agent, refreshHitl]);
+
+  const act = async (fn: () => Promise<unknown>, kind: "takeover" | "resume" | "approval" = "approval") => {
+    setActingKind(kind);
+    setHitlError("");
+    try {
+      await fn();
+      await refreshHitl();
+    } catch (e) {
+      setHitlError((e as Error).message);
+    } finally {
+      setActingKind(null);
+    }
+  };
+  const takeControl = () => act(() => takeOverVm(getSettings()), "takeover");
+  const resume = () =>
+    act(async () => {
+      const after = captureFrame("after");
+      setHandover((h) => transitionHandover(h, { type: "resume", at: after.at, frame: after }));
+      try {
+        await resumeAgent(getSettings(), composeResumeNote({ ...handover, frames: [...handover.frames, after] }, note));
+      } catch (e) {
+        setHandover((h) => transitionHandover(h, { type: "fail" }));
+        throw e;
+      }
+      setNote("");
+    }, "resume");
+
+  // Sync the handover ceremony with daemon truth during render (React's
+  // adjust-state-on-prop-change pattern): pending approval or LoopGuard lock
+  // raises a request; the lock confirms human control (with a before frame);
+  // the lock clearing after resume completes the cycle.
+  const [syncedHitl, setSyncedHitl] = useState<HitlStatus | null>(null);
+  if (live && hitl && hitl !== syncedHitl) {
+    setSyncedHitl(hitl);
+    const now = new Date().toISOString();
+    setHandover((h) => {
+      let next = transitionHandover(h, { type: "timeout", now });
+      const request = detectHandoverRequest(hitl, now);
+      if (request && next.phase === "idle") next = transitionHandover(next, request);
+      if (hitl.locked && next.phase !== "human-control" && next.phase !== "resuming") {
+        next = transitionHandover(next, { type: "confirm", at: hitl.lock?.since ?? now, frame: captureFrame("before") });
+      }
+      if (!hitl.locked && next.phase === "resuming") next = transitionHandover(next, { type: "resumed" });
+      if (!hitl.locked && next.phase === "human-control" && actingKind !== "resume") {
+        // Lock released elsewhere (stale-lock expiry, another client).
+        next = { ...initialHandover, frames: next.frames };
+      }
+      return next;
+    });
+  }
+
+  // Alt+H in the workspace toggles human control without reaching for the mouse.
+  useEffect(() => {
+    const onToggle = () => {
+      if (!live || acting) return;
+      if (hitl?.locked) void resume();
+      else void takeControl();
+    };
+    window.addEventListener("winkit:hitl-toggle", onToggle);
+    return () => window.removeEventListener("winkit:hitl-toggle", onToggle);
+    // act is re-created per render; its inputs are covered by the deps below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, acting, hitl?.locked, note]);
+
+  const src = proxied ? (viewer && viewer.key === viewerKey ? viewer.url : null) : state?.screen ?? null;
+  const working = busy || state?.vm === "building" || state?.vm === "starting";
+  // Hosted daemon framing: admin workspace gets the full-box Admin VM; anyone
+  // else on an admin-only hosted daemon gets bring-your-own-compute guidance.
+  // Legacy opt-out tenant mode keeps the capacity status/full banner.
+  const hosted = hostedStatus;
+  const byoHosted = !!hosted?.adminOnly && !hosted.adminWorkspace;
+  const slotsFull = !!hosted?.full && !hosted.adminOnly && !live;
+  const [switchingLocal, setSwitchingLocal] = useState(false);
+  const switchToLocal = async () => {
+    setSwitchingLocal(true);
+    const r = await chooseComputeMode("local", workspaceId).catch(() => null);
+    setSwitchingLocal(false);
+    if (r && !r.error) window.location.reload();
+  };
+  const line = state?.build || buildLine;
+  const humanControl = !!hitl?.locked;
+  const hitlUi = deriveHitlUi({
+    live,
+    hitl,
+    stale: hitlStale,
+    acting: actingKind === "takeover" || actingKind === "resume" ? actingKind : null,
+  });
+  const pending = (hitl?.approvals ?? []).filter((a) => a.status === "pending");
+
+  return (
+    <Panel
+      title="Linux"
+      className="min-h-0 flex-1"
+      action={
+        live && (
+          <>
+            {hitlUi.actionLabel && (
+              <button
+                onClick={() => (humanControl ? resume() : takeControl())}
+                disabled={!hitlUi.actionEnabled}
+                className={`flex h-7 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium transition disabled:opacity-40 ${
+                  humanControl ? "go-btn" : "neo-btn"
+                }`}
+                title={
+                  hitlUi.state === "unknown"
+                    ? "Takeover unavailable — daemon did not report HITL status"
+                    : humanControl
+                      ? "Hand the desktop back to the agent (Alt+H)"
+                      : "Pause the agent and control the desktop yourself (Alt+H)"
+                }
+              >
+                <Hand size={12} /> {hitlUi.actionLabel}
+              </button>
+            )}
+            <button onClick={() => frame.current?.requestFullscreen?.()} className="neo-btn h-7 w-7 rounded-full" aria-label="Fullscreen">
+              <Maximize2 size={13} />
+            </button>
+            <button onClick={onStop} className="neo-btn h-7 w-7 rounded-full" aria-label="Stop VM">
+              <Power size={13} />
+            </button>
+          </>
+        )
+      }
+    >
+      <div className="relative flex min-h-0 flex-1 items-center justify-center p-2 pt-0">
+        {live && state ? (
+          <div
+            ref={frame}
+            className="relative h-full w-full overflow-hidden rounded-[18px] border border-white/[0.08] bg-black shadow-[0_24px_64px_-24px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.06)]"
+          >
+            {src ? (
+              <iframe ref={frameRef} key={src} src={src} title="VM" className="h-full w-full border-0" allow="clipboard-read; clipboard-write; fullscreen" />
+            ) : (
+              viewerError ? (
+                <div className="flex h-full w-full items-center justify-center p-4">
+                  <ErrorBanner
+                    info={classifyError(viewerError, "viewer")}
+                    onAction={() => setReloads((n) => n + 1)}
+                    onDismiss={() => setViewerError("")}
+                    className="max-w-md"
+                  />
+                </div>
+              ) : (
+                <div className="flex h-full w-full items-center justify-center gap-2 font-mono text-[11px] text-white/40"><i className="dot dot-live text-teal-300" />Connecting display…</div>
+              )
+            )}
+            {agent && !humanControl && (
+              <div className="absolute inset-0 cursor-not-allowed">
+                <div className="glass absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 text-[12px] font-medium text-white/85 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]">
+                  <Lock size={12} className="text-teal-200" />
+                  <span>Agent</span>
+                  <i className="dot dot-live text-teal-300" />
+                  <button
+                    className="pointer-events-auto ml-1 flex h-7 items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 text-[11.5px] font-medium text-white/90 transition hover:bg-white/[0.12] disabled:opacity-40"
+                    disabled={acting}
+                    onClick={takeControl}
+                  >
+                    <Hand size={11} /> Take Over
+                  </button>
+                </div>
+                <div className="pointer-events-none absolute inset-0 rounded-[18px] ring-1 ring-inset ring-teal-300/25" />
+              </div>
+            )}
+            {handover.phase === "requested" && !humanControl && (
+              <div className="glass absolute left-1/2 top-4 flex max-w-[94%] -translate-x-1/2 items-center gap-2.5 rounded-full py-1.5 pl-4 pr-1.5 text-[12px] font-medium text-amber-100/95 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)] ring-1 ring-amber-300/25">
+                <Hand size={12} className="flex-none" />
+                <span className="truncate">{handoverBanner(handover)}</span>
+                <button
+                  className="go-btn h-7 flex-none rounded-full px-3 text-[11.5px] disabled:opacity-40"
+                  disabled={acting}
+                  onClick={takeControl}
+                >
+                  Take Over
+                </button>
+                <button
+                  className="neo-btn h-7 flex-none rounded-full px-2.5 text-[11.5px]"
+                  onClick={() => setHandover((h) => transitionHandover(h, { type: "cancel" }))}
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {humanControl && (
+              <>
+                <div className="glass absolute left-1/2 top-4 flex max-w-[94%] -translate-x-1/2 items-center gap-2.5 rounded-full py-1.5 pl-4 pr-1.5 text-[12px] font-medium text-amber-100/95 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)] ring-1 ring-amber-300/25">
+                  <Hand size={12} className="flex-none" />
+                  <span className="truncate">{handoverBanner(handover) ?? hitlUi.banner ?? "You have control"}</span>
+                  <input
+                    className="field !h-7 w-44 flex-none !rounded-full text-[11.5px] max-md:hidden"
+                    placeholder="What did you change? (optional)"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    aria-label="Human takeover note"
+                  />
+                  <button
+                    className="go-btn h-7 flex-none rounded-full px-3 text-[11.5px] disabled:opacity-40"
+                    disabled={acting}
+                    onClick={resume}
+                  >
+                    {actingKind === "resume" ? "Resuming…" : "Resume Agent"}
+                  </button>
+                </div>
+                <div className="pointer-events-none absolute inset-0 rounded-[18px] ring-2 ring-inset ring-amber-300/35" />
+                {stripFrames(handover).length > 0 && (
+                  <div className="glass absolute bottom-4 left-4 flex items-end gap-2.5 rounded-2xl p-2.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]" aria-label="Handover step screenshots">
+                    {stripFrames(handover).map((f) => (
+                      <figure key={f.kind} className="space-y-1">
+                        {f.image ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={f.image} alt={`${f.kind} handover`} className="h-14 w-24 rounded-lg border border-white/[0.12] object-cover" />
+                        ) : (
+                          <div className="flex h-14 w-24 items-center justify-center rounded-lg border border-dashed border-white/[0.14] bg-black/30 font-mono text-[9px] text-white/40">
+                            no capture
+                          </div>
+                        )}
+                        <figcaption className="text-center font-mono text-[9.5px] tabular-nums text-white/50">{f.label}</figcaption>
+                      </figure>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+            {pending.length > 0 && (
+              <div className="glass absolute right-4 top-4 w-72 space-y-2.5 rounded-2xl p-3.5 text-[12px] text-white/85 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)] ring-1 ring-amber-300/20">
+                <div className="flex items-center gap-2 font-medium text-amber-100"><i className="dot dot-live text-amber-300" />Approval required</div>
+                {pending.map((a) => (
+                  <div key={a.id} className="space-y-1.5 rounded-xl border border-white/[0.06] bg-black/25 p-2.5">
+                    <div className="truncate font-mono text-[11px] text-white/70" title={a.input}>
+                      {a.tool} · {a.reason}
+                    </div>
+                    <div className="line-clamp-2 break-all text-[11px] text-white/45">{a.input}</div>
+                    <div className="flex gap-2">
+                      <button className="go-btn h-7 rounded-full px-3.5 text-[11.5px] disabled:opacity-40" disabled={acting} onClick={() => act(() => resolveApproval(getSettings(), a.id, "approve"))}>
+                        Approve
+                      </button>
+                      <button className="neo-btn h-7 rounded-full px-3.5 text-[11.5px] disabled:opacity-40" disabled={acting} onClick={() => act(() => resolveApproval(getSettings(), a.id, "deny"))}>
+                        Deny
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            {hitlError && (
+              <ErrorBanner
+                info={classifyError(hitlError)}
+                onDismiss={() => setHitlError("")}
+                className="absolute bottom-4 left-4 max-w-sm"
+              />
+            )}
+          </div>
+        ) : (
+          <div
+            className="flex h-full w-full flex-col items-center justify-center gap-5 rounded-[18px] border border-white/[0.05] bg-black/25 px-6 py-8"
+            style={{
+              backgroundImage: "radial-gradient(rgb(255 255 255 / 0.05) 1px, transparent 1px)",
+              backgroundSize: "22px 22px",
+            }}
+          >
+            {working || (autoStatus && !(link === "online" && state?.vm === "off" && error)) ? (
+              <>
+                <div className="spin h-9 w-9 rounded-full border-2 border-white/10 border-t-teal-300" />
+                <div className="max-w-[70%] truncate font-mono text-[11px] tabular-nums text-white/40">{working && line ? line : autoStatus || line}</div>
+              </>
+            ) : link === "online" && (state?.docker || state?.dockerRuntime?.autoStart !== false) ? (
+              <>
+                {hosted && !hosted.adminOnly && hosted.limit > 0 && (
+                  <div className="flex items-center gap-2 rounded-full border border-white/[0.07] bg-white/[0.03] px-3 py-1 font-mono text-[11px] tabular-nums text-white/50">
+                    <i className={`dot ${hosted.full ? "text-amber-300" : "text-emerald-300"}`} />
+                    Hosted capacity: {hosted.active}/{hosted.limit} in use
+                  </div>
+                )}
+                {byoHosted ? (
+                  <div className="flex max-w-[80%] flex-col items-center gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.03] px-6 py-5 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
+                    <div className="text-[13px] font-medium text-white/85">Local VM</div>
+                    <button onClick={switchToLocal} disabled={switchingLocal} className="go-btn h-8 rounded-full px-4 text-[12px] disabled:opacity-40">
+                      {switchingLocal ? "Switching…" : "Switch to Local VM"}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                {slotsFull && (
+                  <div className="flex max-w-[80%] flex-col items-center gap-3 rounded-2xl border border-amber-300/[0.18] bg-amber-300/[0.05] px-6 py-5 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
+                    <div className="text-[12.5px] text-amber-100/90">All free VM slots are in use</div>
+                    <button onClick={switchToLocal} disabled={switchingLocal} className="go-btn h-8 rounded-full px-4 text-[12px] disabled:opacity-40">
+                      {switchingLocal ? "Switching…" : "Switch to Local VM"}
+                    </button>
+                  </div>
+                )}
+                {adminHosted && hosted?.adminCompute && (
+                  <div className="flex max-w-[80%] flex-col items-center gap-1.5 rounded-2xl border border-teal-300/[0.18] bg-teal-300/[0.04] px-6 py-4 text-center shadow-[0_16px_40px_-20px_rgba(0,0,0,0.8)]">
+                    <div className="text-[13px] font-medium text-teal-100/90">Hosted Admin VM</div>
+                    <div className="font-mono text-[11px] tabular-nums text-white/50">
+                      {hosted.adminCompute.cpus} vCPU · {hosted.adminCompute.memGb} GB RAM · {hosted.adminCompute.diskGb} GB disk
+                      {" "}· persistent workspace · idle-pause
+                    </div>
+                  </div>
+                )}
+                <button onClick={launch} className="go-btn flex h-16 w-16 items-center justify-center rounded-full shadow-[0_18px_44px_-12px_rgba(94,234,212,0.55)] transition-transform hover:scale-[1.04] active:scale-[0.98]" aria-label="Start VM">
+                  <Play size={22} fill="currentColor" className="ml-0.5" />
+                </button>
+                <div className="text-[13.5px] font-medium tracking-[-0.01em] text-white/85">{adminHosted ? "Start Admin VM" : "Start Local VM"}</div>
+                {!adminHosted && (
+                <div className="flex flex-wrap justify-center gap-2" role="radiogroup" aria-label="VM size">
+                  {(["light", "recommended", "heavy"] as VmPresetId[]).map((id) => {
+                    const p = presetOf(id);
+                    return (
+                      <button
+                        key={id}
+                        role="radio"
+                        aria-checked={selected === id}
+                        onClick={() => choosePreset(id)}
+                        className={`flex flex-col items-center gap-0.5 rounded-2xl border px-4 py-2.5 text-[11.5px] transition ${
+                          selected === id
+                            ? "border-teal-300/35 bg-teal-300/[0.07] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]"
+                            : "border-white/[0.07] bg-white/[0.02] text-white/60 hover:border-white/[0.14] hover:text-white"
+                        }`}
+                      >
+                        <span className="font-medium">
+                          {p.label}
+                          {id === "recommended" ? " · suggested" : ""}
+                        </span>
+                        <span className="font-mono text-[10px] tabular-nums text-white/45">
+                          {p.cpus} CPU · {p.memGb} GB RAM · {p.diskGb} GB disk
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                )}
+                {error && <div className="max-w-[70%] truncate text-[12px] text-red-300/80">{error}</div>}
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                <button onClick={onSetup} className="neo-btn h-11 rounded-full px-6 text-[13px]">
+                  {link === "online" ? state?.dockerError || "Docker" : link === "unpaired" ? "Connect compute" : link === "auth" ? "Re-pair compute" : "Compute offline"}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </Panel>
+  );
+}

@@ -1,0 +1,939 @@
+"use client";
+
+import { ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Terminal } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
+import { useAutonomousStatus } from "@/lib/autonomous";
+import { fetchWorkspaceDiff, rollbackWorkspace, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
+import { getSettings } from "@/lib/settings";
+import { depthBadge, normalizeDepthLevel, scoreLabel, targetScoreFor } from "@/lib/sculptor";
+import { fmtPct, type GradientStatus } from "@/lib/gradient";
+import { timelineFilename, timelineJson, timelineMarkdown } from "@/lib/timeline";
+import { fmtDuration, timeBreakdown } from "@/lib/readout";
+import { FilesDrawer } from "./FilesDrawer";
+import { Panel } from "./ui";
+
+/** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
+function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
+  const exportedAt = Date.now();
+  const body = ext === "json" ? timelineJson(entries, { exportedAt, stats }) : timelineMarkdown(entries, { exportedAt, stats });
+  const url = URL.createObjectURL(new Blob([body], { type: ext === "json" ? "application/json" : "text/markdown" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = timelineFilename(exportedAt, ext);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const COLOR: Record<EntryKind, string> = {
+  user: "255 255 255",
+  assistant: "255 255 255",
+  thought: "255 255 255",
+  thinking: "255 255 255",
+  bash: "125 180 255",
+  file: "94 234 212",
+  computer: "167 139 250",
+  browser: "34 211 238",
+  tool: "251 191 36",
+  status: "255 255 255",
+  error: "248 113 113",
+  checkpoint: "94 234 212",
+  rollback: "251 191 36",
+};
+
+const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 8) : "");
+
+/** A clickable first-run prompt shown in the empty conversation state. */
+export type Starter = { label: string; hint: string; prompt: string; icon?: ReactNode };
+
+/* ── step grouping: consecutive low-level tool calls collapse into one readable line ── */
+
+const LOW_LEVEL_TAGS = new Set(["read", "write", "edit", "multiedit", "notebookedit", "glob", "grep", "bash", "fetch", "search"]);
+
+/** True for raw inspection/edit/shell calls that are noise on their own. Errors and checkpoints always stay visible. */
+function isLowLevel(e: Entry): boolean {
+  if (e.err || e.checkpoint || e.rollback) return false;
+  if (e.kind === "bash" || e.kind === "file") return true;
+  return e.kind === "tool" && LOW_LEVEL_TAGS.has(e.tag);
+}
+
+type Block = { kind: "entry"; entry: Entry } | { kind: "step"; key: string; entries: Entry[] };
+
+/** Collapse runs of two or more consecutive low-level calls; everything else keeps its own row. */
+function toBlocks(entries: Entry[]): Block[] {
+  const blocks: Block[] = [];
+  let run: Entry[] = [];
+  const flush = () => {
+    if (run.length >= 2) blocks.push({ kind: "step", key: `step-${run[0].id}`, entries: run });
+    else for (const entry of run) blocks.push({ kind: "entry", entry });
+    run = [];
+  };
+  for (const entry of entries) {
+    // Zero-value system rows (clean exits, no-op checkpoints) never reach the stream.
+    if (isSilentEntry(entry)) continue;
+    if (isLowLevel(entry)) run.push(entry);
+    else {
+      flush();
+      blocks.push({ kind: "entry", entry });
+    }
+  }
+  flush();
+  return blocks;
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const uniqueTexts = (list: Entry[]) => [...new Set(list.map((e) => e.text).filter(Boolean))];
+
+const TEST_CMD = /\b(test|tests|vitest|jest|pytest|playwright|spec)\b/i;
+const CHECK_CMD = /\b(tsc|typecheck|lint|build|check)\b/i;
+
+/** One-line summary of a step group, e.g. "Inspected 4 files" or "Ran tests · 2 commands". */
+function stepSummary(group: Entry[]): { title: string; detail: string; icon: ReactNode } {
+  const reads = group.filter((e) => e.tag === "read");
+  const writes = group.filter((e) => ["write", "edit", "multiedit", "notebookedit"].includes(e.tag));
+  const searches = group.filter((e) => e.tag === "grep" || e.tag === "glob");
+  const bash = group.filter((e) => e.tag === "bash");
+  const parts: string[] = [];
+
+  if (reads.length) parts.push(`Inspected ${plural(uniqueTexts(reads).length || reads.length, "file")}`);
+  if (writes.length) parts.push(`Edited ${plural(uniqueTexts(writes).length || writes.length, "file")}`);
+  if (searches.length) parts.push(`Searched ${plural(uniqueTexts(searches).length || searches.length, "pattern")}`);
+  if (bash.length) {
+    const cmds = uniqueTexts(bash);
+    const tests = cmds.some((c) => TEST_CMD.test(c));
+    const checks = cmds.some((c) => CHECK_CMD.test(c));
+    if (tests) parts.push("Ran tests");
+    else if (checks) parts.push("Ran checks");
+    else parts.push(`Ran ${plural(cmds.length || bash.length, "command")}`);
+  }
+
+  const title = parts.join(" · ") || `Ran ${plural(group.length, "step")}`;
+  const targets = uniqueTexts(group);
+  const detail = targets.slice(0, 3).join(" · ") + (targets.length > 3 ? ` · +${targets.length - 3} more` : "");
+  const icon = bash.length ? <Terminal size={12} /> : searches.length ? <Search size={12} /> : <FileText size={12} />;
+  return { title, detail, icon };
+}
+
+function DiffView({ diff }: { diff: WorkspaceDiff }) {
+  const [openFile, setOpenFile] = useState<string | null>(diff.files.length === 1 ? diff.files[0].path : null);
+  if (!diff.files.length) return <div className="px-2 py-1.5 font-mono text-[11px] text-white/35">No file changes</div>;
+  return (
+    <div className="mt-1.5 overflow-hidden rounded-lg border border-white/[0.07] bg-black/30">
+      {diff.files.map((f: DiffFile) => {
+        const open = openFile === f.path;
+        return (
+          <div key={f.path} className="border-b border-white/[0.05] last:border-b-0">
+            <button onClick={() => setOpenFile(open ? null : f.path)} className="flex w-full items-center gap-2 px-2 py-1 text-left font-mono text-[11px] text-white/70 hover:bg-white/[0.04]">
+              {open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              <span
+                className="w-3 text-center"
+                style={{ color: f.status === "A" ? "rgb(94 234 212)" : f.status === "D" ? "rgb(248 113 113)" : "rgb(251 191 36)" }}
+              >
+                {f.status}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{f.path}</span>
+              {f.isBinary ? (
+                <span className="text-white/30">binary</span>
+              ) : (
+                <span className="tabular-nums">
+                  <span className="text-emerald-300/80">+{f.insertions}</span> <span className="text-red-300/80">-{f.deletions}</span>
+                </span>
+              )}
+            </button>
+            {open && (
+              <div className="scroll max-h-72 overflow-auto border-t border-white/[0.05] bg-black/40 py-1 font-mono text-[10.5px] leading-[1.5]">
+                {f.isBinary && <div className="px-2 text-white/35">Binary file not shown</div>}
+                {f.hunks.map((h, i) => (
+                  <div key={i}>
+                    <div className="px-2 text-sky-300/60">{h.header}</div>
+                    {h.lines.map((l, j) => (
+                      <div
+                        key={j}
+                        className="whitespace-pre px-2"
+                        style={
+                          l.type === "+"
+                            ? { background: "rgb(52 211 153 / 0.10)", color: "rgb(167 243 208)" }
+                            : l.type === "-"
+                              ? { background: "rgb(248 113 113 / 0.10)", color: "rgb(254 202 202)" }
+                              : { color: "rgb(255 255 255 / 0.55)" }
+                        }
+                      >
+                        {l.type}
+                        {l.text}
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {f.truncated && <div className="px-2 pt-1 text-white/35">Diff truncated</div>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Two-step restore control: first click arms confirmation, second click restores.
+ * After a restore, the same control offers "Undo restore" back to the safety backup.
+ */
+function RestoreControl({
+  targetSha,
+  disabled,
+  label,
+  onRestored,
+}: {
+  targetSha: string;
+  disabled: boolean;
+  label: string;
+  onRestored: (rb: RollbackMeta) => void;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState<RollbackMeta | null>(null);
+
+  useEffect(() => {
+    if (!armed) return;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
+
+  const restore = async (sha: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      const rb = await rollbackWorkspace(getSettings(), sha);
+      setDone(rb);
+      onRestored(rb);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+      setArmed(false);
+    }
+  };
+
+  if (done) {
+    return (
+      <span className="flex items-center gap-2">
+        <span className="font-mono text-[10.5px] text-amber-200/70">restored to {short(done.targetSha)}</span>
+        {done.backupSha && done.backupSha !== done.targetSha && (
+          <button
+            disabled={disabled || busy}
+            onClick={() => restore(done.backupSha as string)}
+            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/60 hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+          >
+            <RotateCcw size={10} /> Undo restore
+          </button>
+        )}
+      </span>
+    );
+  }
+
+  return (
+    <span className="flex items-center gap-1.5">
+      {armed ? (
+        <>
+          <button
+            disabled={disabled || busy}
+            onClick={() => restore(targetSha)}
+            className="rounded-md bg-amber-300/15 px-1.5 py-0.5 font-mono text-[10.5px] text-amber-100 hover:bg-amber-300/25 disabled:opacity-30"
+          >
+            {busy ? "Restoring…" : `Confirm restore to ${short(targetSha)}`}
+          </button>
+          <button onClick={() => setArmed(false)} className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/40 hover:text-white">
+            Cancel
+          </button>
+        </>
+      ) : (
+        <button
+          disabled={disabled || busy}
+          onClick={() => setArmed(true)}
+          title={disabled ? "Unavailable while the agent is running" : undefined}
+          className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/60 hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+        >
+          {label}
+        </button>
+      )}
+      {error && <span className="font-mono text-[10.5px] text-red-300/80">{error}</span>}
+    </span>
+  );
+}
+
+function CheckpointRow({ cp, isRunActive, onRestored }: { cp: CheckpointMeta; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void }) {
+  const [diff, setDiff] = useState<WorkspaceDiff | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const changed = cp.filesChanged > 0;
+
+  const toggleDiff = async () => {
+    if (diff) return setDiff(null);
+    if (!cp.preSha || !cp.postSha) return;
+    setLoading(true);
+    setError("");
+    try {
+      setDiff(await fetchWorkspaceDiff(getSettings(), cp.preSha, cp.postSha));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // No-op checkpoints never render a pill; only real file changes get diff/restore.
+  if (!changed) return null;
+
+  return (
+    <div className="mt-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-white/60">
+          <span className="text-emerald-300/90">+{cp.insertions}</span>
+          <span className="text-red-300/90">-{cp.deletions}</span>
+          <span className="text-white/35">·</span>
+          <span>
+            {cp.filesChanged} {cp.filesChanged === 1 ? "file" : "files"}
+          </span>
+          {cp.postSha && <span className="text-white/25">{short(cp.postSha)}</span>}
+        </span>
+        <button onClick={toggleDiff} className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/60 hover:bg-white/[0.06] hover:text-white">
+          {loading ? "Loading…" : diff ? "Hide diff" : "View diff"}
+        </button>
+        {cp.preSha && <RestoreControl targetSha={cp.preSha} disabled={isRunActive} label="Restore" onRestored={onRestored} />}
+        {error && <span className="font-mono text-[10.5px] text-red-300/80">{error}</span>}
+      </div>
+      {diff && <DiffView diff={diff} />}
+    </div>
+  );
+}
+
+/* ── assistant replies: safe markdown prose, no badge clutter ── */
+
+const MD_BLOCK_START = /^(```|#{1,6}\s|>\s?|\s*[-*]\s+|\s*\d+[.)]\s+)/;
+
+/** Inline markdown (code spans, bold, italics, http(s) links) as React nodes; raw HTML is never injected. */
+function inlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const parts: ReactNode[] = [];
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|_[^_\n]+_|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let i = 0;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    const tok = m[0];
+    const key = `${keyPrefix}-${i++}`;
+    if (tok.startsWith("`")) {
+      parts.push(
+        <code key={key} className="rounded bg-white/[0.07] px-1 py-px font-mono text-[11.5px] text-teal-100/90">
+          {tok.slice(1, -1)}
+        </code>,
+      );
+    } else if (tok.startsWith("**")) {
+      parts.push(<strong key={key} className="font-semibold text-white">{tok.slice(2, -2)}</strong>);
+    } else if (tok.startsWith("[")) {
+      const label = tok.slice(1, tok.indexOf("]"));
+      const href = tok.slice(tok.indexOf("(") + 1, -1);
+      parts.push(
+        <a key={key} href={href} target="_blank" rel="noreferrer noopener" className="text-sky-300 underline decoration-sky-300/40 underline-offset-2">
+          {label}
+        </a>,
+      );
+    } else {
+      parts.push(<em key={key} className="text-white/75">{tok.slice(1, -1)}</em>);
+    }
+    last = m.index + tok.length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts;
+}
+
+/** Minimal, safe markdown for replies: fenced code, headings, quotes, lists and paragraphs. */
+function Markdown({ text }: { text: string }) {
+  const lines = text.split("\n");
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.trim().startsWith("```")) {
+      const lang = line.trim().slice(3).trim();
+      const buf: string[] = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith("```")) buf.push(lines[i++]);
+      i++;
+      blocks.push(
+        <div key={blocks.length} className="my-2 overflow-hidden rounded-lg border border-white/[0.07] bg-black/35">
+          {lang && <div className="border-b border-white/[0.05] px-2.5 py-1 font-mono text-[9px] uppercase tracking-[0.14em] text-white/25">{lang}</div>}
+          <pre className="scroll overflow-x-auto px-2.5 py-2 font-mono text-[11px] leading-[1.6] text-white/80">
+            <code>{buf.join("\n")}</code>
+          </pre>
+        </div>,
+      );
+    } else if (/^#{1,6}\s/.test(line)) {
+      const level = line.match(/^#+/)![0].length;
+      blocks.push(
+        <div key={blocks.length} className={`mb-0.5 mt-2.5 font-semibold text-white/95 ${level <= 2 ? "text-[13.5px]" : "text-[12.5px]"}`}>
+          {inlineMarkdown(line.replace(/^#+\s*/, ""), `h${blocks.length}`)}
+        </div>,
+      );
+      i++;
+    } else if (/^>\s?/.test(line)) {
+      const buf: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
+      blocks.push(
+        <blockquote key={blocks.length} className="my-1.5 border-l-2 border-white/[0.12] pl-2.5 text-white/55">
+          {inlineMarkdown(buf.join("\n"), `q${blocks.length}`)}
+        </blockquote>,
+      );
+    } else if (/^\s*[-*]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*[-*]\s+/, ""));
+      blocks.push(
+        <ul key={blocks.length} className="my-1.5 list-disc space-y-1 pl-5 marker:text-white/25">
+          {items.map((it, j) => (
+            <li key={j}>{inlineMarkdown(it, `ul${blocks.length}-${j}`)}</li>
+          ))}
+        </ul>,
+      );
+    } else if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*\d+[.)]\s+/, ""));
+      blocks.push(
+        <ol key={blocks.length} className="my-1.5 list-decimal space-y-1 pl-5 marker:text-white/25">
+          {items.map((it, j) => (
+            <li key={j}>{inlineMarkdown(it, `ol${blocks.length}-${j}`)}</li>
+          ))}
+        </ol>,
+      );
+    } else if (!line.trim()) {
+      i++;
+    } else {
+      const buf: string[] = [];
+      while (i < lines.length && lines[i].trim() && !MD_BLOCK_START.test(lines[i])) buf.push(lines[i++]);
+      blocks.push(
+        <p key={blocks.length} className="whitespace-pre-wrap">
+          {inlineMarkdown(buf.join("\n"), `p${blocks.length}`)}
+        </p>,
+      );
+    }
+  }
+  return <div className="space-y-1">{blocks}</div>;
+}
+
+/** Served-model caption: its own muted line, never glued to the reply's last word. */
+function TurnCaption({ turn, align = "left" }: { turn: TurnBadge; align?: "left" | "right" }) {
+  return (
+    <div
+      className={`mt-1 font-mono text-[9.5px] leading-none tracking-[0.02em] text-white/25 ${align === "right" ? "text-right" : ""}`}
+      title={`Served by ${formatTurnBadge(turn)}`}
+    >
+      {formatTurnBadge(turn)}
+    </div>
+  );
+}
+
+/** A real assistant reply: full-contrast prose with markdown, model caption kept separate. */
+function AssistantRow({ e }: { e: Entry }) {
+  return (
+    <li className="rise px-4 py-2">
+      <div className="text-[13px] leading-[1.7] text-white/90">
+        <Markdown text={e.text} />
+      </div>
+      {e.turn && <TurnCaption turn={e.turn} align="right" />}
+    </li>
+  );
+}
+
+/** Extended thinking: a quiet, collapsible aside that never reads as a reply. */
+function ThinkingRow({ e }: { e: Entry }) {
+  const [open, setOpen] = useState(false);
+  const preview = e.text.split("\n").find((l) => l.trim()) ?? "";
+  return (
+    <li className="rise px-4 py-0.5">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-start gap-1.5 rounded-lg px-1 py-1 text-left transition hover:bg-white/[0.025]"
+      >
+        <ChevronRight size={10} className={`mt-[5px] shrink-0 text-white/20 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
+        <span className="min-w-0 flex-1">
+          <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/25">Thinking</span>
+          {open ? (
+            <span className="mt-1 block whitespace-pre-wrap text-[11.5px] italic leading-[1.6] text-white/45">{e.text}</span>
+          ) : (
+            <span className="mt-0.5 block truncate text-[11.5px] italic leading-relaxed text-white/30">{preview}</span>
+          )}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function Row({ e, isRunActive, onRestored, nested = false }: { e: Entry; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void; nested?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const c = COLOR[e.kind];
+  const dim = e.kind === "thinking" || e.kind === "status";
+  const long = e.text.length > 220 || e.text.split("\n").length > 4;
+  const pad = nested ? "px-2 py-1" : "px-4 py-[7px]";
+
+  // Text replies (and legacy "thought" entries from older sessions) render as prose,
+  // never as a thought badge; extended thinking gets its own quiet disclosure.
+  if (e.kind === "assistant" || e.kind === "thought") return <AssistantRow e={e} />;
+  if (e.kind === "thinking") return <ThinkingRow e={e} />;
+  // A checkpoint that changed nothing is noise: keep the pill for real file changes only.
+  if (e.kind === "checkpoint" && !(e.checkpoint?.filesChanged)) return null;
+
+  if (e.kind === "user") {
+    return (
+      <li className="rise px-4 py-2">
+        <div className="ml-auto w-fit max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-white/[0.08] bg-white/[0.05] px-3.5 py-2 text-[12.5px] leading-relaxed text-white/90">
+          {e.text}
+        </div>
+      </li>
+    );
+  }
+
+  if (e.kind === "error") {
+    return (
+      <li className="rise px-4 py-1.5">
+        <div className="flex gap-2.5 rounded-xl border border-red-300/20 bg-red-400/[0.07] px-2.5 py-1.5">
+          <i className="dot mt-[6px]" style={{ color: "rgb(248 113 113 / 0.9)" }} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.12em] text-red-200/60">{e.tag}</span>
+              <span className="min-w-0 flex-1 break-words font-mono text-[11.5px] leading-[1.55] text-red-100/90">{e.text}</span>
+            </div>
+            {e.detail && <div className="mt-0.5 truncate font-mono text-[10.5px] text-red-300/50">↳ {e.detail}</div>}
+          </div>
+        </div>
+      </li>
+    );
+  }
+
+  return (
+    <li className={`rise flex gap-2.5 ${pad}`}>
+      <i className="dot mt-[7px]" style={{ color: `rgb(${c} / ${dim ? 0.3 : 0.95})` }} />
+      <div className="min-w-0 flex-1">
+        <div
+          onClick={() => long && setOpen((o) => !o)}
+          className={`break-words font-mono text-[11.5px] leading-[1.55] ${long ? "cursor-pointer" : ""}`}
+          style={{ color: "rgb(255 255 255 / 0.78)" }}
+        >
+          <span className="mr-2 text-[9.5px] uppercase tracking-[0.12em]" style={{ color: `rgb(${c} / ${dim ? 0.45 : 0.8})` }}>
+            {e.tag}
+          </span>
+          <span className={long && !open ? "line-clamp-4 whitespace-pre-wrap" : "whitespace-pre-wrap"}>{e.text}</span>
+        </div>
+        {e.detail && (
+          <div className="mt-0.5 truncate font-mono text-[10.5px]" style={{ color: e.err ? "rgb(248 113 113 / 0.8)" : "rgb(255 255 255 / 0.3)" }}>
+            ↳ {e.detail}
+          </div>
+        )}
+        {e.turn && <TurnCaption turn={e.turn} />}
+        {e.kind === "checkpoint" && e.checkpoint && <CheckpointRow cp={e.checkpoint} isRunActive={isRunActive} onRestored={onRestored} />}
+        {e.kind === "rollback" && e.rollback?.backupSha && (
+          <div className="mt-1">
+            <RestoreControl targetSha={e.rollback.backupSha} disabled={isRunActive} label="Undo restore" onRestored={onRestored} />
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/** Collapsible summary row for a run of low-level tool calls; full detail stays one click away. */
+function Step({ entries, isRunActive, onRestored }: { entries: Entry[]; isRunActive: boolean; onRestored: (rb: RollbackMeta) => void }) {
+  const [open, setOpen] = useState(false);
+  const { title, detail, icon } = stepSummary(entries);
+  return (
+    <li className="rise px-3 py-1">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-white/[0.035]"
+      >
+        <ChevronRight size={11} className={`shrink-0 text-white/25 transition-transform duration-150 ${open ? "rotate-90" : ""}`} />
+        <span className="shrink-0 text-white/35">{icon}</span>
+        <span className="min-w-0 flex-1 truncate text-[11.5px] text-white/60">{title}</span>
+        <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-white/20">{entries.length}</span>
+      </button>
+      {!open && detail && <div className="ml-[31px] truncate font-mono text-[10px] text-white/20">{detail}</div>}
+      {open && (
+        <ul className="ml-2 mt-0.5 border-l border-white/[0.06]">
+          {entries.map((e) => (
+            <Row key={e.id} e={e} isRunActive={isRunActive} onRestored={onRestored} nested />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/** First-run / empty-session state: a calm prompt with clickable starter tasks. */
+function EmptyState({ starters, onStarter }: { starters: Starter[]; onStarter?: (prompt: string) => void }) {
+  if (!starters.length) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <div className="h-1.5 w-1.5 rounded-full bg-white/15" />
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto px-4 py-6">
+      <div className="w-full max-w-sm">
+        <div className="text-center text-[13px] font-medium text-white/70">Start something</div>
+        <p className="mb-4 mt-1 text-center text-[11px] leading-relaxed text-white/30">Describe a task below, or pick a starter.</p>
+        <div className="grid gap-1.5">
+          {starters.map((s) => (
+            <button
+              key={s.label}
+              onClick={() => onStarter?.(s.prompt)}
+              className="group flex items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2.5 text-left transition hover:border-white/[0.14] hover:bg-white/[0.045]"
+            >
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-white/40 transition group-hover:text-teal-100/80">
+                {s.icon}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[12px] text-white/70 transition group-hover:text-white/90">{s.label}</span>
+                <span className="block truncate text-[10.5px] text-white/25">{s.hint}</span>
+              </span>
+              <ChevronRight size={12} className="shrink-0 text-white/15 transition group-hover:text-white/45" />
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Gradient scoreboard strip: metrics with deltas, golden-rule verdict, RFC, focus, graveyard. */
+function GradientStrip({ gradient }: { gradient: GradientStatus }) {
+  if (!gradient.enabled) return null;
+  if (!gradient.hasScoreboard) {
+    return <div className="mt-1 text-white/35">Scoreboard not authored yet — the loop will write one before optimizing.</div>;
+  }
+  const verdict = gradient.lastVerdict;
+  const focus = gradient.focus;
+  return (
+    <div className="mt-1 space-y-0.5">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+        <span className="uppercase tracking-[0.12em] text-white/25">Scoreboard</span>
+        {(gradient.metrics ?? []).map((m) => (
+          <span key={m.name} className="font-mono tabular-nums text-white/60" title={`${m.name}: baseline ${m.baseline ?? "–"} (${m.direction} is better)`}>
+            {m.name} {m.value ?? "–"}
+            <span className={m.deltaPct !== null && m.deltaPct !== undefined && m.deltaPct >= 0 ? "text-emerald-300/80" : "text-amber-300/80"}>
+              {" "}{m.deltaPct !== null && m.deltaPct !== undefined && m.deltaPct >= 0 ? "▲" : "▼"}{fmtPct(m.deltaPct)}
+            </span>
+          </span>
+        ))}
+        <span className="font-mono tabular-nums text-teal-100/80" title="Weighted composite vs baseline">
+          composite {fmtPct(gradient.compositePct)}
+        </span>
+        {gradient.plateau && <span className="text-amber-300/80">plateau</span>}
+      </div>
+      {verdict && (
+        <div className={verdict.keep ? "text-emerald-300/70" : "text-amber-300/70"} title={verdict.reason}>
+          cycle {verdict.cycle} {verdict.keep ? "kept" : "rolled back"} · golden rule {fmtPct(verdict.compositePct)}
+        </div>
+      )}
+      {gradient.currentRfc && (
+        <div className="truncate text-white/40" title={gradient.currentRfc.hypothesis}>
+          RFC → {gradient.currentRfc.targetMetric}: {gradient.currentRfc.hypothesis}
+        </div>
+      )}
+      {gradient.auction?.winner && (
+        <div className="truncate text-white/35" title={gradient.auction.winner.hypothesis}>
+          Auction winner ({gradient.auction.winner.lens}, priority {gradient.auction.winner.priority}) · {gradient.auction.ignored.length} deliberately ignored
+          {gradient.auction.disqualified ? " · pre-mortem disqualified the first pick" : ""}
+        </div>
+      )}
+      {focus?.needsInput && focus.question && (
+        <div className="text-amber-200/90">Focus Supervisor needs input: {focus.question} — answer in the objective/state, then resume 24/7.</div>
+      )}
+      {focus && !focus.needsInput && focus.lastVerdict && (
+        <div className="text-white/35" title={focus.reason}>Focus: {focus.lastVerdict}{focus.reason ? ` — ${focus.reason}` : ""}</div>
+      )}
+      {gradient.latent && (
+        <div className="truncate text-white/35" title={gradient.latent.successFeel}>Latent goal: {gradient.latent.latent}</div>
+      )}
+      {!!gradient.graveyardCount && (
+        <div className="truncate text-white/35" title={gradient.latestGraveyard ?? undefined}>
+          Graveyard: {gradient.graveyardCount} failed bet{gradient.graveyardCount === 1 ? "" : "s"}
+          {gradient.latestGraveyard ? ` · latest: ${gradient.latestGraveyard}` : ""}
+        </div>
+      )}
+      {gradient.lastBets && (
+        <div className="text-white/35">
+          Bets cycle {gradient.lastBets.cycle}: {gradient.lastBets.bets.map((b) => `${b.label} ${fmtPct(b.compositePct)}`).join(" · ")}
+          {gradient.lastBets.winner ? ` → kept ${gradient.lastBets.winner}` : " → all rolled back"}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Compact sculpting progress strip: depth badge, live score, keeps/reverts, #1 flaw, rubric + dead ends. */
+function SculptingProgress() {
+  const { status } = useAutonomousStatus();
+  const [open, setOpen] = useState(false);
+  const sculpt = status?.sculpt;
+  const gradient = status?.gradient;
+  if (!sculpt) {
+    if (!gradient?.enabled) return null;
+    return (
+      <div className="flex-none border-b border-white/[0.05] px-4 py-2 text-[11px]">
+        <GradientStrip gradient={gradient} />
+      </div>
+    );
+  }
+  const target = normalizeDepthLevel(sculpt.targetDepth);
+  const targetScore = Number(sculpt.targetScore) || targetScoreFor(target);
+  const rubric = sculpt.rubric;
+  return (
+    <div className="flex-none border-b border-white/[0.05] px-4 py-2 text-[11px]">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="rounded-full border border-teal-300/20 bg-teal-300/[0.06] px-2 py-0.5 text-[10.5px] text-teal-100/90">{depthBadge(sculpt)}</span>
+        <span className="font-mono tabular-nums text-white/70" title="Critic score / target">
+          {scoreLabel(sculpt.score, targetScore)}
+        </span>
+        <span className="text-emerald-300/70" title="Cycles kept by the checkpoint gate">
+          {sculpt.kept ?? 0} kept
+        </span>
+        <span className="text-amber-300/70" title="Cycles auto-rolled back">
+          {sculpt.reverted ?? 0} reverted
+        </span>
+        {sculpt.phase && <span className="uppercase tracking-[0.12em] text-white/25">{sculpt.phase}</span>}
+        {sculpt.flaw && (
+          <span className="min-w-0 flex-1 truncate text-white/40" title={sculpt.flaw}>
+            #1 {sculpt.flaw}
+          </span>
+        )}
+        <button onClick={() => setOpen((o) => !o)} className="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-white/50 hover:bg-white/[0.06] hover:text-white">
+          {open ? "Hide" : "Details"}
+        </button>
+      </div>
+      {gradient && <GradientStrip gradient={gradient} />}
+      {open && (
+        <div className="scroll mt-2 max-h-48 overflow-y-auto rounded-lg border border-white/[0.06] bg-black/25 p-2 font-mono text-[10.5px] leading-[1.5] text-white/60">
+          {rubric ? (
+            <>
+              <div className="mb-1 uppercase tracking-[0.12em] text-white/30">Rubric · {rubric.criteria?.length ?? 0} criteria</div>
+              <ul className="space-y-1">
+                {(rubric.criteria ?? []).map((c) => (
+                  <li key={c.id}>
+                    <span className="text-white/80">{c.label}</span> <span className="text-white/30">{Math.round(c.weight * 100)}%</span>
+                    <div className="text-white/35">✓ {c.pass} · verify: {c.verify}</div>
+                  </li>
+                ))}
+              </ul>
+              <div className="mb-1 mt-2 uppercase tracking-[0.12em] text-white/30">Level gates</div>
+              {(["1", "2", "3", "4"] as const).map((l) => (
+                <div key={l} className={Number(l) === target ? "text-teal-200/80" : ""}>
+                  L{l}: {rubric.levels?.[l]?.pass ?? "–"} · {rubric.levels?.[l]?.verify ?? "–"}
+                </div>
+              ))}
+            </>
+          ) : (
+            <div className="text-white/30">Rubric initializing…</div>
+          )}
+          <div className="mb-1 mt-2 uppercase tracking-[0.12em] text-white/30">Dead ends</div>
+          {sculpt.deadEnds?.length ? (
+            <ul className="space-y-0.5 text-amber-200/60">
+              {sculpt.deadEnds.map((d, i) => (
+                <li key={i}>· {d}</li>
+              ))}
+            </ul>
+          ) : (
+            <div className="text-white/30">None yet.</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Session time detail: a hairline tabular-nums pill (pulse only while a run
+ * is active) expanding to session elapsed / current turn / last run start.
+ * All values come from agent stats + entry timestamps — nothing invented.
+ */
+function TimeDetail({ entries, running, stats, now }: { entries: Entry[]; running: boolean; stats: Stats; now: number }) {
+  const [open, setOpen] = useState(false);
+  const b = timeBreakdown({
+    elapsedMs: stats.elapsedMs,
+    runStartedAt: stats.runStartedAt,
+    running,
+    entries,
+    now,
+  });
+  const clock = (at: number | null) => (at === null ? "—" : new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+  const rows: [string, string][] = [
+    ["Session", fmtDuration(b.sessionMs)],
+    ["Turn", b.turnMs === null ? "—" : fmtDuration(b.turnMs)],
+    [running ? "Run started" : "Last run", clock(b.lastRunAt)],
+    ["Turns", String(stats.turns)],
+  ];
+  return (
+    <span className="relative">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-label={running ? "Agent running — time detail" : "Session time detail"}
+        title="Time detail"
+        className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2 py-[3px] font-mono text-[11px] tabular-nums text-white/60 transition hover:border-white/[0.14] hover:text-white/85"
+      >
+        <i className={`dot ${running ? "dot-live" : ""}`} style={{ color: running ? "rgb(94 234 212)" : "rgb(255 255 255 / 0.25)" }} />
+        <span className="text-white/85">{fmtDuration(b.sessionMs)}</span>
+        {running && b.turnMs !== null && <span className="text-white/35">· turn {fmtDuration(b.turnMs)}</span>}
+        <ChevronDown size={10} className={`text-white/30 transition-transform ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && (
+        <span className="absolute bottom-full left-0 z-20 mb-2 block w-44 rounded-xl border border-white/[0.08] bg-[#0a0d13]/95 p-2.5 shadow-xl backdrop-blur">
+          {rows.map(([label, value]) => (
+            <span key={label} className="flex items-baseline justify-between gap-3 py-[3px] font-mono text-[10.5px] tabular-nums">
+              <span className="uppercase tracking-[0.12em] text-white/30">{label}</span>
+              <span className="text-white/80">{value}</span>
+            </span>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+export function ActivityLog({
+  entries,
+  running,
+  stats,
+  showCost,
+  onReset,
+  onRestored,
+  onCollapse,
+  onSessions,
+  starters = [],
+  onStarter,
+}: {
+  entries: Entry[];
+  running: boolean;
+  stats: Stats;
+  showCost: boolean;
+  onReset: () => void;
+  onRestored?: (rb: RollbackMeta) => void;
+  /** Hides the whole left column; omitted on small screens where it cannot collapse. */
+  onCollapse?: () => void;
+  /** Opens the session history drawer. */
+  onSessions?: () => void;
+  /** First-run starter prompts shown while the conversation is empty. */
+  starters?: Starter[];
+  onStarter?: (prompt: string) => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const [now, setNow] = useState<number | null>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const restored = onRestored ?? (() => undefined);
+
+  useEffect(() => {
+    if (!stats.runStartedAt) return;
+    const first = setTimeout(() => setNow(Date.now()), 0);
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, [stats.runStartedAt]);
+
+  useEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [entries]);
+
+  const tok = stats.tokens >= 1000 ? `${(stats.tokens / 1000).toFixed(1)}k` : String(stats.tokens);
+  const has = entries.length > 0;
+
+  return (
+    <Panel
+      title="Agent"
+      className="min-h-0 flex-1"
+      action={
+        <span className="flex items-center gap-1">
+          {onSessions && (
+            <button
+              onClick={onSessions}
+              className="neo-btn flex h-6 items-center gap-1 rounded-lg px-1.5 font-mono text-[10px]"
+              aria-label="Session history"
+              title="Session history: switch, rename, pin, archive, branch"
+            >
+              <History size={11} />
+            </button>
+          )}
+          <button onClick={() => setFilesOpen(true)} className="neo-btn flex h-6 items-center gap-1 rounded-lg px-1.5 font-mono text-[10px] uppercase" aria-label="Open workspace files" title="Workspace deliverables">
+            <FolderOpen size={10} />
+            Files
+          </button>
+          {onCollapse && (
+            <button
+              onClick={onCollapse}
+              className="neo-btn h-6 w-6 rounded-lg"
+              aria-label="Collapse conversation log"
+              title="Collapse conversation log"
+            >
+              <PanelLeftClose size={13} />
+            </button>
+          )}
+          {(["md", "json"] as const).map((ext) => (
+            <button
+              key={ext}
+              onClick={() => exportTimeline(entries, stats, ext)}
+              disabled={!has}
+              className="neo-btn flex h-6 items-center gap-1 rounded-lg px-1.5 font-mono text-[10px] uppercase disabled:opacity-30"
+              aria-label={`Export session timeline as ${ext === "md" ? "Markdown" : "JSON"}`}
+              title={`Export session timeline (${ext === "md" ? "Markdown" : "JSON"})`}
+            >
+              <Download size={10} />
+              {ext}
+            </button>
+          ))}
+          <button onClick={onReset} disabled={!has && !running} className="neo-btn h-6 w-6 rounded-lg disabled:opacity-30" aria-label="New session" title="New session (Alt+N)">
+            <Plus size={13} />
+          </button>
+        </span>
+      }
+    >
+      <SculptingProgress />
+      <div
+        ref={box}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+        className="scroll min-h-0 flex-1 overflow-y-auto pb-2"
+      >
+        {has ? (
+          <ul>
+            {toBlocks(entries).map((b) =>
+              b.kind === "step" ? (
+                <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} />
+              ) : (
+                <Row key={b.entry.id} e={b.entry} isRunActive={running} onRestored={restored} />
+              ),
+            )}
+          </ul>
+        ) : (
+          <EmptyState starters={starters} onStarter={onStarter} />
+        )}
+      </div>
+      {filesOpen && <FilesDrawer onClose={() => setFilesOpen(false)} />}
+      {(has || running) && (
+        <footer className="flex h-10 flex-none items-center gap-3 border-t border-white/[0.05] px-4 font-mono text-[11px] tabular-nums text-white/40">
+          <TimeDetail entries={entries} running={running} stats={stats} now={now ?? stats.runStartedAt ?? 0} />
+          <span className="h-3 w-px bg-white/[0.07]" aria-hidden />
+          <span>{stats.tools} calls</span>
+          <span>{tok} tok</span>
+          {showCost && stats.cost > 0 && <span>${stats.cost.toFixed(2)}</span>}
+          <span className="ml-auto text-white/25">{running ? "running" : "idle"}</span>
+        </footer>
+      )}
+    </Panel>
+  );
+}
