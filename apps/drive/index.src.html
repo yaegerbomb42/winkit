@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>DRIVE — Procedural Mountain Skyway Racer</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;overflow:hidden;background:#06080d;font-family:'Segoe UI',system-ui,sans-serif;color:#e8ecf1}
+  #app{position:fixed;inset:0}
+  canvas{display:block}
+  .hud{position:fixed;pointer-events:none;z-index:10}
+  #speedo{right:22px;bottom:18px;text-align:right}
+  #speedo .spd{font-size:56px;font-weight:800;line-height:1;text-shadow:0 2px 12px rgba(0,0,0,.7)}
+  #speedo .unit{font-size:14px;opacity:.8;letter-spacing:2px}
+  #speedo .gear{font-size:20px;font-weight:700;color:#ffb02e}
+  #badge{left:22px;top:18px;background:rgba(8,12,20,.55);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:8px 14px;backdrop-filter:blur(6px)}
+  #badge .surf{font-size:18px;font-weight:800;letter-spacing:3px}
+  #badge .sub{font-size:12px;opacity:.85;letter-spacing:1px}
+  #minimap{left:22px;bottom:18px;width:168px;height:168px;border-radius:50%;border:2px solid rgba(255,255,255,.25);background:rgba(6,10,18,.6);backdrop-filter:blur(4px)}
+  #msg{left:50%;top:16%;transform:translateX(-50%);font-size:15px;letter-spacing:2px;background:rgba(8,12,20,.6);padding:8px 18px;border-radius:8px;opacity:0;transition:opacity .3s}
+  #title{position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,rgba(4,6,12,.18),rgba(4,6,12,.8));pointer-events:auto}
+  #title h1{font-size:min(96px,16vw);font-weight:900;letter-spacing:.18em;margin:0;text-shadow:0 6px 40px rgba(0,0,0,.8)}
+  #title h1 span{color:#ffb02e}
+  #title p{opacity:.85;letter-spacing:1px;margin:6px 0 18px;text-align:center}
+  #title .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+  #title input{background:rgba(10,14,24,.8);border:1px solid rgba(255,255,255,.25);color:#fff;border-radius:8px;padding:10px 14px;font-size:15px;width:220px;text-align:center}
+  #title button{background:#ffb02e;color:#111;border:none;border-radius:8px;padding:11px 28px;font-size:16px;font-weight:800;letter-spacing:1px;cursor:pointer}
+  #title button:hover{background:#ffc95e}
+  #title .controls{margin-top:22px;font-size:13px;line-height:1.9;opacity:.85;text-align:center;background:rgba(8,12,20,.5);padding:12px 22px;border-radius:10px;max-width:min(760px,92vw)}
+  #title .controls b{color:#ffb02e}
+  #loading{position:fixed;left:50%;bottom:12%;transform:translateX(-50%);font-size:12px;letter-spacing:3px;opacity:.7;z-index:21}
+  #touch{position:fixed;inset:auto 0 0 0;z-index:15;display:none;justify-content:space-between;padding:0 14px 90px;pointer-events:none}
+  #touch .grp{display:flex;gap:10px;pointer-events:auto}
+  #touch button{width:64px;height:64px;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(10,14,24,.55);color:#fff;font-size:22px}
+  @media (pointer:coarse){#touch{display:flex}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="badge" class="hud"><div class="surf" id="surf">HIGHWAY</div><div class="sub" id="sub">ALT 0m · CHASE CAM</div></div>
+<div id="speedo" class="hud"><div class="spd"><span id="spd">0</span><span class="unit"> KM/H</span></div><div class="gear" id="gear">D1</div></div>
+<canvas id="minimap" class="hud" width="336" height="336"></canvas>
+<div id="msg" class="hud"></div>
+<div id="touch"><div class="grp"><button id="tL">◀</button><button id="tR">▶</button></div><div class="grp"><button id="tB">▼</button><button id="tG">▲</button></div></div>
+<div id="title">
+  <h1>DR<span>IV</span>E</h1>
+  <p>Infinite procedural mountains · skyways · tunnels · off-road</p>
+  <div class="row">
+    <input id="seed" value="alpine-7" maxlength="32" />
+    <button id="start">START DRIVING</button>
+    <button id="newseed" style="background:#2a3348;color:#fff">🎲 NEW WORLD</button>
+  </div>
+  <div class="controls">
+    <b>W A S D / Arrows</b> drive · <b>Space</b> handbrake/drift · <b>Shift</b> boost · <b>C</b> camera (chase/cockpit/hood/orbit) · <b>R</b> recover to road<br/>
+    <b>T</b> time of day · <b>N</b> new seed · <b>M</b> mute · <b>Mouse drag</b> look · <b>Gamepad</b> supported · <b>Esc</b> menu
+  </div>
+  <div id="loading">GENERATING WORLD…</div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
