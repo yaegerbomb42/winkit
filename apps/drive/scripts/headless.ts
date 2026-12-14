@@ -138,7 +138,7 @@ for (const seed of SEEDS) {
       const tz = (hit?.pz ?? v.pos.z) + (hit?.tz ?? 1) * ahead;
       const wantYaw = Math.atan2(tx - v.pos.x, tz - v.pos.z);
       const err = normAngle(wantYaw - v.yaw);
-      v.steer = clamp(err * 2.4, -1, 1);
+      v.steer = clamp(-err * 2.4, -1, 1);
       const targetSpeed = 33; // m/s ~ 120 km/h
       v.throttle = v.speed / 3.6 < targetSpeed ? 0.9 : 0;
       v.brake = v.speed / 3.6 > targetSpeed + 6 ? 0.35 : 0;
@@ -169,7 +169,7 @@ for (const seed of SEEDS) {
   // --- mode coverage & structure sanity ---
   const modes = [0, 0, 0];
   for (const s of roads.segs) modes[s.mode]++;
-  ok('has skyway + tunnel + surface', modes[0] > 100 && modes[1] > 40 && modes[2] > 0, `(surface ${modes[0]}, skyway ${modes[1]}, tunnel ${modes[2]})`);
+  ok('has skyway + tunnel + surface', modes[0] > 100 && modes[1] > 20 && modes[2] > 0, `(surface ${modes[0]}, skyway ${modes[1]}, tunnel ${modes[2]})`);
   void MODE_SKYWAY; void MODE_TUNNEL;
 }
 

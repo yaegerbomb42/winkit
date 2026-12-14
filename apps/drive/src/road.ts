@@ -21,8 +21,12 @@ export class RoadNetwork {
   private cell = 24;
   world: World;
   mainHalfW = 7.5; branchHalfW = 5.5;
+  private genMainMin = -3200;
+  private genMainMax = 3200;
+  private genBranchMin = -3200;
+  private genBranchMax = 3200;
 
-  constructor(world: World) { this.world = world; this.build(); }
+  constructor(world: World) { this.world = world; this.rebuild(); }
 
   // Sweeping splines: low-frequency lateral wander only, so curvature stays
   // above the minimum highway radius (no self-overlap, no hairpin kinks).
@@ -36,114 +40,140 @@ export class RoadNetwork {
     const z = 160 * fbm(t * 0.0009 + o + 31, 5.2 + oz, 3) + 26 * fbm(t * 0.0023 + o + 3, 2.9 + oz, 2);
     return { x: t, z };
   }
-  private build() {
-    this.segs = []; this.grid.clear();
-    const range = 2600; // generate ±2600m around origin; extended on demand
-    this.buildRange(-range, range);
+
+  private rebuild() {
+    this.segs = [];
+    this.grid.clear();
+    this.buildRoad(0, this.genMainMin, this.genMainMax);
+    this.buildRoad(1, this.genBranchMin, this.genBranchMax);
   }
 
+  // Back-compat: rebuild whole network over a z-centered range (used by old callers).
   buildRange(sMin: number, sMax: number) {
-    this.segs = []; this.grid.clear();
-    for (let road = 0; road < 2; road++) {
-      const halfW = road === 0 ? this.mainHalfW : this.branchHalfW;
-      const center = road === 0 ? this.centerMain.bind(this) : this.centerBranch.bind(this);
-      // raw terrain samples along the spline
-      const pts: { x: number; z: number; y: number; s: number }[] = [];
-      for (let s = sMin; s <= sMax; s += STEP) {
-        const c = center(s);
-        const terr = this.world.rawHeight(c.x, c.z);
-        pts.push({ x: c.x, z: c.z, y: terr, s });
+    this.genMainMin = Math.min(this.genMainMin, sMin);
+    this.genMainMax = Math.max(this.genMainMax, sMax);
+    this.genBranchMin = Math.min(this.genBranchMin, sMin);
+    this.genBranchMax = Math.max(this.genBranchMax, sMax);
+    this.rebuild();
+  }
+
+  private buildRoad(road: number, sMin: number, sMax: number) {
+    const halfW = road === 0 ? this.mainHalfW : this.branchHalfW;
+    const center = road === 0 ? this.centerMain.bind(this) : this.centerBranch.bind(this);
+    const MARGIN = 160; // samples of margin so blur/grade-cap are deterministic
+    const fullMin = Math.min(sMin, 0) - MARGIN * STEP;
+    const fullMax = Math.max(sMax, 0) + MARGIN * STEP;
+    const pts: { x: number; z: number; y: number; s: number }[] = [];
+    for (let s = fullMin; s <= fullMax; s += STEP) {
+      const c = center(s);
+      pts.push({ x: c.x, z: c.z, y: this.world.rawHeight(c.x, c.z), s });
+    }
+    const n = pts.length;
+    if (n < 2) return;
+    const terrArr = pts.map(p => p.y);
+    const at = (arr: number[], j: number) => arr[Math.max(0, Math.min(arr.length - 1, j))];
+    const blur = (src: number[], radius: number) => {
+      const outArr = new Array<number>(src.length);
+      for (let i = 0; i < src.length; i++) {
+        let sum = 0;
+        for (let k = -radius; k <= radius; k++) sum += at(src, i + k);
+        outArr[i] = sum / (radius * 2 + 1);
       }
-      const n = pts.length;
-      const terrArr = pts.map(p => p.y);
-      // terrain "trend": wide blur removes ridges/valleys so the road can
-      // either bore through the hill (tunnel) or fly over the valley (skyway)
-      const blur = (src: number[], radius: number) => {
-        const out = new Array<number>(src.length);
-        const at = (j: number) => src[Math.max(0, Math.min(src.length - 1, j))];
-        for (let i = 0; i < src.length; i++) {
-          let sum = 0;
-          for (let k = -radius; k <= radius; k++) sum += at(i + k);
-          out[i] = sum / (radius * 2 + 1);
-        }
-        return out;
-      };
-      // The highway grade line is a long-window smoothed terrain profile:
-      // it bridges valleys (skyway viaducts) and bores through ridges (tunnels).
-      // A dedicated slow "arc" wave turns deep valleys into soaring structures.
-      const trend = blur(blur(blur(terrArr, 60), 45), 30);
-      const elev = new Array<number>(n);
-      for (let i = 0; i < n; i++) {
-        const y0 = trend[i];
-        const gap = y0 - terrArr[i];   // road above ground -> viaduct
-        const tol = 14 + 12 * Math.sin(pts[i].s * 0.0028 + road * 2.1);
-        const lift = gap > tol ? Math.min(112, (gap - tol) * 2.2) : 0;
-        elev[i] = y0 + lift;
+      return outArr;
+    };
+
+    // terrain "trend": wide blur removes ridges/valleys so the road can
+    // either bore through the hill (tunnel) or fly over the valley (skyway)
+    const trend = blur(blur(blur(terrArr, 60), 45), 30);
+    const elev = new Array<number>(n);
+    for (let i = 0; i < n; i++) {
+      const y0 = trend[i];
+      const gap = y0 - terrArr[i];   // road above ground -> viaduct
+      const tol = 14 + 12 * Math.sin(pts[i].s * 0.0028 + road * 2.1);
+      const lift = gap > tol ? Math.min(112, (gap - tol) * 2.2) : 0;
+      elev[i] = y0 + lift;
+    }
+
+    // cap grade at ~14% (keeps every structure physically drivable)
+    // Anchor at s=0 so the result is deterministic regardless of generated window.
+    const idx0 = clamp(Math.round((0 - fullMin) / STEP), 0, n - 1);
+    for (let i = idx0 + 1; i < n; i++) {
+      const maxD = STEP * 0.14;
+      const d = elev[i] - elev[i - 1];
+      if (d > maxD) elev[i] = elev[i - 1] + maxD;
+      else if (d < -maxD) elev[i] = elev[i - 1] - maxD;
+    }
+    for (let i = idx0 - 1; i >= 0; i--) {
+      const maxD = STEP * 0.14;
+      const d = elev[i] - elev[i + 1];
+      if (d > maxD) elev[i] = elev[i + 1] + maxD;
+      else if (d < -maxD) elev[i] = elev[i + 1] - maxD;
+    }
+
+    const sm = blur(elev, 2);
+    const sm2 = blur(sm, 1);
+
+    // ---- modes from final elevation vs terrain ----
+    const modes: number[] = new Array(n).fill(MODE_SURFACE);
+    for (let i = 0; i < n; i++) {
+      const dH = sm2[i] - terrArr[i];
+      modes[i] = dH > 7 ? MODE_SKYWAY : (-dH > 9 ? MODE_TUNNEL : MODE_SURFACE);
+    }
+    // drop 1-2 sample stubs so structures are never tiny or abrupt
+    const clean = (arr: number[], minLen: number) => {
+      for (let i = 0; i < arr.length;) {
+        let j = i; while (j < arr.length && arr[j] === arr[i]) j++;
+        if (arr[i] !== MODE_SURFACE && j - i < minLen) for (let k = i; k < j; k++) arr[k] = MODE_SURFACE;
+        i = j;
       }
-      // cap grade at ~14% (keeps every structure physically drivable)
-      for (let i = 1; i < n; i++) {
-        const maxD = STEP * 0.14;
-        const d = elev[i] - elev[i - 1];
-        if (d > maxD) elev[i] = elev[i - 1] + maxD;
-        else if (d < -maxD) elev[i] = elev[i - 1] - maxD;
-      }
-      const sm = blur(elev, 2);
-      const sm2 = blur(sm, 1);
-      // ---- modes from final elevation vs terrain ----
-      const modes: number[] = new Array(n);
-      for (let i = 0; i < n; i++) {
-        const dH = sm2[i] - terrArr[i];
-        modes[i] = dH > 7 ? MODE_SKYWAY : (-dH > 9 ? MODE_TUNNEL : MODE_SURFACE);
-      }
-      // drop 1-2 sample stubs so structures are never tiny or abrupt
-      const clean = (arr: number[], minLen: number) => {
-        for (let i = 0; i < arr.length;) {
-          let j = i; while (j < arr.length && arr[j] === arr[i]) j++;
-          if (arr[i] !== MODE_SURFACE && j - i < minLen) for (let k = i; k < j; k++) arr[k] = MODE_SURFACE;
-          i = j;
-        }
-      };
-      clean(modes, 4);
-      // extend bores by a portal collar so the rock shell overlaps the road
-      // ends cleanly (never an open-walled hole in the mountain)
-      const ext = modes.slice();
-      for (let i = 0; i < n; i++) if (modes[i] === MODE_TUNNEL) {
-        for (let k = -2; k <= 2; k++) { const j = i + k; if (j >= 0 && j < n && modes[j] !== MODE_SKYWAY) ext[j] = MODE_TUNNEL; }
-      }
-      for (let i = 0; i < n; i++) modes[i] = ext[i];
-      for (let i = 0; i < n; i++) {
-        const p = pts[i];
-        const q = pts[Math.min(n - 1, i + 1)];
-        const r = pts[Math.max(0, i - 1)];
-        let tx = q.x - r.x, tz = q.z - r.z;
-        const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
-        const nx = -tz, nz = tx;
-        // banking from curvature
-        const q2 = pts[Math.min(n - 1, i + 2)];
-        const r2 = pts[Math.max(0, i - 2)];
-        let tx2 = q2.x - r2.x, tz2 = q2.z - r2.z;
-        const tl2 = Math.hypot(tx2, tz2) || 1; tx2 /= tl2; tz2 /= tl2;
-        const cross = tx * tz2 - tz * tx2;
-        const bank = clamp(cross * 14, -0.22, 0.22);
-        const mode = modes[i];
-        const seg: Seg = { x: p.x, z: p.z, y: sm2[i], tx, tz, nx, nz, bank, mode, road, s: p.s, halfW };
-        const idx = this.segs.length;
-        this.segs.push(seg);
-        const key = `${Math.floor(p.x / this.cell)},${Math.floor(p.z / this.cell)}`;
-        let arr = this.grid.get(key);
-        if (!arr) { arr = []; this.grid.set(key, arr); }
-        arr.push(idx);
-      }
+    };
+    clean(modes, 4);
+    // extend bores by a portal collar so the rock shell overlaps the road
+    // ends cleanly (never an open-walled hole in the mountain)
+    const ext = modes.slice();
+    for (let i = 0; i < n; i++) if (modes[i] === MODE_TUNNEL) {
+      for (let k = -2; k <= 2; k++) { const j = i + k; if (j >= 0 && j < n && modes[j] !== MODE_SKYWAY) ext[j] = MODE_TUNNEL; }
+    }
+    for (let i = 0; i < n; i++) modes[i] = ext[i];
+
+    // emit only the requested range
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      if (p.s < sMin - STEP * 0.5 || p.s > sMax + STEP * 0.5) continue;
+      const q = pts[Math.min(n - 1, i + 1)];
+      const r = pts[Math.max(0, i - 1)];
+      let tx = q.x - r.x, tz = q.z - r.z;
+      const tl = Math.hypot(tx, tz) || 1; tx /= tl; tz /= tl;
+      const nx = -tz, nz = tx;
+      // banking from curvature
+      const q2 = pts[Math.min(n - 1, i + 2)];
+      const r2 = pts[Math.max(0, i - 2)];
+      let tx2 = q2.x - r2.x, tz2 = q2.z - r2.z;
+      const tl2 = Math.hypot(tx2, tz2) || 1; tx2 /= tl2; tz2 /= tl2;
+      const cross = tx * tz2 - tz * tx2;
+      const bank = clamp(cross * 14, -0.22, 0.22);
+      const seg: Seg = { x: p.x, z: p.z, y: sm2[i], tx, tz, nx, nz, bank, mode: modes[i], road, s: p.s, halfW };
+      const idx = this.segs.length;
+      this.segs.push(seg);
+      const key = `${Math.floor(p.x / this.cell)},${Math.floor(p.z / this.cell)}`;
+      let arr = this.grid.get(key);
+      if (!arr) { arr = []; this.grid.set(key, arr); }
+      arr.push(idx);
     }
   }
 
-  ensureRange(cx: number, cz: number) {
-    // extend generation if player is near the edge of generated range
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const s of this.segs) { if (s.x < minX) minX = s.x; if (s.x > maxX) maxX = s.x; if (s.z < minZ) minZ = s.z; if (s.z > maxZ) maxZ = s.z; }
-    if (cx > maxX - 400 || cx < minX + 400 || cz > maxZ - 400 || cz < minZ + 400) {
-      this.buildRange(Math.floor((cz - 2600) / STEP) * STEP, Math.ceil((cz + 2600) / STEP) * STEP);
-    }
+  ensureRange(cx: number, cz: number): boolean {
+    let changed = false;
+    const margin = 1200;
+    const step = 800;
+    // Main road is parameterized by Z (s ~ z). Extend along player's Z.
+    if (cz > this.genMainMax - margin) { this.genMainMax = Math.ceil((cz + margin + 600) / step) * step; changed = true; }
+    if (cz < this.genMainMin + margin) { this.genMainMin = Math.floor((cz - margin - 600) / step) * step; changed = true; }
+    // Branch road is parameterized by X (s ~ x). Extend along player's X.
+    if (cx > this.genBranchMax - margin) { this.genBranchMax = Math.ceil((cx + margin + 600) / step) * step; changed = true; }
+    if (cx < this.genBranchMin + margin) { this.genBranchMin = Math.floor((cx - margin - 600) / step) * step; changed = true; }
+    if (changed) this.rebuild();
+    return changed;
   }
 
   query(x: number, z: number, maxDist = 14): RoadHit | null {
@@ -290,13 +320,15 @@ export class RoadNetwork {
 
   buildMeshes(playerX: number, playerZ: number): THREE.Group {
     const group = new THREE.Group();
-    const near: Seg[] = [];
+    const byRoad = new Map<number, Seg[]>();
     for (const s of this.segs) {
       const dx = s.x - playerX, dz = s.z - playerZ;
-      if (dx * dx + dz * dz < 720 * 720) near.push(s);
+      if (dx * dx + dz * dz < 900 * 900) {
+        let arr = byRoad.get(s.road);
+        if (!arr) { arr = []; byRoad.set(s.road, arr); }
+        arr.push(s);
+      }
     }
-    near.sort((a, b) => a.s - b.s);
-    if (near.length < 2) return group;
 
     const deckMat = new THREE.MeshStandardMaterial({ map: this.getDeckTex(), roughness: 0.92, metalness: 0.02 });
     const underMat = new THREE.MeshStandardMaterial({ color: 0x4a4f55, roughness: 0.85 });
@@ -305,7 +337,7 @@ export class RoadNetwork {
     const tunnelMat = new THREE.MeshStandardMaterial({ color: 0x8d9299, roughness: 0.95, side: THREE.DoubleSide });
     const lightMat = new THREE.MeshStandardMaterial({ color: 0x221a10, emissive: 0xffd9a0, emissiveIntensity: 3.0, side: THREE.DoubleSide });
 
-    // Deck ribbon
+    // Shared buffers per visual type (all roads combined)
     const deckPos: number[] = [], deckUV: number[] = [], deckIdx: number[] = [];
     const underPos: number[] = [], underIdx: number[] = [];
     const railPos: number[] = [], railIdx: number[] = [];
@@ -314,76 +346,81 @@ export class RoadNetwork {
     let vi = 0, ui = 0, ri = 0, ti = 0;
     const pierMats: THREE.Matrix4[] = [];
 
-    for (let i = 0; i < near.length; i++) {
-      const s = near[i];
-      const prevSeg = i > 0 ? near[i - 1] : null;
-      const link = !!prevSeg && prevSeg.road === s.road && Math.abs(prevSeg.s - s.s) < STEP * 1.6;
-      // each ribbon buffer only has vertices for its own mode, so a ribbon
-      // may only stitch when the previous segment fed the same buffer
-      const same = (m: number) => link && !!prevSeg && prevSeg.mode === m;
-      const linkUnder = same(MODE_SKYWAY), linkTube = same(MODE_TUNNEL), linkRail = same(MODE_SKYWAY);
-      const bankTilt = Math.tan(s.bank);
-      const up = new THREE.Vector3(s.nx * bankTilt, 1, s.nz * bankTilt).normalize();
-      const lat = new THREE.Vector3(s.nx, 0, s.nz);
-      const c = new THREE.Vector3(s.x, s.y, s.z);
-      const hw = s.halfW;
-      const L = c.clone().addScaledVector(lat, -hw).addScaledVector(up, 0);
-      const R = c.clone().addScaledVector(lat, hw).addScaledVector(up, 0);
-      deckPos.push(L.x, L.y, L.z, R.x, R.y, R.z);
-      deckUV.push(0, s.s / 14, 1, s.s / 14);
-      if (link) { deckIdx.push(vi - 2, vi - 1, vi, vi - 1, vi + 1, vi); }
-      vi += 2;
-      // underside for skyway
-      if (s.mode === MODE_SKYWAY) {
-        const L2 = L.clone(); L2.y -= 0.7; const R2 = R.clone(); R2.y -= 0.7;
-        underPos.push(L2.x, L2.y, L2.z, R2.x, R2.y, R2.z);
-        if (linkUnder) { underIdx.push(ui - 2, ui, ui - 1, ui - 1, ui, ui + 1); }
-        ui += 2;
-        // piers every ~24m
-        if (i % 4 === 0) {
-          const terr = this.world.rawHeight(s.x, s.z);
-          const hgt = Math.max(1, s.y - 0.7 - terr);
-          const m = new THREE.Matrix4();
-          const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
-          m.compose(new THREE.Vector3(s.x, terr + hgt / 2, s.z), q, new THREE.Vector3(2.2, hgt, 3.2));
-          pierMats.push(m);
-        }
-        // guardrails with occasional stunt gaps
-        const gap = (Math.floor(s.s / 60) % 9 === 4);
-        if (!gap) {
-          for (const side of [-1, 1]) {
-            const base = c.clone().addScaledVector(lat, side * (hw - 0.15));
-            const b0 = base.clone(); const b1 = base.clone(); b1.y += 0.85;
-            railPos.push(b0.x, b0.y, b0.z, b1.x, b1.y, b1.z);
-            if (linkRail) { railIdx.push(ri - 2, ri - 1, ri, ri - 1, ri + 1, ri); }
-            ri += 2;
+    for (const [, near] of byRoad) {
+      near.sort((a, b) => a.s - b.s);
+      if (near.length < 2) continue;
+
+      for (let i = 0; i < near.length; i++) {
+        const s = near[i];
+        const prevSeg = i > 0 ? near[i - 1] : null;
+        const link = !!prevSeg && prevSeg.road === s.road && Math.abs(prevSeg.s - s.s) < STEP * 1.6;
+        // each ribbon buffer only has vertices for its own mode, so a ribbon
+        // may only stitch when the previous segment fed the same buffer
+        const same = (m: number) => link && !!prevSeg && prevSeg.mode === m;
+        const linkUnder = same(MODE_SKYWAY), linkTube = same(MODE_TUNNEL), linkRail = same(MODE_SKYWAY);
+        const bankTilt = Math.tan(s.bank);
+        const up = new THREE.Vector3(s.nx * bankTilt, 1, s.nz * bankTilt).normalize();
+        const lat = new THREE.Vector3(s.nx, 0, s.nz);
+        const c = new THREE.Vector3(s.x, s.y, s.z);
+        const hw = s.halfW;
+        const L = c.clone().addScaledVector(lat, -hw).addScaledVector(up, 0);
+        const R = c.clone().addScaledVector(lat, hw).addScaledVector(up, 0);
+        deckPos.push(L.x, L.y, L.z, R.x, R.y, R.z);
+        deckUV.push(0, s.s / 14, 1, s.s / 14);
+        if (link) { deckIdx.push(vi - 2, vi - 1, vi, vi - 1, vi + 1, vi); }
+        vi += 2;
+        // underside for skyway
+        if (s.mode === MODE_SKYWAY) {
+          const L2 = L.clone(); L2.y -= 0.7; const R2 = R.clone(); R2.y -= 0.7;
+          underPos.push(L2.x, L2.y, L2.z, R2.x, R2.y, R2.z);
+          if (linkUnder) { underIdx.push(ui - 2, ui, ui - 1, ui - 1, ui, ui + 1); }
+          ui += 2;
+          // piers every ~24m
+          if (i % 4 === 0) {
+            const terr = this.world.rawHeight(s.x, s.z);
+            const hgt = Math.max(1, s.y - 0.7 - terr);
+            const m = new THREE.Matrix4();
+            const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), up);
+            m.compose(new THREE.Vector3(s.x, terr + hgt / 2, s.z), q, new THREE.Vector3(2.2, hgt, 3.2));
+            pierMats.push(m);
+          }
+          // guardrails with occasional stunt gaps
+          const gap = (Math.floor(s.s / 60) % 9 === 4);
+          if (!gap) {
+            for (const side of [-1, 1]) {
+              const base = c.clone().addScaledVector(lat, side * (hw - 0.15));
+              const b0 = base.clone(); const b1 = base.clone(); b1.y += 0.85;
+              railPos.push(b0.x, b0.y, b0.z, b1.x, b1.y, b1.z);
+              if (linkRail) { railIdx.push(ri - 2, ri - 1, ri, ri - 1, ri + 1, ri); }
+              ri += 2;
+            }
           }
         }
-      }
-      // tunnel shell + light strip
-      if (s.mode === MODE_TUNNEL) {
-        const Rr = 7.2;
-        const arc = 7;
-        for (let a = 0; a <= arc; a++) {
-          const th = (a / arc) * Math.PI; // 0..PI over the top
-          const off = new THREE.Vector3(Math.cos(th) * Rr, Math.sin(th) * Rr, 0);
-          const p = c.clone().addScaledVector(lat, off.x).addScaledVector(up, off.y);
-          tubePos.push(p.x, p.y, p.z);
-          tubeUV.push(a / arc, s.s / 10);
-        }
-        if (linkTube) {
-          const prev = ti - (arc + 1);
-          for (let a = 0; a < arc; a++) {
-            tubeIdx.push(prev + a, prev + a + 1, ti + a, prev + a + 1, ti + a + 1, ti + a);
+        // tunnel shell + light strip
+        if (s.mode === MODE_TUNNEL) {
+          const Rr = 7.2;
+          const arc = 7;
+          for (let a = 0; a <= arc; a++) {
+            const th = (a / arc) * Math.PI; // 0..PI over the top
+            const off = new THREE.Vector3(Math.cos(th) * Rr, Math.sin(th) * Rr, 0);
+            const p = c.clone().addScaledVector(lat, off.x).addScaledVector(up, off.y);
+            tubePos.push(p.x, p.y, p.z);
+            tubeUV.push(a / arc, s.s / 10);
           }
-        }
-        ti += arc + 1;
-        // ceiling light panels every ~12 m down the bore
-        if (i % 2 === 0) {
-          for (const side of [-1, 1]) {
-            const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(s.tx, 0, s.tz).normalize());
-            const pos = c.clone().addScaledVector(lat, side * 1.4).addScaledVector(up, Rr - 0.35);
-            lightMats.push(new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)));
+          if (linkTube) {
+            const prev = ti - (arc + 1);
+            for (let a = 0; a < arc; a++) {
+              tubeIdx.push(prev + a, prev + a + 1, ti + a, prev + a + 1, ti + a + 1, ti + a);
+            }
+          }
+          ti += arc + 1;
+          // ceiling light panels every ~12 m down the bore
+          if (i % 2 === 0) {
+            for (const side of [-1, 1]) {
+              const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(s.tx, 0, s.tz).normalize());
+              const pos = c.clone().addScaledVector(lat, side * 1.4).addScaledVector(up, Rr - 0.35);
+              lightMats.push(new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)));
+            }
           }
         }
       }
@@ -420,9 +457,15 @@ export class RoadNetwork {
       group.add(piers);
     }
 
-    // Gantry signs near fork + periodically
-    for (const s of near) {
+    // Gantry signs near fork + periodically (dedupe by road+s bucket)
+    const seenSigns = new Set<string>();
+    for (const s of this.segs) {
+      const dx = s.x - playerX, dz = s.z - playerZ;
+      if (dx * dx + dz * dz > 900 * 900) continue;
       if (Math.abs(s.s % 480) < STEP * 0.6 && s.mode !== MODE_TUNNEL) {
+        const key = `${s.road}:${Math.round(s.s / 480)}`;
+        if (seenSigns.has(key)) continue;
+        seenSigns.add(key);
         const lat = new THREE.Vector3(s.nx, 0, s.nz);
         const c = new THREE.Vector3(s.x, s.y, s.z);
         const postGeo = new THREE.BoxGeometry(0.4, 6.5, 0.4);
