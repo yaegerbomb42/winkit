@@ -17,6 +17,7 @@ const {
   enqueueManualRun,
   pauseQueuedRun,
   resumeQueuedRun,
+  cancelQueuedRun,
   setQueuePausedAll,
   SCHEDULER_FILE,
 } = daemon;
@@ -156,6 +157,12 @@ test("job pause/resume/pause-all persist through the store", () => {
   assert.equal(item.mode, "runner");
   assert.equal(pauseQueuedRun("default", item.id).status, "paused");
   assert.equal(resumeQueuedRun("default", item.id).status, "queued");
+  const paused = pauseQueuedRun("default", item.id);
+  assert.equal(paused.status, "paused");
+  const cancelled = cancelQueuedRun({ id: "default" }, paused.id);
+  assert.equal(cancelled.status, "cancelled");
+  assert.equal(typeof cancelled.finishedAt, "number");
+  assert.throws(() => cancelQueuedRun({ id: "default" }, paused.id), /already finished/);
   assert.equal(setQueuePausedAll(true).pausedAll, true);
   assert.equal(setQueuePausedAll(false).pausedAll, false);
   assert.ok(SCHEDULER_FILE.endsWith("scheduler.json"));

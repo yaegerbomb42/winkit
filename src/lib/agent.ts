@@ -682,6 +682,23 @@ export async function prepareBrainRun(input: {
   return { plan, brainContext: payload, memories, mcp: filterClientMcp(input.mcpServers, plan.context) };
 }
 
+/**
+ * A completed run is not acceptance. `diff-accepted` is recorded only when the
+ * user explicitly endorses a diff that actually changed files.
+ */
+export function diffEndorsement(input: {
+  explicit: boolean;
+  filesChanged: number;
+  topic: string;
+  sessionId?: string | null;
+}): { kind: "diff-accepted"; topic: string; sessionId?: string | null } | null {
+  if (input.explicit !== true) return null;
+  if (!Number.isFinite(input.filesChanged) || input.filesChanged <= 0) return null;
+  const topic = input.topic.trim();
+  if (!topic) return null;
+  return { kind: "diff-accepted", topic, sessionId: input.sessionId ?? null };
+}
+
 export function useAgent(initialSessionId?: string, options: { onVmReset?: () => void } = {}) {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [running, setRunning] = useState(false);
@@ -1188,9 +1205,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           const runEntries = entriesRef.current.filter((e) => e.id > brainRun.current!.startSeq);
           await extractAndPersistMemories(runEntries, brainMemoryClient(), persistSession.current, brainRun.current.memories).catch(() => {});
         }
-        // Core-ledger signals only (stop() records run-canceled; no legacy duplicate).
-        if (endStatus === "completed" && runFilesChanged.current > 0)
-          recordCompassSignal({ kind: "diff-accepted", topic: tasteTopic(prompt), sessionId: persistSession.current });
+        // Completion is not endorsement. diff-accepted is recorded only from endorseDiff.
         lastPrompt.current = { text: prompt, at: Date.now(), status: endStatus };
         brainRun.current = null;
         // Ephemeral mode: discard the VM before unlocking the input so the next task starts clean.
@@ -1210,6 +1225,18 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     abort.current?.abort();
     if (activeRun.current) void post(getSettings(), "/runs/" + activeRun.current + "/stop");
     post(getSettings(), "/run/stop");
+  }, []);
+
+  /** Records diff-accepted only for an explicit endorsement of files this run changed. */
+  const endorseDiff = useCallback((topic?: string) => {
+    const signal = diffEndorsement({
+      explicit: true,
+      filesChanged: runFilesChanged.current,
+      topic: topic?.trim() || tasteTopic(runGoal.current),
+      sessionId: persistSession.current,
+    });
+    if (signal) recordCompassSignal(signal);
+    return signal !== null;
   }, []);
 
   /** Records a rollback performed from the UI so it shows in the log with its undo target. */
@@ -1362,5 +1389,5 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   const usedSet = useMemo(() => new Set(used), [used]);
   const liveSet = useMemo(() => new Set(live), [live]);
 
-  return { entries, running, stats, sessionId, sessionTitle, used: usedSet, live: liveSet, ctx, mcpStatus, watchdogVerdict, send, stop, reset, switchSession, noteRollback };
+  return { entries, running, stats, sessionId, sessionTitle, used: usedSet, live: liveSet, ctx, mcpStatus, watchdogVerdict, send, stop, reset, switchSession, noteRollback, endorseDiff };
 }

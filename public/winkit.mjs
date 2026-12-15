@@ -10772,7 +10772,7 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   });
 }
 
-/** Cancels a queued item, or stops the run it already started. */
+/** Cancels a queued or paused item, or stops the run it already started. */
 export function cancelQueuedRun(w, id, now = Date.now()) {
   if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid queue id");
   return updateSchedulerStore((store) => {
@@ -10781,7 +10781,8 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
     if (item.status === "running") {
       stopRun(w);
       item.status = "stopped";
-    } else if (item.status === "queued") {
+    } else if (item.status === "queued" || item.status === "paused") {
+      // Paused is still live work: cancel must succeed, not 409 as "already finished".
       item.status = "cancelled";
     } else {
       throw new HttpError(409, "queue item already finished");

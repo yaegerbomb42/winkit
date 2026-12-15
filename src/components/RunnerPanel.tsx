@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { DaemonState } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
 import {
+  cancelDisposition,
   cancelJob,
   capabilityLine,
   fetchJobs,
@@ -174,7 +175,7 @@ export function RunnerPanel({ state }: { state: DaemonState | null }) {
                   <Play size={11} />
                 </button>
               )}
-              {(j.status === "queued" || j.status === "paused" || j.status === "running") && (
+              {cancelDisposition(j.status) && (
                 <button className="seg !h-6 !px-1.5" title="Cancel job" disabled={busy} onClick={() => void act(() => cancelJob(getSettings(), j.id))}>
                   <Square size={11} />
                 </button>

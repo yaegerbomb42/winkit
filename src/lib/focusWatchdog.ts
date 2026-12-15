@@ -210,6 +210,8 @@ export function normalizeWatchdogConfig(input: Partial<WatchdogConfig> = {}): Wa
   };
 }
 
+const WATCHDOG_RETAINED_CALLS = 400;
+
 const isProgress = (e: ToolCallEvent) =>
   (e.filesChanged ?? 0) > 0 || (classifyToolCall(e.tool, e.argsText) === "test" && e.outcome === "ok");
 
@@ -473,11 +475,14 @@ export type WatchdogObservation = {
  * returns drift signals each time and a clean-context interrupt verdict on
  * cadence (every N calls) or immediately on pivot-worthy drift. Cooldown
  * prevents interrupt spam: after an interrupt, the next one needs fresh
- * drift or the next cadence boundary.
+ * drift or the next cadence boundary. The retained event window is capped;
+ * the cadence counter is monotonic and is not.
  */
 export class FocusWatchdog {
   readonly config: WatchdogConfig;
   private events: ToolCallEvent[] = [];
+  /** Tool calls observed this run. Not reduced when the event window is trimmed. */
+  private observedCalls = 0;
   private goal: string;
   private graveyard: GraveyardEntry[];
   private pivotsIssued = 0;
@@ -527,7 +532,7 @@ export class FocusWatchdog {
   }
 
   get callCount() {
-    return this.events.length;
+    return this.observedCalls;
   }
 
   get verdict() {
@@ -539,24 +544,25 @@ export class FocusWatchdog {
   }
 
   observe(event: ToolCallEvent, now = Date.now()): WatchdogObservation {
+    this.observedCalls += 1;
     this.events.push({ ...event, at: event.at ?? now });
-    if (this.events.length > 400) this.events = this.events.slice(-400);
+    if (this.events.length > WATCHDOG_RETAINED_CALLS) this.events = this.events.slice(-WATCHDOG_RETAINED_CALLS);
     if (!this.config.enabled) return { signals: [], interrupt: null, graveyard: null };
 
     const priorGraveyard = this.graveyard.filter((g) => !g.approachFingerprint || !this.sessionGraveyardFps.has(g.approachFingerprint));
     const signals = detectDrift(this.events, this.config, priorGraveyard);
-    const callsSinceInterrupt = this.events.length - this.lastInterruptAtCall;
+    const callsSinceInterrupt = this.observedCalls - this.lastInterruptAtCall;
     // After a PIVOT/ESCALATE, the same drift must not re-fire every few
     // calls: require a full cadence window or fresh progress first.
     const progressNow = this.events.filter(isProgress).length;
     const cooledDown =
-      this.events.length - this.lastNonContinueAtCall >= this.config.interruptEvery ||
+      this.observedCalls - this.lastNonContinueAtCall >= this.config.interruptEvery ||
       progressNow > this.progressAtLastNonContinue;
     const driftTrigger = signals.some((s) => s.severity >= 2) && callsSinceInterrupt >= 3 && cooledDown;
     const cadenceTrigger = callsSinceInterrupt >= this.config.interruptEvery;
     if (!driftTrigger && !cadenceTrigger) return { signals, interrupt: null, graveyard: null };
 
-    this.lastInterruptAtCall = this.events.length;
+    this.lastInterruptAtCall = this.observedCalls;
     const digest = buildFocusDigest({
       goal: this.goal,
       events: this.events,
@@ -569,7 +575,7 @@ export class FocusWatchdog {
     this.lastVerdict = verdict;
     let graveyard: GraveyardEntry | null = null;
     if (verdict.kind !== "CONTINUE") {
-      this.lastNonContinueAtCall = this.events.length;
+      this.lastNonContinueAtCall = this.observedCalls;
       this.progressAtLastNonContinue = this.events.filter(isProgress).length;
       if (verdict.kind === "PIVOT") this.pivotsIssued++;
       graveyard = graveyardEntryFor(this.events, verdict.kind, verdict.reason, {
@@ -596,7 +602,7 @@ export class FocusWatchdog {
     });
     const verdict = decideWatchdogVerdict({ digest, signals, pivotsIssued: this.pivotsIssued, now });
     this.lastVerdict = verdict;
-    this.lastInterruptAtCall = this.events.length;
+    this.lastInterruptAtCall = this.observedCalls;
     return { signals, interrupt: verdict, graveyard: null };
   }
 

@@ -23,6 +23,7 @@ declare module "*.mjs" {
     opts: { budget: number; threshold?: number; keepRecent?: number },
   ): { compacted: boolean; before: number; after: number; target: number; elided: { toolResults: number; images: number }; req: unknown };
   export function isContextLengthError(status: number, text: string): boolean;
+  export function gatewayMessages(req: unknown, res: unknown, body: unknown, upstream: unknown, workspace: unknown): Promise<void>;
   export const gatewayAdapters: Record<string, { buildRequest(req: unknown, profile: unknown): { url: string; method: string; headers: Record<string, string>; body: unknown } }>;
   export class ShadowCheckpointEngine {
     constructor(opts: { workTree: string; storeDir?: string; largeFileBytes?: number });

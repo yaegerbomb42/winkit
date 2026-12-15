@@ -110,6 +110,38 @@ test("frames normalize recorded steps: provider/model, tokens, latency, files, s
   fs.rmSync(fx.store, { recursive: true, force: true });
 });
 
+test("timeline usage: message replays are not double-charged and a result reconciles the run", () => {
+  const at = (s) => `2026-12-13T11:00:${String(s).padStart(2, "0")}.000Z`;
+  const assistant = (seq, id, input, output, text) => ({
+    runId: "run-1", seq, kind: "assistant", createdAt: at(seq),
+    payload: { type: "assistant", message: { id, usage: { input_tokens: input, output_tokens: output }, content: [{ type: "text", text }] } },
+  });
+  const runs = [{ id: "run-1", prompt: "count tokens", startedAt: at(0) }];
+  const turns = [
+    assistant(1, "msg-1", 80, 20, "first"),
+    assistant(2, "msg-1", 100, 40, "first revised"),
+    assistant(3, "msg-2", 30, 10, "second"),
+  ];
+  const open = timeline.cumulativeStats(timeline.buildFrames(runs, turns));
+  assert.equal(open.inputTokens, 130, "replay of msg-1 replaces 80, it does not add");
+  assert.equal(open.outputTokens, 50);
+  assert.equal(open.totalTokens, 180);
+  const withResult = timeline.buildFrames(runs, [
+    ...turns,
+    { runId: "run-1", seq: 4, kind: "result", createdAt: at(4), payload: {
+      type: "result", is_error: false, result: "done", total_cost_usd: 0.02,
+      usage: { input_tokens: 120, cache_read_input_tokens: 20, output_tokens: 55 },
+    } },
+  ]);
+  const closed = timeline.cumulativeStats(withResult);
+  assert.equal(closed.inputTokens, 140, "terminal usage replaces the turn sum");
+  assert.equal(closed.outputTokens, 55);
+  assert.equal(closed.totalTokens, 195);
+  assert.equal(closed.costUsd, 0.02);
+  const result = withResult.find((f) => f.action === "result");
+  assert.equal(result.inputTokens, 140);
+});
+
 test("step diff is accurate against the real shadow repo; preview is non-destructive", async () => {
   const fx = await workspaceFixture();
   const bundle = bundleFixture(fx);

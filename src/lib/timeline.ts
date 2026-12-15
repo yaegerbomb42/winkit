@@ -255,6 +255,8 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
   );
   const frames: TimelineFrame[] = [];
   const pendingTools = new Map<string, TimelineFrame>();
+  /** Assistant message id → the single frame that holds that message's usage. */
+  const chargedMessages = new Map<string, TimelineFrame>();
   const blank = (runId: string, seq: number | null, at: string | null): TimelineFrame => ({
     stepIndex: -1, runId, seq, at, kind: "status", action: "status", text: "", detail: null,
     provider: null, model: null, latencyMs: null, inputTokens: null, outputTokens: null,
@@ -293,12 +295,25 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
           : null);
       const outputTokens = numOrNull(turn.outputTokens) ?? numOrNull(usage.output_tokens);
       let tokensPending = inputTokens !== null || outputTokens !== null;
+      const msgId = str(msg.id);
+      const alreadyCharged = msgId ? chargedMessages.get(msgId) : undefined;
       const blocks = Array.isArray(msg.content) ? msg.content : [];
       for (const raw of blocks) {
         const b = rec(raw);
         const f = blank(ev.runId, ev.seq, at);
         f.provider = provider; f.model = model;
-        if (tokensPending) { f.inputTokens = inputTokens; f.outputTokens = outputTokens; tokensPending = false; }
+        if (tokensPending) {
+          // Replays of the same message replace its usage; they do not add a second charge.
+          if (alreadyCharged) {
+            alreadyCharged.inputTokens = inputTokens;
+            alreadyCharged.outputTokens = outputTokens;
+          } else {
+            f.inputTokens = inputTokens;
+            f.outputTokens = outputTokens;
+            if (msgId) chargedMessages.set(msgId, f);
+          }
+          tokensPending = false;
+        }
         if (b.type === "text" && str(b.text)) {
           f.kind = "assistant"; f.action = "assistant"; f.text = clip(String(b.text).trim(), 2000);
         } else if (b.type === "thinking" && str(b.thinking)) {
@@ -339,8 +354,15 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
       f.costUsd = numOrNull(p.total_cost_usd);
       f.latencyMs = numOrNull(p.duration_ms);
       const usage = rec(p.usage);
-      f.inputTokens = numOrNull(usage.input_tokens);
-      f.outputTokens = numOrNull(usage.output_tokens);
+      const hasTokenField = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].some((k) => usage[k] !== undefined && usage[k] !== null);
+      // Terminal usage is a reconciliation total for the run (see cumulativeStats), not another increment.
+      if (hasTokenField) {
+        f.inputTokens =
+          (numOrNull(usage.input_tokens) ?? 0) +
+          (numOrNull(usage.cache_read_input_tokens) ?? 0) +
+          (numOrNull(usage.cache_creation_input_tokens) ?? 0);
+        f.outputTokens = numOrNull(usage.output_tokens) ?? 0;
+      }
       frames.push(f);
     } else if (p.type === "winkit") {
       const event = str(p.event) ?? "winkit";
@@ -386,15 +408,56 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
   return frames;
 }
 
+const frameUsage = (f: TimelineFrame): { input: number; output: number } | null =>
+  f.inputTokens === null && f.outputTokens === null ? null : { input: f.inputTokens ?? 0, output: f.outputTokens ?? 0 };
+
+/**
+ * Per-run token and cost totals. Assistant usage is incremental and deduped by
+ * message id at frame build. A result frame's usage/cost is the run's
+ * reconciliation total: it replaces the open segment instead of being added to it.
+ * Usage that arrives after that result still counts until the next result.
+ */
 export function cumulativeStats(frames: readonly TimelineFrame[]): TimelineCumulative {
   const files = new Set<string>();
   let latency: number | null = null;
+  const byRun = new Map<string, TimelineFrame[]>();
   for (const f of frames) {
     for (const file of f.filesTouched) files.add(file);
     if (f.latencyMs !== null) latency = (latency ?? 0) + f.latencyMs;
+    const list = byRun.get(f.runId);
+    if (list) list.push(f);
+    else byRun.set(f.runId, [f]);
   }
-  const input = frames.reduce((n, f) => n + (f.inputTokens ?? 0), 0);
-  const output = frames.reduce((n, f) => n + (f.outputTokens ?? 0), 0);
+  let input = 0;
+  let output = 0;
+  let cost = 0;
+  for (const list of byRun.values()) {
+    let runIn = 0;
+    let runOut = 0;
+    let openIn = 0;
+    let openOut = 0;
+    let runCost = 0;
+    let openCost = 0;
+    for (const f of list) {
+      const usage = frameUsage(f);
+      if (f.action === "result" && usage) {
+        runIn = usage.input;
+        runOut = usage.output;
+        openIn = 0;
+        openOut = 0;
+      } else if (usage) {
+        openIn += usage.input;
+        openOut += usage.output;
+      }
+      if (f.action === "result" && f.costUsd !== null) {
+        runCost = f.costUsd;
+        openCost = 0;
+      } else if (f.costUsd !== null) openCost += f.costUsd;
+    }
+    input += runIn + openIn;
+    output += runOut + openOut;
+    cost += runCost + openCost;
+  }
   const times = frames.map((f) => f.at).filter((t): t is string => !!t).sort();
   return {
     steps: frames.length,
@@ -405,7 +468,7 @@ export function cumulativeStats(frames: readonly TimelineFrame[]): TimelineCumul
     outputTokens: output,
     totalTokens: input + output,
     latencyMs: latency,
-    costUsd: frames.reduce((n, f) => n + (f.costUsd ?? 0), 0),
+    costUsd: cost,
     filesTouched: [...files].sort(),
     startedAt: times[0] ?? null,
     endedAt: times[times.length - 1] ?? null,

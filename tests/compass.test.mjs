@@ -274,6 +274,20 @@ test("watchdog: cadence interrupt fires every N calls with CONTINUE when healthy
   assert.equal(dog.pivotCount, 0);
 });
 
+test("watchdog: cadence counter stays monotonic after the retained window caps", () => {
+  const dog = new watchdog.FocusWatchdog({ goal: "explore", config: { interruptEvery: 50, busyworkWindow: 500, noveltyFloor: 0 } });
+  let interrupts = 0;
+  for (let i = 1; i <= 450; i++) {
+    const out = dog.observe(call("Edit", `notes/${i}.md`, { filesChanged: 1 }), NOW + i);
+    if (out.interrupt) {
+      interrupts++;
+      assert.equal(out.interrupt.kind, "CONTINUE");
+    }
+  }
+  assert.equal(dog.callCount, 450);
+  assert.equal(interrupts, 9, "cadence keeps firing past the 400-event window");
+});
+
 test("watchdog: config normalization clamps and disables cleanly", () => {
   const cfg = watchdog.normalizeWatchdogConfig({ repeatThreshold: 0, interruptEvery: 99999, noveltyFloor: 7 });
   assert.equal(cfg.repeatThreshold, 2);

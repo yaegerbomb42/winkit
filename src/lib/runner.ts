@@ -116,6 +116,16 @@ export const pauseAllJobs = (s: Settings) =>
 export const resumeAllJobs = (s: Settings) =>
   call<{ pausedAll: boolean }>(s, "/runner/resume-all", { method: "POST", body: {} });
 
+/**
+ * Cancel contract shared with the daemon handler (`cancelQueuedRun`):
+ * queued and paused become cancelled; running is stopped; finished jobs are not cancellable.
+ */
+export function cancelDisposition(status: JobStatus): "cancelled" | "stopped" | null {
+  if (status === "queued" || status === "paused") return "cancelled";
+  if (status === "running") return "stopped";
+  return null;
+}
+
 /** One-line capability summary for the VM pane / runner panel. */
 export function capabilityLine(c: RunnerCapabilities | null | undefined): string {
   if (!c) return "compute capabilities unknown";

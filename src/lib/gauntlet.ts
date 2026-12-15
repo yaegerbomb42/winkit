@@ -18,6 +18,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,6 +47,7 @@ import {
 } from "./memory";
 import {
   ShadowCheckpointEngine,
+  gatewayMessages,
   compactionConfig,
   contextWindowForModel,
   estimateCanonicalTokens,
@@ -881,9 +883,94 @@ async function runProviderFailover(ctx: GauntletTaskContext): Promise<TaskResult
   const resolved = resolveProviderRoute(settings, { routing: settings.routing, health: hotPrimary, now });
   checks.push({ name: "resolveProviderRoute honours fallback", passed: resolved?.profileId === "p2" });
 
-  // 429 resilience must not hang: the router itself returns instantly; bound the whole task.
-  await withTimeout(Promise.resolve(), 100, "noop");
-  checks.push({ name: "failover decision completes without hanging", passed: true });
+  // Real gateway path: loopback primary answers 429, loopback fallback answers 200.
+  // This replaces a tautology that awaited Promise.resolve() and always passed.
+  const hits = { primary: 0, fallback: 0 };
+  const listen = (onRequest: http.RequestListener) =>
+    new Promise<http.Server>((resolve, reject) => {
+      const server = http.createServer(onRequest);
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+  const primary = await listen((req, res) => {
+    hits.primary += 1;
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(429, { "retry-after": "1", "content-type": "application/json" });
+      res.end(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "slow down" } }));
+    });
+  });
+  const fallback = await listen((req, res) => {
+    hits.fallback += 1;
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "msg_fb", type: "message", role: "assistant", model: "deepseek-chat", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" }));
+    });
+  });
+  try {
+    const portOf = (server: http.Server) => {
+      const addr = server.address();
+      if (!addr || typeof addr === "string") throw new Error("loopback port missing");
+      return addr.port;
+    };
+    const cand = (profileId: string, model: string, port: number) => ({
+      profileId,
+      model,
+      protocol: "anthropic",
+      authScheme: "none",
+      baseUrl: `http://127.0.0.1:${port}`,
+      apiKey: "",
+      providerId: "mock",
+    });
+    const health: Record<string, { lastStatus?: number; cooldownUntil?: number }> = {};
+    const upstream = {
+      ...cand("p1", "mercury-3", portOf(primary)),
+      routing: {
+        strategy: "fallback",
+        maxAttempts: 4,
+        health,
+        candidates: [cand("p1", "mercury-3", portOf(primary)), cand("p2", "deepseek-chat", portOf(fallback))],
+      },
+    };
+    const chunks: Buffer[] = [];
+    let status = 0;
+    const clientRes = {
+      headersSent: false,
+      on() {},
+      writeHead(code: number) {
+        status = code;
+        this.headersSent = true;
+      },
+      write(chunk: Uint8Array | string) {
+        chunks.push(Buffer.from(chunk));
+        return true;
+      },
+      end() {
+        this.headersSent = true;
+      },
+    };
+    const tFailover = Date.now();
+    await withTimeout(
+      gatewayMessages({}, clientRes, { model: "mercury-3", max_tokens: 16, stream: false, messages: [{ role: "user", content: "ping" }] }, upstream, null),
+      3000,
+      "gateway failover",
+    );
+    const elapsed = Date.now() - tFailover;
+    const body = Buffer.concat(chunks).toString("utf8");
+    const cooled = health["p1::mercury-3"];
+    checks.push({ name: "429 on the loopback primary fails over to the loopback fallback", passed: hits.primary === 1 && hits.fallback === 1 && status === 200 && body.includes("msg_fb") });
+    checks.push({ name: "gateway failover finishes well under the header timeout", passed: elapsed < 3000 });
+    checks.push({ name: "gateway records a 429 cooldown on the primary", passed: cooled?.lastStatus === 429 && (cooled.cooldownUntil ?? 0) > tFailover });
+    transcript.push(`gateway failover ${elapsed}ms primary=${hits.primary} fallback=${hits.fallback}`);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    checks.push({ name: "429 on the loopback primary fails over to the loopback fallback", passed: false });
+    transcript.push(msg);
+  } finally {
+    primary.close();
+    fallback.close();
+  }
 
   transcript.push("cooldown/fallback math verified under a mock 429 provider");
   return result({

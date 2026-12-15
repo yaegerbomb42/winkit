@@ -117,8 +117,8 @@ test("getTimeline shapes frames from the local store; unrecorded fields stay nul
     assert.equal(t.frames[2].checkpointRef, "cccc2222dddd");
     assert.equal(t.frames[2].filesChanged, 2);
     assert.equal(t.stats.steps, 4);
-    assert.equal(t.stats.inputTokens, 20);
-    assert.equal(t.stats.outputTokens, 10);
+    assert.equal(t.stats.inputTokens, 10, "result usage reconciles the turn; it is not added again");
+    assert.equal(t.stats.outputTokens, 5);
     assert.equal(t.stats.latencyMs, null);
     // Session lineage comes only from recorded forks — nothing is fabricated.
     assert.equal(t.lineage.parentSessionId, null);
