@@ -81,6 +81,14 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
   const [slackBusy, setSlackBusy] = useState(false);
   const [slackStatus, setSlackStatus] = useState("");
   const [slackCopied, setSlackCopied] = useState(false);
+  const telegramItem = connectorHost?.items["conn:telegram"];
+  const [tgToken, setTgToken] = useState("");
+  const [tgAllow, setTgAllow] = useState("");
+  const [tgOwner, setTgOwner] = useState("");
+  const [tgRevokeOverride, setTgRevokeOverride] = useState<boolean | null>(null);
+  const tgRevoke = tgRevokeOverride ?? !!telegramItem?.secrets.TELEGRAM_REVOKED?.hasSecret;
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgStatus, setTgStatus] = useState("");
   const webhookPath = "/api/connectors/slack?workspace=" + encodeURIComponent(s.workspaceId || "default");
 
   /* ── MCP bridge ── */
@@ -165,6 +173,33 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
       }
     } finally {
       setOllamaBusy("");
+    }
+  };
+
+  const saveTelegram = async () => {
+    setTgBusy(true);
+    setTgStatus("");
+    try {
+      const secrets: Record<string, string> = {};
+      if (tgToken.trim()) secrets.TELEGRAM_BOT_TOKEN = tgToken.trim();
+      if (tgAllow.trim()) secrets.TELEGRAM_ALLOWED_CHATS = tgAllow.trim();
+      if (tgOwner.trim()) secrets.TELEGRAM_OWNER_CHAT_ID = tgOwner.trim();
+      const savedRevoke = !!telegramItem?.secrets.TELEGRAM_REVOKED?.hasSecret;
+      if (tgRevoke !== savedRevoke) secrets.TELEGRAM_REVOKED = tgRevoke ? "1" : "";
+      if (!Object.keys(secrets).length) {
+        setTgStatus("Enter a bot token or allowlist first.");
+        return;
+      }
+      await saveConnector(s, { id: "conn:telegram", enabled: true, secrets });
+      setTgToken("");
+      setTgAllow("");
+      setTgOwner("");
+      setTgRevokeOverride(null);
+      setTgStatus("Saved to the host vault. The daemon long-polls — no webhook.");
+    } catch (e) {
+      setTgStatus((e as Error).message || "Could not save to the vault.");
+    } finally {
+      setTgBusy(false);
     }
   };
 
@@ -318,6 +353,42 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
         <p className="text-[10.5px] leading-relaxed text-white/30">
           In your Slack app enable Event Subscriptions with this request URL, subscribe to <span className="font-mono">app_mention</span> and <span className="font-mono">message.channels</span>, and add a slash command.
           Each thread maps to one Winkit session.
+        </p>
+      </Card>
+
+      {/* ── Telegram ── */}
+      <Card
+        icon={<MessageSquare size={15} />}
+        title="Telegram"
+        subtitle="Long-poll. Allowlist denies by default. One owner, revocable."
+        badge={<Pill tone={telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret ? "ok" : "idle"}>{telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret ? "Token in vault" : "Not set up"}</Pill>}
+      >
+        <label className="block">
+          <div className="label mb-1">Bot token {telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+          <input type="password" autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder={telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret ? "•••••••• (leave blank to keep)" : "123456:ABC…"} value={tgToken} onChange={(e) => setTgToken(e.target.value)} />
+        </label>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="block">
+            <div className="label mb-1">Allowed chat ids {telegramItem?.secrets.TELEGRAM_ALLOWED_CHATS?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+            <input autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder="123456789, 987654321" value={tgAllow} onChange={(e) => setTgAllow(e.target.value)} />
+          </label>
+          <label className="block">
+            <div className="label mb-1">Owner chat id {telegramItem?.secrets.TELEGRAM_OWNER_CHAT_ID?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+            <input autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder="Blank claims the first allowed chat" value={tgOwner} onChange={(e) => setTgOwner(e.target.value)} />
+          </label>
+        </div>
+        <label className="flex items-center gap-2 text-[11.5px] text-white/55">
+          <input type="checkbox" checked={tgRevoke} onChange={(e) => setTgRevokeOverride(e.target.checked)} />
+          Revoke owner access
+        </label>
+        <div className="flex items-center gap-2">
+          <button onClick={() => void saveTelegram()} disabled={tgBusy} className="go-btn h-8 rounded-lg px-3 text-[11.5px] disabled:opacity-40">
+            {tgBusy ? "Saving…" : "Save to vault"}
+          </button>
+          {tgStatus && <span className="text-[11px] text-white/45">{tgStatus}</span>}
+        </div>
+        <p className="text-[10.5px] leading-relaxed text-white/30">
+          Commands: <span className="font-mono">/status</span>, <span className="font-mono">/stop</span>, <span className="font-mono">/brief</span>. Ask-first actions get Approve / Deny buttons. Quiet hours hold new tasks. The token is never written to the agent environment or logs.
         </p>
       </Card>
 
