@@ -1,0 +1,45 @@
+import { preParseProviderInput } from "@/lib/providers/detect";
+import { probeProvider } from "@/lib/providers/probe";
+import { getProfile, getProfileSecret } from "@/lib/server/profiles";
+import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
+
+
+/**
+ * Stage A (deterministic pre-parse) + Stage C (live probe).
+ * Body: { input } for paste-to-add, or { baseUrl, protocol, authScheme, model, apiKey | profileId }.
+ * Secrets are never echoed back; the response only contains redacted input and placeholders.
+ */
+export async function POST(req: Request) {
+  const o = await resolveOwner(req);
+  if ("response" in o) return o.response;
+  let body: Record<string, unknown>;
+  try {
+    body = await readJson(req, 256 * 1024);
+  } catch {
+    return jsonResponse(400, { error: "invalid body" });
+  }
+  let draft: Record<string, unknown> | null = null;
+  let apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+  let parsed: ReturnType<typeof preParseProviderInput> | null = null;
+  if (typeof body.input === "string" && body.input.trim()) {
+    parsed = preParseProviderInput(body.input);
+    draft = { ...parsed.draft };
+    if (!apiKey && parsed.draft.secretRef) apiKey = parsed.secretMap[parsed.draft.secretRef] ?? "";
+  }
+  if (!apiKey && typeof body.profileId === "string") {
+    const p = getProfile(o.owner, body.profileId);
+    if (p) apiKey = getProfileSecret(p);
+  }
+  const baseUrl = typeof body.baseUrl === "string" && body.baseUrl ? body.baseUrl : String(draft?.baseUrl ?? "");
+  const stageA = parsed ? { draft: parsed.draft, confidence: parsed.confidence, redactedInput: parsed.redactedInput, notes: parsed.notes, secretRefs: Object.keys(parsed.secretMap) } : null;
+  if (!baseUrl) return jsonResponse(200, { stageA, probe: null, needsExtraction: parsed ? parsed.confidence !== "high" : true });
+  if (body.probe === false) return jsonResponse(200, { stageA, probe: null, needsExtraction: parsed ? parsed.confidence !== "high" : false });
+  const probe = await probeProvider({
+    baseUrl,
+    apiKey,
+    protocol: typeof body.protocol === "string" ? body.protocol : (draft?.protocol as string | undefined),
+    authScheme: typeof body.authScheme === "string" ? body.authScheme : (draft?.authScheme as string | undefined),
+    model: typeof body.model === "string" && body.model ? body.model : (draft?.model as string | undefined),
+  });
+  return jsonResponse(200, { stageA, probe, needsExtraction: parsed ? parsed.confidence !== "high" : false, hasSecret: !!apiKey });
+}

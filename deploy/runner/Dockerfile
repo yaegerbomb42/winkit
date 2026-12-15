@@ -1,0 +1,29 @@
+# Winkit runner-only daemon image.
+# Headless agent runs (shell/file/browser-via-proxy) with NO Docker desktop:
+# no VM containers, no privileged socket. Bring your own API keys (vault).
+FROM node:22-bookworm-slim
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git ca-certificates curl ripgrep \
+  && rm -rf /var/lib/apt/lists/* \
+  && npm install -g @anthropic-ai/claude-code \
+  && useradd --create-home --uid 10001 winkit
+
+WORKDIR /opt/winkit
+COPY public/winkit.mjs ./public/winkit.mjs
+COPY shared ./shared
+COPY vm ./vm
+
+ENV WINKIT_RUNNER=1 \
+    WINKIT_HOST=0.0.0.0 \
+    WINKIT_PORT=7777 \
+    WINKIT_HOME=/data/.winkit \
+    NODE_ENV=production
+
+VOLUME ["/data"]
+EXPOSE 7777
+USER winkit
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:7777/health || exit 1
+
+CMD ["node", "public/winkit.mjs", "--no-open"]

@@ -1,0 +1,45 @@
+# Winkit runner-only deployment (e.g. Oracle VPS).
+# The VPS runs daemon runners keeping agent activity going 24/7 — it does
+# NOT power VMs, including for the admin account. Users bring their own
+# API keys (vault) and, optionally, attach a local VM for computer-use.
+#
+#   cp .env.example .env   # set caps if desired
+#   docker compose up -d --build
+#
+# Put your reverse proxy (TLS) in front of 127.0.0.1:7777 and point the
+# web app at it. No Docker socket is mounted; VM attach stays off unless
+# WINKIT_RUNNER_VM_ATTACH=1 AND you deliberately grant socket access.
+services:
+  winkit-runner:
+    build:
+      context: ../..
+      dockerfile: deploy/runner/Dockerfile
+    image: winkit-runner:latest
+    container_name: winkit-runner
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      WINKIT_RUNNER: "1"
+      WINKIT_HOST: "0.0.0.0"
+      WINKIT_PORT: "7777"
+      WINKIT_HOME: "/data/.winkit"
+      # VM attach is opt-in and off by default on a runner host.
+      WINKIT_RUNNER_VM_ATTACH: "${WINKIT_RUNNER_VM_ATTACH:-0}"
+    ports:
+      - "127.0.0.1:7777:7777"
+    volumes:
+      - winkit-data:/data
+    # Least privilege: no privileged mode, no docker.sock.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7777/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  winkit-data:

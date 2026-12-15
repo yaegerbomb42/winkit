@@ -1,0 +1,166 @@
+import "./helpers.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { tmp } from "./helpers.mjs";
+
+const auth = await import("../src/lib/server/auth.ts");
+const http = await import("../src/lib/server/http.ts");
+const settings = await import("../src/lib/settings.ts");
+const profiles = await import("../src/lib/server/profiles.ts");
+const migrateRoute = await import("../src/app/api/providers/migrate-secrets/route.ts");
+
+const withHome = () => {
+  process.env.WINKIT_HOME = tmp("winkit-routes-");
+  delete process.env.DATABASE_URL;
+  delete process.env.WINKIT_REQUIRE_LOGIN;
+  return process.env.WINKIT_HOME;
+};
+
+test("clientIp only trusts X-Forwarded-For behind a configured proxy", () => {
+  const H = (o) => new Headers(o);
+  assert.equal(http.clientIp(H({ "x-forwarded-for": "1.1.1.1" }), ""), "direct");
+  assert.equal(http.clientIp(H({ "x-forwarded-for": "1.1.1.1" }), "10.0.0.1"), "1.1.1.1");
+  // The right-most untrusted hop wins, so a client cannot rotate the spoofable left entry.
+  for (const spoof of ["1.1.1.1", "8.8.8.8", "6.6.6.6"]) {
+    assert.equal(http.clientIp(H({ "x-forwarded-for": spoof + ", 1.2.3.4, 10.0.0.1" }), "10.0.0.1"), "1.2.3.4", spoof);
+  }
+  assert.equal(http.clientIp(H({ "x-real-ip": "1.2.3.4" }), "10.0.0.1"), "1.2.3.4");
+});
+
+test("login is required by default once accounts exist (with the explicit local-dev escape)", async () => {
+  withHome();
+  const anon = () => new Request("http://localhost/api/providers/profiles");
+  let r = await http.resolveOwner(anon());
+  assert.equal(r.owner, "local", "bootstrap without accounts stays local");
+  const admin = await auth.registerUser("Admin@Example.com", "password123", { role: "admin", bypassSignupGate: true });
+
+  r = await http.resolveOwner(anon());
+  assert.ok(r.response, "accounts exist -> 401 by default");
+  assert.equal(r.response.status, 401);
+
+  process.env.WINKIT_REQUIRE_LOGIN = "0";
+  r = await http.resolveOwner(anon());
+  assert.equal(r.owner, "local", "explicit escape hatch");
+  delete process.env.WINKIT_REQUIRE_LOGIN;
+
+  const { cookieValue } = await auth.createSession(admin.id);
+  r = await http.resolveOwner(new Request("http://localhost/api/providers/profiles", { headers: { cookie: "winkit_auth=" + cookieValue } }));
+  assert.equal(r.owner, admin.id);
+  assert.equal(r.user.email, "admin@example.com");
+});
+
+test("updateSettings never writes migrated provider keys back to localStorage", () => {
+  const store = new Map();
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    },
+  };
+  try {
+    settings.updateSettings({ apiKey: "sk-live-secret", savedKeys: { anthropic: "sk-live-secret" }, model: "kept-model" });
+    const raw = store.get("winkit.settings.v1");
+    assert.ok(!raw.includes("sk-live-secret"));
+    const parsed = JSON.parse(raw);
+    assert.equal(parsed.apiKey, "");
+    assert.deepEqual(parsed.savedKeys, {});
+    assert.equal(parsed.model, "kept-model");
+    assert.equal(settings.stripLegacySecrets({ apiKey: "x", savedKeys: { a: "b" }, model: "m" }).apiKey, "");
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("migrate-secrets updates the existing profile by providerId instead of duplicating", async () => {
+  withHome();
+  const post = (key) =>
+    migrateRoute.POST(
+      new Request("http://localhost/api/providers/migrate-secrets", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ keys: { anthropic: key }, configs: { anthropic: { model: "claude-x" } } }),
+      }),
+    );
+  const first = await (await post("sk-ant-one")).json();
+  assert.equal(first.migrated.length, 1);
+  assert.equal(first.stripLocalKeys, true);
+  const id = first.migrated[0].profileId;
+  assert.equal(profiles.listProfiles("local").length, 1);
+
+  const second = await (await post("sk-ant-two")).json();
+  assert.equal(second.migrated[0].profileId, id, "same profile is updated");
+  assert.equal(profiles.listProfiles("local").length, 1);
+  const stored = profiles.getProfile("local", id);
+  assert.ok(stored);
+  assert.equal(profiles.getProfileSecret(stored), "sk-ant-two");
+});
+
+test("import-provider-keys refuses a corrupt vault.key and never overwrites it", () => {
+  const home = tmp("winkit-import-");
+  fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ v: 1, users: [{ id: "usr_admin", email: "admin@example.com", role: "admin" }], sessions: [] }));
+  const keyFile = path.join(home, "vault.key");
+  const corrupt = Buffer.alloc(16, 7);
+  fs.writeFileSync(keyFile, corrupt);
+  const r = spawnSync(process.execPath, ["scripts/import-provider-keys.mjs", "--owner", "admin@example.com"], {
+    env: { ...process.env, WINKIT_HOME: home, ANTHROPIC_API_KEY: "sk-test-secret" },
+    encoding: "utf8",
+  });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /corrupt|refusing/i);
+  assert.deepEqual(fs.readFileSync(keyFile), corrupt, "existing key bytes are untouched");
+  assert.equal(fs.existsSync(path.join(home, "vault.enc")), false);
+});
+
+test("import-provider-keys keeps a valid vault.key and stores the key encrypted", () => {
+  const home = tmp("winkit-import-ok-");
+  fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({ v: 1, users: [{ id: "usr_admin", email: "admin@example.com", role: "admin" }], sessions: [] }));
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(path.join(home, "vault.key"), key);
+  const r = spawnSync(process.execPath, ["scripts/import-provider-keys.mjs", "--owner", "admin@example.com"], {
+    env: { ...process.env, WINKIT_HOME: home, ANTHROPIC_API_KEY: "sk-test-secret" },
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(fs.readFileSync(path.join(home, "vault.key")), key);
+  assert.equal(fs.existsSync(path.join(home, "vault.enc")), true);
+  assert.ok(!r.stdout.includes("sk-test-secret"), "never prints key values");
+  assert.match(r.stdout, /anthropic -> profile prof_/);
+});
+
+test("authBackend is a singleton per storage kind", () => {
+  const saved = process.env.DATABASE_URL;
+  try {
+    delete process.env.DATABASE_URL;
+    const file = auth.authBackend();
+    assert.equal(file.kind, "file");
+    assert.equal(file, auth.authBackend());
+    process.env.DATABASE_URL = "postgres://user:pass@127.0.0.1:5432/db";
+    const pg = auth.authBackend();
+    assert.equal(pg.kind, "postgres");
+    assert.equal(pg, auth.authBackend(), "Postgres DDL state is reused across logins");
+  } finally {
+    if (saved === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = saved;
+  }
+});
+
+/* ── cookie parsing ── */
+
+test("parseCookieHeader keeps the raw value when percent-decoding fails", () => {
+  assert.deepEqual(auth.parseCookieHeader("a=1; x=%"), { a: "1", x: "%" });
+  assert.deepEqual(auth.parseCookieHeader("a=1; b=hello%20world"), { a: "1", b: "hello world" });
+  assert.deepEqual(auth.parseCookieHeader("no-equals; c="), { c: "" });
+  assert.deepEqual(auth.parseCookieHeader(null), {});
+  assert.deepEqual(auth.parseCookieHeader(undefined), {});
+});
+
+test("a malformed session cookie resolves to no user instead of throwing", async () => {
+  assert.equal(await auth.userFromCookieHeader(`${auth.SESSION_COOKIE}=%`), null);
+  assert.equal(await auth.userFromCookieHeader(`${auth.SESSION_COOKIE}=%E0%A4%A`), null);
+  assert.equal(await auth.userFromCookieHeader(null), null);
+});

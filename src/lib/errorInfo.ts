@@ -1,0 +1,119 @@
+/**
+ * Error classification for recovery banners: turns raw error strings from the
+ * daemon / VM boot / provider paths into a clear title, a likely cause, and
+ * the one recovery action that makes sense. Pure and unit-tested; the
+ * ErrorBanner component renders the result.
+ */
+
+export type ErrorKind = "daemon-unreachable" | "auth" | "docker" | "vm-boot" | "provider" | "network" | "unknown";
+export type RecoveryAction = "retry" | "reconnect" | "open-compute" | "open-model" | "dismiss";
+
+export type ErrorInfo = {
+  kind: ErrorKind;
+  title: string;
+  cause: string;
+  action: RecoveryAction;
+  actionLabel: string;
+  /** The original message, kept for the detail line. */
+  detail: string;
+};
+
+const has = (s: string, ...needles: string[]) => needles.some((n) => s.includes(n));
+
+/**
+ * Classify a raw error message. `context` names where it surfaced
+ * ("vm-boot" | "run" | "viewer" | …) and breaks ties for generic messages.
+ */
+export function classifyError(message: string, context?: string): ErrorInfo {
+  const detail = (message || "").trim();
+  const s = detail.toLowerCase();
+
+  if (has(s, "daemon unreachable", "hosted vps unreachable", "econnrefused", "connection refused", "failed to fetch", "networkerror", "load failed")) {
+    return {
+      kind: "daemon-unreachable",
+      title: "Compute daemon unreachable",
+      cause: "The Winkit daemon isn't answering — it may not be running, or the machine hosting it is offline.",
+      action: "reconnect",
+      actionLabel: "Reconnect",
+      detail,
+    };
+  }
+  if (has(s, "unauthorized", "401", "pairing", "re-pair", "invalid token", "token expired", "forbidden", "403")) {
+    return {
+      kind: "auth",
+      title: "Compute needs re-pairing",
+      cause: "The daemon rejected this browser's session token. Re-pair to issue a fresh one.",
+      action: "open-compute",
+      actionLabel: "Open compute settings",
+      detail,
+    };
+  }
+  if (has(s, "docker", "colima", "container runtime")) {
+    return {
+      kind: "docker",
+      title: "Docker isn't available",
+      cause: "The VM needs a running Docker/Colima runtime on the compute machine.",
+      action: "open-compute",
+      actionLabel: "Open compute settings",
+      detail,
+    };
+  }
+  if (has(s, "api key", "api_key", "invalid x-api-key", "authentication_error", "rate limit", "rate_limit", "429", "overloaded", "model not found", "provider")) {
+    return {
+      kind: "provider",
+      title: "Model provider error",
+      cause: "The provider rejected the request — check the API key, model name, and rate limits.",
+      action: "open-model",
+      actionLabel: "Open model settings",
+      detail,
+    };
+  }
+  if (context === "vm-boot" || has(s, "vm", "boot", "image build", "disk quota", "no space")) {
+    return {
+      kind: "vm-boot",
+      title: "VM failed to start",
+      cause: "The desktop container didn't come up. Retrying usually clears transient build and disk issues.",
+      action: "retry",
+      actionLabel: "Retry start",
+      detail,
+    };
+  }
+  if (has(s, "timeout", "timed out", "aborted", "socket", "stream")) {
+    return {
+      kind: "network",
+      title: "Connection interrupted",
+      cause: "The stream to the daemon dropped mid-request. Your session and workspace are intact.",
+      action: "retry",
+      actionLabel: "Retry",
+      detail,
+    };
+  }
+  return {
+    kind: "unknown",
+    title: "Something went wrong",
+    cause: detail || "An unexpected error occurred.",
+    action: "dismiss",
+    actionLabel: "Dismiss",
+    detail,
+  };
+}
+
+/**
+ * Banner for the daemon link state itself (offline / unpaired / auth), or
+ * null when online. `dockerError` surfaces when paired but Docker is down.
+ */
+export function linkErrorInfo(link: string, dockerError?: string): ErrorInfo | null {
+  if (link === "offline") return classifyError("Daemon unreachable");
+  if (link === "unpaired")
+    return {
+      kind: "auth",
+      title: "Compute not connected",
+      cause: "Pair this browser with a Winkit daemon (local or hosted VPS) to start a VM.",
+      action: "open-compute",
+      actionLabel: "Connect compute",
+      detail: "",
+    };
+  if (link === "auth") return classifyError("unauthorized");
+  if (link === "online" && dockerError) return classifyError(dockerError);
+  return null;
+}
