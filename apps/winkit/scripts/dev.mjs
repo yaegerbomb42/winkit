@@ -16,6 +16,15 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
+function logCatch(tag, err) {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:dev:${tag}] ${err && err.code ? err.code + " " : ""}${msg}`);
+}
+
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NEXT_BIN = path.join(ROOT, "node_modules", "next", "dist", "bin", "next");
 const DAEMON = path.join(ROOT, "public", "winkit.mjs");
@@ -146,7 +155,7 @@ function killTree(child, signal) {
   } catch {
     try {
       child.kill(signal);
-    } catch {}
+    } catch (e) { logCatch("killTree", e); }
   }
 }
 

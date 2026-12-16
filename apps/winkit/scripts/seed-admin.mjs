@@ -7,6 +7,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
+function logCatch(tag, err) {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:seed-admin:${tag}] ${err && err.code ? err.code + " " : ""}${msg}`);
+}
+
+
 function loadEnvFile(file) {
   if (!fs.existsSync(file)) return;
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
@@ -45,7 +54,7 @@ async function seedFile() {
   let data = { v: 1, users: [], sessions: [] };
   try {
     data = { v: 1, users: [], sessions: [], ...JSON.parse(fs.readFileSync(file, "utf8")) };
-  } catch {}
+  } catch (e) { logCatch("seedFile", e); }
   const now = new Date().toISOString();
   let user = data.users.find((u) => u.email === email);
   let action = "updated";

@@ -78,6 +78,15 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
+function logCatch(tag, err) {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:supervisor:${tag}] ${err && err.code ? err.code + " " : ""}${msg}`);
+}
+
+
 export const VERSION = "1.0.0";
 
 const IS_MAIN = (() => {
@@ -447,7 +456,7 @@ export class RotatingLogWriter {
 
   rotate() {
     if (this.keep <= 0) {
-      try { fs.unlinkSync(this.filePath); } catch {}
+      try { fs.unlinkSync(this.filePath); } catch (e) { logCatch("rotate", e); }
       this.size = 0;
       return;
     }
@@ -456,11 +465,11 @@ export class RotatingLogWriter {
       const dst = `${this.filePath}.${i + 1}`;
       try {
         fs.renameSync(src, dst);
-      } catch {}
+      } catch (e) { logCatch("rotate", e); }
     }
     try {
       fs.renameSync(this.filePath, `${this.filePath}.1`);
-    } catch {}
+    } catch (e) { logCatch("rotate", e); }
     this.size = 0;
   }
 
@@ -554,9 +563,9 @@ export class Supervisor {
     this.pushRing("supervisor", level, line);
     try {
       this.supervisorWriter?.write(`${ts} [supervisor:${level}] ${line}\n`);
-    } catch {}
+    } catch (e) { logCatch("log", e); }
     const prefix = level === "info" ? "[supervisor]" : `[supervisor:${level}]`;
-    try { process.stdout.write(`${prefix} ${line}\n`); } catch {}
+    try { process.stdout.write(`${prefix} ${line}\n`); } catch (e) { logCatch("log", e); }
   }
 
   pipeStream(stream, state, streamName) {
@@ -567,7 +576,7 @@ export class Supervisor {
       writer?.write(`${iso()} [${streamName}] ${line}\n`);
       this.pushRing(state.spec.name, streamName, line);
       if (!this.config.quiet) {
-        try { process.stdout.write(`[${state.spec.name}:${streamName}] ${line}\n`); } catch {}
+        try { process.stdout.write(`[${state.spec.name}:${streamName}] ${line}\n`); } catch (e) { logCatch("emit", e); }
       }
     };
     stream.setEncoding("utf8");
@@ -639,13 +648,13 @@ export class Supervisor {
         }
         if (pid === process.pid) return; // our own file from a same-process restart path
         this.log("warn", `removing stale lockfile ${lockPath}${pid ? ` (pid ${pid} is not alive)` : " (unreadable)"}`);
-        try { fs.unlinkSync(lockPath); } catch {}
+        try { fs.unlinkSync(lockPath); } catch (e) { logCatch("acquireLock", e); }
         continue;
       }
       try {
         fs.writeFileSync(fd, JSON.stringify(this.statePayload(), null, 2) + "\n", "utf8");
       } finally {
-        try { fs.closeSync(fd); } catch {}
+        try { fs.closeSync(fd); } catch (e) { logCatch("acquireLock", e); }
       }
       return;
     }
@@ -658,7 +667,7 @@ export class Supervisor {
     try {
       const existing = JSON.parse(fs.readFileSync(this.config.lockFile, "utf8") || "{}");
       if (existing && Number(existing.pid) === process.pid) fs.unlinkSync(this.config.lockFile);
-    } catch {}
+    } catch (e) { logCatch("releaseLock", e); }
   }
 
   /* ----- alerts ----- */
@@ -685,7 +694,7 @@ export class Supervisor {
           body: JSON.stringify(payload),
           signal: AbortSignal.timeout(5000),
         });
-        try { res.body?.cancel(); } catch {}
+        try { res.body?.cancel(); } catch (e) { logCatch("p", e); }
         this.log(res.ok ? "info" : "warn", `alert webhook for ${state.spec.name} responded HTTP ${res.status}`);
       } catch (e) {
         this.log("warn", `alert webhook for ${state.spec.name} failed: ${e.message}`);
@@ -808,7 +817,7 @@ export class Supervisor {
       if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
       else child.kill(signal);
     } catch {
-      try { child.kill(signal); } catch {}
+      try { child.kill(signal); } catch (e) { logCatch("killChild", e); }
     }
   }
 
@@ -989,7 +998,7 @@ export class Supervisor {
         }
       };
       try { server.close(finish); } catch { finish(); }
-      try { server.closeAllConnections?.(); } catch {}
+      try { server.closeAllConnections?.(); } catch (e) { logCatch("finish", e); }
       setTimeout(finish, 2000).unref?.();
     });
   }
@@ -1099,7 +1108,7 @@ export async function main(argv = process.argv.slice(2)) {
   let stopping = false;
   const onSignal = (sig) => {
     if (stopping) {
-      try { process.stdout.write("[supervisor] second signal received; forcing SIGKILL\n"); } catch {}
+      try { process.stdout.write("[supervisor] second signal received; forcing SIGKILL\n"); } catch (e) { logCatch("onSignal", e); }
       supervisor.killAll("SIGKILL");
       setTimeout(() => process.exit(130), 500);
       return;

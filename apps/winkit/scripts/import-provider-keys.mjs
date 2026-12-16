@@ -8,6 +8,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
+function logCatch(tag, err) {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:import-provider-keys:${tag}] ${err && err.code ? err.code + " " : ""}${msg}`);
+}
+
+
 const args = process.argv.slice(2);
 const argOf = (flag) => {
   const i = args.indexOf(flag);
@@ -169,7 +178,7 @@ const profilesFile = path.join(home, "providers.json");
 let profiles = { v: 1, profiles: {}, active: {} };
 try {
   profiles = { v: 1, profiles: {}, active: {}, ...JSON.parse(fs.readFileSync(profilesFile, "utf8")) };
-} catch {}
+} catch (e) { logCatch("writeVault", e); }
 const vault = readVault();
 vault.secrets ||= {};
 
