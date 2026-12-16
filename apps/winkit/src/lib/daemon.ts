@@ -400,6 +400,11 @@ export function useDaemon(s: Settings) {
   // DaemonState is KEPT (not nulled) and consumers read stale vs offline
   // from this age via statusView (src/lib/statusView.ts).
   const [lastGoodAt, setLastGoodAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState<number | null>(null);
+  useEffect(() => {
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
   const route = useComputeRoute();
 
@@ -413,7 +418,9 @@ export function useDaemon(s: Settings) {
         const { state: st, rtt } = await fetchState(sRef.current);
         if (!alive) return;
         setState(st);
-        setLastGoodAt(Date.now());
+        const polledAt = Date.now();
+        setLastGoodAt(polledAt);
+        setNowTick(polledAt);
         setLink("online");
         const v = st.vmStats;
         const now = performance.now();
@@ -463,7 +470,7 @@ export function useDaemon(s: Settings) {
     refresh,
     route,
     /** ms since the last successful poll (null = never); feed statusView. */
-    lastSeenMs: paired && lastGoodAt !== null ? Date.now() - lastGoodAt : null,
+    lastSeenMs: paired && lastGoodAt !== null && nowTick !== null ? Math.max(0, nowTick - lastGoodAt) : null,
   };
 }
 
