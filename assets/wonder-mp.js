@@ -1,0 +1,292 @@
+/* WonderMP v1 — shared multiplayer client for all Wonderments games.
+ *
+ * One-click multiplayer for every game, talking to the always-on Oracle VPS
+ * (yaeger-api socket.io namespace /mp). Protocol: COORDINATION-VNEXT.md.
+ *
+ * Usage (game code):
+ *   <script src="/assets/wonder-mp.js"></script>
+ *   const mp = await WonderMP.join({
+ *     game: "dweebs",            // lobby key
+ *     name: localStorage.getItem("name") || "Player",
+ *     maxPlayers: 4,
+ *     onRoom: (room) => renderLobby(room),       // {code,players,hostId,status...}
+ *     onMsg:  ({event,data,from,fromName}) => handleGameEvent(event,data),
+ *     onState:(state, from) => applySnapshot(state),
+ *   });
+ *   mp.send("move", {x,y});        // per-game event relay
+ *   mp.setState(snapshotObj);      // host-authoritative latest-wins snapshot
+ *   mp.setReady(true);
+ *   mp.inviteUrl();                // shareable ?room=CODE link
+ *   mp.leave();
+ *
+ * Guarantees:
+ * - ?room=CODE in the page URL auto-joins that room (share-a-link play).
+ * - No code = quick join (first open room for the game, else a fresh room).
+ * - Offline / VPS unreachable: resolves with mode "local" so the game ALWAYS
+ *   runs single-player (bots/hot-seat are the game's job). mp.online === false.
+ * - Name + reconnect token persist per game (localStorage/sessionStorage).
+ */
+(function (global) {
+  "use strict";
+
+  var VPS_ORIGIN = "https://147-224-158-118.sslip.io";
+  // Local dev: if the page is served from localhost, talk to a local yaeger-api.
+  var isLocalPage = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
+  var ORIGIN = global.WONDER_MP_ORIGIN || (isLocalPage ? location.origin : VPS_ORIGIN);
+  var SOCKET_IO_URL = ORIGIN + "/socket.io/socket.io.js";
+  var ACK_TIMEOUT_MS = 7000;
+  var CONNECT_TIMEOUT_MS = 6000;
+
+  function storedName() {
+    try { return localStorage.getItem("wondermp_name") || ""; } catch (e) { return ""; }
+  }
+  function saveName(n) {
+    try { if (n) localStorage.setItem("wondermp_name", n); } catch (e) {}
+  }
+  function sessionKey(game, k) { return "wondermp:" + game + ":" + k; }
+
+  function loadSocketIo() {
+    return new Promise(function (resolve, reject) {
+      if (global.io) return resolve(global.io);
+      var s = document.createElement("script");
+      s.src = SOCKET_IO_URL;
+      s.async = true;
+      s.onload = function () { global.io ? resolve(global.io) : reject(new Error("socket.io failed to load")); };
+      s.onerror = function () { reject(new Error("socket.io script unreachable: " + SOCKET_IO_URL)); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function ack(promiseLike, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var t = setTimeout(function () {
+        if (!done) { done = true; reject(new Error("VPS multiplayer timed out")); }
+      }, timeoutMs || ACK_TIMEOUT_MS);
+      Promise.resolve(promiseLike).then(
+        function (v) { if (!done) { done = true; clearTimeout(t); resolve(v); } },
+        function (e) { if (!done) { done = true; clearTimeout(t); reject(e); } }
+      );
+    });
+  }
+
+  function emitAck(socket, event, payload) {
+    return ack(new Promise(function (resolve, reject) {
+      socket.emit(event, payload, function (res) {
+        if (res && res.ok === false) reject(new Error(res.message || res.error || "join failed"));
+        else resolve(res);
+      });
+    }));
+  }
+
+  function WonderMPClient(opts) {
+    this.game = String(opts.game || "game").toLowerCase();
+    this.name = String(opts.name || storedName() || "Player").slice(0, 20);
+    this.maxPlayers = opts.maxPlayers || 4;
+    this.meta = opts.meta || null;
+    this.onRoom = opts.onRoom || function () {};
+    this.onMsg = opts.onMsg || function () {};
+    this.onState = opts.onState || function () {};
+    this.onStatus = opts.onStatus || function () {};
+    this.online = false;
+    this.mode = "local"; // "online" | "local"
+    this.code = null;
+    this.playerId = null;
+    this.isHost = false;
+    this.players = [];
+    this.room = null;
+    this._socket = null;
+    saveName(this.name);
+  }
+
+  WonderMPClient.prototype.inviteUrl = function () {
+    if (!this.code) return location.href.split("?")[0];
+    var u = new URL(location.href);
+    u.searchParams.set("room", this.code);
+    return u.toString();
+  };
+
+  WonderMPClient.prototype._applyRoom = function (room) {
+    if (!room) return;
+    this.room = room;
+    this.code = room.code;
+    this.players = room.players || [];
+    this.isHost = this.playerId && room.hostId === this.playerId;
+    try { this.onRoom(room); } catch (e) { console.error("[WonderMP] onRoom", e); }
+  };
+
+  WonderMPClient.prototype.send = function (event, data) {
+    if (!this.online || !this._socket) return false;
+    this._socket.emit("mp:msg", { event: String(event).slice(0, 64), data: data == null ? null : data });
+    return true;
+  };
+
+  WonderMPClient.prototype.setState = function (state) {
+    if (!this.online || !this._socket) return false;
+    this._socket.emit("mp:state", { state: state });
+    return true;
+  };
+
+  WonderMPClient.prototype.setReady = function (ready) {
+    if (this.online && this._socket) this._socket.emit("mp:ready", { ready: Boolean(ready) });
+  };
+
+  WonderMPClient.prototype.setStatus = function (status) {
+    if (this.online && this._socket) this._socket.emit("mp:status", { status: status });
+  };
+
+  WonderMPClient.prototype.ping = function () {
+    var self = this;
+    if (!this.online || !this._socket) return Promise.reject(new Error("offline"));
+    return ack(new Promise(function (resolve) { self._socket.emit("mp:ping", Date.now(), resolve); }), 4000);
+  };
+
+  WonderMPClient.prototype.leave = function () {
+    try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
+    this.online = false;
+    this._socket = null;
+  };
+
+  WonderMPClient.prototype._localFallback = function (reason) {
+    this.online = false;
+    this.mode = "local";
+    this._applyRoom({
+      code: null, game: this.game, maxPlayers: this.maxPlayers, status: "local",
+      hostId: "local", players: [{ id: "local", slot: 0, name: this.name, host: true, ready: true, connected: true }],
+    });
+    this.onStatus({ online: false, reason: String((reason && reason.message) || reason || "offline") });
+    return this;
+  };
+
+  WonderMPClient.prototype.connect = function () {
+    var self = this;
+    var urlCode = new URLSearchParams(location.search).get("room");
+    var code = (this._optsCode || urlCode || "").toUpperCase() || undefined;
+
+    return loadSocketIo()
+      .then(function (io) {
+        return new Promise(function (resolve, reject) {
+          var timer = setTimeout(function () { reject(new Error("VPS connection timed out")); }, CONNECT_TIMEOUT_MS);
+          var socket = io(ORIGIN + "/mp", { transports: ["websocket", "polling"], reconnectionAttempts: 5, timeout: CONNECT_TIMEOUT_MS });
+          self._socket = socket;
+          socket.on("connect", function () { clearTimeout(timer); resolve(socket); });
+          socket.on("connect_error", function (e) { clearTimeout(timer); reject(e); });
+        });
+      })
+      .then(function (socket) {
+        socket.on("mp:room", function (room) { self._applyRoom(room); });
+        socket.on("mp:state", function (m) { try { self.onState(m.state, m.from); } catch (e) { console.error("[WonderMP] onState", e); } });
+        socket.on("mp:msg", function (m) { try { self.onMsg(m); } catch (e) { console.error("[WonderMP] onMsg", e); } });
+        socket.on("mp:host-left", function (m) { self.onStatus({ hostLeft: true, newHostId: m.newHostId }); });
+        socket.on("mp:closed", function () { self.onStatus({ closed: true }); });
+
+        var saved = {};
+        try {
+          saved = {
+            token: sessionStorage.getItem(sessionKey(self.game, "token")) || undefined,
+            playerId: sessionStorage.getItem(sessionKey(self.game, "playerId")) || undefined,
+          };
+        } catch (e) {}
+
+        var payload = { game: self.game, name: self.name, maxPlayers: self.maxPlayers, meta: self.meta };
+        var joinPromise;
+        if (code) payload.code = code;
+        if (saved.token && saved.playerId && code) {
+          payload.token = saved.token;
+          payload.playerId = saved.playerId;
+          joinPromise = emitAck(socket, "mp:join", payload).catch(function () {
+            // Stale token (room expired): fall back to a plain join/quick-join.
+            delete payload.token; delete payload.playerId;
+            return emitAck(socket, "mp:join", payload);
+          });
+        } else if (self._wantCreate) {
+          joinPromise = emitAck(socket, "mp:create", payload);
+        } else {
+          joinPromise = emitAck(socket, "mp:join", payload);
+        }
+
+        return joinPromise.then(function (res) {
+          self.online = true;
+          self.mode = "online";
+          self.code = res.code;
+          self.playerId = res.playerId;
+          try {
+            sessionStorage.setItem(sessionKey(self.game, "token"), res.token || "");
+            sessionStorage.setItem(sessionKey(self.game, "playerId"), res.playerId || "");
+          } catch (e) {}
+          self._applyRoom(res.room);
+          if (res.state != null) { try { self.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
+          self.onStatus({ online: true, code: self.code, playerId: self.playerId });
+          // Reflect the room code in the URL so refresh/share keeps the room.
+          try {
+            var u = new URL(location.href);
+            if (u.searchParams.get("room") !== self.code) {
+              u.searchParams.set("room", self.code);
+              history.replaceState(null, "", u.toString());
+            }
+          } catch (e) {}
+          return self;
+        });
+      })
+      .catch(function (err) {
+        console.warn("[WonderMP] falling back to local mode:", err && err.message);
+        return self._localFallback(err);
+      });
+  };
+
+  /* Tiny always-on status pill: ● Online · Room ABCD · Copy invite · 👥 n
+   * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}). */
+  function mountPill(client, opts) {
+    opts = opts || {};
+    var pill = document.createElement("div");
+    pill.id = "wondermp-pill";
+    pill.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:99999;display:flex;gap:8px;align-items:center;" +
+      "background:rgba(10,12,16,.88);color:#e8ecf3;border:1px solid rgba(255,255,255,.14);border-radius:999px;" +
+      "padding:8px 12px;font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;backdrop-filter:blur(8px)";
+    pill.innerHTML = '<span data-dot>⬜</span><span data-label>Multiplayer…</span>' +
+      '<button type="button" data-copy style="background:#fff;color:#000;border:0;border-radius:999px;padding:4px 10px;cursor:pointer;font-weight:600">Copy invite</button>';
+    document.body.appendChild(pill);
+    var dot = pill.querySelector("[data-dot]"), label = pill.querySelector("[data-label]"), btn = pill.querySelector("[data-copy]");
+    var prevRoom = client.onRoom, prevStatus = client.onStatus;
+    function render() {
+      var n = (client.room && client.room.players ? client.room.players.filter(function (p) { return p.connected !== false; }).length : 1);
+      if (client.online) {
+        dot.textContent = "🟢";
+        label.textContent = (opts.label || client.game) + " · Room " + client.code + " · 👥 " + n + (client.isHost ? " · host" : "");
+      } else {
+        dot.textContent = "⬜";
+        label.textContent = (opts.label || client.game) + " · Solo (offline)";
+      }
+    }
+    btn.addEventListener("click", function () {
+      var url = client.inviteUrl();
+      function done() { btn.textContent = "Copied ✓"; setTimeout(function () { btn.textContent = "Copy invite"; }, 1600); }
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, done);
+      else done();
+    });
+    client.onRoom = function (room) { render(); if (prevRoom) prevRoom(room); };
+    client.onStatus = function (s) { render(); if (prevStatus) prevStatus(s); };
+    render();
+    return pill;
+  }
+
+  global.WonderMP = {
+    VERSION: 1,
+    ORIGIN: ORIGIN,
+    /* join({game,name?,maxPlayers?,code?,create?,onRoom,onMsg,onState,onStatus}) -> Promise<client> */
+    join: function (opts) {
+      opts = opts || {};
+      var client = new WonderMPClient(opts);
+      client._optsCode = opts.code;
+      client._wantCreate = Boolean(opts.create);
+      return client.connect();
+    },
+    create: function (opts) {
+      opts = opts || {};
+      opts.create = true;
+      return WonderMP.join(opts);
+    },
+    mountPill: mountPill,
+    client: WonderMPClient,
+  };
+})(window);

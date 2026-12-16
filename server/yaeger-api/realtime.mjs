@@ -860,6 +860,210 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
     });
   }
 
+  // ================= GENERIC MP (/mp) — one-click rooms for every game =================
+  // Contract: COORDINATION-VNEXT.md. Client lib: assets/wonder-mp.js (window.WonderMP).
+  // mp:create/mp:join {game,name,code?,maxPlayers?,meta?,token?,playerId?} -> ack {ok,code,game,playerId,token,room}
+  // mp:leave, mp:ready {ready}, mp:state {state} (latest-wins relay + stored for late joiners),
+  // mp:msg {event,data} (per-game relay), mp:status {status} (host), mp:ping -> ack ts.
+  // Server emits: mp:room (public room), mp:state, mp:msg, mp:host-left, mp:closed.
+  const mpRooms = new Map(); // `${game}:${code}` -> room
+  const mpRoomOf = new Map(); // socket.id -> room key
+
+  function mpPublicRoom(room) {
+    return {
+      code: room.code,
+      game: room.game,
+      maxPlayers: room.maxPlayers,
+      status: room.status,
+      hostId: room.hostId,
+      meta: room.meta || null,
+      createdAt: room.createdAt,
+      players: room.players.map((p) => ({
+        id: p.id, slot: p.slot, name: p.name,
+        host: p.id === room.hostId, ready: Boolean(p.ready), connected: p.connected,
+      })),
+    };
+  }
+
+  function mpCleanName(v, fallback) {
+    return String(v || fallback || "Player").trim().slice(0, 20) || "Player";
+  }
+
+  function mpEmitRoom(nsp, room) {
+    nsp.to(`mp:${room.game}:${room.code}`).emit("mp:room", mpPublicRoom(room));
+    if (room.state != null) nsp.to(`mp:${room.game}:${room.code}`).emit("mp:state", { state: room.state, from: room.hostId });
+  }
+
+  function mpLeave(nsp, socket, { silent = false } = {}) {
+    const key = mpRoomOf.get(socket.id);
+    if (!key) return;
+    mpRoomOf.delete(socket.id);
+    const room = mpRooms.get(key);
+    if (!room) return;
+    const ch = `mp:${room.game}:${room.code}`;
+    socket.leave(ch);
+    const me = room.players.find((p) => p.socketId === socket.id);
+    if (me && !silent) {
+      // Keep the slot briefly for reconnect (token rejoin); mark disconnected and broadcast.
+      me.connected = false;
+      me.socketId = null;
+    } else if (me) {
+      room.players = room.players.filter((p) => p !== me);
+    }
+    if (room.players.length === 0 || room.players.every((p) => !p.connected)) {
+      nsp.to(ch).emit("mp:closed", { code: room.code, game: room.game, reason: "empty" });
+      mpRooms.delete(key);
+      return;
+    }
+    if (me && room.hostId === me.id && me.connected === false) {
+      const next = room.players.find((p) => p.connected);
+      if (next) {
+        room.hostId = next.id;
+        nsp.to(ch).emit("mp:host-left", { code: room.code, newHostId: next.id });
+      }
+    }
+    mpEmitRoom(nsp, room);
+  }
+
+  function wireMpNamespace(nsp) {
+    nsp.on("connection", (socket) => {
+      const newPlayer = (room, req) => {
+        const used = new Set(room.players.map((p) => p.slot));
+        let slot = 0;
+        while (used.has(slot)) slot++;
+        return {
+          id: crypto.randomUUID().slice(0, 12),
+          token: crypto.randomBytes(12).toString("base64url"),
+          slot,
+          name: mpCleanName(req.name, `Player ${slot + 1}`),
+          ready: false,
+          connected: true,
+          socketId: socket.id,
+        };
+      };
+
+      const enterRoom = (room, player, ack) => {
+        mpRoomOf.set(socket.id, `${room.game}:${room.code}`);
+        socket.data.mpPlayerId = player.id;
+        socket.join(`mp:${room.game}:${room.code}`);
+        const pub = mpPublicRoom(room);
+        if (typeof ack === "function") {
+          ack({ ok: true, code: room.code, game: room.game, playerId: player.id, token: player.token, slot: player.slot, room: pub, state: room.state ?? null });
+        }
+        mpEmitRoom(nsp, room);
+        return pub;
+      };
+
+      socket.on("mp:create", (req = {}, ack) => {
+        mpLeave(nsp, socket, { silent: true });
+        const game = String(req.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
+        let code;
+        do { code = genCode(4); } while (mpRooms.has(`${game}:${code}`));
+        const maxPlayers = Math.min(8, Math.max(2, Number(req.maxPlayers) || 4));
+        const room = {
+          code, game, maxPlayers, status: "open", hostId: null,
+          players: [], state: null, meta: req.meta ?? null, createdAt: Date.now(),
+        };
+        const player = newPlayer(room, req);
+        room.hostId = player.id;
+        room.players.push(player);
+        mpRooms.set(`${game}:${code}`, room);
+        enterRoom(room, player, ack);
+      });
+
+      socket.on("mp:join", (req = {}, ack) => {
+        const fail = (error, message) => { if (typeof ack === "function") ack({ ok: false, error, message }); };
+        const game = String(req.game || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+        mpLeave(nsp, socket, { silent: true });
+
+        // Reconnect with token+playerId: reclaim the same slot.
+        if (req.token && req.playerId && req.code) {
+          const room = mpRooms.get(`${game}:${String(req.code).toUpperCase()}`);
+          const me = room?.players.find((p) => p.id === req.playerId && p.token === req.token);
+          if (room && me) {
+            me.connected = true;
+            me.socketId = socket.id;
+            me.name = mpCleanName(req.name, me.name);
+            return enterRoom(room, me, ack);
+          }
+        }
+
+        let room = null;
+        const wanted = String(req.code || "").toUpperCase();
+        if (wanted) {
+          room = (game ? mpRooms.get(`${game}:${wanted}`) : null)
+            || [...mpRooms.values()].find((r) => r.code === wanted && (!game || r.game === game));
+          if (!room) return fail("not_found", "Room not found. Check the code or ask for a fresh invite link.");
+        } else {
+          // Quick join: first open, non-full room for this game (or any game).
+          room = [...mpRooms.values()].find((r) => r.status !== "closed" && r.players.filter((p) => p.connected).length < r.maxPlayers && (!game || r.game === game));
+        }
+        if (!room) {
+          // Nothing open: create a fresh room so "Play Online" always lands somewhere.
+          const g = game || "game";
+          let code;
+          do { code = genCode(4); } while (mpRooms.has(`${g}:${code}`));
+          room = { code, game: g, maxPlayers: Math.min(8, Math.max(2, Number(req.maxPlayers) || 4)), status: "open", hostId: null, players: [], state: null, meta: req.meta ?? null, createdAt: Date.now() };
+          const player = newPlayer(room, req);
+          room.hostId = player.id;
+          room.players.push(player);
+          mpRooms.set(`${g}:${code}`, room);
+          return enterRoom(room, player, ack);
+        }
+        if (room.players.filter((p) => p.connected).length >= room.maxPlayers) return fail("full", "Room is full.");
+        const player = newPlayer(room, req);
+        room.players.push(player);
+        enterRoom(room, player, ack);
+      });
+
+      socket.on("mp:leave", (...args) => {
+        const ack = args.find((a) => typeof a === "function");
+        mpLeave(nsp, socket, { silent: true });
+        if (ack) ack({ ok: true });
+      });
+
+      socket.on("mp:ready", (req = {}) => {
+        const room = mpRooms.get(mpRoomOf.get(socket.id));
+        const me = room?.players.find((p) => p.socketId === socket.id);
+        if (!room || !me) return;
+        me.ready = Boolean(req.ready);
+        mpEmitRoom(nsp, room);
+      });
+
+      socket.on("mp:status", (req = {}) => {
+        const room = mpRooms.get(mpRoomOf.get(socket.id));
+        if (!room || room.hostId !== socket.data.mpPlayerId) return;
+        room.status = String(req.status || "open").slice(0, 16);
+        mpEmitRoom(nsp, room);
+      });
+
+      socket.on("mp:state", (req = {}) => {
+        const room = mpRooms.get(mpRoomOf.get(socket.id));
+        if (!room) return;
+        room.state = req.state ?? null;
+        socket.to(`mp:${room.game}:${room.code}`).volatile.emit("mp:state", { state: room.state, from: socket.data.mpPlayerId });
+      });
+
+      socket.on("mp:msg", (req = {}) => {
+        const room = mpRooms.get(mpRoomOf.get(socket.id));
+        const me = room?.players.find((p) => p.socketId === socket.id);
+        if (!room || !me) return;
+        const event = String(req.event || "msg").slice(0, 64);
+        nsp.to(`mp:${room.game}:${room.code}`).emit("mp:msg", { event, data: req.data ?? null, from: me.id, fromName: me.name });
+      });
+
+      socket.on("mp:ping", (_t, ack) => {
+        if (typeof ack === "function") ack(Date.now());
+      });
+
+      socket.on("disconnect", () => mpLeave(nsp, socket));
+    });
+  }
+
+  wireMpNamespace(io.of("/mp"));
+  // Public lobby listing for hub/lobby pages (also served as REST in server.mjs).
+  globalThis.__wonderMpRooms = mpRooms;
+
   wireSocketHandlers(io.of("/"));
   for (const nspName of ["/puckoff", "/myainow", "/raidball", "/gamewithfam", "/stickshot", "/anxiety", "/hercules", "/whatisbest"]) {
     wireSocketHandlers(io.of(nspName));

@@ -13,15 +13,27 @@ functionality online.
 |---|---|---|
 | Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace only additions), `assets/wonder-mp.js`, this file | Ember coordinator session |
 | Winkit local VM | `server/winkit/deploy/**`, `server/winkit/scripts/**`, `Makefile` winkit-local target, `docs/WINKIT-LOCAL.md` | Ember coordinator session |
-| Hub + bridge | `index.html`, `assets/index-*`, per-app bridge injection | UNCLAIMED |
+| Hub + bridge | `index.html`, `assets/index-*`, `README.md` (hub claims only), `ops/scripts/check-bridge.mjs` (new) | Ember coordinator workers (claimed 2026-12-16 ~17:45 CT). NOTE: do NOT edit `apps/*/index.html` bridge lines in Grok-owned dirs (puckoff/drive/loop/world/curaitor) — report needed bridge changes here instead. |
 | yaeger-api rest | `server/yaeger-api/server.mjs` | coordinator only (avoid MP `/mp` clash) |
-| dweebs | `apps/dweebs-orig/**`, `server/dweebs/**` | UNCLAIMED |
-| gamewithfam | `apps/gamewithfam/**`, `server/gamewithfam/**` | UNCLAIMED |
-| stickshot | `apps/stickshot-orig/**`, `server/stickshot/**` | UNCLAIMED |
+| dweebs | `apps/dweebs-orig/**`, `server/dweebs/**` | Ember coordinator worker (claimed 2026-12-16 ~17:45 CT) |
+| gamewithfam | `apps/gamewithfam/**`, `server/gamewithfam/**` | Ember coordinator worker (claimed 2026-12-16 ~17:45 CT) |
+| stickshot | `apps/stickshot-orig/**`, `server/stickshot/**` | Ember coordinator worker (claimed 2026-12-16 ~17:45 CT) |
 | puckoff | `apps/puckoff/**` | Grok Bot (worker grok-puckoff, branch lane/puckoff-grok, worktree /tmp/wonderments-wt/puckoff) - claimed 2026-12-16 17:40 CT |
 | loop / world / curaitor | `apps/loop/**`, `apps/world/**`, `apps/curaitor/**` | Grok Bot (workers grok-loop, grok-world, grok-curaitor, one per app dir, branches lane/<app>-grok, worktrees /tmp/wonderments-wt/<app>) - claimed 2026-12-16 17:40 CT |
 | drive | `apps/drive/**` (has Vite `src/` — buildable) | Grok Bot (worker grok-drive, branch lane/drive-grok, worktree /tmp/wonderments-wt/drive) - claimed 2026-12-16 17:40 CT |
-| winkit web/daemon source | `server/winkit/src/**`, `server/winkit/public/**` | UNCLAIMED (read `server/winkit/AGENTS.md` first) |
+| winkit web/daemon source | `server/winkit/src/**`, `server/winkit/public/**`, `server/winkit/tests/**`, `server/winkit/deploy/**`, `server/winkit/scripts/**` | Ember coordinator worker (claimed 2026-12-16 ~17:45 CT; read `server/winkit/AGENTS.md` first). Coordinator already rewrote `scripts/local-up.mjs` to host mode — worker adds tests + fixes, does not redesign. |
+
+## Ember coordinator notes (2026-12-16 ~17:45 CT)
+
+- Shared core DONE + locally tested (MP_TEST_PASS): `/mp` namespace + `GET /api/mp/rooms` +
+  `assets/wonder-mp.js`. Grok lanes: rebase onto this commit to get `WonderMP`.
+- Winkit-local = HOST mode (`scripts/dev.mjs` via `local-up.mjs`); container compose kept as
+  `--docker` fallback (no VM powering). Ports 3000/7777 currently held by stale node from
+  `/Users/yaeger/Desktop/winkit/...` checkout — local-up aborts safely; takeover is owner's call.
+- Known bug for winkit worker: `deploy/selfhost/Dockerfile.web` never COPYs `daemon/` →
+  `next build` fails `Can't resolve ../daemon/...` (reproduced in docker build log).
+- Audits complete for all 9 apps (summaries in coordinator session). VPS `make doctor` all-green
+  at start; TLS cert 38d left at audit time.
 
 Other instances (second Ember, Muse, Grok): put your name in the Owner column
 for ONE partition, then work only there. Do not edit another partition; report

@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-api deploy-winkit deploy-stickshot deploy-dweebs deploy-gamewithfam logs restart
+.PHONY: help doctor health status inventory backup shell deploy-api deploy-winkit deploy-stickshot deploy-dweebs deploy-gamewithfam logs restart winkit-local winkit-local-vm winkit-local-down
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -39,6 +39,15 @@ deploy-dweebs: ## deploy dweebs-server
 
 deploy-gamewithfam: ## deploy gamewithfam-server
 	$(VPS) deploy gamewithfam-server
+
+winkit-local: ## start Winkit locally on host (daemon :7777 + web :3000, VM on demand), open browser
+	node server/winkit/scripts/local-up.mjs $(EXTRA)
+
+winkit-local-vm: ## like winkit-local + ensure Docker engine up first (bigger VM headroom recommended)
+	node server/winkit/scripts/local-up.mjs --vm $(EXTRA)
+
+winkit-local-down: ## stop the local Winkit stack (volumes kept)
+	node server/winkit/scripts/local-up.mjs --down
 
 logs: ## make logs S=yaeger-api N=200
 	$(VPS) logs $(S) $(N)

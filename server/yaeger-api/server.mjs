@@ -992,6 +992,19 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scene, routedTier: llm.routedTier, model: llm.model });
     }
 
+    // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
+    if (path === "/api/mp/rooms" && req.method === "GET") {
+      const game = (url.searchParams.get("game") || "").toLowerCase();
+      const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
+        .filter((r) => !game || r.game === game)
+        .map((r) => ({
+          code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
+          players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
+          createdAt: r.createdAt,
+        }));
+      return json(res, 200, { rooms, count: rooms.length });
+    }
+
     // Games: Scores & AI Mission Director
     if (path === "/api/games/scores" && req.method === "GET") {
       const game = url.searchParams.get("game");
