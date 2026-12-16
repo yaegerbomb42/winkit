@@ -1,6 +1,0 @@
-1:"$Sreact.fragment"
-2:I[6467,["882","static/chunks/882-08940896cce184f8.js","177","static/chunks/app/layout-ebb4315568fe68bd.js"],"default"]
-3:I[7121,[],""]
-4:I[4581,[],""]
-:HL["/apps/loop/_next/static/css/94a8b7aafece693b.css","style"]
-0:{"buildId":"wwno_VDB2OIZcbjv8L_u2","rsc":["$","$1","c",{"children":[[["$","link","0",{"rel":"stylesheet","href":"/apps/loop/_next/static/css/94a8b7aafece693b.css","precedence":"next"}]],["$","html",null,{"lang":"en","children":[["$","head",null,{}],["$","body",null,{"className":"bg-black text-white overflow-hidden w-screen h-screen m-0 p-0 overscroll-none antialiased selection:bg-transparent","children":["$","$L2",null,{"children":["$","$L3",null,{"parallelRouterKey":"children","template":["$","$L4",null,{}]}]}]}]]}]]}],"loading":null,"isPartial":false}

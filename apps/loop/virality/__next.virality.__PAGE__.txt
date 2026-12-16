@@ -1,6 +1,0 @@
-1:"$Sreact.fragment"
-2:I[5465,["831","static/chunks/bd904a5c-4b9dcb45af4f262e.js","465","static/chunks/465-4dc6a8eef7a6154d.js","227","static/chunks/app/virality/page-da94d51a7eb49a2b.js"],"default"]
-3:I[484,[],"OutletBoundary"]
-4:"$Sreact.suspense"
-0:{"buildId":"wwno_VDB2OIZcbjv8L_u2","rsc":["$","$1","c",{"children":[["$","$L2",null,{}],null,["$","$L3",null,{"children":["$","$4",null,{"name":"Next.MetadataOutlet","children":"$@5"}]}]]}],"loading":null,"isPartial":false}
-5:null

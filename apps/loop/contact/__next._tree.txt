@@ -1,2 +1,0 @@
-:HL["/apps/loop/_next/static/css/94a8b7aafece693b.css","style"]
-0:{"buildId":"wwno_VDB2OIZcbjv8L_u2","tree":{"name":"","paramType":null,"paramKey":"","hasRuntimePrefetch":false,"slots":{"children":{"name":"contact","paramType":null,"paramKey":"contact","hasRuntimePrefetch":false,"slots":{"children":{"name":"__PAGE__","paramType":null,"paramKey":"__PAGE__","hasRuntimePrefetch":false,"slots":null,"isRootLayout":false}},"isRootLayout":false}},"isRootLayout":true},"staleTime":300}
