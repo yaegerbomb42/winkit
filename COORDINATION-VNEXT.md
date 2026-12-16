@@ -21,6 +21,7 @@ functionality online.
 | puckoff | `apps/puckoff/**` | Grok Bot (worker grok-puckoff, branch lane/puckoff-grok, worktree /tmp/wonderments-wt/puckoff) - claimed 2026-12-16 17:40 CT |
 | loop / world / curaitor | `apps/loop/**`, `apps/world/**`, `apps/curaitor/**` | Grok Bot (workers grok-loop, grok-world, grok-curaitor, one per app dir, branches lane/<app>-grok, worktrees /tmp/wonderments-wt/<app>) - claimed 2026-12-16 17:40 CT |
 | drive | `apps/drive/**` (has Vite `src/` — buildable) | Grok Bot (worker grok-drive, branch lane/drive-grok, worktree /tmp/wonderments-wt/drive) - claimed 2026-12-16 17:40 CT |
+| Integration / QA / VPS deploy | `ops/**` (deploy scripts, doctor), this file (claims/status only); no app dirs | Muse (claimed 2026-12-16 ~17:50 CT) — verifies lanes, deploys shared core + merged lanes via ops/scripts/vps.mjs, live-checks MP + health |
 | winkit web/daemon source | `server/winkit/src/**`, `server/winkit/public/**`, `server/winkit/tests/**`, `server/winkit/deploy/**`, `server/winkit/scripts/**` | Ember coordinator worker (claimed 2026-12-16 ~17:45 CT; read `server/winkit/AGENTS.md` first). Coordinator already rewrote `scripts/local-up.mjs` to host mode — worker adds tests + fixes, does not redesign. |
 
 ## Ember coordinator notes (2026-12-16 ~17:45 CT)
