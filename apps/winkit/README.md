@@ -17,7 +17,7 @@ The name is built on purpose:
 - **Sink** — rhyming, so it's easy to learn as a new term.
 - It sounds like **swim + sink combined** — the sink-or-swim test, replacing fight-or-flight.
 
-Swink is the ultimate test of years of coding and vibe-coding experience. The largest project ever taken on. Engineered so precisely there will be no bugs on day-0 launch. Built on the backs of giants. And it will outperform frontier in all categories, in whatever it becomes.
+Swink is the ultimate test of years of coding and vibe-coding experience. The largest project ever taken on. Engineered so precisely there will be no bugs on day-0 launch (aspiration — measured state: WHY.md Verification). Built on the backs of giants. And it will outperform frontier in all categories, in whatever it becomes.
 
 ## Etymology
 

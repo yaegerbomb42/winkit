@@ -9,7 +9,7 @@ A single-page arena hosting **65 live pods** (9 unified Arena/AI/media pods + 56
 ```
 index.html          hub shell
 assets/             hub JS + CSS bundles
-apps/<slug>/        56 staged original/adapted apps (self-contained, relative paths)
+apps/<slug>/        staged apps, self-contained, relative paths (9 app directories on disk in this repo, verified 2026-12-15)
 .nojekyll           required so GitHub Pages serves Next.js /_next/ and static files verbatim
 ```
 

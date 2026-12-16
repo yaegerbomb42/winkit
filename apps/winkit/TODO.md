@@ -57,10 +57,10 @@
 - **Design Note**: [04-universal-vm-control.md](file:///Users/yaeger/Desktop/winkit/docs/notes/04-universal-vm-control.md)
 - **Goal**: Enable *any* LLM — via Claude Code, `browser-use`, custom code, or company/user plugins — to natively control the entire VM and interact with any application using click, cursor, typing (via vision, DOM parsing, or direct code/API).
 - **Tasks**:
-  - [ ] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates.
-  - [ ] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably.
-  - [ ] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code.
-  - [ ] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution.
+  - [x] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates.
+  - [x] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably.
+  - [x] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code.
+  - [ ] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution. (`winkit-plugins` meta-MCP shipped — see WHY.md Phase D; the general app-adapter frame remains open.)
 
 ## 5. Multi-Context Management (Claude Code Contexts)
 - **Difficulty**: Easy–Medium
