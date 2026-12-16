@@ -1478,8 +1478,17 @@ function computerMcp() {
   });
 }
 
+// Pinned VM image inputs (BUILDER-98 pinning patch). Deliberate-update policy:
+// bump a version here only in the same change that re-runs the
+// sprint/89-claudeready.mjs audit; the winkit-vm:<hash> tag then changes and
+// the next VM start publishes/pulls/builds the new image. Evidence: sprint/98-pinning.md.
+const VM_BASE_IMAGE = "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
+const VM_NODE_DEB_VERSION = "22.24.0-1nodesource1"; // exact apt version in the NodeSource node_22.x repo (amd64+arm64)
+const VM_CLAUDE_CODE_VERSION = "2.1.348"; // npm latest at pin time (stable dist-tag was 2.1.345)
+const VM_PLAYWRIGHT_MCP_VERSION = "0.0.87"; // npm latest at pin time
+
 const DOCKERFILE = [
-  "FROM debian:bookworm-slim",
+  "FROM " + VM_BASE_IMAGE,
   "ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 DISPLAY=:1",
   "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl wget git gnupg sudo procps dbus-x11 xauth \\",
   "    tigervnc-standalone-server novnc websockify x11-utils x11-xserver-utils xdotool scrot \\",
@@ -1488,11 +1497,11 @@ const DOCKERFILE = [
   "  && rm -rf /var/lib/apt/lists/*",
   // mss comes from pip: Debian bookworm has no python3-mss package (verified live on macOS Docker).
   "RUN pip3 install --no-cache-dir --break-system-packages mss",
-  "RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs && rm -rf /var/lib/apt/lists/*",
+  "RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs=" + VM_NODE_DEB_VERSION + " && rm -rf /var/lib/apt/lists/*",
   "RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \\",
   "  && echo \"deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" > /etc/apt/sources.list.d/github-cli.list \\",
   "  && apt-get update && apt-get install -y gh && rm -rf /var/lib/apt/lists/*",
-  "RUN npm install -g @anthropic-ai/claude-code @playwright/mcp",
+  "RUN npm install -g @anthropic-ai/claude-code@" + VM_CLAUDE_CODE_VERSION + " @playwright/mcp@" + VM_PLAYWRIGHT_MCP_VERSION,
   "RUN useradd -m -s /bin/bash -u 1000 winkit && echo 'winkit ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/winkit",
   "RUN mkdir -p /workspace /opt/winkit && chown winkit:winkit /workspace",
   "RUN echo 'export CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --disable-dev-shm-usage --no-first-run --start-maximized --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --force-renderer-accessibility --user-data-dir=/home/winkit/.config/chromium\"' > /etc/chromium.d/winkit",
@@ -4138,6 +4147,7 @@ export function splitConnectorArgs(text) {
 
 /** Validates a custom MCP definition; secret values are returned separately from the stored config. */
 export function validateCustomMcp(input = {}) {
+  if (!input || typeof input !== "object") input = {};
   const name = cleanText(input.name, 64);
   if (!CONNECTOR_NAME_RE.test(name)) throw new HttpError(400, "name must be letters, digits, dot, dash or underscore");
   if (BUILTIN_MCP_NAMES.has(name)) throw new HttpError(409, name + " is a built-in server name");
@@ -9585,7 +9595,8 @@ function countImages(ev) {
  * the visual ring keeps the latest 3 images and archives the rest.
  */
 export function compactContextTurns(turns, lastTurn, { budget = 200000, system = "", ltm = "", stm = null, keepImages = 3, maskAfterTurns = 4 } = {}) {
-  const planes = Object.fromEntries(CONTEXT_PLANES.map((p) => [p.id, { ...p, budget: Math.floor(budget * p.share), tokens: 0 }]));
+  const budgetN = Number.isFinite(Number(budget)) && Number(budget) > 0 ? Number(budget) : 200000;
+  const planes = Object.fromEntries(CONTEXT_PLANES.map((p) => [p.id, { ...p, budget: Math.floor(budgetN * p.share), tokens: 0 }]));
   planes.system.tokens = estimateTokens(system);
   planes.ltm.tokens = estimateTokens(ltm);
   planes.stm.tokens = stm ? estimateTokens(JSON.stringify(stm)) : 0;
@@ -9599,13 +9610,13 @@ export function compactContextTurns(turns, lastTurn, { budget = 200000, system =
     const { turn, images: imgs, toolResult: isToolResult } = item;
     const age = lastTurn - turn;
     const chars = typeof item.chars === "number" ? item.chars : (item.text || "").length;
-    let tokens = typeof item.tokens === "number" ? item.tokens : estimateTokens(item.text || "");
+    let tokens = typeof item.tokens === "number" && Number.isFinite(item.tokens) && item.tokens >= 0 ? item.tokens : estimateTokens(item.text || "");
     let text = item.text || "";
     let kept = 0;
     for (let k = 0; k < imgs; k++) {
       if (imagesSeen < keepImages) { imagesSeen++; kept++; } else archivedImages++;
     }
-    if (isToolResult && age > maskAfterTurns && chars > 160) {
+    if (isToolResult && age > maskAfterTurns && chars > 160 && typeof text === "string") {
       text = "[tool output masked: " + text.replace(/\s+/g, " ").slice(0, 120) + "…]";
       tokens = estimateTokens(text);
       masked++;
@@ -9622,9 +9633,9 @@ export function compactContextTurns(turns, lastTurn, { budget = 200000, system =
   }
   const total = CONTEXT_PLANES.reduce((s, p) => s + planes[p.id].tokens, 0);
   return {
-    budget,
+    budget: budgetN,
     total,
-    usedPct: Math.round((total / budget) * 1000) / 10,
+    usedPct: Math.round((total / budgetN) * 1000) / 10,
     planes: CONTEXT_PLANES.map((p) => ({ id: p.id, label: p.label, budget: planes[p.id].budget, tokens: planes[p.id].tokens, pct: Math.round((planes[p.id].tokens / Math.max(1, planes[p.id].budget)) * 1000) / 10 })),
     masked,
     dropped,
@@ -9643,7 +9654,7 @@ export function summarizeContextEvent(ev) {
     tokens: estimateTokens(full),
     chars: full.length,
     images: countImages(ev),
-    toolResult: ev.type === "user" && Array.isArray(ev.message && ev.message.content) && ev.message.content.some((b) => b.type === "tool_result"),
+    toolResult: ev.type === "user" && Array.isArray(ev.message && ev.message.content) && ev.message.content.some((b) => b && typeof b === "object" && b.type === "tool_result"),
   };
 }
 
@@ -9818,8 +9829,10 @@ export function validateMcpPlan(plan) {
     const runtime = plan.runtime || {};
     if (runtime.installDir !== mcpInstallVmDir(plan.id)) return "installDir must be " + mcpInstallVmDir(plan.id);
     if (p.registry === "npm" && !(plan.install && Array.isArray(plan.install.args) && plan.install.args.includes("--ignore-scripts"))) return "install must use --ignore-scripts";
-  } else if (!/^https:\/\//.test(String(plan.remote && plan.remote.url || "")) && !/^http:\/\/(localhost|127\.0\.0\.1)/.test(String(plan.remote && plan.remote.url || ""))) {
-    return "remote MCP URLs must use HTTPS";
+  } else {
+    let u;
+    try { u = new URL(String((plan.remote && plan.remote.url) || "")); } catch { return "remote MCP URLs must use HTTPS"; }
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname))) return "remote MCP URLs must use HTTPS";
   }
   return null;
 }
@@ -10752,7 +10765,7 @@ export function resolveProfileUpstream(profileId, { owner } = {}) {
     const owners = owner ? [owner, "local"] : ["local", ...Object.keys(data.active)];
     for (const o of owners) {
       const id = data.active[o];
-      const cand = id ? data.profiles[id] : Object.values(data.profiles).find((x) => x.owner === o);
+      const cand = id ? data.profiles[id] : Object.values(data.profiles).find((x) => x && x.owner === o);
       if (cand) { p = cand; break; }
     }
   }
@@ -12054,6 +12067,7 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
   // Candidate elisions in priority order (class, then oldest first), each with its token saving.
   const candidates = [];
   for (let i = 0; i < cutoff; i++) {
+    if (!messages[i] || typeof messages[i] !== "object") continue;
     const content = messages[i].content || [];
     content.forEach((block, j) => {
       if (!block || typeof block !== "object") return;
