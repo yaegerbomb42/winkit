@@ -67,7 +67,11 @@ body::before {
     radial-gradient(900px 700px at 108% 108%, rgb(var(--accent) / 0.045), transparent 60%);
 }
 
-@media (max-width: 1100px) {
+/* ONE layout breakpoint: 1024px — matches Workspace's JS `wide`
+   matchMedia("(min-width: 1024px)") and Tailwind `lg`/`max-lg` used across
+   the shell. (Was 1100px here vs 1024px in JS/Tailwind: widths 1025–1100px
+   got the desktop grid with a scrollable body.) */
+@media (max-width: 1024px) {
   body {
     overflow: auto;
   }
@@ -522,6 +526,28 @@ button.chip:hover {
 }
 .spin {
   animation: spin 0.9s linear infinite;
+}
+
+/* Coarse pointers (touch): every interactive primitive reaches a 44px
+   target without bloating fine-pointer (mouse/trackpad) layouts, which are
+   pixel-identical. Unlayered rules win over Tailwind's layered h-*/w-*
+   utilities, so existing h-6/h-7/h-8 call sites need no changes.
+   16px fields also stop iOS Safari focus-zoom. */
+@media (pointer: coarse) {
+  .neo-btn,
+  .icon-btn,
+  .chip,
+  .seg {
+    min-height: 44px;
+  }
+  .icon-btn,
+  .neo-btn {
+    min-width: 44px;
+  }
+  .field {
+    min-height: 44px;
+    font-size: 16px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

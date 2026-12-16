@@ -101,7 +101,7 @@ export default function GauntletPanel({ className = "" }: { className?: string }
     <>
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`fixed right-5 bottom-5 z-40 inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-sm font-medium text-white/85 shadow-2xl backdrop-blur-xl transition hover:border-white/20 hover:text-white ${open ? "opacity-40" : ""}`}
+        className={`fixed right-5 bottom-5 z-40 max-lg:bottom-36 inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-sm font-medium text-white/85 shadow-2xl backdrop-blur-xl transition hover:border-white/20 hover:text-white ${open ? "opacity-40" : ""}`}
         aria-label="Toggle Winkit Gauntlet scoreboard"
       >
         <Gauge className="h-4 w-4 text-emerald-300/80" />
