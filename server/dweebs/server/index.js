@@ -388,10 +388,11 @@ const clients = new Set();
 
 /** Rooms are keyed by their 4-letter code; the code is always the one asked for. */
 const rooms = new Map();
-const createRoom = (code, { isPublic = false } = {}) => {
+const createRoom = (code, { isPublic = false, settings } = {}) => {
   let c = code;
   while (rooms.has(c)) c = makeRoomCode();      // a collision re-rolls, so a stale
   const r = new Room(c, { isPublic });          // link never joins the wrong room
+  if (settings) Object.assign(r.settings, settings);
   rooms.set(c, r);
   return r;
 };
@@ -410,7 +411,9 @@ const findQuickRoom = () => {
   });
   for (const r of publicRooms) return r;
   if (rooms.size >= MAX_ROOMS) return null;
-  return createRoom(makeRoomCode(), { isPublic: true });
+  // Fresh quick-play room: fill empty seats with bots so a solo clicker is
+  // instantly in a match; real players always take seats before bots.
+  return createRoom(makeRoomCode(), { isPublic: true, settings: { bots: 7 } });
 };
 
 /**

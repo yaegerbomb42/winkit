@@ -45,6 +45,12 @@ function parseHash() {
       : { path: '/lobby', name: 'lobby', code: '' };
   }
 
+  // ?room=ABCD on any entry path (cold invite links) -> the room lobby.
+  if (path === '' || path === '/') {
+    const qcode = (new URLSearchParams(location.search).get('room') || '').toUpperCase();
+    if (INVITE_RE.test(qcode)) return { path: '/room/' + qcode, name: 'room', code: qcode };
+  }
+
   if (ROUTES.includes(path)) return { path, name: path.slice(1) || 'title' };
   return { path: '/', name: 'title' };
 }

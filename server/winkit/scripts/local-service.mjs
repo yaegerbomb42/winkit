@@ -214,7 +214,7 @@ function openLog(ctx, name) {
 // The web server legitimately needs its own config; everything else
 // secret-looking is scrubbed so provider keys in the operator's shell never
 // reach daemon/web children (the vault owns provider keys).
-const WEB_ENV_ALLOW = ["DATABASE_URL", "ALLOW_SIGNUP", "WINKIT_VPS_URL", "WINKIT_VPS_TOKEN", "WINKIT_VPS_MAX_SLOTS_PER_USER", "WINKIT_VPS_MAX_USERS"];
+const WEB_ENV_ALLOW = ["DATABASE_URL", "ALLOW_SIGNUP", "WINKIT_VPS_URL", "WINKIT_VPS_TOKEN", "WINKIT_VPS_MAX_SLOTS_PER_USER", "WINKIT_VPS_MAX_USERS", "WINKIT_LOCAL_AUTOPAIR"];
 
 function spawnDetached(ctx, name, script, args, env) {
   const { fd } = openLog(ctx, name);
@@ -235,7 +235,8 @@ export async function startDaemon(ctx) {
   if (health.up) return { ok: true, already: true, detail: `daemon already running (${health.version || "version unknown"})` };
   if (await portOpen(ctx.daemonPort)) return { ok: false, detail: `port ${ctx.daemonPort} is already used by another process` };
   if (!fs.existsSync(ctx.daemonScript)) return { ok: false, detail: `daemon not found at ${ctx.daemonScript}` };
-  const env = { WINKIT_HOME: ctx.prefix, WINKIT_PORT: String(ctx.daemonPort), WINKIT_HOST: "127.0.0.1", ...(ctx.runner ? { WINKIT_RUNNER: "1" } : {}) };
+  const env = { WINKIT_HOME: ctx.prefix, WINKIT_PORT: String(ctx.daemonPort), WINKIT_HOST: "127.0.0.1", WINKIT_APP: ctx.webUrl, WINKIT_DOCKER_PROVIDER: process.env.WINKIT_DOCKER_PROVIDER || "", ...(ctx.runner ? { WINKIT_RUNNER: "1" } : {}) };
+  if (!env.WINKIT_DOCKER_PROVIDER) delete env.WINKIT_DOCKER_PROVIDER;
   let pid;
   try { pid = spawnDetached(ctx, "daemon", ctx.daemonScript, ["--no-open"], env); }
   catch (e) { return { ok: false, detail: String(e.message || e) }; }
@@ -252,7 +253,7 @@ export async function startWeb(ctx) {
   if (!fs.existsSync(path.join(ctx.sourceDir, ".next", "BUILD_ID"))) return { ok: false, detail: `no production build in ${ctx.sourceDir} (run npm run build, or install without --skip-build)` };
   if (!fs.existsSync(ctx.nextBin)) return { ok: false, detail: "next is not installed (run npm ci)" };
   let pid;
-  try { pid = spawnDetached(ctx, "web", ctx.nextBin, ["start", "-H", "127.0.0.1", "-p", String(ctx.webPort)], { NEXT_TELEMETRY_DISABLED: "1", NODE_ENV: "production", WINKIT_HOME: ctx.prefix }); }
+  try { pid = spawnDetached(ctx, "web", ctx.nextBin, ["start", "-H", "127.0.0.1", "-p", String(ctx.webPort)], { NEXT_TELEMETRY_DISABLED: "1", NODE_ENV: "production", WINKIT_HOME: ctx.prefix, WINKIT_LOCAL_AUTOPAIR: "1" }); }
   catch (e) { return { ok: false, detail: String(e.message || e) }; }
   const up = await waitFor(async () => (await webHealth(ctx)).up, 30_000);
   if (!up) return { ok: false, pid, detail: `web did not answer on ${ctx.webUrl}/api/health (see ${path.join(ctx.logDir, "web.log")})` };

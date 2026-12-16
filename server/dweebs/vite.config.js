@@ -32,7 +32,9 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    sourcemap: true
+    // No sourcemaps in the Pages export: the SW precaches every emitted asset,
+    // and shipping maps leaks source to the public site for no runtime value.
+    sourcemap: false
   },
   optimizeDeps: {
     exclude: ['@dimforge/rapier3d-compat']

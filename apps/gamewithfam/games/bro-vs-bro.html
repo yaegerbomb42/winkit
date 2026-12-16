@@ -803,7 +803,7 @@ const PLAYER_COLORS = [
 
 let socket = null;
 const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-const serverOrigin = isLocal ? (window.location.port === '5173' || window.location.port === '4173' ? 'http://localhost:3003' : window.location.origin) : 'https://gamewithfam.com';
+const serverOrigin = isLocal ? (window.location.port === '5173' || window.location.port === '4173' ? 'http://localhost:3003' : window.location.origin) : 'https://fam.147.224.158.118.sslip.io';
 
 if (typeof io !== 'undefined') {
     try {

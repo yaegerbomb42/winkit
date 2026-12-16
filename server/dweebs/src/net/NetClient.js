@@ -40,12 +40,18 @@ export function defaultUrl(search = '') {
   const q = new URLSearchParams(String(search).replace(/^\?/, ''));
   const s = q.get('server');
   if (s) return s;
+  const env = (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SERVER_URL) || '';
+  if (env) return env;
   if (typeof location === 'undefined') return 'ws://localhost:8787';
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
     return `${proto}//${location.hostname}:8787`;
   }
-  return `${proto}//${location.host}/ws`;
+  // Public deployment: the Oracle VPS terminates the game server at the ROOT
+  // path of the sslip host (nginx: / -> dweebs-server:8787; /ws is yaeger-api,
+  // a different service). Do not use location.host here: on GitHub Pages that
+  // is the static site, which has no game server.
+  return `${proto}//147-224-158-118.sslip.io/`;
 }
 
 /** Wire entities arrive in centimetres; the view thinks in metres. */

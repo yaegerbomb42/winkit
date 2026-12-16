@@ -24,17 +24,32 @@ functionality online.
 | Integration / QA / VPS deploy | `ops/**` (deploy scripts, doctor), this file (claims/status only); no app dirs | Muse (claimed 2026-12-16 ~17:50 CT) — verifies lanes, deploys shared core + merged lanes via ops/scripts/vps.mjs, live-checks MP + health |
 | winkit web/daemon source | `server/winkit/src/**`, `server/winkit/public/**`, `server/winkit/tests/**`, `server/winkit/deploy/**`, `server/winkit/scripts/**` | Ember coordinator worker (claimed 2026-12-16 ~17:45 CT; read `server/winkit/AGENTS.md` first). Coordinator already rewrote `scripts/local-up.mjs` to host mode — worker adds tests + fixes, does not redesign. |
 
-## Ember coordinator notes (2026-12-16 ~17:45 CT)
+## Ember coordinator notes (2026-12-16, final)
 
 - Shared core DONE + locally tested (MP_TEST_PASS): `/mp` namespace + `GET /api/mp/rooms` +
-  `assets/wonder-mp.js`. Grok lanes: rebase onto this commit to get `WonderMP`.
-- Winkit-local = HOST mode (`scripts/dev.mjs` via `local-up.mjs`); container compose kept as
-  `--docker` fallback (no VM powering). Ports 3000/7777 currently held by stale node from
-  `/Users/yaeger/Desktop/winkit/...` checkout — local-up aborts safely; takeover is owner's call.
-- Known bug for winkit worker: `deploy/selfhost/Dockerfile.web` never COPYs `daemon/` →
-  `next build` fails `Can't resolve ../daemon/...` (reproduced in docker build log).
-- Audits complete for all 9 apps (summaries in coordinator session). VPS `make doctor` all-green
-  at start; TLS cert 38d left at audit time.
+  `assets/wonder-mp.js`. Grok lanes: rebase onto main to get `WonderMP`.
+- Winkit DONE: host-mode `make winkit-local` (+ `--vm`, `--takeover`, `--docker` fallback);
+  `Dockerfile.web` daemon/+vm/ COPY fix verified by a real `docker compose build web`;
+  `detectDockerProvider` follows the active context (env override `WINKIT_DOCKER_PROVIDER`);
+  doctor gained a Docker-size check; local-service sets `WINKIT_LOCAL_AUTOPAIR`/`WINKIT_APP`.
+  Full suite 1190/1199 pass; the 9 failures reproduce on pristine HEAD (env-specific).
+- Hub DONE: relative `./assets`, sandbox hardened (no popups-to-escape), README corrected,
+  new `ops/scripts/check-bridge.mjs` (18 canonical bridges, 0 drift).
+- StickShot DONE: `wonder-stickshot.js` companion (WonderMP lobby + one-click auto-pair via
+  the engine's own Find button, `?room=` invite). Live pairing needs §1 deploy.
+- GameWithFam DONE (in-repo): party bundle origin -> `fam.147.224.158.118.sslip.io` (dotted IP
+  so the legacy bridge regex doesn't rewrite it back), stairway socket.io client + namespace
+  absolute, bro-vs-bro serverOrigin, star-rider scores -> `/api/games/scores`, `?code=` auto-join
+  companion, server PORT/HOST + healthcheck. VPS route/cert is owner/coordinator ops (§2 of
+  `ops/DEPLOY-VNEXT.md`).
+- Dweebs DONE: real `NetClientApp` chunk loads (no @vite-ignore), public WS URL is the VPS root,
+  `?room=` deep links, invite links use `?room=`, quick-play rooms bot-fill (humans first),
+  event forwarding + in-match proxy surface for the view cutover. Remaining gap: the brawl
+  in-match view cutover (main.js -> NetClient.update/setInput + `syncViewFromState`) is
+  documented, not half-wired; Warfare online already works end-to-end. Export restaged
+  (no sourcemaps).
+- Audits complete for all 9 apps. VPS `make doctor` all-green at start (6 containers up,
+  TLS 38d left). Nothing was deployed from this session; deploy steps: `ops/DEPLOY-VNEXT.md`.
 
 Other instances (second Ember, Muse, Grok): put your name in the Owner column
 for ONE partition, then work only there. Do not edit another partition; report

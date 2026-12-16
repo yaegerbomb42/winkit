@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "build:prod": "VITE_SERVER_URL= vite build",
+    "build:prod": "VITE_SERVER_URL=wss://147-224-158-118.sslip.io/ vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

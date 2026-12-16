@@ -7019,10 +7019,12 @@ async function submitCloudScore(score, killCount) {
       userId: currentUser ? currentUser.id : 'guest',
       username: currentUser ? currentUser.username : 'Guest Pilot',
       game: 'star-rider',
+      player: currentUser ? currentUser.username : 'Guest Pilot',
       score: score || 0,
-      kills: killCount || 0
+      kills: killCount || 0,
+      meta: `kills:${killCount || 0}`
     };
-    const res = await fetch('/api/auth/score', {
+    const res = await fetch('/api/games/scores', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)

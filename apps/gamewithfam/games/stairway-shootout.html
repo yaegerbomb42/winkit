@@ -493,7 +493,7 @@
     <!-- Three.js & Cannon.js (UMD) & Socket.io -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
-    <script src="/socket.io/socket.io.js"></script>
+    <script src="https://fam.147.224.158.118.sslip.io/socket.io/socket.io.js"></script>
 </head>
 <body>
     <div id="canvas-container"></div>
@@ -1195,7 +1195,7 @@
         let socket = null;
         if (typeof io !== 'undefined') {
             try {
-                socket = io('/stairway-shootout', { transports: ['websocket', 'polling'] });
+                socket = io('https://fam.147.224.158.118.sslip.io/stairway-shootout', { transports: ['websocket', 'polling'] });
 
                 socket.on('connect', () => {
                     networkStatus.innerText = 'Connected (Room: Sandbox)';

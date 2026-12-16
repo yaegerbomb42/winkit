@@ -2,17 +2,20 @@
 
 Live showcase hub: **https://yaegerbomb42.github.io**
 
-A single-page arena hosting **65 live pods** (9 unified Arena/AI/media pods + 56 original/adapted source apps recovered across `yaegerbomb42/monolith`, `backup-20261120`, Oracle VPS archives, and local Mac archives), all loading directly from `https://yaegerbomb42.github.io`.
+A single-page arena hosting **9 pods** (the staged app exports under `apps/`), all loading directly from `https://yaegerbomb42.github.io`.
 
 ## Structure
 
 ```
 index.html          hub shell
 assets/             hub JS + CSS bundles
-apps/<slug>/        staged apps, self-contained, relative paths (9 app directories on disk in this repo, verified 2026-12-15)
+apps/<slug>/        staged apps, self-contained, relative paths (9 app directories on disk in this repo, verified 2026-12-16)
 server/<service>/   VPS backend sources (yaeger-api, winkit daemon, multiplayer) — deploy via ops/
 ops/                VPS ops: AGENTS.md runbook, services.json registry, scripts/vps.mjs CLI, inventory.md
+media/              media/press assets (images, video, PDF)
+.github/workflows/  CI workflows (VPS deploy, winkit CI)
 AGENTS.md           agent front door — read first
+COORDINATION-VNEXT.md  multi-agent partition board for the vNext sprint
 Makefile            make doctor / deploy-* shortcuts
 .nojekyll           required so GitHub Pages serves Next.js /_next/ and static files verbatim
 ```
@@ -37,4 +40,4 @@ Routes include: `/api/health`, `/api/llm/chat`, `/api/chat/completions` (SSE), `
 ## Notes
 
 - Zero secrets live in this repo. All provider keys stay on the VPS in `/home/ubuntu/yaeger-api/.env` (mode `600`).
-- Pods render in lazy-loaded sandboxed iframes with direct `OPEN ↗` links to `/apps/<slug>/`.
+- Pods render in lazy-loaded sandboxed iframes; each pod has an icon-only external-link button (aria-label `Open …`) to `/apps/<slug>/`.

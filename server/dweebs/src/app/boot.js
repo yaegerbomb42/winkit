@@ -122,7 +122,7 @@ export async function upgradeNetClient(opts) {
   try {
     const qs = new URLSearchParams(location.search);
     if (qs.get('mock') != null) return null;      // fault-injection stays offline
-    const mod = await import(/* @vite-ignore */ '../net/NetClientApp.js');
+    const mod = await import('../net/NetClientApp.js');
     const Real = mod.NetClientApp || mod.default;
     if (typeof Real !== 'function') return null;  // not merged yet
     globalThis.__dweebsNetClient = Real;
@@ -491,38 +491,49 @@ function updateOnlineNote(ctx) {
 }
 
 function handleLobbyRoute(route, ctx) {
-  const { net, router, toast, nodes } = ctx;
-  const code = route.code || net.roomSnapshot?.()?.code;
+  const { router, toast, nodes } = ctx;
+  const code = route.code || ctx.net.roomSnapshot?.()?.code;
 
-  const current = net.roomSnapshot?.();
   if (!code) {
     setMsg(nodes.lobby.querySelector('#app-lobby-msg'), 'You are not in a room.');
     return;
   }
-  if (current?.code === code) {
-    renderLobby({ root: nodes.lobby, net, toast });
-    updatePing(nodes.lobby, net.rttMs);
-    return;
-  }
 
-  // Arriving from an invite link: join, but never block the screen on it.
+  // Invite links must work on a cold load: upgrade the mock to the real client
+  // first (it is a no-op once real), then join. Never block the screen on it.
   setMsg(nodes.lobby.querySelector('#app-lobby-msg'), 'Joining ' + code + '…');
   updatePing(nodes.lobby, null);
-  net.joinRoom(code, {
-    name: loadSettings().playerName,
-    archetype: loadSettings().type,
-    color: loadSettings().color,
-  }).then(room => {
-    if (router.path.startsWith('/room')) {
-      router.replaceUrl('/room/' + room.code);
-      renderLobby({ root: nodes.lobby, net, toast });
-    }
-  }).catch(err => {
-    const kind = toast.fromNetError(err, 'join');
-    setMsg(nodes.lobby.querySelector('#app-lobby-msg'),
-      kind === 'ROOM_NOT_FOUND' ? 'That room does not exist (or it has closed).'
-        : kind === 'ROOM_FULL' ? 'That room is full. Try another, or play offline.'
-        : 'Could not reach the server. Offline play is still available.');
-    renderLobby({ root: nodes.lobby, net, toast });
-  });
+  upgradeNetClient({ serverUrl: serverUrl(), playerName: loadSettings().playerName })
+    .then(real => {
+      if (real && real !== ctx.net) {
+        ctx.net.disconnect?.();
+        ctx.net = real;
+        wireLobbyScreen(ctx);
+        wireNetEvents(ctx);
+      }
+      const net = ctx.net;
+      if (net.mocked) throw Object.assign(new Error('offline demo: no server'), { code: 'ROOM_NOT_FOUND' });
+      return net.connect().then(() => {
+        const current = net.roomSnapshot?.();
+        if (current?.code === code) {
+          renderLobby({ root: nodes.lobby, net, toast });
+          updatePing(nodes.lobby, net.rttMs);
+          return null;
+        }
+        return net.joinRoom(code, onlineProfile());
+      });
+    }).then(room => {
+      if (!room) return;
+      if (router.path.startsWith('/room')) {
+        router.replaceUrl('/room/' + room.code);
+        renderLobby({ root: nodes.lobby, net: ctx.net, toast });
+      }
+    }).catch(err => {
+      const kind = toast.fromNetError(err, 'join');
+      setMsg(nodes.lobby.querySelector('#app-lobby-msg'),
+        kind === 'ROOM_NOT_FOUND' ? 'That room does not exist (or it has closed).'
+          : kind === 'ROOM_FULL' ? 'That room is full. Try another, or play offline.'
+          : 'Could not reach the server. Offline play is still available.');
+      renderLobby({ root: nodes.lobby, net: ctx.net, toast });
+    });
 }

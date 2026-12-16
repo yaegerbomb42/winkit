@@ -37,7 +37,11 @@ export function segValue(seg) {
   return seg?.querySelector('button.on')?.dataset.v ?? null;
 }
 
-/** The invite link a player shares. Hash routing means no server round-trip. */
+/** The invite link a player shares. ?room= is the canonical form (cold-load
+ * auto-join, works in any app that understands rooms); #/room/ stays as alias. */
 export function inviteLink(code) {
-  return location.origin + location.pathname + location.search + '#/room/' + code;
+  const u = new URL(location.href);
+  u.searchParams.set('room', code);
+  u.hash = '';
+  return u.toString();
 }

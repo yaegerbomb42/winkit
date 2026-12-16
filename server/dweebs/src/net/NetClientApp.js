@@ -56,6 +56,16 @@ export class NetClientApp {
   get mocked() { return false; }
   get rttMs() { return Math.round(this._wire?.rttMs ?? -1); }
 
+  /* ── in-match surface (the view cutover seam) ─────────────────────────────
+   * The wire client owns prediction/reconciliation; these forward the exact
+   * calls main.js needs: controller input in, frame update, entity render,
+   * authoritative events out. Offline play never touches this object. */
+  setInput(input) { this._wire?.setInput?.(input); }
+  update(dt) { this._wire?.update?.(dt); }
+  renderEntities() { return this._wire?.renderEntities?.(); }
+  takeAuthoritative() { return this._wire?.takeAuthoritative?.() ?? []; }
+  myEntityId() { return this._wire?.myAuthority?.()?.id ?? null; }
+
   /** Subscribe; returns an unsubscribe function (mirrors MockNetClient.on). */
   on(type, fn) {
     const h = e => fn(e.detail);
@@ -85,7 +95,9 @@ export class NetClientApp {
       sim, url, codec: 'bin',
       onRoom: m => this._onRoomMessage(m),
       onStatus: s => this._onWireStatus(s),
-      onEvent: () => {},
+      // Forward in-match sim events to the app layer instead of dropping them:
+      // the view cutover (syncViewFromState) consumes these once wired.
+      onEvent: m => this._emit('event', m),
     });
     wire.onOnline = m => this._onOnlineMessage(m);
     this._wire = wire;

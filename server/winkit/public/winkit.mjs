@@ -2434,10 +2434,36 @@ function macAppPath(name) {
   return ["/Applications", path.join(os.homedir(), "Applications")].map((r) => path.join(r, name)).find((p) => fs.existsSync(p)) || "";
 }
 
-/** Which Docker runtime is installed: colima | orbstack | docker-desktop | systemd | unknown. */
-export function detectDockerProvider({ platform = process.platform, envPath } = {}) {
-  if (findOnPath("colima", envPath)) return "colima";
+/**
+ * Which Docker runtime is installed: colima | orbstack | docker-desktop | systemd | unknown.
+ * WINKIT_DOCKER_PROVIDER wins when set (explicit operator override). Otherwise on
+ * macOS we follow the ACTIVE docker context / live socket before mere binary
+ * presence: having the colima binary on PATH must not shadow a running Docker
+ * Desktop (each engine has its own image store, so guessing wrong hides images).
+ */
+export function detectDockerProvider({ platform = process.platform, envPath, env = process.env, currentContext, homeDir = os.homedir() } = {}) {
+  const forced = String(env.WINKIT_DOCKER_PROVIDER || "").trim().toLowerCase();
+  if (["colima", "orbstack", "docker-desktop", "systemd"].includes(forced)) return forced;
+
   if (platform === "darwin") {
+    let ctx = currentContext;
+    if (ctx === undefined) {
+      ctx = env.DOCKER_CONTEXT || "";
+      if (!ctx) {
+        try {
+          ctx = JSON.parse(fs.readFileSync(path.join(homeDir, ".docker", "config.json"), "utf8")).currentContext || "";
+        } catch {}
+      }
+    }
+    const byContext = /colima/i.test(ctx) ? "colima" : /orbstack/i.test(ctx) ? "orbstack" : /desktop/i.test(ctx) ? "docker-desktop" : "";
+    if (byContext) return byContext;
+    const liveSocket =
+      (fs.existsSync(path.join(homeDir, ".colima", "default", "docker.sock")) && "colima") ||
+      (fs.existsSync(path.join(homeDir, ".orbstack", "run", "docker.sock")) && "orbstack") ||
+      (fs.existsSync("/var/run/docker.sock") && "docker-desktop") ||
+      "";
+    if (liveSocket) return liveSocket;
+    if (findOnPath("colima", envPath)) return "colima";
     if (macAppPath("OrbStack.app")) return "orbstack";
     if (macAppPath("Docker.app")) return "docker-desktop";
     return "unknown";

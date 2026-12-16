@@ -391,8 +391,9 @@ function cleanupStickshotSocket(socketId: string) {
     stickshotSocketToSession.delete(socketId);
 }
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT || 3000) || 3000;
+const HOST = process.env.HOST || "0.0.0.0";
 
-httpServer.listen(PORT, () => {
-    console.log(`Server is running on port ${PORT}`);
+httpServer.listen(PORT, HOST, () => {
+    console.log(`Server is running on ${HOST}:${PORT}`);
 });
