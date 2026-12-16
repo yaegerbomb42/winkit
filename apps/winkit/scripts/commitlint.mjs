@@ -19,7 +19,7 @@ export const DEFAULT_ROOT = path.resolve(HERE, "..");
 // (see report rationale); warn threshold stays at the conventional 72.
 export const DEFAULT_CONFIG = {
   types: ["feat", "fix", "chore", "docs", "test", "refactor", "build", "ci", "deploy", "dweebs", "style", "revert"],
-  scopes: ["pages", "daemon", "dweebs", "status", "drive", "hub", "unified", "src", "scripts", "mobile", "config", "compute", "supervisor", "winkit", "theme", "ci", "gitignore"], // +ci/gitignore: freeze-stack programme areas (136 audit)
+  scopes: ["pages", "daemon", "dweebs", "status", "drive", "hub", "unified", "src", "scripts", "mobile", "config", "compute", "supervisor", "winkit", "theme", "ci", "gitignore", "journal", "ui"], // +ci/gitignore: freeze-stack programme areas (136 audit); +journal/ui: observability surfaces (freeze-2 resume)
   warnOver: 72,
   failOver: 120,
   bannedStarts: ["fix bug", "stuff", "wip", "todo", "asdf"],
