@@ -15,14 +15,16 @@ export type SettingsTab = "model" | "compute" | "tools" | "account";
  *  - link "unpaired" has no canonical equivalent → caller special-cases it.
  *  - dockerRuntime "unavailable" → "down" (canonical danger; port alone
  *    would read it as unknown).
- *  - approvals/preview stay null until their polls are lifted out of
- *    VmScreen/PreviewPane (follow-up; pill precedence is unaffected).
+ *  - approvals/preview come from the Workspace-owned polls lifted in
+ *    BUILDER-66 Patch A (statusPolls.ts); null = poll has no data yet.
  */
 function signalsFor(
   link: Link,
   state: DaemonState | null,
   lastSeenMs: number | null,
   run?: { running: boolean; runState?: string; lastTool?: string } | null,
+  approvalsPending?: number | null,
+  previewPort?: number | null,
 ): StatusSignals {
   const diskFreePct =
     state?.diskQuota?.usedPct != null
@@ -50,8 +52,8 @@ function signalsFor(
         : null,
     vm: state ? { state: state.vm, detail: state.build || undefined } : null,
     agent: run ?? null,
-    approvals: null,
-    preview: null,
+    approvals: approvalsPending == null ? null : { pending: approvalsPending },
+    preview: previewPort === undefined ? null : { port: previewPort ?? null },
     context: state?.context ? { pct: state.context.usedPct } : null,
     disk: {
       freePct: diskFreePct,
@@ -90,6 +92,8 @@ export function TopBar({
   state,
   lastSeenMs = null,
   run = null,
+  approvalsPending = null,
+  previewPort = null,
   open,
   onAccount,
   onPalette,
@@ -101,6 +105,10 @@ export function TopBar({
   lastSeenMs?: number | null;
   /** Agent run signal for the pill's run-aware label (agent running/paused). */
   run?: { running: boolean; runState?: string; lastTool?: string } | null;
+  /** Pending HITL approvals (Workspace-lifted poll); null = no HITL signal yet. */
+  approvalsPending?: number | null;
+  /** Detected dev-server port (Workspace-lifted poll); null = none detected. */
+  previewPort?: number | null;
   open: (t: SettingsTab) => void;
   onAccount: () => void;
   /** Opens the global command palette (⌘K). */
@@ -108,7 +116,7 @@ export function TopBar({
 }) {
   // Unpaired has no canonical statusView state — keep the old call-to-action.
   const unpaired = link === "unpaired";
-  const view = unpaired ? null : deriveStatus(signalsFor(link, state, lastSeenMs, run));
+  const view = unpaired ? null : deriveStatus(signalsFor(link, state, lastSeenMs, run, approvalsPending, previewPort));
   const host = state?.host;
   const machine = host
     ? `${host.platform === "darwin" ? "Mac" : host.platform === "win32" ? "Windows" : "Linux"} · ${host.cores} cores`
@@ -138,7 +146,7 @@ export function TopBar({
           title={`Active workspace: ${workspace}`}
         >
           <Layers size={12} className="flex-none text-white/40" />
-          <span className="max-w-[140px] truncate">{workspace}</span>
+          <span className="hidden max-w-[140px] truncate min-[420px]:inline">{workspace}</span>
         </button>
       </div>
 
@@ -151,7 +159,7 @@ export function TopBar({
           aria-label={`Compute status: ${st.label}. ${st.detail}`}
         >
           <i className="dot" data-tone={dotTone} style={DOT_COLOR[st.tone] ? { color: DOT_COLOR[st.tone] } : undefined} />
-          <span className="text-white/70">{st.label}</span>
+          <span className="max-w-[34vw] truncate text-white/70">{st.label}</span>
         </button>
 
         <div

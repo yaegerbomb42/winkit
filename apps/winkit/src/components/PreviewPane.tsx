@@ -12,10 +12,10 @@ import {
   shapeConsoleError,
   type ArtifactKind,
   type PreviewConsoleError,
-  type PreviewPort,
 } from "@/lib/preview";
 import { getSettings } from "@/lib/settings";
 import { TimeTravelBar } from "./TimeTravelBar";
+import { usePreviewPorts, type PreviewPortsPoll } from "@/lib/statusPolls";
 
 type Tab = "screen" | "preview" | "artifact";
 
@@ -33,19 +33,20 @@ export function PreviewPane({
   onSendError,
   sessionId = null,
   onOpenSession,
+  previewPoll = undefined,
 }: {
   screen: ReactNode;
   vmRunning: boolean;
   onSendError: (prompt: string) => void;
+  /** Lifted ports poll (Workspace owns the single poll; see statusPolls.ts).
+   *  Omit to keep PreviewPane's internal poll (standalone use). */
+  previewPoll?: PreviewPortsPoll;
   /** Active session for the time-travel scrubber under the stage. */
   sessionId?: string | null;
   /** Selects a forked session created from the scrubber. */
   onOpenSession?: (id: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("screen");
-  const [ports, setPorts] = useState<PreviewPort[]>([]);
-  const [portsError, setPortsError] = useState("");
-  const [port, setPort] = useState<number | null>(null);
   const [path, setPath] = useState("/");
   const [pathDraft, setPathDraft] = useState("/");
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
@@ -53,39 +54,14 @@ export function PreviewPane({
   const [errors, setErrors] = useState<PreviewConsoleError[]>([]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const workspaceId = getSettings().workspaceId || "default";
+  // Ports poll: Workspace-owned when previewPoll is supplied (single poll,
+  // also feeds the TopBar status pill); internal fallback otherwise.
+  const internalPorts = usePreviewPorts(!previewPoll && vmRunning, workspaceId);
+  const ports = previewPoll ? previewPoll.ports : internalPorts.ports;
+  const portsError = previewPoll ? previewPoll.portsError : internalPorts.portsError;
+  const port = previewPoll ? previewPoll.port : internalPorts.port;
+  const setPort = previewPoll ? previewPoll.setPort : internalPorts.setPort;
   const shownPorts = vmRunning ? ports : [];
-
-  /* ── port detection polling ── */
-  useEffect(() => {
-    if (!vmRunning) return;
-    let alive = true;
-    const poll = async () => {
-      try {
-        const r = await fetch(`/api/preview/ports?workspaceId=${encodeURIComponent(workspaceId)}`, {
-          credentials: "same-origin",
-          cache: "no-store",
-        });
-        const j = (await r.json().catch(() => ({}))) as { ports?: PreviewPort[]; unavailable?: string; error?: string };
-        if (!alive) return;
-        if (!r.ok) {
-          setPortsError(j.error || `port detection failed (${r.status})`);
-          return;
-        }
-        setPortsError(j.unavailable || "");
-        const found = j.ports ?? [];
-        setPorts(found);
-        setPort((cur) => (cur !== null && found.some((p) => p.port === cur) ? cur : (found[0]?.port ?? null)));
-      } catch {
-        if (alive) setPortsError("port detection unreachable");
-      }
-    };
-    void poll();
-    const t = setInterval(poll, 5000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [vmRunning, workspaceId]);
 
   /* ── console capture from the preview/artifact iframe ── */
   useEffect(() => {

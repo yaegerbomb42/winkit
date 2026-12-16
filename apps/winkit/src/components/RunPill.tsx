@@ -8,9 +8,10 @@ import type { Link } from "@/lib/daemon";
  * while the agent is running (or blocked on the human: approvals pending,
  * human control, paused/error runs). Driven entirely by the canonical
  * statusView output — same vocabulary as the TopBar pill, so the two can
- * never disagree. Approvals count is optional until the HITL poll is lifted
- * out of VmScreen (follow-up); everything else is derived from the agent
- * run signal Workspace already owns.
+ * never disagree. Approvals count + daemon age are the real Workspace-lifted
+ * signals (BUILDER-66/72): lastSeenMs is useDaemon's true poll age, so the
+ * stale→offline transition fires at the real 30s boundary (statusView),
+ * identical to the TopBar pill.
  */
 const DOT_COLOR: Partial<Record<StatusTone, string>> = {
   danger: "#f87171",
@@ -25,6 +26,7 @@ export function RunPill({
   runState = null,
   lastTool = null,
   approvalsPending = null,
+  lastSeenMs = null,
 }: {
   link: Link;
   vmState?: string | null;
@@ -32,15 +34,17 @@ export function RunPill({
   runState?: string | null;
   lastTool?: string | null;
   approvalsPending?: number | null;
+  /** True ms since the last successful daemon poll (useDaemon via Workspace). */
+  lastSeenMs?: number | null;
 }) {
   const view = deriveStatus({
     daemon:
       link === "online"
-        ? { reachable: true, lastSeenMs: 900 }
+        ? { reachable: true, lastSeenMs }
         : link === "auth"
-          ? { reachable: false, lastSeenMs: null, auth: true }
+          ? { reachable: false, lastSeenMs, auth: true }
           : link === "offline"
-            ? { reachable: false, lastSeenMs: null }
+            ? { reachable: false, lastSeenMs }
             : null,
     vm: vmState ? { state: vmState } : null,
     agent: { running, runState, lastTool },
@@ -75,7 +79,7 @@ export function RunPill({
       />
       <span className="font-medium text-white/85">{label}</span>
       <span className="min-w-0 truncate text-white/45">{detail}</span>
-      <span className="ml-auto flex-none font-mono text-[10px] text-white/30">{view.headline}</span>
+      <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-white/30">{view.headline}</span>
     </div>
   );
 }

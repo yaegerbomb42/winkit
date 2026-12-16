@@ -1,11 +1,13 @@
 "use client";
 
 import { Hand, Lock, Maximize2, Play, Power } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { chooseComputeMode, fetchHitl, resolveApproval, resumeAgent, takeOverVm, vncViewerUrl, type HitlStatus } from "@/lib/daemon";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { deriveStatus } from "@/lib/statusView";
+import { chooseComputeMode, resolveApproval, resumeAgent, takeOverVm, vncViewerUrl, type HitlStatus } from "@/lib/daemon";
+import { useHitlStatus } from "@/lib/statusPolls";
 import { VM_PRESETS, fitVmPreset, getSettings, updateSettings, useSettings, type VmPresetId } from "@/lib/settings";
 import type { DaemonState, Link } from "@/lib/daemon";
-import { classifyError } from "@/lib/errorInfo";
+import { formatErrorForLog, classifyError } from "@/lib/errorInfo";
 import {
   composeResumeNote,
   deriveHitlUi,
@@ -28,6 +30,10 @@ export function VmScreen({
   buildLine,
   error,
   autoStatus = "",
+  hitl: hitlProp = undefined,
+  hitlStale: hitlStaleProp = undefined,
+  refreshHitl: refreshHitlProp = undefined,
+  lastSeenMs = null,
   onStart,
   onStop,
   onSetup,
@@ -40,6 +46,13 @@ export function VmScreen({
   error: string;
   /** Live status while the app pairs and boots compute automatically (empty when idle). */
   autoStatus?: string;
+  /** Lifted HITL poll (Workspace owns the single poll; see statusPolls.ts).
+   *  Omit all three to keep VmScreen's internal poll (standalone use). */
+  hitl?: HitlStatus | null;
+  hitlStale?: boolean;
+  refreshHitl?: () => Promise<void>;
+  /** ms since last successful daemon poll (statusView stale input). */
+  lastSeenMs?: number | null;
   onStart: () => void;
   onStop: () => void;
   onSetup: () => void;
@@ -47,6 +60,47 @@ export function VmScreen({
   const frame = useRef<HTMLDivElement>(null);
   const settings = useSettings();
   const live = link === "online" && state?.vm === "running";
+  // HITL poll: Workspace-owned when_props are supplied (single poll, also
+  // feeds TopBar/RunPill approvals); internal fallback otherwise.
+  const internalHitl = useHitlStatus(hitlProp === undefined && live, agent);
+  const hitl: HitlStatus | null = hitlProp !== undefined ? hitlProp : internalHitl.hitl;
+  const hitlStale = hitlStaleProp !== undefined ? hitlStaleProp : internalHitl.hitlStale;
+  const refreshHitl = refreshHitlProp ?? internalHitl.refreshHitl;
+  // Canonical status for the surfaces migrated in Patch C (header pill,
+  // agent-lock label, offline button). HITL choreography below still reads
+  // `hitl`/`deriveHitlUi` directly — deliberately unchanged.
+  const view = useMemo(
+    () =>
+      deriveStatus({
+        daemon:
+          link === "online"
+            ? { reachable: true, lastSeenMs }
+            : link === "auth"
+              ? { reachable: false, lastSeenMs, auth: true }
+              : link === "offline"
+                ? { reachable: false, lastSeenMs }
+                : null,
+        docker: state?.dockerRuntime
+          ? {
+              status: state.dockerRuntime.status === "unavailable" ? "down" : state.dockerRuntime.status,
+              provider: state.dockerRuntime.provider,
+              error: state.dockerRuntime.error,
+            }
+          : state
+            ? { status: state.docker ? "running" : "stopped", error: state.dockerError || undefined }
+            : null,
+        vm: state ? { state: state.vm, detail: state.build || undefined } : null,
+        agent: { running: agent },
+        approvals: hitl ? { pending: hitl.approvals.filter((a) => a.status === "pending").length } : null,
+      }),
+    [link, state, agent, hitl, lastSeenMs],
+  );
+  const agentNode = view.nodes.find((n) => n.id === "agent");
+  // Boot error detail via the landed taxonomy (same classifyError the shell
+  // ErrorBanner uses): sanitized, single-line-folded, rendered WRAPPED below
+  // (Patch B) instead of the old CSS-truncated raw line. No role here — the
+  // shell banner already announces it; this is the persistent in-stage copy.
+  const bootError = error ? classifyError(error, "vm-boot") : null;
   // Phase A daemons serve the display only through the authenticated ticket proxy.
   const proxied = !!state?.vnc;
   const workspaceId = state?.workspaceId ?? "default";
@@ -54,8 +108,6 @@ export function VmScreen({
   const [viewerError, setViewerError] = useState("");
   const [reloads, setReloads] = useState(0);
   const viewerKey = `${workspaceId}:${reloads}`;
-  const [hitl, setHitl] = useState<HitlStatus | null>(null);
-  const [hitlStale, setHitlStale] = useState(false);
   const [hitlError, setHitlError] = useState("");
   const [note, setNote] = useState("");
   const [actingKind, setActingKind] = useState<"takeover" | "resume" | "approval" | null>(null);
@@ -119,26 +171,8 @@ export function VmScreen({
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
-  const refreshHitl = useCallback(async () => {
-    try {
-      setHitl(await fetchHitl(getSettings()));
-      setHitlStale(false);
-    } catch {
-      // Older daemons have no HITL endpoints, or the daemon is unreachable:
-      // keep the last known lock state but mark it stale so the UI says so.
-      setHitlStale(true);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!live) return;
-    const first = setTimeout(() => void refreshHitl(), 0);
-    const t = setInterval(() => void refreshHitl(), agent ? 1500 : 5000);
-    return () => {
-      clearTimeout(first);
-      clearInterval(t);
-    };
-  }, [live, agent, refreshHitl]);
+  // refreshHitl + its poll now live in useHitlStatus (statusPolls.ts),
+  // owned by Workspace when the lifted props above are supplied.
 
   const act = async (fn: () => Promise<unknown>, kind: "takeover" | "resume" | "approval" = "approval") => {
     setActingKind(kind);
@@ -214,7 +248,7 @@ export function VmScreen({
   const [switchingLocal, setSwitchingLocal] = useState(false);
   const switchToLocal = async () => {
     setSwitchingLocal(true);
-    const r = await chooseComputeMode("local", workspaceId).catch(() => null);
+    const r = await chooseComputeMode("local", workspaceId).catch((e) => { console.warn("[b3:switchToLocal]", formatErrorForLog(e)); return null; });
     setSwitchingLocal(false);
     if (r && !r.error) window.location.reload();
   };
@@ -233,7 +267,7 @@ export function VmScreen({
       title="Linux"
       className="min-h-0 flex-1"
       action={
-        live && (
+        live ? (
           <>
             {hitlUi.actionLabel && (
               <button
@@ -260,6 +294,21 @@ export function VmScreen({
               <Power size={13} />
             </button>
           </>
+        ) : (
+          <span className="flex items-center gap-1.5 text-[11px] text-white/55" aria-label={`VM status: ${view.pill.label}. ${view.pill.detail}`}>
+            <i
+              className="dot"
+              data-tone={view.pill.tone === "ok" ? "on" : view.pill.tone === "warn" || view.pill.tone === "danger" ? "warn" : "off"}
+              style={
+                view.pill.tone === "danger"
+                  ? { color: "#f87171" }
+                  : view.pill.tone === "unknown"
+                    ? { color: "rgb(148 163 184)" }
+                    : undefined
+              }
+            />
+            {view.pill.label}
+          </span>
         )
       }
     >
@@ -289,7 +338,7 @@ export function VmScreen({
               <div className="absolute inset-0 cursor-not-allowed">
                 <div className="glass absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 text-[12px] font-medium text-white/85 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]">
                   <Lock size={12} className="text-teal-200" />
-                  <span>Agent</span>
+                  <span>{agentNode?.label ?? "Agent"}</span>
                   <i className="dot dot-live text-teal-300" />
                   <button
                     className="pointer-events-auto ml-1 flex h-7 items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 text-[11.5px] font-medium text-white/90 transition hover:bg-white/[0.12] disabled:opacity-40"
@@ -469,14 +518,18 @@ export function VmScreen({
                   })}
                 </div>
                 )}
-                {error && <div className="max-w-[70%] truncate text-[12px] text-red-300/80">{error}</div>}
+                {bootError && (
+                  <div className="max-w-[85%] text-center font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-red-300/85">
+                    {bootError.detail}
+                  </div>
+                )}
                   </>
                 )}
               </>
             ) : (
               <>
                 <button onClick={onSetup} className="neo-btn h-11 rounded-full px-6 text-[13px]">
-                  {link === "online" ? state?.dockerError || "Docker" : link === "unpaired" ? "Connect compute" : link === "auth" ? "Re-pair compute" : "Compute offline"}
+                  {link === "online" ? state?.dockerError || "Docker" : link === "unpaired" ? "Connect compute" : link === "auth" ? "Re-pair compute" : view.pill.label}
                 </button>
               </>
             )}

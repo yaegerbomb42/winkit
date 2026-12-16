@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { formatTurnBadge, useAgent, useRuntimePlan, type Attachment, type CtxItem, type Entry, type TurnBadge } from "@/lib/agent";
 import { useAutoCompute } from "@/lib/autoCompute";
 import { pairDaemon, post, startVm, useDaemon, type DaemonState, type Link } from "@/lib/daemon";
+import { useHitlStatus, usePreviewPorts } from "@/lib/statusPolls";
 import { getSettings, updateSettings, useSettings } from "@/lib/settings";
 import { migrateLegacyConnectorSecrets, refreshConnectors } from "@/lib/connectorsClient";
 import { classifyError, linkErrorInfo } from "@/lib/errorInfo";
@@ -281,6 +282,13 @@ export default function Workspace() {
   const s = useSettings();
   const { state, link, hist, rate, refresh, lastSeenMs } = useDaemon(s);
   const agent = useAgent(undefined, { onVmReset: refresh });
+  // Lifted polls (BUILDER-66 Patch A): ONE HITL poll + ONE ports poll for the
+  // whole shell — VmScreen/PreviewPane consume these props instead of polling
+  // again, and TopBar/RunPill finally see approvals + preview signals.
+  const vmLive = link === "online" && state?.vm === "running";
+  const hitlPoll = useHitlStatus(vmLive, agent.running);
+  const approvalsPending = hitlPoll.hitl ? hitlPoll.hitl.approvals.filter((a) => a.status === "pending").length : null;
+  const previewPoll = usePreviewPorts(state?.vm === "running", s.workspaceId || "default");
   const v2 = useSettingsV2();
   const [accountOpen, setAccountOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -576,8 +584,8 @@ export default function Workspace() {
     <>
       <LoadingScreen />
       <div className="flex h-dvh flex-col gap-3 p-4 pt-3 max-lg:h-auto max-lg:min-h-dvh">
-        <TopBar s={s} link={link} state={state} lastSeenMs={lastSeenMs} run={runSignal} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
-        <RunPill link={link} vmState={state?.vm ?? null} running={agent.running} runState={runSignal.runState} lastTool={runSignal.lastTool ?? null} />
+        <TopBar s={s} link={link} state={state} lastSeenMs={lastSeenMs} run={runSignal} approvalsPending={approvalsPending} previewPort={previewPoll.port} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
+        <RunPill link={link} vmState={state?.vm ?? null} running={agent.running} runState={runSignal.runState} lastTool={runSignal.lastTool ?? null} approvalsPending={approvalsPending} lastSeenMs={lastSeenMs} />
         {linkInfo && dismissedLink !== linkKey && (
           <ErrorBanner info={linkInfo} onAction={bannerAction(linkInfo)} onDismiss={() => setDismissedLink(linkKey)} />
         )}
@@ -588,7 +596,7 @@ export default function Workspace() {
         <div ref={rowRef} className="flex min-h-0 flex-1 max-lg:flex-col">
           {!logCollapsed && (
             <aside
-              className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden max-lg:order-2 max-lg:h-[420px] max-lg:flex-none lg:flex-none"
+              className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden max-lg:order-2 max-lg:h-[min(420px,60dvh)] max-lg:flex-none lg:flex-none"
               style={wide ? { width: layout.sidebar } : undefined}
               aria-label="Agent conversation log"
             >
@@ -631,16 +639,17 @@ export default function Workspace() {
           )}
           <main className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:order-1">
             {/* Compact one-line telemetry strip above the VM screen. */}
-            {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} />}
+            {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} lastSeenMs={lastSeenMs} />}
             <div className="mt-2 flex min-h-0 flex-1 max-lg:flex-col">
               {/* The VM/Preview stage fills the height of its column. */}
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-lg:h-[60vw] max-lg:min-h-80 max-lg:flex-none">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-lg:aspect-[16/10] max-lg:max-h-[340px] max-lg:flex-none">
                 <PreviewPane
                   sessionId={agent.sessionId}
                   onOpenSession={(id) => void agent.switchSession(id)}
                   vmRunning={state?.vm === "running"}
+                  previewPoll={previewPoll}
                   onSendError={(prompt) => void onSend(prompt, [])}
-                  screen={<VmScreen state={state} link={link} agent={agent.running} busy={busy} buildLine={buildLine} error={error} autoStatus={autoStatus} onStart={bootVm} onStop={stopVm} onSetup={() => setTab("compute")} />}
+                  screen={<VmScreen state={state} link={link} agent={agent.running} busy={busy} buildLine={buildLine} error={error} autoStatus={autoStatus} hitl={hitlPoll.hitl} hitlStale={hitlPoll.hitlStale} refreshHitl={hitlPoll.refreshHitl} lastSeenMs={lastSeenMs} onStart={bootVm} onStop={stopVm} onSetup={() => setTab("compute")} />}
                 />
               </div>
               {wide && !simple && (
@@ -655,7 +664,7 @@ export default function Workspace() {
               )}
               {!simple && (
                 <div
-                  className="relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[420px] max-lg:flex-none lg:flex-none"
+                  className="relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[min(420px,60dvh)] max-lg:flex-none lg:flex-none"
                   style={wide ? { width: layout.grid } : undefined}
                 >
                   <Inspector
@@ -674,7 +683,15 @@ export default function Workspace() {
               )}
             </div>
             <div className="h-3 flex-none" />
-            <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
+            {/* Sticky composer (mobile flow fix, Patch B): pinned to the
+                viewport bottom while the stacked page scrolls, so the
+                prompt is thumb-reachable without scrolling past the stage
+                + inspector. CSS-only — DOM/tab order is unchanged (visual
+                order on desktop and the flex column are unaffected; sticky
+                is inert at lg+ where the column fills the viewport). */}
+            <div className="sticky bottom-0 z-30 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+              <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
+            </div>
           </main>
         </div>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
