@@ -395,6 +395,10 @@ export function useDaemon(s: Settings) {
     sRef.current = s;
   }, [s]);
   const [nonce, setNonce] = useState(0);
+  // Age of the last successful poll (P0-2): on poll failure the last-known
+  // DaemonState is KEPT (not nulled) and consumers read stale vs offline
+  // from this age via statusView (src/lib/statusView.ts).
+  const [lastGoodAt, setLastGoodAt] = useState<number | null>(null);
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
   const route = useComputeRoute();
 
@@ -408,6 +412,7 @@ export function useDaemon(s: Settings) {
         const { state: st, rtt } = await fetchState(sRef.current);
         if (!alive) return;
         setState(st);
+        setLastGoodAt(Date.now());
         setLink("online");
         const v = st.vmStats;
         const now = performance.now();
@@ -435,7 +440,8 @@ export function useDaemon(s: Settings) {
         }));
       } catch (e) {
         if (!alive) return;
-        setState(null);
+        // Keep the last-known state: statusView caps its nodes to
+        // unknown/"Last known · …" while stale instead of flashing offline.
         setLink((e as Error).message === "auth" ? "auth" : "offline");
       }
       if (alive) timer = setTimeout(poll, 1800);
@@ -448,7 +454,16 @@ export function useDaemon(s: Settings) {
   }, [s.daemonToken, s.daemonUrl, nonce, route]);
 
   const paired = route === "vps" || !!s.daemonToken;
-  return { state: paired ? polledState : null, link: paired ? polledLink : "unpaired", hist, rate, refresh, route };
+  return {
+    state: paired ? polledState : null,
+    link: paired ? polledLink : "unpaired",
+    hist,
+    rate,
+    refresh,
+    route,
+    /** ms since the last successful poll (null = never); feed statusView. */
+    lastSeenMs: paired && lastGoodAt !== null ? Date.now() - lastGoodAt : null,
+  };
 }
 
 /* ───────────── Phase D: HITL takeover, approvals, contexts, plugins ───────────── */

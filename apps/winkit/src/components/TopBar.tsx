@@ -2,26 +2,70 @@
 
 import { Layers, Search, Settings2, Sparkles } from "lucide-react";
 import type { DaemonState, Link } from "@/lib/daemon";
+import { deriveStatus, type StatusSignals, type StatusTone } from "@/lib/statusView";
 import { AccountButton } from "./AuthModal";
 import { updateSettings, type Settings } from "@/lib/settings";
 
 export type SettingsTab = "model" | "compute" | "tools" | "account";
 
-type Tone = "on" | "warn" | "off";
-
-function status(s: Settings, link: Link, state: DaemonState | null): { tone: Tone; label: string; detail: string } {
-  const host = state?.host;
-  const machine = host ? `${host.platform === "darwin" ? "Mac" : host.platform === "win32" ? "Windows" : "Linux"} · ${host.cores} cores` : "No compute paired";
-  if (link === "unpaired") return { tone: "off", label: "Connect compute", detail: "Pair a machine to run the VM" };
-  if (link === "auth") return { tone: "warn", label: "Re-pair", detail: "The pairing token expired" };
-  if (link === "offline") return { tone: "off", label: "Offline", detail: `Daemon unreachable at ${s.daemonUrl}` };
-  const vm = state?.vm ?? "off";
-  if (vm === "running") return { tone: "on", label: "VM running", detail: machine };
-  if (vm === "paused") return { tone: "warn", label: "VM paused", detail: machine };
-  if (vm === "building") return { tone: "warn", label: "Building VM", detail: state?.build || machine };
-  if (vm === "starting") return { tone: "warn", label: "Starting VM", detail: machine };
-  return { tone: "off", label: "VM off", detail: machine };
+/**
+ * Adapter: real polled shapes (Link + DaemonState + agent run signal) →
+ * canonical statusView signals (P0-1: one vocabulary for TopBar/Telemetry/
+ * VmScreen/radar). Divergences from statusView inputs, handled here:
+ *  - link "unpaired" has no canonical equivalent → caller special-cases it.
+ *  - dockerRuntime "unavailable" → "down" (canonical danger; port alone
+ *    would read it as unknown).
+ *  - approvals/preview stay null until their polls are lifted out of
+ *    VmScreen/PreviewPane (follow-up; pill precedence is unaffected).
+ */
+function signalsFor(
+  link: Link,
+  state: DaemonState | null,
+  lastSeenMs: number | null,
+  run?: { running: boolean; runState?: string; lastTool?: string } | null,
+): StatusSignals {
+  const diskFreePct =
+    state?.diskQuota?.usedPct != null
+      ? 100 - state.diskQuota.usedPct
+      : state?.vmStats.diskTotal
+        ? Math.round(100 * (1 - state.vmStats.diskUsed / state.vmStats.diskTotal))
+        : null;
+  return {
+    daemon:
+      link === "online"
+        ? { reachable: true, lastSeenMs }
+        : link === "auth"
+          ? { reachable: false, lastSeenMs, auth: true }
+          : link === "offline"
+            ? { reachable: false, lastSeenMs }
+            : null,
+    docker: state?.dockerRuntime
+      ? {
+          status: state.dockerRuntime.status === "unavailable" ? "down" : state.dockerRuntime.status,
+          provider: state.dockerRuntime.provider,
+          error: state.dockerRuntime.error,
+        }
+      : state
+        ? { status: state.docker ? "running" : "stopped", error: state.dockerError || undefined }
+        : null,
+    vm: state ? { state: state.vm, detail: state.build || undefined } : null,
+    agent: run ?? null,
+    approvals: null,
+    preview: null,
+    context: state?.context ? { pct: state.context.usedPct } : null,
+    disk: {
+      freePct: diskFreePct,
+      exceeded: state?.diskQuota?.exceeded,
+      paused: state?.diskQuota?.paused,
+    },
+  };
 }
+
+const DOT_COLOR: Partial<Record<StatusTone, string>> = {
+  danger: "#f87171",
+  unknown: "rgb(148 163 184)",
+  idle: "rgb(255 255 255 / 0.25)",
+};
 
 function BrandMark() {
   return (
@@ -44,6 +88,8 @@ export function TopBar({
   s,
   link,
   state,
+  lastSeenMs = null,
+  run = null,
   open,
   onAccount,
   onPalette,
@@ -51,12 +97,32 @@ export function TopBar({
   s: Settings;
   link: Link;
   state: DaemonState | null;
+  /** ms since last successful daemon poll (statusView stale input). */
+  lastSeenMs?: number | null;
+  /** Agent run signal for the pill's run-aware label (agent running/paused). */
+  run?: { running: boolean; runState?: string; lastTool?: string } | null;
   open: (t: SettingsTab) => void;
   onAccount: () => void;
   /** Opens the global command palette (⌘K). */
   onPalette: () => void;
 }) {
-  const st = status(s, link, state);
+  // Unpaired has no canonical statusView state — keep the old call-to-action.
+  const unpaired = link === "unpaired";
+  const view = unpaired ? null : deriveStatus(signalsFor(link, state, lastSeenMs, run));
+  const host = state?.host;
+  const machine = host
+    ? `${host.platform === "darwin" ? "Mac" : host.platform === "win32" ? "Windows" : "Linux"} · ${host.cores} cores`
+    : "No compute paired";
+  const st = {
+    tone: (unpaired ? "idle" : view!.pill.tone) as StatusTone,
+    label: unpaired ? "Connect compute" : view!.pill.label,
+    detail: unpaired
+      ? "Pair a machine to run the VM"
+      : link === "online"
+        ? `${view!.pill.detail} · ${machine}`
+        : view!.pill.detail,
+  };
+  const dotTone = st.tone === "ok" ? "on" : st.tone === "warn" || st.tone === "danger" ? "warn" : "off";
   const workspace = s.workspaceId || "default";
 
   return (
@@ -84,8 +150,8 @@ export function TopBar({
           title={st.detail}
           aria-label={`Compute status: ${st.label}. ${st.detail}`}
         >
-          <i className="dot" data-tone={st.tone} />
-          <span className="hidden text-white/70 sm:inline">{st.label}</span>
+          <i className="dot" data-tone={dotTone} style={DOT_COLOR[st.tone] ? { color: DOT_COLOR[st.tone] } : undefined} />
+          <span className="text-white/70">{st.label}</span>
         </button>
 
         <div

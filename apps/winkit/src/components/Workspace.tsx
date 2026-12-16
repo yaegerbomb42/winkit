@@ -38,6 +38,7 @@ import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
 import { TopBar, type SettingsTab } from "./TopBar";
+import { RunPill } from "./RunPill";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 
@@ -278,7 +279,7 @@ function AttributeStudio({ v2, open, lastTurn }: { v2: SettingsV2; open: (t: Set
 
 export default function Workspace() {
   const s = useSettings();
-  const { state, link, hist, rate, refresh } = useDaemon(s);
+  const { state, link, hist, rate, refresh, lastSeenMs } = useDaemon(s);
   const agent = useAgent(undefined, { onVmReset: refresh });
   const v2 = useSettingsV2();
   const [accountOpen, setAccountOpen] = useState(false);
@@ -551,11 +552,23 @@ export default function Workspace() {
   const linkKey = `${link}:${state?.dockerError ?? ""}`;
   const errorInfo = error ? classifyError(error, "vm-boot") : null;
   // The link banner already explains daemon/auth failures; don't stack a duplicate.
-  const showError = !!errorInfo && !(linkInfo && (errorInfo.kind === "daemon-unreachable" || errorInfo.kind === "auth"));
+  const showError =
+    !!errorInfo &&
+    !(linkInfo && (errorInfo.kind === "daemon-unreachable" || errorInfo.kind === "auth-expired" || errorInfo.kind === "auth-required"));
+  // Run signal for the canonical status pill (TopBar) / run pill (RunPill):
+  // runState is derived from the newest log entry (thinking vs running).
+  const lastEntry = [...agent.entries].reverse().find((e) => e.tag || e.text);
+  const runSignal = {
+    running: agent.running,
+    runState: agent.running ? (lastEntry?.kind === "thinking" ? "thinking" : "running") : "idle",
+    lastTool: lastEntry?.tag,
+  };
   const bannerAction = (info: NonNullable<typeof linkInfo>) => () => {
-    if (info.action === "open-compute") setTab("compute");
-    else if (info.action === "open-model") setTab("model");
-    else if (info.action === "retry") void bootVm();
+    const primary = [...info.actions].reverse().find((a) => a.kind === "primary") ?? info.actions[0];
+    if (primary?.id === "re-pair") setTab("compute");
+    else if (primary?.id === "open-settings") setTab(info.kind === "validation" ? "model" : "compute");
+    else if (primary?.id === "retry" && (info.kind === "daemon-unreachable" || info.kind === "daemon-stale")) refresh();
+    else if (primary?.id === "retry" || primary?.id === "start-vm") void bootVm();
     else refresh();
   };
 
@@ -563,7 +576,8 @@ export default function Workspace() {
     <>
       <LoadingScreen />
       <div className="flex h-dvh flex-col gap-3 p-4 pt-3 max-lg:h-auto max-lg:min-h-dvh">
-        <TopBar s={s} link={link} state={state} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
+        <TopBar s={s} link={link} state={state} lastSeenMs={lastSeenMs} run={runSignal} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
+        <RunPill link={link} vmState={state?.vm ?? null} running={agent.running} runState={runSignal.runState} lastTool={runSignal.lastTool ?? null} />
         {linkInfo && dismissedLink !== linkKey && (
           <ErrorBanner info={linkInfo} onAction={bannerAction(linkInfo)} onDismiss={() => setDismissedLink(linkKey)} />
         )}
