@@ -1,0 +1,1364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WINKIT — Journal Analytics Report</title>
+<meta name="description" content="Visual analytics for WINKIT run journals: KPI tiles, tool leaderboard, api_retry breakdown, per-run table. Load a sprint/74 --json report or use the embedded real-fleet demo.">
+<link rel="stylesheet" href="./03-design.css">
+<style>
+  body{margin:0;background:var(--bg,#08090b);color:var(--text,#f1f3f6);font-family:var(--font-sans,-apple-system,"Segoe UI",Roboto,sans-serif);font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+  .vh{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  .mono{font-family:var(--font-mono,ui-monospace,Menlo,monospace);font-size:.82em}
+  .skip{position:absolute;left:-9999px;top:0;background:var(--surface-2,#10131a);color:var(--text,#f1f3f6);padding:.6rem 1rem;z-index:50;border:1px solid rgb(var(--accent,94 234 212)/.5);border-radius:0 0 10px 0}
+  .skip:focus{left:0}
+  :focus-visible{outline:3px solid rgb(var(--accent,94 234 212));outline-offset:2px;border-radius:6px}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px 40px}
+  button{font:inherit;color:var(--text,#f1f3f6);background:var(--surface-2,rgb(255 255 255/.05));border:1px solid var(--line-strong,rgb(255 255 255/.14));border-radius:10px;padding:.5rem .9rem;cursor:pointer}
+  button:hover{border-color:rgb(var(--accent,94 234 212)/.7)}
+
+  .site-head{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg,#08090b) 90%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line,rgb(255 255 255/.08));margin-bottom:18px}
+  .site-head-in{max-width:1180px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .brand-mark{width:34px;height:34px;flex:0 0 auto;border-radius:10px;background:var(--surface-2,rgb(255 255 255/.05));border:1px solid var(--line-strong,rgb(255 255 255/.14));display:grid;place-items:center;color:rgb(var(--accent,94 234 212));font-size:16px}
+  .brand h1{font-size:17px;margin:0;letter-spacing:.14em}
+  .brand .sub{font-size:12px;color:var(--text-2,rgb(255 255 255/.66));margin:0;font-family:var(--font-mono,ui-monospace,monospace);overflow-wrap:anywhere}
+  .head-right{margin-left:auto}
+  .badge{font-family:var(--font-mono,ui-monospace,monospace);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:4px 10px;border-radius:999px;border:1px solid rgb(var(--accent,94 234 212)/.6);color:rgb(var(--accent,94 234 212));background:var(--bg-sunken,#050607)}
+
+  .dropzone{border:2px dashed var(--line-strong,rgb(255 255 255/.14));border-radius:14px;background:var(--bg-sunken,#050607);padding:18px 20px;margin-bottom:14px;transition:border-color .15s}
+  .dropzone.drag{border-color:rgb(var(--accent,94 234 212))}
+  .dropzone h2{margin:0 0 6px;font-size:16px}
+  .dropzone p{margin:0;color:var(--text-2,rgb(255 255 255/.66));font-size:13.5px;max-width:760px}
+  .dropzone .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;align-items:center}
+  .source-note{font-size:12.5px;color:var(--text-3,rgb(255 255 255/.52));margin-top:10px}
+
+  .banner{border-radius:12px;padding:11px 14px;margin:0 0 14px;font-size:13.5px;border:1px solid}
+  .banner[hidden]{display:none}
+  .banner.error{border-color:rgb(var(--danger,248 113 113)/.6);color:rgb(var(--danger,248 113 113));background:var(--bg-sunken,#050607)}
+  .banner.disc{border-color:rgb(var(--warn,251 191 36)/.6);color:rgb(var(--warn,251 191 36));background:var(--bg-sunken,#050607)}
+  .disc-list{margin:8px 0 0;padding-left:20px}
+
+  .kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-bottom:14px}
+  .kpi{background:var(--surface-1,rgb(255 255 255/.03));border:1px solid var(--line,rgb(255 255 255/.08));border-radius:14px;padding:14px 16px;min-width:0}
+  .kpi .k{font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--text-3,rgb(255 255 255/.52));margin:0 0 4px}
+  .kpi .v{font-size:24px;font-weight:700;margin:0;font-family:var(--font-mono,ui-monospace,monospace);overflow-wrap:anywhere}
+  .kpi .s{font-size:12px;color:var(--text-2,rgb(255 255 255/.66));margin:3px 0 0}
+  .kpi.accent .v{color:rgb(var(--accent,94 234 212))}
+
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+  .card{background:var(--surface-1,rgb(255 255 255/.03));border:1px solid var(--line,rgb(255 255 255/.08));border-radius:14px;padding:16px 18px;min-width:0}
+  .card h2{font-size:13px;letter-spacing:.1em;text-transform:uppercase;margin:0 0 12px;color:var(--text-2,rgb(255 255 255/.66))}
+  .bar-row{display:flex;align-items:center;gap:10px;margin:0 0 8px}
+  .bar-name{flex:0 1 230px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .bar-track{flex:1;height:12px;border-radius:999px;background:var(--surface-3,rgb(255 255 255/.08));overflow:hidden}
+  .bar-fill{display:block;height:100%;border-radius:999px;background:rgb(var(--accent,94 234 212));transition:width .35s ease}
+  .bar-count{flex:0 0 auto;color:var(--text-2,rgb(255 255 255/.66))}
+  .empty-note{color:var(--text-3,rgb(255 255 255/.52));margin:0}
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{font-family:var(--font-mono,ui-monospace,monospace);font-size:12.5px;padding:5px 11px;border-radius:999px;border:1px solid var(--line-strong,rgb(255 255 255/.14));color:var(--text-2,rgb(255 255 255/.66))}
+  .chip-warn{border-color:rgb(var(--warn,251 191 36)/.65);color:rgb(var(--warn,251 191 36))}
+  .chip-danger{border-color:rgb(var(--danger,248 113 113)/.65);color:rgb(var(--danger,248 113 113))}
+  .ckpt-line{font-family:var(--font-mono,ui-monospace,monospace);font-size:14px;margin:14px 0 0;color:var(--text,#f1f3f6)}
+  .ckpt-line strong{color:rgb(var(--accent,94 234 212))}
+
+  .table-card{background:var(--surface-1,rgb(255 255 255/.03));border:1px solid var(--line,rgb(255 255 255/.08));border-radius:14px;overflow:hidden}
+  .table-head{padding:13px 16px;border-bottom:1px solid var(--line,rgb(255 255 255/.08))}
+  .table-head h2{font-size:13px;letter-spacing:.1em;text-transform:uppercase;margin:0;color:var(--text-2,rgb(255 255 255/.66))}
+  .table-wrap{overflow-x:auto}
+  table{border-collapse:collapse;width:100%;font-size:13.5px}
+  caption{text-align:left;padding:10px 16px 0;color:var(--text-3,rgb(255 255 255/.52));font-size:12.5px}
+  th,td{padding:9px 12px;text-align:right;border-bottom:1px solid var(--line-faint,rgb(255 255 255/.05));white-space:nowrap}
+  th:first-child,td:first-child{text-align:left}
+  th{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3,rgb(255 255 255/.52));font-weight:600}
+  tbody tr:hover{background:var(--surface-2,rgb(255 255 255/.05))}
+  td.models{white-space:normal;overflow-wrap:anywhere;min-width:140px;text-align:left}
+
+  footer{margin-top:22px;border-top:1px solid var(--line,rgb(255 255 255/.08));padding-top:14px;color:var(--text-3,rgb(255 255 255/.52));font-size:12.5px}
+  footer code{font-family:var(--font-mono,ui-monospace,monospace);color:var(--text,#f1f3f6)}
+  .tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px;border-bottom:1px solid var(--line,rgb(255 255 255/.08));padding-bottom:10px}
+  .tabs [role="tab"]{border-radius:999px;padding:.5rem 1.05rem;font-weight:600}
+  .tabs [role="tab"][aria-selected="true"]{background:rgb(var(--accent,94 234 212)/.16);border-color:rgb(var(--accent,94 234 212)/.7);color:rgb(var(--accent,94 234 212))}
+  .tabs .spacer{flex:1}
+  .dbadge{font-family:var(--font-mono,ui-monospace,monospace);font-size:11px;font-weight:700;letter-spacing:.08em;padding:3px 10px;border-radius:999px;border:1px solid var(--line-strong,rgb(255 255 255/.14));color:var(--text-2,rgb(255 255 255/.66));margin-left:10px;vertical-align:middle}
+  .dbadge-live{border-color:rgb(var(--ok,52 211 153)/.7);color:rgb(var(--ok,52 211 153))}
+  .dbadge-degraded{border-color:rgb(var(--warn,251 191 36)/.7);color:rgb(var(--warn,251 191 36))}
+  .dbadge-down{border-color:rgb(var(--danger,248 113 113)/.7);color:rgb(var(--danger,248 113 113))}
+  td.path{max-width:340px;overflow:hidden;text-overflow:ellipsis;text-align:left}
+  .reasons{margin:6px 0 0;padding-left:20px;color:var(--text-2,rgb(255 255 255/.66))}
+  .pill{font-family:var(--font-mono,ui-monospace,monospace);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:4px 12px;border-radius:999px;border:1px solid var(--line-strong,rgb(255 255 255/.14));color:var(--text-2,rgb(255 255 255/.66));margin-left:10px;vertical-align:middle}
+  .pill-live{border-color:rgb(var(--ok,52 211 153)/.7);color:rgb(var(--ok,52 211 153))}
+  .pill-reconnecting{border-color:rgb(var(--warn,251 191 36)/.7);color:rgb(var(--warn,251 191 36))}
+  .pill-down{border-color:rgb(var(--danger,248 113 113)/.7);color:rgb(var(--danger,248 113 113))}
+  .check{display:inline-flex;gap:7px;align-items:center;font-size:13.5px;color:var(--text-2,rgb(255 255 255/.66));cursor:pointer}
+  .check input{accent-color:rgb(var(--accent,94 234 212));width:16px;height:16px}
+  .stream-wrap{position:relative}
+  .stream{background:var(--bg-sunken,#050607);border:1px solid var(--line,rgb(255 255 255/.08));border-radius:12px;height:460px;overflow-y:auto;padding:12px 14px;font-size:13.5px}
+  .frame-row{display:flex;gap:10px;align-items:flex-start;padding:4px 6px;border-radius:8px;border-bottom:1px solid var(--line-faint,rgb(255 255 255/.05))}
+  .frame-row .seq{font-family:var(--font-mono,ui-monospace,monospace);font-size:11px;color:var(--text-faint,rgb(255 255 255/.38));min-width:52px;padding-top:2px}
+  .frame-row .tpill{font-family:var(--font-mono,ui-monospace,monospace);font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid var(--line-strong,rgb(255 255 255/.14));color:var(--text-2,rgb(255 255 255/.66));white-space:nowrap}
+  .frame-row .tpill.assistant{color:rgb(var(--accent,94 234 212));border-color:rgb(var(--accent,94 234 212)/.6)}
+  .frame-row .tpill.tool_use,.frame-row .tpill.tool_result{color:rgb(var(--ok,52 211 153));border-color:rgb(var(--ok,52 211 153)/.6)}
+  .frame-row .tpill.winkit{color:rgb(var(--warn,251 191 36));border-color:rgb(var(--warn,251 191 36)/.6)}
+  .frame-row .tpill.system,.frame-row .tpill.error{color:rgb(var(--danger,248 113 113));border-color:rgb(var(--danger,248 113 113)/.6)}
+  .frame-row .txt{flex:1;min-width:0;overflow-wrap:anywhere}
+  .frame-row.raw .txt{font-family:var(--font-mono,ui-monospace,monospace);font-size:11.5px;color:var(--text-2,rgb(255 255 255/.66))}
+  .stream-empty{padding:30px;text-align:center;color:var(--text-3,rgb(255 255 255/.52))}
+  .jump-btn{position:absolute;right:18px;bottom:16px;border-radius:999px;border-color:rgb(var(--accent,94 234 212)/.7);color:rgb(var(--accent,94 234 212));background:var(--bg-sunken,#050607);box-shadow:0 6px 18px rgba(0,0,0,.45)}
+  .jump-btn[hidden]{display:none}
+  .meta-info{font-family:var(--font-mono,ui-monospace,monospace);font-size:12.5px;color:var(--text-3,rgb(255 255 255/.52));margin:10px 0 0}
+  @media (max-width:900px){ .kpis{grid-template-columns:repeat(2,1fr)} .grid2{grid-template-columns:1fr} }
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#runsHeading">Skip to per-run table</a>
+
+<header class="site-head">
+  <div class="site-head-in">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">▦</span>
+      <div>
+        <h1>WINKIT PORTAL</h1>
+        <p class="sub" id="metaLine">observability shell · stores / journals / daemon</p>
+      </div>
+    </div>
+    <div class="head-right"><span class="badge">99 portal · loopback</span></div>
+  </div>
+</header>
+
+<div class="wrap">
+  <section class="dropzone" id="dropzone" aria-label="Load a journal analytics report">
+    <h2>Load a `74-journalstats --json` report</h2>
+    <p>Drop a JSON report file here, pick one, or reload the embedded real-fleet demo.
+       Everything renders locally — the file is never uploaded anywhere.</p>
+    <div class="row">
+      <button id="openFileBtn" type="button">Open report JSON…</button>
+      <input id="fileInput" type="file" accept=".json,application/json" class="vh" aria-label="Choose a 74-journalstats JSON report">
+      <button id="demoBtn" type="button">Load embedded real-fleet demo</button>
+    </div>
+    <p class="source-note" id="sourceNote">Showing the embedded real-fleet summary.</p>
+  </section>
+
+  <nav class="tabs" role="tablist" aria-label="Observability surfaces">
+    <button role="tab" id="tab-stores" data-tab="stores" aria-selected="true" aria-controls="panel-stores">Stores</button>
+    <button role="tab" id="tab-journals" data-tab="journals" aria-selected="false" aria-controls="panel-journals" tabindex="-1">Journals</button>
+    <button role="tab" id="tab-daemon" data-tab="daemon" aria-selected="false" aria-controls="panel-daemon" tabindex="-1">Daemon</button>
+    <button role="tab" id="tab-tail" data-tab="tail" aria-selected="false" aria-controls="panel-tail" tabindex="-1">Live Tail</button>
+    <span class="spacer"></span>
+    <button id="refreshBtn" type="button">↻ Refresh</button>
+    <span class="mono" id="refreshInfo" style="color:var(--text-2,rgb(255 255 255/.66));font-size:12.5px"></span>
+  </nav>
+
+  <section id="panel-stores" role="tabpanel" aria-labelledby="tab-stores">
+    <p class="banner error" id="storesBanner" role="alert" hidden></p>
+    <div class="banner disc" id="storesRisk" hidden></div>
+    <section class="kpis" aria-label="Stores totals" style="grid-template-columns:repeat(4,1fr)">
+      <div class="kpi"><p class="k">Stores</p><p class="v" id="skStores">—</p><p class="s" id="skStoresSub"></p></div>
+      <div class="kpi accent"><p class="k">Backup bytes</p><p class="v" id="skBytes">—</p><p class="s">backup stores only</p></div>
+      <div class="kpi"><p class="k">Credential-bearing</p><p class="v" id="skCred">—</p><p class="s">stores flagged</p></div>
+      <div class="kpi"><p class="k">Verdict</p><p class="v" id="skVerdict">—</p><p class="s">70-report rules</p></div>
+    </section>
+    <p class="ckpt-line" id="storesAge"></p>
+    <section class="table-card" aria-label="Stores inventory">
+      <div class="table-head"><h2>Stores inventory</h2></div>
+      <div class="table-wrap">
+        <table>
+          <caption>Every discovered store from the sprint/60 inventory, normalized by sprint/70-report.mjs. Credential evidence is by filename only; contents are never read.</caption>
+          <thead><tr>
+            <th scope="col">Kind</th><th scope="col">Path</th><th scope="col">Bytes</th>
+            <th scope="col">Manifests</th><th scope="col">Blobs</th><th scope="col">Encryption</th>
+            <th scope="col">Age (days)</th><th scope="col">Credential</th>
+          </tr></thead>
+          <tbody id="storesRows"></tbody>
+        </table>
+      </div>
+    </section>
+    <p class="source-note" id="storesMeta"></p>
+  </section>
+
+  <section id="panel-journals" role="tabpanel" aria-labelledby="tab-journals" hidden>
+  <p class="banner disc" id="serverBanner" role="alert" hidden></p>
+  <p class="banner error" id="errorBanner" role="alert" hidden></p>
+  <div class="banner disc" id="discBanner" hidden></div>
+
+  <section class="kpis" aria-label="Fleet totals">
+    <div class="kpi"><p class="k">Runs</p><p class="v" id="kpiRuns">—</p><p class="s">journals analyzed</p></div>
+    <div class="kpi"><p class="k">Frames</p><p class="v" id="kpiFrames">—</p><p class="s">total events</p></div>
+    <div class="kpi accent"><p class="k">Total cost</p><p class="v" id="kpiCost">—</p><p class="s" id="kpiCostSub"></p></div>
+    <div class="kpi"><p class="k">Error rate</p><p class="v" id="kpiErr">—</p><p class="s" id="kpiErrSub"></p></div>
+    <div class="kpi"><p class="k">Duration (sum)</p><p class="v" id="kpiDur">—</p><p class="s" id="kpiDurSub"></p></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card" aria-label="Tool leaderboard">
+      <h2>Tool leaderboard</h2>
+      <div id="leaderboard"></div>
+    </section>
+    <section class="card" aria-label="api_retry breakdown">
+      <h2>api_retry breakdown</h2>
+      <div class="chips" id="retryChips"></div>
+      <p class="ckpt-line" id="ckptLine">—</p>
+    </section>
+  </div>
+
+  <section class="table-card" aria-label="Per-run analytics">
+    <div class="table-head"><h2 id="runsHeading">Per-run analytics</h2></div>
+    <div class="table-wrap">
+      <table>
+        <caption>One row per run, longest duration first. Cost shows — when the run has no cost field (never $0). Error rate is tool-result errors over tool results.</caption>
+        <thead><tr>
+          <th scope="col">Run</th><th scope="col">Workspace</th><th scope="col">Duration</th>
+          <th scope="col">Frames</th><th scope="col">Tools</th><th scope="col">Errors (rate)</th>
+          <th scope="col">Retries</th><th scope="col">Cost</th><th scope="col">Models</th>
+        </tr></thead>
+        <tbody id="runRows"></tbody>
+      </table>
+    </div>
+  </section>
+  </section><!-- /panel-journals -->
+
+  <section id="panel-daemon" role="tabpanel" aria-labelledby="tab-daemon" hidden>
+    <p class="banner error" id="daemonBanner" role="alert" hidden></p>
+    <section class="card" aria-label="Daemon health">
+      <h2>Daemon health<span id="daemonBadge" class="dbadge">UNKNOWN</span></h2>
+      <p class="mono" id="daemonStatusLine" style="color:var(--text-2,rgb(255 255 255/.66))">not loaded yet</p>
+      <div class="table-wrap">
+        <table>
+          <caption>Checks from <code>GET &lt;daemon-url&gt;/health</code> via the portal proxy (status, checks, reasons — counts/statuses only).</caption>
+          <thead><tr><th scope="col">Check</th><th scope="col">Detail</th></tr></thead>
+          <tbody id="daemonChecks"></tbody>
+        </table>
+      </div>
+      <p class="d-label" style="font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-3,rgb(255 255 255/.52));margin:14px 0 0">Reasons</p>
+      <ul class="reasons" id="daemonReasons"></ul>
+    </section>
+  </section>
+
+  <section id="panel-tail" role="tabpanel" aria-labelledby="tab-tail" hidden>
+    <p class="banner error" id="tailBanner" role="alert" hidden></p>
+    <section class="card" aria-label="Live journal tail">
+      <h2>Live tail<span id="tailPill" class="pill">DISCONNECTED</span></h2>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+        <label for="tailRunSelect">Run</label>
+        <select id="tailRunSelect" aria-label="Choose a run to tail" style="min-width:250px">
+          <option value="latest">Latest run (auto)</option>
+        </select>
+        <button id="tailConnectBtn" type="button">Connect</button>
+        <button id="tailPauseBtn" type="button" aria-pressed="false">❚❚ Pause</button>
+        <label class="vh" for="tailFilter">Filter by type substring</label>
+        <input id="tailFilter" type="search" placeholder="Filter type… (winkit, tool, system)" autocomplete="off">
+        <label class="check"><input type="checkbox" id="tailRawToggle"> raw NDJSON</label>
+      </div>
+      <div class="stream-wrap">
+        <div class="stream" id="tailStream" tabindex="0" role="log" aria-live="off"
+             aria-label="Live journal frames. Auto-scroll pauses on hover or when you scroll up."></div>
+        <button class="jump-btn" id="tailJumpBtn" type="button" hidden>↓ Jump to latest</button>
+      </div>
+      <p class="meta-info" id="tailMeta">idle — pick a run and connect</p>
+    </section>
+  </section>
+
+  <footer>
+    One loopback server (<code>sprint/99-portal.mjs</code>, default port 7819) for three surfaces:
+    Stores via <code>/api/stores</code> (60 inventory + 68 transform → <code>70-report.mjs</code> view-model),
+    Journals via <code>/api/journals/stats</code> (74 subprocess → <code>82-statsview.mjs</code> view-model),
+    Daemon via <code>/api/daemon/health</code> proxy. Supersedes running 80 (7811) / 92 (7812) side by side.
+    Regenerate the embedded journals demo: <code>node sprint/74-journalstats.mjs --json</code> over
+    <code>~/.winkit/runs</code> and replace the JSON block below. Rendering is
+    <code>textContent</code>-only — loaded report text can never inject markup.
+  </footer>
+</div>
+
+<script type="application/json" id="demoStats">{
+  "generatedAt": "2026-12-16T03:14:21.499Z",
+  "runsDir": "/Users/yaeger/.winkit/runs",
+  "exists": true,
+  "fleet": {
+    "runs": 24,
+    "frames": 325,
+    "malformed": 0,
+    "warnings": 0,
+    "missingSeqFrames": 0,
+    "totalDurationMs": 741175,
+    "fleetWallSpanMs": 109127707,
+    "durationMeanMs": 30882,
+    "durationMedianMs": 2120,
+    "toolCalls": 36,
+    "toolCallsPerRunMean": 1.5,
+    "toolCallsPerRunMedian": 0,
+    "toolResults": 35,
+    "toolErrors": 7,
+    "errorRate": 0.2,
+    "errorRateMedian": 0,
+    "errorRateMean": 0.1206,
+    "busiestTool": {
+      "name": "Bash",
+      "count": 14
+    },
+    "toolLeaderboard": [
+      {
+        "name": "Bash",
+        "count": 14
+      },
+      {
+        "name": "Edit",
+        "count": 5
+      },
+      {
+        "name": "Write",
+        "count": 4
+      },
+      {
+        "name": "mcp__computer__computer_observe",
+        "count": 4
+      },
+      {
+        "name": "mcp__playwright__browser_navigate",
+        "count": 2
+      },
+      {
+        "name": "mcp__winkit-contexts__list_contexts",
+        "count": 2
+      },
+      {
+        "name": "mcp__winkit-library__search_library",
+        "count": 2
+      },
+      {
+        "name": "ToolSearch",
+        "count": 1
+      },
+      {
+        "name": "mcp__playwright__browser_snapshot",
+        "count": 1
+      },
+      {
+        "name": "mcp__winkit-plugins__plugin_list_active",
+        "count": 1
+      }
+    ],
+    "apiRetryTotal": 30,
+    "mostRetried": {
+      "kind": "authentication_failed",
+      "status": "401",
+      "count": 20
+    },
+    "apiRetryByKind": [
+      {
+        "kind": "authentication_failed",
+        "status": "401",
+        "count": 20
+      },
+      {
+        "kind": "server_error",
+        "status": "502",
+        "count": 10
+      }
+    ],
+    "checkpoints": 24,
+    "ckptFilesChanged": 3,
+    "ckptInsertions": 767,
+    "ckptDeletions": 0,
+    "totalCostUsd": 2.3896,
+    "runsWithCost": 21,
+    "slowestRuns": [
+      {
+        "runId": "bb230df1-387c-433c-bc56-10aff490e42e",
+        "durationMs": 184074,
+        "frames": 18
+      },
+      {
+        "runId": "e3c928f6-11a1-460b-92b1-ee897b3f52dc",
+        "durationMs": 180026,
+        "frames": 18
+      },
+      {
+        "runId": "c09cfa62-eb0b-43b1-9a5e-35c823190657",
+        "durationMs": 178985,
+        "frames": 17
+      },
+      {
+        "runId": "efd85443-b995-4713-afcc-4c782bd5cde5",
+        "durationMs": 75778,
+        "frames": 70
+      },
+      {
+        "runId": "036baf73-4215-450c-82e2-818597bcc6f3",
+        "durationMs": 48576,
+        "frames": 20
+      }
+    ],
+    "heaviestRuns": [
+      {
+        "runId": "efd85443-b995-4713-afcc-4c782bd5cde5",
+        "frames": 70,
+        "durationMs": 75778
+      },
+      {
+        "runId": "acc0f378-a144-49ff-9636-c104c93a2f79",
+        "frames": 30,
+        "durationMs": 17510
+      },
+      {
+        "runId": "036baf73-4215-450c-82e2-818597bcc6f3",
+        "frames": 20,
+        "durationMs": 48576
+      },
+      {
+        "runId": "bb230df1-387c-433c-bc56-10aff490e42e",
+        "frames": 18,
+        "durationMs": 184074
+      },
+      {
+        "runId": "e3c928f6-11a1-460b-92b1-ee897b3f52dc",
+        "frames": 18,
+        "durationMs": 180026
+      }
+    ]
+  },
+  "perWorkspace": {
+    "default": {
+      "workspaceId": "default",
+      "runs": 24,
+      "frames": 325,
+      "toolCalls": 36,
+      "toolResults": 35,
+      "toolErrors": 7,
+      "checkpoints": 24,
+      "durationMs": 741175,
+      "costUsd": 2.3896
+    }
+  },
+  "runs": [
+    {
+      "runId": "bb230df1-387c-433c-bc56-10aff490e42e",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 18,
+      "durationMs": 184074,
+      "startT": 1797100299217,
+      "endT": 1797100483291,
+      "activeMs": 9370,
+      "idleMs": 174704,
+      "idleGaps": 6,
+      "byType": {
+        "winkit": 5,
+        "system": 11,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 10,
+      "apiRetryByKind": [
+        {
+          "kind": "server_error",
+          "status": "502",
+          "count": 10
+        }
+      ],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "e3c928f6-11a1-460b-92b1-ee897b3f52dc",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 18,
+      "durationMs": 180026,
+      "startT": 1797100721851,
+      "endT": 1797100901877,
+      "activeMs": 8235,
+      "idleMs": 171791,
+      "idleGaps": 6,
+      "byType": {
+        "winkit": 5,
+        "system": 11,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 10,
+      "apiRetryByKind": [
+        {
+          "kind": "authentication_failed",
+          "status": "401",
+          "count": 10
+        }
+      ],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "c09cfa62-eb0b-43b1-9a5e-35c823190657",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 17,
+      "durationMs": 178985,
+      "startT": 1797208733674,
+      "endT": 1797208912659,
+      "activeMs": 9032,
+      "idleMs": 169953,
+      "idleGaps": 6,
+      "byType": {
+        "winkit": 4,
+        "system": 11,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 10,
+      "apiRetryByKind": [
+        {
+          "kind": "authentication_failed",
+          "status": "401",
+          "count": 10
+        }
+      ],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "efd85443-b995-4713-afcc-4c782bd5cde5",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 70,
+      "durationMs": 75778,
+      "startT": 1797124235628,
+      "endT": 1797124311406,
+      "activeMs": 39764,
+      "idleMs": 36014,
+      "idleGaps": 3,
+      "byType": {
+        "winkit": 20,
+        "system": 3,
+        "assistant": 30,
+        "user": 17
+      },
+      "toolCalls": 18,
+      "toolCallsByName": {
+        "Write": 2,
+        "Edit": 5,
+        "Bash": 11
+      },
+      "toolResults": 17,
+      "toolErrors": 6,
+      "errorRate": 0.3529,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 1,
+      "ckptInsertions": 331,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": null,
+      "costFrames": 0,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "036baf73-4215-450c-82e2-818597bcc6f3",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 20,
+      "durationMs": 48576,
+      "startT": 1797209013356,
+      "endT": 1797209061932,
+      "activeMs": 1313,
+      "idleMs": 47263,
+      "idleGaps": 4,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 9,
+        "user": 5,
+        "result": 1
+      },
+      "toolCalls": 5,
+      "toolCallsByName": {
+        "ToolSearch": 1,
+        "mcp__computer__computer_observe": 1,
+        "mcp__playwright__browser_snapshot": 1,
+        "mcp__winkit-plugins__plugin_list_active": 1,
+        "Write": 1
+      },
+      "toolResults": 5,
+      "toolErrors": 0,
+      "errorRate": 0,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 1,
+      "ckptInsertions": 1,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0.2837,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "acc0f378-a144-49ff-9636-c104c93a2f79",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 30,
+      "durationMs": 17510,
+      "startT": 1797123072216,
+      "endT": 1797123089726,
+      "activeMs": 12077,
+      "idleMs": 5433,
+      "idleGaps": 1,
+      "byType": {
+        "winkit": 12,
+        "system": 3,
+        "assistant": 9,
+        "user": 5,
+        "result": 1
+      },
+      "toolCalls": 5,
+      "toolCallsByName": {
+        "Bash": 3,
+        "Write": 1,
+        "mcp__computer__computer_observe": 1
+      },
+      "toolResults": 5,
+      "toolErrors": 0,
+      "errorRate": 0,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 1,
+      "ckptInsertions": 435,
+      "ckptDeletions": 0,
+      "models": [
+        "mercury-3"
+      ],
+      "costUsd": 0.8612,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "e465d61b-2bab-4abd-840a-f757749e6ec4",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 15,
+      "durationMs": 14774,
+      "startT": 1797100949691,
+      "endT": 1797100964465,
+      "activeMs": 481,
+      "idleMs": 14293,
+      "idleGaps": 2,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 5,
+        "user": 4,
+        "result": 1
+      },
+      "toolCalls": 4,
+      "toolCallsByName": {
+        "mcp__winkit-contexts__list_contexts": 1,
+        "mcp__winkit-library__search_library": 1,
+        "mcp__computer__computer_observe": 1,
+        "mcp__playwright__browser_navigate": 1
+      },
+      "toolResults": 4,
+      "toolErrors": 1,
+      "errorRate": 0.25,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0.3046,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "54f949f0-1020-429c-b8df-9b4263f29c2a",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 15,
+      "durationMs": 13573,
+      "startT": 1797101108275,
+      "endT": 1797101121848,
+      "activeMs": 798,
+      "idleMs": 12775,
+      "idleGaps": 2,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 5,
+        "user": 4,
+        "result": 1
+      },
+      "toolCalls": 4,
+      "toolCallsByName": {
+        "mcp__winkit-contexts__list_contexts": 1,
+        "mcp__winkit-library__search_library": 1,
+        "mcp__computer__computer_observe": 1,
+        "mcp__playwright__browser_navigate": 1
+      },
+      "toolResults": 4,
+      "toolErrors": 0,
+      "errorRate": 0,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0.3033,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "0b7dfda9-a0ff-4965-be2f-5963c4863530",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 8,
+      "durationMs": 8889,
+      "startT": 1797107715871,
+      "endT": 1797107724760,
+      "activeMs": 425,
+      "idleMs": 8464,
+      "idleGaps": 1,
+      "byType": {
+        "winkit": 5,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0.1441,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "0189044d-1e0c-4dbd-bef3-14cb19570a6d",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 8,
+      "durationMs": 4073,
+      "startT": 1797105036212,
+      "endT": 1797105040285,
+      "activeMs": 4073,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0.1412,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "a2a1c76b-9361-4373-920a-cef19fb4af1c",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 8,
+      "durationMs": 3524,
+      "startT": 1797105032642,
+      "endT": 1797105036166,
+      "activeMs": 3524,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "deepseek-ai/DeepSeek-V3"
+      ],
+      "costUsd": 0.1416,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "db78c392-aa1c-4067-86bd-8cb3f9627237",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 11,
+      "durationMs": 2498,
+      "startT": 1797120157114,
+      "endT": 1797120159612,
+      "activeMs": 2498,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 8,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "mercury-3"
+      ],
+      "costUsd": 0.1054,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "47743127-e1f7-4d94-b142-2d49c0a77d57",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 11,
+      "durationMs": 1742,
+      "startT": 1797123062040,
+      "endT": 1797123063782,
+      "activeMs": 1742,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 8,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "mercury-3"
+      ],
+      "costUsd": 0.1045,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "30e641fb-1bb8-4b41-98cf-293b6d36b5a4",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 7,
+      "durationMs": 1724,
+      "startT": 1797208582077,
+      "endT": 1797208583801,
+      "activeMs": 1724,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "f8b6d4d9-6832-4504-8868-9f965de72b6d",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 7,
+      "durationMs": 1090,
+      "startT": 1797208671204,
+      "endT": 1797208672294,
+      "activeMs": 1090,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "f1ddbc62-0650-480b-853b-e30fef98c7c6",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 7,
+      "durationMs": 1089,
+      "startT": 1797208713417,
+      "endT": 1797208714506,
+      "activeMs": 1089,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "051dba7f-db2a-4e02-9ebd-9af90a17c1f6",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 7,
+      "durationMs": 644,
+      "startT": 1797208926544,
+      "endT": 1797208927188,
+      "activeMs": 644,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "0597472b-48eb-4729-840a-8442764de017",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 7,
+      "durationMs": 556,
+      "startT": 1797209000683,
+      "endT": 1797209001239,
+      "activeMs": 556,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "e7b2b720-3757-4c63-b32f-0c5a1fc4f9d6",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 7,
+      "durationMs": 514,
+      "startT": 1797208960501,
+      "endT": 1797208961015,
+      "activeMs": 514,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 4,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "claude-sonnet-4-5"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "0ea1fc52-dafc-4a2e-a7c4-d69d18c51dc7",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 8,
+      "durationMs": 495,
+      "startT": 1797099934225,
+      "endT": 1797099934720,
+      "activeMs": 495,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "gemini-2.5-pro"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "e144ddab-8ccb-4393-a20a-1b2eb7e18454",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 8,
+      "durationMs": 396,
+      "startT": 1797105177871,
+      "endT": 1797105178267,
+      "activeMs": 396,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "mock-1"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "45d5804e-0c8e-465b-bff9-7bb342610400",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 8,
+      "durationMs": 330,
+      "startT": 1797105178312,
+      "endT": 1797105178642,
+      "activeMs": 330,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5,
+        "system": 1,
+        "assistant": 1,
+        "result": 1
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [
+        "mock-1"
+      ],
+      "costUsd": 0,
+      "costFrames": 1,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "f5cf4981-388d-4e04-92d2-68f619e2bfdd",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 5,
+      "durationMs": 176,
+      "startT": 1797105196028,
+      "endT": 1797105196204,
+      "activeMs": 176,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [],
+      "costUsd": null,
+      "costFrames": 0,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    },
+    {
+      "runId": "e7fb7b31-7343-4d66-a43f-2f7f94ddf22a",
+      "workspaceId": "default",
+      "metaProblem": null,
+      "frames": 5,
+      "durationMs": 139,
+      "startT": 1797105196246,
+      "endT": 1797105196385,
+      "activeMs": 139,
+      "idleMs": 0,
+      "idleGaps": 0,
+      "byType": {
+        "winkit": 5
+      },
+      "toolCalls": 0,
+      "toolCallsByName": {},
+      "toolResults": 0,
+      "toolErrors": 0,
+      "errorRate": null,
+      "apiRetryTotal": 0,
+      "apiRetryByKind": [],
+      "checkpoints": 1,
+      "ckptFilesChanged": 0,
+      "ckptInsertions": 0,
+      "ckptDeletions": 0,
+      "models": [],
+      "costUsd": null,
+      "costFrames": 0,
+      "missingSeq": 0,
+      "malformed": 0,
+      "warnings": 0
+    }
+  ]
+}</script>
+<script type="module" src="portal.js"></script>
+</body>
+</html>

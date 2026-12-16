@@ -1,0 +1,239 @@
+/* ─────────────────────────────────────────────────────────────────────────────
+   WINKIT — sprint/03 design-token proposal  (DESIGNER-03, proposal only)
+
+   STATUS: NOT imported anywhere. Do not add to src/ as-is in this sprint.
+   PURPOSE: tokenise what src/app/globals.css already half-defines, plus the
+   semantic status/type/touch tokens the audit found missing. A builder should
+   paste the :root + @theme blocks into globals.css, then migrate call sites
+   surface-by-surface (see sprint/03-design.md §6). Values deliberately keep
+   today's look: same bg, same mint accent, same surface ladder.
+
+   CONVENTIONS KEPT FROM globals.css
+   · Colours that need alphas are stored as bare RGB triplets
+     (`--accent: 94 234 212;` used as `rgb(var(--accent) / .5)`) so the
+     existing `.tint { --c: … }` system keeps working. Semantic colours
+     follow the same convention. Solid colours are hex.
+   · Dark only. There is no light theme today; nothing here invents one.
+   ───────────────────────────────────────────────────────────────────────────── */
+
+/* Tailwind v4 is CSS-first: this app has NO tailwind.config.* — tokens live in
+   @theme inside globals.css (postcss.config.mjs → @tailwindcss/postcss).
+   Adding these lines there exposes e.g. `font-sans`, `text-*`, `bg-*`
+   utilities backed by the same variables. */
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, "JetBrains Mono", Menlo, Consolas,
+    monospace;
+
+  /* type scale — today these sizes exist only as text-[11px] etc. */
+  --text-2xs: 10px;   /* micro labels only, never essential copy */
+  --text-xs: 11px;    /* smallest size for essential text       */
+  --text-sm: 12.5px;
+  --text-md: 14px;    /* body / composer                        */
+  --text-lg: 17px;    /* dialog + panel titles                  */
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* ── surfaces (existing ladder, unchanged) ─────────────────────────── */
+  --bg: #08090b;
+  --bg-raise: #0a0d13;              /* already hard-coded in drawers/sheets */
+  --bg-sunken: #050607;
+  --surface-1: rgb(255 255 255 / 0.03);
+  --surface-2: rgb(255 255 255 / 0.05);
+  --surface-3: rgb(255 255 255 / 0.08);
+  --surface-hover: rgb(255 255 255 / 0.11);
+  --line: rgb(255 255 255 / 0.08);
+  --line-strong: rgb(255 255 255 / 0.14);
+  --line-faint: rgb(255 255 255 / 0.05);
+
+  /* ── text (text-3 raised: white/.38 at 10px failed contrast, §4 P1-1) ── */
+  --text: #f1f3f6;
+  --text-2: rgb(255 255 255 / 0.66);  /* was .62 */
+  --text-3: rgb(255 255 255 / 0.52);  /* was .38 — essential small text  */
+  --text-faint: rgb(255 255 255 / 0.38); /* timestamps, decoration only */
+
+  /* ── brand + semantic (triplets, tint-compatible) ───────────────────── */
+  --accent: 94 234 212;              /* mint — existing --accent, keep    */
+  --accent-fg: #042f2b;
+  --sky: 125 180 255;                /* existing --sky, keep              */
+  --ok: 52 211 153;                  /* emerald — was inlined everywhere  */
+  --warn: 251 191 36;                /* amber — was inlined everywhere    */
+  --danger: 248 113 113;             /* red — was inlined everywhere      */
+  --info: 125 180 255;               /* alias of --sky for status use     */
+  --human: 167 139 250;              /* violet — takeover/HITL moments    */
+  --brand-wink: 255 196 61;          /* amber of the loader ONLY — not UI */
+  --brand-grad-a: #99f6e4;           /* TopBar mark gradient start        */
+  --brand-grad-b: #a5b4fc;           /* TopBar mark gradient end          */
+
+  /* per-panel tints (move ui.tsx TINT here so JS imports one source) */
+  --tint-context: 52 211 153;
+  --tint-mcp: 34 211 238;
+  --tint-connectors: 167 139 250;
+  --tint-tools: 251 191 36;
+
+  /* ── shape, elevation, motion (existing values, named once) ─────────── */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;                 /* composer .bar, sheets             */
+  --radius-pill: 999px;
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.32);
+  --shadow-2: 0 1px 2px rgb(0 0 0 / 0.28), 0 10px 28px -14px rgb(0 0 0 / 0.6);
+  --shadow-3: 0 2px 6px rgb(0 0 0 / 0.24), 0 24px 56px -24px rgb(0 0 0 / 0.72);
+  --ring: 0 0 0 1px rgb(var(--accent) / 0.5), 0 0 0 4px rgb(var(--accent) / 0.12);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur: 150ms;
+  --dur-slow: 320ms;
+  --loader-max: 1100ms;              /* was fixed 2600ms + 500ms fade     */
+
+  /* ── spacing + control sizes ────────────────────────────────────────── */
+  --space-1: 4px;  --space-2: 8px;  --space-3: 12px;
+  --space-4: 16px; --space-5: 24px; --space-6: 32px;
+  --ctl-sm: 28px;                    /* dense desktop controls (today)    */
+  --ctl-md: 36px;                    /* fields, primary row actions       */
+  --ctl-touch: 44px;                 /* minimum on (pointer: coarse)      */
+  --topbar-h: 48px;
+  --telemetry-h: 36px;
+
+  /* ── layout breakpoints (CSS vars cannot drive @media — keep in sync) ──
+     sm 640 · md 768 · lg 1024 (JS `wide` in Workspace) · xl 1280.
+     BUG TODAY: globals.css uses max-width:1100px for body overflow while
+     Workspace switches at 1024px. Pick 1024 everywhere. */
+}
+
+/* ── status dot: tone now comes from --tone, so pulse colour follows tone ──
+   Today .dot-live always pulses mint, even for amber "warn" dots. */
+.dot {
+  --tone: var(--text-3);
+  width: 6px; height: 6px; border-radius: var(--radius-pill);
+  background: currentColor; color: rgb(var(--tone)); flex: none;
+}
+.dot[data-tone="on"]   { --tone: var(--ok);     box-shadow: 0 0 0 3px rgb(var(--ok) / .12); }
+.dot[data-tone="warn"] { --tone: var(--warn);   box-shadow: 0 0 0 3px rgb(var(--warn) / .12); }
+.dot[data-tone="bad"]  { --tone: var(--danger); box-shadow: 0 0 0 3px rgb(var(--danger) / .12); }
+.dot[data-tone="off"]  { --tone: 255 255 255;   color: rgb(255 255 255 / .25); }
+.dot-live { animation: wk-pulse 1.6s var(--ease) infinite; }
+@keyframes wk-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(var(--tone) / .35); opacity: 1; }
+  50%      { box-shadow: 0 0 0 5px rgb(var(--tone) / 0); opacity: .55; }
+}
+
+/* ── status pill (TopBar + Telemetry + VmScreen share ONE pill, §5 P0-1) ── */
+.wk-pill {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  min-height: var(--ctl-sm); padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgb(var(--tone, var(--accent)) / .32);
+  background: rgb(var(--tone, var(--accent)) / .08);
+  color: var(--text); font-size: var(--text-xs); line-height: 1;
+  white-space: nowrap;
+}
+.wk-pill[data-tone="on"]   { --tone: var(--ok); }
+.wk-pill[data-tone="warn"] { --tone: var(--warn); }
+.wk-pill[data-tone="bad"]  { --tone: var(--danger); }
+.wk-pill[data-tone="off"]  { --tone: 255 255 255; color: var(--text-2); }
+.wk-pill .wk-pill-detail {           /* hidden < sm, never the label itself */
+  color: var(--text-3); overflow: hidden; text-overflow: ellipsis;
+}
+@media (max-width: 639px) { .wk-pill .wk-pill-detail { display: none; } }
+
+/* ── error banner variants (ErrorBanner today has one look only, §5 P0-4) ── */
+.wk-banner {
+  --tone: var(--danger);
+  border: 1px solid rgb(var(--tone) / .22);
+  background: rgb(var(--tone) / .06);
+  border-radius: var(--radius-lg);
+}
+.wk-banner[data-kind="warn"]   { --tone: var(--warn); }
+.wk-banner[data-kind="plain"]  { --tone: var(--accent); }
+.wk-banner .wk-banner-detail {     /* replaces truncate+title (unusable on touch) */
+  font-family: var(--font-mono); font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+/* ── empty state (one primitive, four tones — §5 P0-6) ─────────────────── */
+.wk-empty { display: flex; flex-direction: column; align-items: center;
+  gap: var(--space-3); text-align: center; padding: var(--space-5) var(--space-4); }
+.wk-empty-icon { width: 44px; height: 44px; border-radius: var(--radius-pill);
+  display: grid; place-items: center; color: var(--text-3);
+  border: 1px solid var(--line); background: var(--surface-1); }
+.wk-empty-title { font-size: var(--text-sm); font-weight: 550; color: var(--text-2); }
+.wk-empty-hint  { font-size: var(--text-xs);  color: var(--text-3); max-width: 34ch; }
+
+/* ── coarse pointers: hit area grows, visuals stay dense (WCAG 2.5.8) ──── */
+@media (pointer: coarse) {
+  .neo-btn, .icon-btn, .chip, .seg { min-height: var(--ctl-touch); }
+  .icon-btn { min-width: var(--ctl-touch); }
+  .field   { min-height: var(--ctl-touch); font-size: 16px; } /* stops iOS zoom */
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   HERO FEATURE — Wink Radar (spec: sprint/03-design.md §5 in the MD is §6;
+   builder contract in the MD "Hero feature" section). Pure CSS/SVG surface:
+   no canvas, no new polling. Nodes are <button class="wk-node">.
+   ───────────────────────────────────────────────────────────────────────────── */
+.wk-radar {
+  --radar-h: 190px;
+  position: relative; height: var(--radar-h);
+  border-radius: var(--radius-lg); overflow: hidden;
+  border: 1px solid var(--line-faint);
+  background:
+    radial-gradient(420px 220px at 50% 55%, rgb(var(--accent) / .07), transparent 70%),
+    rgb(0 0 0 / .28);
+}
+.wk-radar-ring {                    /* two hairline orbits, decorative */
+  position: absolute; left: 50%; top: 55%; translate: -50% -50%;
+  border: 1px solid rgb(255 255 255 / .07); border-radius: var(--radius-pill);
+}
+.wk-radar-ring[data-ring="1"] { width: 150px; height: 150px; }
+.wk-radar-ring[data-ring="2"] { width: 250px; height: 250px; border-style: dashed; }
+.wk-radar-sweep {                   /* only [data-sweep="true"] animates */
+  position: absolute; inset: -40%; left: 50%; top: 55%;
+  translate: -50% -50%; border-radius: var(--radius-pill); opacity: 0;
+  background: conic-gradient(from 0deg, rgb(var(--accent) / .14), transparent 70deg);
+}
+.wk-radar[data-sweep="true"] .wk-radar-sweep {
+  opacity: 1; animation: wk-sweep 3.2s linear infinite;
+}
+@keyframes wk-sweep { to { rotate: 360deg; } }
+.wk-radar[data-stale="true"] { filter: saturate(.4); }  /* last-seen > 5s */
+
+.wk-node {                          /* fixed slots, never physics layout */
+  --tone: var(--accent);
+  position: absolute; translate: -50% -50%;
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: var(--ctl-sm); padding: 0 10px 0 8px;
+  border-radius: var(--radius-pill); white-space: nowrap;
+  border: 1px solid rgb(var(--tone) / .35);
+  background: rgb(10 11 13 / .82); color: var(--text);
+  font-size: var(--text-xs); backdrop-filter: blur(8px);
+}
+.wk-node[data-tone="on"]    { --tone: var(--ok); }
+.wk-node[data-tone="warn"]  { --tone: var(--warn); }
+.wk-node[data-tone="bad"]   { --tone: var(--danger); }
+.wk-node[data-tone="human"] { --tone: var(--human); }
+.wk-node[data-tone="off"]   { --tone: 255 255 255; color: var(--text-3); border-style: dashed; }
+.wk-node[data-core="true"] {                /* centre VM — the wink */
+  --tone: var(--accent); font-weight: 600; padding-inline: 12px;
+  box-shadow: var(--shadow-2), 0 0 24px -6px rgb(var(--accent) / .45);
+}
+.wk-node:focus-visible { outline: 2px solid rgb(var(--accent) / .65); outline-offset: 2px; }
+
+/* Mobile: radar art steps aside; the same nodes become a wrapping chip list
+   (positioning removed) so nothing is hover- or canvas-only. */
+@media (max-width: 639px) {
+  .wk-radar { height: auto; padding: var(--space-3); }
+  .wk-radar-ring, .wk-radar-sweep { display: none; }
+  .wk-node { position: static; translate: none; margin: 0 6px 6px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wk-radar-sweep, .dot-live { animation: none !important; }
+  .wk-radar[data-sweep="true"] .wk-radar-sweep { opacity: .5; }
+}

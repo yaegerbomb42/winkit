@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WINKIT — Journal Tail (live)</title>
+<meta name="description" content="Live tail of a winkit run journal over SSE: run picker, streaming frames, type filter, raw NDJSON view, resume by seq.">
+<link rel="stylesheet" href="./03-design.css">
+<style>
+  body{margin:0;background:var(--bg,#08090b);color:var(--text,#f1f3f6);font-family:var(--font-sans,-apple-system,"Segoe UI",Roboto,sans-serif);font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+  .vh{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  .mono{font-family:var(--font-mono,ui-monospace,Menlo,monospace);font-size:.82em}
+  .skip{position:absolute;left:-9999px;top:0;background:var(--surface-2,#10131a);color:var(--text,#f1f3f6);padding:.6rem 1rem;z-index:50;border:1px solid rgb(var(--accent,94 234 212)/.5);border-radius:0 0 10px 0}
+  .skip:focus{left:0}
+  :focus-visible{outline:3px solid rgb(var(--accent,94 234 212));outline-offset:2px;border-radius:6px}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px 40px}
+  button,select,input[type="search"]{font:inherit;color:var(--text,#f1f3f6);background:var(--surface-2,rgb(255 255 255/.05));border:1px solid var(--line-strong,rgb(255 255 255/.14));border-radius:10px;padding:.5rem .9rem}
+  button{cursor:pointer}
+  button:hover{border-color:rgb(var(--accent,94 234 212)/.7)}
+  button[aria-pressed="true"]{background:rgb(var(--accent,94 234 212)/.16);border-color:rgb(var(--accent,94 234 212)/.7)}
+
+  .site-head{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg,#08090b) 90%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line,rgb(255 255 255/.08));margin-bottom:18px}
+  .site-head-in{max-width:1180px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .brand{display:flex;align-items:center;gap:10px;min-width:0}
+  .brand-mark{width:34px;height:34px;flex:0 0 auto;border-radius:10px;background:var(--surface-2,rgb(255 255 255/.05));border:1px solid var(--line-strong,rgb(255 255 255/.14));display:grid;place-items:center;color:rgb(var(--accent,94 234 212));font-size:16px}
+  .brand h1{font-size:17px;margin:0;letter-spacing:.14em}
+  .brand .sub{font-size:12px;color:var(--text-2,rgb(255 255 255/.66));margin:0;font-family:var(--font-mono,ui-monospace,monospace);overflow-wrap:anywhere}
+  .head-right{margin-left:auto}
+  .pill{font-family:var(--font-mono,ui-monospace,monospace);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;padding:4px 12px;border-radius:999px;border:1px solid var(--line-strong,rgb(255 255 255/.14));color:var(--text-2,rgb(255 255 255/.66))}
+  .pill-live{border-color:rgb(var(--ok,52 211 153)/.7);color:rgb(var(--ok,52 211 153))}
+  .pill-reconnecting{border-color:rgb(var(--warn,251 191 36)/.7);color:rgb(var(--warn,251 191 36))}
+  .pill-down{border-color:rgb(var(--danger,248 113 113)/.7);color:rgb(var(--danger,248 113 113))}
+
+  .controls{background:var(--surface-1,rgb(255 255 255/.03));border:1px solid var(--line,rgb(255 255 255/.08));border-radius:14px;padding:14px 16px;margin-bottom:14px}
+  .controls .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .controls label{font-size:12px;color:var(--text-2,rgb(255 255 255/.66))}
+  .controls select{min-width:250px}
+  .controls input[type="search"]{min-width:200px}
+  .check{display:inline-flex;gap:7px;align-items:center;font-size:13.5px;color:var(--text-2,rgb(255 255 255/.66));cursor:pointer}
+  .check input{accent-color:rgb(var(--accent,94 234 212));width:16px;height:16px}
+  .meta-info{font-family:var(--font-mono,ui-monospace,monospace);font-size:12.5px;color:var(--text-3,rgb(255 255 255/.52));margin:10px 0 0}
+
+  .stream-wrap{position:relative}
+  .stream{
+    background:var(--bg-sunken,#050607);border:1px solid var(--line,rgb(255 255 255/.08));border-radius:14px;
+    height:560px;overflow-y:auto;padding:12px 14px;font-size:13.5px;
+  }
+  .frame-row{display:flex;gap:10px;align-items:flex-start;padding:4px 6px;border-radius:8px;border-bottom:1px solid var(--line-faint,rgb(255 255 255/.05))}
+  .frame-row .seq{font-family:var(--font-mono,ui-monospace,monospace);font-size:11px;color:var(--text-faint,rgb(255 255 255/.38));min-width:52px;padding-top:2px}
+  .frame-row .tpill{font-family:var(--font-mono,ui-monospace,monospace);font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;border:1px solid var(--line-strong,rgb(255 255 255/.14));color:var(--text-2,rgb(255 255 255/.66));white-space:nowrap}
+  .frame-row .tpill.assistant{color:rgb(var(--accent,94 234 212));border-color:rgb(var(--accent,94 234 212)/.6)}
+  .frame-row .tpill.tool_use,.frame-row .tpill.tool_result{color:rgb(var(--ok,52 211 153));border-color:rgb(var(--ok,52 211 153)/.6)}
+  .frame-row .tpill.winkit{color:rgb(var(--warn,251 191 36));border-color:rgb(var(--warn,251 191 36)/.6)}
+  .frame-row .tpill.system,.frame-row .tpill.error{color:rgb(var(--danger,248 113 113));border-color:rgb(var(--danger,248 113 113)/.6)}
+  .frame-row .txt{flex:1;min-width:0;overflow-wrap:anywhere}
+  .frame-row.raw .txt{font-family:var(--font-mono,ui-monospace,monospace);font-size:11.5px;color:var(--text-2,rgb(255 255 255/.66))}
+  .stream-empty{padding:30px;text-align:center;color:var(--text-3,rgb(255 255 255/.52))}
+  .jump-btn{position:absolute;right:18px;bottom:16px;border-radius:999px;border-color:rgb(var(--accent,94 234 212)/.7);color:rgb(var(--accent,94 234 212));background:var(--bg-sunken,#050607);box-shadow:0 6px 18px rgba(0,0,0,.45)}
+  .jump-btn[hidden]{display:none}
+
+  footer{margin-top:22px;border-top:1px solid var(--line,rgb(255 255 255/.08));padding-top:14px;color:var(--text-3,rgb(255 255 255/.52));font-size:12.5px}
+  footer code{font-family:var(--font-mono,ui-monospace,monospace);color:var(--text,#f1f3f6)}
+  @media (prefers-reduced-motion: reduce){
+    *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#stream">Skip to live stream</a>
+
+<header class="site-head">
+  <div class="site-head-in">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">≫</span>
+      <div>
+        <h1>JOURNAL TAIL</h1>
+        <p class="sub">live SSE tail · <span class="mono">/api/runs/:id/tail?fromSeq=</span></p>
+      </div>
+    </div>
+    <div class="head-right"><span class="pill" id="connPill">DISCONNECTED</span></div>
+  </div>
+</header>
+
+<div class="wrap">
+  <section class="controls" aria-label="Tail controls">
+    <div class="row">
+      <label for="runPicker">Run</label>
+      <select id="runPicker" aria-label="Choose a run to tail">
+        <option value="latest">Latest run (auto)</option>
+      </select>
+      <button id="connectBtn" type="button">Connect</button>
+      <button id="pauseBtn" type="button" aria-pressed="false">❚❚ Pause</button>
+      <label class="vh" for="filterInput">Filter by type substring</label>
+      <input id="filterInput" type="search" placeholder="Filter type… (e.g. winkit, tool, system)" autocomplete="off">
+      <label class="check"><input type="checkbox" id="rawToggle"> raw NDJSON</label>
+    </div>
+    <p class="meta-info" id="metaInfo">idle — pick a run and connect</p>
+  </section>
+
+  <div class="stream-wrap">
+    <div class="stream" id="stream" tabindex="0" role="log" aria-live="off"
+         aria-label="Live journal frames. Auto-scroll pauses on hover or when you scroll up; use the jump button to return to the newest frame."></div>
+    <button class="jump-btn" id="jumpBtn" type="button" hidden>↓ Jump to latest</button>
+  </div>
+
+  <footer>
+    Frames arrive over Server-Sent Events from <code>sprint/103-journalserver.mjs</code>
+    (loopback only), tailed by <code>sprint/103-journaltail.mjs</code> sharing the
+    <code>sprint/22-journal.mjs</code> parser/renderer with the Player and CLI tailer.
+    Reconnects resume at the last seen seq (<code>?fromSeq=</code>); the page dedupes by seq,
+    so a reconnect neither loses nor repeats rendered frames. Rendering is
+    <code>textContent</code>-only.
+  </footer>
+</div>
+
+<script type="module" src="tail.js"></script>
+</body>
+</html>

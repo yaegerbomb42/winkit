@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Winkit store inventory — live report</title>
+<link rel="stylesheet" href="./03-design.css">
+<style>
+  body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; margin: 0; }
+  .skip-link { position: absolute; left: -999px; top: 0; background: rgb(var(--accent)); color: var(--accent-fg); padding: 8px 14px; border-radius: 0 0 var(--radius-sm) 0; z-index: 10; }
+  .skip-link:focus { left: 0; }
+  main { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .01em; }
+  .sub { color: var(--text-3); font-size: 12.5px; margin: 0 0 18px; }
+  .sub code, td code, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; }
+  .banner { border-radius: var(--radius-md); padding: 14px 18px; margin: 0 0 18px; border: 1px solid var(--line-strong); background: var(--surface-1); }
+  .banner[data-verdict="FAIL"] { border-color: rgb(var(--danger) / .55); background: rgb(var(--danger) / .08); }
+  .banner[data-verdict="WARN"] { border-color: rgb(var(--warn) / .5); background: rgb(var(--warn) / .07); }
+  .banner[data-verdict="PASS"] { border-color: rgb(var(--ok) / .5); background: rgb(var(--ok) / .07); }
+  .banner .verdict { font-size: 17px; font-weight: 700; margin: 0 0 4px; }
+  .banner .detail { color: var(--text-2); font-size: 13px; margin: 0; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 8px; }
+  .btn { background: rgb(var(--accent)); color: var(--accent-fg); border: 0; border-radius: var(--radius-sm); padding: 9px 16px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-block; }
+  .btn.ghost { background: var(--surface-2); color: var(--text); border: 1px solid var(--line-strong); }
+  .btn:focus-visible, a:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: 2px; }
+  .status-line { color: var(--text-3); font-size: 12px; margin: 6px 0 18px; min-height: 16px; }
+  .countdown { color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 0 0 22px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-md); padding: 14px 16px; }
+  .tile .label { color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin: 0 0 6px; }
+  .tile .value { font-size: 22px; font-weight: 700; margin: 0; }
+  .tile .hint { color: var(--text-faint); font-size: 11px; margin: 4px 0 0; }
+  section { margin: 0 0 26px; }
+  h2 { font-size: 14px; margin: 0 0 10px; color: var(--text-2); text-transform: uppercase; letter-spacing: .05em; }
+  .sizebar { display: flex; height: 26px; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--line-strong); background: var(--surface-1); }
+  .sizebar .seg { height: 100%; min-width: 2px; }
+  .seg-0 { background: rgb(var(--accent)); } .seg-1 { background: rgb(var(--sky)); }
+  .seg-2 { background: rgb(var(--human)); } .seg-3 { background: rgb(var(--warn)); }
+  .seg-4 { background: rgb(var(--ok)); } .seg-5 { background: rgb(var(--danger)); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 12px; color: var(--text-2); }
+  .legend .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+  .age-row { display: grid; grid-template-columns: 150px 1fr 40px; gap: 10px; align-items: center; margin: 6px 0; font-size: 12.5px; color: var(--text-2); }
+  .age-track { height: 14px; background: var(--surface-1); border: 1px solid var(--line); border-radius: var(--radius-pill); overflow: hidden; }
+  .age-fill { height: 100%; }
+  .age-fill.fresh { background: rgb(var(--ok)); } .age-fill.week { background: rgb(var(--warn)); }
+  .age-fill.stale { background: rgb(var(--danger)); } .age-fill.unknown { background: var(--text-faint); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th { text-align: left; color: var(--text-3); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding: 8px 10px; border-bottom: 1px solid var(--line-strong); }
+  td { padding: 8px 10px; border-bottom: 1px solid var(--line-faint); vertical-align: top; }
+  tr[data-cred="true"] td.cred { color: rgb(var(--danger)); font-weight: 600; }
+  .risk { border: 1px solid rgb(var(--danger) / .5); background: rgb(var(--danger) / .07); border-radius: var(--radius-md); padding: 14px 18px; }
+  .risk ul { margin: 8px 0 0; padding-left: 18px; }
+  .risk li { margin: 4px 0; font-size: 13px; }
+  .clear { color: var(--text-3); font-size: 13px; }
+  footer { color: var(--text-faint); font-size: 11.5px; margin-top: 40px; }
+  body.dragging { outline: 2px dashed rgb(var(--accent)); outline-offset: -6px; }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#stores-heading">Skip to stores table</a>
+<main id="main">
+  <h1>Winkit store inventory — live</h1>
+  <p class="sub" id="report-meta">Contacting loopback report server…</p>
+
+  <div class="banner" id="verdict-banner" data-verdict="WARN" role="status" aria-live="polite">
+    <p class="verdict" id="verdict-title">—</p>
+    <p class="detail" id="verdict-detail"></p>
+  </div>
+
+  <div class="controls">
+    <label class="btn" for="file-input" tabindex="0">Load snapshot JSON…</label>
+    <input type="file" id="file-input" accept=".json,application/json" aria-label="Load snapshot JSON file" hidden>
+    <button type="button" class="btn ghost" id="refresh-btn">Refresh now</button>
+    <button type="button" class="btn ghost" id="demo-btn">Load demo snapshot</button>
+  </div>
+  <p class="status-line" role="status"><span id="status-line">Starting…</span> <span class="countdown" id="countdown"></span></p>
+
+  <div class="kpis" id="kpis" aria-label="Key totals"></div>
+
+  <section aria-labelledby="size-heading">
+    <h2 id="size-heading">Backup size by kind</h2>
+    <div class="sizebar" id="sizebar" role="img" aria-label="Stacked bar of backup bytes by store kind"></div>
+    <div class="legend" id="size-legend"></div>
+  </section>
+
+  <section aria-labelledby="age-heading">
+    <h2 id="age-heading">Store freshness (newest manifest age)</h2>
+    <div id="age-bars"></div>
+  </section>
+
+  <section aria-labelledby="stores-heading">
+    <h2 id="stores-heading" tabindex="-1">Stores</h2>
+    <div id="stores-table-wrap"></div>
+  </section>
+
+  <section aria-labelledby="risk-heading">
+    <h2 id="risk-heading">Unencrypted credential-bearing stores</h2>
+    <div id="risk-section"></div>
+  </section>
+
+  <footer>
+    Live data from <code>GET /api/snapshot</code> on this loopback server (sprint/80-reportserver.mjs),
+    rendered with sprint/70-report.mjs view logic. Auto-refreshes every 60s (paused while the tab is hidden);
+    “Refresh now” busts the server cache. If the server is unreachable the page says so and shows the demo
+    snapshot — it never fakes live data. All rendering is textContent-only.
+  </footer>
+</main>
+<script type="module" src="./report.js"></script>
+</body>
+</html>
