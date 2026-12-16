@@ -5,6 +5,8 @@
     "dev": "node scripts/dev.mjs",
     "dev:web": "next dev",
     "dev:daemon": "node public/winkit.mjs",
+    "supervise": "node scripts/supervisor.mjs",
+    "supervise:prod": "node scripts/supervisor.mjs --mode prod",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
