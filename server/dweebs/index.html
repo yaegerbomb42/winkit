@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DWEEBS — Knockout Brawl</title>
+  <meta name="description" content="DWEEBS: emotionally unstable. Collectibly adorable. A physics knockout brawler in your browser." />
+  <meta name="theme-color" content="#1f2342" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <style>
+    :root {
+      --ink: #1b1030;
+      --yellow: #ffd23f;
+      --pink: #ff6fb5;
+      --blue: #3fa9ff;
+      --green: #5ee06a;
+      --red: #ff4d5e;
+      --cream: #fff8ee;
+      --display: 'Lilita One', 'Arial Black', sans-serif;
+      --body: 'Nunito', system-ui, sans-serif;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #8fd3ff; font-family: var(--body); color: var(--ink); user-select: none; }
+    #game-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+    .hidden { display: none !important; }
+
+    /* ── Shared toy styling ── */
+    .title {
+      font-family: var(--display); font-size: clamp(56px, min(11vw, 16vh), 150px); line-height: .9; color: var(--yellow);
+      -webkit-text-stroke: 6px var(--ink); paint-order: stroke fill; text-shadow: 0 10px 0 var(--ink);
+      transform: rotate(-4deg); letter-spacing: 2px;
+    }
+    .title span { display: inline-block; animation: bob 2.4s ease-in-out infinite; }
+    .title span:nth-child(2n) { animation-delay: -.3s; color: var(--pink); }
+    .title span:nth-child(3n) { animation-delay: -.6s; color: var(--blue); }
+    @keyframes bob { 50% { transform: translateY(-10px) rotate(3deg); } }
+    .tagline { font-family: var(--display); font-size: 24px; color: var(--cream); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; margin-top: 18px; }
+
+    .btn {
+      font-family: var(--display); font-size: 28px; letter-spacing: 1px; color: var(--ink);
+      background: var(--yellow); border: 4px solid var(--ink); border-radius: 18px; padding: 12px 34px;
+      box-shadow: 0 7px 0 var(--ink); cursor: pointer; transition: transform .08s, box-shadow .08s, filter .15s;
+    }
+    .btn:hover { transform: translateY(-2px) rotate(-1deg); box-shadow: 0 9px 0 var(--ink); filter: brightness(1.06); }
+    .btn:active { transform: translateY(5px); box-shadow: 0 2px 0 var(--ink); }
+    .btn.big { font-size: 40px; padding: 14px 56px; }
+    .btn.pink { background: var(--pink); }
+    .btn.blue { background: var(--blue); }
+    .btn.white { background: var(--cream); }
+    .panel { background: var(--cream); border: 5px solid var(--ink); border-radius: 28px; box-shadow: 0 10px 0 var(--ink); padding: 28px 34px; }
+    .overlay {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; z-index: 20;
+      background: radial-gradient(circle at 50% 40%, rgba(255,255,255,.12), rgba(27,16,48,.45));
+    }
+    kbd { font-family: var(--display); background: var(--cream); border: 2px solid var(--ink); border-radius: 7px; padding: 0 7px; box-shadow: 0 2px 0 var(--ink); font-size: .9em; }
+
+    /* ── Loading ── */
+
+    /* ── Brand (from images/ refs: glossy rainbow letters, navy ink, angry cube mascot) ── */
+    :root { --navy: #1f2342; --b-d: #f47a3a; --b-w: #ffc53d; --b-e1: #ffd84a; --b-e2: #6cc35a; --b-b: #56aee8; --b-s: #a98be0; }
+    .logo { position: relative; display: flex; align-items: flex-end; font-family: var(--display); font-size: var(--logo-size, clamp(64px, min(13vw, 18vh), 176px)); line-height: .9; transform: rotate(-3deg); }
+    .logo .lt {
+      position: relative; display: inline-block; margin: 0 -.02em; color: var(--navy);
+      -webkit-text-stroke: .15em var(--navy); text-shadow: 0 .08em 0 var(--navy), 0 .14em .12em rgba(31,35,66,.25);
+      animation: logoBob 2.6s ease-in-out infinite; animation-delay: calc(var(--i) * -.22s); transform-origin: 50% 90%;
+    }
+    .logo .lt::after {
+      content: attr(data-l); position: absolute; inset: 0; -webkit-text-stroke: 0; text-shadow: none; color: transparent;
+      background:
+        radial-gradient(ellipse 14% 9% at 30% 20%, rgba(255,255,255,.95) 60%, transparent 70%),
+        linear-gradient(172deg, rgba(255,255,255,.42) 0 30%, transparent 31%),
+        linear-gradient(color-mix(in srgb, var(--c) 78%, white), var(--c) 55%, color-mix(in srgb, var(--c) 82%, black));
+      -webkit-background-clip: text; background-clip: text;
+    }
+    @keyframes logoBob { 0%, 100% { transform: rotate(var(--r)); } 50% { transform: translateY(-.06em) rotate(calc(var(--r) * -1)); } }
+    /* Mascot: grumpy yellow cube perched on the S */
+    .mascot { position: absolute; right: -.18em; top: -.42em; width: .52em; height: .5em; animation: mascotSit 3.2s ease-in-out infinite; }
+    .mascot .bx {
+      position: absolute; inset: 0; border-radius: .07em; border: .035em solid var(--navy);
+      background: linear-gradient(135deg, #ffe46a 0 38%, #f6cc2e 39% 70%, #e6b41f 71%);
+      box-shadow: inset -.05em -.05em 0 rgba(0,0,0,.08), 0 .03em 0 var(--navy);
+    }
+    .mascot .ey { position: absolute; top: .15em; width: .15em; height: .15em; background: #fff; border: .02em solid var(--navy); border-radius: 50%; }
+    .mascot .ey::after { content: ''; position: absolute; width: .065em; height: .065em; background: var(--navy); border-radius: 50%; left: .035em; top: .045em; animation: look 4s steps(1) infinite; }
+    .mascot .ey.l { left: .07em; } .mascot .ey.r { right: .07em; }
+    .mascot .bw { position: absolute; top: .1em; width: .15em; height: .035em; background: #c7961a; border-radius: .02em; }
+    .mascot .bw.l { left: .07em; transform: rotate(18deg); } .mascot .bw.r { right: .07em; transform: rotate(-18deg); }
+    .mascot .mo { position: absolute; left: 50%; top: .36em; width: .12em; height: .04em; margin-left: -.06em; border-top: .022em solid var(--navy); border-radius: 50% 50% 0 0; }
+    .mascot .ar { position: absolute; top: .26em; width: .1em; height: .025em; background: #e6b41f; border: .01em solid var(--navy); border-radius: .02em; }
+    .mascot .ar.l { left: -.08em; transform: rotate(35deg); } .mascot .ar.r { right: -.08em; transform: rotate(-35deg); }
+    @keyframes mascotSit { 0%, 100% { transform: rotate(6deg); } 50% { transform: rotate(-2deg) translateY(-.02em); } }
+    @keyframes look { 0% { left: .035em; } 40% { left: .065em; } 70% { left: .01em; } }
+    /* Small blue cube bonking off the D */
+    .flyer { position: absolute; left: -.12em; top: -.32em; width: .17em; height: .17em; background: linear-gradient(135deg, #9fd6ff 0 45%, var(--b-b) 46%); border: .025em solid var(--navy); border-radius: .03em; animation: flyer 2.4s ease-in-out infinite; }
+    .flyer::before, .flyer::after { content: ''; position: absolute; width: .1em; height: .025em; background: var(--navy); border-radius: .02em; }
+    .flyer::before { right: -.2em; top: .02em; transform: rotate(-60deg); } .flyer::after { right: -.26em; top: .14em; transform: rotate(-25deg); }
+    @keyframes flyer { 0%, 100% { transform: rotate(-18deg); } 50% { transform: translate(-.05em, -.06em) rotate(-30deg); } }
+    .sparkle { position: absolute; color: #fff; font-size: .16em; text-shadow: 0 0 .3em rgba(255,255,255,.9); animation: twinkle 1.8s ease-in-out infinite; pointer-events: none; }
+    @keyframes twinkle { 0%, 100% { opacity: .2; transform: scale(.6) rotate(0); } 50% { opacity: 1; transform: scale(1.1) rotate(20deg); } }
+    .brand-tag { font-family: var(--body); font-weight: 900; color: var(--navy); font-size: var(--tag-size, clamp(20px, 3.2vw, 38px)); line-height: 1.12; text-align: center; letter-spacing: -.01em; }
+    .brand-bg { background: radial-gradient(ellipse 60% 55% at 50% 42%, rgba(255,255,255,.95), rgba(255,255,255,0) 70%), radial-gradient(ellipse 70% 60% at 50% 45%, #ffe1cf, #fff3c2 25%, #d9f3cf 45%, #d3e9ff 65%, #e9ddff 80%, transparent 100%), #e6e8ee; }
+    .neon { position: absolute; width: 38vmin; height: 38vmin; border-radius: 4vmin; border: 1.4vmin solid; filter: blur(.35vmin); opacity: .55; pointer-events: none; }
+    .neon.a { left: 6vw; top: 10vh; color: #8fd8ff; border-color: currentColor; box-shadow: 0 0 4vmin currentColor, inset 0 0 4vmin currentColor; transform: rotate(-14deg); }
+    .neon.b { right: 6vw; top: 6vh; color: #ffa8dc; border-color: currentColor; box-shadow: 0 0 4vmin currentColor, inset 0 0 4vmin currentColor; transform: rotate(12deg); }
+    #loading-screen { z-index: 50; gap: 26px; overflow: hidden; transition: opacity .45s, transform .45s; }
+    #loading-screen.fade-out { opacity: 0; transform: scale(1.06); pointer-events: none; }
+    .load-bar { width: min(420px, 70vw); height: 26px; border: 4px solid var(--navy); border-radius: 99px; background: #fff; overflow: hidden; box-shadow: 0 5px 0 var(--navy); }
+    .load-fill { height: 100%; width: 0; border-radius: 99px; transition: width .35s cubic-bezier(.2,1.2,.4,1);
+      background: repeating-linear-gradient(-45deg, rgba(255,255,255,.35) 0 10px, transparent 10px 20px), linear-gradient(90deg, var(--b-d), var(--b-w), var(--b-e2), var(--b-b), var(--b-s));
+      background-size: 28px 28px, 100% 100%; animation: barber .6s linear infinite; }
+    @keyframes barber { to { background-position: 28px 0, 0 0; } }
+    #loading-screen p { font-family: var(--display); font-size: 24px; color: var(--navy); -webkit-text-stroke: 0; min-height: 1.2em; }
+
+    /* ── Main menu ── */
+    #main-menu { background: linear-gradient(transparent 55%, rgba(27,16,48,.35)); gap: min(22px, 2.6vh); overflow-y: auto; }
+    #main-menu .panel { padding: 14px 24px; }
+    #main-menu .tagline { margin-top: 4px; }
+    .menu-row { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+    .settings { display: grid; grid-template-columns: auto auto auto auto; gap: 10px 16px; align-items: center; font-weight: 900; font-size: 18px; }
+    .seg { justify-self: start; display: flex; border: 3px solid var(--ink); border-radius: 12px; overflow: hidden; }
+    .seg button { font-family: var(--display); font-size: 18px; border: 0; padding: 6px 14px; background: var(--cream); cursor: pointer; color: var(--ink); }
+    .seg button + button { border-left: 3px solid var(--ink); }
+    .seg button.on { background: var(--yellow); }
+    .seg.swatches button { background: var(--s); width: 30px; padding: 6px 0; }
+    .seg.swatches button.on { box-shadow: inset 0 0 0 4px var(--cream), inset 0 0 0 7px var(--ink); background: var(--s); }
+    .seg.arenas { flex-wrap: wrap; max-width: 360px; }
+    .seg.arenas button { font-size: 15px; padding: 5px 10px; }
+    .type-blurb { grid-column: 1 / -1; text-align: center; font-size: 15px; opacity: .8; }
+    .controls-list { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; font-weight: 700; font-size: 17px; max-width: 520px; }
+    .panel h2 { font-family: var(--display); font-size: 36px; margin-bottom: 14px; }
+
+    /* ── HUD ── */
+    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
+    #hud-top { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; }
+    #hud-timer { font-family: var(--display); font-size: 44px; color: var(--cream); -webkit-text-stroke: 5px var(--ink); paint-order: stroke fill; background: var(--blue); border: 4px solid var(--ink); border-radius: 18px; padding: 0 22px; box-shadow: 0 5px 0 var(--ink); }
+    #hud-timer.danger { background: var(--red); animation: pulse .5s ease-in-out infinite alternate; }
+    @keyframes pulse { to { transform: scale(1.08); } }
+    #hud-round { font-family: var(--display); font-size: 20px; color: var(--cream); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; }
+    #hud-round .wins { color: var(--yellow); }
+    #hud-cards { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; }
+    .card { --c: #fff; display: flex; align-items: center; gap: 8px; background: var(--cream); border: 4px solid var(--ink); border-radius: 18px; padding: 6px 12px 6px 6px; box-shadow: 0 5px 0 var(--ink); min-width: 150px; transition: opacity .3s, transform .3s; }
+    .card.you { transform: translateY(-6px) scale(1.06); border-color: var(--ink); background: #fff3c4; }
+    .card.out { opacity: .4; filter: grayscale(1); }
+    .card.respawning { opacity: .7; }
+    .portrait { width: 52px; height: 52px; border-radius: 12px; background: var(--c); border: 3px solid var(--ink); display: grid; place-items: center; }
+    /* Portrait: a tiny googly-eyed Dweeb face (brand refs) */
+    .shape { position: relative; width: 34px; height: 34px; background: color-mix(in srgb, var(--c) 70%, white); border: 3px solid var(--ink); }
+    .shape.cube { border-radius: 6px; }
+    .shape.blob { border-radius: 50%; }
+    .shape.spiky { border-radius: 50%; outline: 3px dashed var(--ink); outline-offset: 1px; }
+    .shape::before, .shape::after { content: ''; position: absolute; top: 7px; width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--ink);
+      background: radial-gradient(circle at 60% 58%, var(--ink) 0 32%, #fff 36%); }
+    .shape::before { left: 3px; } .shape::after { right: 3px; width: 10px; height: 10px; }
+    .shape .brow { position: absolute; top: 3px; left: 4px; right: 4px; height: 4px; }
+    .shape .brow::before, .shape .brow::after { content: ''; position: absolute; width: 9px; height: 3px; background: var(--ink); border-radius: 2px; }
+    .shape .brow::before { left: 0; transform: rotate(18deg); } .shape .brow::after { right: 0; transform: rotate(-18deg); }
+    .shape.spiky .brow { display: none; }
+    .shape .mouth { position: absolute; left: 50%; bottom: 5px; width: 10px; height: 4px; margin-left: -5px; border-top: 2.5px solid var(--ink); border-radius: 50% 50% 0 0; }
+    .shape.worried .brow::before { transform: rotate(-20deg); } .shape.worried .brow::after { transform: rotate(20deg); }
+    .shape.yell::before, .shape.yell::after { height: 3px; top: 11px; background: var(--ink); border: 0; }
+    .shape.yell .mouth { width: 12px; height: 10px; margin-left: -6px; border: 0; border-radius: 50% 50% 45% 45%; background: #3a0a18; box-shadow: inset 0 3px 0 #fff; }
+    .card-name { font-family: var(--display); font-size: 16px; line-height: 1; }
+    .pct { white-space: nowrap; font-family: var(--display); font-size: 34px; line-height: 1; -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; display: inline-block; }
+    .pct-sign { font-size: 20px; }
+    .stocks { display: flex; gap: 3px; height: 12px; }
+    .stocks i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); border: 2px solid var(--ink); }
+    .buffs { position: absolute; margin: -58px 0 0 110px; font-size: 18px; }
+    #hud-feed { position: absolute; top: 16px; right: 16px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+    .feed-item { background: var(--cream); border: 3px solid var(--ink); border-radius: 12px; padding: 4px 12px; font-weight: 900; box-shadow: 0 4px 0 var(--ink); animation: slidein .25s ease-out; transition: opacity .8s; }
+    .feed-item b { -webkit-text-stroke: .6px var(--ink); }
+    .feed-item.fade { opacity: 0; }
+    @keyframes slidein { from { transform: translateX(40px); opacity: 0; } }
+    #announcer { position: absolute; top: 34%; left: 50%; transform: translate(-50%, -50%); font-family: var(--display); font-size: clamp(60px, 10vw, 130px); color: var(--yellow); -webkit-text-stroke: 7px var(--ink); paint-order: stroke fill; text-shadow: 0 9px 0 var(--ink); white-space: nowrap; opacity: 0; text-align: center; }
+    #announcer.show { animation: slam .45s cubic-bezier(.2,1.6,.4,1) forwards; }
+    #announcer.hide { animation: fadeout .3s forwards; }
+    #announcer.go { color: var(--green); }
+    #announcer.ko { color: var(--red); }
+    #announcer.small { font-size: clamp(36px, 5vw, 64px); }
+    #announcer.trick { top: 19%; font-size: clamp(38px, 5vw, 66px); color: var(--pink); -webkit-text-stroke: 6px var(--ink); text-shadow: 0 6px 0 var(--ink); }
+    #announcer small { display: block; font-family: var(--body); font-weight: 900; font-size: .36em; color: var(--cream); -webkit-text-stroke: 4px var(--ink); text-shadow: 0 3px 0 var(--ink); letter-spacing: .04em; }
+    #announcer.danger { color: var(--red); font-size: clamp(40px, 6vw, 80px); }
+    @keyframes slam { from { opacity: 0; transform: translate(-50%, -50%) scale(2.6) rotate(-8deg); } to { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(-3deg); } }
+    @keyframes fadeout { from { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(-3deg); } to { opacity: 0; transform: translate(-50%, -60%) scale(.8); } }
+    #popups, #nameplates { position: absolute; inset: 0; overflow: hidden; }
+    .popup { --c: #fff; --rot: 0deg; position: absolute; font-family: var(--display); font-size: 30px; color: var(--c); -webkit-text-stroke: 5px var(--ink); paint-order: stroke fill; transform: translate(-50%, -50%) rotate(var(--rot)); animation: popin .25s cubic-bezier(.2,1.8,.4,1); white-space: nowrap; }
+    .popup.big { font-size: 56px; -webkit-text-stroke: 7px var(--ink); }
+    @keyframes popin { from { transform: translate(-50%, -50%) rotate(var(--rot)) scale(0); } }
+    .plate { --c: #fff; position: absolute; left: 0; top: 0; font-family: var(--display); font-size: 15px; color: var(--c); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; white-space: nowrap; text-align: center; }
+    .plate::after { content: attr(data-pct); display: block; font-size: 13px; color: var(--cream); }
+    .plate.you { font-size: 17px; }
+    #charge { position: absolute; left: 50%; top: 62%; transform: translateX(-50%); width: 180px; height: 18px; border: 4px solid var(--ink); border-radius: 12px; background: var(--cream); overflow: hidden; opacity: 0; transition: opacity .1s; }
+    #charge.show { opacity: 1; }
+    #charge-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--yellow), var(--red)); }
+    #charge.full { animation: pulse .12s infinite alternate; }
+    #hold-hint { position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%); font-weight: 900; color: var(--cream); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; font-size: 18px; opacity: 0; transition: opacity .2s; }
+    #hold-hint.show { opacity: 1; }
+    #lock-tag { position: absolute; left: 50%; top: calc(50% + 22px); transform: translateX(-50%) scale(.6); font-family: var(--display); font-size: 20px; color: #ff3d6e; -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; opacity: 0; transition: opacity .1s, transform .15s cubic-bezier(.2,1.8,.4,1); white-space: nowrap; }
+    #lock-tag.show { opacity: 1; transform: translateX(-50%) scale(1); }
+    #lock-tag.aim { color: var(--cream); font-size: 16px; }
+    #focus-tag { position: absolute; left: 50%; top: calc(50% + 46px); transform: translateX(-50%) scale(.75); font-family: var(--display); font-size: 18px; color: var(--cream); -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; opacity: 0; transition: opacity .1s, transform .16s cubic-bezier(.2,1.8,.4,1); white-space: nowrap; pointer-events: none; }
+    #focus-tag.show { opacity: 1; transform: translateX(-50%) scale(1); }
+    #focus-tag[data-kind="object"] { color: var(--yellow); }
+    #focus-tag[data-kind="dweeb"] { color: #ff9cc0; }
+    /* Style meter: lives in the player's card, under the stocks */
+    #style { display: flex; align-items: center; gap: 5px; margin-top: 3px; opacity: .45; transition: opacity .3s; }
+    #style.on { opacity: 1; }
+    #style-bar { width: 78px; height: 9px; border: 2px solid var(--ink); border-radius: 8px; background: #fff; overflow: hidden; }
+    #style-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--teal), var(--pink), var(--yellow)); transition: width .12s; }
+    #style-tier { font-family: var(--display); font-size: 12px; line-height: 1; color: var(--ink); white-space: nowrap; }
+    #style.t1 #style-tier { color: var(--orange); } #style.t2 #style-tier { color: var(--pink); } #style.t3 #style-tier { color: #e0a800; }
+    #style.ready #style-bar { animation: pulse .18s infinite alternate; border-color: var(--pink); }
+    #style.ready #style-tier, #style.armed #style-tier { color: var(--red); }
+    #style.bump { animation: pulse .12s 2 alternate; }
+    .feed-item.style { background: #ffe0f0; }
+    #sd-tag { position: absolute; top: 108px; left: 50%; transform: translateX(-50%); font-family: var(--display); font-size: 22px; color: var(--red); -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; opacity: 0; white-space: nowrap; }
+    #sd-tag.show { opacity: 1; animation: pulse .4s infinite alternate; }
+    #spectator-tag { position: absolute; bottom: 120px; left: 50%; transform: translateX(-50%); font-family: var(--display); font-size: 18px; color: var(--cream); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; background: rgba(27,16,48,.45); border: 3px solid var(--ink); border-radius: 12px; padding: 3px 12px; opacity: 0; white-space: nowrap; transition: opacity .2s; }
+    #spectator-tag.show { opacity: 1; }
+    .arena-tag { font-family: var(--display); font-size: 20px; color: var(--cream); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; background: var(--ink); border-radius: 12px; padding: 4px 14px; letter-spacing: .04em; }
+
+    /* ── Adventure & Living Civ HUD ── */
+    #civ-hud { position: fixed; inset: 0; pointer-events: none; z-index: 12; display: flex; flex-direction: column; justify-content: space-between; padding: 14px 20px; }
+    .civ-bar { pointer-events: auto; display: flex; align-items: center; justify-content: space-between; background: rgba(255, 248, 238, 0.95); border: 4px solid var(--ink); border-radius: 18px; box-shadow: 0 6px 0 var(--ink); padding: 8px 18px; font-family: var(--display); font-size: 19px; }
+    .civ-title { font-size: 22px; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+    .civ-stats { display: flex; align-items: center; gap: 16px; font-size: 17px; }
+    .civ-stats b { font-family: var(--body); font-weight: 900; }
+    .civ-camera-modes { display: flex; gap: 8px; }
+    .cam-btn { font-family: var(--display); font-size: 15px; border: 3px solid var(--ink); background: var(--cream); border-radius: 12px; padding: 4px 10px; cursor: pointer; color: var(--ink); transition: transform .08s, background .15s; }
+    .cam-btn:hover { transform: translateY(-1px); filter: brightness(1.05); }
+    .cam-btn.active { background: var(--yellow); box-shadow: 0 3px 0 var(--ink); transform: translateY(-2px); }
+    .citizen-banner { pointer-events: auto; align-self: center; display: flex; align-items: center; gap: 14px; background: rgba(255, 248, 238, 0.96); border: 4px solid var(--ink); border-radius: 20px; box-shadow: 0 8px 0 var(--ink); padding: 10px 22px; animation: slidein .2s ease-out; margin-bottom: 24px; max-width: 600px; }
+    .citizen-info .citizen-name { font-family: var(--display); font-size: 22px; color: var(--ink); }
+    .citizen-info .citizen-act { font-family: var(--body); font-weight: 800; font-size: 16px; color: #475569; margin-top: 2px; }
+
+    /* ── Toy Construction Toolbar ── */
+    .build-toolbar { pointer-events: auto; align-self: center; display: flex; flex-direction: column; align-items: center; gap: 8px; background: rgba(255, 248, 238, 0.98); border: 4px solid var(--ink); border-radius: 20px; box-shadow: 0 8px 0 var(--ink); padding: 12px 20px; margin-bottom: 20px; animation: slidein .2s ease-out; }
+    .build-title { font-family: var(--display); font-size: 19px; color: var(--ink); }
+    .build-hint { font-family: var(--body); font-size: 13px; font-weight: 800; color: #64748b; margin-left: 6px; }
+    .build-cards { display: flex; gap: 10px; }
+    .build-card { display: flex; flex-direction: column; align-items: center; background: #fff; border: 3px solid var(--ink); border-radius: 14px; padding: 6px 12px; cursor: pointer; transition: transform .08s, background .15s; min-width: 90px; }
+    .build-card:hover { transform: translateY(-2px); background: #fef08a; }
+    .build-card.active { background: var(--yellow); box-shadow: 0 4px 0 var(--ink); transform: translateY(-3px); }
+    .bp-icon { font-size: 24px; }
+    .bp-name { font-family: var(--display); font-size: 14px; color: var(--ink); margin-top: 2px; }
+    .bp-cost { font-family: var(--body); font-weight: 900; font-size: 12px; color: #475569; }
+    .vote { font-weight: 900; font-size: 15px; color: var(--cream); -webkit-text-stroke: 2px var(--ink); paint-order: stroke fill; min-height: 1.4em; }
+    .pod .extra { font-size: 13px; font-weight: 900; opacity: .85; }
+    #crosshair { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; border: 3px solid var(--ink); background: var(--cream); opacity: .7; }
+
+    /* ── Pause & results ── */
+    #pause-screen h1, #results-screen h1, #round-screen h1 { font-family: var(--display); font-size: 80px; color: var(--yellow); -webkit-text-stroke: 7px var(--ink); paint-order: stroke fill; text-shadow: 0 8px 0 var(--ink); }
+    #round-screen { pointer-events: none; background: rgba(27,16,48,.3); justify-content: flex-start; padding-top: 12vh; }
+    .podium { display: flex; align-items: flex-end; gap: 16px; }
+    .pod { --c: #fff; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .pod .portrait { width: 70px; height: 70px; }
+    .pod .shape { width: 36px; height: 36px; }
+    .pod .block { width: 130px; background: var(--c); border: 5px solid var(--ink); border-radius: 16px 16px 0 0; display: grid; place-items: center; font-family: var(--display); font-size: 44px; color: var(--cream); -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; }
+    .pod .nm { font-family: var(--display); font-size: 22px; color: var(--cream); -webkit-text-stroke: 3px var(--ink); paint-order: stroke fill; }
+    .pod .st { font-weight: 900; font-size: 14px; background: var(--cream); border: 3px solid var(--ink); border-radius: 10px; padding: 2px 8px; }
+
+    /* ── KO / win personality (banners, highlight reel, confetti, hit juice) ── */
+    #results-screen:not(.hidden) h1, #round-screen:not(.hidden) h1 { animation: titleSlam .6s cubic-bezier(.2,1.6,.4,1) both; }
+    #results-screen h1 { font-size: 104px; }
+    @keyframes titleSlam { from { opacity: 0; transform: scale(2.8) rotate(-10deg); } to { opacity: 1; transform: scale(1) rotate(-2deg); } }
+    .banners { display: flex; flex-direction: column; align-items: center; gap: 4px; margin: -8px 0 8px; }
+    .banners:empty { display: none; }
+    .banner { font-family: var(--display); font-size: clamp(34px, 5vw, 60px); line-height: 1; color: var(--pink); -webkit-text-stroke: 6px var(--ink); paint-order: stroke fill; text-shadow: 0 6px 0 var(--ink); text-align: center; animation: bannerIn .55s cubic-bezier(.2,1.6,.4,1) .35s both; }
+    .banner:nth-child(2) { color: var(--yellow); animation-delay: .6s; }
+    .banner:nth-child(3) { color: var(--green); animation-delay: .85s; }
+    .banner small { display: block; font-family: var(--body); font-weight: 900; font-size: .32em; color: var(--cream); -webkit-text-stroke: 3px var(--ink); text-shadow: 0 3px 0 var(--ink); letter-spacing: .04em; }
+    @keyframes bannerIn { from { opacity: 0; transform: scale(2.4) rotate(8deg); } to { opacity: 1; transform: scale(1) rotate(-3deg); } }
+    .reel { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; max-width: 760px; }
+    .reel:empty { display: none; }
+    .reel div { background: var(--cream); border: 3px solid var(--ink); border-radius: 12px; padding: 4px 12px; font-weight: 900; box-shadow: 0 4px 0 var(--ink); animation: slidein .3s ease-out both; }
+    .reel div:nth-child(2) { animation-delay: .1s; } .reel div:nth-child(3) { animation-delay: .2s; }
+    .reel b { font-family: var(--display); font-weight: 400; color: var(--pink); -webkit-text-stroke: .8px var(--ink); margin-right: 6px; }
+    #confetti-layer { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 60; }
+    .cf { position: absolute; top: -24px; width: 11px; height: 17px; border: 2px solid var(--ink); border-radius: 3px; opacity: 0; }
+    .cf.go { animation: cfFall var(--t) cubic-bezier(.25,.6,.5,1) var(--d) forwards; }
+    @keyframes cfFall { 0% { opacity: 1; transform: translate(0, 0) rotate(0); } 100% { opacity: 1; transform: translate(var(--x), 110vh) rotate(var(--r)); } }
+    .feed-item.ko { background: #fff3c4; }
+    .feed-item.revenge, .feed-item.trick { background: #ffd6e6; }
+    .feed-item.sd { background: #ffd2b8; }
+    .stocks i.lost { animation: stockPop .7s forwards; }
+    @keyframes stockPop { 0% { transform: scale(1); } 25% { transform: scale(2.1); background: #fff; } 100% { transform: scale(0) rotate(200deg); opacity: 0; } }
+    .pct-num { display: inline-block; }
+    .pct-num.punch { animation: pctPunch .5s cubic-bezier(.2,1.8,.4,1); }
+    @keyframes pctPunch { 0% { transform: scale(2.1) rotate(-10deg); } 100% { transform: scale(1) rotate(0); } }
+    .card.ko-flash { animation: cardKO .5s; }
+    @keyframes cardKO { 0%, 40% { background: var(--red); transform: rotate(-4deg) scale(1.06); } }
+    #impact-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(circle at 50% 50%, transparent 48%, rgba(255,77,141,.28) 70%, rgba(255,210,63,.5) 100%); }
+    #impact-flash.on { animation: impactFlash .34s ease-out; }
+    @keyframes impactFlash { 0% { opacity: 1; transform: scale(1.1); } 100% { opacity: 0; transform: scale(1); } }
+  </style>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <div id="loading-screen" class="overlay brand-bg">
+    <div class="neon a"></div><div class="neon b"></div>
+    <div class="logo" aria-label="DWEEBS">
+      <span class="flyer"></span>
+      <span class="lt" data-l="D" style="--c:var(--b-d);--r:-4deg;--i:0">D</span><span class="lt" data-l="W" style="--c:var(--b-w);--r:2deg;--i:1">W</span><span class="lt" data-l="E" style="--c:var(--b-e1);--r:-2deg;--i:2">E</span><span class="lt" data-l="E" style="--c:var(--b-e2);--r:3deg;--i:3">E</span><span class="lt" data-l="B" style="--c:var(--b-b);--r:-3deg;--i:4">B</span><span class="lt" data-l="S" style="--c:var(--b-s);--r:4deg;--i:5">S</span>
+      <span class="mascot"><span class="ar l"></span><span class="ar r"></span><span class="bx"></span><span class="bw l"></span><span class="bw r"></span><span class="ey l"></span><span class="ey r"></span><span class="mo"></span></span>
+      <span class="sparkle" style="left:-.35em;top:.2em">✦</span><span class="sparkle" style="left:1.2em;top:-.45em;animation-delay:-.6s">✦</span><span class="sparkle" style="right:-.5em;top:.55em;animation-delay:-1.1s">✦</span><span class="sparkle" style="left:2.6em;bottom:-.35em;animation-delay:-.3s;font-size:.1em">✦</span>
+    </div>
+    <div class="brand-tag">emotionally unstable.<br>Collectibly adorable.</div>
+    <div class="load-bar"><div class="load-fill" id="load-fill"></div></div>
+    <p id="load-status">Inflating Dweebs…</p>
+  </div>
+
+  <div id="main-menu" class="overlay hidden">
+    <div class="logo" style="--logo-size:clamp(56px, min(10vw, 14vh), 140px)" aria-label="DWEEBS">
+      <span class="flyer"></span>
+      <span class="lt" data-l="D" style="--c:var(--b-d);--r:-4deg;--i:0">D</span><span class="lt" data-l="W" style="--c:var(--b-w);--r:2deg;--i:1">W</span><span class="lt" data-l="E" style="--c:var(--b-e1);--r:-2deg;--i:2">E</span><span class="lt" data-l="E" style="--c:var(--b-e2);--r:3deg;--i:3">E</span><span class="lt" data-l="B" style="--c:var(--b-b);--r:-3deg;--i:4">B</span><span class="lt" data-l="S" style="--c:var(--b-s);--r:4deg;--i:5">S</span>
+      <span class="mascot"><span class="ar l"></span><span class="ar r"></span><span class="bx"></span><span class="bw l"></span><span class="bw r"></span><span class="ey l"></span><span class="ey r"></span><span class="mo"></span></span>
+      <span class="sparkle" style="left:-.35em;top:.2em">✦</span><span class="sparkle" style="left:1.2em;top:-.45em;animation-delay:-.6s">✦</span><span class="sparkle" style="right:-.5em;top:.55em;animation-delay:-1.1s">✦</span><span class="sparkle" style="left:2.6em;bottom:-.35em;animation-delay:-.3s;font-size:.1em">✦</span>
+    </div>
+    <div class="brand-tag" style="--tag-size:clamp(16px,2vw,24px);color:var(--cream);-webkit-text-stroke:3px var(--navy);paint-order:stroke fill">emotionally unstable. Collectibly adorable.</div>
+    <div class="tagline">KNOCKOUT BRAWL · Last Dweeb standing wins!</div>
+    <button class="btn big" id="btn-play">PLAY!</button>
+    <div class="panel settings">
+      <span>Bots</span><div class="seg" data-setting="bots"><button data-v="2">2</button><button data-v="3">3</button><button data-v="5">5</button><button data-v="7">7</button></div>
+      <span>Difficulty</span><div class="seg" data-setting="difficulty"><button data-v="easy">Easy</button><button data-v="normal">Normal</button><button data-v="hard">Hard</button></div>
+      <span>Stocks</span><div class="seg" data-setting="stocks"><button data-v="1">1</button><button data-v="3">3</button><button data-v="5">5</button></div>
+      <span>Music</span><div class="seg" data-setting="music"><button data-v="on">On</button><button data-v="off">Off</button></div>
+      <span>Sound</span><div class="seg" data-setting="sound"><button data-v="on">On</button><button data-v="off">Off</button></div>
+      <span>Rumble</span><div class="seg" data-setting="rumble"><button data-v="on">On</button><button data-v="off">Off</button></div>
+      <span>Camera</span><div class="seg" data-setting="shake"><button data-v="full">Full</button><button data-v="low">Subtle</button><button data-v="off">Off</button></div>
+      <span>Game Mode</span>
+      <div class="seg" data-setting="mode" style="margin-bottom:8px;">
+        <button data-v="adventure" class="active" title="Living Open World Civilization & Dynasty">🌱 Adventure</button>
+        <button data-v="derby" title="Dumb Ways to Die">☠️ Die Derby</button>
+        <button data-v="walldrop" title="1-Life Team Drop Wall">🧱 Wall Drop</button>
+        <button data-v="escape" title="Co-Op Puzzle Island">🧩 Escape Island</button>
+        <button data-v="brawl" title="Classic Knockout">🥊 Brawl</button>
+        <button data-v="warfare" title="Toy-box army battle: hold the fort">⚔️ Warfare</button>
+      </div>
+      <span>Arena</span>
+      <div class="seg arenas" data-setting="arena" style="margin-bottom:8px;">
+        <button data-v="meadowlands" class="on" title="Region 01: The Meadowlands — Open World">🌱 Meadowlands</button>
+        <button data-v="stadium" title="The classic floating toy island">🏟 Stadium</button>
+        <button data-v="iceberg" title="Frozen floor, terrible brakes">🧊 Iceberg</button>
+        <button data-v="volcano" title="Rising lava and a crumbling rim">🌋 Volcano</button>
+        <button data-v="pinball" title="Conveyor belts and turbo bumpers">🎱 Pinball</button>
+        <button data-v="moon" title="Half gravity — floaty jumps, long launches">🌕 Moonbase</button>
+        <button data-v="gale" title="Gusts shove everything sideways">🌬 Sky Turbine</button>
+      </div>
+      <span id="arena-blurb" class="type-blurb"></span>
+      <span>Dweeb</span><div class="seg dweeb-roster-grid"  data-setting="type" style="display:flex; flex-wrap:wrap; gap:4px; max-height:140px; overflow-y:auto; padding:4px;">
+        <button data-v="cube">Cube</button>
+        <button data-v="blob">Blob</button>
+        <button data-v="spiky">Spiky</button>
+        <button data-v="stalky">Stalky</button>
+        <button data-v="peep">Peep</button>
+        <button data-v="tri_cloud">Tri-Cloud</button>
+        <button data-v="bunny">Bunny</button>
+        <button data-v="puddle">Puddle</button>
+        <button data-v="blockhead">Blockhead</button>
+        <button data-v="gumball">Gumball</button>
+        <button data-v="bumpy">Bumpy</button>
+        <button data-v="cyclops">Cyclops</button>
+        <button data-v="starry">Starry</button>
+        <button data-v="blink">Blink</button>
+        <button data-v="bean">Bean</button>
+        <button data-v="tadpole">Tadpole</button>
+        <button data-v="floppy">Floppy</button>
+        <button data-v="chonk">Chonk</button>
+        <button data-v="ghosty">Ghosty</button>
+        <button data-v="triclops">Tri-Clops</button>
+        <button data-v="rolling_eye">Roll-Eye</button>
+        <button data-v="sherbet">Sherbet</button>
+        <button data-v="antenna">Antenna</button>
+        <button data-v="boing">Boing</button>
+        <button data-v="boxer">Boxer</button>
+        <button data-v="plunger">Plunger</button>
+      </div>
+      <span>Colour</span><div class="seg swatches" data-setting="color"><button data-v="yellow" style="--s:#ffd23f"></button><button data-v="pink" style="--s:#ff6fb5"></button><button data-v="blue" style="--s:#3fa9ff"></button><button data-v="green" style="--s:#5ee06a"></button><button data-v="orange" style="--s:#ff9a3c"></button><button data-v="purple" style="--s:#b56cff"></button></div>
+      <span id="type-blurb" class="type-blurb"></span>
+    </div>
+    <button class="btn white" id="btn-how">HOW TO PLAY</button>
+  </div>
+
+  <div id="how-to-play" class="overlay hidden">
+    <div class="panel">
+      <h2>How to brawl</h2>
+      <div class="controls-list">
+        <span><kbd>WASD</kbd></span><span>Move (mouse to look)</span>
+        <span><kbd>Space</kbd></span><span>Jump — press again in the air to double jump</span>
+        <span><kbd>S</kbd> in air</span><span>FAST-FALL — commit to the floor; you land harder but sooner</span>
+        <span><kbd>S</kbd>+<kbd>Space</kbd> on a platform</span><span>Drop through the floating platforms</span>
+        <span>Hard landing</span><span>Hold a direction as you hit the floor: ROLL out of it and keep your speed</span>
+        <span><kbd>LMB</kbd></span><span>Punch where you look — hold to charge a SMASH. The ground wedge shows its reach</span>
+        <span><kbd>C</kbd></span><span>Timed PARRY — a hit inside the window is bounced back at the attacker</span>
+        <span><kbd>LMB</kbd> in air</span><span>DROP-KICK — a committed flying kick that bounces you off your target</span>
+        <span><kbd>S</kbd>+<kbd>LMB</kbd> in air</span><span>GROUND SLAM — a radial shockwave where you land. Miss and you eat the recovery</span>
+        <span><kbd>RMB</kbd>/<kbd>E</kbd></span><span>Grab the ringed item or Dweeb in front of you — again to throw, hold to charge</span>
+        <span><kbd>Q</kbd></span><span>Drop what you're holding</span>
+        <span>Gadgets</span><span>Hold a FREEZE RAY or MAGNET — <kbd>LMB</kbd> fires it. Ice freezes rivals solid; magnets yank them in</span>
+        <span>Weapons</span><span>Hammer and anvil hit like trucks. The BOXING GLOVE is a jab machine: tiny launch, huge percent</span>
+        <span><kbd>Shift</kbd></span><span>Ground: dive tackle · Air: air-dodge (brief invincibility, then you can only drift until you land or grab a ledge)</span>
+        <span><kbd>Space</kbd>/<kbd>Shift</kbd></span><span>Just as you slam into the floor while tumbling: TECH to pop straight back up</span>
+        <span>Ledge</span><span>Fall near the stage lip to hang on — <kbd>Space</kbd> climbs up, push away to let go</span>
+        <span>Launched</span><span>Hold a direction to steer (DI) — hold <kbd>Space</kbd> to drift up</span>
+        <span><kbd>F</kbd>/<kbd>MMB</kbd></span><span>Style meter full? SUPER YEET: your next charged smash or throw hits 35% harder</span>
+        <span>Mouse look</span><span>Chooses your target. The ring shows what <kbd>E</kbd> grabs or <kbd>LMB</kbd> hits; look up/down to aim throws</span>
+        <span><kbd>Esc</kbd></span><span>Pause</span>
+      </div>
+      <p style="margin-top:16px;font-weight:700;max-width:520px">Every hit raises damage %. The higher it is, the farther you fly. Knock rivals into the lagoon or out of the stadium! Heavy items fly slow but hit like trucks. Grab ★ ⚡ ● ❄ 🧲 🍬 🛡 power-ups — SUGAR RUSH for fast feet and hands, SHIELD to eat one hit. Every arena has its own hazard: ice slides, volcano lava, factory belts, half gravity or sideways gusts. The outer ring crumbles in sudden death.</p>
+      <div style="text-align:center;margin-top:18px"><button class="btn" id="btn-close-help">GOT IT!</button></div>
+    </div>
+  </div>
+
+  <div id="hud" class="hidden">
+    <div id="nameplates"></div>
+    <div id="popups"></div>
+    <div id="crosshair"></div>
+    <div id="lock-tag"></div>
+    <div id="focus-tag"></div>
+    <div id="hud-top"><div id="hud-timer">2:00</div><div id="hud-round">ROUND 1</div></div>
+    <div id="hud-feed"></div>
+    <div id="announcer"></div>
+    <div id="charge"><div id="charge-fill"></div></div>
+    <div id="hold-hint"></div>
+    <div id="style"><div id="style-bar"><div id="style-fill"></div></div><div id="style-tier">MEH</div></div>
+    <div id="sd-tag"></div>
+    <div id="spectator-tag"></div>
+    <div id="impact-flash"></div>
+    <div id="hud-cards"></div>
+
+    <!-- Adventure & Living Civilization HUD -->
+    <div id="civ-hud" class="hidden">
+      <div id="civ-top-bar" class="civ-bar">
+        <span class="civ-title">🌱 New Dweebtopia (Gen <span id="civ-gen">1</span>)</span>
+        <div class="civ-stats">
+          <span title="Fresh Berries">🍓 <b id="res-berries">20</b></span>
+          <span title="Lumber">🪵 <b id="res-wood">12</b></span>
+          <span title="Stone">🪨 <b id="res-stone">8</b></span>
+          <span title="Unlocked Verbs">⚡ <b id="unlocked-verbs">Carry</b></span>
+        </div>
+        <div class="civ-camera-modes">
+          <button id="cam-explorer" class="cam-btn active" title="Press 1">🎒 Explorer</button>
+          <button id="cam-observer" class="cam-btn" title="Press 2">👀 Citizen Cam</button>
+          <button id="cam-god" class="cam-btn" title="Press 3">🗺️ Civ View</button>
+          <button id="btn-toggle-build" class="cam-btn" title="Press B">🔨 Build (B)</button>
+        </div>
+      </div>
+
+      <!-- Toy Construction Blueprint Toolbar -->
+      <div id="build-toolbar" class="build-toolbar hidden">
+        <div class="build-title">🔨 Toy Construction Palette <span class="build-hint">([B] to Toggle · Click to Select Blueprint · [E] to Place · [Esc] to Cancel)</span></div>
+        <div class="build-cards" id="build-cards">
+          <button class="build-card" data-bp="springboard">
+            <span class="bp-icon">🍄</span>
+            <span class="bp-name">Springpad</span>
+            <span class="bp-cost">🪵 1 · 🪨 1</span>
+          </button>
+          <button class="build-card" data-bp="ramp">
+            <span class="bp-icon">🪵</span>
+            <span class="bp-name">Ramp Bridge</span>
+            <span class="bp-cost">🪵 2</span>
+          </button>
+          <button class="build-card" data-bp="tent">
+            <span class="bp-icon">🎪</span>
+            <span class="bp-name">Play Tent</span>
+            <span class="bp-cost">🪵 3 · 🍓 2</span>
+          </button>
+          <button class="build-card" data-bp="firepit">
+            <span class="bp-icon">🔥</span>
+            <span class="bp-name">Firepit Circle</span>
+            <span class="bp-cost">🪵 1 · 🪨 2</span>
+          </button>
+          <button class="build-card" data-bp="catapult">
+            <span class="bp-icon">🎯</span>
+            <span class="bp-name">Toy Catapult</span>
+            <span class="bp-cost">🪵 4 · 🪨 2</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="citizen-banner" class="citizen-banner hidden">
+        <div class="citizen-avatar" id="cit-avatar"></div>
+        <div class="citizen-info">
+          <div class="citizen-name" id="cit-name">Blorp the Adventurer</div>
+          <div class="citizen-act" id="cit-activity">Wandering peacefully around New Dweebtopia</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="round-screen" class="overlay hidden">
+    <h1 id="round-title">ROUND 1!</h1>
+    <div class="banners" id="round-banners"></div>
+    <div class="podium" id="round-podium"></div>
+  </div>
+
+  <div id="pause-screen" class="overlay hidden">
+    <h1>PAUSED</h1>
+    <div class="menu-row">
+      <button class="btn" id="btn-resume">RESUME</button>
+      <button class="btn pink" id="btn-quit">QUIT</button>
+    </div>
+    <p style="font-weight:900;color:var(--cream);-webkit-text-stroke:2px var(--ink);paint-order:stroke fill">Click resume to lock the mouse again</p>
+  </div>
+
+  <div id="results-screen" class="overlay hidden">
+    <div class="neon a"></div><div class="neon b"></div>
+    <h1 id="result-title">YOU WIN!</h1>
+    <div class="banners" id="result-banners"></div>
+    <div class="podium" id="results-podium"></div>
+    <div class="reel" id="result-reel"></div>
+    <div class="arena-tag" id="result-arena"></div>
+    <div class="vote" id="rematch-vote"></div>
+    <div class="menu-row">
+      <button class="btn" id="btn-play-again">REMATCH!</button>
+      <button class="btn blue" id="btn-main-menu">MENU</button>
+    </div>
+  </div>
+
+  <div id="confetti-layer"></div>
+
+  <!-- APP: the app-shell root. Empty on purpose — src/app/screens.js builds the
+       Title / Online / Lobby / Settings screens into it. It sits above the menu
+       and below the loading screen; the HUD is untouched. If this element is
+       removed the game still boots and plays (see src/app/main-shell.js). -->
+  <div id="app-shell"></div>
+
+  <!-- APP: the shell boots alongside the game. main.js is a separate module
+       script, so neither depends on the other to load. -->
+  <script type="module" src="/src/app/main-shell.js"></script>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

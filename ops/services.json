@@ -1,0 +1,107 @@
+{
+  "vps": {
+    "host": "147.224.158.118",
+    "hostname": "instance-20260206-2120",
+    "sshAlias": "yaeger-vps",
+    "sshUser": "ubuntu",
+    "agentAlias": "yaeger-agent",
+    "agentUser": "agent",
+    "publicBase": "https://147-224-158-118.sslip.io",
+    "keyHint": "~/.ssh/infra_vps_key (never commit private keys)"
+  },
+  "services": [
+    {
+      "id": "proxy",
+      "name": "Nginx Proxy Manager (traffic-controller)",
+      "repoPath": null,
+      "vpsDir": "~/puck-battle-arena",
+      "compose": null,
+      "container": "traffic-controller",
+      "bind": "0.0.0.0:80,81,443",
+      "publicPath": "https://147-224-158-118.sslip.io/ (TLS terminator)",
+      "healthUrl": "https://147-224-158-118.sslip.io/api/health",
+      "deploy": "manual",
+      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload"
+    },
+    {
+      "id": "yaeger-api",
+      "name": "yaeger-api (API + realtime/rooms)",
+      "repoPath": "server/yaeger-api",
+      "vpsDir": "~/yaeger-api",
+      "compose": "docker-compose.yml",
+      "composeService": "yaeger-api",
+      "container": "yaeger-api",
+      "bind": "172.17.0.1:3099",
+      "publicPath": "/api/ /ws /socket.io/",
+      "healthUrl": "https://147-224-158-118.sslip.io/api/health",
+      "deploy": "rsync"
+    },
+    {
+      "id": "winkit",
+      "name": "Winkit runner daemon",
+      "repoPath": "server/winkit",
+      "vpsDir": "~/winkit-runner-src",
+      "compose": "deploy/runner/docker-compose.yml",
+      "composeService": "winkit-runner",
+      "container": "winkit-runner",
+      "bind": "172.17.0.1:7777",
+      "publicPath": "/winkit/",
+      "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
+      "deploy": "branch",
+      "notes": "Default deploy = branch flow: git fetch origin winkit-source && checkout -B winkit-source origin/winkit-source, then compose up --build in deploy/runner. --mode repo rsyncs server/winkit instead. apps/winkit on main is Pages export only."
+    },
+    {
+      "id": "stickshot-mp",
+      "name": "StickShot multiplayer relay",
+      "repoPath": "server/stickshot",
+      "vpsDir": "~/stickshot",
+      "compose": "deploy/docker-compose.mp.yml",
+      "composeService": "stickshot-mp",
+      "container": "stickshot-mp",
+      "bind": "172.17.0.1:3790",
+      "publicPath": "/stickshot-healthz (health) + stickshot.swarmagents.codes NPM host",
+      "healthUrl": "https://147-224-158-118.sslip.io/stickshot-healthz",
+      "deploy": "rsync"
+    },
+    {
+      "id": "dweebs-server",
+      "name": "Dweebs authoritative multiplayer server",
+      "repoPath": "server/dweebs",
+      "vpsDir": "~/infra/apps/dweebs",
+      "compose": "~/infra/docker-compose.yml",
+      "composeService": "dweebs-server",
+      "container": "dweebs-server",
+      "bind": "internal :8787 (docker network)",
+      "publicPath": "/ (default upstream in 55.conf)",
+      "healthUrl": "https://147-224-158-118.sslip.io/",
+      "deploy": "rsync"
+    },
+    {
+      "id": "gamewithfam-server",
+      "name": "GameWithFam multiplayer server",
+      "repoPath": "server/gamewithfam",
+      "vpsDir": "~/infra/apps/gamewithfam/server",
+      "compose": "~/infra/docker-compose.yml",
+      "composeService": "gamewithfam-server",
+      "container": "gamewithfam-server",
+      "bind": "0.0.0.0:3003 (PUBLIC — flagged, bypasses proxy)",
+      "publicPath": "http://147.224.158.118:3003/ (direct)",
+      "healthUrl": "http://147.224.158.118:3003/",
+      "deploy": "rsync"
+    },
+    {
+      "id": "litellm",
+      "name": "LiteLLM gateway (defined, NOT running)",
+      "repoPath": "server/yaeger-api/litellm_config.yaml",
+      "vpsDir": "~/yaeger-api",
+      "compose": "docker-compose.yml",
+      "composeService": "litellm",
+      "container": "yaeger-litellm",
+      "bind": "internal :4000 (when run)",
+      "publicPath": "none (/api/health reports litellm:false)",
+      "healthUrl": null,
+      "deploy": "manual",
+      "notes": "Do not start as side effect of yaeger-api deploy. Direct provider pools serve traffic today."
+    }
+  ]
+}

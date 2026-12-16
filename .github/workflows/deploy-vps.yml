@@ -1,0 +1,55 @@
+name: deploy-vps
+# Manual backend deploy to the Oracle VPS (see ops/AGENTS.md).
+# SHA-pin policy matches winkit-ci.yml: full 40-hex SHA + `# vX.Y.Z` comment.
+# One-time owner setup: repo secrets VPS_SSH_KEY (ubuntu admin private key)
+# and VPS_HOST (147.224.158.118). Without them this fails fast at the ssh step.
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Service to deploy
+        required: true
+        type: choice
+        options: [yaeger-api, winkit, stickshot-mp, dweebs-server, gamewithfam-server, all]
+      winkit_mode:
+        description: Winkit only — branch (proven flow) or repo (rsync server/winkit)
+        required: false
+        default: branch
+        type: choice
+        options: [branch, repo]
+concurrency:
+  group: deploy-vps-${{ inputs.service }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Install deploy key
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          test -n "$VPS_SSH_KEY" || { echo "::error::repo secret VPS_SSH_KEY is not set (see ops/README.md)"; exit 1; }
+          mkdir -p ~/.ssh && printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+      - name: Deploy ${{ inputs.service }}
+        env:
+          VPS_SSH_TARGET: ubuntu@${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY && '/home/runner/.ssh/deploy_key' || '' }}
+          DEPLOY_SERVICE: ${{ inputs.service }}
+          WINKIT_MODE: ${{ inputs.winkit_mode }}
+        run: |
+          test -n "${{ secrets.VPS_HOST }}" || { echo "::error::repo secret VPS_HOST is not set"; exit 1; }
+          EXTRA_ARGS=""
+          if [ "$DEPLOY_SERVICE" = "winkit" ]; then EXTRA_ARGS="--mode $WINKIT_MODE"; fi
+          node ops/scripts/vps.mjs deploy "$DEPLOY_SERVICE" $EXTRA_ARGS
+      - name: Doctor (post-deploy)
+        env:
+          VPS_SSH_TARGET: ubuntu@${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY && '/home/runner/.ssh/deploy_key' || '' }}
+        run: node ops/scripts/vps.mjs doctor

@@ -1,0 +1,11 @@
+{
+  "name": "stickshot-mp-server",
+  "private": true,
+  "type": "module",
+  "description": "StickShot 4-player multiplayer relay (Socket.IO). Runs with Node >= 22.18 type stripping.",
+  "engines": { "node": ">=22.18" },
+  "scripts": { "start": "node server/index.ts" },
+  "dependencies": {
+    "socket.io": "^4.8.1"
+  }
+}

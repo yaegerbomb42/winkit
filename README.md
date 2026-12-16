@@ -10,6 +10,10 @@ A single-page arena hosting **65 live pods** (9 unified Arena/AI/media pods + 56
 index.html          hub shell
 assets/             hub JS + CSS bundles
 apps/<slug>/        staged apps, self-contained, relative paths (9 app directories on disk in this repo, verified 2026-12-15)
+server/<service>/   VPS backend sources (yaeger-api, winkit daemon, multiplayer) — deploy via ops/
+ops/                VPS ops: AGENTS.md runbook, services.json registry, scripts/vps.mjs CLI, inventory.md
+AGENTS.md           agent front door — read first
+Makefile            make doctor / deploy-* shortcuts
 .nojekyll           required so GitHub Pages serves Next.js /_next/ and static files verbatim
 ```
 
@@ -25,15 +29,10 @@ An injected `YAEGER_API_BRIDGE` in each staged HTML file rewrites `/api/*` and l
 
 Routes include: `/api/health`, `/api/llm/chat`, `/api/chat/completions` (SSE), `/api/generate`, `/api/studio/chat`, `/api/generate-narration`, `/api/vision/detect`, `/api/swarm/*`, `/api/mynow/*`, `/api/3d/generate`, `/api/games/*`, `/api/entries`, `/api/leaderboard`, `/api/feedback`, `/api/bucket`, `/api/notes`, `/api/storage`, `/api/files`, `/api/ai`, `/api/roadmap-analysis`, `/api/challenges/:context`, `/api/complete`, `/api/clipper/process`, `/api/monk/*`, `/api/sphere/content`, `/api/auth/*`, `/api/progress/*`, `/api/dashboard/*`, `/api/curriculum/lessons/*`, `/api/adaptive/*`, `/api/keys`, `/api/models`, `/api/roles`, `/api/router/*`, `/api/explore`, `/api/virality`, `/api/track`, `/api/send-sms`.
 
-## One-Command Update & Deploy
+## Update & Deploy
 
-From `yaeger-hub/`:
-
-```bash
-./deploy_all.sh            # Stage apps, sanitize secrets, build Arena, push github.io & deploy VPS API
-./deploy_all.sh --pages    # Build & push github.io only
-./deploy_all.sh --vps      # Deploy vps-api/server.mjs to Oracle VPS only
-```
+- **Pages (this repo):** push `main` (or rebuild a staged app and push its `apps/<slug>/` export).
+- **VPS backends:** `make doctor` / `make deploy-api` / `make deploy-winkit` / … — one CLI in `ops/scripts/vps.mjs`, sources in `server/`. Start at `AGENTS.md` → `ops/AGENTS.md`. (Historic `./deploy_all.sh` from `yaeger-hub/` is superseded by this.)
 
 ## Notes
 

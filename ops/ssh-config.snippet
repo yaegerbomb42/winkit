@@ -1,0 +1,21 @@
+# Wonderments VPS — append to ~/.ssh/config (once per machine), then `ssh yaeger-vps` works.
+# Owner/admin path. Private key stays at ~/.ssh/infra_vps_key — never copy it into any repo.
+
+Host yaeger-vps
+    HostName 147.224.158.118
+    User ubuntu
+    IdentityFile ~/.ssh/infra_vps_key
+    IdentitiesOnly yes
+    ServerAliveInterval 60
+    ServerAliveCountMax 10
+    StrictHostKeyChecking accept-new
+
+# Least-privilege agent path (one named key per agent in /home/agent/.ssh/authorized_keys on the VPS).
+# Uses whatever default key this machine presents unless you add an IdentityFile line for your agent key.
+Host yaeger-agent
+    HostName 147.224.158.118
+    User agent
+    IdentitiesOnly yes
+    ServerAliveInterval 60
+    ServerAliveCountMax 10
+    StrictHostKeyChecking accept-new

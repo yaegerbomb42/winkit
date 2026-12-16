@@ -1,0 +1,17 @@
+# Keep Docker build contexts small (web + runner images build from the repo root).
+node_modules
+.next
+.git
+.gitignore
+.winkit
+*.log
+npm-debug.log*
+# Secrets never enter a build context; examples are templates, keep them.
+**/.env
+**/.env.*
+!**/.env.example
+# Large non-source assets that no image needs.
+winkit main ui.zip
+winkit ui.jpg
+winkit-icon.html
+experiments

@@ -1,0 +1,429 @@
+model_list:
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_1"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_1" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_2"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_2" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_3"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_3" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_4"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_4" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_5"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_5" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_6"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_6" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_7"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_7" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_8"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_8" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_9"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_9" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_10"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_10" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_11"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_11" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_12"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_12" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_13"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_13" 
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_14"
+  - model_name: smart-fast
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_14" 
+  - model_name: smart-fast
+    litellm_params:
+      model: mistral/mistral-small-latest
+      api_key: "os.environ/MISTRAL_API_KEY" 
+  - model_name: smart-fast
+    litellm_params:
+      model: mistral/mistral-small-latest
+      api_key: "os.environ/MISTRAL_API_KEY_1" 
+  - model_name: smart-fast
+    litellm_params:
+      model: mistral/mistral-small-latest
+      api_key: "os.environ/MISTRAL_API_KEY_2" 
+  - model_name: smart-fast
+    litellm_params:
+      model: mistral/mistral-small-latest
+      api_key: "os.environ/MISTRAL_API_KEY_3" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_1" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_2" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_3" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_4" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_5" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_6" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_7" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_8" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_9" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_10" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_11" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_12" 
+  - model_name: smart-code
+    litellm_params:
+      model: mistral/codestral-latest
+      api_key: "os.environ/MISTRAL_API_KEY_13" 
+  - model_name: smart-code
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY" 
+  - model_name: smart-code
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_1" 
+  - model_name: smart-code
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_2" 
+  - model_name: smart-code
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_3" 
+  - model_name: smart-code
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_4" 
+  - model_name: smart-code
+    litellm_params:
+      model: groq/qwen/qwen3.8-27b
+      api_key: "os.environ/GROQ_API_KEY_5" 
+  - model_name: smart-code
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY" 
+  - model_name: smart-code
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_1" 
+  - model_name: smart-code
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_2" 
+  - model_name: smart-code
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_3" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_1"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_1" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_2"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_2" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_3"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_3" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_4"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_4" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_5"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_5" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_6"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_6" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: "os.environ/NVIDIA_API_KEY_7"
+  - model_name: smart-reasoning
+    litellm_params:
+      model: nvidia_nim/moonshotai/kimi-k3.1-pro
+      api_key: "os.environ/NVIDIA_API_KEY_7" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: mistral/magistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: mistral/magistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_1" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: mistral/magistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_2" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: mistral/magistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_3" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: mistral/magistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_4" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: mistral/magistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_5" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_1" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_2" 
+  - model_name: smart-reasoning
+    litellm_params:
+      model: groq/openai/gpt-oss-120b
+      api_key: "os.environ/GROQ_API_KEY_3" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_1" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_2" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_3" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_4" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_5" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_6" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_7" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_8" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_9" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_10" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_11" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_12" 
+  - model_name: smart-creative
+    litellm_params:
+      model: mistral/mistral-medium-latest
+      api_key: "os.environ/MISTRAL_API_KEY_13" 
+  - model_name: smart-creative
+    litellm_params:
+      model: nvidia_nim/mistralai/mistral-large-4-1t-a52b
+      api_key: "os.environ/NVIDIA_API_KEY" 
+  - model_name: smart-creative
+    litellm_params:
+      model: nvidia_nim/mistralai/mistral-large-4-1t-a52b
+      api_key: "os.environ/NVIDIA_API_KEY_1" 
+  - model_name: smart-creative
+    litellm_params:
+      model: nvidia_nim/mistralai/mistral-large-4-1t-a52b
+      api_key: "os.environ/NVIDIA_API_KEY_2" 
+  - model_name: smart-creative
+    litellm_params:
+      model: nvidia_nim/mistralai/mistral-large-4-1t-a52b
+      api_key: "os.environ/NVIDIA_API_KEY_3" 
+
+litellm_settings:
+  drop_params: true
+  request_timeout: 45
+  num_retries: 2
+
+router_settings:
+  routing_strategy: simple-shuffle
+  num_retries: 3
+  timeout: 45
+  allowed_fails: 2
+  cooldown_time: 30
+  fallbacks:
+    - {"smart-code": ["smart-reasoning", "smart-fast"]}
+    - {"smart-reasoning": ["smart-code", "smart-creative", "smart-fast"]}
+    - {"smart-creative": ["smart-fast", "smart-reasoning"]}
+    - {"smart-fast": ["smart-creative", "smart-code"]}
+
+general_settings:
+  master_key: "os.environ/LITELLM_MASTER_KEY"

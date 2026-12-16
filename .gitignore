@@ -6,3 +6,19 @@ out/
 node_modules/
 # Sprint working paper (tools graduate individually into scripts/, src/, tests/).
 apps/winkit/sprint/
+
+# Secrets & local state — never commit (VPS .env files are the only copies).
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pem
+*.key
+
+# Editor/OS noise & build rollback droppings (ops/scripts/vps.mjs handles server-side rotation).
+.DS_Store
+*.bak.*
+server/**/node_modules/
+server/**/dist/

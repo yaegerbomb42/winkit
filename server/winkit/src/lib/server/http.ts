@@ -1,0 +1,166 @@
+import { countUsers, ownerFor, userFromCookieHeader, type UserRecord } from "./auth";
+import { userNamespace, workspaceInNamespace } from "../vps-proxy";
+
+export const jsonResponse = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
+
+export async function readJson(req: Request, limit = 1024 * 1024): Promise<Record<string, unknown>> {
+  // Enforce the cap while streaming. req.text() would buffer the whole body
+  // first, so an oversized (possibly unauthenticated) request could exhaust
+  // memory before the size check ever ran.
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) throw new Error("request too large");
+  let text = "";
+  if (req.body) {
+    const reader = req.body.getReader();
+    const decoder = new TextDecoder();
+    let received = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        if (received > limit) {
+          await reader.cancel().catch(() => {});
+          throw new Error("request too large");
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {}
+    }
+  }
+  if (!text.trim()) return {};
+  const j = JSON.parse(text);
+  return j && typeof j === "object" ? (j as Record<string, unknown>) : {};
+}
+
+export function requestIsSecure(req: Request): boolean {
+  const proto = req.headers.get("x-forwarded-proto");
+  if (proto) return proto.split(",")[0].trim() === "https";
+  try {
+    return new URL(req.url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rejects cross-site state-changing requests. SameSite=Lax cookies already block most CSRF,
+ * and this adds an explicit Origin check for browser requests.
+ */
+export function crossSiteBlocked(req: Request): boolean {
+  if (req.method === "GET" || req.method === "HEAD") return false;
+  const origin = req.headers.get("origin");
+  if (!origin) return false;
+  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
+  try {
+    return new URL(origin).host !== host;
+  } catch {
+    return true;
+  }
+}
+
+export async function currentUser(req: Request): Promise<UserRecord | null> {
+  return userFromCookieHeader(req.headers.get("cookie"));
+}
+
+/**
+ * Resolves the data owner for host-side stores. When accounts exist, unauthenticated callers
+ * get 401 unless WINKIT_REQUIRE_LOGIN=0 keeps the single-user "local" owner available.
+ */
+const TRUTHY = /^(1|true|yes|on)$/i;
+const FALSY = /^(0|false|no|off)$/i;
+
+/** "auto" (default) requires login only once accounts exist; explicit 0/1 overrides it. */
+export function loginRequirement(): "on" | "off" | "auto" {
+  const v = process.env.WINKIT_REQUIRE_LOGIN;
+  if (v === undefined || v === "") return "auto";
+  if (TRUTHY.test(v)) return "on";
+  if (FALSY.test(v)) return "off";
+  return "auto";
+}
+
+export async function loginRequired(): Promise<boolean> {
+  const mode = loginRequirement();
+  if (mode === "on") return true;
+  if (mode === "off") return false;
+  try {
+    return (await countUsers()) > 0;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveOwner(req: Request): Promise<{ owner: string; user: UserRecord | null } | { response: Response }> {
+  if (crossSiteBlocked(req)) return { response: jsonResponse(403, { error: "cross-site request blocked" }) };
+  const user = await currentUser(req);
+  if (!user && (await loginRequired())) return { response: jsonResponse(401, { error: "sign in required" }) };
+  return { owner: ownerFor(user), user };
+}
+
+/**
+ * Client address for rate limiting. X-Forwarded-For is only consulted behind a configured
+ * trusted proxy, and the chain is walked from the nearest hop so a client cannot rotate the
+ * left-most (spoofable) entry to get a fresh bucket.
+ */
+export function clientIp(headers: Headers, trustedProxy: string | boolean | string[] = process.env.WINKIT_TRUSTED_PROXY || ""): string {
+  const configured = Array.isArray(trustedProxy) ? trustedProxy.join(",") : typeof trustedProxy === "string" ? trustedProxy : trustedProxy ? "all" : "";
+  if (!configured.trim()) return "direct";
+  const trustedList = new Set(configured.split(",").map((s) => s.trim()).filter(Boolean));
+  const alwaysTrusted = trustedProxy === true || trustedList.has("all");
+  const trusted = (ip: string) => alwaysTrusted || trustedList.has(ip);
+  const chain = [
+    ...(headers.get("x-forwarded-for") || "").split(","),
+    ...(headers.get("x-real-ip") || "").split(","),
+  ].map((s) => s.trim()).filter(Boolean);
+  if (!chain.length) return "direct";
+  for (let i = chain.length - 1; i >= 0; i--) if (!trusted(chain[i])) return chain[i];
+  return chain[0];
+}
+
+/** Simple in-memory limiter for login attempts. */
+const attempts = new Map<string, { n: number; reset: number }>();
+export function loginLimited(key: string, max = 10, windowMs = 15 * 60_000): boolean {
+  const now = Date.now();
+  const cur = attempts.get(key);
+  if (!cur || cur.reset < now) {
+    attempts.set(key, { n: 1, reset: now + windowMs });
+    return false;
+  }
+  cur.n++;
+  return cur.n > max;
+}
+export function loginSucceeded(key: string) {
+  attempts.delete(key);
+}
+
+/**
+ * Filesystem-workspace routes (genomes, swarm) address a workspace by a
+ * client-supplied id. Authenticated non-admin accounts may only address
+ * their own namespaced workspace (same rule as the swarm coordinator);
+ * local single-user installs (no account) and admins are unrestricted.
+ * Returns a 403 response when blocked, null when allowed.
+ */
+export function workspaceNamespaceBlocked(
+  user: { id: string; role: string } | null,
+  workspaceId: string,
+): Response | null {
+  if (!user || user.role === "admin") return null;
+  if (workspaceInNamespace(workspaceId, userNamespace(user.id))) return null;
+  return jsonResponse(403, { error: "this workspace is not part of your account namespace" });
+}
+
+/**
+ * Host-global operator surfaces (gauntlet scoreboards/runs live in the app
+ * host's .winkit, not in any account): local single-user installs and admins
+ * only. An authenticated non-admin account gets 403 instead of triggering
+ * host work or reading another operator's scoreboards.
+ */
+export function hostOperatorBlocked(user: { id: string; role: string } | null): Response | null {
+  if (!user || user.role === "admin") return null;
+  return jsonResponse(403, { error: "this surface is limited to the host operator" });
+}
