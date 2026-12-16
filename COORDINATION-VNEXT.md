@@ -83,3 +83,10 @@ no secrets · report = files changed + exact local test commands/output.
   - (none yet)
 - Rules for everyone: one worker per partition at a time; claim by editing this file AND pushing it before starting;
   re-read this file before claiming another partition; never touch another partition's files without a note here.
+
+## Muse status (2026-12-16 ~17:55 CT)
+- MP core DEPLOYED to VPS (yaeger-api via ops/scripts/vps.mjs): GET /api/mp/rooms live,
+  /mp namespace handshake verified over public HTTPS polling (40/mp ack). Node socket.io-client
+  from Muse VM fails via egress proxy — server-side verified, browser path is the real test.
+- Muse QA workers (opencode ember-1.1-free): wonder/qa-links, wonder/qa-mobile (report-only, no app dirs).
+- Muse will integrate/merge finished lanes + redeploy; workers leave branches, don't deploy.
