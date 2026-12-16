@@ -1,0 +1,289 @@
+/**
+ * Catalog aggregation (docs/notes/02).
+ * Priority: static seed -> official MCP Registry -> GitHub reference metadata -> package digests (at install).
+ * getAggregatedCatalog() is cached with 'use cache' and tagged "winkit-catalog".
+ */
+import { seedCatalogEntries } from "./catalog-seed-adapter";
+import { CatalogEntrySchema, normalizeSearch, sortCatalogEntries, type CatalogEntry, type CatalogSnapshot, type TrustTier } from "./catalog-schema";
+import { checkRemoteUrl, sha256Hex } from "./catalog-security";
+
+export const CATALOG_TAG = "winkit-catalog";
+const REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers";
+/** Registry page size; 100 is the upstream maximum. */
+const PAGE_LIMIT = 100;
+/** 50 pages × 100 entries = 5,000 servers before the ceiling kicks in. */
+const DEFAULT_MAX_PAGES = 50;
+const HARD_MAX_PAGES = 500;
+
+/** Page ceiling for a full registry sync. Read per call so tests/config can change it. */
+export function maxRegistryPages(): number {
+  const configured = Number(process.env.WINKIT_CATALOG_MAX_PAGES ?? "");
+  const pages = Number.isFinite(configured) && configured > 0 ? Math.floor(configured) : DEFAULT_MAX_PAGES;
+  return Math.min(Math.max(pages, 1), HARD_MAX_PAGES);
+}
+
+type SourceStatus = CatalogSnapshot["sources"][number];
+
+type RegistryServer = {
+  server?: {
+    name?: string;
+    title?: string;
+    description?: string;
+    version?: string;
+    websiteUrl?: string;
+    repository?: { url?: string; source?: string };
+    packages?: {
+      registryType?: string;
+      identifier?: string;
+      version?: string;
+      runtimeHint?: string;
+      transport?: { type?: string };
+      environmentVariables?: { name?: string; description?: string; isRequired?: boolean; isSecret?: boolean }[];
+      packageArguments?: { value?: string; type?: string }[];
+    }[];
+    remotes?: { type?: string; url?: string; headers?: { name?: string; isRequired?: boolean; isSecret?: boolean }[] }[];
+  };
+  _meta?: Record<string, { status?: string; isLatest?: boolean; updatedAt?: string }>;
+};
+
+const REGISTRY_TYPES: Record<string, "npm" | "pypi" | "oci" | "nuget" | "mcpb"> = { npm: "npm", pypi: "pypi", oci: "oci", nuget: "nuget", mcpb: "mcpb" };
+
+export function trustForRegistryName(name: string, status?: string): TrustTier {
+  if (status === "deleted") return "blocked";
+  if (name.startsWith("io.github.modelcontextprotocol/") || name.startsWith("com.microsoft/") || name.startsWith("io.github.github/")) return "official";
+  if (name.startsWith("io.github.")) return "verified";
+  return "community";
+}
+
+export function registryServerToEntry(item: RegistryServer): CatalogEntry | null {
+  const s = item.server;
+  if (!s?.name) return null;
+  const meta = item._meta?.["io.modelcontextprotocol.registry/official"];
+  if (meta && meta.isLatest === false) return null;
+  const packages = (s.packages ?? [])
+    .filter((p) => p.identifier && p.registryType && REGISTRY_TYPES[p.registryType])
+    .map((p) => ({
+      registry: REGISTRY_TYPES[p.registryType as string],
+      identifier: String(p.identifier),
+      version: p.version,
+      runtimeHint: p.runtimeHint,
+      args: (p.packageArguments ?? []).filter((a) => a.type === "positional" && a.value && a.value !== "-y").map((a) => String(a.value)),
+    }));
+  const remotes = (s.remotes ?? [])
+    .filter((r) => r.url && checkRemoteUrl(r.url).ok)
+    .map((r) => ({
+      transport: r.type === "sse" ? ("sse" as const) : ("streamable-http" as const),
+      url: String(r.url),
+      headers: (r.headers ?? []).filter((h) => h.name).map((h) => ({ name: String(h.name).replace(/[^A-Za-z0-9_]/g, "_"), required: !!h.isRequired, secret: !!h.isSecret })),
+    }));
+  if (!packages.length && !remotes.length) return null;
+  const envSource = (s.packages ?? []).flatMap((p) => p.environmentVariables ?? []);
+  const env = envSource
+    .filter((e) => e.name && /^[A-Za-z_][A-Za-z0-9_]*$/.test(e.name))
+    .map((e) => ({ name: String(e.name), description: e.description?.slice(0, 500), required: !!e.isRequired, secret: !!e.isSecret }));
+  const transport = packages.length ? "stdio" : remotes[0].transport;
+  const status = meta?.status;
+  const repo = s.repository?.url && /^https:\/\//.test(s.repository.url) ? s.repository.url : undefined;
+  const homepage = s.websiteUrl && /^https:\/\//.test(s.websiteUrl) ? s.websiteUrl : undefined;
+  const parsed = CatalogEntrySchema.safeParse({
+    id: "mcp:" + s.name,
+    name: s.name,
+    kind: "mcp",
+    title: s.title || s.name.split("/").pop() || s.name,
+    description: (s.description ?? "").slice(0, 2000),
+    category: "MCP Registry",
+    trust: trustForRegistryName(s.name, status),
+    source: "mcp-registry",
+    transport,
+    packages,
+    remotes,
+    env,
+    repository: repo,
+    homepage,
+    version: s.version,
+    deprecated: status === "deprecated",
+    allowedHosts: remotes.map((r) => new URL(r.url).hostname),
+    updatedAt: meta?.updatedAt,
+    search: normalizeSearch(s.name, s.title, s.description, ...packages.map((p) => p.identifier)),
+  });
+  return parsed.success ? parsed.data : null;
+}
+
+async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
+  const byName = new Map<string, CatalogEntry>();
+  const maxPages = maxRegistryPages();
+  let cursor: string | undefined;
+  let error: string | undefined;
+  try {
+    for (let page = 0; page < maxPages; page++) {
+      // `version=latest` keeps one publication per server; we still dedupe by name below
+      // because older registry deployments ignore the parameter and return every version.
+      const params = new URLSearchParams({ limit: String(PAGE_LIMIT), version: "latest" });
+      if (cursor) params.set("cursor", cursor);
+      const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(12_000), headers: { accept: "application/json" } });
+      if (!r.ok) throw new Error("registry HTTP " + r.status);
+      const j = (await r.json()) as { servers?: RegistryServer[]; metadata?: { nextCursor?: string } };
+      for (const item of j.servers ?? []) {
+        const e = registryServerToEntry(item);
+        if (!e) continue;
+        const existing = byName.get(e.name);
+        if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
+      }
+      cursor = j.metadata?.nextCursor;
+      if (!cursor) break;
+    }
+  } catch (e) {
+    error = (e as Error).message;
+  }
+  // Partial results are still useful: keep whatever was fetched before a timeout/error.
+  const entries = [...byName.values()];
+  return {
+    entries,
+    status: error
+      ? { name: "mcp-registry", status: entries.length ? "ok" : "error", count: entries.length, error }
+      : { name: "mcp-registry", status: "ok", count: entries.length },
+  };
+}
+
+function versionScore(version?: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version ?? "");
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+/** True when `candidate` is the newer publication of the same registry server name. */
+export function isNewerRegistryEntry(candidate: CatalogEntry, current: CatalogEntry): boolean {
+  const a = versionScore(candidate.version);
+  const b = versionScore(current.version);
+  if (a && b) {
+    for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
+  } else if (a) return true;
+  else if (b) return false;
+  return (candidate.updatedAt ?? "") > (current.updatedAt ?? "");
+}
+
+/**
+ * Live server-side search pass-through: asks the registry for `search=<query>` so servers
+ * outside the cached page slice are still discoverable. Never throws; offline/timeouts
+ * degrade to an empty result set.
+ */
+export async function searchRegistry(query: string, fetchImpl: typeof fetch = fetch, opts: { offline?: boolean } = {}): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
+  const q = query.trim();
+  if (!q) return { entries: [], status: { name: "mcp-registry-search", status: "skipped", count: 0 } };
+  if (opts.offline || process.env.WINKIT_CATALOG_OFFLINE === "1") return { entries: [], status: { name: "mcp-registry-search", status: "skipped", count: 0, error: "offline mode" } };
+  try {
+    const params = new URLSearchParams({ limit: String(PAGE_LIMIT), version: "latest", search: q });
+    const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });
+    if (!r.ok) throw new Error("registry search HTTP " + r.status);
+    const j = (await r.json()) as { servers?: RegistryServer[] };
+    const byName = new Map<string, CatalogEntry>();
+    for (const item of j.servers ?? []) {
+      const e = registryServerToEntry(item);
+      if (!e) continue;
+      const existing = byName.get(e.name);
+      if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
+    }
+    const entries = [...byName.values()];
+    return { entries, status: { name: "mcp-registry-search", status: "ok", count: entries.length } };
+  } catch (e) {
+    return { entries: [], status: { name: "mcp-registry-search", status: "error", count: 0, error: (e as Error).message } };
+  }
+}
+
+/** Union of the cached index and a live search, cached entries (and their trust) winning. */
+export function mergeSearchResults(base: CatalogEntry[], extra: CatalogEntry[]): CatalogEntry[] {
+  const names = new Set(base.map((e) => e.name));
+  const ids = new Set(base.map((e) => e.id));
+  const out = [...base];
+  for (const e of extra) {
+    if (names.has(e.name) || ids.has(e.id)) continue;
+    names.add(e.name);
+    ids.add(e.id);
+    out.push(e);
+  }
+  return out;
+}
+
+type GithubRef = { name?: string; url?: string; description?: string };
+
+/** GitHub reference list marks official reference servers; best effort. */
+async function fetchGithubReference(fetchImpl: typeof fetch): Promise<{ names: Set<string>; status: SourceStatus }> {
+  try {
+    const r = await fetchImpl("https://raw.githubusercontent.com/modelcontextprotocol/servers/main/README.md", { signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error("github HTTP " + r.status);
+    const text = await r.text();
+    const names = new Set<string>();
+    // The reference README links servers relatively, e.g. "](src/filesystem)".
+    for (const m of text.matchAll(/\]\((?:https:\/\/github\.com\/modelcontextprotocol\/servers\/(?:tree|blob)\/[^\s)]*?\/)?(?:\.\/)?src\/([a-z0-9-]+)\/?\)/gi)) names.add(m[1].toLowerCase());
+    return { names, status: { name: "github", status: "ok", count: names.size } };
+  } catch (e) {
+    return { names: new Set(), status: { name: "github", status: "skipped", count: 0, error: (e as Error).message } };
+  }
+}
+
+export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[], githubRefs: Set<string>): CatalogEntry[] {
+  const byName = new Map<string, CatalogEntry>();
+  const out: CatalogEntry[] = [];
+  for (const s of seed) {
+    out.push(s);
+    if (s.kind === "mcp") byName.set(s.name, s);
+  }
+  for (const r of registry) {
+    const existing = byName.get(r.name);
+    if (existing) {
+      // Enrich the seed entry with registry metadata but keep builtin trust.
+      const idx = out.indexOf(existing);
+      out[idx] = {
+        ...existing,
+        description: existing.description || r.description,
+        repository: existing.repository ?? r.repository,
+        version: r.version ?? existing.version,
+        packages: existing.packages.map((p) => {
+          const match = r.packages.find((q) => q.identifier === p.identifier);
+          return match ? { ...p, version: p.version ?? match.version } : p;
+        }),
+        updatedAt: r.updatedAt ?? existing.updatedAt,
+      };
+      continue;
+    }
+    const ref = r.name.split("/").pop()?.toLowerCase() ?? "";
+    const trust: TrustTier = r.trust === "community" && githubRefs.has(ref) ? "verified" : r.trust;
+    const entry = { ...r, trust };
+    byName.set(r.name, entry);
+    out.push(entry);
+  }
+  return out;
+}
+
+export function computeEtag(entries: CatalogEntry[]): string {
+  const stable = entries.map((e) => ({ ...e, updatedAt: e.updatedAt }));
+  return 'W/"' + sha256Hex(JSON.stringify(stable)).slice(0, 16) + '"';
+}
+
+export function seedOnlySnapshot(reason?: string): CatalogSnapshot {
+  const entries = sortCatalogEntries(seedCatalogEntries());
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    etag: computeEtag(entries),
+    sources: [
+      { name: "seed", status: "ok", count: entries.length },
+      { name: "mcp-registry", status: "fallback", count: 0, error: reason },
+    ],
+    entries,
+  };
+}
+
+/** Pure aggregation used by the cached wrapper and by tests (injectable fetch). */
+export async function aggregateCatalog(fetchImpl: typeof fetch = fetch, opts: { offline?: boolean } = {}): Promise<CatalogSnapshot> {
+  const seed = seedCatalogEntries();
+  if (opts.offline || process.env.WINKIT_CATALOG_OFFLINE === "1") return seedOnlySnapshot("offline mode");
+  const [registry, github] = await Promise.all([fetchRegistry(fetchImpl), fetchGithubReference(fetchImpl)]);
+  const entries = sortCatalogEntries(mergeCatalog(seed, registry.entries, github.names));
+  return {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    etag: computeEtag(entries),
+    sources: [{ name: "seed", status: "ok", count: seed.length }, registry.status, github.status],
+    entries,
+  };
+}

@@ -1,0 +1,93 @@
+# Winkit production self-host: the web app + a headless runner daemon.
+#
+#   cp .env.example .env   # optional: caps, proxy token, signup gate
+#   docker compose up -d --build
+#   curl http://127.0.0.1:7777/health
+#   open http://127.0.0.1:3000
+#
+# Deliberately NOT here:
+# - no Docker socket: the runner host powers no VMs (computer-use is a tool a
+#   local runner can attach, never a container escape on the server);
+# - no provider keys: they live in the runner vault inside the winkit-data
+#   volume and reach agents only through the secret proxy;
+# - no TLS: terminate it in a reverse proxy in front of 127.0.0.1:3000/7777
+#   (see README.md), or use an SSH tunnel.
+#
+# Both services publish on loopback only. Put a TLS proxy in front for remote
+# access; never expose 7777 directly to the internet.
+name: winkit
+
+services:
+  runner:
+    build:
+      context: ../..
+      dockerfile: deploy/runner/Dockerfile
+    image: winkit-runner:latest
+    restart: unless-stopped
+    environment:
+      WINKIT_RUNNER: "1"
+      WINKIT_HOST: "0.0.0.0"
+      WINKIT_PORT: "7777"
+      WINKIT_HOME: "/data/.winkit"
+      # VM attach stays off on a server. Only flip this on a machine where you
+      # deliberately grant a Docker socket for computer-use.
+      WINKIT_RUNNER_VM_ATTACH: "${WINKIT_RUNNER_VM_ATTACH:-0}"
+      WINKIT_RUNNER_MAX_CONCURRENT: "${WINKIT_RUNNER_MAX_CONCURRENT:-3}"
+      WINKIT_RUNNER_DAILY_TOKEN_CAP: "${WINKIT_RUNNER_DAILY_TOKEN_CAP:-0}"
+      WINKIT_RUNNER_DAILY_SPEND_CAP_USD: "${WINKIT_RUNNER_DAILY_SPEND_CAP_USD:-0}"
+    ports:
+      - "127.0.0.1:7777:7777"
+    volumes:
+      - winkit-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7777/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  web:
+    build:
+      context: ../..
+      dockerfile: deploy/selfhost/Dockerfile.web
+    image: winkit-web:latest
+    restart: unless-stopped
+    environment:
+      NODE_ENV: "production"
+      # Auth state (auth.json when no DATABASE_URL) lives in its own volume,
+      # separate from the runner's vault volume.
+      WINKIT_HOME: "/data/.winkit"
+      # Server-side bridge to the runner ("VPS" compute mode). Leave the token
+      # empty and browsers pair with the daemon directly instead; there is no
+      # automatic pairing across containers.
+      WINKIT_VPS_URL: "${WINKIT_VPS_URL:-http://runner:7777}"
+      WINKIT_VPS_TOKEN: "${WINKIT_VPS_TOKEN:-}"
+      ALLOW_SIGNUP: "${ALLOW_SIGNUP:-false}"
+      # Optional Postgres for accounts/sessions; without it accounts live in
+      # /data/.winkit/auth.json in the winkit-web-data volume.
+      DATABASE_URL: "${DATABASE_URL:-}"
+    volumes:
+      - winkit-web-data:/data
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      runner:
+        condition: service_healthy
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  winkit-data:
+  winkit-web-data:

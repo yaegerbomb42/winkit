@@ -1,0 +1,204 @@
+/* Durable scheduling + admission control core (Astra Worker 09).
+ * Pure, injectable logic: candidate selection, conditional claim, global
+ * concurrency gate, state transitions, crash reconciliation, daily-usage
+ * accounting. public/winkit.mjs owns persistence/HTTP/execution and wires
+ * these in; proactive scheduling builds on the same queue.
+ */
+
+export const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
+export const QUEUE_ACTIVE_STATUS = ["queued", "running", "paused"];
+export const MAX_PENDING_QUEUE = 500;
+export const MAX_TERMINAL_QUEUE = 1000;
+
+/** Priority desc, FIFO within priority, stable ID tie-break. */
+export function compareQueueItems(a, b) {
+  return (b.priority || 0) - (a.priority || 0)
+    || (a.enqueuedAt || 0) - (b.enqueuedAt || 0)
+    || String(a.id).localeCompare(String(b.id));
+}
+
+export const isDue = (q, now) => q.status === "queued" && (!q.retryAt || q.retryAt <= now);
+
+/**
+ * Eligible candidates in claim order. `eligible(item)` lets the caller exclude
+ * cap-blocked jobs; `ready(item)` is synchronous readiness (e.g. mode the
+ * caller can serve right now) so a waiting VM job cannot starve runner work.
+ */
+export function queueCandidates(store, workspaceId, now, { eligible = null, ready = null } = {}) {
+  return (store.queue || [])
+    .filter((q) => q.workspaceId === workspaceId && isDue(q, now))
+    .filter((q) => !eligible || eligible(q))
+    .filter((q) => !ready || ready(q))
+    .sort(compareQueueItems);
+}
+
+/** Why admission is currently blocked, or null. Explicit, user-surfacable. */
+export function admissionBlockReason(store, workspaceId, now, { capsReason = null, gate = null, ready = null, eligible = null } = {}) {
+  if (store.pausedAll) return "paused-all";
+  if (capsReason) return capsReason;
+  if (gate && !gate.hasCapacity()) return "concurrency-cap";
+  const due = queueCandidates(store, workspaceId, now, { eligible });
+  if (!due.length) return "no-due-jobs";
+  if (ready && !due.some((q) => ready(q))) return "candidate-not-ready";
+  return null;
+}
+
+/**
+ * Conditional claim of an exact ID against the freshest store. Returns the
+ * claimed item or null when it is no longer claimable (cancelled/paused/
+ * claimed by a racing pump after async readiness checks).
+ */
+export function claimQueueItemById(store, id, now, { pid = null, bootId = null, attemptId = null } = {}) {
+  if (store.pausedAll) return null;
+  const item = (store.queue || []).find((q) => q.id === id);
+  if (!item || !isDue(item, now)) return null;
+  item.status = "running";
+  item.pid = pid;
+  item.bootId = bootId;
+  item.attemptId = attemptId;
+  item.startedAt = now;
+  item.retryAt = null;
+  item.reconciliationRequired = false;
+  item.attempts = (item.attempts || 0) + 1;
+  return item;
+}
+
+/** Legal queue transitions; terminal states never transition again. */
+export const QUEUE_TRANSITIONS = {
+  queued: ["running", "paused", "cancelled"],
+  paused: ["queued", "cancelled"],
+  running: ["queued", "paused", "stopped", "done", "error", "cancelled"],
+  done: [], error: [], stopped: [], cancelled: [],
+};
+export const canTransition = (from, to) => (QUEUE_TRANSITIONS[from] || []).includes(to);
+
+/**
+ * Daemon-wide concurrency gate. Synchronous acquire (no await between check
+ * and take, so racing pumps cannot oversubscribe), idempotent release.
+ */
+export class AdmissionGate {
+  constructor(cap = 3) {
+    this.cap = Math.max(1, Math.round(Number(cap) || 1));
+    this.active = new Map(); // token -> workspaceId
+  }
+  hasCapacity() { return this.active.size < this.cap; }
+  acquire(token, workspaceId = null) {
+    if (this.active.has(token)) return true;
+    if (!this.hasCapacity()) return false;
+    this.active.set(token, workspaceId);
+    return true;
+  }
+  release(token) { return this.active.delete(token); }
+  get size() { return this.active.size; }
+}
+
+/** Day key (YYYY-MM-DD) in an explicit IANA timezone; falls back to local. */
+export function budgetDayKey(now, timeZone = null) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: timeZone || undefined, year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(new Date(now));
+    const get = (t) => parts.find((p) => p.type === t)?.value;
+    return `${get("year")}-${get("month")}-${get("day")}`;
+  } catch {
+    const d = new Date(now);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+}
+
+/**
+ * Daily usage ledger, stored independently of the queue so history pruning
+ * can never erase today's spend. Shape:
+ * store.usage = { [workspaceId]: { [dayKey]: {tokens, cacheTokens, costUsd, unknownCostJobs, jobs} } }
+ * Unknown cost is counted separately — never silently zero.
+ */
+export function recordUsage(store, workspaceId, now, { tokens = 0, cacheTokens = 0, costUsd = null, timeZone = null } = {}) {
+  store.usage ||= {};
+  const ws = (store.usage[workspaceId] ||= {});
+  const day = (ws[budgetDayKey(now, timeZone)] ||= { tokens: 0, cacheTokens: 0, costUsd: 0, unknownCostJobs: 0, jobs: 0 });
+  day.tokens += Math.max(0, Math.round(Number(tokens) || 0));
+  day.cacheTokens += Math.max(0, Math.round(Number(cacheTokens) || 0));
+  if (costUsd == null || !Number.isFinite(Number(costUsd))) day.unknownCostJobs += 1;
+  else day.costUsd += Math.max(0, Number(costUsd));
+  day.jobs += 1;
+  // Bound retention: keep the newest 31 day buckets per workspace.
+  const keys = Object.keys(ws).sort();
+  while (keys.length > 31) delete ws[keys.shift()];
+  return day;
+}
+
+export function usageForDay(store, workspaceId, now, { timeZone = null } = {}) {
+  const day = store.usage?.[workspaceId]?.[budgetDayKey(now, timeZone)];
+  return {
+    tokens: day?.tokens || 0,
+    cacheTokens: day?.cacheTokens || 0,
+    costUsd: day?.costUsd || 0,
+    unknownCostJobs: day?.unknownCostJobs || 0,
+    jobs: day?.jobs || 0,
+  };
+}
+
+/** Normalize a persisted usage ledger defensively. */
+export function normalizeUsageLedger(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [wsId, days] of Object.entries(raw)) {
+    if (!days || typeof days !== "object") continue;
+    out[wsId] = {};
+    for (const [day, v] of Object.entries(days)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !v || typeof v !== "object") continue;
+      out[wsId][day] = {
+        tokens: Math.max(0, Math.round(Number(v.tokens) || 0)),
+        cacheTokens: Math.max(0, Math.round(Number(v.cacheTokens) || 0)),
+        costUsd: Math.max(0, Number(v.costUsd) || 0),
+        unknownCostJobs: Math.max(0, Math.round(Number(v.unknownCostJobs) || 0)),
+        jobs: Math.max(0, Math.round(Number(v.jobs) || 0)),
+      };
+    }
+    const keys = Object.keys(out[wsId]).sort();
+    while (keys.length > 31) delete out[wsId][keys.shift()];
+  }
+  return out;
+}
+
+/**
+ * Crash reconciliation for one interrupted running item.
+ * journalStatus: terminal status from the run journal, or null.
+ * Returns {status, error, reconciliationRequired}.
+ * Auto-retry only when repeat safety is established (repeatSafe === true, or
+ * a legacy item persisted before the field existed). Otherwise pause for
+ * explicit reconciliation — external effects are never exactly-once.
+ */
+export function reconcileInterrupted(item, journalStatus = null) {
+  if (journalStatus && QUEUE_FINAL_STATUS.includes(journalStatus)) {
+    return { status: journalStatus, error: item.error || null, reconciliationRequired: false, reconciled: true };
+  }
+  if ((item.attempts || 0) >= 3) {
+    return { status: "error", error: item.error || "interrupted by daemon restart", reconciliationRequired: false };
+  }
+  const repeatSafe = item.repeatSafe === true || item.repeatSafe === undefined;
+  if (repeatSafe) {
+    return { status: "queued", error: item.error || "resumed after daemon restart", reconciliationRequired: false };
+  }
+  return {
+    status: "paused",
+    error: "interrupted by daemon restart; effects uncertain — review before resuming",
+    reconciliationRequired: true,
+  };
+}
+
+/** Bounded queue: prune terminal history by age then count; report pending overflow. */
+export function pruneQueue(store, now, keepMs, { maxTerminal = MAX_TERMINAL_QUEUE } = {}) {
+  const before = store.queue.length;
+  store.queue = store.queue.filter((q) => !(QUEUE_FINAL_STATUS.includes(q.status) && q.finishedAt && now - q.finishedAt > keepMs));
+  const terminal = store.queue.filter((q) => QUEUE_FINAL_STATUS.includes(q.status))
+    .sort((a, b) => (a.finishedAt || 0) - (b.finishedAt || 0));
+  if (terminal.length > maxTerminal) {
+    const drop = new Set(terminal.slice(0, terminal.length - maxTerminal).map((q) => q.id));
+    store.queue = store.queue.filter((q) => !drop.has(q.id));
+  }
+  return store.queue.length !== before;
+}
+
+export const pendingCount = (store, workspaceId = null) =>
+  (store.queue || []).filter((q) => QUEUE_ACTIVE_STATUS.includes(q.status) && (!workspaceId || q.workspaceId === workspaceId)).length;

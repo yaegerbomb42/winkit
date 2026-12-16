@@ -1,0 +1,303 @@
+/**
+ * Local Ollama discovery (isomorphic, dependency-free).
+ *
+ * Ollama is a first-class local provider: Winkit talks to its native API
+ * (`/api/tags`, `/api/show`) to find installed models, detect capabilities
+ * (vision, tools, thinking, embeddings) and read each model's context window.
+ * Model ids are always Ollama-native (`qwen2.5-coder:7b`, `hf.co/user/repo:Q4`) and
+ * are never rewritten into a cloud-provider slug.
+ *
+ * When Ollama is not running, discovery resolves to `{ online: false }` instead
+ * of throwing, so the settings UI can show a quiet offline state.
+ */
+
+export const OLLAMA_DEFAULT_HOST = "http://127.0.0.1:11434";
+export const OLLAMA_PROVIDER_ID = "ollama";
+export const OLLAMA_PROFILE_LABEL = "Ollama (Local)";
+
+/** Canonical native host: http(s), no trailing slash, no /v1 or /api suffix. */
+export function normalizeOllamaHost(raw?: string): string {
+  let host = String(raw ?? "").trim();
+  if (!host) host = OLLAMA_DEFAULT_HOST;
+  if (!/^https?:\/\//i.test(host)) host = "http://" + host;
+  host = host.replace(/\/+$/, "").replace(/\/(v1|api)$/i, "");
+  return host;
+}
+
+/** OpenAI-compatible base URL used by the openai-chat adapter. */
+export function ollamaOpenAiBase(host?: string): string {
+  return normalizeOllamaHost(host) + "/v1";
+}
+
+/** Native host for a stored profile base URL (`http://host:11434/v1` -> `http://host:11434`). */
+export function ollamaNativeHost(baseUrl: string): string {
+  return normalizeOllamaHost(baseUrl);
+}
+
+export function isOllamaBaseUrl(url: string): boolean {
+  return /(^|\/\/)(localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal):11434(\/|$)/i.test(String(url ?? ""));
+}
+
+/**
+ * Strictly native model id. Ollama names are kept verbatim; only an explicit
+ * `ollama/` routing prefix is removed so a pasted slug can never be forwarded
+ * to a cloud provider.
+ */
+export function nativeOllamaModelId(raw: string): string {
+  const id = String(raw ?? "").trim();
+  if (!id) return "";
+  return id.replace(/^ollama\//i, "");
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const asString = (v: unknown): string => (typeof v === "string" ? v : "");
+const asNumber = (v: unknown): number => {
+  const n = typeof v === "number" ? v : Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+/* ───────────── /api/tags ───────────── */
+
+export type OllamaTagEntry = {
+  /** Native Ollama id, exactly as reported (never slugged). */
+  id: string;
+  name: string;
+  sizeBytes: number;
+  digest: string;
+  modifiedAt: string;
+  family: string;
+  parameterSize: string;
+  quantization: string;
+};
+
+export function parseOllamaTags(json: unknown): OllamaTagEntry[] {
+  const raw = isRecord(json) && Array.isArray(json.models) ? json.models : [];
+  const out: OllamaTagEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = nativeOllamaModelId(asString(item.name) || asString(item.model));
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const details = isRecord(item.details) ? item.details : {};
+    out.push({
+      id,
+      name: id,
+      sizeBytes: asNumber(item.size),
+      digest: asString(item.digest),
+      modifiedAt: asString(item.modified_at),
+      family: asString(details.family),
+      parameterSize: asString(details.parameter_size),
+      quantization: asString(details.quantization_level),
+    });
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/* ───────────── /api/show ───────────── */
+
+export type OllamaCapabilities = {
+  completion: boolean;
+  vision: boolean;
+  tools: boolean;
+  thinking: boolean;
+  embedding: boolean;
+  /** Model context window in tokens (0 when unknown). */
+  contextWindow: number;
+  family: string;
+  parameterSize: string;
+  quantization: string;
+};
+
+/** Families known to accept images even on older Ollama builds without `capabilities`. */
+const VISION_FAMILY_HINTS = /llava|vision|bakllava|moondream|minicpm-v|qwen.*vl|gemma3|pixtral|molmo|internvl|llama4/i;
+
+/**
+ * Normalizes an `/api/show` response. Modern Ollama reports a `capabilities`
+ * array; context length lives in `model_info` (`<arch>.context_length`), with
+ * the `parameters` string (`num_ctx N`) as a fallback.
+ */
+export function parseOllamaShow(json: unknown): OllamaCapabilities {
+  const j = isRecord(json) ? json : {};
+  const caps = new Set((Array.isArray(j.capabilities) ? j.capabilities : []).map((c) => asString(c).toLowerCase()));
+  const details = isRecord(j.details) ? j.details : {};
+  const family = asString(details.family) || asString(j.family);
+  const info = isRecord(j.model_info) ? j.model_info : {};
+
+  let contextWindow = 0;
+  for (const [key, value] of Object.entries(info)) {
+    if (!/context_length$/i.test(key)) continue;
+    contextWindow = Math.max(contextWindow, asNumber(value));
+  }
+  if (!contextWindow) {
+    const params = asString(j.parameters);
+    const m = params.match(/(?:^|\n)\s*num_ctx\s+(\d+)/);
+    if (m) contextWindow = asNumber(m[1]);
+    else if (isRecord(j.parameters)) contextWindow = asNumber((j.parameters as Record<string, unknown>).num_ctx);
+  }
+
+  const vision = caps.has("vision") || (!caps.size && VISION_FAMILY_HINTS.test(family));
+  return {
+    completion: caps.size ? caps.has("completion") : true,
+    vision,
+    tools: caps.has("tools"),
+    thinking: caps.has("thinking"),
+    embedding: caps.has("embedding"),
+    contextWindow,
+    family,
+    parameterSize: asString(details.parameter_size),
+    quantization: asString(details.quantization_level),
+  };
+}
+
+/** Reported-capability descriptor for the shared resolver (source: "reported"). */
+export function ollamaCapabilityMeta(caps: OllamaCapabilities) {
+  return {
+    vision: caps.vision,
+    nativeComputerUse: false,
+    toolCalling: caps.tools,
+    structuredOutput: caps.tools,
+    ...(caps.contextWindow > 0 ? { contextWindow: caps.contextWindow } : {}),
+  };
+}
+
+export const EMPTY_OLLAMA_CAPABILITIES: OllamaCapabilities = {
+  completion: true,
+  vision: false,
+  tools: false,
+  thinking: false,
+  embedding: false,
+  contextWindow: 0,
+  family: "",
+  parameterSize: "",
+  quantization: "",
+};
+
+/** Short UI chips for a model's capabilities. */
+export function ollamaCapabilityChips(caps: OllamaCapabilities): string[] {
+  const chips: string[] = [];
+  if (caps.vision) chips.push("vision");
+  if (caps.tools) chips.push("tools");
+  if (caps.thinking) chips.push("thinking");
+  if (caps.embedding) chips.push("embedding");
+  if (caps.contextWindow) chips.push(Math.round(caps.contextWindow / 1000) + "k ctx");
+  if (caps.parameterSize) chips.push(caps.parameterSize);
+  if (caps.quantization) chips.push(caps.quantization);
+  return chips;
+}
+
+/* ───────────── discovery ───────────── */
+
+export type OllamaModel = OllamaTagEntry & { capabilities: OllamaCapabilities };
+
+export type OllamaDiscovery = {
+  host: string;
+  online: boolean;
+  models: OllamaModel[];
+  error?: string;
+  latencyMs: number;
+  checkedAt: string;
+};
+
+export type DiscoverOllamaOptions = {
+  host?: string;
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  /** Caps capability lookups (each is one /api/show call). */
+  maxModels?: number;
+  concurrency?: number;
+  /** Skip /api/show when only the installed list matters. */
+  includeCapabilities?: boolean;
+  now?: () => number;
+};
+
+async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown }> {
+  const r = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  const body = await r.json().catch(() => null);
+  return { ok: r.ok, status: r.status, body };
+}
+
+/**
+ * Lists installed Ollama models with capabilities and context windows.
+ * Never throws: an unreachable host yields `{ online: false, models: [] }`.
+ */
+export async function discoverOllama(opts: DiscoverOllamaOptions = {}): Promise<OllamaDiscovery> {
+  const host = normalizeOllamaHost(opts.host);
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(500, opts.timeoutMs ?? 4000);
+  const now = opts.now ?? Date.now;
+  const t0 = now();
+  const checkedAt = new Date(t0).toISOString();
+  const offline = (error: string): OllamaDiscovery => ({ host, online: false, models: [], error, latencyMs: Math.max(0, now() - t0), checkedAt });
+
+  let tags: OllamaTagEntry[];
+  try {
+    const r = await readJsonResponse(fetchImpl, host + "/api/tags", { method: "GET" }, timeoutMs);
+    if (!r.ok) return offline(r.status === 404 ? "Ollama is running but /api/tags is unavailable" : "Ollama returned HTTP " + r.status);
+    tags = parseOllamaTags(r.body);
+  } catch {
+    return offline("Ollama is not running at " + host);
+  }
+
+  const caps = new Map<string, OllamaCapabilities>();
+  if (opts.includeCapabilities !== false && tags.length) {
+    const queue = tags.slice(0, Math.max(1, opts.maxModels ?? 60)).map((m) => m.id);
+    let next = 0;
+    const worker = async () => {
+      for (;;) {
+        const i = next++;
+        if (i >= queue.length) return;
+        const id = queue[i];
+        try {
+          const r = await readJsonResponse(fetchImpl, host + "/api/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: id }) }, timeoutMs);
+          if (r.ok) caps.set(id, parseOllamaShow(r.body));
+        } catch {
+          /* one model's metadata failing must not fail discovery */
+        }
+      }
+    };
+    const workers = Math.max(1, Math.min(opts.concurrency ?? 4, queue.length));
+    await Promise.all(Array.from({ length: workers }, worker));
+  }
+
+  const models = tags.map((m) => ({ ...m, capabilities: caps.get(m.id) ?? { ...EMPTY_OLLAMA_CAPABILITIES } }));
+  return { host, online: true, models, latencyMs: Math.max(0, now() - t0), checkedAt };
+}
+
+/* ───────────── provider profile payload ───────────── */
+
+export type OllamaProfilePayload = {
+  providerId: typeof OLLAMA_PROVIDER_ID;
+  protocol: "openai-chat";
+  authScheme: "none";
+  baseUrl: string;
+  model: string;
+  models: string[];
+  label: string;
+  activate: boolean;
+};
+
+/**
+ * Payload for the existing provider-profile API. Only native ids that Ollama
+ * itself reported should be passed in; the helper dedupes and keeps their order.
+ */
+export function ollamaProfilePayload(input: { host?: string; models: string[]; model?: string; activate?: boolean }): OllamaProfilePayload {
+  const models = [...new Set(input.models.map(nativeOllamaModelId).filter(Boolean))];
+  const wanted = nativeOllamaModelId(input.model ?? "");
+  const model = wanted && models.includes(wanted) ? wanted : models[0] ?? "";
+  return {
+    providerId: OLLAMA_PROVIDER_ID,
+    protocol: "openai-chat",
+    authScheme: "none",
+    baseUrl: ollamaOpenAiBase(input.host),
+    model,
+    models,
+    label: OLLAMA_PROFILE_LABEL,
+    activate: input.activate !== false,
+  };
+}
+
+/** Chat-capable models (embeddings cannot serve a conversation). */
+export function ollamaChatModels(discovery: OllamaDiscovery): OllamaModel[] {
+  return discovery.models.filter((m) => !m.capabilities.embedding);
+}

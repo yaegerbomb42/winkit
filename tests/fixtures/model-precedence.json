@@ -1,0 +1,5 @@
+[
+  { "name": "request model wins", "reqModel": "req-model", "profileModel": "profile-model", "expected": "req-model" },
+  { "name": "profile fallback", "reqModel": "", "profileModel": "profile-model", "expected": "profile-model" },
+  { "name": "no model", "reqModel": "", "profileModel": "", "expected": "" }
+]

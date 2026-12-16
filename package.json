@@ -1,0 +1,48 @@
+{
+  "name": "nextjs-postgresql-template",
+  "version": "0.2.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "next dev",
+    "dev:daemon": "node public/winkit.mjs",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import ./tests/register-ts-loader.mjs --test tests/*.test.mjs",
+    "install:local": "node scripts/install.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "service": "node scripts/local-service.mjs",
+    "workspace:export": "node scripts/workspace-bundle.mjs export",
+    "workspace:import": "node scripts/workspace-bundle.mjs import",
+    "compose:check": "docker compose -f deploy/selfhost/docker-compose.yml config -q",
+    "seed:admin": "node scripts/seed-admin.mjs",
+    "import:keys": "node scripts/import-provider-keys.mjs",
+    "gauntlet": "node --import ./tests/register-ts-loader.mjs scripts/gauntlet.mjs",
+    "gauntlet:desktop": "node --import ./tests/register-ts-loader.mjs scripts/desktop-gauntlet.mjs"
+  },
+  "dependencies": {
+    "dotenv": "17.3.1",
+    "drizzle-orm": "0.45.2",
+    "lucide-react": "^1.90.0",
+    "next": "16.4.6",
+    "pg": "8.20.0",
+    "react": "19.2.6",
+    "react-dom": "19.2.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.1.17",
+    "@types/node": "22.19.15",
+    "@types/pg": "8.18.0",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "drizzle-kit": "0.31.10",
+    "eslint": "9.39.4",
+    "eslint-config-next": "16.4.6",
+    "postcss": "8.5.23",
+    "tailwindcss": "4.1.17",
+    "typescript": "5.9.3"
+  }
+}
