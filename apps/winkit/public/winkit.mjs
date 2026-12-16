@@ -18,7 +18,7 @@
 //   - warm standby container pool for hosted VPS mode + persistent paused admin container
 //     (WINKIT_HOSTED / WINKIT_POOL_SIZE / WINKIT_ADMIN_WORKSPACE; pool is off by default locally)
 //
-// Usage: node winkit.mjs [app-url]
+// Usage: node public/winkit.mjs [app-url]
 // Importing this module (tests) has no side effects; the daemon only starts when executed directly.
 
 import http from "node:http";
@@ -33,7 +33,21 @@ import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_S
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 
 const VERSION = "0.2.0";
-const PORT = Number(process.env.WINKIT_PORT || 7777);
+
+// Batch-1 (builder-35): logging-only helper for previously silent catches. Expected-missing
+// files (ENOENT/ENOTDIR) are routine first-run states, not errors, so they stay quiet;
+// every other failure is reported WITHOUT secret values (messages are redacted, values never logged).
+function logCatch(tag, err, extra = "") {
+  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
+  const raw = String((err && err.message) || err || "").slice(0, 300);
+  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
+  console.error(`[winkit:${tag}]${extra ? " " + extra : ""} ${err && err.code ? err.code + " " : ""}${msg}`);
+}
+
+const PORT = (() => {
+  const raw = Number(process.env.WINKIT_PORT || process.env.WINKIT_DAEMON_PORT);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 65535 ? raw : 7777;
+})();
 const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";
 const NO_OPEN = process.argv.includes("--no-open");
@@ -294,13 +308,13 @@ export class SessionStore {
       for (const [digest, s] of Object.entries(data)) {
         if (s && typeof s.expiresAt === "number" && s.expiresAt > this.now()) this.sessions.set(digest, s);
       }
-    } catch {}
+    } catch (e) { logCatch("b1:load", e); }
   }
   save() {
     if (!this.file) return;
     try {
-      fs.writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
-    } catch {}
+      atomicWrite(this.file, JSON.stringify(Object.fromEntries(this.sessions)));
+    } catch (e) { logCatch("b1:save", e); }
   }
   create({ scope = "workspace", label = "", namespace = null } = {}) {
     const token = randomToken(32);
@@ -423,7 +437,7 @@ function ensurePrivateDir(dir) {
   let st = null;
   try {
     st = fs.lstatSync(dir);
-  } catch {}
+  } catch (e) { logCatch("b2:ensurePrivateDir", e); }
   if (st && st.isSymbolicLink()) throw new HttpError(409, "refusing symlinked directory " + dir);
   if (st && !st.isDirectory()) throw new HttpError(409, "not a directory: " + dir);
   if (!st) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -431,7 +445,7 @@ function ensurePrivateDir(dir) {
   if (after.isSymbolicLink()) throw new HttpError(409, "refusing symlinked directory " + dir);
   try {
     fs.chmodSync(dir, 0o700);
-  } catch {}
+  } catch (e) { logCatch("b2:ensurePrivateDir", e); }
   return dir;
 }
 
@@ -576,12 +590,12 @@ export function loadOrCreateVncPassword(runDir) {
     if (st.isSymbolicLink()) throw new Error("refusing symlinked vnc.password");
     const saved = fs.readFileSync(file, "utf8").trim();
     if (/^[A-Za-z0-9_-]{8}$/.test(saved)) return saved;
-  } catch {}
+  } catch (e) { logCatch("b2:loadOrCreateVncPassword", e); }
   const password = crypto.randomBytes(6).toString("base64url").slice(0, 8);
   fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
-  try { fs.rmSync(file, { force: true }); } catch {}
+  try { fs.rmSync(file, { force: true }); } catch (e) { logCatch("b2:loadOrCreateVncPassword", e); }
   fs.writeFileSync(file, password + "\n", { mode: 0o600 });
-  try { fs.chmodSync(file, 0o600); } catch {}
+  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b2:loadOrCreateVncPassword", e); }
   return password;
 }
 
@@ -602,10 +616,14 @@ export function hostCpuReserve(cores) {
  * request: ComputeSettings subset.
  */
 export function computeCeilings(caps, req = {}) {
-  const hostCores = Math.max(1, caps.hostCores || 1);
-  const engineNcpu = Math.max(1, caps.engineNcpu || hostCores);
-  const hostMemGb = Math.max(1, caps.hostMemGb || 1);
-  const engineMemGb = Math.max(0.5, caps.engineMemGb || hostMemGb);
+  const capNum = (v, fallback, min) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.max(min, n) : fallback;
+  };
+  const hostCores = capNum(caps.hostCores, 1, 1);
+  const engineNcpu = capNum(caps.engineNcpu, hostCores, 1);
+  const hostMemGb = capNum(caps.hostMemGb, 1, 1);
+  const engineMemGb = capNum(caps.engineMemGb, hostMemGb, 0.5);
   const sidecar = Math.max(0, Number(req.sidecarMemReserveGb) || 0);
   const cpuReserve = hostCpuReserve(hostCores);
   const ramReserve = Math.max(4, Math.ceil(hostMemGb * 0.25));
@@ -737,6 +755,7 @@ export function planGpu(hw, req = {}) {
   if (hw.platform === "darwin") {
     const url = req.hostSidecarUrl || hw.sidecarUrl;
     if (wantSidecar && url) return { backend: "metal-sidecar", args: [], env: { WINKIT_GPU_SIDECAR_URL: url } };
+    if (mode !== "auto" && req.gpuStrict) return { backend: "error", args: [], env: {}, fallbackReason: "requested GPU " + mode + " is not available" };
     return { backend: "cpu", args: [], env: { LIBGL_ALWAYS_SOFTWARE: "1" }, fallbackReason: mode === "auto" ? undefined : "no Metal sidecar reachable" };
   }
   if (hw.wsl) {
@@ -852,7 +871,7 @@ class SerialQueue {
   }
   run(fn) {
     const next = this.tail.then(fn, fn);
-    this.tail = next.catch(() => {});
+    this.tail = next.catch((e) => { logCatch("b2:run", e); });
     return next;
   }
 }
@@ -942,7 +961,7 @@ export class ShadowCheckpointEngine {
     this.lastLargeScan = large;
     const body = [...large].sort().map((p) => "/" + p.replace(/([\\#!\[\] ])/g, "\\$1")).join("\n") + (large.size ? "\n" : "");
     let prev = "";
-    try { prev = fs.readFileSync(this.largeExcludes, "utf8"); } catch {}
+    try { prev = fs.readFileSync(this.largeExcludes, "utf8"); } catch (e) { logCatch("b2:refreshLargeExcludes", e); }
     if (prev !== body) fs.writeFileSync(this.largeExcludes, body);
     if (large.size) await this.git(["rm", "--cached", "-q", "--ignore-unmatch", "--", ...large], { allowFail: true });
   }
@@ -1085,7 +1104,7 @@ export class ShadowCheckpointEngine {
           fs.unlinkSync(abs);
           filesDeleted++;
           this.pruneEmptyDirs(path.dirname(abs));
-        } catch {}
+        } catch (e) { logCatch("b2:currentFiles", e); }
       }
       const changed = await this.numstat(head, target);
       for (const f of changed.keys()) if (targetFiles.has(f)) filesRestored++;
@@ -1354,7 +1373,7 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
     if (!upstream.body) return res.end();
     try {
       for await (const c of upstream.body) res.write(c);
-    } catch {}
+    } catch (e) { logCatch("b2:site1376", e); }
     res.end();
   };
 }
@@ -1379,7 +1398,7 @@ function computerMcp() {
   const mapKey = (combo) => String(combo).split("+").map((k) => KEYS[k.trim().toLowerCase()] || k.trim()).join("+");
   function shot() {
     const f = "/tmp/winkit-shot.png";
-    try { fs.rmSync(f); } catch (e) {}
+    try { fs.rmSync(f); } catch (e) { logCatch("b1:shot", e); }
     execFileSync("scrot", ["-o", f], { env });
     return fs.readFileSync(f).toString("base64");
   }
@@ -1454,7 +1473,7 @@ function computerMcp() {
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line) { try { handle(JSON.parse(line)); } catch (e) {} }
+      if (line) { try { handle(JSON.parse(line)); } catch (e) { logCatch("b2:a", e); } }
     }
   });
 }
@@ -1560,7 +1579,7 @@ function secretBridge() {
   // reading it per request survives daemon restarts (the container env would be stale).
   const readPort = () => {
     let p = 0;
-    try { p = Number(fs.readFileSync("/run/winkit/secret-proxy.port", "utf8").trim()); } catch (e) {}
+    try { p = Number(fs.readFileSync("/run/winkit/secret-proxy.port", "utf8").trim()); } catch (e) { logCatch("b1:readPort", e); }
     if (!(p > 0 && p < 65536)) p = Number(process.env.WINKIT_SECRET_PROXY_PORT || 0);
     return p > 0 && p < 65536 ? p : 0;
   };
@@ -1605,7 +1624,7 @@ function buildContext(dir = CTX) {
   };
   const h = crypto.createHash("sha256");
   fs.mkdirSync(dir, { recursive: true });
-  for (const [n, c] of Object.entries(files)) { fs.writeFileSync(path.join(dir, n), c); h.update(n + c); }
+  for (const [n, c] of Object.entries(files)) { atomicWrite(path.join(dir, n), c); h.update(n + c); }
   return "winkit-vm:" + h.digest("hex").slice(0, 10);
 }
 
@@ -1733,7 +1752,7 @@ async function detectCapabilities(force = false) {
     gpuHw.nvidia = gpuHw.nvidia || runtimes.includes("nvidia");
   }
   let procVersion = "";
-  try { procVersion = fs.readFileSync("/proc/version", "utf8"); } catch {}
+  try { procVersion = fs.readFileSync("/proc/version", "utf8"); } catch (e) { logCatch("b2:detectCapabilities", e); }
   gpuHw.wsl = detectWsl(process.platform, procVersion) || /microsoft/i.test(String((safeJson(info.out) || {}).KernelVersion || ""));
   if (process.platform === "linux") {
     if (!gpuHw.nvidia) gpuHw.nvidia = fs.existsSync("/dev/nvidia0") || fs.existsSync("/dev/nvidiactl") || (await run("nvidia-smi", ["-L"], { timeout: 5000 })).ok;
@@ -1741,7 +1760,7 @@ async function detectCapabilities(force = false) {
     gpuHw.kfd = fs.existsSync("/dev/kfd");
     const gids = new Set();
     for (const dev of ["/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"]) {
-      try { gids.add(fs.statSync(dev).gid); } catch {}
+      try { gids.add(fs.statSync(dev).gid); } catch (e) { logCatch("b2:detectCapabilities", e); }
     }
     gpuHw.renderGids = [...gids];
     gpuHw.dxg = fs.existsSync("/dev/dxg");
@@ -1759,7 +1778,7 @@ async function probeSidecar(preferred) {
       if (!LOOPBACK_NAMES.includes(u.hostname)) continue;
       const r = await fetch(u.origin + u.pathname.replace(/\/$/, "") + "/models", { signal: AbortSignal.timeout(1200) });
       if (r.ok) return base;
-    } catch {}
+    } catch (e) { logCatch("b2:probeSidecar", e); }
   }
   return "";
 }
@@ -1858,7 +1877,7 @@ async function tickWorkspace(w) {
         w.stats.memLimit = bytes(ml);
         w.stats.netRx = bytes(rx);
         w.stats.netTx = bytes(tx);
-      } catch {}
+      } catch (e) { logCatch("b2:tickWorkspace", e); }
     }
     if (Date.now() - w.lastDisk > 15000) {
       w.lastDisk = Date.now();
@@ -1869,7 +1888,7 @@ async function tickWorkspace(w) {
       const now = Date.now();
       if (!w.quotaCheckedAt || now - w.quotaCheckedAt > 30_000) {
         w.quotaCheckedAt = now;
-        enforceWorkspaceQuota(w).catch(() => {});
+        enforceWorkspaceQuota(w).catch((e) => { logCatch("b2:tickWorkspace", e); });
       }
     }
   } else if (w.vm === "running" || w.vm === "paused") {
@@ -1892,7 +1911,7 @@ async function tick() {
       state.image = false;
       for (const w of workspaces.values()) if (w.vm === "running" || w.vm === "paused") w.vm = "off";
     }
-  } catch {}
+  } catch (e) { logCatch("b2:tick", e); }
   setTimeout(tick, 1500);
 }
 
@@ -1919,7 +1938,7 @@ async function sweepIdle() {
           if (r.ok) { w.vm = "off"; releaseHostedSlot(w.id); emitWorkspace(w, { type: "winkit", event: "vm-idle", action: "stop" }); }
         }
       });
-    } catch {}
+    } catch (e) { logCatch("b2:sweepIdle", e); }
   }
 }
 
@@ -1980,13 +1999,13 @@ async function thermalPoll() {
       const r = await run("docker", ["update", "--cpus", String(change.cpus), w.name]);
       if (r.ok) emitWorkspace(w, { type: "winkit", event: "thermal", direction: change.direction, cpus: change.cpus });
     }
-  } catch {}
+  } catch (e) { logCatch("b2:thermalPoll", e); }
   setTimeout(thermalPoll, 10_000);
 }
 
 function emitWorkspace(w, ev) {
   for (const fn of w.listeners) {
-    try { fn(ev); } catch {}
+    try { fn(ev); } catch (e) { logCatch("b1:emitWorkspace", e); }
   }
 }
 
@@ -2005,8 +2024,8 @@ const secretHandlerFor = (w) =>
   });
 
 function allowContainerAccess(file, mode) {
-  try { fs.chownSync(file, 1000, 1000); } catch {}
-  try { fs.chmodSync(file, mode); } catch {}
+  try { fs.chownSync(file, 1000, 1000); } catch (e) { logCatch("b1:allowContainerAccess", e); }
+  try { fs.chmodSync(file, mode); } catch (e) { logCatch("b1:allowContainerAccess", e); }
 }
 
 async function startSecretProxy(w) {
@@ -2017,7 +2036,7 @@ async function startSecretProxy(w) {
   server.on("clientError", (_e, socket) => socket.destroy());
   const useSocket = process.platform === "linux" && !detectWsl(process.platform, (() => { try { return fs.readFileSync("/proc/version", "utf8"); } catch { return ""; } })());
   if (useSocket) {
-    try { fs.unlinkSync(w.socket); } catch {}
+    try { fs.unlinkSync(w.socket); } catch (e) { logCatch("b1:startSecretProxy", e); }
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(w.socket, resolve);
@@ -2054,18 +2073,18 @@ export function writeReadOnlyFileAtomic(file, data, mode = 0o400) {
   const tmp = path.join(dir, "." + path.basename(file) + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp");
   try {
     fs.writeFileSync(tmp, data, { mode: 0o600 });
-    try { fs.chmodSync(tmp, mode); } catch {}
+    try { fs.chmodSync(tmp, mode); } catch (e) { logCatch("b1:writeReadOnlyFileAtomic", e); }
     allowContainerAccess(tmp, mode);
     try {
       fs.renameSync(tmp, file);
     } catch (e) {
       // Windows cannot rename over some locked/read-only targets: drop the old file and retry.
-      try { fs.rmSync(file, { force: true }); } catch {}
+      try { fs.rmSync(file, { force: true }); } catch (e) { logCatch("b1:writeReadOnlyFileAtomic", e); }
       fs.renameSync(tmp, file);
     }
     allowContainerAccess(file, mode);
   } finally {
-    try { fs.rmSync(tmp, { force: true }); } catch {}
+    try { fs.rmSync(tmp, { force: true }); } catch (e) { logCatch("b1:writeReadOnlyFileAtomic", e); }
   }
   return file;
 }
@@ -2075,7 +2094,7 @@ function writeSecretProxyPort(w) {
   try {
     ensurePrivateDir(w.runDir);
     writeReadOnlyFileAtomic(file, String(w.proxyPort) + "\n", 0o400);
-  } catch {}
+  } catch (e) { logCatch("b1:writeSecretProxyPort", e); }
 }
 
 function writeRuntimeFiles(w, { vnc = true } = {}) {
@@ -2288,7 +2307,7 @@ function spawnLogged(cmd, args, onLog, { timeoutMs = 10 * 60_000 } = {}) {
     };
     child.stdout.on("data", feed);
     child.stderr.on("data", (d) => { errTail = (errTail + d.toString()).slice(-2000); feed(d); });
-    const timer = setTimeout(() => { try { child.kill("SIGTERM"); } catch {} }, timeoutMs);
+    const timer = setTimeout(() => { try { child.kill("SIGTERM"); } catch (e) { logCatch("b1:feed", e); } }, timeoutMs);
     timer.unref?.();
     child.on("error", (e) => { clearTimeout(timer); resolve({ ok: false, code: -1, err: String(e && e.message ? e.message : e) }); });
     child.on("close", (code) => {
@@ -2398,7 +2417,7 @@ export function ensureDockerRunning({ cpus, memGb, onLog = () => {}, timeoutMs =
     return dockerStartInFlight.promise;
   }
   const listeners = new Set([onLog]);
-  const emit = (line) => { runtimeLog(line); for (const l of listeners) { try { l(line); } catch {} } };
+  const emit = (line) => { runtimeLog(line); for (const l of listeners) { try { l(line); } catch (e) { logCatch("b1:ensureDockerRunning", e); } } };
   const promise = (async () => {
     if (await dockerReachable()) {
       dockerRuntime.status = "running";
@@ -2498,7 +2517,7 @@ async function waitScreen(w) {
       try {
         const r = await fetch("http://127.0.0.1:" + ins.hostPort + "/vnc.html", { signal: AbortSignal.timeout(2000) });
         if (r.ok) return true;
-      } catch {}
+      } catch (e) { logCatch("b2:waitScreen", e); }
     }
     if (ins.exists && !ins.running && i > 4) return false;
     await sleep(500);
@@ -2507,7 +2526,7 @@ async function waitScreen(w) {
 }
 
 function writeSeccomp() {
-  fs.writeFileSync(SECCOMP_FILE, JSON.stringify(seccompProfile(), null, 2), { mode: 0o600 });
+  atomicWrite(SECCOMP_FILE, JSON.stringify(seccompProfile(), null, 2));
   return SECCOMP_FILE;
 }
 
@@ -2532,7 +2551,7 @@ export function directorySizeBytes(dir, { maxEntries = 200_000 } = {}) {
         if (e.isSymbolicLink()) continue;
         if (e.isDirectory()) stack.push(full);
         else if (e.isFile()) total += fs.lstatSync(full).size;
-      } catch {}
+      } catch (e) { logCatch("b2:directorySizeBytes", e); }
     }
   }
   return total;
@@ -2557,7 +2576,7 @@ async function enforceWorkspaceQuota(w) {
   const q = checkWorkspaceQuota(w);
   w.diskQuota = q;
   if (!q.exceeded) return;
-  const ins = await inspectContainer(w.name).catch(() => null);
+  const ins = await inspectContainer(w.name).catch((e) => { logCatch("b2:enforceWorkspaceQuota", e); return null; });
   if (!ins || !ins.running) return;
   const r = await run("docker", ["pause", w.name], { timeout: 15000 });
   if (r.ok) {
@@ -2684,7 +2703,7 @@ async function reconcileVm(w, body, send) {
   if (plan.action === "create") {
     // Warm standby pool (hosted mode): adopt a pre-booted desktop when spec and
     // workspace freshness allow; any miss falls through to the cold-create path below.
-    const claimed = await claimPoolContainer(w, { hash }).catch(() => null);
+    const claimed = await claimPoolContainer(w, { hash }).catch((e) => { logCatch("b2:reconcileVm", e); return null; });
     if (claimed) {
       send({ type: "log", line: "Claimed warm standby VM (pool slot " + claimed.slot + ") in " + claimed.latencyMs + "ms" });
       existing = await inspectContainer(w.name);
@@ -2773,7 +2792,7 @@ function writeGpuFallback(w, record) {
       return;
     }
     atomicWrite(gpuFallbackFile(w), JSON.stringify(record));
-  } catch {}
+  } catch (e) { logCatch("b2:writeGpuFallback", e); }
 }
 
 /**
@@ -3223,8 +3242,8 @@ function newPoolSlot(n) {
 async function recyclePoolSlot(slot, reason) {
   slot.state = "recycling";
   poolLog("recycling slot " + slot.slot + " (" + reason + ")");
-  await run("docker", ["rm", "-f", slot.name]).catch(() => {});
-  try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch {}
+  await run("docker", ["rm", "-f", slot.name]).catch((e) => { logCatch("b1:recyclePoolSlot", e); });
+  try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch (e) { logCatch("b1:recyclePoolSlot", e); }
   poolSlots.delete(slot.slot);
 }
 
@@ -3235,14 +3254,14 @@ async function createPoolSlot(n, cfg) {
   poolSlots.set(n, slot);
   try {
     // Pristine slot every boot: a recycled slot's home/work state must never leak to a tenant.
-    try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch (e) { logCatch("b1:createPoolSlot", e); }
     prepareSlotDirs(slot);
     writeSeccomp();
     const { gpu, applied, hash } = poolDesired(cfg);
     slot.applied = applied;
     slot.immutableHash = hash;
     slot.createdAt = Date.now();
-    await run("docker", ["rm", "-f", slot.name]).catch(() => {});
+    await run("docker", ["rm", "-f", slot.name]).catch((e) => { logCatch("b2:createPoolSlot", e); });
     const r = await run("docker", poolCreateArgs(slot, applied, gpu, hash, slot.createdAt), { timeout: 120000 });
     if (!r.ok) throw new Error(r.err || "docker run failed");
     const up = await waitScreen(slot);
@@ -3279,7 +3298,7 @@ async function adoptPoolContainers(cfg) {
     const ins = await inspectContainer(name);
     if (!ins.exists || !fs.existsSync(slot.work) || !fs.existsSync(slot.runDir)) {
       poolLog("removing orphaned pool container " + name);
-      await run("docker", ["rm", "-f", name]).catch(() => {});
+      await run("docker", ["rm", "-f", name]).catch((e) => { logCatch("b2:adoptPoolContainers", e); });
       continue;
     }
     slot.immutableHash = ins.immutableHash;
@@ -3293,7 +3312,7 @@ async function adoptPoolContainers(cfg) {
       await recyclePoolSlot(slot, ins.immutableHash !== hash ? "spec changed while daemon was down" : "not running at adoption");
       continue;
     }
-    if (ins.paused) await run("docker", ["unpause", name]).catch(() => {});
+    if (ins.paused) await run("docker", ["unpause", name]).catch((e) => { logCatch("b2:adoptPoolContainers", e); });
     slot.state = "claimable";
     poolSlots.set(n, slot);
     poolLog("adopted slot " + n + " from previous daemon instance");
@@ -3314,7 +3333,7 @@ async function poolReconcile() {
         for (const name of r.out.split("\n").map((s) => s.trim()).filter(Boolean)) {
           if (/^winkit-pool-\d+$/.test(name)) {
             poolLog("pool disabled; removing " + name);
-            await run("docker", ["rm", "-f", name]).catch(() => {});
+            await run("docker", ["rm", "-f", name]).catch((e) => { logCatch("b2:poolReconcile", e); });
           }
         }
       }
@@ -3342,7 +3361,7 @@ async function poolReconcile() {
       const ins = await inspectContainer(slot.name);
       const verdict = poolSlotHealth(slot, ins, { ttlMs: cfg.ttlMs, desiredHash: hash });
       if (verdict === "paused") {
-        await run("docker", ["unpause", slot.name]).catch(() => {});
+        await run("docker", ["unpause", slot.name]).catch((e) => { logCatch("b2:site3364", e); });
         continue;
       }
       if (verdict !== "ok") {
@@ -3379,7 +3398,7 @@ async function poolReconcile() {
   }
 }
 
-const poolReconcileSoon = () => setTimeout(() => poolReconcile().catch(() => {}), 100).unref();
+const poolReconcileSoon = () => setTimeout(() => poolReconcile().catch((e) => { logCatch("b2:site3401", e); }), 100).unref();
 
 /**
  * Claims a warm pool container for a fresh workspace. Returns { slot, latencyMs } or null
@@ -3418,7 +3437,7 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
       fs.renameSync(slotDir, target);
       moved.push(["dir", target, slotDir]);
     }
-    try { fs.rmdirSync(slot.root); } catch {}
+    try { fs.rmdirSync(slot.root); } catch (e) { logCatch("b2:claimPoolContainer", e); }
     // Xtigervnc already loaded the slot password; adopt it so the viewer matches.
     w.vncPassword = loadOrCreateVncPassword(w.runDir);
     w.vncHostPort = slot.hostPort || w.vncHostPort;
@@ -3439,14 +3458,14 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
       try {
         if (kind === "rename") await runner("docker", ["rename", from, to]);
         else { ensurePrivateDir(path.dirname(to)); fs.renameSync(from, to); }
-      } catch {}
+      } catch (e) { logCatch("b2:site3461", e); }
     }
     try {
       ensurePrivateDir(w.work);
       ensurePrivateDir(path.join(w.work, "uploads"));
       ensurePrivateDir(w.homeDir);
       ensurePrivateDir(w.runDir);
-    } catch {}
+    } catch (e) { logCatch("b2:site3468", e); }
     slot.state = "claimable";
     poolStats.misses++;
     return null;
@@ -3455,8 +3474,8 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
 
 /** Boot hook: adopt/refill shortly after start; keep reconciling while the pool is enabled. */
 function poolBoot() {
-  setTimeout(() => poolReconcile().catch(() => {}), 1500).unref();
-  if (poolConfig().size > 0) setInterval(() => poolReconcile().catch(() => {}), 30_000).unref();
+  setTimeout(() => poolReconcile().catch((e) => { logCatch("b2:poolBoot", e); }), 1500).unref();
+  if (poolConfig().size > 0) setInterval(() => poolReconcile().catch((e) => { logCatch("b2:poolBoot", e); }), 30_000).unref();
 }
 
 /* ───────────────────────── agent runs ───────────────────────── */
@@ -3520,7 +3539,7 @@ export function readEnvFile(file) {
       const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/i);
       if (m) out[m[1]] = m[2];
     }
-  } catch {}
+  } catch (e) { logCatch("b2:readEnvFile", e); }
   return out;
 }
 
@@ -3551,7 +3570,7 @@ async function checkpointEvent(w, turnId, pre, post) {
   let sum = { filesChanged: 0, insertions: 0, deletions: 0 };
   try {
     if (pre && post) sum = await w.checkpoints.summary(pre, post);
-  } catch {}
+  } catch (e) { logCatch("b1:checkpointEvent", e); }
   return { type: "winkit", event: "checkpoint", turnId, preSha: pre, postSha: post, ...sum };
 }
 
@@ -3708,7 +3727,7 @@ function workspaceSkills(w) {
       const text = fs.readFileSync(path.join(dir, n, "SKILL.md"), "utf8");
       const desc = (text.match(/^description:\s*(.+)$/m) || [])[1] || "";
       out.push({ id: "skill:workspace:" + n, kind: "skill", name: n, description: desc.trim(), skill: text.replace(/^---[\s\S]*?---\s*/, ""), tags: ["workspace"] });
-    } catch {}
+    } catch (e) { logCatch("b2:desc", e); }
   }
   return out;
 }
@@ -3765,7 +3784,7 @@ export function resetLibraryTask(w) {
     removed.push(a.id);
     if (a.kind === "skill") {
       const s = String(a.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "item";
-      try { fs.rmSync(path.join(w.work, ".claude", "skills", "winkit-" + s), { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(path.join(w.work, ".claude", "skills", "winkit-" + s), { recursive: true, force: true }); } catch (e) { logCatch("b2:resetLibraryTask", e); }
     }
   }
   atomicWrite(path.join(libraryDir(w), "ephemeral.json"), JSON.stringify({ taskId: null, activated: [] }, null, 2));
@@ -3898,7 +3917,7 @@ export function collectWorkspaceContexts(w, { attachments = [], repos = [] } = {
   try {
     // index.json and state.json are the context plane's own metadata, never contexts.
     userFiles = fs.readdirSync(userDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name !== CONTEXT_INDEX_FILE && e.name !== path.basename(CONTEXT_STATE_PATH) && TEXT_FILE_RE.test(e.name)).map((e) => e.name).sort();
-  } catch {}
+  } catch (e) { logCatch("b2:exists", e); }
   for (const f of userFiles) add({ id: "context:" + contextSlug(f), name: f, kind: "context", description: "Workspace context file (.winkit/contexts/" + f + ")", source: CONTEXTS_DIR.split(path.sep).join("/") + "/" + f });
 
   for (const name of attachments) {
@@ -3913,7 +3932,7 @@ export function collectWorkspaceContexts(w, { attachments = [], repos = [] } = {
 
   if (repos.length) {
     let dirs = [];
-    try { dirs = fs.readdirSync(work, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "uploads" && !SKIP_DIRS.has(e.name)); } catch {}
+    try { dirs = fs.readdirSync(work, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "uploads" && !SKIP_DIRS.has(e.name)); } catch (e) { logCatch("b2:exists", e); }
     for (const d of dirs) {
       if (!fs.existsSync(path.join(work, d.name, ".git"))) continue;
       const files = [];
@@ -4062,7 +4081,7 @@ function writeVaultData(data, home) {
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
   fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch {}
+  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b1:writeVaultData", e); }
 }
 
 const connectorVaultOwner = (workspaceId) => "connectors:" + workspaceId;
@@ -4078,7 +4097,7 @@ function writeConnectorStore(store) {
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch {}
+  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b1:writeConnectorStore", e); }
 }
 function workspaceConnectors(store, id) {
   const w = store.workspaces[id];
@@ -4156,7 +4175,7 @@ export function listConnectors(workspaceId) {
   const { items, custom } = workspaceConnectors(store, workspaceId);
   const owner = connectorVaultOwner(workspaceId);
   let vault = { secrets: {} };
-  try { vault = readVault(); } catch {}
+  try { vault = readVault(); } catch (e) { logCatch("b2:listConnectors", e); }
   const itemOut = {};
   for (const [id, it] of Object.entries(items)) {
     const secrets = {};
@@ -4391,7 +4410,7 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   } catch {
     return { service, status: "unchecked", detail: "could not reach " + SERVICE_CONNECTORS[service].label, checkedAt };
   }
-  const j = await res.json().catch(() => null);
+  const j = await res.json().catch((e) => { logCatch("b1:verifyServiceConnector", e); return null; });
   if (res.status === 401 || res.status === 403 || (spec.invalid && spec.invalid(j))) {
     return { service, status: "invalid", detail: "Invalid token", checkedAt };
   }
@@ -4668,7 +4687,7 @@ async function startRun(w, req, res, body, opts = {}) {
     w.secrets = secrets;
     if (plan) w.runtimePlan = plan;
     if (secrets.translator && secrets.translator.routing) {
-      try { writeModelsSnapshot(w, secrets.translator.routing); } catch {}
+      try { writeModelsSnapshot(w, secrets.translator.routing); } catch (e) { logCatch("b1:writeModelsSnapshot", e); }
     }
     if (model) {
       env.ANTHROPIC_MODEL = model;
@@ -4910,13 +4929,13 @@ async function startRun(w, req, res, body, opts = {}) {
     send({ type: "winkit", event: "stderr", text: String(e && e.message ? e.message : e) });
   } finally {
     if (envFile) {
-      try { fs.rmSync(envFile, { force: true }); } catch {}
+      try { fs.rmSync(envFile, { force: true }); } catch (e) { logCatch("b2:site4932", e); }
     }
     // Task over: ephemeral library activations (skills etc.) reset; pinned defaults stay.
     try {
       const removed = resetLibraryTask(w);
       if (removed.length) send({ type: "winkit", event: "library:reset", removed });
-    } catch {}
+    } catch (e) { logCatch("b2:site4938", e); }
     // Always capture the post-turn checkpoint, even after aborts or failures.
     let post = null;
     try {
@@ -4930,7 +4949,7 @@ async function startRun(w, req, res, body, opts = {}) {
     try {
       const routingHealth = w.secrets && w.secrets.translator && w.secrets.translator.routing && w.secrets.translator.routing.health;
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
-    } catch {}
+    } catch (e) { logCatch("b2:site4952", e); }
     journal.finish(stopped ? "stopped" : exitCode === 0 ? "completed" : "error", { exitCode, sessionId: journal.meta.sessionId });
     releaseFinishedJournals();
     resetRunScopedState(w);
@@ -4939,7 +4958,7 @@ async function startRun(w, req, res, body, opts = {}) {
     state.running = [...workspaces.values()].some((x) => x.run);
     touch(w);
     // Start the next queued run (scheduler/queue) once this one has fully released the slot.
-    setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
+    setImmediate(() => { void pumpWorkspaceQueue(w).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); }); });
     if (attached && !res.writableEnded) res.end();
     // Auto-verify edits (opt-in per workspace): async + bounded, never blocks completion.
     void maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, repair: !!opts.verifyRepair });
@@ -4982,23 +5001,53 @@ function stopRun(w) {
   if (!w.run) return;
   w.run.stopRequested = true;
   if (!w.run.proc) return;
-  try { w.run.proc.kill("SIGTERM"); } catch {}
+  try { w.run.proc.kill("SIGTERM"); } catch (e) { logCatch("b1:stopRun", e); }
   run("docker", ["exec", w.name, "pkill", "-u", "winkit", "-f", "claude"]);
+}
+
+/** True when this run's workspace is held by a human: a live HITL lock (hitlStatus
+ * recovers stale locks via recoverStaleHitlLock) or a pending approval. Approvals
+ * and locks are per-workspace and a workspace runs one run at a time (startRun
+ * guard), so workspace-level held implies held for the live run. */
+function runHitlHeld(w, runId, startedAtMs = null) {
+  try {
+    const hs = hitlStatus(w);
+    if (hs.locked && (!hs.lock?.runId || hs.lock.runId === runId)) return true;
+    // Approvals are per-workspace hook files; ignore ones predating this run.
+    return (hs.approvals || []).some((a) => a.status === "pending" && (!startedAtMs || !Number.isFinite(Date.parse(a.createdAt || "")) || Date.parse(a.createdAt) >= startedAtMs));
+  } catch {
+    return false;
+  }
 }
 
 function runStatus(runId) {
   for (const w of workspaces.values()) {
     if (w.run && w.run.runId === runId) {
       const j = journals.get(runId);
-      return { runId, status: "running", workspaceId: w.id, startedAt: new Date(w.run.startedAt).toISOString(), lastSeq: j ? j.seq : 0, detached: !!w.run.detached };
+      return {
+        runId, status: "running", state: "running", workspaceId: w.id,
+        startedAt: new Date(w.run.startedAt).toISOString(), lastSeq: j ? j.seq : 0,
+        lastEventSeq: j ? j.seq : 0,
+        lastEventAt: j && j.lastEventAtMs ? new Date(j.lastEventAtMs).toISOString() : null,
+        procAlive: j && j.meta && j.meta.pid ? pidAlive(j.meta.pid) : null,
+        hitlHeld: runHitlHeld(w, runId, w.run.startedAt),
+        detached: !!w.run.detached,
+      };
     }
   }
   const meta = loadRunMeta(runId);
   if (!meta) return null;
-  if (meta.status === "running") return { ...meta, status: "error", note: "daemon restarted while run was active" };
-  return meta;
+  const tail = journalTailInfo(runId);
+  const base = meta.status === "running" ? { ...meta, status: "error", note: "daemon restarted while run was active" } : meta;
+  const owner = meta.workspaceId ? workspaces.get(meta.workspaceId) : null;
+  return {
+    ...base, state: base.status,
+    lastEventSeq: tail.seq !== null ? tail.seq : (meta.lastSeq || 0),
+    lastEventAt: tail.t !== null ? new Date(tail.t).toISOString() : (base.endedAt || null),
+    procAlive: meta.pid ? pidAlive(meta.pid) : null,
+    hitlHeld: owner ? runHitlHeld(owner, runId, Date.parse(meta.startedAt || "") || null) : false,
+  };
 }
-
 function listRuns(limit = 50, namespace = null) {
   let files = [];
   try { files = fs.readdirSync(RUNS_DIR); } catch { return []; }
@@ -5973,7 +6022,7 @@ export class GradientTracker {
       try {
         const raw = this.deps.readFile(GRADIENT_FILES.rfcs);
         if (raw) this.rfcs = normalizeRfcs(JSON.parse(raw), parsed.metrics.map((m) => m.name)).rfcs;
-      } catch {}
+      } catch (e) { logCatch("b2:load", e); }
     }
     const graveyard = this.deps.readFile(GRADIENT_FILES.graveyard) || "";
     this.graveyardCount = countGraveyardEntries(graveyard);
@@ -5982,7 +6031,7 @@ export class GradientTracker {
       try {
         const raw = this.deps.readFile(GRADIENT_FILES.latent);
         if (raw) this.latent = normalizeLatentPrePass(JSON.parse(raw));
-      } catch {}
+      } catch (e) { logCatch("b2:load", e); }
     }
     return this.scoreboard;
   }
@@ -5996,7 +6045,7 @@ export class GradientTracker {
       const entry = { at: new Date(this.deps.now()).toISOString(), kind, ...detail };
       this.deps.appendFile(GRADIENT_FILES.tasteEvents, JSON.stringify(entry) + "\n");
       this.tasteEventCount++;
-    } catch {}
+    } catch (e) { logCatch("b2:recordTasteEvent", e); }
   }
 
   readTasteEvents() {
@@ -6012,7 +6061,7 @@ export class GradientTracker {
     this.tasteEventCount = events.length;
     this.tasteRules = distillTasteRules(events);
     const md = renderTasteMd(this.tasteRules);
-    try { this.deps.writeFile(GRADIENT_FILES.taste, md); } catch {}
+    try { this.deps.writeFile(GRADIENT_FILES.taste, md); } catch (e) { logCatch("b2:distillTaste", e); }
     if (this.tasteRules.length) this.deps.journal({ event: "taste-distilled", rules: this.tasteRules.length, events: events.length });
     return this.tasteRules;
   }
@@ -6028,7 +6077,7 @@ export class GradientTracker {
       if (!this.deps.readFile(GRADIENT_FILES.decisions)) {
         this.deps.writeFile(GRADIENT_FILES.decisions, renderDecisionsSeed({ objective, rubric }));
       }
-    } catch {}
+    } catch (e) { logCatch("b2:ensureDecisions", e); }
   }
 
   appendGraveyard(entry) {
@@ -6038,7 +6087,7 @@ export class GradientTracker {
       this.deps.writeFile(GRADIENT_FILES.graveyard, next);
       this.graveyardCount = countGraveyardEntries(next);
       this.latestGraveyard = latestGraveyardEntry(next);
-    } catch {}
+    } catch (e) { logCatch("b2:appendGraveyard", e); }
   }
 
   /**
@@ -6063,7 +6112,7 @@ export class GradientTracker {
     this.compositePct = delta.compositePct;
     const entry = { cycle, phase, at: new Date(this.deps.now()).toISOString(), values, compositePct: delta.compositePct };
     this.historyTail = [...this.historyTail, entry].slice(-12);
-    try { this.deps.appendFile(GRADIENT_FILES.history, JSON.stringify(entry) + "\n"); } catch {}
+    try { this.deps.appendFile(GRADIENT_FILES.history, JSON.stringify(entry) + "\n"); } catch (e) { logCatch("b2:measure", e); }
     this.deps.journal({ event: "scoreboard", phase, values, compositePct: delta.compositePct });
     return values;
   }
@@ -6114,7 +6163,7 @@ export class GradientTracker {
     try {
       const fileRaw = this.deps.readFile(GRADIENT_FILES.auction);
       if (fileRaw) raw = JSON.parse(fileRaw);
-    } catch {}
+    } catch (e) { logCatch("b2:result", e); }
     if (!raw) raw = extractJsonObject(result.text);
     const metricNames = this.scoreboard.metrics.map((m) => m.name);
     let rfcs = [];
@@ -6144,7 +6193,7 @@ export class GradientTracker {
         preMortem: auction.preMortem,
         disqualified: auction.disqualified,
       };
-      try { this.deps.writeFile(GRADIENT_FILES.auction, JSON.stringify(this.auction, null, 2) + "\n"); } catch {}
+      try { this.deps.writeFile(GRADIENT_FILES.auction, JSON.stringify(this.auction, null, 2) + "\n"); } catch (e) { logCatch("b2:result", e); }
       this.deps.journal({
         event: "auction",
         candidates: auction.candidates.length,
@@ -6158,7 +6207,7 @@ export class GradientTracker {
       try {
         const fileRaw = this.deps.readFile(GRADIENT_FILES.rfcs);
         if (fileRaw && !raw) raw = JSON.parse(fileRaw);
-      } catch {}
+      } catch (e) { logCatch("b2:site6210", e); }
       const normalized = normalizeRfcs(raw, metricNames);
       rfcs = normalized.rfcs;
       rejected = normalized.rejected;
@@ -6168,7 +6217,7 @@ export class GradientTracker {
     }
     if (rfcs.length) {
       this.rfcs = rfcs;
-      try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs }, null, 2) + "\n"); } catch {}
+      try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs }, null, 2) + "\n"); } catch (e) { logCatch("b2:site6220", e); }
     }
     this.deps.journal({ event: "architect", rfcs: rfcs.length, rejected: rejected.length, top: rfcs[0] ? rfcs[0].hypothesis.slice(0, 200) : null });
     return { rfcs, rejected, auction: this.auction, result };
@@ -6207,7 +6256,7 @@ export class GradientTracker {
     try {
       const fileRaw = this.deps.readFile(GRADIENT_FILES.focus);
       if (fileRaw) raw = JSON.parse(fileRaw);
-    } catch {}
+    } catch (e) { logCatch("b2:result", e); }
     if (!raw) raw = extractJsonObject(result.text);
     const verdict = normalizeFocusVerdict(raw);
     this.focus = {
@@ -6240,13 +6289,13 @@ export class GradientTracker {
     });
     if (killed) this.consumeRfc();
     this.rfcs = [];
-    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: [] }, null, 2) + "\n"); } catch {}
+    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: [] }, null, 2) + "\n"); } catch (e) { logCatch("b2:executePivot", e); }
     this.forceArchitect = true;
     this.cyclesSinceImprovement = 0;
     const target = rollbackTo || this.bestCheckpoint;
     let rolledBack = false;
     if (target && typeof this.deps.rollback === "function") {
-      try { await this.deps.rollback(target); rolledBack = true; } catch {}
+      try { await this.deps.rollback(target); rolledBack = true; } catch (e) { logCatch("b2:executePivot", e); }
     }
     this.deps.journal({ event: "pivot", reason: String(reason || "").slice(0, 300), pivotTarget, rolledBack });
     return "## Focus Supervisor PIVOT\nThe previous line was killed as a rabbit hole: " + (reason || "") +
@@ -6257,7 +6306,7 @@ export class GradientTracker {
   /** Removes the current RFC (kept improvement or exhausted bets) and persists the queue. */
   consumeRfc() {
     const done = this.rfcs.shift() || null;
-    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: this.rfcs }, null, 2) + "\n"); } catch {}
+    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: this.rfcs }, null, 2) + "\n"); } catch (e) { logCatch("b2:consumeRfc", e); }
     return done;
   }
 
@@ -6290,7 +6339,7 @@ export class GradientTracker {
         postSha = await this.deps.checkpoint("gradient post-cycle " + cycle);
         const files = await this.deps.diffFiles(preCheckpoint, postSha);
         assertionLoss = assertionLossInDiff(files);
-      } catch {}
+      } catch (e) { logCatch("b2:gateCycle", e); }
     }
     const verdict = goldenRuleDecision(this.scoreboard, beforeValues || {}, afterValues || {}, { assertionLoss });
     verdict.assertionLoss = assertionLoss;
@@ -6343,7 +6392,7 @@ export class GradientTracker {
     for (let i = 0; i < betCount; i++) {
       const variant = BET_VARIANTS[i];
       if (i > 0) {
-        try { await this.deps.rollback(preBet); } catch {}
+        try { await this.deps.rollback(preBet); } catch (e) { logCatch("b1:runBets", e); }
       }
       let result = {};
       let errorText = "";
@@ -6360,7 +6409,7 @@ export class GradientTracker {
       try {
         betSha = await this.deps.checkpoint("gradient bet " + variant.id + " cycle " + cycle);
         if (typeof this.deps.diffFiles === "function") assertionLoss = assertionLossInDiff(await this.deps.diffFiles(preBet, betSha));
-      } catch {}
+      } catch (e) { logCatch("b1:runBets", e); }
       const verdict = errorText
         ? { keep: false, compositePct: null, reason: "bet run failed: " + errorText.slice(0, 300) }
         : overCap
@@ -6382,7 +6431,7 @@ export class GradientTracker {
       });
     }
     // Restore the winner's tree, or the pre-bet tree when every bet failed.
-    try { await this.deps.rollback(winner && winner.sha ? winner.sha : preBet); } catch {}
+    try { await this.deps.rollback(winner && winner.sha ? winner.sha : preBet); } catch (e) { logCatch("b1:hypothesis", e); }
     if (winner) {
       if (winner.sha) this.bestCheckpoint = winner.sha;
       this.lastValues = { ...(await this.measure(cycle, "post-bet")) || this.lastValues };
@@ -6572,12 +6621,12 @@ export class AutonomousSupervisor {
   transition(status, extra = {}) {
     this.status = status;
     if ("pauseReason" in extra) this.pauseReason = extra.pauseReason;
-    try { this.deps.persist(this.snapshot()); } catch {}
-    try { this.deps.onEvent({ type: "winkit", event: "autonomous", workspaceId: this.workspaceId, status, cycle: this.cycle, pauseReason: this.pauseReason, gradient: this.gradient.view(), ...extra }); } catch {}
+    try { this.deps.persist(this.snapshot()); } catch (e) { logCatch("b1:transition", e); }
+    try { this.deps.onEvent({ type: "winkit", event: "autonomous", workspaceId: this.workspaceId, status, cycle: this.cycle, pauseReason: this.pauseReason, gradient: this.gradient.view(), ...extra }); } catch (e) { logCatch("b1:transition", e); }
   }
 
   journal(entry) {
-    try { this.deps.appendJournal({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry }); } catch {}
+    try { this.deps.appendJournal({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry }); } catch (e) { logCatch("b1:journal", e); }
   }
 
   dayKey() {
@@ -6608,7 +6657,7 @@ export class AutonomousSupervisor {
   stop() {
     if (this.active || this.status === "paused") this.gradient.recordTasteEvent("user-stop", { cycle: this.cycle });
     this.stopRequested = true;
-    try { this.deps.stopCycle(); } catch {}
+    try { this.deps.stopCycle(); } catch (e) { logCatch("b1:stop", e); }
     if (!this.loopPromise) this.transition("stopped", { pauseReason: null });
   }
 
@@ -6732,7 +6781,7 @@ export class AutonomousSupervisor {
         };
       } else {
         if (g.active && typeof this.deps.checkpoint === "function") {
-          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + cycleNo); } catch {}
+          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + cycleNo); } catch (e) { logCatch("b1:runBuilder", e); }
         }
         const prompt = buildAutonomousCyclePrompt({ objective: this.objective, stateMd: stateBefore, cycle: cycleNo, gradientBlock });
         try {
@@ -6771,7 +6820,7 @@ export class AutonomousSupervisor {
         this.transition("backoff");
         await this.deps.sleep(waitMs);
         if (this.stopRequested) break;
-        try { await this.deps.ensureVm(); } catch {}
+        try { await this.deps.ensureVm(); } catch (e) { logCatch("b1:costUsd", e); }
         continue;
       }
       this.backoffAttempt = 0;
@@ -7110,14 +7159,14 @@ export function extractJsonObject(text) {
     try {
       const v = JSON.parse(trimmed);
       if (v && typeof v === "object") return v;
-    } catch {}
+    } catch (e) { logCatch("b2:extractJsonObject", e); }
     const start = candidate.indexOf("{");
     const end = candidate.lastIndexOf("}");
     if (start >= 0 && end > start) {
       try {
         const v = JSON.parse(candidate.slice(start, end + 1));
         if (v && typeof v === "object") return v;
-      } catch {}
+      } catch (e) { logCatch("b2:extractJsonObject", e); }
     }
   }
   return null;
@@ -7476,19 +7525,19 @@ export class SculptingEngine {
     this.persist();
     try {
       this.deps.onEvent({ type: "winkit", event: "autonomous", workspaceId: this.workspaceId, status, cycle: this.cycle, pauseReason: this.pauseReason, sculpt: this.sculptView(), gradient: this.gradient.view(), ...extra });
-    } catch {}
+    } catch (e) { logCatch("b1:transition", e); }
   }
 
   persist() {
     try {
       this.deps.persist(this.snapshot());
-    } catch {}
+    } catch (e) { logCatch("b1:persist", e); }
   }
 
   journal(entry) {
     try {
       this.deps.appendFile(SCULPT_FILES.journal, JSON.stringify({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry }) + "\n");
-    } catch {}
+    } catch (e) { logCatch("b1:journal", e); }
   }
 
   dayKey() {
@@ -7533,7 +7582,7 @@ export class SculptingEngine {
     this.stopRequested = true;
     try {
       this.deps.stopCycle();
-    } catch {}
+    } catch (e) { logCatch("b1:stop", e); }
     if (!this.loopPromise) this.transition("stopped", { pauseReason: null });
   }
 
@@ -7828,7 +7877,7 @@ export class SculptingEngine {
       if (this.stopRequested) return false;
       try {
         await this.deps.ensureVm();
-      } catch {}
+      } catch (e) { logCatch("b2:kind", e); }
       return true;
     }
     this.backoffAttempt = 0;
@@ -7973,7 +8022,7 @@ export class SculptingEngine {
         betVerdict = round.verdict;
       } else {
         if (g.active) {
-          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + (this.cycle + 1)); } catch {}
+          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + (this.cycle + 1)); } catch (e) { logCatch("b2:runBuilder", e); }
         }
         sculpt = await this.sculptorPhase(critic.value.topFlaws[0]);
         if (!sculpt.ok) {
@@ -8022,7 +8071,7 @@ function persistAutonomousSnapshot(snapshot, runBody) {
     const prev = store.workspaces[snapshot.workspaceId] || {};
     store.workspaces[snapshot.workspaceId] = { ...prev, ...snapshot, ...(runBody !== undefined ? { runBody } : {}) };
     atomicWrite(AUTONOMOUS_FILE, JSON.stringify(store, null, 2));
-  } catch {}
+  } catch (e) { logCatch("b2:persistAutonomousSnapshot", e); }
 }
 
 /** Raw provider keys never persist: cycles resolve credentials from the host vault/profile. */
@@ -8069,7 +8118,7 @@ async function runAutonomousCycle(w, runBody, prompt, attachments = []) {
     write() { return true; },
     end(data) {
       this.writableEnded = true;
-      if (data) { try { captured = JSON.parse(String(data)); } catch {} }
+      if (data) { try { captured = JSON.parse(String(data)); } catch (e) { logCatch("b1:end", e); } }
     },
     on() {},
   };
@@ -8133,7 +8182,7 @@ function gradientDepsFor(w) {
       fs.appendFileSync(file(name), String(text), { mode: 0o600 });
     },
     runScoreboardCommand: async (command, { timeoutMs = 120_000 } = {}) => {
-      await ensureAwake(w).catch(() => {});
+      await ensureAwake(w).catch((e) => { logCatch("b1:runScoreboardCommand", e); });
       return execScoreboardCommandInVm(w, command, timeoutMs);
     },
     checkpoint: async (label) => (await w.checkpoints.snapshot(label)).sha,
@@ -8204,7 +8253,7 @@ export function collectVisualAttachments(w) {
         try {
           const st = fs.statSync(p);
           if (st.size > 0) found.push({ path: p, size: st.size });
-        } catch {}
+        } catch (e) { logCatch("b2:walk", e); }
       }
     }
   };
@@ -8266,7 +8315,7 @@ async function startAutonomous(w, body = {}) {
       const deps = gradientDepsFor(w);
       deps.appendFile(GRADIENT_FILES.tasteEvents, JSON.stringify({ at: new Date().toISOString(), kind: "objective-change" }) + "\n");
       deps.writeFile(GRADIENT_FILES.latent, "");
-    } catch {}
+    } catch (e) { logCatch("b2:startAutonomous", e); }
   }
   const sup = sculpting
     ? new SculptingEngine({
@@ -8287,7 +8336,7 @@ async function startAutonomous(w, body = {}) {
   autonomousSupervisors.set(w.id, sup);
   persistAutonomousSnapshot(sup.snapshot(), runBody);
   touch(w);
-  sup.start().catch(() => {});
+  sup.start().catch((e) => { logCatch("b2:startAutonomous", e); });
   return sup.statusView();
 }
 
@@ -8328,8 +8377,8 @@ export function autonomousBoot() {
             restored: saved,
           });
       autonomousSupervisors.set(w.id, sup);
-      sup.start().catch(() => {});
-    } catch {}
+      sup.start().catch((e) => { logCatch("b2:autonomousBoot", e); });
+    } catch (e) { logCatch("b2:autonomousBoot", e); }
   }
 }
 
@@ -8380,7 +8429,7 @@ export function detectVerifyCheckCommands(input = {}) {
   const out = [];
   let pkg = null;
   if (typeof input.packageJson === "string") {
-    try { const p = JSON.parse(input.packageJson); if (p && typeof p === "object") pkg = p; } catch {}
+    try { const p = JSON.parse(input.packageJson); if (p && typeof p === "object") pkg = p; } catch (e) { logCatch("b1:detectVerifyCheckCommands", e); }
   } else if (input.packageJson && typeof input.packageJson === "object") pkg = input.packageJson;
   const scripts = pkg && pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
   const lockfiles = Array.isArray(input.lockfiles) ? input.lockfiles : [];
@@ -8447,7 +8496,7 @@ export class AutoVerifyLoop {
   }
   setBadge(patch) {
     this.badge = { ...this.badge, ...patch };
-    if (this.deps.onState) { try { this.deps.onState({ ...this.badge }); } catch {} }
+    if (this.deps.onState) { try { this.deps.onState({ ...this.badge }); } catch (e) { logCatch("b1:setBadge", e); } }
     return this.badge;
   }
   async run({ changedFiles = [], commands = [] } = {}) {
@@ -8502,7 +8551,7 @@ function setVerifyConfig(workspaceId, input) {
     const store = readVerifyStore();
     store.workspaces[workspaceId] = config;
     atomicWrite(VERIFY_FILE, JSON.stringify(store, null, 2));
-  } catch {}
+  } catch (e) { logCatch("b1:setVerifyConfig", e); }
   return config;
 }
 /** Badge for daemon state: config + last loop outcome. UI reads state.verify. */
@@ -8572,7 +8621,8 @@ async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, r
       },
     });
     await loop.run({ changedFiles, commands: detectVerifyCheckCommands(readWorkspaceManifests(w)) });
-  } catch {
+  } catch (e) {
+    logCatch("b1:onState", e);
     // Verify is advisory: it must never surface as a run/daemon failure.
   } finally {
     w.verifyRunning = false;
@@ -8974,7 +9024,7 @@ export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
     return null;
   } finally {
     schedulerRuntime.pumping.delete(w.id);
-    if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
+    if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); }); });
   }
 }
 
@@ -9000,7 +9050,7 @@ export function schedulerTick({ now = Date.now() } = {}) {
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
     ...store.queue.filter((q) => q.status === "queued").map((q) => q.workspaceId),
   ]);
-  for (const id of ids) void pumpWorkspaceQueue(ws(id)).catch(() => {});
+  for (const id of ids) void pumpWorkspaceQueue(ws(id)).catch((e) => { logCatch("b1:schedulerTick", e); });
   return store;
 }
 
@@ -9009,7 +9059,7 @@ export function schedulerBoot({ tickMs = SCHEDULER_TICK_MS } = {}) {
   if (process.env.WINKIT_DISABLE_SCHEDULER === "1") return null;
   if (schedulerRuntime.timer) return schedulerRuntime.timer;
   const tick = () => {
-    try { schedulerTick(); } catch {}
+    try { schedulerTick(); } catch (e) { logCatch("b2:tick", e); }
   };
   tick();
   schedulerRuntime.timer = setInterval(tick, Math.max(1000, Number(tickMs) || SCHEDULER_TICK_MS));
@@ -9340,7 +9390,7 @@ export function recoverStaleHitlLock(w, { now = Date.now(), alive = pidAlive } =
     try { ownerGone = now - fs.statSync(path.join(w.runDir, "host.alive")).mtimeMs > HITL_STALE_MS; } catch { ownerGone = false; }
   }
   if (!ownerGone) return lock;
-  try { fs.unlinkSync(file); } catch {}
+  try { fs.unlinkSync(file); } catch (e) { logCatch("b2:recoverStaleHitlLock", e); }
   return null;
 }
 
@@ -9369,14 +9419,14 @@ export function hitlTakeOver(w, by = "user") {
   if (!fs.existsSync(hitlLockPath(w))) {
     const now = Date.now();
     atomicWrite(hitlLockPath(w), JSON.stringify({ since: new Date(now).toISOString(), ts: now, pid: process.pid, pidNs: "host", by, runId: w.run ? w.run.runId : null }));
-    try { fs.writeFileSync(path.join(w.runDir, "host.alive"), String(now)); } catch {}
+    try { fs.writeFileSync(path.join(w.runDir, "host.alive"), String(now)); } catch (e) { logCatch("b2:hitlTakeOver", e); }
   }
   return hitlStatus(w);
 }
 
 export function hitlResume(w, note = "") {
   const lock = readJsonFile(hitlLockPath(w));
-  try { fs.unlinkSync(hitlLockPath(w)); } catch {}
+  try { fs.unlinkSync(hitlLockPath(w)); } catch (e) { logCatch("b2:hitlResume", e); }
   const delta = {
     type: "human_takeover_completed",
     startedAt: lock ? lock.since : null,
@@ -9415,8 +9465,8 @@ function installClaudeHooks(w) {
     const file = path.join(dir, "settings.json");
     const cur = readJsonFile(file) || {};
     cur.hooks = { ...(cur.hooks || {}), PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node /opt/winkit/pretool-hook.cjs", timeout: 960 }] }] };
-    fs.writeFileSync(file, JSON.stringify(cur, null, 2));
-  } catch {}
+    atomicWrite(file, JSON.stringify(cur, null, 2));
+  } catch (e) { logCatch("b2:installClaudeHooks", e); }
 }
 
 /* ── 5-plane contexts ── */
@@ -9574,7 +9624,7 @@ export class IncrementalNdjson {
     } catch {
       return [];
     } finally {
-      if (fd !== undefined) try { fs.closeSync(fd); } catch {}
+      if (fd !== undefined) try { fs.closeSync(fd); } catch (e) { logCatch("b2:read", e); }
     }
     this.offset = st.size;
     const lines = (this.tail + buf.toString("utf8")).split("\n");
@@ -9615,7 +9665,7 @@ export function contextStats(w, opts = {}) {
   const runId = latestWorkspaceRunId(w);
   const { acc } = contextForRun(runId);
   let ltm = "";
-  try { ltm = fs.readFileSync(path.join(w.work, "WINKIT_MEMORY.md"), "utf8"); } catch {}
+  try { ltm = fs.readFileSync(path.join(w.work, "WINKIT_MEMORY.md"), "utf8"); } catch (e) { logCatch("b2:contextStats", e); }
   const stm = readJsonFile(path.join(w.work, ".winkit", "stm.json"));
   const compacted = readJsonFile(path.join(w.work, ".winkit", "contexts.compact.json"));
   const stored = readJsonFile(path.join(w.work, ".winkit", "contexts", "index.json"));
@@ -9712,7 +9762,7 @@ export function readMcpLock(w) {
 }
 
 function writeMcpLock(w, lock) {
-  fs.writeFileSync(mcpLockPath(w), JSON.stringify(lock, null, 2));
+  atomicWrite(mcpLockPath(w), JSON.stringify(lock, null, 2));
 }
 
 /** MCP servers recorded in winkit-mcp.lock.json that are safe to start (allowlisted command, not blocked). */
@@ -9745,7 +9795,7 @@ export function activateLockedMcp(w, mcpServers, secretEnv = {}) {
     for (const [name, ref] of Object.entries((e && e.secretRefs) || {})) {
       if (secretEnv[name]) continue;
       let value = null;
-      try { value = e.vaultOwner ? vaultGet(String(e.vaultOwner), String(ref)) : null; } catch {}
+      try { value = e.vaultOwner ? vaultGet(String(e.vaultOwner), String(ref)) : null; } catch (e) { logCatch("b2:activateLockedMcp", e); }
       if (value) secretEnv[name] = value;
     }
   }
@@ -9799,7 +9849,7 @@ async function installNpmInVm(w, plan, exec) {
       const lock = JSON.parse(fs.readFileSync(path.join(stagingHost, "package-lock.json"), "utf8"));
       const key = Object.keys(lock.packages || {}).find((k) => k.endsWith("node_modules/" + plan.package.identifier));
       integrity = (key && lock.packages[key] && lock.packages[key].integrity) || "";
-    } catch {}
+    } catch (e) { logCatch("b2:installNpmInVm", e); }
     if (!integrity || integrity !== plan.package.digest) {
       throw new HttpError(409, "installed package integrity does not match pinned digest");
     }
@@ -9845,7 +9895,7 @@ function resolvePypiScript(hostDir, identifier) {
         }
       }
     }
-  } catch {}
+  } catch (e) { logCatch("b2:resolvePypiScript", e); }
   return scripts.find((s) => wanted.includes(s.toLowerCase())) || scripts[0] || null;
 }
 
@@ -9899,13 +9949,13 @@ export function probeMcpStdio(launch, { timeoutMs = 20_000 } = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill("SIGTERM"); } catch {}
-      const killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 2000);
+      try { child.kill("SIGTERM"); } catch (e) { logCatch("b2:finish", e); }
+      const killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch (e) { logCatch("b2:finish", e); } }, 2000);
       if (killTimer.unref) killTimer.unref();
       resolve(result);
     };
     const timer = setTimeout(() => finish({ ok: false, toolCount: 0, tools: [], error: "health probe timed out after " + timeoutMs + "ms" }), timeoutMs);
-    const send = (obj) => { try { child.stdin.write(JSON.stringify(obj) + "\n"); } catch {} };
+    const send = (obj) => { try { child.stdin.write(JSON.stringify(obj) + "\n"); } catch (e) { logCatch("b2:finish", e); } };
     child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
     child.stdout.on("data", (d) => {
       buf += d;
@@ -9978,7 +10028,7 @@ export async function installMcpPlan(w, body, deps = {}) {
       try {
         const value = plan.vaultOwner ? vaultGet(String(plan.vaultOwner), String(ref)) : null;
         if (value) secretEnv[name] = value;
-      } catch {}
+      } catch (e) { logCatch("b2:installMcpPlan", e); }
     }
     const launch = deps.probeLaunch || (() => {
       const args = ["exec", "-i", "-u", "winkit", "-w", "/workspace"];
@@ -10299,6 +10349,7 @@ export class RunJournal {
     this.dir = dir;
     this.ring = new RingBuffer(capacity);
     this.seq = 0;
+    this.lastEventAtMs = null;
     this.listeners = new Set();
     this.meta = { runId, status: "running", startedAt: new Date().toISOString(), endedAt: null, lastSeq: 0, ...meta };
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -10312,19 +10363,20 @@ export class RunJournal {
   }
   writeMeta() {
     try {
-      fs.writeFileSync(this.metaFile, JSON.stringify(this.meta), { mode: 0o600 });
-    } catch {}
+      atomicWrite(this.metaFile, JSON.stringify(this.meta));
+    } catch (e) { logCatch("b1:writeMeta", e); }
   }
   append(event) {
     const frame = { ...event, seq: ++this.seq, t: Date.now() };
+    this.lastEventAtMs = frame.t;
     // The ring is for live replay only: keep it bounded by stripping oversized image payloads.
     this.ring.push(slimRingPayload(frame));
     try {
       fs.appendFileSync(this.file, JSON.stringify(frame) + "\n", { mode: 0o600 });
-    } catch {}
+    } catch (e) { logCatch("b1:append", e); }
     this.meta.lastSeq = this.seq;
     for (const fn of this.listeners) {
-      try { fn(frame); } catch {}
+      try { fn(frame); } catch (e) { logCatch("b1:append", e); }
     }
     return frame;
   }
@@ -10333,7 +10385,7 @@ export class RunJournal {
     this.meta = { ...this.meta, ...extra, status, endedAt: new Date().toISOString(), lastSeq: this.seq };
     this.writeMeta();
     for (const fn of this.listeners) {
-      try { fn(null); } catch {}
+      try { fn(null); } catch (e) { logCatch("b1:finish", e); }
     }
   }
   /** Reads frames with seq > after from the disk journal. */
@@ -10413,6 +10465,42 @@ export function releaseFinishedJournals() {
   return released;
 }
 
+
+/** Newest journal frame ({seq,t}) by tail scan; journals are append-only and may be
+ * large, so read at most the last MiB unless no timestamped frame is found there. */
+export function journalTailInfo(runId, dir = RUNS_DIR) {
+  const file = path.join(dir, runId + ".ndjson");
+  let size = 0;
+  try { size = fs.statSync(file).size; } catch { return { seq: null, t: null }; }
+  const scan = (text) => {
+    const lines = text.split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].trim()) continue;
+      const f = safeJson(lines[i]);
+      if (f && (Number.isFinite(f.t) || Number.isFinite(f.seq))) {
+        return { seq: Number.isFinite(f.seq) ? f.seq : null, t: Number.isFinite(f.t) ? f.t : null };
+      }
+    }
+    return { seq: null, t: null };
+  };
+  const TAIL = 1024 * 1024;
+  if (size > TAIL) {
+    try {
+      const fd = fs.openSync(file, "r");
+      let text = "";
+      try {
+        const buf = Buffer.alloc(TAIL);
+        const { bytesRead } = fs.readSync(fd, buf, 0, TAIL, size - TAIL);
+        text = buf.subarray(0, bytesRead).toString("utf8");
+      } finally { fs.closeSync(fd); }
+      const firstNl = text.indexOf("\n");
+      const got = scan(firstNl >= 0 ? text.slice(firstNl + 1) : text);
+      if (got.t !== null) return got;
+    } catch (e) { logCatch("b2:scan", e); }
+  }
+  try { return scan(fs.readFileSync(file, "utf8")); } catch { return { seq: null, t: null }; }
+}
+
 export function loadRunMeta(runId, dir = RUNS_DIR) {
   if (!RUN_ID_RE.test(String(runId))) return null;
   try {
@@ -10452,13 +10540,13 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
       if (!stale) continue;
       // Finalize instead of keeping a zombie "running" entry forever; retention then applies.
       meta = { ...meta, status: "error", endedAt: new Date(started || now).toISOString(), note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned" };
-      try { fs.writeFileSync(path.join(dir, id + ".meta.json"), JSON.stringify(meta), { mode: 0o600 }); } catch {}
+      try { atomicWrite(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch (e) { logCatch("b1:pruneRunJournals", e); }
       journals.delete(id);
     }
     const ended = Date.parse(meta.endedAt || meta.startedAt || "") || 0;
     if (now - ended < retentionMs) continue;
     for (const x of [id + ".meta.json", id + ".ndjson"]) {
-      try { fs.unlinkSync(path.join(dir, x)); } catch {}
+      try { fs.unlinkSync(path.join(dir, x)); } catch (e) { logCatch("b1:pruneRunJournals", e); }
     }
     journals.delete(id);
     removed++;
@@ -10511,7 +10599,7 @@ export function vaultMasterKey(home = HOME, create = true) {
   if (!create) return Buffer.alloc(0);
   const k = crypto.randomBytes(32);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, k, { mode: 0o600 });
+  atomicWrite(file, k);
   return k;
 }
 
@@ -10708,7 +10796,7 @@ function imageDims(img) {
       if (chunk === "VP8 ") return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
       if (chunk === "VP8L") { const b = buf.readUInt32LE(21); return { w: (b & 0x3fff) + 1, h: ((b >> 14) & 0x3fff) + 1 }; }
     }
-  } catch {}
+  } catch (e) { logCatch("b2:imageDims", e); }
   return null;
 }
 
@@ -10952,7 +11040,7 @@ export function applyModelCommand(w) {
   const file = modelsRuntimeFile(w, "model-command.json");
   const cmd = readJsonFile(file);
   if (!cmd || typeof cmd !== "object") return null;
-  try { fs.unlinkSync(file); } catch {}
+  try { fs.unlinkSync(file); } catch (e) { logCatch("b2:applyModelCommand", e); }
   const routing = w.secrets && w.secrets.translator && w.secrets.translator.routing;
   if (!routing) return { ok: false, error: "routing is not configured for this run" };
   // Only Auto / Agent-managed routing lets the agent change models or credentials.
@@ -12051,7 +12139,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       try {
         const refreshed = resolveRoutingPlan({ strategy: routing.strategy, priority: routing.priority, fallback: routing.fallback, agentOverride: routing.agentOverride, health: routing.health, tiers: routing.tiers, role: routing.role, maxAttempts: routing.maxAttempts }, { tier: routing.tier, role: routing.role });
         if (refreshed) { routing.candidates = refreshed.candidates; routing.role = refreshed.role; routing.tiers = refreshed.tiers; routing.maxAttempts = refreshed.maxAttempts; }
-      } catch {}
+      } catch (e) { logCatch("b1:aerr", e); }
     }
   }
   // Deliver any queued loop-guard nudges with this request, exactly once.
@@ -12096,7 +12184,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       recordContextPressure(w, { compactions: (w.contextPressure ? w.contextPressure.compactions : 0) + 1, lastCompactionAt: new Date().toISOString() });
       try {
         writeSessionState(w, buildSessionStateSummary({ messages: canonicalBase.messages, before: result.before, after: result.after, budget: result.budget, model: (candidates[0] && candidates[0].model) || canonicalBase.model, reason }));
-      } catch {}
+      } catch (e) { logCatch("b1:applyCompaction", e); }
     }
     return result.req;
   };
@@ -12186,7 +12274,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     }
   }
   if (w && routing) {
-    try { writeModelsSnapshot(w, routing); } catch {}
+    try { writeModelsSnapshot(w, routing); } catch (e) { logCatch("b1:modelRejected", e); }
   }
   if (!r) return aerr(last && last.status === 401 ? 401 : (last && last.status) || 502, (last && last.text) || "all provider routes failed");
 
@@ -12198,7 +12286,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     delete out["content-length"];
     res.writeHead(r.status, out);
     if (!r.body) return res.end();
-    try { for await (const c of r.body) res.write(c); } catch {}
+    try { for await (const c of r.body) res.write(c); } catch (e) { logCatch("b1:modelRejected", e); }
     return res.end();
   }
 
@@ -12244,7 +12332,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
     }
     if (aborted) {
-      try { await reader.cancel(); } catch {}
+      try { await reader.cancel(); } catch (e) { logCatch("b1:line", e); }
       return res.end();
     }
     if (buf.trim()) line(buf);
@@ -12559,8 +12647,8 @@ function writeLocalPairSecret() {
     try {
       const st = fs.lstatSync(file);
       if (st.isSymbolicLink() || !st.isFile()) fs.rmSync(file, { force: true });
-    } catch {}
-    fs.writeFileSync(file, secret + "\n", { mode: 0o600 });
+    } catch (e) { logCatch("b1:writeLocalPairSecret", e); }
+    atomicWrite(file, secret + "\n");
     fs.chmodSync(file, 0o600);
     localPairSecret = secret;
   } catch (e) {
@@ -12570,13 +12658,25 @@ function writeLocalPairSecret() {
   const cleanup = () => {
     try {
       if (localPairSecret && fs.readFileSync(file, "utf8").trim() === localPairSecret) fs.rmSync(file, { force: true });
-    } catch {}
+    } catch (e) { logCatch("b1:cleanup", e); }
   };
   process.once("exit", cleanup);
+  let shuttingDown = false;
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-    process.once(sig, () => {
-      cleanup();
-      process.exit(0);
+    process.on(sig, () => {
+      if (shuttingDown) process.exit(1);
+      shuttingDown = true;
+      console.log("\n  winkit: " + sig + " received — draining (5s grace)");
+      for (const w of workspaces.values()) {
+        try { if (w.run) stopRun(w); } catch (e) { logCatch("b1:shutdown-stopRun", e); }
+        try { stopAutonomous(w); } catch (e) { logCatch("b1:shutdown-stopAutonomous", e); }
+      }
+      const force = setTimeout(() => { console.log("  winkit: drain grace expired — force exit"); process.exit(0); }, 5000);
+      force.unref?.();
+      try {
+        server.close(() => { clearTimeout(force); process.exit(0); });
+        server.closeIdleConnections?.();
+      } catch { process.exit(0); }
     });
   }
 }
@@ -12608,7 +12708,7 @@ function issuePairingCode(reason) {
   console.log("\n  pairing code" + (reason ? " (" + reason + ")" : "") + ", valid " + mins + " min, one use:\n\n  " + lastPairLink + "\n");
   if (!NO_OPEN && !reason) {
     const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
-    try { spawn(opener, [lastPairLink], { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch {}
+    try { spawn(opener, [lastPairLink], { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch (e) { logCatch("b1:issuePairingCode", e); }
   }
 }
 
@@ -12683,7 +12783,7 @@ export function proxyPortFrom(runDir, env = process.env) {
   try {
     const p = Number(fs.readFileSync(String(runDir).replace(/\/+$/, "") + "/secret-proxy.port", "utf8").trim());
     if (Number.isInteger(p) && p > 0 && p < 65536) return p;
-  } catch {}
+  } catch (e) { logCatch("b2:proxyPortFrom", e); }
   const e = Number(env && env.WINKIT_SECRET_PROXY_PORT);
   return Number.isInteger(e) && e > 0 && e < 65536 ? e : 0;
 }
@@ -12756,7 +12856,7 @@ function issueTicket(w, auth) {
 function rejectUpgrade(socket, status, message) {
   try {
     socket.write("HTTP/1.1 " + status + " " + message + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-  } catch {}
+  } catch (e) { logCatch("b1:rejectUpgrade", e); }
   socket.destroy();
 }
 
@@ -13051,8 +13151,8 @@ export function createPreviewProxyHandler({ listeningPorts, spawnRelay, onActivi
     const finish = () => {
       if (settled) return;
       settled = true;
-      try { child.kill("SIGKILL"); } catch {}
-      try { socket.end(); } catch {}
+      try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:finish", e); }
+      try { socket.end(); } catch (e) { logCatch("b1:finish", e); }
     };
     const timer = setTimeout(finish, 120_000);
     timer.unref?.();
@@ -13066,7 +13166,7 @@ export function createPreviewProxyHandler({ listeningPorts, spawnRelay, onActivi
     child.stderr?.on("data", () => {});
     child.stdin.on("error", () => {});
     socket.on("error", () => { clearTimeout(timer); finish(); });
-    socket.on("close", () => { clearTimeout(timer); try { child.kill("SIGKILL"); } catch {} });
+    socket.on("close", () => { clearTimeout(timer); try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:finish", e); } });
     res.on("error", () => {});
     child.stdout.on("data", (d) => { onActivity(w); if (!socket.destroyed) socket.write(d); });
     child.on("close", () => { clearTimeout(timer); finish(); });
@@ -13101,7 +13201,7 @@ export function createPreviewUpgradeHandler({ tickets, listeningPorts, spawnRela
 
     const child = spawnRelay(w, target.port);
     socket.setNoDelay(true);
-    const fail = () => { try { child.kill("SIGKILL"); } catch {} socket.destroy(); };
+    const fail = () => { try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:handlePreviewUpgrade", e); } socket.destroy(); };
     child.on("error", fail);
     child.stderr?.on("data", () => {});
     child.stdin.on("error", () => {});
@@ -13125,7 +13225,7 @@ export function createPreviewUpgradeHandler({ tickets, listeningPorts, spawnRela
     const touchBoth = () => onActivity(w);
     socket.on("data", touchBoth);
     child.stdout.on("data", touchBoth);
-    socket.on("close", () => { try { child.kill("SIGKILL"); } catch {} });
+    socket.on("close", () => { try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:touchBoth", e); } });
     child.on("close", () => socket.destroy());
   };
 }
@@ -13386,7 +13486,7 @@ const server = http.createServer(async (req, res) => {
       if (sm[2] === "run") {
         if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
         const out = runScheduleNow(target.id, sm[1]);
-        void pumpWorkspaceQueue(target).catch(() => {});
+        void pumpWorkspaceQueue(target).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); });
         return json(res, 200, out);
       }
       if (req.method === "GET") {
@@ -13406,7 +13506,7 @@ const server = http.createServer(async (req, res) => {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
       const item = enqueueManualRun(target.id, body);
-      void pumpWorkspaceQueue(target).catch(() => {});
+      void pumpWorkspaceQueue(target).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); });
       return json(res, 201, item);
     }
     const qm = sub.match(/^\/queue\/([A-Za-z0-9-]{1,64})$/);
@@ -13569,6 +13669,7 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/events" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+      res.flushHeaders();
       const fn = (ev) => res.write("data: " + JSON.stringify(ev) + "\n\n");
       target.listeners.add(fn);
       const ka = setInterval(() => res.write(": keepalive\n\n"), 20000);
@@ -13599,12 +13700,16 @@ server.on("upgrade", (req, socket, head) => {
 function loadOperatorToken() {
   const tokenFile = path.join(HOME, "token");
   let t = "";
-  try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch {}
+  try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch (e) { logCatch("b1:loadOperatorToken", e); }
+  if (t && !/^[0-9a-f]{48}$/.test(t)) {
+    console.warn("  winkit: operator token file malformed (expected 48 hex chars) — regenerating");
+    t = "";
+  }
   if (!t) {
     t = crypto.randomBytes(24).toString("hex");
-    fs.writeFileSync(tokenFile, t, { mode: 0o600 });
+    atomicWrite(tokenFile, t);
   }
-  try { fs.chmodSync(tokenFile, 0o600); } catch {}
+  try { fs.chmodSync(tokenFile, 0o600); } catch (e) { logCatch("b1:loadOperatorToken", e); }
   return t;
 }
 
