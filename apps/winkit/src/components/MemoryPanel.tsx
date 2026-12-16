@@ -16,6 +16,7 @@ import {
   type MemoryRecord,
 } from "@/lib/memory";
 import { turnsFromEntries, type AgentEntryLike } from "@/lib/contextEngine";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /** Broadcast after any memory mutation so every panel reloads from one source of truth. */
 export const MEMORY_CHANGED_EVENT = "winkit-memory-changed";
@@ -47,7 +48,7 @@ export function useMemories(opts: { includeSuperseded?: boolean } = {}) {
           setMemories(sortMemories(list));
           setMode(memoryClient().mode);
         })
-        .catch(() => {});
+        .catch((e) => { console.warn("[b3:memoryClient]", formatErrorForLog(e)); });
     void load();
     const onChange = () => void load();
     window.addEventListener(MEMORY_CHANGED_EVENT, onChange);

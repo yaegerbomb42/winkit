@@ -1,3 +1,4 @@
+import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Growth & Campaign Studio engine.
  *
@@ -114,7 +115,8 @@ function parsePackageJson(raw: string | undefined): { name?: string; description
     if (typeof j.description === "string" && j.description.trim()) out.description = oneLine(j.description);
     if (j.scripts && typeof j.scripts === "object") out.scripts = Object.keys(j.scripts as Record<string, unknown>).slice(0, 12);
     if (j.dependencies && typeof j.dependencies === "object") out.dependencies = Object.keys(j.dependencies as Record<string, unknown>).slice(0, 30);
-  } catch {
+  } catch (e) {
+    console.warn("[b3:parsePackageJson]", formatErrorForLog(e));
     /* a malformed package.json contributes nothing rather than guessing */
   }
   return out;
@@ -396,7 +398,7 @@ function jsonArray(text: string): unknown[] {
     try {
       const j = JSON.parse(raw.slice(start, end + 1));
       if (Array.isArray(j)) return j;
-    } catch {}
+    } catch (e) { console.warn("[b3:jsonArray]", formatErrorForLog(e)); }
   }
   const objStart = raw.indexOf("{");
   const objEnd = raw.lastIndexOf("}");
@@ -404,7 +406,7 @@ function jsonArray(text: string): unknown[] {
     try {
       const j = JSON.parse(raw.slice(objStart, objEnd + 1)) as Record<string, unknown>;
       if (Array.isArray(j.angles)) return j.angles;
-    } catch {}
+    } catch (e) { console.warn("[b3:jsonArray]", formatErrorForLog(e)); }
   }
   return [];
 }

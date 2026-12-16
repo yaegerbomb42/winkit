@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { workspaceMountDir } from "@/lib/catalog-security";
 import { parseSkillMd, renderSkillMd, validateSkillDraft, type SkillDef } from "@/lib/skills";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Custom skills on disk: <workspace>/.winkit/skills/<slug>/SKILL.md — the
@@ -35,7 +36,8 @@ export function listCustomSkills(workspaceId: string, home?: string): SkillDef[]
   for (const slug of names.sort()) {
     try {
       out.push(parseSkillMd(slug, fs.readFileSync(path.join(dir, slug, "SKILL.md"), "utf8")));
-    } catch {
+    } catch (e) {
+      console.warn("[b3:listCustomSkills]", formatErrorForLog(e));
       /* unreadable skill dir: skip, never fail the whole list */
     }
   }

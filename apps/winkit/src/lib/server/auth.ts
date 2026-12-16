@@ -11,6 +11,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { winkitHome, writePrivateFile } from "./vault";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type Role = "admin" | "user";
 export type Tier = "free" | "paid";
@@ -259,7 +260,7 @@ function cookieSecret(): Buffer {
   try {
     const b = fs.readFileSync(file);
     if (b.length >= 32) return b;
-  } catch {}
+  } catch (e) { console.warn("[b3:cookieSecret]", formatErrorForLog(e)); }
   const b = crypto.randomBytes(32);
   writePrivateFile(file, b);
   return b;

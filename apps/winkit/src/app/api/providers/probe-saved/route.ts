@@ -1,6 +1,7 @@
 import { probeProfileModels, type ModelsProbeResult } from "@/lib/providers/probe";
 import { getProfile, getProfileSecret, listProfiles, upsertProfile } from "@/lib/server/profiles";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Probes saved provider profiles with their vaulted keys and discovers working models with live
@@ -37,7 +38,7 @@ export async function POST(req: Request) {
       const models = [...new Set([...p.models, ...discovered])].slice(0, 500);
       try {
         upsertProfile(o.owner, { id, models, modelStates: p.modelStates });
-      } catch {}
+      } catch (e) { console.warn("[b3:POST]", formatErrorForLog(e)); }
     }
   }
   return jsonResponse(200, { results });

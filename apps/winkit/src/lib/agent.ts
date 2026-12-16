@@ -17,6 +17,7 @@ import type { SkillDef } from "./skills";
 import { WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
 import { autoTitle, SESSION_TITLE_DEFAULT } from "./sessionHistory";
 import { getSettings, providerConfig } from "./settings";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
 
@@ -227,7 +228,7 @@ export function writeContextStorePrefs(prefs: ContextStorePrefs): void {
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(normalizeContextStorePrefs(prefs)));
-  } catch {}
+  } catch (e) { console.warn("[b3:writeContextStorePrefs]", formatErrorForLog(e)); }
 }
 
 const CLIP_ITEM_TEXT = 2000;
@@ -568,7 +569,7 @@ function collectHydrated(ev: Record<string, unknown> | null, out: Omit<Entry, "i
 function client_beacon(sid: string, runId: string, events: StoredEvent[]) {
   try {
     navigator.sendBeacon?.("/api/sessions/" + encodeURIComponent(sid) + "/events", new Blob([JSON.stringify({ runId, events: events.map((e) => ({ seq: e.seq, kind: e.kind, payload: e.payload })) })], { type: "application/json" }));
-  } catch {}
+  } catch (e) { console.warn("[b3:client_beacon]", formatErrorForLog(e)); }
 }
 
 /* ───────────── live brain wiring: context + memory + router + JIT ─────────────
@@ -847,7 +848,7 @@ export async function prepareBrainRun(input: {
   const [memories, customSkills, library] = await Promise.all([
     input.loadMemories().catch(() => [] as MemoryRecord[]),
     input.loadSkills().catch(() => [] as SkillDef[]),
-    input.loadLibrary().catch(() => null),
+    input.loadLibrary().catch((e) => { console.warn("[b3:loadLibrary]", formatErrorForLog(e)); return null; }),
   ]);
   // Apply the user's context-store board (pin/prune/plane prefs) so the prompt
   // the run receives matches the Contexts panel exactly.
@@ -1034,7 +1035,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (ev.event === "loop_nudge") add({ kind: "status", tag: "loop guard", text: oneLine(String(ev.text ?? "Stuck loop detected — course-correction nudge sent to the agent."), 300) });
         if (ev.event === "rollback") add(rollbackEntry(ev));
         if (ev.event === "routing_health" && ev.health && typeof ev.health === "object") {
-          try { recordHealth({ ...(getSettingsV2().health ?? {}), ...(ev.health as RoutingHealth) }); } catch {}
+          try { recordHealth({ ...(getSettingsV2().health ?? {}), ...(ev.health as RoutingHealth) }); } catch (e) { console.warn("[b3:site1037]", formatErrorForLog(e)); }
         }
         const lifecycle = lifecycleEntry(ev);
         if (lifecycle) add(lifecycle);
@@ -1127,7 +1128,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       activeRun.current = null;
       try {
         localStorage.removeItem(ACTIVE_SESSION_KEY);
-      } catch {}
+      } catch (e) { console.warn("[b3:site1130]", formatErrorForLog(e)); }
     },
     [flush],
   );
@@ -1260,7 +1261,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           if (title !== SESSION_TITLE_DEFAULT) {
             titleRef.current = title;
             setSessionTitle(title);
-            void store().updateSession(sid, { title }).catch(() => {});
+            void store().updateSession(sid, { title }).catch((e) => { console.warn("[b3:site1263]", formatErrorForLog(e)); });
           }
         }
         runSeq.current = 0;
@@ -1288,7 +1289,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           await store().startRun(sid, { id: detached.runId, prompt, configSnapshot: { fingerprint: plan.fingerprint, presetId: currentPresetId, route } });
           try {
             localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify({ sessionId: sid, runId: detached.runId }));
-          } catch {}
+          } catch (e) { console.warn("[b3:site1291]", formatErrorForLog(e)); }
         }
         await follow(detached.runId, ac.signal);
         // Reconnect exhaustion or an abort never implies success: finalize only terminal daemon states.
@@ -1308,11 +1309,11 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (endStatus === "completed" && brainRun.current) {
           await sleep(0);
           const runEntries = entriesRef.current.filter((e) => e.id > brainRun.current!.startSeq);
-          await extractAndPersistMemories(runEntries, brainMemoryClient(), persistSession.current, brainRun.current.memories).catch(() => {});
+          await extractAndPersistMemories(runEntries, brainMemoryClient(), persistSession.current, brainRun.current.memories).catch((e) => { console.warn("[b3:site1311]", formatErrorForLog(e)); });
         }
         brainRun.current = null;
         // Ephemeral mode: discard the VM before unlocking the input so the next task starts clean.
-        await resetVmAfterTask(endStatus).catch(() => {});
+        await resetVmAfterTask(endStatus).catch((e) => { console.warn("[b3:site1315]", formatErrorForLog(e)); });
         pending.current.clear();
         setLive([]);
         setRunning(false);
@@ -1360,8 +1361,8 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     setSessionTitle(SESSION_TITLE_DEFAULT);
     try {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
-    } catch {}
-    void ensureSession().catch(() => {});
+    } catch (e) { console.warn("[b3:site1363]", formatErrorForLog(e)); }
+    void ensureSession().catch((e) => { console.warn("[b3:site1364]", formatErrorForLog(e)); });
   }, [clearView, ensureSession]);
 
   /** Loads a session into the log (and reattaches to a live run), abortable via signal. */
@@ -1396,7 +1397,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (isTerminalRunStatus(mapped)) {
           try {
             localStorage.removeItem(ACTIVE_SESSION_KEY);
-          } catch {}
+          } catch (e) { console.warn("[b3:site1399]", formatErrorForLog(e)); }
         }
         return;
       }
@@ -1411,7 +1412,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           const finalStatus = await daemonRunStatus(getSettings(), runId);
           const mappedFinal = mapDaemonStatus(finalStatus?.status);
           await finishRun(mappedFinal, runId);
-          await resetVmAfterTask(mappedFinal).catch(() => {});
+          await resetVmAfterTask(mappedFinal).catch((e) => { console.warn("[b3:site1414]", formatErrorForLog(e)); });
         }
       }
     },
@@ -1430,7 +1431,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       clearView();
       try {
         localStorage.removeItem(ACTIVE_SESSION_KEY);
-      } catch {}
+      } catch (e) { console.warn("[b3:site1433]", formatErrorForLog(e)); }
       await hydrate(id, ac.signal);
     },
     [clearView, hydrate],
@@ -1452,11 +1453,11 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         const saved = JSON.parse(localStorage.getItem(ACTIVE_SESSION_KEY) || "null") as { sessionId: string; runId: string } | null;
         if (!sid && saved) sid = saved.sessionId;
         if (saved && saved.sessionId === sid) resumeRun = saved.runId;
-      } catch {}
+      } catch (e) { console.warn("[b3:site1455]", formatErrorForLog(e)); }
       if (!sid) sid = await ensureSession();
       if (cancelled || ac.signal.aborted) return;
       await hydrate(sid, ac.signal, resumeRun);
-    })().catch(() => {});
+    })().catch((e) => { console.warn("[b3:site1459]", formatErrorForLog(e)); });
     const onHide = () => {
       const sid = persistSession.current;
       if (sid && activeRun.current && outbox.current.length) client_beacon(sid, activeRun.current, outbox.current.splice(0));

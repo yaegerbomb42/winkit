@@ -1,4 +1,5 @@
 import { countUsers, ownerFor, userFromCookieHeader, type UserRecord } from "./auth";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export const jsonResponse = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
@@ -20,7 +21,7 @@ export async function readJson(req: Request, limit = 1024 * 1024): Promise<Recor
         if (done) break;
         received += value.byteLength;
         if (received > limit) {
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch((e) => { console.warn("[b3:readJson]", formatErrorForLog(e)); });
           throw new Error("request too large");
         }
         text += decoder.decode(value, { stream: true });
@@ -29,7 +30,7 @@ export async function readJson(req: Request, limit = 1024 * 1024): Promise<Recor
     } finally {
       try {
         reader.releaseLock();
-      } catch {}
+      } catch (e) { console.warn("[b3:readJson]", formatErrorForLog(e)); }
     }
   }
   if (!text.trim()) return {};

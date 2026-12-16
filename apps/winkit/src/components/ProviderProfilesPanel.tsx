@@ -51,6 +51,7 @@ import {
   type ProbeResponse,
   type SavedProbeResult,
 } from "@/lib/settingsV2";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 const PRESET_IDS = ["balanced", "architect", "spark", "agentic", "precision", "flash", "stream", "lean"];
 
@@ -119,7 +120,7 @@ export function ProviderProfilesPanel() {
   useEffect(() => {
     void (async () => {
       await migrateLegacySecrets().catch(() => ({ migrated: 0 }));
-      const current = await refreshProfiles().catch(() => null);
+      const current = await refreshProfiles().catch((e) => { console.warn("[b3:ctx]", formatErrorForLog(e)); return null; });
       if (!current || !Object.keys(current.profiles).length) return;
       // Auto-probe configured provider keys once per browser session so the selector opens with
       // live status + latency instead of "unknown".
@@ -129,7 +130,7 @@ export function ProviderProfilesPanel() {
       } catch {
         return;
       }
-      await probeSavedProfiles(undefined, { maxModels: 4 }).catch(() => undefined);
+      await probeSavedProfiles(undefined, { maxModels: 4 }).catch((e) => { console.warn("[b3:ctx]", formatErrorForLog(e)); });
     })();
   }, []);
 
@@ -146,7 +147,7 @@ export function ProviderProfilesPanel() {
       let d = (res.stageA?.draft ?? local.draft) as Draft;
       if ((res.stageA?.confidence ?? local.confidence) !== "high") {
         setStatus("Asking the active model to interpret the redacted paste…");
-        const extracted = await extractProviderWithLlm(local.redactedInput).catch(() => null);
+        const extracted = await extractProviderWithLlm(local.redactedInput).catch((e) => { console.warn("[b3:d]", formatErrorForLog(e)); return null; });
         if (extracted) d = { ...d, ...(extracted as Partial<Draft>) };
       }
       const key = d.secretRef && local.secretMap[d.secretRef] ? local.secretMap[d.secretRef] : rehydrateSecrets({ secretRef: d.secretRef }, local.secretMap).apiKey || Object.values(local.secretMap)[0] || "";
@@ -214,7 +215,7 @@ export function ProviderProfilesPanel() {
           authScheme: d.authScheme,
           model: entryModel.trim() || d.model,
           apiKey: keyInput.trim(),
-        }).catch(() => null);
+        }).catch((e) => { console.warn("[b3:saveCatalog]", formatErrorForLog(e)); return null; });
         if (probed?.probe?.ok) models = probed.probe.models;
         else if (probed?.probe && !editingId) setStatus(probed.probe.error || "Could not verify — saving anyway.");
       }
@@ -223,7 +224,7 @@ export function ProviderProfilesPanel() {
       if (r.error) return setStatus(r.error);
       // Refresh the model list immediately so Attributes pickers see the new provider.
       if (r.profile) await probeSavedProfiles([r.profile.id], { listOnly: true }).catch(() => ({}));
-      await refreshProfiles().catch(() => null);
+      await refreshProfiles().catch((e) => { console.warn("[b3:saveCatalog]", formatErrorForLog(e)); return null; });
       setStatus(`${d.label} saved${models.length ? ` · ${models.length} models` : ""}`);
       closeEntry();
     } finally {

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import styles from "./TopographicField.module.css";
 import { useRuntimePlan } from "@/lib/agent";
 import { PLANE_ANCHORS, attributesToPlane, describePlaneRegion, planeToSliderValues, type PlanePoint } from "@/lib/attributePlane";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 const ATTRS = [
   "Quality",
@@ -145,7 +146,7 @@ export function TopographicField() {
     setDragging(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {}
+    } catch (e) { console.warn("[b3:endDrag]", formatErrorForLog(e)); }
   };
   const onPlaneKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const step = e.shiftKey ? 0.1 : 0.02;

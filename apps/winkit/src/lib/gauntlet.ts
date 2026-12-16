@@ -56,6 +56,7 @@ import {
   normalizeUpstreamModelId,
   resolveUpstreamModel,
 } from "../../public/winkit.mjs";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /* ───────────── core types ───────────── */
 
@@ -224,7 +225,8 @@ async function waitForPing(url: string, timeoutMs = 15_000): Promise<number> {
         const body = (await r.json()) as { winkit?: boolean; version?: string };
         if (body.winkit) return Date.now() - t0;
       }
-    } catch {
+    } catch (e) {
+      console.warn("[b3:body]", formatErrorForLog(e));
       /* not up yet */
     }
     await sleep(80);
@@ -279,7 +281,8 @@ async function runColdBoot(ctx: GauntletTaskContext): Promise<TaskResult> {
     if (handle) {
       try {
         await handle.stop();
-      } catch {
+      } catch (e) {
+        console.warn("[b3:body]", formatErrorForLog(e));
         /* ignore */
       }
     }
@@ -361,7 +364,8 @@ async function runRunawayProcess(ctx: GauntletTaskContext): Promise<TaskResult> 
     spawned.forEach((c) => {
       try {
         if (c.pid) c.kill("SIGKILL");
-      } catch {
+      } catch (e) {
+        console.warn("[b3:site364]", formatErrorForLog(e));
         /* ignore */
       }
     });
@@ -1071,7 +1075,8 @@ export async function runGauntlet(ctx: GauntletTaskContext, onlyIds?: string[]):
     const tmp = path.join(dir, run.runId + ".json.tmp");
     fs.writeFileSync(tmp, JSON.stringify(run, null, 2));
     fs.renameSync(tmp, path.join(dir, run.runId + ".json"));
-  } catch {
+  } catch (e) {
+    console.warn("[b3:runGauntlet]", formatErrorForLog(e));
     /* non-fatal: scoreboard persistence must never break a run */
   }
   return run;
@@ -1096,7 +1101,8 @@ export function listSavedRuns(home: string): GauntletRun[] {
     try {
       const run = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as GauntletRun;
       if (run && run.runId) runs.push(run);
-    } catch {
+    } catch (e) {
+      console.warn("[b3:listSavedRuns]", formatErrorForLog(e));
       /* skip corrupt scoreboard */
     }
   }

@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { daemonBase } from "./daemon";
 import { getSettings, updateSettings, type Settings } from "./settings";
 import { BUILTIN_CONNECTORS, legacySecret, serviceOfConnector, type ConnectorHostState, type ConnectorVerification } from "./connectors";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Browser client for the daemon's vault-backed connector store (/connectors).
@@ -119,7 +120,8 @@ export async function migrateLegacyConnectorSecrets(s: Settings = getSettings())
       moved++;
       if (def.legacy === "browserUseKey") stripBrowser = true;
       else delete stripConnectors[def.legacy];
-    } catch {
+    } catch (e) {
+      console.warn("[b3:migrateLegacyConnectorSecret]", formatErrorForLog(e));
       /* keep the legacy value if the daemon refused it */
     }
   }

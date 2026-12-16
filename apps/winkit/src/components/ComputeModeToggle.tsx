@@ -32,6 +32,7 @@ import {
 } from "@/lib/machines";
 import { getSettings, updateSettings } from "@/lib/settings";
 import { hostedToggleVisible } from "@/lib/vmSettings";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /** Local VM for everyone; the hosted toggle renders only for admins. */
 export function ComputeModeToggle() {
@@ -108,7 +109,7 @@ async function probeDaemon(daemonUrl: string, token: string): Promise<{ checks: 
       cache: "no-store",
       signal: AbortSignal.timeout(6000),
     });
-    const state = r.ok ? await r.json().catch(() => null) : null;
+    const state = r.ok ? await r.json().catch((e) => { console.warn("[b3:probeDaemon]", formatErrorForLog(e)); return null; }) : null;
     return {
       checks: shapeReachability({ status: r.status, state, hasToken: !!token }),
       status: r.ok ? shapeMachineStatus(state) : { ...shapeMachineStatus(null), link: r.status === 401 || r.status === 403 ? "auth" : "offline" },

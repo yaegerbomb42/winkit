@@ -1,3 +1,4 @@
+import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Local Ollama discovery (isomorphic, dependency-free).
  *
@@ -202,7 +203,7 @@ export type DiscoverOllamaOptions = {
 
 async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown }> {
   const r = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-  const body = await r.json().catch(() => null);
+  const body = await r.json().catch((e) => { console.warn("[b3:readJsonResponse]", formatErrorForLog(e)); return null; });
   return { ok: r.ok, status: r.status, body };
 }
 
@@ -240,7 +241,8 @@ export async function discoverOllama(opts: DiscoverOllamaOptions = {}): Promise<
         try {
           const r = await readJsonResponse(fetchImpl, host + "/api/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: id }) }, timeoutMs);
           if (r.ok) caps.set(id, parseOllamaShow(r.body));
-        } catch {
+        } catch (e) {
+          console.warn("[b3:worker]", formatErrorForLog(e));
           /* one model's metadata failing must not fail discovery */
         }
       }

@@ -10,6 +10,7 @@
  * other non-ok status is a hard error.
  */
 import type { CheckpointTurn, RollbackTarget } from "./checkpointSummary";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type CheckpointsResult =
   | { kind: "ok"; turns: CheckpointTurn[] }
@@ -22,7 +23,7 @@ export async function fetchCheckpoints(sessionId: string): Promise<CheckpointsRe
   const r = await fetch("/api/checkpoints?sessionId=" + encodeURIComponent(sessionId), {
     credentials: "same-origin",
     cache: "no-store",
-  }).catch(() => null);
+  }).catch((e) => { console.warn("[b3:fetchCheckpoints]", formatErrorForLog(e)); return null; });
   if (!r || r.status === 503) return { kind: "offline" };
   if (r.status === 401 || r.status === 403) return { kind: "auth" };
   if (!r.ok) throw new Error(`checkpoints unavailable (${r.status})`);
@@ -49,7 +50,7 @@ export async function authorizeCheckpointRollback(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ sessionId, confirm: true, target }),
     cache: "no-store",
-  }).catch(() => null);
+  }).catch((e) => { console.warn("[b3:authorizeCheckpointRollback]", formatErrorForLog(e)); return null; });
   if (!r) throw new Error("app server unreachable");
   if (r.status === 503) return { offline: true };
   const j = (await r.json().catch(() => ({}))) as { targetSha?: string; error?: string };

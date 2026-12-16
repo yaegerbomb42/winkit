@@ -21,6 +21,7 @@ import { listCustomSkills } from "@/lib/server/skills-store";
 import { winkitHome, writePrivateFile } from "@/lib/server/vault";
 import { STARTER_SKILLS } from "@/lib/skills";
 import { BRIDGE_TOOL_DEFS, MCP_BRIDGE_TOKEN_FILE, type McpTool, type McpToolResult } from "./mcpBridge";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 export const BRIDGE_WORKSPACE_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
@@ -128,7 +129,7 @@ export async function localDaemonRequest(
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       signal: AbortSignal.timeout(init.timeoutMs ?? 30_000),
     });
-    const body = await r.json().catch(() => null);
+    const body = await r.json().catch((e) => { console.warn("[b3:localDaemonRequest]", formatErrorForLog(e)); return null; });
     if (!r.ok) {
       if (r.status === 401 || r.status === 403) resetLocalDaemonCache();
       return { ok: false, status: r.status, body, error: typeof (body as { error?: unknown })?.error === "string" ? String((body as { error: string }).error) : `daemon returned HTTP ${r.status}` };
@@ -219,7 +220,8 @@ function memoryLines(file: string): string[] {
       const flat: string[] = [];
       flattenStrings(JSON.parse(text), flat);
       return flat.flatMap((s) => s.split("\n"));
-    } catch {
+    } catch (e) {
+      console.warn("[b3:memoryLines]", formatErrorForLog(e));
       /* fall through to raw lines */
     }
   }

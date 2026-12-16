@@ -17,6 +17,7 @@ import { getSettingsV2 } from "./settingsV2";
 import { normalizeDepthLevel, type DepthLevel, type SculptStatus } from "./sculptor";
 import { gateCompletionDecision, normalizeMaxRetries, type VerifyGateResult } from "./verifyGate";
 import type { GradientStatus } from "./gradient";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type AutonomousStatusKind = "idle" | "running" | "cooldown" | "backoff" | "paused" | "complete" | "stopped";
 export type AutonomousPauseReason = "stuck" | "daily-cap" | "error" | "needs-input" | null;
@@ -185,7 +186,7 @@ export function loadAutonomousPrefs(workspaceId: string): AutonomousPrefs {
         verifyGate: normalizeAutonomousVerifyGate(parsed.verifyGate),
       };
     }
-  } catch {}
+  } catch (e) { console.warn("[b3:loadAutonomousPrefs]", formatErrorForLog(e)); }
   return { enabled: false, config: { ...AUTONOMOUS_DEFAULTS }, verifyGate: { ...AUTONOMOUS_VERIFY_GATE_DEFAULTS } };
 }
 
@@ -200,7 +201,7 @@ export function saveAutonomousPrefs(workspaceId: string, prefs: AutonomousPrefs)
         verifyGate: normalizeAutonomousVerifyGate(prefs.verifyGate),
       }),
     );
-  } catch {}
+  } catch (e) { console.warn("[b3:saveAutonomousPrefs]", formatErrorForLog(e)); }
 }
 
 /** Polls the daemon's sculpting status; adaptive interval while a session is active. */

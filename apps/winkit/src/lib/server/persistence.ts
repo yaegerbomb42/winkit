@@ -4,6 +4,7 @@
  */
 import crypto from "node:crypto";
 import { isDatabaseConfigured, pool } from "@/db";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export { isDatabaseConfigured };
 
@@ -281,7 +282,7 @@ export async function ingestEvents(owner: string, sessionId: string, input: Inge
     await client.query("commit");
     return { inserted, lastSeq: Number(upd.rows[0]?.last_seq ?? maxSeq) };
   } catch (e) {
-    await client.query("rollback").catch(() => {});
+    await client.query("rollback").catch((e) => { console.warn("[b3:label]", formatErrorForLog(e)); });
     throw e;
   } finally {
     client.release();

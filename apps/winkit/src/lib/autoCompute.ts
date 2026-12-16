@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "./authClient";
 import { fetchComputeMode, fetchState, requestLocalAutoPair, setComputeRoute, startVm, useComputeRoute, type DaemonState, type Link } from "./daemon";
 import { getSettings, updateSettings } from "./settings";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type AutoBootPhase = "idle" | "pairing" | "starting" | "ready" | "stopped" | "signin" | "manual" | "error";
 
@@ -167,7 +168,7 @@ export function useAutoCompute({
         .then(({ state: st }) => {
           if (!cancelled) statusRef.current({ busy: true, line: autoBootLabel(mode, "starting", st) });
         })
-        .catch(() => {});
+        .catch((e) => { console.warn("[b3:site170]", formatErrorForLog(e)); });
     }, 2000);
     void startVm(getSettings(), (line) => {
       if (!cancelled && line) statusRef.current({ busy: true, line });

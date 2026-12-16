@@ -5,6 +5,7 @@
  */
 
 import { branchPlan, searchBundle, sortSessions } from "./sessionHistory";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type StoredSession = {
   id: string;
@@ -94,7 +95,7 @@ export async function closeLocalDb(): Promise<void> {
   if (!p) return;
   try {
     (await p).close();
-  } catch {}
+  } catch (e) { console.warn("[b3:closeLocalDb]", formatErrorForLog(e)); }
 }
 
 async function tx<T>(store: (typeof STORES)[number], mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
@@ -238,13 +239,13 @@ export class WinkitPersistenceClient {
       if (r && r.status === 201) {
         const s = r.body.session as StoredSession;
         // Mirror to IndexedDB so the fallback store is complete if the server goes away.
-        await this.local.putSession(s).catch(() => {});
+        await this.local.putSession(s).catch((e) => { console.warn("[b3:body]", formatErrorForLog(e)); });
         return s;
       }
     }
     const now = new Date().toISOString();
     const s: StoredSession = { id: "sess_" + rid(), title: input.title || "New session", workspaceId: input.workspaceId || "default", claudeSessionId: null, providerProfileId: input.providerProfileId ?? null, createdAt: now, updatedAt: now, archivedAt: null, pinned: false };
-    await this.local.putSession(s).catch(() => {});
+    await this.local.putSession(s).catch((e) => { console.warn("[b3:body]", formatErrorForLog(e)); });
     return s;
   }
 
@@ -273,7 +274,7 @@ export class WinkitPersistenceClient {
       if (r && r.status === 200) return r.body as unknown as SessionBundle;
       if (r && r.status === 404) return null;
     }
-    return this.local.bundle(id).catch(() => null);
+    return this.local.bundle(id).catch((e) => { console.warn("[b3:site276]", formatErrorForLog(e)); return null; });
   }
 
   async updateSession(
@@ -282,7 +283,7 @@ export class WinkitPersistenceClient {
   ) {
     if (this.mode !== "indexeddb") await this.api("/api/sessions/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(patch) });
     // Always mirror: the local store is the fallback when the server is unreachable.
-    const s = await this.local.getSession(id).catch(() => null);
+    const s = await this.local.getSession(id).catch((e) => { console.warn("[b3:site285]", formatErrorForLog(e)); return null; });
     if (s) {
       const next: StoredSession = {
         ...s,
@@ -293,7 +294,7 @@ export class WinkitPersistenceClient {
         archivedAt: patch.archived === undefined ? s.archivedAt : patch.archived ? new Date().toISOString() : null,
         updatedAt: new Date().toISOString(),
       };
-      await this.local.putSession(next).catch(() => {});
+      await this.local.putSession(next).catch((e) => { console.warn("[b3:site296]", formatErrorForLog(e)); });
     }
   }
 
@@ -303,7 +304,7 @@ export class WinkitPersistenceClient {
       const r = await this.api("/api/sessions/" + encodeURIComponent(id), { method: "DELETE" });
       ok = !!r && r.status === 200;
     }
-    await this.local.deleteSession(id).catch(() => {});
+    await this.local.deleteSession(id).catch((e) => { console.warn("[b3:site306]", formatErrorForLog(e)); });
     return ok;
   }
 
@@ -327,21 +328,21 @@ export class WinkitPersistenceClient {
 
   async startRun(sessionId: string, run: { id: string; prompt: string; configSnapshot?: unknown }) {
     const row: StoredRun = { id: run.id, sessionId, status: "running", prompt: run.prompt, configSnapshot: run.configSnapshot ?? null, stats: null, lastSeq: 0, startedAt: new Date().toISOString(), endedAt: null };
-    await this.local.putRun(row).catch(() => {});
+    await this.local.putRun(row).catch((e) => { console.warn("[b3:startRun]", formatErrorForLog(e)); });
     if (this.mode !== "indexeddb") await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", { method: "POST", body: JSON.stringify({ runId: run.id, events: [], run: { status: "running", prompt: run.prompt, configSnapshot: run.configSnapshot } }) });
   }
 
   async appendEvents(sessionId: string, runId: string, events: StoredEvent[], extra: { run?: Partial<StoredRun>; contexts?: Omit<StoredContext, "id" | "sessionId">[]; checkpoints?: { label?: string; gitRef?: string | null; seq?: number | null }[]; claudeSessionId?: string | null } = {}) {
-    await this.local.putEvents(events).catch(() => {});
-    const local = await this.local.getRun(runId).catch(() => null);
+    await this.local.putEvents(events).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
+    const local = await this.local.getRun(runId).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); return null; });
     if (local) {
       const maxSeq = events.reduce((m, e) => Math.max(m, e.seq), local.lastSeq);
       await localStore
         .putRun({ ...local, ...extra.run, lastSeq: maxSeq, endedAt: extra.run?.status && extra.run.status !== "running" ? new Date().toISOString() : local.endedAt } as StoredRun)
-        .catch(() => {});
+        .catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
     }
-    if (extra.contexts?.length) await this.local.putContexts(sessionId, extra.contexts.map((c) => ({ ...c, id: "", sessionId }))).catch(() => {});
-    for (const cp of extra.checkpoints ?? []) await this.local.putCheckpoint({ id: "cp_" + rid(), sessionId, runId, label: cp.label ?? "", gitRef: cp.gitRef ?? null, createdAt: new Date().toISOString() }).catch(() => {});
+    if (extra.contexts?.length) await this.local.putContexts(sessionId, extra.contexts.map((c) => ({ ...c, id: "", sessionId }))).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
+    for (const cp of extra.checkpoints ?? []) await this.local.putCheckpoint({ id: "cp_" + rid(), sessionId, runId, label: cp.label ?? "", gitRef: cp.gitRef ?? null, createdAt: new Date().toISOString() }).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
     if (this.mode === "indexeddb") return;
     await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", {
       method: "POST",
@@ -350,8 +351,8 @@ export class WinkitPersistenceClient {
   }
 
   async setRunStatus(sessionId: string, runId: string, status: StoredRun["status"]) {
-    const local = await this.local.getRun(runId).catch(() => null);
-    if (local) await this.local.putRun({ ...local, status, endedAt: status === "running" ? null : new Date().toISOString() }).catch(() => {});
+    const local = await this.local.getRun(runId).catch((e) => { console.warn("[b3:setRunStatus]", formatErrorForLog(e)); return null; });
+    if (local) await this.local.putRun({ ...local, status, endedAt: status === "running" ? null : new Date().toISOString() }).catch((e) => { console.warn("[b3:setRunStatus]", formatErrorForLog(e)); });
     if (this.mode !== "indexeddb") await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", { method: "PATCH", body: JSON.stringify({ runId, status }) });
   }
 
@@ -360,6 +361,6 @@ export class WinkitPersistenceClient {
     if (this.mode === "indexeddb" || typeof navigator === "undefined" || !navigator.sendBeacon) return;
     try {
       navigator.sendBeacon("/api/sessions/" + encodeURIComponent(sessionId) + "/events", new Blob([JSON.stringify(body)], { type: "application/json" }));
-    } catch {}
+    } catch (e) { console.warn("[b3:beacon]", formatErrorForLog(e)); }
   }
 }

@@ -29,6 +29,7 @@ import {
   type VerifyCommand,
   type VerifyGateResult,
 } from "./verifyGate";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type SwarmModel = { profileId?: string | null; providerLabel: string; model: string };
 export type SwarmLaneKind = "implementation" | "review";
@@ -391,7 +392,7 @@ export class SwarmCoordinator {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     this.locks.set(runId, prior.then(() => gate));
-    await prior.catch(() => {});
+    await prior.catch((e) => { console.warn("[b3:constructor]", formatErrorForLog(e)); });
     try {
       return await fn();
     } finally {
@@ -545,8 +546,8 @@ export class SwarmCoordinator {
       }
     } catch (e) {
       for (const lane of created) {
-        await this.git(["worktree", "remove", "--force", path.join(this.root, lane.worktreeRel)]).catch(() => null);
-        await this.git(["branch", "-D", lane.branch]).catch(() => null);
+        await this.git(["worktree", "remove", "--force", path.join(this.root, lane.worktreeRel)]).catch((e) => { console.warn("[b3:site548]", formatErrorForLog(e)); return null; });
+        await this.git(["branch", "-D", lane.branch]).catch((e) => { console.warn("[b3:site549]", formatErrorForLog(e)); return null; });
       }
       throw e;
     }
@@ -595,7 +596,7 @@ export class SwarmCoordinator {
         if (!stat.isFile() || stat.size > 1024 * 1024) continue;
         const text = fs.readFileSync(full, "utf8");
         if (!text.includes("\0")) insertions += text.split("\n").length;
-      } catch {}
+      } catch (e) { console.warn("[b3:site598]", formatErrorForLog(e)); }
     }
     lane.diff = { files, insertions, deletions, dirty: dirty.length > 0 };
     lane.scopeEscapes = diffEscapesScope(files, lane.scope);
@@ -683,7 +684,7 @@ export class SwarmCoordinator {
       if (stat.isSymbolicLink()) fs.unlinkSync(laneModules); // migrate lanes from the symlink era
       else if (fs.readdirSync(laneModules).length > 0 && !(lockfile && fs.statSync(lockfile).mtimeMs > stat.mtimeMs)) return;
       else this.removeLaneModules(laneDir); // empty, or stale against a newer lockfile
-    } catch {}
+    } catch (e) { console.warn("[b3:site686]", formatErrorForLog(e)); }
     const rootModules = path.join(this.root, "node_modules");
     if (fs.existsSync(rootModules)) {
       const clone = process.platform === "darwin" ? ["-c", "-R"] : ["-a", "--reflink=auto"];
@@ -725,7 +726,7 @@ export class SwarmCoordinator {
       const stat = fs.lstatSync(modules);
       if (stat.isSymbolicLink()) fs.unlinkSync(modules);
       else if (stat.isDirectory()) fs.rmSync(modules, { recursive: true, force: true, maxRetries: 2 });
-    } catch {}
+    } catch (e) { console.warn("[b3:has]", formatErrorForLog(e)); }
   }
 
   private detectLaneCommands(dir: string): VerifyCommand[] {
@@ -895,7 +896,7 @@ export class SwarmCoordinator {
           120_000,
         );
         if (result.exitCode !== 0) {
-          await this.git(["merge", "--abort"]).catch(() => null);
+          await this.git(["merge", "--abort"]).catch((e) => { console.warn("[b3:site898]", formatErrorForLog(e)); return null; });
           report.conflictLaneId = lane.id;
           report.message = `merge conflict in lane "${lane.id}"; sequence stopped, remaining lanes preserved`;
           lane.error = (result.stdout + "\n" + result.stderr).trim().slice(0, 1000);
@@ -907,8 +908,8 @@ export class SwarmCoordinator {
         report.merged.push(lane.id);
         const dir = this.laneDir(lane);
         this.removeLaneModules(dir);
-        await this.git(["worktree", "remove", "--force", dir]).catch(() => null);
-        await this.git(["branch", "-d", lane.branch]).catch(() => null);
+        await this.git(["worktree", "remove", "--force", dir]).catch((e) => { console.warn("[b3:site910]", formatErrorForLog(e)); return null; });
+        await this.git(["branch", "-d", lane.branch]).catch((e) => { console.warn("[b3:site911]", formatErrorForLog(e)); return null; });
       }
       if (!report.message) {
         report.message = report.merged.length

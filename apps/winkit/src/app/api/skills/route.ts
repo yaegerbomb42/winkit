@@ -1,6 +1,7 @@
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { deleteCustomSkill, listCustomSkills, safeWorkspaceId, saveCustomSkill } from "@/lib/server/skills-store";
 import { STARTER_SKILLS } from "@/lib/skills";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Skills Studio API. Custom skills are written to
@@ -18,7 +19,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 128 * 1024).catch(() => null);
+  const body = await readJson(req, 128 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const workspaceId = safeWorkspaceId(body.workspaceId);
   const result = saveCustomSkill(workspaceId, body.skill, {
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 16 * 1024).catch(() => null);
+  const body = await readJson(req, 16 * 1024).catch((e) => { console.warn("[b3:DELETE]", formatErrorForLog(e)); return null; });
   if (!body || typeof body.slug !== "string") return jsonResponse(400, { error: "slug is required" });
   const workspaceId = safeWorkspaceId(body.workspaceId);
   const removed = deleteCustomSkill(workspaceId, body.slug);

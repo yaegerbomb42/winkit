@@ -1,3 +1,4 @@
+import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Transparent cross-session memory.
  *
@@ -672,7 +673,7 @@ export async function closeMemoryDb(): Promise<void> {
   if (!p) return;
   try {
     (await p).close();
-  } catch {}
+  } catch (e) { console.warn("[b3:closeMemoryDb]", formatErrorForLog(e)); }
 }
 
 async function memoryTx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
@@ -772,8 +773,8 @@ export class MemoryClient {
         const memory = (r.body.memory as MemoryRecord | null) ?? null;
         const superseded = Array.isArray(r.body.superseded) ? (r.body.superseded as MemoryRecord[]) : [];
         if (memory) {
-          await this.local.put(memory).catch(() => {});
-          for (const retired of superseded) await this.local.put(retired).catch(() => {});
+          await this.local.put(memory).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); });
+          for (const retired of superseded) await this.local.put(retired).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); });
           const action = (["create", "duplicate", "supersede", "blocked"].includes(String(r.body.action)) ? r.body.action : "create") as MemorySaveAction;
           return { memory, action, superseded, reason: typeof r.body.reason === "string" ? r.body.reason : action };
         }
@@ -793,7 +794,7 @@ export class MemoryClient {
         hits: (plan.target.hits ?? 0) + 1,
         updatedAt: now,
       };
-      await this.local.put(reinforced).catch(() => {});
+      await this.local.put(reinforced).catch((e) => { console.warn("[b3:hits]", formatErrorForLog(e)); });
       return { memory: reinforced, action: "duplicate", superseded: [], reason: plan.reason };
     }
     const memory: MemoryRecord = {
@@ -820,7 +821,7 @@ export class MemoryClient {
     const superseded: MemoryRecord[] = [];
     if (plan.action === "supersede" && plan.target) {
       const retired: MemoryRecord = { ...plan.target, supersededAt: now, supersededBy: memory.id, updatedAt: now };
-      await this.local.put(retired).catch(() => {});
+      await this.local.put(retired).catch((e) => { console.warn("[b3:hits]", formatErrorForLog(e)); });
       superseded.push(retired);
     }
     return { memory, action: plan.action, superseded, reason: plan.reason };
@@ -871,12 +872,12 @@ export class MemoryClient {
       if (r?.status === 200) {
         const memory = (r.body.memory as MemoryRecord | null) ?? null;
         if (memory) {
-          await this.local.put(memory).catch(() => {});
+          await this.local.put(memory).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); });
           return memory;
         }
       }
     }
-    const current = await this.local.get(id).catch(() => null);
+    const current = await this.local.get(id).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); return null; });
     if (!current) return null;
     const text = patch.text !== undefined ? cleanMemoryText(patch.text) : current.text;
     const next: MemoryRecord = {
@@ -907,8 +908,8 @@ export class MemoryClient {
       const r = await this.api("/api/memory/" + encodeURIComponent(id), { method: "DELETE" });
       serverDeleted = r?.status === 200;
     }
-    const local = await this.local.get(id).catch(() => null);
-    await this.local.delete(id).catch(() => {});
+    const local = await this.local.get(id).catch((e) => { console.warn("[b3:pin]", formatErrorForLog(e)); return null; });
+    await this.local.delete(id).catch((e) => { console.warn("[b3:pin]", formatErrorForLog(e)); });
     return serverDeleted || !!local;
   }
 }

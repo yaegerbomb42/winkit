@@ -1,4 +1,5 @@
 "use client";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * BYO-Compute machine fleet — saved daemon profiles ("MacBook", "Home Linux",
@@ -143,7 +144,7 @@ const browserStorage: FleetStorage = {
   set: (v) => {
     try {
       window.localStorage.setItem(FLEET_KEY, v);
-    } catch {}
+    } catch (e) { console.warn("[b3:set]", formatErrorForLog(e)); }
   },
 };
 

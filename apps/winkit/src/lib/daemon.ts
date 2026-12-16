@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
 import type { SkillDef } from "./skills";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type DockerRuntimeStatus = {
   provider: "colima" | "docker-desktop" | "orbstack" | "systemd" | "unknown";
@@ -105,14 +106,14 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
       if (line) {
         try {
           yield JSON.parse(line);
-        } catch {}
+        } catch (e) { console.warn("[b3:base]", formatErrorForLog(e)); }
       }
     }
   }
   if (buf.trim()) {
     try {
       yield JSON.parse(buf.trim());
-    } catch {}
+    } catch (e) { console.warn("[b3:base]", formatErrorForLog(e)); }
   }
 }
 
@@ -126,7 +127,7 @@ export async function pairDaemon(daemonUrl: string, code: string): Promise<strin
     headers: { "content-type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ code }),
-  }).catch(() => null);
+  }).catch((e) => { console.warn("[b3:pairDaemon]", formatErrorForLog(e)); return null; });
   if (!r) return code;
   if (r.status === 404) return code;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
@@ -313,7 +314,7 @@ export async function requestLocalAutoPair(): Promise<LocalPairResult> {
 export type ComputeModeInfo = { mode: "local" | "vps"; preferred: "local" | "vps"; adminOnly?: boolean; vpsAllowed: boolean; vpsConfigured: boolean; vpsHost: string; reason?: string; hostedSlots?: HostedSlotStatus };
 
 export async function fetchComputeMode(): Promise<ComputeModeInfo | null> {
-  const r = await fetch("/api/compute/mode", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
+  const r = await fetch("/api/compute/mode", { credentials: "same-origin", cache: "no-store" }).catch((e) => { console.warn("[b3:fetchComputeMode]", formatErrorForLog(e)); return null; });
   if (!r || !r.ok) return null;
   return (await r.json()) as ComputeModeInfo;
 }
@@ -377,7 +378,7 @@ export async function* followRun(s: Settings, runId: string, after: number, sign
       if (!data.length) continue;
       try {
         yield JSON.parse(data.join("\n")) as Record<string, unknown>;
-      } catch {}
+      } catch (e) { console.warn("[b3:daemonRunStatus]", formatErrorForLog(e)); }
     }
   }
   if (!ended) throw new Error("stream closed before end");

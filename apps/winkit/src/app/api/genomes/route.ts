@@ -9,6 +9,7 @@ import {
 import { parseGenome, type AgentGenome } from "@/lib/genome";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { loadArchive, safeWorkspaceId, updateArchive } from "./store";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Genome archive API.
@@ -28,7 +29,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 512 * 1024).catch(() => null);
+  const body = await readJson(req, 512 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const workspaceId = safeWorkspaceId(body.workspaceId);
   const now = new Date().toISOString();

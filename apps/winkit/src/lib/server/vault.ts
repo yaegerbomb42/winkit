@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export function winkitHome(): string {
   return path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
@@ -21,7 +22,7 @@ export function ensurePrivateDir(dir: string) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try {
     fs.chmodSync(dir, 0o700);
-  } catch {}
+  } catch (e) { console.warn("[b3:ensurePrivateDir]", formatErrorForLog(e)); }
 }
 
 /** Atomic private write: temp file + rename, 0600. */
@@ -32,7 +33,7 @@ export function writePrivateFile(file: string, data: string | Buffer) {
   fs.renameSync(tmp, file);
   try {
     fs.chmodSync(file, 0o600);
-  } catch {}
+  } catch (e) { console.warn("[b3:writePrivateFile]", formatErrorForLog(e)); }
 }
 
 function parseKey(raw: string): Buffer | null {
@@ -41,7 +42,7 @@ function parseKey(raw: string): Buffer | null {
   try {
     const b = Buffer.from(s, "base64");
     if (b.length === 32) return b;
-  } catch {}
+  } catch (e) { console.warn("[b3:parseKey]", formatErrorForLog(e)); }
   return null;
 }
 

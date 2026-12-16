@@ -16,6 +16,7 @@ import {
   type StepDiff,
   type Timeline,
 } from "@/lib/timeTravel";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 const PLAY_MS = 900;
 
@@ -129,7 +130,7 @@ function TimeTravelBarInner({
         body: JSON.stringify(forkPayload(frame)),
       });
       if (!r.ok) throw new Error(String(r.status));
-      const id = forkedSessionId(await r.json().catch(() => null));
+      const id = forkedSessionId(await r.json().catch((e) => { console.warn("[b3:fork]", formatErrorForLog(e)); return null; }));
       setForkState("idle");
       if (id && onOpenSession) onOpenSession(id);
       else setForkedId(id ?? "created");

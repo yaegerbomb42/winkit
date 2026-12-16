@@ -10,6 +10,7 @@ import { ConnectorsManager } from "./ConnectorsManager";
 import { SkillEditorModal, type SkillEditorMode } from "./SkillEditorModal";
 import { Panel, TINT } from "./ui";
 import type { CatalogEntry } from "@/lib/catalog-schema";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 type LibraryItem = { id: string; kind: "tool" | "connector" | "mcp" | "skill"; name: string; description?: string; server?: string };
 type LibraryState = { generatedAt: string | null; items: LibraryItem[]; pinned: string[]; activeForTask: string[] };
@@ -65,7 +66,8 @@ function useCatalogEntries() {
       const { snapshot } = await loadCatalog();
       setEntries(snapshot.entries.filter((e) => e.trust !== "blocked"));
       setGeneratedAt(snapshot.generatedAt);
-    } catch {
+    } catch (e) {
+      console.warn("[b3:useCatalogEntries]", formatErrorForLog(e));
       /* catalog unavailable: built-ins still show */
     }
   }, []);
@@ -82,7 +84,7 @@ function useCatalogEntries() {
     setBusy(true);
     try {
       await refreshCatalog();
-    } catch {}
+    } catch (e) { console.warn("[b3:refresh]", formatErrorForLog(e)); }
     await load();
     setBusy(false);
   };
@@ -233,7 +235,8 @@ export function SkillsContent() {
       if (!r.ok) return;
       const j = (await r.json()) as { custom?: SkillDef[] };
       setCustom(Array.isArray(j.custom) ? j.custom : []);
-    } catch {
+    } catch (e) {
+      console.warn("[b3:j]", formatErrorForLog(e));
       /* custom skills unavailable: starters and daemon skills still show */
     }
   }, []);

@@ -1,6 +1,7 @@
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { campaignStatus, campaignSummary, scoreAgainstRubric, transitionAsset, type AssetAction, type Campaign, type CampaignAsset } from "@/lib/campaigns";
 import { getCampaign, saveCampaign, withCampaignStore } from "../../../_store";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 type Ctx = { params: Promise<{ id: string; assetId: string }> };
 
@@ -29,7 +30,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
   const { id, assetId } = await ctx.params;
-  const body = await readJson(req, 256 * 1024).catch(() => null);
+  const body = await readJson(req, 256 * 1024).catch((e) => { console.warn("[b3:PATCH]", formatErrorForLog(e)); return null; });
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const action = HUMAN_ACTIONS.find((a) => a === body.action);
   if (!action) {

@@ -1,5 +1,6 @@
 import { jsonResponse, readJson } from "@/lib/server/http";
 import { executeRegisteredPack, getSkillPackDescriptor, packRunOptionsFrom } from "@/lib/skillPacks/registry";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * One Verified Skill Pack.
@@ -21,7 +22,7 @@ export async function GET(_req: Request, ctx: RouteContext) {
 
 export async function POST(req: Request, ctx: RouteContext) {
   const { id } = await ctx.params;
-  const body = await readJson(req, BODY_LIMIT).catch(() => null);
+  const body = await readJson(req, BODY_LIMIT).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const result = await executeRegisteredPack(id, body.input ?? {}, packRunOptionsFrom(body));
   if (!result) return jsonResponse(404, { error: `unknown skill pack "${id}"` });

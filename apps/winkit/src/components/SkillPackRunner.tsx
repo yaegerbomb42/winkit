@@ -19,6 +19,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type { FieldSpec, InputSchema, PackRunResult, SkillPackDescriptor, VerificationBadge } from "@/lib/skillPacks/sdk";
 import type { VacationPlan } from "@/lib/skillPacks/vacationPlanner";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Minimal, self-contained runner for Verified Skill Packs.
@@ -328,7 +329,7 @@ export function SkillPackRunner({ initialPackId, fetchImpl, className = "" }: Sk
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ input: formValuesToInput(selected.inputSchema, values) }),
       });
-      const payload = (await res.json().catch(() => null)) as (PackRunResult<unknown> & { error?: string }) | null;
+      const payload = (await res.json().catch((e) => { console.warn("[b3:run]", formatErrorForLog(e)); return null; })) as (PackRunResult<unknown> & { error?: string }) | null;
       if (payload && "pack" in payload) setResult(payload);
       if (!res.ok) setError(payload?.error ?? (payload?.status === "invalid-input" ? "Input was rejected - check the required fields." : "Verification failed - see the failed checks below."));
     } catch (e) {
@@ -349,7 +350,7 @@ export function SkillPackRunner({ initialPackId, fetchImpl, className = "" }: Sk
         body: JSON.stringify({ input: formValuesToInput(selected.inputSchema, values), format }),
       });
       if (!res.ok) {
-        const payload = (await res.json().catch(() => null)) as (PackRunResult<unknown> & { error?: string }) | null;
+        const payload = (await res.json().catch((e) => { console.warn("[b3:exportAs]", formatErrorForLog(e)); return null; })) as (PackRunResult<unknown> & { error?: string }) | null;
         if (payload && "pack" in payload) setResult(payload);
         setError(payload?.error ?? `Export failed (${res.status})`);
         return;

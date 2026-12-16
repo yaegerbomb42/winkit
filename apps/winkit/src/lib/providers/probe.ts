@@ -5,6 +5,7 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import { adapterFor, type AdapterProfile } from "./adapters";
 import { normalizeBaseUrl, type AuthScheme, type WireProtocol } from "./detect";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type UrlCheck = { ok: true; url: URL; local: boolean; addresses?: string[] } | { ok: false; reason: string };
 
@@ -137,7 +138,7 @@ export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
     const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers });
     status = r.status;
     if (r.ok) {
-      const j = await r.json().catch(() => null);
+      const j = await r.json().catch((e) => { console.warn("[b3:fail]", formatErrorForLog(e)); return null; });
       const models = /:11434(\/|$)/.test(baseUrl) && j && Array.isArray((j as { models?: unknown[] }).models) ? ((j as { models: { name?: string }[] }).models.map((m) => String(m.name ?? "")).filter(Boolean)) : adapter.parseModels(j);
       return { ok: true, protocol, authScheme, baseUrl, models: models.slice(0, 500), method: "models", status, latencyMs: Date.now() - t0 };
     }
@@ -222,7 +223,7 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
   try {
     const spec = adapter.listModelsRequest(profile);
     const r = await timedFetch(spec.url, { method: "GET", headers: spec.headers }, Math.min(timeoutMs, 12_000), fetchImpl);
-    if (r.ok) listed = adapter.parseModels(await r.json().catch(() => null));
+    if (r.ok) listed = adapter.parseModels(await r.json().catch((e) => { console.warn("[b3:fail]", formatErrorForLog(e)); return null; }));
     else if (r.status === 401 || r.status === 403) return fail("credential rejected by provider");
   } catch (e) {
     if ((e as Error).name === "TimeoutError") return fail("provider timed out while listing models");

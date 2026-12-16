@@ -10,6 +10,7 @@ import {
 } from "@/lib/swarm";
 import { findScopeOverlaps } from "@/lib/verifyGate";
 import { userNamespace, workspaceInNamespace, WORKSPACE_ID_RE } from "@/lib/vps-proxy";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Swarm coordinator API. The coordinator operates on the workspace repo on
@@ -58,7 +59,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 256 * 1024).catch(() => null);
+  const body = await readJson(req, 256 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const gate = workspaceGate(o, body.workspaceId);
   if ("response" in gate) return gate.response;

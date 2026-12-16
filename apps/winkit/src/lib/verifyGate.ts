@@ -1,3 +1,4 @@
+import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Spec-Lock & Self-Healing Verification Gate.
  *
@@ -80,7 +81,7 @@ export function detectVerifyCommands(input: {
     try {
       const parsed = JSON.parse(input.packageJson) as unknown;
       if (parsed && typeof parsed === "object") pkg = parsed as Record<string, unknown>;
-    } catch {}
+    } catch (e) { console.warn("[b3:push]", formatErrorForLog(e)); }
   } else if (input.packageJson && typeof input.packageJson === "object") {
     pkg = input.packageJson;
   }

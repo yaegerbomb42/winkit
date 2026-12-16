@@ -25,6 +25,7 @@ import {
   type TierAssignments,
   type TierRole,
 } from "./providers/router";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export { roleForModelTier };
 export type { TierRole, TierAssignments };
@@ -596,7 +597,8 @@ function loadUsage(): void {
 function persistUsage(): void {
   try {
     if (typeof window !== "undefined") window.localStorage.setItem(USAGE_KEY, JSON.stringify(usageTurns));
-  } catch {
+  } catch (e) {
+    console.warn("[b3:persistUsage]", formatErrorForLog(e));
     /* storage full or unavailable: the in-memory meter still works */
   }
   usageListeners.forEach((l) => l());

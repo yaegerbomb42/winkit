@@ -6,6 +6,7 @@ import { OLLAMA_DEFAULT_HOST, ollamaCapabilityChips, type OllamaCapabilities } f
 import type { McpBridgeTokenView, McpClientId } from "@/lib/connectors/mcpBridge";
 import { useConnectorHost, saveConnector, useVerification } from "@/lib/connectorsClient";
 import type { Settings } from "@/lib/settings";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Integrations: Ollama, Slack and the MCP bridge in one quiet view.
@@ -94,7 +95,7 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const r = await fetch("/api/mcp/config", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
+      const r = await fetch("/api/mcp/config", { credentials: "same-origin", cache: "no-store" }).catch((e) => { console.warn("[b3:ConnectorsPanel]", formatErrorForLog(e)); return null; });
       if (!alive) return;
       const j = r ? ((await r.json().catch(() => ({}))) as McpBridgeTokenView & { error?: string }) : null;
       if (r?.ok && j) setMcp(j);

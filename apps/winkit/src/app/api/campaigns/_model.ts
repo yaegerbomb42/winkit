@@ -12,6 +12,7 @@ import { checkProbeUrlResolved } from "@/lib/providers/probe";
 import { priceForModel, tierRoute } from "@/lib/modelRouter";
 import { DEFAULT_ROUTING, EMPTY_SETTINGS_V2, type ModelRef, type ProviderProfile, type SettingsV2 } from "@/lib/providers/router";
 import { activeProfileId, getProfile, getProfileSecret, listProfiles, type PublicProfile } from "@/lib/server/profiles";
+import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type CampaignModelAttempt = { profileId: string; provider: string; model: string; ok: boolean; status?: number; error?: string };
 
@@ -163,7 +164,7 @@ export async function callCampaignModel(owner: string, call: CampaignModelCall):
         attempts.push({ ...label, status: r.status, error: `HTTP ${r.status}${detail ? ": " + detail.replace(/\s+/g, " ") : ""}` });
         continue;
       }
-      const json = await r.json().catch(() => null);
+      const json = await r.json().catch((e) => { console.warn("[b3:rawDetail]", formatErrorForLog(e)); return null; });
       const events = adapter.parseResponse(json);
       const text = events.filter((e) => e.type === "text").map((e) => (e as { text: string }).text).join("").trim();
       const usage = usageFromEvents(events as { type: string; inputTokens?: number; outputTokens?: number }[]);
