@@ -81,3 +81,4 @@ Pages (static site) deploys by pushing `main` — separate pipeline, see root `R
 - [ ] Bind gamewithfam `:3003` to `172.17.0.1` + NPM route.
 - [ ] Decide litellm: run it properly or remove from compose.
 - [ ] Set GitHub repo secrets for `deploy-vps.yml`; consider branch protection on `winkit-source`.
+- [ ] Pages serves the whole repo tree, so `ops/` and `server/` are publicly readable at yaegerbomb42.github.io (everything committed is scanned public-safe). If that stops being acceptable, publish Pages from a `docs/` root or a separate repo — deliberate migration, not a quick toggle.
