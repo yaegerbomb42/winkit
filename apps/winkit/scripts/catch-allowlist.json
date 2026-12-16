@@ -1,0 +1,1540 @@
+{
+  "generatedAt": "2026-12-16T04:11:04.949Z",
+  "tool": "scripts/catchaudit",
+  "fpVersion": 2,
+  "snapshot": {
+    "daemonMd5": "bc6cdbca665253341ff744f2077817d1",
+    "note": "tree drifts under concurrent edits; regenerate baseline if check reports stale/new after unrelated edits"
+  },
+  "counts": {
+    "total": 185,
+    "byTier": {
+      "HIGH": 12,
+      "MEDIUM": 165,
+      "LOW": 8
+    },
+    "byFile": {
+      "public/winkit.mjs": 14,
+      "scripts/backupdrill.mjs": 1,
+      "scripts/bootdrill.mjs": 7,
+      "scripts/bundledrill.mjs": 6,
+      "scripts/corebackup.mjs": 9,
+      "scripts/dormancy.mjs": 4,
+      "scripts/firstbackup.mjs": 3,
+      "scripts/grandrestore.mjs": 6,
+      "scripts/journal-tail.mjs": 2,
+      "scripts/journal.mjs": 1,
+      "scripts/pagesguard.mjs": 3,
+      "scripts/preflight.mjs": 5,
+      "scripts/rehearsal.mjs": 11,
+      "scripts/restore.mjs": 2,
+      "scripts/retention.mjs": 6,
+      "scripts/storehealth.mjs": 7,
+      "scripts/stores.mjs": 4,
+      "scripts/supervisor.mjs": 9,
+      "scripts/testwatch.mjs": 1,
+      "scripts/ui/journalserver.mjs": 1,
+      "scripts/ui/journaltail-server.mjs": 4,
+      "scripts/ui/journaltail.mjs": 2,
+      "scripts/ui/portal.mjs": 6,
+      "scripts/ui/uismoke.mjs": 11,
+      "scripts/update.mjs": 1,
+      "scripts/vaultaudit.mjs": 5,
+      "scripts/vm-doctor.mjs": 10,
+      "scripts/vmboot.mjs": 7,
+      "scripts/vmhome.mjs": 7,
+      "scripts/watchdog.mjs": 4,
+      "scripts/wsbackup.mjs": 10,
+      "src/app/api/preview/_vm.ts": 3,
+      "src/lib/daemon.ts": 4,
+      "src/lib/server/auth.ts": 1,
+      "src/components/CatalogBrowser.tsx": 1,
+      "src/components/ConnectorsPanel.tsx": 1,
+      "src/components/LoadingScreen.tsx": 1,
+      "src/components/ProviderProfilesPanel.tsx": 1,
+      "src/components/Workspace.tsx": 4
+    }
+  },
+  "hits": [
+    {
+      "fingerprint": "007b8ba5602ac275bc25d544d82a5cbb3427d3009345db63f7f80fc3e1dbb41d",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "sumTreeBytes",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "02f1cfd959f8c4f352e57ffc149e040764820a04a29ad814dc189891350a02eb",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0484f863ee389d20bad728cc82b1919388d6f5b62a64577021663258b1c2c2de",
+      "file": "scripts/ui/journaltail-server.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listRuns",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "05f9affc6b2f072f84dbc88dca130339f6c1362b1eb3916bdcecc68731dea641",
+      "file": "src/lib/server/auth.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "parseCookieHeader",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "067041f5db5dd26ccbe53689cd30da66e99260f084776a22cfcdd773d2c623e6",
+      "file": "src/app/api/preview/_vm.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listeningPorts",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "089ed6b8d7eb1f729ad74c0550037593a5ab653eb96eeff09f94d77a4bd5a1b0",
+      "file": "scripts/ui/portal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "09f181cec2fa4d3bc04ab6a8de07686976a540ce851510857b9730d45f30e6c0",
+      "file": "scripts/grandrestore.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0b00afeeece45d7b003567a010bde83e10b00c09b4f32ddc849498890b9407dc",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "cleanup",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0b14442cc1b919675665df6c01317c6001c45ff9a3df7c8967d72131fdeab939",
+      "file": "scripts/preflight.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "isWritableDir",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0b1ac970b8f13582c7e22383ab87ba2125dbe0aad19ceb0cb4abb5f22737f60b",
+      "file": "scripts/dormancy.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0b4e18e7fee4b17b7c2b946a0deb71b887828a82e8477de766bf472af2110953",
+      "file": "scripts/retention.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "readManifestRecord",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0c6ab28d29cd09a5632ba9ac5a749c5938a6ba078bbe952fd6b1d77cee2c6ad8",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0c8c195e5b7f5898e905be343c2de0780cc4b66e20f74227767b3f65bb4b1e68",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "checkUrl",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0cf29a3b75d36a37a9894eab0177031e52b0f8fed5caab418ebfadf5b6d24ab1",
+      "file": "public/winkit.mjs",
+      "kind": "noop-catch",
+      "tier": "HIGH",
+      "contextLabel": "write",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0cf44a497c6120f2ee4bfef7e99f887e496b261d20e111c0dbb8ce08215657ba",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0d93d35527c02655a9db589834cbe9fcd6ac1a3774449d74255d0ddfa28a54ca",
+      "file": "scripts/ui/journaltail.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "close",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0da16a9c9ceba438e806d45ecf2a123b232564ca1ab72c2689cb54eb206fc912",
+      "file": "scripts/vmboot.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "104eb8917da65a78c9f40fec3f8b0b866f91747127f6afee52a9710fa54eda12",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "11b4e7339895f89ee68512a522fc61a4a007a5389469cbd052b37a4a26500411",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "close",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "12b062d7048f0cd182f3cdef0af89bc906647404a285f08e234d9d8d4ca0cab9",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "collectStatus",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "12c5f0c24a9d00cb89b74bd29bee3b8e81ba29691518f560f113178c1dd46430",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "write",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "1639ee6bf07c2e69bc4f8573b5d87b2009211bed5122b26419f2c2e29f90b881",
+      "file": "scripts/vmhome.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "1879abf1692b0d4ebd37a3aa28bf4788b31b87a7eb2d6cacfa681ed7142614a9",
+      "file": "scripts/corebackup.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "1abcf2907cdba8c29bf256738f24e270b1459de86a89ae807c1fdb4fc7fc1381",
+      "file": "scripts/retention.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "pushRecords",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "1ce1d94032b2dc94442f707f1cb3e0e967f7ba609e5bc7fd603a82726326ad15",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "harvest",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "1f3fdcd6e4c9b03a6fca4a7fd8c59b963e39eecd97f3a46d47b366fa22048468",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "waitExit",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "215657a76df1a4d56a318369082635ed3cb28a2da66c7bcc60861735d0d2df66",
+      "file": "scripts/stores.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "discoverDest",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "225dc924d9e36889165284fab85f44c2ec886324980b6eb2a1f71f1f0fc4f450",
+      "file": "scripts/vmboot.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "24722161e52b1a9a572d3a91099e1a3a8a64f0ed56271772dd44e9ee221b122a",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "bad",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "24f2769a668034ca91c7ac72f507ebb70a6b9fed87d442d93fb16ded804d443f",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "restoreCore",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "27cea00e3fe30b2c2414875f7bd8a16d72b6fca6b0bec1a9564115dff681fae3",
+      "file": "scripts/grandrestore.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "2886c6c7caec80fb3a3dbbc1953fa99961fa01af78a9e72faacc596c7811c27e",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "cleanup",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "28c0008277767a435fd284914dc626c69d14707574d68a787ff9979fafc5a9ea",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "2bf2c19e6c5202ca18ee30de6b70a463beb52d419f5763712fe446686154598a",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "2d8001138f0aa5930b258d964e7ae27abe76adf65d96b7eba4e100bc02e5e68d",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "startDockerRuntime",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3305f8af8ef298dcc64093e2204304612e0687fe28320648bc1ca9e48bb4db76",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "daemonHealthSnapshot",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "376c2286d0ddc50e7d893da15a1d2a47df6a8499025ed76e673edf15f9cf1c6c",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "386b3b6a49f169494c18641594350756b030c0bacdcbf76651d2f7b55605ebb8",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "walkFileCount",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "39dfa50bb6015c70af29c73ffd5a2bbf7fa38ed2e5c5f64f3596b490f915e12b",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "39e5c2ffddd9b561c603194c9a210a6705590f53650ab4c13e74a7b92e7665c0",
+      "file": "scripts/pagesguard.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3a48ec807e999d7e8bb7cd445d24cf2d770526c64f79d85387a271016e640e30",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "checkDir",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3a79bc9cdfa2a917d57092c9516e1ac5676e85543c7316d8e9707ed4b6232b42",
+      "file": "src/app/api/preview/_vm.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "previewWsTarget",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3a86e4f4bd1887d3386fb7ed8f9f08b2d212768d04f96c12b87a95f592a876cf",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "cleanup",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3b3088614d6d3d428345a936f6f8464af419044e360c5c2abd3d78a233c9c7c8",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "cleanup",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3b58ddb46967c603f3094aa7c5bd24114cd1fff26fd535fe8ae67f7df6104887",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "done",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3c1d74093e5240b4e3e091e90a128d17a16a2ae02a4243ccfb6996e87c9a97f6",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "doVerify",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "3ceb98e9820dc394f2215200b14590e259e3389f3e9130372761e45186a6d08d",
+      "file": "scripts/ui/journaltail-server.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "40775a4e6ecb14e1aad7c18aaf7656b0707706611229c6132f71231293be52a1",
+      "file": "scripts/grandrestore.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "41681516e020302fb613ebdbefff326a5fb72bb84865f56a781f2ae0712a49e4",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listVmContainers",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "41ede5d41199df50b376b01d3389f576e6f1aeaccf6887637e92c1722178a338",
+      "file": "scripts/retention.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "verifyKeptRecord",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "436c7df727bcdd6312e5df916f3e9cd575200e99909b6624e27b92237e51e0a7",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "launchChrome",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "470f4919c9577e6952032390a2b901ff64c950638f6d1be9b35a11abdd6b3683",
+      "file": "src/app/api/preview/_vm.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "j",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "47152db894ec90562a734af8d2bc869efcb0c9a82ca476bb442986b58e5bf145",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "workspaceDirSizes",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "4855bea03abad393a4f21808c39718f0d1b25c9c11dd0e50ec70365df303e648",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "daemonRunStatus",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "487876f5242607dad00624455c2c0008aa35d5da44e8825f4c4a0de263b249c4",
+      "file": "scripts/stores.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "discoverStateHome",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "4b9802175b80ab029620e6c656a75e0ef110dc90d175addc1a2577ee3b21883c",
+      "file": "scripts/ui/portal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "unsubscribe",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "4cdec49ededa53eff0f154fbdcd3489b6db11b358a3aa90d15031e149b7cd3e9",
+      "file": "scripts/vmboot.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "537d683a3db3086c72631994a279cfb93c3539e88e9fc4487ccb11efddf33225",
+      "file": "scripts/pagesguard.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "589c238f00b9140240e8fcf4a8fa814cea424925898b0eb99b567e1d0cdc974e",
+      "file": "scripts/bundledrill.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "5c8ce3ec6ffda3abc16581405090110554bba513be1a8c5d10cd4e9e3cb4cc06",
+      "file": "scripts/vmhome.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "depth2Breakdown",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "5cb4a192f2bd81f6e68c74a6e06ce944922bd454a2a3dd3acb18c62f46f6a9db",
+      "file": "scripts/vmhome.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "depth2Breakdown",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "5ceeb964eba6449da2dcd033f68643ff026458bd4ca582cabe2826b58277697a",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "harvest",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "5d7f0338dd0e26e1233a3bc4cb5500aa83ffc9f69f18711096bdad67335cc6e3",
+      "file": "scripts/vaultaudit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "onData",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "5fdb6a23c49e5d2391aec3fe683116898bb044a1ccc31c1dd674fc8466a944d6",
+      "file": "scripts/update.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "pollHealth",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "63b09faf509f6bdc03da5b1a2650c3a0605ca634a1b5203a684c437baf50beb2",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "doVerify",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "640fa0c053f0c20eca9de35fe2cb33a1e81df2a73d1c212eced10614a988d980",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "664a7a37bdffe8b0c9734a24e121f42bcdb01a993162ffd1f4d5870fb5f2df8a",
+      "file": "scripts/restore.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "restoreArchive",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "66edf583398fa0f78b02116dfaef0eb0c5e0a4e69fb5a06d6dc640ec674cb54d",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "67618df4c006fec476347c465660a8d7a8dbea84fe930b5ad10950800a7a64d4",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listManifestFiles",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "67e459c5959252acec22c76a46cb0ed0f694d5566ec64b9d2d2a128b3448d48c",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "putBlob",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "687a5d8081d234f7bb3333e3779989ed35e9763a308476f9ba6051d5fab98eb7",
+      "file": "src/components/ProviderProfilesPanel.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "ctx",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "6a5df929fb0393ec9ebb9fd14943a18db3182f2cb01897455fadb02c81854e23",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "71b8badd7c29e74f2bb882ed1b04ee3dc301585f314d3c836335ef0b1cf96962",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "72161fc3406d39035a51bf424c44ece957d2ed70a82ffe6298efe156715f157f",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "7246382a18dae962483161f7aa42adcc63b968cc2107fd0b354baa2a709b10fb",
+      "file": "scripts/retention.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "pushRecords",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "7464be97cd2ca612e11ef342b9f6564f30340997bd93fca5743c2ac7da976255",
+      "file": "scripts/ui/portal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listRuns",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "78a65494dae7db108508d1fe37d95680af58a61ee4f6c0d78ba14117fb117cf7",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "planCopy",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "78e9fabd16a8b2468799c2d01e36d98745632d05af498c255fc996a40b4a7246",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "launchChrome",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "7c916747bc869e5f06a88fc7928084e0e9422f2096e5835d52da1c9839c68f29",
+      "file": "scripts/vmboot.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "7cefb2a420ec6e598f19dc7a4bd133cf027b516cd34255692e3af0b2df9b2f13",
+      "file": "public/winkit.mjs",
+      "kind": "noop-catch",
+      "tier": "HIGH",
+      "contextLabel": "close",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "7dbbebba315f9ae2961cda7e425f0f76038e8763d417f0491ebd6b4128bdfc7b",
+      "file": "scripts/dormancy.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "applyPlan",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "824f7c81f8432db18e5c30df4008d863b2252201c7608f5ce4b7d732c5d5070f",
+      "file": "scripts/preflight.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "dirSizeBytes",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8457282b75610c5019a04616e54a8ac7137577ce126cb68dc3d20194ce3f5199",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listManifestFiles",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "84dc02068d71e472436fb4badff08f67ada706e2a5994d09ce8b54a2a522833f",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "walk",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "86329b84481a3bc26be36de82ac89fa2b035a172c8e71612cd8c770c6037e5b1",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "healthCheckStore",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "866b95e2916ec6e81ec33f824d1760cab0882b59dd40e36141450e056e15113d",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "daemonHealthSnapshot",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "88d50b72034180de078ddec5d8c08af3631de6bd4be0dd4aed66335fe516e3af",
+      "file": "src/components/LoadingScreen.tsx",
+      "kind": "noop-catch",
+      "tier": "LOW",
+      "contextLabel": "frame",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "89a7df0eac508a24454497519c84053f69fc6db7a38d5884acea197d3c980d48",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8a1352500fd6319aa5a02b13d85286dcae13300107bb397a15be9658229febf8",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "close",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8b615ff9972b344de59f96091d93bc4ee4f3c473712f87f33f7cc49597202e00",
+      "file": "scripts/ui/portal.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8bd47dfc97e07d9a1b764c6c29fa7ac8946ca5ac8c5c01ec302737eb722cdd15",
+      "file": "scripts/journal-tail.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "restartWatcher",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8cd2869788605634a6e1075ddd3780ad5b3ec9e8ccb920218d418d380c9ecd4f",
+      "file": "scripts/stores.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "readWkencHeader",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8e9f4e2da301bf635590d91c727ad852840f8034331331685ee772bfa341a13e",
+      "file": "src/components/ConnectorsPanel.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "copy",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8f5424d000e9735268d2a56554ad003181b76d793146d320dc7b9d7c70dd12cf",
+      "file": "scripts/watchdog.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "90a1782cefa3e9809d6708eeba33c42ad4dc1a82160f0415e8c62eff723b65c4",
+      "file": "scripts/dormancy.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "917a164560fdc45a3c31573d3974087e6b68eb62ebd44a9844826e91d52abdf2",
+      "file": "scripts/firstbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "latestBundle",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "9298330730df04eec109da6e1b1206649a2a8ed52401ac8ba0e5645dc5db24fb",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "treeBytes",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "9be926f1151210eef9864d9a476d31924838c796819aa3e3268b80dc66df309c",
+      "file": "src/components/CatalogBrowser.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "writeCached",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "9c67b0c266700a8553a79f96b7cc2b86fef2634003f18cdff8f19f36cda56a11",
+      "file": "scripts/preflight.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "dirSizeBytes",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "9fe7db5baf6d933175f6dce45cb3b60bfb73cb500550c64713f1844d563a04fe",
+      "file": "scripts/bundledrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a1f2d0d188d3ab6281ca33b189bb341e3f5083d30c76cdd1ef90bd4e1795ff9c",
+      "file": "scripts/watchdog.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "parseText",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a215546abd230ea507b55f87406b36854ee11c16008e50d1242334ad2f9a9d34",
+      "file": "scripts/grandrestore.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a215faef9a38cadc56f45f4bb8ae456f7176a22184e2b89e29aa928c8d5656e3",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "putBlob",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a66ee76782a0f0e1c1395405421acec15f7c9a1291ac1478dfd0b1b5bf746812",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "bootCheck",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a762caf29ef617fce0f5a9dfe3ee3fe459ef23d41ab67f6a473b4d51c4f5f340",
+      "file": "scripts/bundledrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a767a2d02166f066d6378946bf708504bbf75853c8f0616f6e9a579f1b9261e2",
+      "file": "scripts/grandrestore.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ab0a12e6fa642b4b58b999589253427218f0f805ed2a4e59d4f9251b15707ab4",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "bootServer",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ab1c31805bb1a5e5b922f433bcc7051251d4fd8bb4009069ae9c5bc57c44ef14",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "write",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ac8ca07cfb9a7213786bf9c15194c8dad098d413821ced673f409ecc027850e5",
+      "file": "scripts/vaultaudit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ad77f2e1774aeee1fd78f5137562abaa035c2db2aaa943de75b60fc398718c0e",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "putBlob",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ae0300296701d2a85845bf19f42621ca918d722185a8ff93d69e49b54f217727",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "findDaemonSource",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ae40eec3639c3761477e1151f3f8d47c8df98cda2783e70c5e89348e85428a21",
+      "file": "scripts/pagesguard.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "af906ad7f7882f95ad4a09a367d67bb2994b2c8e63be382a354bbd2707076848",
+      "file": "scripts/vmboot.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b02f2e76673f814363125d53098949b8d69f69bd222b5d35897753acdb450698",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "collectStatus",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b0bd4803cc39620a38157ac55813255828cf9a353650b02741ee05860f29f9cd",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "copyHome",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b2c756f067931dd462e17fca8511e89f9c7e32427c3195249e7baea0124ef5ce",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "putBlob",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b423560ce9644a8624c8fc18deff3e0b05c5fd04cf7dc6dc271180aa8368476e",
+      "file": "scripts/bundledrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b425f3f4cf5d56b39cac6d11ec84abf7e895a99be5c3192a9cc2ac6cd8e6aaad",
+      "file": "scripts/journal-tail.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b451842518c24469ad076b2806e871bf98003640438f055bbbae91f6c59250c2",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "onSignal",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b53f74785288be56b216c7d9bead59bf6b8cb71bd6edf4f831a92f5984a9c30b",
+      "file": "scripts/vaultaudit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "classifyVaultKeyFormat",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b59a1ac8aec586c84c7984994a332de7700322b007d21c61eb92abac8646d997",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "done",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b62a8706e3aacdf4f9312ecead9788762bbad21e021ad5f55f51588689ac357e",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "cleanup",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b6f7f8e4cb339d32aed610a3cb36e76235c19ddb43e610107218840ca38a2cb4",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "collectStatus",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b88421113ae8a0e8d1322181a8da98073b3aca3ce54313abfcd6d33d4d9ac7dd",
+      "file": "scripts/vmhome.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "exclude",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "b9416a36885a91f136ec0497af67b68d2f596b15bab188efc77a18691b371a5f",
+      "file": "src/components/Workspace.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "Workspace",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "bb541fd3b377b86ade93afd2a63fd0f2990a9e9d65075a842b5ceaef91cb2518",
+      "file": "scripts/bundledrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "bbe1ee2645e557301f3af3d758a38945d48744bf5397d5e1223772262f927382",
+      "file": "scripts/ui/journalserver.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listRuns",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "bc54ce868702f49415c3701249ad92050cd619a104d8ddd1ab778321bac186bd",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "bff97dbb65755cb41fe2d8a492566b78f69b9311acd7fde4e7c6c024c4cf4f54",
+      "file": "scripts/preflight.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "firstLine",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c1759abd8c6e593ec262a07b19239dd6eb24db30ca7c0177cfdfd2222619e519",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "watchdogTick",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c19d957938b8615e6ba87b20aff5e53f927b957b84a7fa1043cdcf11d396909a",
+      "file": "scripts/dormancy.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "listWorkspaceDirs",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c2a045c56928957493e0830719fd5c399258512fd7ff89e180986062f15f23e5",
+      "file": "scripts/bundledrill.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c2ac9d8a18003a73f8beeae8d7497d8613f0b589bdee998dde400254f0e2ad33",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "modelRejected",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c2b42bf1d739b931c9457f83dc376f85246b7230e64f507f7b3f2a75a3226ac9",
+      "file": "scripts/vmhome.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "depth2Breakdown",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c33b6eb8da8dcb1d023db24a7a512af6a2da20779874262c22a201d1ba688cd1",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "done",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c44a5a92883281a2c72b08abd54cdc82deeadd334c7ad005bb73dfbab63789e9",
+      "file": "scripts/wsbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "bad",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c47f7492f339ce893be0d6994165365afdab3ab96a8a4f5feecb086a577a8a86",
+      "file": "scripts/vmboot.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c4e967b9ad5be538d84a80071ba45760248cf94562c7c2e9a6ba0cc31d059801",
+      "file": "scripts/ui/portal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "close",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c633d35ec02a99dc64140a5acffbb626818e759157c522968a50a9b4ed88624e",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c7db657f572c3a3bb8b0ec884a3db559a376a0a29fa127a1709802317bd92aff",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "c8cf260669dd68328071b36eb7e6ab33a5302f35c148c4e6093576abe125d1c0",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "cc03a6bc73e65f1179af747998f77049dad728145cbd2bf4f33196cd5ea1d6d5",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "bootServer",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ccab87e251be62407675002a9ea2358b360d8293808baaaf283d21d37e77ed2e",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "findChromeBinary",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "cd2e8e9685782e68ebb7b07e8a3961442c035761fd8c630ace6beb18e12d13c0",
+      "file": "scripts/vaultaudit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "cfc76a7012610a40ba93b31785abfdb8f039308cabc532c0328ed083bb09b09e",
+      "file": "scripts/preflight.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "err",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d264bd6ca19b9f431ea3135c655cf3210226f4c36476debbc160cc4a1bc8d5db",
+      "file": "scripts/watchdog.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d264d582b52fa64d612c77f6dbb95ee809a0630583a469b9515ec1a133e267eb",
+      "file": "scripts/retention.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "verifyKeptRecord",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d5edd23536437ff64e47263221ba037fc766560789ba9d91852e7d53cfc48a77",
+      "file": "scripts/corebackup.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d62f51a9d2d2733bd15f6c02ce36a9501b2d7ea545c4f08c43fbbdb923fd2bc5",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "httpProbe",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d641acca808056a27d143468a1ae9d4b2727d6db11e678ea35627e2f09127ff9",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "planCopy",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d6d4b8abd20612def333632eab2cbd2cbf37cfce4eeea1864922e178146add1a",
+      "file": "src/components/Workspace.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "sync",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d7b6d79bbd0ef8f776975f2cf402c046816bfe0e732f87af02c56d8753d6a1a2",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "readHeaderLine",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d85fb118003c252b047dc05c3fe31f66f1e2d6a5887c925a99712ccc147df64e",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "done",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d8601843147c8bfe967a5b23ccf720e81210b3adae74241e926a4732d68d3758",
+      "file": "scripts/ui/journaltail-server.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "handleTail",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d8ddaf83aa6f9941a1dac82617eed638e6506542fa6d3a00904ef6e005b23ec2",
+      "file": "src/components/Workspace.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d94b45a1953c4516661eac9ec5d70664f5958578ec3aee5efe6567773e8e01bc",
+      "file": "scripts/firstbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "measureHome",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d95cb5f686f7ae1ddb2416d157543b566fddaacff96f31dcc7a110b1709de6ad",
+      "file": "scripts/restore.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "bad",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d965ffaf4338cd3e661a4d48c634e010a7e5d6edad3cf95f1fa60dc49301ae21",
+      "file": "scripts/vmhome.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "treeBytes",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "db3e6ef604aaecadd964a0d9457247d9d4961d0883f3cd074a9efb4d5b906f22",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "touchHostHeartbeat",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "dccac88970dd72e036a6db2e3bf16a927b3ae9aec1e57abe82b5c3a9a97f9640",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "requestLocalAutoPair",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "dcd51b696bc53187a0a4d6f951016c7da1150c1d3914bf89e733d7cd12c7fd11",
+      "file": "scripts/watchdog.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "defaultLogger",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "deb13e621032375b09bfd84ea3ddf17bd0d50e955e906d7e90596c06bc87474a",
+      "file": "scripts/vaultaudit.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "gotSha",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "deb765925b54823f2ade080050ac227ead15dd23c1beb2e29adc989ee8ec0ff1",
+      "file": "scripts/retention.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "verifyKeptRecord",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "dec4095ec2bd9ce58845e1d1694dc6ee9270a46372696546081adf042f88ae14",
+      "file": "scripts/ui/journaltail-server.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "stop",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e5403215b7d9eb92bebf3b61289d8501a425bee09aea9900f851948cb13aada2",
+      "file": "scripts/grandrestore.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e5f5c7b7619cfe7bb6f54e299790023618caeade44c9f344e3cf3d254a7e52fd",
+      "file": "public/winkit.mjs",
+      "kind": "empty-catch",
+      "tier": "HIGH",
+      "contextLabel": "findOnPath",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e61251ca6fd1347c12d2b768ad1b9840a1156f65fcdc7108aa5e05279c6314d2",
+      "file": "scripts/corebackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e74d5e3c1380c416f4ff48581b83140091d2f5626875aa88f7f7834430c94bbc",
+      "file": "scripts/firstbackup.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "measureHome",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e78452779f2be4929851afe4069385b136de44cea997e6e8111b4fd77f729ade",
+      "file": "scripts/storehealth.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "harvest",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e82c2e3d959a88fe33d4b27eee96ba7aa1178f6eb8664a0d6a9838ad22577d87",
+      "file": "scripts/ui/journaltail.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "unsubscribe",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "e8aad598b121b9264e82b78ae812bc4e6b0aec282006acd02222bed70b449b92",
+      "file": "scripts/vmhome.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "depth2Breakdown",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ec5954cd782f9ee874bd779d72fdfc390892a1dcd4a42ee05701cf59b7dd85f7",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "walkJson",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "edfd8a75732ab77647851f55f0e2804f3302bddb9dc1738ba07272cce9476923",
+      "file": "scripts/vm-doctor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "collectHealPlan",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ee7aa6a37b2d4ac9d1f3edb9cb79d1558c8a2322ea04e770fda15552ee79f988",
+      "file": "scripts/ui/portal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "probeDaemon",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "f0dab31fbe22c5dbabc7004e10751f1139004aa2a592b60c90472e491099c4ce",
+      "file": "scripts/supervisor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "onSignal",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "f328cae5fe4fc95f168b2a30eb12fa7a1e83379c21678d4ad5c349e7783b2da0",
+      "file": "scripts/vmboot.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "f3728f860dfba7b39eb52a90818271e836a29c18357126ab4be471671c0e6258",
+      "file": "scripts/stores.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "discoverWkenc",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "f43e9dab9a5df8513bb65040a7b3193837747442ba00b45a315e1b898f7f5ddb",
+      "file": "scripts/journal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "errorMessage",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "f8ed9ac43e29edacf689852637c3142fb2bfbd482cd03e5fe8f073f8dd9975fd",
+      "file": "scripts/testwatch.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "loaderFromPackage",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "f9a3943d35dc5e6f7cd1d6b26db3f87b6ee8cb67a0d8c7567f0068c03bdb5051",
+      "file": "src/components/Workspace.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "fa9e649a61063f51ee2141e7f22d885a8b829e23bd3f4a0c032149ab26b31ce2",
+      "file": "scripts/ui/uismoke.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "fb837e620d6ccdef13eeb03ce2242d434caba5d9830fdb40ed0a08b08e741b99",
+      "file": "scripts/backupdrill.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "fe455138629ce26838f7e23769cfaad42fa643f237f357dc83ac7f98b536ea02",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "post",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "fe8e8ba4ec24c608fa84393842acac13efa83b47d927279b52a5e5359d087bdf",
+      "file": "scripts/bootdrill.mjs",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "append",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ffd5c25997e765005dc9271d325c860f92de0fa592a02321026ef81c83145b22",
+      "file": "scripts/rehearsal.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "copyHome",
+      "fpVersion": 2
+    }
+  ]
+}
