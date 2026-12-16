@@ -17,7 +17,7 @@
 //         (if the local next binary is missing, falls back to `npm run dev:web` / `npm start`)
 //
 // Ports / origins (mirrors scripts/dev.mjs):
-//   daemon  $WINKIT_DAEMON_PORT || $WINKIT_PORT || 7777      health: /ping
+//   daemon  $WINKIT_DAEMON_PORT || $WINKIT_PORT || 7777      health: /health (ping fallback on 404)
 //   web     $PORT || 3000                                    health: /
 //   status  --status-port || $SUPERVISOR_STATUS_PORT || 7799
 //
@@ -43,6 +43,13 @@
 //   SUPERVISOR_HEALTH_INTERVAL_MS      default 15000 (0 disables health checks)
 //   SUPERVISOR_HEALTH_TIMEOUT_MS       default 3000
 //   SUPERVISOR_HEALTH_FAILURES         consecutive failures before a hung child is restarted (default 3)
+//   SUPERVISOR_DAEMON_HEALTH_PATH      daemon readiness path (default /health; /ping fallback on 404)
+//   SUPERVISOR_DEGRADED_RESTART_AFTER_SEC  restart a daemon child degraded this long (default 0 = never; degraded alone never restarts)
+//   SUPERVISOR_WATCHDOG=1                enable run-escalation watcher (default OFF; report-only, never kills runs)
+//   SUPERVISOR_WATCHDOG_INTERVAL_SEC     watchdog poll interval seconds (default 30)
+//   SUPERVISOR_WATCHDOG_WARN_AFTER_SEC / _STALL_AFTER_SEC   silence thresholds (default 120 / 600)
+//   SUPERVISOR_WATCHDOG_WEBHOOK_URL      stall webhook (fallback: SUPERVISOR_WEBHOOK_URL)
+//   SUPERVISOR_WATCHDOG_TOKEN_FILE       daemon operator token (default $WINKIT_HOME/token; never logged)
 //   SUPERVISOR_HEALTH_GRACE_MS         startup grace before failures count (default: per-child)
 //   SUPERVISOR_HEALTH_URLS             comma-separated extra URLs to monitor (no restart action)
 //   SUPERVISOR_MAX_RESTARTS            default 10
@@ -77,6 +84,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import os from "node:os";
+// Run escalation (sprint/96): REPORT-ONLY — never kills runs (see scripts/watchdog-escalation.mjs).
+import { SupervisorEscalation } from "./watchdog-escalation.mjs";
 
 // Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
 function logCatch(tag, err) {
@@ -121,6 +131,14 @@ Options:
   --lock-file <path>         PID/state lockfile (default <log-dir>/supervisor.pid)
   --health-interval-ms <n>   health check interval, 0 disables (default 15000)
   --health-timeout-ms <n>    per-check timeout (default 3000)
+  --daemon-health-path <p>   daemon readiness path (default /health; /ping fallback on 404)
+  --degraded-restart-after-sec <n> restart daemon child degraded >n sec (default 0 = never)
+  --watchdog                   enable run-escalation watcher (default OFF; report-only, never kills runs)
+  --watchdog-interval-sec <n>  watchdog poll interval sec (default 30)
+  --watchdog-warn-after-sec <n>   silent threshold sec (default 120)
+  --watchdog-stall-after-sec <n>  stalled threshold sec (default 600)
+  --watchdog-webhook-cooldown-sec <n> per-run stall webhook dedupe sec (default 900)
+  --watchdog-token-file <path> daemon operator token file (default $WINKIT_HOME/token)
   --max-restarts <n>         max restarts per window before giving up + alert (default 10)
   --restart-window-ms <n>    restart window (default 60000)
   --backoff-base-ms <n>      backoff base (default 1000)
@@ -225,6 +243,13 @@ const VALUE_FLAGS = {
   "--health-failure-threshold": "healthFailureThreshold",
   "--health-failures": "healthFailureThreshold",
   "--health-grace-ms": "healthGraceMs",
+  "--daemon-health-path": "daemonHealthPath",
+  "--degraded-restart-after-sec": "degradedRestartAfterSec",
+  "--watchdog-interval-sec": "watchdogIntervalSec",
+  "--watchdog-warn-after-sec": "watchdogWarnAfterSec",
+  "--watchdog-stall-after-sec": "watchdogStallAfterSec",
+  "--watchdog-webhook-cooldown-sec": "watchdogWebhookCooldownSec",
+  "--watchdog-token-file": "watchdogTokenFile",
   "--max-restarts": "maxRestarts",
   "--restart-window-ms": "restartWindowMs",
   "--backoff-base-ms": "backoffBaseMs",
@@ -241,6 +266,7 @@ const BOOL_FLAGS = {
   "--no-daemon": "disableDaemon",
   "--no-web": "disableWeb",
   "--quiet": "quiet",
+  "--watchdog": "watchdog",
 };
 
 export function parseArgs(argv = []) {
@@ -322,6 +348,15 @@ export function resolveConfig(overrides = {}) {
     healthIntervalMs: numValue(pick(overrides.healthIntervalMs, env.SUPERVISOR_HEALTH_INTERVAL_MS), "SUPERVISOR_HEALTH_INTERVAL_MS", { min: 0, fallback: 15000 }),
     healthTimeoutMs: numValue(pick(overrides.healthTimeoutMs, env.SUPERVISOR_HEALTH_TIMEOUT_MS), "SUPERVISOR_HEALTH_TIMEOUT_MS", { min: 1, fallback: 3000 }),
     healthFailureThreshold: numValue(pick(overrides.healthFailureThreshold, env.SUPERVISOR_HEALTH_FAILURES, env.SUPERVISOR_HEALTH_FAILURE_THRESHOLD), "SUPERVISOR_HEALTH_FAILURES", { min: 1, fallback: 3 }),
+    daemonHealthPath: (() => { const v = String(pick(overrides.daemonHealthPath, env.SUPERVISOR_DAEMON_HEALTH_PATH, "/health")); if (!/^\/[^\s]*$/.test(v) || v.includes("..")) throw usageError(`daemon health path must be an absolute URL path (got ${JSON.stringify(v)})`); return v; })(),
+    degradedRestartAfterSec: numValue(pick(overrides.degradedRestartAfterSec, env.SUPERVISOR_DEGRADED_RESTART_AFTER_SEC), "SUPERVISOR_DEGRADED_RESTART_AFTER_SEC", { min: 0, fallback: 0 }),
+    watchdog: boolValue(pick(overrides.watchdog, env.SUPERVISOR_WATCHDOG), false),
+    watchdogIntervalSec: numValue(pick(overrides.watchdogIntervalSec, env.SUPERVISOR_WATCHDOG_INTERVAL_SEC), "SUPERVISOR_WATCHDOG_INTERVAL_SEC", { min: 1, fallback: 30 }),
+    watchdogWarnAfterSec: numValue(pick(overrides.watchdogWarnAfterSec, env.SUPERVISOR_WATCHDOG_WARN_AFTER_SEC), "SUPERVISOR_WATCHDOG_WARN_AFTER_SEC", { min: 0, fallback: 120 }),
+    watchdogStallAfterSec: numValue(pick(overrides.watchdogStallAfterSec, env.SUPERVISOR_WATCHDOG_STALL_AFTER_SEC), "SUPERVISOR_WATCHDOG_STALL_AFTER_SEC", { min: 0, fallback: 600 }),
+    watchdogWebhookCooldownSec: numValue(pick(overrides.watchdogWebhookCooldownSec, env.SUPERVISOR_WATCHDOG_WEBHOOK_COOLDOWN_SEC), "SUPERVISOR_WATCHDOG_WEBHOOK_COOLDOWN_SEC", { min: 0, fallback: 900 }),
+    watchdogWebhookUrl: String(pick(overrides.watchdogWebhookUrl, env.SUPERVISOR_WATCHDOG_WEBHOOK_URL, env.WINKIT_WATCHDOG_WEBHOOK_URL, overrides.webhookUrl, env.SUPERVISOR_WEBHOOK_URL, "") || ""),
+    watchdogTokenFile: path.resolve(String(pick(overrides.watchdogTokenFile, env.SUPERVISOR_WATCHDOG_TOKEN_FILE, path.join(env.WINKIT_HOME || path.join(os.homedir(), ".winkit"), "token")))),
     healthGraceMs: numValue(pick(overrides.healthGraceMs, env.SUPERVISOR_HEALTH_GRACE_MS), "SUPERVISOR_HEALTH_GRACE_MS", { min: 0, fallback: null }),
     healthUrls,
     maxRestarts: numValue(pick(overrides.maxRestarts, env.SUPERVISOR_MAX_RESTARTS), "SUPERVISOR_MAX_RESTARTS", { min: 0, fallback: 10 }),
@@ -374,6 +409,8 @@ function normalizeChildrenJson(input, root) {
       env,
       shell: boolValue(raw.shell, false),
       healthUrl: raw.healthUrl ? String(raw.healthUrl) : null,
+      daemonHealth: boolValue(raw.daemonHealth, false),
+      daemonHealth: boolValue(raw.daemonHealth, false),
       healthGraceMs: raw.healthGraceMs === undefined ? null : numValue(raw.healthGraceMs, `child ${name} healthGraceMs`, { min: 0, fallback: null }),
       restart: raw.restart === undefined ? true : boolValue(raw.restart, true),
     };
@@ -406,7 +443,8 @@ export function buildChildSpecs(config) {
         WINKIT_DEFER_DOCKER_START: pick(process.env.WINKIT_DEFER_DOCKER_START, fileEnv.WINKIT_DEFER_DOCKER_START, "1"),
       },
       shell: false,
-      healthUrl: `http://127.0.0.1:${daemonPort}/ping`,
+      healthUrl: `http://127.0.0.1:${daemonPort}${config.daemonHealthPath}`,
+      daemonHealth: true,
       healthGraceMs: 15000,
       restart: true,
     });
@@ -511,6 +549,24 @@ export class Supervisor {
     this.statusServer = null;
     this.healthTimer = null;
     this.stateTimer = null;
+    this.watchdogTimer = null;
+    this.watchdogInFlight = false;
+    this.watchdogLastRunAtMs = null;
+    this.watchdogRuns = [];
+    this.watchdogEpisodeSince = new Map();
+    this.watchdogEvents = [];
+    this._watchdogAuthWarned = false;
+    this._watchdogLastError = null;
+    // REPORT-ONLY escalation: emits events/webhooks, never kills or restarts runs.
+    // The supervisor kills only its own children via existing paths (91 health,
+    // crash backoff); run-level action stays in the daemon/user domain (53 contract).
+    this.runEscalation = config.watchdog ? new SupervisorEscalation({
+      thresholds: { warnAfterSec: config.watchdogWarnAfterSec, stallAfterSec: config.watchdogStallAfterSec },
+      webhookUrl: config.watchdogWebhookUrl,
+      webhookCooldownMs: config.watchdogWebhookCooldownSec * 1000,
+      logger: (m) => this.log("warn", `watchdog: ${m}`),
+      onEvent: (e) => { this.watchdogEvents.push(e); if (this.watchdogEvents.length > 50) this.watchdogEvents.splice(0, this.watchdogEvents.length - 50); },
+    }) : null;
     this.supervisorWriter = null;
     this.writers = new Map();
     this.children = new Map();
@@ -533,6 +589,11 @@ export class Supervisor {
         lastHealthAt: null,
         lastHealthStatus: null,
         lastHealthError: null,
+        lastHealthVerdict: null,
+        lastHealthSource: null,
+        degradedReasons: [],
+        consecutiveDegraded: 0,
+        degradedSinceMs: null,
         alerted: false,
         exitHandledFor: null,
       });
@@ -848,6 +909,51 @@ export class Supervisor {
     }
   }
 
+  /**
+   * Daemon readiness probe (sprint/91): GET the daemon /health path.
+   * 404 -> /ping liveness fallback (older daemon; recorded as source). Malformed
+   * JSON / unknown status on 200 -> failure. 503 or status not-ready -> failure
+   * toward the existing threshold. degraded -> ok:true with verdict "degraded"
+   * (handled by the caller via the separate degraded counter).
+   */
+  async checkDaemonHealth(url) {
+    const lastAt = new Date().toISOString();
+    const done = (o) => ({ url, lastAt, ...o });
+    let res;
+    try {
+      res = await fetch(url, { signal: AbortSignal.timeout(this.config.healthTimeoutMs), redirect: "follow" });
+    } catch (e) {
+      return done({ ok: false, verdict: "failure", source: "health", status: null, reasons: [], error: e && e.message ? e.message : String(e) });
+    }
+    if (res.status === 404) {
+      let pingUrl = url;
+      try { const u = new URL(url); u.pathname = "/ping"; u.search = ""; pingUrl = u.href; } catch {}
+      try {
+        const pr = await fetch(pingUrl, { signal: AbortSignal.timeout(this.config.healthTimeoutMs), redirect: "follow" });
+        try { await pr.text(); } catch {}
+        const ok = pr.status < 400;
+        return done({ ok, verdict: ok ? "ready" : "failure", source: "ping-fallback", status: pr.status, reasons: ok ? [] : ["ping fallback failed"], error: ok ? null : `HTTP ${pr.status}` });
+      } catch (e) {
+        return done({ ok: false, verdict: "failure", source: "ping-fallback", status: null, reasons: [], error: e && e.message ? e.message : String(e) });
+      }
+    }
+    let text = "";
+    try { text = await res.text(); } catch {}
+    let body = null;
+    try { body = JSON.parse(text); } catch {}
+    const st = body && typeof body === "object" ? body.status : undefined;
+    const reasons = body && Array.isArray(body.reasons) ? body.reasons.map(String) : [];
+    if (res.status === 503 || st === "not-ready") {
+      return done({ ok: false, verdict: "not-ready", source: "health", status: res.status, reasons, error: `not-ready (HTTP ${res.status})` });
+    }
+    if (res.status !== 200) return done({ ok: false, verdict: "failure", source: "health", status: res.status, reasons: [], error: `HTTP ${res.status}` });
+    if (st !== "ready" && st !== "degraded") {
+      return done({ ok: false, verdict: "failure", source: "health", status: res.status, reasons: [], error: `malformed /health payload (status=${JSON.stringify(st)})` });
+    }
+    if (st === "degraded") return done({ ok: true, verdict: "degraded", source: "health", status: res.status, reasons, error: null });
+    return done({ ok: true, verdict: "ready", source: "health", status: res.status, reasons: [], error: null });
+  }
+
   async healthCheckOnce() {
     if (this.healthInFlight || this.shuttingDown) return;
     this.healthInFlight = true;
@@ -858,19 +964,33 @@ export class Supervisor {
         if (!url) continue;
         if (!state.child || state.status !== "running" && state.status !== "starting") continue;
         tasks.push(
-          this.checkUrl(url).then((result) => {
+          (state.spec.daemonHealth ? this.checkDaemonHealth(url) : this.checkUrl(url)).then((result) => {
             this.healthResults.set(url, result);
             state.lastHealthOk = result.ok;
             state.lastHealthAt = result.lastAt;
             state.lastHealthStatus = result.status;
             state.lastHealthError = result.error;
+            if (state.spec.daemonHealth) {
+              state.lastHealthVerdict = result.verdict || null;
+              state.lastHealthSource = result.source || null;
+              state.degradedReasons = result.verdict === "degraded" ? [...(result.reasons || [])] : [];
+            }
             const graceMs = this.config.healthGraceMs ?? state.spec.healthGraceMs ?? 20000;
             const inGrace = state.childStartedAt !== null && Date.now() - state.childStartedAt < graceMs;
-            if (result.ok) {
+            const degradedTooLong = result.verdict === "degraded" && state.spec.daemonHealth && this.config.degradedRestartAfterSec > 0 && state.degradedSinceMs !== null && Date.now() - state.degradedSinceMs >= this.config.degradedRestartAfterSec * 1000;
+            if (result.verdict === "degraded" && state.spec.daemonHealth && !inGrace && !degradedTooLong) {
+              if (state.consecutiveDegraded === 0) state.degradedSinceMs = Date.now();
+              state.consecutiveDegraded += 1;
+              state.consecutiveHealthFailures = 0;
+              this.log("warn", `${state.spec.name} health degraded ${state.consecutiveDegraded} (${url}: ${(result.reasons || []).join("; ") || "no reasons given"}); not restarting on degraded alone`);
+            } else if (result.ok && !degradedTooLong) {
               if (state.consecutiveHealthFailures > 0) {
                 this.log("info", `${state.spec.name} health check recovered (${url} -> HTTP ${result.status})`);
               }
               state.consecutiveHealthFailures = 0;
+              state.consecutiveDegraded = 0;
+              state.degradedSinceMs = null;
+              state.degradedReasons = [];
             } else if (inGrace) {
               this.log("warn", `${state.spec.name} health check failing during startup grace (${url}: ${result.error || "HTTP " + result.status})`);
             } else {
@@ -878,6 +998,8 @@ export class Supervisor {
               this.log("warn", `${state.spec.name} health check failed ${state.consecutiveHealthFailures}/${this.config.healthFailureThreshold} (${url}: ${result.error || "HTTP " + result.status})`);
               if (state.consecutiveHealthFailures >= this.config.healthFailureThreshold) {
                 state.consecutiveHealthFailures = 0;
+                state.consecutiveDegraded = 0;
+                state.degradedSinceMs = null;
                 this.log("error", `${state.spec.name} appears hung (health checks failing); terminating for restart`);
                 this.killChild(state, "SIGTERM");
               }
@@ -895,6 +1017,74 @@ export class Supervisor {
   }
 
   /* ----- status HTTP server ----- */
+
+  /* ── run watchdog (sprint/96): REPORT-ONLY — never kills/restarts runs.
+   * Auth: reads the daemon operator token from watchdogTokenFile
+   * (default $WINKIT_HOME/token, same OS user) fresh each tick and sends it as
+   * Bearer; the token is never logged or surfaced in status/events. Fetches
+   * GET /runs, keeps ONLY enumerated v2 fields (daemon run objects may carry
+   * prompt text — never spread/log them), and feeds SupervisorEscalation. */
+  async watchdogTick() {
+    if (!this.runEscalation || this.watchdogInFlight || this.shuttingDown) return;
+    this.watchdogInFlight = true;
+    try {
+      let token = "";
+      try { token = fs.readFileSync(this.config.watchdogTokenFile, "utf8").trim(); } catch {}
+      if (!token) {
+        if (!this._watchdogAuthWarned) { this._watchdogAuthWarned = true; this.log("warn", `watchdog: operator token unreadable at ${this.config.watchdogTokenFile}; run escalation idle`); }
+        this.watchdogLastRunAtMs = Date.now();
+        return;
+      }
+      this._watchdogAuthWarned = false;
+      const url = `http://127.0.0.1:${this.config.daemonPort}/runs`;
+      let runs = [];
+      try {
+        const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(this.config.healthTimeoutMs) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const body = await res.json();
+        runs = Array.isArray(body?.runs) ? body.runs : [];
+      } catch (e) {
+        const msg = `watchdog fetch /runs failed: ${e.message}`;
+        if (this._watchdogLastError !== msg) { this._watchdogLastError = msg; this.log("warn", msg); }
+        this.watchdogLastRunAtMs = Date.now();
+        return;
+      }
+      this._watchdogLastError = null;
+      const fields = runs.map((r) => ({
+        runId: r.runId ?? r.run ?? null,
+        status: r.status ?? r.state ?? null,
+        state: r.state ?? r.status ?? null,
+        workspaceId: typeof r.workspaceId === "string" ? r.workspaceId : null,
+        startedAt: r.startedAt ?? null,
+        endedAt: r.endedAt ?? null,
+        lastEventAt: r.lastEventAt ?? null,
+        lastEventSeq: typeof r.lastEventSeq === "number" ? r.lastEventSeq : null,
+        procAlive: typeof r.procAlive === "boolean" ? r.procAlive : null,
+        hitlHeld: typeof r.hitlHeld === "boolean" ? r.hitlHeld : undefined,
+        detached: typeof r.detached === "boolean" ? r.detached : undefined,
+      })).filter((r) => r.runId !== null && r.runId !== undefined);
+      const nowMs = Date.now();
+      const result = await this.runEscalation.tick(fields, { nowMs });
+      const seen = new Set();
+      this.watchdogRuns = result.verdicts.map((v) => {
+        seen.add(v.runId);
+        const prevEp = this.watchdogEpisodeSince.get(v.runId);
+        if (!prevEp || prevEp.verdict !== v.verdict) this.watchdogEpisodeSince.set(v.runId, { verdict: v.verdict, sinceMs: nowMs });
+        const ep = this.watchdogEpisodeSince.get(v.runId);
+        return { runId: v.runId, verdict: v.verdict, episodeAgeSec: Math.max(0, Math.floor((nowMs - ep.sinceMs) / 1000)) };
+      });
+      for (const id of [...this.watchdogEpisodeSince.keys()]) if (!seen.has(id)) this.watchdogEpisodeSince.delete(id);
+      this.watchdogLastRunAtMs = nowMs;
+      // Interplay with 91 health verdicts: stalled runs while the daemon child
+      // itself reports degraded get one combined warn line (still report-only).
+      const stalledCount = this.watchdogRuns.filter((r) => r.verdict === "stalled").length;
+      if (stalledCount > 0 && this.children.get("daemon")?.lastHealthVerdict === "degraded") {
+        this.log("warn", `watchdog: ${stalledCount} stalled run(s) while daemon health is degraded — report-only; restart stays with the daemon/user`);
+      }
+    } finally {
+      this.watchdogInFlight = false;
+    }
+  }
 
   getStatus() {
     const now = Date.now();
@@ -917,10 +1107,16 @@ export class Supervisor {
         statusCode: s.lastHealthStatus,
         error: s.lastHealthError,
         consecutiveFailures: s.consecutiveHealthFailures,
+        verdict: s.lastHealthVerdict || null,
+        healthVerdict: s.lastHealthVerdict || null,
+        lastHealthAt: s.lastHealthAt,
+        degradedReasons: s.degradedReasons || [],
+        consecutiveDegraded: s.consecutiveDegraded || 0,
+        source: s.lastHealthSource || null,
       },
     }));
     const anyFailed = children.some((c) => c.status === "failed");
-    const anyDegraded = children.some((c) => ["restarting", "down", "starting"].includes(c.status));
+    const anyDegraded = children.some((c) => ["restarting", "down", "starting"].includes(c.status) || c.health?.verdict === "degraded");
     return {
       ok: !anyFailed,
       status: this.shuttingDown ? "stopping" : anyFailed ? "failed" : anyDegraded ? "degraded" : "ok",
@@ -930,6 +1126,12 @@ export class Supervisor {
       version: this.config.version,
       mode: this.config.mode,
       children,
+      watchdog: {
+        enabled: !!this.config.watchdog,
+        lastRunAt: this.watchdogLastRunAtMs ? iso(this.watchdogLastRunAtMs) : null,
+        runs: this.watchdogRuns,
+        events: this.watchdogEvents,
+      },
       healthChecks: [...this.healthResults.values()],
     };
   }
@@ -1028,6 +1230,13 @@ export class Supervisor {
       }, this.config.healthIntervalMs);
       this.healthTimer.unref?.();
     }
+    if (this.config.watchdog && this.runEscalation) {
+      this.watchdogTimer = setInterval(() => {
+        this.watchdogTick().catch((e) => this.log("error", `watchdog tick error: ${e.message}`));
+      }, this.config.watchdogIntervalSec * 1000);
+      this.watchdogTimer.unref?.();
+      this.log("info", `run watchdog enabled (interval ${this.config.watchdogIntervalSec}s, REPORT-ONLY: never kills runs)`);
+    }
     this.stateTimer = setInterval(() => {
       if (!this.shuttingDown) this.writeState();
     }, 30000);
@@ -1044,6 +1253,10 @@ export class Supervisor {
       if (this.healthTimer) {
         clearInterval(this.healthTimer);
         this.healthTimer = null;
+      }
+      if (this.watchdogTimer) {
+        clearInterval(this.watchdogTimer);
+        this.watchdogTimer = null;
       }
       if (this.stateTimer) {
         clearInterval(this.stateTimer);
