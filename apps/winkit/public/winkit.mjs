@@ -5060,6 +5060,81 @@ function listRuns(limit = 50, namespace = null) {
   return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, limit);
 }
 
+/* ── /health readiness (sprint/86; pure logic adapted from sprint/52-health prototype) ──
+ * Counts/statuses ONLY: run meta objects (which carry prompt text) are never spread
+ * into the payload. Stall = live run, not human-held, no journal event for 10m;
+ * plus restart-orphaned "running" metas pruneRunJournals would call stale
+ * (dead pid, or pid-less older than RUN_STALE_MS). */
+const HEALTH_MIN_FREE_BYTES = 1024 ** 3; // 1 GiB
+const HEALTH_STALL_MS = 600_000;
+
+function healthCount(v) { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0; }
+function healthVmPool() {
+  const p = poolStatus();
+  if (!p || !p.enabled) return { total: 0, ready: 0, status: "empty" };
+  const total = healthCount(p.size), ready = healthCount(p.claimable);
+  return { total, ready, status: ready >= total ? "ok" : "degraded" };
+}
+function daemonHealthSnapshot() {
+  let vmPool = { total: null, ready: null, status: "unknown" };
+  try { vmPool = healthVmPool(); } catch {}
+  let active = 0, stalled = 0, waiting = 0;
+  const liveIds = new Set();
+  for (const w of workspaces.values()) if (w.run && w.run.runId) { liveIds.add(w.run.runId); active++; }
+  let metaFiles = [];
+  try { metaFiles = fs.readdirSync(RUNS_DIR).filter((x) => x.endsWith(".meta.json")); } catch {}
+  for (const file of metaFiles) {
+    const runId = file.slice(0, -".meta.json".length);
+    const meta = loadRunMeta(runId);
+    if (!meta) continue;
+    if (liveIds.has(runId)) {
+      const st = runStatus(runId);
+      if (st && st.hitlHeld) waiting++;
+      else {
+        const lastMs = st && st.lastEventAt ? Date.parse(st.lastEventAt) : NaN;
+        const startedMs = Date.parse(meta.startedAt || "");
+        const ref = Number.isFinite(lastMs) ? lastMs : startedMs;
+        if (Number.isFinite(ref) && Date.now() - ref > HEALTH_STALL_MS) stalled++;
+      }
+    } else if (meta.status === "running") {
+      const alive = meta.pid ? pidAlive(meta.pid) : null;
+      const startedMs = Date.parse(meta.startedAt || "") || 0;
+      if (alive === false || (alive === null && Date.now() - startedMs >= RUN_STALE_MS)) stalled++;
+    }
+  }
+  const diskGb = hostFreeDiskGb();
+  return {
+    daemon: { up: true },
+    docker: state.docker ? "ok" : state.dockerError ? "down" : "unknown",
+    vmPool,
+    runs: { active, stalled, waiting },
+    disk: { freeBytes: diskGb === null ? null : Math.floor(diskGb * GIB) },
+  };
+}
+function buildHealth(snapshot = {}) {
+  const minFreeBytes = HEALTH_MIN_FREE_BYTES;
+  const daemonUp = !snapshot.daemon || snapshot.daemon.up !== false;
+  const dockerStatus = snapshot.docker === "ok" ? "ok" : snapshot.docker === "down" ? "down" : "unknown";
+  const vmPool = snapshot.vmPool && typeof snapshot.vmPool === "object" ? snapshot.vmPool : { total: null, ready: null, status: "unknown" };
+  const runs = { active: healthCount(snapshot.runs?.active), stalled: healthCount(snapshot.runs?.stalled), waiting: healthCount(snapshot.runs?.waiting) };
+  const freeRaw = snapshot.disk?.freeBytes;
+  const freeBytes = freeRaw === null || freeRaw === undefined || !Number.isFinite(Number(freeRaw)) ? null : Math.floor(Number(freeRaw));
+  const disk = { freeBytes, minFreeBytes, status: freeBytes === null ? "unknown" : freeBytes < minFreeBytes ? "low" : "ok" };
+  const reasons = [];
+  let notReady = false, degraded = false;
+  if (!daemonUp) { notReady = true; reasons.push("daemon reported down"); }
+  if (disk.status === "low") { notReady = true; reasons.push(`disk free ${disk.freeBytes} bytes below minimum ${disk.minFreeBytes}`); }
+  else if (disk.status === "unknown") { degraded = true; reasons.push("disk free space unknown"); }
+  if (dockerStatus === "down") { degraded = true; reasons.push("docker unavailable; daemon still serving"); }
+  else if (dockerStatus === "unknown") { degraded = true; reasons.push("docker status unknown"); }
+  if (vmPool.status === "degraded") { degraded = true; reasons.push(`vm pool ready ${vmPool.ready}/${vmPool.total} below configured size`); }
+  else if (vmPool.status === "unknown") { degraded = true; reasons.push("vm pool status unknown"); }
+  if (runs.stalled > 0) { degraded = true; reasons.push(`${runs.stalled} run(s) stalled`); }
+  const status = notReady ? "not-ready" : degraded ? "degraded" : "ready";
+  return { status, ready: status === "ready", degraded: status === "degraded", checks: { daemon: { up: daemonUp }, docker: { status: dockerStatus }, vmPool, runs, disk }, reasons };
+}
+function healthHttpStatus(h) { return h && h.status === "not-ready" ? 503 : 200; }
+
 /** Workspace that owns a run: the live run first, then its persisted journal metadata. */
 function runWorkspaceId(runId) {
   for (const w of workspaces.values()) if (w.run && w.run.runId === runId) return w.id;
@@ -9487,7 +9562,7 @@ function eventText(ev) {
   if (ev.type === "assistant" || ev.type === "user") {
     const c = ev.message && ev.message.content;
     if (typeof c === "string") return c;
-    if (Array.isArray(c)) return c.map((b) => b.text || (b.type === "tool_use" ? b.name + " " + JSON.stringify(b.input || {}) : b.type === "tool_result" ? (typeof b.content === "string" ? b.content : JSON.stringify(b.content || "")) : "")).join("\n");
+    if (Array.isArray(c)) return c.map((b) => !b || typeof b !== "object" ? (typeof b === "string" ? b : "") : b.text || (b.type === "tool_use" ? b.name + " " + JSON.stringify(b.input || {}) : b.type === "tool_result" ? (typeof b.content === "string" ? b.content : JSON.stringify(b.content || "")) : "")).join("\n");
   }
   if (ev.type === "result") return String(ev.result || "");
   return "";
@@ -9498,6 +9573,7 @@ function countImages(ev) {
   if (!Array.isArray(c)) return 0;
   let n = 0;
   for (const b of c) {
+    if (!b || typeof b !== "object") continue;
     if (b.type === "image") n++;
     if (b.type === "tool_result" && Array.isArray(b.content)) n += b.content.filter((x) => x && x.type === "image").length;
   }
@@ -10574,7 +10650,9 @@ function streamRun(req, res, runId, url) {
     }
   });
   const ka = setInterval(() => { if (!res.writableEnded) res.write(": keepalive\n\n"); }, 15000);
-  req.on("close", () => { clearInterval(ka); unsubscribe(); });
+  const sseRec = { res, dispose: () => { clearInterval(ka); unsubscribe(); liveSseResponses.delete(sseRec); } };
+  liveSseResponses.add(sseRec);
+  req.on("close", () => sseRec.dispose());
 }
 
 
@@ -11288,7 +11366,8 @@ export function reasoningText(v) {
 export function cachedTokensFromUsage(u) {
   if (!u || typeof u !== "object") return 0;
   const v = u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens ?? u.cache_read_input_tokens ?? u.cached_tokens ?? u.prompt_cache_hit_tokens;
-  return Number(v) > 0 ? Number(v) : 0;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 /** #6: an upstream error delivered inside an HTTP 200 body/SSE frame. */
@@ -11927,7 +12006,10 @@ export function estimateCanonicalTokens(req) {
   if (!req || typeof req !== "object") return 0;
   let total = estimateTokens(req.system || "");
   for (const t of req.tools || []) total += estimateTokens(t.name || "") + estimateTokens(t.description || "") + estimateTokens(JSON.stringify(t.inputSchema ?? {}));
-  for (const m of req.messages || []) for (const b of m.content || []) total += canonicalBlockTokens(b);
+  for (const m of req.messages || []) {
+    if (!m || typeof m !== "object") continue;
+    for (const b of m.content || []) total += canonicalBlockTokens(b);
+  }
   return total;
 }
 
@@ -11960,7 +12042,8 @@ function shrinkToolInput(value, stats) {
 export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS, threshold = COMPACT_DEFAULT_THRESHOLD, keepRecent = COMPACT_DEFAULT_KEEP_RECENT, aggressive = false } = {}) {
   const before = estimateCanonicalTokens(req);
   const cap = normalizeMaxContextTokens(budget) ?? DEFAULT_MAX_CONTEXT_TOKENS;
-  const target = aggressive ? Math.min(Math.floor(cap * 0.5), Math.floor(before * 0.6)) : Math.floor(cap * threshold);
+  const thr = Number.isFinite(threshold) ? Math.min(1, Math.max(0, threshold)) : COMPACT_DEFAULT_THRESHOLD;
+  const target = aggressive ? Math.min(Math.floor(cap * 0.5), Math.floor(before * 0.6)) : Math.floor(cap * thr);
   const elided = { images: 0, toolResults: 0, texts: 0, toolInputs: 0, chars: 0 };
   if (!req || !Array.isArray(req.messages) || before <= target) {
     return { req, compacted: false, before, after: before, target, budget: cap, elided };
@@ -11973,6 +12056,7 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
   for (let i = 0; i < cutoff; i++) {
     const content = messages[i].content || [];
     content.forEach((block, j) => {
+      if (!block || typeof block !== "object") return;
       if (block.type === "image") candidates.push({ cls: 0, i, j, saving: IMAGE_TOKENS });
       else if (block.type === "tool_result" && Array.isArray(block.images) && block.images.length) {
         candidates.push({ cls: 0, i, j, saving: block.images.length * IMAGE_TOKENS, images: true });
@@ -12036,7 +12120,9 @@ export function sessionFacts(messages) {
   const files = new Set();
   const tools = {};
   for (const m of messages || []) {
+    if (!m || typeof m !== "object") continue;
     for (const b of m.content || []) {
+      if (!b || typeof b !== "object") continue;
       if (b.type === "text" && b.text && !b.text.startsWith("[compacted")) {
         (m.role === "assistant" ? assistantTexts : userTexts).push(String(b.text));
       } else if (b.type === "tool_use") {
@@ -12286,6 +12372,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     delete out["content-length"];
     res.writeHead(r.status, out);
     if (!r.body) return res.end();
+    const passRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(passRec); try { r.body?.cancel()?.catch?.(() => {}); } catch {} } };
+    liveSseResponses.add(passRec);
+    res.once("finish", () => liveSseResponses.delete(passRec));
     try { for await (const c of r.body) res.write(c); } catch (e) { logCatch("b1:modelRejected", e); }
     return res.end();
   }
@@ -12301,6 +12390,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const parser = adapter.parser();
   const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n"); };
   const reader = r.body.getReader();
+  const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch(() => {}); } catch {} } };
+  liveSseResponses.add(gwRec);
+  res.once("finish", () => liveSseResponses.delete(gwRec));
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
@@ -12442,6 +12534,9 @@ async function streamTranslate(r, res, model) {
   const tools = new Map();
   const close = () => { if (open) { send("content_block_stop", { type: "content_block_stop", index: idx }); open = null; } };
   const reader = r.body.getReader();
+  const stRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(stRec); try { reader.cancel().catch(() => {}); } catch {} } };
+  liveSseResponses.add(stRec);
+  res.once("finish", () => liveSseResponses.delete(stRec));
   const dec = new TextDecoder();
   let buf = "";
   const handleLine = (line) => {
@@ -12673,8 +12768,18 @@ function writeLocalPairSecret() {
       }
       const force = setTimeout(() => { console.log("  winkit: drain grace expired — force exit"); process.exit(0); }, 5000);
       force.unref?.();
+      for (const sseRec of [...liveSseResponses]) {
+        if (sseRec.frame !== false) { try { sseRec.res.write('event: shutdown\ndata: {"reason":"daemon draining"}\n\n'); } catch {} }
+        try { sseRec.dispose(); } catch {}
+        if (sseRec.endResponse !== false) { try { sseRec.res.end(); } catch {} }
+      }
+      liveSseResponses.clear();
+      for (const sock of [...liveUpgradeSockets]) { try { sock.end(); } catch {} }
+      liveUpgradeSockets.clear();
+      const reapIdle = setInterval(() => { try { server.closeIdleConnections?.(); } catch {} }, 100);
+      reapIdle.unref?.();
       try {
-        server.close(() => { clearTimeout(force); process.exit(0); });
+        server.close(() => { clearInterval(reapIdle); clearTimeout(force); process.exit(0); });
         server.closeIdleConnections?.();
       } catch { process.exit(0); }
     });
@@ -12877,6 +12982,8 @@ async function handleUpgrade(req, socket, head) {
   }
   if (!w.vncHostPort) return rejectUpgrade(socket, 503, "Unavailable");
   await ensureAwake(w);
+  liveUpgradeSockets.add(socket);
+  socket.on("close", () => liveUpgradeSockets.delete(socket));
 
   const upstream = net.connect(w.vncHostPort, "127.0.0.1");
   upstream.setNoDelay(true);
@@ -13198,6 +13305,8 @@ export function createPreviewUpgradeHandler({ tickets, listeningPorts, spawnRela
     const target = validatePreviewTarget(route.port, route.rest, detected.ports);
     if (!target) return rejectUpgrade(socket, 404, "Not Found");
     onActivity(w);
+    liveUpgradeSockets.add(socket);
+    socket.on("close", () => liveUpgradeSockets.delete(socket));
 
     const child = spawnRelay(w, target.port);
     socket.setNoDelay(true);
@@ -13239,6 +13348,12 @@ const handlePreviewUpgrade = createPreviewUpgradeHandler({
 /* ───────────────────────── router ───────────────────────── */
 
 
+/** Live daemon-owned SSE streams drained cleanly on shutdown (63-sse): records
+ * {res, dispose}; dispose clears keepalive intervals/listeners and unregisters. */
+const liveSseResponses = new Set();
+/** Upgraded sockets (VNC + preview byte pipes) ended on drain (75-streamdrain). */
+const liveUpgradeSockets = new Set();
+
 const server = http.createServer(async (req, res) => {
   const cors = corsHeaders(policy, req);
   for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
@@ -13249,6 +13364,7 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === "/ping") return json(res, 200, { winkit: true, version: VERSION });
+    if (p === "/health" && req.method === "GET") { const h = buildHealth(daemonHealthSnapshot()); return json(res, healthHttpStatus(h), { ...h, version: VERSION, uptimeMs: Math.floor(process.uptime() * 1000) }); }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -13673,7 +13789,9 @@ const server = http.createServer(async (req, res) => {
       const fn = (ev) => res.write("data: " + JSON.stringify(ev) + "\n\n");
       target.listeners.add(fn);
       const ka = setInterval(() => res.write(": keepalive\n\n"), 20000);
-      req.on("close", () => { clearInterval(ka); target.listeners.delete(fn); });
+      const sseRec = { res, dispose: () => { clearInterval(ka); target.listeners.delete(fn); liveSseResponses.delete(sseRec); } };
+      liveSseResponses.add(sseRec);
+      req.on("close", () => sseRec.dispose());
       return;
     }
 
