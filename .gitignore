@@ -1,0 +1,8 @@
+# Runtime/build output — safe to ignore repo-wide (sprint/113, stack #3 freeze-2).
+# NOTE: already-tracked files are unaffected; this only stops NEW untracked noise.
+logs/
+out/
+.next/
+node_modules/
+# Sprint working paper (tools graduate individually into scripts/, src/, tests/).
+apps/winkit/sprint/
