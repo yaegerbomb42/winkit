@@ -7,7 +7,7 @@
 //   4. GET /health and GET /logs respond on the status port.
 // Plus fast unit checks for the backoff math and size-based log rotation.
 //
-// Run: node --test sprint/04-supervisor.test.mjs
+// Run: node --test tests/supervisor.test.mjs
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

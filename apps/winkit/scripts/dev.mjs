@@ -15,6 +15,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 
 // Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
 function logCatch(tag, err) {
@@ -212,7 +213,7 @@ async function main() {
   startChild("web", webArgs, webEnv);
 }
 
-main().catch((e) => {
+if (IS_MAIN) main().catch((e) => {
   log("dev", String(e && e.stack ? e.stack : e));
   shutdown(1);
 });

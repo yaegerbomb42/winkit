@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DAEMON = path.join(ROOT, "public", "winkit.mjs");
@@ -32,17 +33,20 @@ export function buildEmbeddedMap(vmDir = VM_DIR) {
   return out;
 }
 
-const source = fs.readFileSync(DAEMON, "utf8");
-const lines = source.split("\n");
-const idx = lines.findIndex((l) => l.startsWith(MARKER));
-if (idx === -1) {
-  console.error("EMBEDDED_VM_FILES literal not found in " + DAEMON);
-  process.exit(1);
+if (IS_MAIN) {
+  const source = fs.readFileSync(DAEMON, "utf8");
+  const lines = source.split("\n");
+  const idx = lines.findIndex((l) => l.startsWith(MARKER));
+  if (idx === -1) {
+    console.error("EMBEDDED_VM_FILES literal not found in " + DAEMON);
+    process.exit(1);
+  }
+
+  const map = buildEmbeddedMap();
+  lines[idx] = MARKER + JSON.stringify(map) + ";";
+  fs.writeFileSync(DAEMON, lines.join("\n"));
+
+  const total = Object.values(map).reduce((n, s) => n + s.length, 0);
+  console.log("synced " + Object.keys(map).length + " embedded VM files (" + total + " chars) into public/winkit.mjs");
+
 }
-
-const map = buildEmbeddedMap();
-lines[idx] = MARKER + JSON.stringify(map) + ";";
-fs.writeFileSync(DAEMON, lines.join("\n"));
-
-const total = Object.values(map).reduce((n, s) => n + s.length, 0);
-console.log("synced " + Object.keys(map).length + " embedded VM files (" + total + " chars) into public/winkit.mjs");

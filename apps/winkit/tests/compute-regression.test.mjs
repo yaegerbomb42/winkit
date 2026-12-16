@@ -1,7 +1,7 @@
 // Regression pack landed from sprint/33 (fuzz-found bugs: darwin GPU strict, NaN caps);
 // see sprint/19-fuzz.md + sprint/33-regression.md for provenance.
 //
-// Permanent, fast regression cases for the two bugs found by sprint/19-fuzz.mjs
+// Permanent, fast regression cases for the two bugs found by scripts/fuzz.mjs
 // (see sprint/19-fuzz.md), written in node:test style. Runnable directly or
 // under the test runner:
 //   node tests/compute-regression.test.mjs                      (R3 mini-fuzz --iters default 300)
