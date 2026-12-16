@@ -1,0 +1,59 @@
+# Dependabot — WINKIT only (split majors, sprint/143; rationale in sprint/117+143 reports).
+# github-actions: minor+patch grouped weekly (limit 3); majors separate group (limit 2)
+#   so SHA-pin bumps (115/121) always get deliberate review. Re-pin comments may need fixup (117).
+# npm: only /apps/winkit — lockfile + CI gate. Minor+patch grouped (limit 5); majors separate (limit 2).
+#   Other apps/<slug> dirs have no CI job here; extend scope app-by-app with a gate each.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    groups:
+      github-actions-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 2
+    groups:
+      github-actions-major:
+        patterns: ["*"]
+        update-types: ["major"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+  - package-ecosystem: "npm"
+    directory: "/apps/winkit"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      winkit-deps:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+  - package-ecosystem: "npm"
+    directory: "/apps/winkit"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 2
+    groups:
+      winkit-deps-major:
+        patterns: ["*"]
+        update-types: ["major"]
+    commit-message:
+      prefix: "chore"
+      include: "scope"

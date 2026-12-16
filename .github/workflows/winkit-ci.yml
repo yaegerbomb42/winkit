@@ -1,0 +1,116 @@
+name: winkit-ci
+# SHA-pin policy: every uses: line is pinned to a full 40-hex SHA with a
+# `# vX.Y.Z` version comment (sprint/115). Dependabot bump PRs update the SHA —
+# reviewers: keep the version comment in sync in the same diff (sprint/121).
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: winkit-ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/winkit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/winkit/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Syntax-check daemon and scripts
+        run: node --check public/winkit.mjs && for f in scripts/*.mjs; do node --check "$f" || exit 1; done
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Catch gate (silent-catch allowlist, --max-high 12)
+        run: npm run catchgate
+      - name: Action pins (SHA + version comment)
+        run: node scripts/check-pins.mjs check
+      - name: Test suite (live-Postgres suite skips without TEST_DATABASE_URL — expected)
+        run: npm test
+  export-check:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/winkit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/winkit/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Build static export (ephemeral CI check only — NOT the publish path; Pages serves the committed export)
+        run: node scripts/build-pages.mjs
+      - name: Export asset integrity (tracked export + fresh build must resolve every referenced asset)
+        run: |
+          node --input-type=module - <<'EOF'
+          import fs from "node:fs";
+          import path from "node:path";
+          const appRoot = process.env.EXPORTCHECK_APP_ROOT || process.cwd();
+          function refsOf(htmlFile) {
+            if (!fs.existsSync(htmlFile)) return [];
+            const html = fs.readFileSync(htmlFile, "utf8");
+            const byRel = new Map();
+            for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+              const url = m[1];
+              const rel = url.replace(/^\/apps\/winkit\//, "").replace(/^\//, "");
+              if (rel.startsWith("_next/")) byRel.set(rel, url);
+            }
+            return [...byRel.entries()].map(([rel, url]) => ({ rel, url }));
+          }
+          function checkTree(label, baseDir, htmlNames) {
+            const missing = [];
+            let total = 0;
+            for (const name of htmlNames) {
+              for (const ref of refsOf(path.join(baseDir, name))) {
+                total++;
+                if (!fs.existsSync(path.join(baseDir, ref.rel))) missing.push(ref.url);
+              }
+            }
+            console.log(label + ": refs=" + total + " missing=" + missing.length + (missing.length ? " " + missing.join(",") : ""));
+            return missing.length;
+          }
+          const trackedMissing = checkTree("tracked-export", appRoot, ["index.html", "404.html"]);
+          const outDir = path.join(appRoot, "out");
+          let outMissing = 0;
+          if (fs.existsSync(path.join(outDir, "index.html"))) {
+            outMissing = checkTree("fresh-out", outDir, ["index.html", "404.html"]);
+          } else {
+            console.log("fresh-out: SKIP (no out/index.html)");
+          }
+          process.exitCode = trackedMissing || outMissing ? 1 : 0;
+
+          EOF
+  ui-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/winkit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Browser probe (Chrome discovery — SKIP-BROWSER fetch-level is a pass)
+        run: |
+          BIN=$(node --input-type=module -e "import('./scripts/ui/uismoke.mjs').then(m=>{const r=m.findChromeBinary(); console.log(r.path||''); if(!r.path) console.log('SKIP-BROWSER probes: '+r.tried.join(', '))})")
+          if [ -n "$BIN" ]; then echo "chrome: $BIN"; "$BIN" --version; else echo "SKIP-BROWSER: no Chrome found - harness runs fetch-level assertions"; fi
+      - name: UI smoke (zero-dependency harness; fetch-level when Chrome absent)
+        run: node scripts/ui/uismoke.mjs --no-real-row
