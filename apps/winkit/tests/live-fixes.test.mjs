@@ -109,7 +109,7 @@ test("ephemeral per-task library activations reset when the task ends, pins stay
 
 test("Playwright MCP is installed and registered against the visible Chromium CDP endpoint", () => {
   const src = fs.readFileSync("public/winkit.mjs", "utf8");
-  assert.match(daemon.dockerfileText(), /npm install -g @anthropic-ai\/claude-code @playwright\/mcp/);
+  assert.match(daemon.dockerfileText(), /npm install -g @anthropic-ai\/claude-code@\d+\.\d+\.\d+ @playwright\/mcp@\d+\.\d+\.\d+/);
   assert.match(src, /playwright: \{ command: "playwright-mcp", args: \["--cdp-endpoint", "http:\/\/127\.0\.0\.1:9222"\] \}/);
   assert.match(src, /"browser-local": \{ command: "node", args: \["\/opt\/winkit\/browser-mcp\.cjs"\] \}/);
   assert.match(src, /"winkit-library": \{ command: "node", args: \["\/opt\/winkit\/library-mcp\.cjs"\]/);
