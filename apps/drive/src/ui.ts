@@ -26,6 +26,8 @@ export class Ui {
   private els = new Map<string, HTMLElement>();
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private last: Record<string, string> = {};
+  private currentScreen: string | null = null;
+  private returnFocus: HTMLElement | null = null;
 
   el<T extends HTMLElement = HTMLElement>(id: string): T {
     let e = this.els.get(id);
@@ -44,8 +46,29 @@ export class Ui {
   hide(id: string) { this.el(id)?.classList.add('hidden'); }
 
   screen(name: 'home' | 'lobby' | 'pause' | 'settings' | 'results' | null) {
+    const prev = this.currentScreen;
     for (const s of ['home', 'lobby', 'pause', 'settings', 'results']) {
       if (s === name) this.show(s); else this.hide(s);
+    }
+    this.currentScreen = name;
+    if (prev === name) return;
+    // Keep keyboard/AT focus inside the panel that just opened and hand it
+    // back when the panel closes. No-op on the stub DOM used by the smoke test.
+    const doc = typeof document !== 'undefined' ? document : null;
+    if (!doc) return;
+    const active = doc.activeElement as HTMLElement | null;
+    if (name) {
+      if (prev && active && active !== doc.body && !this.el(prev)?.contains?.(active)) this.returnFocus = active;
+      // Don't steal focus on the very first paint of the home screen.
+      if (name === 'home' && !prev) return;
+      const target = this.el(name)?.querySelector?.(
+        'button:not([disabled]):not(.hidden), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+      ) as HTMLElement | null;
+      try { target?.focus?.(); } catch { /* stub DOM */ }
+    } else if (this.returnFocus) {
+      const back = this.returnFocus;
+      this.returnFocus = null;
+      try { if (!back.closest?.('.hidden')) back.focus?.(); } catch { /* stub DOM */ }
     }
   }
 
@@ -178,6 +201,7 @@ export class Ui {
     const b = this.el(id);
     if (!b) return;
     if (on) b.classList.add('on'); else b.classList.remove('on');
+    b.setAttribute?.('aria-pressed', on ? 'true' : 'false');
     if (label != null) b.textContent = label;
   }
 
@@ -186,7 +210,9 @@ export class Ui {
     const buttons = document.querySelectorAll(`#${containerId} button`);
     buttons.forEach((b) => {
       const el = b as HTMLElement;
-      if (el.dataset?.[attr] === value) el.classList.add('on'); else el.classList.remove('on');
+      const on = el.dataset?.[attr] === value;
+      if (on) el.classList.add('on'); else el.classList.remove('on');
+      el.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
   }
 }

@@ -548,8 +548,19 @@ function closeLobby() {
 }
 
 // ---------------- input actions ----------------
+function screenVisible(id: string) {
+  const el = ui.el(id);
+  return !!el && !el.classList.contains('hidden');
+}
+
 input.onAction = (action) => {
-  if (action === 'pause') { togglePause(); return; }
+  if (action === 'pause') {
+    // Escape closes the topmost panel first; only then does it pause/resume.
+    if (screenVisible('settings')) { ui.screen(running ? 'pause' : 'home'); return; }
+    if (screenVisible('lobby')) { closeLobby(); return; }
+    togglePause();
+    return;
+  }
   if (!running) return;
   if (paused) return;
   if (action === 'camera') cycleCamera();
