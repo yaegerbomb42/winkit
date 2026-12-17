@@ -5,7 +5,8 @@
     "scripts": {
         "build": "tsc",
         "start": "node dist/index.js",
-        "dev": "ts-node src/index.ts"
+        "dev": "ts-node src/index.ts",
+        "test": "node --experimental-strip-types --test test/roomPolicy.test.mjs"
     },
     "dependencies": {
         "@aws-sdk/client-polly": "^3.1052.0",

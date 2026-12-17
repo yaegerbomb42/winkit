@@ -1036,14 +1036,17 @@
         });
 
         const ensureSocketConnected = (onConnect) => {
+            const mpOrigin = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+                ? location.origin
+                : 'https://fam.147.224.158.118.sslip.io';
             if (typeof io !== 'undefined') {
-                socket = io();
+                socket = io(mpOrigin);
                 onConnect();
             } else {
                 const script = document.createElement('script');
-                script.src = '/socket.io/socket.io.js';
+                script.src = mpOrigin + '/socket.io/socket.io.js';
                 script.onload = () => {
-                    socket = io();
+                    socket = io(mpOrigin);
                     onConnect();
                 };
                 document.head.appendChild(script);
