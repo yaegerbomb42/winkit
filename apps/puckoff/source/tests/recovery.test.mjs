@@ -50,6 +50,16 @@ test('rocketPhysics: trajectory stays finite and inside the arena', () => {
   }
 });
 
+test('config: dev fallback server + regions shape (no env leakage)', async () => {
+  const { CONFIG, REGIONS } = await import('../src/utils/config.js');
+  // Under plain node import.meta.env is undefined: must not throw, and the
+  // non-production fallback is the local dev server.
+  assert.equal(CONFIG.SERVER_URL, 'http://localhost:3002');
+  assert.equal(REGIONS[0].url, CONFIG.SERVER_URL);
+  assert.ok(REGIONS.some((r) => r.id === 'eu-west'));
+  assert.equal(CONFIG.CLIENT.VERSION, '0.9.0');
+});
+
 test('rocketPhysics: goal detection honours plane, width and height', () => {
   const L = ROCKET_PHYSICS.field.length;
   assert.equal(checkGoal([0, 1, L / 2 + 1], L), 'blue');

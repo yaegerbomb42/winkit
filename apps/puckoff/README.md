@@ -60,12 +60,22 @@ to: `index.js→index.jsx`/`App.js→App.jsx` renames, `process.env.REACT_APP_*`
 ```bash
 cd apps/puckoff/source
 npm ci            # lockfile committed; --ignore-scripts also works
-npm test          # node --test tests/  (leveling + rocketPhysics)
-npm run build     # vite build -> build-test/ (gitignored) — NOT the publish path (yet)
+npm test          # node --test tests/recovery.test.mjs (leveling + rocketPhysics + config)
+npm run build     # vite build -> build-test/ (gitignored)
+npm run publish:staging   # stage a publishable export in apps/puckoff/staging/ (gitignored)
 npm run dev       # vite dev server
 ```
 
-Verified 2026-12-16: tests 6/6 pass; production build succeeds
+`scripts/publish.mjs` stages an export: build output + hand-kept live files
+(manifest/favicon/logos/privacy/ads.txt/robots/_headers/images/icons) with
+the `YAEGER_API_BRIDGE` block and AdSense tags re-injected verbatim from the
+live `index.html`, then verifies every referenced asset exists. It refuses
+to target the live app dir without an explicit `--force-live` (realpath
+comparison — `/tmp` symlinks bypass naive string checks; learned, tested).
+Staging ≠ deploying: publishing still means committing a staged export to
+the Pages tree in a reviewed PR.
+
+Verified 2026-12-16: tests 7/7 pass; production build succeeds
 (1.93 MB JS vs shipped 1.92 MB) and the rebuilt bundle has exact `/api/*`
 endpoint parity with the shipped one.
 
@@ -110,15 +120,17 @@ true PNGs, JPEG re-encodes for JPEG-content files, and a real multi-size
   (skins are `iconId`s from the server profile) — paths preserved anyway.
 * All 11 `images/pucks/standard_*.png` (+ `symbiote_preview.png`) had
   byte-identical content — likely placeholders; left in place.
-* `icons/_unused/` (3 × 1024px) is explicitly unused; kept, optimized.
-  Candidate for deletion in a follow-up.
+* `icons/_unused/` (3 × 1024px, explicitly unused, unreferenced) was
+  deleted in the follow-up commit — recoverable from git history if wanted.
 
 ## Remaining todos
 
-* Owner decision: republish live export from `source/` (needs bridge +
-  AdSense head re-injection and a browser smoke test), or stay on the CRA bundle.
+* Owner decision: republish live export from `source/` — the staging
+  pipeline now exists (`scripts/publish.mjs`, bridge/AdSense re-injection
+  verified), so this is: review staging output, browser-smoke it, commit
+  as the Pages tree in its own PR. Or stay on the CRA bundle.
 * a11y in the live bundle requires that rebuild: canvas labelling and
   keyboard-focus handling (the `source/` tree already gained
-  `:focus-visible` + `prefers-reduced-motion` CSS).
+  `:focus-visible` + `prefers-reduced-motion` CSS and a Canvas `aria-label`).
 * Root `/ads.txt` for AdSense domain verification (hub partition).
-* Delete or use `icons/_unused/`; replace duplicate puck placeholder images.
+* Replace duplicate puck placeholder images (11 identical files).

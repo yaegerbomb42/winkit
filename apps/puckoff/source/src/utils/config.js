@@ -13,7 +13,7 @@
 const SERVER_URL =
     (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_SERVER_URL) ||
     (typeof window !== 'undefined' && window.__PUCKOFF_SERVER_URL) ||
-    (import.meta.env.PROD
+    (import.meta.env?.PROD
         ? 'https://147-224-158-118.sslip.io'
         : 'http://localhost:3002');
 
@@ -39,7 +39,7 @@ export const CONFIG = {
     CLIENT: {
         VERSION: '0.9.0',
         MAX_NAME_LENGTH: 16,
-        DEBUG_MODE: !import.meta.env.PROD
+        DEBUG_MODE: !import.meta.env?.PROD
     },
 
     // Storage Keys for Persistence

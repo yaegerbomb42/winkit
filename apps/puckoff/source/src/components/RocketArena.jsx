@@ -271,6 +271,7 @@ export default function RocketArena({ forceOffline }) {
 
             {/* 3D Scene */}
             <Canvas
+                aria-label="puckOFF 3D arena"
                 style={{ width: '100%', height: '100%' }}
                 shadows
                 camera={{ position: [0, ROCKET_PHYSICS.camera.height + 5, ROCKET_PHYSICS.camera.distance * 1.5], fov: ROCKET_PHYSICS.camera.fov }}
