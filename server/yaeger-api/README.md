@@ -49,5 +49,20 @@ Tests (real socket.io server + client, no network):
 ```bash
 cd server/yaeger-api
 npm ci
-npm test        # 18 tests: lifecycle, authority, caps, floods, reconnect, GC, origin policy
+npm test        # 36 tests: /mp + legacy namespaces (authority, caps, floods, reconnect, GC, origin)
 ```
+
+## Legacy game namespaces
+
+The per-game namespaces (`/`, `/puckoff`, `/stickshot`, `/gamewithfam`, …) share
+a safety layer in `legacy-guard.mjs` plus a `safeOn` wrapper in `realtime.mjs`:
+
+| Control | Behaviour |
+|---|---|
+| Crash-proofing | Every legacy handler is wrapped: null/odd payloads are normalised and handler errors are logged instead of escaping socket.io (an unhandled `TypeError` there used to kill the process). |
+| Per-socket budgets | relays 240 burst / 120 per s; chat 8 / 1 per s; LLM routes 3 burst (~6/min sustained); room ops 20 / 2 per s; economy + presence 10 / 1 per s. Over-budget events get `rate_limited` (and a failed ack when the event has one). |
+| Relay authority | Position/input/damage/stomp/knockout relays require a live membership in the room, force `playerId` from the socket (clients cannot spoof another id), clamp damage/vectors, and cap payloads (position 2 KB, raid snapshot 16 KB). |
+| Room validation | Codes must be 4–8 chars from the room alphabet; rooms are capped (200 puck, 200 fam, 100 raid, 500 stickshot) and puck rooms max 4 players. Join-as-spectator no longer creates a room. |
+| Lifecycle | Disconnect removes the player and deletes empty puck/fam/raid rooms (public-room list + `playerUpdate`/`player_left` broadcasts). Chat is capped at 150 chars and 50 messages. |
+| Economy/bookkeeping | Anonymous user minting is bounded (5,000 profiles, one per socket), API-key bookkeeping is capped at 500 entries, and the pro reward now enforces its intended 20-hour cooldown. |
+| LLM routes | `chat:send`, `generate_ai_game`, `hercules:*` and `llm_test` are throttled and size-capped; failures return an error event instead of an unhandled rejection. |
