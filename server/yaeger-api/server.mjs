@@ -419,7 +419,7 @@ function json(res, status, data) {
   res.end(JSON.stringify(data));
 }
 
-function readBody(req) {
+function readBody(req, res) {
   return new Promise((resolve, reject) => {
     let body = "";
     let size = 0;
@@ -434,7 +434,15 @@ function readBody(req) {
       if (settled) return;
       size += Buffer.byteLength(chunk);
       if (size > MAX_BODY) {
-        return fail(Object.assign(new Error("Payload too large"), { status: 413 }));
+        // Respond 413 before teardown: destroying the socket first made the
+        // error unreachable for clients (they saw a connection reset).
+        settled = true;
+        try {
+          res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
+          res.end(JSON.stringify({ error: "Payload too large" }));
+        } catch {}
+        reject(Object.assign(new Error("Payload too large"), { status: 413, handled: true }));
+        return;
       }
       body += chunk;
     });
@@ -735,14 +743,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (path === "/api/llm/chat" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const result = await proxyToLiteLLM(body);
       return json(res, 200, { content: result.choices[0].message.content, model: result.model, routedTier: result.routedTier, usage: result.usage });
     }
 
     // OpenAI-compatible proxy (gamewithfam, myainow, generic). Supports SSE streaming.
     if (path === "/api/chat/completions" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       if (body.stream === true) return await streamChatToClient(req, res, body);
       const out = await proxyToLiteLLM(body);
       return json(res, 200, out);
@@ -750,7 +758,7 @@ const server = http.createServer(async (req, res) => {
 
     // Smart generate (smartworkai prompt engine + bulk UI generator, turbotoolbox, whatisbest)
     if ((path === "/api/generate" || path === "/generate" || path === "/api/topics") && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
 
       // Variant 1: SmartWorkAI Prompt Engine ({ user_field, target_llm, core_task })
       if (body.user_field && body.core_task) {
@@ -895,7 +903,7 @@ const server = http.createServer(async (req, res) => {
 
     // Studio chat (myainow)
     if (path === "/api/studio/chat" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const messages = normalizeMessages(body);
       if (messages.length === 0) return json(res, 400, { error: "prompt or messages is required" });
       const result = await callLiteLLM({
@@ -910,7 +918,7 @@ const server = http.createServer(async (req, res) => {
 
     // Narration (gamewithfam)
     if (path === "/api/generate-narration" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const prompt = String(body.prompt || body.text || body.context || "Narrate the scene.").trim();
       const result = await callLiteLLM({
         taskType: "creative",
@@ -926,7 +934,7 @@ const server = http.createServer(async (req, res) => {
 
     // Vision detect mock (spider-connect)
     if (path === "/api/vision/detect" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       return json(res, 200, {
         ok: true,
         detections: [],
@@ -941,7 +949,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { tasks: state.swarmTasks });
     }
     if (path === "/api/swarm/board" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const task = {
         id: "task-" + crypto.randomUUID().slice(0, 8),
         title: String(body.title || "Untitled Task").slice(0, 140),
@@ -959,7 +967,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (path.startsWith("/api/swarm/board/") && req.method === "PATCH") {
       const id = decodeURIComponent(path.split("/").pop());
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const idx = state.swarmTasks.findIndex((t) => t.id === id);
       if (idx === -1) return json(res, 404, { error: "Task not found" });
       state.swarmTasks[idx] = { ...state.swarmTasks[idx], ...body, id };
@@ -973,7 +981,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (path === "/api/swarm/decompose" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const goal = String(body.goal || "").trim();
       if (!goal) return json(res, 400, { error: "goal is required" });
       const llm = await callLiteLLM({
@@ -1015,7 +1023,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { tallies: state.mynowTallies, notes: state.mynowNotes.slice(0, 20) });
     }
     if (path === "/api/mynow/tally" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const item = state.mynowTallies.find((t) => t.id === body.id);
       if (item) item.count += 1;
       if (body.note) {
@@ -1039,7 +1047,7 @@ const server = http.createServer(async (req, res) => {
 
     // 3D Generator for Forma & Kitbash
     if (path === "/api/3d/generate" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const prompt = String(body.prompt || "futuristic camp").trim();
       const llm = await callLiteLLM({
         taskType: "code",
@@ -1081,7 +1089,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scores: list.slice(0, 30) });
     }
     if (path === "/api/games/scores" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const entry = {
         id: crypto.randomUUID().slice(0, 8),
         game: String(body.game || "stickshot"),
@@ -1097,7 +1105,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { entry });
     }
     if (path === "/api/games/mission" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const game = String(body.game || "stickshot");
       const llm = await callLiteLLM({
         taskType: "fast",
@@ -1123,7 +1131,7 @@ const server = http.createServer(async (req, res) => {
     // Bucket CRUD stub
     if (path === "/api/bucket" && req.method === "GET") return json(res, 200, { items: state.bucketItems });
     if (path === "/api/bucket" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const item = { ...body, id: crypto.randomUUID().slice(0, 8), createdAt: new Date().toISOString() };
       state.bucketItems.unshift(item);
       state.bucketItems = state.bucketItems.slice(0, 200);
@@ -1137,7 +1145,7 @@ const server = http.createServer(async (req, res) => {
         saveState();
         return json(res, 200, { ok: true });
       }
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const idx = state.bucketItems.findIndex((e) => e.id === id);
       if (idx === -1) return json(res, 404, { error: "Not found" });
       state.bucketItems[idx] = { ...state.bucketItems[idx], ...body, id };
@@ -1154,7 +1162,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, state.notesVault.filter((n) => (n.workspace || "regular") === ws));
     }
     if (path === "/api/notes" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const note = {
         id: "note-" + crypto.randomUUID().slice(0, 8),
         content: String(body.content || ""),
@@ -1174,7 +1182,7 @@ const server = http.createServer(async (req, res) => {
         saveState();
         return json(res, 200, { ok: true });
       }
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const idx = state.notesVault.findIndex((n) => n.id === id);
       if (idx === -1) return json(res, 404, { error: "Not found" });
       state.notesVault[idx] = { ...state.notesVault[idx], ...body, updatedAt: new Date().toISOString(), id };
@@ -1191,7 +1199,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, state.notesFiles.filter((f) => (f.workspace || "regular") === ws));
     }
     if (path === "/api/files" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const fileRecord = { id: "file-" + crypto.randomUUID().slice(0, 8), name: body.name || "attachment", size: body.size || 0, type: body.type || "text/plain", workspace: body.workspace || "regular", createdAt: new Date().toISOString() };
       state.notesFiles.unshift(fileRecord);
       saveState();
@@ -1200,7 +1208,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- Roadmap / Timeline (/apps/roadmap) ---
     if (path === "/api/ai" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const q = String(body.query || body.prompt || "").trim();
       const ctx = String(body.context || "").slice(0, 4000);
       const goal = body.roadmapGoal ? `\nGoal: ${body.roadmapGoal.title || ""} (${body.roadmapGoal.metric || ""})` : "";
@@ -1216,7 +1224,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { text: llm.content, answer: llm.content, model: llm.model, routedTier: llm.routedTier });
     }
     if (path === "/api/roadmap-analysis" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const entries = Array.isArray(body.entries) ? body.entries : [];
       const goal = body.goal || { title: "Personal Growth", metric: "Progress" };
       const llm = await callLiteLLM({
@@ -1243,7 +1251,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { challenge: existing });
     }
     if (path === "/api/complete" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       for (const k of Object.keys(state.anxietyChallenges)) {
         if (state.anxietyChallenges[k].id === body.challengeId) {
           state.anxietyChallenges[k].completion_count = (state.anxietyChallenges[k].completion_count || 0) + 1;
@@ -1255,7 +1263,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- Clipper (/apps/clipper) ---
     if ((path === "/api/clipper/process" || path === "/process") && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const targetUrl = String(body.url || "https://www.youtube.com/watch?v=demo").trim();
       const llm = await callLiteLLM({
         taskType: "fast",
@@ -1284,7 +1292,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { notes: sorted, unified_stream: sorted.map((n) => n.text).filter(Boolean).join(" • "), count: sorted.length });
     }
     if (path === "/api/monk/notes" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const text = String(body.text || "").trim();
       if (!text) return json(res, 400, { error: "Thought cannot be empty" });
       const entry = { id: "note-" + Date.now(), text, timestamp: Date.now() / 1000, created_at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) };
@@ -1300,7 +1308,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { status: "ok", remaining: state.monkNotes.length });
     }
     if (path === "/api/monk/reflect" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const llm = await callLiteLLM({
         taskType: "creative",
         messages: [
@@ -1317,7 +1325,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { items: state.sphereContent });
     }
     if (path === "/api/sphere/content" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const item = { id: "sp-" + crypto.randomUUID().slice(0, 8), title: String(body.title || "Node").slice(0, 80), description: String(body.description || "").slice(0, 240), content_type: body.content_type || "project", createdAt: new Date().toISOString() };
       state.sphereContent.unshift(item);
       state.sphereContent = state.sphereContent.slice(0, 100);
@@ -1327,7 +1335,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- Unified Auth (AdaptiveLearn, PuckOff, CalAI, SwarmConnect) ---
     if ((path === "/api/auth/register" || path === "/api/auth/login" || path === "/api/auth/signup") && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const email = String(body.email || "yaeger@yaeger.local").trim().toLowerCase();
       if (!state.adaptiveUsers[email]) {
         state.adaptiveUsers[email] = { id: "u-" + crypto.randomUUID().slice(0, 8), email, name: body.name || body.username || email.split("@")[0], role: "admin", learningStyle: "visual" };
@@ -1350,13 +1358,13 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, success: true, user: { ...first, ...puck }, apiKeys: [...custom, ...pool], poolCount: pool.length });
     }
     if (path === "/api/auth/profile" && req.method === "PATCH") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       return json(res, 200, { user: { id: "u-demo", email: "yaeger@local", ...body } });
     }
     if (path === "/api/progress/nodes" && req.method === "GET") return json(res, 200, Object.values(state.adaptiveProgress));
     if (path.startsWith("/api/progress/nodes/") && req.method === "PUT") {
       const nodeId = decodeURIComponent(path.split("/").pop());
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...body, nodeId, updatedAt: new Date().toISOString() };
       saveState();
       return json(res, 200, state.adaptiveProgress[nodeId]);
@@ -1366,7 +1374,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/progress/nodes/reset" && req.method === "POST") { state.adaptiveProgress = {}; saveState(); return json(res, 200, { ok: true }); }
     if (path === "/api/progress/sessions" && req.method === "GET") return json(res, 200, state.adaptiveSessions);
     if (path === "/api/progress/sessions" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const s = { id: "sess-" + Date.now(), ...body, createdAt: new Date().toISOString() };
       state.adaptiveSessions.unshift(s);
       state.adaptiveSessions = state.adaptiveSessions.slice(0, 200);
@@ -1374,15 +1382,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, s);
     }
     if (path === "/api/dashboard/stats") {
-      if (req.method === "PUT") { state.adaptiveStats = { ...state.adaptiveStats, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") { state.adaptiveStats = { ...state.adaptiveStats, ...(await readBody(req, res)) }; saveState(); }
       return json(res, 200, state.adaptiveStats);
     }
     if (path === "/api/dashboard/achievements") {
-      if (req.method === "POST") { state.adaptiveAchievements.unshift(await readBody(req)); saveState(); }
+      if (req.method === "POST") { state.adaptiveAchievements.unshift(await readBody(req, res)); saveState(); }
       return json(res, 200, state.adaptiveAchievements);
     }
     if (path === "/api/dashboard/analytics") {
-      if (req.method === "PUT") { state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") { state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...(await readBody(req, res)) }; saveState(); }
       return json(res, 200, state.adaptiveAnalytics);
     }
     if (path === "/api/learner/context") return json(res, 200, { learningStyle: "visual", pace: "balanced", recentTopics: ["AI Systems", "TypeScript", "3D Graphics"] });
@@ -1395,11 +1403,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/adaptive/recommendations") return json(res, 200, { recommendations: [{ id: "rec-1", title: "Continue Core Mastery", reason: "Strong momentum on recent sessions." }] });
     if (path === "/api/adaptive/analyze" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       return json(res, 200, { score: 88, masteryDelta: 6, feedback: "Solid comprehension.", input: body });
     }
     if (path === "/api/adaptive/session-complete" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       state.adaptiveStats.lessonsCompleted = (state.adaptiveStats.lessonsCompleted || 0) + 1;
       state.adaptiveStats.xp = (state.adaptiveStats.xp || 0) + 50;
       saveState();
@@ -1433,7 +1441,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { keys: [...pool, ...custom], totalPoolKeys: pool.length });
     }
     if (path === "/api/keys" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const k = { id: "key-" + crypto.randomUUID().slice(0, 6), provider: body.provider || "custom", label: body.label || "API Key", status: "healthy", maskedKey: "****" };
       state.directorKeys.push(k);
       saveState();
@@ -1451,7 +1459,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/roles" && req.method === "GET") return json(res, 200, { roles: state.directorRoles });
     if (path === "/api/roles" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const idx = state.directorRoles.findIndex((r) => r.role === body.role);
       if (idx >= 0) state.directorRoles[idx] = body;
       else state.directorRoles.push(body);
@@ -1460,11 +1468,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/roles/auto-pick" && req.method === "POST") return json(res, 200, { roles: state.directorRoles });
     if (path === "/api/router/sessions") {
-      if (req.method === "POST") { const s = { id: "rs-" + Date.now(), ...(await readBody(req)) }; state.directorSessions.unshift(s); state.directorSessions = state.directorSessions.slice(0, 200); saveState(); return json(res, 201, { session: s }); }
+      if (req.method === "POST") { const s = { id: "rs-" + Date.now(), ...(await readBody(req, res)) }; state.directorSessions.unshift(s); state.directorSessions = state.directorSessions.slice(0, 200); saveState(); return json(res, 201, { session: s }); }
       return json(res, 200, { sessions: state.directorSessions });
     }
     if (path === "/api/router/aliases") {
-      if (req.method === "POST") { state.directorAliases.push(await readBody(req)); state.directorAliases = state.directorAliases.slice(0, 200); saveState(); }
+      if (req.method === "POST") { state.directorAliases.push(await readBody(req, res)); state.directorAliases = state.directorAliases.slice(0, 200); saveState(); }
       return json(res, 200, { aliases: state.directorAliases });
     }
 
@@ -1504,7 +1512,7 @@ const server = http.createServer(async (req, res) => {
       } catch { return json(res, 502, { error: "thumb fetch failed" }); }
     }
     if ((path === "/api/explore" || path === "/api/scrape") && (req.method === "GET" || req.method === "POST")) {
-      const body = req.method === "POST" ? await readBody(req).catch(() => ({})) : {};
+      const body = req.method === "POST" ? await readBody(req, res).catch(() => ({})) : {};
       const rawQuery = String(body.query || url.searchParams.get("q") || url.searchParams.get("query") || "").trim();
       const rawCat = String(body.category || url.searchParams.get("cat") || url.searchParams.get("category") || "").trim();
       const type = String(body.type || url.searchParams.get("type") || "").trim();
@@ -1554,7 +1562,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { nodes: [{ id: "n1", label: "AI Agents", velocity: 0.92 }, { id: "n2", label: "WebGL / 3D", velocity: 0.85 }, { id: "n3", label: "Arcade", velocity: 0.79 }], tracks: state.loopTracks.length });
     }
     if (path === "/api/track" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       state.loopTracks.unshift({ ...body, ts: new Date().toISOString() });
       state.loopTracks = state.loopTracks.slice(0, 200);
       saveState();
@@ -1563,7 +1571,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- Goals (/apps/goals) ---
     if (path === "/api/send-sms" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       state.smsLogs.unshift({ ...body, ts: new Date().toISOString() });
       state.smsLogs = state.smsLogs.slice(0, 100);
       saveState();
@@ -1585,7 +1593,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, state.manifestPosts);
     }
     if (path === "/api/admin/posts" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const post = { id: "post-" + crypto.randomUUID().slice(0, 6), title: body.title || "Note", category: body.category || "Thoughts", content: body.content || "", createdAt: new Date().toISOString() };
       state.manifestPosts.unshift(post);
       saveState();
@@ -1600,7 +1608,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- CalAI generic chat alias (/api/chat) ---
     if (path === "/api/chat" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       if (body.stream === true) return await streamChatToClient(req, res, body);
       const out = await proxyToLiteLLM(body);
       const content = out.choices?.[0]?.message?.content || "";
@@ -1642,7 +1650,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (path === "/api/report" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const entry = { id: Date.now(), hasTasks: Boolean(body.hasTasks ?? body.has_tasks ?? true), createdAt: Date.now() };
       state.mynowTallyReports = [entry, ...(state.mynowTallyReports || [])].slice(0, 500);
       saveState();
@@ -1659,7 +1667,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (path === "/api/board-agent/chat" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const messages = normalizeMessages(body);
       const llm = await callLiteLLM({
         taskType: "reasoning",
@@ -1674,7 +1682,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, ...state.alexaMetrics, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" });
     }
     if (path === "/api/alexa/simulate" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const query = String(body.query || "Give me a quick status update").trim();
       const t0 = Date.now();
       const llm = await callLiteLLM({
@@ -1695,7 +1703,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, response: llm.content, message: llm.content, engine: llm.model, routedTier: llm.routedTier, latencyMs });
     }
     if (path === "/api/alexa" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const reqType = body.request?.type || "LaunchRequest";
       let speech = "Smart Bot is online on Oracle VPS. Ask me anything!";
       if (reqType === "IntentRequest") {
@@ -1741,14 +1749,14 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { object: "list", data: models });
     }
     if ((path === "/api/v1/chat/completions" || path === "/api/v1/intelligent" || path === "/api/v1/responses") && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       if (body.stream === true) return await streamChatToClient(req, res, body);
       const out = await proxyToLiteLLM(body);
       return json(res, 200, { ...out, output_text: out.choices?.[0]?.message?.content || "" });
     }
     // Anthropic Messages API adapter -> SwarmConnect LiteLLM
     if (path === "/api/v1/messages" && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const msgs = [];
       if (body.system) msgs.push({ role: "system", content: String(body.system) });
       for (const m of body.messages || []) {
@@ -1768,7 +1776,7 @@ const server = http.createServer(async (req, res) => {
     }
     // Google Gemini generateContent adapter -> SwarmConnect LiteLLM
     if (path.startsWith("/api/v1/gemini") && req.method === "POST") {
-      const body = await readBody(req);
+      const body = await readBody(req, res);
       const msgs = [];
       const sysParts = body.systemInstruction?.parts;
       if (Array.isArray(sysParts)) {
@@ -1788,7 +1796,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/v1/memory") {
       if (req.method === "POST") {
-        const body = await readBody(req);
+        const body = await readBody(req, res);
         const item = { id: "mem-" + Date.now(), text: String(body.text || body.content || ""), createdAt: new Date().toISOString() };
         state.swarmconnectMemory.unshift(item);
         saveState();
@@ -1799,7 +1807,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/auth/api-keys" || path.startsWith("/api/auth/api-keys/")) {
       if (!state.swarmconnectKeys) state.swarmconnectKeys = [];
       if (req.method === "POST") {
-        const body = await readBody(req).catch(() => ({}));
+        const body = await readBody(req, res).catch(() => ({}));
         const key = "sk-swarm-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
         const rec = { id: "sw-" + crypto.randomUUID().slice(0, 6), label: body.label || "SwarmConnect Gateway Key", maskedKey: `${key.slice(0, 12)}••••${key.slice(-4)}`, provider: "swarmconnect", status: "active", createdAt: new Date().toISOString() };
         state.swarmconnectKeys.unshift(rec);
@@ -1846,7 +1854,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { success: true, totalRevenue: "0.00", transactions: [] });
     }
     if (path === "/api/admin/simulate-purchase" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const u = getOrCreatePuckUser(state, { email: body.email, uid: body.uid });
       u.free_packs = (u.free_packs || 0) + 1;
       u.zoins = (u.zoins || 0) + 500;
@@ -1859,7 +1867,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { icons: u.icons || [], freePacks: u.free_packs || 0, zoins: u.zoins || 0 });
     }
     if (path === "/api/claim-packs" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const u = getOrCreatePuckUser(state, { email: body.email });
       u.free_packs = Math.max(0, (u.free_packs || 1) - Number(body.count || 1));
       saveState();
@@ -1871,7 +1879,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { success: true, profile: u, ...u });
     }
     if (path === "/api/user/saveInventory" || path === "/api/user/pucks/update" || path === "/api/user/resetInventory") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const u = getOrCreatePuckUser(state, { uid: body.uid, email: body.email });
       if (path.endsWith("resetInventory")) {
         u.zoins = 0; u.xp = 0; u.icons = [];
@@ -1899,7 +1907,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- AllInOne Nutrition (/apps/allinone) ---
     if ((path === "/api/nutrition/parse" || path === "/api/nutrition/estimate") && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const query = String(body.query || body.text || body.food || "banana").trim();
       const llm = await callLiteLLM({
         taskType: "fast",
@@ -1921,7 +1929,7 @@ const server = http.createServer(async (req, res) => {
     // --- Guinea Pig Cam & Soundboard (/apps/guinea) ---
     if (path === "/api/light/state" && req.method === "GET") return json(res, 200, state.guineaLight || { on: true, color: "#ffd166", brightness: 80 });
     if (path === "/api/light" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       state.guineaLight = { ...(state.guineaLight || {}), ...body };
       saveState();
       return json(res, 200, { ok: true, state: state.guineaLight });
@@ -1994,7 +2002,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/objects") {
       if (!state.calObjects) state.calObjects = [];
       if (req.method === "POST") {
-        const body = await readBody(req).catch(() => ({}));
+        const body = await readBody(req, res).catch(() => ({}));
         const item = { id: "obj-" + crypto.randomUUID().slice(0, 8), ...body, updatedAt: new Date().toISOString() };
         state.calObjects.unshift(item);
         saveState();
@@ -2045,14 +2053,14 @@ const server = http.createServer(async (req, res) => {
         };
       }
       if (req.method === "POST") {
-        const body = await readBody(req).catch(() => ({}));
+        const body = await readBody(req, res).catch(() => ({}));
         state.ourai = { ...state.ourai, ...body };
         saveState();
       }
       return json(res, 200, state.ourai);
     }
     if (path === "/api/probe" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const guess = String(body.prompt || "").trim().toLowerCase();
       if (!state.ourai) state.ourai = { current_step: 1, riddle: "I speak without a mouth and hear without ears. What am I?", answer: "echo", lore: "ACT I", ledger: [], step_initialized_at: new Date().toISOString(), step_attempts: 0, total_attempts: 0, active_users: 1 };
       state.ourai.step_attempts = (state.ourai.step_attempts || 0) + 1;
@@ -2110,7 +2118,7 @@ const server = http.createServer(async (req, res) => {
     }
     // --- Aria Flow OS RPC (/apps/aria) ---
     if (path === "/api/rpc" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const fn = String(body.fn || "");
       const args = Array.isArray(body.args) ? body.args : [];
       if (!state.ariaTasks) state.ariaTasks = [
@@ -2188,7 +2196,7 @@ const server = http.createServer(async (req, res) => {
     }
     // --- Sugar Tracker (/apps/sugar) ---
     if (path === "/api/login" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const name = String(body.name || "Alex").trim().toLowerCase();
       return json(res, 200, { user: name, token: "sugar-vps-" + name });
     }
@@ -2197,7 +2205,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/entries" || path.startsWith("/api/entries/")) {
       if (!state.sugarEntries) state.sugarEntries = [];
       if (req.method === "POST") {
-        const body = await readBody(req).catch(() => ({}));
+        const body = await readBody(req, res).catch(() => ({}));
         const item = { id: Date.now(), food_item: body.food_item || "Snack", sugar_grams: Number(body.sugar_grams ?? 6), carbs_grams: Number(body.carbs_grams ?? 18), protein_grams: Number(body.protein_grams ?? 4), calories: Number(body.calories ?? 140), created_at: new Date().toISOString() };
         state.sugarEntries.unshift(item);
         saveState();
@@ -2212,7 +2220,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { entries: state.sugarEntries });
     }
     if (path === "/api/estimate" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const q = String(body.query || "apple").trim();
       let est = { food_item: q, sugar_grams: 12, carbs_grams: 22, protein_grams: 2, caffeine_mg: 0, calories: 95 };
       try {
@@ -2243,7 +2251,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/feedback") {
       if (!state.sugarFeedback) state.sugarFeedback = [];
       if (req.method === "POST") {
-        const b = await readBody(req).catch(() => ({}));
+        const b = await readBody(req, res).catch(() => ({}));
         state.sugarFeedback.unshift({ id: Date.now(), user: "alex", kind: b.kind || "note", body: b.body || "", created_at: new Date().toISOString() });
         saveState();
       }
@@ -2267,7 +2275,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ...row, pair: [{ id: "c1", name: row.left_text }, { id: "c2", name: row.right_text }], left_pct: Math.round((row.left_votes / tot) * 100), right_pct: Math.round((row.right_votes / tot) * 100) });
     }
     if ((path === "/api/vote" || path === "/vote") && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const side = body.side === "right" ? "right" : "left";
       const list = state.whatisbestComparisons || [];
       const row = list.find((c) => c.id === body.comparison_id) || list[0];
@@ -2300,7 +2308,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, Object.values(byCat));
     }
     if ((path === "/api/request" || path === "/request") && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const cls = String(body.classification || "Tech").slice(0, 80);
       const item = { id: "wib-" + crypto.randomUUID().slice(0, 8), left_text: `${cls} Champion`, right_text: `${cls} Challenger`, left_image: "", right_image: "", left_votes: 1, right_votes: 1, total_votes: 2, category: cls, is_active: 1 };
       state.whatisbestComparisons.unshift(item);
@@ -2333,7 +2341,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, command: latest, queue: state.guineaAudioQueue || [] });
     }
     if (path === "/api/stream/send-audio" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       state.guineaAudioQueue.unshift({ ...body, ts: new Date().toISOString() });
       state.guineaAudioQueue = state.guineaAudioQueue.slice(0, 20);
       saveState();
@@ -2342,7 +2350,7 @@ const server = http.createServer(async (req, res) => {
 
     // --- Marketing Funnel & Attribution (/api/track-visit, /api/funnel, /api/subscribe) ---
     if (path === "/api/track-visit" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const source = String(body.utm_source || body.source || "direct").slice(0, 60);
       const appSlug = String(body.app || "arena").slice(0, 60);
       if (!state.funnel) state.funnel = { totalVisits: 0, bySource: {}, byApp: {}, recent: [] };
@@ -2358,7 +2366,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ...(state.funnel || {}), subscribersCount: (state.subscribers || []).length });
     }
     if (path === "/api/subscribe" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
+      const body = await readBody(req, res).catch(() => ({}));
       const email = String(body.email || "").trim().slice(0, 120);
       if (!email || !email.includes("@")) return json(res, 400, { error: "Valid email required" });
       if (!state.subscribers) state.subscribers = [];
@@ -2391,7 +2399,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
       }
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
-        const body = await readBody(req);
+        const body = await readBody(req, res);
         const k = key || String(body.key || body.id || crypto.randomUUID().slice(0, 8));
         state.kv[ns][k] = key ? body : (body.value !== undefined ? body.value : body);
         saveState();
@@ -2408,6 +2416,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { error: "Not found" });
   } catch (err) {
     metrics.errors += 1;
+    if (err.handled) return; // response already sent (e.g. 413 payload too large)
     const status = err.status || 500;
     if (status >= 500) {
       // Log details server-side; never leak upstream/internal error text to clients.
