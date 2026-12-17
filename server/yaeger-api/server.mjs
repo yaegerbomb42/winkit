@@ -6,6 +6,10 @@ import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
+// Admin-token guard for /api/admin/* (except the public rooms listing).
+// Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
+// deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
+const ADMIN_TOKEN = process.env.YAEGER_ADMIN_TOKEN || "";
 const DATA_FILE = "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
@@ -356,6 +360,23 @@ function setCors(req, res) {
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
+}
+
+function isAdminAuthorized(req) {
+  if (!ADMIN_TOKEN) return false;
+  const presented =
+    req.headers["x-admin-token"] ||
+    (String(req.headers.authorization || "").startsWith("Bearer ")
+      ? String(req.headers.authorization).slice(7).trim()
+      : "");
+  if (!presented) return false;
+  const a = Buffer.from(presented);
+  const b = Buffer.from(ADMIN_TOKEN);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function denyAdmin(res) {
+  return json(res, 403, { success: false, error: "admin authorization required" });
 }
 
 function json(res, status, data) {
@@ -1515,6 +1536,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, state.manifestPosts);
     }
     if (path === "/api/admin/posts" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const body = await readBody(req);
       const post = { id: "post-" + crypto.randomUUID().slice(0, 6), title: body.title || "Note", category: body.category || "Thoughts", content: body.content || "", createdAt: new Date().toISOString() };
       state.manifestPosts.unshift(post);
@@ -1522,6 +1544,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { success: true, posts: state.manifestPosts });
     }
     if (path.startsWith("/api/admin/posts/") && req.method === "DELETE") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const id = decodeURIComponent(path.split("/").pop());
       state.manifestPosts = state.manifestPosts.filter((p) => p.id !== id);
       saveState();
@@ -1770,12 +1793,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { rooms: state.puckoffRooms || [], playersOnline: rt ? rt.getRoomCount() : 1, totalRooms: (state.puckoffRooms || []).length, totalTimePlayedSeconds: 3600 });
     }
     if (path === "/api/admin/users" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       return json(res, 200, { success: true, users: Object.values(state.puckoffUsers || {}).map((u) => ({ id: u.uid, email: u.email, username: u.username, icons: u.icons || [], freePacks: u.free_packs || 0 })) });
     }
     if (path === "/api/admin/revenue" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       return json(res, 200, { success: true, totalRevenue: "0.00", transactions: [] });
     }
     if (path === "/api/admin/simulate-purchase" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const body = await readBody(req).catch(() => ({}));
       const u = getOrCreatePuckUser(state, { email: body.email, uid: body.uid });
       u.free_packs = (u.free_packs || 0) + 1;

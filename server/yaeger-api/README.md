@@ -23,4 +23,4 @@ make deploy-api    # = node ops/scripts/vps.mjs deploy yaeger-api
 
 Rsyncs sources (never `.env`), takes a timestamped `server.mjs.bak.*` on the VPS first, recreates only the `yaeger-api` container, then health-checks `/api/health`. Rollback: restore the newest `.bak` and re-run compose (see `../../ops/AGENTS.md`).
 
-Notes: bridge auth is demo-grade (`/api/auth/me` returns a smoke admin user; Aria RPC session token via `ARIA_SESSION_TOKEN`). Treat everything this API serves as public.
+Notes: bridge auth is demo-grade (`/api/auth/me` returns a smoke admin user; Aria RPC session token via `ARIA_SESSION_TOKEN`). Treat everything this API serves as public **except** `/api/admin/*`: those routes require `YAEGER_ADMIN_TOKEN` (`x-admin-token` header or `Authorization: Bearer`) and deny everyone when the token is unset (fail-closed). `/api/admin/rooms` stays public (no PII).
