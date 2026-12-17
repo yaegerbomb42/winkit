@@ -4,7 +4,9 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs/promises";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +14,20 @@ const SERVER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 const STARTUP_TIMEOUT_MS = 15000;
 const REQUEST_TIMEOUT_MS = 5000;
 const TEST_TOKEN = "test token";
+
+const tempDirs = [];
+
+// Every spawned server gets its own state file in a per-run temp dir, so runs
+// never share state and never touch /data/state.json.
+async function makeDataFile() {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "yaeger-api-test-"));
+  tempDirs.push(dir);
+  return path.join(dir, "state.json");
+}
+
+after(async () => {
+  await Promise.all(tempDirs.map((dir) => fs.rm(dir, { recursive: true, force: true })));
+});
 
 // Bind to port 0, read the assigned port, then release it for the child.
 function getFreePort() {
@@ -56,13 +72,16 @@ async function waitForHealth(baseUrl, child, getLog) {
 }
 
 // adminToken === undefined means the env var is removed entirely.
-async function startServer({ adminToken } = {}) {
+// dataFile lets a test reuse one state file across server restarts.
+async function startServer({ adminToken, dataFile } = {}) {
   const port = await getFreePort();
+  const stateFile = dataFile || (await makeDataFile());
   const env = {
     ...process.env,
     PORT: String(port),
     // Unroutable LiteLLM so /api/health fails fast instead of hanging on DNS.
     LITELLM_URL: "http://127.0.0.1:1",
+    YAEGER_DATA_FILE: stateFile,
   };
   if (adminToken === undefined) delete env.YAEGER_ADMIN_TOKEN;
   else env.YAEGER_ADMIN_TOKEN = adminToken;
@@ -88,7 +107,7 @@ async function startServer({ adminToken } = {}) {
     await stopServer(child);
     throw err;
   }
-  return { child, baseUrl, port, getLog };
+  return { child, baseUrl, port, dataFile: stateFile, getLog };
 }
 
 async function request(baseUrl, pathname, { method = "GET", headers = {}, body } = {}) {
@@ -210,6 +229,38 @@ describe("admin auth with YAEGER_ADMIN_TOKEN set", () => {
     assert.equal(res.body.success, true);
   });
 
+  it("persists state across a server restart via YAEGER_DATA_FILE", async () => {
+    const dataFile = await makeDataFile();
+    const email = "persist-across-restart@example.com";
+
+    const first = await startServer({ adminToken: TEST_TOKEN, dataFile });
+    try {
+      const res = await request(first.baseUrl, "/api/admin/simulate-purchase", {
+        method: "POST",
+        headers: { "x-admin-token": TEST_TOKEN, "content-type": "application/json" },
+        body: { email },
+      });
+      assert.equal(res.status, 200);
+    } finally {
+      await stopServer(first.child);
+    }
+
+    const onDisk = JSON.parse(await fs.readFile(dataFile, "utf8"));
+    assert.ok(
+      Object.values(onDisk.puckoffUsers || {}).some((u) => u.email === email),
+      "purchase was written to the temp state file",
+    );
+
+    const second = await startServer({ adminToken: TEST_TOKEN, dataFile });
+    try {
+      const res = await request(second.baseUrl, "/api/admin/users", { headers: { "x-admin-token": TEST_TOKEN } });
+      assert.equal(res.status, 200);
+      assert.ok(res.body.users.some((u) => u.email === email), "user survived the restart");
+    } finally {
+      await stopServer(second.child);
+    }
+  });
+
   it("answers CORS preflight for an allowed origin", async () => {
     const res = await request(srv.baseUrl, "/api/admin/users", {
       method: "OPTIONS",
@@ -224,5 +275,21 @@ describe("admin auth with YAEGER_ADMIN_TOKEN set", () => {
     const allowedHeaders = (res.headers.get("access-control-allow-headers") || "").toLowerCase();
     assert.match(allowedHeaders, /x-admin-token/);
     assert.match(allowedHeaders, /authorization/);
+  });
+
+  it("only echoes Access-Control-Allow-Origin for allowed origins", async () => {
+    const allowed = await request(srv.baseUrl, "/api/health", { headers: { origin: "https://yaegerbomb42.github.io" } });
+    assert.equal(allowed.headers.get("access-control-allow-origin"), "https://yaegerbomb42.github.io");
+
+    const localhost = await request(srv.baseUrl, "/api/health", { headers: { origin: "http://localhost:5173" } });
+    assert.equal(localhost.headers.get("access-control-allow-origin"), "http://localhost:5173");
+
+    // For a disallowed origin the server may send a fallback value, but it must
+    // never echo that origin back (and never use "*") or the browser would allow it.
+    const evil = await request(srv.baseUrl, "/api/health", { headers: { origin: "https://evil.example" } });
+    const evilAcao = evil.headers.get("access-control-allow-origin");
+    assert.notEqual(evilAcao, "https://evil.example");
+    assert.notEqual(evilAcao, "*");
+    assert.equal(evil.headers.get("vary"), "Origin");
   });
 });

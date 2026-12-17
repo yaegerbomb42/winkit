@@ -1,5 +1,6 @@
 import http from "node:http";
 import fs from "node:fs";
+import path from "node:path";
 import crypto from "node:crypto";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 
@@ -10,7 +11,7 @@ const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
 // Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
 // deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
 const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
-const DATA_FILE = "/data/state.json";
+const DATA_FILE = process.env.YAEGER_DATA_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
 
@@ -147,7 +148,7 @@ function loadState() {
 let state = loadState();
 function saveState() {
   try {
-    fs.mkdirSync("/data", { recursive: true });
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
