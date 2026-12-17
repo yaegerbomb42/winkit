@@ -8,17 +8,18 @@
  *    apps/** must carry the canonical YAEGER_API_BRIDGE block (canonical copy:
  *    apps/drive/index.html), byte-identical between the markers
  *      <!-- YAEGER_API_BRIDGE --> ... <!-- /YAEGER_API_BRIDGE -->
- *    Known bridge-less exceptions: apps/loop/** and apps/winkit/**.
+ *    Known bridge-less exception: apps/winkit/** (loop gained the canonical
+ *    bridge 2026-12-16 and is checked like every other pod, incl. watch/).
  *
  * 2. Per-app audit of each top-level apps/<slug>/index.html:
- *    - bridge: canonical / drift / missing / missing-but-exempt (loop, winkit)
+ *    - bridge: canonical / drift / missing / missing-but-exempt (winkit)
  *    - sslip:  every *sslip.io host must be the canonical
  *              147-224-158-118.sslip.io (services.json publicBase), the bare
  *              dotted 147.224.158.118.sslip.io, or a <label>.147.224.158.118.
  *              sslip.io subdomain (e.g. fam.… per-game servers). Plain
  *              http://…sslip.io (not https/wss) is a failure. Bridged apps
  *              must contain https://147-224-158-118.sslip.io/api and the bare
- *              origin; loop (bridge-exempt) must contain the origin directly.
+ *              origin.
  *    - localhost: production leftovers only. URL/port endpoints such as
  *              http://localhost:3000 outside the bridge block are failures.
  *              The bridge's own rewrite regex (inside the block, which maps
@@ -79,10 +80,9 @@ const CANONICAL_API = `${CANONICAL_ORIGIN}/api`;
 
 // Directories whose HTML files are known to have no bridge (not VPS-bridge pods).
 const KNOWN_EXCEPTIONS = [
-  { prefix: "apps/loop" + sep, reason: "loop is a self-contained static app" },
   { prefix: "apps/winkit" + sep, reason: "winkit is a Next.js export (daemon-served)" },
 ];
-const BRIDGE_EXEMPT_SLUGS = new Set(["loop", "winkit"]);
+const BRIDGE_EXEMPT_SLUGS = new Set(["winkit"]);
 
 // Explicit per-app classification (title / role evidence in this repo).
 // MP (wonder-mp.js) is required for games only; non-games are N/A.
@@ -91,7 +91,7 @@ const APP_KIND = {
   drive:           { kind: "game", note: "DRIVE racer" },
   "dweebs-orig":   { kind: "game", note: "DWEEBS brawl (own NetClient server in bundle; index has no wonder-mp)" },
   gamewithfam:     { kind: "game", note: "party-game hub (own server; wonder-gwf.js ?code= companion)" },
-  loop:            { kind: "non-game", note: "Loop video discovery; bridge-exempt, direct sslip API const" },
+  loop:            { kind: "non-game", note: "Loop video discovery; canonical bridge since 2026-12-16 (incl. watch/ copy)" },
   puckoff:         { kind: "game", note: "puckOFF 3D arena combat" },
   "stickshot-orig":{ kind: "game", note: "StickShot co-op (wonder-stickshot.js WonderMP companion)" },
   winkit:          { kind: "non-game", note: "winkit agent UI; bridge-exempt Next.js export" },
@@ -243,9 +243,6 @@ function auditApp(slug) {
   else if (bridge) {
     sslipStatus = hasCanonicalApi && hasCanonicalOrigin ? "ok" : "missing-canonical";
     if (!hasCanonicalApi || !hasCanonicalOrigin) fail("sslip", `bridged app must contain ${CANONICAL_API} and ${CANONICAL_ORIGIN}`);
-  } else if (slug === "loop") {
-    sslipStatus = hasCanonicalOrigin ? "ok-direct" : "missing-canonical";
-    if (!hasCanonicalOrigin) fail("sslip", `bridge-exempt loop must reference ${CANONICAL_ORIGIN} directly`);
   } else if (slug === "winkit") {
     sslipStatus = hosts.length ? "ok" : "n/a";
   } else {
@@ -297,8 +294,14 @@ function auditApp(slug) {
   if (isGame && mpStatus === "gap-companion-no-lib") fail("mp", "loaded wonder companion uses WonderMP but index.html loads no wonder-mp.js");
   if (kindInfo.kind === "unclassified") warn("classify", `apps/${slug}/ not in APP_KIND map; MP requirement unverified`);
 
+  // PWA presence (informational; absence is not a failure)
+  const appDir = join(APPS_DIR, slug);
+  const hasManifest = ["manifest.webmanifest", "manifest.json"].some((f) => existsSync(join(appDir, f)));
+  const hasSw = existsSync(join(appDir, "sw.js"));
+  const pwaStatus = hasManifest && hasSw ? "manifest+sw" : hasManifest ? "manifest" : hasSw ? "sw" : "none";
+
   const verdict = problems.some((p) => p.severity === "FAIL") ? "FAIL" : problems.some((p) => p.severity === "WARN") ? "WARN" : "PASS";
-  return { slug, file: rel, title, kind: kindInfo.kind, kindNote: kindInfo.note, bridgeStatus, sslipStatus, hosts, badHosts, insecureCount: insecure.length, hasCanonicalApi, hasCanonicalOrigin, localhostOutside: locOutside, localhostInsideBridge: locInsideBridge, legacyOutside, scriptSrcs: srcs, directWonderMp, companions, mpStatus, problems, verdict };
+  return { slug, file: rel, pwaStatus, title, kind: kindInfo.kind, kindNote: kindInfo.note, bridgeStatus, sslipStatus, hosts, badHosts, insecureCount: insecure.length, hasCanonicalApi, hasCanonicalOrigin, localhostOutside: locOutside, localhostInsideBridge: locInsideBridge, legacyOutside, scriptSrcs: srcs, directWonderMp, companions, mpStatus, problems, verdict };
 }
 
 let appAudits = [];
@@ -316,7 +319,7 @@ const summary = {
   canonical: { file: CANONICAL, sha: canonicalFp.sha, size: canonicalFp.size },
   scannedHtml: files.length,
   drift: driftCounts,
-  apps: appAudits.map((a) => ({ slug: a.slug, verdict: a.verdict, bridge: a.bridgeStatus, mp: a.mpStatus, sslip: a.sslipStatus })),
+  apps: appAudits.map((a) => ({ slug: a.slug, verdict: a.verdict, bridge: a.bridgeStatus, mp: a.mpStatus, sslip: a.sslipStatus, pwa: a.pwaStatus })),
   failures: totalFailures,
   mpWarn: opts.mpWarn,
   bridgeOnly: opts.bridgeOnly,
@@ -336,7 +339,7 @@ function buildReport() {
   lines.push(`Canonical bridge: \`${CANONICAL}\` sha256[:12]=\`${canonicalFp.sha}\` size=${canonicalFp.size} bytes. `
     + `All-HTML drift scan: ${driftCounts.ok} ok, ${driftCounts.drift} drift, ${driftCounts.missing} missing, ${driftCounts.broken} broken, ${driftCounts.skipped} skipped exception(s) across ${files.length} HTML files.`, "");
   lines.push("## Method (what counts as pass/fail)", "",
-    "- **Bridge**: block between `<!-- YAEGER_API_BRIDGE -->` markers must be byte-identical to canonical. `loop`/`winkit` are known bridge-exempt exceptions.",
+    "- **Bridge**: block between `<!-- YAEGER_API_BRIDGE -->` markers must be byte-identical to canonical. `winkit` is the only known bridge-exempt exception (loop is checked, incl. its `watch/` copy).",
     "- **sslip**: hosts in `index.html` must be `147-224-158-118.sslip.io` (or bare dotted IP / `<label>.147.224.158.118.sslip.io` per-game subdomain). Plain `http://…sslip.io` fails.",
     "- **localhost**: `http(s)://localhost…` / `127.0.0.1…` URLs *outside* the bridge block fail. The bridge-internal rewrite regex that maps localhost → VPS origin is masked and not flagged.",
     "- **wonder-mp (games only)**: `<script src=\"…wonder-mp.js\">` or a loaded `wonder-*.js` companion using `WonderMP` = pass-wondermp; a loaded companion handling `?code=`/`?room=` auto-join = pass-own-server; a game with neither = MP gap (failure). Games: drive, dweebs-orig, gamewithfam, puckoff, stickshot-orig. Non-games (MP n/a): curaitor, loop, winkit, world (explorable). Bundle contents are out of scope.",
@@ -390,7 +393,7 @@ if (opts.json) {
       insecureCount: a.insecureCount, hasCanonicalApi: a.hasCanonicalApi, hasCanonicalOrigin: a.hasCanonicalOrigin,
       localhostOutside: a.localhostOutside, localhostInsideBridge: a.localhostInsideBridge,
       legacyOutside: a.legacyOutside, directWonderMp: a.directWonderMp, companions: a.companions,
-      mp: a.mpStatus, problems: a.problems, verdict: a.verdict,
+      mp: a.mpStatus, pwa: a.pwaStatus, problems: a.problems, verdict: a.verdict,
     })),
   }, null, 2));
   process.exit(exitCode);
@@ -404,7 +407,7 @@ console.log(`\nsummary: ${driftCounts.ok} ok, ${driftCounts.drift} drift, ${drif
 if (!opts.bridgeOnly) {
   console.log("\nper-app audit (apps/*/index.html):");
   for (const a of appAudits) {
-    console.log(`${a.verdict.padEnd(5)} ${a.slug.padEnd(16)} bridge=${a.bridgeStatus.padEnd(22)} mp=${a.mpStatus.padEnd(20)} sslip=${a.sslipStatus.padEnd(10)} localhost-prod=${a.localhostOutside.length} legacy-outside=${a.legacyOutside.length}`);
+    console.log(`${a.verdict.padEnd(5)} ${a.slug.padEnd(16)} bridge=${a.bridgeStatus.padEnd(22)} mp=${a.mpStatus.padEnd(20)} sslip=${a.sslipStatus.padEnd(10)} pwa=${a.pwaStatus.padEnd(11)} localhost-prod=${a.localhostOutside.length} legacy-outside=${a.legacyOutside.length}`);
     for (const p of a.problems) console.log(`      ${p.severity} [${p.check}] ${p.message}`);
   }
   const c = { PASS: 0, WARN: 0, FAIL: 0 };
