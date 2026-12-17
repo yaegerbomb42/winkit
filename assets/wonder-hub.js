@@ -233,6 +233,8 @@
       "#wonderhub-palette .wh-row .wh-meta{color:#94a3b8;font-size:12px}" +
       "#wonderhub-palette .wh-row button{flex:none;display:grid;place-items:center;width:36px;height:38px;background:none;border:0;color:#facc15;cursor:pointer;font-size:18px}#wonderhub-palette .wh-row .wh-share{margin-left:auto;color:#bfdbfe}#wonderhub-palette .wh-row button:hover{background:#293448;border-radius:10px}" +
       "#wonderhub-palette .wh-row .wh-go{margin-left:auto;background:#fff;color:#000;border:0;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700}" +
+      "#wonderhub-palette .wh-room{width:100%;justify-content:space-between;text-align:left;color:inherit;background:none;border:0;font:inherit;overflow-wrap:anywhere}" +
+      "#wonderhub-palette .wh-room strong{color:#bfdbfe;white-space:nowrap}" +
       "#wonderhub-palette .wh-empty{padding:16px;color:#94a3b8;font-size:13px}" +
       "#wonderhub-palette .wh-history:not([hidden]){display:flex;align-items:center;gap:8px;padding:4px 12px 10px;color:#94a3b8;font-size:12px}" +
       "#wonderhub-palette .wh-history button{background:#202734;color:#bfdbfe;border:0;border-radius:8px;padding:8px;cursor:pointer}" +
@@ -248,6 +250,7 @@
       '<input id="wh-input" aria-label="Search Wonderments" type="text" placeholder="Search apps, players, achievements…  (Esc to close)"/>' +
       '<div class="wh-filters" role="group" aria-label="Filter apps"></div>' +
       '<div class="wh-history" hidden><span>On this device</span><button data-pause></button><button data-clear>Clear all</button></div>' +
+      '<div class="wh-history" data-rooms hidden><span>StickShot co-op · opens in this tab</span><button data-refresh>Refresh</button></div>' +
       '<div class="wh-list" id="wh-list"></div>' +
       '<div class="wh-foot"><span>↵ open · ★ favorite</span><span>Wonderments search</span></div>' +
       "</div>";
@@ -255,6 +258,7 @@
     paletteInput = palette.querySelector("#wh-input");
     paletteList = palette.querySelector("#wh-list");
 
+    palette.querySelector("[data-refresh]").addEventListener("click", refreshRooms);
     palette.querySelector("[data-pause]").addEventListener("click", function () {
       if (!lsSet(LS_PAUSED, !lsGet(LS_PAUSED, false))) toast("!", "Device storage unavailable");
       renderRows(paletteInput.value);
@@ -289,7 +293,9 @@
     palette.querySelector(".wh-filters").addEventListener("click", function (ev) {
       if (!ev.target.dataset.filter) return;
       filter = ev.target.dataset.filter;
-      renderRows(paletteInput.value);
+      stopRoomRequest();
+      if (filter === "rooms") refreshRooms();
+      else renderRows(paletteInput.value);
       paletteInput.focus();
     });
     paletteInput.addEventListener("input", function () { renderRows(paletteInput.value); });
@@ -306,6 +312,64 @@
     if (!q) return true;
     var hay = (app.name + " " + app.slug + " " + app.cat + " " + app.tagline).toLowerCase();
     return q.split(/\s+/).every(function (word) { return hay.includes(word); });
+  }
+
+  // Only StickShot currently accepts a shared /mp code in its standalone URL.
+  var roomRequest = null;
+  var openRooms = [];
+  var roomMessage = "";
+
+  function stopRoomRequest() {
+    if (roomRequest) roomRequest.abort();
+    roomRequest = null;
+  }
+
+  async function refreshRooms() {
+    stopRoomRequest();
+    var request = roomRequest = new AbortController();
+    var timeout = global.setTimeout(function () { request.abort(); }, 6000);
+    openRooms = [];
+    roomMessage = "Looking for StickShot partners…";
+    renderRows(paletteInput.value);
+    try {
+      var origin = global.WONDER_MP_ORIGIN || global.WonderID.ORIGIN;
+      var response = await global.fetch(origin + "/api/mp/rooms?game=stickshot&limit=100", {
+        signal: request.signal, cache: "no-store", credentials: "omit"
+      });
+      if (!response.ok) throw new Error("Room list unavailable");
+      var data = await response.json();
+      if (roomRequest !== request) return;
+      if (!Array.isArray(data.rooms)) throw new Error("Invalid room list");
+      openRooms = data.rooms.slice(0, 100).filter(function (room) {
+        return room?.game === "stickshot" && room.status === "open" &&
+          typeof room.code === "string" && /^[A-Z0-9]{4,8}$/.test(room.code) &&
+          room.maxPlayers === 2 && Array.isArray(room.players) && room.players.length === 1;
+      });
+      roomMessage = openRooms.length ? "" : "No open StickShot rooms. Open StickShot to create one.";
+    } catch (_) {
+      if (roomRequest !== request) return;
+      roomMessage = "Can’t load rooms. Refresh to try again or browse apps offline.";
+    } finally {
+      global.clearTimeout(timeout);
+      if (roomRequest === request) {
+        roomRequest = null;
+        renderRows(paletteInput.value);
+      }
+    }
+  }
+
+  function renderRooms(q) {
+    var html = "";
+    openRooms.forEach(function (room) {
+      var host = String(room.players[0]?.name || "Player").slice(0, 32);
+      if (!("stickshot " + room.code + " " + host).toLowerCase().includes(q)) return;
+      var idx = rows.push({ kind: "room", code: room.code }) - 1;
+      html += '<button class="wh-row wh-room" data-idx="' + idx + '"><span>StickShot · ' + esc(room.code) +
+        '<br><span class="wh-meta">' + esc(host) + ' · 1/2 players</span></span><strong>Join ↗</strong></button>';
+    });
+    paletteList.innerHTML = html || '<div class="wh-empty" role="status">' + esc(roomMessage || "No matching rooms") + '</div>';
+    selIndex = 0;
+    paintSel();
   }
 
   function renderRows(q) {
@@ -330,7 +394,7 @@
     var registry = REGISTRY || [];
     var filters = palette.querySelector(".wh-filters");
     var categories = new Set(registry.map(function (app) { return app.cat; }).filter(Boolean));
-    if (filters.childElementCount !== categories.size + 3) {
+    if (filters.childElementCount !== categories.size + 4) {
       filters.textContent = "";
       function addFilter(key, label) {
         var button = d.createElement("button");
@@ -339,6 +403,7 @@
         filters.appendChild(button);
       }
       addFilter("all", "All");
+      addFilter("rooms", "Rooms");
       addFilter("recent", "Recent");
       addFilter("favorites", "★ Favorites");
       categories.forEach(function (cat) { addFilter(cat, cat.toUpperCase()); });
@@ -346,9 +411,15 @@
     filters.querySelectorAll("button").forEach(function (btn) {
       btn.setAttribute("aria-pressed", btn.dataset.filter === filter);
     });
+    var seq = ++serverSearchSeq;
+    global.clearTimeout(searchTimer);
+    palette.querySelector("[data-rooms]").hidden = filter !== "rooms";
+    palette.querySelector("[data-refresh]").disabled = Boolean(roomRequest);
+    paletteInput.placeholder = filter === "rooms" ? "Search by room code or host…" : "Search apps, players, achievements…";
+    palette.querySelector(".wh-history").hidden = filter !== "recent";
+    if (filter === "rooms") return renderRooms(q);
     var recent = readHistory();
     var paused = lsGet(LS_PAUSED, false);
-    palette.querySelector(".wh-history").hidden = filter !== "recent";
     palette.querySelector("[data-pause]").textContent = paused ? "Resume history" : "Pause history";
     palette.querySelector("[data-clear]").disabled = !recent.size;
     var pending = new Map(registry.map(function (app) { return [app.slug, app]; }));
@@ -368,8 +439,7 @@
     }
     if (filter !== "recent") registry.forEach(function (app) { show(app.slug); });
 
-    var seq = ++serverSearchSeq;
-    global.clearTimeout(searchTimer);
+
     var wid = global.WonderID;
     if (filter === "all" && q && wid && wid.isLoggedIn()) {
       searchTimer = global.setTimeout(function () {
@@ -421,7 +491,7 @@
     var rowEls = paletteList.querySelectorAll(".wh-row");
     for (var i = 0; i < rowEls.length; i++) {
       var idx = parseInt(rowEls[i].getAttribute("data-idx"), 10);
-      rowEls[i].className = "wh-row" + (idx === selIndex ? " sel" : "");
+      rowEls[i].classList.toggle("sel", idx === selIndex);
     }
   }
 
@@ -436,7 +506,10 @@
   function pickRow(row) {
     if (!row) return;
     closePalette();
-    if (row.kind === "app") {
+    if (row.kind === "room") {
+      pushRecent("stickshot-orig");
+      global.location.assign("./apps/stickshot-orig/index.html?room=" + encodeURIComponent(row.code));
+    } else if (row.kind === "app") {
       activatePod(row.slug);
     } else if (row.kind === "user") {
       // Player discovery: for now, show their name in a toast; profiles get a
@@ -448,6 +521,7 @@
   }
 
   function openPalette() {
+    stopRoomRequest();
     buildPalette();
     palette.style.display = "flex";
     filter = "all";
@@ -456,6 +530,7 @@
     global.setTimeout(function () { paletteInput.focus(); }, 0);
   }
   function closePalette() {
+    stopRoomRequest();
     ++serverSearchSeq;
     global.clearTimeout(searchTimer);
     if (palette) palette.style.display = "none";
