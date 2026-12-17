@@ -49,6 +49,44 @@ const { apps } = require('../../assets/apps-registry.json');
       assert.equal(await page.evaluate(() => WonderHub.recents()[0]), app.slug);
       assert.equal(page.url(), origin + '/');
     }
+    assert.deepEqual(await page.evaluate(() => WonderHub.recents()), apps.slice(-8).reverse().map(a => a.slug));
+    await page.setViewportSize({ width: 375, height: 720 });
+    await page.goto(origin);
+    await page.waitForFunction(() => window.WonderHub?.registry()?.length);
+    await page.evaluate(() => {
+      localStorage.setItem('wonder:recents', JSON.stringify(['drive', null, 'world', 'drive']));
+      WonderHub.toggleFavorite('drive');
+    });
+    async function recent() {
+      await page.keyboard.press('Control+k');
+      await page.click('[data-filter="recent"]');
+    }
+    await recent();
+    assert.equal(await page.locator('.wh-row').count(), 2);
+    await page.fill('#wh-input', 'drive');
+    assert.equal(await page.locator('.wh-row').count(), 1);
+    await page.click('[data-pause]');
+    await page.locator('.wh-row').click();
+    await page.waitForSelector('iframe[src*="/drive/"]');
+    await page.goto(origin);
+    await recent();
+    assert.equal(await page.locator('[data-pause]').innerText(), 'Resume history');
+    assert.equal(await page.locator('.wh-row').first().innerText().then(t => t.includes('just now')), false);
+    await page.click('[data-pause]');
+    await page.locator('.wh-row').last().click();
+    await page.waitForSelector('iframe[src*="/world/"]');
+    await page.goto(origin);
+    await recent();
+    assert.deepEqual(await page.evaluate(() => WonderHub.recents()), ['world', 'drive']);
+    assert.match(await page.locator('.wh-row').first().innerText(), /just now/);
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.click('[data-clear]');
+    assert.equal(await page.locator('.wh-row').count(), 2);
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('[data-clear]');
+    assert.equal(await page.locator('.wh-row').count(), 0);
+    assert.deepEqual(await page.evaluate(() => WonderHub.favorites()), ['drive']);
+    console.log('Recent history controls passed');
     console.log('Shared link and all', apps.length, 'hub launches passed');
   } finally { await browser.close(); }
 })();
