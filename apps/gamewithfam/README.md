@@ -59,13 +59,15 @@ TLS proxy) while the HTTPS Pages bundle already pointed socket.io at
 live site was broken (TLS `unrecognized name`), and mixed-content rules block
 the HTTP fallback anyway.
 
-Cutover (approved by owner 2026-12-16, steps in `ops/DEPLOY-VNEXT.md` §2):
-new hand-written NPM host file for `fam.147.224.158.118.sslip.io` →
-`172.17.0.1:3003` (WS upgrade; `55.conf` untouched), LE cert for the fam host,
-verify `https://fam.147.224.158.118.sslip.io/healthz` + socket.io handshake,
-then rebind compose to `172.17.0.1:3003:3003`. Rollback = restore the
-`0.0.0.0:3003:3003` publish and `docker compose up -d gamewithfam-server` in
-`~/infra`. `ops/services.json` is the registry to update after verification.
+Cutover **done 2026-12-16** (owner-approved; `ops/DEPLOY-VNEXT.md` §2):
+hand-written NPM host `58.conf` for `fam.147.224.158.118.sslip.io` →
+`172.17.0.1:3003` (WS upgrade; `55.conf` untouched), LE cert `sslip-58`
+(added to the nightly renew cron), compose rebound to
+`172.17.0.1:3003:3003`. Verified after the flip: `/healthz` 200, socket.io
+handshake + room create + `/bro-vs-bro` connect over HTTPS, direct `:3003`
+times out, `make doctor` green on the new health URL. Rollback = restore
+`0.0.0.0:3003:3003` (backup: `~/infra/docker-compose.yml.bak-pre-fam58`) and
+`docker compose up -d gamewithfam-server` in `~/infra`.
 
 ## Tests
 
