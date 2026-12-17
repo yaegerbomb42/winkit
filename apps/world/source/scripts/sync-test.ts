@@ -1,0 +1,10 @@
+import { roomLink, stepAvatar, type Avatar } from '../src/sync.ts';
+let fail = 0;
+const ok = (n: string, c: boolean) => { if (!c) { fail++; console.error('FAIL', n); } };
+const a: Avatar = { id: 'a', name: 'A', x: 0, z: 0, yaw: 0, emote: '' };
+const b = stepAvatar(a, { ...a, x: 10, z: -4, yaw: 0.4, emote: 'wave' }, 0.1);
+ok('moves', b.x > 0 && b.x < 10 && b.z < 0);
+ok('keeps emote', b.emote === 'wave');
+ok('link', roomLink('AB12', 'https://yaegerbomb42.github.io/apps/world/').includes('room=AB12'));
+if (fail) process.exit(1);
+console.log('world sync ok');

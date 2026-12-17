@@ -24,5 +24,6 @@ const files = await readdir(root);
 if (!files.includes('index.html')) throw new Error('publish: index.html missing');
 for (const f of files) if (/^index\.src-.*\.js$/.test(f)) await rm(path.join(root, f), { force: true });
 const html = await readFile(path.join(root, 'index.html'), 'utf8');
-if (!html.includes('./assets/')) throw new Error('publish: assets are not relative');
+if (!html.includes('/apps/drive/assets/') && !html.includes('./assets/')) throw new Error('publish: asset base missing');
+if (!html.includes('YAEGER_API_BRIDGE')) throw new Error('publish: API bridge stripped');
 console.log('published dist/ -> apps/drive/ (' + (await readdir(assets)).join(', ') + ')');

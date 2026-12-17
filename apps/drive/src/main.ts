@@ -11,6 +11,7 @@ import { CameraRig, CAM_NAMES } from './cameras';
 import { AudioEngine } from './audio';
 import { SkyRig } from './sky';
 import { clamp } from './noise';
+import { emptyRace, formatTime, leaderboard, noteProgress, stepGhost, type Pose, type RaceState } from './sync';
 
 const app = document.getElementById('app')!;
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -47,6 +48,10 @@ const el = {
   seed: document.getElementById('seed') as HTMLInputElement,
   start: document.getElementById('start')!, newseed: document.getElementById('newseed')!,
   minimap: document.getElementById('minimap') as HTMLCanvasElement,
+  lap: document.getElementById('lap')!,
+  board: document.getElementById('board')!,
+  mpbtn: document.getElementById('mpbtn')!,
+  modebtn: document.getElementById('modebtn')!,
 };
 const mmCtx = el.minimap.getContext('2d')!;
 
@@ -129,8 +134,8 @@ addEventListener('pointermove', (e) => {
   camRig.look.y = clamp(camRig.look.y - e.movementY * 0.0025, -0.6, 0.7);
 });
 // touch controls
-const touchState = { l: false, r: false, b: false, g: false };
-for (const [id, k] of [['tL', 'l'], ['tR', 'r'], ['tB', 'b'], ['tG', 'g']] as const) {
+const touchState = { l: false, r: false, b: false, g: false, h: false };
+for (const [id, k] of [['tL', 'l'], ['tR', 'r'], ['tB', 'b'], ['tG', 'g'], ['tH', 'h']] as const) {
   const b = document.getElementById(id)!;
   const set = (v: boolean) => { (touchState as any)[k] = v; };
   b.addEventListener('pointerdown', (e) => { e.preventDefault(); set(true); });
@@ -225,6 +230,16 @@ function drawMinimap() {
   mmCtx.fillStyle = 'rgba(255,255,255,.6)'; mmCtx.font = 'bold 20px sans-serif'; mmCtx.textAlign = 'center';
   const nx = R + Math.sin(-yaw) * (R - 22), ny = R - Math.cos(-yaw) * (R - 22);
   mmCtx.fillText('N', nx, ny + 7);
+  const extras: Pose[] = (drawMinimap as any).extras || [];
+  mmCtx.save();
+  mmCtx.translate(R, R); mmCtx.rotate(-yaw);
+  mmCtx.fillStyle = '#4db2ff';
+  for (const g of extras) {
+    const dx = g.x - px, dz = g.z - pz;
+    if (dx * dx + dz * dz > 700 * 700) continue;
+    mmCtx.fillRect(dx * scale - 3, dz * scale - 3, 6, 6);
+  }
+  mmCtx.restore();
 }
 
 // ---------- loop ----------
@@ -235,6 +250,97 @@ let acc = 0;
 const STEP = 1 / 240;
 let mmTick = 0;
 let lastImpactSeen = 0;
+let race: RaceState = emptyRace();
+const ghosts = new Map<string, { pose: Pose; mesh: THREE.Group; target: Pose }>();
+const COLORS = [0x4db2ff, 0xff5a2e, 0x7dff6a, 0xffd24d, 0xc58bff, 0xff7ad9];
+let mp: any = null;
+let selfId = 'local';
+let selfName = 'Driver';
+const LAP = 2000;
+
+function colorFor(id: string) {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 33 + id.charCodeAt(i)) >>> 0;
+  return COLORS[h % COLORS.length];
+}
+
+function ghostMesh(color: number) {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(1.7, 0.55, 3.6),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.35 })
+  );
+  body.position.y = 0.7;
+  body.castShadow = true;
+  g.add(body);
+  root.add(g);
+  return g;
+}
+
+function upsertGhost(sample: Pose) {
+  let g = ghosts.get(sample.id);
+  if (!g) {
+    const pose = { ...sample };
+    g = { pose, target: sample, mesh: ghostMesh(colorFor(sample.id)) };
+    ghosts.set(sample.id, g);
+  } else g.target = sample;
+}
+
+function paintBoard() {
+  const rows = leaderboard(race);
+  const mine = race.laps[selfId];
+  el.lap.textContent = race.mode === 'race'
+    ? `LAP ${mine ? mine.lap + 1 : 1}  BEST ${formatTime(mine?.best || 0)}`
+    : 'FREE ROAM';
+  el.board.innerHTML = rows.slice(0, 6).map((r, i) => `${i + 1}. ${r.id === selfId ? selfName : r.id.slice(0, 8)} ${r.lap}L ${formatTime(r.best)}`).join('<br>');
+}
+
+function applyRace(next: RaceState) {
+  if (!next || !next.laps) return;
+  race = { mode: next.mode === 'race' ? 'race' : 'roam', laps: next.laps };
+  el.modebtn.textContent = race.mode === 'race' ? 'RACE' : 'FREE ROAM';
+}
+
+declare const WonderMP: any;
+
+async function joinFriends() {
+  selfName = (localStorage.getItem('wondermp_name') || 'Driver').slice(0, 16);
+  mp = await WonderMP.join({
+    game: 'drive',
+    name: selfName,
+    maxPlayers: 8,
+    onMsg: (m: { event: string; data: any; from: string; fromName?: string }) => {
+      if (m.event !== 'pose' || !m.data || m.from === selfId) return;
+      const d = m.data;
+      upsertGhost({
+        id: m.from, name: m.fromName || 'Racer',
+        x: d[0], y: d[1], z: d[2], yaw: d[3], speed: d[4] || 0,
+        gear: 'D', t: performance.now(),
+      });
+      if (mp?.isHost && typeof d[5] === 'number') race = noteProgress(race, m.from, d[5], performance.now(), LAP);
+    },
+    onState: (state: RaceState) => applyRace(state),
+    onRoom: (room: { players?: { id: string }[] }) => {
+      const live = new Set((room.players || []).map(p => p.id));
+      for (const id of [...ghosts.keys()]) {
+        if (!live.has(id)) { root.remove(ghosts.get(id)!.mesh); ghosts.delete(id); }
+      }
+    },
+  });
+  selfId = mp.playerId || 'local';
+  if (mp.online && WonderMP.mountPill) WonderMP.mountPill(mp, { label: 'Drive' });
+  flash(mp.online ? 'ROOM ' + mp.code : 'SOLO — VPS OFFLINE');
+  if (mp.online) race = noteProgress(race, selfId, vehicle.roadS, performance.now(), LAP);
+}
+
+el.mpbtn.addEventListener('click', () => { joinFriends().catch(() => flash('SOLO')); });
+el.modebtn.addEventListener('click', () => {
+  race = { ...race, mode: race.mode === 'race' ? 'roam' : 'race' };
+  if (race.mode === 'race') race = noteProgress(race, selfId, ((vehicle.roadS % LAP) + LAP) % LAP, performance.now(), LAP);
+  el.modebtn.textContent = race.mode === 'race' ? 'RACE' : 'FREE ROAM';
+  if (mp?.online && mp.isHost) mp.setState(race);
+  flash(race.mode === 'race' ? 'RACE ON — 2km LOOP' : 'FREE ROAM');
+});
 
 function readInput() {
   steerInput = 0; throttleInput = 0; brakeInput = 0;
@@ -255,7 +361,7 @@ function frame(now: number) {
     vehicle.throttle = throttleInput;
     vehicle.brake = brakeInput;
     vehicle.steer = steerInput;
-    vehicle.handbrake = !!keys['Space'];
+    vehicle.handbrake = !!keys['Space'] || touchState.h;
     if (keys['ShiftLeft'] || keys['ShiftRight']) vehicle.throttle = Math.max(vehicle.throttle, 1);
 
     acc += dtReal;
@@ -317,7 +423,23 @@ function frame(now: number) {
     el.surf.textContent = vehicle.surfaceName;
     const tod = ['GOLDEN SUNSET', 'ALPINE NOON', 'BLUE HOUR', 'STARLIT NIGHT'][sky.todIndex];
     el.sub.textContent = `ALT ${Math.round(vehicle.pos.y)}m · ${CAM_NAMES[camRig.mode]} · ${tod}`;
-    if (now - mmTick > 90) { mmTick = now; drawMinimap(); }
+    const sMod = ((vehicle.roadS % LAP) + LAP) % LAP;
+    race = noteProgress(race, selfId, sMod, now, LAP);
+    if (mp?.online) {
+      if (!((frame as any).poseAt) || now - (frame as any).poseAt > 66) {
+        (frame as any).poseAt = now;
+        mp.send('pose', [Math.round(vehicle.pos.x * 10) / 10, Math.round(vehicle.pos.y * 10) / 10, Math.round(vehicle.pos.z * 10) / 10, Math.round(vehicle.yaw * 1000) / 1000, Math.round(vehicle.speed), Math.round(sMod)]);
+        if (mp.isHost) mp.setState(race);
+      }
+    }
+    for (const g of ghosts.values()) {
+      g.pose = stepGhost(g.pose, g.target, dtReal, 0.09);
+      g.mesh.position.set(g.pose.x, g.pose.y - 0.2, g.pose.z);
+      g.mesh.rotation.y = g.pose.yaw;
+    }
+    // remote cars on the minimap
+    (drawMinimap as any).extras = [...ghosts.values()].map(g => g.pose);
+    if (now - mmTick > 90) { mmTick = now; drawMinimap(); paintBoard(); }
   } else {
     // title-screen orbit camera over the live world
     const t = now * 0.00018;
@@ -332,6 +454,7 @@ function frame(now: number) {
   renderer.render(scene, camera);
 }
 requestAnimationFrame(frame);
+if (new URLSearchParams(location.search).get('room') && typeof WonderMP !== 'undefined') joinFriends().catch(() => {});
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

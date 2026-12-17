@@ -78,6 +78,7 @@ export class Vehicle {
   rollAngle = 0; pitchAngle = 0; // chassis attitude from terrain normal
   private chassisN = { x: 0, y: 1, z: 0 };
   stuckTime = 0;
+  roadS = 0;
 
   constructor(world: any, roads: RoadNetwork) {
     this.world = world; this.roads = roads;
@@ -175,7 +176,7 @@ export class Vehicle {
 
     // --- steering ---
     const speedFactor = clamp(absSpeed / 55, 0, 1);
-    const maxSteer = lerp(0.62, 0.055, Math.pow(speedFactor, 0.75));
+    const maxSteer = lerp(0.7, 0.062, Math.pow(speedFactor, 0.72));
     const steerInput = this.steer;
     const steerAngle = steerInput * maxSteer;
     // bicycle-model yaw from front wheel angle (positive steerInput = turn right)
@@ -183,7 +184,7 @@ export class Vehicle {
       const grip = this.onRoad ? 1 : 0.85;
       const turn = -(vLong / (WHEELBASE_HALF * 2)) * Math.tan(steerAngle) * grip;
       const handbrakeSlide = this.handbrake ? 1.2 : 1;
-      this.yawRate = lerp(this.yawRate, turn * handbrakeSlide, 0.35);
+      this.yawRate = lerp(this.yawRate, turn * handbrakeSlide, 0.5);
     } else {
       this.yawRate *= 0.985;
     }
@@ -281,6 +282,7 @@ export class Vehicle {
 
     // surface name for the HUD
     const q = this.roads.query(this.pos.x, this.pos.z, 16);
+    this.roadS = q && Number.isFinite(q.s) ? q.s : this.roadS;
     if (this.onRoad) {
       this.surfaceName = this.roads.surfaceName(q);
     } else {

@@ -7,7 +7,7 @@
     "dev": "vite --open /index.src.html",
     "build": "tsc --noEmit && vite build && node scripts/publish.mjs",
     "preview": "vite preview --outDir dist",
-    "test": "tsx scripts/verify.ts",
+    "test": "tsx scripts/verify.ts && tsx scripts/sync-test.ts",
     "test:runtime": "tsx scripts/headless.ts",
     "test:app": "tsx scripts/smoke/main-smoke.ts",
     "test:visual": "tsx scripts/shots.ts",

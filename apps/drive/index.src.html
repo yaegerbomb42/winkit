@@ -290,7 +290,9 @@
   #loading{position:fixed;left:50%;bottom:12%;transform:translateX(-50%);font-size:12px;letter-spacing:3px;opacity:.7;z-index:21}
   #touch{position:fixed;inset:auto 0 0 0;z-index:15;display:none;justify-content:space-between;padding:0 14px 90px;pointer-events:none}
   #touch .grp{display:flex;gap:10px;pointer-events:auto}
-  #touch button{width:64px;height:64px;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(10,14,24,.55);color:#fff;font-size:22px}
+  #touch button{width:64px;height:64px;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(10,14,24,.55);color:#fff;font-size:18px;touch-action:none}
+  #lap{top:18px;left:50%;transform:translateX(-50%);font-size:18px;letter-spacing:1px;text-shadow:0 2px 8px #000}
+  #board{top:78px;right:18px;font-size:12px;line-height:1.45;text-align:right;max-width:240px;text-shadow:0 2px 8px #000}
   @media (pointer:coarse){#touch{display:flex}}
 </style>
 </head>
@@ -300,13 +302,17 @@
 <div id="speedo" class="hud"><div class="spd"><span id="spd">0</span><span class="unit"> KM/H</span></div><div class="gear" id="gear">D1</div></div>
 <canvas id="minimap" class="hud" width="336" height="336"></canvas>
 <div id="msg" class="hud"></div>
-<div id="touch"><div class="grp"><button id="tL">◀</button><button id="tR">▶</button></div><div class="grp"><button id="tB">▼</button><button id="tG">▲</button></div></div>
+<div id="lap" class="hud"></div>
+<div id="board" class="hud"></div>
+<div id="touch"><div class="grp"><button id="tL">◀</button><button id="tR">▶</button><button id="tH">HB</button></div><div class="grp"><button id="tB">▼</button><button id="tG">▲</button></div></div>
 <div id="title">
   <h1>DR<span>IV</span>E</h1>
   <p>Infinite procedural mountains · skyways · tunnels · off-road</p>
   <div class="row">
     <input id="seed" value="alpine-7" maxlength="32" />
     <button id="start">START DRIVING</button>
+    <button id="mpbtn" type="button" style="background:#2a3348;color:#fff">PLAY WITH FRIENDS</button>
+    <button id="modebtn" type="button" style="background:#2a3348;color:#fff">FREE ROAM</button>
     <button id="newseed" style="background:#2a3348;color:#fff">🎲 NEW WORLD</button>
   </div>
   <div class="controls">
@@ -315,6 +321,7 @@
   </div>
   <div id="loading">GENERATING WORLD…</div>
 </div>
+<script src="/assets/wonder-mp.js"></script>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
