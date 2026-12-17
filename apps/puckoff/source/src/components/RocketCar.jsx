@@ -125,6 +125,7 @@ export default function RocketCar({
     isBot = false,
     onPositionUpdate,
     onBoostCollect,
+    onBoostUpdate,
     onGoalScored,
 }) {
     const config = ROCKET_PHYSICS.car;
@@ -234,6 +235,11 @@ export default function RocketCar({
         }, 1000 / 60);
         return () => clearInterval(interval);
     }, [isLocalPlayer, boostActive, boost, grounded, config]);
+
+    // Report boost changes to the HUD
+    useEffect(() => {
+        onBoostUpdate?.(boost);
+    }, [boost, onBoostUpdate]);
 
     // Grounded detection
     useFrame(() => {

@@ -157,11 +157,20 @@ export function AuthProvider({ children }) {
         };
 
         let cleanupSocket = null;
+        let cancelled = false;
         checkAuthToken().then(cleanup => {
+            // The effect may have been cleaned up while the auth request was
+            // in flight; in that case run the listener cleanup immediately
+            // instead of storing it where nobody will call it.
+            if (cancelled) {
+                if (cleanup) cleanup();
+                return;
+            }
             cleanupSocket = cleanup;
         });
 
         return () => {
+            cancelled = true;
             mounted = false;
             clearTimeout(safetyTimer);
             if (cleanupSocket) cleanupSocket();

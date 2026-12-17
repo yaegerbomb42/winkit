@@ -164,9 +164,13 @@ export default function RocketArena({ forceOffline }) {
     const [ballReset, setBallReset] = useState(0);
     const [boost, setBoost] = useState(100);
     const [speed, setSpeed] = useState(0);
+    const goalTimeoutRef = useRef(null);
 
     const field = ROCKET_PHYSICS.field;
     const halfLen = field.length / 2;
+
+    // Never let the goal notification timer fire after unmount
+    React.useEffect(() => () => clearTimeout(goalTimeoutRef.current), []);
 
     // Timer
     React.useEffect(() => {
@@ -202,9 +206,14 @@ export default function RocketArena({ forceOffline }) {
         }
         setBallReset(prev => prev + 1);
 
-        // Clear notification after 3s
-        setTimeout(() => setLastScorer(null), 3000);
+        // Clear notification after 3s. Cancel any previous timer so
+        // back-to-back goals don't dismiss the newest message early.
+        clearTimeout(goalTimeoutRef.current);
+        goalTimeoutRef.current = setTimeout(() => setLastScorer(null), 3000);
     }, []);
+
+    // Local car reports its boost so the HUD bar reflects it
+    const handleBoostUpdate = useCallback((value) => setBoost(value), []);
 
     // Car positions
     const carPositions = [
@@ -310,6 +319,7 @@ export default function RocketArena({ forceOffline }) {
                                 startPosition={pos}
                                 isLocalPlayer={i === 0}
                                 onPositionUpdate={() => { }}
+                                onBoostUpdate={i === 0 ? handleBoostUpdate : undefined}
                                 onGoalScored={(force) => { }}
                             />
                         ))}
