@@ -60,7 +60,7 @@
   - [x] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates.
   - [x] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably.
   - [x] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code.
-  - [ ] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution. (`winkit-plugins` meta-MCP shipped — see WHY.md Phase D; the general app-adapter frame remains open.)
+  - [ ] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution. (`winkit-plugins` meta-MCP shipped — see WHY.md Phase D; the general app-adapter frame remains open — scoped design + estimates in docs/notes/12-app-adapters.md, 2026-12-16.)
 
 ## 5. Multi-Context Management (Claude Code Contexts)
 - **Difficulty**: Easy–Medium
