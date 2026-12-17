@@ -24,3 +24,18 @@ make deploy-api    # = node ops/scripts/vps.mjs deploy yaeger-api
 Rsyncs sources (never `.env`), takes a timestamped `server.mjs.bak.*` on the VPS first, recreates only the `yaeger-api` container, then health-checks `/api/health`. Rollback: restore the newest `.bak` and re-run compose (see `../../ops/AGENTS.md`).
 
 Notes: bridge auth is demo-grade (`/api/auth/me` returns a smoke admin user; Aria RPC session token via `ARIA_SESSION_TOKEN`). Treat everything this API serves as public.
+
+## Testing & CI
+
+`npm install && npm test` runs an integration suite (`test/server.test.mjs`, node:test) that boots the real server against a stub LiteLLM upstream and verifies real behavior:
+
+- `/api/health` + `/api/status` truthfulness (real litellm probe, uptime/memory/error metrics)
+- security headers, HMAC-signed bridge auth tokens (tamper rejected)
+- KV round-trip, 404, malformed-JSON 400, oversized-payload 413 (proper response, no connection reset)
+- 5xx sanitization (upstream error text never leaks to clients)
+- per-IP rate limits on AI routes (429 + Retry-After)
+- `/ws` hello/ping, socket.io chat relay, per-socket LLM rate limits, `llm_test` crash regression, graceful SIGTERM shutdown
+
+CI: `.github/workflows/yaeger-api-ci.yml` (syntax check + suite on every push/PR touching `server/yaeger-api/`).
+
+Env knobs added by the hardening pass (see `.env.example`): `AUTH_SECRET`, `RATE_GLOBAL_MAX`, `RATE_LLM_MAX`, `DATA_FILE`.
