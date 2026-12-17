@@ -18,6 +18,6 @@ npm test
 npm run build
 ```
 
-`npm run build` typechecks, bundles with base `/apps/drive/`, and publishes `dist/` onto `apps/drive/index.html` + `assets/`. The `<!-- YAEGER_API_BRIDGE -->` block stays in `index.src.html`.
+`npm run build` typechecks, bundles with base `/apps/drive/`, and publishes `dist/` onto `apps/drive/index.html` + `assets/`. Three.js loads from jsDelivr (`three@0.187.0`) so the Pages bundle stays the game code. The `<!-- YAEGER_API_BRIDGE -->` block stays in `index.src.html`.
 
 Do not commit `node_modules/`. Production VPS deploys are separate and need the owner.

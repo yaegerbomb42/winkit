@@ -18,4 +18,4 @@ npm test
 npm run build
 ```
 
-The build keeps `<!-- YAEGER_API_BRIDGE -->` and writes `apps/world/index.html` plus `apps/world/assets/`. Do not commit `node_modules/`.
+The build keeps `<!-- YAEGER_API_BRIDGE -->` and writes `apps/world/index.html` plus `apps/world/assets/`. Three.js loads from jsDelivr (`three@0.187.0`). Do not commit `node_modules/`.

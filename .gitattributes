@@ -1,5 +1,5 @@
-apps/drive/assets/** linguist-generated
-apps/drive/index.html linguist-generated
-apps/world/assets/** linguist-generated
-apps/world/index.html linguist-generated
+apps/drive/assets/* linguist-vendored
+apps/drive/index.html linguist-vendored
+apps/world/assets/* linguist-vendored
+apps/world/index.html linguist-vendored
 apps/world/source/index.html linguist-vendored
