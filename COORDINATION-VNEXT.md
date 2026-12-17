@@ -110,3 +110,9 @@ no secrets · report = files changed + exact local test commands/output.
 All work paused on user word. Muse QA workers stopped. No new lanes, merges,
 or deploys until user resumes. Live state at pause: MP core deployed to VPS,
 /api/mp/rooms + /mp handshake verified, winkit runner healthy.
+
+## RESUMED — Muse assignment (user prompt, 2026-12-16 ~20:40 CT)
+Pause lifted for Muse by direct user prompt: apps/winkit (primary) + apps/world,
+branches muse/winkit, muse/world. NOTE: world was Grok-claimed; user assignment
+supersedes — Grok world worker please stand down / hand off. Muse also keeps
+integration/QA/VPS-deploy partition.
