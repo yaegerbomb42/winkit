@@ -1,15 +1,276 @@
 <!doctype html>
 <html lang="en">
 <head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Loop — Infinite Video Discovery</title>
 <meta name="description" content="Loop. Infinite discovery across YouTube and the adult tube engines — search, scroll, watch.">
 <link rel="icon" href="/apps/loop/favicon.ico">
+<link rel="manifest" href="/apps/loop/manifest.webmanifest">
+<meta name="theme-color" content="#0b0b0f">
 <style>
 :root{
   --bg:#0b0b0f; --panel:#14141c; --panel2:#1b1b26; --line:rgba(255,255,255,.09);
-  --ink:#f4f4f8; --ink2:#a7a7b8; --ink3:#6e6e82;
+  --ink:#f4f4f8; --ink2:#b4b4c6; --ink3:#9292a8;
   --accent:#ff3355; --yt:#ff0033; --ph:#ffa31a; --xn:#ffd21f;
   --radius:14px; --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
 }
@@ -96,6 +357,8 @@ main{max-width:1440px;margin:0 auto;padding:16px 18px 70px}
 .playerwrap{max-width:1440px;margin:0 auto;padding:0 18px}
 .player{position:relative;width:100%;aspect-ratio:16/9;max-height:calc(100dvh - 210px);background:#000;border-radius:18px;overflow:hidden;border:1px solid var(--line)}
 .player iframe,.player video{position:absolute;inset:0;width:100%;height:100%;border:0}
+.embednote{max-width:1440px;margin:12px auto 0;padding:0 18px;color:var(--ink2);font-size:13.5px}
+.embednote a{color:var(--ink);font-weight:650}
 .related{max-width:1440px;margin:0 auto;padding:26px 18px 70px}
 .related h2{font-size:16px;font-weight:700;letter-spacing:-.01em;margin-bottom:14px}
 
@@ -137,7 +400,7 @@ footer{padding:26px 18px;text-align:center;color:var(--ink3);font-size:12.5px;bo
       <button type="button" data-mode="controls" class="adult" aria-pressed="false">Controls</button>
     </nav>
   </div>
-  <div class="chips" id="chips" aria-label="Categories"></div>
+  <div class="chips" id="chips" role="group" aria-label="Categories"></div>
 </header>
 
 <div id="homeView">
@@ -168,17 +431,18 @@ footer{padding:26px 18px;text-align:center;color:var(--ink3);font-size:12.5px;bo
     </div>
   </div>
   <div class="playerwrap"><div class="player" id="player"></div></div>
+  <p class="embednote" id="embedNote" hidden>Player not loading? The host may block embeds here. <a id="embedSource" href="#" target="_blank" rel="noopener noreferrer">Watch at the source ↗</a></p>
   <div class="related">
     <h2>Up next</h2>
     <div class="grid" id="relatedGrid"></div>
   </div>
 </div>
 
-<div class="modal" id="ageModal" hidden role="dialog" aria-modal="true" aria-labelledby="ageTitle">
+<div class="modal" id="ageModal" hidden role="dialog" aria-modal="true" aria-labelledby="ageTitle" aria-describedby="ageText">
   <div class="box">
     <div class="big" aria-hidden="true">🔞</div>
     <h2 id="ageTitle">Adults only</h2>
-    <p>Void and Controls stream adult content from Pornhub, XNXX and similar tube sites. By entering you confirm you are 18 or older (or the age of majority where you live) and want to see it.</p>
+    <p id="ageText">Void and Controls stream adult content from Pornhub, XNXX and similar tube sites. By entering you confirm you are 18 or older (or the age of majority where you live) and want to see it.</p>
     <div class="row">
       <button class="yes" id="ageYes" type="button">I am 18+ — enter</button>
       <button class="no" id="ageNo" type="button">Not now</button>
@@ -257,7 +521,12 @@ async function loadMore() {
     const fresh = batch.filter((v) => v && v.id && !have.has(v.id));
     if (!fresh.length) {
       state.exhausted = true;
-      if (!state.pool.length) $("empty").hidden = false;
+      if (!state.pool.length) {
+        $("emptyText").textContent = state.query
+          ? "No results for \u201c" + state.query + "\u201d. Try another search or category."
+          : "Nothing came back for this category right now. Try another one.";
+        $("empty").hidden = false;
+      }
     } else {
       state.pool.push(...fresh);
       for (const v of fresh) state.seen.push(v.sourceId || v.id);
@@ -358,6 +627,11 @@ function syntheticFromId(id) {
   return { id, sourceId, source, title: id, embed: "", thumb: "", contentType: "short", category: state.category };
 }
 function openWatch(id) {
+  if (isAdultId(id) && !ageConfirmed()) {
+    pendingWatchId = id;
+    openAgeGate();
+    return;
+  }
   const v = state.pool.find((x) => x.id === id) || syntheticFromId(id);
   state.watchId = id;
   $("homeView").hidden = true;
@@ -365,9 +639,15 @@ function openWatch(id) {
   $("watchTitle").textContent = v.title || id;
   $("watchMeta").textContent = metaText(v) || v.source || "";
   const player = $("player"); player.textContent = "";
+  const note = $("embedNote"); note.hidden = true;
+  $("embedSource").href = v.url || embedFor(v);
+  clearTimeout(openWatch._embedTimer);
+  openWatch._embedTimer = setTimeout(() => { if (state.watchId === id) note.hidden = false; }, 9000);
   if (v.contentType === "mp4" && v.embed) {
     const vid = document.createElement("video");
     vid.src = v.embed; vid.controls = true; vid.autoplay = true; vid.playsInline = true;
+    vid.addEventListener("canplay", () => { note.hidden = true; clearTimeout(openWatch._embedTimer); });
+    vid.addEventListener("error", () => { note.hidden = false; }, true);
     player.appendChild(vid);
   } else {
     const fr = document.createElement("iframe");
@@ -377,6 +657,7 @@ function openWatch(id) {
     fr.allow = "autoplay; fullscreen; picture-in-picture";
     fr.allowFullscreen = true;
     fr.title = v.title || "video";
+    fr.addEventListener("load", () => { clearTimeout(openWatch._embedTimer); });
     player.appendChild(fr);
   }
   const rel = $("relatedGrid"); rel.textContent = "";
@@ -405,16 +686,33 @@ function stepWatch(dir) {
 }
 
 /* ---------- mode / age gate / search ---------- */
+const ADULT_PREFIXES = ["ph_", "xnxx_", "yp_"];
+function isAdultId(id) { return ADULT_PREFIXES.some((p) => String(id || "").startsWith(p)); }
+function ageConfirmed() {
+  try { return localStorage.getItem("loop_age_ok") === "1"; } catch { return false; }
+}
+let pendingMode = null;
+let pendingWatchId = null;
+let gateReturnFocus = null;
+function openAgeGate() {
+  gateReturnFocus = document.activeElement;
+  $("ageModal").hidden = false;
+  $("ageYes").focus();
+}
+function closeAgeGate() {
+  $("ageModal").hidden = true;
+  pendingMode = null; pendingWatchId = null;
+  if (gateReturnFocus && gateReturnFocus.focus) gateReturnFocus.focus();
+  gateReturnFocus = null;
+}
 function setMode(mode) {
-  if ((mode === "void" || mode === "controls") && localStorage.getItem("loop_age_ok") !== "1") {
+  if ((mode === "void" || mode === "controls") && !ageConfirmed()) {
     pendingMode = mode;
-    $("ageModal").hidden = false;
-    $("ageYes").focus();
+    openAgeGate();
     return;
   }
   applyMode(mode);
 }
-let pendingMode = null;
 function applyMode(mode) {
   state.mode = mode;
   document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
@@ -424,12 +722,24 @@ function applyMode(mode) {
   announce(mode === "discover" ? "Discover mode" : mode === "void" ? "Void mode — adult embeds" : "Controls mode — native MP4 where available");
 }
 $("ageYes").addEventListener("click", () => {
-  localStorage.setItem("loop_age_ok", "1");
-  $("ageModal").hidden = true;
-  if (pendingMode) applyMode(pendingMode);
-  pendingMode = null;
+  try {
+    localStorage.setItem("loop_age_ok", "1");
+    localStorage.setItem("loop_age_ok_at", String(Date.now()));
+  } catch {}
+  const mode = pendingMode, watchId = pendingWatchId;
+  closeAgeGate();
+  if (mode) applyMode(mode);
+  if (watchId) openWatch(watchId);
 });
-$("ageNo").addEventListener("click", () => { $("ageModal").hidden = true; pendingMode = null; });
+$("ageNo").addEventListener("click", closeAgeGate);
+// Focus trap: keep Tab inside the gate while it is open.
+$("ageModal").addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  const btns = [$("ageYes"), $("ageNo")];
+  const i = btns.indexOf(document.activeElement);
+  e.preventDefault();
+  btns[(i + (e.shiftKey ? btns.length - 1 : 1)) % btns.length].focus();
+});
 document.querySelectorAll(".modes button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 $("searchForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -442,10 +752,10 @@ $("backBtn").addEventListener("click", closeWatch);
 $("prevBtn").addEventListener("click", () => stepWatch(-1));
 $("nextBtn").addEventListener("click", () => stepWatch(1));
 $("logo").addEventListener("click", () => { if (state.watchId) closeWatch(); window.scrollTo({ top: 0, behavior: "smooth" }); });
-$("logo").addEventListener("keydown", (e) => { if (e.key === "Enter") $("logo").click(); });
+$("logo").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); $("logo").click(); } });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
-    if (!$("ageModal").hidden) { $("ageModal").hidden = true; pendingMode = null; return; }
+    if (!$("ageModal").hidden) { closeAgeGate(); return; }
     if (state.watchId) closeWatch();
   }
   if (state.watchId && e.key === "ArrowRight") stepWatch(1);
@@ -467,6 +777,13 @@ if (bootId) {
   loadMore();
 } else {
   loadMore();
+}
+</script>
+<script>
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("/apps/loop/sw.js", { scope: "/apps/loop/" }).catch(function () {});
+  });
 }
 </script>
 </body>

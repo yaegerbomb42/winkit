@@ -5,7 +5,6 @@ import dns from "node:dns/promises";
 import net from "node:net";
 import { adapterFor, type AdapterProfile } from "./adapters";
 import { normalizeBaseUrl, type AuthScheme, type WireProtocol } from "./detect";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type UrlCheck = { ok: true; url: URL; local: boolean; addresses?: string[] } | { ok: false; reason: string };
 
@@ -34,13 +33,32 @@ function ipv4Kind(ip: string): "loopback" | "private" | "linklocal" | "public" |
 }
 
 function ipv6Kind(ip: string): "loopback" | "private" | "linklocal" | "public" | "blocked" {
-  const s = ip.toLowerCase();
-  if (s === "::1") return "loopback";
-  if (s.startsWith("fe80:")) return "linklocal";
-  if (s.startsWith("fc") || s.startsWith("fd")) return s === "fd00:ec2::254" ? "blocked" : "private";
-  const mapped = s.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return ipv4Kind(mapped[1]);
-  if (s === "::") return "blocked";
+  const s = ip.toLowerCase().replace(/^\[|\]$/g, "").split("%")[0];
+  // Expand to 8 hextets so compressed/hex forms cannot slip past prefix checks.
+  // (WHATWG URL normalizes http://[::ffff:127.0.0.1]/ to [::ffff:7f00:1].)
+  const dotted = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  let body = s;
+  if (dotted) {
+    const o = dotted[1].split(".").map(Number);
+    body = s.slice(0, -dotted[1].length) + ((o[0] << 8) | o[1]).toString(16) + ":" + ((o[2] << 8) | o[3]).toString(16);
+  }
+  const halves = body.split("::");
+  if (halves.length > 2) return "blocked";
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (halves.length === 1 && head.length !== 8) return "blocked";
+  const parts = [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail];
+  if (parts.length !== 8 || parts.some((p) => !/^[0-9a-f]{1,4}$/.test(p))) return "blocked";
+  const h = parts.map((p) => parseInt(p, 16));
+  const embeddedV4 = () => ipv4Kind([h[6] >> 8, h[6] & 255, h[7] >> 8, h[7] & 255].join("."));
+  if (h.every((x) => x === 0)) return "blocked"; // ::
+  if (h.slice(0, 7).every((x) => x === 0) && h[7] === 1) return "loopback"; // ::1
+  // IPv4-mapped ::ffff:a.b.c.d and NAT64 64:ff9b::a.b.c.d embed an IPv4 target.
+  if (h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff) return embeddedV4();
+  if (h[0] === 0x64 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0)) return embeddedV4();
+  if ((h[0] & 0xffc0) === 0xfe80) return "linklocal"; // fe80::/10
+  if ((h[0] & 0xfe00) === 0xfc00) return s === "fd00:ec2::254" ? "blocked" : "private"; // fc00::/7
+  if ((h[0] & 0xff00) === 0xff00) return "blocked"; // multicast
   return "public";
 }
 
@@ -56,7 +74,9 @@ export function checkProbeUrl(raw: string, opts: ProbeUrlOptions = {}): UrlCheck
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return { ok: false, reason: "only http(s) URLs are allowed" };
   if (url.username || url.password) return { ok: false, reason: "credentials in URLs are not allowed" };
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // Strip brackets and a trailing root dot: "metadata.google.internal." and
+  // "localhost." resolve exactly like their dotless forms.
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
   if (METADATA_HOSTS.has(host)) return { ok: false, reason: "cloud metadata endpoints are blocked" };
   const isLoopbackName = host === "localhost" || host.endsWith(".localhost");
   const kind = net.isIP(host) ? ipKind(host) : null;
@@ -138,7 +158,7 @@ export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
     const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers });
     status = r.status;
     if (r.ok) {
-      const j = await r.json().catch((e) => { console.warn("[b3:fail]", formatErrorForLog(e)); return null; });
+      const j = await r.json().catch(() => null);
       const models = /:11434(\/|$)/.test(baseUrl) && j && Array.isArray((j as { models?: unknown[] }).models) ? ((j as { models: { name?: string }[] }).models.map((m) => String(m.name ?? "")).filter(Boolean)) : adapter.parseModels(j);
       return { ok: true, protocol, authScheme, baseUrl, models: models.slice(0, 500), method: "models", status, latencyMs: Date.now() - t0 };
     }
@@ -223,7 +243,7 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
   try {
     const spec = adapter.listModelsRequest(profile);
     const r = await timedFetch(spec.url, { method: "GET", headers: spec.headers }, Math.min(timeoutMs, 12_000), fetchImpl);
-    if (r.ok) listed = adapter.parseModels(await r.json().catch((e) => { console.warn("[b3:fail]", formatErrorForLog(e)); return null; }));
+    if (r.ok) listed = adapter.parseModels(await r.json().catch(() => null));
     else if (r.status === 401 || r.status === 403) return fail("credential rejected by provider");
   } catch (e) {
     if ((e as Error).name === "TimeoutError") return fail("provider timed out while listing models");

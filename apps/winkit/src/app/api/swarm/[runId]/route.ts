@@ -1,7 +1,6 @@
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { SwarmCoordinator, SwarmError, isSwarmRunId, swarmWorkspaceRoot } from "@/lib/swarm";
 import { userNamespace, workspaceInNamespace, WORKSPACE_ID_RE } from "@/lib/vps-proxy";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 type Ctx = { params: Promise<{ runId: string }> };
 
@@ -44,7 +43,7 @@ export async function POST(req: Request, ctx: Ctx) {
   if ("response" in o) return o.response;
   const { runId } = await ctx.params;
   if (!isSwarmRunId(runId)) return jsonResponse(400, { error: "invalid swarm run id" });
-  const body = await readJson(req, 64 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 64 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const gate = workspaceGate(o, body.workspaceId);
   if ("response" in gate) return gate.response;

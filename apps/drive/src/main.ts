@@ -11,6 +11,7 @@ import { CameraRig, CAM_NAMES } from './cameras';
 import { AudioEngine } from './audio';
 import { SkyRig } from './sky';
 import { clamp } from './noise';
+import { DriveMp } from './mp';
 
 const app = document.getElementById('app')!;
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -318,6 +319,11 @@ function frame(now: number) {
     const tod = ['GOLDEN SUNSET', 'ALPINE NOON', 'BLUE HOUR', 'STARLIT NIGHT'][sky.todIndex];
     el.sub.textContent = `ALT ${Math.round(vehicle.pos.y)}m · ${CAM_NAMES[camRig.mode]} · ${tod}`;
     if (now - mmTick > 90) { mmTick = now; drawMinimap(); }
+    mp.tick(now, {
+      x: vehicle.pos.x, y: vehicle.pos.y - 0.34, z: vehicle.pos.z,
+      yaw: vehicle.yaw, pitch: vehicle.pitchAngle, roll: vehicle.rollAngle,
+      speed: vehicle.speed, seed: world.seedStr,
+    });
   } else {
     // title-screen orbit camera over the live world
     const t = now * 0.00018;
@@ -331,6 +337,32 @@ function frame(now: number) {
 
   renderer.render(scene, camera);
 }
+// ---------- multiplayer (WonderMP ghost racing) ----------
+const mp = new DriveMp(root);
+const mpStatus = document.getElementById('mp-status')!;
+const mpCopy = document.getElementById('mp-copy') as HTMLButtonElement;
+mp.onStatus = (t) => { mpStatus.textContent = t; mpCopy.style.display = mp.online ? '' : 'none'; };
+mp.onSeed = (seed) => {
+  if (seed !== world.seedStr) { el.seed.value = seed; makeWorld(seed); flash('WORLD SYNCED: ' + seed); }
+};
+async function mpJoin(code?: string) {
+  mpStatus.textContent = 'Connecting…';
+  const ok = await mp.join(el.seed.value.trim() || 'alpine-7', code);
+  if (!ok) mpStatus.textContent = 'Multiplayer unavailable — solo driving still works';
+}
+document.getElementById('mp-create')!.addEventListener('click', () => mpJoin());
+document.getElementById('mp-join')!.addEventListener('click', () => {
+  const code = (document.getElementById('mp-code') as HTMLInputElement).value.trim().toUpperCase();
+  if (code) mpJoin(code);
+});
+mpCopy.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(mp.inviteUrl()); flash('INVITE LINK COPIED'); }
+  catch { flash(mp.inviteUrl()); }
+});
+const roomParam = new URLSearchParams(location.search).get('room');
+if (roomParam) mpJoin(roomParam.toUpperCase());
+
+
 requestAnimationFrame(frame);
 
 addEventListener('resize', () => {

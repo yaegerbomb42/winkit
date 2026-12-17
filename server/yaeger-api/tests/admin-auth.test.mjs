@@ -81,7 +81,7 @@ async function startServer({ adminToken, dataFile } = {}) {
     PORT: String(port),
     // Unroutable LiteLLM so /api/health fails fast instead of hanging on DNS.
     LITELLM_URL: "http://127.0.0.1:1",
-    YAEGER_DATA_FILE: stateFile,
+    YAEGER_STATE_FILE: stateFile,
   };
   if (adminToken === undefined) delete env.YAEGER_ADMIN_TOKEN;
   else env.YAEGER_ADMIN_TOKEN = adminToken;
@@ -229,7 +229,7 @@ describe("admin auth with YAEGER_ADMIN_TOKEN set", () => {
     assert.equal(res.body.success, true);
   });
 
-  it("persists state across a server restart via YAEGER_DATA_FILE", async () => {
+  it("persists state across a server restart via YAEGER_STATE_FILE", async () => {
     const dataFile = await makeDataFile();
     const email = "persist-across-restart@example.com";
 
