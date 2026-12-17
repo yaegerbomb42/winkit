@@ -1,4 +1,4 @@
-/* Infinite Worlds service worker — cache-first app shell, versioned.
+/* Attribution service worker — cache-first app shell, versioned.
    Scope is this directory only (relative paths). Bump VERSION to invalidate.
    API/bridge traffic (cross-origin) is never intercepted. */
 const VERSION = "infinite-worlds-v1";

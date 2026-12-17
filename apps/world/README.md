@@ -1,4 +1,4 @@
-# Infinite Worlds — `apps/world/`
+# Attribution — `apps/world/`
 
 Live: https://yaegerbomb42.github.io/apps/world/
 

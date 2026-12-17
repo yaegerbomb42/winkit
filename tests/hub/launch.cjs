@@ -21,23 +21,23 @@ const { apps } = require('../../assets/apps-registry.json');
     await page.goto(origin + '/?private=omit#fragment');
     await page.waitForFunction(() => window.WonderHub?.registry()?.length);
     await page.keyboard.press('Control+k');
-    await page.click('[data-share="drive"]');
+    await page.click('[data-share="dweebs-orig"]');
     const link = await page.evaluate(() => navigator.clipboard.readText());
-    assert.equal(link, origin + '/?app=drive');
+    assert.equal(link, origin + '/?app=dweebs-orig');
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
     const dialog = page.waitForEvent('dialog');
-    const copy = page.click('[data-share="drive"]');
+    const copy = page.click('[data-share="dweebs-orig"]');
     const prompt = await dialog;
     assert.equal(prompt.defaultValue(), link);
     await prompt.dismiss();
     await copy;
     await page.goto(link);
-    await page.waitForSelector('iframe[src*="/drive/"]');
+    await page.waitForSelector('iframe[src*="/dweebs-orig/"]');
     assert.equal(await page.evaluate(() => WonderHub.activatePod('unknown-pod')), 'unavailable');
     await page.goto(origin);
     await page.waitForFunction(() => window.WonderHub?.registry()?.length);
     const outcomes = await page.evaluate(() => Promise.all([
-      WonderHub.activatePod('drive'), WonderHub.activatePod('world')
+      WonderHub.activatePod('dweebs-orig'), WonderHub.activatePod('world')
     ]));
     assert.deepEqual(outcomes, ['cancelled', 'in-hub']);
     for (const app of apps) {
@@ -54,8 +54,8 @@ const { apps } = require('../../assets/apps-registry.json');
     await page.goto(origin);
     await page.waitForFunction(() => window.WonderHub?.registry()?.length);
     await page.evaluate(() => {
-      localStorage.setItem('wonder:recents', JSON.stringify(['drive', null, 'world', 'drive']));
-      WonderHub.toggleFavorite('drive');
+      localStorage.setItem('wonder:recents', JSON.stringify(['dweebs-orig', null, 'world', 'dweebs-orig']));
+      WonderHub.toggleFavorite('dweebs-orig');
     });
     async function recent() {
       await page.keyboard.press('Control+k');
@@ -63,11 +63,11 @@ const { apps } = require('../../assets/apps-registry.json');
     }
     await recent();
     assert.equal(await page.locator('.wh-row').count(), 2);
-    await page.fill('#wh-input', 'drive');
+    await page.fill('#wh-input', 'dweebs-orig');
     assert.equal(await page.locator('.wh-row').count(), 1);
     await page.click('[data-pause]');
     await page.locator('.wh-row').click();
-    await page.waitForSelector('iframe[src*="/drive/"]');
+    await page.waitForSelector('iframe[src*="/dweebs-orig/"]');
     await page.goto(origin);
     await recent();
     assert.equal(await page.locator('[data-pause]').innerText(), 'Resume history');
@@ -77,7 +77,7 @@ const { apps } = require('../../assets/apps-registry.json');
     await page.waitForSelector('iframe[src*="/world/"]');
     await page.goto(origin);
     await recent();
-    assert.deepEqual(await page.evaluate(() => WonderHub.recents()), ['world', 'drive']);
+    assert.deepEqual(await page.evaluate(() => WonderHub.recents()), ['world', 'dweebs-orig']);
     assert.match(await page.locator('.wh-row').first().innerText(), /just now/);
     page.once('dialog', dialog => dialog.dismiss());
     await page.click('[data-clear]');
@@ -85,7 +85,7 @@ const { apps } = require('../../assets/apps-registry.json');
     page.once('dialog', dialog => dialog.accept());
     await page.click('[data-clear]');
     assert.equal(await page.locator('.wh-row').count(), 0);
-    assert.deepEqual(await page.evaluate(() => WonderHub.favorites()), ['drive']);
+    assert.deepEqual(await page.evaluate(() => WonderHub.favorites()), ['dweebs-orig']);
     console.log('Recent history controls passed');
     console.log('Shared link and all', apps.length, 'hub launches passed');
   } finally { await browser.close(); }

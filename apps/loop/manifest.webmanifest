@@ -1,7 +1,7 @@
 {
-  "name": "Loop — Infinite Video Discovery",
-  "short_name": "Loop",
-  "description": "Loop. Infinite discovery across YouTube and the adult tube engines — search, scroll, watch.",
+  "name": "Looper — Infinite Video Discovery",
+  "short_name": "Looper",
+  "description": "Looper. Infinite discovery across YouTube and the adult tube engines — search, scroll, watch.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

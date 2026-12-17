@@ -1,7 +1,7 @@
 {
   "name": "YAEGER // STUDIO",
   "short_name": "YAEGER",
-  "description": "Nine browser pods in one hub: arena combat, co-op shooters, party games, procedural worlds, video discovery, a feed curator and computer agents.",
+  "description": "Seven browser pods in one hub: arena combat, co-op shooters, party games, procedural worlds, video discovery, a feed curator and computer agents.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

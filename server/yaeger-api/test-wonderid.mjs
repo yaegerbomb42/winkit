@@ -119,11 +119,11 @@ await t("invalid handle 400", async () => {
 
 // ---- settings ----
 await t("settings put", async () => {
-  const r = await call("PUT", "/api/wonder/settings/drive", aliceTok, { settings: { difficulty: "hard", volume: 0.4 } });
+  const r = await call("PUT", "/api/wonder/settings/world", aliceTok, { settings: { difficulty: "hard", volume: 0.4 } });
   assert.equal(r.status, 200);
 });
 await t("settings get roundtrip", async () => {
-  const r = await call("GET", "/api/wonder/settings/drive", aliceTok);
+  const r = await call("GET", "/api/wonder/settings/world", aliceTok);
   assert.equal(r.json.settings.volume, 0.4);
 });
 await t("per-app settings isolation", async () => {
@@ -136,10 +136,10 @@ await t("per-app settings isolation", async () => {
 
 // ---- achievements ----
 await t("achievement unlock + idempotent replay", async () => {
-  const r1 = await call("POST", "/api/wonder/achievements", aliceTok, { id: "First Win", appId: "puckoff", title: "First Win" });
+  const r1 = await call("POST", "/api/wonder/achievements", aliceTok, { id: "First Win", appId: "stickshot-orig", title: "First Win" });
   assert.equal(r1.status, 201);
   assert.equal(r1.json.first, true);
-  const r2 = await call("POST", "/api/wonder/achievements", aliceTok, { id: "first-win", appId: "puckoff", title: "First Win" });
+  const r2 = await call("POST", "/api/wonder/achievements", aliceTok, { id: "first-win", appId: "stickshot-orig", title: "First Win" });
   assert.equal(r2.status, 200);
   assert.equal(r2.json.first, false);
 });
@@ -181,15 +181,15 @@ await t("activity feed scoping", async () => {
   assert.ok(r1.json.items.some(i => i.text === "Scored 4200"));
 });
 await t("presence heartbeat + listing", async () => {
-  await call("POST", "/api/wonder/presence", aliceTok, { status: "playing", appId: "drive" });
+  await call("POST", "/api/wonder/presence", aliceTok, { status: "playing", appId: "world" });
   const r = await call("GET", "/api/wonder/presence", bobTok);
-  assert.ok(r.json.online.some(o => o.handle === "alice_a" && o.appId === "drive"));
+  assert.ok(r.json.online.some(o => o.handle === "alice_a" && o.appId === "world"));
 });
 
 // ---- search + registry ----
 await t("search finds apps with hub deep links", async () => {
-  const r = await call("GET", "/api/wonder/search?q=puc", aliceTok);
-  assert.ok(r.json.apps.some(a => a.slug === "puckoff" && a.href === "/?app=puckoff"));
+  const r = await call("GET", "/api/wonder/search?q=sti", aliceTok);
+  assert.ok(r.json.apps.some(a => a.slug === "stickshot-orig" && a.href === "/?app=stickshot-orig"));
 });
 await t("search finds own achievements", async () => {
   const r = await call("GET", "/api/wonder/search?q=first", aliceTok);
@@ -197,7 +197,7 @@ await t("search finds own achievements", async () => {
 });
 await t("app registry served", async () => {
   const r = await call("GET", "/api/wonder/apps", null);
-  assert.equal(r.json.apps.length, 9);
+  assert.equal(r.json.apps.length, 7);
 });
 
 // ---- privacy / authz ----
@@ -207,20 +207,20 @@ await t("user search never leaks emails", async () => {
   assert.ok(!JSON.stringify(r.json).includes("alice@example.com"));
 });
 await t("unauthenticated routes are 401", async () => {
-  for (const p of ["/api/wonder/me", "/api/wonder/settings/drive", "/api/wonder/friends", "/api/wonder/achievements", "/api/wonder/me/export"]) {
+  for (const p of ["/api/wonder/me", "/api/wonder/settings/world", "/api/wonder/friends", "/api/wonder/achievements", "/api/wonder/me/export"]) {
     const r = await call("GET", p, null);
     assert.equal(r.status, 401, p);
   }
 });
 await t("no IDOR: other users' settings unreachable", async () => {
-  const r = await call("GET", "/api/wonder/settings/drive", bobTok);
+  const r = await call("GET", "/api/wonder/settings/world", bobTok);
   assert.deepEqual(r.json.settings, {});
 });
 
 // ---- data ownership ----
 await t("export contains own data", async () => {
   const r = await call("GET", "/api/wonder/me/export", aliceTok);
-  assert.ok(r.json.settings.drive && r.json.achievements["first-win"]);
+  assert.ok(r.json.settings.world && r.json.achievements["first-win"]);
 });
 await t("delete requires password, then wipes data", async () => {
   const r1 = await call("POST", "/api/wonder/me/delete", bobTok, { password: "wrong-wrong" });

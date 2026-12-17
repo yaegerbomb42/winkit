@@ -6,7 +6,7 @@
  *
  * 1. Bridge drift (original behaviour, preserved): every HTML file under
  *    apps/** must carry the canonical YAEGER_API_BRIDGE block (canonical copy:
- *    apps/drive/index.html), byte-identical between the markers
+ *    apps/world/index.html), byte-identical between the markers
  *      <!-- YAEGER_API_BRIDGE --> ... <!-- /YAEGER_API_BRIDGE -->
  *    Known bridge-less exception: apps/winkit/** (loop gained the canonical
  *    bridge 2026-12-16 and is checked like every other pod, incl. watch/).
@@ -73,7 +73,7 @@ if (argv.includes("--report") && !opts.report) { console.error("--report needs a
 
 const REPO_ROOT = resolve(opts.repoRoot || join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
 const APPS_DIR = join(REPO_ROOT, "apps");
-const CANONICAL = "apps/drive/index.html";
+const CANONICAL = "apps/world/index.html";
 const CANONICAL_HOST = "147-224-158-118.sslip.io";
 const CANONICAL_ORIGIN = `https://${CANONICAL_HOST}`;
 const CANONICAL_API = `${CANONICAL_ORIGIN}/api`;
@@ -87,15 +87,13 @@ const BRIDGE_EXEMPT_SLUGS = new Set(["winkit"]);
 // Explicit per-app classification (title / role evidence in this repo).
 // MP (wonder-mp.js) is required for games only; non-games are N/A.
 const APP_KIND = {
-  curaitor:        { kind: "non-game", note: "Pulse feed curator" },
-  drive:           { kind: "game", note: "DRIVE racer" },
+  curaitor:        { kind: "non-game", note: "Curaitor feed curator" },
   "dweebs-orig":   { kind: "game", note: "DWEEBS brawl (own NetClient server in bundle; index has no wonder-mp)" },
   gamewithfam:     { kind: "game", note: "party-game hub (own server; wonder-gwf.js ?code= companion)" },
-  loop:            { kind: "non-game", note: "Loop video discovery; canonical bridge since 2026-12-16 (incl. watch/ copy)" },
-  puckoff:         { kind: "game", note: "puckOFF 3D arena combat" },
+  loop:            { kind: "non-game", note: "Looper video discovery; canonical bridge since 2026-12-16 (incl. watch/ copy)" },
   "stickshot-orig":{ kind: "game", note: "StickShot co-op (wonder-stickshot.js WonderMP companion)" },
   winkit:          { kind: "non-game", note: "winkit agent UI; bridge-exempt Next.js export" },
-  world:           { kind: "non-game", note: "Infinite Worlds procedural explorable (no opponent/room gameplay)" },
+  world:           { kind: "non-game", note: "Attribution procedural explorable (no opponent/room gameplay)" },
 };
 const LEGACY_HOSTS = ["swarmconnect.site", "looper.icu", "yaeger.info", "famgame.app", "whatisbest.cloud"];
 
@@ -342,7 +340,7 @@ function buildReport() {
     "- **Bridge**: block between `<!-- YAEGER_API_BRIDGE -->` markers must be byte-identical to canonical. `winkit` is the only known bridge-exempt exception (loop is checked, incl. its `watch/` copy).",
     "- **sslip**: hosts in `index.html` must be `147-224-158-118.sslip.io` (or bare dotted IP / `<label>.147.224.158.118.sslip.io` per-game subdomain). Plain `http://…sslip.io` fails.",
     "- **localhost**: `http(s)://localhost…` / `127.0.0.1…` URLs *outside* the bridge block fail. The bridge-internal rewrite regex that maps localhost → VPS origin is masked and not flagged.",
-    "- **wonder-mp (games only)**: `<script src=\"…wonder-mp.js\">` or a loaded `wonder-*.js` companion using `WonderMP` = pass-wondermp; a loaded companion handling `?code=`/`?room=` auto-join = pass-own-server; a game with neither = MP gap (failure). Games: drive, dweebs-orig, gamewithfam, puckoff, stickshot-orig. Non-games (MP n/a): curaitor, loop, winkit, world (explorable). Bundle contents are out of scope.",
+    "- **wonder-mp (games only)**: `<script src=\"…wonder-mp.js\">` or a loaded `wonder-*.js` companion using `WonderMP` = pass-wondermp; a loaded companion handling `?code=`/`?room=` auto-join = pass-own-server; a game with neither = MP gap (failure). Games: dweebs-orig, gamewithfam, stickshot-orig. Non-games (MP n/a): curaitor, loop, winkit, world (explorable). Bundle contents are out of scope.",
     "- **legacy hosts outside the bridge** (e.g. an `og:url`): warning only.", "");
   lines.push("## Per-app verdicts", "",
     "| App | Kind | Bridge | MP (wonder-mp.js) | sslip | localhost (prod, outside bridge) | Verdict |",

@@ -181,13 +181,13 @@ r = await call('PATCH', '/api/wonder/me', aliceTok, { name: 'Alice A', avatar: {
 t('patch profile', r.status === 200 && r.json.user.name === 'Alice A' && r.json.user.avatar.emoji === '🦊' && r.json.user.handle === 'alice_a', r);
 r = await call('PATCH', '/api/wonder/me', aliceTok, { handle: 'BAD HANDLE!' });
 t('bad handle 400', r.status === 400, r);
-r = await call('PUT', '/api/wonder/settings/drive', aliceTok, { settings: { difficulty: 'hard', volume: 0.4 } });
+r = await call('PUT', '/api/wonder/settings/world', aliceTok, { settings: { difficulty: 'hard', volume: 0.4 } });
 t('settings put', r.status === 200 && r.json.settings.difficulty === 'hard', r);
-r = await call('GET', '/api/wonder/settings/drive', aliceTok);
+r = await call('GET', '/api/wonder/settings/world', aliceTok);
 t('settings get roundtrip', r.status === 200 && r.json.settings.volume === 0.4, r);
-r = await call('POST', '/api/wonder/achievements', aliceTok, { id: 'First Win', appId: 'puckoff', title: 'First Win' });
+r = await call('POST', '/api/wonder/achievements', aliceTok, { id: 'First Win', appId: 'stickshot-orig', title: 'First Win' });
 t('achievement unlock', r.status === 201 && r.json.first === true, r);
-r = await call('POST', '/api/wonder/achievements', aliceTok, { id: 'first-win', appId: 'puckoff', title: 'First Win' });
+r = await call('POST', '/api/wonder/achievements', aliceTok, { id: 'first-win', appId: 'stickshot-orig', title: 'First Win' });
 t('achievement idempotent', r.status === 200 && r.json.first === false, r);
 r = await call('POST', '/api/wonder/auth/register', null, { email: 'bob@example.com', password: 'bob-password-9', name: 'Bobby' });
 const bobTok = r.json && r.json.token; const bob = r.json && r.json.user;
@@ -215,22 +215,22 @@ t('users search excludes self', r.status === 200 && r.json.users.length === 0, r
 r = await call('GET', '/api/wonder/users?q=ali', bobTok);
 t('users search from bob finds alice', (r.json && r.json.users || []).some(u => u.handle === 'alice_a'), r);
 t('user search has no email leak', !JSON.stringify(r.json).includes('alice@example.com'), r);
-r = await call('POST', '/api/wonder/presence', aliceTok, { status: 'playing', appId: 'drive' });
+r = await call('POST', '/api/wonder/presence', aliceTok, { status: 'playing', appId: 'world' });
 r = await call('GET', '/api/wonder/presence', bobTok);
-t('presence shows alice playing drive', (r.json && r.json.online || []).some(o => o.handle === 'alice_a' && o.appId === 'drive'), r);
-r = await call('GET', '/api/wonder/search?q=puc', aliceTok);
-t('search finds puckoff app', (r.json && r.json.apps || []).some(a => a.slug === 'puckoff' && a.href === '/?app=puckoff'), r);
+t('presence shows alice playing world', (r.json && r.json.online || []).some(o => o.handle === 'alice_a' && o.appId === 'world'), r);
+r = await call('GET', '/api/wonder/search?q=sti', aliceTok);
+t('search finds stickshot app', (r.json && r.json.apps || []).some(a => a.slug === 'stickshot-orig' && a.href === '/?app=stickshot-orig'), r);
 r = await call('GET', '/api/wonder/search?q=first', aliceTok);
 t('search finds own achievement', (r.json && r.json.achievements || []).some(a => a.title === 'First Win'), r);
 r = await call('GET', '/api/wonder/apps', null);
-t('apps registry 9 apps', r.status === 200 && r.json.apps.length === 9, r);
+t('apps registry 7 apps', r.status === 200 && r.json.apps.length === 7, r);
 r = await call('GET', '/api/wonder/me/export', aliceTok);
-t('export has settings+achievements', r.status === 200 && r.json.settings.drive && r.json.achievements['first-win'], r);
-for (const p of ['/api/wonder/me', '/api/wonder/settings/drive', '/api/wonder/friends', '/api/wonder/achievements', '/api/wonder/me/export']) {
+t('export has settings+achievements', r.status === 200 && r.json.settings.world && r.json.achievements['first-win'], r);
+for (const p of ['/api/wonder/me', '/api/wonder/settings/world', '/api/wonder/friends', '/api/wonder/achievements', '/api/wonder/me/export']) {
   r = await call('GET', p, null);
   t('unauth ' + p + ' 401', r.status === 401, r);
 }
-r = await call('GET', '/api/wonder/settings/drive', bobTok);
+r = await call('GET', '/api/wonder/settings/world', bobTok);
 t('no IDOR on settings', r.json.settings && Object.keys(r.json.settings).length === 0, r);
 r = await call('POST', '/api/wonder/me/delete', bobTok, { password: 'wrong-wrong' });
 t('delete wrong pw 401', r.status === 401, r);

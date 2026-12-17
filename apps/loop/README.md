@@ -1,4 +1,4 @@
-# Loop — Infinite Video Discovery
+# Looper — Infinite Video Discovery
 
 Pod at https://yaegerbomb42.github.io/apps/loop/ — infinite-scroll video
 discovery across YouTube (Discover mode) and the adult tube engines

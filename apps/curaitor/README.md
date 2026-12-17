@@ -1,4 +1,4 @@
-# Pulse (curaitor) — Your Personal Feed Curator
+# Curaitor — Your Personal Feed Curator
 
 Pod at https://yaegerbomb42.github.io/apps/curaitor/ — an AI taste engine:
 curated content from the domains you care about, surfaced with context and

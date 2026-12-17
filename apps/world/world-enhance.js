@@ -1,4 +1,4 @@
-/* Infinite Worlds — additive a11y/perf layer.
+/* Attribution — additive a11y/perf layer.
    The app itself is a minified React+Three.js bundle inline in index.html;
    this file never touches its internals. It only:
    - respects prefers-reduced-motion (kills CSS transitions/animations,
@@ -52,7 +52,7 @@
     // Screen-reader-only controls summary (visual HUD already shows these).
     var sr = document.createElement("p");
     sr.className = "iw-sr-only";
-    sr.textContent = "Infinite Worlds controls: W A S D move, mouse look (click canvas first), Shift sprint, Space jump, G toggle interface, M toggle ambient sound. Buttons for New World, Settings and Sound are in the corners.";
+    sr.textContent = "Attribution controls: W A S D move, mouse look (click canvas first), Shift sprint, Space jump, G toggle interface, M toggle ambient sound. Buttons for New World, Settings and Sound are in the corners.";
     document.body.appendChild(sr);
 
     // Generation-budget visibility: surface long tasks without affecting play.

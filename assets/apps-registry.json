@@ -3,26 +3,6 @@
   "description": "Wonderments app registry — hub discovery, deep links and cross-app search. Keep slugs in sync with apps/ directories and with WONDER_APPS in server/yaeger-api/wonderid.mjs.",
   "apps": [
     {
-      "slug": "drive",
-      "name": "Drive",
-      "cat": "3d",
-      "tagline": "Infinite procedural mountains, skyways & tunnels",
-      "emoji": "🏔️",
-      "colors": ["#ffb02e", "#a13616"],
-      "href": "/?app=drive",
-      "direct": "/apps/drive/index.html"
-    },
-    {
-      "slug": "puckoff",
-      "name": "Puckoff",
-      "cat": "arcade",
-      "tagline": "Neon air-hockey arena with multiplayer puck battles",
-      "emoji": "🏒",
-      "colors": ["#f35e4d", "#a13616"],
-      "href": "/?app=puckoff",
-      "direct": "/apps/puckoff/index.html"
-    },
-    {
       "slug": "stickshot-orig",
       "name": "Stickshot",
       "cat": "arcade",
@@ -54,7 +34,7 @@
     },
     {
       "slug": "world",
-      "name": "World",
+      "name": "Attribution",
       "cat": "3d",
       "tagline": "Shared 3D worlds and scene attributions",
       "emoji": "🌍",

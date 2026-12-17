@@ -1,7 +1,7 @@
 {
-  "name": "Pulse — Your Personal Feed Curator",
-  "short_name": "Pulse",
-  "description": "Pulse is your AI taste engine. Curated content from every domain you care about, surfaced with context and insight.",
+  "name": "Curaitor — Your Personal Feed Curator",
+  "short_name": "Curaitor",
+  "description": "Curaitor is your AI taste engine. Curated content from every domain you care about, surfaced with context and insight.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

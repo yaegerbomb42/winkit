@@ -84,7 +84,7 @@ try {
   const tm1 = makeTimers();
   const storage = (() => { const m = new Map(); return { getItem: k => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k) }; })();
   const win = {
-    location: { search: '?app=puckoff', href: 'https://yaegerbomb42.github.io/?app=puckoff' },
+    location: { search: '?app=stickshot-orig', href: 'https://yaegerbomb42.github.io/?app=stickshot-orig' },
     document: makeDoc({ iframeSrc: null }),
     localStorage: storage,
     MutationObserver: class { observe() {} disconnect() {} },
@@ -95,16 +95,16 @@ try {
   const hub = factory(win, URLSearchParamsShim);
   t('hub boots without WonderID', !!hub && typeof hub.openPalette === 'function');
   await tick(tm1, 2);
-  t('registry loaded', Array.isArray(hub.registry()) && hub.registry().length === 9, hub.registry() && hub.registry().length);
+  t('registry loaded', Array.isArray(hub.registry()) && hub.registry().length === 7, hub.registry() && hub.registry().length);
   t('pill appended to body', win.document.body.children.some(c => c.id === 'wonderhub-pill'), win.document.body.children.map(c => c.id));
-  hub.toggleFavorite('puckoff');
-  t('favorite stored', hub.favorites().indexOf('puckoff') !== -1, hub.favorites());
-  hub.toggleFavorite('puckoff');
-  t('favorite toggled off', hub.favorites().indexOf('puckoff') === -1, hub.favorites());
-  // recents: poller sees a drive iframe
-  win.document.opts.iframeSrc = '/apps/drive/index.html';
+  hub.toggleFavorite('stickshot-orig');
+  t('favorite stored', hub.favorites().indexOf('stickshot-orig') !== -1, hub.favorites());
+  hub.toggleFavorite('stickshot-orig');
+  t('favorite toggled off', hub.favorites().indexOf('stickshot-orig') === -1, hub.favorites());
+  // recents: poller sees a world iframe
+  win.document.opts.iframeSrc = '/apps/world/index.html';
   await tick(tm1, 2);
-  t('recent recorded from iframe observation', hub.recents().indexOf('drive') !== -1, { recents: hub.recents() });
+  t('recent recorded from iframe observation', hub.recents().indexOf('world') !== -1, { recents: hub.recents() });
 
   // deep-link fallback: no matching card elements -> direct navigation
   const tm2 = makeTimers();

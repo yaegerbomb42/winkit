@@ -194,7 +194,7 @@ const alice = makeBrowser('alice'); browsers.push(alice);
 const widA = alice.WonderID;
 
 // 1. init signed out
-let u = await widA.init({ appId: 'drive', appName: 'Drive', heartbeat: false });
+let u = await widA.init({ appId: 'world', appName: 'Attribution', heartbeat: false });
 t('init signed out -> null user', u === null && widA.user === null, u);
 
 // auth listener
@@ -217,12 +217,12 @@ const widA2 = (function () {
   const f = new Function('window', 'setTimeout', 'clearTimeout', 'setInterval', clientSrc + '\nreturn window.WonderID;');
   return f(alice, alice.setTimeout, alice.clearTimeout, () => 0);
 })();
-u = await widA2.init({ appId: 'puckoff', appName: 'Puckoff', heartbeat: false });
+u = await widA2.init({ appId: 'loop', appName: 'Looper', heartbeat: false });
 t('second app same session (token shared)', widA2.isLoggedIn() && widA2.user.handle === u.handle, u);
 s = await widA2.settings();
-t('per-app settings isolation (puckoff empty)', Object.keys(s).length === 0, s);
-s = await widA2.settings('drive');
-t('second app can read shared drive settings', s.theme === 'dark', s);
+t('per-app settings isolation (loop empty)', Object.keys(s).length === 0, s);
+s = await widA2.settings('world');
+t('second app can read shared world settings', s.theme === 'dark', s);
 
 // 5. achievements
 let a = await widA.achievement('first-win', 'First Win');
@@ -230,7 +230,7 @@ t('achievement first unlock', a && a.first === true, a);
 a = await widA.achievement('first-win', 'First Win');
 t('achievement dedupe local', a && a.first === false, a);
 const list = await widA.achievements();
-t('achievements list', list.length === 1 && list[0].id === 'first-win' && list[0].appId === 'drive', list);
+t('achievements list', list.length === 1 && list[0].id === 'first-win' && list[0].appId === 'world', list);
 
 // 6. second browser: bob registers, alice friends bob
 const bob = makeBrowser('bob'); browsers.push(bob);
@@ -255,9 +255,9 @@ t('presence lists alice', pres.some(p => p.handle === widA.user.handle), pres);
 
 // 8. cross-app search
 const sr = await widB.search('ali');
-t('search finds drive app', sr && sr.apps.length === 0, sr);
-const srApp = await widB.search('puc');
-t('search finds puckoff app for bob', srApp && srApp.apps.some(x => x.slug === 'puckoff'), srApp);
+t('user search returns no apps for "ali"', sr && sr.apps.length === 0, sr);
+const srApp = await widB.search('sti');
+t('search finds stickshot app for bob', srApp && srApp.apps.some(x => x.slug === 'stickshot-orig'), srApp);
 t('search finds alice user for bob', sr && sr.users.some(x => x.handle === widA.user.handle), sr);
 t('search finds own achievement only', sr && sr.achievements.length === 0, sr);
 const srA = await widA.search('first');
@@ -265,8 +265,8 @@ t('alice search finds own achievement', srA && srA.achievements.some(x => x.titl
 
 // 9. cross-app bus via storage fallback
 let busMsg = null;
-widB.bus.on('drive:score', (d) => { busMsg = d; });
-widA.bus.emit('drive:score', { points: 42 });
+widB.bus.on('world:score', (d) => { busMsg = d; });
+widA.bus.emit('world:score', { points: 42 });
 for (let i = 0; i < 30; i++) await Promise.resolve();
 t('bus message crossed apps', busMsg && busMsg.points === 42, busMsg);
 
@@ -287,7 +287,7 @@ t('online read returns server copy (dark wins)', sSync.theme === 'dark', sSync);
 
 // 12. export + delete account
 const exp = await widA.exportData();
-t('export contains settings and achievements', exp && exp.settings.drive && exp.achievements['first-win'], exp);
+t('export contains settings and achievements', exp && exp.settings.world && exp.achievements['first-win'], exp);
 const del = await widB.deleteAccount('password-456');
 t('bob deleted', del === true, del);
 t('bob logged out after delete', widB.isLoggedIn() === false && widB.user === null);

@@ -21,14 +21,14 @@ const registry = require('../../assets/apps-registry.json');
     assert.equal(await list.count(), registry.apps.length);
     await page.click('[data-filter="3d"]');
     assert.equal(await list.count(), registry.apps.filter(a => a.cat === '3d').length);
-    await page.fill('#wh-input', 'mountains drive');
+    await page.fill('#wh-input', 'blob brawls');
     assert.equal(await list.count(), 1);
-    await page.click('[data-star="drive"]');
+    await page.click('[data-star="dweebs-orig"]');
     await page.keyboard.press('Escape');
     await page.click('#wonderhub-pill [data-search]');
     await page.click('[data-filter="favorites"]');
     assert.equal(await list.count(), 1);
-    await page.click('[data-star="drive"]');
+    await page.click('[data-star="dweebs-orig"]');
     assert.equal(await list.count(), 0);
     // Control completion order without sending any account data over the network.
     await page.evaluate(() => {
