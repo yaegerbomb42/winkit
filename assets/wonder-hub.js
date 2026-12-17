@@ -181,6 +181,8 @@
   var selIndex = 0;
   var rows = [];
   var serverSearchSeq = 0;
+  var searchTimer;
+  var filter = "all";
 
   function buildPalette() {
     if (palette) return;
@@ -189,6 +191,9 @@
       "#wonderhub-palette{position:fixed;inset:0;z-index:2147483002;background:rgba(0,0,0,.65);display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}" +
       "#wonderhub-palette .wh-box{background:#0d1017;color:#e8ecf3;border:1px solid rgba(255,255,255,.16);border-radius:14px;width:min(94vw,560px);overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6)}" +
       "#wonderhub-palette input{width:100%;box-sizing:border-box;padding:14px 16px;border:0;border-bottom:1px solid rgba(255,255,255,.12);background:transparent;color:#fff;font-size:16px;outline:none}" +
+      "#wonderhub-palette .wh-filters{display:flex;overflow:auto;gap:6px;padding:10px 12px}" +
+      "#wonderhub-palette .wh-filters button{white-space:nowrap;cursor:pointer;border:0;border-radius:18px;background:#202734;color:#cbd5e1;padding:8px 12px}" +
+      "#wonderhub-palette .wh-filters button[aria-pressed=true]{background:#bfdbfe;color:#101827}" +
       "#wonderhub-palette .wh-list{max-height:52vh;overflow:auto}" +
       "#wonderhub-palette .wh-row{display:flex;gap:10px;align-items:center;padding:10px 14px;cursor:pointer;border-bottom:1px solid rgba(255,255,255,.05)}" +
       "#wonderhub-palette .wh-row.sel{background:rgba(255,255,255,.09)}" +
@@ -205,7 +210,8 @@
     palette.style.display = "none";
     palette.innerHTML =
       '<div class="wh-box">' +
-      '<input id="wh-input" type="text" placeholder="Search apps, players, achievements…  (Esc to close)"/>' +
+      '<input id="wh-input" aria-label="Search Wonderments" type="text" placeholder="Search apps, players, achievements…  (Esc to close)"/>' +
+      '<div class="wh-filters" role="group" aria-label="Filter apps"></div>' +
       '<div class="wh-list" id="wh-list"></div>' +
       '<div class="wh-foot"><span>↵ open · ★ favorite</span><span>Wonderments search</span></div>' +
       "</div>";
@@ -213,12 +219,30 @@
     paletteInput = palette.querySelector("#wh-input");
     paletteList = palette.querySelector("#wh-list");
 
+    paletteList.addEventListener("click", function (ev) {
+      var star = ev.target.closest("[data-star]");
+      if (star) {
+        toggleFav(star.dataset.star);
+        renderRows(paletteInput.value);
+        paletteInput.focus();
+        return;
+      }
+      var item = ev.target.closest("[data-idx]");
+      if (item) pickRow(rows[item.dataset.idx]);
+    });
     palette.addEventListener("mousedown", function (ev) {
       if (ev.target === palette) closePalette();
     });
+    palette.querySelector(".wh-filters").addEventListener("click", function (ev) {
+      if (!ev.target.dataset.filter) return;
+      filter = ev.target.dataset.filter;
+      renderRows(paletteInput.value);
+      paletteInput.focus();
+    });
     paletteInput.addEventListener("input", function () { renderRows(paletteInput.value); });
-    paletteInput.addEventListener("keydown", function (ev) {
+    palette.addEventListener("keydown", function (ev) {
       if (ev.key === "Escape") { closePalette(); }
+      else if (ev.target !== paletteInput) return;
       else if (ev.key === "ArrowDown") { ev.preventDefault(); moveSel(1); }
       else if (ev.key === "ArrowUp") { ev.preventDefault(); moveSel(-1); }
       else if (ev.key === "Enter") { ev.preventDefault(); pickRow(rows[selIndex]); }
@@ -228,7 +252,7 @@
   function matchApp(app, q) {
     if (!q) return true;
     var hay = (app.name + " " + app.slug + " " + app.cat + " " + app.tagline).toLowerCase();
-    return hay.indexOf(q) !== -1;
+    return q.split(/\s+/).every(function (word) { return hay.includes(word); });
   }
 
   function renderRows(q) {
@@ -241,66 +265,80 @@
       var isFav = favs.indexOf(app.slug) !== -1;
       rows.push({ kind: "app", slug: app.slug, href: app.href, direct: app.direct, name: app.name });
       return '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
-        '<span class="wh-emoji">' + (app.emoji || "🎮") + "</span>" +
+        '<span class="wh-emoji">' + esc(app.emoji || "🎮") + "</span>" +
         '<span><div>' + esc(app.name) + (label ? ' <span class="wh-meta">· ' + esc(label) + "</span>" : "") + "</div>" +
         '<div class="wh-meta">' + esc(app.tagline || app.cat) + "</div></span>" +
-        '<button class="wh-star" data-star="' + esc(app.slug) + '" title="Favorite">' + (isFav ? "★" : "☆") + "</button>" +
+        '<button class="wh-star" data-star="' + esc(app.slug) + '" aria-pressed="' + isFav + '" aria-label="Favorite ' + esc(app.name) + '">' + (isFav ? "★" : "☆") + "</button>" +
         "</div>";
     }
 
     var registry = REGISTRY || [];
-    if (!q) {
-      var recents = getRecents();
-      var recApps = recents.map(function (slug) {
-        for (var i = 0; i < registry.length; i++) if (registry[i].slug === slug) return registry[i];
-        return null;
-      }).filter(Boolean);
-      var favApps = favs.map(function (slug) {
-        for (var i = 0; i < registry.length; i++) if (registry[i].slug === slug) return registry[i];
-        return null;
-      }).filter(Boolean);
-      if (recApps.length) html += appRow(recApps[0], "recent") + recApps.slice(1, 5).map(function (a) { return appRow(a, "recent"); }).join("");
-      favApps.filter(function (a) { return recApps.indexOf(a) === -1; }).forEach(function (a) { html += appRow(a, "favorite"); });
-      if (!html) {
-        registry.slice(0, 5).forEach(function (a) { html += appRow(a, ""); });
+    var filters = palette.querySelector(".wh-filters");
+    var categories = new Set(registry.map(function (app) { return app.cat; }).filter(Boolean));
+    if (filters.childElementCount !== categories.size + 2) {
+      filters.textContent = "";
+      function addFilter(key, label) {
+        var button = d.createElement("button");
+        button.dataset.filter = key;
+        button.textContent = label;
+        filters.appendChild(button);
       }
-    } else {
-      registry.filter(function (a) { return matchApp(a, q); }).forEach(function (a) { html += appRow(a, a.cat); });
+      addFilter("all", "All");
+      addFilter("favorites", "★ Favorites");
+      categories.forEach(function (cat) { addFilter(cat, cat.toUpperCase()); });
     }
+    filters.querySelectorAll("button").forEach(function (btn) {
+      btn.setAttribute("aria-pressed", btn.dataset.filter === filter);
+    });
+    var recent = getRecents();
+    var pending = new Map(registry.map(function (app) { return [app.slug, app]; }));
+    function show(slug, label) {
+      var app = pending.get(slug);
+      if (!app || !matchApp(app, q)) return;
+      if (filter === "favorites" ? !favs.includes(slug) : filter !== "all" && app.cat !== filter) return;
+      html += appRow(app, label || app.cat);
+      pending.delete(slug);
+    }
+    if (!q) {
+      recent.forEach(function (slug) { show(slug, "recent"); });
+      favs.forEach(function (slug) { show(slug, "favorite"); });
+    }
+    registry.forEach(function (app) { show(app.slug); });
 
-    // Server results (users + achievements + extra apps) when signed in.
+    var seq = ++serverSearchSeq;
+    global.clearTimeout(searchTimer);
     var wid = global.WonderID;
-    if (q && wid && wid.isLoggedIn()) {
-      var seq = ++serverSearchSeq;
-      wid.search(q).then(function (res) {
-        if (!res || seq !== serverSearchSeq || !palette || palette.style.display === "none") return;
-        var extra = "";
-        (res.users || []).slice(0, 4).forEach(function (u) {
-          rows.push({ kind: "user", user: u });
-          extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
-            '<span class="wh-emoji">' + ((u.avatar && u.avatar.emoji) || "🙂") + "</span>" +
-            '<span><div>' + esc(u.name || u.handle) + '</div><div class="wh-meta">@' + esc(u.handle) + " · player</div></span></div>";
-        });
-        (res.achievements || []).slice(0, 4).forEach(function (a) {
-          rows.push({ kind: "achievement", ach: a });
-          extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
-            '<span class="wh-emoji">🏆</span>' +
-            '<span><div>' + esc(a.title || a.id) + '</div><div class="wh-meta">' + esc(a.appId || "") + " · your achievement</div></span></div>";
-        });
-        (res.apps || []).forEach(function (a) {
-          var exists = rows.some(function (r) { return r.kind === "app" && r.slug === a.slug; });
-          if (exists) return;
-          rows.push({ kind: "app", slug: a.slug, href: a.href, direct: a.direct, name: a.name });
-          extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
-            '<span class="wh-emoji">🎮</span><span><div>' + esc(a.name) + '</div><div class="wh-meta">' + esc(a.tagline || "") + "</div></span></div>";
-        });
-        if (extra) {
-          paletteList.innerHTML = html + extra;
-          selIndex = 0;
-          paintSel();
-          bindRows();
-        }
-      });
+    if (filter === "all" && q && wid && wid.isLoggedIn()) {
+      searchTimer = global.setTimeout(function () {
+        wid.search(q).then(function (res) {
+          if (!res || seq !== serverSearchSeq || !palette || palette.style.display === "none") return;
+          var extra = "";
+          (res.users || []).slice(0, 4).forEach(function (u) {
+            rows.push({ kind: "user", user: u });
+            extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+              '<span class="wh-emoji">' + esc((u.avatar && u.avatar.emoji) || "🙂") + "</span>" +
+              '<span><div>' + esc(u.name || u.handle) + '</div><div class="wh-meta">@' + esc(u.handle) + " · player</div></span></div>";
+          });
+          (res.achievements || []).slice(0, 4).forEach(function (a) {
+            rows.push({ kind: "achievement", ach: a });
+            extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+              '<span class="wh-emoji">🏆</span>' +
+              '<span><div>' + esc(a.title || a.id) + '</div><div class="wh-meta">' + esc(a.appId || "") + " · your achievement</div></span></div>";
+          });
+          (res.apps || []).forEach(function (a) {
+            var exists = rows.some(function (r) { return r.kind === "app" && r.slug === a.slug; });
+            if (exists) return;
+            rows.push({ kind: "app", slug: a.slug, href: a.href, direct: a.direct, name: a.name });
+            extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+              '<span class="wh-emoji">🎮</span><span><div>' + esc(a.name) + '</div><div class="wh-meta">' + esc(a.tagline || "") + "</div></span></div>";
+          });
+          if (extra) {
+            paletteList.querySelector(".wh-empty")?.remove();
+            paletteList.insertAdjacentHTML("beforeend", extra);
+            paintSel();
+          }
+        }).catch(function () { /* Local search stays available offline. */ });
+      }, 200);
     }
 
     if (!rows.length) {
@@ -310,31 +348,7 @@
     paletteList.innerHTML = html;
     selIndex = 0;
     paintSel();
-    bindRows();
-  }
-
-  function bindRows() {
-    var rowEls = paletteList.querySelectorAll(".wh-row");
-    for (var i = 0; i < rowEls.length; i++) {
-      (function (el) {
-        el.addEventListener("click", function (ev) {
-          if (ev.target && ev.target.hasAttribute && ev.target.hasAttribute("data-star")) return;
-          var idx = parseInt(el.getAttribute("data-idx"), 10);
-          pickRow(rows[idx]);
-        });
-      })(rowEls[i]);
-    }
-    var stars = paletteList.querySelectorAll("[data-star]");
-    for (var j = 0; j < stars.length; j++) {
-      (function (btn) {
-        btn.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          var slug = btn.getAttribute("data-star");
-          toggleFav(slug);
-          renderRows(paletteInput.value);
-        });
-      })(stars[j]);
-    }
+    paletteList.scrollTop = 0;
   }
 
   function paintSel() {
@@ -370,11 +384,14 @@
   function openPalette() {
     buildPalette();
     palette.style.display = "flex";
+    filter = "all";
     paletteInput.value = "";
     renderRows("");
     global.setTimeout(function () { paletteInput.focus(); }, 0);
   }
   function closePalette() {
+    ++serverSearchSeq;
+    global.clearTimeout(searchTimer);
     if (palette) palette.style.display = "none";
   }
 
@@ -428,7 +445,7 @@
         var a = user.avatar || {};
         pill.innerHTML =
           '<button data-search title="Search (Ctrl+K)" style="background:none;border:0;color:#e8ecf3;cursor:pointer;font-size:14px">🔍</button>' +
-          '<span style="display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;background:' + esc(a.color || "#334") + '">' + (a.emoji || "🙂") + "</span>" +
+          '<span style="display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;background:' + esc(a.color || "#334") + '">' + esc(a.emoji || "🙂") + "</span>" +
           "<span>" + esc(user.name || user.handle || "Player") + "</span>" +
           '<button data-out style="background:#fff;color:#000;border:0;border-radius:999px;padding:4px 10px;cursor:pointer;font-weight:600">Sign out</button>';
         pill.querySelector("[data-out]").addEventListener("click", function () { wid.logout(); });
@@ -444,20 +461,24 @@
     if (wid) {
       wid.onAuth(function (user) {
         render(user);
-        if (user) { syncFavsToAccount(getFavs()); pollActivity(); }
+        closePalette();
+        if (user) { pullFavsFromAccount(); pollActivity(); }
       });
       render(wid.user);
       global.setInterval(pollActivity, 90000);
     } else {
       render(null);
     }
-    pill.querySelector("[data-search]").addEventListener("click", openPalette);
+    pill.addEventListener("click", function (ev) {
+      if (ev.target.closest("[data-search]")) openPalette();
+    });
   }
 
   function boot() {
     if (!d.body) { global.setTimeout(boot, 100); return; }
     loadRegistry().then(function () {
       // pull account favorites (signed-in) before first palette render
+      if (palette && palette.style.display === "flex") renderRows(paletteInput.value);
       pullFavsFromAccount();
       // deep link ?app=slug
       var params = new global.URLSearchParams(global.location.search);

@@ -126,3 +126,5 @@ integration/QA/VPS-deploy partition.
 
 ## Arena follow-up 2026-12-17
 Completed Ember core handoff note: Arena working locally on /mp room lifecycle only in server/yaeger-api/realtime.mjs with tests/mp. No client or deployment changes.
+
+Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.
