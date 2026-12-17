@@ -3,53 +3,55 @@
 | Field | Value |
 |---|---|
 | Date / branch | 2026-12-16, `wonder/qa-mobile` (Muse QA worker) |
-| Scope | Report-only for `apps/*/` and `server/` — **no app or server files edited**. Only hub `<head>` meta in root `index.html` fixed (see §Hub). |
-| Apps audited | Hub + `curaitor`, `drive`, `dweebs-orig`, `gamewithfam`, `loop`, `puckoff`, `stickshot-orig`, `winkit`, `world` |
-| Method | Static source audit of each served `index.html` + top-level CSS/JS (depth ≤3, `node_modules` excluded): viewport/theme/manifest meta, `<img>`/`alt`, `<input>`/`<label>` association, icon-only buttons, `touch-action`/pointer handlers, fixed widths/breakpoints/`100vw`, CSS colour vars vs backgrounds (WCAG contrast computed, not eyeballed). |
-| Limitation | **No browser in this VM** (`chromium`/`google-chrome`/`firefox`: not found), so no rendered 360px screenshots or runtime DOM inspection. Verdicts below are code-based predictions; anything marked UNVERIFIED needs a real-device / DevTools pass. React/Next apps render `<img>`/labels from JS, so static `<img>` counts alone do not prove a fail. |
+| Scope | Report-only for `apps/*/` and `server/` — **no app or server files edited**. Only hub `<head>` meta in root `index.html` fixed (see §Hub; landed in `591b564`, verified unchanged by this pass). |
+| Apps audited | Hub + `curaitor`, `drive`, `dweebs-orig`, `gamewithfam` (+6 sub-games rendered), `loop`, `puckoff`, `stickshot-orig`, `winkit`, `world` |
+| Method | **Rendered audit** in headless Chromium 153 (CDP, `/home/hatch/.cache/ms-playwright/chromium-1243`) at 390×844, deviceScaleFactor 2, mobile + touch emulation (`maxTouchPoints=5`), 8s settle per page, served by `python3 -m http.server` on 127.0.0.1. Per page: `scrollWidth−clientWidth`, elements past the right edge, visible interactive-element sizes, accessible names / input labelling, and WCAG contrast computed from computed styles (alpha-composited solid backgrounds; gradient/image backgrounds skipped and counted). Manifest/meta facts are from the served `index.html` heads (same in DOM). This supersedes the static-only first pass in `591b564`, which had no browser; `STATIC` below marks source-only findings the render could not reach (in-game menus behind play). |
+| Limitations | Single portrait viewport (390px); landscape-only flows (dweebs manifest is landscape) not exercised. Canvas-drawn text/controls are not contrast/label-checked. Leaf-text sampling capped at 600/page. Sandbox egress is proxied/blocked for some externals: puckoff's HDR fetch and loop's video API failed here (noted per app — retest on a real network before calling them dead). |
 
-Standards used: WCAG 2.2 AA — 1.4.3 contrast ≥4.5:1 normal text (≥3:1 large), 2.5.8 target size ≥24px (AA
-minimum; 44px Apple HIG / WCAG 2.5.5 AAA used as the "good" bar), zoom must not be disabled
-(1.4.4/1.4.10 intent), PWA installability (manifest + 192px/512px PNG icons).
+Standards used: WCAG 2.2 AA — 1.4.3 contrast ≥4.5:1 normal text (≥3:1 large), 2.5.8 target
+≥24px (AA minimum; 44px platform guideline as the "good" bar), zoom must not be disabled,
+PWA installability (manifest + 192/512px PNG icons).
 
-## Summary
+## Summary (rendered @390px unless marked STATIC)
 
-| App | Viewport (zoom) | Touch | Overflow @360px | Alt / labels | Contrast (checked pairs) | Manifest |
+| App | Viewport (zoom) | Touch targets | Overflow @390 | Alt / labels | Contrast fails (checked / skipped) | Manifest |
 |---|---|---|---|---|---|---|
-| **Hub** (`index.html`) | PASS — zoom allowed | RISK — 32px icon buttons (`h-8 w-8` ×6) | UNVERIFIED — wheel layout, no render | PASS-ish — iframe `title`, `Open <name>` aria-labels | PASS — body 18.3:1 | **FAIL→fixed meta¹** — no link/theme/description |
-| curaitor | PASS — zoom allowed | UNVERIFIED — React feed, pointer handlers present | LOW — Tailwind 640/768 breakpoints | UNVERIFIED — 0 static `<img>`/inputs (JS-rendered) | UNVERIFIED — opacity-muted text risk | **FAIL — none** |
-| drive | **FAIL — zoom blocked** | PASS — 64px touch pad on `pointer:coarse` | LOW — `overflow:hidden`, `92vw` panels | RISK — seed input + glyph buttons unlabelled | PASS — 16.9:1 body | **FAIL — none** |
-| dweebs-orig | PASS — zoom allowed | OK — pointer-driven canvas | LOW — `min(560px,94vw)` panels | **FAIL — colour swatches have no name** | PASS — ink/sky 11.1:1 | PARTIAL — SVG-only icon, absolute `/favicon.svg` |
-| gamewithfam | **FAIL — zoom blocked** (main) | OK — `touch-action:manipulation` | RISK — `100vw`, small text | RISK — sliders/send btn unlabelled | PASS — muted 7.0:1, text 17.7:1 | **FAIL — none on main app** (nested copy only) |
-| loop | PASS — zoom allowed, `viewport-fit=cover` | UNVERIFIED — no canvas handlers found | LOW — `auto-fill minmax()` grid, chip rail scrolls by design | PASS (static) — labelled inputs, named buttons | **RISK — `--ink3` 3.9:1 (large-text only)** | **FAIL — none** |
-| puckoff | PASS — zoom allowed | UNVERIFIED — pointer+touch in bundle, scheme unclear | LOW — no ≥360px fixed widths | UNVERIFIED — all UI in JS bundle/WebGL | **RISK — muted text 3.8:1 (large only)** | PARTIAL — boilerplate name/short_name |
-| stickshot-orig | **FAIL — zoom blocked** | OK — `touch-action:none` canvas aiming | LOW — capped layout, 720px breakpoint | OK (static) — text buttons; canvas unnamed | UNVERIFIED — no colour vars in static CSS | **FAIL — none** |
-| winkit | PASS — zoom allowed | PASS-ish — explicit 44px targets, safe-area + `dvh` | LOW — dedicated ≤1024px mobile shell | PASS (static) — 53 aria-labels, named buttons | PASS — text 17.9:1; <12px font risk | **FAIL — none** |
-| world | PASS — zoom allowed | OK — `touch-action:none`, resize handler | LOW — fullscreen canvas by design | PARTIAL — runtime `world-enhance.js` adds 5 aria-labels | PASS (theme) — white/black; 10–11px text ×2 | PARTIAL — SVG-only icon |
+| **Hub** | PASS — zoom allowed | RISK — 18× 32×32px Play/Open buttons (≥24, <44) | PASS — 0px doc overflow; 1 decorative SVG past edge, clipped | PASS — 30 aria-labels, 0 unnamed buttons/links | 0/10 (0 skipped) | **None** — meta fixed¹ |
+| curaitor | PASS — zoom allowed | **BLOCKED — entry renders 404** (see below); its link is 17px high | n/a (404 screen) | n/a (404 screen) | 1/3 on the 404 screen | **None** |
+| drive | **FAIL — zoom blocked** | RISK — input 39px, START 40px, NEW WORLD 42px; touch pads large but overlap status text | PASS — 0px (`overflow:hidden`) | RISK — seed input unlabelled, 0 aria-labels | 0/11 (14 skipped over 3D) | **None** |
+| dweebs-orig | PASS — zoom allowed | PASS (hub) — 9 buttons, min 45px | PASS — 0px | PASS (hub rendered); STATIC fail — in-game colour swatches unnamed | 4/29 — 10–11px card eyebrows 2.4–3.1:1 | PARTIAL — SVG-only, absolute `/favicon.svg` STATIC |
+| gamewithfam | **FAIL — zoom blocked** (main) | RISK — PLAY NOW 32px ×6+, min 32px | PASS — 0px doc; 1 decorative blob offscreen-right | RISK — 0 aria-labels/labels on landing (buttons text-named) | 4/79 (86 skipped gradients); 37 texts <12px | **None** on main |
+| loop | PASS — zoom allowed, `viewport-fit=cover` | RISK — nav/chips 30–33px | PASS — 0px; chip row is an intentional scroll rail (STATIC CSS) | PASS — input labelled, 0 unnamed | 3/20 — buttons 3.59:1, footer 3.94:1 | **None** |
+| puckoff | PASS — zoom allowed | **BLOCKED in sandbox — crash screen** (external HDR fetch failed); crash buttons ≥82px | PASS — 0px | n/a in crash state; game UNVERIFIED | 1/5 on crash screen (error text 2.29:1) | PARTIAL — boilerplate identity, PNG sizes OK STATIC |
+| stickshot-orig | **FAIL — zoom blocked** | PASS — 7 buttons, min 48px | PASS — 0px | PARTIAL — buttons text-named, 0 aria; canvas unnamed STATIC | 1/20 — 10.4px kicker 3.19:1 | **None** |
+| winkit | PASS — zoom allowed | **FAIL vs 44px — 18 targets <44 both dims; min height 14px, Retry 20px** | PASS — 0px | RISK — 27 aria-labels, 0 unnamed buttons, but 2 `<select>` unlabelled | 1/4 (9 skipped); sparse solid-bg sample | **None** |
+| world | PASS — zoom allowed | RISK — seed-copy button 15px high; NEW WORLD/SETTINGS/SOUND 30px | PASS — 0px | PASS-ish — 8 aria-labels, 0 unnamed | 1/13 — seed button 3.64:1 @10px | PARTIAL — SVG-only STATIC |
 
-¹ Hub fix applied in this commit: `theme-color`, `description`, `color-scheme` meta only. Manifest/icon
-`<link>`s deliberately **not** added — a root `manifest.webmanifest` is a new file + coordinator-owned
-hub/bridge partition work, reported in §Hub instead of silently created under a "meta only" brief.
+¹ Hub meta (`theme-color`, `description`, `color-scheme`) landed in `591b564`. No hub manifest
+was created — that is a new file + coordinator-owned hub work, reported in §Hub.
 
-## Hub (`index.html`, assets `index-CNEGEeu0.css` / `index-oN6gLQ6r.js`)
+**Blockers found only by rendering** (static pass missed all three): curaitor entry = 404 page;
+void-warden fixed 960px stage (below); puckoff entry = crash screen when its HDR CDN is
+unreachable. Sub-game detail is in §gamewithfam.
 
-- **Viewport:** `width=device-width, initial-scale=1.0` — present, zoom allowed. PASS. No
-  `viewport-fit=cover`/safe-area handling found in hub CSS (wheel UI is centred; notch overlap risk low but unverified).
-- **Touch:** Interactive icon buttons are `h-8 w-8` = **32×32px** (×6 in bundle: Reload, Close,
-  Play, Open…), status dot `h-7 w-7` (non-interactive `<span>`, fine). 32px clears WCAG 2.5.8 AA
-  (24px) but misses the 44px platform guideline — mis-tap risk on the primary Play/Open actions. RISK.
-- **Overflow:** Body has `overflow-x:hidden`; wheel selector is `overflow-visible`. Whether the
-  circular wheel + side rail reflow cleanly at 360px **cannot be confirmed without a render** — UNVERIFIED.
-- **Alt/labels:** Good bones: pod `<iframe title=<name>>`, external links `aria-label="Open <name>"`,
-  wheel slices `role=button tabindex=0` with descriptive aria-labels, status `aria-label="Online|Connecting"`.
-  No static `<img>` tags. PASS (static).
-- **Contrast:** Body text `#f1f5f9` on `#06080d` = **18.3:1 PASS**. Caution: any slate-500 (`#64748b`)
-  secondary text on `#06080d` computes **4.2:1 — large-text only**; slate-400 is 7.8:1 PASS. Audit
-  muted/opacity text in the bundle before shipping small print.
-- **Manifest/meta (before fix):** No `theme-color`, no `description`, no manifest link, and the repo-root
-  `favicon.svg`/`favicon.ico`/`apple-touch-icon.png` are **not linked** from hub `<head>`. FAIL → meta fixed (below).
+## Hub (`index.html`)
 
-### Hub fix applied (this commit, meta only)
+- **Viewport:** `width=device-width, initial-scale=1.0`, zoom allowed; after fix also
+  `theme-color #06080d` (= body `bg-[#06080d]`), `description`, `color-scheme: dark`. No
+  `viewport-fit=cover`/safe-area use found — wheel UI is centred, risk low.
+- **Touch:** 37 visible interactives; the 18 Play/Open icon buttons are **32×32px** (`h-8 w-8`).
+  Passes WCAG 2.5.8 (24px), misses the 44px guideline on the primary actions. RISK.
+- **Overflow:** 0px document overflow at 390px (screenshot-checked: wheel + list reflow cleanly).
+  One decorative spinning SVG circle extends past the right edge, clipped by `body{overflow-x:hidden}`.
+- **Alt/labels:** PASS rendered — 30 `aria-label`s, every button/link has an accessible name
+  (`Play DRIVE`, `Open DRIVE`, …), no inputs/images.
+- **Contrast:** 0 fails in 10 solid-bg leaf texts checked. Wheel-slice labels sit on gradients
+  (skipped by the checker) — eyeball-only risk remaining.
+- **Manifest/meta:** meta fixed (above). Still missing, for the hub owner: no `<link>` to the
+  existing root `favicon.svg`/`apple-touch-icon.png`, and no root `manifest.webmanifest` if the
+  hub should be installable.
+
+### Hub fix applied (meta only, in `591b564`, verified present)
 
 ```html
 <meta name="theme-color" content="#06080d" />
@@ -57,194 +59,188 @@ hub/bridge partition work, reported in §Hub instead of silently created under a
 <meta name="color-scheme" content="dark" />
 ```
 
-Still recommended for the hub owner (not done here — beyond "meta only"): link the existing
-`favicon.svg`/`apple-touch-icon.png`, add a root `manifest.webmanifest` if the hub should be
-installable, and bump `h-8 w-8` actions to 44px on coarse pointers.
+## curaitor (`apps/curaitor/`, "Pulse") — BLOCKER
 
-## curaitor (`apps/curaitor/`, "Pulse — Your Personal Feed Curator")
+- **Rendered entry is the app's 404 screen**: at `/apps/curaitor/` the React router (default
+  basename `/`, catch-all route) renders "404 / Oops! Page not found / Return to Home" and its
+  home link is `href="/"` — i.e. it exits the app to the site root. Whatever the hub links to
+  (`./apps/curaitor/`), a phone user lands on a dead end. Fix is the app owner's
+  (Grok loop/world/curaitor partition): set the router basename / relative routes for subpath
+  serving, and make the 404 home link relative.
+- Metrics below are of that 404 screen only; the real feed is **UNVERIFIED** until routing works.
+- **Viewport:** `width=device-width, initial-scale=1.0`, zoom allowed, description present, no `theme-color`.
+- **Touch:** the sole link is 113×**17px**. **Contrast:** 1 fail — "Oops!" muted
+  `rgb(117,124,138)` on dark = **3.76:1** at 20px. **Manifest:** none.
 
-- **Viewport:** `width=device-width, initial-scale=1.0`, zoom allowed, `lang="en"`, description present.
-  No `theme-color`. PASS/RISK.
-- **Touch:** Pointer handlers in bundle (62 pointer + 13 touch substrings in served JS/CSS scan);
-  `touch-action:none` is only the Tailwind `.touch-none` utility definition — actual applied usage
-  unverified. Feed scrolling is native. UNVERIFIED.
-- **Overflow:** Tailwind breakpoints 640/768, `overflow-x` guard present, no fixed ≥360px widths. LOW risk.
-- **Alt/labels:** 0 static `<img>`/`<input>`/`<button>` — fully React-rendered (`index-jgoX-sza.js`).
-  Avatar/thumbnail `alt` and form labels **must be checked in the live DOM**; static scan can neither
-  pass nor fail it. UNVERIFIED. (Bundle contains only 4 `aria-label` occurrences — thin cover if coverage relies on them.)
-- **Contrast:** Theme colours are CSS-variable driven; no hex fg/bg pair extractable statically.
-  `opacity:.5` appears 6× in CSS — if applied to text, effective contrast halves toward the background
-  and commonly drops below 4.5:1. UNVERIFIED + risk.
-- **Manifest:** No `<link rel=manifest>`, no manifest file. FAIL (installability only; no functional impact).
+## drive (`apps/drive/`, Vite/Three racer)
 
-## drive (`apps/drive/`, Vite/Three racer; served `index.html` + `assets/index.src-*.js`)
-
-- **Viewport:** `width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no` —
-  **zoom blocked: FAIL** (WCAG zoom intent; low-vision users cannot enlarge menus/text). No `theme-color`,
-  no `viewport-fit=cover`.
-- **Touch:** Best game touch story in the set: `#touch` pad with **64×64px** round buttons, shown only
-  `@media (pointer:coarse)`, `pointerdown` + `preventDefault` in `src/main.ts`. PASS.
-- **Overflow:** `html,body{overflow:hidden;height:100%}`; panels use `max-width:min(760px,92vw)`. LOW risk.
-  (Fixed `width:220px` seed field sits inside the capped panel.)
-- **Alt/labels:** Canvas ×2 with no `role`/`aria-label` (game canvas — needs at least an accessible name).
-  Seed `<input id="seed">` has no `<label for>`/`aria-label` (value-only field). Touch buttons ◀ ▶ ▲ ▼ are
-  glyph-only with no accessible name. RISK/FAIL (small surface).
-- **Contrast:** Body `#e8ecf1` on `#06080d` = **16.9:1 PASS**.
-- **Manifest:** None. FAIL (installability only).
+- **Viewport:** `maximum-scale=1.0, user-scalable=no` — **zoom blocked: FAIL**. No `theme-color`, no description.
+- **Touch:** screenshot shows the coarse-pointer pads (◀ ▶ ▼ ▲ large circles) — good — but the
+  left pad cluster overlaps the "READY — FOOTHILLS" status text, and the DOM controls measure
+  below 44px: seed input 39px, START DRIVING 40px, NEW WORLD 42px. RISK.
+- **Overflow:** 0px (`overflow:hidden`); menu reflows at 390px (screenshot).
+- **Alt/labels:** seed `<input>` has no label/aria/title (only control, FAIL); pads are glyph-only
+  (STATIC: no accessible name); both canvases unnamed.
+- **Contrast:** 0/11 checked (14 texts over the 3D scene skipped). **Manifest:** none.
 
 ## dweebs-orig (`apps/dweebs-orig/`, "DWEEBS — Knockout Brawl")
 
-- **Viewport:** `width=device-width, initial-scale=1.0`, zoom allowed + `theme-color #1f2342`. PASS.
-- **Touch:** Canvas brawler driven by pointer events (17 pointer substrings, 0 touchstart — unified
-  Pointer Events, good). No on-screen joystick found statically — confirm move/attack affordances are
-  thumb-reachable in a device pass. OK/UNVERIFIED.
-- **Overflow:** No ≥360px fixed widths; panels `min-width:min(560px,94vw)`, `min-width:200px`. LOW risk.
-- **Alt/labels:** Name/code inputs (`#app-name`, `#app-code`) have no statically associated
-  `<label for>`/`aria-label` (3 `<label>` tags exist without `for` — if they wrap visually, screen-reader
-  association still needs checking). **Colour-swatch buttons are empty with no accessible name**
-  (`<button data-v="yellow" style="--s:#ffd23f">` × pink/blue/…): concrete FAIL, needs
-  `aria-label="Yellow"` etc. Canvas unnamed.
-- **Contrast:** `--ink #1b1030` on body sky `#8fd3ff` = **11.1:1 PASS**. 11px font declarations ×3 — small-text risk only.
-- **Manifest:** Present, valid JSON, `display:standalone`, landscape, theme colours set. Weaknesses:
-  single icon `{"src":"/favicon.svg","sizes":"any"}` — absolute-path + SVG-only, so Chrome's
-  192/512px PNG installability bar is not met and it breaks under non-root serving. PARTIAL.
+- **Viewport:** zoom allowed, `theme-color #1f2342`, description present. PASS.
+- **Touch:** rendered hub is the best in the set: 9 visible buttons, min height **45px**.
+  In-game move/attack affordances are canvas/pointer-driven (STATIC) — device playtest still advised.
+- **Overflow:** 0px at 390px portrait (hub). Manifest declares `orientation: landscape` —
+  landscape gameplay unverified.
+- **Alt/labels:** hub rendered PASS (12 aria-labels, 6 `<label>`s, 0 unnamed). STATIC fail remains
+  in the in-game menus: empty colour-swatch buttons (`<button data-v="yellow" style="--s:#ffd23f">` …)
+  have no accessible name, and `#app-name`/`#app-code` lack associated labels.
+- **Contrast:** 4/29 fails, all on hub cards — 11px cream eyebrows on saturated card colours
+  (**2.39–3.08:1**) and ENTER LAB white @18px = 3.2:1. 5 leaf texts <12px.
+- **Manifest:** present/linked, `display:standalone`, but single SVG icon with absolute
+  `src:"/favicon.svg"` (STATIC; the nested copy under `gamewithfam/games/dweebs/` correctly uses
+  `./favicon.svg`) — no 192/512px PNGs for Chrome installability.
 
-## gamewithfam (`apps/gamewithfam/`, "FamGame" + 9 sub-games)
+## gamewithfam (`apps/gamewithfam/`, "FamGame" + sub-games)
 
-- **Viewport:** Main page locks zoom (`maximum-scale=1.0, user-scalable=no`) but has
-  `viewport-fit=cover`, `theme-color #0a0518`, `apple-mobile-web-app-capable`, black-translucent status
-  bar. Zoom lock = FAIL a11y; fit-cover = PASS notch handling. **Sub-pages are inconsistent** — e.g.
-  `games/bro-vs-bro.html`, `void-warden.html`, `star-rider/`, `dweebs/` allow zoom and lack
-  `viewport-fit=cover`; `autonomous-souls`, `stickshot/` lock zoom. Normalise across sub-games.
-- **Touch:** `touch-action:manipulation` (kills double-tap-zoom delay), pointer+touch handlers,
-  one explicit `min-width:44px`. OK.
-- **Overflow:** `100vw` ×12 (classic scrollbar-overflow source when any vertical scrollbar paints;
-  mitigated if body is `overflow:hidden` — verify per sub-game). `w-[360px]/w-[450px]/w-[500px]` are
-  Tailwind utility *definitions* — only a problem where actually applied at small widths; star-rider
-  panel is `min-width:280px;max-width:360px` (safe). 10–11px font declarations ×13 = mobile readability risk.
-- **Alt/labels:** 13/17 inputs lack label/`aria-label` statically (volume/shake sliders, console input);
-  SVG-only send button (`#send-btn`) has no accessible name. Same empty colour-swatch pattern as dweebs.
-  RISK/FAIL for those controls. 7 canvases unnamed.
-- **Contrast:** `--text #eef0ff` on `--bg #07070d` **17.7:1 PASS**; muted `--muted #9097b8` **7.0:1 PASS**.
-- **Manifest:** Main app has **no manifest link/file** (only a nested `games/dweebs/manifest.webmanifest`
-  copy for that sub-game). FAIL for the FamGame entry point.
+Main page rendered:
+
+- **Viewport:** zoom blocked (`maximum-scale=1.0, user-scalable=no`) **FAIL**, but
+  `viewport-fit=cover` + `theme-color #0a0518` present. Sub-games are inconsistent (below).
+- **Touch:** 20 interactives, min 32px — PLAY NOW buttons 32px high, PUBLIC/PRIVATE EVENT 39px,
+  HOST SIGN IN 41px. ≥24px AA pass, <44 guideline risk.
+- **Overflow:** 0px document overflow; one decorative fixed blob sits offscreen-right (clipped).
+- **Alt/labels:** landing buttons are text-named (0 unnamed) but the page has **0 aria-labels and
+  0 `<label>`s** — fine until a form/icon button appears; STATIC scan found unlabelled
+  sliders/inputs and an SVG-only send button in sub-flows.
+- **Contrast:** 4/79 fails (86 gradient texts skipped): PUBLIC EVENT **2.43:1** @10px, and
+  white@40% texts (HOST SIGN IN, tagline) **3.8:1**. **37 leaf texts <12px** — the densest small
+  text in the set.
+- **Manifest:** none on the main app (only the nested dweebs copy has one).
+
+Sub-games rendered @390px (each also lacks `theme-color`/description/manifest unless noted):
+
+| Sub-game | Viewport | Touch / labels | Overflow | Contrast |
+|---|---|---|---|---|
+| `arcane-matrix.html` | PASS zoom | 1 button 94px; canvas unnamed, 0 aria | 0px | 0/17 |
+| `autonomous-souls.html` | **FAIL zoom blocked** | 3 inputs 28px, placeholder-only labels (YOUR NAME / ROOM CODE / orders); 1 icon button 20×36px with **no accessible name** | 0px | 0/4 |
+| `bro-vs-bro.html` | PASS zoom | CALLSIGN input placeholder-only, unlabelled; button 60px | 0px | 0/2 |
+| `stairway-shootout.html` | **FAIL `user-scalable=no`** | 1 button 62px; status badge clipped off the right edge (right≈477 > 390, hidden by `overflow:hidden`) | clipped content | 4/21 — tagline 2.46:1 @11px on light card; 12 texts <12px |
+| `star-rider/` | PASS zoom | seed-mode buttons **24px** high (= AA floor), SIGN IN 28px; 7 `<label>`s, 0 unlabelled inputs | 0px | 0/26 |
+| `void-warden.html` | PASS zoom | range inputs **16px** high, unlabelled ×2; buttons 36px | **BLOCKER — fixed 960×600 `#gameContainer`, no media query/scale: canvas right edge = 962px @390, PAUSE/RECORDS HUD offscreen** | 1/21 (UNLOCKING DATABASE 4.19:1 @12.8px, marginal) |
 
 ## loop (`apps/loop/`, "Loop — Infinite Video Discovery")
 
-- **Viewport:** `width=device-width, initial-scale=1, viewport-fit=cover`, zoom allowed, `100dvh` used. PASS (modern).
-  No `theme-color`.
-- **Touch:** No canvas/custom gesture code — native scroll/tap app (thumbnail grid). UNVERIFIED beyond that; nothing blocking.
-- **Overflow:** Grid `repeat(auto-fill,minmax(245px,1fr))` (158px variant) reflows at any width;
-  chip rail `overflow-x:auto` is intentional horizontal scroll. LOW risk. PASS/RISK.
-- **Alt/labels:** Static best-in-set with winkit: both inputs labelled/aria'd, all 20 buttons named,
-  10 `aria-label` occurrences. Thumbnails are created via `new Image()` in JS — runtime `alt` (ideally
-  video title) unverifiable statically. PASS (static) / alt UNVERIFIED.
-- **Contrast:** `--ink #f4f4f8` and `--ink2 #a7a7b8` on `--bg #0b0b0f`: **8.3:1 PASS** for ink2.
-  Tertiary `--ink3 #6e6e82` = **3.9:1 — fails normal text**, passes large only. If ink3 is used for
-  timestamps/meta at small sizes: FAIL; reserve for large/decorative text or lighten it.
-- **Manifest:** None. FAIL (installability only).
+- **Viewport:** `width=device-width, initial-scale=1, viewport-fit=cover`, zoom allowed. PASS. No `theme-color`.
+- **Touch:** 18 interactives, min 30px (nav tabs + category chips 30–33px high). ≥24 pass, <44 risk.
+- **Overflow:** 0px document overflow. The 6 "offscreen" chips belong to `.chips{overflow-x:auto}`
+  (STATIC CSS) — an intentional, scrollable rail, not page overflow. In this sandbox the video API
+  was unreachable, so the rendered state was the error screen ("Couldn't load videos…" + Retry) —
+  which itself is labelled and usable; retest feed layout on a real network.
+- **Alt/labels:** PASS rendered — search input labelled, 0 unnamed buttons, 5 aria-labels.
+  JS-created thumbnail `alt` unverified (feed didn't load here).
+- **Contrast:** 3/20 fails — Search/Retry white text **3.59:1** @14px, footer `--ink3` **3.94:1**
+  @12.5px (matches STATIC pair). **Manifest:** none.
 
-## puckoff (`apps/puckoff/`, "puckOFF — Ultimate Arena Combat", CRA bundle)
+## puckoff (`apps/puckoff/`, CRA bundle) — entry BLOCKED in sandbox
 
-- **Viewport:** `width=device-width,initial-scale=1`, zoom allowed; `theme-color` dark-scheme only
-  (`media=(prefers-color-scheme: dark)` — light-scheme browser chrome gets none). PASS/RISK.
-- **Touch:** Bundle has both `touchstart` (×4) and `pointerdown` (×5); no joystick implementation found
-  by name. Control scheme (drag-orbit? virtual buttons?) UNVERIFIED — needs device playtest; arena
-  fighters live or die on thumb controls.
-- **Overflow:** No ≥360px fixed widths; `min-width:120px/80px` chips; one `100vw` ×3. LOW risk.
-- **Alt/labels:** All UI is in `static/js/main.34875941.js`/WebGL: 0 static inputs/buttons/images.
-  Accessible names for HUD buttons cannot be confirmed statically. UNVERIFIED. (201 PNGs are in-world
-  sprites/textures — `alt` N/A inside canvas.)
-- **Contrast:** `--primary-pink #ff006e` on `--bg-dark #0a0a0f` = **5.2:1 PASS** (even as text).
-  Muted text `--text-muted:#fff6` (white @40% alpha) blends to ≈#6c6c6f = **3.8:1 — large-text only:
-  FAIL for small muted labels/prices**. Raise alpha or size.
-- **Manifest:** Valid JSON, icons exist (ico + logo192/512 PNG — installability sizes met), but identity
-  is untouched boilerplate: `"name":"Create React App Sample"`, `"short_name":"React App"`,
-  `theme_color/background_color #000/#fff` mismatched with the dark app. PARTIAL (cosmetic, 2-min fix for owner).
+- **Rendered entry is the crash boundary**: "⚠️ GAME CRASHED … Could not load
+  `dikhololo_night_1k.hdr`: Failed to fetch". The bundle loads HDRI presets from
+  `https://raw.githack.com/pmndrs/drei-assets/…/hdri/` (STATIC, bundle string) — a third-party
+  CDN; sandboxed/blocked egress (and any offline phone) gets a dead game instead of a fallback
+  sky. Gameplay/touch on mobile is therefore **UNVERIFIED** here; retest on a real network.
+  Owner should vendor one HDR locally or fall back to a gradient sky on load error.
+- Crash screen itself: Reload/Clear-data buttons ≥82px PASS; its error-location text is
+  **2.29:1** @12px (1/5 checked). **Viewport:** zoom allowed, `width=device-width,initial-scale=1`;
+  STATIC: `theme-color` meta is dark-scheme-only.
+- **Manifest (STATIC):** icons include 192/512 PNGs (installability sizes met) but identity is
+  untouched boilerplate — `"name":"Create React App Sample"`, `"short_name":"React App"`,
+  `theme_color #000000` / `background_color #ffffff` against the dark app. 2-minute owner fix.
 
 ## stickshot-orig (`apps/stickshot-orig/`, "StickShot")
 
-- **Viewport:** `width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no` —
-  **zoom blocked: FAIL**. No `theme-color`, no `viewport-fit=cover`.
-- **Touch:** `touch-action:none` on the play surface (correct for drag-aim slingshot — page won't
-  scroll mid-shot), pointer-driven. PASS for gameplay; ensure menus remain tappable (they are DOM buttons).
-- **Overflow:** `body{overflow:hidden}`, single 720px breakpoint. LOW risk at phone widths (landscape
-  prompting behaviour unverified — slingshot games usually want landscape).
-- **Alt/labels:** All 9 static buttons have text. Canvas game surface has no `aria-label`/`role` —
-  screen-reader users get nothing describing the game. RISK (genre-typical, still a gap).
-- **Contrast:** No CSS colour vars / fg-bg pair extractable statically (dark body `#0d0f18`, JS-rendered
-  foregrounds). UNVERIFIED — check HUD text in device pass.
-- **Manifest:** None. FAIL (installability only).
+- **Viewport:** `maximum-scale=1.0, user-scalable=no` — **zoom blocked: FAIL**. No theme/description.
+- **Touch:** PASS rendered — 7 menu buttons, min **48px**; `#touch-bar` exists in the DOM and the
+  canvas surface is `touch-action:none` (STATIC) so drag-aim won't scroll the page.
+- **Overflow:** 0px. **Alt/labels:** buttons text-named, 0 unnamed; 0 aria-labels; canvas has no
+  accessible name (STATIC).
+- **Contrast:** 1/20 — the 10.4px "64 OPERATIONS · FRACTURE PROTOCOL" kicker in `#666` = **3.19:1**.
+- **Manifest:** none.
 
-## winkit (`apps/winkit/`, Next.js Pages export, "winkit")
+## winkit (`apps/winkit/`, Next.js Pages export)
 
-- **Viewport:** `width=device-width, initial-scale=1`, zoom allowed, `theme-color #08090b`,
-  `mobile-web-app-capable`, black-translucent status bar. PASS. (404 page carries the same viewport.)
-- **Touch:** Most mature mobile shell in the set: `env(safe-area-inset-*)`, `dvh` units, explicit
-  `min-height:44px` (×2) / `min-width:44px` targets, ≤1024px media query switches to a scrolling
-  mobile layout (1100px JS/Tailwind mismatch already documented in-source). PASS-ish.
-- **Overflow:** Desktop grid collapses under max-width:1024px with `body{overflow:auto}`. LOW risk.
-- **Alt/labels:** Strongest static showing: 53 `aria-label` occurrences, 0 text-less buttons among 69
-  static buttons, labels `for=` wired for most inputs. Remaining static flags are benign: hidden
-  file inputs (triggered via labelled buttons, presumably) and `#rawToggle` checkbox relying on
-  adjacent text — verify its `<label>` association in DOM. PASS (static).
-- **Contrast:** `--text #f1f3f6` on `--bg #08090b` = **17.9:1 PASS**. Risk is density, not ratio:
-  <12px font declarations ×21 — fine on desktop, strained on a 360px phone even in the mobile shell.
-- **Manifest:** None (no link, no file in the export). FAIL (installability only).
-  Note per repo rules: daemon source of truth is `server/winkit/` — any manifest fix belongs with the
-  winkit owner/export rebuild, not a hand-edit of the Pages export.
+- **Viewport:** zoom allowed, `theme-color #08090b`, description present. PASS.
+- **Touch:** weakest rendered targets in the set despite the polished mobile shell (safe-area +
+  `dvh` STATIC): 55 interactives, **18 smaller than 44px in both dims**, min height **14px**
+  ("Auto · budget"), Retry 20px, Simple/Full segmented + FILES/MD/JSON + icon buttons 24–25px,
+  model selector 28px. Several are below even the 24px WCAG 2.5.8 floor. Bump toolbar/segmented
+  controls to ≥44px tall on coarse pointers (they already have a ≤1024px mobile layout to hang it on).
+- **Overflow:** 0px at 390px; mobile shell otherwise renders cleanly, daemon-unconnected state included.
+- **Alt/labels:** strong naming (27 aria-labels rendered, 0 unnamed buttons) but **2 `<select>`s
+  have no label/aria-label/title**. **Contrast:** only 4 solid-bg leaf texts on the landing state
+  (9 skipped over images/gradients); 1 fail — inactive "Simple view" white@38% @11px = **3.49:1**.
+  Landing-state sample is thin; audit logged-in/settings states too.
+- **Manifest:** none in the export. Per repo rules any fix belongs to `server/winkit/` source +
+  export rebuild (winkit owner), not a hand-edit here.
 
-## world (`apps/world/`, "Infinite Worlds — A Procedural Universe to Explore")
+## world (`apps/world/`, "Infinite Worlds")
 
-- **Viewport:** `width=device-width, initial-scale=1.0`, zoom allowed, `theme-color #0a0b0e`. PASS.
-  No `viewport-fit=cover`/safe-area usage found.
-- **Touch:** `touch-action:none` + touch handlers + resize listener (fullscreen explore canvas). PASS for
-  the canvas interaction model; HUD button sizes unverifiable statically (0 static buttons).
-- **Overflow:** Fullscreen-canvas app, `100vh` (not `dvh`) ×3 — on mobile browsers with collapsing URL
-  bars this can letterbox/jump on scroll; `100dvh` would be steadier. LOW/RISK.
-- **Alt/labels:** 0 static inputs/buttons/images (single-file inline app). Mitigation exists and is real:
-  `world-enhance.js` injects 5 `aria-label`s + 1 `role` at runtime (muse/world a11y layer), and a
-  service worker ships (`sw.js`). Canvas/explore surface itself still has no statically verifiable
-  accessible name/description. PARTIAL.
-- **Contrast:** Tailwind black/white theme; no failing fg/bg pair found. 10–11px text ×2 (minor).
-  PASS/UNVERIFIED for canvas-rendered text.
-- **Manifest:** Present + linked, `display:standalone`, relative `start_url`/`scope`, description set.
-  Same installability caveat as dweebs: single SVG icon (`icon.svg`, `sizes:any`) — add 192/512 PNGs
-  for Chrome install criteria. PARTIAL.
+- **Viewport:** zoom allowed, `theme-color #0a0b0e`, description present. PASS.
+- **Touch:** 8 interactives; the mono "SEED …" copy button is **156×15px** (10px text), and
+  NEW WORLD / SETTINGS / SOUND OFF pills are 30px high. <44 guideline risk throughout the HUD.
+- **Overflow:** 0px (the 900×380 minimap canvas stays inside the layout). `touch-action:none` on
+  the explore surface (STATIC) is correct for drag-look.
+- **Alt/labels:** PASS-ish rendered — 8 aria-labels (`Copy world seed`, `Settings`, …), 0 unnamed
+  buttons, 0 inputs. Canvas explore surface still has no accessible name/description (STATIC).
+- **Contrast:** 1/13 — the seed button itself: white@45% @10px = **3.64:1**. 10 leaf texts <12px.
+- **Manifest:** present/linked (STATIC: relative `start_url`/`scope`, `display:standalone`) but a
+  single `sizes:"any"` SVG icon — add 192/512 PNGs. (`sw.js` ships; not re-tested here.)
 
 ## Cross-cutting recommendations (for partition owners — not fixed here)
 
 Priority order, cheapest first. Owners per `COORDINATION-VNEXT.md` partitions.
 
-1. **P1 — Unblock zoom** in `drive`, `stickshot-orig`, `gamewithfam`: drop `maximum-scale=1.0,
-   user-scalable=no` (keep `touch-action` tricks — they already prevent scroll/zoom-delay issues
-   without locking scale). Affects low-vision users on every menu/screen, not just gameplay.
-2. **P1 — Name the empty buttons**: colour swatches in `dweebs-orig`/`gamewithfam`
-   (`data-v=yellow|pink|blue…`) and drive's ◀▶▲▼ pad need `aria-label`s. Minutes of work, concrete WCAG 4.1.2 fail today.
-3. **P1 — Hub touch targets**: raise hub `h-8 w-8` (32px) Play/Open/Reload/Close to 44px on coarse
-   pointers (`media (pointer:coarse)` or `h-11`).
-4. **P2 — Muted-text contrast**: `loop --ink3` (3.9:1), `puckoff --text-muted` (3.8:1), and any
-   slate-500 small text in hub/curaitor — lighten one step or restrict to large text.
-5. **P2 — Manifests**: add missing manifests (`curaitor`, `drive`, `gamewithfam` main, `loop`,
-   `stickshot-orig`, `winkit` export); fix `puckoff` boilerplate name/theme; add 192/512 PNG icons to
-   `dweebs-orig` + `world` (SVG-only won't reliably install); switch dweebs icon src to relative `./favicon.svg`.
-6. **P2 — Canvas accessible names**: `drive`, `puckoff`, `stickshot-orig`, `dweebs-orig`,
-   `gamewithfam` sub-games, `world` surfaces expose no `aria-label`/`role` statically — add a
-   one-line label per canvas (e.g. `role="img" aria-label="StickShot game — drag to aim"`).
-7. **P3 — Small text on phones**: `gamewithfam` (×13 <12px) and `winkit` (×21) — audit smallest
-   sizes in the mobile layout; 11px metadata is common but hostile at 360px.
-8. **P3 — Device pass still required**: every UNVERIFIED above (curaitor/winkit runtime alt+labels,
-   puckoff touch scheme, hub wheel at 360px, stickshot landscape prompt). This audit had no browser;
-   a 30-minute DevTools pass at 360×740 + one real phone covers all of it.
+1. **P0 — curaitor routing**: router basename/relative links so `/apps/curaitor/` renders the app,
+   not its 404 (Grok loop/world/curaitor partition).
+2. **P0 — void-warden scale-to-fit**: `width:min(960px,100vw)` + canvas/container aspect scaling and
+   a coarse-pointer media query; today the game is clipped to the left ~40% on phones
+   (gamewithfam partition).
+3. **P0 — puckoff HDR dependency**: vendor the night HDRI locally or degrade to a gradient sky —
+   a CDN hiccup currently hard-crashes the whole app (puckoff partition).
+4. **P1 — Unblock zoom**: drop `maximum-scale`/`user-scalable=no` in drive, stickshot-orig,
+   gamewithfam main, autonomous-souls, stairway-shootout. `touch-action` already prevents the
+   scroll/zoom interference games care about.
+5. **P1 — Touch targets <44px**: hub Play/Open (32px), winkit toolbar (14–28px, worst),
+   loop tabs/chips (30–33px), world HUD (15–30px), gamewithfam PLAY NOW (32px), drive menu
+   controls (39–42px), star-rider seed modes (24px), void-warden buttons (36px). One coarse-pointer
+   rule (`@media (pointer:coarse){ … min-height:44px }`) per app fixes most.
+6. **P1 — Name the unlabelled controls**: placeholder-only inputs (autonomous-souls ×3,
+   bro-vs-bro CALLSIGN, drive seed), winkit `<select>`s ×2, void-warden range inputs ×2,
+   autonomous-souls icon button, drive ◀▶▲▼ glyphs, and the STATIC in-game colour swatches in
+   dweebs/gamewithfam. `aria-label` suffices where no visible label exists.
+7. **P2 — Contrast (rendered fails)**: dweebs card eyebrows (2.4–3.1:1), gamewithfam PUBLIC EVENT
+   (2.43:1) + white@40% small text (3.8:1), loop ink3/buttons (3.6–3.9:1), stickshot kicker
+   (3.19:1), world seed (3.64:1), curaitor 404 muted (3.76:1), stairway tagline (2.46:1).
+   Lighten one step or bump size/weight.
+8. **P2 — Manifests**: add for hub, curaitor, drive, gamewithfam main, loop, stickshot-orig,
+   winkit (source-side); fix puckoff boilerplate name/theme; add 192/512 PNGs to dweebs + world;
+   make dweebs-orig's icon src relative (`./favicon.svg`).
+9. **P3 — Small text**: gamewithfam landing (37 leaf texts <12px), world (10), winkit (density) —
+   raise the floor to ~12px on mobile layouts.
+10. **P3 — Canvas names + landscape pass**: one-line `role="img" aria-label` per game canvas
+    (drive, puckoff, stickshot, dweebs, gwf sub-games, world), and a real landscape-phone pass
+    for dweebs/stickshot/void-warden once they reflow.
 
 ## Verification (reproduce this audit)
 
 ```bash
-git -C /tmp/wonder-qa-mobile status            # wonder/qa-mobile, clean at start
-ls apps/                                       # 9 apps listed in scope
-# per app: grep viewport/theme-color/manifest in apps/<slug>/index.html;
-# parse apps/*/manifest.* JSON + icon existence;
-# static counts of <img>/<input>/<label>/<button>, touch-action, fixed widths, breakpoints;
-# WCAG relative-luminance ratios computed in python3 for extracted fg/bg pairs (values cited inline)
-python3 -c "import re;print(re.search(r'name=.viewport.[^>]*', open('index.html').read()).group(0))"
+git -C /tmp/wonder-qa-mobile status            # wonder/qa-mobile; apps/* and server/ untouched
+git -C /tmp/wonder-qa-mobile show --stat HEAD~1   # 591b564: QA-MOBILE.md v1 + hub meta only
+python3 -m http.server 8911 --bind 127.0.0.1 &   # serve repo root (in the worktree)
+# Chromium (playwright cache build) via CDP: Emulation 390x844/dsf2 + touch, navigate each entry,
+# wait 8s, Runtime.evaluate collector for: scrollWidth-clientWidth, offscreen-right elements,
+# interactive rects <44/<24, accessible names, aria-label/label counts,
+# alpha-composited contrast of leaf texts (gradient/image bgs skipped+counted).
+# Entries: /index.html, /apps/{curaitor,drive,dweebs-orig,gamewithfam,loop,puckoff,
+# stickshot-orig,winkit,world}/, /apps/gamewithfam/games/{arcane-matrix,autonomous-souls,
+# bro-vs-bro,stairway-shootout,void-warden}.html, /apps/gamewithfam/games/star-rider/
+curl -s http://127.0.0.1:8911/index.html | grep -o 'theme-color[^>]*'   # hub meta fix present
 ```
