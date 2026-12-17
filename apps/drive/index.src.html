@@ -480,6 +480,13 @@
     .hint{display:none}
     .tbtn{width:62px;height:62px}
   }
+  /* Very narrow phones: shrink the touch pads so the throttle stays on-screen. */
+  @media (max-width:380px){
+    #touch{padding:0 10px calc(10px + env(safe-area-inset-bottom))}
+    #touch .grp{gap:8px}
+    .tbtn{width:54px;height:54px;font-size:18px}
+    .tbtn.small{width:48px;height:48px;font-size:9px}
+  }
   @media (max-height:520px){
     .brand{margin-bottom:10px}
     .brand p{display:none}
@@ -584,15 +591,15 @@
 <div id="settings" class="screen hidden">
   <div class="card" style="width:min(460px,94vw)">
     <div class="card-head"><div><div class="kicker">DRIVE</div><h2>Settings</h2></div><button id="settingsClose" class="icon" aria-label="Close">✕</button></div>
-    <div class="setting"><span>Sound</span><button id="setSound" class="toggle on">ON</button></div>
+    <div class="setting"><span>Sound</span><button id="setSound" class="toggle on" aria-pressed="true">ON</button></div>
     <div class="setting"><span>Graphics quality</span>
-      <div class="seg" id="setQuality"><button data-q="auto" class="on">AUTO</button><button data-q="high">HIGH</button><button data-q="medium">MED</button><button data-q="low">LOW</button></div>
+      <div class="seg" id="setQuality"><button data-q="auto" class="on" aria-pressed="true">AUTO</button><button data-q="high" aria-pressed="false">HIGH</button><button data-q="medium" aria-pressed="false">MED</button><button data-q="low" aria-pressed="false">LOW</button></div>
     </div>
     <div class="setting"><span>Camera</span>
-      <div class="seg" id="setCamera"><button data-cam="1" class="on">CHASE</button><button data-cam="0">COCKPIT</button><button data-cam="2">HOOD</button><button data-cam="3">ORBIT</button></div>
+      <div class="seg" id="setCamera"><button data-cam="1" class="on" aria-pressed="true">CHASE</button><button data-cam="0" aria-pressed="false">COCKPIT</button><button data-cam="2" aria-pressed="false">HOOD</button><button data-cam="3" aria-pressed="false">ORBIT</button></div>
     </div>
-    <div class="setting"><span>Ghost of best run</span><button id="setGhost" class="toggle on">ON</button></div>
-    <div class="setting"><span>Touch controls</span><button id="setTouch" class="toggle">AUTO</button></div>
+    <div class="setting"><span>Ghost of best run</span><button id="setGhost" class="toggle on" aria-pressed="true">ON</button></div>
+    <div class="setting"><span>Touch controls</span><button id="setTouch" class="toggle" aria-pressed="true">AUTO</button></div>
     <p class="fine">Quality AUTO steps down if the frame rate drops. Touch controls AUTO shows on phones and tablets.</p>
   </div>
 </div>

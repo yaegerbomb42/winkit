@@ -24,13 +24,22 @@ ctx = new Proxy({}, {
 (globalThis as any).__mkCanvas = mkCanvas;
 
 function el(tag: string): any {
+  const classes = new Set<string>();
+  const attrs: Record<string, string> = {};
   const e: any = {
     tagName: tag.toUpperCase(), style: {}, width: 336, height: 336, value: '', textContent: '',
     children: [] as any[], dataset: {},
     appendChild(x: any) { this.children.push(x); return x; }, remove: noop,
     addEventListener(t: string, f: any) { (this._l ||= {})[t] = f; },
-    removeEventListener: noop, getContext: () => ctx, setAttribute: noop, focus: noop,
-    classList: { add: noop, remove: noop }, getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    removeEventListener: noop, getContext: () => ctx, focus: noop,
+    setAttribute(k: string, v: string) { attrs[k] = String(v); },
+    getAttribute(k: string) { return k in attrs ? attrs[k] : null; },
+    classList: {
+      add: (...c: string[]) => c.forEach((x) => classes.add(x)),
+      remove: (...c: string[]) => c.forEach((x) => classes.delete(x)),
+      contains: (c: string) => classes.has(c),
+    },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
   };
   return e;
 }
@@ -91,5 +100,23 @@ console.log('hud:', g.document.getElementById('spd').textContent, 'km/h ·', g.d
 if (!g.document.getElementById('sub').textContent.includes('ALT')) throw new Error('HUD subtitle not driven');
 if (!g.document.getElementById('raceTime').textContent || g.document.getElementById('raceTime').textContent === '0:00.00') throw new Error('race timer not running');
 if (!(globalThis as any).__renders) throw new Error('renderer never rendered');
+
+// a11y: toggle buttons expose their state (KeyM above muted the sound)
+const soundBtn = els.get('setSound');
+if (soundBtn.getAttribute('aria-pressed') !== 'false') throw new Error('sound toggle missing aria-pressed=false after mute');
+
+// Escape must close the topmost panel: pause -> settings -> back to pause -> resume
+const hidden = (id: string) => els.get(id).classList.contains('hidden');
+const esc = () => { press('Escape'); tick(); };
+if (!hidden('pause')) throw new Error('pause should start hidden');
+esc();
+if (hidden('pause')) throw new Error('Escape did not open the pause menu');
+els.get('settingsBtn')._l.click({});
+if (hidden('settings')) throw new Error('SETTINGS button did not open the settings panel');
+esc();
+if (!hidden('settings') || hidden('pause')) throw new Error('Escape in settings must return to pause, not resume the game');
+esc();
+if (!hidden('pause')) throw new Error('Escape in pause must resume the game');
+
 console.log('renders:', (globalThis as any).__renders, '| minimap drawn:', true);
 console.log('MAIN SMOKE TEST OK ✓');
