@@ -153,6 +153,21 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
 
   ensureMyAIState(state);
 
+  // --- Per-socket sliding-window limit for LLM-costing events (chat, AI generation).
+  // Without this, one connected client can burn the shared provider key pool at will.
+  const LLM_SOCKET_MAX = Number(process.env.RATE_LLM_MAX || 40);
+  const LLM_SOCKET_WINDOW_MS = 60_000;
+  const socketLLM = new Map(); // socket.id -> number[] timestamps
+  function socketLlmAllow(socket) {
+    let arr = socketLLM.get(socket.id);
+    if (!arr) { arr = []; socketLLM.set(socket.id, arr); }
+    const cutoff = Date.now() - LLM_SOCKET_WINDOW_MS;
+    while (arr.length && arr[0] <= cutoff) arr.shift();
+    if (arr.length >= LLM_SOCKET_MAX) return false;
+    arr.push(Date.now());
+    return true;
+  }
+
   function stickRoomState(room) {
     return {
       code: room.code,
@@ -644,6 +659,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       socket.on("chat:send", async ({ text, name, avatar, color } = {}, cb) => {
         const trimmed = String(text || "").trim();
         if (!trimmed) return cb?.({ ok: false, error: "Empty message" });
+        if (!socketLlmAllow(socket)) return cb?.({ ok: false, error: "rate_limited", message: "AI rate limit reached. Retry shortly." });
         const m = ensureMyAIState(state);
         const userMsg = { id: `m_${Date.now()}`, role: "user", name: name || "Explorer", avatar: avatar || "🧠", color: color || "#38bdf8", text: trimmed, at: Date.now() };
         m.messages.push(userMsg);
@@ -789,6 +805,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         socket.emit("ai_providers", ["swarmconnect", "groq", "mistral", "nvidia"]);
       });
       socket.on("generate_ai_game", async ({ prompt } = {}) => {
+        if (!socketLlmAllow(socket)) return socket.emit("ai_game_error", { error: "Rate limited. Retry shortly." });
         try {
           const llm = await callLiteLLM({
             taskType: "creative",
@@ -820,6 +837,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       socket.on("join_room", (ctx) => socket.join(`anx:${ctx || "alone"}`));
 
       socket.on("hercules:start", async ({ prompt } = {}) => {
+        if (!socketLlmAllow(socket)) return socket.emit("hercules:output", { error: "Rate limited. Retry shortly." });
         try {
           const llm = await callLiteLLM({ taskType: "reasoning", messages: [{ role: "user", content: String(prompt || "Initialize autonomous agent plan") }], max_tokens: 700 });
           socket.emit("hercules:output", { content: llm.content, model: llm.model });
@@ -828,6 +846,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         }
       });
       socket.on("hercules:chat", async ({ content } = {}) => {
+        if (!socketLlmAllow(socket)) return socket.emit("hercules:output", { error: "Rate limited. Retry shortly." });
         try {
           const llm = await callLiteLLM({ taskType: "reasoning", messages: [{ role: "user", content: String(content || "") }], max_tokens: 700 });
           socket.emit("hercules:output", { content: llm.content, model: llm.model });
@@ -836,11 +855,17 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         }
       });
       socket.on("llm_test", async ({ prompt } = {}) => {
-        const llm = await callLiteLLM({ taskType: "fast", messages: [{ role: "user", content: String(prompt || "Ping") }], max_tokens: 200 });
-        socket.emit("llm_test_result", { ok: true, content: llm.content, model: llm.model });
+        if (!socketLlmAllow(socket)) return socket.emit("llm_test_result", { ok: false, error: "rate_limited" });
+        try {
+          const llm = await callLiteLLM({ taskType: "fast", messages: [{ role: "user", content: String(prompt || "Ping") }], max_tokens: 200 });
+          socket.emit("llm_test_result", { ok: true, content: llm.content, model: llm.model });
+        } catch (err) {
+          socket.emit("llm_test_result", { ok: false, error: err.message || "LLM unavailable" });
+        }
       });
 
       socket.on("disconnect", () => {
+        socketLLM.delete(socket.id);
         stickLeave();
         puckQueue.delete(socket.id);
         raidQueue.delete(socket.id);
@@ -891,7 +916,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
 
   function mpEmitRoom(nsp, room) {
     nsp.to(`mp:${room.game}:${room.code}`).emit("mp:room", mpPublicRoom(room));
-    if (room.state != null) nsp.to(`mp:${room.game}:${room.code}`).emit("mp:state", { state: room.state, from: room.hostId });
+    // Joining clients already receive the snapshot in their acknowledgement.
   }
 
   function mpLeave(nsp, socket, { silent = false } = {}) {
@@ -907,15 +932,21 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       // Keep the slot briefly for reconnect (token rejoin); mark disconnected and broadcast.
       me.connected = false;
       me.socketId = null;
+      me.expiry = setTimeout(() => {
+        if (mpRooms.get(key) !== room || me.connected || !room.players.includes(me)) return;
+        room.players = room.players.filter(p => p !== me);
+        mpEmitRoom(nsp, room);
+      }, 30_000).unref();
     } else if (me) {
       room.players = room.players.filter((p) => p !== me);
     }
     if (room.players.length === 0 || room.players.every((p) => !p.connected)) {
       nsp.to(ch).emit("mp:closed", { code: room.code, game: room.game, reason: "empty" });
+      for (const player of room.players) clearTimeout(player.expiry);
       mpRooms.delete(key);
       return;
     }
-    if (me && room.hostId === me.id && me.connected === false) {
+    if (me && room.hostId === me.id) {
       const next = room.players.find((p) => p.connected);
       if (next) {
         room.hostId = next.id;
@@ -949,17 +980,20 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         const pub = mpPublicRoom(room);
         if (typeof ack === "function") {
           ack({ ok: true, code: room.code, game: room.game, playerId: player.id, token: player.token, slot: player.slot, room: pub, state: room.state ?? null });
+        } else if (room.state != null) {
+          socket.emit("mp:state", { state: room.state, from: room.hostId });
         }
         mpEmitRoom(nsp, room);
         return pub;
       };
 
       socket.on("mp:create", (req = {}, ack) => {
+        if (mpRooms.size >= 500) return typeof ack === "function" && ack({ ok: false, error: "server_busy", message: "Too many active rooms; try again shortly." });
         mpLeave(nsp, socket, { silent: true });
         const game = String(req.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
         let code;
         do { code = genCode(4); } while (mpRooms.has(`${game}:${code}`));
-        const maxPlayers = Math.min(8, Math.max(2, Number(req.maxPlayers) || 4));
+        const maxPlayers = Math.min(8, Math.max(2, Math.floor(Number(req.maxPlayers) || 4)));
         const room = {
           code, game, maxPlayers, status: "open", hostId: null,
           players: [], state: null, meta: req.meta ?? null, createdAt: Date.now(),
@@ -981,6 +1015,12 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           const room = mpRooms.get(`${game}:${String(req.code).toUpperCase()}`);
           const me = room?.players.find((p) => p.id === req.playerId && p.token === req.token);
           if (room && me) {
+            // A refreshed tab can reconnect before the old transport closes.
+            if (me.socketId) {
+              mpRoomOf.delete(me.socketId);
+              nsp.sockets.get(me.socketId)?.leave(`mp:${room.game}:${room.code}`);
+            }
+            clearTimeout(me.expiry);
             me.connected = true;
             me.socketId = socket.id;
             me.name = mpCleanName(req.name, me.name);
@@ -1000,10 +1040,11 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         }
         if (!room) {
           // Nothing open: create a fresh room so "Play Online" always lands somewhere.
+          if (mpRooms.size >= 500) return fail("server_busy", "Too many active rooms; try again shortly.");
           const g = game || "game";
           let code;
           do { code = genCode(4); } while (mpRooms.has(`${g}:${code}`));
-          room = { code, game: g, maxPlayers: Math.min(8, Math.max(2, Number(req.maxPlayers) || 4)), status: "open", hostId: null, players: [], state: null, meta: req.meta ?? null, createdAt: Date.now() };
+          room = { code, game: g, maxPlayers: Math.min(8, Math.max(2, Math.floor(Number(req.maxPlayers) || 4))), status: "open", hostId: null, players: [], state: null, meta: req.meta ?? null, createdAt: Date.now() };
           const player = newPlayer(room, req);
           room.hostId = player.id;
           room.players.push(player);
@@ -1011,6 +1052,12 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           return enterRoom(room, player, ack);
         }
         if (room.players.filter((p) => p.connected).length >= room.maxPlayers) return fail("full", "Room is full.");
+        // Keep reconnect seats only until a new arrival needs one.
+        if (room.players.length >= room.maxPlayers) {
+          const vacant = room.players.findIndex(p => !p.connected);
+          clearTimeout(room.players[vacant].expiry);
+          room.players.splice(vacant, 1);
+        }
         const player = newPlayer(room, req);
         room.players.push(player);
         enterRoom(room, player, ack);
@@ -1056,7 +1103,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         if (typeof ack === "function") ack(Date.now());
       });
 
-      socket.on("disconnect", () => mpLeave(nsp, socket));
+      socket.on("disconnect", () => { socketLLM.delete(socket.id); mpLeave(nsp, socket); });
     });
   }
 
