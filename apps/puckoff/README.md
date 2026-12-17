@@ -12,14 +12,25 @@ the ranks.
 
 ## Multiplayer
 
-**Not yet wired in the pod.** `BRIDGE-REPORT.md` flags puckoff as an MP
-gap: no wonder-mp/room-code join in `index.html`. The shared `/mp` room
-core is live on the VPS (`wss://147-224-158-118.sslip.io/mp`,
-repo-root `assets/wonder-mp.js`) and stickshot-orig is the reference
-join implementation to copy. Solo arena play works today; online rooms
-are the planned next step. (Historical note: the VPS NPM data dir is
-still named `puck-battle-arena` from this game's earlier deployment —
-that is proxy config, not this pod; do not rename it casually.)
+Wired through the shared WonderMP lobby (`/mp` namespace on the VPS,
+repo-root `assets/wonder-mp.js`) by the additive companion
+`wonder-puckoff.js`:
+
+- create room, quick play, join by code, and `?room=CODE` invite links
+- live presence (players, host, ready, connected) from `mp:room`
+- copy-invite, in-room message relay (`mp:msg`), and a host
+  lobby-snapshot relay (`mp:state`)
+- `window.WonderPuckoffMP` exposes `send`, `relayState`, `onState`,
+  `onMsg` for other scripts
+
+The shipped bundle is untouched and exposes no gameplay state, so the
+relay covers lobby/presence plus whatever a future integration pushes
+through `relayState`. Offline is intact: if `wonder-mp.js` is missing
+nothing mounts, and if the VPS is unreachable the panel reports solo
+mode while the arena keeps running. (Historical note: the VPS NPM data
+dir is still named `puck-battle-arena` from this game's earlier
+deployment — that is proxy config, not this pod; do not rename it
+casually.)
 
 ## Architecture
 
@@ -35,6 +46,6 @@ that is proxy config, not this pod; do not rename it casually.)
 
 - 33 MB payload: slow first load on mobile; top candidate in
   `PERF.md` reduction list (image compression / lazy assets).
-- No multiplayer join yet (above); ranks are local-only, not server
-  leaderboards.
+- Multiplayer is a lobby/presence layer over the closed bundle (above);
+  ranks are local-only, not server leaderboards.
 - Manifest still carries CRA-default naming in places (QA-LINKS note).
