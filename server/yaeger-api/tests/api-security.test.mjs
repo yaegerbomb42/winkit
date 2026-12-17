@@ -432,4 +432,113 @@ describe("yaeger-api user/economy/KV/Aria guards", () => {
     assert.notEqual(res.body.token, ARIA_SECRET);
     assert.ok(!res.text.includes(ARIA_SECRET));
   });
+
+  // --- End-to-end: the real puckoff client flow still works ---
+
+  it("keeps the puckoff client flow working end to end", async () => {
+    const uniqueEmail = (tag) => `puckflow-${tag}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+    const email = uniqueEmail("caller");
+
+    // 1. Register a fresh account and capture the demo Bearer token + uid.
+    const reg = await request(srv.baseUrl, "/api/auth/register", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: { email, username: "puckflow" },
+    });
+    // register answers 201 Created (login answers 200); the client only checks res.ok.
+    assert.equal(reg.status, 201);
+    assert.match(String(reg.body.token), /^vps-jwt-/);
+    const token = reg.body.token;
+    const uid = reg.body.user.uid;
+    assert.ok(uid, "register must return the puck uid");
+
+    // The login path the client also uses answers 200 for the same identity.
+    const login = await request(srv.baseUrl, "/api/auth/login", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: { email, username: "puckflow" },
+    });
+    assert.equal(login.status, 200);
+    assert.equal(login.body.user.uid, uid);
+
+    // 2. Same-user writes and reads, as the client does with its stored token.
+    const save = await request(srv.baseUrl, "/api/user/saveInventory", {
+      method: "POST",
+      headers: { ...jsonHeaders, ...bearer(token) },
+      body: { uid, updates: { zoins: 321 } },
+    });
+    assert.equal(save.status, 200);
+    assert.equal(save.body.user.zoins, 321);
+
+    const puckUpdate = await request(srv.baseUrl, "/api/user/pucks/update", {
+      method: "POST",
+      headers: { ...jsonHeaders, ...bearer(token) },
+      body: { uid, puckId: "puck-1", updates: { xp: 11 } },
+    });
+    assert.equal(puckUpdate.status, 200);
+    assert.equal(puckUpdate.body.user.xp, 11);
+
+    const profile = await request(srv.baseUrl, `/api/user/profile/${encodeURIComponent(uid)}`, { headers: bearer(token) });
+    assert.equal(profile.status, 200);
+    assert.equal(profile.body.profile.uid, uid);
+
+    // 3. The same token cannot target another uid/email.
+    const victimEmail = uniqueEmail("victim");
+    const victimReg = await request(srv.baseUrl, "/api/auth/register", {
+      method: "POST",
+      headers: jsonHeaders,
+      body: { email: victimEmail, username: "victim" },
+    });
+    assert.equal(victimReg.status, 201);
+    const victimUid = victimReg.body.user.uid;
+
+    const crossSave = await request(srv.baseUrl, "/api/user/saveInventory", {
+      method: "POST",
+      headers: { ...jsonHeaders, ...bearer(token) },
+      body: { uid: victimUid, updates: { zoins: 999999 } },
+    });
+    assert.equal(crossSave.status, 403);
+
+    const crossPucks = await request(srv.baseUrl, "/api/user/pucks/update", {
+      method: "POST",
+      headers: { ...jsonHeaders, ...bearer(token) },
+      body: { email: victimEmail, updates: { zoins: 1 } },
+    });
+    assert.equal(crossPucks.status, 403);
+
+    const crossProfile = await request(srv.baseUrl, `/api/user/profile/${encodeURIComponent(victimUid)}`, { headers: bearer(token) });
+    assert.equal(crossProfile.status, 403);
+
+    // 4. Packs: a positive count decrements, never below zero; bad counts are 400.
+    const start = profile.body.profile.free_packs;
+    assert.equal(typeof start, "number");
+    const one = await request(srv.baseUrl, "/api/claim-packs", {
+      method: "POST",
+      headers: { ...jsonHeaders, ...bearer(token) },
+      body: { count: 1 },
+    });
+    assert.equal(one.status, 200);
+    assert.equal(one.body.remainingPacks, Math.max(0, start - 1));
+
+    const drained = await request(srv.baseUrl, "/api/claim-packs", {
+      method: "POST",
+      headers: { ...jsonHeaders, ...bearer(token) },
+      body: { count: 1e6 },
+    });
+    assert.equal(drained.status, 200);
+    assert.equal(drained.body.remainingPacks, 0);
+
+    for (const count of [-2, "not-a-number", "Infinity"]) {
+      const bad = await request(srv.baseUrl, "/api/claim-packs", {
+        method: "POST",
+        headers: { ...jsonHeaders, ...bearer(token) },
+        body: { count },
+      });
+      assert.equal(bad.status, 400, `count ${count} should be rejected`);
+    }
+
+    const after = await request(srv.baseUrl, `/api/user/profile/${encodeURIComponent(uid)}`, { headers: bearer(token) });
+    assert.equal(after.status, 200);
+    assert.equal(after.body.profile.free_packs, 0);
+  });
 });
