@@ -298,8 +298,9 @@
     IW.on("discovery", function (entry) {
       if (IW.mp) IW.mp.shareDiscovery(entry);
     });
-    // Wait for the host app to expose its engine (patched in at the end of index.html).
-    IW.waitFor(function () { return IW.ready() ? IW.engine() : null; }, start, { interval: 120 });
+    // Wait for the host app to expose its engine (found via the React tree
+    // in util.js). Bounded: after 20 s the layer stays a no-op and logs once.
+    IW.waitFor(function () { return IW.ready() ? IW.engine() : null; }, start, { interval: 120, timeout: 20000, label: "world engine" });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);

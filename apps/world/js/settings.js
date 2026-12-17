@@ -7,6 +7,28 @@
   if (!IW) return;
 
   var engine = null;
+  var fpsTimer = null;
+  var fpsEl = null;
+
+  function watchFps(container) {
+    // One interval only: every render replaces the panel DOM, so clear the
+    // previous timer before watching the new [data-fps] element.
+    if (fpsTimer) {
+      window.clearInterval(fpsTimer);
+      fpsTimer = null;
+    }
+    fpsEl = container.querySelector("[data-fps]");
+    if (!fpsEl) return;
+    fpsTimer = window.setInterval(function () {
+      if (!fpsEl || !document.body.contains(fpsEl)) {
+        window.clearInterval(fpsTimer);
+        fpsTimer = null;
+        fpsEl = null;
+        return;
+      }
+      fpsEl.textContent = Math.round(IW.perf ? IW.perf.fps : 0) || "--";
+    }, 500);
+  }
 
   function applyFov() {
     if (!engine || !engine.camera) return;
@@ -178,16 +200,7 @@
       });
     });
 
-    var fpsEl = container.querySelector("[data-fps]");
-    if (fpsEl) {
-      var timer = window.setInterval(function () {
-        if (!document.body.contains(fpsEl)) {
-          window.clearInterval(timer);
-          return;
-        }
-        fpsEl.textContent = Math.round(IW.perf ? IW.perf.fps : 0) || "--";
-      }, 500);
-    }
+    watchFps(container);
   }
 
   IW.settingsUI = {

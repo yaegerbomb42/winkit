@@ -340,10 +340,15 @@
     var e = IW.engine();
     return e && e.profile ? e.profile : null;
   };
+  // Polls `test` until it returns something truthy, then calls `cb(value)`.
+  // Bounded by default: after `timeout` ms (20 s unless overridden, 0 = wait
+  // forever) it logs one warning and stops, so a missing engine leaves the
+  // plus layer as a graceful no-op instead of an endless timer chain.
   IW.waitFor = function (test, cb, opts) {
     opts = opts || {};
     var interval = opts.interval || 120;
-    var timeout = opts.timeout || 0;
+    var timeout = opts.timeout == null ? 20000 : opts.timeout;
+    var label = opts.label || "condition";
     var start = Date.now();
     (function poll() {
       var value = null;
@@ -351,7 +356,10 @@
         value = test();
       } catch (e) {}
       if (value) return cb(value);
-      if (timeout && Date.now() - start > timeout) return;
+      if (timeout && Date.now() - start >= timeout) {
+        console.warn("[IW] waitFor timed out after " + timeout + "ms: " + label);
+        return;
+      }
       window.setTimeout(poll, interval);
     })();
   };
