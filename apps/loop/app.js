@@ -848,7 +848,7 @@
   function applyNativeSnapshot(s) {
     if (!s || !currentVideoEl) return;
     const vid = currentVideoEl;
-    const expected = (Number(s.pos) || 0) + (s.playing ? (Date.now() - (s.at || Date.now())) / 1000 : 0);
+    const expected = Math.max(0, (Number(s.pos) || 0) + (s.playing ? (Date.now() - (s.at || Date.now())) / 1000 : 0));
     if (Math.abs(vid.currentTime - expected) > 2.5) vid.currentTime = expected;
     if (s.playing && vid.paused) vid.play().catch(() => showSyncPill("Press play to sync"));
     if (!s.playing && !vid.paused) vid.pause();
@@ -868,7 +868,7 @@
       return;
     }
     if (ytReady && ytPlayer && s.playing !== undefined) {
-      const expected = (Number(s.pos) || 0) + (s.playing ? (Date.now() - (s.at || Date.now())) / 1000 : 0);
+      const expected = Math.max(0, (Number(s.pos) || 0) + (s.playing ? (Date.now() - (s.at || Date.now())) / 1000 : 0));
       const cur = ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
       if (Math.abs(cur - expected) > 2.5) ytPlayer.seekTo(expected, true);
       try {
@@ -1538,8 +1538,12 @@
           addChat({ system: true, text: s.message || "The room has ended." });
         }
         if (s.hostLeft) {
-          const h = S.party.players.find((x) => x.id === s.newHostId);
-          addChat({ system: true, text: "The host left" + (h ? ". " + h.name + " is the host now." : ".") });
+          const p = S.party;
+          p.isHost = Boolean(s.newHostId && (LoopParty.isHost() || s.newHostId === LoopParty.playerId()));
+          if (p.isHost) {
+            setPartyStatus("You're the host now.", false);
+            hostPlaybackNow();
+          }
         }
         if (s.closed) {
           S.party.ended = true;

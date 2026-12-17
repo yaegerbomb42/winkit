@@ -22,6 +22,8 @@
   var lastRemoteSeq = -1;
   var wasInRoom = false;
   var wiredSocket = null;
+  var wiredHandlers = null;
+  var roomHostId = null;    // host id from the last mp:room, used to reject guest-sent state
 
   function emit(name, arg) {
     try { if (handlers[name]) handlers[name](arg); }
@@ -40,24 +42,42 @@
 
   /* socket.io auto-reconnects the transport, but the server only knows us by
    * socket id. Reclaim our slot with the token WonderMP saved after joining. */
+  function unwireReconnect() {
+    if (wiredSocket && wiredHandlers) {
+      var remove = typeof wiredSocket.off === "function"
+        ? wiredSocket.off.bind(wiredSocket)
+        : (typeof wiredSocket.removeListener === "function" ? wiredSocket.removeListener.bind(wiredSocket) : null);
+      if (remove) {
+        remove("disconnect", wiredHandlers.disconnect);
+        remove("connect", wiredHandlers.connect);
+      }
+    }
+    wiredSocket = null;
+    wiredHandlers = null;
+  }
+
   function wireReconnect() {
-    var sock = mp && mp._socket;
+    var client = mp;
+    var sock = client && client._socket;
     if (!sock || sock === wiredSocket) return;
+    unwireReconnect();
     wiredSocket = sock;
-    sock.on("disconnect", function (reason) {
-      if (!mp || mp.mode !== "online") return;
+    function onDisconnect(reason) {
+      if (mp !== client || client.mode !== "online") return;
       emit("onStatus", { kind: "reconnecting", reason: reason });
-    });
-    sock.on("connect", function () {
-      if (!mp || mp.mode !== "online" || !wasInRoom || !mp.code) return;
+    }
+    function onConnect() {
+      if (mp !== client || client.mode !== "online" || !wasInRoom || !client.code) return;
       var token = savedToken();
-      if (!token || !mp.playerId) return;
+      if (!token || !client.playerId) return;
       emit("onStatus", { kind: "rejoining" });
       sock.emit("mp:join", {
-        game: GAME, name: mp.name, code: mp.code,
-        token: token, playerId: mp.playerId, maxPlayers: MAX_PLAYERS,
+        game: GAME, name: client.name, code: client.code,
+        token: token, playerId: client.playerId, maxPlayers: MAX_PLAYERS,
       }, function (res) {
         if (res && res.ok) {
+          if (res.room && typeof client._applyRoom === "function") client._applyRoom(res.room);
+          if (res.room && res.room.hostId) roomHostId = res.room.hostId;
           if (res.state != null) handleState(res.state, res.room && res.room.hostId);
           emit("onStatus", { kind: "reconnected" });
         } else {
@@ -65,13 +85,24 @@
           emit("onStatus", { kind: "lost", message: (res && res.message) || "The room has ended." });
         }
       });
-    });
+    }
+    wiredHandlers = { disconnect: onDisconnect, connect: onConnect };
+    sock.on("disconnect", onDisconnect);
+    sock.on("connect", onConnect);
   }
 
   function handleState(state, from) {
-    if (!state || state.t !== "loop") return;
-    if (typeof state.seq === "number" && state.seq <= lastRemoteSeq) return;
-    lastRemoteSeq = typeof state.seq === "number" ? state.seq : lastRemoteSeq + 1;
+    if (!state || typeof state !== "object" || state.t !== "loop") return;
+    var seq = state.seq;
+    if (typeof seq !== "number" || !isFinite(seq) || seq < 0) return;
+    if (!state.video || typeof state.video !== "object") return;
+    if (from) {
+      if (mp && from === mp.playerId) return;  // our own snapshot echoed back by the room
+      var hostId = roomHostId || (mp && mp.room && mp.room.hostId);
+      if (hostId && from !== hostId) return;   // guests may not drive the snapshot
+    }
+    if (seq <= lastRemoteSeq) return;
+    lastRemoteSeq = seq;
     snap = state;
     emit("onSync", state);
   }
@@ -82,14 +113,26 @@
       name: name || "Guest",
       maxPlayers: MAX_PLAYERS,
       meta: { app: "loop" },
-      onRoom: function (room) { emit("onRoom", room); },
+      onRoom: function (room) {
+        roomHostId = (room && room.hostId) || null;
+        emit("onRoom", room);
+      },
       onMsg: function (m) {
         if (!m) return;
         if (m.event === "chat") emit("onChat", { text: String((m.data && m.data.text) || "").slice(0, 300), from: m.from, fromName: m.fromName });
         else emit("onGameMsg", m);
       },
       onState: function (state, from) { handleState(state, from); },
-      onStatus: function (s) { emit("onStatus", s); },
+      onStatus: function (s) {
+        if (s && s.hostLeft) {
+          roomHostId = s.newHostId || roomHostId;
+          if (mp) {
+            mp.isHost = Boolean(s.newHostId && s.newHostId === mp.playerId);
+            if (mp.room && s.newHostId) mp.room.hostId = s.newHostId;
+          }
+        }
+        emit("onStatus", s);
+      },
     };
   }
 
@@ -99,6 +142,7 @@
     if (mp) leave();
     lastRemoteSeq = -1;
     snap = null;
+    roomHostId = null;
     var o = joinOptions(opts.name);
     var p = opts.create ? global.WonderMP.create(o) : global.WonderMP.join(o);
     return p.then(function (client) {
@@ -112,11 +156,12 @@
 
   function leave() {
     wasInRoom = false;
-    wiredSocket = null;
+    unwireReconnect();
     if (mp) { try { mp.leave(); } catch (e) {} }
     mp = null;
     snap = null;
     lastRemoteSeq = -1;
+    roomHostId = null;
     emit("onSession", { online: false, code: null, mode: "local", isHost: false });
   }
 
@@ -149,15 +194,18 @@
 
   function push(partial) {
     if (!mp || !mp.online) return false;
-    snap = Object.assign({ t: "loop", seq: (snap && snap.seq) || 0, at: Date.now(), by: mp.name }, snap || {}, partial || {});
-    snap.seq += 1;
-    snap.at = Date.now();
+    var prevSeq = snap && typeof snap.seq === "number" && isFinite(snap.seq) ? snap.seq : 0;
+    snap = Object.assign({}, snap || {}, partial || {}, {
+      t: "loop",
+      seq: prevSeq + 1,
+      at: Date.now(),
+      by: mp.name,
+    });
     return mp.setState(snap);
   }
 
   function hostVideo(video, extra) {
-    if (!isHost()) return false;
-    lastRemoteSeq = snap && snap.seq != null ? snap.seq : lastRemoteSeq;
+    if (!isHost() || !video || !video.id) return false;
     return push(Object.assign({ video: slimVideo(video) }, extra || {}));
   }
 
