@@ -13,6 +13,41 @@ let loading = false;
 let mp = null;
 let applyingRemote = false;
 
+function mount() {
+  if (document.getElementById("grid")) return;
+  const root = document.createElement("div");
+  root.innerHTML = `
+<header>
+  <div class="hrow">
+    <button class="logo" id="logo" type="button">Loop</button>
+    <form class="search" id="searchForm" role="search">
+      <label class="sr-only" for="q">Search videos</label>
+      <input id="q" type="search" placeholder="Search videos…" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <button class="ghost" id="roomBtn" type="button">Share room</button>
+    <span class="room" id="roomLabel">Solo</span>
+  </div>
+  <div class="chips" id="chips"></div>
+</header>
+<div class="banner" id="banner" hidden><div class="inner"><span id="bannerText"></span><button class="solid" id="bannerRetry" type="button">Retry</button></div></div>
+<div id="homeView"><main><div class="grid" id="grid"></div><div class="empty" id="empty" hidden><h2>Nothing in the loop yet</h2><p>Try another search. Offline picks appear if the feed is down.</p></div></main></div>
+<div id="watchView" hidden>
+  <div class="watchbar">
+    <button class="ghost" id="backBtn" type="button">← Back</button>
+    <div style="flex:1;min-width:0"><h1 id="watchTitle"></h1><p class="room" id="now"></p></div>
+    <button class="ghost" id="prevBtn" type="button" aria-label="Previous">‹</button>
+    <button class="solid" id="play" type="button">Play</button>
+    <button class="ghost" id="nextBtn" type="button" aria-label="Next">›</button>
+  </div>
+  <div class="playerwrap"><div class="player" id="player"></div></div>
+</div>
+<footer>Loop embeds from their hosts. Shared play uses a room code; solo still works offline.</footer>
+<p id="live" class="sr-only" aria-live="polite"></p>`;
+  document.body.prepend(root);
+}
+mount();
+
 function announce(msg) { $("live").textContent = msg; }
 
 async function fetchDiscover() {
