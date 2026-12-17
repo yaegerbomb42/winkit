@@ -105,3 +105,8 @@ no secrets · report = files changed + exact local test commands/output.
   from Muse VM fails via egress proxy — server-side verified, browser path is the real test.
 - Muse QA workers (opencode ember-1.1-free): wonder/qa-links, wonder/qa-mobile (report-only, no app dirs).
 - Muse will integrate/merge finished lanes + redeploy; workers leave branches, don't deploy.
+
+## PAUSED (user, 2026-12-16 ~18:09 CT)
+All work paused on user word. Muse QA workers stopped. No new lanes, merges,
+or deploys until user resumes. Live state at pause: MP core deployed to VPS,
+/api/mp/rooms + /mp handshake verified, winkit runner healthy.
