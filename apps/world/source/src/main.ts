@@ -191,5 +191,7 @@ addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
 });
-if (new URLSearchParams(location.search).get('room')) connect(false);
+if (new URLSearchParams(location.search).get('room')) {
+  connect(false).catch(() => { statusEl.textContent = 'Solo (offline)'; });
+}
 else statusEl.textContent = 'Solo — tap Play to share a room';

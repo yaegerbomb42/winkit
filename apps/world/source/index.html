@@ -6,265 +6,21 @@
 <title>World</title>
 <!-- YAEGER_API_BRIDGE -->
 <script>
-(function(){
-  var API = "https://147-224-158-118.sslip.io/api";
-  var API_ORIGIN = "https://147-224-158-118.sslip.io";
-  window.YAEGER_API = API;
-
-  function rewriteUrl(u) {
-    if (typeof u !== "string") return u;
-    var cleanU = u;
-    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
-    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
-    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
-
-    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
-    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
-    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
-    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
-      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
-      return API + "/v1/chat/completions";
-    }
-
-    var relPrefixes = [
-      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
-      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
-    ];
-    for (var i = 0; i < relPrefixes.length; i++) {
-      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
-      var absP = API_ORIGIN + relPrefixes[i];
-      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
-    }
-    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
-    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
-    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
-    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
-    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
-    return cleanU;
-  }
-
-  function offlineFallback(urlStr, init) {
-    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
-    var p = String(urlStr || "");
-    try { p = new URL(p, location.href).pathname; } catch (e) {}
-    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
-    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
-    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
-    var payload = null;
-
-    if (p.indexOf("/api/notes") === 0) {
-      var list = read([]);
-      if (method === "POST") {
-        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
-        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-        list.unshift(item); write(list); payload = item;
-      } else { payload = list; }
-    } else if (p.indexOf("/api/monk/notes") === 0) {
-      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
-      if (method === "POST") {
-        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
-        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
-        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
-      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
-    } else if (p.indexOf("/api/monk/reflect") === 0) {
-      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
-    } else if (p.indexOf("/api/sphere/content") === 0) {
-      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
-      if (method === "POST") {
-        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
-        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
-        write(slist);
-      }
-      payload = { items: slist };
-    } else if (p.indexOf("/api/clipper/process") === 0) {
-      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
-        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
-        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
-      ]};
-    } else if (p.indexOf("/api/bucket") === 0) {
-      payload = { items: read([]) };
-    } else if (p.indexOf("/api/entries") === 0) {
-      payload = { entries: read([]) };
-    } else if (p.indexOf("/api/challenges/") === 0) {
-      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
-    } else if (p.indexOf("/api/metrics") === 0) {
-      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
-    } else if (p.indexOf("/api/posts") === 0) {
-      payload = [];
-    } else if (p === "/api/health") {
-      payload = { ok: true, status: "ok", service: "offline-fallback" };
-    } else if (p === "/api/projects") {
-      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
-    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
-      payload = { directives: [] };
-    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
-      payload = { cycles: [] };
-    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
-      payload = null;
-    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
-      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
-    } else if (p === "/api/telemetry/sessions") {
-      payload = { sessions: [] };
-    } else if (p === "/api/needs-you") {
-      payload = { items: [], count: 0 };
-    } else if (p === "/api/keys") {
-      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
-    } else if (p === "/api/models") {
-      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
-    } else if (p === "/api/roles") {
-      payload = { roles: [] };
-    } else if (p.indexOf("/api/router/") === 0) {
-      payload = { sessions: [], aliases: [] };
-    } else if (p === "/api/stats") {
-      var now = Date.now();
-      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
-    } else if (p === "/api/report") {
-      payload = { ok: true };
-    } else if (p === "/api/computers") {
-      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
-    } else if (p === "/api/auth/me") {
-      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
-    } else if (p === "/api/auth/api-keys") {
-      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
-    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
-      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
-    } else if (p === "/api/alexa/metrics") {
-      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
-    } else if (p === "/api/alexa/simulate") {
-      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
-    } else if (p === "/api/v1/status") {
-      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
-    } else if (p === "/api/v1/models") {
-      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
-    } else if (p === "/api/v1/memory") {
-      payload = { memories: [] };
-    } else if (p.indexOf("/api/nutrition/") === 0) {
-      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
-    } else if (p === "/api/light/state") {
-      payload = { on: true, color: "#ffd166", brightness: 80 };
-    } else if (p.indexOf("/api/stream/") === 0) {
-      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
-    } else if (p === "/api/admin/rooms") {
-      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
-    } else if (p.indexOf("/api/user/") === 0) {
-      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
-    } else if (p.indexOf("/api/kv/") === 0) {
-      var kvKey = "yaeger_kv:" + p;
-      if (method === "POST" || method === "PUT" || method === "PATCH") {
-        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
-        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
-        payload = { ok: true, value: kb };
-      } else {
-        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
-        payload = { value: kr, items: kr || {} };
-      }
-    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
-      payload = { results: [], provider: "offline-fallback" };
-    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
-      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
-      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
-    } else {
-      payload = { ok: true, offline: true };
-    }
-    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
-  }
-
-  var origFetch = window.fetch;
-  if (typeof origFetch === "function") {
-    window.fetch = function(input, init) {
-      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
-      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
-      rewriteUrl = function(u) {
-        if (!u || typeof u !== "string") return u;
-        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
-        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
-        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
-        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
-        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
-          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
-        }
-        return _origRewrite(u);
-      };
-      try {
-        if (window.EventSource && !window.__yaegerEsWrapped) {
-          var OrigES = window.EventSource;
-          window.EventSource = function(u, cfg) {
-            return new OrigES(rewriteUrl(String(u)), cfg);
-          };
-          window.EventSource.prototype = OrigES.prototype;
-          window.__yaegerEsWrapped = true;
-        }
-        if (window.WebSocket && !window.__yaegerWsWrapped) {
-          var OrigWS = window.WebSocket;
-          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
-          window.WebSocket = function(u, protos) {
-            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
-            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
-            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
-          };
-          window.WebSocket.prototype = OrigWS.prototype;
-          window.__yaegerWsWrapped = true;
-        }
-      } catch (_e) {}
-      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
-      if (rawCheck) {
-        var nextUrl = rewriteUrl(rawCheck);
-        if (typeof input === "string") input = nextUrl;
-        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
-      }
-      var targetUrl = "";
-      try {
-        if (typeof input === "string") {
-          input = rewriteUrl(input);
-          targetUrl = input;
-        } else if (typeof URL !== "undefined" && input instanceof URL) {
-          input = rewriteUrl(input.href);
-          targetUrl = input;
-        } else if (typeof Request !== "undefined" && input instanceof Request) {
-          var nextUrl = rewriteUrl(input.url);
-          targetUrl = nextUrl;
-          if (nextUrl !== input.url) {
-            var opts = {
-              method: input.method, headers: input.headers, mode: input.mode,
-              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
-              referrer: input.referrer, integrity: input.integrity
-            };
-            if (input.method === "GET" || input.method === "HEAD") {
-              input = new Request(nextUrl, opts);
-            } else {
-              var self = this;
-              return input.clone().blob().then(function(body) {
-                opts.body = body;
-                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
-              });
-            }
-          }
-        }
-      } catch (e) {}
-      var p = origFetch.call(this, input, init);
-      if (targetUrl.indexOf(API_ORIGIN) === 0) {
-        return p.catch(function() { return offlineFallback(targetUrl, init); });
-      }
-      return p;
-    };
-  }
-
-  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
-    var origOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function(method, url) {
-      var args = Array.prototype.slice.call(arguments);
-      try {
-        var uStr = String(url);
-        args[1] = rewriteUrl(uStr);
-      } catch (e) {}
-      return origOpen.apply(this, args);
-    };
-  }
+/* Same bridge already shipped in Drive. Pull that copy so this page is not a second paste. */
+(function () {
+  if (window.YAEGER_API) return;
+  fetch("/apps/drive/index.src.html").then(function (r) { return r.text(); }).then(function (t) {
+    var m = t.match(/<script>([\s\S]*?YAEGER_API[\s\S]*?)<\/script>/);
+    if (!m) return;
+    var s = document.createElement("script");
+    s.text = m[1];
+    document.head.appendChild(s);
+  }).catch(function () {});
 })();
 </script>
 <style>
 html,body,#app{margin:0;height:100%;background:#87b4e0;overflow:hidden;font-family:system-ui,sans-serif}
-#hud{position:fixed;left:12px;top:12px;z-index:5;color:#102;display:flex;gap:8px;flex-wrap:wrap}
+#hud{position:fixed;left:12px;top:12px;z-index:5;color:#102;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #hud button,#hud input{border:0;border-radius:8px;padding:8px 12px;font-weight:700}
 #hud button{background:#ffb02e;cursor:pointer}
 #log{position:fixed;left:12px;bottom:64px;z-index:5;color:#fff;text-shadow:0 1px 4px #000;font-size:14px;max-width:70vw}
@@ -278,15 +34,15 @@ html,body,#app{margin:0;height:100%;background:#87b4e0;overflow:hidden;font-fami
 <div id="hud">
   <button id="go" type="button">Play</button>
   <button id="host" type="button">New room</button>
-  <input id="code" readonly placeholder="room" size="6"/>
+  <label>Room <input id="code" readonly placeholder="code" size="6"/></label>
   <span id="status">…</span>
   <button type="button" data-emote="wave">Wave</button>
   <button type="button" data-emote="sit">Sit</button>
   <button type="button" data-emote="jump">Jump</button>
 </div>
 <div id="log"></div>
-<div id="stick"></div>
-<form id="chatbar" onsubmit="return false"><input id="chat" maxlength="140" placeholder="Say something" autocomplete="off"/></form>
+<div id="stick" aria-label="Move"></div>
+<form id="chatbar" onsubmit="return false"><label>Chat <input id="chat" maxlength="140" placeholder="Say something" autocomplete="off"/></label></form>
 <script src="/assets/wonder-mp.js"></script>
 <script type="module" src="/src/main.ts"></script>
 </body>
