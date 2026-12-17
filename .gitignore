@@ -22,3 +22,4 @@ apps/winkit/sprint/
 *.bak.*
 server/**/node_modules/
 server/**/dist/
+apps/world/source/index.html

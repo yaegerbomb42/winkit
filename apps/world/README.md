@@ -1,6 +1,6 @@
 # WORLD
 
-Shared hills you can walk with friends. Maintainable source lives in `source/` and builds into this folder for GitHub Pages (`/apps/world/`).
+Shared hills you can walk with friends. Maintainable source lives in `source/`. `npm run build` rewrites `index.html` (base `/apps/world/`). The API bridge is loaded from Drive's published page so this pod does not keep a second copy.
 
 ## Play
 
