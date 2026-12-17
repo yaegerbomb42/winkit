@@ -16,6 +16,7 @@
 
   var GAME = "loop";
   var MAX_PLAYERS = 8;
+  var REJOIN_TIMEOUT_MS = 7000; // bounded wait for the mp:join ack after a reconnect
   var handlers = {};
   var mp = null;
   var snap = null;          // host: last snapshot sent; guest: last snapshot applied
@@ -23,6 +24,7 @@
   var wasInRoom = false;
   var wiredSocket = null;
   var wiredHandlers = null;
+  var rejoinTimer = null;
   var roomHostId = null;    // host id from the last mp:room, used to reject guest-sent state
 
   function emit(name, arg) {
@@ -71,10 +73,28 @@
       var token = savedToken();
       if (!token || !client.playerId) return;
       emit("onStatus", { kind: "rejoining" });
+      var settled = false;
+      rejoinTimer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        rejoinTimer = null;
+        wasInRoom = false;
+        // Fall back to watching alone instead of hanging on "Rejoining…".
+        client.mode = "local";
+        client.online = false;
+        emit("onStatus", {
+          online: false,
+          kind: "rejoin-timeout",
+          reason: "The server didn't answer while rejoining. Watching solo.",
+        });
+      }, REJOIN_TIMEOUT_MS);
       sock.emit("mp:join", {
         game: GAME, name: client.name, code: client.code,
         token: token, playerId: client.playerId, maxPlayers: MAX_PLAYERS,
       }, function (res) {
+        if (settled) return;
+        settled = true;
+        if (rejoinTimer) { clearTimeout(rejoinTimer); rejoinTimer = null; }
         if (res && res.ok) {
           if (res.room && typeof client._applyRoom === "function") client._applyRoom(res.room);
           if (res.room && res.room.hostId) roomHostId = res.room.hostId;
@@ -156,6 +176,7 @@
 
   function leave() {
     wasInRoom = false;
+    if (rejoinTimer) { clearTimeout(rejoinTimer); rejoinTimer = null; }
     unwireReconnect();
     if (mp) { try { mp.leave(); } catch (e) {} }
     mp = null;
@@ -165,19 +186,25 @@
     emit("onSession", { online: false, code: null, mode: "local", isHost: false });
   }
 
-  function online() { return Boolean(mp && mp.online); }
-  function isHost() { return Boolean(mp && mp.online && mp.isHost); }
+  /* The transport can be down while the client still holds a joined session,
+   * so "online" also requires a live socket (WonderMP keeps mp.online true). */
+  function socketUp() {
+    if (!mp || !mp._socket) return false;
+    return mp._socket.connected !== false;
+  }
+  function online() { return Boolean(mp && mp.online && socketUp()); }
+  function isHost() { return Boolean(online() && mp.isHost); }
   function room() { return mp ? mp.room : null; }
   function code() { return mp ? mp.code : null; }
   function name() { return mp ? mp.name : ""; }
   function inviteUrl() { return mp ? mp.inviteUrl() : location.href.split("?")[0]; }
   function playerId() { return mp ? mp.playerId : null; }
 
-  function setReady(ready) { if (mp && mp.online) mp.setReady(Boolean(ready)); }
-  function setStatus(status) { if (mp && mp.online) mp.setStatus(status); }
+  function setReady(ready) { if (online()) mp.setReady(Boolean(ready)); }
+  function setStatus(status) { if (online()) mp.setStatus(status); }
   function sendChat(text) {
     text = String(text || "").trim().slice(0, 300);
-    if (!text || !mp || !mp.online) return false;
+    if (!text || !online()) return false;
     return mp.send("chat", { text: text });
   }
 
@@ -193,7 +220,7 @@
   }
 
   function push(partial) {
-    if (!mp || !mp.online) return false;
+    if (!online()) return false;
     var prevSeq = snap && typeof snap.seq === "number" && isFinite(snap.seq) ? snap.seq : 0;
     snap = Object.assign({}, snap || {}, partial || {}, {
       t: "loop",

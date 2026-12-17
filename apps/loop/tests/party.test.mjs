@@ -26,6 +26,7 @@ function makeSocket() {
   return {
     emitted: [],
     disconnected: false,
+    connected: true,
     on(event, fn) {
       if (!listeners.has(event)) listeners.set(event, []);
       listeners.get(event).push(fn);
@@ -39,6 +40,8 @@ function makeSocket() {
       return (listeners.get(event) || []).length;
     },
     fire(event, arg) {
+      if (event === "connect") this.connected = true;
+      if (event === "disconnect") this.connected = false;
       (listeners.get(event) || []).slice().forEach((fn) => fn(arg));
     },
     emit(event, payload, ack) {
@@ -47,6 +50,32 @@ function makeSocket() {
     disconnect() {
       this.disconnected = true;
       this.fire("disconnect", "io client disconnect");
+    },
+  };
+}
+
+/* Controllable setTimeout/clearTimeout so rejoin timeouts never wait. */
+function makeTimers() {
+  let nextId = 1;
+  const pending = new Map();
+  return {
+    setTimeout(fn) {
+      const id = nextId++;
+      pending.set(id, fn);
+      return id;
+    },
+    clearTimeout(id) {
+      pending.delete(id);
+    },
+    runAll() {
+      for (const [id, fn] of [...pending.entries()]) {
+        if (!pending.has(id)) continue;
+        pending.delete(id);
+        fn();
+      }
+    },
+    pendingCount() {
+      return pending.size;
     },
   };
 }
@@ -122,7 +151,13 @@ function loadParty(opts) {
     create(joinOpts) { return settle(joinOpts, true); },
   };
 
-  const sandbox = { console, window: windowObj };
+  const timers = opts.timers || { setTimeout, clearTimeout };
+  const sandbox = {
+    console,
+    window: windowObj,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  };
   if (opts.sessionStorage) sandbox.sessionStorage = opts.sessionStorage;
   vm.runInNewContext(partySrc, sandbox, { filename: "party.js" });
 
@@ -308,8 +343,10 @@ test("reconnect listeners are wired once and removed on leave", async () => {
 });
 
 test("reconnect rejoins the room with the saved token", async () => {
+  const timers = makeTimers();
   const h = loadParty({
     sessionStorage: { getItem: (k) => (k === "wondermp:loop:token" ? "tok" : null), setItem() {} },
+    timers,
   });
   const socket = makeSocket();
   h.enqueue({ isHost: false, playerId: "guest-1", hostId: "host-1", code: "ROOM1" }, socket);
@@ -322,13 +359,76 @@ test("reconnect rejoins the room with the saved token", async () => {
 
   socket.fire("connect");
   assert.deepEqual(statuses, ["reconnecting", "rejoining"]);
+  assert.equal(timers.pendingCount(), 1, "rejoin is bounded by a timeout");
   const joinCall = socket.emitted.find((x) => x.event === "mp:join");
   assert.equal(joinCall.payload.token, "tok");
   assert.equal(joinCall.payload.code, "ROOM1");
 
   joinCall.ack({ ok: true, room: { code: "ROOM1", hostId: "host-1" }, state: snapshot(1) });
   assert.deepEqual(statuses, ["reconnecting", "rejoining", "reconnected"]);
+  assert.equal(timers.pendingCount(), 0, "ack clears the timeout");
   assert.equal(h.LoopParty.snapshot().seq, 1);
+});
+
+test("reconnect join times out into local mode", async () => {
+  const timers = makeTimers();
+  const h = loadParty({
+    sessionStorage: { getItem: (k) => (k === "wondermp:loop:token" ? "tok" : null), setItem() {} },
+    timers,
+  });
+  const socket = makeSocket();
+  h.enqueue({ isHost: false, playerId: "guest-1", hostId: "host-1", code: "ROOM1" }, socket);
+  await h.LoopParty.open({ code: "ROOM1", name: "Guest" });
+
+  const events = [];
+  h.LoopParty.configure({ onStatus: (s) => events.push(s) });
+  socket.fire("disconnect", "transport close");
+  socket.fire("connect");
+  assert.equal(timers.pendingCount(), 1);
+  const joinCall = socket.emitted.find((x) => x.event === "mp:join");
+  assert.ok(joinCall, "rejoin was attempted");
+
+  timers.runAll();
+  assert.equal(timers.pendingCount(), 0);
+  const last = events.at(-1);
+  assert.equal(last.online, false);
+  assert.equal(last.kind, "rejoin-timeout");
+  assert.match(last.reason, /didn't answer/);
+  assert.equal(h.LoopParty.online(), false);
+  assert.equal(h.joins[0].client.mode, "local", "fell back to local mode");
+
+  // A late ack is ignored and no further rejoin is attempted.
+  joinCall.ack({ ok: true, room: { code: "ROOM1", hostId: "host-1" }, state: snapshot(1) });
+  assert.equal(events.some((s) => s.kind === "reconnected"), false);
+  assert.equal(h.LoopParty.snapshot(), null);
+  socket.fire("connect");
+  assert.equal(socket.emitted.filter((x) => x.event === "mp:join").length, 1);
+});
+
+test("host actions are gated while the socket is disconnected", async () => {
+  const h = loadParty();
+  const socket = makeSocket();
+  h.enqueue({ isHost: true, playerId: "host-1", hostId: "host-1" }, socket);
+  const client = await h.LoopParty.open({ create: true, name: "Host" });
+  assert.equal(h.LoopParty.hostVideo(video("yt_a")), true);
+  assert.equal(client.states.length, 1);
+  assert.equal(h.LoopParty.online(), true);
+  assert.equal(h.LoopParty.isHost(), true);
+
+  socket.fire("disconnect", "transport close");
+  assert.equal(h.LoopParty.online(), false);
+  assert.equal(h.LoopParty.isHost(), false);
+  assert.equal(h.LoopParty.hostPlayback({ playing: true, pos: 5 }), false);
+  assert.equal(h.LoopParty.hostStart(Date.now() + 1000), false);
+  assert.equal(h.LoopParty.sendChat("hi"), false);
+  h.LoopParty.setReady(true);
+  assert.equal(client.ready, undefined, "ready is not sent on a dead socket");
+  assert.equal(client.states.length, 1, "nothing was pushed while offline");
+
+  socket.fire("connect");
+  assert.equal(h.LoopParty.online(), true);
+  assert.equal(h.LoopParty.isHost(), true);
+  assert.equal(h.LoopParty.hostPlayback({ playing: true, pos: 5 }), true);
 });
 
 /* ---------- chat ---------- */
