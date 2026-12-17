@@ -949,7 +949,11 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       };
 
       const enterRoom = (room, player, ack) => {
-        mpRoomOf.set(socket.id, `${room.game}:${room.code}`);
+        // Commit a room switch only after admission succeeds.
+        const key = `${room.game}:${room.code}`;
+        const alreadyJoined = mpRoomOf.get(socket.id) === key;
+        if (!alreadyJoined) mpLeave(nsp, socket, { silent: true });
+        mpRoomOf.set(socket.id, key);
         socket.data.mpPlayerId = player.id;
         socket.join(`mp:${room.game}:${room.code}`);
         const pub = mpPublicRoom(room);
@@ -958,12 +962,11 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         } else if (room.state != null) {
           socket.emit("mp:state", { state: room.state, from: room.hostId });
         }
-        mpEmitRoom(nsp, room);
+        if (!alreadyJoined) mpEmitRoom(nsp, room);
         return pub;
       };
 
       socket.on("mp:create", (req = {}, ack) => {
-        mpLeave(nsp, socket, { silent: true });
         const game = String(req.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
         let code;
         do { code = genCode(4); } while (mpRooms.has(`${game}:${code}`));
@@ -982,11 +985,18 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       socket.on("mp:join", (req = {}, ack) => {
         const fail = (error, message) => { if (typeof ack === "function") ack({ ok: false, error, message }); };
         const game = String(req.game || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
-        mpLeave(nsp, socket, { silent: true });
+
+        const wanted = String(req.code || "").trim().toUpperCase();
+        const current = mpRooms.get(mpRoomOf.get(socket.id));
+        if (current && (!game || game === current.game) && (!wanted || wanted === current.code)) {
+          // Retried joins must not reset readiness, identity or host authority.
+          const self = current.players.find(p => p.socketId === socket.id);
+          if (self) return enterRoom(current, self, ack);
+        }
 
         // Reconnect with token+playerId: reclaim the same slot.
         if (req.token && req.playerId && req.code) {
-          const room = mpRooms.get(`${game}:${String(req.code).toUpperCase()}`);
+          const room = mpRooms.get(`${game}:${wanted}`);
           const me = room?.players.find((p) => p.id === req.playerId && p.token === req.token);
           if (room && me) {
             // A refreshed tab can reconnect before the old transport closes.
@@ -1003,14 +1013,19 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         }
 
         let room = null;
-        const wanted = String(req.code || "").toUpperCase();
         if (wanted) {
-          room = (game ? mpRooms.get(`${game}:${wanted}`) : null)
-            || [...mpRooms.values()].find((r) => r.code === wanted && (!game || r.game === game));
+          room = game ? mpRooms.get(`${game}:${wanted}`)
+            : [...mpRooms.values()].find(r => r.code === wanted);
           if (!room) return fail("not_found", "Room not found. Check the code or ask for a fresh invite link.");
         } else {
-          // Quick join: first open, non-full room for this game (or any game).
-          room = [...mpRooms.values()].find((r) => r.status !== "closed" && r.players.filter((p) => p.connected).length < r.maxPlayers && (!game || r.game === game));
+          // Explicit invites can still enter in-progress games; quick play cannot.
+          for (const candidate of mpRooms.values()) {
+            if (candidate.status !== "open" || (game && candidate.game !== game)) continue;
+            if (candidate.players.length < candidate.maxPlayers || candidate.players.some(p => !p.connected)) {
+              room = candidate;
+              break;
+            }
+          }
         }
         if (!room) {
           // Nothing open: create a fresh room so "Play Online" always lands somewhere.
