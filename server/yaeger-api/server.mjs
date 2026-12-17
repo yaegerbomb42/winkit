@@ -9,7 +9,7 @@ const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
 // Admin-token guard for /api/admin/* (except the public rooms listing).
 // Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
 // deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
-const ADMIN_TOKEN = process.env.YAEGER_ADMIN_TOKEN || "";
+const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
 const DATA_FILE = "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
@@ -358,20 +358,23 @@ function setCors(req, res) {
   }
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-admin-token,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
 }
 
 function isAdminAuthorized(req) {
   if (!ADMIN_TOKEN) return false;
-  const presented =
-    req.headers["x-admin-token"] ||
-    (String(req.headers.authorization || "").startsWith("Bearer ")
-      ? String(req.headers.authorization).slice(7).trim()
-      : "");
+  // Node lowercases header names; duplicate x-admin-token values arrive joined
+  // (or as an array), so normalize to a single string before comparing.
+  const rawHeader = req.headers["x-admin-token"];
+  const headerToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  // RFC 7235: the auth scheme is case-insensitive ("Bearer" == "bearer").
+  const bearer = String(req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  const presented = String(headerToken || (bearer ? bearer[1] : "")).trim();
   if (!presented) return false;
-  const a = Buffer.from(presented);
-  const b = Buffer.from(ADMIN_TOKEN);
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(ADMIN_TOKEN, "utf8");
+  // timingSafeEqual throws on length mismatch; short-circuit first.
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
