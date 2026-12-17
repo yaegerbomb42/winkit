@@ -1,5 +1,5 @@
 {
-  "name": "nextjs-postgresql-template",
+  "name": "winkit",
   "private": true,
   "engines": {
     "node": ">=20.9"
