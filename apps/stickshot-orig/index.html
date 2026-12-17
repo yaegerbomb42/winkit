@@ -454,8 +454,8 @@ if (typeof document === "undefined") return PURE;
 // Local dev: stickshot-mp on :3790.
 var IS_LOCAL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 var ROUTES = IS_LOCAL
-  ? ["http://localhost:3790", "https://147-224-158-118.sslip.io"]
-  : ["https://147-224-158-118.sslip.io", "https://stickshot.swarmagents.codes"];
+  ? [{ url: "http://localhost:3790" }, { url: "https://147-224-158-118.sslip.io", path: "/stickshot/socket.io" }]
+  : [{ url: "https://147-224-158-118.sslip.io", path: "/stickshot/socket.io" }, { url: "https://stickshot.swarmagents.codes" }];
 var SIO_SOURCES = IS_LOCAL
   ? ["http://localhost:3790/socket.io/socket.io.js", "https://147-224-158-118.sslip.io/socket.io/socket.io.js"]
   : ["https://147-224-158-118.sslip.io/socket.io/socket.io.js",
@@ -511,8 +511,9 @@ function loadSocketIo() {
 function tryConnect(routeIdx) {
   return new Promise(function (resolve, reject) {
     if (routeIdx >= ROUTES.length) return reject(new Error("all routes failed"));
-    var url = ROUTES[routeIdx];
-    var s = window.io(url, { transports: ["websocket", "polling"], timeout: 6000, reconnection: false });
+    var route = ROUTES[routeIdx];
+    var url = route.url;
+    var s = window.io(url, { path: route.path || "/socket.io", transports: ["websocket", "polling"], timeout: 6000, reconnection: false });
     var done = false;
     var to = setTimeout(function () { finish(new Error("timeout " + url)); }, 7000);
     function finish(err) {
