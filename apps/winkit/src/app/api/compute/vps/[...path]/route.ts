@@ -1,7 +1,6 @@
 import { acquireVpsSlot, decideComputeMode, vpsConfig } from "@/lib/server/compute";
 import { crossSiteBlocked, currentUser, jsonResponse } from "@/lib/server/http";
 import { WORKSPACE_ID_RE, buildUpstreamPath, foreignWorkspaceId, forwardedHostHeaders, proxyPathAllowed, userNamespace } from "@/lib/vps-proxy";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 
 const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "host", "content-length", "cookie", "authorization", "accept-encoding", "origin", "referer"]);
@@ -41,11 +40,11 @@ async function forward(req: Request, ctx: { params: Promise<{ path: string[] }> 
     try {
       const parsed = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown> | null;
       if (parsed && typeof parsed === "object") {
-        for (const key of ["workspaceId", "workspace"]) {
+        for (const key of ["workspaceId", "workspace", "parentWorkspaceId"]) {
           if (foreignWorkspaceId(parsed[key], namespace)) return jsonResponse(403, { error: "workspace does not belong to this account" });
         }
       }
-    } catch (e) { console.warn("[b3:scopedWorkspace]", formatErrorForLog(e)); }
+    } catch {}
   }
 
   const headers = new Headers();

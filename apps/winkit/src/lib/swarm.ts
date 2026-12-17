@@ -29,7 +29,7 @@ import {
   type VerifyCommand,
   type VerifyGateResult,
 } from "./verifyGate";
-import { formatErrorForLog } from "@/lib/errorInfo";
+import { dependencyClosedEligibility, isCommitSha, type IntegrationAttempt } from "./swarmIntegration";
 
 export type SwarmModel = { profileId?: string | null; providerLabel: string; model: string };
 export type SwarmLaneKind = "implementation" | "review";
@@ -84,6 +84,7 @@ export type SwarmMergeReport = {
   merged: string[];
   blocked: { laneId: string; reason: string }[];
   conflictLaneId: string | null;
+  integration?: IntegrationAttempt | null;
   message: string;
   at: string;
 };
@@ -171,8 +172,13 @@ export function normalizeLanePlans(input: unknown, defaults: { implementation: S
   const used = new Set<string>();
   const lanes = input.map((raw, i) => {
     const lane = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-    let id = slugifyLaneId(typeof lane.id === "string" ? lane.id : typeof lane.title === "string" ? lane.title : "", `lane-${i + 1}`);
-    while (used.has(id)) id = `${id.slice(0, 28)}-${i + 1}`;
+    const baseId = slugifyLaneId(typeof lane.id === "string" ? lane.id : typeof lane.title === "string" ? lane.title : "", `lane-${i + 1}`);
+    let id = baseId;
+    for (let n = 2; used.has(id); n++) {
+      if (n > 99) throw new SwarmError(400, `too many lanes named "${baseId}"`);
+      const suffix = `-${n}`;
+      id = `${baseId.slice(0, 32 - suffix.length).replace(/-+$/, "")}${suffix}`;
+    }
     used.add(id);
     const kind: SwarmLaneKind = lane.kind === "review" ? "review" : "implementation";
     const scope = [...new Set((Array.isArray(lane.scope) ? lane.scope : []).map(sanitizeScope).filter((s): s is string => !!s))].slice(0, 24);
@@ -188,7 +194,10 @@ export function normalizeLanePlans(input: unknown, defaults: { implementation: S
     } satisfies SwarmLanePlan;
   });
   for (const lane of lanes) {
-    lane.dependsOn = lane.dependsOn.filter((d) => d !== lane.id && used.has(d));
+    for (const dep of lane.dependsOn) {
+      if (dep === lane.id) throw new SwarmError(400, `lane "${lane.id}" depends on itself`);
+      if (!used.has(dep)) throw new SwarmError(400, `lane "${lane.id}" depends on unknown lane "${dep}"`);
+    }
   }
   // Cycle check via the same topological walk merge sequencing uses.
   topologicalLaneOrder(lanes);
@@ -299,19 +308,18 @@ export function planMerge(lanes: readonly SwarmLane[]): MergePlan {
       blockers.push({ laneId: lane.id, reason: `diff escapes ownership scope: ${lane.scopeEscapes.join(", ")}` });
       continue;
     }
+    if (!lane.commitSha) {
+      blockers.push({ laneId: lane.id, reason: "no verified commit SHA bound to the gate result" });
+      continue;
+    }
     eligible.add(lane.id);
   }
-  for (const lane of lanes) {
-    if (!eligible.has(lane.id)) continue;
-    const unmet = lane.dependsOn.filter((d) => {
-      const dep = lanes.find((l) => l.id === d);
-      return dep && dep.status !== "merged" && !eligible.has(d);
-    });
-    if (unmet.length) {
-      eligible.delete(lane.id);
-      blockers.push({ laneId: lane.id, reason: `dependencies not mergeable: ${unmet.join(", ")}` });
-    }
-  }
+  // Dependency closure in topological order: a failed ancestor blocks every
+  // downstream dependent regardless of input array order.
+  const closure = dependencyClosedEligibility(lanes, eligible, topologicalLaneOrder(lanes));
+  blockers.push(...closure.blockers);
+  eligible.clear();
+  for (const id of closure.order) eligible.add(id);
   const byFile = new Map<string, string[]>();
   for (const lane of lanes) {
     if (!eligible.has(lane.id)) continue;
@@ -338,6 +346,23 @@ export function planMerge(lanes: readonly SwarmLane[]): MergePlan {
 export type SwarmExecResult = { exitCode: number | null; stdout: string; stderr: string };
 export type SwarmExec = (command: string, args: string[], cwd: string, timeoutMs?: number) => Promise<SwarmExecResult>;
 
+/**
+ * Private-copy fallback for lane provisioning: copies the workspace install
+ * into a lane as real files (never symlinks, never hardlinks). Injectable so
+ * tests can force the bounded-install fallback; the default is Node's own
+ * recursive copy, which does not depend on platform cp flag compatibility.
+ */
+export type SwarmCopyModules = (src: string, dst: string) => Promise<boolean>;
+
+export const defaultCopyModules: SwarmCopyModules = async (src, dst) => {
+  try {
+    await fs.promises.cp(src, dst, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false });
+    return fs.existsSync(dst);
+  } catch {
+    return false;
+  }
+};
+
 const defaultExec: SwarmExec = (command, args, cwd, timeoutMs = 120_000) =>
   new Promise((resolve) => {
     // Verification commands run repo code: strip credential-shaped env vars so
@@ -358,11 +383,14 @@ const emptyDiff = (): SwarmDiffSummary => ({ files: [], insertions: 0, deletions
 export class SwarmCoordinator {
   readonly root: string;
   private exec: SwarmExec;
-  private locks = new Map<string, Promise<unknown>>();
+  private copyModules: SwarmCopyModules;
+  /** Shared across coordinator instances in this process, keyed root+run. */
+  private static locks = new Map<string, Promise<unknown>>();
 
-  constructor(root: string, opts: { exec?: SwarmExec } = {}) {
+  constructor(root: string, opts: { exec?: SwarmExec; copyModules?: SwarmCopyModules } = {}) {
     this.root = path.resolve(root);
     this.exec = opts.exec ?? defaultExec;
+    this.copyModules = opts.copyModules ?? defaultCopyModules;
   }
 
   private swarmDir(runId: string): string {
@@ -388,15 +416,19 @@ export class SwarmCoordinator {
 
   /** Serializes mutations per run so concurrent API calls cannot corrupt state. */
   private async withLock<T>(runId: string, fn: () => Promise<T>): Promise<T> {
-    const prior = this.locks.get(runId) ?? Promise.resolve();
+    const key = `${this.root}\0${runId}`;
+    const prior = SwarmCoordinator.locks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    this.locks.set(runId, prior.then(() => gate));
-    await prior.catch((e) => { console.warn("[b3:constructor]", formatErrorForLog(e)); });
+    const chained = prior.then(() => gate);
+    SwarmCoordinator.locks.set(key, chained);
+    await prior.catch(() => {});
     try {
       return await fn();
     } finally {
       release();
+      // Release the lock entry when nobody queued behind us.
+      if (SwarmCoordinator.locks.get(key) === chained) SwarmCoordinator.locks.delete(key);
     }
   }
 
@@ -468,7 +500,9 @@ export class SwarmCoordinator {
 
   private async dirtyFiles(cwd = this.root): Promise<string[]> {
     const r = await this.git(["status", "--porcelain=v1", "-z", "--untracked-files=all"], cwd);
-    if (r.exitCode !== 0) return [];
+    if (r.exitCode !== 0) {
+      throw new SwarmError(409, `git status failed in ${cwd}: ${(r.stderr || r.stdout).trim().slice(0, 400)}`);
+    }
     const files: string[] = [];
     const entries = r.stdout.split("\0").filter(Boolean);
     for (let i = 0; i < entries.length; i++) {
@@ -546,8 +580,8 @@ export class SwarmCoordinator {
       }
     } catch (e) {
       for (const lane of created) {
-        await this.git(["worktree", "remove", "--force", path.join(this.root, lane.worktreeRel)]).catch((e) => { console.warn("[b3:site548]", formatErrorForLog(e)); return null; });
-        await this.git(["branch", "-D", lane.branch]).catch((e) => { console.warn("[b3:site549]", formatErrorForLog(e)); return null; });
+        await this.git(["worktree", "remove", "--force", path.join(this.root, lane.worktreeRel)]).catch(() => null);
+        await this.git(["branch", "-D", lane.branch]).catch(() => null);
       }
       throw e;
     }
@@ -575,6 +609,9 @@ export class SwarmCoordinator {
       return lane.diff;
     }
     const committed = await this.git(["diff", "--name-only", "-z", `${run.baseSha}...HEAD`], dir);
+    if (committed.exitCode !== 0) {
+      throw new SwarmError(409, `git diff failed for lane "${lane.id}": ${(committed.stderr || committed.stdout).trim().slice(0, 400)}`);
+    }
     const committedFiles = committed.stdout.split("\0").map(normalizeScopePath).filter(Boolean);
     const dirty = await this.dirtyFiles(dir);
     const files = [...new Set([...committedFiles, ...dirty])].sort();
@@ -596,7 +633,7 @@ export class SwarmCoordinator {
         if (!stat.isFile() || stat.size > 1024 * 1024) continue;
         const text = fs.readFileSync(full, "utf8");
         if (!text.includes("\0")) insertions += text.split("\n").length;
-      } catch (e) { console.warn("[b3:site598]", formatErrorForLog(e)); }
+      } catch {}
     }
     lane.diff = { files, insertions, deletions, dirty: dirty.length > 0 };
     lane.scopeEscapes = diffEscapesScope(files, lane.scope);
@@ -667,9 +704,11 @@ export class SwarmCoordinator {
    * Materializes dependencies inside a lane worktree. A symlink to the
    * workspace install is not enough: Next 16 Turbopack refuses dependencies
    * whose real path is outside the lane root. Order: copy-on-write clone
-   * (APFS clonefile / Linux reflink) → private full copy → bounded install.
-   * Never a hardlink: shared inodes would let a lane build mutate the
-   * workspace install.
+   * (APFS clonefile / Linux reflink) → Node-native private copy → bounded
+   * install. Never a hardlink: shared inodes would let a lane build mutate the
+   * workspace install. The Node-native copy keeps provisioning working on
+   * hosts whose cp rejects the clone/reflink flags: external cp is only the
+   * fast path, never a correctness dependency.
    *
    * An existing tree is reused only when it is non-empty and not older than
    * the lane's lockfile; otherwise it is a partial/stale tree and is rebuilt.
@@ -684,14 +723,16 @@ export class SwarmCoordinator {
       if (stat.isSymbolicLink()) fs.unlinkSync(laneModules); // migrate lanes from the symlink era
       else if (fs.readdirSync(laneModules).length > 0 && !(lockfile && fs.statSync(lockfile).mtimeMs > stat.mtimeMs)) return;
       else this.removeLaneModules(laneDir); // empty, or stale against a newer lockfile
-    } catch (e) { console.warn("[b3:site686]", formatErrorForLog(e)); }
+    } catch {}
     const rootModules = path.join(this.root, "node_modules");
     if (fs.existsSync(rootModules)) {
       const clone = process.platform === "darwin" ? ["-c", "-R"] : ["-a", "--reflink=auto"];
       if ((await this.exec("cp", [...clone, rootModules, laneModules], laneDir, 120_000)).exitCode === 0 && fs.existsSync(laneModules)) return;
       this.removeLaneModules(laneDir);
-      const copy = process.platform === "darwin" ? ["-R"] : ["-a"];
-      if ((await this.exec("cp", [...copy, rootModules, laneModules], laneDir, 120_000)).exitCode === 0 && fs.existsSync(laneModules)) return;
+      // Node-native private copy: no external binary, real files only (never a
+      // symlink or hardlink), so a lane build can never mutate the workspace
+      // install through a shared inode.
+      if (await this.copyModules(rootModules, laneModules)) return;
       this.removeLaneModules(laneDir);
     }
     // Bounded install fallback. Lockfile-backed only: a bare manifest install
@@ -726,7 +767,7 @@ export class SwarmCoordinator {
       const stat = fs.lstatSync(modules);
       if (stat.isSymbolicLink()) fs.unlinkSync(modules);
       else if (stat.isDirectory()) fs.rmSync(modules, { recursive: true, force: true, maxRetries: 2 });
-    } catch (e) { console.warn("[b3:has]", formatErrorForLog(e)); }
+    } catch {}
   }
 
   private detectLaneCommands(dir: string): VerifyCommand[] {
@@ -820,6 +861,22 @@ export class SwarmCoordinator {
       });
       lane.gate = gate;
       lane.finishedAt = nowIso();
+      // Gate evidence binds to the exact commit it ran against. If the gate
+      // (or anything else) advanced HEAD or left the tree dirty, the result
+      // no longer describes lane.commitSha and cannot complete the lane.
+      const headAfterGate = await this.git(["rev-parse", "HEAD"], dir);
+      const dirtyAfterGate = await this.dirtyFiles(dir);
+      if (headAfterGate.exitCode !== 0 || headAfterGate.stdout.trim() !== lane.commitSha || dirtyAfterGate.length) {
+        lane.status = "blocked-by-gate";
+        lane.error =
+          headAfterGate.stdout.trim() !== lane.commitSha
+            ? `lane HEAD moved during verification (${lane.commitSha} → ${headAfterGate.stdout.trim() || "unknown"}); gate evidence invalidated`
+            : `verification left the lane dirty (${dirtyAfterGate.slice(0, 8).join(", ")}); gate evidence does not cover uncommitted changes`;
+        lane.repairPrompt = null;
+        run.status = "blocked";
+        await this.refreshDiff(run, lane);
+        return this.save(run);
+      }
       const decision = gateCompletionDecision(gate);
       if (decision.canComplete) {
         lane.status = "done";
@@ -851,32 +908,65 @@ export class SwarmCoordinator {
   }
 
   /**
-   * One-click merge to the target branch: dependency order, gate-passed lanes
-   * only, actual-overlap blocks everything, a git conflict aborts that merge
-   * and stops the sequence with a report. Merged worktrees/branches are
-   * deleted; unmerged lanes are preserved untouched.
+   * SHA-bound integrated merge: revalidate every candidate lane (worktree
+   * HEAD must equal the gate-verified commitSha, tree clean), combine the
+   * verified SHAs in dependency order inside a coordinator-owned integration
+   * worktree created from the target HEAD, run the full verification gate on
+   * the combined result, and update the target only if the gate passes and
+   * the target identity is unchanged. Conflict/gate failure preserves every
+   * lane and leaves the target untouched. Merged worktrees/branches deleted.
    */
   async merge(runId: string, owner: string): Promise<SwarmRun> {
     return this.withLock(runId, async () => {
       const run = this.load(runId, owner);
       for (const lane of run.lanes) if (lane.status !== "merged") await this.refreshDiff(run, lane);
-      const plan = planMerge(run.lanes);
+      // Revalidate verified-SHA binding before planning: a lane whose HEAD
+      // advanced or whose tree went dirty after its gate is not mergeable.
+      const invalid = new Map<string, string>();
+      for (const lane of run.lanes) {
+        if (lane.status !== "done") continue;
+        const dir = this.laneDir(lane);
+        if (!fs.existsSync(dir)) {
+          invalid.set(lane.id, "lane worktree is missing");
+          continue;
+        }
+        const head = await this.git(["rev-parse", "HEAD"], dir);
+        if (head.exitCode !== 0) invalid.set(lane.id, "git inspection failed for lane worktree");
+        else if (head.stdout.trim() !== lane.commitSha)
+          invalid.set(lane.id, `lane HEAD ${head.stdout.trim().slice(0, 12)} != gate-verified ${String(lane.commitSha).slice(0, 12)}`);
+        else if (lane.diff.dirty) invalid.set(lane.id, "lane worktree is dirty after verification");
+      }
+      const plannable = run.lanes.map((l) =>
+        invalid.has(l.id) ? { ...l, status: "blocked-by-gate" as SwarmLaneStatus, error: invalid.get(l.id)! } : l,
+      );
+      const plan = planMerge(plannable);
       const report: SwarmMergeReport = {
         merged: [],
-        blocked: plan.blockers,
+        blocked: [
+          ...[...invalid.entries()].map(([laneId, reason]) => ({ laneId, reason })),
+          ...plan.blockers.filter((b) => !invalid.has(b.laneId)),
+        ],
         conflictLaneId: null,
+        integration: null,
         message: "",
         at: nowIso(),
+      };
+      const finish = () => {
+        run.mergeReport = report;
+        run.status = run.lanes.every((l) => l.status === "merged")
+          ? "merged"
+          : report.merged.length
+            ? "partial"
+            : "blocked";
+        return this.save(run);
       };
       if (!plan.order.length) {
         report.message = plan.actualOverlaps.length
           ? "merge blocked: actual diff overlap between lanes (spec-lock)"
           : "no gate-passed lanes are ready to merge";
-        run.mergeReport = report;
-        run.status = run.lanes.some((l) => l.status === "merged") ? "partial" : "blocked";
-        return this.save(run);
+        return finish();
       }
-      const { branch } = await this.assertGitWorkspace();
+      const { branch, head: targetSha } = await this.assertGitWorkspace();
       if (branch !== run.targetBranch) {
         report.message = `workspace is on "${branch}", not target "${run.targetBranch}"; switch branches before merging`;
         run.mergeReport = report;
@@ -888,41 +978,96 @@ export class SwarmCoordinator {
         run.mergeReport = report;
         return this.save(run);
       }
-      for (const laneId of plan.order) {
-        const lane = this.lane(run, laneId);
-        const result = await this.git(
-          ["-c", "user.name=Winkit Swarm", "-c", "user.email=swarm@winkit.local", "merge", "--no-ff", "-m", `merge swarm lane ${lane.id}: ${lane.title}`, lane.branch],
-          this.root,
-          120_000,
-        );
-        if (result.exitCode !== 0) {
-          await this.git(["merge", "--abort"]).catch((e) => { console.warn("[b3:site898]", formatErrorForLog(e)); return null; });
-          report.conflictLaneId = lane.id;
-          report.message = `merge conflict in lane "${lane.id}"; sequence stopped, remaining lanes preserved`;
-          lane.error = (result.stdout + "\n" + result.stderr).trim().slice(0, 1000);
-          break;
+      const laneShas = plan.order.map((id) => ({ laneId: id, sha: this.lane(run, id).commitSha! }));
+      const stamp = crypto.randomBytes(3).toString("hex");
+      const integrationBranch = `swarm/${run.id}/integration-${stamp}`;
+      const integrationDir = path.join(this.swarmDir(run.id), `integration-${stamp}`);
+      const attempt: IntegrationAttempt = {
+        targetSha,
+        laneShas,
+        worktree: integrationDir,
+        branch: integrationBranch,
+        outcome: "error",
+        detail: "",
+      };
+      report.integration = attempt;
+      const cleanupIntegration = async () => {
+        this.removeLaneModules(integrationDir);
+        await this.git(["worktree", "remove", "--force", integrationDir]).catch(() => null);
+        await this.git(["branch", "-D", integrationBranch]).catch(() => null);
+      };
+      try {
+        await this.gitOk(["worktree", "add", "-b", integrationBranch, integrationDir, targetSha]);
+        for (const { laneId, sha } of laneShas) {
+          if (!isCommitSha(sha)) throw new SwarmError(409, `lane "${laneId}" verified SHA is malformed`);
+          const lane = this.lane(run, laneId);
+          const result = await this.git(
+            ["-c", "user.name=Winkit Swarm", "-c", "user.email=swarm@winkit.local", "merge", "--no-ff", "-m", `merge swarm lane ${lane.id}: ${lane.title}`, sha],
+            integrationDir,
+            120_000,
+          );
+          if (result.exitCode !== 0) {
+            await this.git(["merge", "--abort"], integrationDir).catch(() => null);
+            attempt.outcome = "conflict";
+            attempt.detail = (result.stdout + "\n" + result.stderr).trim().slice(0, 1000);
+            report.conflictLaneId = laneId;
+            report.message = `integration conflict in lane "${laneId}"; target untouched, all lanes preserved`;
+            lane.error = attempt.detail;
+            return finish();
+          }
         }
-        lane.status = "merged";
-        lane.mergedAt = nowIso();
-        lane.error = null;
-        report.merged.push(lane.id);
-        const dir = this.laneDir(lane);
-        this.removeLaneModules(dir);
-        await this.git(["worktree", "remove", "--force", dir]).catch((e) => { console.warn("[b3:site910]", formatErrorForLog(e)); return null; });
-        await this.git(["branch", "-d", lane.branch]).catch((e) => { console.warn("[b3:site911]", formatErrorForLog(e)); return null; });
+        await this.provisionLaneModules(integrationDir);
+        const gate = await runVerificationGate({
+          cwd: integrationDir,
+          commands: this.detectLaneCommands(integrationDir),
+          exec: (command, args, cwd) => this.exec(command, args, cwd, 10 * 60_000),
+          goal: run.goal,
+          laneTitle: "swarm integration",
+          scope: ["**"],
+          maxRetries: 0,
+        });
+        if (!gateCompletionDecision(gate).canComplete) {
+          attempt.outcome = "gate-failed";
+          attempt.detail = gate.failure
+            ? `combined gate failed: ${gate.failure.command.label}\n${gate.failure.trace}`.slice(0, 1000)
+            : `combined gate status ${gate.status}`;
+          report.message = "integration gate failed on the combined result; target untouched, all lanes preserved";
+          return finish();
+        }
+        // Target must still be exactly where integration started.
+        const now = await this.assertGitWorkspace();
+        const dirtyNow = await this.dirtyFiles();
+        if (now.branch !== run.targetBranch || now.head !== targetSha || dirtyNow.length) {
+          attempt.outcome = "target-moved";
+          attempt.detail = `target moved during integration (${targetSha.slice(0, 12)} → ${now.head.slice(0, 12)} on ${now.branch})`;
+          report.message = "target branch moved during integration; nothing merged, lanes preserved";
+          return finish();
+        }
+        const ff = await this.git(["merge", "--ff-only", integrationBranch], this.root, 120_000);
+        if (ff.exitCode !== 0) {
+          attempt.outcome = "error";
+          attempt.detail = (ff.stdout + "\n" + ff.stderr).trim().slice(0, 1000);
+          report.message = "fast-forward of verified integration failed; lanes preserved";
+          return finish();
+        }
+        attempt.outcome = "merged";
+        attempt.detail = `combined gate ${gate.status}; ${laneShas.length} verified lane SHA(s) integrated`;
+        for (const { laneId } of laneShas) {
+          const lane = this.lane(run, laneId);
+          lane.status = "merged";
+          lane.mergedAt = nowIso();
+          lane.error = null;
+          report.merged.push(laneId);
+          const dir = this.laneDir(lane);
+          this.removeLaneModules(dir);
+          await this.git(["worktree", "remove", "--force", dir]).catch(() => null);
+          await this.git(["branch", "-d", lane.branch]).catch(() => null);
+        }
+        report.message = `merged ${report.merged.length} lane${report.merged.length === 1 ? "" : "s"} into ${run.targetBranch} (integration gate ${gate.status})`;
+        return finish();
+      } finally {
+        await cleanupIntegration();
       }
-      if (!report.message) {
-        report.message = report.merged.length
-          ? `merged ${report.merged.length} lane${report.merged.length === 1 ? "" : "s"} into ${run.targetBranch}`
-          : "nothing merged";
-      }
-      run.mergeReport = report;
-      run.status = run.lanes.every((l) => l.status === "merged")
-        ? "merged"
-        : report.merged.length
-          ? "partial"
-          : "blocked";
-      return this.save(run);
     });
   }
 

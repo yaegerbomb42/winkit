@@ -16,6 +16,9 @@ import { ComputeModeToggle } from "./ComputeModeToggle";
 import { ProviderProfilesPanel } from "./ProviderProfilesPanel";
 import { SchedulerPanel } from "./SchedulerPanel";
 import { GenomePanel } from "./GenomePanel";
+import { CampaignStudio } from "./CampaignStudio";
+import { SkillPackRunner } from "./SkillPackRunner";
+import { ProceduresPanel } from "./ProceduresPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
@@ -24,12 +27,15 @@ const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
 ];
 
-type ToolsSection = "catalog" | "connectors" | "integrations" | "skills";
+type ToolsSection = "catalog" | "connectors" | "integrations" | "skills" | "campaigns" | "skillpacks" | "procedures";
 const TOOLS_SECTIONS: { id: ToolsSection; label: string }[] = [
   { id: "catalog", label: "MCP Catalog" },
   { id: "connectors", label: "Service Connectors" },
   { id: "integrations", label: "Integrations" },
   { id: "skills", label: "Skills" },
+  { id: "campaigns", label: "Campaigns" },
+  { id: "skillpacks", label: "Skill Packs" },
+  { id: "procedures", label: "Teach Winkit" },
 ];
 
 /** Grouped sheet section: one quiet card with a consistent header rhythm. */
@@ -275,6 +281,21 @@ function ToolsTab({
           </div>
         )}
         {section === "skills" && <SkillsContent />}
+        {section === "campaigns" && (
+          <div className="scroll min-h-0 flex-1 overflow-y-auto">
+            <CampaignStudio />
+          </div>
+        )}
+        {section === "skillpacks" && (
+          <div className="scroll min-h-0 flex-1 overflow-y-auto">
+            <SkillPackRunner />
+          </div>
+        )}
+        {section === "procedures" && (
+          <div className="scroll flex min-h-0 flex-1 flex-col overflow-hidden">
+            <ProceduresPanel />
+          </div>
+        )}
       </div>
     </div>
   );

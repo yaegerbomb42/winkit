@@ -31,7 +31,7 @@ import {
   Triangle,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   compactContexts,
   fetchContexts,
@@ -46,41 +46,35 @@ import {
   type Link,
 } from "@/lib/daemon";
 import { getSettings, useSettings } from "@/lib/settings";
-import {
-  BRAIN_CONTEXT_BUDGET_CAP,
-  CONTEXT_PLANE_IDS,
-  CONTEXT_PLANE_SHARES,
-  applyContextStorePref,
-  buildContextStores,
-  contextStorePlaneLoad,
-  readContextStorePrefs,
-  routeContextStoreInputs,
-  useRuntimePlan,
-  writeContextStorePrefs,
-  type ContextPlaneId,
-  type ContextStore,
-  type ContextStoreId,
-  type ContextStorePrefs,
-  type ContextStoreState,
-  type CtxItem,
-  type TurnBadge,
-} from "@/lib/agent";
+import { cachedGoalContext } from "@/lib/goals";
+import { BRAIN_CONTEXT_BUDGET_CAP, compileBrainContext, getSendSnapshots, SEND_SNAPSHOT_EVENT, useRuntimePlan, type CtxItem, type TurnBadge } from "@/lib/agent";
+import { diffContextReceipts, receiptBadge } from "../../shared/context-receipt.mjs";
 import { useAccount } from "@/lib/authClient";
 import { autonomyReadout, computeReadout, modelReadout, servicesReadout } from "@/lib/readout";
 import { providerOf } from "@/lib/settings";
 import { effectiveVmPersistence, vmPersistenceLabel } from "@/lib/vmPersistence";
 import { TopographicField } from "./TopographicField";
 import {
+  CONTEXT_PROFILES,
   contextBuckets,
-  compilePromptContext,
-  summarizeTurns,
-  turnsFromEntries,
+  contextProfile,
+  IDENTITY_DOC_NAMES,
+  loadIdentityDocs,
+  saveIdentityDoc,
+  effectiveContextControls,
+  loadContextControls,
+  mergeContextControls,
+  saveContextControls,
+  verifyContextIdentity,
   type AgentEntryLike,
   type CompiledContext,
   type ContextBucket,
   type ContextBucketId,
+  type ContextControls,
 } from "@/lib/contextEngine";
-import { MEMORY_BUCKETS, MEMORY_BUCKET_META, retrieveMemories, type MemoryBucket, type MemoryRecord } from "@/lib/memory";
+import { tasteClient, type TasteRule } from "@/lib/tasteLedger";
+import type { GraveyardEntry } from "@/lib/focusWatchdog";
+import { MEMORY_BUCKETS, MEMORY_BUCKET_META, type MemoryBucket, type MemoryRecord } from "@/lib/memory";
 import {
   CONNECTOR_GROUPS,
   connectorReady,
@@ -130,29 +124,13 @@ const body = "scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-1";
 
 
 const PLANE_COLORS: Record<string, string> = { system: "rgb(148 163 184)", ltm: "rgb(167 139 250)", stm: "rgb(94 234 212)", history: "rgb(147 197 253)", visual: "rgb(253 224 71)" };
-const PLANE_LABELS: Record<ContextPlaneId, string> = { system: "System", ltm: "LTM", stm: "STM", history: "History", visual: "Visual" };
-
-const STORE_ICONS: Record<ContextStoreId, ReactNode> = {
-  shortMemory: <Activity size={I} />,
-  longMemory: <Brain size={I} />,
-  conversationHistory: <ScrollText size={I} />,
-  toolHistory: <Terminal size={I} />,
-  repos: <GitBranch size={I} />,
-  files: <FolderOpen size={I} />,
-  images: <Globe size={I} />,
-};
-
-const STORE_STATE_OPTIONS: { state: ContextStoreState; label: string; title: string; icon: ReactNode; on: string }[] = [
-  { state: "auto", label: "auto", title: "Auto: included when the plane budget allows", icon: <CircleDot size={9} />, on: "bg-white/[0.08] text-white/75" },
-  { state: "pinned", label: "pin", title: "Pinned: forced into the protected tier", icon: <Pin size={9} />, on: "bg-amber-300/[0.14] text-amber-200" },
-  { state: "pruned", label: "prune", title: "Pruned: kept readable but never sent", icon: <EyeOff size={9} />, on: "bg-red-300/[0.1] text-red-200/75" },
-];
 
 const fmtTokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(Math.round(n)));
 
 const BUCKET_ICONS: Record<ContextBucketId, ReactNode> = {
   pinnedFiles: <FolderGit2 size={I} />,
   rules: <ListChecks size={I} />,
+  goals: <ListChecks size={I} />,
   memories: <Brain size={I} />,
   workspaceDiff: <GitCompare size={I} />,
   sessionSummary: <ScrollText size={I} />,
@@ -502,170 +480,10 @@ function ContextStateSheet({
 
 
 /**
- * One context store: inspect every item that would be sent, pin/prune the store,
- * or route it to a different one of the daemon's five planes. The compact action
- * posts /contexts/compact so the plane readout matches the next run.
- */
-function StoreSheet({
-  store,
-  daemon,
-  onChange,
-  onClose,
-}: {
-  store: ContextStore;
-  daemon: { stats: ContextStats | null; offline: boolean; busy: boolean; compact: () => Promise<void> };
-  onChange: (id: ContextStoreId, patch: { state?: ContextStoreState; plane?: ContextPlaneId }) => void;
-  onClose: () => void;
-}) {
-  const busy = daemon.busy;
-  const plane = daemon.stats?.planes.find((p) => p.id === store.plane) ?? null;
-  return (
-    <ContextSheet title={store.label} hint={store.hint} color={store.color} icon={STORE_ICONS[store.id]} onClose={onClose}>
-      <div className="mb-2 flex items-center justify-between px-1 font-mono text-[9.5px] tabular-nums text-white/30">
-        <span>
-          {store.count} item{store.count === 1 ? "" : "s"} · {fmtTokens(store.tokens)} / {fmtTokens(store.budget)} tok
-        </span>
-        <span className="flex items-center gap-1.5">
-          <i className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: PLANE_COLORS[store.plane] }} />
-          {PLANE_LABELS[store.plane]}
-        </span>
-      </div>
-
-      <div className="mb-2 rounded-xl border border-white/[0.05] bg-white/[0.015] px-2 py-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[9px] uppercase tracking-[0.14em] text-white/25">Routing</span>
-          <span className="font-mono text-[9px] text-white/25">
-            default {PLANE_LABELS[store.defaultPlane]} · {Math.round(CONTEXT_PLANE_SHARES[store.plane] * 100)}% of budget
-          </span>
-        </div>
-        <div role="group" aria-label={`${store.label} plane`} className="mt-1 flex flex-wrap items-center gap-1">
-          {CONTEXT_PLANE_IDS.map((id) => {
-            const on = store.plane === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                aria-pressed={on}
-                disabled={busy}
-                onClick={() => onChange(store.id, { plane: id })}
-                className={`flex h-5 items-center gap-1 rounded-full border px-1.5 font-mono text-[9px] transition disabled:opacity-30 ${on ? "border-white/20 bg-white/[0.08] text-white/80" : "border-white/[0.06] text-white/30 hover:bg-white/[0.05] hover:text-white/60"}`}
-              >
-                <i className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: PLANE_COLORS[id] }} />
-                {PLANE_LABELS[id]}
-              </button>
-            );
-          })}
-        </div>
-        {plane && (
-          <div className="mt-1 flex items-center justify-between font-mono text-[9px] tabular-nums text-white/30">
-            <span>
-              daemon {PLANE_LABELS[store.plane]} · {plane.tokens.toLocaleString()} / {plane.budget.toLocaleString()} tok
-            </span>
-            <span>{plane.pct}%</span>
-          </div>
-        )}
-      </div>
-
-      <div role="group" aria-label={`${store.label} state`} className="mb-2 flex items-center gap-1 rounded-full border border-white/[0.07] bg-black/20 p-0.5">
-        {STORE_STATE_OPTIONS.map((option) => {
-          const on = store.state === option.state;
-          return (
-            <button
-              key={option.state}
-              type="button"
-              title={option.title}
-              aria-pressed={on}
-              disabled={busy}
-              onClick={() => onChange(store.id, { state: option.state })}
-              className={`flex h-5 flex-1 items-center justify-center gap-0.5 rounded-full font-mono text-[9px] transition disabled:opacity-30 ${on ? option.on : "text-white/30 hover:bg-white/[0.05] hover:text-white/60"}`}
-            >
-              {option.icon}
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {store.id === "longMemory" && <div className="mb-1 px-1 text-[9px] text-white/25">Pin an individual memory from its item row in the memory panel; store pin forces the newest memories into the protected tier.</div>}
-      {store.count === 0 && <div className="px-1 py-3 text-[11px] text-white/30">This store is empty for the current session.</div>}
-      <div className="space-y-1">
-        {store.items.slice(-80).map((item) => (
-          <div key={item.id} className="rounded-xl border border-white/[0.05] bg-white/[0.015] px-2 py-1.5">
-            <div className="flex items-center gap-1.5">
-              <span className="min-w-0 flex-1 truncate text-[11px] text-white/70" title={item.label}>
-                {item.label}
-              </span>
-              {item.pinned && <Lock size={9} className="shrink-0 text-white/25" aria-label="pinned" />}
-              <span className="shrink-0 font-mono text-[9px] tabular-nums text-white/30">{fmtTokens(item.tokens)} tok</span>
-            </div>
-            <div className="scroll mt-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-white/40">{item.text}</div>
-          </div>
-        ))}
-      </div>
-      {store.count > 80 && <div className="mt-1 px-1 text-[9px] text-white/25">Showing the newest 80 of {store.count} items.</div>}
-
-      <div className="mt-2 flex items-center justify-between border-t border-white/[0.05] px-1 pt-2 text-[9.5px] text-white/30">
-        <span>
-          {daemon.stats
-            ? `${daemon.stats.total.toLocaleString()} / ${daemon.stats.budget.toLocaleString()} tok · ${daemon.stats.usedPct}%`
-            : daemon.offline
-              ? "Daemon offline"
-              : "Reading planes…"}
-          {daemon.stats?.lastCompaction ? ` · ${new Date(daemon.stats.lastCompaction.at).toLocaleTimeString()}` : ""}
-        </span>
-        <button type="button" className="text-teal-100/70 transition hover:text-white disabled:opacity-40" disabled={busy} onClick={() => void daemon.compact()}>
-          Compact
-        </button>
-      </div>
-    </ContextSheet>
-  );
-}
-
-/**
- * Compiles the visible agent log, pinned files and memories exactly like the
- * send path (src/lib/agent.ts): same budget cap, same retrieval, same tiers.
- */
-function compileAgentContext(input: {
-  ctx: CtxItem[];
-  entries: AgentEntryLike[];
-  memories: MemoryRecord[];
-  budget: number;
-  now: number;
-  /** Extra protected rules/files promoted by pinned context stores. */
-  pinnedRules?: string[];
-  pinnedFiles?: string[];
-}): CompiledContext {
-  const turns = turnsFromEntries(input.entries.slice(-160));
-  const task = [...input.entries].reverse().find((e) => e.kind === "user")?.text;
-  const paths = [...new Set([...input.ctx.map((c) => c.label), ...(input.pinnedFiles ?? [])])].slice(0, 24);
-  const pinned = input.memories.filter((m) => m.pinned);
-  const retrieved = retrieveMemories(input.memories.filter((m) => !m.pinned), { text: task ?? "", paths, now: input.now }, { topK: 8, minScore: 1 });
-  const older = turns.length > 28 ? turns.slice(0, turns.length - 24) : [];
-  return compilePromptContext({
-    budget: input.budget,
-    task,
-    pinnedRules: [...pinned.map((m) => ({ text: m.text, id: m.id })), ...(input.pinnedRules ?? []).map((text) => ({ text }))],
-    pinnedFiles: paths,
-    memories: retrieved,
-    turns: older.length ? turns.slice(older.length) : turns,
-    summaries: older.length ? [summarizeTurns(older)] : [],
-    topK: 8,
-    now: input.now,
-  });
-}
-
-/**
  * Wall-clock recency is read after hydration: the prerender uses 0 so the
  * static page stays deterministic, then the real clock re-scores memories.
  */
-function useCompiledPromptContext(input: {
-  ctx: CtxItem[];
-  entries: AgentEntryLike[];
-  memories: MemoryRecord[];
-  budget: number;
-  pinnedRules?: string[];
-  pinnedFiles?: string[];
-}): CompiledContext {
+function useCompiledPromptContext(input: { ctx: CtxItem[]; entries: AgentEntryLike[]; memories: MemoryRecord[]; budget: number; tasteRules?: TasteRule[]; graveyard?: GraveyardEntry[]; controls?: ContextControls; topK?: number }): CompiledContext {
   const [now, setNow] = useState(0);
   useEffect(() => {
     let alive = true;
@@ -676,11 +494,12 @@ function useCompiledPromptContext(input: {
       alive = false;
     };
   }, []);
-  const { ctx, entries, memories, budget, pinnedRules, pinnedFiles } = input;
-  return useMemo(
-    () => compileAgentContext({ ctx, entries, memories, budget, pinnedRules, pinnedFiles, now }),
-    [ctx, entries, memories, budget, pinnedRules, pinnedFiles, now],
-  );
+  const { ctx, entries, memories, budget, tasteRules, graveyard, controls, topK } = input;
+  // One shared compiler: preview and send run the identical compileBrainContext.
+  return useMemo(() => compileBrainContext({
+    prompt: [...entries].reverse().find((e) => e.kind === "user")?.text ?? "",
+    entries: entries as never, ctx, memories, tasteRules, graveyard, budget, now, controls, topK,
+  }).compiled, [ctx, entries, memories, budget, now, tasteRules, graveyard, controls, topK]);
 }
 
 /**
@@ -693,12 +512,16 @@ function BucketSheet({
   memories,
   dedupedFiles,
   sessionContext,
+  control,
+  onControl,
   onClose,
 }: {
   bucket: ContextBucket;
   memories: MemoryRecord[];
   dedupedFiles: string[];
   sessionContext?: DaemonState["context"];
+  control?: { enabled?: boolean; weight?: number; pinned?: boolean };
+  onControl?: (patch: { enabled?: boolean; weight?: number; pinned?: boolean }) => void;
   onClose: () => void;
 }) {
   const memoryById = useMemo(() => new Map(memories.map((m) => [m.id, m])), [memories]);
@@ -738,6 +561,19 @@ function BucketSheet({
 
   return (
     <ContextSheet title={bucket.label} hint={bucket.hint} color={bucket.color} icon={BUCKET_ICONS[bucket.id]} onClose={onClose}>
+      {onControl && (
+        <div className="mb-2 flex items-center gap-1.5 px-1 font-mono text-[9.5px] text-white/40">
+          <button type="button" aria-pressed={control?.enabled !== false} onClick={() => onControl({ enabled: control?.enabled === false ? true : false })}
+            className="rounded-full border border-white/[0.08] px-2 py-0.5 hover:text-white/80">{control?.enabled === false ? "Excluded — include" : "Included — exclude"}</button>
+          <button type="button" aria-pressed={!!control?.pinned} onClick={() => onControl({ pinned: !control?.pinned })}
+            className={`rounded-full border px-2 py-0.5 hover:text-white/80 ${control?.pinned ? "border-amber-300/30 text-amber-100" : "border-white/[0.08]"}`}>Pin first</button>
+          <label className="ml-auto flex items-center gap-1">weight
+            <input type="range" min={0.1} max={4} step={0.1} value={control?.weight ?? 1} aria-label={`${bucket.label} weight`}
+              onChange={(e) => onControl({ weight: Number(e.target.value) })} className="w-20 accent-teal-300" />
+            <span className="tabular-nums">{(control?.weight ?? 1).toFixed(1)}×</span>
+          </label>
+        </div>
+      )}
       <div className="mb-2 flex items-center justify-between px-1 font-mono text-[9.5px] tabular-nums text-white/30">
         <span>
           {bucket.count} item{bucket.count === 1 ? "" : "s"}
@@ -860,49 +696,61 @@ export function ContextPanel({
   const { plan } = useRuntimePlan();
   // Same budget the send path uses: the user's cap (or the compiled plan), hard-capped for the brain block.
   const budget = Math.max(1000, Math.min(Math.round(s.maxContextTokens ?? plan.memory.maxContextPerTurn), BRAIN_CONTEXT_BUDGET_CAP));
-  const daemon = useDaemonContexts();
-  // Store pin/prune/route prefs hydrate after mount so the static page stays deterministic.
-  const [prefs, setPrefs] = useState<ContextStorePrefs>({ states: {}, planes: {} });
+  const [saved, setSaved] = useState(loadContextControls);
+  const profile = contextProfile(saved.profileId);
+  const controls = useMemo(() => mergeContextControls(profile.controls, saved.controls), [profile, saved.controls]);
+  const [compass, setCompass] = useState<{ tasteRules: TasteRule[]; graveyard: GraveyardEntry[] }>({ tasteRules: [], graveyard: [] });
   useEffect(() => {
     let alive = true;
-    void Promise.resolve().then(() => {
-      if (alive) setPrefs(readContextStorePrefs());
-    });
-    return () => {
-      alive = false;
-    };
+    tasteClient().snapshot().then((snap) => { if (alive) setCompass({ tasteRules: snap.rules, graveyard: snap.graveyard }); }).catch(() => {});
+    return () => { alive = false; };
+  }, [entries.length]);
+  const compiled = useCompiledPromptContext({ ctx, entries, memories, budget, tasteRules: compass.tasteRules, graveyard: compass.graveyard, controls, topK: profile.topK });
+  const identity = useMemo(() => verifyContextIdentity(compiled), [compiled]);
+  const [snapshots, setSnapshots] = useState(getSendSnapshots);
+  useEffect(() => {
+    const on = () => setSnapshots(getSendSnapshots());
+    window.addEventListener(SEND_SNAPSHOT_EVENT, on);
+    return () => window.removeEventListener(SEND_SNAPSHOT_EVENT, on);
   }, []);
-  // The daemon's per-turn budget is authoritative when online; otherwise the setting.
-  const storeBoard = useMemo(
-    () => buildContextStores({ entries, ctx, memories, budget: daemon.stats?.budget ?? budget, prefs }),
-    [entries, ctx, memories, budget, daemon.stats?.budget, prefs],
-  );
-  const routed = useMemo(() => routeContextStoreInputs({ entries, ctx, memories }, storeBoard), [entries, ctx, memories, storeBoard]);
-  const compiled = useCompiledPromptContext({
-    ctx: routed.ctx,
-    entries: routed.entries,
-    memories: routed.memories,
-    budget,
-    pinnedRules: routed.pinnedRules,
-    pinnedFiles: routed.pinnedFiles,
+  const badge = receiptBadge({
+    compiled: snapshots.last?.compiled ?? null,
+    assembled: snapshots.last?.assembled ?? null,
+    dispatched: snapshots.last?.dispatched ?? null,
+    sent: !!snapshots.last,
   });
+  // Diff consecutive SENT snapshots (receipts), never render cycles.
+  const diff = useMemo(
+    () => diffContextReceipts(snapshots.prev?.compiled ?? null, snapshots.last?.compiled ?? null),
+    [snapshots],
+  );
+  const setProfile = (id: string) => { const next = { profileId: id, controls: saved.controls }; setSaved(next); saveContextControls(id, saved.controls); };
+  const setBucket = (id: ContextBucketId, patch: { enabled?: boolean; weight?: number; pinned?: boolean }) => {
+    const nextControls: ContextControls = { ...saved.controls, buckets: { ...saved.controls.buckets, [id]: { ...saved.controls.buckets?.[id], ...patch } } };
+    setSaved({ profileId: saved.profileId, controls: nextControls });
+    saveContextControls(saved.profileId, nextControls);
+  };
   const buckets = useMemo(() => contextBuckets(compiled), [compiled]);
-  const planeLoad = useMemo(() => contextStorePlaneLoad(storeBoard), [storeBoard]);
+  const daemon = useDaemonContexts();
   const [open, setOpen] = useState<ContextBucketId | "daemon" | "state" | null>(null);
-  const [storeOpen, setStoreOpen] = useState<ContextStoreId | null>(null);
   const contextState = useContextState(s, open === "state");
   const statePinned = contextState.data?.contexts.filter((c) => c.state === "pinned").length ?? 0;
   const statePruned = contextState.data?.contexts.filter((c) => c.state === "pruned").length ?? 0;
   const activeBucket = open && open !== "daemon" && open !== "state" ? buckets.find((b) => b.id === open) ?? null : null;
-  const activeStore = storeOpen ? storeBoard.stores.find((st) => st.id === storeOpen) ?? null : null;
-  const changeStore = (id: ContextStoreId, patch: { state?: ContextStoreState; plane?: ContextPlaneId }) => {
-    const next = applyContextStorePref(prefs, id, patch);
-    setPrefs(next);
-    writeContextStorePrefs(next);
-  };
   const content = (
     <div className="space-y-2.5">
       <ContextBudgetControl s={s} compiled={compiled} />
+      <div className="flex items-center gap-1" role="group" aria-label="Context profile">
+        {CONTEXT_PROFILES.map((p) => (
+          <button key={p.id} type="button" title={p.hint} aria-pressed={profile.id === p.id} onClick={() => setProfile(p.id)}
+            className={`rounded-full border px-2 py-0.5 font-mono text-[9px] transition ${profile.id === p.id ? "border-teal-300/30 bg-teal-300/10 text-teal-100" : "border-white/[0.07] text-white/35 hover:text-white/70"}`}>
+            {p.label}
+          </button>
+        ))}
+        <span className="ml-auto font-mono text-[9px] tabular-nums" title={identity.length ? identity.join("; ") : "Receipt badge: Sent verified only when the gateway-dispatched digest equals the compiled digest"}>
+          {identity.length ? <span className="text-red-300/80">1:1 ✗ {identity.length}</span> : <span className={badge === "Sent verified" ? "text-teal-200/80" : badge === "Changed" ? "text-red-300/80" : "text-white/35"}>{badge}</span>}
+        </span>
+      </div>
       <div className="grid grid-cols-2 gap-1.5">
         {buckets.map((b) => (
           <ContextBubble
@@ -933,30 +781,6 @@ export function ContextPanel({
           onClick={() => setOpen("state")}
         />
       </div>
-      <div className="border-t border-white/[0.05] pt-2">
-        <div className="mb-1 flex items-center justify-between px-0.5 font-mono text-[9px] uppercase tracking-[0.14em] text-white/25">
-          <span>Agent Store</span>
-          <span>
-            {storeBoard.pinned} pinned · {storeBoard.pruned} pruned
-          </span>
-        </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          {storeBoard.stores.map((store) => (
-            <ContextBubble
-              key={store.id}
-              icon={STORE_ICONS[store.id]}
-              label={store.label}
-              color={store.color}
-              badge={String(store.count)}
-              detail={`${fmtTokens(store.tokens)} tok · ${PLANE_LABELS[store.plane]}`}
-              onClick={() => setStoreOpen(store.id)}
-            />
-          ))}
-        </div>
-        <div className="mt-1 truncate px-0.5 font-mono text-[9px] tabular-nums text-white/25" title="5-plane token load from the routed stores">
-          5-plane · {CONTEXT_PLANE_IDS.map((p) => `${PLANE_LABELS[p]} ${fmtTokens(planeLoad[p].tokens)}`).join(" · ")}
-        </div>
-      </div>
       <div className="flex items-center justify-between px-0.5 font-mono text-[9px] tabular-nums text-white/25">
         <span className="truncate">
           {compiled.blocks.length} blocks · {compiled.droppedTurns} turns dropped
@@ -964,6 +788,11 @@ export function ContextPanel({
         </span>
         <span className="flex-none">{running ? "live run" : "idle"}</span>
       </div>
+      <div className="px-0.5 font-mono text-[9px] tabular-nums text-white/25" title={[...diff.added.map((d) => `+ ${d.source}`), ...diff.removed.map((d) => `− ${d.source}`), ...diff.changed.map((d) => `~ ${d.source}`)].join("\n")}>
+        Δ {snapshots.last ? diff.summary : "nothing sent yet"}
+      </div>
+      <RuntimeReceiptSection snapshots={snapshots} />
+      <IdentityDocsEditor />
     </div>
   );
   return (
@@ -975,8 +804,7 @@ export function ContextPanel({
           <div className={body}>{content}</div>
         </Panel>
       )}
-      {activeBucket && <BucketSheet bucket={activeBucket} memories={memories} dedupedFiles={compiled.dedupedFiles} sessionContext={state?.context} onClose={() => setOpen(null)} />}
-      {activeStore && <StoreSheet store={activeStore} daemon={daemon} onChange={changeStore} onClose={() => setStoreOpen(null)} />}
+      {activeBucket && <BucketSheet bucket={activeBucket} memories={memories} dedupedFiles={compiled.dedupedFiles} sessionContext={state?.context} control={controls.buckets?.[activeBucket.id]} onControl={(patch) => setBucket(activeBucket.id, patch)} onClose={() => setOpen(null)} />}
       {open === "daemon" && <DaemonSheet stats={daemon.stats} offline={daemon.offline} busy={daemon.busy} compact={daemon.compact} onClose={() => setOpen(null)} />}
       {open === "state" && (
         <ContextStateSheet
@@ -993,252 +821,40 @@ export function ContextPanel({
   );
 }
 
-export function McpPanel({ s, used, live, open, failed }: Shared & { failed: Set<string> }) {
-  const custom = Object.keys(customMcp(s));
-  const builtin = ["computer", "browser-local", "winkit-plugins", "winkit-contexts", ...(s.browserUseKey ? ["browser-use"] : [])];
-  const enabled = MCP_CATALOG.filter((m) => s.mcpEnabled.includes(m.id) && !(m.needs && !s.connectors.GH_TOKEN)).map((m) => m.id);
-  const added = [...new Set([...enabled, ...custom])].filter((n) => !builtin.includes(n));
-  const discover = MCP_CATALOG.filter((m) => !added.includes(m.id) && !builtin.includes(m.id));
-
-  const st = (n: string, loaded: boolean): ChipState => (used.has(`mcp:${n}`) ? "active" : loaded ? "idle" : "off");
-  const icon = (n: string) => ICONS[`mcp:${n}`] ?? <Plug size={I} />;
-  const active = [...builtin, ...added].filter((n) => used.has(`mcp:${n}`)).length;
-
-  const toggle = (id: string, on: boolean) => {
-    const m = MCP_CATALOG.find((x) => x.id === id);
-    if (!m) return;
-    if (on && m.needs && !s.connectors.GH_TOKEN) return open("tools");
-    updateSettings({ mcpEnabled: on ? [...new Set([...s.mcpEnabled, id])] : s.mcpEnabled.filter((x) => x !== id) });
-  };
-
+function RuntimeReceiptSection({ snapshots }: { snapshots: ReturnType<typeof getSendSnapshots> }) {
+  const receipt = snapshots.last?.dispatched ?? snapshots.last?.assembled ?? null;
+  if (!receipt) return null;
   return (
-    <Panel title="MCP" tint={TINT.mcp} count={active || ""} className="flex-1">
-      <div className={body}>
-        <Group label="Built-in">
-          {builtin.map((n) => (
-            <Chip key={n} icon={icon(n)} label={n} state={st(n, true)} live={live.has(`mcp:${n}`)} warn={failed.has(n)} />
-          ))}
-        </Group>
-        {added.length > 0 && (
-          <Group label="Added">
-            {added.map((n) => {
-              const cat = MCP_CATALOG.some((m) => m.id === n);
-              return (
-                <Chip
-                  key={n}
-                  icon={icon(n)}
-                  label={n}
-                  state={st(n, true)}
-                  live={live.has(`mcp:${n}`)}
-                  warn={failed.has(n)}
-                  onClick={cat ? () => toggle(n, false) : () => open("tools")}
-                  title={cat ? "Remove" : "Edit"}
-                />
-              );
-            })}
-          </Group>
-        )}
-        <Group label="Catalog">
-          <CatalogBrowser s={s} compact />
-        </Group>
-        {discover.length > 0 && (
-          <Group label="Discover">
-            {discover.map((m) => (
-              <Chip key={m.id} icon={icon(m.id)} label={m.id} state="off" onClick={() => toggle(m.id, true)} title="Add" />
-            ))}
-          </Group>
-        )}
-      </div>
-    </Panel>
-  );
-}
-
-export function ConnectorsPanel({ s, used, open }: Shared) {
-  const host = useConnectorHost();
-  useEffect(() => {
-    void refreshConnectors(s).then((state) => (state ? migrateLegacyConnectorSecrets(s) : null));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.workspaceId, s.daemonToken]);
-  const rows = BUILTIN_CONNECTORS.filter((d) => connectorAdded(d, host, s)).map((def) => ({ def, status: connectorStatus(def, host, s) }));
-  const custom = host?.custom ?? [];
-  const connected = rows.filter((r) => r.status === "connected").length + custom.filter((c) => c.enabled).length;
-  const badge = (status: ConnectorStatus) => (
-    <span
-      className={
-        "shrink-0 rounded-full border px-1.5 py-px text-[9.5px] font-medium " +
-        (status === "connected" ? "border-emerald-300/30 bg-emerald-400/10 text-emerald-200" : status === "needs-auth" ? "border-amber-300/30 bg-amber-400/10 text-amber-200" : "border-white/10 bg-white/[0.04] text-white/45")
-      }
-    >
-      {STATUS_LABEL[status]}
-    </span>
-  );
-  const tile = (text: string, color: string) => (
-    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/[0.04] text-[9px] font-semibold" style={{ color }}>
-      {text}
-    </span>
-  );
-  return (
-    <Panel title="Connectors" tint={TINT.connectors} count={connected || ""} className="flex-[1.1_1_0]">
-      <div className={body}>
-        <div className="space-y-1">
-          {rows.map(({ def, status }) => (
-            <button
-              key={def.id}
-              onClick={() => open("tools")}
-              className={"flex w-full items-center gap-2 rounded-xl px-1.5 py-1 text-left transition hover:bg-white/[0.04] " + (status === "disabled" ? "opacity-60" : "")}
-              title={used.has(def.id) ? "Used in this session" : def.description}
-            >
-              {tile(def.monogram, def.color)}
-              <span className={"min-w-0 flex-1 truncate text-[12px] " + (used.has(def.id) ? "text-teal-100" : "text-white/75")}>{def.name}</span>
-              {badge(status)}
-            </button>
-          ))}
-          {custom.map((c) => (
-            <button key={c.id} onClick={() => open("tools")} className={"flex w-full items-center gap-2 rounded-xl px-1.5 py-1 text-left transition hover:bg-white/[0.04] " + (c.enabled ? "" : "opacity-60")}>
-              {tile(monogramOf(c.name), "#a5b4fc")}
-              <span className="min-w-0 flex-1 truncate text-[12px] text-white/75">{c.name}</span>
-              {badge(c.enabled ? "connected" : "disabled")}
-            </button>
-          ))}
-        </div>
-        <button onClick={() => open("tools")} className="neo-btn mt-2 h-8 w-full gap-1.5 rounded-xl text-[12px]">
-          <Plus size={12} /> Add connector
-        </button>
-      </div>
-    </Panel>
-  );
-}
-
-export function ToolsPanel({ s, used, live, open }: Shared) {
-  const active = TOOL_GROUPS.flatMap((g) => g.items).filter((t) => used.has(t.id)).length;
-  return (
-    <Panel title="Tools" tint={TINT.tools} count={active || ""} className="flex-[1.1_1_0]">
-      <div className={body}>
-        {TOOL_GROUPS.map((g) => (
-          <Group key={g.label} label={g.label}>
-            {g.items.map((t) => {
-              const missing = t.needs === "browserUse" && !s.browserUseKey;
-              const state: ChipState = used.has(t.id) ? "active" : missing ? "off" : "idle";
-              return (
-                <Chip
-                  key={t.id}
-                  icon={ICONS[t.id]}
-                  label={t.label}
-                  state={state}
-                  live={live.has(t.id)}
-                  onClick={missing ? () => open("tools") : undefined}
-                  title={missing ? "Connect" : undefined}
-                />
-              );
-            })}
-          </Group>
+    <details className="px-0.5 font-mono text-[9px] tabular-nums text-white/30">
+      <summary className="cursor-pointer">Runtime overhead · {fmtTokens(receipt.runtimeEstimatedTokens)} tok</summary>
+      <div className="mt-1 space-y-0.5">
+        {receipt.runtimeBlocks.map((b) => (
+          <div key={b.id} className="flex justify-between gap-2"><span className="truncate">{b.source}</span><span>{fmtTokens(b.estimatedTokens)} tok</span></div>
         ))}
+        {!receipt.runtimeBlocks.length && <div>none reported</div>}
       </div>
-    </Panel>
+    </details>
   );
 }
 
-function ReadoutRow({
-  label,
-  value,
-  detail,
-  onClick,
-}: {
-  label: string;
-  value: string;
-  detail: string;
-  onClick?: () => void;
-}) {
-  const inner = (
-    <>
-      <span className="w-[104px] shrink-0 text-[10px] uppercase tracking-[0.14em] text-white/30">{label}</span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-[12.5px] text-white/85">{value}</span>
-        <span className="block truncate font-mono text-[10px] tabular-nums text-white/35">{detail}</span>
-      </span>
-      {onClick && <span className="shrink-0 text-white/25 transition group-hover:text-white/60">›</span>}
-    </>
-  );
-  const cls = "group flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left";
-  return onClick ? (
-    <button onClick={onClick} className={`${cls} transition hover:bg-white/[0.04]`} title={`Edit ${label} in Settings`}>
-      {inner}
-    </button>
-  ) : (
-    <div className={cls}>{inner}</div>
-  );
-}
-
-/**
- * Main-page Agent Attributes: live readouts of the active setup (model,
- * compute, persistence, autonomy, connected services) with one-click jumps
- * into Settings, above the attribute plane itself.
- */
-export function AgentAttributesPanel({
-  s,
-  state,
-  link,
-  open,
-  lastTurn,
-  embedded = false,
-}: {
-  s: Settings;
-  state: DaemonState | null;
-  link: Link;
-  open: (t: SettingsTab) => void;
-  lastTurn?: TurnBadge | null;
-  /** Render inside the inspector sheet without its own panel chrome. */
-  embedded?: boolean;
-}) {
-  const route = useComputeRoute();
-  const account = useAccount();
-  const { plan, presetId } = useRuntimePlan();
-  const host = useConnectorHost();
-
-  const model = modelReadout({
-    servedProvider: lastTurn?.provider,
-    servedModel: lastTurn?.model,
-    configuredProviderLabel: providerOf(s.provider).label,
-    configuredModel: s.model,
-  });
-  const compute = computeReadout({
-    route,
-    vm: link === "online" ? (state?.vm ?? null) : null,
-    applied: state?.compute?.applied ?? null,
-    diskGb: state?.diskQuota?.diskGb ?? null,
-    adminWorkspace: !!state?.hosted?.adminWorkspace,
-  });
-  const persistence = effectiveVmPersistence(s.vmPersistence, { mode: route, vpsAllowed: account.vpsAllowed });
-  const autonomy = autonomyReadout(plan.hitl.mode, plan.hitl.approvalRequiredFor);
-  const connected = host
-    ? BUILTIN_CONNECTORS.filter((d) => connectorAdded(d, host, s) && connectorStatus(d, host, s) === "connected").length +
-      host.custom.filter((c) => c.enabled).length
-    : null;
-  const services = servicesReadout(connected, s.mcpEnabled.length);
-
-  const content = (
-    <div className="scroll min-h-0 flex-1 overflow-y-auto px-2 pb-3 pt-1">
-      <div className="divide-y divide-white/[0.04]">
-        <ReadoutRow label="Model" value={model.value} detail={model.detail} onClick={() => open("tools")} />
-        <ReadoutRow label="Compute" value={compute.value} detail={compute.detail} onClick={() => open("compute")} />
-        <ReadoutRow
-          label="Persistence"
-          value={vmPersistenceLabel(persistence)}
-          detail={persistence === "persistent" ? "/workspace kept between tasks" : "VM discarded after each task"}
-          onClick={() => open("compute")}
-        />
-        <ReadoutRow label="Autonomy" value={`${autonomy.value} · ${presetId}`} detail={autonomy.detail} />
-        <ReadoutRow label="Services" value={services.value} detail={services.detail} onClick={() => open("tools")} />
-      </div>
-      <div className="mt-2 border-t border-white/[0.05] pt-1">
-        <TopographicField />
-      </div>
-    </div>
-  );
-  if (embedded) return <div className="flex min-h-0 flex-1 flex-col">{content}</div>;
+function IdentityDocsEditor() {
+  const [docs, setDocs] = useState(() => Object.fromEntries(loadIdentityDocs().map((d) => [d.name, d.text])));
   return (
-    <Panel title="Agent Attributes" className="min-h-0">
-      {content}
-    </Panel>
+    <details className="px-0.5">
+      <summary className="cursor-pointer font-mono text-[9px] text-white/30">USER.md / WINKIT.md</summary>
+      {IDENTITY_DOC_NAMES.map((name) => (
+        <label key={name} className="mt-1 block">
+          <span className="font-mono text-[9px] text-white/35">{name}</span>
+          <textarea
+            className="field mt-0.5 min-h-14 w-full text-[10.5px]"
+            aria-label={name}
+            value={docs[name] ?? ""}
+            placeholder={name === "USER.md" ? "Declared preferences, in your words" : "Workspace conventions and operating rules"}
+            onChange={(e) => { setDocs({ ...docs, [name]: e.target.value }); saveIdentityDoc(name, e.target.value); }}
+          />
+        </label>
+      ))}
+      <div className="mt-1 text-[9px] text-white/25">Visible context sources — same pin/exclude/budget rules as every bubble. Empty = absent.</div>
+    </details>
   );
 }
