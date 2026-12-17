@@ -281,24 +281,21 @@ describe("mp reconnect and cleanup", () => {
     assert.equal(rt.mp.rooms.has(key), false, "abandoned room is reclaimed");
   });
 
-  it("promotes a new host after the host grace period and prunes ghosts", async () => {
+  it("promotes the next player as soon as the host disconnects, then prunes ghosts", async () => {
     const a = await connect();
     const room = await createRoom(a, { game: gameTag("hostloss") });
     const b = await connect();
     const joined = await emitAck(b, "mp:join", { game: room.game, code: room.code, name: "B" });
     const hostLeft = new Promise((resolve) => b.once("mp:host-left", resolve));
     a.disconnect();
-    await delay(60);
-
-    rt.mp.sweep(Date.now() + MP_LIMITS.hostGraceMs + 1_000);
     const event = await hostLeft;
     assert.equal(event.newHostId, joined.playerId);
     const live = rt.mp.rooms.get(`${room.game}:${room.code}`);
     assert.equal(live.hostId, joined.playerId);
     assert.equal(live.players.filter((p) => p.connected).length, 1);
 
-    // The disconnected host ghost is pruned, but the live player keeps the room.
-    rt.mp.sweep(Date.now() + MP_LIMITS.hostGraceMs + MP_LIMITS.reconnectGraceMs + 5_000);
+    // The disconnected host ghost is pruned after the grace window; the live player keeps the room.
+    rt.mp.sweep(Date.now() + MP_LIMITS.reconnectGraceMs + 5_000);
     assert.equal(rt.mp.rooms.get(`${room.game}:${room.code}`).players.length, 1);
 
     b.disconnect();

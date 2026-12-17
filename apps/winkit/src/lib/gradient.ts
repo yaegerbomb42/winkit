@@ -259,12 +259,3 @@ export function fmtPct(n: number | null | undefined): string {
   return (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
 }
 
-export function gradientSummaryLine(g: GradientStatus | null | undefined): string | null {
-  if (!g || !g.enabled) return null;
-  if (!g.hasScoreboard) return "scoreboard: not authored yet";
-  const parts = [`composite ${fmtPct(g.compositePct)} vs baseline`];
-  if (g.plateau) parts.push("plateau");
-  if (g.lastVerdict) parts.push(`cycle ${g.lastVerdict.cycle} ${g.lastVerdict.keep ? "kept" : "rolled back"}`);
-  if (g.graveyardCount) parts.push(`${g.graveyardCount} in graveyard`);
-  return parts.join(" · ");
-}

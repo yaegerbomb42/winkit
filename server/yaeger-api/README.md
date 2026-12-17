@@ -36,7 +36,7 @@ Notes: bridge auth is demo-grade (`/api/auth/me` returns a smoke admin user; Ari
 | Payload caps | state snapshot ≤ 32 KB, game message ≤ 8 KB, room metadata ≤ 2 KB, name ≤ 20 chars (control chars + `<>` stripped), codes 4–8 chars from the room alphabet. |
 | Authority | `mp:state` and `mp:status` only accept events from the room host. Everyone else is rejected (`not_host`) — game code must still treat peer data as hostile. |
 | Capacity | 200 rooms total, 60 per game key, 2–8 players per room, 8 reconnect ghosts per room. |
-| Lifecycle | Disconnects keep the slot for 60 s (token reconnect); the host role is held for 15 s before promotion. A sweep every 10 s prunes ghosts and expires empty/abandoned rooms, emitting `mp:closed`. |
+| Lifecycle | Disconnects keep the slot for 30 s (token reconnect); the next live player becomes host immediately (`mp:host-left`), and a newcomer may claim an unused ghost seat. A sweep every 5 s prunes expired ghosts and expires empty/abandoned rooms, emitting `mp:closed`. |
 | Origin policy | socket.io handshakes accept the GitHub Pages site, localhost/127.0.0.1, `147-224-158-118.sslip.io`, `*.e2b.app` previews, `Origin: null`, and non-browser clients. Add extras with `MP_ALLOWED_ORIGINS=https://a,https://b`; `MP_ALLOW_ANY_ORIGIN=1` restores the old permissive mode. |
 
 Response shape: `mp:create`/`mp:join` ack

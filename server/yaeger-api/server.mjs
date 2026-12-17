@@ -2,6 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
+import { handleWonderId } from "./wonderid.mjs";
 
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
@@ -632,6 +633,9 @@ const server = http.createServer(async (req, res) => {
   if (path.startsWith("/socket.io") || path.startsWith("/api/socket.io")) return;
 
   try {
+    // --- WonderID: shared identity / platform layer (see wonderid.mjs) ---
+    if (await handleWonderId({ req, res, path, state, saveState })) return;
+
     if (path === "/ping" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");

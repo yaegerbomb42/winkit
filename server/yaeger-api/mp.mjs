@@ -27,9 +27,9 @@ export const MP_LIMITS = Object.freeze({
   maxMetaBytes: 2 * 1024,
   maxNameLength: 20,
   maxGhostsPerRoom: 8,
-  reconnectGraceMs: 60_000,
-  hostGraceMs: 15_000,
-  sweepIntervalMs: 10_000,
+  reconnectGraceMs: 30_000,
+  hostGraceMs: 0,
+  sweepIntervalMs: 5_000,
   rateCapacity: 48,
   rateRefillPerSec: 24,
 });
@@ -285,8 +285,10 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
 
   function enterRoom(room, player, socket, ack) {
     // A room can be auto-created by mp:join (quick join with nothing open);
-    // the first player to enter always owns an unowned room.
-    if (!room.hostId) room.hostId = player.id;
+    // the first player to enter always owns an unowned room. A room whose host
+    // seat is vacant (disconnected) also hands ownership to the newcomer.
+    const host = room.players.find((p) => p.id === room.hostId);
+    if (!room.hostId || !host || !host.connected) room.hostId = player.id;
     roomOf.set(socket.id, keyOf(room));
     socket.data.mpPlayerId = player.id;
     socket.join(channelOf(room));
@@ -304,6 +306,9 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
         room: pub,
         state: room.state ?? null,
       });
+    } else if (room.state != null) {
+      // Clients that join without an ack callback still need the snapshot.
+      socket.emit("mp:state", { state: room.state, from: room.hostId });
     }
     emitRoom(room);
   }
@@ -336,13 +341,12 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
       }
     }
     room.lastActivity = now();
-    if (explicit && room.hostId === me?.id) {
-      const next = connectedPlayers(room)[0];
-      room.hostId = next?.id || null;
+    if (me && room.hostId === me.id) {
+      // Promote straight away so the room keeps a live authority while the
+      // old host's slot is held for reconnect. `promoteHost` emits mp:host-left.
       room.hostDisconnectedAt = null;
-      if (next) nsp.to(channelOf(room)).emit("mp:host-left", { code: room.code, newHostId: next.id });
-    } else if (me && room.hostId === me.id) {
-      room.hostDisconnectedAt = now();
+      promoteHost(room);
+      if (room.players.every((p) => p.id !== room.hostId)) room.hostId = null;
     }
     if (connectedPlayers(room).length === 0) {
       if (explicit) {
@@ -528,6 +532,11 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
       pruneGhosts(room, now());
       if (room.status === "closed") return reject(ack, "closed", "This room is closed.");
       if (connectedPlayers(room).length >= room.maxPlayers) return reject(ack, "full", "Room is full.");
+      // Reconnect seats are only reserved until a new arrival needs one.
+      if (room.players.length >= room.maxPlayers) {
+        const vacant = room.players.findIndex((p) => !p.connected);
+        if (vacant >= 0) room.players.splice(vacant, 1);
+      }
       const player = addPlayer(room, socket, req.name);
       enterRoom(room, player, socket, ack);
     }));

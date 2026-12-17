@@ -12,7 +12,10 @@ type Ctx = { params: Promise<{ sessionId: string }> };
  * workspace restore target sha comes from the persisted checkpoint record,
  * never the caller; snapshots live in the daemon, so restore.status is
  * "pending-daemon" and the browser/daemon materializes targetSha into the
- * child's workspace. Parent history and checkpoints are untouched.
+ * child's workspace via the daemon's POST /workspace/fork-restore (the fork
+ * response carries the parent/child workspace ids; /fork/restore
+ * re-authorizes the same instruction from the record on retry). Parent
+ * history and checkpoints are untouched.
  */
 export async function POST(req: Request, ctx: Ctx) {
   const g = await gate(req);
@@ -81,7 +84,7 @@ export async function POST(req: Request, ctx: Ctx) {
       },
     );
     if (!result) return jsonResponse(404, { error: "session or step not found" });
-    return jsonResponse(201, { mode: "postgres", fork: result });
+    return jsonResponse(201, { mode: "postgres", sessionId: result.sessionId, fork: result });
   } catch {
     return jsonResponse(503, { mode: "offline", error: "database unavailable" });
   }

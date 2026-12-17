@@ -5,8 +5,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { OLLAMA_DEFAULT_HOST, ollamaCapabilityChips, type OllamaCapabilities } from "@/lib/connectors/ollama";
 import type { McpBridgeTokenView, McpClientId } from "@/lib/connectors/mcpBridge";
 import { useConnectorHost, saveConnector, useVerification } from "@/lib/connectorsClient";
+import { daemonBase } from "@/lib/daemon";
 import type { Settings } from "@/lib/settings";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Integrations: Ollama, Slack and the MCP bridge in one quiet view.
@@ -82,6 +82,18 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
   const [slackBusy, setSlackBusy] = useState(false);
   const [slackStatus, setSlackStatus] = useState("");
   const [slackCopied, setSlackCopied] = useState(false);
+  const telegramItem = connectorHost?.items["conn:telegram"];
+  const [tgToken, setTgToken] = useState("");
+  const [tgAllow, setTgAllow] = useState("");
+  const [tgOwner, setTgOwner] = useState("");
+  const [tgOwnerUser, setTgOwnerUser] = useState("");
+  const [tgEnabledOverride, setTgEnabledOverride] = useState<boolean | null>(null);
+  const tgEnabled = tgEnabledOverride ?? telegramItem?.enabled !== false;
+  const [tgPolling, setTgPolling] = useState<boolean | null>(null);
+  const [tgRevokeOverride, setTgRevokeOverride] = useState<boolean | null>(null);
+  const tgRevoke = tgRevokeOverride ?? !!telegramItem?.secrets.TELEGRAM_REVOKED?.hasSecret;
+  const [tgBusy, setTgBusy] = useState(false);
+  const [tgStatus, setTgStatus] = useState("");
   const webhookPath = "/api/connectors/slack?workspace=" + encodeURIComponent(s.workspaceId || "default");
 
   /* ── MCP bridge ── */
@@ -95,7 +107,7 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
   useEffect(() => {
     let alive = true;
     void (async () => {
-      const r = await fetch("/api/mcp/config", { credentials: "same-origin", cache: "no-store" }).catch((e) => { console.warn("[b3:ConnectorsPanel]", formatErrorForLog(e)); return null; });
+      const r = await fetch("/api/mcp/config", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
       if (!alive) return;
       const j = r ? ((await r.json().catch(() => ({}))) as McpBridgeTokenView & { error?: string }) : null;
       if (r?.ok && j) setMcp(j);
@@ -166,6 +178,71 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
       }
     } finally {
       setOllamaBusy("");
+    }
+  };
+
+  const saveTelegram = async () => {
+    setTgBusy(true);
+    setTgStatus("");
+    try {
+      const secrets: Record<string, string> = {};
+      if (tgToken.trim()) secrets.TELEGRAM_BOT_TOKEN = tgToken.trim();
+      if (tgAllow.trim()) secrets.TELEGRAM_ALLOWED_CHATS = tgAllow.trim();
+      if (tgOwner.trim()) secrets.TELEGRAM_OWNER_CHAT_ID = tgOwner.trim();
+      if (tgOwnerUser.trim()) secrets.TELEGRAM_OWNER_USER_ID = tgOwnerUser.trim();
+      const savedRevoke = !!telegramItem?.secrets.TELEGRAM_REVOKED?.hasSecret;
+      if (tgRevoke !== savedRevoke) secrets.TELEGRAM_REVOKED = tgRevoke ? "1" : "";
+      const savedEnabled = telegramItem?.enabled !== false;
+      if (!Object.keys(secrets).length && tgEnabled === savedEnabled) {
+        setTgStatus("Enter a bot token or allowlist first.");
+        return;
+      }
+      await saveConnector(s, { id: "conn:telegram", enabled: tgEnabled, secrets });
+      setTgToken("");
+      setTgAllow("");
+      setTgOwner("");
+      setTgOwnerUser("");
+      setTgEnabledOverride(null);
+      setTgRevokeOverride(null);
+      setTgStatus("Saved to the host vault. The daemon long-polls — no webhook.");
+    } catch (e) {
+      setTgStatus((e as Error).message || "Could not save to the vault.");
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
+  const clearTelegramField = async (name: string, label: string) => {
+    setTgBusy(true);
+    try {
+      await saveConnector(s, { id: "conn:telegram", secrets: { [name]: "" } });
+      setTgStatus(label + " cleared.");
+    } catch (e) {
+      setTgStatus((e as Error).message || "Could not clear " + label + ".");
+    } finally {
+      setTgBusy(false);
+    }
+  };
+
+  const channelRoute = async (action: "status" | "start" | "stop" | "identity", body?: Record<string, unknown>) => {
+    setTgBusy(true);
+    try {
+      const r = await fetch(daemonBase(s) + "/channels/telegram/" + action, {
+        method: action === "status" ? "GET" : "POST",
+        headers: { authorization: `Bearer ${s.daemonToken}`, "content-type": "application/json", "x-winkit-workspace": s.workspaceId || "default" },
+        credentials: "include",
+        cache: "no-store",
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const j = (await r.json().catch(() => ({}))) as { polling?: boolean; manualStop?: boolean; revoked?: boolean; error?: string };
+      if (!r.ok) throw new Error(j.error || "channel request failed (" + r.status + ")");
+      setTgPolling(!!j.polling);
+      if (action === "identity" && typeof j.revoked === "boolean") setTgRevokeOverride(j.revoked);
+      setTgStatus(action === "status" ? (j.polling ? "Polling." : j.manualStop ? "Stopped (manual)." : "Not polling.") : action === "stop" ? "Polling stopped until you start it again." : action === "start" ? "Polling started." : j.revoked ? "Owner revoked." : "Owner restored.");
+    } catch (e) {
+      setTgStatus((e as Error).message || "Channel request failed.");
+    } finally {
+      setTgBusy(false);
     }
   };
 
@@ -319,6 +396,60 @@ export function ConnectorsPanel({ s }: { s: Settings }) {
         <p className="text-[10.5px] leading-relaxed text-white/30">
           In your Slack app enable Event Subscriptions with this request URL, subscribe to <span className="font-mono">app_mention</span> and <span className="font-mono">message.channels</span>, and add a slash command.
           Each thread maps to one Winkit session.
+        </p>
+      </Card>
+
+      {/* ── Telegram ── */}
+      <Card
+        icon={<MessageSquare size={15} />}
+        title="Telegram"
+        subtitle="Long-poll. Allowlist denies by default. One owner, revocable."
+        badge={<Pill tone={telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret ? "ok" : "idle"}>{telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret ? "Token in vault" : "Not set up"}</Pill>}
+      >
+        <label className="block">
+          <div className="label mb-1">Bot token {telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+          <input type="password" autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder={telegramItem?.secrets.TELEGRAM_BOT_TOKEN?.hasSecret ? "•••••••• (leave blank to keep)" : "123456:ABC…"} value={tgToken} onChange={(e) => setTgToken(e.target.value)} />
+        </label>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="block">
+            <div className="label mb-1">Allowed chat ids {telegramItem?.secrets.TELEGRAM_ALLOWED_CHATS?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+            <input autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder="123456789, 987654321" value={tgAllow} onChange={(e) => setTgAllow(e.target.value)} />
+          </label>
+          <label className="block">
+            <div className="label mb-1">Owner chat id {telegramItem?.secrets.TELEGRAM_OWNER_CHAT_ID?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+            <input autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder="Blank claims the first allowed private chat" value={tgOwner} onChange={(e) => setTgOwner(e.target.value)} />
+          </label>
+          <label className="block">
+            <div className="label mb-1">Owner user id {telegramItem?.secrets.TELEGRAM_OWNER_USER_ID?.hasSecret && <span className="text-emerald-300/80">· saved</span>}</div>
+            <input autoComplete="off" spellCheck={false} className="field font-mono text-[11.5px]" placeholder="Claimed with the owner chat" value={tgOwnerUser} onChange={(e) => setTgOwnerUser(e.target.value)} />
+          </label>
+        </div>
+        <p className="text-[10.5px] leading-relaxed text-white/30">Private chats only — group members never get owner powers, and Approve / Deny checks the owner user id too.</p>
+        <label className="flex items-center gap-2 text-[11.5px] text-white/55">
+          <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabledOverride(e.target.checked)} />
+          Enabled
+        </label>
+        <label className="flex items-center gap-2 text-[11.5px] text-white/55">
+          <input type="checkbox" checked={tgRevoke} onChange={(e) => setTgRevokeOverride(e.target.checked)} />
+          Revoke owner access
+        </label>
+        <div className="flex items-center gap-2">
+          <button onClick={() => void saveTelegram()} disabled={tgBusy} className="go-btn h-8 rounded-lg px-3 text-[11.5px] disabled:opacity-40">
+            {tgBusy ? "Saving…" : "Save to vault"}
+          </button>
+          {tgStatus && <span className="text-[11px] text-white/45">{tgStatus}</span>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button onClick={() => void channelRoute("status")} disabled={tgBusy} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">Status{tgPolling == null ? "" : tgPolling ? " · polling" : " · stopped"}</button>
+          <button onClick={() => void channelRoute("start")} disabled={tgBusy} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">Start polling</button>
+          <button onClick={() => void channelRoute("stop")} disabled={tgBusy} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">Stop polling</button>
+          <button onClick={() => void channelRoute("identity", { revoke: !tgRevoke })} disabled={tgBusy} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">{tgRevoke ? "Restore owner" : "Revoke owner"}</button>
+          <button onClick={() => void clearTelegramField("TELEGRAM_ALLOWED_CHATS", "Allowlist")} disabled={tgBusy || !telegramItem?.secrets.TELEGRAM_ALLOWED_CHATS?.hasSecret} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">Clear allowlist</button>
+          <button onClick={() => void clearTelegramField("TELEGRAM_OWNER_CHAT_ID", "Owner chat")} disabled={tgBusy || !telegramItem?.secrets.TELEGRAM_OWNER_CHAT_ID?.hasSecret} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">Clear owner</button>
+          <button onClick={() => void clearTelegramField("TELEGRAM_OWNER_USER_ID", "Owner user")} disabled={tgBusy || !telegramItem?.secrets.TELEGRAM_OWNER_USER_ID?.hasSecret} className="neo-btn h-7 rounded-lg px-2 text-[10.5px] disabled:opacity-40">Clear owner user</button>
+        </div>
+        <p className="text-[10.5px] leading-relaxed text-white/30">
+          Commands: <span className="font-mono">/status</span>, <span className="font-mono">/stop</span>, <span className="font-mono">/brief</span>. Ask-first actions get Approve / Deny buttons. Quiet hours hold new tasks. The token is never written to the agent environment or logs.
         </p>
       </Card>
 

@@ -1,0 +1,490 @@
+/* WonderHub v1 — the connected-tissue layer for the Wonderments hub (index.html).
+ *
+ * Loads after the hub bundle and adds the shared platform capabilities without
+ * touching the React app code:
+ *
+ *  - Cross-app search palette (Ctrl/Cmd+K or the ✨ button): searches the app
+ *    registry instantly, and when signed in also the server-side index
+ *    (/api/wonder/search: apps + users + your achievements).
+ *  - Deep links: ?app=<slug> opens that pod inside the hub (card auto-clicked,
+ *    direct /apps/<slug>/ URL as fallback).
+ *  - Recently opened apps + favorites, stored locally and (when signed in)
+ *    synced to your WonderID account so they follow you across devices.
+ *  - Profile pill top-right: sign in / register (WonderID), avatar, sign out.
+ *  - Friend-activity toasts when signed in (WonderID activity feed).
+ *
+ * Dependencies: wonder-id.js (optional — everything except sign-in works without it).
+ */
+(function (global) {
+  "use strict";
+
+  if (!global.document) return;
+  var d = global.document;
+
+  var LS_FAVS = "wonder:favs";
+  var LS_RECENTS = "wonder:recents";
+  var LS_LAST_SEEN = "wonder:lastSeenActivity";
+
+  /* ------------------------------- utilities ------------------------------- */
+
+  function lsGet(k, fallback) {
+    try {
+      var raw = global.localStorage.getItem(k);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (e) { return fallback; }
+  }
+  function lsSet(k, v) {
+    try { global.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+  }
+
+  var REGISTRY = null;
+  var REGISTRY_PROMISE = null;
+
+  function loadRegistry() {
+    if (REGISTRY) return Promise.resolve(REGISTRY);
+    if (REGISTRY_PROMISE) return REGISTRY_PROMISE;
+    REGISTRY_PROMISE = fetchRegistry();
+    return REGISTRY_PROMISE;
+  }
+
+  function fetchRegistry() {
+    var local = "assets/apps-registry.json";
+    return global.fetch(local).then(function (res) {
+      if (!res.ok) throw new Error("registry " + res.status);
+      return res.json();
+    }).then(function (data) {
+      REGISTRY = (data && data.apps) || [];
+      return REGISTRY;
+    }).catch(function () {
+      // Server copy as fallback, then empty.
+      if (global.WonderID && global.WonderID.platformApps) {
+        return global.WonderID.platformApps().then(function (apps) {
+          REGISTRY = (apps || []).map(function (a) {
+            return Object.assign({}, a, { direct: "/apps/" + a.slug + "/index.html" });
+          });
+          return REGISTRY;
+        });
+      }
+      REGISTRY = [];
+      return REGISTRY;
+    });
+  }
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  /* ----------------------------- favorites/recents ------------------------- */
+
+  function getFavs() { return lsGet(LS_FAVS, []); }
+  function toggleFav(slug) {
+    var favs = getFavs();
+    var i = favs.indexOf(slug);
+    if (i === -1) favs.unshift(slug); else favs.splice(i, 1);
+    lsSet(LS_FAVS, favs.slice(0, 20));
+    syncFavsToAccount(favs);
+    return favs;
+  }
+  function syncFavsToAccount(favs) {
+    if (!(global.WonderID && global.WonderID.isLoggedIn())) return;
+    global.WonderID.saveSettings({ favorites: favs }, "_global").catch(function () {});
+  }
+  function pullFavsFromAccount() {
+    var wid = global.WonderID;
+    if (!(wid && wid.isLoggedIn())) return Promise.resolve(getFavs());
+    return wid.settings("_global").then(function (s) {
+      if (s && Array.isArray(s.favorites) && s.favorites.length && !getFavs().length) {
+        lsSet(LS_FAVS, s.favorites.slice(0, 20));
+      }
+      return getFavs();
+    }).catch(function () { return getFavs(); });
+  }
+
+  function getRecents() { return lsGet(LS_RECENTS, []); }
+  function pushRecent(slug) {
+    if (!slug) return;
+    var rec = getRecents().filter(function (s) { return s !== slug; });
+    rec.unshift(slug);
+    lsSet(LS_RECENTS, rec.slice(0, 8));
+  }
+
+  /* ---------------------------- pod open detection ------------------------- */
+
+  var currentPodSlug = null;
+
+  function observePods() {
+    var check = function () {
+      var frame = d.querySelector('iframe[src*="/apps/"], iframe[src*="./apps/"]');
+      if (!frame) return;
+      var m = (frame.getAttribute("src") || "").match(/apps\/([a-z0-9-]+)\//i);
+      if (m && m[1] !== currentPodSlug) {
+        currentPodSlug = m[1];
+        pushRecent(currentPodSlug);
+        var wid = global.WonderID;
+        if (wid && wid.isLoggedIn()) {
+          wid.postActivity("Opened " + currentPodSlug, { type: "open", appId: currentPodSlug, public: false });
+        }
+      }
+    };
+    if (global.MutationObserver) {
+      new global.MutationObserver(check).observe(d.body, { childList: true, subtree: true });
+    }
+    global.setInterval(check, 1500);
+  }
+
+  function activatePod(slug) {
+    // Try to click the matching pod card inside the React hub; verify an iframe
+    // actually appears, else navigate to the standalone app URL.
+    return new Promise(function (resolve) {
+      var app = null;
+      for (var i = 0; i < (REGISTRY || []).length; i++) {
+        if (REGISTRY[i].slug === slug) { app = REGISTRY[i]; break; }
+      }
+      var direct = app ? app.direct : "/apps/" + slug + "/index.html";
+      if (!app) { global.location.href = direct; return resolve("direct"); }
+
+      var clicked = false;
+      var tryClick = function () {
+        if (clicked) return;
+        var candidates = d.querySelectorAll("button, a, [role='button'], div");
+        for (var i = 0; i < candidates.length; i++) {
+          var el = candidates[i];
+          var text = (el.textContent || "").trim();
+          if (text === app.name || text === app.name.toUpperCase()) {
+            el.click();
+            clicked = true;
+            break;
+          }
+        }
+      };
+      tryClick();
+      var attempts = 0;
+      var iv = global.setInterval(function () {
+        attempts++;
+        var opened = d.querySelector('iframe[src*="apps/' + slug + '/"]');
+        if (opened) { clearInterval(iv); resolve("in-hub"); return; }
+        if (attempts < 10) { tryClick(); return; }
+        global.clearInterval(iv);
+        global.location.href = direct;
+        resolve("direct");
+      }, 350);
+    });
+  }
+
+  /* ------------------------------- search UI ------------------------------- */
+
+  var palette = null;
+  var paletteInput = null;
+  var paletteList = null;
+  var selIndex = 0;
+  var rows = [];
+  var serverSearchSeq = 0;
+
+  function buildPalette() {
+    if (palette) return;
+    var css = d.createElement("style");
+    css.textContent = "" +
+      "#wonderhub-palette{position:fixed;inset:0;z-index:2147483002;background:rgba(0,0,0,.65);display:flex;align-items:flex-start;justify-content:center;padding-top:12vh;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}" +
+      "#wonderhub-palette .wh-box{background:#0d1017;color:#e8ecf3;border:1px solid rgba(255,255,255,.16);border-radius:14px;width:min(94vw,560px);overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6)}" +
+      "#wonderhub-palette input{width:100%;box-sizing:border-box;padding:14px 16px;border:0;border-bottom:1px solid rgba(255,255,255,.12);background:transparent;color:#fff;font-size:16px;outline:none}" +
+      "#wonderhub-palette .wh-list{max-height:52vh;overflow:auto}" +
+      "#wonderhub-palette .wh-row{display:flex;gap:10px;align-items:center;padding:10px 14px;cursor:pointer;border-bottom:1px solid rgba(255,255,255,.05)}" +
+      "#wonderhub-palette .wh-row.sel{background:rgba(255,255,255,.09)}" +
+      "#wonderhub-palette .wh-row .wh-emoji{font-size:18px;width:26px;text-align:center}" +
+      "#wonderhub-palette .wh-row .wh-meta{color:#94a3b8;font-size:12px}" +
+      "#wonderhub-palette .wh-row .wh-star{margin-left:auto;background:none;border:0;color:#facc15;cursor:pointer;font-size:14px}" +
+      "#wonderhub-palette .wh-row .wh-go{margin-left:auto;background:#fff;color:#000;border:0;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700}" +
+      "#wonderhub-palette .wh-empty{padding:16px;color:#94a3b8;font-size:13px}" +
+      "#wonderhub-palette .wh-foot{padding:8px 14px;color:#64748b;font-size:11px;display:flex;justify-content:space-between}";
+    d.head.appendChild(css);
+
+    palette = d.createElement("div");
+    palette.id = "wonderhub-palette";
+    palette.style.display = "none";
+    palette.innerHTML =
+      '<div class="wh-box">' +
+      '<input id="wh-input" type="text" placeholder="Search apps, players, achievements…  (Esc to close)"/>' +
+      '<div class="wh-list" id="wh-list"></div>' +
+      '<div class="wh-foot"><span>↵ open · ★ favorite</span><span>Wonderments search</span></div>' +
+      "</div>";
+    d.body.appendChild(palette);
+    paletteInput = palette.querySelector("#wh-input");
+    paletteList = palette.querySelector("#wh-list");
+
+    palette.addEventListener("mousedown", function (ev) {
+      if (ev.target === palette) closePalette();
+    });
+    paletteInput.addEventListener("input", function () { renderRows(paletteInput.value); });
+    paletteInput.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape") { closePalette(); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); moveSel(1); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); moveSel(-1); }
+      else if (ev.key === "Enter") { ev.preventDefault(); pickRow(rows[selIndex]); }
+    });
+  }
+
+  function matchApp(app, q) {
+    if (!q) return true;
+    var hay = (app.name + " " + app.slug + " " + app.cat + " " + app.tagline).toLowerCase();
+    return hay.indexOf(q) !== -1;
+  }
+
+  function renderRows(q) {
+    q = String(q || "").trim().toLowerCase();
+    var favs = getFavs();
+    rows = [];
+    var html = "";
+
+    function appRow(app, label) {
+      var isFav = favs.indexOf(app.slug) !== -1;
+      rows.push({ kind: "app", slug: app.slug, href: app.href, direct: app.direct, name: app.name });
+      return '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+        '<span class="wh-emoji">' + (app.emoji || "🎮") + "</span>" +
+        '<span><div>' + esc(app.name) + (label ? ' <span class="wh-meta">· ' + esc(label) + "</span>" : "") + "</div>" +
+        '<div class="wh-meta">' + esc(app.tagline || app.cat) + "</div></span>" +
+        '<button class="wh-star" data-star="' + esc(app.slug) + '" title="Favorite">' + (isFav ? "★" : "☆") + "</button>" +
+        "</div>";
+    }
+
+    var registry = REGISTRY || [];
+    if (!q) {
+      var recents = getRecents();
+      var recApps = recents.map(function (slug) {
+        for (var i = 0; i < registry.length; i++) if (registry[i].slug === slug) return registry[i];
+        return null;
+      }).filter(Boolean);
+      var favApps = favs.map(function (slug) {
+        for (var i = 0; i < registry.length; i++) if (registry[i].slug === slug) return registry[i];
+        return null;
+      }).filter(Boolean);
+      if (recApps.length) html += appRow(recApps[0], "recent") + recApps.slice(1, 5).map(function (a) { return appRow(a, "recent"); }).join("");
+      favApps.filter(function (a) { return recApps.indexOf(a) === -1; }).forEach(function (a) { html += appRow(a, "favorite"); });
+      if (!html) {
+        registry.slice(0, 5).forEach(function (a) { html += appRow(a, ""); });
+      }
+    } else {
+      registry.filter(function (a) { return matchApp(a, q); }).forEach(function (a) { html += appRow(a, a.cat); });
+    }
+
+    // Server results (users + achievements + extra apps) when signed in.
+    var wid = global.WonderID;
+    if (q && wid && wid.isLoggedIn()) {
+      var seq = ++serverSearchSeq;
+      wid.search(q).then(function (res) {
+        if (!res || seq !== serverSearchSeq || !palette || palette.style.display === "none") return;
+        var extra = "";
+        (res.users || []).slice(0, 4).forEach(function (u) {
+          rows.push({ kind: "user", user: u });
+          extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+            '<span class="wh-emoji">' + ((u.avatar && u.avatar.emoji) || "🙂") + "</span>" +
+            '<span><div>' + esc(u.name || u.handle) + '</div><div class="wh-meta">@' + esc(u.handle) + " · player</div></span></div>";
+        });
+        (res.achievements || []).slice(0, 4).forEach(function (a) {
+          rows.push({ kind: "achievement", ach: a });
+          extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+            '<span class="wh-emoji">🏆</span>' +
+            '<span><div>' + esc(a.title || a.id) + '</div><div class="wh-meta">' + esc(a.appId || "") + " · your achievement</div></span></div>";
+        });
+        (res.apps || []).forEach(function (a) {
+          var exists = rows.some(function (r) { return r.kind === "app" && r.slug === a.slug; });
+          if (exists) return;
+          rows.push({ kind: "app", slug: a.slug, href: a.href, direct: a.direct, name: a.name });
+          extra += '<div class="wh-row" data-idx="' + (rows.length - 1) + '">' +
+            '<span class="wh-emoji">🎮</span><span><div>' + esc(a.name) + '</div><div class="wh-meta">' + esc(a.tagline || "") + "</div></span></div>";
+        });
+        if (extra) {
+          paletteList.innerHTML = html + extra;
+          selIndex = 0;
+          paintSel();
+          bindRows();
+        }
+      });
+    }
+
+    if (!rows.length) {
+      html = '<div class="wh-empty">No matches' + (q ? ' for “' + esc(q) + "”" : "") + "</div>";
+      rows = [];
+    }
+    paletteList.innerHTML = html;
+    selIndex = 0;
+    paintSel();
+    bindRows();
+  }
+
+  function bindRows() {
+    var rowEls = paletteList.querySelectorAll(".wh-row");
+    for (var i = 0; i < rowEls.length; i++) {
+      (function (el) {
+        el.addEventListener("click", function (ev) {
+          if (ev.target && ev.target.hasAttribute && ev.target.hasAttribute("data-star")) return;
+          var idx = parseInt(el.getAttribute("data-idx"), 10);
+          pickRow(rows[idx]);
+        });
+      })(rowEls[i]);
+    }
+    var stars = paletteList.querySelectorAll("[data-star]");
+    for (var j = 0; j < stars.length; j++) {
+      (function (btn) {
+        btn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          var slug = btn.getAttribute("data-star");
+          toggleFav(slug);
+          renderRows(paletteInput.value);
+        });
+      })(stars[j]);
+    }
+  }
+
+  function paintSel() {
+    var rowEls = paletteList.querySelectorAll(".wh-row");
+    for (var i = 0; i < rowEls.length; i++) {
+      var idx = parseInt(rowEls[i].getAttribute("data-idx"), 10);
+      rowEls[i].className = "wh-row" + (idx === selIndex ? " sel" : "");
+    }
+  }
+
+  function moveSel(delta) {
+    if (!rows.length) return;
+    selIndex = (selIndex + delta + rows.length) % rows.length;
+    paintSel();
+    var sel = paletteList.querySelector(".wh-row.sel");
+    if (sel) sel.scrollIntoView({ block: "nearest" });
+  }
+
+  function pickRow(row) {
+    if (!row) return;
+    closePalette();
+    if (row.kind === "app") {
+      activatePod(row.slug);
+    } else if (row.kind === "user") {
+      // Player discovery: for now, show their name in a toast; profiles get a
+      // dedicated page in a future wave. No private data is exposed.
+      toast((row.user.avatar && row.user.avatar.emoji) || "🙂", (row.user.name || row.user.handle) + " (@" + row.user.handle + ")");
+    } else if (row.kind === "achievement") {
+      if (row.ach.appId) activatePod(row.ach.appId);
+    }
+  }
+
+  function openPalette() {
+    buildPalette();
+    palette.style.display = "flex";
+    paletteInput.value = "";
+    renderRows("");
+    global.setTimeout(function () { paletteInput.focus(); }, 0);
+  }
+  function closePalette() {
+    if (palette) palette.style.display = "none";
+  }
+
+  /* --------------------------------- toasts -------------------------------- */
+
+  var toastBox = null;
+  function toast(emoji, text) {
+    if (!toastBox) {
+      toastBox = d.createElement("div");
+      toastBox.style.cssText = "position:fixed;left:50%;transform:translateX(-50%);bottom:24px;z-index:2147483003;display:flex;flex-direction:column;gap:8px;align-items:center;font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif";
+      d.body.appendChild(toastBox);
+    }
+    var el = d.createElement("div");
+    el.style.cssText = "background:rgba(13,16,23,.94);color:#e8ecf3;border:1px solid rgba(255,255,255,.16);border-radius:999px;padding:8px 16px;box-shadow:0 8px 30px rgba(0,0,0,.5)";
+    el.textContent = emoji + "  " + text;
+    toastBox.appendChild(el);
+    global.setTimeout(function () { el.remove(); }, 4200);
+  }
+
+  function pollActivity() {
+    var wid = global.WonderID;
+    if (!(wid && wid.isLoggedIn())) return;
+    wid.activity("friends").then(function (items) {
+      if (!items || !items.length) return;
+      var lastSeen = lsGet(LS_LAST_SEEN, null);
+      var newest = items[0];
+      if (lastSeen && newest.at && newest.at > lastSeen) {
+        var fresh = items.filter(function (i) { return i.at > lastSeen; });
+        fresh.slice(0, 3).forEach(function (i) {
+          var who = (i.actor && i.actor.name) || "A friend";
+          toast((i.actor && i.actor.avatar && i.actor.avatar.emoji) || "✨", who + " " + (i.text || ""));
+        });
+      }
+      if (newest.at) lsSet(LS_LAST_SEEN, newest.at);
+    });
+  }
+
+  /* --------------------------------- boot ---------------------------------- */
+
+  function buildPill() {
+    var wid = global.WonderID;
+    var pill = d.createElement("div");
+    pill.id = "wonderhub-pill";
+    pill.style.cssText = "position:fixed;top:12px;right:12px;z-index:2147483000;display:flex;gap:8px;align-items:center;" +
+      "background:rgba(10,12,16,.9);color:#e8ecf3;border:1px solid rgba(255,255,255,.16);border-radius:999px;" +
+      "padding:6px 10px;font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;backdrop-filter:blur(8px)";
+    d.body.appendChild(pill);
+
+    function render(user) {
+      if (user) {
+        var a = user.avatar || {};
+        pill.innerHTML =
+          '<button data-search title="Search (Ctrl+K)" style="background:none;border:0;color:#e8ecf3;cursor:pointer;font-size:14px">🔍</button>' +
+          '<span style="display:inline-flex;width:22px;height:22px;border-radius:50%;align-items:center;justify-content:center;background:' + esc(a.color || "#334") + '">' + (a.emoji || "🙂") + "</span>" +
+          "<span>" + esc(user.name || user.handle || "Player") + "</span>" +
+          '<button data-out style="background:#fff;color:#000;border:0;border-radius:999px;padding:4px 10px;cursor:pointer;font-weight:600">Sign out</button>';
+        pill.querySelector("[data-out]").addEventListener("click", function () { wid.logout(); });
+      } else {
+        pill.innerHTML =
+          '<button data-search title="Search (Ctrl+K)" style="background:none;border:0;color:#e8ecf3;cursor:pointer;font-size:14px">🔍</button>' +
+          "<span>Wonderments</span>" +
+          '<button data-in style="background:#fff;color:#000;border:0;border-radius:999px;padding:4px 10px;cursor:pointer;font-weight:600">Sign in</button>';
+        pill.querySelector("[data-in]").addEventListener("click", function () { wid.openAuthModal(); });
+      }
+    }
+
+    if (wid) {
+      wid.onAuth(function (user) {
+        render(user);
+        if (user) { syncFavsToAccount(getFavs()); pollActivity(); }
+      });
+      render(wid.user);
+      global.setInterval(pollActivity, 90000);
+    } else {
+      render(null);
+    }
+    pill.querySelector("[data-search]").addEventListener("click", openPalette);
+  }
+
+  function boot() {
+    if (!d.body) { global.setTimeout(boot, 100); return; }
+    loadRegistry().then(function () {
+      // pull account favorites (signed-in) before first palette render
+      pullFavsFromAccount();
+      // deep link ?app=slug
+      var params = new global.URLSearchParams(global.location.search);
+      var appParam = params.get("app");
+      if (appParam && /^[a-z0-9-]{1,32}$/.test(appParam)) {
+        global.setTimeout(function () { activatePod(appParam); }, 1200); // let React mount
+      }
+    });
+    buildPill();
+    observePods();
+    d.addEventListener("keydown", function (ev) {
+      if ((ev.ctrlKey || ev.metaKey) && (ev.key === "k" || ev.key === "K")) {
+        ev.preventDefault();
+        openPalette();
+      }
+    });
+  }
+
+  if (d.readyState === "loading") d.addEventListener("DOMContentLoaded", boot);
+  else boot();
+
+  global.WonderHub = {
+    openPalette: openPalette,
+    activatePod: activatePod,
+    registry: function () { return REGISTRY; },
+    recents: getRecents,
+    favorites: getFavs,
+    toggleFavorite: toggleFav,
+  };
+})(typeof window !== "undefined" ? window : this);

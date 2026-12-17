@@ -1,17 +1,21 @@
 "use client";
 
 import { ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Terminal } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
 import { fetchWorkspaceDiff, rollbackWorkspace, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
 import { getSettings } from "@/lib/settings";
 import { depthBadge, normalizeDepthLevel, scoreLabel, targetScoreFor } from "@/lib/sculptor";
 import { fmtPct, type GradientStatus } from "@/lib/gradient";
+import type { WatchdogVerdict } from "@/lib/focusWatchdog";
 import { timelineFilename, timelineJson, timelineMarkdown } from "@/lib/timeline";
+import { auditActionLog, entryIndexAtTime, filterActionLog } from "@/lib/trajectory";
 import { fmtDuration, timeBreakdown } from "@/lib/readout";
+import { cursorIndex, enterReplay, replayPrefix, returnToLive, selectEntry as cursorSelect, stepReplay, type WorkspaceCursor } from "@/lib/workspaceCursor";
 import { FilesDrawer } from "./FilesDrawer";
 import { Panel } from "./ui";
+import { legacyTasteSignalToCore, recordTasteSignal, signalForEditedOutput, tasteClient } from "@/lib/tasteLedger";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -266,6 +270,7 @@ function CheckpointRow({ cp, isRunActive, onRestored }: { cp: CheckpointMeta; is
   const [diff, setDiff] = useState<WorkspaceDiff | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [accepted, setAccepted] = useState(false);
   const changed = cp.filesChanged > 0;
 
   const toggleDiff = async () => {
@@ -303,7 +308,12 @@ function CheckpointRow({ cp, isRunActive, onRestored }: { cp: CheckpointMeta; is
         {cp.preSha && <RestoreControl targetSha={cp.preSha} disabled={isRunActive} label="Restore" onRestored={onRestored} />}
         {error && <span className="font-mono text-[10.5px] text-red-300/80">{error}</span>}
       </div>
-      {diff && <DiffView diff={diff} />}
+      {diff && <><DiffView diff={diff} />
+        <button type="button" disabled={isRunActive || accepted || !diff.files.length} onClick={() => {
+          const subject = diff.files.slice(0, 3).map((f) => f.path).join(", ");
+          if (subject) void tasteClient().recordSignal({ kind: "diff-accepted", topic: subject }).then(() => setAccepted(true)).catch(() => setError("Could not save feedback"));
+        }} className="mt-1 rounded px-1.5 py-0.5 text-[10px] text-white/50 hover:text-white disabled:opacity-40">{accepted ? "Marked useful" : "Mark these changes useful"}</button>
+      </>}
     </div>
   );
 }
@@ -434,11 +444,28 @@ function TurnCaption({ turn, align = "left" }: { turn: TurnBadge; align?: "left"
 
 /** A real assistant reply: full-contrast prose with markdown, model caption kept separate. */
 function AssistantRow({ e }: { e: Entry }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(e.text);
+  const [error, setError] = useState("");
+  const copyEdit = async () => {
+    try {
+      await navigator.clipboard.writeText(draft);
+      const signal = signalForEditedOutput(e.text, draft);
+      const core = signal ? legacyTasteSignalToCore(signal) : null;
+      if (core) recordTasteSignal(core);
+      setEditing(false); setError("");
+    } catch { setError("Could not copy"); }
+  };
   return (
     <li className="rise px-4 py-2">
       <div className="text-[13px] leading-[1.7] text-white/90">
         <Markdown text={e.text} />
       </div>
+      {editing ? <div className="mt-2 text-[11px] text-white/50">
+        <textarea aria-label="Edit a copy of this reply" className="field min-h-28 w-full" value={draft} onChange={(event) => setDraft(event.target.value)} />
+        <button type="button" onClick={() => void copyEdit()} className="mr-3">Copy edited reply</button>
+        <button type="button" onClick={() => setEditing(false)}>Cancel</button> {error && <span role="alert">{error}</span>}
+      </div> : <button type="button" onClick={() => { setDraft(e.text); setEditing(true); }} className="mt-1 text-[10px] text-white/30 hover:text-white/70">Edit copy</button>}
       {e.turn && <TurnCaption turn={e.turn} align="right" />}
     </li>
   );
@@ -672,6 +699,26 @@ function GradientStrip({ gradient }: { gradient: GradientStatus }) {
   );
 }
 
+/** Subtle Focus Watchdog badge: only non-CONTINUE verdicts surface. */
+function WatchdogBadge({ verdict }: { verdict: WatchdogVerdict | null }) {
+  if (!verdict || verdict.kind === "CONTINUE") return null;
+  const escalate = verdict.kind === "ESCALATE_TO_USER";
+  return (
+    <div className="flex-none border-b border-white/[0.05] px-4 py-1.5 text-[11px]" role="status">
+      <span
+        className={
+          "rounded-full border px-2 py-0.5 text-[10.5px] font-medium " +
+          (escalate ? "border-red-300/25 bg-red-300/[0.07] text-red-200/90" : "border-amber-300/25 bg-amber-300/[0.07] text-amber-200/90")
+        }
+        title={verdict.digest}
+      >
+        Focus watchdog · {verdict.kind.replace(/_/g, " ")}
+      </span>
+      <span className="ml-2 text-white/50">{verdict.reason}</span>
+    </div>
+  );
+}
+
 /** Compact sculpting progress strip: depth badge, live score, keeps/reverts, #1 flaw, rubric + dead ends. */
 function SculptingProgress() {
   const { status } = useAutonomousStatus();
@@ -812,6 +859,10 @@ export function ActivityLog({
   onSessions,
   starters = [],
   onStarter,
+  watchdogVerdict = null,
+  cursor,
+  onCursor,
+  sessionId = null,
 }: {
   entries: Entry[];
   running: boolean;
@@ -826,11 +877,41 @@ export function ActivityLog({
   /** First-run starter prompts shown while the conversation is empty. */
   starters?: Starter[];
   onStarter?: (prompt: string) => void;
+  /** Latest Focus Watchdog verdict for the live run (badge when not CONTINUE). */
+  watchdogVerdict?: WatchdogVerdict | null;
+  /** Workspace-owned selection identity; filtering never moves it. */
+  cursor?: WorkspaceCursor;
+  onCursor?: (c: WorkspaceCursor) => void;
+  sessionId?: string | null;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [now, setNow] = useState<number | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [localCursor, setLocalCursor] = useState<WorkspaceCursor | null>(null);
+  const cur: WorkspaceCursor = cursor ?? localCursor ?? { sessionId, runId: null, seq: null, blockIndex: 0, mode: "live" };
+  const setCursor = (c: WorkspaceCursor) => { if (onCursor) onCursor(c); else setLocalCursor(c); };
+  const replaying = cur.mode === "replay";
+  const audit = useMemo(() => auditActionLog(entries), [entries]);
+  const filtered = useMemo(() => filterActionLog(entries, { query, errorsOnly }), [entries, query, errorsOnly]);
+  // Replay prefix is by identity over the FULL list; the filter only hides rows.
+  const visible = useMemo(() => {
+    const prefix = replayPrefix(cur, entries);
+    return filtered.filter((e) => prefix.includes(e));
+  }, [cur, entries, filtered]);
+  const replayPos = replaying ? cursorIndex(cur, entries) : -1;
+  const selectEntry = (e: Entry) => setCursor(cursorSelect(cur, sessionId, e));
+  useEffect(() => {
+    const onVmFocus = () => {
+      const idx = entryIndexAtTime(entries, Date.now());
+      const e = entries[idx];
+      if (e) { setCursor(cursorSelect(cur, sessionId, e)); document.querySelector(`[data-entry-id="${e.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }); }
+    };
+    window.addEventListener("winkit:vm-focus", onVmFocus);
+    return () => window.removeEventListener("winkit:vm-focus", onVmFocus);
+  }, [entries]);
   const restored = onRestored ?? (() => undefined);
 
   useEffect(() => {
@@ -850,7 +931,6 @@ export function ActivityLog({
 
   const tok = stats.tokens >= 1000 ? `${(stats.tokens / 1000).toFixed(1)}k` : String(stats.tokens);
   const has = entries.length > 0;
-
   return (
     <Panel
       title="Agent"
@@ -900,6 +980,29 @@ export function ActivityLog({
         </span>
       }
     >
+      {has && (
+        <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-3 py-1.5">
+          <Search size={11} className="shrink-0 text-white/25" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search trajectory (text, model, file…)"
+            aria-label="Search trajectory" className="min-w-0 flex-1 bg-transparent font-mono text-[10.5px] text-white/70 outline-none placeholder:text-white/20" />
+          <button type="button" aria-pressed={errorsOnly} onClick={() => setErrorsOnly((v) => !v)}
+            className={`rounded-full border px-1.5 py-px font-mono text-[9px] ${errorsOnly ? "border-red-300/30 text-red-200" : "border-white/[0.08] text-white/35"}`}>errors</button>
+          <span className="font-mono text-[9px] tabular-nums text-white/25" title={[...audit.violations, ...audit.gaps].join("\n") || "Sequence integrity verified"}>
+            {filtered.length}/{entries.length}{audit.violations.length ? ` · ⚠ ${audit.violations.length}` : " · ✓"}
+          </span>
+          {replaying ? (
+            <span className="flex items-center gap-1 font-mono text-[9px] text-teal-200/70">
+              <button type="button" aria-label="Replay previous" onClick={() => setCursor(stepReplay(cur, entries, -1))}>‹</button>
+              <span className="tabular-nums">{replayPos + 1}/{entries.length}</span>
+              <button type="button" aria-label="Replay next" onClick={() => setCursor(stepReplay(cur, entries, 1))}>›</button>
+              <button type="button" onClick={() => setCursor(returnToLive(cur))} className="text-teal-100/80 hover:text-white">Return to live</button>
+            </span>
+          ) : (
+            <button type="button" onClick={() => entries[0] && setCursor(enterReplay(cur, sessionId, entries[0]))} className="rounded-full border border-white/[0.08] px-1.5 py-px font-mono text-[9px] text-white/35 hover:text-white/80">replay</button>
+          )}
+        </div>
+      )}
+      <WatchdogBadge verdict={watchdogVerdict} />
       <SculptingProgress />
       <div
         ref={box}
@@ -911,13 +1014,17 @@ export function ActivityLog({
       >
         {has ? (
           <ul>
-            {toBlocks(entries).map((b) =>
+            {toBlocks(visible).map((b) =>
               b.kind === "step" ? (
                 <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} />
               ) : (
-                <Row key={b.entry.id} e={b.entry} isRunActive={running} onRestored={restored} />
+                <div key={b.entry.id} data-entry-id={b.entry.id} onClick={() => selectEntry(b.entry)}
+                  className={cur.seq !== null && b.entry.seq === cur.seq && (b.entry.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-teal-300/[0.05] outline outline-1 outline-teal-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${b.entry.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(b.entry); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
+                  <Row e={b.entry} isRunActive={running} onRestored={restored} />
+                </div>
               ),
             )}
+            {has && !visible.length && <li className="px-4 py-3 font-mono text-[10.5px] text-white/25">No trajectory entries match.</li>}
           </ul>
         ) : (
           <EmptyState starters={starters} onStarter={onStarter} />
@@ -930,7 +1037,7 @@ export function ActivityLog({
           <span className="h-3 w-px bg-white/[0.07]" aria-hidden />
           <span>{stats.tools} calls</span>
           <span>{tok} tok</span>
-          {showCost && stats.cost > 0 && <span>${stats.cost.toFixed(2)}</span>}
+          {showCost && <span title={stats.cost > 0 ? undefined : "Price unknown for served model"}>{stats.cost > 0 ? `$${stats.cost.toFixed(2)}` : "—"}</span>}
           <span className="ml-auto text-white/25">{running ? "running" : "idle"}</span>
         </footer>
       )}

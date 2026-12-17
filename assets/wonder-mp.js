@@ -25,7 +25,7 @@
  * - Offline / VPS unreachable: resolves with mode "local" so the game ALWAYS
  *   runs single-player (bots/hot-seat are the game's job). mp.online === false.
  * - Name + reconnect token persist per game (localStorage/sessionStorage).
- * - Transport drops auto-rejoin the same room/player for 60s (server grace);
+ * - Transport drops auto-rejoin the same room/player for 30s (server grace);
  *   mp.reconnecting is true while the socket is trying to come back.
  */
 (function (global) {

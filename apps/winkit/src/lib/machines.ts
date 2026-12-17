@@ -1,5 +1,4 @@
 "use client";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * BYO-Compute machine fleet — saved daemon profiles ("MacBook", "Home Linux",
@@ -144,7 +143,7 @@ const browserStorage: FleetStorage = {
   set: (v) => {
     try {
       window.localStorage.setItem(FLEET_KEY, v);
-    } catch (e) { console.warn("[b3:set]", formatErrorForLog(e)); }
+    } catch {}
   },
 };
 
@@ -174,27 +173,32 @@ export function subscribeFleet(cb: () => void): () => void {
 
 /* ───────────────────────── setup command ───────────────────────── */
 
-export const WINKIT_REPO = "https://github.com/yaegerbomb42/winkit";
+export const WINKIT_REPO = "https://github.com/yaegerbomb42/yaegerbomb42.github.io";
+export const WINKIT_REF = "winkit-source";
+export const WINKIT_INSTALL_URL = `https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/${WINKIT_REF}/scripts/install.sh`;
 
 /**
- * The real one-command setup: clone, install, `npm run dev` (daemon + web,
- * silent local pairing). On a VPS only the daemon is needed, so the command
- * runs it directly and the pairing link it prints is pasted back here.
+ * The real one-command setup: the install script checks Node, installs under
+ * ~/.winkit, starts the daemon (and the web app) and pairs this browser. On a
+ * VPS only a headless runner is needed, so it passes --runner and prints the
+ * pairing link to paste back here.
  */
 export function setupCommand(os: MachineOs): string {
-  if (os === "vps") {
-    return `git clone ${WINKIT_REPO} winkit && cd winkit && npm ci && npm run dev:daemon`;
-  }
-  return `git clone ${WINKIT_REPO} winkit && cd winkit && npm ci && npm run dev`;
+  if (os === "vps") return `curl -fsSL ${WINKIT_INSTALL_URL} | bash -s -- --runner`;
+  return `curl -fsSL ${WINKIT_INSTALL_URL} | bash`;
 }
 
 export function setupHint(os: MachineOs): string {
   if (os === "vps")
-    return "Run this on the VPS. The daemon prints a pairing link (/#pair=…) — paste the code below. Keep the daemon reachable (SSH tunnel or your reverse proxy) and point the daemon URL at it.";
+    return "Run this on the VPS. It installs a headless runner under ~/.winkit (no VM, no Docker needed), starts it, and prints a pairing link (/#pair=…): paste it below. Keep the daemon reachable (SSH tunnel or reverse proxy) and point the daemon URL at it.";
   if (os === "linux")
-    return "Run this on the Linux box. It starts the daemon and the web app together and pairs this browser automatically when served from that machine.";
-  return "Run this on the Mac. It starts the daemon and the web app together (Docker/Colima auto-starts on first VM boot) and pairs this browser automatically.";
+    return "Run this on the Linux box. It installs Winkit under ~/.winkit, starts the daemon and web app, and pairs this browser automatically. Docker is optional — only the computer-use VM needs it.";
+  return "Run this on the Mac. It installs Winkit under ~/.winkit, starts the daemon and web app, and pairs this browser automatically. Docker/Colima is optional and only starts when you use the computer-use VM.";
 }
+
+// Version skew between the browser bundle and the daemon it talks to.
+export { parseVersion, versionSkew } from "../../shared/version.mjs";
+export type { VersionSkew, VersionSkewLevel } from "../../shared/version.mjs";
 
 /** Extract a pairing code from a pasted /#pair=<code> link or a bare code. */
 export function extractPairCode(raw: string): string {
