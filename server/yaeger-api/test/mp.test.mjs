@@ -9,6 +9,8 @@ import http from "node:http";
 import { after, before, describe, it } from "node:test";
 import { io as ioClient } from "socket.io-client";
 
+process.env.MP_MAX_CONNECTIONS_PER_IP = "500"; // this suite keeps many clients open
+
 import { setupRealtime } from "../realtime.mjs";
 import { MP_LIMITS, isAllowedOrigin, normalizeCode, sanitizeName } from "../mp.mjs";
 

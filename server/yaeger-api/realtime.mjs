@@ -2,6 +2,9 @@ import crypto from "node:crypto";
 import { Server as SocketIOServer } from "socket.io";
 import { WebSocketServer } from "ws";
 import { createMpHub, isAllowedOrigin } from "./mp.mjs";
+import { createPuckAuthority, PUCK_LIMITS } from "./puck-authority.mjs";
+import { metrics } from "./metrics.mjs";
+import { logEvent } from "./log.mjs";
 import {
   createLegacyGuard,
   LEGACY_CAPS,
@@ -149,6 +152,12 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   };
   const legacyGuard = createLegacyGuard();
   let mpHubRef = null;
+  const maxConnectionsPerIp = Math.max(1, Number(process.env.MP_MAX_CONNECTIONS_PER_IP) || 24);
+  const connectionsByIp = new Map();
+  const ipOf = (req) => {
+    const forwarded = String(req?.headers?.["x-forwarded-for"] || "").split(",")[0].trim();
+    return forwarded || req?.socket?.remoteAddress || "unknown";
+  };
   const originOk = (origin, cb) => cb(null, isAllowedOrigin(origin, originPolicy));
 
   const io = new SocketIOServer(server, {
@@ -156,15 +165,37 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
     cors: { origin: originOk, methods: ["GET", "POST"] },
     allowRequest: (req, cb) => {
       const origin = req.headers.origin;
-      if (isAllowedOrigin(origin, originPolicy)) return cb(null, true);
-      mpHubRef?.noteRejectedOrigin(origin);
-      return cb("origin_not_allowed", false);
+      if (!isAllowedOrigin(origin, originPolicy)) {
+        mpHubRef?.noteRejectedOrigin(origin);
+        metrics.note("socket_rejected_total", { reason: "origin" });
+        return cb("origin_not_allowed", false);
+      }
+      // Per-IP connection budget: one tab is a handful of sockets at most, and
+      // dozens of namespaces share one Engine.IO connection.
+      if ((connectionsByIp.get(ipOf(req)) || 0) >= maxConnectionsPerIp) {
+        metrics.note("socket_rejected_total", { reason: "ip_cap" });
+        return cb("ip_cap", false);
+      }
+      return cb(null, true);
     },
     // Realtime payloads are JSON snapshots; 256 KB is enough for the largest
     // legitimate snapshot and well below the old 512 KB free-for-all.
     maxHttpBufferSize: 256 * 1024,
     pingInterval: 15000,
     pingTimeout: 10000,
+  });
+
+  // Count transport connections (all namespaces, including /mp) for the per-IP
+  // budget checked in allowRequest above.
+  io.engine.on("connection", (engineSocket) => {
+    const ip = ipOf(engineSocket.request);
+    connectionsByIp.set(ip, (connectionsByIp.get(ip) || 0) + 1);
+    metrics.note("socket_connections_total");
+    engineSocket.once("close", () => {
+      const next = (connectionsByIp.get(ip) || 1) - 1;
+      if (next > 0) connectionsByIp.set(ip, next);
+      else connectionsByIp.delete(ip);
+    });
   });
 
   // --- Shared runtime room maps ---
@@ -181,6 +212,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   const gwfKeys = new Map();
   const gwfPublicRooms = new Map();
   const stickCoopWaiters = new Map();
+  const puckAuthorities = new Map();
 
   ensureMyAIState(state);
 
@@ -224,6 +256,16 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   }
 
   function wireSocketHandlers(nsp) {
+    const puckAuthority = createPuckAuthority({
+      onEvent: (event) => {
+        if (event.type === "respawn") {
+          nsp.to(`puck:${event.code}`).emit("playerHealth", { playerId: event.playerId, hp: event.hp, respawned: true });
+          metrics.note("puck_respawns_total");
+        }
+      },
+    });
+    puckAuthorities.set(nsp.name, puckAuthority);
+
     nsp.on("connection", (socket) => {
       const count = nsp.sockets instanceof Map ? nsp.sockets.size : (nsp.sockets?.sockets?.size ?? nsp.server?.engine?.clientsCount ?? 1);
       nsp.emit("presence", { onlineCount: count });
@@ -240,7 +282,8 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
             if (args.length && (args[0] === null || args[0] === undefined)) args[0] = {};
             handler(...args);
           } catch (err) {
-            console.error(`[realtime] ${event} handler failed:`, err?.message || err);
+            metrics.note("socket_handler_errors_total", { event });
+            logEvent("error", "realtime.handler_failed", { event, message: String(err?.message || err).slice(0, 200) });
           }
         });
       };
@@ -258,6 +301,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         if (!code) return;
         socket.leave(`puck:${code}`);
         const room = puckRooms.get(code);
+        puckAuthority.leave(code, socket.id);
         if (!room) return;
         const wasPlayer = room.players.delete(socket.id);
         room.spectators.delete(socket.id);
@@ -531,7 +575,8 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           score: clampNumber(prev?.score, 0, 1e9, 0),
         };
         room.players.set(socket.id, player);
-        cb?.({ success: true, roomCode: code, playerId: socket.id, playerIndex: idx, color: player.color, players: puckPlayersList(room), selectedMap: room.selectedMap });
+        const authority = puckAuthority.join(code, socket.id);
+        cb?.({ success: true, roomCode: code, playerId: socket.id, playerIndex: idx, color: player.color, players: puckPlayersList(room), selectedMap: room.selectedMap, hp: authority.hp });
         socket.to(`puck:${code}`).emit("playerJoined", player);
         nsp.to(`puck:${code}`).emit("playerUpdate", puckPlayersList(room));
       };
@@ -695,7 +740,21 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         if (legacyGuard.limit(socket, "relay", "playerPosition")) return;
         const { code, room, player } = puckMember();
         if (!room || !player) return;
-        const payload = safeJson({ ...asObject(data), playerId: socket.id }, 2048);
+        const body = asObject(data);
+        let position = null;
+        if (Array.isArray(body.position)) {
+          const move = puckAuthority.move(code, socket.id, body.position);
+          if (!move.ok) {
+            metrics.note("puck_position_rejected_total", { reason: move.reason });
+            if ((move.reason === "too_fast" || move.reason === "out_of_bounds") && move.position) {
+              socket.emit("positionCorrection", { position: move.position });
+            }
+            if (move.reason === "too_fast" || move.reason === "out_of_bounds" || move.reason === "bad_position") return;
+          } else {
+            position = move.position;
+          }
+        }
+        const payload = safeJson({ ...body, playerId: socket.id, ...(position ? { position } : {}) }, 2048);
         if (!payload) return;
         socket.to(`puck:${code}`).volatile.emit("playerMoved", payload);
       });
@@ -713,10 +772,41 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         if (legacyGuard.limit(socket, "relay", "playerDamage")) return;
         const { room } = puckMember();
         if (!room) return;
+        const body = asObject(payload);
+        const targetId = safeId(body.targetId, 64);
+        if (!targetId) {
+          // Old clients only sent an amount; keep the relay for compatibility.
+          nsp.to(`puck:${room.code}`).emit("damageUpdate", {
+            playerId: socket.id,
+            damage: clampNumber(body.damage, 0, 10000, 0),
+          });
+          return;
+        }
+        if (!room.players.has(targetId)) return;
+        const hit = puckAuthority.damage(room.code, socket.id, targetId, body.damage);
+        if (!hit.ok) {
+          metrics.note("puck_damage_rejected_total", { reason: hit.reason });
+          if (hit.reason === "target_down" || hit.reason === "attacker_down") {
+            socket.emit("damageRejected", { targetId, reason: hit.reason });
+          }
+          return;
+        }
         nsp.to(`puck:${room.code}`).emit("damageUpdate", {
           playerId: socket.id,
-          damage: clampNumber(asObject(payload).damage, 0, 10000, 0),
+          targetId,
+          damage: hit.applied,
+          hp: hit.hp,
+          knockedOut: hit.knockedOut,
         });
+        nsp.to(`puck:${room.code}`).emit("playerHealth", { playerId: targetId, hp: hit.hp });
+        if (hit.knockedOut) {
+          metrics.note("puck_knockouts_total");
+          nsp.to(`puck:${room.code}`).emit("knockout", {
+            scorerId: socket.id,
+            knockedOutId: targetId,
+            scores: hit.scores,
+          });
+        }
       });
 
       safeOn("playerKnockout", (payload = {}) => {
@@ -724,8 +814,18 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         const { room } = puckMember();
         if (!room) return;
         const knockedOutId = safeId(asObject(payload).knockedOutId, 64);
-        if (!knockedOutId || (!room.players.has(knockedOutId) && !room.spectators.has(knockedOutId))) return;
-        nsp.to(`puck:${room.code}`).emit("knockout", { scorerId: socket.id, knockedOutId, scores: {} });
+        if (!knockedOutId || !room.players.has(knockedOutId)) return;
+        const ringOut = puckAuthority.environmentalKnockout(room.code, knockedOutId, socket.id);
+        if (!ringOut.ok) {
+          metrics.note("puck_knockout_rejected_total", { reason: ringOut.reason });
+          return;
+        }
+        metrics.note("puck_knockouts_total");
+        nsp.to(`puck:${room.code}`).emit("knockout", {
+          scorerId: socket.id,
+          knockedOutId,
+          scores: ringOut.scores,
+        });
       });
 
       safeOn("reportStomp", (payload = {}) => {
@@ -735,11 +835,18 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         const body = asObject(payload);
         const targetId = safeId(body.targetId, 64);
         if (!targetId || !room.players.has(targetId)) return;
+        const hit = puckAuthority.damage(room.code, socket.id, targetId, body.damage);
+        if (!hit.ok) {
+          metrics.note("puck_damage_rejected_total", { reason: hit.reason });
+          return;
+        }
         nsp.to(`puck:${room.code}`).emit("stomp", {
           attackerId: socket.id,
           targetId,
-          damage: clampNumber(body.damage, 0, 10000, 0),
+          damage: hit.applied,
+          hp: hit.hp,
         });
+        nsp.to(`puck:${room.code}`).emit("playerHealth", { playerId: targetId, hp: hit.hp });
       });
 
       safeOn("powerupCollected", (payload = {}) => {
@@ -775,10 +882,13 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           scores[id] = clampNumber(rawScore, 0, 1e6, 0);
         }
         const honors = safeJson(body.stats, 2048) || {};
+        const snap = puckAuthority.snapshot(room.code);
+        const serverWinner = puckAuthority.winner(room.code);
         nsp.to(`puck:${room.code}`).emit("gameOver", {
-          winnerId: room.players.has(winnerId) ? winnerId : "",
-          scores,
-          honors,
+          winnerId: serverWinner || (room.players.has(winnerId) ? winnerId : ""),
+          scores: { ...scores, ...snap.scores },
+          honors: { ...honors, server: { damage: snap.damage, eliminations: snap.eliminations } },
+          authoritative: Boolean(serverWinner || Object.keys(snap.scores).length),
         });
       });
 
@@ -786,6 +896,10 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         if (legacyGuard.limit(socket, "room", "requestRematch")) return;
         const { room } = puckMember();
         if (room) {
+          puckAuthority.reset(room.code, [...room.players.keys()]);
+          for (const id of room.players.keys()) {
+            nsp.to(`puck:${room.code}`).emit("playerHealth", { playerId: id, hp: PUCK_LIMITS.maxHp, respawned: true });
+          }
           nsp.to(`puck:${room.code}`).emit("gameStart", { players: puckPlayersList(room), selectedMap: room.selectedMap, seed: Date.now(), mode: room.mode });
         }
       });
@@ -1271,5 +1385,13 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
     wss,
     mp: mpHub,
     getRoomCount: () => stickRooms.size + puckRooms.size + raidRooms.size + famRooms.size + mpHub.stats().rooms,
+    getConnectionCount: () => [...connectionsByIp.values()].reduce((n, c) => n + c, 0),
+    getPuckStats: () => [...puckAuthorities.values()].reduce(
+      (acc, authority) => {
+        const s = authority.stats();
+        return { rooms: acc.rooms + s.rooms, players: acc.players + s.players };
+      },
+      { rooms: 0, players: 0 },
+    ),
   };
 }
