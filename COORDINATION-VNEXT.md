@@ -126,3 +126,11 @@ integration/QA/VPS-deploy partition.
 
 ## Arena follow-up 2026-12-17
 Completed Ember core handoff note: Arena working locally on /mp room lifecycle only in server/yaeger-api/realtime.mjs with tests/mp. No client or deployment changes.
+
+## Agent 3 - engineering foundation (claimed 2026-12-17)
+
+New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
+- NEW `ops/scripts/`: `api-routes.mjs` (generated route map + drift check), `audit-env.mjs` (env parity + secret tripwire), `audit-storage.mjs` (persistence scan), `wonderments.mjs` (unified CLI: list | check | api | storage + vps.mjs passthrough)
+- NEW generated/curated docs: `ops/api-routes.json`, `ops/API-ROUTES.md`, `ops/STORAGE-MAP.md`
+- NEW `.github/workflows/repo-checks.yml` (offline checks on push/PR); `Makefile` additive targets (`check`, `api-routes`, `storage-scan`, `wonderments`); doc touch-ups in `AGENTS.md`, `ops/README.md`, `ops/AGENTS.md`
+- Contract for everyone: after changing routes in `server/yaeger-api/server.mjs`, run `node ops/scripts/api-routes.mjs --write` or the CI route-drift check fails. Pre-push secret check: `node ops/scripts/audit-env.mjs`.

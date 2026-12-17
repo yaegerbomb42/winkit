@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-api deploy-winkit deploy-stickshot deploy-dweebs deploy-gamewithfam logs restart winkit-local winkit-local-vm winkit-local-down
+.PHONY: help doctor health status inventory backup shell deploy-api deploy-winkit deploy-stickshot deploy-dweebs deploy-gamewithfam logs restart winkit-local winkit-local-vm winkit-local-down check api-routes storage-scan wonderments
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -54,3 +54,15 @@ logs: ## make logs S=yaeger-api N=200
 
 restart: ## make restart S=winkit
 	$(VPS) restart $(S)
+
+check: ## offline repo checks (bridge, env+secrets, API-route drift, storage scan)
+	$(NODE) ops/scripts/wonderments.mjs check
+
+api-routes: ## regenerate ops/api-routes.json + ops/API-ROUTES.md from server/yaeger-api/server.mjs
+	$(NODE) ops/scripts/api-routes.mjs --write
+
+storage-scan: ## scan server/ + assets/ for persistence touchpoints
+	$(NODE) ops/scripts/audit-storage.mjs
+
+wonderments: ## unified CLI: make wonderments CMD="api mp" (list|check|api|storage|doctor|...)
+	$(NODE) ops/scripts/wonderments.mjs $(CMD)
