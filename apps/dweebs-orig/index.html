@@ -512,5 +512,11 @@
 
   <!-- APP: the shell boots alongside the game. main.js is a separate module
        script, so neither depends on the other to load. -->
+
+  <!-- WonderMP join layer (additive): shared /mp client + dweebs lobby/presence.
+       ?room=CODE auto-joins. Offline/VPS-down falls back to solo; the game
+       bundle above is untouched and always boots. -->
+  <script src="/assets/wonder-mp.js"></script>
+  <script src="./wonder-dweebs.js"></script>
 </body>
 </html>

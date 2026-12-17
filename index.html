@@ -182,6 +182,292 @@
           stroke-width: 4;
         }
       }
+
+      /* ---------------------------------------------------------------
+         App discovery palette: search, category chips, recently played.
+         Lives in the static shell so it works even if the SPA bundle is
+         slow, stale or offline (the registry falls back to a static list).
+         --------------------------------------------------------------- */
+      .discovery[hidden],
+      .discovery-recents[hidden],
+      .discovery-empty[hidden],
+      .discovery-launcher[hidden] {
+        display: none;
+      }
+      .discovery {
+        position: fixed;
+        inset: 0;
+        z-index: 2147483100;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        padding: 10vh 1rem 1rem;
+        background: rgba(2, 4, 8, 0.72);
+        -webkit-backdrop-filter: blur(10px);
+        backdrop-filter: blur(10px);
+      }
+      .discovery-panel {
+        display: flex;
+        flex-direction: column;
+        width: min(100%, 640px);
+        max-height: min(80vh, 720px);
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 1rem;
+        background: #0b0f17;
+        box-shadow: 0 24px 80px -20px rgba(0, 0, 0, 0.9);
+        color: #e8ecf3;
+        font-family: "Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        animation: discovery-in 0.16s ease-out;
+      }
+      @keyframes discovery-in {
+        from {
+          opacity: 0;
+          transform: translateY(-8px) scale(0.99);
+        }
+      }
+      .discovery-search {
+        display: flex;
+        align-items: center;
+        gap: 0.6rem;
+        padding: 0.75rem 0.85rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      .discovery-icon {
+        color: #94a3b8;
+        font-size: 1.15rem;
+        line-height: 1;
+      }
+      #discovery-input {
+        flex: 1;
+        min-width: 0;
+        padding: 0.35rem 0;
+        border: 0;
+        background: transparent;
+        color: #fff;
+        font-family: inherit;
+        font-size: 15px;
+        font-weight: 500;
+        line-height: 1.4;
+        outline: none;
+      }
+      #discovery-input::placeholder {
+        color: #64748b;
+      }
+      #discovery-input::-webkit-search-cancel-button {
+        filter: invert(0.7);
+      }
+      .discovery-kbd,
+      .discovery-launcher kbd {
+        padding: 0.1rem 0.4rem;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 0.35rem;
+        background: rgba(255, 255, 255, 0.04);
+        color: #94a3b8;
+        font: 500 11px/1.4 "JetBrains Mono", ui-monospace, monospace;
+      }
+      .discovery-close {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 1.9rem;
+        height: 1.9rem;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 0.55rem;
+        background: rgba(255, 255, 255, 0.03);
+        color: #cbd5e1;
+        font-size: 1.05rem;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .discovery-close:hover {
+        background: rgba(255, 255, 255, 0.1);
+        color: #fff;
+      }
+      .discovery-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+        padding: 0.65rem 0.85rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      }
+      .discovery-chip {
+        padding: 0.28rem 0.65rem;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 999px;
+        background: transparent;
+        color: #cbd5e1;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 1.4;
+        cursor: pointer;
+        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+      }
+      .discovery-chip:hover {
+        border-color: rgba(255, 255, 255, 0.3);
+        color: #fff;
+      }
+      .discovery-chip[aria-pressed="true"] {
+        border-color: #fff;
+        background: #fff;
+        color: #06080d;
+      }
+      .discovery-body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0.5rem 0.5rem 0.75rem;
+        overscroll-behavior: contain;
+      }
+      .discovery-recents {
+        margin-bottom: 0.35rem;
+        padding-bottom: 0.35rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      }
+      .discovery-section-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.3rem 0.6rem 0.15rem;
+      }
+      .discovery-section-head h3 {
+        margin: 0;
+        color: #94a3b8;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 1.4;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .discovery-clear {
+        border: 0;
+        background: none;
+        color: #94a3b8;
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 500;
+        line-height: 1.4;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+        cursor: pointer;
+      }
+      .discovery-clear:hover {
+        color: #fff;
+      }
+      .discovery-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .discovery-option {
+        border-radius: 0.7rem;
+      }
+      .discovery-row {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        width: 100%;
+        padding: 0.55rem 0.6rem;
+        border-radius: 0.7rem;
+        color: inherit;
+        text-decoration: none;
+      }
+      .discovery-row:hover,
+      .discovery-option[aria-selected="true"] .discovery-row {
+        background: rgba(255, 255, 255, 0.07);
+      }
+      .discovery-dot {
+        display: grid;
+        flex: 0 0 auto;
+        place-items: center;
+        width: 2rem;
+        height: 2rem;
+        border-radius: 0.6rem;
+        font-size: 1rem;
+      }
+      .discovery-copy {
+        display: flex;
+        flex: 1;
+        min-width: 0;
+        flex-direction: column;
+      }
+      .discovery-name {
+        overflow: hidden;
+        color: #fff;
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1.35;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .discovery-tagline {
+        overflow: hidden;
+        color: #94a3b8;
+        font-size: 12px;
+        line-height: 1.35;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .discovery-cat {
+        flex: 0 0 auto;
+        padding: 0.1rem 0.45rem;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 999px;
+        color: #94a3b8;
+        font-size: 10px;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+      }
+      .discovery-empty {
+        margin: 0;
+        padding: 1.5rem 0.75rem;
+        color: #94a3b8;
+        font-size: 13px;
+        text-align: center;
+      }
+      .discovery-foot {
+        margin: 0;
+        padding: 0.55rem 0.85rem;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        color: #64748b;
+        font-size: 11px;
+      }
+      .discovery-launcher {
+        position: fixed;
+        bottom: 12px;
+        left: 12px;
+        z-index: 2147483000;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        padding: 0.45rem 0.75rem;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        border-radius: 999px;
+        background: rgba(10, 12, 16, 0.9);
+        color: #e8ecf3;
+        font: 500 12px/1.4 "Space Grotesk", system-ui, sans-serif;
+        cursor: pointer;
+        -webkit-backdrop-filter: blur(8px);
+        backdrop-filter: blur(8px);
+      }
+      .discovery-launcher:hover {
+        border-color: rgba(255, 255, 255, 0.35);
+        background: rgba(20, 24, 32, 0.95);
+      }
+      @media (max-width: 480px) {
+        .discovery {
+          padding: 4vh 0.5rem 0.5rem;
+        }
+        .discovery-panel {
+          max-height: 88vh;
+        }
+        .discovery-foot {
+          display: none;
+        }
+      }
     </style>
 
     <script type="application/ld+json">
@@ -279,6 +565,445 @@
           navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function () {});
         });
       }
+    </script>
+
+    <!-- App discovery: search filter, category chips, recently played and the
+         "/" shortcut. Vanilla JS, no external dependencies. Recents share the
+         "wonder:recents" key/shape used by assets/wonder-hub.js. -->
+    <div id="app-discovery" class="discovery" hidden>
+      <div class="discovery-panel" role="dialog" aria-modal="true" aria-labelledby="discovery-title">
+        <h2 id="discovery-title" class="visually-hidden">Find an app</h2>
+        <div class="discovery-search">
+          <span class="discovery-icon" aria-hidden="true">&#8981;</span>
+          <input
+            id="discovery-input"
+            type="search"
+            placeholder="Search apps by name, category or what they do&hellip;"
+            autocomplete="off"
+            spellcheck="false"
+            aria-label="Search apps"
+            aria-controls="discovery-results"
+            aria-describedby="discovery-hint"
+          />
+          <kbd class="discovery-kbd" aria-hidden="true">/</kbd>
+          <button id="discovery-close" class="discovery-close" type="button" aria-label="Close app search">
+            &times;
+          </button>
+        </div>
+        <div id="discovery-chips" class="discovery-chips" role="group" aria-label="Filter apps by category"></div>
+        <div class="discovery-body">
+          <section id="discovery-recents" class="discovery-recents" aria-labelledby="discovery-recents-title" hidden>
+            <div class="discovery-section-head">
+              <h3 id="discovery-recents-title">Recently played</h3>
+              <button id="discovery-clear" class="discovery-clear" type="button">Clear</button>
+            </div>
+            <ul id="discovery-recent-list" class="discovery-list"></ul>
+          </section>
+          <ul id="discovery-results" class="discovery-list" role="listbox" aria-label="Apps"></ul>
+          <p id="discovery-empty" class="discovery-empty" hidden>No apps match that search.</p>
+        </div>
+        <p id="discovery-hint" class="discovery-foot">
+          Enter opens &middot; Esc closes &middot; press <strong>/</strong> anywhere to search
+        </p>
+      </div>
+    </div>
+    <button
+      id="discovery-launcher"
+      class="discovery-launcher"
+      type="button"
+      aria-haspopup="dialog"
+      aria-controls="app-discovery"
+    >
+      <span aria-hidden="true">&#8981;</span> Find an app <kbd aria-hidden="true">/</kbd>
+    </button>
+    <script>
+      (function () {
+        "use strict";
+
+        var REGISTRY_URL = "./assets/apps-registry.json";
+        var RECENTS_KEY = "wonder:recents";
+        var PAUSE_KEY = "wonder:pauseRecents";
+        var MAX_RECENTS = 8;
+        var SHOW_RECENTS = 5;
+        var CAT_LABELS = {
+          arcade: "Arcade",
+          "3d": "3D Worlds",
+          ai: "AI",
+          originals: "Originals",
+        };
+        // Offline/file:// fallback. Keep in sync with assets/apps-registry.json.
+        var FALLBACK_APPS = [
+          { slug: "stickshot-orig", name: "Stickshot", cat: "arcade", tagline: "Stick-figure arena shooter with online rooms", emoji: "\uD83C\uDFAF", colors: ["#f36f4d", "#a14516"] },
+          { slug: "gamewithfam", name: "GameWithFam", cat: "arcade", tagline: "Party games to play with family and friends", emoji: "\uD83C\uDFB2", colors: ["#f3914d", "#a16116"] },
+          { slug: "dweebs-orig", name: "Dweebs", cat: "3d", tagline: "Blob brawls and warfare, solo or online", emoji: "\uD83D\uDFE2", colors: ["#f3e54d", "#9aa116"] },
+          { slug: "world", name: "Attribution", cat: "3d", tagline: "Shared 3D worlds and scene attributions", emoji: "\uD83C\uDF0D", colors: ["#9cf34d", "#45a116"] },
+          { slug: "winkit", name: "Winkit", cat: "ai", tagline: "Agents with their own computer", emoji: "\uD83E\uDD16", colors: ["#2dd4bf", "#0f766e"] },
+          { slug: "loop", name: "Looper", cat: "ai", tagline: "Loop, mix and share AI-generated music tracks", emoji: "\uD83C\uDFB5", colors: ["#4d74f3", "#1624a1"] },
+          { slug: "curaitor", name: "Curaitor", cat: "originals", tagline: "AI-curated collections and learning paths", emoji: "\uD83E\uDDED", colors: ["#cf4df3", "#9516a1"] },
+        ];
+
+        var root = document.getElementById("app-discovery");
+        if (!root) return;
+        var input = document.getElementById("discovery-input");
+        var chipsEl = document.getElementById("discovery-chips");
+        var resultsEl = document.getElementById("discovery-results");
+        var emptyEl = document.getElementById("discovery-empty");
+        var recentsEl = document.getElementById("discovery-recents");
+        var recentListEl = document.getElementById("discovery-recent-list");
+        var clearBtn = document.getElementById("discovery-clear");
+        var closeBtn = document.getElementById("discovery-close");
+        var launcher = document.getElementById("discovery-launcher");
+
+        var apps = [];
+        var activeCat = "all";
+        var activeIndex = -1;
+        var rows = [];
+        var lastFocus = null;
+        var bodyOverflow = "";
+
+        function normalize(value) {
+          return String(value == null ? "" : value).toLowerCase();
+        }
+
+        function appHref(slug) {
+          return "./apps/" + slug + "/";
+        }
+
+        function findApp(slug) {
+          for (var i = 0; i < apps.length; i++) if (apps[i].slug === slug) return apps[i];
+          return null;
+        }
+
+        /* --------------------------- recents (shared) --------------------------- */
+
+        function readEntries() {
+          var saved;
+          try {
+            saved = JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]");
+          } catch (e) {
+            saved = [];
+          }
+          var entries = [];
+          if (!Array.isArray(saved)) return entries;
+          for (var i = 0; i < saved.length && entries.length < MAX_RECENTS; i++) {
+            var item = saved[i];
+            var slug = typeof item === "string" ? item : item && item.slug;
+            if (typeof slug !== "string" || !/^[a-z0-9-]{1,32}$/.test(slug)) continue;
+            var seen = false;
+            for (var j = 0; j < entries.length; j++) if (entries[j].slug === slug) seen = true;
+            if (seen) continue;
+            entries.push({
+              slug: slug,
+              at: item && Number.isSafeInteger(item.at) && item.at > 0 ? item.at : null,
+            });
+          }
+          return entries;
+        }
+
+        function pushRecent(slug) {
+          var paused = false;
+          try {
+            paused = localStorage.getItem(PAUSE_KEY) === "true";
+          } catch (e) {
+            paused = false;
+          }
+          if (paused) return;
+          var entries = readEntries().filter(function (entry) {
+            return entry.slug !== slug;
+          });
+          entries.unshift({ slug: slug, at: Date.now() });
+          try {
+            localStorage.setItem(RECENTS_KEY, JSON.stringify(entries.slice(0, MAX_RECENTS)));
+          } catch (e) {
+            /* storage full or disabled: discovery still works without history */
+          }
+        }
+
+        function clearRecents() {
+          try {
+            localStorage.setItem(RECENTS_KEY, "[]");
+          } catch (e) {
+            /* ignore */
+          }
+          renderRecents();
+        }
+
+        /* ------------------------------- rendering ------------------------------ */
+
+        function makeDot(app) {
+          var dot = document.createElement("span");
+          dot.className = "discovery-dot";
+          dot.setAttribute("aria-hidden", "true");
+          var colors = Array.isArray(app.colors) && app.colors.length ? app.colors : ["#1e293b", "#0f172a"];
+          dot.style.backgroundImage = "linear-gradient(135deg, " + colors[0] + ", " + (colors[1] || colors[0]) + ")";
+          dot.textContent = app.emoji || "\u2022";
+          return dot;
+        }
+
+        function makeCopy(app) {
+          var copy = document.createElement("span");
+          copy.className = "discovery-copy";
+          var name = document.createElement("span");
+          name.className = "discovery-name";
+          name.textContent = app.name;
+          var tagline = document.createElement("span");
+          tagline.className = "discovery-tagline";
+          tagline.textContent = app.tagline || app.slug;
+          copy.appendChild(name);
+          copy.appendChild(tagline);
+          return copy;
+        }
+
+        function makeCat(app) {
+          var cat = document.createElement("span");
+          cat.className = "discovery-cat";
+          cat.setAttribute("aria-hidden", "true");
+          cat.textContent = CAT_LABELS[app.cat] || app.cat || "app";
+          return cat;
+        }
+
+        function renderChips() {
+          chipsEl.textContent = "";
+          var cats = [];
+          apps.forEach(function (app) {
+            if (app.cat && cats.indexOf(app.cat) === -1) cats.push(app.cat);
+          });
+          var options = [{ id: "all", label: "All" }].concat(
+            cats.map(function (cat) {
+              return { id: cat, label: CAT_LABELS[cat] || cat };
+            })
+          );
+          options.forEach(function (option) {
+            var chip = document.createElement("button");
+            chip.type = "button";
+            chip.className = "discovery-chip";
+            chip.textContent = option.label;
+            chip.setAttribute("aria-pressed", String(option.id === activeCat));
+            chip.addEventListener("click", function () {
+              activeCat = option.id;
+              renderChips();
+              render();
+              input.focus();
+            });
+            chipsEl.appendChild(chip);
+          });
+        }
+
+        function visibleApps() {
+          var query = normalize(input.value).trim();
+          var terms = query ? query.split(/\s+/) : [];
+          return apps.filter(function (app) {
+            if (activeCat !== "all" && app.cat !== activeCat) return false;
+            if (!terms.length) return true;
+            var hay = normalize([app.name, app.tagline, app.cat, app.slug, app.emoji].join(" "));
+            for (var i = 0; i < terms.length; i++) if (hay.indexOf(terms[i]) === -1) return false;
+            return true;
+          });
+        }
+
+        function render() {
+          resultsEl.textContent = "";
+          rows = [];
+          activeIndex = -1;
+          input.removeAttribute("aria-activedescendant");
+
+          visibleApps().forEach(function (app) {
+            var li = document.createElement("li");
+            li.id = "discovery-opt-" + app.slug;
+            li.className = "discovery-option";
+            li.setAttribute("role", "option");
+            li.setAttribute("aria-selected", "false");
+
+            var link = document.createElement("a");
+            link.className = "discovery-row";
+            link.href = appHref(app.slug);
+            link.tabIndex = -1;
+            link.appendChild(makeDot(app));
+            link.appendChild(makeCopy(app));
+            link.appendChild(makeCat(app));
+            link.addEventListener("click", function () {
+              pushRecent(app.slug);
+              renderRecents();
+            });
+
+            li.appendChild(link);
+            li.addEventListener("mouseenter", function () {
+              setActive(rows.indexOf(li));
+            });
+            resultsEl.appendChild(li);
+            rows.push(li);
+          });
+
+          emptyEl.hidden = rows.length > 0;
+          emptyEl.textContent = apps.length ? "No apps match that search." : "Loading apps\u2026";
+          renderRecents();
+        }
+
+        function renderRecents() {
+          var show = input.value.trim() === "" && activeCat === "all";
+          var entries = readEntries().filter(function (entry) {
+            return !!findApp(entry.slug);
+          }).slice(0, SHOW_RECENTS);
+          recentListEl.textContent = "";
+          recentsEl.hidden = !show || entries.length === 0;
+          if (recentsEl.hidden) return;
+          entries.forEach(function (entry) {
+            var app = findApp(entry.slug);
+            var li = document.createElement("li");
+            var link = document.createElement("a");
+            link.className = "discovery-row";
+            link.href = appHref(app.slug);
+            link.appendChild(makeDot(app));
+            link.appendChild(makeCopy(app));
+            link.appendChild(makeCat(app));
+            link.addEventListener("click", function () {
+              pushRecent(app.slug);
+              renderRecents();
+            });
+            li.appendChild(link);
+            recentListEl.appendChild(li);
+          });
+        }
+
+        function setActive(index) {
+          if (!rows.length) return;
+          if (index < 0) index = rows.length - 1;
+          if (index >= rows.length) index = 0;
+          if (activeIndex >= 0 && rows[activeIndex]) rows[activeIndex].setAttribute("aria-selected", "false");
+          activeIndex = index;
+          rows[activeIndex].setAttribute("aria-selected", "true");
+          input.setAttribute("aria-activedescendant", rows[activeIndex].id);
+          rows[activeIndex].scrollIntoView({ block: "nearest" });
+        }
+
+        /* -------------------------------- opening ------------------------------- */
+
+        function isEditable(el) {
+          if (!el || el === document.body) return false;
+          var tag = (el.tagName || "").toLowerCase();
+          return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable === true;
+        }
+
+        function openPalette() {
+          if (!root.hidden) {
+            input.focus();
+            input.select();
+            return;
+          }
+          lastFocus = document.activeElement;
+          bodyOverflow = document.body.style.overflow;
+          root.hidden = false;
+          document.body.style.overflow = "hidden";
+          input.value = "";
+          render();
+          input.focus();
+        }
+
+        function closePalette() {
+          if (root.hidden) return;
+          root.hidden = true;
+          document.body.style.overflow = bodyOverflow;
+          if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
+        }
+
+        /* ------------------------------- listeners ------------------------------ */
+
+        document.addEventListener("keydown", function (event) {
+          if (root.hidden) {
+            if (
+              event.key === "/" &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              !isEditable(event.target)
+            ) {
+              event.preventDefault();
+              openPalette();
+            }
+            return;
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            closePalette();
+          } else if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setActive(activeIndex + 1);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            setActive(activeIndex - 1);
+          } else if (
+            event.key === "Enter" &&
+            event.target === input &&
+            activeIndex >= 0 &&
+            rows[activeIndex]
+          ) {
+            event.preventDefault();
+            var link = rows[activeIndex].querySelector("a");
+            if (link) link.click();
+          } else if (event.key === "Tab") {
+            var focusables = root.querySelectorAll(
+              'input, button, a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
+            );
+            if (!focusables.length) return;
+            var first = focusables[0];
+            var last = focusables[focusables.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
+          }
+        });
+
+        input.addEventListener("input", render);
+        closeBtn.addEventListener("click", closePalette);
+        clearBtn.addEventListener("click", clearRecents);
+        launcher.addEventListener("click", openPalette);
+        root.addEventListener("click", function (event) {
+          if (event.target === root) closePalette();
+        });
+        window.addEventListener("storage", function (event) {
+          if (!root.hidden && (event.key === null || event.key === RECENTS_KEY)) renderRecents();
+        });
+
+        /* --------------------------------- boot --------------------------------- */
+
+        function loadApps() {
+          if (typeof fetch !== "function") return Promise.resolve(FALLBACK_APPS.slice());
+          return fetch(REGISTRY_URL, { cache: "no-cache" })
+            .then(function (response) {
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              return response.json();
+            })
+            .then(function (data) {
+              var list = data && Array.isArray(data.apps) ? data.apps : [];
+              if (!list.length) throw new Error("empty registry");
+              return list.map(function (app) {
+                return {
+                  slug: app.slug,
+                  name: app.name,
+                  cat: app.cat || "other",
+                  tagline: app.tagline || "",
+                  emoji: app.emoji || "\u2022",
+                  colors: app.colors,
+                };
+              });
+            })
+            .catch(function () {
+              return FALLBACK_APPS.slice();
+            });
+        }
+
+        render();
+        loadApps().then(function (list) {
+          apps = list;
+          renderChips();
+          render();
+        });
+      })();
     </script>
   </body>
 </html>

@@ -1,0 +1,149 @@
+name: quality-ci
+# Dependency-free quality gates for the static hub/pods and the ops checks:
+#   perf-budget   ops/scripts/perf-budget.mjs  (per-app payload budget, gzip)
+#   check-bridge  ops/scripts/check-bridge.mjs  (bridge drift + sslip/localhost/MP audit)
+#   winkit-smoke  apps/winkit/smoke/*.mjs       (Pages export smoke + export/source drift)
+#   link-check    runs a link-check script only if the repo has one (none yet)
+# SHA-pin policy matches winkit-ci.yml: full 40-hex SHA + `# vX.Y.Z` comment.
+on:
+  push:
+  pull_request:
+concurrency:
+  group: quality-ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  perf-budget:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Payload budgets (fail on violations; dweebs-orig known over-budget = warn)
+        env:
+          PERF_JSON: ${{ runner.temp }}/perf-budget.json
+        run: |
+          set +e
+          node ops/scripts/perf-budget.mjs --json > "$PERF_JSON"
+          echo "perf-budget exit: $?"
+          node --input-type=module - "$PERF_JSON" <<'EOF'
+          import { readFileSync } from "node:fs";
+          const r = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          // Known debt: apps/dweebs-orig loads a ~2.2 MB gzip bundle. Its lane owns the
+          // reduction; until then it warns instead of failing. Every other app must stay
+          // under the fail budget, and ANY app with missing local refs fails.
+          const KNOWN_OVER_BUDGET = new Set(["dweebs-orig"]);
+          const kb = (n) => Math.round(n / 1024) + " KB";
+          let failed = false;
+          for (const a of r.apps) {
+            if (a.status === "missing-refs") {
+              console.log(`::error title=perf-budget (${a.app})::missing local ref(s): ${a.missing.join(", ")}`);
+              failed = true;
+            } else if (a.status === "missing-index") {
+              console.log(`::error title=perf-budget (${a.app})::no index.html`);
+              failed = true;
+            } else if (a.status === "over-fail-budget") {
+              if (KNOWN_OVER_BUDGET.has(a.app)) {
+                console.log(`::warning title=perf-budget (${a.app})::${kb(a.gzipBytes)} gzip > ${r.budgetsKb.fail} KB fail budget (known debt; warn only)`);
+              } else {
+                console.log(`::error title=perf-budget (${a.app})::${kb(a.gzipBytes)} gzip > ${r.budgetsKb.fail} KB fail budget`);
+                failed = true;
+              }
+            } else if (a.status === "over-warn-budget") {
+              console.log(`::warning title=perf-budget (${a.app})::${kb(a.gzipBytes)} gzip > ${r.budgetsKb.warn} KB warn budget`);
+            } else {
+              console.log(`ok ${a.app}: ${kb(a.gzipBytes)} gzip, ${a.requests} request(s)`);
+            }
+          }
+          if (failed) process.exit(1);
+          EOF
+  check-bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Bridge drift + per-app audit
+        env:
+          BRIDGE_JSON: ${{ runner.temp }}/bridge.json
+          # Pre-existing per-app failures on main (2026-12-17), one key per app:check.
+          # They warn instead of gating, but a NEW failure (or a regression of these)
+          # still fails. Remove an entry once its app is fixed; stale entries only
+          # emit a notice.
+          KNOWN_BRIDGE_FAILURES: |
+            dweebs-orig:mp
+            stickshot-orig:localhost
+            stickshot-orig:mp
+        run: |
+          set +e
+          node ops/scripts/check-bridge.mjs --json > "$BRIDGE_JSON"
+          echo "check-bridge exit: $?"
+          node --input-type=module - "$BRIDGE_JSON" <<'EOF'
+          import { readFileSync } from "node:fs";
+          const r = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const known = new Set((process.env.KNOWN_BRIDGE_FAILURES || "").split("\n").map((s) => s.trim()).filter(Boolean));
+          const seen = new Set();
+          let failed = false;
+          for (const a of r.apps) {
+            for (const p of a.problems || []) {
+              if (p.severity === "WARN") {
+                console.log(`::warning title=check-bridge (${a.slug}/${p.check})::${p.message}`);
+              } else if (p.severity === "FAIL") {
+                const key = `${a.slug}:${p.check}`;
+                if (known.has(key)) {
+                  seen.add(key);
+                  console.log(`::warning title=check-bridge (${a.slug}/${p.check})::known debt, not gating: ${p.message}`);
+                } else {
+                  console.log(`::error title=check-bridge (${a.slug}/${p.check})::${p.message}`);
+                  failed = true;
+                }
+              }
+            }
+          }
+          const d = r.summary.drift;
+          if (d.drift || d.missing || d.broken) {
+            console.log(`::error title=check-bridge::bridge drift scan: ${d.drift} drift, ${d.missing} missing, ${d.broken} broken`);
+            failed = true;
+          } else {
+            console.log(`bridge drift scan: ${d.ok} ok, ${d.skipped} known exception(s)`);
+          }
+          for (const key of known) if (!seen.has(key)) console.log(`::notice title=check-bridge::baseline entry ${key} no longer fails - remove it from KNOWN_BRIDGE_FAILURES`);
+          if (failed) process.exit(1);
+          EOF
+  winkit-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Pages export smoke (index + referenced assets resolve)
+        run: node apps/winkit/smoke/smoke.mjs
+      - name: Export vs daemon source drift
+        run: node apps/winkit/smoke/check-drift.mjs
+  link-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Link check (only when a link-check script exists)
+        run: |
+          SCRIPT=""
+          for f in ops/scripts/check-links.mjs ops/scripts/link-check.mjs scripts/check-links.mjs scripts/link-check.mjs; do
+            if [ -f "$f" ]; then SCRIPT="$f"; break; fi
+          done
+          if [ -z "$SCRIPT" ]; then
+            echo "::notice title=link-check::no link-check script in the tree (looked for ops/scripts/check-links.mjs, ops/scripts/link-check.mjs, scripts/check-links.mjs, scripts/link-check.mjs) - skipped"
+            exit 0
+          fi
+          echo "link-check script: $SCRIPT"
+          node "$SCRIPT"
