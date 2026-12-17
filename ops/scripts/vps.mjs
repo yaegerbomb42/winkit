@@ -13,7 +13,7 @@
 // Overrides: VPS_SSH_TARGET=user@host (CI), VPS_SSH_KEY=/path/to/key.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, realpathSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tls from "node:tls";
@@ -176,5 +176,16 @@ async function main(argv) {
       process.exit(cmd ? 2 : 0);
   }
 }
-const isMain = (() => { try { return !!process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; } })();
+// Symlink-safe: node resolves the module through /var -> /private/var (macOS)
+// while argv[1] keeps the symlinked path.
+const isMain = (() => {
+  try {
+    if (!process.argv[1]) return false;
+    try {
+      return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+      return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    }
+  } catch { return false; }
+})();
 if (isMain) await main(process.argv.slice(2));
