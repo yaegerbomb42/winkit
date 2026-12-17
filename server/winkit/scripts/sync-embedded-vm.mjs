@@ -27,6 +27,7 @@ const VM_FILES = [
   "pretool-hook.cjs",
   "scene.cjs",
   "verified.cjs",
+  "authority.cjs",
 ];
 
 export function buildEmbeddedMap(vmDir = VM_DIR) {
