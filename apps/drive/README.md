@@ -13,12 +13,13 @@ all generated in code; seedable).
 
 ## Multiplayer
 
-**Not yet wired.** `BRIDGE-REPORT.md` flags drive as an MP gap: no
-`wonder-mp.js` / WonderMP room join in the pod yet. The shared `/mp` room
-core is live on the VPS (`wss://147-224-158-118.sslip.io/mp`,
-`assets/wonder-mp.js` at repo root) — adding ghost/race rooms is the
-planned path; single-player must keep working offline. Until then it is a
-solo time-attack drive.
+**Ghost racing via WonderMP** (`src/mp.ts`, shared `/mp` room core on the
+VPS, `assets/wonder-mp.js` at repo root). On the title screen: **CREATE
+ROOM** (or quick-join), share the invite link / room code, friends **JOIN**
+with the code — or open a `?room=CODE` link to auto-join. Everyone drives
+the same procedural world (host seed syncs to joiners) and sees translucent
+ghost cars (~12 Hz position sync, interpolated). Offline / VPS unreachable:
+multiplayer reports unavailable and single-player is untouched.
 
 ## Architecture
 
@@ -41,5 +42,5 @@ Stack: TypeScript + Three.js + Vite. Build: `npm run build`
 
 - Published `index.html` is a build artifact — edit `src/`, rebuild, don't
   hand-edit the bundle. Keep the bridge block byte-identical.
-- No multiplayer yet (above). Performance depends on GPU; terrain
+- Ghost sync is best-effort (no collision/authority). Performance depends on GPU; terrain
   generation is CPU-heavy on low-end phones.
