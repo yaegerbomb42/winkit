@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import { ingestEvents, isDatabaseConfigured, RUN_STATUSES, setRunStatus, type IncomingEvent, type RunStatus } from "@/lib/server/persistence";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -72,7 +71,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   if (!isDatabaseConfigured) return jsonResponse(503, { mode: "offline" });
   const body = await readJson(req, 16 * 1024).catch(() => ({}) as Record<string, unknown>);
   if (typeof body.runId !== "string" || !RUN_STATUSES.includes(body.status as RunStatus)) return jsonResponse(400, { error: "runId and a valid status are required" });
-  const r = await setRunStatus(o.owner, id, body.runId, body.status as RunStatus).catch((e) => { console.warn("[b3:PATCH]", formatErrorForLog(e)); return null; });
+  const r = await setRunStatus(o.owner, id, body.runId, body.status as RunStatus).catch(() => null);
   if (!r) return jsonResponse(404, { error: "run not found" });
   return jsonResponse(200, { run: r });
 }

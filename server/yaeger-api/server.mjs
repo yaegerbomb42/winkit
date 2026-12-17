@@ -1,14 +1,55 @@
 import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import nodePath from "node:path";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
+import { handleWonderId } from "./wonderid.mjs";
+import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
+import { createSessionAuth } from "./rest-auth.mjs";
+import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
+import { metrics, renderPrometheus } from "./metrics.mjs";
+import { logEvent } from "./log.mjs";
 
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
-const DATA_FILE = "/data/state.json";
+const DATA_FILE = process.env.YAEGER_STATE_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
+const sessionAuth = createSessionAuth();
+
+// Optional Redis-backed budgets shared by every API instance. Until the
+// connection is ready (or if Redis is down) requests use the local bucket.
+let sharedLimiter = null;
+let sharedLimiterSettled = false;
+const sharedLimiterReady = sharedRateLimiterFromEnv()
+  .then((limiter) => { sharedLimiter = limiter; return limiter; })
+  .catch(() => null)
+  .finally(() => { sharedLimiterSettled = true; });
+
+async function limitRest(key, policy) {
+  if (sharedLimiter) {
+    const shared = await sharedLimiter.allow(key, policy);
+    if (shared !== null) return shared;
+  }
+  return restGuard.allow(key, policy);
+}
+
+/** Gate a REST write. Returns the gate (with `sub`) or null after replying 401. */
+function writeAuth(req, res, scope) {
+  const gate = sessionAuth.gate(req);
+  if (sessionAuth.mode !== "off") res.setHeader("X-REST-Auth", gate.reason);
+  if (!gate.allowed) {
+    metrics.note("rest_auth_rejected_total", { scope, reason: gate.reason });
+    json(res, 401, {
+      error: "A session token is required for this write. POST /api/session first.",
+      code: "auth_required",
+      scope,
+    });
+    return null;
+  }
+  return gate;
+}
 
 const ALLOWED_ORIGINS = new Set([
   "https://yaegerbomb42.github.io",
@@ -143,7 +184,7 @@ function loadState() {
 let state = loadState();
 function saveState() {
   try {
-    fs.mkdirSync("/data", { recursive: true });
+    fs.mkdirSync(nodePath.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
@@ -621,6 +662,9 @@ function thumbType(buf, u) {
 const ouraiClients = new Set();
 
 const server = http.createServer(async (req, res) => {
+  metrics.note("http_requests_total", { method: req.method });
+  const requestId = String(req.headers["x-request-id"] || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64) || crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
   setCors(req, res);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
@@ -632,9 +676,27 @@ const server = http.createServer(async (req, res) => {
   if (path.startsWith("/socket.io") || path.startsWith("/api/socket.io")) return;
 
   try {
+    // --- WonderID: shared identity / platform layer (see wonderid.mjs) ---
+    if (await handleWonderId({ req, res, path, state, saveState })) return;
+
     if (path === "/ping" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");
+    }
+    if (path === "/healthz" && req.method === "GET") {
+      return json(res, 200, { ok: true, status: "live", uptime: Math.round(process.uptime()) });
+    }
+    if (path === "/readyz" && req.method === "GET") {
+      let stateCheck = "ok";
+      try { fs.accessSync(nodePath.dirname(DATA_FILE), fs.constants.W_OK); } catch { stateCheck = "read-only"; }
+      const redisCheck = !process.env.REDIS_URL
+        ? "off"
+        : sharedLimiter
+          ? (sharedLimiter.up() ? "up" : "down")
+          : (sharedLimiterSettled ? "down" : "connecting");
+      const checks = { state: stateCheck, redis: redisCheck };
+      const ready = redisCheck !== "down";
+      return json(res, ready ? 200 : 503, { ok: ready, status: ready ? "ready" : "degraded", checks });
     }
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
       let litellmOk = false;
@@ -993,16 +1055,29 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
+    // Only rooms with at least one live player are advertised, and the list is
+    // capped so a busy server can't turn one GET into an unbounded response.
     if (path === "/api/mp/rooms" && req.method === "GET") {
-      const game = (url.searchParams.get("game") || "").toLowerCase();
+      const game = (url.searchParams.get("game") || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
       const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
-        .filter((r) => !game || r.game === game)
+        .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
+        .slice(0, limit)
         .map((r) => ({
           code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
           players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
           createdAt: r.createdAt,
         }));
       return json(res, 200, { rooms, count: rooms.length });
+    }
+
+    // Anonymous/user session for REST writes (HMAC token, no database lookup).
+    if (path === "/api/session" && req.method === "POST") {
+      if (!await limitRest(`session:${clientIp(req)}`, { capacity: 30, refillPerSec: 0.2 })) {
+        return json(res, 429, { error: "Too many session requests. Slow down." });
+      }
+      const body = await readBody(req);
+      return json(res, 201, sessionAuth.issue({ userId: body.userId, username: body.username }));
     }
 
     // Games: Scores & AI Mission Director
@@ -1012,13 +1087,21 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scores: list.slice(0, 30) });
     }
     if (path === "/api/games/scores" && req.method === "POST") {
+      const gate = writeAuth(req, res, "scores");
+      if (!gate) return;
+      if (!await limitRest(`scores:${gate.sub || clientIp(req)}`, restGuard.limits.scoreBucket)) {
+        metrics.note("rest_rejected_total", { route: "scores", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many score submissions. Slow down." });
+      }
       const body = await readBody(req);
+      const parsed = restGuard.score(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "scores", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
       const entry = {
         id: crypto.randomUUID().slice(0, 8),
-        game: String(body.game || "stickshot"),
-        player: String(body.player || "anonymous").slice(0, 24),
-        score: Number(body.score || 0),
-        meta: String(body.meta || "").slice(0, 40),
+        ...parsed.entry,
         createdAt: new Date().toISOString(),
       };
       state.scores.push(entry);
@@ -1286,9 +1369,28 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/progress/nodes" && req.method === "GET") return json(res, 200, Object.values(state.adaptiveProgress));
     if (path.startsWith("/api/progress/nodes/") && req.method === "PUT") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
       const nodeId = decodeURIComponent(path.split("/").pop());
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(nodeId)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid_id" });
+        return json(res, 400, { error: "Invalid node id" });
+      }
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many updates. Slow down." });
+      }
       const body = await readBody(req);
-      state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...body, nodeId, updatedAt: new Date().toISOString() };
+      const parsed = restGuard.node(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
+      if (!state.adaptiveProgress[nodeId] && Object.keys(state.adaptiveProgress).length >= 2_000) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "capacity" });
+        return json(res, 409, { error: "Progress store is full" });
+      }
+      state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...parsed.value, nodeId, updatedAt: new Date().toISOString() };
       saveState();
       return json(res, 200, state.adaptiveProgress[nodeId]);
     }
@@ -1297,22 +1399,50 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/progress/nodes/reset" && req.method === "POST") { state.adaptiveProgress = {}; saveState(); return json(res, 200, { ok: true }); }
     if (path === "/api/progress/sessions" && req.method === "GET") return json(res, 200, state.adaptiveSessions);
     if (path === "/api/progress/sessions" && req.method === "POST") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many updates. Slow down." });
+      }
       const body = await readBody(req);
-      const s = { id: "sess-" + Date.now(), ...body, createdAt: new Date().toISOString() };
+      const parsed = restGuard.session(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
+      const s = { id: "sess-" + Date.now(), ...parsed.value, createdAt: new Date().toISOString() };
       state.adaptiveSessions.unshift(s);
+      state.adaptiveSessions = state.adaptiveSessions.slice(0, restGuard.limits.maxSessions);
       saveState();
       return json(res, 201, s);
     }
     if (path === "/api/dashboard/stats") {
-      if (req.method === "PUT") { state.adaptiveStats = { ...state.adaptiveStats, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") {
+        const parsed = restGuard.node(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveStats = { ...state.adaptiveStats, ...parsed.value };
+        saveState();
+      }
       return json(res, 200, state.adaptiveStats);
     }
     if (path === "/api/dashboard/achievements") {
-      if (req.method === "POST") { state.adaptiveAchievements.unshift(await readBody(req)); saveState(); }
+      if (req.method === "POST") {
+        const parsed = restGuard.kv(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveAchievements.unshift(parsed.value);
+        state.adaptiveAchievements = state.adaptiveAchievements.slice(0, 500);
+        saveState();
+      }
       return json(res, 200, state.adaptiveAchievements);
     }
     if (path === "/api/dashboard/analytics") {
-      if (req.method === "PUT") { state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") {
+        const parsed = restGuard.node(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...parsed.value };
+        saveState();
+      }
       return json(res, 200, state.adaptiveAnalytics);
     }
     if (path === "/api/learner/context") return json(res, 200, { learningStyle: "visual", pace: "balanced", recentTopics: ["AI Systems", "TypeScript", "3D Graphics"] });
@@ -1501,6 +1631,29 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/googleOAuth") {
       return json(res, 200, { configured: false, mode: "local", message: "Using local browser calendar persistence." });
+    }
+
+    // --- Operational metrics (Prometheus text) ---
+    if ((path === "/api/system/metrics" || path === "/metrics") && req.method === "GET") {
+      const token = process.env.METRICS_TOKEN;
+      if (token) {
+        const header = String(req.headers.authorization || "");
+        const supplied = header.startsWith("Bearer ") ? header.slice(7) : url.searchParams.get("token") || "";
+        if (supplied !== token) return json(res, 401, { error: "unauthorized" });
+      }
+      res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(renderPrometheus({
+        mp_rooms: () => rt.mp.stats().rooms,
+        mp_players: () => rt.mp.stats().players,
+        mp_ghost_seats: () => rt.mp.stats().ghosts,
+        puck_rooms: () => rt.getPuckStats().rooms,
+        puck_players: () => rt.getPuckStats().players,
+        sockets_active: () => rt.getConnectionCount(),
+        rooms_total: () => rt.getRoomCount(),
+        state_scores: () => state.scores.length,
+        state_kv_namespaces: () => Object.keys(state.kv || {}).length,
+        redis_shared_limiter_up: () => (sharedLimiter ? (sharedLimiter.up() ? 1 : 0) : 0),
+      }));
     }
 
     // --- Manifest Dashboard (/apps/dashboard) ---
@@ -2313,16 +2466,46 @@ const server = http.createServer(async (req, res) => {
       const parts = path.slice("/api/kv/".length).split("/").filter(Boolean).map(decodeURIComponent);
       const ns = parts[0];
       const key = parts[1];
-      if (!ns) return json(res, 400, { error: "Namespace required" });
+      if (!ns || !isSlug(ns, 32)) {
+        metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_namespace" });
+        return json(res, 400, { error: "Namespace must be 1-32 lowercase letters, digits, _ or -" });
+      }
+      if (key && !isKvKey(key)) {
+        metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_key" });
+        return json(res, 400, { error: "Key must be 1-64 letters, digits, . _ : -" });
+      }
       if (!state.kv) state.kv = {};
       if (!state.kv[ns]) state.kv[ns] = {};
       if (req.method === "GET") {
         return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
       }
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
+        const gate = writeAuth(req, res, "kv");
+        if (!gate) return;
+        if (!await limitRest(`kv:${gate.sub || clientIp(req)}`, restGuard.limits.kvBucket)) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "rate_limited" });
+          return json(res, 429, { error: "Too many writes. Slow down." });
+        }
         const body = await readBody(req);
+        const parsed = restGuard.kv(body);
+        if (!parsed.ok) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "invalid" });
+          return json(res, 413, { error: parsed.error });
+        }
         const k = key || String(body.key || body.id || crypto.randomUUID().slice(0, 8));
-        state.kv[ns][k] = key ? body : (body.value !== undefined ? body.value : body);
+        if (!isKvKey(k)) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_key" });
+          return json(res, 400, { error: "Key must be 1-64 letters, digits, . _ : -" });
+        }
+        if (!state.kv[ns][k] && Object.keys(state.kv[ns]).length >= restGuard.limits.maxKvKeysPerNamespace) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "capacity" });
+          return json(res, 409, { error: "Namespace is full" });
+        }
+        if (Object.keys(state.kv).length >= restGuard.limits.maxKvNamespaces && !state.kv[ns]) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "capacity" });
+          return json(res, 409, { error: "KV store is full" });
+        }
+        state.kv[ns][k] = key ? parsed.value : (body.value !== undefined ? body.value : body);
         saveState();
         return json(res, 200, { ok: true, namespace: ns, key: k, value: state.kv[ns][k] });
       }
@@ -2336,7 +2519,12 @@ const server = http.createServer(async (req, res) => {
 
     return json(res, 404, { error: "Not found" });
   } catch (err) {
-    console.error(err);
+    logEvent("error", "http.unhandled", {
+      requestId,
+      method: req.method,
+      path: String(req.url || "").split("?")[0].slice(0, 120),
+      message: String(err?.message || err).slice(0, 200),
+    });
     const status = err.status || 500;
     return json(res, status, { error: err.message || "Internal server error" });
   }
@@ -2346,4 +2534,27 @@ const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGIN
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
+  logEvent("info", "server.started", { port: PORT, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
 });
+
+process.on("unhandledRejection", (err) => {
+  metrics.note("process_unhandled_rejections_total");
+  logEvent("error", "process.unhandled_rejection", { message: String(err?.message || err).slice(0, 200) });
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent("info", "server.shutdown", { signal });
+  try { rt.io.close(); } catch {}
+  try { rt.mp.close(); } catch {}
+  try { sharedLimiter?.close?.(); } catch {}
+  try { saveState(); } catch {}
+  try { server.close(); } catch {}
+  // Deliberately referenced: a graceful stop must terminate even if a socket
+  // library leaves a handle open.
+  setTimeout(() => process.exit(0), 50);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

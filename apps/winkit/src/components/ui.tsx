@@ -22,10 +22,6 @@ export function fmtBytes(n: number, digits = 1) {
 
 export const fmtRate = (n: number) => `${fmtBytes(n)}/s`;
 
-export function fmtTime(ms: number) {
-  const s = Math.floor(ms / 1000);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 export function Panel({
   title,
@@ -141,10 +137,4 @@ export function Spark({ data, color, max, className = "" }: { data: number[]; co
 
 /* ── primitives ─────────────────────────────────────────── */
 
-export function Skeleton({ className = "" }: { className?: string }) {
-  return <div className={`skeleton ${className}`} aria-hidden />;
-}
 
-export function Kbd({ children }: { children: ReactNode }) {
-  return <kbd className="kbd">{children}</kbd>;
-}

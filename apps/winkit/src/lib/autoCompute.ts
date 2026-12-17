@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "./authClient";
 import { fetchComputeMode, fetchState, requestLocalAutoPair, setComputeRoute, startVm, useComputeRoute, type DaemonState, type Link } from "./daemon";
 import { getSettings, updateSettings } from "./settings";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type AutoBootPhase = "idle" | "pairing" | "starting" | "ready" | "stopped" | "signin" | "manual" | "error";
 
@@ -16,7 +15,9 @@ export type AutoBootDecision = "wait" | "start" | "ready" | "stopped" | "skip";
  * - A VM the user stopped explicitly in this session is left stopped.
  * - building/starting means someone is already booting it; running means done.
  */
-export function decideAutoBoot(input: { link: Link; vm: DaemonState["vm"] | undefined; userStopped: boolean; attempted: boolean }): AutoBootDecision {
+export function decideAutoBoot(input: { link: Link; vm: DaemonState["vm"] | undefined; userStopped: boolean; attempted: boolean; runnerEnabled?: boolean }): AutoBootDecision {
+  // Runner-first daemon: headless execution is ready without any VM/Docker.
+  if (input.runnerEnabled && input.link === "online") return "ready";
   if (input.userStopped) return "stopped";
   if (input.link !== "online" || !input.vm) return "wait";
   if (input.vm === "running") return "ready";
@@ -154,7 +155,7 @@ export function useAutoCompute({
   useEffect(() => {
     if (!modeReady || starting.current) return;
     if (route === "vps" && !account.user) return;
-    const decision = decideAutoBoot({ link, vm: state?.vm, userStopped, attempted: attempted.current[route] });
+    const decision = decideAutoBoot({ link, vm: state?.vm, userStopped, attempted: attempted.current[route], runnerEnabled: !!state?.runner?.runnerEnabled });
     if (decision === "ready" || decision === "stopped") return;
     if (decision !== "start") return;
     attempted.current[route] = true;
@@ -168,7 +169,7 @@ export function useAutoCompute({
         .then(({ state: st }) => {
           if (!cancelled) statusRef.current({ busy: true, line: autoBootLabel(mode, "starting", st) });
         })
-        .catch((e) => { console.warn("[b3:site170]", formatErrorForLog(e)); });
+        .catch(() => {});
     }, 2000);
     void startVm(getSettings(), (line) => {
       if (!cancelled && line) statusRef.current({ busy: true, line });
@@ -196,11 +197,12 @@ export function useAutoCompute({
       clearInterval(progress);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modeReady, route, link, state?.vm, userStopped, account.accountsExist, account.user, tick]);
+  }, [modeReady, route, link, state?.vm, state?.runner?.runnerEnabled, userStopped, account.accountsExist, account.user, tick]);
 
   // Derive display phases that follow directly from current inputs.
   let phase: AutoBootPhase = phaseState;
-  if (userStopped) phase = "stopped";
+  if (state?.runner?.runnerEnabled && link === "online") phase = "ready";
+  else if (userStopped) phase = "stopped";
   else if (state?.vm === "running" && link === "online") phase = "ready";
   else if (route === "local" && needsPair && !isLoopbackDaemonUrl(saneDaemonUrl())) phase = "manual";
 

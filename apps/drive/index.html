@@ -264,7 +264,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <title>DRIVE — Procedural Mountain Skyway Racer</title>
 <style>html,body{color:#e8ecf1;background:#06080d;height:100%;margin:0;padding:0;font-family:Segoe UI,system-ui,sans-serif;overflow:hidden}#app{position:fixed;inset:0}canvas{display:block}.hud{pointer-events:none;z-index:10;position:fixed}#speedo{text-align:right;bottom:18px;right:22px}#speedo .spd{text-shadow:0 2px 12px #000000b3;font-size:56px;font-weight:800;line-height:1}#speedo .unit{opacity:.8;letter-spacing:2px;font-size:14px}#speedo .gear{color:#ffb02e;font-size:20px;font-weight:700}#badge{-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);background:#080c148c;border:1px solid #ffffff24;border-radius:10px;padding:8px 14px;top:18px;left:22px}#badge .surf{letter-spacing:3px;font-size:18px;font-weight:800}#badge .sub{opacity:.85;letter-spacing:1px;font-size:12px}#minimap{-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);background:#060a1299;border:2px solid #ffffff40;border-radius:50%;width:168px;height:168px;bottom:18px;left:22px}#msg{letter-spacing:2px;opacity:0;background:#080c1499;border-radius:8px;padding:8px 18px;font-size:15px;transition:opacity .3s;top:16%;left:50%;transform:translate(-50%)}#title{z-index:20;pointer-events:auto;background:radial-gradient(#04060c2e,#04060ccc);flex-direction:column;justify-content:center;align-items:center;display:flex;position:fixed;inset:0}#title h1{letter-spacing:.18em;text-shadow:0 6px 40px #000c;margin:0;font-size:min(96px,16vw);font-weight:900}#title h1 span{color:#ffb02e}#title p{opacity:.85;letter-spacing:1px;text-align:center;margin:6px 0 18px}#title .row{flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;display:flex}#title input{color:#fff;text-align:center;background:#0a0e18cc;border:1px solid #ffffff40;border-radius:8px;width:220px;padding:10px 14px;font-size:15px}#title button{color:#111;letter-spacing:1px;cursor:pointer;background:#ffb02e;border:none;border-radius:8px;padding:11px 28px;font-size:16px;font-weight:800}#title button:hover{background:#ffc95e}#title .controls{opacity:.85;text-align:center;background:#080c1480;border-radius:10px;max-width:min(760px,92vw);margin-top:22px;padding:12px 22px;font-size:13px;line-height:1.9}#title .controls b{color:#ffb02e}#loading{letter-spacing:3px;opacity:.7;z-index:21;font-size:12px;position:fixed;bottom:12%;left:50%;transform:translate(-50%)}#touch{z-index:15;pointer-events:none;justify-content:space-between;padding:0 14px 90px;display:none;position:fixed;inset:auto 0 0}#touch .grp{pointer-events:auto;gap:10px;display:flex}#touch button{color:#fff;background:#0a0e188c;border:1px solid #ffffff4d;border-radius:50%;width:64px;height:64px;font-size:22px}@media (pointer:coarse){#touch{display:flex}}</style>
-  <script type="module" crossorigin src="./assets/index.src-CoKEa6bS.js"></script>
+  <script type="module" crossorigin src="./assets/index.src-XQRH2hjq.js"></script>
 </head>
 <body>
 <div id="app"></div>
@@ -281,11 +281,19 @@
     <button id="start">START DRIVING</button>
     <button id="newseed" style="background:#2a3348;color:#fff">🎲 NEW WORLD</button>
   </div>
+  <div class="row" style="margin-top:10px">
+    <button id="mp-create" style="background:#2a3348;color:#fff">👥 CREATE ROOM</button>
+    <input id="mp-code" placeholder="ROOM CODE" maxlength="8" style="width:130px;text-transform:uppercase" />
+    <button id="mp-join" style="background:#2a3348;color:#fff">JOIN</button>
+    <button id="mp-copy" style="background:#2a3348;color:#fff;display:none">📋 COPY INVITE LINK</button>
+  </div>
+  <div id="mp-status" style="margin-top:8px;font-size:13px;letter-spacing:1px;opacity:.85">Solo — create a room to ghost-race friends on the same world</div>
   <div class="controls">
     <b>W A S D / Arrows</b> drive · <b>Space</b> handbrake/drift · <b>Shift</b> boost · <b>C</b> camera (chase/cockpit/hood/orbit) · <b>R</b> recover to road<br/>
     <b>T</b> time of day · <b>N</b> new seed · <b>M</b> mute · <b>Mouse drag</b> look · <b>Gamepad</b> supported · <b>Esc</b> menu
   </div>
   <div id="loading">GENERATING WORLD…</div>
 </div>
+<script src="../../assets/wonder-mp.js"></script>
 </body>
 </html>

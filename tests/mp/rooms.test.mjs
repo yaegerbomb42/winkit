@@ -128,4 +128,36 @@ for (const transport of ['websocket', 'polling']) {
     await expired;
     assert.ok(performance.now() - start >= 29950);
   });
+
+  test(`${transport}: rejected switches preserve the original host and roster`, { timeout: 10000 }, async t => {
+    const [host, peer, other, last] = await clients(t, 4);
+    const original = await send(host, 'create', { game });
+    await send(peer, 'join', { game, code: original.code });
+    const { code } = await send(other, 'create', { game, maxPlayers: 2 });
+    await send(last, 'join', { game, code });
+    assert.equal((await send(host, 'join', { game, code })).error, 'full');
+    assert.equal((await send(host, 'join', { game, code: 'missing' })).error, 'not_found');
+    host.emit('mp:ready', { ready: true });
+    const retry = await send(host, 'join', { game, code: original.code });
+    assert.equal(retry.room.hostId, original.playerId);
+    assert.equal(retry.token, original.token);
+    assert.equal(retry.room.players.length, 2);
+    assert.equal(retry.room.players[0].ready, true);
+    await send(last, 'leave');
+    const migration = once(peer, 'mp:host-left');
+    assert.equal((await send(host, 'join', { game, code })).code, code);
+    assert.notEqual((await migration)[0].newHostId, original.playerId);
+  });
+
+  test(`${transport}: quick play skips active matches and retries reuse the seat`, { timeout: 10000 }, async t => {
+    const [host, guest, next] = await clients(t, 3);
+    const active = await send(host, 'create', { game });
+    host.emit('mp:status', { status: 'playing' });
+    await send(host, 'ping', Date.now());
+    const lobby = await send(guest, 'join', { game });
+    assert.notEqual(lobby.code, active.code);
+    const retry = await send(guest, 'join', { game });
+    assert.equal(retry.playerId, lobby.playerId);
+    assert.equal((await send(next, 'join', { game })).code, lobby.code);
+  });
 }

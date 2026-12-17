@@ -7,7 +7,7 @@
 import crypto from "node:crypto";
 import { forkEventPayload, type ForkPlan } from "@/lib/checkpointFork";
 import { jsonResponse, resolveOwner } from "@/lib/server/http";
-import { isDatabaseConfigured, persistenceQuery } from "@/lib/server/persistence";
+import { backfillSessionForkLineage, isDatabaseConfigured, persistenceQuery } from "@/lib/server/persistence";
 import type { ForkRecord, TimelineBundle, TimelineSource } from "@/lib/timeline";
 
 export const offline = () =>
@@ -36,7 +36,10 @@ export async function loadTimelineBundle(owner: string, sessionId: string): Prom
   const s = await persistenceQuery("select * from sessions where id = $1 and owner_id = $2", [sessionId, owner]);
   if (!s.rows[0]) return null;
   const row = s.rows[0] as Record<string, unknown>;
-  const [runs, events, contexts, checkpoints, forks] = await Promise.all([
+  // One-time read-side migration: fold legacy fork marker events into the
+  // lineage columns so old forks render badges without a re-fork. Non-fatal.
+  await backfillSessionForkLineage();
+  const [runs, events, contexts, checkpoints, forkRows, forkMarkerRows] = await Promise.all([
     persistenceQuery("select * from runs where session_id = $1 order by started_at asc", [sessionId]),
     persistenceQuery(
       `select e.run_id, e.seq, e.kind, e.raw_payload, e.created_at
@@ -46,6 +49,15 @@ export async function loadTimelineBundle(owner: string, sessionId: string): Prom
     ),
     persistenceQuery("select * from contexts where session_id = $1 and removed_at is null order by label asc", [sessionId]),
     persistenceQuery("select * from checkpoints where session_id = $1 order by created_at asc", [sessionId]),
+    // Lineage columns are authoritative (written when the fork is created and
+    // backfilled from markers for older forks) and cover every owned child.
+    persistenceQuery(
+      `select id as session_id, parent_session_id, forked_from_step, created_at
+       from sessions where owner_id = $1 and parent_session_id is not null`,
+      [owner],
+    ),
+    // Legacy source kept for rows the backfill could not cover (e.g. a parent
+    // session deleted afterwards): the child's winkit fork marker event.
     persistenceQuery(
       `select s.id as session_id, e.raw_payload, e.created_at
        from run_events e join runs r on r.id = e.run_id join sessions s on s.id = r.session_id
@@ -53,11 +65,11 @@ export async function loadTimelineBundle(owner: string, sessionId: string): Prom
       [owner],
     ),
   ]);
-  const forkRecords: ForkRecord[] = [];
-  for (const f of forks.rows as Record<string, unknown>[]) {
+  const forkBySession = new Map<string, ForkRecord>();
+  for (const f of forkMarkerRows.rows as Record<string, unknown>[]) {
     const p = (f.raw_payload ?? {}) as Record<string, unknown>;
     if (typeof p.parentSessionId !== "string") continue;
-    forkRecords.push({
+    forkBySession.set(String(f.session_id), {
       sessionId: String(f.session_id),
       parentSessionId: p.parentSessionId,
       forkedFromStep: typeof p.forkedFromStep === "number" ? p.forkedFromStep : null,
@@ -65,6 +77,18 @@ export async function loadTimelineBundle(owner: string, sessionId: string): Prom
       createdAt: iso(f.created_at),
     });
   }
+  for (const f of forkRows.rows as Record<string, unknown>[]) {
+    const sessionId = String(f.session_id);
+    const marker = forkBySession.get(sessionId);
+    forkBySession.set(sessionId, {
+      sessionId,
+      parentSessionId: String(f.parent_session_id),
+      forkedFromStep: typeof f.forked_from_step === "number" ? f.forked_from_step : (marker?.forkedFromStep ?? null),
+      targetSha: marker?.targetSha ?? null,
+      createdAt: iso(f.created_at) ?? marker?.createdAt ?? null,
+    });
+  }
+  const forkRecords: ForkRecord[] = [...forkBySession.values()];
   return {
     session: {
       id: String(row.id),
@@ -114,15 +138,15 @@ export const timelineSource = (owner: string): TimelineSource => ({
 });
 
 /**
- * Persists a fork child: new session (own workspace id), one history run with
- * the copied events renumbered, the fork lineage marker at seq 0, contexts and
- * checkpoint rows. Parent rows are never written.
+ * Persists a fork child: new session (own workspace id + lineage columns), one
+ * history run with the copied events renumbered, the fork lineage marker at
+ * seq 0, contexts and checkpoint rows. Parent rows are never written.
  */
 export async function createChildSession(owner: string, plan: ForkPlan): Promise<{ sessionId: string }> {
   const sessionId = newId("sess");
   await persistenceQuery(
-    "insert into sessions (id, owner_id, title, workspace_id, provider_profile_id) values ($1, $2, $3, $4, $5)",
-    [sessionId, owner, plan.title.slice(0, 200), plan.workspaceId, plan.providerProfileId],
+    "insert into sessions (id, owner_id, title, workspace_id, provider_profile_id, parent_session_id, forked_from_step) values ($1, $2, $3, $4, $5, $6, $7)",
+    [sessionId, owner, plan.title.slice(0, 200), plan.workspaceId, plan.providerProfileId, plan.parentSessionId, plan.forkedFromStep],
   );
   const configSnapshot = {
     fork: {

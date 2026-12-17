@@ -3,7 +3,6 @@
 import { useSyncExternalStore } from "react";
 import { DEFAULT_ROUTING, EMPTY_SETTINGS_V2, routeKey, type ModelRef, type ModelRoute, type ProviderProfile, type RoutingConfig, type RoutingHealth, type RoutingStrategy, type SettingsV2 } from "./providers/router";
 import { stripLegacySecrets } from "./settings";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Browser-side SettingsV2 (docs/notes/03). Holds only profile metadata returned by the host;
@@ -24,13 +23,13 @@ function load() {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (raw) cache = { ...EMPTY_SETTINGS_V2, ...JSON.parse(raw), version: 2 };
-  } catch (e) { console.warn("[b3:load]", formatErrorForLog(e)); }
+  } catch {}
 }
 
 function persist() {
   try {
     window.localStorage.setItem(KEY, JSON.stringify(cache));
-  } catch (e) { console.warn("[b3:persist]", formatErrorForLog(e)); }
+  } catch {}
   listeners.forEach((l) => l());
 }
 
@@ -212,7 +211,7 @@ export async function migrateLegacySecrets(): Promise<{ migrated: number }> {
   try {
     const raw = window.localStorage.getItem(LEGACY_KEY);
     if (raw) legacy = JSON.parse(raw);
-  } catch (e) { console.warn("[b3:migrateLegacySecrets]", formatErrorForLog(e)); }
+  } catch {}
   if (!legacy) return { migrated: 0 };
   const keys: Record<string, string> = { ...(legacy.savedKeys ?? {}) };
   if (legacy.provider && legacy.apiKey) keys[legacy.provider] = legacy.apiKey;
@@ -224,7 +223,7 @@ export async function migrateLegacySecrets(): Promise<{ migrated: number }> {
   if (!r.ok || !r.body.stripLocalKeys) return { migrated: 0 };
   try {
     window.localStorage.setItem(LEGACY_KEY, JSON.stringify(stripLegacySecrets(legacy)));
-  } catch (e) { console.warn("[b3:migrateLegacySecrets]", formatErrorForLog(e)); }
+  } catch {}
   await refreshProfiles();
   const migrated = Array.isArray(r.body.migrated) ? r.body.migrated.length : 0;
   const activeProvider = legacy.provider;

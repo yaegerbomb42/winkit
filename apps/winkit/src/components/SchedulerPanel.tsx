@@ -26,6 +26,7 @@ const DAILY_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const QUEUE_TONE: Record<QueueStatus, string> = {
   queued: "border-white/[0.12] text-white/50",
   running: "border-teal-300/30 bg-teal-300/[0.07] text-teal-200/90",
+  paused: "border-amber-300/25 text-amber-200/80",
   done: "border-emerald-300/25 text-emerald-300/80",
   error: "border-red-300/30 text-red-300/90",
   stopped: "border-amber-300/25 text-amber-200/80",
@@ -35,14 +36,19 @@ const QUEUE_TONE: Record<QueueStatus, string> = {
 type Draft = {
   /** null = create a new schedule. */
   id: string | null;
+  name: string;
   prompt: string;
-  mode: "every" | "daily";
+  mode: "every" | "daily" | "cron" | "once";
   every: number;
   dailyAt: string;
+  cron: string;
+  runAtLocal: string;
+  tier: "pro" | "standard" | "grunt" | "compactor";
+  spendCapUsd: number;
   enabled: boolean;
 };
 
-const NEW_DRAFT: Draft = { id: null, prompt: "", mode: "every", every: 60, dailyAt: "09:00", enabled: true };
+const NEW_DRAFT: Draft = { id: null, name: "", prompt: "", mode: "every", every: 60, dailyAt: "09:00", cron: "0 9 * * 1-5", runAtLocal: "", tier: "grunt", spendCapUsd: 0, enabled: true };
 
 /** retryAt ships in the daemon snapshot but is not yet declared on the client QueueItem type. */
 const retryAt = (q: QueueItem): number | null => (q as QueueItem & { retryAt?: number | null }).retryAt ?? null;
@@ -142,10 +148,15 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
   const startEdit = (sc: RunSchedule) =>
     setDraft({
       id: sc.id,
+      name: sc.name ?? "",
       prompt: sc.prompt,
-      mode: sc.dailyAt ? "daily" : "every",
+      mode: sc.cron ? "cron" : sc.runAt ? "once" : sc.dailyAt ? "daily" : "every",
       every: sc.everyMinutes ?? 60,
       dailyAt: sc.dailyAt ?? "09:00",
+      cron: sc.cron ?? "0 9 * * 1-5",
+      runAtLocal: sc.runAt ? new Date(sc.runAt).toISOString().slice(0, 16) : "",
+      tier: sc.tier ?? "grunt",
+      spendCapUsd: sc.spendCapUsd ?? 0,
       enabled: sc.enabled,
     });
 
@@ -153,14 +164,29 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
     !!draft &&
     draft.prompt.trim().length > 0 &&
     draft.prompt.trim().length <= 20_000 &&
-    (draft.mode === "every" ? Number.isFinite(draft.every) && draft.every >= 1 && draft.every <= 525_600 : DAILY_RE.test(draft.dailyAt));
+    (draft.mode === "every"
+      ? Number.isFinite(draft.every) && draft.every >= 1 && draft.every <= 525_600
+      : draft.mode === "daily"
+        ? DAILY_RE.test(draft.dailyAt)
+        : draft.mode === "cron"
+          ? draft.cron.trim().split(/\s+/).length === 5
+          : !!draft.runAtLocal && new Date(draft.runAtLocal).getTime() > now);
 
   const saveDraft = () => {
     if (!draft || !draftValid) return;
     const input = {
       prompt: draft.prompt.trim(),
+      name: draft.name.trim(),
+      tier: draft.tier,
+      spendCapUsd: draft.spendCapUsd,
       enabled: draft.enabled,
-      ...(draft.mode === "every" ? { everyMinutes: draft.every } : { dailyAt: draft.dailyAt }),
+      ...(draft.mode === "every"
+        ? { everyMinutes: draft.every }
+        : draft.mode === "daily"
+          ? { dailyAt: draft.dailyAt }
+          : draft.mode === "cron"
+            ? { cron: draft.cron.trim() }
+            : { runAt: new Date(draft.runAtLocal).getTime() }),
     };
     void act(draft.id ? `save-${draft.id}` : "create", async () => {
       if (draft.id) await updateSchedule(s, draft.id, input);
@@ -227,9 +253,22 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
               <button className="seg !h-6 !px-2 text-[10.5px]" data-on={draft.mode === "daily"} onClick={() => setDraft({ ...draft, mode: "daily" })}>
                 Daily
               </button>
+              <button className="seg !h-6 !px-2 text-[10.5px]" data-on={draft.mode === "cron"} onClick={() => setDraft({ ...draft, mode: "cron" })}>
+                Cron
+              </button>
+              <button className="seg !h-6 !px-2 text-[10.5px]" data-on={draft.mode === "once"} onClick={() => setDraft({ ...draft, mode: "once" })}>
+                Once
+              </button>
             </div>
           </div>
 
+          <input
+            value={draft.name}
+            onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+            placeholder="Name (optional)"
+            aria-label="Schedule name"
+            className="field !h-7 text-[12px]"
+          />
           <textarea
             rows={2}
             value={draft.prompt}
@@ -258,6 +297,28 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
                 </button>
               ))}
             </div>
+          ) : draft.mode === "cron" ? (
+            <div className="flex items-center gap-2">
+              <input
+                value={draft.cron}
+                onChange={(e) => setDraft({ ...draft, cron: e.target.value })}
+                aria-label="Cron expression"
+                placeholder="0 9 * * 1-5"
+                className="field !h-7 !w-36 font-mono !text-[11px]"
+              />
+              <span className="text-[10.5px] text-white/35">min hour dom month dow, local time</span>
+            </div>
+          ) : draft.mode === "once" ? (
+            <div className="flex items-center gap-2">
+              <input
+                type="datetime-local"
+                value={draft.runAtLocal}
+                onChange={(e) => setDraft({ ...draft, runAtLocal: e.target.value })}
+                aria-label="One-off run time"
+                className="field !h-7 !w-48 font-mono !text-[11px]"
+              />
+              <span className="text-[10.5px] text-white/35">runs once, then disables</span>
+            </div>
           ) : (
             <div className="flex items-center gap-2">
               <input
@@ -270,6 +331,23 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
               <span className="text-[10.5px] text-white/35">local time, every day</span>
             </div>
           )}
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-white/45">
+              Tier
+              <select value={draft.tier} onChange={(e) => setDraft({ ...draft, tier: e.target.value as Draft["tier"] })} aria-label="Model tier" className="field !h-7 !w-24 !text-[11px]">
+                <option value="grunt">grunt</option>
+                <option value="standard">standard</option>
+                <option value="pro">pro</option>
+                <option value="compactor">compactor</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-white/45">
+              Daily cap $
+              <input type="number" min={0} step="0.5" value={draft.spendCapUsd || ""} placeholder="none" aria-label="Daily spend cap"
+                onChange={(e) => setDraft({ ...draft, spendCapUsd: Math.max(0, Number(e.target.value) || 0) })} className="field !h-7 !w-20 font-mono !text-[11px]" />
+            </label>
+          </div>
 
           <div className="flex items-center gap-2">
             <label className="flex items-center gap-1.5 text-[11px] text-white/45">
@@ -305,10 +383,12 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
                 <i className="dot mt-[6px]" data-tone={sc.enabled ? "on" : "off"} />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[12px] leading-tight text-white/80" title={sc.prompt}>
-                    {sc.prompt}
+                    {sc.name ? `${sc.name} — ${sc.prompt}` : sc.prompt}
                   </div>
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 font-mono text-[9.5px] tabular-nums text-white/30">
                     <span>{describeSchedule(sc)}</span>
+                    <span>·</span>
+                    <span>{sc.tier ?? "grunt"}{sc.spendCapUsd ? ` · cap $${sc.spendCapUsd}/day` : ""}</span>
                     <span>·</span>
                     {sc.enabled ? <span>next {relativeTime(sc.nextRunAt, now)}</span> : <span className="text-amber-200/60">paused</span>}
                     {sc.lastRunAt && (
@@ -320,6 +400,21 @@ export function SchedulerPanel({ s, link }: { s: Settings; link: Link }) {
                       </>
                     )}
                   </div>
+                  {sc.history && sc.history.length > 0 && (
+                    <details className="mt-1">
+                      <summary className="cursor-pointer font-mono text-[9px] uppercase tracking-wide text-white/25">history · {sc.history.length}</summary>
+                      <ul className="mt-0.5 space-y-0.5">
+                        {[...sc.history].reverse().map((h, i) => (
+                          <li key={i} className="flex items-center gap-1.5 font-mono text-[9.5px] text-white/35">
+                            <span>{h.status}</span>
+                            <span>{relativeTime(h.finishedAt, now)}</span>
+                            {h.costUsd > 0 && <span>${h.costUsd.toFixed(2)}</span>}
+                            {h.runId && <span className="truncate">run {h.runId.slice(0, 8)}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                 </div>
                 <div className="flex flex-none items-center">
                   <button
