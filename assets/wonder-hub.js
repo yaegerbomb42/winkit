@@ -117,7 +117,7 @@
   function observePods() {
     var check = function () {
       var frame = d.querySelector('iframe[src*="/apps/"], iframe[src*="./apps/"]');
-      if (!frame) return;
+      if (!frame) { currentPodSlug = null; return; }
       var m = (frame.getAttribute("src") || "").match(/apps\/([a-z0-9-]+)\//i);
       if (m && m[1] !== currentPodSlug) {
         currentPodSlug = m[1];
@@ -129,48 +129,54 @@
       }
     };
     if (global.MutationObserver) {
-      new global.MutationObserver(check).observe(d.body, { childList: true, subtree: true });
+      new global.MutationObserver(check).observe(d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
     }
-    global.setInterval(check, 1500);
+    check();
   }
 
+  var launchId = 0;
   function activatePod(slug) {
-    // Try to click the matching pod card inside the React hub; verify an iframe
-    // actually appears, else navigate to the standalone app URL.
-    return new Promise(function (resolve) {
-      var app = null;
-      for (var i = 0; i < (REGISTRY || []).length; i++) {
-        if (REGISTRY[i].slug === slug) { app = REGISTRY[i]; break; }
+    var id = ++launchId;
+    return loadRegistry().then(function (apps) {
+      if (!apps.some(function (app) { return app.slug === slug; }) || !/^[a-z0-9-]+$/.test(slug)) {
+        toast("!", "App unavailable. Choose another from search.");
+        return "unavailable";
       }
-      var direct = app ? app.direct : "/apps/" + slug + "/index.html";
-      if (!app) { global.location.href = direct; return resolve("direct"); }
-
+      var path = "./apps/" + slug + "/";
       var clicked = false;
-      var tryClick = function () {
-        if (clicked) return;
-        var candidates = d.querySelectorAll("button, a, [role='button'], div");
-        for (var i = 0; i < candidates.length; i++) {
-          var el = candidates[i];
-          var text = (el.textContent || "").trim();
-          if (text === app.name || text === app.name.toUpperCase()) {
-            el.click();
+      var deadline = Date.now() + 3500;
+      return new Promise(function (resolve) {
+        function attempt() {
+          if (id !== launchId) return resolve("cancelled");
+          if (d.querySelector('iframe[src*="apps/' + slug + '/"]')) return resolve("in-hub");
+          // The React card groups Play and the standalone link by slug, not display name.
+          var link = d.querySelector('a[href="' + path + '"]');
+          var play = link && link.parentElement.querySelector('button[aria-label^="Play "]');
+          if (!clicked && play) {
             clicked = true;
-            break;
+            play.click();
+          } else if (Date.now() >= deadline) {
+            pushRecent(slug);
+            global.location.assign(path);
+            return resolve("direct");
           }
+          global.setTimeout(attempt, 100);
         }
-      };
-      tryClick();
-      var attempts = 0;
-      var iv = global.setInterval(function () {
-        attempts++;
-        var opened = d.querySelector('iframe[src*="apps/' + slug + '/"]');
-        if (opened) { clearInterval(iv); resolve("in-hub"); return; }
-        if (attempts < 10) { tryClick(); return; }
-        global.clearInterval(iv);
-        global.location.href = direct;
-        resolve("direct");
-      }, 350);
+        attempt();
+      });
     });
+  }
+
+  async function sharePod(slug) {
+    // Share only the selected app, never session parameters or the current hash.
+    var link = new URL(global.location.pathname, global.location.origin);
+    link.searchParams.set("app", slug);
+    try {
+      await global.navigator.clipboard.writeText(link.href);
+      toast("✓", "App link copied");
+    } catch (_) {
+      global.prompt("Copy this app link", link.href);
+    }
   }
 
   /* ------------------------------- search UI ------------------------------- */
@@ -199,7 +205,7 @@
       "#wonderhub-palette .wh-row.sel{background:rgba(255,255,255,.09)}" +
       "#wonderhub-palette .wh-row .wh-emoji{font-size:18px;width:26px;text-align:center}" +
       "#wonderhub-palette .wh-row .wh-meta{color:#94a3b8;font-size:12px}" +
-      "#wonderhub-palette .wh-row .wh-star{margin-left:auto;background:none;border:0;color:#facc15;cursor:pointer;font-size:14px}" +
+      "#wonderhub-palette .wh-row button{flex:none;display:grid;place-items:center;width:36px;height:38px;background:none;border:0;color:#facc15;cursor:pointer;font-size:18px}#wonderhub-palette .wh-row .wh-share{margin-left:auto;color:#bfdbfe}#wonderhub-palette .wh-row button:hover{background:#293448;border-radius:10px}" +
       "#wonderhub-palette .wh-row .wh-go{margin-left:auto;background:#fff;color:#000;border:0;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700}" +
       "#wonderhub-palette .wh-empty{padding:16px;color:#94a3b8;font-size:13px}" +
       "#wonderhub-palette .wh-foot{padding:8px 14px;color:#64748b;font-size:11px;display:flex;justify-content:space-between}";
@@ -220,6 +226,8 @@
     paletteList = palette.querySelector("#wh-list");
 
     paletteList.addEventListener("click", function (ev) {
+      var share = ev.target.closest("[data-share]");
+      if (share) return sharePod(share.dataset.share);
       var star = ev.target.closest("[data-star]");
       if (star) {
         toggleFav(star.dataset.star);
@@ -268,6 +276,8 @@
         '<span class="wh-emoji">' + esc(app.emoji || "🎮") + "</span>" +
         '<span><div>' + esc(app.name) + (label ? ' <span class="wh-meta">· ' + esc(label) + "</span>" : "") + "</div>" +
         '<div class="wh-meta">' + esc(app.tagline || app.cat) + "</div></span>" +
+        '<button class="wh-share" data-share="' + esc(app.slug) + '" title="Copy app link" aria-label="Copy link to ' + esc(app.name) + '">' +
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg></button>' +
         '<button class="wh-star" data-star="' + esc(app.slug) + '" aria-pressed="' + isFav + '" aria-label="Favorite ' + esc(app.name) + '">' + (isFav ? "★" : "☆") + "</button>" +
         "</div>";
     }
@@ -484,7 +494,7 @@
       var params = new global.URLSearchParams(global.location.search);
       var appParam = params.get("app");
       if (appParam && /^[a-z0-9-]{1,32}$/.test(appParam)) {
-        global.setTimeout(function () { activatePod(appParam); }, 1200); // let React mount
+        activatePod(appParam);
       }
     });
     buildPill();
