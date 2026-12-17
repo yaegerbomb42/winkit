@@ -1,3 +1,10 @@
+/**
+ * LEGACY — superseded by src/index.ts (the entrypoint `npm run build` +
+ * Dockerfile actually compile: tsconfig includes src/** only, CMD runs
+ * dist/src/index.js). Kept for reference during the source-recovery cleanup;
+ * do not deploy from this file. Safe to delete once the VPS is confirmed on
+ * the src/ build (it is: gamewithfam-server container healthcheck passes).
+ */
 import dotenv from 'dotenv';
 dotenv.config();
 
