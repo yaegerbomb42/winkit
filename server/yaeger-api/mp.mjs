@@ -78,7 +78,9 @@ export function normalizeCode(value) {
   const code = String(value ?? "").trim().toUpperCase();
   if (!code) return "";
   if (code.length < 4 || code.length > 8) return null;
-  for (const ch of code) if (!ROOM_ALPHABET.includes(ch)) return null;
+  // Lookups accept any letter/digit code so a mistyped invite says not_found;
+  // generated codes still avoid ambiguous characters (ROOM_ALPHABET).
+  if (!/^[A-Z0-9]+$/.test(code)) return null;
   return code;
 }
 
@@ -284,6 +286,11 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
   }
 
   function enterRoom(room, player, socket, ack) {
+    // Commit the switch only once admission has succeeded: a rejected join to a
+    // full/unknown room must leave the player in their original room.
+    const target = keyOf(room);
+    const current = roomOf.get(socket.id);
+    if (current && current !== target) leaveRoom(socket, { explicit: true });
     // A room can be auto-created by mp:join (quick join with nothing open);
     // the first player to enter always owns an unowned room. A room whose host
     // seat is vacant (disconnected) also hands ownership to the newcomer.
@@ -447,8 +454,7 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
       if (rooms.size >= limits.maxRooms || countGame(game) >= limits.maxRoomsPerGame) {
         return reject(ack, "busy", "Multiplayer is at capacity right now. Try again shortly.");
       }
-      // A socket owns at most one room; leave the previous one cleanly.
-      leaveRoom(socket, { explicit: true });
+      // A socket owns at most one room; enterRoom leaves the previous one.
       const room = createRoom(game, normalizeMaxPlayers(req.maxPlayers), req.meta);
       const player = addPlayer(room, socket, req.name);
       room.hostId = player.id;
@@ -481,8 +487,6 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
           return;
         }
       }
-      if (roomOf.has(socket.id)) leaveRoom(socket, { explicit: true });
-
       // Reconnect with token + playerId: reclaim the same slot and host role.
       if (code && token && playerId) {
         const room = findRoom(game, code);

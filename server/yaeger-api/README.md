@@ -33,7 +33,7 @@ Notes: bridge auth is demo-grade (`/api/auth/me` returns a smoke admin user; Ari
 | Control | Behaviour |
 |---|---|
 | Rate limit | Token bucket per socket (48 burst, 24/s refill); create/join cost 6–8, relays cost 1–3. Over-budget events get `mp:error {code:"rate_limited"}` and a failed ack. |
-| Payload caps | state snapshot ≤ 32 KB, game message ≤ 8 KB, room metadata ≤ 2 KB, name ≤ 20 chars (control chars + `<>` stripped), codes 4–8 chars from the room alphabet. |
+| Payload caps | state snapshot ≤ 32 KB, game message ≤ 8 KB, room metadata ≤ 2 KB, name ≤ 20 chars (control chars + `<>` stripped), codes 4–8 letters/digits (generated codes avoid ambiguous characters). |
 | Authority | `mp:state` and `mp:status` only accept events from the room host. Everyone else is rejected (`not_host`) — game code must still treat peer data as hostile. |
 | Capacity | 200 rooms total, 60 per game key, 2–8 players per room, 8 reconnect ghosts per room. |
 | Lifecycle | Disconnects keep the slot for 30 s (token reconnect); the next live player becomes host immediately (`mp:host-left`), and a newcomer may claim an unused ghost seat. A sweep every 5 s prunes expired ghosts and expires empty/abandoned rooms, emitting `mp:closed`. |
