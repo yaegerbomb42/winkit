@@ -57,10 +57,11 @@ Exposes `window.PulseAPI = { health(), enhance(interests), buildPrompt(), apiBas
 - Accessibility: aria labels on icon-only controls, alt="" on decorative
   images, focus-visible outlines, reduced-motion support.
 
-Known dependency: `/api/llm/chat` currently 500s (`fetch failed`) because the
-`yaeger-litellm` container is crash-looping on the VPS (`PermissionError:
-/app/config.yaml`) — an infra issue tracked in the yaeger-api lane, not this
-app. Pulse degrades gracefully meanwhile.
+Dependency note: `/api/llm/chat` was 500ing (`fetch failed`) while the
+`yaeger-litellm` container crash-looped on the VPS (unreadable
+`/app/config.yaml` bind mount). Fixed 2026-12-16 in the ops lane
+(`chmod 644`; see `ops/services.json`) — verified 200 `{content}` after.
+Pulse still degrades gracefully whenever the backend is down.
 
 ## Tests
 
