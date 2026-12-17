@@ -66,3 +66,18 @@ a safety layer in `legacy-guard.mjs` plus a `safeOn` wrapper in `realtime.mjs`:
 | Lifecycle | Disconnect removes the player and deletes empty puck/fam/raid rooms (public-room list + `playerUpdate`/`player_left` broadcasts). Chat is capped at 150 chars and 50 messages. |
 | Economy/bookkeeping | Anonymous user minting is bounded (5,000 profiles, one per socket), API-key bookkeeping is capped at 500 entries, and the pro reward now enforces its intended 20-hour cooldown. |
 | LLM routes | `chat:send`, `generate_ai_game`, `hercules:*` and `llm_test` are throttled and size-capped; failures return an error event instead of an unhandled rejection. |
+
+## Testing & CI
+
+`.github/workflows/yaeger-api-ci.yml` runs on every PR/push touching `server/yaeger-api/**`:
+
+1. `npm ci` (lockfile-pinned), syntax checks on all server modules.
+2. `node --test test/*.test.mjs`:
+   - `test/mp.test.mjs`, `test/legacy.test.mjs`, `test/client.test.mjs` — /mp protocol, legacy namespace guards, browser client contract.
+   - `test/server.test.mjs` — HTTP integration: boots the real `server.mjs` against a stub LiteLLM upstream and verifies health/status truthfulness, security headers, HMAC-signed bridge tokens (tamper rejection), KV round-trips, 400/404/413 handling, per-IP AI rate limits (429 + `Retry-After`), 5xx sanitization, WS ping/pong, socket.io chat relay, per-socket LLM throttling, and graceful SIGTERM shutdown (exit 0).
+
+Failed runs surface the failing assertions plus the last 30 log lines as check annotations.
+
+### New environment variables
+
+See `.env.example`: `AUTH_SECRET` (HMAC secret for bridge tokens), `RATE_GLOBAL_MAX`, `RATE_LLM_MAX` (per-IP per-minute budgets), `DATA_FILE` (state path).
