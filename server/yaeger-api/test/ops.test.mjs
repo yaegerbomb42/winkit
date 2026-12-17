@@ -2,7 +2,7 @@
  * graceful shutdown persisting state before exit. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { freePort } from "./helpers.mjs";
+import { freePort, stopChild } from "./helpers.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -105,5 +105,10 @@ describe("ops endpoints and deploy gate", { timeout: 30_000 }, () => {
 
     const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
     assert.ok(saved.scores.some((entry) => entry.player === "shutdown-check"), "state flushed before exit");
+  });
+
+  after(async () => {
+    await stopChild(child);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

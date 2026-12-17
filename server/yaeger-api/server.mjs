@@ -2549,10 +2549,12 @@ function shutdown(signal) {
   logEvent("info", "server.shutdown", { signal });
   try { rt.io.close(); } catch {}
   try { rt.mp.close(); } catch {}
+  try { sharedLimiter?.close?.(); } catch {}
   try { saveState(); } catch {}
   try { server.close(); } catch {}
-  const timer = setTimeout(() => process.exit(0), 50);
-  timer.unref?.();
+  // Deliberately referenced: a graceful stop must terminate even if a socket
+  // library leaves a handle open.
+  setTimeout(() => process.exit(0), 50);
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));

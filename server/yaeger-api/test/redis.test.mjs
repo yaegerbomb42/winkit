@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { freePort } from "./helpers.mjs";
+import { freePort, stopChild } from "./helpers.mjs";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -203,11 +203,7 @@ describe("API uses Redis for shared limits", { timeout: 30_000 }, () => {
   });
 
   after(async () => {
-    if (child && child.exitCode === null) {
-      child.kill("SIGTERM");
-      await delay(200);
-      if (child.exitCode === null) child.kill("SIGKILL");
-    }
+    await stopChild(child);
     await mock?.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -252,7 +248,7 @@ describe("API uses Redis for shared limits", { timeout: 30_000 }, () => {
       });
       assert.equal(score.status, 201, "local limiter still accepts writes");
     } finally {
-      downChild.kill("SIGTERM");
+      await stopChild(downChild);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

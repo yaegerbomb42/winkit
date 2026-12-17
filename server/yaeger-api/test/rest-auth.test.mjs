@@ -1,7 +1,7 @@
 /* Tests for signed REST sessions and the off/warn/enforce write gate. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { freePort } from "./helpers.mjs";
+import { freePort, stopChild } from "./helpers.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -108,8 +108,8 @@ async function startApi(env) {
         body: JSON.stringify({ player: "Auth", score: 5 }),
       });
     },
-    close() {
-      if (child.exitCode === null) child.kill("SIGTERM");
+    async close() {
+      await stopChild(child);
       fs.rmSync(tmpDir, { recursive: true, force: true });
     },
   };
@@ -124,9 +124,9 @@ describe("rest admin modes (real server)", { timeout: 30_000 }, () => {
     enforceApi = await startApi({ REST_AUTH_MODE: "enforce" });
   });
 
-  after(() => {
-    warnApi?.close();
-    enforceApi?.close();
+  after(async () => {
+    await warnApi?.close();
+    await enforceApi?.close();
   });
 
   it("warns on missing/invalid tokens but still stores the write", async () => {

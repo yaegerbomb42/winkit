@@ -40,7 +40,7 @@ jobs:
       - name: Syntax check
         run: node --check server.mjs && node --check realtime.mjs && node --check mp.mjs && node --check legacy-guard.mjs && node --check puck-authority.mjs && node --check rest-guard.mjs && node --check metrics.mjs && node --check log.mjs && node --check rest-auth.mjs && node --check redis-client.mjs && node --check redis-rate-limit.mjs && node --check ../../ops/scripts/check-api.mjs && node --check ../../assets/wonder-auth.js
       - name: Test (MP protocol, limits, reconnect, origin policy)
-        run: npm test
+        run: timeout --kill-after=10 300 npm test
       - name: Deploy smoke gate (health, readiness, sessions, writes)
         env:
           YAEGER_STATE_FILE: ${{ runner.temp }}/yaeger-state.json
@@ -48,9 +48,10 @@ jobs:
           REST_SESSION_SECRET: ci-smoke-secret-at-least-16
           PORT: "3099"
         run: |
-          node server.mjs &
+          node server.mjs & server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for i in $(seq 1 60); do
             curl -sf http://127.0.0.1:3099/ping >/dev/null && break
             sleep 0.2
           done
-          node ../../ops/scripts/check-api.mjs http://127.0.0.1:3099
+          timeout 90 node ../../ops/scripts/check-api.mjs http://127.0.0.1:3099
