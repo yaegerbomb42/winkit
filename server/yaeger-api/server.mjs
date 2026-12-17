@@ -1,5 +1,6 @@
 import http from "node:http";
 import fs from "node:fs";
+import path from "node:path";
 import crypto from "node:crypto";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 
@@ -168,7 +169,7 @@ function verifyAuthToken(token) {
 }
 function saveState() {
   try {
-    fs.mkdirSync("/data", { recursive: true });
+    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
@@ -2420,7 +2421,8 @@ const server = http.createServer(async (req, res) => {
 const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGINS });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
+  const bound = server.address()?.port ?? PORT;
+  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${bound}`);
 });
 
 // --- Graceful shutdown: persist state and release connections on SIGTERM/SIGINT (docker stop) ---
