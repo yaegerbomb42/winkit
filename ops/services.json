@@ -84,9 +84,10 @@
       "compose": "~/infra/docker-compose.yml",
       "composeService": "gamewithfam-server",
       "container": "gamewithfam-server",
-      "bind": "0.0.0.0:3003 (PUBLIC — flagged, bypasses proxy)",
-      "publicPath": "http://147.224.158.118:3003/ (direct)",
-      "healthUrl": "http://147.224.158.118:3003/",
+      "bind": "172.17.0.1:3003 (bridge only)",
+      "publicPath": "https://fam.147.224.158.118.sslip.io/ (TLS via hand-written NPM host 58.conf)",
+      "healthUrl": "https://fam.147.224.158.118.sslip.io/healthz",
+      "notes": "Cutover 2026-12-16 (owner-approved): was 0.0.0.0:3003 public HTTP. Cert sslip-58 (in nightly renew cron). Upstream 172.17.0.1:3003. Rollback: restore \"3003:3003\" publish in ~/infra/docker-compose.yml (backup docker-compose.yml.bak-pre-fam58) and compose up gamewithfam-server.",
       "deploy": "rsync"
     },
     {

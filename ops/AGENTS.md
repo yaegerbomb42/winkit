@@ -48,7 +48,7 @@ Registry of truth: `services.json`. Summary:
 | winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `/winkit/` |
 | stickshot-mp | `server/stickshot` | `~/stickshot` | `stickshot-mp` (:3790) | health: `/stickshot-healthz`; game host `stickshot.swarmagents.codes` via NPM |
 | dweebs-server | `server/dweebs` | `~/infra/apps/dweebs` (compose `~/infra`) | `dweebs-server` (:8787 internal) | `/` (default upstream in `55.conf`) |
-| gamewithfam-server | `server/gamewithfam` | `~/infra/apps/gamewithfam/server` | `gamewithfam-server` | direct `:3003` (published on all interfaces — flagged, see inventory) |
+| gamewithfam-server | `server/gamewithfam` | `~/infra/apps/gamewithfam/server` | `gamewithfam-server` | `https://fam.147.224.158.118.sslip.io/` (hand-written `58.conf`, cert `sslip-58`; container binds `172.17.0.1:3003` only since 2026-12-16 cutover) |
 
 ## Guardrails
 
