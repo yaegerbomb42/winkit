@@ -7,6 +7,7 @@
  * shapes are dropped, and floods are throttled rather than disconnected.
  */
 import { ROOM_ALPHABET, byteSize } from "./mp.mjs";
+import { note } from "./metrics.mjs";
 
 export const LEGACY_LIMITS = Object.freeze({
   default: { burst: 60, refill: 30 },
@@ -126,6 +127,7 @@ export function createLegacyGuard({ now = () => Date.now(), limits = LEGACY_LIMI
      */
     limit(socket, name, event, ack, okKey = "success") {
       if (this.allow(socket, name)) return false;
+      note("legacy_rate_limited_total", { scope: name });
       const { bucket } = bucketFor(socket, name);
       const at = now();
       if (at - bucket.warnedAt > 2000) {

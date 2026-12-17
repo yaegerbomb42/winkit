@@ -16,6 +16,7 @@
  * socket.io server without the rest of the API.
  */
 import crypto from "node:crypto";
+import { note } from "./metrics.mjs";
 
 export const ROOM_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
@@ -436,6 +437,7 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
         bucket.warnedAt = at;
         socket.emit("mp:error", { code: "rate_limited", event, message: "Too many messages." });
       }
+      note("mp_rate_limited_total");
       reject(ack, "rate_limited", "Too many messages. Slow down.");
       return true;
     };
@@ -629,13 +631,15 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
     rooms,
     stats() {
       let players = 0;
+      let ghosts = 0;
       const byGame = {};
       for (const room of rooms.values()) {
         const live = connectedPlayers(room).length;
         players += live;
+        ghosts += room.players.length - live;
         byGame[room.game] = (byGame[room.game] || 0) + 1;
       }
-      return { rooms: rooms.size, players, byGame };
+      return { rooms: rooms.size, players, ghosts, byGame };
     },
     sweep,
     close() {

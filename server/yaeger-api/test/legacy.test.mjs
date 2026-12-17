@@ -9,6 +9,8 @@ import http from "node:http";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { io as ioClient } from "socket.io-client";
 
+process.env.MP_MAX_CONNECTIONS_PER_IP = "500"; // this suite keeps many clients open
+
 import { setupRealtime } from "../realtime.mjs";
 import { LEGACY_LIMITS, clampNumber, normalizeRoomCode, safeId, safeJson, safeText } from "../legacy-guard.mjs";
 
@@ -34,6 +36,10 @@ async function connect() {
   socket.balls = [];
   socket.matchFound = [];
   socket.llmResults = [];
+  socket.health = [];
+  socket.damage = [];
+  socket.corrections = [];
+  socket.gameOver = [];
   socket.on("chatMessage", (m) => socket.chat.push(m));
   socket.on("playerMoved", (m) => { socket.moved.push(m); socket.moves.push(m); });
   socket.on("stomp", (m) => socket.stomps.push(m));
@@ -41,6 +47,10 @@ async function connect() {
   socket.on("ball_launched", (m) => socket.balls.push(m));
   socket.on("match_found", (m) => socket.matchFound.push(m));
   socket.on("llm_test_result", (m) => socket.llmResults.push(m));
+  socket.on("playerHealth", (m) => socket.health.push(m));
+  socket.on("damageUpdate", (m) => socket.damage.push(m));
+  socket.on("positionCorrection", (m) => socket.corrections.push(m));
+  socket.on("gameOver", (m) => socket.gameOver.push(m));
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("client connect timeout")), 4000);
     socket.once("connect", () => { clearTimeout(timer); resolve(); });
@@ -164,7 +174,7 @@ describe("legacy relay authority", () => {
     a.emit("playerPosition", { playerId: "victim-id", position: [1, 2, 3] });
     await waitFor(() => b.moves.length === 1, "position relay");
     assert.equal(b.moves[0].playerId, a.id);
-    assert.deepEqual(b.moves[0].position, [1, 2, 3]);
+    assert.deepEqual(b.moves[0].position, { x: 1, y: 2, z: 3 });
 
     const outsider = await connect();
     b.moves = [];
@@ -183,10 +193,12 @@ describe("legacy relay authority", () => {
     assert.equal(b.knockouts.length, 0);
     assert.equal(b.stomps.length, 0);
 
-    a.emit("playerKnockout", { knockedOutId: b.id });
     a.emit("reportStomp", { targetId: b.id, damage: 999999 });
-    await waitFor(() => b.knockouts.length === 1 && b.stomps.length === 1, "valid reports");
-    assert.equal(b.stomps[0].damage, 10000, "damage clamped");
+    await waitFor(() => b.stomps.length === 1, "valid stomp");
+    assert.equal(b.stomps[0].damage, 25, "damage capped by server authority");
+    assert.equal(b.stomps[0].hp, 75);
+    a.emit("playerKnockout", { knockedOutId: b.id });
+    await waitFor(() => b.knockouts.length === 1, "valid knockout");
     assert.equal(b.knockouts[0].scorerId, a.id);
   });
 
@@ -343,5 +355,64 @@ describe("legacy guard helpers", () => {
     assert.equal(safeJson({ a: 1 }, 3), null);
     assert.deepEqual(safeJson({ a: 1 }, 100), { a: 1 });
     assert.ok(LEGACY_LIMITS.llm.refill < LEGACY_LIMITS.relay.refill);
+  });
+});
+
+describe("puck server authority", () => {
+  it("applies capped, rate-limited damage and scores the knockout", async () => {
+    const { a, b } = await joinPuckPair();
+    a.emit("playerDamage", { targetId: b.id, damage: 9999 });
+    await waitFor(() => b.health.length >= 1, "authoritative health");
+    assert.equal(b.health.at(-1).playerId, b.id);
+    assert.equal(b.health.at(-1).hp, 75);
+    assert.equal(b.damage.at(-1).damage, 25);
+
+    // Same attacker inside the 250 ms cooldown: dropped, not relayed.
+    const before = b.damage.length;
+    a.emit("playerDamage", { targetId: b.id, damage: 25 });
+    await delay(100);
+    assert.equal(b.damage.length, before);
+
+    for (let i = 0; i < 3; i++) {
+      await delay(270);
+      a.emit("playerDamage", { targetId: b.id, damage: 25 });
+    }
+    await waitFor(() => b.knockouts.length >= 1, "server knockout");
+    assert.equal(b.knockouts.at(-1).knockedOutId, b.id);
+    assert.equal(b.knockouts.at(-1).scores[a.id], 1);
+
+    a.emit("reportGameEnd", { winnerId: b.id, scores: { [b.id]: 99 } });
+    await waitFor(() => b.gameOver.length >= 1, "game over");
+    const over = b.gameOver.at(-1);
+    assert.equal(over.winnerId, a.id, "server score wins over the client claim");
+    assert.equal(over.authoritative, true);
+    assert.equal(over.scores[a.id], 1);
+  });
+
+  it("rejects teleporting positions and corrects the sender", async () => {
+    const { a, b } = await joinPuckPair();
+    a.emit("playerPosition", { position: [9999, 0, -9999] });
+    await waitFor(() => a.corrections.length >= 1, "position correction");
+    const corrected = a.corrections.at(-1).position;
+    assert.ok(corrected.x >= -14 && corrected.x <= 14);
+    assert.ok(corrected.z >= -12 && corrected.z <= 12);
+    await delay(80);
+    assert.equal(b.moved.length, 0);
+
+    await delay(60);
+    a.emit("playerPosition", { position: [corrected.x + 0.2, corrected.y, corrected.z] });
+    await waitFor(() => b.moved.length >= 1, "accepted movement relay");
+    assert.equal(b.moved.at(-1).playerId, a.id);
+  });
+
+  it("scores ring-outs on the server and ignores repeats", async () => {
+    const { a, b } = await joinPuckPair();
+    a.emit("playerKnockout", { knockedOutId: b.id });
+    await waitFor(() => b.knockouts.length >= 1, "ring-out knockout");
+    assert.equal(b.knockouts.at(-1).scores[a.id], 1);
+
+    a.emit("playerKnockout", { knockedOutId: b.id });
+    await delay(100);
+    assert.equal(b.knockouts.length, 1);
   });
 });

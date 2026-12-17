@@ -49,7 +49,7 @@ Tests (real socket.io server + client, no network):
 ```bash
 cd server/yaeger-api
 npm ci
-npm test        # 36 tests: /mp + legacy namespaces (authority, caps, floods, reconnect, GC, origin)
+npm test        # 54 tests: /mp, legacy namespaces, puck authority, REST guards, metrics
 ```
 
 ## Legacy game namespaces
@@ -66,3 +66,52 @@ a safety layer in `legacy-guard.mjs` plus a `safeOn` wrapper in `realtime.mjs`:
 | Lifecycle | Disconnect removes the player and deletes empty puck/fam/raid rooms (public-room list + `playerUpdate`/`player_left` broadcasts). Chat is capped at 150 chars and 50 messages. |
 | Economy/bookkeeping | Anonymous user minting is bounded (5,000 profiles, one per socket), API-key bookkeeping is capped at 500 entries, and the pro reward now enforces its intended 20-hour cooldown. |
 | LLM routes | `chat:send`, `generate_ai_game`, `hercules:*` and `llm_test` are throttled and size-capped; failures return an error event instead of an unhandled rejection. |
+
+## Server-authoritative PuckOff
+
+`puck-authority.mjs` keeps the authoritative copy of health, damage, eliminations
+and positions for each PuckOff room. Legacy event names are unchanged, so old
+clients keep rendering their own copy while newer ones can adopt the server's:
+
+| Event | Server behaviour |
+|---|---|
+| `playerPosition` | First update clamped to the arena; later updates speed-limited (40 u/s). Out-of-bounds or teleporting updates are dropped and answered with `positionCorrection {position}`. |
+| `playerDamage` | Requires a room member `targetId`. Hits are capped at 25, rate limited to one per 250 ms per attacker, and applied to server HP. Broadcasts `damageUpdate {playerId, targetId, damage, hp, knockedOut}` + `playerHealth {playerId, hp}`. A hit that reaches 0 HP scores the attacker and broadcasts `knockout` with server scores; the victim respawns after 3 s. |
+| `reportStomp` | Same health pipeline as `playerDamage` (the old 10 000 damage clamp is now 25). |
+| `playerKnockout` | Treated as a ring-out: only for room players, one per victim per 2 s, scored server-side. |
+| `reportGameEnd` | `winnerId` and `scores` prefer server eliminations; the client claim is only a fallback. `honors.server` carries server damage/eliminations. |
+| `requestRematch` | Resets HP, damage and eliminations before `gameStart`. |
+
+Clients that only send `{damage}` without a `targetId` still get the old relay
+(no server HP) so the protocol stays backward compatible.
+
+## REST write guards
+
+`rest-guard.mjs` validates and throttles the HTTP writes that mutate shared state:
+
+- `POST /api/games/scores`: number 0…1e9, game slug (`[a-z0-9_-]`, 32), player
+  text ≤24, meta ≤40; per-IP bucket 60 burst + 1/s; invalid → `400`, flood → `429`.
+- `PUT /api/progress/nodes/:id`: id `[A-Za-z0-9_-]` ≤64, body ≤8 KB, 2 000 node cap.
+- `POST /api/progress/sessions`: body ≤32 KB, newest 1 000 kept.
+- `/api/kv/:ns/:key`: namespace `[a-z0-9_-]` ≤32, key `[A-Za-z0-9._:-]` ≤64,
+  value ≤64 KB, 2 000 keys/namespace, 200 namespaces, per-IP bucket 120 + 2/s.
+- Dashboard stats/analytics/achievements: JSON size caps.
+
+## Operations
+
+- `GET /api/system/metrics` (alias `/metrics`) returns Prometheus text: request
+  counts, socket handshakes/rejections, legacy + `/mp` rate limits, puck
+  rejections/knockouts/respawns, REST rejections, plus gauges for rooms,
+  players, ghost seats, live sockets, state size, uptime and memory. Set
+  `METRICS_TOKEN` to require `Authorization: Bearer <token>` (or `?token=`).
+- `MP_MAX_CONNECTIONS_PER_IP` (default 24) caps Engine.IO connections per source
+  IP, checked in `allowRequest` before any namespace is attached.
+- `LOG_LEVEL=debug|info|warn|error` controls structured JSON logs
+  (`log.mjs`): one object per line with `t`, `level`, `event` and small fields.
+- `YAEGER_STATE_FILE` overrides `/data/state.json` (used by integration tests).
+
+### Scaling limit
+
+The room registry is still in-process. Running more than one API instance
+requires sticky sessions (or a shared pub/sub adapter) so a room's members land
+on the same process; a Redis-backed hub is not implemented yet.
