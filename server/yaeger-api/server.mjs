@@ -6,9 +6,17 @@ import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
-const DATA_FILE = "/data/state.json";
+const DATA_FILE = process.env.DATA_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
+// HMAC secret for bridge auth tokens (random per boot unless pinned via env).
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString("hex");
+// Per-client sliding-window rate limits (requests per 60s; env-overridable).
+const RATE_WINDOW_MS = 60_000;
+const RATE_GLOBAL_MAX = Number(process.env.RATE_GLOBAL_MAX || 300);
+const RATE_LLM_MAX = Number(process.env.RATE_LLM_MAX || 40);
+// Routes whose handling triggers paid provider (LLM) calls — stricter bucket.
+const LLM_PATH_RE = /(?:^\/generate$)|\/api\/(llm\/chat|chat|chat\/completions|generate|generate-narration|studio\/chat|topics|monk\/reflect|3d\/generate|roadmap-analysis|clipper\/process|virality|vision\/detect|games\/.*)$/;
 
 const ALLOWED_ORIGINS = new Set([
   "https://yaegerbomb42.github.io",
@@ -141,6 +149,23 @@ function loadState() {
 }
 
 let state = loadState();
+
+// --- Bridge auth tokens: HMAC-signed (previously unsigned, forgeable base64) ---
+function signAuthToken(uid, email) {
+  const payload = Buffer.from(JSON.stringify({ uid, email, iat: Date.now() })).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+  return `vps-jwt-${payload}.${sig}`;
+}
+function verifyAuthToken(token) {
+  if (typeof token !== "string" || !token.startsWith("vps-jwt-")) return null;
+  const [payload, sig] = token.slice("vps-jwt-".length).split(".");
+  if (!payload || !sig) return null;
+  const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try { return JSON.parse(Buffer.from(payload, "base64url").toString("utf8")); } catch { return null; }
+}
 function saveState() {
   try {
     fs.mkdirSync("/data", { recursive: true });
@@ -148,7 +173,8 @@ function saveState() {
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
   } catch (e) {
-    console.error("saveState error:", e);
+    metrics.stateWriteErrors += 1;
+    console.error(JSON.stringify({ ts: new Date().toISOString(), level: "error", msg: "saveState", message: e.message }));
   }
 }
 
@@ -345,6 +371,31 @@ async function streamChatToClient(req, res, body) {
   }
 }
 
+// --- Lightweight runtime metrics + per-client rate limiting ---
+const metrics = { startedAt: Date.now(), requests: 0, errors: 0, rateLimited: 0, stateWriteErrors: 0 };
+const rateBuckets = new Map(); // key -> number[] request timestamps
+function rateHit(key, max, windowMs = RATE_WINDOW_MS, now = Date.now()) {
+  let arr = rateBuckets.get(key);
+  if (!arr) { arr = []; rateBuckets.set(key, arr); }
+  const cutoff = now - windowMs;
+  while (arr.length && arr[0] <= cutoff) arr.shift();
+  if (arr.length >= max) return false;
+  arr.push(now);
+  return true;
+}
+// Periodically drop stale buckets so the map cannot grow without bound.
+setInterval(() => {
+  const cutoff = Date.now() - RATE_WINDOW_MS * 2;
+  for (const [k, arr] of rateBuckets) { if (!arr.length || arr[arr.length - 1] <= cutoff) rateBuckets.delete(k); }
+}, RATE_WINDOW_MS).unref();
+
+async function litellmLive() {
+  try {
+    const r = await fetch(`${LITELLM_URL}/health/liveliness`, { signal: AbortSignal.timeout(2500) });
+    return r.ok;
+  } catch { return false; }
+}
+
 function setCors(req, res) {
   const origin = req.headers.origin;
   if (origin && (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -356,6 +407,9 @@ function setCors(req, res) {
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
 }
 
 function json(res, status, data) {
@@ -631,17 +685,23 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname;
   if (path.startsWith("/socket.io") || path.startsWith("/api/socket.io")) return;
 
+  // Rate limiting: generous global bucket per client IP + tighter bucket for LLM-cost paths.
+  metrics.requests += 1;
+  const ckey = req.socket?.remoteAddress || "unknown";
+  if (!rateHit(`g:${ckey}`, RATE_GLOBAL_MAX) || (LLM_PATH_RE.test(path) && !rateHit(`llm:${ckey}`, RATE_LLM_MAX))) {
+    metrics.rateLimited += 1;
+    res.setHeader("Retry-After", "60");
+    return json(res, 429, { error: "Too many requests. Slow down and retry shortly." });
+  }
+
   try {
     if (path === "/ping" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");
     }
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
-      let litellmOk = false;
-      try {
-        const r = await fetch(`${LITELLM_URL}/health/liveliness`);
-        litellmOk = r.ok;
-      } catch {}
+      const litellmOk = await litellmLive();
+      const mem = process.memoryUsage();
       return json(res, 200, {
         ok: true,
         status: "ok",
@@ -650,6 +710,14 @@ const server = http.createServer(async (req, res) => {
         tiers: [...TIERS],
         providers: { groq: 15, mistral: 14, nvidia: 8 },
         rooms: rt ? rt.getRoomCount() : 0,
+        uptime_s: Math.floor((Date.now() - metrics.startedAt) / 1000),
+        memory_mb: Math.round(mem.rss / 1048576),
+        metrics: {
+          requests: metrics.requests,
+          errors: metrics.errors,
+          rateLimited: metrics.rateLimited,
+          stateWriteErrors: metrics.stateWriteErrors,
+        },
         timestamp: new Date().toISOString(),
       });
     }
@@ -660,7 +728,7 @@ const server = http.createServer(async (req, res) => {
         service: "yaeger-api-unified",
         activeMatches: rt ? rt.getRoomCount() : 0,
         queueStatus: { waiting: 0 },
-        litellm: true,
+        litellm: await litellmLive(),
         timestamp: new Date().toISOString(),
       });
     }
@@ -1265,7 +1333,7 @@ const server = http.createServer(async (req, res) => {
       }
       const puckUser = getOrCreatePuckUser(state, { email, username: body.username || body.name });
       saveState();
-      const token = "vps-jwt-" + Buffer.from(`${puckUser.uid}:${email}`).toString("base64");
+      const token = signAuthToken(puckUser.uid, email);
       return json(res, path.includes("register") ? 201 : 200, {
         ok: true,
         success: true,
@@ -1300,6 +1368,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const s = { id: "sess-" + Date.now(), ...body, createdAt: new Date().toISOString() };
       state.adaptiveSessions.unshift(s);
+      state.adaptiveSessions = state.adaptiveSessions.slice(0, 200);
       saveState();
       return json(res, 201, s);
     }
@@ -1390,11 +1459,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/roles/auto-pick" && req.method === "POST") return json(res, 200, { roles: state.directorRoles });
     if (path === "/api/router/sessions") {
-      if (req.method === "POST") { const s = { id: "rs-" + Date.now(), ...(await readBody(req)) }; state.directorSessions.unshift(s); saveState(); return json(res, 201, { session: s }); }
+      if (req.method === "POST") { const s = { id: "rs-" + Date.now(), ...(await readBody(req)) }; state.directorSessions.unshift(s); state.directorSessions = state.directorSessions.slice(0, 200); saveState(); return json(res, 201, { session: s }); }
       return json(res, 200, { sessions: state.directorSessions });
     }
     if (path === "/api/router/aliases") {
-      if (req.method === "POST") { state.directorAliases.push(await readBody(req)); saveState(); }
+      if (req.method === "POST") { state.directorAliases.push(await readBody(req)); state.directorAliases = state.directorAliases.slice(0, 200); saveState(); }
       return json(res, 200, { aliases: state.directorAliases });
     }
 
@@ -2294,6 +2363,7 @@ const server = http.createServer(async (req, res) => {
       if (!state.subscribers) state.subscribers = [];
       if (!state.subscribers.some((s) => s.email === email)) {
         state.subscribers.unshift({ email, source: body.source || "arena", ts: new Date().toISOString() });
+        state.subscribers = state.subscribers.slice(0, 500);
         saveState();
       }
       return json(res, 201, { ok: true, count: state.subscribers.length });
@@ -2336,9 +2406,14 @@ const server = http.createServer(async (req, res) => {
 
     return json(res, 404, { error: "Not found" });
   } catch (err) {
-    console.error(err);
+    metrics.errors += 1;
     const status = err.status || 500;
-    return json(res, status, { error: err.message || "Internal server error" });
+    if (status >= 500) {
+      // Log details server-side; never leak upstream/internal error text to clients.
+      console.error(JSON.stringify({ ts: new Date().toISOString(), level: "error", method: req.method, path, status, message: err.message, stack: (err.stack || "").split("\n").slice(0, 3).join(" | ") }));
+      return json(res, status, { error: status === 502 ? "Upstream service error" : "Internal server error" });
+    }
+    return json(res, status, { error: err.message || "Bad request" });
   }
 });
 
@@ -2346,4 +2421,28 @@ const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGIN
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
+});
+
+// --- Graceful shutdown: persist state and release connections on SIGTERM/SIGINT (docker stop) ---
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(JSON.stringify({ ts: new Date().toISOString(), level: "info", msg: "shutdown", signal }));
+  try { saveState(); } catch {}
+  try { rt?.io?.close(); } catch {}
+  try { rt?.wss?.close(); } catch {}
+  server.close(() => process.exit(0));
+  // Hard exit if connections refuse to drain (in-flight LLM streams can hold sockets).
+  setTimeout(() => process.exit(0), 8000).unref();
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+process.on("unhandledRejection", (reason) => {
+  console.error(JSON.stringify({ ts: new Date().toISOString(), level: "error", msg: "unhandledRejection", message: reason?.message || String(reason) }));
+});
+process.on("uncaughtException", (err) => {
+  console.error(JSON.stringify({ ts: new Date().toISOString(), level: "error", msg: "uncaughtException", message: err?.message, stack: err?.stack }));
+  try { saveState(); } catch {}
+  process.exit(1);
 });
