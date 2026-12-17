@@ -3,6 +3,9 @@ import { XP_WIN_BONUS, XP_KNOCKOUT, XP_STOMP } from '../utils/leveling';
 import { createPuckInstance } from '../utils/puckLeveling';
 import { socket } from '../services/socket';
 import { CONFIG } from '../utils/config';
+import {
+    increment, arrayUnion, arrayRemove, mergeProfile, applyInventoryUpdates
+} from '../utils/profile';
 
 const AuthContext = createContext();
 
@@ -10,10 +13,8 @@ export function useAuth() {
     return useContext(AuthContext);
 }
 
-// Custom stubs to mirror Firebase SDK functions natively
-export const increment = (value) => ({ _type: 'increment', value });
-export const arrayUnion = (value) => ({ _type: 'arrayUnion', value });
-export const arrayRemove = (value) => ({ _type: 'arrayRemove', value });
+// Command constructors stay exported from here for backwards compatibility.
+export { increment, arrayUnion, arrayRemove };
 
 // Default inventory structure
 const DEFAULT_INVENTORY = {
@@ -103,10 +104,7 @@ export function AuthProvider({ children }) {
 
                 if (res.ok && data.success) {
                     setUser(data.user);
-                    setInventory({
-                        ...DEFAULT_INVENTORY,
-                        ...data.user
-                    });
+                    setInventory(mergeProfile(DEFAULT_INVENTORY, data.user));
                     setIsAdmin(data.user.is_admin === 1);
 
                     // Setup real-time listeners over Socket.io
@@ -115,10 +113,7 @@ export function AuthProvider({ children }) {
                     socket.emit('registerPresence', { uid: data.user.uid, email: data.user.email });
 
                     const handleInventoryUpdate = (updates) => {
-                        setInventory(prev => ({
-                            ...prev,
-                            ...updates
-                        }));
+                        setInventory(prev => mergeProfile(prev, updates));
                     };
 
                     const handleNotificationUpdate = (notifyList) => {
@@ -194,7 +189,7 @@ export function AuthProvider({ children }) {
                 throw new Error(data.error || 'Failed to save inventory');
             }
             // Updates will be merged locally
-            setInventory(prev => ({ ...prev, ...updates }));
+            setInventory(prev => applyInventoryUpdates(prev, updates));
         } catch (error) {
             console.error('Error saving inventory:', error);
             setError("Failed to save changes. Your data may be out of sync.");
@@ -223,10 +218,7 @@ export function AuthProvider({ children }) {
             
             localStorage.setItem('pba_jwt_token', data.token);
             setUser(data.user);
-            setInventory({
-                ...DEFAULT_INVENTORY,
-                ...data.user
-            });
+            setInventory(mergeProfile(DEFAULT_INVENTORY, data.user));
             setIsAdmin(data.user.is_admin === 1);
         } catch (error) {
             console.error('Email login error:', error);
@@ -250,10 +242,7 @@ export function AuthProvider({ children }) {
             
             localStorage.setItem('pba_jwt_token', data.token);
             setUser(data.user);
-            setInventory({
-                ...DEFAULT_INVENTORY,
-                ...data.user
-            });
+            setInventory(mergeProfile(DEFAULT_INVENTORY, data.user));
             setIsAdmin(false);
         } catch (error) {
             console.error('Signup error:', error);
@@ -452,7 +441,7 @@ export function AuthProvider({ children }) {
                 'stats.knockouts': increment(knockouts || 0),
                 'stats.damageDealt': increment(Math.floor(damageDealt || 0)),
                 'stats.stomps': increment(stomps || 0),
-                'stats.highestCombo': Math.max(inventory.stats.highestCombo, maxCombo || 0),
+                'stats.highestCombo': Math.max(inventory.stats?.highestCombo || 0, maxCombo || 0),
                 zoins: increment(totalZoinsEarned),
                 consecutiveQuits: 0,
                 // Add XP atomically
@@ -467,7 +456,7 @@ export function AuthProvider({ children }) {
             console.error('Error updating match stats:', error);
             return null;
         }
-    }, [user, inventory.stats.highestCombo, currentWager, saveInventory]);
+    }, [user, inventory.stats?.highestCombo, currentWager, saveInventory]);
 
     // ========== XP & PROGRESSION ==========
 

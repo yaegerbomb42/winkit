@@ -323,6 +323,11 @@ export default function RocketCar({
 
         // Position update
         onPositionUpdate?.(playerId, position.current, velocity.current);
+
+        // Consume the edge-triggered jump press even when it was not used
+        // (e.g. a third press while jumpCount is 2). Otherwise it stays
+        // latched and fires an unwanted jump as soon as the car lands.
+        input.jumpPressed = false;
     });
 
     return (

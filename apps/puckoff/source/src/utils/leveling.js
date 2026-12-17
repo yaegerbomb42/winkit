@@ -32,6 +32,10 @@ export function getLevelFromXp(totalXp) {
 
 // Get progress to next level (0.0 to 1.0)
 export function getLevelProgress(totalXp) {
+    // Guard non-numeric input: NaN survives Math.min/Math.max below and would
+    // leak into the XP bar width. Negative XP behaves like 0.
+    if (Number.isNaN(Number(totalXp))) return 0;
+    totalXp = Math.max(0, Number(totalXp) || 0);
     const currentLevel = getLevelFromXp(totalXp);
     if (currentLevel >= LEVEL_CAP) return 1.0;
 
@@ -78,13 +82,17 @@ export function getRankFromRP(rp) {
 }
 
 export function getRankProgress(rp) {
+    // Same NaN guard as getLevelProgress: a missing/garbage RP value must
+    // read as Bronze progress 0, never NaN.
+    if (Number.isNaN(Number(rp))) return 0;
+    rp = Math.max(0, Number(rp) || 0);
     const currentRank = getRankFromRP(rp);
     const currentIndex = RANK_TIERS.indexOf(currentRank);
     
     if (currentIndex === RANK_TIERS.length - 1) return 1.0; // Divine is max
 
     const nextRank = RANK_TIERS[currentIndex + 1];
-    const rpInTier = (rp || 0) - currentRank.minRP;
+    const rpInTier = rp - currentRank.minRP;
     const rpNeeded = nextRank.minRP - currentRank.minRP;
 
     return Math.min(1.0, Math.max(0.0, rpInTier / rpNeeded));

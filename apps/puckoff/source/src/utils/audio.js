@@ -347,7 +347,9 @@ class AudioManager {
         freqs.forEach(f => {
             const osc = this.ctx.createOscillator();
             osc.frequency.value = f;
-            osc.type = 'sube'; // or sine
+            // 'sube' is not a valid OscillatorType (Web Audio throws a
+            // TypeError on assignment), so the ambient drone never started.
+            osc.type = 'sine';
             osc.connect(this.ambientGain);
             osc.start();
             this.ambientOscs.push(osc);

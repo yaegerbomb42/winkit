@@ -55,8 +55,13 @@ export default function RocketBall({
         const halfLen = field.length / 2;
         const goalHalf = field.goalWidth / 2;
         const pos = position.current;
+        // Reject non-finite positions: NaN comparisons are always false, so
+        // a bad physics tick used to slip through the mouth checks below.
+        const inGoalMouth =
+            Number.isFinite(pos[0]) && Number.isFinite(pos[1]) && Number.isFinite(pos[2]) &&
+            pos[1] >= 0 && pos[1] < field.goalHeight && Math.abs(pos[0]) < goalHalf;
 
-        if (pos[1] < field.goalHeight && Math.abs(pos[0]) < goalHalf) {
+        if (inGoalMouth) {
             if (pos[2] > halfLen + 0.5) {
                 onGoalScored?.('orange'); // Ball entered orange goal = blue scores
                 api.position.set(0, 2, 0);

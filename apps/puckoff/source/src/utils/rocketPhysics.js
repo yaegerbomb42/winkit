@@ -110,7 +110,15 @@ export const ROCKET_PHYSICS = {
  * Calculate ball trajectory prediction line
  */
 export function predictBallTrajectory(ballPos, ballVel, maxBounces = 2) {
-    const positions = [ballPos];
+    // Guard non-finite input: NaN/Infinity velocities would silently poison
+    // every predicted point (and the aim guide that renders them).
+    if (!ballPos || !ballVel ||
+        ![ballPos[0], ballPos[1], ballPos[2], ballVel[0], ballVel[1], ballVel[2]].every(Number.isFinite)) {
+        return [];
+    }
+    // Copy the seed point: positions[0] used to alias the caller's ballPos,
+    // so mutating the returned array could move the real ball.
+    const positions = [[...ballPos]];
     let pos = [...ballPos];
     let vel = [...ballVel];
     const dt = 0.1;
@@ -162,17 +170,23 @@ export function predictBallTrajectory(ballPos, ballVel, maxBounces = 2) {
  */
 export function checkGoal(ballPos, fieldLength) {
     if (!ballPos) return null;
+    const [x, y, z] = ballPos;
     const halfLength = fieldLength / 2;
     const goal = ROCKET_PHYSICS.field.goalWidth / 2;
     const goalHeight = ROCKET_PHYSICS.field.goalHeight;
 
-    // Check if ball passed through goal plane
-    if (ballPos[1] > goalHeight) return null;
-    if (Math.abs(ballPos[0]) > goal) return null;
+    // Reject non-finite components: NaN comparisons are always false, so a
+    // NaN y used to slip through both checks below and count as a goal.
+    if (![x, y, z, halfLength].every(Number.isFinite)) return null;
+
+    // Check if ball passed through the goal mouth (floor to crossbar).
+    if (y < 0 || y > goalHeight) return null;
+    if (Math.abs(x) > goal) return null;
 
     // Ball crossed the goal line
-    if (ballPos[2] > halfLength + 0.5) return 'blue';  // Scored on blue side (orange scores)
-    if (ballPos[2] < -halfLength - 0.5) return 'orange'; // Scored on orange side (blue scores)
+    const margin = ROCKET_PHYSICS.goal.detectionMargin;
+    if (z > halfLength + margin) return 'blue';  // Scored on blue side (orange scores)
+    if (z < -halfLength - margin) return 'orange'; // Scored on orange side (blue scores)
 
     return null;
 }
