@@ -549,7 +549,7 @@
 <div id="lobby" class="screen hidden">
   <div class="card">
     <div class="card-head">
-      <div><div class="kicker" id="lobbyMode">MULTIPLAYER</div><h2>Race Friends</h2></div>
+      <div><div class="kicker" id="lobbyMode">MULTIPLAYER</div><h2 id="lobbyTitle">Race Friends</h2></div>
       <button id="lobbyClose" class="icon" aria-label="Close">✕</button>
     </div>
     <div id="roomRow" class="roomrow hidden">
@@ -579,7 +579,7 @@
 
 <div id="pause" class="screen hidden">
   <div class="card pause-card">
-    <h2>PAUSED</h2>
+    <h2 id="pauseTitle">PAUSED</h2>
     <button id="resumeBtn" class="btn primary big">RESUME</button>
     <button id="restartBtn" class="btn secondary">RESTART RACE</button>
     <button id="recoverBtn" class="btn ghost">RECOVER TO ROAD</button>
@@ -590,7 +590,7 @@
 
 <div id="settings" class="screen hidden">
   <div class="card" style="width:min(460px,94vw)">
-    <div class="card-head"><div><div class="kicker">DRIVE</div><h2>Settings</h2></div><button id="settingsClose" class="icon" aria-label="Close">✕</button></div>
+    <div class="card-head"><div><div class="kicker">DRIVE</div><h2 id="settingsTitle">Settings</h2></div><button id="settingsClose" class="icon" aria-label="Close">✕</button></div>
     <div class="setting"><span>Sound</span><button id="setSound" class="toggle on" aria-pressed="true">ON</button></div>
     <div class="setting"><span>Graphics quality</span>
       <div class="seg" id="setQuality"><button data-q="auto" class="on" aria-pressed="true">AUTO</button><button data-q="high" aria-pressed="false">HIGH</button><button data-q="medium" aria-pressed="false">MED</button><button data-q="low" aria-pressed="false">LOW</button></div>

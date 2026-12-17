@@ -31,7 +31,8 @@ function el(tag: string): any {
     children: [] as any[], dataset: {},
     appendChild(x: any) { this.children.push(x); return x; }, remove: noop,
     addEventListener(t: string, f: any) { (this._l ||= {})[t] = f; },
-    removeEventListener: noop, getContext: () => ctx, focus: noop,
+    removeEventListener: noop, getContext: () => ctx,
+    focus() { try { (globalThis as any).document.activeElement = this; } catch { /* ignore */ } },
     setAttribute(k: string, v: string) { attrs[k] = String(v); },
     getAttribute(k: string) { return k in attrs ? attrs[k] : null; },
     classList: {
@@ -117,6 +118,29 @@ esc();
 if (!hidden('settings') || hidden('pause')) throw new Error('Escape in settings must return to pause, not resume the game');
 esc();
 if (!hidden('pause')) throw new Error('Escape in pause must resume the game');
+
+// dialogs: the overlay panels expose modal semantics
+const asDialog = (id: string, label: string) => {
+  const e = els.get(id);
+  if (e.getAttribute('role') !== 'dialog') throw new Error(`${id} panel missing role=dialog`);
+  if (e.getAttribute('aria-modal') !== 'true') throw new Error(`${id} panel missing aria-modal=true`);
+  if (e.getAttribute('aria-labelledby') !== label) throw new Error(`${id} panel not labelled by ${label}`);
+};
+asDialog('pause', 'pauseTitle');
+asDialog('settings', 'settingsTitle');
+(window as any).DRIVE.ui.screen('lobby');
+asDialog('lobby', 'lobbyTitle');
+(window as any).DRIVE.ui.screen('home');
+
+// focus restore: closing a panel returns focus to its opener
+const pauseBtn = els.get('pauseBtn');
+pauseBtn.focus();
+press('Escape'); tick();
+if (hidden('pause')) throw new Error('pause did not reopen for the focus test');
+els.get('settingsBtn').focus(); // user tabs somewhere else inside the panel
+press('Escape'); tick();
+if (!hidden('pause')) throw new Error('Escape in pause did not resume (focus test)');
+if (g.document.activeElement !== pauseBtn) throw new Error('focus was not restored to the opener on close');
 
 console.log('renders:', (globalThis as any).__renders, '| minimap drawn:', true);
 console.log('MAIN SMOKE TEST OK ✓');

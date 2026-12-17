@@ -22,12 +22,17 @@ export interface ResultsView {
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] as string));
 
+// Screens that behave as modal overlays over the game.
+const DIALOG_SCREENS = new Set(['pause', 'settings', 'lobby']);
+
 export class Ui {
   private els = new Map<string, HTMLElement>();
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private last: Record<string, string> = {};
   private currentScreen: string | null = null;
-  private returnFocus: HTMLElement | null = null;
+  private openers = new Map<string, HTMLElement>();
+  private trapRoot: HTMLElement | null = null;
+  private trapOn = false;
 
   el<T extends HTMLElement = HTMLElement>(id: string): T {
     let e = this.els.get(id);
@@ -52,23 +57,81 @@ export class Ui {
     }
     this.currentScreen = name;
     if (prev === name) return;
-    // Keep keyboard/AT focus inside the panel that just opened and hand it
-    // back when the panel closes. No-op on the stub DOM used by the smoke test.
+    // Dialogs get modal semantics, a Tab trap and focus restore. Everything is
+    // guarded so the stub DOM used by the smoke harness still boots.
     const doc = typeof document !== 'undefined' ? document : null;
     if (!doc) return;
     const active = doc.activeElement as HTMLElement | null;
+
     if (name) {
-      if (prev && active && active !== doc.body && !this.el(prev)?.contains?.(active)) this.returnFocus = active;
+      const root = this.el(name);
+      if (DIALOG_SCREENS.has(name)) {
+        root.setAttribute?.('role', 'dialog');
+        root.setAttribute?.('aria-modal', 'true');
+        root.setAttribute?.('aria-labelledby', `${name}Title`);
+      }
+      this.setTrap(DIALOG_SCREENS.has(name) ? root : null);
+      if (active && active !== doc.body && active !== root && !this.openers.has(name)) this.openers.set(name, active);
+      // Back from a sub-panel (settings -> pause): its opener is visible again.
+      const back = prev ? this.openers.get(prev) : null;
+      if (back && this.el(name)?.contains?.(back)) {
+        this.openers.delete(prev!);
+        try { back.focus?.(); } catch { /* stub DOM */ }
+        return;
+      }
       // Don't steal focus on the very first paint of the home screen.
       if (name === 'home' && !prev) return;
-      const target = this.el(name)?.querySelector?.(
-        'button:not([disabled]):not(.hidden), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
-      ) as HTMLElement | null;
+      const target = this.focusables(root)[0];
       try { target?.focus?.(); } catch { /* stub DOM */ }
-    } else if (this.returnFocus) {
-      const back = this.returnFocus;
-      this.returnFocus = null;
-      try { if (!back.closest?.('.hidden')) back.focus?.(); } catch { /* stub DOM */ }
+    } else {
+      this.setTrap(null);
+      const opener = prev ? this.openers.get(prev) : null;
+      if (prev) this.openers.delete(prev);
+      if (opener && !opener.closest?.('.hidden')) {
+        try { opener.focus?.(); } catch { /* stub DOM */ }
+      }
+    }
+  }
+
+  private focusables(root: HTMLElement | null): HTMLElement[] {
+    if (!root) return [];
+    const sel = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+    const list = root.querySelectorAll?.(sel);
+    if (!list) return [];
+    return Array.from(list).map((n) => n as HTMLElement).filter((el) => {
+      try {
+        if (el.closest?.('.hidden')) return false;
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+        return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden');
+      } catch { return true; }
+    });
+  }
+
+  private onTabTrap = (e: KeyboardEvent) => {
+    if (e.key !== 'Tab' || !this.trapRoot) return;
+    const items = this.focusables(this.trapRoot);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const inside = !!active && !!this.trapRoot.contains?.(active as Node);
+    if (e.shiftKey) {
+      if (!inside || active === first) { e.preventDefault(); last.focus(); }
+    } else if (!inside || active === last) {
+      e.preventDefault(); first.focus();
+    }
+  };
+
+  private setTrap(root: HTMLElement | null) {
+    this.trapRoot = root;
+    const doc = typeof document !== 'undefined' ? document : null;
+    if (!doc?.addEventListener) return;
+    if (root && !this.trapOn) {
+      doc.addEventListener('keydown', this.onTabTrap as EventListener);
+      this.trapOn = true;
+    } else if (!root && this.trapOn) {
+      doc.removeEventListener?.('keydown', this.onTabTrap as EventListener);
+      this.trapOn = false;
     }
   }
 
