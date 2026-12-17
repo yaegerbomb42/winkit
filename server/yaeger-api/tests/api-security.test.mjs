@@ -407,16 +407,18 @@ describe("yaeger-api user/economy/KV/Aria guards", () => {
     assert.equal(gone.body.value, null);
   });
 
-  it("treats inherited property names as plain KV namespaces", async () => {
-    const write = await request(srv.baseUrl, "/api/kv/toString/k", {
+  it("treats Object.prototype member names as plain KV keys", async () => {
+    // "hasOwnProperty" passes main's isKvKey shape check but is inherited from
+    // Object.prototype; on the null-prototype bag it must become a plain key.
+    const write = await request(srv.baseUrl, "/api/kv/testns/hasOwnProperty", {
       method: "POST",
       headers: jsonHeaders,
       body: { v: 1 },
     });
     assert.equal(write.status, 200);
-    const read = await request(srv.baseUrl, "/api/kv/toString");
+    const read = await request(srv.baseUrl, "/api/kv/testns");
     assert.equal(read.status, 200);
-    assert.deepEqual(read.body.items.k, { v: 1 });
+    assert.deepEqual(read.body.items.hasOwnProperty, { v: 1 });
   });
 
   // --- H2: Aria session token leak ---
