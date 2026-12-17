@@ -382,6 +382,69 @@ function denyAdmin(res) {
   return json(res, 403, { success: false, error: "admin authorization required" });
 }
 
+// --- Caller identity for user-scoped routes ---
+// /api/auth/login mints "vps-jwt-" + base64("<uid>:<email>"). It is unsigned
+// demo-grade identity; the separate hardening branch adds signed tokens and
+// rate limits. Here it only has to prove that the caller owns the uid/email it
+// is reading or writing.
+const RESERVED_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const KV_NAME_RE = /^[a-z0-9_-]{1,64}$/i;
+
+function bearerValue(req) {
+  const m = String(req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  return m ? m[1].trim() : "";
+}
+
+function parseUserToken(req) {
+  const raw = bearerValue(req);
+  if (!raw.startsWith("vps-jwt-")) return null;
+  const encoded = raw.slice("vps-jwt-".length);
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) return null;
+  let decoded;
+  try {
+    decoded = Buffer.from(encoded, "base64").toString("utf8");
+  } catch {
+    return null;
+  }
+  const sep = decoded.indexOf(":");
+  if (sep <= 0) return null;
+  const uid = decoded.slice(0, sep);
+  const email = decoded.slice(sep + 1).trim().toLowerCase();
+  if (!uid || !email.includes("@")) return null;
+  return { uid, email };
+}
+
+function requireUser(req, res) {
+  const user = parseUserToken(req);
+  if (!user) {
+    json(res, 401, { success: false, error: "authentication required" });
+    return null;
+  }
+  return user;
+}
+
+function denyUser(res) {
+  return json(res, 403, { success: false, error: "forbidden" });
+}
+
+function isSafeKvName(name) {
+  const s = String(name ?? "");
+  return KV_NAME_RE.test(s) && !RESERVED_OBJECT_KEYS.has(s.toLowerCase());
+}
+
+// Identity and privilege fields are never writable through inventory updates.
+function sanitizeUserUpdates(updates) {
+  const clean = {};
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) return clean;
+  for (const [k, v] of Object.entries(updates)) {
+    const key = String(k);
+    if (RESERVED_OBJECT_KEYS.has(key.toLowerCase())) continue;
+    if (["uid", "email", "is_admin", "role"].includes(key)) continue;
+    clean[key] = v;
+  }
+  return clean;
+}
+
 function json(res, status, data) {
   if (res.writableEnded) return;
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -1813,48 +1876,65 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { success: true, user: u });
     }
     if (path.startsWith("/api/inventory/") && req.method === "GET") {
-      const email = decodeURIComponent(path.split("/").pop());
-      const u = getOrCreatePuckUser(state, { email });
+      const me = requireUser(req, res);
+      if (!me) return;
+      const email = decodeURIComponent(path.split("/").pop()).trim().toLowerCase();
+      if (email !== me.email) return denyUser(res);
+      const u = getOrCreatePuckUser(state, { email: me.email });
       return json(res, 200, { icons: u.icons || [], freePacks: u.free_packs || 0, zoins: u.zoins || 0 });
     }
     if (path === "/api/claim-packs" && req.method === "POST") {
+      const me = requireUser(req, res);
+      if (!me) return;
       const body = await readBody(req).catch(() => ({}));
-      const u = getOrCreatePuckUser(state, { email: body.email });
-      u.free_packs = Math.max(0, (u.free_packs || 1) - Number(body.count || 1));
+      const count = body.count === undefined ? 1 : Number(body.count);
+      if (!Number.isFinite(count) || count < 0) return json(res, 400, { success: false, error: "count must be a non-negative number" });
+      const targetEmail = body.email === undefined ? me.email : String(body.email).trim().toLowerCase();
+      if (targetEmail !== me.email) return denyUser(res);
+      const u = getOrCreatePuckUser(state, { email: me.email });
+      u.free_packs = Math.max(0, (u.free_packs || 1) - count);
       saveState();
       return json(res, 200, { success: true, remainingPacks: u.free_packs });
     }
     if (path.startsWith("/api/user/profile/") && req.method === "GET") {
+      const me = requireUser(req, res);
+      if (!me) return;
       const uid = decodeURIComponent(path.split("/").pop());
-      const u = getOrCreatePuckUser(state, { uid });
+      if (uid !== me.uid) return denyUser(res);
+      const u = getOrCreatePuckUser(state, { uid: me.uid, email: me.email });
       return json(res, 200, { success: true, profile: u, ...u });
     }
     if (path === "/api/user/saveInventory" || path === "/api/user/pucks/update" || path === "/api/user/resetInventory") {
+      const me = requireUser(req, res);
+      if (!me) return;
       const body = await readBody(req).catch(() => ({}));
-      const u = getOrCreatePuckUser(state, { uid: body.uid, email: body.email });
+      const targetUid = body.uid === undefined ? "" : String(body.uid);
+      const targetEmail = body.email === undefined ? "" : String(body.email).trim().toLowerCase();
+      if ((targetUid && targetUid !== me.uid) || (targetEmail && targetEmail !== me.email)) return denyUser(res);
+      const u = getOrCreatePuckUser(state, { uid: me.uid, email: me.email });
       if (path.endsWith("resetInventory")) {
         u.zoins = 0; u.xp = 0; u.icons = [];
       } else if (body.updates && typeof body.updates === "object") {
-        Object.assign(u, body.updates);
+        Object.assign(u, sanitizeUserUpdates(body.updates));
       } else {
-        Object.assign(u, body);
+        Object.assign(u, sanitizeUserUpdates(body));
       }
       saveState();
       return json(res, 200, { ok: true, success: true, user: u });
     }
     if (path === "/api/user/friends" && req.method === "POST") {
-      const users = Object.values(state.puckoffUsers || {}).slice(0, 10).map((u) => ({ uid: u.uid, username: u.username, email: u.email, onlineStatus: u.online_status || "online" }));
+      const users = Object.values(state.puckoffUsers || {}).slice(0, 10).map((u) => ({ uid: u.uid, username: u.username, onlineStatus: u.online_status || "online" }));
       return json(res, 200, { success: true, friends: users });
     }
     if (path === "/api/user/search" && req.method === "GET") {
       const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
-      const results = Object.values(state.puckoffUsers || {}).filter((u) => !q || (u.username || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q)).slice(0, 8);
+      const results = Object.values(state.puckoffUsers || {}).filter((u) => !q || (u.username || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q)).slice(0, 8).map((u) => ({ uid: u.uid, username: u.username }));
       return json(res, 200, { success: true, results });
     }
     if (path.startsWith("/api/user/notifications/")) {
       return json(res, 200, { ok: true, success: true, notifications: [] });
     }
-    if (path.startsWith("/api/user/")) return json(res, 200, { ok: true, success: true, users: Object.values(state.puckoffUsers || {}), notifications: [] });
+    if (path.startsWith("/api/user/")) return json(res, 200, { ok: true, success: true, users: [], notifications: [] });
 
     // --- AllInOne Nutrition (/apps/allinone) ---
     if ((path === "/api/nutrition/parse" || path === "/api/nutrition/estimate") && req.method === "POST") {
@@ -2083,7 +2163,7 @@ const server = http.createServer(async (req, res) => {
         const name = String(args[0]?.passphrase || args[0] || "yaeger");
         state.ariaUser = { ...state.ariaUser, passphrase: name, handle: name };
         saveState();
-        return json(res, 200, { result: state.ariaUser, token: process.env.ARIA_SESSION_TOKEN || ("aria-" + crypto.randomUUID()) });
+        return json(res, 200, { result: state.ariaUser, token: "aria-" + crypto.randomUUID() });
       }
       if (fn === "logoutUser") return json(res, 200, { result: true, cleared: true });
       if (fn === "fetchUserTasks") return json(res, 200, { result: state.ariaTasks });
@@ -2343,14 +2423,20 @@ const server = http.createServer(async (req, res) => {
       const ns = parts[0];
       const key = parts[1];
       if (!ns) return json(res, 400, { error: "Namespace required" });
-      if (!state.kv) state.kv = {};
-      if (!state.kv[ns]) state.kv[ns] = {};
+      if (!isSafeKvName(ns)) return json(res, 400, { error: "Invalid namespace" });
+      if (key !== undefined && !isSafeKvName(key)) return json(res, 400, { error: "Invalid key" });
+      // Null-prototype bags so no key can ever resolve to Object.prototype.
+      if (!state.kv || typeof state.kv !== "object") state.kv = Object.create(null);
+      else if (Object.getPrototypeOf(state.kv) !== null) state.kv = Object.assign(Object.create(null), state.kv);
+      if (!Object.hasOwn(state.kv, ns) || !state.kv[ns] || typeof state.kv[ns] !== "object") state.kv[ns] = Object.create(null);
+      else if (Object.getPrototypeOf(state.kv[ns]) !== null) state.kv[ns] = Object.assign(Object.create(null), state.kv[ns]);
       if (req.method === "GET") {
         return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
       }
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
         const body = await readBody(req);
         const k = key || String(body.key || body.id || crypto.randomUUID().slice(0, 8));
+        if (!isSafeKvName(k)) return json(res, 400, { error: "Invalid key" });
         state.kv[ns][k] = key ? body : (body.value !== undefined ? body.value : body);
         saveState();
         return json(res, 200, { ok: true, namespace: ns, key: k, value: state.kv[ns][k] });
