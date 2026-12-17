@@ -84,8 +84,11 @@ before(async () => {
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stderr.on("data", (d) => process.stderr.write("[app] " + String(d)));
+  child.stdout.on("data", (d) => process.stdout.write("[app] " + String(d)));
+  child.on("error", (err) => { throw new Error("failed to spawn server: " + err.message); });
   appPort = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("app never reported its port")), 20000);
+    const timer = setTimeout(() => reject(new Error("app never reported its port (exit=" + child.exitCode + " stderr above)")), 20000);
+    child.on("exit", (code, sig) => reject(new Error("server exited during boot: code=" + code + " sig=" + sig)));
     child.stdout.on("data", (d) => {
       const m = String(d).match(/listening on :(\d+)/);
       if (m) { clearTimeout(timer); resolve(Number(m[1])); }
