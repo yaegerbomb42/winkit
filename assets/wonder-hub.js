@@ -22,6 +22,7 @@
   var d = global.document;
 
   var LS_FAVS = "wonder:favs";
+  var LS_PAUSED = "wonder:pauseRecents";
   var LS_RECENTS = "wonder:recents";
   var LS_LAST_SEEN = "wonder:lastSeenActivity";
 
@@ -34,7 +35,7 @@
     } catch (e) { return fallback; }
   }
   function lsSet(k, v) {
-    try { global.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+    try { global.localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; }
   }
 
   var REGISTRY = null;
@@ -102,12 +103,37 @@
     }).catch(function () { return getFavs(); });
   }
 
-  function getRecents() { return lsGet(LS_RECENTS, []); }
+  function readHistory() {
+    var saved = lsGet(LS_RECENTS, []);
+    var entries = new Map();
+    if (Array.isArray(saved)) {
+      for (var item of saved) {
+        // Legacy records were bare slugs. Keep their order without inventing dates.
+        var slug = typeof item === "string" ? item : item?.slug;
+        if (typeof slug !== "string" || !/^[a-z0-9-]{1,32}$/.test(slug) || entries.has(slug)) continue;
+        var at = item.at;
+        entries.set(slug, Number.isSafeInteger(at) && at > 0 && at <= Date.now() ? at : null);
+        if (entries.size === 8) break;
+      }
+    }
+    return entries;
+  }
+  function getRecents() { return Array.from(readHistory().keys()); }
   function pushRecent(slug) {
-    if (!slug) return;
-    var rec = getRecents().filter(function (s) { return s !== slug; });
-    rec.unshift(slug);
-    lsSet(LS_RECENTS, rec.slice(0, 8));
+    if (!slug || lsGet(LS_PAUSED, false)) return;
+    var entries = readHistory();
+    entries.delete(slug);
+    var next = [{ slug: slug, at: Date.now() }];
+    entries.forEach(function (at, key) { next.push({ slug: key, at: at }); });
+    lsSet(LS_RECENTS, next.slice(0, 8));
+  }
+  function lastOpened(at) {
+    if (!at) return "recent";
+    var minutes = Math.floor((Date.now() - at) / 60000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return minutes + " min ago";
+    if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
+    return new Date(at).toLocaleDateString();
   }
 
   /* ---------------------------- pod open detection ------------------------- */
@@ -208,6 +234,9 @@
       "#wonderhub-palette .wh-row button{flex:none;display:grid;place-items:center;width:36px;height:38px;background:none;border:0;color:#facc15;cursor:pointer;font-size:18px}#wonderhub-palette .wh-row .wh-share{margin-left:auto;color:#bfdbfe}#wonderhub-palette .wh-row button:hover{background:#293448;border-radius:10px}" +
       "#wonderhub-palette .wh-row .wh-go{margin-left:auto;background:#fff;color:#000;border:0;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700}" +
       "#wonderhub-palette .wh-empty{padding:16px;color:#94a3b8;font-size:13px}" +
+      "#wonderhub-palette .wh-history:not([hidden]){display:flex;align-items:center;gap:8px;padding:4px 12px 10px;color:#94a3b8;font-size:12px}" +
+      "#wonderhub-palette .wh-history button{background:#202734;color:#bfdbfe;border:0;border-radius:8px;padding:8px;cursor:pointer}" +
+      "#wonderhub-palette .wh-history span{margin-right:auto}" +
       "#wonderhub-palette .wh-foot{padding:8px 14px;color:#64748b;font-size:11px;display:flex;justify-content:space-between}";
     d.head.appendChild(css);
 
@@ -218,6 +247,7 @@
       '<div class="wh-box">' +
       '<input id="wh-input" aria-label="Search Wonderments" type="text" placeholder="Search apps, players, achievements…  (Esc to close)"/>' +
       '<div class="wh-filters" role="group" aria-label="Filter apps"></div>' +
+      '<div class="wh-history" hidden><span>On this device</span><button data-pause></button><button data-clear>Clear all</button></div>' +
       '<div class="wh-list" id="wh-list"></div>' +
       '<div class="wh-foot"><span>↵ open · ★ favorite</span><span>Wonderments search</span></div>' +
       "</div>";
@@ -225,6 +255,21 @@
     paletteInput = palette.querySelector("#wh-input");
     paletteList = palette.querySelector("#wh-list");
 
+    palette.querySelector("[data-pause]").addEventListener("click", function () {
+      if (!lsSet(LS_PAUSED, !lsGet(LS_PAUSED, false))) toast("!", "Device storage unavailable");
+      renderRows(paletteInput.value);
+    });
+    palette.querySelector("[data-clear]").addEventListener("click", function () {
+      if (!global.confirm("Clear all recently opened apps on this device? Favorites and account activity will stay unchanged.")) return;
+      if (!lsSet(LS_RECENTS, [])) toast("!", "Could not clear history");
+      renderRows(paletteInput.value);
+      paletteInput.focus();
+    });
+    global.addEventListener("storage", function (ev) {
+      if (palette.style.display === "flex" && [null, LS_RECENTS, LS_PAUSED, LS_FAVS].includes(ev.key)) {
+        renderRows(paletteInput.value);
+      }
+    });
     paletteList.addEventListener("click", function (ev) {
       var share = ev.target.closest("[data-share]");
       if (share) return sharePod(share.dataset.share);
@@ -285,7 +330,7 @@
     var registry = REGISTRY || [];
     var filters = palette.querySelector(".wh-filters");
     var categories = new Set(registry.map(function (app) { return app.cat; }).filter(Boolean));
-    if (filters.childElementCount !== categories.size + 2) {
+    if (filters.childElementCount !== categories.size + 3) {
       filters.textContent = "";
       function addFilter(key, label) {
         var button = d.createElement("button");
@@ -294,26 +339,34 @@
         filters.appendChild(button);
       }
       addFilter("all", "All");
+      addFilter("recent", "Recent");
       addFilter("favorites", "★ Favorites");
       categories.forEach(function (cat) { addFilter(cat, cat.toUpperCase()); });
     }
     filters.querySelectorAll("button").forEach(function (btn) {
       btn.setAttribute("aria-pressed", btn.dataset.filter === filter);
     });
-    var recent = getRecents();
+    var recent = readHistory();
+    var paused = lsGet(LS_PAUSED, false);
+    palette.querySelector(".wh-history").hidden = filter !== "recent";
+    palette.querySelector("[data-pause]").textContent = paused ? "Resume history" : "Pause history";
+    palette.querySelector("[data-clear]").disabled = !recent.size;
     var pending = new Map(registry.map(function (app) { return [app.slug, app]; }));
     function show(slug, label) {
       var app = pending.get(slug);
       if (!app || !matchApp(app, q)) return;
-      if (filter === "favorites" ? !favs.includes(slug) : filter !== "all" && app.cat !== filter) return;
+      if (filter === "favorites" && !favs.includes(slug)) return;
+      if (!["all", "recent", "favorites"].includes(filter) && app.cat !== filter) return;
       html += appRow(app, label || app.cat);
       pending.delete(slug);
     }
-    if (!q) {
-      recent.forEach(function (slug) { show(slug, "recent"); });
+    if (!q || filter === "recent") {
+      recent.forEach(function (at, slug) { show(slug, lastOpened(at)); });
+    }
+    if (!q && filter !== "recent") {
       favs.forEach(function (slug) { show(slug, "favorite"); });
     }
-    registry.forEach(function (app) { show(app.slug); });
+    if (filter !== "recent") registry.forEach(function (app) { show(app.slug); });
 
     var seq = ++serverSearchSeq;
     global.clearTimeout(searchTimer);
@@ -353,6 +406,9 @@
 
     if (!rows.length) {
       html = '<div class="wh-empty">No matches' + (q ? ' for “' + esc(q) + "”" : "") + "</div>";
+      if (filter === "recent" && !recent.size) {
+        html = '<div class="wh-empty">' + (paused ? "Local history is paused." : "Open an app to see it here. Your last eight apps appear on this device.") + "</div>";
+      }
       rows = [];
     }
     paletteList.innerHTML = html;
