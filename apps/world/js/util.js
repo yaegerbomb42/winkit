@@ -275,8 +275,58 @@
   };
 
   /* ---------- engine ---------- */
+  // The host bundle keeps its engine instance in a React ref and never puts it
+  // on window. Walk React's fiber tree (root container -> fibers -> hooks) and
+  // pick the object that looks like the engine. Purely additive: neither the
+  // bundle nor React is modified. Cached until the engine is disposed.
+  var engineCache = null;
+  function looksLikeEngine(v) {
+    return !!(v && typeof v === "object" && v.profile && v.field && v.controller && v.renderer && v.camera);
+  }
+  function engineFromReact() {
+    if (engineCache && !engineCache.disposed) return engineCache;
+    engineCache = null;
+    var root = document.getElementById("root");
+    if (!root) return null;
+    var key = null;
+    Object.keys(root).some(function (k) {
+      if (k.indexOf("__reactContainer$") === 0) {
+        key = k;
+        return true;
+      }
+      return false;
+    });
+    if (!key || !root[key]) return null;
+    var seen = new Set();
+    var stack = [root[key]];
+    while (stack.length) {
+      var fiber = stack.pop();
+      if (!fiber || seen.has(fiber)) continue;
+      seen.add(fiber);
+      // Function components keep hooks in a linked list on memoizedState.
+      var hook = fiber.memoizedState;
+      for (var i = 0; hook && typeof hook === "object" && i < 100; i++) {
+        var state = hook.memoizedState;
+        if (state && typeof state === "object") {
+          var candidate = state.current || state;
+          if (looksLikeEngine(candidate)) {
+            engineCache = candidate;
+            return candidate;
+          }
+        }
+        hook = hook.next;
+      }
+      if (fiber.child) stack.push(fiber.child);
+      if (fiber.sibling) stack.push(fiber.sibling);
+    }
+    return null;
+  }
   IW.engine = function () {
-    return window.__IW_ENGINE__ || null;
+    var e = window.__IW_ENGINE__;
+    if (e && !e.disposed) return e;
+    e = engineFromReact();
+    if (e) window.__IW_ENGINE__ = e;
+    return e;
   };
   IW.ready = function () {
     var e = IW.engine();

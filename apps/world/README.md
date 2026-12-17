@@ -101,6 +101,12 @@ python3 -m http.server 8931   # then open http://127.0.0.1:8931/
 node --check world-enhance.js && node --check sw.js
 ```
 
+`index.html` loads the shared WonderMP library from `/assets/wonder-mp.js`.
+To exercise multiplayer locally, serve the repo root instead
+(`python3 -m http.server` from the worktree root) and open
+`http://127.0.0.1:8000/apps/world/`; serving only `apps/world/` makes that
+request 404, which the code handles by staying solo.
+
 Inline-script syntax check (bridge + bundle) without a browser:
 
 ```bash
@@ -122,7 +128,7 @@ dependencies). They never edit the inline bundle; they build their own DOM
 
 | File | Role |
 |---|---|
-| `js/util.js` | `window.IW` helpers: DOM, storage, escape, toasts, icons |
+| `js/util.js` | `window.IW` helpers: DOM, storage, escape, toasts, icons, engine discovery (the bundle keeps its engine in a React ref; util walks the fiber tree to find it) |
 | `js/settings.js` | settings panel bindings |
 | `js/journal.js` | world journal |
 | `js/multiplayer.js` | presence + together play over `/assets/wonder-mp.js` |
@@ -131,6 +137,37 @@ dependencies). They never edit the inline bundle; they build their own DOM
 | `js/boot.js` | builds the UI shell (panel/welcome/toasts) and boots the rest |
 
 Syntax check: `for f in apps/world/js/*.js; do node --check "$f"; done`.
+
+### Smoke test
+
+`apps/world/smoke/smoke.mjs` (zero dependencies) is the repeatable end-to-end
+check. Run it from the repo root:
+
+```bash
+node apps/world/smoke/smoke.mjs           # syntax + dump-dom + interactive UI
+node apps/world/smoke/smoke.mjs --dump    # skip the interactive (WebGL) phase
+```
+
+It serves the repo root on an ephemeral port (so `/assets/wonder-mp.js`
+resolves like in production) and drives headless Chrome:
+
+1. `node --check` on every `js/*.js` plus the inline bridge and bundle
+   extracted from `index.html`.
+2. Two `--dump-dom` passes (3 s / 8 s virtual time) asserting the plus-layer
+   shell (`#iw-ui`, `#iw-panel`, `#iw-welcome`, `#iw-presence`, `#iw-toasts`,
+   `#iw-dock`), the dock toolbar/`aria-label`, the polite toast live region,
+   the labelled hidden panel, its tablist and panes, and no uncaught errors
+   on stderr.
+3. When Node has a global `WebSocket` (Node 22+), a DevTools-protocol pass
+   that exercises the real UI: welcome card, journal/together/menu tabs,
+   live settings (FOV, invert look, quality, adaptive), photo mode,
+   toasts, ping, journal badge and an empty room-code join. It also fails
+   on any uncaught exception.
+
+Chrome is discovered from `$CHROME`, the macOS install path or `PATH`; if no
+Chrome is available the browser phases are skipped and the syntax checks
+still run. The interactive phase uses SwiftShader for WebGL, so no GPU is
+needed; use `--dump` on machines where software WebGL is unavailable.
 
 ## Remaining todos
 
