@@ -70,25 +70,26 @@ console.log(`boot: seed=${D.world.seedStr} car=(${v.pos.x.toFixed(1)}, ${v.pos.y
 if (!(D.terrain.group.children.length > 5)) throw new Error('terrain chunks did not stream');
 if (!(Number.isFinite(v.pos.y) && v.pos.y > 0)) throw new Error('car not spawned on the world');
 
-// click START (title button handler)
-els.get('start')._l.click({});
-for (const f of (els.get('start')._l.click ? [] : [])) void f;
-
-// hold throttle through the keydown listener and run ~120 frames
+// click QUICK RACE (home button handler), burn the 3-second countdown, then drive
+els.get('btnRace')._l.click({});
+if (!(window as any).DRIVE.race) throw new Error('race did not start');
 const kd = listeners['keydown'] || [];
 if (!kd.length) throw new Error('no keydown listeners registered');
-for (const f of kd) f({ code: 'KeyW', preventDefault: noop });
+const press = (code: string) => { for (const f of kd) f({ code, preventDefault: noop, repeat: false }); };
+for (let i = 0; i < 210; i++) tick(); // countdown ~3.2 s at 16.7 ms/frame
+press('KeyW');
 const before = { ...v.pos };
 for (let i = 0; i < 400; i++) { tick(); if (i % 20 === 0) await new Promise(r => setTimeout(r, 0)); }
-console.log(`driving: ${v.speed.toFixed(0)} km/h  surface=${v.surfaceName}  gear=${v.gear}  boost=${v.boost.toFixed(2)}`);
+console.log(`driving: ${v.speed.toFixed(0)} km/h  surface=${v.surfaceName}  gear=${v.gear}  boost=${v.boost.toFixed(2)}  gate=${(window as any).DRIVE.race.nextGate}`);
 if (!(v.speed > 5)) throw new Error('car did not accelerate: ' + v.speed);
+if (!((window as any).DRIVE.race.nextGate >= 0)) throw new Error('race state machine missing');
 
 // camera cycling + HUD text
-const cKey = kd[0];
-for (const code of ['KeyC', 'KeyC', 'KeyC', 'KeyC']) { for (const f of kd) f({ code, preventDefault: noop }); tick(); }
-for (const code of ['KeyT', 'KeyM', 'KeyR']) { for (const f of kd) f({ code, preventDefault: noop }); tick(); }
+for (const code of ['KeyC', 'KeyC', 'KeyC', 'KeyC']) { press(code); tick(); }
+for (const code of ['KeyT', 'KeyM', 'KeyR']) { press(code); tick(); }
 console.log('hud:', g.document.getElementById('spd').textContent, 'km/h ·', g.document.getElementById('gear').textContent, '·', g.document.getElementById('surf').textContent, '·', g.document.getElementById('sub').textContent);
 if (!g.document.getElementById('sub').textContent.includes('ALT')) throw new Error('HUD subtitle not driven');
+if (!g.document.getElementById('raceTime').textContent || g.document.getElementById('raceTime').textContent === '0:00.00') throw new Error('race timer not running');
 if (!(globalThis as any).__renders) throw new Error('renderer never rendered');
 console.log('renders:', (globalThis as any).__renders, '| minimap drawn:', true);
 console.log('MAIN SMOKE TEST OK ✓');
