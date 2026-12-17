@@ -26,7 +26,7 @@ const AUDIO_KEY = "puckoff_audio";
 export function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [mode, setMode] = useState<Mode>("solo");
-  const [name, setName] = useState(() => localStorage.getItem("wondermp_name") || "Skater");
+  const [name, setName] = useState(() => safeName(localStorage.getItem("wondermp_name") || "") || "Skater");
   const [audioOn, setAudioOn] = useState(() => localStorage.getItem(AUDIO_KEY) !== "0");
   const [status, setStatus] = useState("Solo — WASD / arrows, gamepad, or the stick");
   const [score, setScore] = useState("0 – 0");
@@ -259,7 +259,7 @@ export function App() {
               {m}
             </button>
           ))}
-          <input value={name} maxLength={20} onChange={(e) => { setName(e.target.value); localStorage.setItem("wondermp_name", e.target.value); }} aria-label="Name" />
+          <input value={name} maxLength={20} onChange={(e) => { const next = safeName(e.target.value); setName(next); localStorage.setItem("wondermp_name", next); }} aria-label="Name" />
           <button className="primary" onClick={() => (window as unknown as { __puck: { join: (f: boolean) => void } }).__puck.join(true)}>Create room</button>
           <button onClick={() => {
             const href = location.href;
@@ -345,6 +345,10 @@ function draw(ctx: CanvasRenderingContext2D, m: ReturnType<typeof createMatch>, 
   ctx.fillText(`${m.score[0]}  ${m.ot ? "OT" : fmt(m.clock)}  ${m.score[1]}`, W / 2 - 90, 48);
   ctx.font = "16px system-ui";
   ctx.fillText(`${mode} · ${m.message}`, 28, H - 28);
+}
+
+function safeName(raw: string) {
+  return raw.replace(/[^\p{L}\p{N} .'-]/gu, "").slice(0, 20);
 }
 
 function fmt(ms: number) {
