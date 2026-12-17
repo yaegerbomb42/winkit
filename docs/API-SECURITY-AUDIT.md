@@ -5,6 +5,7 @@
 - **Deployment probed:** `https://147-224-158-118.sslip.io` (Oracle VPS behind Nginx Proxy Manager)
 - **Files reviewed:** `server.mjs` (2,357 lines), `realtime.mjs` (1,275), `wonderid.mjs` (828), `mp.mjs` (653), `legacy-guard.mjs` (141)
 - **Method:** full source read + GET/OPTIONS-only live probes. No writes, no exploit requests, no user data pulled.
+- **Remediation review:** `origin/bot/api-sec-fix` @ `54082df8`, stacked on `origin/bot/yaeger-api-admin` @ `f63e30a9`, diffed against `origin/main` (`git diff origin/main...origin/bot/api-sec-fix -- server/yaeger-api/`) without checkout. Line references in the remediation section are to the fix branch, not to `bot/api-audit`.
 - **Date:** 2026-12-16
 
 ## Executive summary
@@ -29,6 +30,83 @@ rate limiter is keyed on the proxy IP and therefore global.
 
 **Totals: 27 findings — 4 Critical, 6 High, 10 Medium, 7 Low.** One High (`LEGACY-AUTH`) is already being fixed on
 another branch; see [Already being fixed elsewhere](#already-being-fixed-elsewhere).
+
+**Remediation status after `bot/api-sec-fix`:** of the 27 findings, **0 are fully CLOSED, 4 are PARTIAL (C2, C3, C4,
+H2) and 23 remain OPEN**; the known `/api/admin/users` PII leak is CLOSED. The new user-scoped guards are real code, but
+they trust the unsigned `vps-jwt` token, so they do not yet close the C2/C3 exposure. See
+[Remediation status](#remediation-status).
+
+## Remediation status
+
+Reviewed without checkout: `54082df8` "scope user/economy writes to the caller and harden KV" on
+`origin/bot/api-sec-fix`, stacked on `a06edaef` + `f63e30a9` "require admin token for /api/admin/*" from
+`origin/bot/yaeger-api-admin`. The whole diff is `server.mjs` (+145), `.env.example`, `README.md`, `package.json`,
+and two new test files under `tests/`; `realtime.mjs`, `wonderid.mjs` and `mp.mjs` are **not touched**.
+
+Status definitions: **CLOSED** = the described exposure is no longer reachable; **PARTIAL** = a guard exists but the
+original impact is still reachable, or only part of the finding is fixed; **OPEN** = untouched.
+
+All line numbers below are in `origin/bot/api-sec-fix:server/yaeger-api/server.mjs` unless another file is named.
+
+| Finding | Sev | Status | Evidence |
+|---|---|---|---|
+| C1 `OPEN-LLM` | Critical | **OPEN** | No inference route is touched by `54082df8`; `/api/llm/chat` still reaches `callLiteLLM` with no identity check (`755`, `222`) |
+| C2 `USER-PII` | Critical | **PARTIAL** | `54082df8`: catch-all now returns `users: []` (`1937`); friends/search strip email (`1926`, `1931`); profile and inventory require a `vps-jwt` (`1878-1905`). Still open: the token is unsigned (`398-415`), search still filters on email (`1931`), profile still returns the full record (`1905`) |
+| C3 `USER-TAKEOVER` | Critical | **PARTIAL** | `54082df8`: ownership checks + update sanitizer (`1907-1922`), negative pack count rejected (`1891`); `a06edaef`: simulate-purchase is admin-only (`1869-1871`). Still open: a forged token bypasses ownership, economy fields are still writable (`436-446`), the socket chain is untouched (`realtime.mjs:793`, `874`) |
+| C4 `KV-OPEN` | Critical | **PARTIAL** | `54082df8`: reserved names + null-prototype bags (`390-391`, `2421-2436`). Still open: no auth or namespace ownership — any caller can read/write/delete any namespace (`2421-2453`) |
+| H1 `CONTENT-STORES` | High | **OPEN** | Only `/api/admin/posts` mutations are gated (`1605`, `1613`); notes (`1170`), monk (`1300`), bucket, calendar objects, swarm board, sphere and memory are untouched |
+| H2 `ARIA-SECRET` | High | **PARTIAL** | `54082df8`: `ARIA_SESSION_TOKEN` is no longer returned (`2166`). Still open: `getCurrentUser` returns the passphrase (`2161`) and `loginUser` still sets it without auth (`2163-2166`) |
+| H3 `SUGAR-AUTH` | High | **OPEN** | Untouched: `/api/login` (`2229`), `/api/me` (`1985`), `/api/entries` (`2236`) |
+| H4 `KEY-INVENTORY` | High | **OPEN** | Untouched: `/api/keys` (`1447`), `/api/providers` (`2005`), `/api/auth/me` (`1363`) |
+| H5 `LEGACY-AUTH` | High | **OPEN** | `vps-jwt` is still minted for any email without a password (`1347-1362`), and the new `parseUserToken` accepts it as identity (`398-415`) |
+| H6 `RIDDLE-STATE` | High | **OPEN** | `/api/state` is unchanged (`2072`) |
+| M1 `STATE-DOS` | Medium | **OPEN** | No caps or save debouncing added; KV remains unbounded (`2421-2453`) |
+| M2 `WONDER-RATELIMIT` | Medium | **OPEN** | `wonderid.mjs` is not in the diff |
+| M3 `MYAI-GRIEF` | Medium | **OPEN** | `realtime.mjs` is not in the diff |
+| M4 `THUMB-CACHE` | Medium | **OPEN** | `/api/thumb` is unchanged (`1489`) |
+| M5 `SCRAPE-ABUSE` | Medium | **OPEN** | `/api/explore` is unchanged (`1523`) |
+| M6 `CHAT-SPOOF` | Medium | **OPEN** | `realtime.mjs` is not in the diff |
+| M7 `WONDER-ENUM` | Medium | **OPEN** | `wonderid.mjs` is not in the diff |
+| M8 `STORED-INJECTION` | Medium | **OPEN** | `/api/probe` ledger and curriculum interpolation are unchanged |
+| M9 `VOICE-DATA` | Medium | **OPEN** | `/api/alexa/metrics` (`1692`) and `/api/funnel` (`2396`) are unchanged |
+| M10 `WONDER-TOKEN-REVOKE` | Medium | **OPEN** | `wonderid.mjs` is not in the diff |
+| L1 `CORS-DETAILS` | Low | **OPEN** | Only `x-admin-token` was added to the allowed headers (`361`); the localhost wildcard and the live `Allow-Credentials` header are unchanged |
+| L2 `RECON` | Low | **OPEN** | Status routes are unchanged |
+| L3 `GAME-INTEGRITY` | Low | **OPEN** | `/api/games/scores` (`1096`) and `/api/vote` (`2308`) are unchanged |
+| L4 `FAKE-ENTITLEMENTS` | Low | **OPEN** | `/api/checkout` is unchanged (`907`) |
+| L5 `WRITE-SINKS` | Low | **OPEN** | `/api/send-sms` is unchanged (`1582`) |
+| L6 `ERROR-LEAK` | Low | **OPEN** | The error handler is unchanged |
+| L7 `PROFILE-ECHO` | Low | **OPEN** | `/api/auth/session` (`2027`) and `/api/auth/profile` (`1370`) are unchanged |
+
+### New or remaining risks in the fixes
+
+1. **The user guard is not authentication (`vps-jwt` is still forgeable).** `parseUserToken` only Base64-decodes
+   `uid:email` (`server.mjs:398-415`), and `/api/auth/login` still mints that token for any email with no password
+   check (`1347-1362`). Anyone can mint a token for any uid/email, so the C2/C3 guards are bypassable end-to-end.
+   Do not treat those findings as closed until tokens are signed.
+2. **A uid alone is enough to act as another user.** `parseUserToken` does not check that the email belongs to the
+   uid, and `getOrCreatePuckUser` resolves by uid first (`realtime.mjs:88-95`). uids are public (`realtime.mjs:845`,
+   `server.mjs:1931`), so `Authorization: Bearer vps-jwt-<base64("<uid>:x@y.z")>` reads
+   `/api/user/profile/<uid>` and writes through `saveInventory`.
+3. **A `__proto__` uid can still pollute `Object.prototype`.** `getOrCreatePuckUser` does
+   `state.puckoffUsers[uid]` without `Object.hasOwn` (`realtime.mjs:94`), so uid `__proto__` resolves to
+   `Object.prototype`; the new guard accepts any uid string from the token, and `resetInventory` then assigns
+   `u.zoins = 0` (`server.mjs:1916`). Validate the uid format and use `Object.hasOwn` + null-prototype maps.
+4. **Economy fields are still caller-writable.** `sanitizeUserUpdates` strips `uid/email/is_admin/role` but allows
+   `zoins`, `xp`, `free_packs`, `is_pro` (`server.mjs:436-446`), so any caller can mint currency on their own account.
+5. **Client compatibility.** Six routes that were open now require `Authorization: Bearer <vps-jwt...>`:
+   `/api/inventory/:email`, `/api/user/profile/:uid`, `/api/claim-packs`, `/api/user/saveInventory`,
+   `/api/user/pucks/update`, `/api/user/resetInventory` (`1878-1922`). Clients that do not send it get 401, and the
+   `/api/user/*` catch-all now silently returns `users: []` (`1937`).
+6. **Admin fail-closed is an ops dependency.** If `YAEGER_ADMIN_TOKEN` is not set in the VPS `.env`, every admin
+   route returns 403 (`server.mjs:365-366`, `1861-1874`). Set it before deploying; there is no rate limit on
+   attempts, so use a high-entropy token.
+7. **Test-suite regression on merge.** The branch is based on `374cf974`; `origin/main` now has
+   `"test": "node --test --test-concurrency=1 test/*.test.mjs"` with ten-plus suites. The fix branch sets
+   `"test": "node --test tests/"` (`package.json`), so a merge resolved in its favour stops running main's suites.
+   Resolve to `node --test --test-concurrency=1 test/*.test.mjs tests/*.test.mjs`.
+8. **KV namespace ownership remains open.** The fix prevents prototype pollution but not a caller deleting a whole
+   namespace (`server.mjs:2452`); `GET /api/kv/<ns>` still returns other apps' data.
 
 ## Severity scale
 
@@ -352,13 +430,14 @@ is whatever the client sends.
 
 ## 3. Already being fixed elsewhere
 
-These are known and owned by other branches; listed so the owner does not double-work.
+These are known and owned by other branches; listed so the owner does not double-work. Status is as of the two fetched
+branches (`origin/bot/yaeger-api-admin` @ `f63e30a9`, included in `origin/bot/api-sec-fix` @ `54082df8`).
 
-| Issue | Where | Note for the fixer |
-|---|---|---|
-| `/api/admin/users` returns all user emails unauthenticated (`server.mjs:1780-1782`) | Admin PII branch (`bot/yaeger-api-admin` / `sec-hardening-*`, gated with `YAEGER_ADMIN_TOKEN`) | **Sibling routes still leak the same data** unless C2 is also fixed: `/api/user/*` fallback (1836), search (1828), friends (1824), profile (1806), inventory (1794). Please gate or delete them in the same change. |
-| Demo auth: `/api/auth/me` smoke user, unsigned `vps-jwt-<base64>` tokens (`server.mjs:1268-1290`) | Signed-token branch | Also remove the default `role:"admin"` (1272) and the hardcoded `/api/auth/session` (1926). The sugar `sugar-vps-` token (H3) is a separate scheme and is not covered by a JWT fix. |
-| Missing rate limits on auth/API | Rate-limit branch | Ensure the limiter keys on the real client IP behind NPM (see M2) and covers the LLM proxy routes (C1), which is the costly surface. |
+| Issue | Status | Where | Note for the fixer |
+|---|---|---|---|
+| `/api/admin/users` returns all user emails unauthenticated (`server.mjs:1780-1782`) | **CLOSED** | `a06edaef` + `f63e30a9` on `bot/yaeger-api-admin` | Gated by `isAdminAuthorized` with a timing-safe compare and fail-closed when `YAEGER_ADMIN_TOKEN` is unset (`server.mjs:365-381`, applied at `1605`, `1613`, `1862`, `1866`, `1870`); covered by `tests/admin-auth.test.mjs`. Not verified on the live deployment (probing would expose PII if it is not deployed). **Sibling routes leaked the same data** until C2 is properly fixed. |
+| Demo auth: `/api/auth/me` smoke user, unsigned `vps-jwt-<base64>` tokens (`server.mjs:1268-1290`) | **OPEN** | Signed-token branch (not in these commits) | Still minted at `1347-1362` and still accepted by the new `parseUserToken` (`398-415`). Also remove the default `role:"admin"` and the hardcoded `/api/auth/session` (`2027`). The sugar `sugar-vps-` token (H3) is a separate scheme and is not covered by a JWT fix. |
+| Missing rate limits on auth/API | **OPEN** | Rate-limit branch (not in these commits) | Ensure the limiter keys on the real client IP behind NPM (M2) and covers the LLM proxy routes (C1), which is the costly surface. |
 
 ## 4. What is fine
 
@@ -376,7 +455,32 @@ Balanced list of controls that are correctly implemented:
 - **No dangerous sinks:** no `eval`, `new Function`, `child_process` or dynamic `require` in the server code (grep verified); state is JSON-file based, so there is no SQL/NoSQL injection surface.
 - **No cookies** are used anywhere, so classic CSRF does not apply today (this is why the live `Allow-Credentials` header is inert).
 
-## 5. What I could not verify
+## 5. Recommended next steps
+
+Ordered by severity; each item references the finding IDs it closes.
+
+1. **Critical — put identity + per-account quota in front of every inference route** (C1). This is the only direct cash
+   exposure: HTTP routes in `server.mjs` and the LLM socket events (`chat:send`, `hercules:*`, `llm_test`,
+   `generate_ai_game`). Nothing else on this list stops ongoing spend.
+2. **Critical — sign the user token (or move `/api/user/*` to WonderID) before trusting the new ownership checks**
+   (H5 → C2, C3). Until then the guards only prove the caller can Base64-encode a uid. Add `Object.hasOwn`/uid
+   validation in `getOrCreatePuckUser` at the same time to kill the `__proto__` path.
+3. **Critical — bind socket `puckUid` to a verified token at connection time** and remove the `registerPresence`
+   identity path (C3). Verify the economy mutations (`purchaseShopItem`, `craft_item`, `claim_pro_reward`) against that
+   identity, and cap `puckoffUsers` on HTTP paths as well (M1).
+4. **Critical — add namespace ownership to `/api/kv`** (C4): owner per namespace, checked on GET/POST/DELETE, and keep
+   the new reserved-name/null-prototype guards.
+5. **High — close the remaining data-exposure routes:** ownership on the content stores (H1), remove the Aria
+   passphrase from `getCurrentUser` (H2), real sugar auth (H3), stop returning masked provider keys (H4), whitelist
+   `/api/state` writes and hide the answer (H6).
+6. **Medium — hardening batch:** cap and debounce state writes (M1), key rate limits on the real client IP behind NPM
+   (M2), throttle `/api/thumb` and `/api/explore` (M4, M5), derive chat identity from the socket (M6), add token
+   revocation on password change (M10), and stop friend lookup by email (M7).
+7. **Low — cleanup:** CORS localhost wildcard and privileged header names (L1), reduce public recon fields (L2),
+   server-signed scores/votes (L3), real or clearly-labelled entitlements (L4), schema validation on the remaining
+   write sinks (L5), generic error responses (L6), and removal of the hardcoded session/profile echo (L7).
+
+## 6. What I could not verify
 
 - Whether the deployed build matches this branch exactly. During the audit a rollout was in progress; the settled build enforces the origin policy and has WonderID, but a proxy-added `Allow-Credentials` header still differs from source.
 - Whether the VPS sets `ARIA_SESSION_TOKEN` or `WONDERID_SECRET` (I did not read the VPS `.env`; H2 is conditional on the former).
@@ -388,7 +492,7 @@ Balanced list of controls that are correctly implemented:
 - Dependency CVEs: I did not run `npm audit` (would touch the lockfile/network); `package.json` pins `socket.io ^4.8.1` and `ws ^8.18.0`.
 - Any server-side enforcement of the `role`/`is_admin` fields: none exists in code, but a client could still trust them.
 
-## 6. Probe log (live, GET/OPTIONS only)
+## 7. Probe log (live, GET/OPTIONS only)
 
 | Request | Result |
 |---|---|
