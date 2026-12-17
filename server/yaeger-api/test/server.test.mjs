@@ -14,7 +14,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
-import { io } from "socket.io-client";
+// Namespace import + runtime fallback works for both ESM and CJS builds of socket.io-client.
+const socketIOMod = await import("socket.io-client");
+const io = socketIOMod.io ?? socketIOMod.default?.io;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, "..");
