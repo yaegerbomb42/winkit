@@ -114,6 +114,24 @@ EOF
 node --check /tmp/world-bridge.js && node --check /tmp/world-bundle.mjs
 ```
 
+## Modular plus layer (`js/`, `css/world-plus.css`)
+
+Additive classic scripts loaded after `world-enhance.js` (no build step, no
+dependencies). They never edit the inline bundle; they build their own DOM
+(`#iw-ui`, `#iw-panel`, `#iw-welcome`, `#iw-presence`, `#iw-toasts`).
+
+| File | Role |
+|---|---|
+| `js/util.js` | `window.IW` helpers: DOM, storage, escape, toasts, icons |
+| `js/settings.js` | settings panel bindings |
+| `js/journal.js` | world journal |
+| `js/multiplayer.js` | presence + together play over `/assets/wonder-mp.js` |
+| `js/photo.js` | photo mode |
+| `js/gamepad.js` | gamepad input |
+| `js/boot.js` | builds the UI shell (panel/welcome/toasts) and boots the rest |
+
+Syntax check: `for f in apps/world/js/*.js; do node --check "$f"; done`.
+
 ## Remaining todos
 
 - Recover/locate the original source project and re-export instead of
