@@ -49,7 +49,7 @@ Tests (real socket.io server + client, no network):
 ```bash
 cd server/yaeger-api
 npm ci
-npm test        # 54 tests: /mp, legacy namespaces, puck authority, REST guards, metrics
+npm test        # 71 tests: /mp, legacy, puck authority, REST, sessions, Redis, ops
 ```
 
 ## Legacy game namespaces
@@ -115,3 +115,51 @@ Clients that only send `{damage}` without a `targetId` still get the old relay
 The room registry is still in-process. Running more than one API instance
 requires sticky sessions (or a shared pub/sub adapter) so a room's members land
 on the same process; a Redis-backed hub is not implemented yet.
+
+## Sessions for REST writes
+
+`POST /api/session {userId?, username?}` returns an HMAC-SHA256 token
+(`token`, `sub`, `expiresAtMs`). Send it as `Authorization: Bearer <token>` on
+scores / progress / KV writes. No database lookup, no cookies.
+
+- `REST_AUTH_MODE=off|warn|enforce` (default **warn**): warn accepts the write but
+  replies `X-REST-Auth: missing|invalid`, counts it, and gives clients a safe
+  rollout window; enforce returns `401 {code:"auth_required"}`.
+- `REST_SESSION_SECRET` (>=16 chars) must match across instances. Unset =
+  random per boot (dev only); the server logs a warning.
+- Tokens expire after 12 h; the gateway rejects tampered, expired, or
+  over-long-lived claims. `assets/wonder-auth.js` caches/refreshes the token;
+  Star Rider uses it for score posts.
+- Per-identity budgets: when a token is present the REST buckets are keyed by
+  `sub` instead of IP.
+
+## Shared limits with Redis (optional)
+
+Set `REDIS_URL=redis://host:6379` (or `rediss://`) to move REST rate limits to
+fixed one-minute windows via atomic `INCR`/`PEXPIRE`
+(`redis-rate-limit.mjs`, `redis-client.mjs` — a dependency-free RESP client).
+If Redis is unavailable every request falls back to the local token bucket, the
+failure is logged once per 30 s, and `/readyz` reports `redis: down`.
+
+Room state remains in-process: multi-instance `/mp` still needs sticky sessions.
+The Redis client is also the building block for a future room/pub-sub adapter.
+
+## Health, readiness and the deploy gate
+
+- `GET /healthz` — liveness only.
+- `GET /readyz` — `{checks:{state:"ok|read-only", redis:"off|connecting|up|down"}}`,
+  `503` when Redis was configured but is down.
+- `GET /api/system/metrics` — Prometheus text (`METRICS_TOKEN` optional).
+- `X-Request-Id` is echoed (sanitized) or generated and included in error logs.
+- `SIGTERM`/`SIGINT` close socket.io, flush `state.json`, then exit 0.
+- `make check-api API_URL=http://127.0.0.1:3099` runs `ops/scripts/check-api.mjs`:
+  ping, healthz, readyz, metrics, MP lobby, session, score validation/write and
+  request-id echo. Exit code 1 on any FAIL.
+
+### Score plausibility ceilings
+
+Known games have per-run ceilings (`star-rider` 5M, `stickshot` 1M, `puckoff`
+100K, duels/hexgrid 250K). Values above the ceiling are rejected before they
+reach the leaderboard; unknown games still use the global 1e9 cap.
+
+See `PROTOCOL.md` for the full event/endpoint contract.
