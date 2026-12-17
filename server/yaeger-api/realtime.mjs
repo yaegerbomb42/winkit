@@ -891,7 +891,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
 
   function mpEmitRoom(nsp, room) {
     nsp.to(`mp:${room.game}:${room.code}`).emit("mp:room", mpPublicRoom(room));
-    if (room.state != null) nsp.to(`mp:${room.game}:${room.code}`).emit("mp:state", { state: room.state, from: room.hostId });
+    // Joining clients already receive the snapshot in their acknowledgement.
   }
 
   function mpLeave(nsp, socket, { silent = false } = {}) {
@@ -907,15 +907,21 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       // Keep the slot briefly for reconnect (token rejoin); mark disconnected and broadcast.
       me.connected = false;
       me.socketId = null;
+      me.expiry = setTimeout(() => {
+        if (mpRooms.get(key) !== room || me.connected || !room.players.includes(me)) return;
+        room.players = room.players.filter(p => p !== me);
+        mpEmitRoom(nsp, room);
+      }, 30_000).unref();
     } else if (me) {
       room.players = room.players.filter((p) => p !== me);
     }
     if (room.players.length === 0 || room.players.every((p) => !p.connected)) {
       nsp.to(ch).emit("mp:closed", { code: room.code, game: room.game, reason: "empty" });
+      for (const player of room.players) clearTimeout(player.expiry);
       mpRooms.delete(key);
       return;
     }
-    if (me && room.hostId === me.id && me.connected === false) {
+    if (me && room.hostId === me.id) {
       const next = room.players.find((p) => p.connected);
       if (next) {
         room.hostId = next.id;
@@ -949,6 +955,8 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         const pub = mpPublicRoom(room);
         if (typeof ack === "function") {
           ack({ ok: true, code: room.code, game: room.game, playerId: player.id, token: player.token, slot: player.slot, room: pub, state: room.state ?? null });
+        } else if (room.state != null) {
+          socket.emit("mp:state", { state: room.state, from: room.hostId });
         }
         mpEmitRoom(nsp, room);
         return pub;
@@ -959,7 +967,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         const game = String(req.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
         let code;
         do { code = genCode(4); } while (mpRooms.has(`${game}:${code}`));
-        const maxPlayers = Math.min(8, Math.max(2, Number(req.maxPlayers) || 4));
+        const maxPlayers = Math.min(8, Math.max(2, Math.floor(Number(req.maxPlayers) || 4)));
         const room = {
           code, game, maxPlayers, status: "open", hostId: null,
           players: [], state: null, meta: req.meta ?? null, createdAt: Date.now(),
@@ -981,6 +989,12 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           const room = mpRooms.get(`${game}:${String(req.code).toUpperCase()}`);
           const me = room?.players.find((p) => p.id === req.playerId && p.token === req.token);
           if (room && me) {
+            // A refreshed tab can reconnect before the old transport closes.
+            if (me.socketId) {
+              mpRoomOf.delete(me.socketId);
+              nsp.sockets.get(me.socketId)?.leave(`mp:${room.game}:${room.code}`);
+            }
+            clearTimeout(me.expiry);
             me.connected = true;
             me.socketId = socket.id;
             me.name = mpCleanName(req.name, me.name);
@@ -1003,7 +1017,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           const g = game || "game";
           let code;
           do { code = genCode(4); } while (mpRooms.has(`${g}:${code}`));
-          room = { code, game: g, maxPlayers: Math.min(8, Math.max(2, Number(req.maxPlayers) || 4)), status: "open", hostId: null, players: [], state: null, meta: req.meta ?? null, createdAt: Date.now() };
+          room = { code, game: g, maxPlayers: Math.min(8, Math.max(2, Math.floor(Number(req.maxPlayers) || 4))), status: "open", hostId: null, players: [], state: null, meta: req.meta ?? null, createdAt: Date.now() };
           const player = newPlayer(room, req);
           room.hostId = player.id;
           room.players.push(player);
@@ -1011,6 +1025,12 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
           return enterRoom(room, player, ack);
         }
         if (room.players.filter((p) => p.connected).length >= room.maxPlayers) return fail("full", "Room is full.");
+        // Keep reconnect seats only until a new arrival needs one.
+        if (room.players.length >= room.maxPlayers) {
+          const vacant = room.players.findIndex(p => !p.connected);
+          clearTimeout(room.players[vacant].expiry);
+          room.players.splice(vacant, 1);
+        }
         const player = newPlayer(room, req);
         room.players.push(player);
         enterRoom(room, player, ack);
