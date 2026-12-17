@@ -1,0 +1,297 @@
+/**
+ * Pluggable app adapters (docs/notes/12): manifest schema, fail-closed loader,
+ * registry with provenance, and surface resolution.
+ *
+ * One pure contract shared by the host daemon (public/winkit.mjs), the browser
+ * UI and tests. Execution stays where it already lives: declarative shell /
+ * cdp_eval actions and full-MCP plugins run through vm/plugins-mcp.cjs, DOM
+ * through the browser broker, GUI through the verified computer-use runtime.
+ * This module only decides *which* adapter serves an app and *on which
+ * surface*, in the established Plugin > Code > DOM > Vision order.
+ *
+ * Honesty / safety rules enforced here:
+ * - Validation is fail-closed: unknown surfaces, risk tiers, auth scopes,
+ *   malformed actions or oversized match lists reject the whole manifest.
+ * - Provenance is recorded at load (source, installedBy, version, content
+ *   hash, trust). A manifest can never assert its own trust level.
+ * - Company adapters must carry a valid content signature
+ *   (`signature: "sha256:<hash of canonical manifest without signature>"`);
+ *   unsigned or tampered company manifests are rejected, never downgraded.
+ *   Workspace adapters may be unsigned but are labeled trust:"unsigned".
+ * - Registry precedence is explicit: pin > company > workspace > builtin.
+ *   Shadowed duplicates are reported, never silently merged.
+ */
+
+import { sha256Hex } from "./context-receipt.mjs";
+
+export const ADAPTER_MANIFEST_VERSION = 1;
+
+/** Surfaces an adapter may declare, in router preference order. */
+export const ADAPTER_SURFACES = ["plugin", "code", "dom", "gui"];
+
+/** Surface -> routeTier() tier/name, so resolution speaks the router's language. */
+export const SURFACE_TIERS = {
+  plugin: { tier: 0, name: "plugin" },
+  code: { tier: 1, name: "code" },
+  dom: { tier: 2, name: "dom" },
+  gui: { tier: 3, name: "vision" },
+};
+
+/** Risk tiers reuse the tool-risk vocabulary (shared/tool-risk.mjs). */
+export const ADAPTER_RISK_TIERS = ["read", "write", "execute", "destructive_or_external"];
+
+/** How much credential reach an adapter asks for. Recorded, not granted here. */
+export const ADAPTER_AUTH_SCOPES = ["none", "workspace", "user", "company"];
+
+export const ADAPTER_SOURCES = ["builtin", "workspace", "company"];
+
+/** Higher wins when two sources ship the same adapter id. */
+const SOURCE_PRECEDENCE = { builtin: 1, workspace: 2, company: 3 };
+
+const ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const ACTION_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+const MAX_MATCH_ENTRIES = 32;
+const MAX_CAPABILITIES = 32;
+
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const strList = (v, max) =>
+  Array.isArray(v) && v.length <= max && v.every((x) => typeof x === "string" && x.length > 0 && x.length <= 200);
+
+/** Canonical JSON (sorted keys, recursive) so hashes are stable across writers. */
+export function canonicalManifestJson(value) {
+  if (Array.isArray(value)) return "[" + value.map(canonicalManifestJson).join(",") + "]";
+  if (isObj(value)) {
+    return "{" + Object.keys(value).sort().map((k) => JSON.stringify(k) + ":" + canonicalManifestJson(value[k])).join(",") + "}";
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+/** Content hash of a manifest with any signature field removed. */
+export function adapterManifestHash(manifest) {
+  if (!isObj(manifest)) return "";
+  const { signature, ...unsigned } = manifest;
+  return sha256Hex(canonicalManifestJson(unsigned));
+}
+
+/** The signature a publisher embeds: "sha256:<adapterManifestHash>". */
+export function signAdapterManifest(manifest) {
+  return "sha256:" + adapterManifestHash(manifest);
+}
+
+function validateActions(m) {
+  if (m.mcp !== undefined) {
+    if (!isObj(m.mcp) || typeof m.mcp.command !== "string" || !m.mcp.command) return "mcp.command must be a string";
+    if (m.mcp.args !== undefined && !(Array.isArray(m.mcp.args) && m.mcp.args.every((x) => typeof x === "string"))) {
+      return "mcp.args must be a string array";
+    }
+    return null;
+  }
+  if (!isObj(m.actions) || !Object.keys(m.actions).length) return "manifest needs actions or mcp";
+  for (const [name, a] of Object.entries(m.actions)) {
+    if (!ACTION_RE.test(name)) return "invalid action name " + name;
+    if (!isObj(a) || (a.type !== "shell" && a.type !== "cdp_eval")) return "action " + name + " must be shell or cdp_eval";
+    if (a.type === "shell") {
+      if (!Array.isArray(a.argv) || !a.argv.length || !a.argv.every((x) => typeof x === "string")) {
+        return "shell action " + name + " needs argv string array";
+      }
+      // Same binary-path rule as vm/plugins-mcp.cjs (execution layer).
+      if (a.argv[0].includes("/") && !a.argv[0].startsWith("/usr/") && !a.argv[0].startsWith("/opt/") && !a.argv[0].startsWith("/workspace/")) {
+        return "shell binary path not allowed for " + name;
+      }
+    }
+    if (a.type === "cdp_eval" && typeof a.expression !== "string") return "cdp_eval action " + name + " needs expression";
+  }
+  return null;
+}
+
+/**
+ * Validate one adapter manifest. Returns an error string, or null when valid.
+ * Legacy workspace plugin manifests (id + actions/mcp only) stay valid: every
+ * adapter field is optional, but when present it must be well-formed.
+ *
+ * opts.source: "builtin" | "workspace" | "company" (default workspace).
+ * Company manifests additionally require version + valid signature.
+ */
+export function validateAdapterManifest(m, opts = {}) {
+  const source = ADAPTER_SOURCES.includes(opts.source) ? opts.source : "workspace";
+  if (!isObj(m)) return "manifest must be an object";
+  if (typeof m.id !== "string" || !ID_RE.test(m.id)) return "invalid adapter id";
+  if (m.manifestVersion !== undefined && m.manifestVersion !== ADAPTER_MANIFEST_VERSION) {
+    return "unsupported manifestVersion " + m.manifestVersion;
+  }
+  if (m.name !== undefined && (typeof m.name !== "string" || m.name.length > 120)) return "invalid name";
+  if (m.description !== undefined && (typeof m.description !== "string" || m.description.length > 500)) return "invalid description";
+  if (m.version !== undefined && (typeof m.version !== "string" || !VERSION_RE.test(m.version))) return "invalid version";
+  if (m.surfaces !== undefined) {
+    if (!Array.isArray(m.surfaces) || !m.surfaces.length) return "surfaces must be a non-empty array";
+    for (const s of m.surfaces) if (!ADAPTER_SURFACES.includes(s)) return "unknown surface " + s;
+    if (new Set(m.surfaces).size !== m.surfaces.length) return "duplicate surfaces";
+  }
+  if (m.capabilities !== undefined && !strList(m.capabilities, MAX_CAPABILITIES)) return "invalid capabilities";
+  if (m.riskTier !== undefined && !ADAPTER_RISK_TIERS.includes(m.riskTier)) return "unknown riskTier " + m.riskTier;
+  if (m.authScope !== undefined && !ADAPTER_AUTH_SCOPES.includes(m.authScope)) return "unknown authScope " + m.authScope;
+  if (m.match !== undefined) {
+    if (!isObj(m.match)) return "match must be an object";
+    for (const key of ["apps", "domains", "keywords"]) {
+      if (m.match[key] !== undefined && !strList(m.match[key], MAX_MATCH_ENTRIES)) return "invalid match." + key;
+    }
+  }
+  const actionProblem = validateActions(m);
+  if (actionProblem) return actionProblem;
+  // A cdp_eval action is a DOM surface; declaring surfaces without dom while
+  // shipping cdp_eval would let resolution route around the declared surface.
+  if (m.surfaces && !m.surfaces.includes("dom") && isObj(m.actions) &&
+      Object.values(m.actions).some((a) => isObj(a) && a.type === "cdp_eval")) {
+    return "cdp_eval actions require the dom surface";
+  }
+  if (source === "company") {
+    if (!m.version) return "company adapter requires version";
+    if (typeof m.signature !== "string" || !m.signature) return "company adapter requires signature";
+    if (m.signature !== signAdapterManifest(m)) return "company adapter signature mismatch";
+  } else if (m.signature !== undefined && m.signature !== signAdapterManifest(m)) {
+    return "adapter signature mismatch";
+  }
+  return null;
+}
+
+/** Surfaces a manifest effectively offers (legacy plugins are plugin-surface). */
+export function adapterSurfaces(m) {
+  if (Array.isArray(m?.surfaces) && m.surfaces.length) {
+    return ADAPTER_SURFACES.filter((s) => m.surfaces.includes(s));
+  }
+  return ["plugin"];
+}
+
+/**
+ * Normalize a validated manifest into a registry entry with provenance.
+ * Provenance comes from the loader (source/installedBy), never the manifest.
+ */
+export function normalizeAdapter(m, provenance = {}) {
+  const source = ADAPTER_SOURCES.includes(provenance.source) ? provenance.source : "workspace";
+  const signed = typeof m.signature === "string" && m.signature === signAdapterManifest(m);
+  return {
+    id: m.id,
+    name: m.name || m.id,
+    version: m.version || "0.0.0",
+    description: m.description || "",
+    kind: m.mcp ? "mcp" : "declarative",
+    surfaces: adapterSurfaces(m),
+    capabilities: Array.isArray(m.capabilities) ? [...m.capabilities] : [],
+    riskTier: ADAPTER_RISK_TIERS.includes(m.riskTier) ? m.riskTier : "execute",
+    authScope: ADAPTER_AUTH_SCOPES.includes(m.authScope) ? m.authScope : "workspace",
+    match: {
+      apps: m.match?.apps ? [...m.match.apps] : [],
+      domains: m.match?.domains ? [...m.match.domains] : [],
+      keywords: m.match?.keywords ? [...m.match.keywords] : [],
+    },
+    actions: m.mcp ? [] : Object.keys(m.actions || {}),
+    provenance: {
+      source,
+      installedBy: typeof provenance.installedBy === "string" ? provenance.installedBy.slice(0, 120) : "",
+      file: typeof provenance.file === "string" ? provenance.file.slice(0, 300) : "",
+      hash: adapterManifestHash(m),
+      trust: signed ? "signed" : "unsigned",
+    },
+  };
+}
+
+/**
+ * Parse + validate one manifest document. Fail-closed: any problem returns
+ * { adapter: null, error } and nothing is registered.
+ */
+export function parseAdapterManifest(text, provenance = {}) {
+  let m;
+  try {
+    m = JSON.parse(String(text ?? ""));
+  } catch (e) {
+    return { adapter: null, error: "invalid JSON: " + e.message };
+  }
+  const problem = validateAdapterManifest(m, { source: provenance.source });
+  if (problem) return { adapter: null, error: problem };
+  return { adapter: normalizeAdapter(m, provenance), error: null };
+}
+
+/**
+ * Merge adapter entries from multiple sources into one registry.
+ * entries: normalized adapters (see normalizeAdapter/parseAdapterManifest).
+ * Duplicate ids: highest source precedence wins (company > workspace >
+ * builtin); losers are reported in `shadowed`. Same-source duplicates keep
+ * the first and report the rest — deterministic, never last-write-wins.
+ */
+export function createAdapterRegistry(entries = []) {
+  const byId = new Map();
+  const shadowed = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry.id !== "string") continue;
+    const existing = byId.get(entry.id);
+    if (!existing) {
+      byId.set(entry.id, entry);
+      continue;
+    }
+    const challengerWins =
+      SOURCE_PRECEDENCE[entry.provenance?.source] > SOURCE_PRECEDENCE[existing.provenance?.source];
+    if (challengerWins) {
+      shadowed.push({ id: existing.id, source: existing.provenance?.source, shadowedBy: entry.provenance?.source });
+      byId.set(entry.id, entry);
+    } else {
+      shadowed.push({ id: entry.id, source: entry.provenance?.source, shadowedBy: existing.provenance?.source });
+    }
+  }
+  const adapters = [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return { adapters, byId, shadowed };
+}
+
+function matchScore(adapter, ctx) {
+  const app = String(ctx.app || "").toLowerCase();
+  const domain = String(ctx.domain || "").toLowerCase();
+  const text = String(ctx.task || ctx.text || "").toLowerCase();
+  let score = 0;
+  const reasons = [];
+  if (app && adapter.match.apps.some((a) => a.toLowerCase() === app)) { score += 4; reasons.push("app match"); }
+  if (domain && adapter.match.domains.some((d) => domain === d.toLowerCase() || domain.endsWith("." + d.toLowerCase()))) {
+    score += 3; reasons.push("domain match");
+  }
+  const keywordHits = adapter.match.keywords.filter((k) => text.includes(k.toLowerCase())).length;
+  if (keywordHits) { score += Math.min(keywordHits, 2); reasons.push("keyword match"); }
+  if (ctx.capability && adapter.capabilities.includes(ctx.capability)) { score += 2; reasons.push("capability match"); }
+  return { score, reasons };
+}
+
+/**
+ * Resolve which adapter + surface serves a task.
+ * ctx: { app?, domain?, task?, capability?, pin? (adapter id), surface? }
+ * Order: explicit pin first; then match score; ties break by source
+ * precedence, then id (deterministic). Surface is the best declared surface
+ * in Plugin > Code > DOM > Vision order, or ctx.surface when the adapter
+ * declares it. Returns null when nothing matches — caller falls back to
+ * routeTier()'s generic tiers. Provenance rides along for trajectory/audit.
+ */
+export function resolveAdapter(registry, ctx = {}) {
+  const adapters = registry?.adapters || [];
+  let candidates = adapters
+    .map((adapter) => ({ adapter, ...matchScore(adapter, ctx) }))
+    .filter((c) => c.score > 0);
+  if (ctx.pin) {
+    const pinned = adapters.find((a) => a.id === ctx.pin);
+    if (pinned) candidates = [{ adapter: pinned, score: Number.MAX_SAFE_INTEGER, reasons: ["pinned"] }];
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) =>
+    b.score - a.score ||
+    SOURCE_PRECEDENCE[b.adapter.provenance?.source] - SOURCE_PRECEDENCE[a.adapter.provenance?.source] ||
+    a.adapter.id.localeCompare(b.adapter.id));
+  const { adapter, score, reasons } = candidates[0];
+  const surface = ctx.surface && adapter.surfaces.includes(ctx.surface) ? ctx.surface : adapter.surfaces[0];
+  const { tier, name } = SURFACE_TIERS[surface];
+  return {
+    adapterId: adapter.id,
+    version: adapter.version,
+    surface,
+    tier,
+    name,
+    score: score === Number.MAX_SAFE_INTEGER ? null : score,
+    reason: reasons.join(", ") || "adapter match",
+    provenance: { ...adapter.provenance },
+  };
+}
