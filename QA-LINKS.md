@@ -326,3 +326,95 @@ means *resolves in this repo tree*, nothing stronger. In particular the Rapier
 the stale gamewithfam Dweebs copy's online behavior need a browser-console
 confirmation by the owning lanes — static evidence says both inits/imports
 fail as shipped, runtime fallbacks were not exercised here.
+
+---
+
+## Third pass — 2026-12-16 (Muse QA partition, base `9a2eb59`)
+
+Re-ran the methodology above on current main (hub + `apps/*/index.html` +
+`watch/`, CSS `url()`, `node --check` all `.js`/`.mjs` + inline scripts,
+manifest icons, bridge checker). Loop pod changed since pass 2 (canonical
+bridge injected, manifest/SW/README added, age-gate fix); winkit export was
+rebuilt. No `apps/*/` or `server/` files edited in this pass.
+
+### Counts
+
+- HTML files: 30 (hub + 29 under `apps/`). Local refs OK: 108. Broken: 1 real
+  (`apps/drive/index.src.html` → `/src/main.ts`, unchanged, drive lane) +
+  investigated non-breaks below. External refs inventoried, not fetched: 21.
+  `#fragment` bad: 0.
+- CSS `url()`: 44 OK, 0 broken. JS syntax: 240/240 files OK (was 229),
+  52/52 inline scripts OK (was 51).
+- Manifests: 5 apps (dweebs-orig, gamewithfam dweebs copy, loop, puckoff,
+  world); every icon resolves. Loop manifest scope/start `/apps/loop/`, icons
+  `icon-256.png` + `favicon.ico` OK.
+- Bridge: **18 OK, 0 drift, 0 missing, 2 BROKEN, 9 skipped** (winkit only).
+  Per-app audit: 4 PASS, 1 WARN (gamewithfam legacy), 4 FAIL (loop bridge
+  markers; MP gaps drive/dweebs-orig/puckoff — unchanged, owning lanes).
+
+### New since pass 2
+
+1. **Loop bridge closing marker missing (loop lane).** Both
+   `apps/loop/index.html` and `apps/loop/watch/index.html` carry the canonical
+   bridge script byte-identical to `apps/drive/index.html` (15723 bytes,
+   sha256[:12] `0cc225c9d6f4`, verified to first `</script>`), but the
+   `<!-- /YAEGER_API_BRIDGE -->` closing comment was not injected, so
+   `check-bridge.mjs` reports BROKEN (unterminated markers) for both files.
+   Runtime behavior is unaffected (script is complete); drift detection for
+   loop is blind until the marker lands. Fix: add the closing comment after
+   the bridge `</script>` in both files. Owner: loop lane (Grok-claimed;
+   Muse touched loop 2026-12-16 per user assignment).
+2. **Checker updated in this pass (`ops/scripts/check-bridge.mjs`, Muse
+   partition):** loop removed from `KNOWN_EXCEPTIONS`/`BRIDGE_EXEMPT_SLUGS`
+   and the loop-only sslip branch deleted — loop (incl. `watch/` copy) is now
+   bridge-checked like every other pod, which is what surfaces finding 1.
+   Per-app audit gained informational `pwa=` presence (manifest/SW):
+   dweebs-orig/loop/world `manifest+sw`, puckoff `manifest`, rest `none`.
+3. Loop tests present and green: `node --test apps/loop/tests/loop.test.mjs`
+   6/6. Loop local refs 6 OK / 0 broken; inline scripts 6/6 OK.
+4. Hub meta description/OG now present (pass-2 note resolved). Hub local
+   refs 14 OK. Winkit export: 54 local refs OK, 21 inline OK, 0 broken
+   (counts shifted with the rebuilt export; absolute `/apps/winkit/_next/…`
+   by design, unchanged).
+
+### Fixed since pass 2
+
+- Loop: bridge present (was SKIP/hardcoded-host-only), manifest + SW +
+  README added, favicon/manifest refs resolve. (Closing-marker defect above
+  is the one regression in that change.)
+- Hub meta description/OG tags.
+
+### Remaining (unchanged from pass 2, owning lane named)
+
+- drive: `index.src.html` `/src/main.ts` reachable-but-broken on Pages (Grok drive).
+- dweebs-orig + gamewithfam copy: Rapier `rapier_wasm3d_bg.wasm` still absent
+  tree-wide (`find apps assets -name '*.wasm'` → 0); gamewithfam nested
+  Dweebs still imports missing `../net/NetClientApp.js`, no `?room=`, stale
+  `sw.js` path gate (Ember dweebs/gamewithfam lanes).
+- gamewithfam: bundle `href:"/admin"` + `/?code=` absolute-root anchors;
+  `og:url`/`robots.txt` legacy `famgame.app` (checker WARN line 277).
+- puckoff: `privacy.html` back-link `href="/"` → hub; CRA-default manifest
+  name; sourcemaps referenced but absent (Grok puckoff).
+- stickshot-orig: absolute `/assets/wonder-mp.js` (works at Pages root only).
+- dweebs-orig manifest icon `"/favicon.svg"` absolute (resolves to hub icon).
+- Missing directory indexes: `apps/gamewithfam/games/`,
+  `apps/winkit/scripts/ui/` (direct-URL only, nothing links bare dirs).
+- MP gaps (checker FAIL, by design until lanes land): drive, dweebs-orig,
+  puckoff have no wonder-mp/companion in index.
+
+### Investigated, not broken
+
+- `apps/world/index.html` `href="'+vn(e)+'"` ×6 — React DOM helper strings
+  (same false positive as pass 2).
+- `apps/gamewithfam/games/{bro-vs-bro,autonomous-souls}.html`
+  `s.src = '/socket.io/socket.io.js'` — CDN-fallback script load; bridge
+  rewrite list covers `/socket.io` paths. Not a repo file; primary is CDN.
+- Legacy hosts inside bridge blocks — expected rewrite list, as before.
+
+### Reproduce
+
+```bash
+node ops/scripts/check-bridge.mjs   # expect 18 ok, 2 broken (loop markers), exit 1
+node --test apps/loop/tests/loop.test.mjs   # 6/6
+grep -c '/YAEGER_API_BRIDGE' apps/loop/index.html apps/loop/watch/index.html  # expect 0/0 until fixed
+```
