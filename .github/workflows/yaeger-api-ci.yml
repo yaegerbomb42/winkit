@@ -30,4 +30,7 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Integration tests
         working-directory: server/yaeger-api
-        run: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee /tmp/test-output.log | awk '/^not ok/{print "::error::" $0} /# fail/{print "::error::" $0}'
+          cat /tmp/test-output.log
