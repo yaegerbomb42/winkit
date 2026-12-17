@@ -24,7 +24,8 @@ Revoke = delete that agent's line. Never put private keys in this repo.
 ## Commands (all via the one CLI)
 
 ```bash
-node ops/scripts/vps.mjs doctor                 # HTTPS health + containers + disk + TLS expiry
+node ops/scripts/vps.mjs doctor                 # PASS/WARN/FAIL/SKIP: healthUrls + hub/pods + TLS (<21d warn) + exposure; SSH checks skip-with-note if alias unreachable
+node ops/scripts/vps.mjs doctor --public        # keyless complete public check (no SSH); --require-ssh makes SSH failure a FAIL; exit 1 on any FAIL
 node ops/scripts/vps.mjs status                 # ssh: compose ls + docker ps
 node ops/scripts/vps.mjs inventory              # read-only probe (OS, listeners, cron)
 node ops/scripts/vps.mjs logs yaeger-api 200    # docker logs --tail
