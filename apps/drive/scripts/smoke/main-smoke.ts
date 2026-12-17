@@ -118,5 +118,57 @@ if (!hidden('settings') || hidden('pause')) throw new Error('Escape in settings 
 esc();
 if (!hidden('pause')) throw new Error('Escape in pause must resume the game');
 
+// ---------------- multiplayer: heartbeat lifecycle + mp:closed ----------------
+{
+  const sent: { event: string; data: any }[] = [];
+  let joinOpts: any = null;
+  const room = { code: 'ABCD', game: 'drive', hostId: 'me', players: [{ id: 'me', name: 'Racer', host: true, ready: true }] };
+  const mkClient = () => ({
+    online: true, mode: 'online', code: 'ABCD', playerId: 'me', isHost: true, room,
+    send(event: string, data: any) { sent.push({ event, data }); return true; },
+    setState() { return true; }, setReady() {}, leave() {}, inviteUrl() { return ''; },
+  });
+  g.WonderMP = { join: async (opts: any) => { joinOpts = opts; return mkClient(); } };
+
+  els.get('btnFriends')._l.click({});
+  await new Promise((r) => setTimeout(r, 0));
+  console.log('lobby:', els.get('lobbyMode').textContent, '· room', els.get('roomCode').textContent);
+  if (els.get('lobbyMode').textContent !== 'MULTIPLAYER') throw new Error('lobby did not go online');
+
+  // Host seed edits are broadcast while the room is live.
+  const seedEl = els.get('lobbySeed');
+  seedEl.value = 'mesa-9';
+  seedEl._l.input({});
+  if (!sent.some((m) => m.event === 'lobby:seed')) throw new Error('lobby seed not broadcast');
+
+  // mp:closed must reset the room and refresh the lobby, and stop seed broadcasts.
+  joinOpts.onStatus({ closed: true });
+  if (els.get('lobbyMode').textContent !== 'OFFLINE · SOLO') throw new Error('lobby kept stale room after mp:closed');
+  const afterClose = sent.length;
+  seedEl.value = 'granite-13';
+  seedEl._l.input({});
+  if (sent.length !== afterClose) throw new Error('lobby seed sent after mp:closed');
+
+  // Rejoin, host a race, then check race:info stops at the finish and resumes.
+  els.get('btnFriends')._l.click({});
+  await new Promise((r) => setTimeout(r, 0));
+  els.get('lobbyStart')._l.click({});
+  for (let i = 0; i < 210; i++) tick(); // countdown
+  for (let i = 0; i < 200; i++) tick(); // racing
+  const infoDuring = sent.filter((m) => m.event === 'race:info').length;
+  if (!infoDuring) throw new Error('race:info heartbeat missing while racing');
+  D.race.status = 'finished';
+  const infoAtFinish = sent.filter((m) => m.event === 'race:info').length;
+  for (let i = 0; i < 240; i++) tick(); // 4 s on the results screen
+  const infoAfterFinish = sent.filter((m) => m.event === 'race:info').length;
+  if (infoAfterFinish !== infoAtFinish) throw new Error('race:info kept broadcasting after the finish');
+  els.get('resultAgain')._l.click({});
+  for (let i = 0; i < 210; i++) tick(); // next countdown
+  for (let i = 0; i < 10; i++) tick();
+  const infoResumed = sent.filter((m) => m.event === 'race:info').length;
+  if (!(infoResumed > infoAfterFinish)) throw new Error('race:info did not resume on the next race');
+  console.log('mp lifecycle: heartbeats racing=' + infoDuring + ' afterFinish=' + (infoAfterFinish - infoAtFinish) + ' resumed=' + (infoResumed - infoAfterFinish));
+}
+
 console.log('renders:', (globalThis as any).__renders, '| minimap drawn:', true);
 console.log('MAIN SMOKE TEST OK ✓');

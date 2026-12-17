@@ -446,6 +446,15 @@ let lastPosUpdate = 0;
 let lastRaceInfo = 0;
 let pauseStartedAt = 0;
 
+/** Drop the connection and every room-scoped bit of state (lobby/race reuse it). */
+function leaveSession() {
+  session?.leave();
+  session = null;
+  fleet?.clear();
+  lastCarSend = 0;
+  lastRaceInfo = 0;
+}
+
 const handlers: SessionHandlers = {
   onRoom: (room: MPRoom) => {
     if (fleet) {
@@ -458,7 +467,11 @@ const handlers: SessionHandlers = {
   onStatus: (s) => {
     if (s.reason) ui.toast('MULTIPLAYER OFFLINE · SOLO STILL WORKS');
     if (s.hostLeft) ui.toast('HOST LEFT · NEW HOST ASSIGNED');
-    if (s.closed) ui.toast('ROOM CLOSED');
+    if (s.closed) {
+      ui.toast('ROOM CLOSED');
+      // The room is gone: never keep showing its players/code as if it were live.
+      leaveSession();
+    }
     if (lobbyOpen) renderLobby();
   },
   onRaceStart: (info) => {
@@ -485,7 +498,7 @@ const handlers: SessionHandlers = {
 
 async function openFriends() {
   audio.init();
-  if (session) { session.leave(); session = null; }
+  leaveSession();
   lobbyOpen = true;
   lobbySeed = seedInput?.value?.trim() || world?.seedStr || 'alpine-7';
   ui.screen('lobby');
@@ -540,9 +553,7 @@ function renderLobby(connecting = false) {
 
 function closeLobby() {
   lobbyOpen = false;
-  session?.leave();
-  session = null;
-  fleet?.clear();
+  leaveSession();
   ui.screen('home');
   updateHomeBest();
 }
@@ -641,9 +652,7 @@ function quitToMenu() {
   ui.pauseButton(false);
   ui.raceHud(null);
   ui.positions(null);
-  session?.leave();
-  session = null;
-  fleet?.clear();
+  leaveSession();
   lobbyOpen = false;
   mode = 'free';
   race = null; course = null;
@@ -850,7 +859,9 @@ function updatePositionsHud(now: number, force = false) {
 
 function maybeSendCar(now: number) {
   if (mode !== 'mp' || !session?.online || !race) return;
-  if (session.isHost && now - lastRaceInfo > 3000) {
+  // Late joiners only need the "race in progress" hint while it is actually
+  // true: after the finish (results open) the heartbeat must stop.
+  if (session.isHost && race.status !== 'finished' && now - lastRaceInfo > 3000) {
     lastRaceInfo = now;
     session.send('race:info', { seed: raceSeed });
   }
