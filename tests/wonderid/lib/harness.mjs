@@ -359,6 +359,7 @@ export function loadWonderHub(opts = {}) {
     });
 
   const assigned = [];
+  const windowListeners = {};
   const sandbox = {
     document,
     localStorage,
@@ -381,6 +382,14 @@ export function loadWonderHub(opts = {}) {
     clearInterval: () => {},
     console,
     prompt() {},
+    confirm() { return true; },
+    // window-level events (wonder-hub.js listens for cross-tab "storage" updates)
+    addEventListener(type, cb) {
+      (windowListeners[type] ??= []).push(cb);
+    },
+    removeEventListener(type, cb) {
+      windowListeners[type] = (windowListeners[type] || []).filter((f) => f !== cb);
+    },
   };
   if (opts.wonderID !== undefined) sandbox.WonderID = opts.wonderID;
   if (opts.extra) Object.assign(sandbox, opts.extra);
