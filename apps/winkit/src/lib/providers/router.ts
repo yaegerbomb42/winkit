@@ -3,6 +3,10 @@
  * the tests and the daemon (public/winkit.mjs mirrors these pure functions) share one behaviour.
  */
 import type { AuthScheme, BuiltInProviderId, WireProtocol } from "./detect";
+import { registryVision, registryContextWindow, resolveModelCapabilities, perceptionTier, type ModelCapabilities, type CapabilityMeta } from "../../../shared/model-capabilities.mjs";
+
+export { resolveModelCapabilities, perceptionTier };
+export type { ModelCapabilities, CapabilityMeta };
 
 export type ModelTier = "fast" | "balanced" | "frontier";
 
@@ -97,50 +101,9 @@ export function sameModelRef(a: ModelRef | null | undefined, b: ModelRef | null 
 
 /* ───────────── capability helpers ───────────── */
 
-/** Models known to accept image content. Mercury/DeepSeek-style text models intentionally do not match. */
-const VISION_HINTS = [
-  /gemini/i,
-  /gemma-3/i,
-  /gpt-4o/i,
-  /gpt-4\.1/i,
-  /gpt-5/i,
-  /(^|\/)o[34]/i,
-  /claude/i,
-  /vision/i,
-  /llava/i,
-  /pixtral/i,
-  /qwen.*vl/i,
-  /grok-(2|4)/i,
-  /mistral-small/i,
-  /molmo/i,
-  /internvl/i,
-];
-
-/** Families that never accept image input, even when a vision hint would otherwise match. Mirrors public/winkit.mjs. */
-const TEXT_ONLY_HINTS = [
-  /mercury/i,
-  /deepseek(?!.*vl)/i,
-  /qwen(?!.*vl)/i,
-  /codestral/i,
-  /devstral/i,
-  /gpt-oss/i,
-  /whisper/i,
-  /orpheus/i,
-  /prompt-guard/i,
-  /embed/i,
-  /transcribe/i,
-  /(^|\/)llama-3\.[0-3]/i,
-  /llama-3\.3/i,
-  /command-(r|a)(?!.*vision)/i,
-  /grok-code/i,
-  /grok-3(?!.*vision)/i,
-];
-
+/** Registry vision check; capability metadata overrides via resolveModelCapabilities. */
 export function isVisionModel(model: string): boolean {
-  const m = String(model || "");
-  if (!m) return false;
-  if (TEXT_ONLY_HINTS.some((re) => re.test(m)) && !/vision|\bvl\b|-vl/i.test(m)) return false;
-  return VISION_HINTS.some((re) => re.test(m));
+  return registryVision(model);
 }
 
 /**
@@ -149,26 +112,8 @@ export function isVisionModel(model: string): boolean {
  * effective per-turn budget is min(user maxContextTokens, smallest known candidate window),
  * which is what long-session compaction tracks against.
  */
-const MODEL_CONTEXT_WINDOWS: [RegExp, number][] = [
-  [/claude/i, 200_000],
-  [/gemini/i, 1_000_000],
-  [/gpt-5/i, 400_000],
-  [/(^|\/)o[134](-|$)/i, 200_000],
-  [/gpt-4o|gpt-4\.1/i, 128_000],
-  [/deepseek/i, 128_000],
-  [/qwen/i, 128_000],
-  [/mistral|mixtral|codestral|devstral/i, 128_000],
-  [/grok-4/i, 256_000],
-  [/grok/i, 128_000],
-  [/llama-4/i, 1_000_000],
-  [/llama-3/i, 128_000],
-];
-
 export function contextWindowForModel(model: string): number | null {
-  const m = String(model || "");
-  if (!m) return null;
-  for (const [re, tokens] of MODEL_CONTEXT_WINDOWS) if (re.test(m)) return tokens;
-  return null;
+  return registryContextWindow(model);
 }
 
 const CLAUDE_ALIAS = /^(claude-|(opus|sonnet|haiku)(\[1m\])?$)/i;
