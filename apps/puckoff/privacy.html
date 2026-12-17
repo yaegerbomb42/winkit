@@ -304,19 +304,21 @@
 </head>
 
 <body>
-    <a href="/" class="back-link">← Back to puckOFF</a>
+    <a href="../.." class="back-link">← Back to puckOFF</a>
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: February 12, 2026</p>
+    <p class="updated">Last updated: December 16, 2026</p>
 
     <h2>Information We Collect</h2>
     <p>When you use puckOFF, we may collect:</p>
     <ul>
-        <li><strong>Account Information:</strong> Email address and display name when you sign in via Google or
-            email/password authentication through Firebase.</li>
-        <li><strong>Game Data:</strong> Match statistics, inventory, progression, and in-game purchases stored in
-            Firebase.</li>
-        <li><strong>Usage Data:</strong> Anonymous analytics about game sessions, feature usage, and performance
-            metrics.</li>
+        <li><strong>Account Information:</strong> Email address, display name, and a hashed credential when you
+            register or sign in with email/password. Accounts are handled by our own game server — Google sign-in is
+            disabled in the current build, and you can also play as a guest.</li>
+        <li><strong>Game Data:</strong> Match statistics, inventory (pucks/icons/skins), progression, and virtual
+            currency balances, stored on our game server. Guest play keeps progress in your browser's local
+            storage instead.</li>
+        <li><strong>Usage Data:</strong> Session and gameplay data needed to run multiplayer matches (rooms, queue
+            state, presence, and match results).</li>
         <li><strong>Device Information:</strong> Browser type, screen resolution, and operating system for compatibility
             and performance optimization.</li>
     </ul>
@@ -325,23 +327,24 @@
     <ul>
         <li>To provide and maintain the game service</li>
         <li>To save your progress, inventory, and match history</li>
-        <li>To process in-game purchases via Stripe</li>
         <li>To improve gameplay and fix bugs</li>
         <li>To display relevant advertisements via Google AdSense</li>
     </ul>
+    <p>Zoins are a virtual in-game currency earned and spent inside the game. The current web build does not
+        process real-money payments.</p>
 
     <h2>Third-Party Services</h2>
     <p>We use the following third-party services:</p>
     <ul>
-        <li><strong>Firebase (Google):</strong> Authentication and data storage. <a
-                href="https://firebase.google.com/support/privacy" target="_blank" rel="noopener noreferrer">Firebase
-                Privacy Policy</a></li>
         <li><strong>Google AdSense:</strong> Advertising. Google may use cookies to serve ads based on your prior
             visits. <a href="https://policies.google.com/technologies/ads" target="_blank"
                 rel="noopener noreferrer">Google Ads Privacy</a></li>
-        <li><strong>Stripe:</strong> Payment processing for Zoin purchases. <a href="https://stripe.com/privacy"
-                target="_blank" rel="noopener noreferrer">Stripe Privacy Policy</a></li>
+        <li><strong>Google Fonts:</strong> Web fonts loaded from fonts.googleapis.com.</li>
+        <li><strong>pmndrs drei assets (GitHub):</strong> A stock HDRI environment image used for 3D lighting,
+            loaded from raw.githack.com.</li>
     </ul>
+    <p>Game accounts, multiplayer, and saved data are processed by our own server (the yaeger-api service on an
+        Oracle VPS) over HTTPS/WebSocket — not by Firebase or a payment processor.</p>
 
     <h2>Cookies and Advertising</h2>
     <p>Google AdSense uses cookies to serve ads. You can opt out of personalized advertising by visiting <a
@@ -349,8 +352,9 @@
         or <a href="https://optout.aboutads.info" target="_blank" rel="noopener noreferrer">aboutads.info</a>.</p>
 
     <h2>Data Security</h2>
-    <p>We use Firebase's built-in security features and Firestore Security Rules to protect your data. All data is
-        transmitted over HTTPS.</p>
+    <p>All data is transmitted over HTTPS. Session tokens are stored in your browser's local storage; server-side
+        game data is kept on the game server. No system is completely secure, so we cannot guarantee absolute
+        security.</p>
 
     <h2>Children's Privacy</h2>
     <p>puckOFF is not directed at children under 13. We do not knowingly collect personal information from children
