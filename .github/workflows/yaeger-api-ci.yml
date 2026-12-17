@@ -32,5 +32,5 @@ jobs:
         working-directory: server/yaeger-api
         run: |
           set -o pipefail
-          npm test 2>&1 | tee /tmp/test-output.log | awk '/^not ok/{print "::error::" $0} /# fail/{print "::error::" $0}'
+          npm test 2>&1 | tee /tmp/test-output.log | awk '/^not ok|^ +(error|code|message|failureType|stack)|^# (fail|tests)|^# pass/{print "::error::" substr($0, 1, 200)}'
           cat /tmp/test-output.log
