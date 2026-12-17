@@ -33,7 +33,7 @@ function makeStorage() {
   };
 }
 
-function loadBridge() {
+function loadBridge({ prelude } = {}) {
   const { source, rel } = bridgeSource();
   const state = { reject: false };
   const calls = { fetch: [], xhr: [], ws: [], es: [] };
@@ -82,8 +82,9 @@ function loadBridge() {
     console,
   };
   const context = vm.createContext(sandbox);
+  if (prelude) vm.runInContext(prelude, context, { filename: "bridge-test-prelude" });
   vm.runInContext(source, context, { filename: `YAEGER_API_BRIDGE (${rel})` });
-  return { window, calls, state, localStorage, location, rel, source };
+  return { window, calls, state, localStorage, location, rel, source, context };
 }
 
 test("canonical bridge block is present and exposes YAEGER_API", () => {
@@ -124,9 +125,24 @@ test("leaves data: URLs untouched", () => {
 
 test("rewrites XMLHttpRequest.open targets", () => {
   const env = loadBridge();
-  new env.window.XMLHttpRequest().open("GET", "https://api.anthropic.com/v1/messages");
+  const xhr = new env.window.XMLHttpRequest();
+
+  xhr.open("GET", "https://api.anthropic.com/v1/messages");
   assert.equal(env.calls.xhr.at(-1).method, "GET");
   assert.equal(env.calls.xhr.at(-1).url, VPS_API + "/v1/messages");
+
+  xhr.open("POST", "https://api.openai.com/v1/chat/completions");
+  assert.equal(env.calls.xhr.at(-1).method, "POST");
+  assert.equal(env.calls.xhr.at(-1).url, VPS_API + "/v1/chat/completions");
+
+  xhr.open("GET", "https://looper.icu/player/1");
+  assert.equal(env.calls.xhr.at(-1).url, VPS_API + "/player/1");
+
+  xhr.open("GET", "/api/notes");
+  assert.equal(env.calls.xhr.at(-1).url, VPS_API + "/notes");
+
+  xhr.open("GET", "data:application/json,{}");
+  assert.equal(env.calls.xhr.at(-1).url, "data:application/json,{}");
 });
 
 test("rewrites WebSocket URLs for legacy hosts and path-only URLs", () => {
@@ -147,15 +163,68 @@ test("rewrites WebSocket URLs for legacy hosts and path-only URLs", () => {
   assert.equal(env.calls.es.at(-1).url, VPS_API + "/stream/feed");
 });
 
-test("serves the offline JSON fallback when a VPS API request fails", async () => {
+test("offline fallback serves localStorage-backed JSON for notes, kv and health", async () => {
   const env = loadBridge();
   env.state.reject = true;
-  const res = await env.window.fetch(VPS_API + "/health");
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.ok, true);
-  assert.equal(body.status, "ok");
-  assert.equal(body.service, "offline-fallback");
+  env.localStorage.setItem("yaeger_offline_store:/api/notes", JSON.stringify([{ id: "n1", content: "cached" }]));
+  env.localStorage.setItem("yaeger_kv:/api/kv/x", JSON.stringify({ a: 1 }));
+
+  const notes = await (await env.window.fetch("/api/notes")).json();
+  assert.deepEqual(notes, [{ id: "n1", content: "cached" }]);
+
+  const kv = await (await env.window.fetch("/api/kv/x")).json();
+  assert.deepEqual(kv, { value: { a: 1 }, items: { a: 1 } });
+
+  const health = await (await env.window.fetch(VPS_API + "/health")).json();
+  assert.deepEqual(health, { ok: true, status: "ok", service: "offline-fallback" });
+
+  // POST /api/notes both returns the new item and persists it to localStorage.
+  const created = await (
+    await env.window.fetch("/api/notes", { method: "POST", body: JSON.stringify({ content: "fresh" }) })
+  ).json();
+  assert.match(created.id, /^local-\d+$/);
+  assert.equal(created.content, "fresh");
+  const stored = JSON.parse(env.localStorage.getItem("yaeger_offline_store:/api/notes"));
+  assert.equal(stored[0].content, "fresh");
+  assert.equal(stored[1].content, "cached");
+});
+
+test("BUG: WebSocket/EventSource rewrites are installed before the first fetch", {
+  skip: "BUG: apps/drive/index.html:185-205 installs the WebSocket/EventSource wrappers inside window.fetch, so sockets opened before any fetch keep the legacy host",
+}, () => {
+  const env = loadBridge();
+  new env.window.WebSocket("wss://puckoff.tech/socket.io/?EIO=4");
+  assert.equal(env.calls.ws.at(-1).url, "wss://147-224-158-118.sslip.io/socket.io/?EIO=4");
+  new env.window.EventSource("https://looper.icu/stream/feed");
+  assert.equal(env.calls.es.at(-1).url, VPS_API + "/stream/feed");
+});
+
+test("BUG: rewriteUrl is defined once, not re-wrapped on every fetch", {
+  skip: "BUG: apps/drive/index.html:172-184 reassigns rewriteUrl inside the fetch wrapper, nesting one wrapper per fetch call",
+}, async () => {
+  // Count extraHostRe.test() calls: each nested rewrite wrapper runs one.
+  const env = loadBridge({
+    prelude: `
+      globalThis.__extraHostTests = 0;
+      {
+        const origTest = RegExp.prototype.test;
+        RegExp.prototype.test = function (...args) {
+          if (String(this).includes("puckoff")) globalThis.__extraHostTests++;
+          return origTest.apply(this, args);
+        };
+      }
+    `,
+  });
+  for (let i = 0; i < 5; i++) await env.window.fetch("https://example.com/" + i);
+
+  env.context.__extraHostTests = 0;
+  await env.window.fetch("https://example.com/probe");
+  // One fetch performs at most two rewrite passes; a single wrapper means at
+  // most two extraHostRe tests no matter how many fetches came before.
+  assert.ok(
+    env.context.__extraHostTests <= 2,
+    `rewriteUrl wrappers nested after 5 fetches: ${env.context.__extraHostTests} extraHostRe tests for one fetch`,
+  );
 });
 
 test("propagates failures for non-VPS requests", async () => {
