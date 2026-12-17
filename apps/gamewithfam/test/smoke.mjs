@@ -18,7 +18,7 @@
 // KNOWN_ISSUES are reported as XFAIL (not red): they are tracked in
 // apps/gamewithfam/README.md and must be removed from the list when fixed.
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -40,11 +40,6 @@ const PAGES = [
 ];
 
 const KNOWN_ISSUES = [
-  {
-    id: 'dweebs-netclient-chunk',
-    detail: 'games/dweebs bundle dynamic-imports ../net/NetClientApp.js which is not in this export (404) → online play silently falls back to bot-mock. Fix: rebuild dweebs from server/dweebs and restage the whole export (chunk imports sibling-bundle exports, cannot be copied alone).',
-    check: () => !existsSync(join(APP_DIR, 'games/dweebs/net/NetClientApp.js')),
-  },
   {
     id: 'orphan-subgames-not-in-main-bundle',
     detail: 'arcane-matrix, autonomous-souls, void-warden are not referenced by the main lobby bundle (no rebuild source in repo). They are linked from games/index.html hub until the lobby bundle is rebuilt from recovered source.',
@@ -98,9 +93,24 @@ try {
       if (!existsSync(target)) missing.push(`${page} -> ${u}`);
     }
   }
-  // The one deliberate, tracked exception (see KNOWN_ISSUES):
-  const realMissing = missing.filter((m) => !m.includes('NetClientApp'));
-  ok(realMissing.length === 0, `all local references exist${realMissing.length ? ' — missing: ' + realMissing.join('; ') : ''}`);
+  ok(missing.length === 0, `all local references exist${missing.length ? ' — missing: ' + missing.join('; ') : ''}`);
+
+  // Bundle-split chunks: a minified bundle may dynamic-import a sibling chunk
+  // (`import(\`./NetClientApp-*.js\`)`). Those never appear in the HTML, so
+  // check every import target inside the staged JS assets resolves on disk.
+  const brokenImports = [];
+  for (const dir of ['assets', 'games/dweebs/assets', 'games/stickshot/assets']) {
+    const abs = join(APP_DIR, dir);
+    if (!existsSync(abs)) continue;
+    for (const f of readdirSync(abs)) {
+      if (!f.endsWith('.js')) continue;
+      const src = readFileSync(join(abs, f), 'utf8');
+      for (const m of src.matchAll(/import\(`\.\/([^`]+)`\)/g)) {
+        if (!existsSync(join(abs, m[1]))) brokenImports.push(`${dir}/${f} -> ${m[1]}`);
+      }
+    }
+  }
+  ok(brokenImports.length === 0, `all dynamic-import chunks exist${brokenImports.length ? ' — broken: ' + brokenImports.join('; ') : ''}`);
 
   // --- multiplayer wiring invariants ----------------------------------------
   const mpPages = ['games/bro-vs-bro.html', 'games/stairway-shootout.html', 'games/autonomous-souls.html'];

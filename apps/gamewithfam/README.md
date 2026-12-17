@@ -27,7 +27,7 @@ All MP socket traffic targets the **fam host**
 | Stairway Shootout | `games/stairway-shootout.html` | socket.io `/stairway-shootout` → fam host; client lib now CDN (was fam origin — broke MP whenever origin/TLS bad) | Fixed 2026-12-16 |
 | StickShot (in GWF) | `games/stickshot/` | socket.io default ns `stickshot:find_match` → fam host (bundle origin patched from `location.origin`/`localhost:3000`) | Fixed 2026-12-16 |
 | Autonomous Souls | `games/autonomous-souls.html` | socket.io default ns party rooms → fam host (was bare `io()` = Pages origin) | Fixed 2026-12-16 |
-| DWEEBS | `games/dweebs/` | real NetClient dynamic-imports `../net/NetClientApp.js` — **missing in this export (404)** → silently bot-mock | XFAIL: rebuild from `server/dweebs` + restage whole export (chunk imports sibling-bundle exports; cannot copy alone) |
+| DWEEBS | `games/dweebs/` | real NetClient chunk (`NetClientApp-*.js`) → `wss://147-224-158-118.sslip.io/` (dweebs-server); offline vs bots always works | OK — restaged 2026-12-16 from `server/dweebs` build |
 | Star-Rider | `games/star-rider/` | solo, vanilla JS + own test harness (`test/run.js`, currently 2–3 flaky failures of ~274) | OK solo |
 | Mind Games | `mindgames/` | solo vanilla JS | OK (`js/test.mjs` green) |
 | Arcane Matrix | `games/arcane-matrix.html` | solo single-file | OK solo; not linked from lobby bundle |
@@ -36,6 +36,12 @@ All MP socket traffic targets the **fam host**
 The main bundle's arcade catalog links only DWEEBS, Bro vs Bro, StickShot,
 Star-Rider, Mind Games, Stairway. Arcane Matrix / Autonomous Souls / Void
 Warden were unreachable from the UI; `games/index.html` now links everything.
+
+Known upstream dweebs issue (pre-dates this repo's staging, reproduces on the
+live `apps/dweebs-orig` too): the bundle's shell logs repeated
+`CT.getElapsedTime is not a function` errors. It does not block the hub menu,
+the online lobby ("Connected to the server"), or offline play; it belongs to
+the dweebs source lane (`server/dweebs`), not this staging.
 
 ## Source recovery status
 
@@ -49,7 +55,8 @@ Warden were unreachable from the UI; `games/index.html` now links everything.
   additive companions (`wonder-gwf.js` pattern) — keep them exact-string,
   uniquely matched, and covered by `test/smoke.mjs` invariants.
 - DWEEBS client source lives in `server/dweebs` (maintained export under
-  `apps/dweebs-orig/`); restaging it here is the fix for the XFAIL above.
+  `apps/dweebs-orig/`); it was restaged here on 2026-12-16 (`npm run build` →
+  `dist/` copied over `games/dweebs/` + canonical bridge re-injected).
 
 ## The :3003 exposure & fam host (cutover record)
 
