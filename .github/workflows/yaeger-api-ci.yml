@@ -10,7 +10,7 @@ on:
     paths: ["server/yaeger-api/**", ".github/workflows/yaeger-api-ci.yml"]
 concurrency:
   group: yaeger-api-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -33,4 +33,5 @@ jobs:
         run: |
           set -o pipefail
           npm test 2>&1 | tee /tmp/test-output.log | awk '/^not ok|^ +(error|code|message|failureType|stack)|^# (fail|tests)|^# pass/{print "::error::" substr($0, 1, 200)}'
-          tail -n 12 /tmp/test-output.log | while IFS= read -r line; do echo "::warning::$line"; done
+          # Reverse so the newest (most fatal) lines land in the annotation cap.
+          tail -n 30 /tmp/test-output.log | tac | while IFS= read -r line; do echo "::warning::$line"; done
