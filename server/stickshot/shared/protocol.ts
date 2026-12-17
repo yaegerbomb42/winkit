@@ -22,9 +22,25 @@ export const MAX_NAME_LENGTH = 16;
 /** Host snapshot cadence and guest input heartbeat. */
 export const SNAPSHOT_HZ = 20;
 export const INPUT_HEARTBEAT_MS = 100;
-/** Default production server (see DEPLOY-MP.md). */
-export const DEFAULT_MP_SERVER_URL = 'https://stickshot.swarmagents.codes';
+/**
+ * Default production relay (see DEPLOY-MP.md). Reuses the TLS certificate of
+ * an existing proxy host so no new certificate or DNS record is needed; the
+ * game itself is served only from https://yaegerbomb42.github.io.
+ */
+export const DEFAULT_MP_SERVER_URL = 'https://147-224-158-118.sslip.io';
 export const DEFAULT_DEV_MP_SERVER_URL = 'http://localhost:3790';
+/** Socket.IO path of the relay when it is the only thing on that origin. */
+export const DEFAULT_MP_PATH = '/socket.io/';
+/**
+ * Socket.IO path of the dedicated stickshot-mp relay behind the shared sslip
+ * host. Needs the /stickshot/socket.io/ location in the proxy (DEPLOY-MP.md);
+ * until it exists the client falls back to DEFAULT_MP_PATH, where yaeger-api
+ * serves a compatible StickShot room relay.
+ */
+export const DEDICATED_MP_PATH = '/stickshot/socket.io/';
+
+/** One realtime relay the browser can try: Socket.IO origin + path. */
+export type MpEndpoint = { url: string; path: string; label: string };
 
 /** Stick colours by slot (0 = host). Mirrors engine PLAYER_SLOT_COLORS. */
 export const SLOT_COLORS: readonly string[] = ['#f3f0e8', '#80ceff', '#ffb347', '#b48cff'];
@@ -176,23 +192,69 @@ export function roomFromSearch(search: string): string | null {
   }
 }
 
+/** Normalise a Socket.IO path: leading and trailing slash, never empty. */
+export function normalizeMpPath(raw: string | undefined | null): string {
+  const p = (raw ?? '').trim();
+  if (!p || p === '/') return DEFAULT_MP_PATH;
+  return ('/' + p.replace(/^\/+|\/+$/g, '') + '/').replace(/\/{2,}/g, '/');
+}
+
 /**
- * Pick the realtime server URL. Order: explicit ?mp= override (http/https
- * only), build-time VITE_MP_SERVER_URL, localhost dev default, production.
+ * Parse an http(s) relay URL into an endpoint. A bare origin means the
+ * default /socket.io/ path; any other path is the Socket.IO path itself
+ * (e.g. https://host/stickshot/socket.io/). Anything else returns null.
  */
-export function resolveServerUrl(opts: { search?: string; envUrl?: string; hostname?: string }): string {
-  const fromQuery = (() => {
-    try {
-      const v = new URLSearchParams(opts.search ?? '').get('mp');
-      if (v && /^https?:\/\//i.test(v)) return v.replace(/\/+$/, '');
-    } catch { /* ignore */ }
+export function parseEndpoint(raw: unknown, label: string): MpEndpoint | null {
+  if (typeof raw !== 'string' || !/^https?:\/\//i.test(raw.trim())) return null;
+  try {
+    const u = new URL(raw.trim());
+    return { url: u.origin, path: normalizeMpPath(u.pathname), label };
+  } catch {
     return null;
-  })();
-  if (fromQuery) return fromQuery;
-  if (opts.envUrl && /^https?:\/\//i.test(opts.envUrl)) return opts.envUrl.replace(/\/+$/, '');
+  }
+}
+
+/**
+ * Relays to try, in order. An explicit ?mp= override (http/https only) or the
+ * build-time VITE_MP_SERVER_URL wins outright; localhost pages use the local
+ * dev relay; production tries the dedicated stickshot-mp relay first and then
+ * yaeger-api's compatible relay on the same TLS host.
+ */
+export function resolveServerEndpoints(opts: { search?: string; envUrl?: string; hostname?: string }): MpEndpoint[] {
+  let fromQuery: MpEndpoint | null = null;
+  try {
+    fromQuery = parseEndpoint(new URLSearchParams(opts.search ?? '').get('mp'), 'override');
+  } catch { /* ignore */ }
+  if (fromQuery) return [fromQuery];
+  const fromEnv = parseEndpoint(opts.envUrl, 'build');
+  if (fromEnv) return [fromEnv];
   const h = opts.hostname ?? '';
-  if (h === 'localhost' || h === '127.0.0.1') return DEFAULT_DEV_MP_SERVER_URL;
-  return DEFAULT_MP_SERVER_URL;
+  if (h === 'localhost' || h === '127.0.0.1') return [{ url: DEFAULT_DEV_MP_SERVER_URL, path: DEFAULT_MP_PATH, label: 'dev' }];
+  return [
+    { url: DEFAULT_MP_SERVER_URL, path: DEDICATED_MP_PATH, label: 'stickshot-mp' },
+    { url: DEFAULT_MP_SERVER_URL, path: DEFAULT_MP_PATH, label: 'yaeger-api' },
+  ];
+}
+
+/** Origin of the first relay to try (kept for callers that only need a URL). */
+export function resolveServerUrl(opts: { search?: string; envUrl?: string; hostname?: string }): string {
+  return resolveServerEndpoints(opts)[0].url;
+}
+
+/** Engine.IO polling handshake URL used to check a relay before connecting. */
+export function handshakeUrl(ep: MpEndpoint): string {
+  return ep.url.replace(/\/+$/, '') + normalizeMpPath(ep.path) + '?EIO=4&transport=polling';
+}
+
+/** True when a handshake body is a real Engine.IO v4 open packet. */
+export function isEngineIoOpen(body: unknown): boolean {
+  if (typeof body !== 'string' || body.charAt(0) !== '0') return false;
+  try {
+    const open = JSON.parse(body.slice(1)) as { sid?: unknown };
+    return typeof open.sid === 'string' && open.sid.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 /** Simple token bucket for per-socket rate limits (server + tests). */

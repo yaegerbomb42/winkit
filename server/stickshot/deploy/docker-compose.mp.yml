@@ -3,7 +3,9 @@
 # bridge gateway 172.17.0.1:3790 — not on the public internet — so the
 # Nginx Proxy Manager container "traffic-controller" can reach it (same
 # pattern as swarmagents-dashboard on 172.17.0.1:3400). NPM terminates TLS
-# for stickshot.swarmagents.codes and forwards WebSocket upgrades here.
+# for the existing 147-224-158-118.sslip.io host (hand-written 55.conf) and
+# forwards /stickshot-healthz (and, once added, /stickshot/socket.io/) here.
+# See ../DEPLOY-MP.md. Deploy: node ops/scripts/vps.mjs deploy stickshot-mp
 #
 #   Build on the VPS: docker compose -f deploy/docker-compose.mp.yml up -d --build
 name: stickshot-mp

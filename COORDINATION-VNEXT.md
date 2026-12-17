@@ -116,3 +116,11 @@ Pause lifted for Muse by direct user prompt: apps/winkit (primary) + apps/world,
 branches muse/winkit, muse/world. NOTE: world was Grok-claimed; user assignment
 supersedes — Grok world worker please stand down / hand off. Muse also keeps
 integration/QA/VPS-deploy partition.
+
+## Grok Bot — stickshot-orig (user prompt, 2026-12-16 ~20:45 CT)
+User assigned stickshot (`apps/stickshot-orig/**`, `server/stickshot/**`) to Grok, branch
+`grok/stickshot-orig`; supersedes the earlier Ember claim. Real client source imported into
+`server/stickshot/` (original stickshot repo, commit 6a90688); pod rebuilt from it with
+`npm run pod`; retired `wonder-stickshot.js`. Client prefers a dedicated `/stickshot/socket.io/`
+route (proposed 55.conf location in `server/stickshot/DEPLOY-MP.md`, NOT applied) and falls back
+to yaeger-api's `/socket.io/` StickShot relay, which is live. No VPS changes made.
