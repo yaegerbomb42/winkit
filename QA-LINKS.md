@@ -2,6 +2,12 @@
 
 - **Date:** 2026-12-16 · **Branch:** `wonder/qa-links` (Muse QA worker, per
   `COORDINATION-VNEXT.md` Muse status) · **Base:** `374cf97` (coord: Muse wave 2)
+- **Amendment (second pass, same day):** an independent re-audit of bundle-internal
+  refs (quoted path strings / dynamic `import()` in served JS) found 2 additional
+  broken runtime file refs the HTML-level pass cannot see (§JS-internal below),
+  plus missing directory indexes. Original findings verified unchanged; the
+  51 inline scripts and 83-ref counts were re-run and match. The two trivial hub
+  fixes below were already committed (`9411b91`) when this pass ran.
 - **Scope read:** `AGENTS.md`, `COORDINATION-VNEXT.md`. **Hard constraint honored:**
   no file under `apps/*/` or `server/` was edited. App findings below are
   report-only, for the owning lanes in `COORDINATION-VNEXT.md`.
@@ -26,7 +32,11 @@
 - **Deployed entries are clean:** all 9 app `index.html` files exist, their local
   assets resolve (83 local refs OK post-fix), CSS `url()` refs: **0 broken** anywhere.
 - **Exactly 1 broken local ref in the whole tree** — and it is in a non-deployed
-  Vite source template, not the served Drive entry (see Drive below).
+  Vite source template, not the served Drive entry (see Drive below). (HTML/CSS/
+  manifest refs only; see next bullet for JS-internal refs.)
+- **JS-internal refs (second pass): 2 more broken runtime file targets** —
+  Rapier `.wasm` default missing in both Dweebs copies, and the
+  `NetClientApp` chunk missing in the gamewithfam Dweebs copy (see §JS-internal).
 - **JS syntax: 229/229 files OK, 51/51 inline scripts OK.** No syntax failures anywhere.
 - **Bridge: PASS** — `node ops/scripts/check-bridge.mjs` → 18 OK, 0 drift, 0 missing
   (canonical `apps/drive/index.html`, sha256[:12] `0cc225c9d6f4`, 15723 bytes);
@@ -73,6 +83,8 @@ reachability not tested in this lane).
 "None found" = no `WonderMP`/`wonder-mp`/`?room=` handling in that app's entry
 HTML or non-`_next` JS bundles (grep). Per `COORDINATION-VNEXT.md` those lanes
 were still pending at audit time — this is an absence, not a broken link.
+Table counts are HTML/CSS/manifest refs; JS-internal string refs are audited
+separately in §JS-internal below (2 confirmed broken targets there).
 
 ## Per-app findings
 
@@ -102,7 +114,7 @@ were still pending at audit time — this is an absence, not a broken link.
   `./src/main.ts` for Pages (browsers can't run TS). No user-facing entry links
   to it (grep: only `package.json`/`vite.config.ts` mention it).
 
-### dweebs-orig — clean, minor manifest note
+### dweebs-orig — HTML-level clean; Rapier wasm broken (JS-internal)
 - Entry + `NetClientApp` chunk + `sw.js` all resolve; bridge canonical-equal;
   JS 3/3, inline 1/1 OK. `?room=CODE` handled in the main bundle via
   `new URLSearchParams(location.search).get('room')`. Service worker is
@@ -113,13 +125,61 @@ were still pending at audit time — this is an absence, not a broken link.
   `/favicon.svg` (exists, so not flagged broken), not the app's own
   `apps/dweebs-orig/favicon.svg`. Owner fix: `"./favicon.svg"` (the copy under
   `apps/gamewithfam/games/dweebs/manifest.webmanifest:13` already does this).
+- **Broken (JS-internal, second pass): Rapier physics `.wasm` is not served.**
+  The bundle calls Rapier `init()` with no argument
+  (`await C_.init()`), so wasm-bindgen falls back to
+  ``new URL(`rapier_wasm3d_bg.wasm`, `<deleted>`)`` — the base is the literal
+  string `<deleted>`, so URL construction itself throws, and no
+  `rapier_wasm3d_bg.wasm` exists anywhere under `apps/`+`assets/` (`find …
+  -name '*.wasm'` → 0). `Physics.step()` guards on `!this.initialized`, so the
+  failure is confined to the Rapier/Warfare path rather than crashing the
+  shell — but that path cannot initialize as shipped. Same defect in the
+  gamewithfam Dweebs copy. Owner (dweebs lane): serve the `.wasm` and pass its
+  URL explicitly to `init({ module_or_path })`, or inline it; confirm in a
+  browser console (expected today: `TypeError: Invalid base URL` /
+  failed wasm fetch).
 
-### gamewithfam — clean links, legacy-domain leftovers
+### gamewithfam — HTML links clean; stale nested Dweebs, absolute anchors
 - All 10 HTML files (root, `mindgames/`, 8 game subpages) carry the canonical
   bridge; 15 local refs OK, 0 broken; JS 29/29, inline 16/16 OK.
 - Multiplayer deep link is its own companion, not WonderMP:
   `apps/gamewithfam/wonder-gwf.js` reads `?code=` (or `?room=`) and auto-joins;
   `apps/gamewithfam/index.html` loads `./wonder-gwf.js` after the bundle.
+  (Second pass: the bundle's own room-list JOIN link is
+  `` href:`/?code=${c.code}` `` and the admin button is plain
+  `<a href:"/admin">` — both absolute from the site root. They work only when
+  the app is served at its own origin root (fam sslip host); on the Pages
+  export they navigate to the site-root hub (`/?code=…` ignored there) or to
+  `/admin`, which exists nowhere in this tree (no root or app `admin`, no
+  root `404.html`), even though the in-app state router has an `/admin`
+  view (`pathname === "/admin"` check) that a full navigation never reaches
+  intact. Owner fix: relative `./?code=…` / in-app navigation.)
+- **Broken (JS-internal, second pass): the nested Dweebs copy is stale.**
+  `apps/gamewithfam/games/dweebs/assets/index-DtufL2O6.js` dynamically imports
+  `` `../net/NetClientApp.js` `` (in a try/catch that returns `null` on
+  failure → NetClient never constructs), but no `NetClientApp*` file exists
+  anywhere under `apps/gamewithfam/`. Contrast `apps/dweebs-orig`, whose
+  bundle imports the real chunk `` `./NetClientApp-FZIBlG-c.js` `` (exists,
+  precached by its `sw.js`). The stale copy also has no `?room=` handling
+  (`get('room')` absent; dweebs-orig has it) and its `sw.js` gates cache-first
+  on `url.pathname.startsWith('/assets/')`, which never matches under the
+  `/apps/gamewithfam/games/dweebs/assets/` subpath (dweebs-orig already uses
+  `includes('/assets/')` for exactly this Pages reason; the stale copy falls
+  through to stale-while-revalidate — degraded caching, not fatal). It shares
+  the Rapier `.wasm` defect above. Owner (gamewithfam/dweebs lanes): restage
+  `games/dweebs/` from the current dweebs-orig export.
+- Subgame links in the bundle (exact quoted `.html` paths) all resolve:
+  `games/bro-vs-bro.html`, `games/star-rider/index.html`,
+  `games/stickshot/index.html`, `games/dweebs/index.html`,
+  `games/stairway-shootout.html`, `mindgames/index.html`. Not linked from the
+  bundle (direct-URL only, all self-contained): `games/arcane-matrix.html`,
+  `games/autonomous-souls.html`, `games/void-warden.html`. (Beware substring
+  false positive: `games/index.html` matches inside `mindgames/index.html`;
+  there is no bare `games/index.html` link — and no such file, see missing
+  indexes.) Per-game sockets are own-origin by design: bro-vs-bro falls back
+  to `https://fam.147.224.158.118.sslip.io` (+ `/bro-vs-bro` namespace,
+  localhost:3003 only when `isLocal`), stairway-shootout loads
+  `https://fam.147…sslip.io/socket.io/socket.io.js` directly.
 - Legacy domain outside the bridge (would not be rewritten by it):
   `apps/gamewithfam/index.html:277` `<meta property="og:url" content="https://famgame.app">`
   and `apps/gamewithfam/robots.txt:5` `Sitemap: https://famgame.app/sitemap.xml`.
@@ -181,6 +241,53 @@ were still pending at audit time — this is an absence, not a broken link.
   `world-enhance.js:69-71` registers `./sw.js` (exists) on http(s) only, with
   a catch fallback. No WonderMP reference (pending lane, see TL;DR).
 
+## Missing `index.html` (second pass)
+
+Top-level: **none missing** — all 9 `apps/<slug>/index.html` exist (hub 9/9
+above). Subdirectories that contain HTML but have no `index.html` (a direct
+visit to the directory URL 404s on Pages; direct file URLs still work, and
+nothing links to the bare directories):
+
+| Directory | HTML inside | Linked anywhere? |
+|---|---|---|
+| `apps/gamewithfam/games/` | 5 single-file games (`.html`) + 3 sub-apps with own indexes | No — bundle links explicit files only |
+| `apps/winkit/scripts/ui/` | `journal/portal/report/tail.html` (daemon UI fragments) | No (dev UI, direct URL only) |
+
+All other HTML-bearing subdirs have an index: `apps/loop/watch/`,
+`apps/gamewithfam/mindgames/`, `apps/gamewithfam/games/{dweebs,star-rider,stickshot}/`,
+`apps/winkit/404/`, `apps/winkit/_not-found/`.
+
+## JS-internal refs (second pass)
+
+Method: served bundles/companions only (hub bundle, each app's entry bundle +
+`wonder-*.js`/`world-enhance.js`/`sw.js`, mindgames + star-rider modules,
+winkit `_next` chunks) were scanned for quoted multi-segment path strings and
+dynamic `import()` targets; each candidate was resolved against the JS file's
+dir, the owning app/page dir, and the repo root. 55 unique multi-segment
+candidates; after excluding the false positives below, **2 confirmed broken
+file targets**:
+
+1. `rapier_wasm3d_bg.wasm` — both Dweebs bundles (see dweebs-orig above).
+2. `../net/NetClientApp.js` — gamewithfam Dweebs copy only (see gamewithfam
+   above). The dweebs-orig dynamic import
+   `` `./NetClientApp-FZIBlG-c.js` `` resolves correctly.
+
+Investigated and excluded (not broken):
+
+- `"./rapier_wasm3d_bg.js"` — wasm-bindgen import-object *key*, never fetched.
+- `"/socket.io/socket.io.js"` in `assets/wonder-mp.js` — constructed as
+  `ORIGIN + "/socket.io/socket.io.js"` where `ORIGIN` is the VPS origin at
+  runtime (local origin only for localhost pages); not a repo file.
+- puckOFF bundle `"/px.png"`…`"/nz.png"` — drei `Environment` library default
+  cube-map filenames; no evidence the app triggers the default-files path.
+- winkit chunk `"pasted.png"` / `".skill.json"` — upload/download filename
+  fallbacks, not URLs.
+- world inline `href="'+vn(e)+'"` — React DOM property helper strings inside
+  the bundle, not asset URLs.
+- All `localhost` hits in served bundles are socket.io library defaults or
+  hostname-guarded dev branches (listen only when `hostname === 'localhost'`);
+  production paths resolve to the VPS sslip hosts.
+
 ## Bridge references (detail)
 
 - `node ops/scripts/check-bridge.mjs` → canonical `apps/drive/index.html`
@@ -202,8 +309,11 @@ were still pending at audit time — this is an absence, not a broken link.
 ```bash
 node ops/scripts/check-bridge.mjs            # bridge drift/missing (expect PASS, 18 ok)
 node --check assets/index-oN6gLQ6r.js assets/wonder-mp.js   # hub syntax
-grep -rn 'src="/src/main.ts"' apps/drive/index.src.html    # the 1 broken local ref
+grep -rn 'src="/src/main.ts"' apps/drive/index.src.html    # the 1 broken HTML local ref
 grep -rn 'WonderMP\|wonder-mp' apps/*/index.html           # MP lib integration (stickshot only)
+find apps assets -name '*.wasm'                            # JS-internal #1: expect 0 (Rapier wasm missing)
+grep -o 'import(`../net/NetClientApp.js`)' apps/gamewithfam/games/dweebs/assets/index-DtufL2O6.js   # JS-internal #2
+grep -o 'href:"/admin"' apps/gamewithfam/assets/index-CnmiZq1f.js   # absolute-root anchor (Pages only)
 ```
 
 ## Not covered
@@ -211,4 +321,8 @@ grep -rn 'WonderMP\|wonder-mp' apps/*/index.html           # MP lib integration 
 Live/external URL liveness, browser rendering, iframe sandbox behavior at
 runtime, VPS/`make doctor`, server-side MP pairing, and anything under
 `server/` (out of scope for this lane; untouched). Phrase "OK" everywhere above
-means *resolves in this repo tree*, nothing stronger.
+means *resolves in this repo tree*, nothing stronger. In particular the Rapier
+`.wasm` impact (confined to the physics path by its `initialized` guard) and
+the stale gamewithfam Dweebs copy's online behavior need a browser-console
+confirmation by the owning lanes — static evidence says both inits/imports
+fail as shipped, runtime fallbacks were not exercised here.
