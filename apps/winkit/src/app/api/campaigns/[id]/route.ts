@@ -2,7 +2,6 @@ import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { campaignSummary, normalizeBrief, normalizeQuota, rescoreCampaign } from "@/lib/campaigns";
 import { deleteCampaign, getCampaign, saveCampaign, withCampaignStore } from "../_store";
 import { campaignRow } from "../_shared";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -24,7 +23,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
   const { id } = await ctx.params;
-  const body = await readJson(req, 512 * 1024).catch((e) => { console.warn("[b3:PATCH]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 512 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const campaign = getCampaign(o.owner, id);
   if (!campaign) return jsonResponse(404, { error: "campaign not found" });

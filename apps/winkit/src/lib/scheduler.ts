@@ -14,16 +14,36 @@ import { daemonBase, getComputeRoute } from "./daemon";
 import type { Settings } from "./settings";
 
 export type ScheduleStatus = "done" | "error" | "stopped" | "cancelled";
-export type QueueStatus = "queued" | "running" | ScheduleStatus;
+export type QueueStatus = "queued" | "running" | "paused" | ScheduleStatus;
+
+export type RoutingTier = "pro" | "standard" | "grunt" | "compactor";
+
+export type ScheduleHistoryEntry = {
+  queueId: string | null;
+  runId: string | null;
+  status: ScheduleStatus;
+  trigger: string;
+  tokensUsed: number;
+  costUsd: number;
+  finishedAt: number | null;
+  trajectory: string | null;
+};
 
 export type RunSchedule = {
   id: string;
   workspaceId: string;
+  name: string;
   prompt: string;
   profileId: string | null;
   model: string;
+  tier: RoutingTier;
+  tokenCap: number;
+  spendCapUsd: number;
   everyMinutes: number | null;
   dailyAt: string | null;
+  cron: string | null;
+  runAt: number | null;
+  history: ScheduleHistoryEntry[];
   enabled: boolean;
   createdAt: number;
   updatedAt: number;
@@ -37,10 +57,25 @@ export type QueueItem = {
   id: string;
   workspaceId: string;
   scheduleId: string | null;
-  trigger: "schedule" | "manual";
+  watcherId: string | null;
+  trigger: "schedule" | "manual" | "watcher" | "brief" | "follow-through";
+  name: string;
+  reason: string;
+  tier: RoutingTier | null;
+  tokenCap: number;
+  spendCapUsd: number;
   prompt: string;
   profileId: string | null;
   model: string;
+  kind?: string;
+  priority?: number;
+  mode?: "runner" | "vm" | null;
+  isolation?: { kind: "worktree"; cwd: string; label: string } | null;
+  repeatSafe?: boolean;
+  reconciliationRequired?: boolean;
+  dedupeKey?: string | null;
+  cacheTokens?: number;
+  costKnown?: boolean;
   status: QueueStatus;
   runId: string | null;
   attempts: number;
@@ -59,10 +94,22 @@ export type SchedulerSnapshot = {
 
 export type ScheduleInput = {
   prompt: string;
+  kind?: "run" | "one-off" | "autonomous" | "swarm-lane";
+  priority?: number;
+  mode?: "runner" | "vm";
+  isolation?: { kind: "worktree"; cwd: string; label?: string };
+  repeatSafe?: boolean;
+  dedupeKey?: string;
+  name?: string;
   profileId?: string | null;
   model?: string;
+  tier?: RoutingTier;
+  tokenCap?: number;
+  spendCapUsd?: number;
   everyMinutes?: number;
   dailyAt?: string;
+  cron?: string;
+  runAt?: number;
   enabled?: boolean;
   runtimePlan?: unknown;
 };
@@ -71,6 +118,12 @@ export type QueueInput = {
   prompt: string;
   profileId?: string | null;
   model?: string;
+  kind?: "run" | "one-off" | "autonomous" | "swarm-lane";
+  priority?: number;
+  mode?: "runner" | "vm";
+  isolation?: { kind: "worktree"; cwd: string; label?: string };
+  repeatSafe?: boolean;
+  dedupeKey?: string;
   runtimePlan?: unknown;
 };
 
@@ -116,7 +169,9 @@ export const cancelQueuedRun = (s: Settings, id: string) =>
   call<QueueItem>(s, `/queue/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 /** Human timing label, e.g. "every 15m" or "daily 09:00". */
-export function describeSchedule(schedule: Pick<RunSchedule, "everyMinutes" | "dailyAt">): string {
+export function describeSchedule(schedule: Pick<RunSchedule, "everyMinutes" | "dailyAt" | "cron" | "runAt">): string {
+  if (schedule.cron) return `cron ${schedule.cron}`;
+  if (schedule.runAt) return `once ${new Date(schedule.runAt).toLocaleString()}`;
   if (schedule.dailyAt) return `daily ${schedule.dailyAt}`;
   const m = Number(schedule.everyMinutes) || 0;
   if (m >= 1440 && m % 1440 === 0) return `every ${m / 1440}d`;

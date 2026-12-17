@@ -1,7 +1,6 @@
-import { jsonResponse, readJson } from "@/lib/server/http";
+import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { getSkillPack, packRunOptionsFrom, runSkillPack } from "@/lib/skillPacks/registry";
 import { artifactFilename, exportArtifact, type PackExportFormat } from "@/lib/skillPacks/sdk";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * POST /api/skill-packs/:id/export
@@ -17,10 +16,12 @@ type RouteContext = { params: Promise<{ id: string }> };
 const BODY_LIMIT = 256 * 1024;
 
 export async function POST(req: Request, ctx: RouteContext) {
+  const o = await resolveOwner(req);
+  if ("response" in o) return o.response;
   const { id } = await ctx.params;
   const pack = getSkillPack(id);
   if (!pack) return jsonResponse(404, { error: `unknown skill pack "${id}"` });
-  const body = await readJson(req, BODY_LIMIT).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, BODY_LIMIT).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const format: PackExportFormat = body.format === "json" ? "json" : "markdown";
   const now = Date.now();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowDownRight, ArrowRight, ArrowUpRight, ChevronDown, Gauge, History, Play, X } from "lucide-react";
 import type { GauntletRun, RunDelta } from "@/lib/gauntlet";
 
@@ -58,11 +58,21 @@ export default function GauntletPanel({ className = "" }: { className?: string }
     }
   }, []);
 
+  // Lazy: the floating button is mounted on every page, so don't hit
+  // /api/gauntlet until the user actually opens the panel.
+  const loadedRef = useRef(false);
   useEffect(() => {
-    // fetch-then-setState is async (awaits the network), so no synchronous render cascade.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (!open || loadedRef.current) return;
+    loadedRef.current = true;
     void refresh();
-  }, [refresh]);
+  }, [open, refresh]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
 
   const selectedRun = useMemo(() => runs.find((r) => r.runId === selected) ?? null, [runs, selected]);
 
@@ -101,8 +111,8 @@ export default function GauntletPanel({ className = "" }: { className?: string }
     <>
       <button
         onClick={() => setOpen((o) => !o)}
-        className={`fixed right-5 bottom-5 z-40 max-lg:bottom-36 inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-sm font-medium text-white/85 shadow-2xl backdrop-blur-xl transition hover:border-white/20 hover:text-white ${open ? "opacity-40" : ""}`}
-        aria-label="Toggle Winkit Gauntlet scoreboard"
+        className={`fixed right-5 bottom-5 z-40 inline-flex items-center gap-2 rounded-2xl border border-white/10 bg-black/70 px-4 py-3 text-sm font-medium text-white/85 shadow-2xl backdrop-blur-xl transition hover:border-white/20 hover:text-white ${open ? "opacity-40" : ""}`}
+        aria-label="Toggle Winkit Gauntlet scoreboard" aria-expanded={open}
       >
         <Gauge className="h-4 w-4 text-emerald-300/80" />
         Gauntlet
