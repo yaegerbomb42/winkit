@@ -993,10 +993,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
+    // Only rooms with at least one live player are advertised, and the list is
+    // capped so a busy server can't turn one GET into an unbounded response.
     if (path === "/api/mp/rooms" && req.method === "GET") {
-      const game = (url.searchParams.get("game") || "").toLowerCase();
+      const game = (url.searchParams.get("game") || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
       const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
-        .filter((r) => !game || r.game === game)
+        .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
+        .slice(0, limit)
         .map((r) => ({
           code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
           players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),

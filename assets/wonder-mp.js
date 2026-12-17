@@ -25,6 +25,8 @@
  * - Offline / VPS unreachable: resolves with mode "local" so the game ALWAYS
  *   runs single-player (bots/hot-seat are the game's job). mp.online === false.
  * - Name + reconnect token persist per game (localStorage/sessionStorage).
+ * - Transport drops auto-rejoin the same room/player for 60s (server grace);
+ *   mp.reconnecting is true while the socket is trying to come back.
  */
 (function (global) {
   "use strict";
@@ -36,6 +38,16 @@
   var SOCKET_IO_URL = ORIGIN + "/socket.io/socket.io.js";
   var ACK_TIMEOUT_MS = 7000;
   var CONNECT_TIMEOUT_MS = 6000;
+  var PILL_ID = "wondermp-pill";
+
+  function cleanName(value, fallback) {
+    var clean = String(value == null ? "" : value)
+      .replace(/[\u0000-\u001f\u007f<>]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 20);
+    return clean || fallback || "Player";
+  }
 
   function storedName() {
     try { return localStorage.getItem("wondermp_name") || ""; } catch (e) { return ""; }
@@ -73,22 +85,43 @@
   function emitAck(socket, event, payload) {
     return ack(new Promise(function (resolve, reject) {
       socket.emit(event, payload, function (res) {
-        if (res && res.ok === false) reject(new Error(res.message || res.error || "join failed"));
-        else resolve(res);
+        if (res && res.ok === false) {
+          var err = new Error(res.message || res.error || "join failed");
+          err.code = res.error || "error";
+          reject(err);
+        } else resolve(res);
       });
     }));
   }
 
+  /* Initial join with graceful recovery:
+   * - stale reconnect token -> retry as a plain player in the same room
+   * - expired invite code -> retry a quick join so play never dead-ends
+   * - full/closed/busy -> surface the error (game falls back to local mode) */
+  function joinWithFallback(socket, payload) {
+    return emitAck(socket, "mp:join", payload).catch(function (err) {
+      var code = err && err.code;
+      if (code !== "not_found" && code !== "bad_code") throw err;
+      var retry = {};
+      for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) retry[k] = payload[k];
+      delete retry.token;
+      delete retry.playerId;
+      if (code === "not_found") delete retry.code;
+      return emitAck(socket, "mp:join", retry);
+    });
+  }
+
   function WonderMPClient(opts) {
     this.game = String(opts.game || "game").toLowerCase();
-    this.name = String(opts.name || storedName() || "Player").slice(0, 20);
-    this.maxPlayers = opts.maxPlayers || 4;
+    this.name = cleanName(opts.name || storedName(), "Player");
+    this.maxPlayers = Math.min(8, Math.max(2, Number(opts.maxPlayers) || 4));
     this.meta = opts.meta || null;
     this.onRoom = opts.onRoom || function () {};
     this.onMsg = opts.onMsg || function () {};
     this.onState = opts.onState || function () {};
     this.onStatus = opts.onStatus || function () {};
     this.online = false;
+    this.reconnecting = false;
     this.mode = "local"; // "online" | "local"
     this.code = null;
     this.playerId = null;
@@ -96,6 +129,9 @@
     this.players = [];
     this.room = null;
     this._socket = null;
+    this._token = "";
+    this._joined = false;
+    this._connectPromise = null;
     saveName(this.name);
   }
 
@@ -111,7 +147,7 @@
     this.room = room;
     this.code = room.code;
     this.players = room.players || [];
-    this.isHost = this.playerId && room.hostId === this.playerId;
+    this.isHost = Boolean(this.playerId && room.hostId === this.playerId);
     try { this.onRoom(room); } catch (e) { console.error("[WonderMP] onRoom", e); }
   };
 
@@ -123,6 +159,7 @@
 
   WonderMPClient.prototype.setState = function (state) {
     if (!this.online || !this._socket) return false;
+    if (!this.isHost) return false; // server enforces host-authoritative state
     this._socket.emit("mp:state", { state: state });
     return true;
   };
@@ -142,13 +179,22 @@
   };
 
   WonderMPClient.prototype.leave = function () {
-    try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
+    this._joined = false;
     this.online = false;
+    this.reconnecting = false;
+    try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
     this._socket = null;
+    this.room = null;
+    this.code = null;
+    this.playerId = null;
+    this._token = "";
+    this.isHost = false;
+    this.players = [];
   };
 
   WonderMPClient.prototype._localFallback = function (reason) {
     this.online = false;
+    this.reconnecting = false;
     this.mode = "local";
     this._applyRoom({
       code: null, game: this.game, maxPlayers: this.maxPlayers, status: "local",
@@ -158,7 +204,75 @@
     return this;
   };
 
+  WonderMPClient.prototype._rememberJoin = function (res) {
+    this.online = true;
+    this.reconnecting = false;
+    this._joined = true;
+    this.mode = "online";
+    this.code = res.code;
+    this.playerId = res.playerId;
+    this._token = res.token || "";
+    try {
+      sessionStorage.setItem(sessionKey(this.game, "token"), res.token || "");
+      sessionStorage.setItem(sessionKey(this.game, "playerId"), res.playerId || "");
+    } catch (e) {}
+    this._applyRoom(res.room || { code: res.code, hostId: null, players: [] });
+    if (res.state != null) { try { this.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
+    // Reflect the room code in the URL so refresh/share keeps the room.
+    try {
+      var u = new URL(location.href);
+      if (u.searchParams.get("room") !== this.code) {
+        u.searchParams.set("room", this.code);
+        history.replaceState(null, "", u.toString());
+      }
+    } catch (e) {}
+    return this;
+  };
+
+  WonderMPClient.prototype._joinPayload = function (code, includeSavedToken) {
+    var payload = { game: this.game, name: this.name, maxPlayers: this.maxPlayers, meta: this.meta };
+    if (code) payload.code = code;
+    var token = this._token;
+    var playerId = this.playerId;
+    if (includeSavedToken && code && (!token || !playerId)) {
+      try {
+        token = sessionStorage.getItem(sessionKey(this.game, "token")) || "";
+        playerId = sessionStorage.getItem(sessionKey(this.game, "playerId")) || "";
+      } catch (e) {}
+    }
+    if (token && playerId && code) {
+      payload.token = token;
+      payload.playerId = playerId;
+    }
+    return payload;
+  };
+
+  WonderMPClient.prototype._rejoin = function (socket) {
+    var self = this;
+    if (!this._joined || !this.code) return;
+    emitAck(socket, "mp:join", this._joinPayload(this.code, false))
+      .catch(function () {
+        // Room expired while the transport was down: fall back to a quick join.
+        return emitAck(socket, "mp:join", self._joinPayload(null, false));
+      })
+      .then(function (res) {
+        self._rememberJoin(res);
+        self.onStatus({ online: true, reconnected: true, code: self.code });
+      })
+      .catch(function (err) {
+        self.online = false;
+        self.reconnecting = false;
+        self.onStatus({ online: false, reason: String((err && err.message) || "reconnect failed") });
+      });
+  };
+
   WonderMPClient.prototype.connect = function () {
+    if (this._connectPromise) return this._connectPromise;
+    this._connectPromise = this._connect();
+    return this._connectPromise;
+  };
+
+  WonderMPClient.prototype._connect = function () {
     var self = this;
     var urlCode = new URLSearchParams(location.search).get("room");
     var code = (this._optsCode || urlCode || "").toUpperCase() || undefined;
@@ -166,65 +280,72 @@
     return loadSocketIo()
       .then(function (io) {
         return new Promise(function (resolve, reject) {
-          var timer = setTimeout(function () { reject(new Error("VPS connection timed out")); }, CONNECT_TIMEOUT_MS);
-          var socket = io(ORIGIN + "/mp", { transports: ["websocket", "polling"], reconnectionAttempts: 5, timeout: CONNECT_TIMEOUT_MS });
+          var settled = false;
+          var timer = setTimeout(function () {
+            if (!settled) { settled = true; reject(new Error("VPS connection timed out")); }
+          }, CONNECT_TIMEOUT_MS);
+          var socket = io(ORIGIN + "/mp", { transports: ["websocket", "polling"], reconnectionAttempts: 8, timeout: CONNECT_TIMEOUT_MS });
           self._socket = socket;
-          socket.on("connect", function () { clearTimeout(timer); resolve(socket); });
-          socket.on("connect_error", function (e) { clearTimeout(timer); reject(e); });
+          var firstConnect = true;
+          socket.on("connect", function () {
+            if (firstConnect) {
+              firstConnect = false;
+              settled = true;
+              clearTimeout(timer);
+              return resolve(socket);
+            }
+            self._rejoin(socket);
+          });
+          socket.on("disconnect", function (reason) {
+            if (!self._joined) return;
+            self.online = false;
+            self.reconnecting = true;
+            self.onStatus({ online: false, reconnecting: true, reason: String(reason || "transport closed") });
+          });
+          socket.on("connect_error", function (e) {
+            if (firstConnect && !settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(e);
+            } else if (!firstConnect) {
+              self.online = false;
+              self.reconnecting = true;
+            }
+          });
+          if (socket.io && typeof socket.io.on === "function") {
+            socket.io.on("reconnect_failed", function () {
+              if (!self._joined) return;
+              self.online = false;
+              self.reconnecting = false;
+              self.onStatus({ online: false, reason: "reconnect_failed" });
+            });
+          }
         });
       })
       .then(function (socket) {
         socket.on("mp:room", function (room) { self._applyRoom(room); });
         socket.on("mp:state", function (m) { try { self.onState(m.state, m.from); } catch (e) { console.error("[WonderMP] onState", e); } });
         socket.on("mp:msg", function (m) { try { self.onMsg(m); } catch (e) { console.error("[WonderMP] onMsg", e); } });
-        socket.on("mp:host-left", function (m) { self.onStatus({ hostLeft: true, newHostId: m.newHostId }); });
-        socket.on("mp:closed", function () { self.onStatus({ closed: true }); });
+        socket.on("mp:host-left", function (m) { try { self.onStatus({ hostLeft: true, newHostId: m && m.newHostId }); } catch (e) {} });
+        socket.on("mp:error", function (m) { try { self.onStatus({ error: (m && m.code) || "error" }); } catch (e) {} });
+        socket.on("mp:closed", function (m) {
+          self.online = false;
+          self.reconnecting = false;
+          self._joined = false;
+          self.isHost = false;
+          self.room = null;
+          try { self.onStatus({ closed: true, online: false, code: m && m.code }); } catch (e) {}
+        });
 
-        var saved = {};
-        try {
-          saved = {
-            token: sessionStorage.getItem(sessionKey(self.game, "token")) || undefined,
-            playerId: sessionStorage.getItem(sessionKey(self.game, "playerId")) || undefined,
-          };
-        } catch (e) {}
-
-        var payload = { game: self.game, name: self.name, maxPlayers: self.maxPlayers, meta: self.meta };
+        var payload = self._joinPayload(code, Boolean(code));
         var joinPromise;
-        if (code) payload.code = code;
-        if (saved.token && saved.playerId && code) {
-          payload.token = saved.token;
-          payload.playerId = saved.playerId;
-          joinPromise = emitAck(socket, "mp:join", payload).catch(function () {
-            // Stale token (room expired): fall back to a plain join/quick-join.
-            delete payload.token; delete payload.playerId;
-            return emitAck(socket, "mp:join", payload);
-          });
-        } else if (self._wantCreate) {
-          joinPromise = emitAck(socket, "mp:create", payload);
-        } else {
-          joinPromise = emitAck(socket, "mp:join", payload);
-        }
+        if (code) joinPromise = joinWithFallback(socket, payload);
+        else if (self._wantCreate) joinPromise = emitAck(socket, "mp:create", payload);
+        else joinPromise = emitAck(socket, "mp:join", payload);
 
         return joinPromise.then(function (res) {
-          self.online = true;
-          self.mode = "online";
-          self.code = res.code;
-          self.playerId = res.playerId;
-          try {
-            sessionStorage.setItem(sessionKey(self.game, "token"), res.token || "");
-            sessionStorage.setItem(sessionKey(self.game, "playerId"), res.playerId || "");
-          } catch (e) {}
-          self._applyRoom(res.room);
-          if (res.state != null) { try { self.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
+          self._rememberJoin(res);
           self.onStatus({ online: true, code: self.code, playerId: self.playerId });
-          // Reflect the room code in the URL so refresh/share keeps the room.
-          try {
-            var u = new URL(location.href);
-            if (u.searchParams.get("room") !== self.code) {
-              u.searchParams.set("room", self.code);
-              history.replaceState(null, "", u.toString());
-            }
-          } catch (e) {}
           return self;
         });
       })
@@ -235,11 +356,14 @@
   };
 
   /* Tiny always-on status pill: ● Online · Room ABCD · Copy invite · 👥 n
-   * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}). */
+   * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}).
+   * Re-mounting replaces the previous pill instead of stacking copies. */
   function mountPill(client, opts) {
     opts = opts || {};
+    var existing = document.getElementById(PILL_ID);
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
     var pill = document.createElement("div");
-    pill.id = "wondermp-pill";
+    pill.id = PILL_ID;
     pill.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:99999;display:flex;gap:8px;align-items:center;" +
       "background:rgba(10,12,16,.88);color:#e8ecf3;border:1px solid rgba(255,255,255,.14);border-radius:999px;" +
       "padding:8px 12px;font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;backdrop-filter:blur(8px)";
@@ -253,6 +377,9 @@
       if (client.online) {
         dot.textContent = "🟢";
         label.textContent = (opts.label || client.game) + " · Room " + client.code + " · 👥 " + n + (client.isHost ? " · host" : "");
+      } else if (client.reconnecting) {
+        dot.textContent = "🟡";
+        label.textContent = (opts.label || client.game) + " · Reconnecting…";
       } else {
         dot.textContent = "⬜";
         label.textContent = (opts.label || client.game) + " · Solo (offline)";
