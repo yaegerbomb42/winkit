@@ -135,6 +135,11 @@
     this._stateTimer = null;
     this._statePending = null;
     this._stateLastSent = 0;
+    this.token = null;         // rejoin credential (also mirrored to sessionStorage)
+    this._left = false;        // set by leave(): never auto-rejoin after an intentional exit
+    this._joined = false;      // initial join succeeded: reconnects must reclaim the slot
+    this._reconnecting = false;
+    this._rejoining = false;
     saveName(this.name);
   }
 
@@ -211,10 +216,12 @@
   };
 
   WonderMPClient.prototype.leave = function () {
+    this._left = true; // intentional exit: suppress any pending auto-rejoin
     if (this._stateTimer) { clearTimeout(this._stateTimer); this._stateTimer = null; }
     this._statePending = null;
     try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
     this.online = false;
+    this._reconnecting = false;
     this._socket = null;
   };
 
@@ -231,6 +238,8 @@
 
   WonderMPClient.prototype.connect = function () {
     var self = this;
+    this._left = false; // a fresh connect() clears any previous intentional leave
+    this._reconnecting = false;
     var urlCode = new URLSearchParams(location.search).get("room");
     var rawCode = (this._optsCode || urlCode || "").toUpperCase();
     // Only a well-formed 4-char code is sent; anything else is ignored so a
@@ -241,13 +250,54 @@
       .then(function (io) {
         return new Promise(function (resolve, reject) {
           var timer = setTimeout(function () { reject(new Error("VPS connection timed out")); }, CONNECT_TIMEOUT_MS);
-          var socket = io(ORIGIN + "/mp", { transports: ["websocket", "polling"], reconnectionAttempts: 5, timeout: CONNECT_TIMEOUT_MS });
+          // Fast reconnect schedule: the server holds our slot for 20s, so the
+          // whole retry budget must fit inside that window with room to rejoin.
+          var socket = io(ORIGIN + "/mp", {
+            transports: ["websocket", "polling"],
+            reconnectionAttempts: 5,
+            reconnectionDelay: 400,
+            reconnectionDelayMax: 2000,
+            randomizationFactor: 0.4,
+            timeout: CONNECT_TIMEOUT_MS,
+          });
           self._socket = socket;
           socket.on("connect", function () { clearTimeout(timer); resolve(socket); });
           socket.on("connect_error", function (e) { clearTimeout(timer); reject(e); });
         });
       })
       .then(function (socket) {
+        // ── disconnect / auto-rejoin ─────────────────────────────────────────
+        // The server holds our slot for the reconnect hold (20s) after a drop.
+        // socket.io restores the transport by itself, but the namespace
+        // membership is gone — without a token rejoin every later emit would
+        // silently no-op (the slot would show us offline until the sweep).
+        socket.on("disconnect", function (reason) {
+          if (self._left || !self._joined) return;
+          if (reason === "io server disconnect") {
+            // Server-initiated kick: socket.io will NOT retry those, and we
+            // must not fight the server by reconnecting on our own.
+            self._reconnecting = false;
+            self.online = false;
+            self.onStatus({ online: false, reconnecting: false, reason: "server_disconnect" });
+            return;
+          }
+          self.online = false;
+          self._reconnecting = true;
+          self.onStatus({ online: false, reconnecting: true, reason: String(reason || "transport close") });
+        });
+        socket.on("connect", function () {
+          // Fires on the FIRST connect too (that one resolves the promise above
+          // and has _joined === false) and on every automatic reconnect after.
+          if (!self._joined || self._left) return;
+          self._rejoin();
+        });
+        socket.io.on("reconnect_failed", function () {
+          if (self._left || !self._joined) return;
+          self._reconnecting = false;
+          self.online = false;
+          self.onStatus({ online: false, reconnecting: false, reason: "reconnect_failed" });
+        });
+
         socket.on("mp:room", function (room) { self._applyRoom(room); });
         socket.on("mp:state", function (m) { try { self.onState(m.state, m.from); } catch (e) { console.error("[WonderMP] onState", e); } });
         socket.on("mp:msg", function (m) { try { self.onMsg(m); } catch (e) { console.error("[WonderMP] onMsg", e); } });
@@ -292,6 +342,8 @@
           self.mode = "online";
           self.code = res.code;
           self.playerId = res.playerId;
+          self.token = res.token || null;
+          self._joined = true;
           try {
             sessionStorage.setItem(sessionKey(self.game, "token"), res.token || "");
             sessionStorage.setItem(sessionKey(self.game, "playerId"), res.playerId || "");
@@ -316,6 +368,52 @@
       });
   };
 
+  /**
+   * Reclaim our held slot after an automatic reconnect. The server keeps the
+   * slot for the reconnect hold (20s) keyed by token+playerId; if that window
+   * is gone we try a plain code join (fresh slot in the same room), and if the
+   * room itself is gone we report rejoin_failed and stay offline — the game
+   * decides what happens next (never a silent ghost).
+   */
+  WonderMPClient.prototype._rejoin = function () {
+    var self = this;
+    if (this._rejoining || this._left || !this._joined) return;
+    if (!this.code || !this.token || !this.playerId || !this._socket) return;
+    this._rejoining = true;
+    emitAck(this._socket, "mp:join", {
+      game: this.game, name: this.name, code: this.code,
+      token: this.token, playerId: this.playerId,
+    })
+      .catch(function () {
+        // Hold expired or slot reused: a plain code join puts us back in the
+        // room with a fresh slot as long as the room still exists.
+        return emitAck(self._socket, "mp:join", { game: self.game, name: self.name, code: self.code });
+      })
+      .then(function (res) {
+        self._rejoining = false;
+        if (!res || res.ok === false) throw new Error((res && (res.message || res.error)) || "rejoin failed");
+        self.online = true;
+        self._reconnecting = false;
+        self.code = res.code || self.code;
+        self.playerId = res.playerId || self.playerId;
+        self.token = res.token || self.token;
+        try {
+          sessionStorage.setItem(sessionKey(self.game, "token"), self.token || "");
+          sessionStorage.setItem(sessionKey(self.game, "playerId"), self.playerId || "");
+        } catch (e) {}
+        self._applyRoom(res.room);
+        if (res.state != null) { try { self.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
+        self.onStatus({ online: true, rejoined: true, code: self.code, playerId: self.playerId });
+      })
+      .catch(function (err) {
+        self._rejoining = false;
+        self.online = false;
+        self._reconnecting = false;
+        console.warn("[WonderMP] rejoin failed:", err && err.message);
+        self.onStatus({ online: false, rejoined: false, reason: "rejoin_failed", error: String((err && err.message) || err) });
+      });
+  };
+
   /* Tiny always-on status pill: ● Online · Room ABCD · Copy invite · 👥 n
    * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}). */
   function mountPill(client, opts) {
@@ -337,6 +435,10 @@
       if (client.online) {
         dot.textContent = "🟢";
         label.textContent = (opts.label || client.game) + " · Room " + client.code + " · 👥 " + n + (client.isHost ? " · host" : "");
+      } else if (client._reconnecting) {
+        // Mid-recovery: the room is still ours, we just lost the transport.
+        dot.textContent = "🟡";
+        label.textContent = (opts.label || client.game) + " · Reconnecting…";
       } else {
         dot.textContent = "⬜";
         label.textContent = (opts.label || client.game) + " · Solo (offline)";

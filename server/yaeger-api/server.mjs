@@ -994,15 +994,26 @@ const server = http.createServer(async (req, res) => {
 
     // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
     if (path === "/api/mp/rooms" && req.method === "GET") {
-      const game = (url.searchParams.get("game") || "").toLowerCase();
+      // Public listing for the hub: only rooms somebody is actually sitting in
+      // (reconnect holds keep ghost rooms alive server-side — never list those),
+      // newest first, hard-capped. Players are names + host/ready flags only:
+      // tokens, ids and socket handles never leave this endpoint.
+      const rawGame = (url.searchParams.get("game") || "").toLowerCase();
+      const game = /^[a-z0-9_-]{1,32}$/.test(rawGame) ? rawGame : "";
       const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
-        .filter((r) => !game || r.game === game)
+        .filter((r) => r.players.some((p) => p.connected) && (!game || r.game === game))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+        .slice(0, 100)
         .map((r) => ({
           code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
           players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
           createdAt: r.createdAt,
         }));
-      return json(res, 200, { rooms, count: rooms.length });
+      if (!res.writableEnded) {
+        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ rooms, count: rooms.length }));
+      }
+      return;
     }
 
     // Games: Scores & AI Mission Director

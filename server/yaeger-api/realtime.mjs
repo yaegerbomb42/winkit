@@ -34,7 +34,13 @@ function genCode(len = 4) {
 // sanitized, size-capped, and rate-limited. Mirrors dweebs Balance.js NET
 // (reconnectHoldMs 20s, rateInput 90/s, rateOther 40/s) for /mp.
 const MP_MAX_ROOMS = 500;
-const MP_RECONNECT_HOLD_MS = 20000;
+// Reconnect hold: how long a dropped player's slot is kept for token rejoin.
+// Defaults to 20s (mirrors dweebs reconnectHoldMs). Tunable via env so tests
+// can exercise expiry in seconds instead of waiting 20+; clamped to [100ms, 10min].
+const MP_RECONNECT_HOLD_MS = (() => {
+  const v = Number(process.env.MP_RECONNECT_HOLD_MS);
+  return Number.isFinite(v) && v > 0 ? Math.min(v, 600000) : 20000;
+})();
 const MP_STATE_MAX_BYTES = 32768;
 const MP_MSG_MAX_BYTES = 16384;
 const MP_META_MAX_BYTES = 4096;
@@ -998,7 +1004,9 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
     const me = room.players.find((p) => p.socketId === socket.id);
     const wasHost = me && room.hostId === me.id;
     if (me && !silent) {
-      // Keep the slot briefly for reconnect (token rejoin); mark disconnected and broadcast.
+      // Drop (blip/crash): keep the slot for the reconnect hold so the client
+      // can reclaim it with its token. Do NOT move the crown yet — a 1-2s
+      // network blip must not steal host from someone who is coming back.
       me.connected = false;
       me.socketId = null;
       me.droppedAt = Date.now();
@@ -1006,15 +1014,20 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       // Explicit leave: slot is gone immediately (no reconnect hold).
       room.players = room.players.filter((p) => p !== me);
     }
-    if (room.players.length === 0 || room.players.every((p) => !p.connected)) {
+    // Close ONLY when no slots remain. A room whose players are all inside
+    // their reconnect hold stays open so they can reclaim (mpSweepExpired
+    // removes expired holds and closes whatever is left empty).
+    if (room.players.length === 0) {
       nsp.to(ch).emit("mp:closed", { code: room.code, game: room.game, reason: "empty" });
       mpRooms.delete(key);
       return;
     }
-    // Host migration on BOTH paths. The old check (`me.connected === false`)
-    // never fired for explicit leave (silent:true removes the slot while still
-    // connected), so a host who clicked Leave left the room with a dead hostId.
-    if (wasHost) mpMigrateHost(nsp, room, ch);
+    // The crown moves only when the host's SLOT is gone (explicit leave).
+    // A dropped host keeps hostId for the hold window; the sweep migrates if
+    // their slot expires (mpMigrateHost no-ops when nobody is connected).
+    if (wasHost && !room.players.some((p) => p.id === room.hostId)) {
+      mpMigrateHost(nsp, room, ch);
+    }
     mpEmitRoom(nsp, room);
   }
 
@@ -1031,11 +1044,14 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
       );
       if (room.players.length === before) continue;
       const ch = `mp:${room.game}:${room.code}`;
-      if (room.players.length === 0 || room.players.every((p) => !p.connected)) {
+      if (room.players.length === 0) {
         nsp.to(ch).emit("mp:closed", { code: room.code, game: room.game, reason: "empty" });
         mpRooms.delete(key);
       } else {
-        if (!room.players.some((p) => p.id === room.hostId && p.connected)) mpMigrateHost(nsp, room, ch);
+        // The host's SLOT expired (or was already gone): crown the lowest-slot
+        // connected survivor. A held host (slot still present, within the
+        // reconnect window) keeps the crown until their hold runs out.
+        if (!room.players.some((p) => p.id === room.hostId)) mpMigrateHost(nsp, room, ch);
         mpEmitRoom(nsp, room);
       }
     }
@@ -1206,7 +1222,13 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   // Public lobby listing for hub/lobby pages (also served as REST in server.mjs).
   globalThis.__wonderMpRooms = mpRooms;
   // Reconnect-hold sweep (unref'd so tests can exit without closing the server).
-  const mpSweepTimer = setInterval(() => mpSweepExpired(io.of("/mp")), 10000);
+  // Sweep tick: also env-tunable (MP_SWEEP_MS) so tests can run expiry fast;
+  // default 10s, clamped to [100ms, 10min].
+  const MP_SWEEP_MS = (() => {
+    const v = Number(process.env.MP_SWEEP_MS);
+    return Number.isFinite(v) && v > 0 ? Math.min(v, 600000) : 10000;
+  })();
+  const mpSweepTimer = setInterval(() => mpSweepExpired(io.of("/mp")), MP_SWEEP_MS);
   if (typeof mpSweepTimer.unref === "function") mpSweepTimer.unref();
 
   wireSocketHandlers(io.of("/"));

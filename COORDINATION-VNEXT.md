@@ -11,7 +11,7 @@ functionality online.
 
 | Partition | Paths you may edit | Owner |
 |---|---|---|
-| Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace + stickshot legacy relay host-migration/hardening), `assets/wonder-mp.js`, this file | Ember coordinator session + Arena worker (branch `arena/9b5dccfc-yaegerbomb42-github-io`, claimed 2026-12-17) — hardening + room lifecycle |
+| Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace + stickshot legacy relay host-migration/hardening), `server/yaeger-api/server.mjs` (`/api/mp/rooms` listing only), `server/yaeger-api/test/**` (new MP regression suite), `server/yaeger-api/package.json` (test script/devDep only), `assets/wonder-mp.js`, this file | Ember coordinator session + Arena worker (branch `arena/9b5dccfc-yaegerbomb42-github-io`, claimed 2026-12-17) — hardening + room lifecycle + disconnect/rejoin |
 | Winkit local VM | `server/winkit/deploy/**`, `server/winkit/scripts/**`, `Makefile` winkit-local target, `docs/WINKIT-LOCAL.md` | Ember coordinator session |
 | Hub + bridge | `index.html`, `assets/index-*`, `README.md` (hub claims only), `ops/scripts/check-bridge.mjs` (new) | Ember coordinator workers (claimed 2026-12-16 ~17:45 CT). NOTE: do NOT edit `apps/*/index.html` bridge lines in Grok-owned dirs (puckoff/drive/loop/world/curaitor) — report needed bridge changes here instead. |
 | yaeger-api rest | `server/yaeger-api/server.mjs` | coordinator only (avoid MP `/mp` clash) |
@@ -131,3 +131,13 @@ integration/QA/VPS-deploy partition.
   host migration (was close-on-host-leave), session membership checks, WonderMP setState
   throttling + size guards + script-load timeout + pill dedupe. No app dirs touched; offline
   fallbacks unchanged. Workers: do NOT deploy — coordinator deploys via ops/scripts/vps.mjs.
+- Increment 2 (2026-12-17): client auto-rejoin after socket.io reconnect (token reclaim within
+  the 20s hold — without it every post-blip emit no-ops), host crown held across short drops
+  (migrate only when the host slot is actually gone; sweep migrates on expiry), rooms close only
+  when their last slot empties (not while holds are live), `/api/mp/rooms` lists only rooms with
+  a connected player (newest-first, capped 100, `no-store`), in-repo regression suite
+  `server/yaeger-api/test/` (`npm test`, hold/sweep timings tunable via
+  `MP_RECONNECT_HOLD_MS`/`MP_SWEEP_MS` env for fast expiry tests; defaults unchanged).
+- Note: Dweebs brawl in-match cutover (main.js → NetClient + syncViewFromState) assessed this
+  session — out of this partition (dweebs row is Ember's) and needs browser/visual QA; remains
+  the documented follow-up, Warfare online is unaffected.
