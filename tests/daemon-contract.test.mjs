@@ -13,9 +13,9 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (538 names after app-adapter registry)", () => {
+test("export surface characterized (540 names after adapter policy)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 538);
+  assert.equal(names.length, 540);
   for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages"])
     assert.ok(k in daemon, k);
 });

@@ -40,8 +40,8 @@ import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
 import { buildContextReceipt, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
-import { createAdapterRegistry, parseAdapterManifest, resolveAdapter, validateAdapterManifest } from "../shared/app-adapters.mjs";
-export { createAdapterRegistry, parseAdapterManifest, resolveAdapter };
+import { createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
+export { createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
 import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -12348,7 +12348,15 @@ export function loadWorkspacePlugins(workDir) {
     }
   }
   const registry = createAdapterRegistry(entries);
-  return { plugins: registry.adapters, shadowed: registry.shadowed, errors };
+  // Surface policy as data (.winkit/adapter-policy.json): fail-closed — an
+  // invalid policy is reported and ignored, resolution keeps defaults.
+  let policy = null;
+  try {
+    const parsed = parseAdapterPolicy(fs.readFileSync(path.join(workDir, ".winkit", "adapter-policy.json"), "utf8"));
+    if (parsed.error) errors.push("adapter-policy.json: " + parsed.error);
+    else policy = parsed.policy;
+  } catch { /* no policy file: defaults */ }
+  return { plugins: registry.adapters, shadowed: registry.shadowed, errors, policy };
 }
 
 /* ── HITL lock + approvals (files on the /run/winkit bind mount) ── */

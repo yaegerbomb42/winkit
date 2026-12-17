@@ -43,6 +43,7 @@ export interface AdapterResolution {
   adapterId: string;
   version: string;
   surface: AdapterSurface;
+  surfaceSource: "pin" | "policy" | "measured" | "default";
   tier: number;
   name: string;
   score: number | null;
@@ -67,7 +68,29 @@ export declare function parseAdapterManifest(
   provenance?: Partial<AdapterProvenance>,
 ): { adapter: AppAdapter | null; error: string | null };
 export declare function createAdapterRegistry(entries?: AppAdapter[]): AdapterRegistry;
+export interface AdapterPolicy {
+  policyVersion: 1;
+  defaultSurfaceOrder?: AdapterSurface[];
+  apps?: Record<string, {
+    surfaceOrder?: AdapterSurface[];
+    pinSurface?: AdapterSurface;
+    disabledSurfaces?: AdapterSurface[];
+  }>;
+  measured?: { enabled?: boolean; minOutcomes?: number };
+}
+
+export declare const ADAPTER_POLICY_VERSION: 1;
+export declare function validateAdapterPolicy(policy: unknown): string | null;
+export declare function parseAdapterPolicy(text: string): { policy: AdapterPolicy | null; error: string | null };
+export declare function adapterSurfaceStats(
+  records: unknown[],
+  adapterId: string,
+): Partial<Record<AdapterSurface, { successes: number; failures: number; comparable: number; conservative: number; mature: boolean }>>;
+export declare function resolveAdapterSurface(
+  adapter: AppAdapter,
+  ctx?: { surface?: AdapterSurface; app?: string; policy?: AdapterPolicy | null; outcomes?: unknown[] },
+): { surface: AdapterSurface; source: "pin" | "policy" | "measured" | "default"; reason: string };
 export declare function resolveAdapter(
   registry: AdapterRegistry,
-  ctx?: { app?: string; domain?: string; task?: string; text?: string; capability?: string; pin?: string; surface?: AdapterSurface },
+  ctx?: { app?: string; domain?: string; task?: string; text?: string; capability?: string; pin?: string; surface?: AdapterSurface; policy?: AdapterPolicy | null; outcomes?: unknown[] },
 ): AdapterResolution | null;

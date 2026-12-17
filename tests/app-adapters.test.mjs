@@ -153,3 +153,102 @@ test("daemon loadWorkspacePlugins merges workspace + signed company, rejects uns
   assert.equal(routed.adapter.provenance.source, "company");
   assert.equal(daemon.routeTier({ task: "export the CSV" }).name, "code", "generic path unchanged");
 });
+
+import {
+  adapterSurfaceStats,
+  parseAdapterPolicy,
+  resolveAdapterSurface,
+  validateAdapterPolicy,
+} from "../shared/app-adapters.mjs";
+import { normalizeRouteOutcome } from "../shared/route-outcomes.mjs";
+
+const outcome = (surface, kind, i) => normalizeRouteOutcome({
+  attemptId: "att-" + surface + "-" + kind + "-" + i, model: "m",
+  adapterId: "acme-crm", adapterSurface: surface, outcome: kind, at: i,
+});
+const many = (surface, kind, n) => Array.from({ length: n }, (_, i) => outcome(surface, kind, i));
+
+test("policy validation is fail-closed", () => {
+  assert.equal(validateAdapterPolicy({ policyVersion: 1 }), null);
+  assert.equal(validateAdapterPolicy({ policyVersion: 1, apps: { "acme-crm": { surfaceOrder: ["dom", "gui"] } }, measured: { minOutcomes: 5 } }), null);
+  for (const [bad, re] of [
+    [{ policyVersion: 2 }, /policyVersion/],
+    [{ policyVersion: 1, bogus: true }, /unknown policy key/],
+    [{ policyVersion: 1, defaultSurfaceOrder: ["dom", "dom"] }, /duplicate/],
+    [{ policyVersion: 1, defaultSurfaceOrder: ["telepathy"] }, /unknown surface/],
+    [{ policyVersion: 1, apps: { x: { pinSurface: "dom", disabledSurfaces: ["dom"] } } }, /pins a disabled/],
+    [{ policyVersion: 1, apps: { x: { evil: 1 } } }, /unknown app policy key/],
+    [{ policyVersion: 1, measured: { minOutcomes: 0 } }, /minOutcomes/],
+    [{ policyVersion: 1, measured: { enabled: "yes" } }, /boolean/],
+    ["nope", /must be an object/],
+  ]) assert.match(validateAdapterPolicy(bad) || "", re);
+  assert.equal(parseAdapterPolicy("{nope").policy, null);
+  assert.equal(parseAdapterPolicy(JSON.stringify({ policyVersion: 1 })).error, null);
+});
+
+test("surface precedence: pin > policy > measured > default", () => {
+  const adapter = normalizeAdapter(base(), { source: "workspace" });
+  // default: plugin first
+  assert.deepEqual(resolveAdapterSurface(adapter, {}).surface, "plugin");
+  assert.equal(resolveAdapterSurface(adapter, {}).source, "default");
+  // measured: dom mature+reliable beats plugin mature+flaky
+  const outcomes = [...many("dom", "verified-success", 12), ...many("plugin", "verified-failure", 12)];
+  const measured = resolveAdapterSurface(adapter, { outcomes });
+  assert.equal(measured.surface, "dom");
+  assert.equal(measured.source, "measured");
+  // policy beats measured
+  const policy = { policyVersion: 1, apps: { "acme-crm": { surfaceOrder: ["gui", "dom"] } } };
+  const byPolicy = resolveAdapterSurface(adapter, { outcomes, policy });
+  assert.equal(byPolicy.surface, "gui");
+  assert.equal(byPolicy.source, "policy");
+  // explicit pin beats policy
+  const pinned = resolveAdapterSurface(adapter, { outcomes, policy, surface: "plugin" });
+  assert.equal(pinned.surface, "plugin");
+  assert.equal(pinned.source, "pin");
+  // policy pinSurface + disabled surfaces
+  const pinPolicy = { policyVersion: 1, apps: { "Acme CRM": { pinSurface: "dom", disabledSurfaces: ["plugin"] } } };
+  assert.equal(resolveAdapterSurface(adapter, { policy: pinPolicy, app: "acme crm" }).surface, "dom");
+  const disabled = { policyVersion: 1, apps: { "acme-crm": { disabledSurfaces: ["plugin", "dom"] } } };
+  assert.equal(resolveAdapterSurface(adapter, { policy: disabled }).surface, "gui");
+  // pin overrides disabled (human instruction > preference)
+  assert.equal(resolveAdapterSurface(adapter, { policy: disabled, surface: "plugin" }).surface, "plugin");
+});
+
+test("measured: immature buckets and non-competence outcomes never move resolution", () => {
+  const adapter = normalizeAdapter(base(), { source: "workspace" });
+  const few = [...many("dom", "verified-success", 3), ...many("plugin", "verified-failure", 3)];
+  assert.equal(resolveAdapterSurface(adapter, { outcomes: few }).source, "default", "below maturity");
+  const outages = [...many("dom", "verified-success", 12), ...many("plugin", "provider-outage", 20)];
+  const stats = adapterSurfaceStats(outages, "acme-crm");
+  assert.equal(stats.plugin.comparable, 0, "outages are not competence evidence");
+  assert.equal(resolveAdapterSurface(adapter, { outcomes: outages }).surface, "dom");
+  // measured disabled by policy
+  const off = { policyVersion: 1, measured: { enabled: false } };
+  const outcomes = [...many("dom", "verified-success", 12), ...many("plugin", "verified-failure", 12)];
+  assert.equal(resolveAdapterSurface(adapter, { outcomes, policy: off }).surface, "plugin");
+  // custom minOutcomes
+  const low = { policyVersion: 1, measured: { minOutcomes: 3 } };
+  assert.equal(resolveAdapterSurface(adapter, { outcomes: few, policy: low }).surface, "dom");
+});
+
+test("resolveAdapter carries policy/measured surface + source", () => {
+  const reg = createAdapterRegistry([normalizeAdapter(base(), { source: "workspace" })]);
+  const policy = { policyVersion: 1, defaultSurfaceOrder: ["gui", "dom", "plugin"] };
+  const r = resolveAdapter(reg, { app: "Acme CRM", policy });
+  assert.equal(r.surface, "gui");
+  assert.equal(r.surfaceSource, "policy");
+  assert.match(r.reason, /surface: policy/);
+});
+
+test("daemon loads adapter-policy.json fail-closed", () => {
+  const work = tmp("adapter-policy-");
+  fs.mkdirSync(path.join(work, ".winkit"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".winkit", "adapter-policy.json"),
+    JSON.stringify({ policyVersion: 1, apps: { "acme-crm": { surfaceOrder: ["dom"] } } }));
+  const loaded = daemon.loadWorkspacePlugins(work);
+  assert.equal(loaded.policy.apps["acme-crm"].surfaceOrder[0], "dom");
+  fs.writeFileSync(path.join(work, ".winkit", "adapter-policy.json"), JSON.stringify({ policyVersion: 9 }));
+  const bad = daemon.loadWorkspacePlugins(work);
+  assert.equal(bad.policy, null, "invalid policy ignored, defaults keep working");
+  assert.ok(bad.errors.some((e) => e.includes("adapter-policy.json")));
+});

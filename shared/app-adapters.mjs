@@ -23,6 +23,7 @@
  */
 
 import { sha256Hex } from "./context-receipt.mjs";
+import { posteriorFor, MIN_MATURE_OUTCOMES } from "./route-outcomes.mjs";
 
 export const ADAPTER_MANIFEST_VERSION = 1;
 
@@ -260,7 +261,8 @@ function matchScore(adapter, ctx) {
 
 /**
  * Resolve which adapter + surface serves a task.
- * ctx: { app?, domain?, task?, capability?, pin? (adapter id), surface? }
+ * ctx: { app?, domain?, task?, capability?, pin? (adapter id), surface?,
+ *        policy? (adapter policy doc), outcomes? (route-outcome records) }
  * Order: explicit pin first; then match score; ties break by source
  * precedence, then id (deterministic). Surface is the best declared surface
  * in Plugin > Code > DOM > Vision order, or ctx.surface when the adapter
@@ -282,16 +284,165 @@ export function resolveAdapter(registry, ctx = {}) {
     SOURCE_PRECEDENCE[b.adapter.provenance?.source] - SOURCE_PRECEDENCE[a.adapter.provenance?.source] ||
     a.adapter.id.localeCompare(b.adapter.id));
   const { adapter, score, reasons } = candidates[0];
-  const surface = ctx.surface && adapter.surfaces.includes(ctx.surface) ? ctx.surface : adapter.surfaces[0];
-  const { tier, name } = SURFACE_TIERS[surface];
+  const picked = resolveAdapterSurface(adapter, ctx);
+  const { tier, name } = SURFACE_TIERS[picked.surface];
   return {
     adapterId: adapter.id,
     version: adapter.version,
-    surface,
+    surface: picked.surface,
+    surfaceSource: picked.source,
     tier,
     name,
     score: score === Number.MAX_SAFE_INTEGER ? null : score,
-    reason: reasons.join(", ") || "adapter match",
+    reason: (reasons.join(", ") || "adapter match") + "; surface: " + picked.reason,
     provenance: { ...adapter.provenance },
   };
+}
+
+/* ── Surface policy as data (docs/notes/12 slice 3) ──────────────────────
+ * Per-app surface preference lives in a policy document, not code:
+ *   { policyVersion: 1,
+ *     defaultSurfaceOrder?: ["dom","plugin",...],
+ *     apps?: { "<adapterId or app name>": {
+ *       surfaceOrder?: [...], pinSurface?: "dom", disabledSurfaces?: [...] } },
+ *     measured?: { enabled?: true, minOutcomes?: 10 } }
+ * Resolution precedence is deterministic:
+ *   explicit pin (ctx.surface) > policy (pinSurface, then surfaceOrder,
+ *   then defaultSurfaceOrder) > measured success (route-outcomes posterior,
+ *   mature buckets only) > default Plugin>Code>DOM>Vision order.
+ * Policy validation is fail-closed: unknown keys/surfaces, duplicates or
+ * oversized documents reject the whole policy (caller keeps defaults).
+ */
+
+
+export const ADAPTER_POLICY_VERSION = 1;
+const MAX_POLICY_APPS = 128;
+const POLICY_KEYS = ["policyVersion", "defaultSurfaceOrder", "apps", "measured"];
+const APP_POLICY_KEYS = ["surfaceOrder", "pinSurface", "disabledSurfaces"];
+
+function surfaceList(v, label) {
+  if (!Array.isArray(v) || !v.length) return label + " must be a non-empty array";
+  for (const s of v) if (!ADAPTER_SURFACES.includes(s)) return "unknown surface " + s + " in " + label;
+  if (new Set(v).size !== v.length) return "duplicate surfaces in " + label;
+  return null;
+}
+
+/** Validate a policy document. Error string, or null when valid. */
+export function validateAdapterPolicy(p) {
+  if (!isObj(p)) return "policy must be an object";
+  for (const k of Object.keys(p)) if (!POLICY_KEYS.includes(k)) return "unknown policy key " + k;
+  if (p.policyVersion !== ADAPTER_POLICY_VERSION) return "unsupported policyVersion " + p.policyVersion;
+  if (p.defaultSurfaceOrder !== undefined) {
+    const e = surfaceList(p.defaultSurfaceOrder, "defaultSurfaceOrder");
+    if (e) return e;
+  }
+  if (p.apps !== undefined) {
+    if (!isObj(p.apps)) return "apps must be an object";
+    const ids = Object.keys(p.apps);
+    if (ids.length > MAX_POLICY_APPS) return "too many app policies";
+    for (const id of ids) {
+      if (!id || id.length > 120) return "invalid app policy key";
+      const a = p.apps[id];
+      if (!isObj(a)) return "app policy " + id + " must be an object";
+      for (const k of Object.keys(a)) if (!APP_POLICY_KEYS.includes(k)) return "unknown app policy key " + k;
+      if (a.surfaceOrder !== undefined) { const e = surfaceList(a.surfaceOrder, id + ".surfaceOrder"); if (e) return e; }
+      if (a.disabledSurfaces !== undefined) { const e = surfaceList(a.disabledSurfaces, id + ".disabledSurfaces"); if (e) return e; }
+      if (a.pinSurface !== undefined && !ADAPTER_SURFACES.includes(a.pinSurface)) return "unknown pinSurface " + a.pinSurface;
+      if (a.pinSurface && a.disabledSurfaces?.includes(a.pinSurface)) return id + " pins a disabled surface";
+    }
+  }
+  if (p.measured !== undefined) {
+    if (!isObj(p.measured)) return "measured must be an object";
+    for (const k of Object.keys(p.measured)) if (!["enabled", "minOutcomes"].includes(k)) return "unknown measured key " + k;
+    if (p.measured.enabled !== undefined && typeof p.measured.enabled !== "boolean") return "measured.enabled must be boolean";
+    if (p.measured.minOutcomes !== undefined &&
+        (!Number.isInteger(p.measured.minOutcomes) || p.measured.minOutcomes < 1 || p.measured.minOutcomes > 1000)) {
+      return "measured.minOutcomes must be an integer 1..1000";
+    }
+  }
+  return null;
+}
+
+/** Parse a policy document fail-closed: { policy: null, error } on any problem. */
+export function parseAdapterPolicy(text) {
+  let p;
+  try { p = JSON.parse(String(text ?? "")); } catch (e) { return { policy: null, error: "invalid JSON: " + e.message }; }
+  const problem = validateAdapterPolicy(p);
+  if (problem) return { policy: null, error: problem };
+  return { policy: p, error: null };
+}
+
+/**
+ * Measured per-surface stats for one adapter from route-outcome records
+ * (records carry adapterId/adapterSurface; outages/cancelled/unknown carry
+ * no competence evidence — posteriorFor already enforces that).
+ */
+export function adapterSurfaceStats(records, adapterId) {
+  const bySurface = {};
+  for (const surface of ADAPTER_SURFACES) {
+    const mine = (records || []).filter((r) => r && r.adapterId === adapterId && r.adapterSurface === surface);
+    if (mine.length) bySurface[surface] = posteriorFor(mine);
+  }
+  return bySurface;
+}
+
+function appPolicyFor(policy, adapter, ctx) {
+  if (!policy?.apps) return null;
+  if (policy.apps[adapter.id]) return policy.apps[adapter.id];
+  const app = String(ctx.app || "").toLowerCase();
+  if (app) {
+    for (const [key, value] of Object.entries(policy.apps)) {
+      if (key.toLowerCase() === app) return value;
+    }
+  }
+  return null;
+}
+
+/**
+ * Pick the surface for a resolved adapter.
+ * ctx: { surface? (explicit pin), app?, policy?, outcomes? (route records) }
+ * Returns { surface, source: "pin"|"policy"|"measured"|"default", reason }.
+ */
+export function resolveAdapterSurface(adapter, ctx = {}) {
+  const declared = adapter.surfaces;
+  const appPolicy = appPolicyFor(ctx.policy, adapter, ctx);
+  const disabled = new Set(appPolicy?.disabledSurfaces || []);
+  const usable = declared.filter((s) => !disabled.has(s));
+  // 1. Explicit pin wins over everything, even a policy-disabled surface:
+  //    a human/runtime pin is an instruction, policy is a preference.
+  if (ctx.surface && declared.includes(ctx.surface)) {
+    return { surface: ctx.surface, source: "pin", reason: "pinned surface" };
+  }
+  const pool = usable.length ? usable : declared;
+  // 2. Policy as data.
+  if (appPolicy?.pinSurface && pool.includes(appPolicy.pinSurface)) {
+    return { surface: appPolicy.pinSurface, source: "policy", reason: "policy pinSurface" };
+  }
+  for (const order of [appPolicy?.surfaceOrder, ctx.policy?.defaultSurfaceOrder]) {
+    if (!order) continue;
+    const hit = order.find((s) => pool.includes(s));
+    if (hit) return { surface: hit, source: "policy", reason: "policy surfaceOrder" };
+  }
+  // 3. Measured success: mature buckets only, conservative posterior,
+  //    ties break by default surface order (deterministic).
+  const measured = ctx.policy?.measured;
+  if (measured?.enabled !== false && Array.isArray(ctx.outcomes) && ctx.outcomes.length) {
+    const min = measured?.minOutcomes ?? MIN_MATURE_OUTCOMES;
+    const stats = adapterSurfaceStats(ctx.outcomes, adapter.id);
+    const ranked = pool
+      .filter((s) => stats[s] && stats[s].comparable >= min)
+      .sort((a, b) =>
+        stats[b].conservative - stats[a].conservative ||
+        ADAPTER_SURFACES.indexOf(a) - ADAPTER_SURFACES.indexOf(b));
+    if (ranked.length) {
+      const s = ranked[0];
+      return {
+        surface: s, source: "measured",
+        reason: "measured success " + stats[s].successes + "/" + stats[s].comparable +
+          " (conservative " + stats[s].conservative.toFixed(2) + ")",
+      };
+    }
+  }
+  // 4. Default Plugin > Code > DOM > Vision (declared is already in that order).
+  return { surface: pool[0], source: "default", reason: "default surface order" };
 }
