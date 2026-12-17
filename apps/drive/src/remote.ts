@@ -6,6 +6,9 @@ import { CarState, InterpSample, interpolateSamples } from './mp';
 
 const PALETTE = [0x2ea8ff, 0x37d67a, 0xffb02e, 0xd36bff, 0xff5a2e, 0x4db2ff, 0xff7ab0, 0x9fe870];
 
+/** Remote cars vanish after this long without a snapshot (~75 missed at 15 Hz). */
+export const REMOTE_STALE_MS = 5000;
+
 export function carColor(id: string): number {
   let h = 2166136261;
   for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
@@ -108,7 +111,12 @@ export class RemoteFleet {
   }
 
   update(now: number) {
-    for (const c of this.cars.values()) c.update(now);
+    for (const [id, c] of this.cars) {
+      // A player who disconnected keeps a room slot for reconnect, but their
+      // car would otherwise freeze on the track forever: drop stale senders.
+      if (now - c.lastSeen > REMOTE_STALE_MS) { this.remove(id); continue; }
+      c.update(now);
+    }
   }
 
   remove(id: string) {

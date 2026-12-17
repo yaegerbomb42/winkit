@@ -52,7 +52,15 @@ export class Course {
       tx: seg.tx, tz: seg.tz, nx: seg.nx, nz: seg.nz, halfW: seg.halfW,
     });
     this.start = toGate(nearest(startS), -1);
-    for (let i = 1; i <= gateCount; i++) this.gates.push(toGate(nearest(startS + i * this.spacing), i - 1));
+    let prevS = this.start.s;
+    for (let i = 1; i <= gateCount; i++) {
+      const g = toGate(nearest(startS + i * this.spacing), i - 1);
+      // The generated road window can end before the stage does; never emit
+      // two checkpoints on the same segment (crossing one would credit both).
+      if (g.s <= prevS) break;
+      this.gates.push(g);
+      prevS = g.s;
+    }
   }
 
   get checkpointCount(): number { return this.gates.length; }
@@ -144,6 +152,17 @@ export interface StorageLike {
 
 export interface GhostFrame { t: number; x: number; y: number; z: number; yaw: number; }
 
+const finiteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/** Drop corrupt frames, restore time order and cap the replay length. */
+function cleanGhost(frames: unknown): GhostFrame[] {
+  if (!Array.isArray(frames)) return [];
+  return (frames as GhostFrame[])
+    .filter((f) => !!f && typeof f === 'object' && finiteNum(f.t) && f.t >= 0 && finiteNum(f.x) && finiteNum(f.y) && finiteNum(f.z) && finiteNum(f.yaw))
+    .sort((a, b) => a.t - b.t)
+    .slice(0, GHOST_MAX);
+}
+
 export interface BestRecord {
   timeMs: number;
   splits: number[];
@@ -165,8 +184,8 @@ export class BestStore {
       if (!raw) return null;
       const rec = JSON.parse(raw) as BestRecord;
       if (!rec || !Number.isFinite(rec.timeMs) || rec.timeMs <= 0) return null;
-      if (!Array.isArray(rec.ghost)) rec.ghost = [];
-      if (!Array.isArray(rec.splits)) rec.splits = [];
+      rec.ghost = cleanGhost(rec.ghost);
+      rec.splits = Array.isArray(rec.splits) ? rec.splits.filter(finiteNum) : [];
       return rec;
     } catch { return null; }
   }
@@ -175,7 +194,7 @@ export class BestStore {
   submit(seed: string, gates: number, timeMs: number, splits: number[], ghost: GhostFrame[]): { best: BestRecord; isBest: boolean } {
     const prev = this.get(seed, gates);
     if (prev && prev.timeMs <= timeMs) return { best: prev, isBest: false };
-    const rec: BestRecord = { timeMs, splits: [...splits], ghost: ghost.slice(0, GHOST_MAX), date: Date.now(), seed, gates };
+    const rec: BestRecord = { timeMs, splits: splits.filter(finiteNum), ghost: cleanGhost(ghost), date: Date.now(), seed, gates };
     try { this.storage?.setItem(this.key(seed, gates), JSON.stringify(rec)); } catch { /* quota / private mode */ }
     return { best: rec, isBest: true };
   }

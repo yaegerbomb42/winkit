@@ -16,6 +16,14 @@ export type InputAction = 'camera' | 'recover' | 'pause' | 'mute' | 'time' | 'ne
 const STEER_KEYS = new Set(['KeyA', 'ArrowLeft', 'KeyD', 'ArrowRight']);
 const PREVENT = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
+/** Text fields keep their keystrokes: no driving input, no preventDefault. */
+function isEditable(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
+}
+
 export class InputManager {
   keys: Record<string, boolean> = {};
   touch = { left: false, right: false, gas: false, brake: false, hb: false };
@@ -28,6 +36,7 @@ export class InputManager {
   constructor() {
     if (typeof addEventListener === 'function') {
       addEventListener('keydown', (e: KeyboardEvent) => {
+        if (isEditable(e.target)) return;
         if (PREVENT.has(e.code)) e.preventDefault();
         this.keys[e.code] = true;
         if (e.repeat) return;
@@ -40,7 +49,12 @@ export class InputManager {
         else if (e.code === 'KeyG') this.onAction('ghost');
       });
       addEventListener('keyup', (e: KeyboardEvent) => { this.keys[e.code] = false; });
-      addEventListener('blur', () => { this.keys = {}; this.touch = { left: false, right: false, gas: false, brake: false, hb: false }; });
+      addEventListener('blur', () => {
+        this.keys = {};
+        this.touch = { left: false, right: false, gas: false, brake: false, hb: false };
+        this.dragging = false;
+        this.look = { dx: 0, dy: 0 };
+      });
     }
     this.bindTouch('tL', (v) => (this.touch.left = v));
     this.bindTouch('tR', (v) => (this.touch.right = v));

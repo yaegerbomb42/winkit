@@ -32,6 +32,11 @@ export class QualityManager {
 
   set(level: QualityLevel) {
     this.setting = level;
+    // A manual change starts a fresh observation window: hysteresis counters
+    // and a leftover cooldown from the previous setting must not carry over.
+    this.lowFor = 0;
+    this.highFor = 0;
+    this.cooldown = 0;
     if (level === 'auto') { this.apply(this.resolved, true); return; }
     this.apply(level, true);
   }

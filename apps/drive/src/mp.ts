@@ -247,8 +247,10 @@ export class MultiplayerSession {
 
   handleRoom(room: MPRoom) {
     if (!this.mp) { this.pendingRoom = room; return; }
+    const next = new Set(room.players.map((p) => p.id));
+    for (const id of this.known) if (!next.has(id)) this.handlers.onPlayerGone?.(id);
+    this.known = next;
     this.room = room;
-    this.known = new Set(room.players.map((p) => p.id));
     this.handlers.onRoom?.(room);
   }
 
@@ -256,11 +258,25 @@ export class MultiplayerSession {
     this.handlers.onStatus?.(status);
   }
 
+  /** Room-scoped events are only trustworthy from the host (or before a room exists). */
+  private fromHost(msg: MPMsg): boolean {
+    return !this.room || !msg.from || msg.from === this.room.hostId;
+  }
+
+  /** Sender must still be on the room roster (drops in-flight msgs from players who left). */
+  private inRoom(id: string | undefined): boolean {
+    if (!id) return false;
+    const players = this.room?.players;
+    if (!players?.length) return true;
+    return players.some((p) => p.id === id);
+  }
+
   handleMsg(msg: MPMsg) {
     if (!this.mp) { this.pendingMsgs.push(msg); return; }
     const d = (msg.data ?? {}) as Record<string, unknown>;
     switch (msg.event) {
       case 'race:start': {
+        if (!this.fromHost(msg)) return;
         const info = normalizeRaceStart(d);
         if (!info) return;
         if (info.nonce && info.nonce === this.lastNonce) return;
@@ -272,23 +288,34 @@ export class MultiplayerSession {
         break;
       }
       case 'car': {
-        if (!msg.from || msg.from === this.playerId) return;
+        if (!msg.from || msg.from === this.playerId || !this.inRoom(msg.from)) return;
         const state = normalizeCarState(d);
         if (state) this.handlers.onCar?.(msg.from, cleanName(msg.fromName), state);
         break;
       }
       case 'finish': {
-        if (!msg.from || typeof d.timeMs !== 'number' || !Number.isFinite(d.timeMs)) return;
-        this.finishes.set(msg.from, d.timeMs);
-        this.handlers.onFinish?.(msg.from, cleanName(msg.fromName), d.timeMs);
+        const from = msg.from;
+        if (!from || !this.inRoom(from)) return;
+        if (typeof d.timeMs !== 'number' || !Number.isFinite(d.timeMs) || d.timeMs < 0) return;
+        this.finishes.set(from, d.timeMs);
+        this.handlers.onFinish?.(from, cleanName(msg.fromName), d.timeMs);
         break;
       }
       case 'results': {
-        const results = Array.isArray(d.results) ? (d.results as RaceResult[]).filter((r) => r && typeof r.name === 'string') : [];
+        if (!this.fromHost(msg)) return;
+        const results: RaceResult[] = [];
+        for (const raw of Array.isArray(d.results) ? d.results : []) {
+          if (!raw || typeof raw !== 'object') continue;
+          const r = raw as Record<string, unknown>;
+          if (typeof r.id !== 'string' || !r.id || typeof r.name !== 'string') continue;
+          const t = typeof r.timeMs === 'number' && Number.isFinite(r.timeMs) && r.timeMs >= 0 ? r.timeMs : null;
+          results.push({ id: r.id, name: cleanName(r.name), timeMs: t, finished: t != null });
+        }
         if (results.length) this.handlers.onResults?.(results);
         break;
       }
       case 'lobby:seed': {
+        if (!this.fromHost(msg)) return;
         if (typeof d.seed === 'string' && d.seed.trim()) this.handlers.onSeed?.(d.seed.trim().slice(0, 32));
         break;
       }
@@ -305,10 +332,13 @@ export class MultiplayerSession {
 
   /** Host starts a race on every client with a shared seed + countdown. */
   startRace(seed: string, gates: number, spacing: number, startInMs = 3200): RaceStartInfo {
-    const info: RaceStartInfo = {
-      seed: seed.trim().slice(0, 32) || 'alpine-7', gates, spacing, startInMs,
+    // Build the payload through the same normalizer receivers use, so the
+    // host's own course can never differ from what the clients reconstruct.
+    const info = normalizeRaceStart({
+      seed: seed.trim().slice(0, 32) || 'alpine-7',
+      gates, spacing, startInMs,
       nonce: Math.random().toString(36).slice(2, 10),
-    };
+    }) ?? { seed: 'alpine-7', gates: 6, spacing: 420, startInMs, nonce: '' };
     this.send('race:start', info);
     this.lastNonce = info.nonce;
     this.raceStarted = true;
