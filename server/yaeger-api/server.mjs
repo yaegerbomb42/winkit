@@ -1,10 +1,12 @@
 import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
-import path from "node:path";
+import nodePath from "node:path";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 import { handleWonderId } from "./wonderid.mjs";
 import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
+import { createSessionAuth } from "./rest-auth.mjs";
+import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
 import { metrics, renderPrometheus } from "./metrics.mjs";
 import { logEvent } from "./log.mjs";
 
@@ -14,6 +16,40 @@ const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
 const DATA_FILE = process.env.YAEGER_STATE_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
+const sessionAuth = createSessionAuth();
+
+// Optional Redis-backed budgets shared by every API instance. Until the
+// connection is ready (or if Redis is down) requests use the local bucket.
+let sharedLimiter = null;
+let sharedLimiterSettled = false;
+const sharedLimiterReady = sharedRateLimiterFromEnv()
+  .then((limiter) => { sharedLimiter = limiter; return limiter; })
+  .catch(() => null)
+  .finally(() => { sharedLimiterSettled = true; });
+
+async function limitRest(key, policy) {
+  if (sharedLimiter) {
+    const shared = await sharedLimiter.allow(key, policy);
+    if (shared !== null) return shared;
+  }
+  return restGuard.allow(key, policy);
+}
+
+/** Gate a REST write. Returns the gate (with `sub`) or null after replying 401. */
+function writeAuth(req, res, scope) {
+  const gate = sessionAuth.gate(req);
+  if (sessionAuth.mode !== "off") res.setHeader("X-REST-Auth", gate.reason);
+  if (!gate.allowed) {
+    metrics.note("rest_auth_rejected_total", { scope, reason: gate.reason });
+    json(res, 401, {
+      error: "A session token is required for this write. POST /api/session first.",
+      code: "auth_required",
+      scope,
+    });
+    return null;
+  }
+  return gate;
+}
 
 const ALLOWED_ORIGINS = new Set([
   "https://yaegerbomb42.github.io",
@@ -148,7 +184,7 @@ function loadState() {
 let state = loadState();
 function saveState() {
   try {
-    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    fs.mkdirSync(nodePath.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
@@ -627,6 +663,8 @@ const ouraiClients = new Set();
 
 const server = http.createServer(async (req, res) => {
   metrics.note("http_requests_total", { method: req.method });
+  const requestId = String(req.headers["x-request-id"] || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64) || crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
   setCors(req, res);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
@@ -644,6 +682,21 @@ const server = http.createServer(async (req, res) => {
     if (path === "/ping" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");
+    }
+    if (path === "/healthz" && req.method === "GET") {
+      return json(res, 200, { ok: true, status: "live", uptime: Math.round(process.uptime()) });
+    }
+    if (path === "/readyz" && req.method === "GET") {
+      let stateCheck = "ok";
+      try { fs.accessSync(nodePath.dirname(DATA_FILE), fs.constants.W_OK); } catch { stateCheck = "read-only"; }
+      const redisCheck = !process.env.REDIS_URL
+        ? "off"
+        : sharedLimiter
+          ? (sharedLimiter.up() ? "up" : "down")
+          : (sharedLimiterSettled ? "down" : "connecting");
+      const checks = { state: stateCheck, redis: redisCheck };
+      const ready = redisCheck !== "down";
+      return json(res, ready ? 200 : 503, { ok: ready, status: ready ? "ready" : "degraded", checks });
     }
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
       let litellmOk = false;
@@ -1018,6 +1071,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { rooms, count: rooms.length });
     }
 
+    // Anonymous/user session for REST writes (HMAC token, no database lookup).
+    if (path === "/api/session" && req.method === "POST") {
+      if (!await limitRest(`session:${clientIp(req)}`, { capacity: 30, refillPerSec: 0.2 })) {
+        return json(res, 429, { error: "Too many session requests. Slow down." });
+      }
+      const body = await readBody(req);
+      return json(res, 201, sessionAuth.issue({ userId: body.userId, username: body.username }));
+    }
+
     // Games: Scores & AI Mission Director
     if (path === "/api/games/scores" && req.method === "GET") {
       const game = url.searchParams.get("game");
@@ -1025,7 +1087,9 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scores: list.slice(0, 30) });
     }
     if (path === "/api/games/scores" && req.method === "POST") {
-      if (!restGuard.allow(`scores:${clientIp(req)}`, restGuard.limits.scoreBucket)) {
+      const gate = writeAuth(req, res, "scores");
+      if (!gate) return;
+      if (!await limitRest(`scores:${gate.sub || clientIp(req)}`, restGuard.limits.scoreBucket)) {
         metrics.note("rest_rejected_total", { route: "scores", reason: "rate_limited" });
         return json(res, 429, { error: "Too many score submissions. Slow down." });
       }
@@ -1305,12 +1369,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/progress/nodes" && req.method === "GET") return json(res, 200, Object.values(state.adaptiveProgress));
     if (path.startsWith("/api/progress/nodes/") && req.method === "PUT") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
       const nodeId = decodeURIComponent(path.split("/").pop());
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(nodeId)) {
         metrics.note("rest_rejected_total", { route: "progress", reason: "invalid_id" });
         return json(res, 400, { error: "Invalid node id" });
       }
-      if (!restGuard.allow(`progress:${clientIp(req)}`, restGuard.limits.progressBucket)) {
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
         metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
         return json(res, 429, { error: "Too many updates. Slow down." });
       }
@@ -1333,7 +1399,9 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/progress/nodes/reset" && req.method === "POST") { state.adaptiveProgress = {}; saveState(); return json(res, 200, { ok: true }); }
     if (path === "/api/progress/sessions" && req.method === "GET") return json(res, 200, state.adaptiveSessions);
     if (path === "/api/progress/sessions" && req.method === "POST") {
-      if (!restGuard.allow(`progress:${clientIp(req)}`, restGuard.limits.progressBucket)) {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
         metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
         return json(res, 429, { error: "Too many updates. Slow down." });
       }
@@ -1584,6 +1652,7 @@ const server = http.createServer(async (req, res) => {
         rooms_total: () => rt.getRoomCount(),
         state_scores: () => state.scores.length,
         state_kv_namespaces: () => Object.keys(state.kv || {}).length,
+        redis_shared_limiter_up: () => (sharedLimiter ? (sharedLimiter.up() ? 1 : 0) : 0),
       }));
     }
 
@@ -2411,7 +2480,9 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
       }
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
-        if (!restGuard.allow(`kv:${clientIp(req)}`, restGuard.limits.kvBucket)) {
+        const gate = writeAuth(req, res, "kv");
+        if (!gate) return;
+        if (!await limitRest(`kv:${gate.sub || clientIp(req)}`, restGuard.limits.kvBucket)) {
           metrics.note("rest_rejected_total", { route: "kv", reason: "rate_limited" });
           return json(res, 429, { error: "Too many writes. Slow down." });
         }
@@ -2449,6 +2520,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { error: "Not found" });
   } catch (err) {
     logEvent("error", "http.unhandled", {
+      requestId,
       method: req.method,
       path: String(req.url || "").split("?")[0].slice(0, 120),
       message: String(err?.message || err).slice(0, 200),
@@ -2462,4 +2534,27 @@ const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGIN
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
+  logEvent("info", "server.started", { port: PORT, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
 });
+
+process.on("unhandledRejection", (err) => {
+  metrics.note("process_unhandled_rejections_total");
+  logEvent("error", "process.unhandled_rejection", { message: String(err?.message || err).slice(0, 200) });
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent("info", "server.shutdown", { signal });
+  try { rt.io.close(); } catch {}
+  try { rt.mp.close(); } catch {}
+  try { sharedLimiter?.close?.(); } catch {}
+  try { saveState(); } catch {}
+  try { server.close(); } catch {}
+  // Deliberately referenced: a graceful stop must terminate even if a socket
+  // library leaves a handle open.
+  setTimeout(() => process.exit(0), 50);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
