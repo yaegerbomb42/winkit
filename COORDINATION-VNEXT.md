@@ -11,7 +11,7 @@ functionality online.
 
 | Partition | Paths you may edit | Owner |
 |---|---|---|
-| Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace only additions), `assets/wonder-mp.js`, this file | Ember coordinator session |
+| Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace + stickshot legacy relay host-migration/hardening), `assets/wonder-mp.js`, this file | Ember coordinator session + Arena worker (branch `arena/9b5dccfc-yaegerbomb42-github-io`, claimed 2026-12-17) — hardening + room lifecycle |
 | Winkit local VM | `server/winkit/deploy/**`, `server/winkit/scripts/**`, `Makefile` winkit-local target, `docs/WINKIT-LOCAL.md` | Ember coordinator session |
 | Hub + bridge | `index.html`, `assets/index-*`, `README.md` (hub claims only), `ops/scripts/check-bridge.mjs` (new) | Ember coordinator workers (claimed 2026-12-16 ~17:45 CT). NOTE: do NOT edit `apps/*/index.html` bridge lines in Grok-owned dirs (puckoff/drive/loop/world/curaitor) — report needed bridge changes here instead. |
 | yaeger-api rest | `server/yaeger-api/server.mjs` | coordinator only (avoid MP `/mp` clash) |
@@ -122,3 +122,12 @@ integration/QA/VPS-deploy partition.
 - muse/qa-links, muse/qa-mobile: relaunched report lanes
 - Winkit source repo: app-adapter registry implementation lane
 - Integration: VPS doctor, lane merges as they land
+
+## Arena worker (2026-12-17, branch arena/9b5dccfc-yaegerbomb42-github-io)
+- Target: Improve shared MP core reliability and room lifecycle + harden yaeger-api /mp endpoints.
+- Paths: `server/yaeger-api/realtime.mjs` (/mp + stickshot legacy relay), `assets/wonder-mp.js`, this file.
+- Scope: fix /mp explicit-leave host migration, add disconnected-slot expiry (20s, mirrors dweebs),
+  per-socket rate limiting, payload size caps, name/status/code validation, room cap, stickshot
+  host migration (was close-on-host-leave), session membership checks, WonderMP setState
+  throttling + size guards + script-load timeout + pill dedupe. No app dirs touched; offline
+  fallbacks unchanged. Workers: do NOT deploy — coordinator deploys via ops/scripts/vps.mjs.

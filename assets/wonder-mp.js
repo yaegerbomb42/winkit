@@ -36,6 +36,28 @@
   var SOCKET_IO_URL = ORIGIN + "/socket.io/socket.io.js";
   var ACK_TIMEOUT_MS = 7000;
   var CONNECT_TIMEOUT_MS = 6000;
+  var SCRIPT_TIMEOUT_MS = 8000;
+  // Mirror the server caps so an oversized payload is dropped locally with a
+  // warning instead of round-tripping to be dropped (or worse, relayed).
+  var MSG_MAX_BYTES = 16384;
+  var STATE_MAX_BYTES = 32768;
+  var STATE_MIN_INTERVAL_MS = 100; // setState coalesces to 10 Hz latest-wins
+
+  function jsonBytes(v) {
+    try {
+      var s = JSON.stringify(v);
+      return s == null ? 0 : s.length;
+    } catch (e) {
+      return Infinity;
+    }
+  }
+
+  // Same sanitization as the server: no control chars, no HTML metachars.
+  function cleanName(v, fallback) {
+    var s = String(v == null ? fallback : v);
+    s = s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/[<>&"'`]/g, "").trim().replace(/\s+/g, " ").slice(0, 20);
+    return s || "Player";
+  }
 
   function storedName() {
     try { return localStorage.getItem("wondermp_name") || ""; } catch (e) { return ""; }
@@ -48,11 +70,25 @@
   function loadSocketIo() {
     return new Promise(function (resolve, reject) {
       if (global.io) return resolve(global.io);
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) { done = true; reject(new Error("socket.io script timed out: " + SOCKET_IO_URL)); }
+      }, SCRIPT_TIMEOUT_MS);
       var s = document.createElement("script");
       s.src = SOCKET_IO_URL;
       s.async = true;
-      s.onload = function () { global.io ? resolve(global.io) : reject(new Error("socket.io failed to load")); };
-      s.onerror = function () { reject(new Error("socket.io script unreachable: " + SOCKET_IO_URL)); };
+      s.onload = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        global.io ? resolve(global.io) : reject(new Error("socket.io failed to load"));
+      };
+      s.onerror = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(new Error("socket.io script unreachable: " + SOCKET_IO_URL));
+      };
       document.head.appendChild(s);
     });
   }
@@ -80,9 +116,9 @@
   }
 
   function WonderMPClient(opts) {
-    this.game = String(opts.game || "game").toLowerCase();
-    this.name = String(opts.name || storedName() || "Player").slice(0, 20);
-    this.maxPlayers = opts.maxPlayers || 4;
+    this.game = String(opts.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
+    this.name = cleanName(opts.name || storedName() || "Player", "Player");
+    this.maxPlayers = Math.min(8, Math.max(2, Number(opts.maxPlayers) || 4));
     this.meta = opts.meta || null;
     this.onRoom = opts.onRoom || function () {};
     this.onMsg = opts.onMsg || function () {};
@@ -96,6 +132,9 @@
     this.players = [];
     this.room = null;
     this._socket = null;
+    this._stateTimer = null;
+    this._statePending = null;
+    this._stateLastSent = 0;
     saveName(this.name);
   }
 
@@ -117,13 +156,43 @@
 
   WonderMPClient.prototype.send = function (event, data) {
     if (!this.online || !this._socket) return false;
-    this._socket.emit("mp:msg", { event: String(event).slice(0, 64), data: data == null ? null : data });
+    var payload = data == null ? null : data;
+    if (jsonBytes(payload) > MSG_MAX_BYTES) {
+      console.warn("[WonderMP] send dropped: payload exceeds " + MSG_MAX_BYTES + " bytes");
+      return false;
+    }
+    var evt = String(event || "msg").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 64) || "msg";
+    this._socket.emit("mp:msg", { event: evt, data: payload });
     return true;
   };
 
   WonderMPClient.prototype.setState = function (state) {
     if (!this.online || !this._socket) return false;
-    this._socket.emit("mp:state", { state: state });
+    if (jsonBytes(state) > STATE_MAX_BYTES) {
+      console.warn("[WonderMP] setState dropped: snapshot exceeds " + STATE_MAX_BYTES + " bytes");
+      return false;
+    }
+    // Latest-wins coalescing: a game calling setState every frame (60 Hz)
+    // would flood the server and every peer. Flush at most every 100 ms,
+    // always with the newest snapshot.
+    var self = this;
+    var now = Date.now();
+    var wait = STATE_MIN_INTERVAL_MS - (now - this._stateLastSent);
+    if (wait <= 0) {
+      this._stateLastSent = now;
+      this._socket.emit("mp:state", { state: state });
+      return true;
+    }
+    this._statePending = state;
+    if (!this._stateTimer) {
+      this._stateTimer = setTimeout(function () {
+        self._stateTimer = null;
+        if (!self.online || !self._socket || self._statePending == null) return;
+        self._stateLastSent = Date.now();
+        self._socket.emit("mp:state", { state: self._statePending });
+        self._statePending = null;
+      }, wait);
+    }
     return true;
   };
 
@@ -142,6 +211,8 @@
   };
 
   WonderMPClient.prototype.leave = function () {
+    if (this._stateTimer) { clearTimeout(this._stateTimer); this._stateTimer = null; }
+    this._statePending = null;
     try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
     this.online = false;
     this._socket = null;
@@ -161,7 +232,10 @@
   WonderMPClient.prototype.connect = function () {
     var self = this;
     var urlCode = new URLSearchParams(location.search).get("room");
-    var code = (this._optsCode || urlCode || "").toUpperCase() || undefined;
+    var rawCode = (this._optsCode || urlCode || "").toUpperCase();
+    // Only a well-formed 4-char code is sent; anything else is ignored so a
+    // malformed ?room= link falls back to quick-join instead of a hard error.
+    var code = /^[A-Z0-9]{4}$/.test(rawCode) ? rawCode : undefined;
 
     return loadSocketIo()
       .then(function (io) {
@@ -177,7 +251,15 @@
         socket.on("mp:room", function (room) { self._applyRoom(room); });
         socket.on("mp:state", function (m) { try { self.onState(m.state, m.from); } catch (e) { console.error("[WonderMP] onState", e); } });
         socket.on("mp:msg", function (m) { try { self.onMsg(m); } catch (e) { console.error("[WonderMP] onMsg", e); } });
-        socket.on("mp:host-left", function (m) { self.onStatus({ hostLeft: true, newHostId: m.newHostId }); });
+        socket.on("mp:host-left", function (m) {
+          // Update host identity immediately; the mp:room that follows will
+          // confirm it via _applyRoom, but the pill must not show a stale host.
+          if (self.room && m && m.newHostId) {
+            self.room.hostId = m.newHostId;
+            self.isHost = self.playerId === m.newHostId;
+          }
+          self.onStatus({ hostLeft: true, newHostId: m && m.newHostId });
+        });
         socket.on("mp:closed", function () { self.onStatus({ closed: true }); });
 
         var saved = {};
@@ -238,6 +320,8 @@
    * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}). */
   function mountPill(client, opts) {
     opts = opts || {};
+    var existing = document.getElementById("wondermp-pill");
+    if (existing) return existing; // never stack duplicate pills
     var pill = document.createElement("div");
     pill.id = "wondermp-pill";
     pill.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:99999;display:flex;gap:8px;align-items:center;" +
