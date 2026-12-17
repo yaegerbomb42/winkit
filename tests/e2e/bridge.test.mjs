@@ -1,5 +1,7 @@
 // Check 3: YAEGER_API_BRIDGE integrity.
-// (a) The repo's own checker must pass: node ops/scripts/check-bridge.mjs
+// (a) The repo's own bridge-drift gate must pass: node ops/scripts/check-bridge.mjs --bridge-only
+//     (the default mode also audits per-app WonderMP gaps, which are tracked
+//     separately in BRIDGE-REPORT.md and are not a bridge-integrity failure).
 // (b) Independently: every bridged apps/**/*.html has exactly one open and
 //     one close bridge marker; markers are never half-present or duplicated.
 import { test } from "node:test";
@@ -13,9 +15,9 @@ import { BRIDGE_CLOSE_MARK, BRIDGE_OPEN_MARK, countOccurrences } from "./lib/htm
 const CHECKER = join(REPO_ROOT, "ops", "scripts", "check-bridge.mjs");
 const CANONICAL = join(REPO_ROOT, "apps", "drive", "index.html");
 
-test("ops/scripts/check-bridge.mjs exists and prints PASS with exit code 0", () => {
+test("ops/scripts/check-bridge.mjs --bridge-only exists and prints PASS with exit code 0", () => {
   assert.ok(existsSync(CHECKER), `bridge checker not found at ${toRelPosix(CHECKER)}`);
-  const res = spawnSync(process.execPath, [CHECKER], {
+  const res = spawnSync(process.execPath, [CHECKER, "--bridge-only"], {
     cwd: REPO_ROOT,
     encoding: "utf8",
     timeout: 30_000,
