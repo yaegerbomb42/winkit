@@ -122,3 +122,13 @@ integration/QA/VPS-deploy partition.
 - muse/qa-links, muse/qa-mobile: relaunched report lanes
 - Winkit source repo: app-adapter registry implementation lane
 - Integration: VPS doctor, lane merges as they land
+
+## Arena session (user: "work on the apps, then PR", 2026-12-17)
+- Claimed `apps/drive/**` for this session (branch `arena/972f9509-yaegerbomb42-github-io`,
+  PR to main). Grok drive lane: please rebase on top / ping before editing `apps/drive`.
+- Work shipped: GPU-leak fixes (road-group/terrain/car disposal + cached road
+  materials), impact-event audio fix (repeat landings were silent), input
+  robustness (window-blur / pointercancel release), trip + top-speed HUD with
+  localStorage record, frame()/collideStructures()/query() refactors, dead-code
+  removal (sky/road/terrain). Tests: verify 80→84, headless 85→110, smoke covers
+  stats HUD + blur; bridge check 19 ok / 0 drift; visual spot-check green.

@@ -89,6 +89,20 @@ for (const code of ['KeyC', 'KeyC', 'KeyC', 'KeyC']) { for (const f of kd) f({ c
 for (const code of ['KeyT', 'KeyM', 'KeyR']) { for (const f of kd) f({ code, preventDefault: noop }); tick(); }
 console.log('hud:', g.document.getElementById('spd').textContent, 'km/h ·', g.document.getElementById('gear').textContent, '·', g.document.getElementById('surf').textContent, '·', g.document.getElementById('sub').textContent);
 if (!g.document.getElementById('sub').textContent.includes('ALT')) throw new Error('HUD subtitle not driven');
+
+// trip odometer + top-speed record must accrue while driving and reach the HUD
+const statsText = g.document.getElementById('stats').textContent;
+console.log('stats:', statsText);
+if (!statsText.includes('TRIP') || !statsText.includes('TOP')) throw new Error('stats HUD not driven: ' + statsText);
+const st = D.stats;
+if (!(st.tripM > 1)) throw new Error('trip meter did not accrue: ' + st.tripM);
+if (!(st.topKmh > 5)) throw new Error('top speed not tracked: ' + st.topKmh);
+
+// a window blur must release held keys — no phantom throttle after alt-tab
+if (!D.keys['KeyW']) throw new Error('KeyW should still be held before blur');
+for (const f of listeners['blur'] || []) f();
+if (D.keys['KeyW']) throw new Error('window blur did not clear held keys');
+
 if (!(globalThis as any).__renders) throw new Error('renderer never rendered');
 console.log('renders:', (globalThis as any).__renders, '| minimap drawn:', true);
 console.log('MAIN SMOKE TEST OK ✓');

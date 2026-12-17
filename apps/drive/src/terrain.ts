@@ -17,8 +17,10 @@ export class TerrainStream {
   private lastCX = 1e9; private lastCZ = 1e9;
   private treeTrunks!: THREE.InstancedMesh;
   private treeTops!: THREE.InstancedMesh;
-  private treeCount = 0;
   private treeCap = 9000;
+  // one shared material for every chunk — identical params, and the streaming
+  // loop only disposes geometries (see dispose() for the material)
+  private chunkMat!: THREE.MeshStandardMaterial;
   private firstFill = true;
   private rockMesh!: THREE.InstancedMesh;
   private rockCap = 1400;
@@ -39,6 +41,7 @@ export class TerrainStream {
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
     this.rockMesh = new THREE.InstancedMesh(rockGeo, new THREE.MeshStandardMaterial({ color: 0x8b8c90, roughness: 0.95, flatShading: true }), this.rockCap);
     this.rockMesh.castShadow = true; this.rockMesh.frustumCulled = false;
+    this.chunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
     this.group.add(this.treeTrunks, this.treeTops, this.rockMesh);
   }
 
@@ -97,7 +100,7 @@ export class TerrainStream {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.setIndex(idx); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+    const m = new THREE.Mesh(g, this.chunkMat);
     m.receiveShadow = true;
     this.group.add(m);
     return m;
@@ -140,11 +143,16 @@ export class TerrainStream {
     this.treeTrunks.instanceMatrix.needsUpdate = true;
     this.treeTops.instanceMatrix.needsUpdate = true;
     this.rockMesh.instanceMatrix.needsUpdate = true;
-    this.treeCount = n;
   }
 
   dispose() {
     for (const [, mesh] of this.chunks) { this.group.remove(mesh); mesh.geometry.dispose(); }
     this.chunks.clear();
+    this.chunkMat.dispose();
+    for (const inst of [this.treeTrunks, this.treeTops, this.rockMesh]) {
+      this.group.remove(inst);
+      inst.geometry.dispose();
+      (inst.material as THREE.Material).dispose();
+    }
   }
 }

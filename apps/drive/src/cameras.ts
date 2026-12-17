@@ -21,7 +21,7 @@ export class CameraRig {
   cycle() { this.mode = ((this.mode + 1) % 4) as CamMode; this.init = false; }
   reset() { this.init = false; this.look.x = 0; this.look.y = 0; this.chasePos.set(0,0,0); this.chaseLook.set(0,0,0); }
 
-  update(dt: number, v: any, ground: (x: number, z: number) => number, orbitInput: boolean) {
+  update(dt: number, v: any, ground: (x: number, z: number) => number) {
     const speed = Math.hypot(v.vel.x, v.vel.z);
     const fovTarget = this.fovBase + clamp(speed * 0.5, 0, 26) + (v.boosting ? 5 : 0);
     this.camera.fov = lerp(this.camera.fov, fovTarget, 0.08);
@@ -98,7 +98,6 @@ export class CameraRig {
       this.camera.position.lerp(eye, clamp(dt * 4, 0, 1));
       this.camera.up.set(0, 1, 0);
       this.camera.lookAt(new THREE.Vector3(v.pos.x, v.pos.y + 1, v.pos.z));
-      void orbitInput;
     }
     // auto-recenter free look
     const recenter = this.mode === 3 ? 3 : 1.6;

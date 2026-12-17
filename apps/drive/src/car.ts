@@ -177,6 +177,20 @@ export class CarMesh {
     this.group.add(interior);
   }
 
+  // Free every GPU resource this car owns (unique geometries + materials +
+  // the gauge CanvasTexture). Safe to call once — the group is dropped after.
+  dispose() {
+    const seen = new Set<THREE.BufferGeometry | THREE.Material>();
+    this.group.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.geometry && !seen.has(m.geometry)) { seen.add(m.geometry); m.geometry.dispose(); }
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) if (mat && !seen.has(mat)) { seen.add(mat); mat.dispose(); }
+    });
+    this.gaugeTex.dispose();
+  }
+
   updateGauges(speedKmh: number, rpm: number, gear: number, boost: number) {
     const g = this.gaugeCtx;
     g.fillStyle = '#05070a'; g.fillRect(0, 0, 512, 256);
