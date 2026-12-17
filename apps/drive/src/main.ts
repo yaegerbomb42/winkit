@@ -23,7 +23,9 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'hi
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// PCFSoftShadowMap was removed in three r187 (falls back to PCF with a
+// console warning) — use PCF directly for the same result, no warning.
+renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 try { renderer.domElement.setAttribute('aria-label', 'DRIVE 3D view'); renderer.domElement.setAttribute('role', 'img'); } catch { /* stub DOM in headless tests */ }

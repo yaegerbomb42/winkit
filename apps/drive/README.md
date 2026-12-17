@@ -96,4 +96,5 @@ solo Quick Race and Free Drive always work — online is strictly additive.
 Icon buttons carry `aria-label`s, form fields are labelled, `:focus-visible`
 outlines are defined, `prefers-reduced-motion` disables CSS animation, and
 the 3D canvas is labelled `aria-label="DRIVE 3D view" role="img"`. The
-minimap is decorative (`aria-hidden`).
+minimap is decorative (`aria-hidden`), and toasts/countdown are
+`aria-live` regions so race events are announced.

@@ -510,11 +510,11 @@
     <div class="gear" id="gear">D1</div>
   </div>
   <canvas id="minimap" class="hud" width="336" height="336" aria-hidden="true"></canvas>
-  <div id="countdown"></div>
+  <div id="countdown" aria-live="polite" aria-atomic="true"></div>
   <button id="pauseBtn" class="hud-btn hidden" aria-label="Pause">❚❚</button>
 </div>
 
-<div id="msg" class="hud"></div>
+<div id="msg" class="hud" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <div id="touch" class="hidden">
   <div class="grp"><button id="tL" class="tbtn" aria-label="Steer left">◀</button><button id="tR" class="tbtn" aria-label="Steer right">▶</button></div>

@@ -33,6 +33,8 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Verify (integrity + race/mp + headless runtime + app smoke + typecheck)
         run: npm run verify
+      - name: Visual spot-check (software rasterizer, asserts non-black frames)
+        run: npm run test:visual
       - name: Build + publish check (ephemeral; Pages serves the committed export)
         run: |
           npm run build
