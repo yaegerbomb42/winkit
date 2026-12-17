@@ -259,7 +259,7 @@ export function App() {
               {m}
             </button>
           ))}
-          <input value={name} maxLength={20} onChange={(e) => { const next = safeName(e.target.value); setName(next); localStorage.setItem("wondermp_name", next); }} aria-label="Name" />
+          <input value={name} maxLength={20} onChange={(e) => setName(safeName(e.target.value))} aria-label="Name" />
           <button className="primary" onClick={() => (window as unknown as { __puck: { join: (f: boolean) => void } }).__puck.join(true)}>Create room</button>
           <button onClick={() => {
             const href = location.href;
