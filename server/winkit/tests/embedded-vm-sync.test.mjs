@@ -7,7 +7,7 @@ import "./helpers.mjs";
 const daemon = await import("../public/winkit.mjs");
 
 const VM_DIR = path.resolve(import.meta.dirname, "..", "vm");
-const VM_FILES = ["winkit_daemon.py", "computer-mcp.cjs", "browser-mcp.cjs", "plugins-mcp.cjs", "contexts-mcp.cjs", "library-mcp.cjs", "models-mcp.cjs", "connectors-mcp.cjs", "pretool-hook.cjs", "scene.cjs", "verified.cjs", "fast-tools.cjs"];
+const VM_FILES = ["winkit_daemon.py", "computer-mcp.cjs", "browser-mcp.cjs", "plugins-mcp.cjs", "contexts-mcp.cjs", "library-mcp.cjs", "models-mcp.cjs", "connectors-mcp.cjs", "pretool-hook.cjs", "scene.cjs", "verified.cjs", "browser-fast.cjs", "fast-tools.cjs"];
 
 test("embedded fallback VM scripts match the real vm/ sources", () => {
   for (const name of VM_FILES) {
