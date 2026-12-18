@@ -3,8 +3,11 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import {
-  BASELINE_FRONTIER_MODEL,
   EMPTY_DECISIONS,
+  EMPTY_OUTCOMES,
+  subscribeRouteOutcomes,
+  getRouteOutcomes,
+  rateCompletedAttempt,
   EMPTY_USAGE,
   SAVINGS_METHODOLOGY,
   TIER_ROLES,
@@ -85,6 +88,8 @@ export function ProviderProfilesPanel() {
   const [entryModel, setEntryModel] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const usageTurns = useSyncExternalStore(subscribeUsage, getUsageTurns, () => EMPTY_USAGE);
+  const outcomes = useSyncExternalStore(subscribeRouteOutcomes, getRouteOutcomes, () => EMPTY_OUTCOMES);
+  const latest = outcomes.filter(row => row.runId && row.attribution === "known" && row.terminalStream === "completed").at(-1);
   const decisions = useSyncExternalStore(subscribeRoutingDecisions, getRoutingDecisions, () => EMPTY_DECISIONS);
 
   // Keeps circuit-breaker countdowns alive without re-rendering the whole app.
@@ -557,7 +562,7 @@ export function ProviderProfilesPanel() {
           <div className="rounded-xl border border-white/[0.06] bg-black/20 p-3">
             <div className="flex items-baseline justify-between">
               <div className="label">$ Saved vs baseline model</div>
-              <span className="font-mono text-[9.5px] text-white/30">vs {savings.baselineModel || BASELINE_FRONTIER_MODEL}</span>
+              <span className="font-mono text-[9.5px] text-white/30">vs {savings.baselineModel}</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
               <span className={`font-mono text-[20px] ${!savingsKnown ? "text-white/45" : savings.saved >= 0 ? "text-emerald-300" : "text-red-300"}`}>
@@ -626,6 +631,19 @@ export function ProviderProfilesPanel() {
                   />
                 </label>
               ))}
+            </div>
+            <div className="mt-3 space-y-1.5 text-[11px] text-white/60">
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={!!routing?.learnedOptIn} onChange={e => updateRouting({ learnedOptIn: e.target.checked })} />
+                Use measured routing after 10 comparable outcomes
+              </label>
+              {latest && <div className="flex flex-wrap items-center gap-2">
+                <span>Last response · {latest.model} · {latest.taskKind} · {new Date(latest.at).toLocaleTimeString()}</span>
+                {latest.outcome === "unknown" ? <>
+                  <button type="button" className="underline" onClick={() => rateCompletedAttempt(latest.attemptId, true)}>Worked</button>
+                  <button type="button" className="underline" onClick={() => rateCompletedAttempt(latest.attemptId, false)}>Model failed</button>
+                </> : <span>{latest.outcome}</span>}
+              </div>}
             </div>
             {decisions.length > 0 && (
               <div className="mt-2">

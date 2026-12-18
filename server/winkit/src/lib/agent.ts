@@ -7,10 +7,10 @@ import { daemonRunStatus, fetchCustomSkills, fetchLibraryState, followRun, getCo
 import { shouldResetAfterRun, vmResetRequest } from "./vmPersistence";
 import { compileAgentConfig, type CompiledRuntimePlan, type ModelRotationConfig } from "./agentConfigCompiler";
 import { getSettingsV2, recordHealth, updateRouting } from "./settingsV2";
-import { resolveProviderRoute, routingIsConfigured, type ModelRef, type RoutingHealth, type SettingsV2, type TierRole } from "./providers/router";
+import { resolveModelCapabilities, perceptionTier, resolveProviderRoute, routingIsConfigured, type ModelRef, type RoutingHealth, type SettingsV2, type TierRole } from "./providers/router";
 import { compilePromptContext, effectiveContextControls, loadIdentityDocs, receiptForCompiled, summarizeTurns, turnsFromEntries, type CompiledContext, type ContextControls, type ContextReceipt } from "./contextEngine";
 import { emptyTrajectory, projectEvents, reconcileTerminal, reduceTrajectory, SeqGate, trajectoryDelta, TrajectoryProjector } from "./trajectory";
-import { extractMemoryCandidates, MemoryClient, memorySimilarity, retrieveMemories, type MemoryRecord } from "./memory";
+import { extractMemoryCandidates, MemoryClient, memorySimilarity, isActiveMemory, retrieveMemories, type MemoryRecord } from "./memory";
 import {
   distillTaste,
   literalLatentPrePass,
@@ -23,7 +23,7 @@ import {
   type TasteRule,
 } from "./tasteLedger";
 import { FocusWatchdog, loadGraveyard, recordDeadEnd, type GraveyardEntry, type WatchdogVerdict } from "./focusWatchdog";
-import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, isFreeModel, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, recordUsageTurn, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
+import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, commitUsage, isFreeModel, recordUsageTurn, routeEstimate, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
 import type { McpServerCandidate, SkillCandidate } from "./skillRouter";
 import type { SkillDef } from "./skills";
 import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
@@ -375,20 +375,31 @@ export function compileBrainContext(input: {
   topK?: number;
 }): { payload: BrainContextPayload | null; compiled: CompiledContext; retrieved: MemoryRecord[]; receipt: ContextReceipt } {
   const budget = Math.max(1000, Math.min(Math.round(input.budget) || BRAIN_CONTEXT_BUDGET_CAP, BRAIN_CONTEXT_BUDGET_CAP));
-  const pinned = input.memories.filter((m) => m.pinned);
+  const now = input.now ?? Date.now();
+  const profile = effectiveContextControls();
+  const topK = input.topK ?? profile.profile.topK;
+  const controls = input.controls ?? profile.controls;
+  const excluded = new Set(controls.excludedRefs);
+  const available = input.memories.filter((m) => isActiveMemory(m) && !excluded.has(m.id));
+  const pinned = available.filter((m) => m.pinned);
   const paths = [...input.ctx.map((c) => c.label), ...(input.attachmentNames ?? [])];
-  const retrieved = retrieveMemories(input.memories.filter((m) => !m.pinned), { text: input.prompt, paths, now: input.now }, { topK: input.topK ?? effectiveContextControls().profile.topK, minScore: 1 });
+  const retrieved = retrieveMemories(available.filter((m) => !m.pinned), { text: input.prompt, paths, now }, { topK, minScore: 1 });
   // The task block carries the current prompt exactly once: never also inject
   // it as a synthetic live-history turn (preview entries may already end with it).
-  const entryTurns = turnsFromEntries(input.entries.slice(-160));
+  const entryTurns = turnsFromEntries(input.entries.slice(-160))
+    .filter(t => !excluded.has(t.id))
+    .map(t => {
+      const text = controls.editedTexts?.[t.id];
+      return typeof text === "string" ? { ...t, text } : t;
+    });
   const turns = entryTurns.length && entryTurns[entryTurns.length - 1].role === "user" && entryTurns[entryTurns.length - 1].text.trim() === input.prompt.trim()
     ? entryTurns.slice(0, -1)
     : entryTurns;
   const older = turns.length > 28 ? turns.slice(0, turns.length - 24) : [];
   // Compass: literal/latent pre-pass + top taste rules + graveyard constraints
   // ride the protected tier. No rules and no graveyard = exactly the old prompt.
-  const taste = topTasteRules(input.tasteRules ?? [], input.prompt, { now: input.now });
-  const prePass = taste.length ? literalLatentPrePass(input.prompt, taste, { now: input.now }) : null;
+  const taste = topTasteRules(input.tasteRules ?? [], input.prompt, { now });
+  const prePass = taste.length ? literalLatentPrePass(input.prompt, taste, { now }) : null;
   const graveEntries = (input.graveyard ?? []).filter((g): g is GraveyardEntry => typeof g !== "string");
   const graveStrings = (input.graveyard ?? []).filter((g): g is string => typeof g === "string");
   const compassRules = [
@@ -403,15 +414,15 @@ export function compileBrainContext(input: {
     graveyard: graveStrings,
     pinnedRules: [...compassRules, ...pinned.map((m) => ({ id: m.id, text: m.text }))],
     pinnedFiles: [...new Set(paths)].slice(0, 24),
-    goals: cachedGoalContext(getSettings().workspaceId || "default", input.now),
+    goals: cachedGoalContext(getSettings().workspaceId || "default", now),
     memories: retrieved,
     preRetrieved: true,
     identityDocs: loadIdentityDocs(),
     turns: older.length ? turns.slice(older.length) : turns,
     summaries: older.length ? [summarizeTurns(older)] : [],
-    topK: input.topK ?? 8,
-    now: input.now,
-    controls: input.controls ?? effectiveContextControls().controls,
+    topK,
+    now,
+    controls,
   });
   const receipt = receiptForCompiled(compiled);
   const payload = compiled.promptText.trim()
@@ -529,7 +540,7 @@ export function resolveBrainRoute(
     decision.model = primary.model ?? ""; decision.source = "pool";
     return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
   }
-  const tierPick = selectTierModel(v2, tier, { hasImages: opts.hasImages, contextTokens: opts.contextTokens });
+  const tierPick = selectTierModel(v2, tier, { confidence: cls.confidence, hasImages: opts.hasImages, contextTokens: opts.contextTokens });
   const tierRouteResult = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
   if (!tierRouteResult) { decision.source = "none"; return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
   const key0 = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
@@ -537,10 +548,10 @@ export function resolveBrainRoute(
   let primary: ModelRef = tierPick?.ref ?? tierRouteResult.primary;
   let source: BrainRoute["source"] = assigned ? "tier" : "routing";
   if (!assigned) {
-    // No tier assignment: the configured strategy / preset / active profile picks
-    // the primary (existing precedence), tierRoute supplies the failover chain.
+    // A configured strategy or preset is intentional. The active profile alone
+    // is the counterfactual baseline, not a pin that defeats auto-routing.
     const route = resolveProviderRoute(v2, { presetId: opts.presetId, tier: ROLE_TIER[role], hasImages: opts.hasImages });
-    if (route) {
+    if (route && (route.source === "preset" || route.source === "routing" || !tierPick)) {
       primary = { profileId: route.profileId, model: route.model };
       source = routingIsConfigured(v2.routing) ? "routing" : route.source === "preset" ? "preset" : route.source === "fallback" ? "fallback" : "active";
     }
@@ -561,16 +572,22 @@ export function resolveBrainRoute(
     const learned = learnedFromRouting(v2.routing);
     const buckets = bucketPosteriors(getRouteOutcomes());
     const posteriors = new Map([...buckets.values()].map((b) => [b.key, b.posterior]));
-    const measuredCandidates = candidates.map((c) => ({
-      profileId: c.profileId, model: c.model,
-      bucketKey: outcomeBucketKey({ profileId: c.profileId, normalizedModel: c.model ?? "", model: c.model ?? "", taskKind, capabilityTier: opts.hasImages ? "vision-general" : "text-only", contextBand: contextBand(opts.contextTokens ?? 0), policyRevision: "measured-v1", modelVersion: null } as never),
-      cooling: (v2.health?.[c.profileId + "::" + (c.model ?? "")]?.cooldownUntil ?? 0) > Date.now(),
-    }));
-    const shadow = shadowDecision(primary, measuredCandidates, posteriors, { contextTokens: opts.contextTokens, reliabilityFloor: learned.reliabilityFloor }, { learnedOptIn: learned.learnedOptIn && !assigned });
+    const measuredCandidates = candidates.map(c => {
+      const caps = resolveModelCapabilities({ model: c.model });
+      const estimate = routeEstimate(c, v2.profiles[c.profileId], tier, opts);
+      return {
+        ...c, estimatedCostUsd: estimate.cost, contextWindow: caps.contextWindow,
+        capabilityOk: estimate.adequate && (!opts.hasImages || caps.vision),
+        bucketKey: outcomeBucketKey({ profileId: c.profileId, normalizedModel: c.model ?? "", model: c.model ?? "", taskKind, capabilityTier: perceptionTier(caps), contextBand: contextBand(opts.contextTokens ?? 0), policyRevision: "measured-v1", modelVersion: null } as never),
+        cooling: (v2.health?.[c.profileId + "::" + (c.model ?? "")]?.cooldownUntil ?? 0) > Date.now(),
+      };
+    });
+    const shadow = shadowDecision(primary, measuredCandidates, posteriors, { contextTokens: opts.contextTokens, reliabilityFloor: learned.reliabilityFloor }, { learnedOptIn: learned.learnedOptIn && !assigned && source !== "preset" && !routingIsConfigured(v2.routing) });
     decision.reasons.push(...shadow.reasons);
     if (shadow.applied && shadow.selected) {
       primary = { profileId: shadow.selected.profileId, model: shadow.selected.model };
       candidates = [primary, ...candidates.filter((c) => key(c) !== key(primary))];
+      Object.assign(routing, { priority: [primary], fallback: candidates.slice(1) });
       decision.model = primary.model ?? ""; decision.source = "learned";
       source = "routing";
     }
@@ -756,7 +773,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   useEffect(() => { entriesRef.current = entries; }, [entries]);
   useEffect(() => { ctxRef.current = ctx; }, [ctx]);
   // Live-brain state for the in-flight run: router role, savings baseline, memory snapshot.
-  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; startSeq: number; memories: MemoryRecord[]; freeLocal?: boolean; baselineFreeLocal?: boolean } | null>(null);
+  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; baselineFree: boolean; confidence?: number; startSeq: number; memories: MemoryRecord[]; freeLocal?: boolean; baselineFreeLocal?: boolean } | null>(null);
   const escalation = useRef<EscalationState | null>(null);
 
   const add = useCallback((e: Omit<Entry, "id">) => {
@@ -795,6 +812,13 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   /** Feeds one resolved tool call to the Focus Watchdog; surfaces PIVOT/ESCALATE verdicts. */
   const observeToolCall = useCallback(
     (tool: string, argsText: string, outcome: "ok" | "error") => {
+      const check = /^(bash|shell|terminal)$/i.test(tool) && /\b(npm (?:run )?test|pytest|vitest|jest|cargo test|go test)\b/i.test(argsText);
+      if (check) {
+        const prior = escalation.current ?? newEscalationState(brainRun.current?.tier ?? "standard");
+        const result = escalationStep(prior, outcome === "error" ? "test-fail" : "success-hard", brainRun.current?.confidence);
+        escalation.current = result.state;
+        if (result.moved || outcome === "error") add({ kind: "status", tag: "router", text: result.reason + (result.moved ? " (next related run)" : "") });
+      }
       const dog = watchdog.current;
       if (!dog) return;
       let tot = 0;
@@ -804,6 +828,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       const { interrupt, graveyard } = dog.observe({ tool, argsText, outcome, tokens });
       if (!interrupt || interrupt.kind === "CONTINUE") return;
       setWatchdogVerdict(interrupt);
+      if (check && outcome === "error") return; // never count the same tool failure twice
       const esc = escalationStep(escalation.current ?? newEscalationState(brainRun.current?.tier ?? "standard"), "watchdog-drift");
       escalation.current = esc.state;
       if (esc.moved) add({ kind: "status", tag: "router", text: esc.reason + " (applies next run)" });
@@ -831,9 +856,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       }
       if (ev.type === "assistant") {
         const msg = ev.message ?? {};
-        // Per-turn $ saved: actual served model (daemon stamp) vs the model that
-        // would have served without tier routing, at approximate list prices
-        // (modelRouter PRICE_TABLE). Recorded once per assistant message.
+        // Compare the served route with the active profile frozen at run start.
         const badge = turnBadgeFromEvent(ev);
         if (badge && msg.id && msg.usage && isNewMessage) {
           const u = msg.usage;
@@ -848,15 +871,15 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
             cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
           };
           const baseline = brainRun.current?.baselineModel ?? null;
-          // Free/local models are $0 API fees (hardware excluded): snapshot that
-          // provenance at decision time so the ledger never bills them list price.
           const snapped = snapshotTurnEconomics(turn, baseline, {
-            freeLocal: brainRun.current?.freeLocal === true,
-            baselineFreeLocal: brainRun.current?.baselineFreeLocal === true,
+            freeLocal: isFreeModel({ model: turn.model, profileId: "" }, { providerId: badge.provider ?? undefined }),
+            baselineFreeLocal: brainRun.current?.baselineFree,
           });
           const { saved } = savingsForTurn(snapped, baseline ?? undefined);
-          recordUsageTurn(snapped);
-          if (saved) setStats((x) => ({ ...x, savedUsd: x.savedUsd + saved }));
+          const sid = persistSession.current;
+          void commitUsage(snapped).then(inserted => {
+            if (inserted && saved && sid === persistSession.current) setStats(x => ({ ...x, savedUsd: x.savedUsd + saved }));
+          });
         }
         let badgePending = !!badge;
         const turn = () => {
@@ -1112,6 +1135,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         .then((snap) => snap.graveyard.forEach((g) => watchdog.current?.addGraveyard(g)))
         .catch(() => {});
       const prev = lastPrompt.current;
+      if (!prev.text || Date.now() - prev.at >= 600_000 || (prev.text !== prompt && memorySimilarity(prev.text, prompt) < 0.5)) escalation.current = null;
       if (prev.text && Date.now() - prev.at < 10 * 60_000 && (prev.status === "stopped" || prev.status === "error")) {
         if (memorySimilarity(prev.text, prompt) >= 0.5)
           recordCompassSignal({ kind: "repeated-retry", topic: tasteTopic(prompt), sessionId: persistSession.current });
@@ -1168,12 +1192,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         // Rotation cursors advance once per turn so round-robin/random actually move.
         const cursorPatch = poolCursorPatch(v2.routing, { main: brainRoute.pool?.cursor, sub: brainRoute.subAgent?.cursor });
         if (cursorPatch) updateRouting(cursorPatch);
-        const servedProfile = brainRoute.primary ? v2.profiles[brainRoute.primary.profileId] : null;
-        brainRun.current = {
-          role: brainRoute.role, tier: brainRoute.tier, taskKind: brainRoute.taskKind, baselineModel, startSeq, memories: prepared.memories,
-          freeLocal: brainRoute.primary ? isFreeModel(brainRoute.primary, servedProfile ?? undefined) : false,
-          baselineFreeLocal: baselineModel && activeProfile ? isFreeModel({ profileId: activeProfile.id, model: baselineModel }, activeProfile) : false,
-        };
+        const baselineFree = isFreeModel({ profileId: activeProfile?.id ?? "", model: baselineModel ?? "" }, activeProfile ?? undefined);
+        brainRun.current = { role: brainRoute.role, tier: brainRoute.tier, taskKind: brainRoute.taskKind, baselineModel, baselineFree, confidence: brainRoute.decision?.confidence, startSeq, memories: prepared.memories };
+        if (!escalation.current || tierRank(brainRoute.tier ?? "standard") > tierRank(escalation.current.tier)) escalation.current = newEscalationState(brainRoute.tier ?? "standard");
         const route = brainRoute.primary
           ? { profileId: brainRoute.primary.profileId, model: brainRoute.primary.model ?? v2.profiles[brainRoute.primary.profileId]?.model ?? "" }
           : resolveProviderRoute(v2, { presetId: currentPresetId, tier: plan.tier.model });
@@ -1318,6 +1339,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     void flush().catch(() => {});
     switchAc.current?.abort();
     clearView();
+    escalation.current = null;
     persistSession.current = null;
     setSessionId(null);
     titleRef.current = SESSION_TITLE_DEFAULT;

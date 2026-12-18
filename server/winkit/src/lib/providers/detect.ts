@@ -42,11 +42,11 @@ export const PROVIDER_DEFAULTS: ProviderDefaults[] = [
   { id: "anthropic", label: "Anthropic", protocol: "anthropic", authScheme: "header", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], keyHint: "sk-ant-…" },
   { id: "openai", label: "OpenAI", protocol: "openai-responses", authScheme: "bearer", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", models: ["gpt-4.1", "gpt-5", "gpt-4o", "o4-mini"], keyHint: "sk-…" },
   { id: "gemini", label: "Google Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-pro", models: ["gemini-2.5-pro", "gemini-2.5-flash"], keyHint: "AIza…" },
-  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", models: ["google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1", "qwen/qwen3-coder", "moonshotai/kimi-k2"], keyHint: "sk-or-…" },
+  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", models: ["openrouter/free", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1", "qwen/qwen3-coder", "moonshotai/kimi-k2"], keyHint: "sk-or-…" },
   { id: "xai", label: "xAI (Grok)", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.x.ai/v1", model: "grok-4", models: ["grok-4", "grok-code-fast-1"], keyHint: "xai-…" },
   { id: "deepseek", label: "DeepSeek", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", models: ["deepseek-chat", "deepseek-reasoner"], keyHint: "sk-…" },
   { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", models: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"], keyHint: "gsk_…" },
-  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "llama-3.3-70b", models: ["llama-3.3-70b", "qwen-3-32b"], keyHint: "csk-…" },
+  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "gpt-oss-120b", models: ["gpt-oss-120b"], keyHint: "csk-…" },
   { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.3-70b-instruct", models: ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1"], keyHint: "nvapi-…" },
   { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", models: ["mistral-large-latest", "codestral-latest", "mistral-medium-latest"] },
   { id: "together", label: "Together", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", models: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"] },
@@ -58,6 +58,22 @@ export const PROVIDER_DEFAULTS: ProviderDefaults[] = [
   { id: "lmstudio", label: "LM Studio", protocol: "openai-chat", authScheme: "none", baseUrl: "http://localhost:1234/v1", model: "local-model", models: [], local: true },
   { id: "custom", label: "Custom OpenAI-Compatible", protocol: "openai-chat", authScheme: "bearer", baseUrl: "", model: "", models: [] },
 ];
+
+// https://inference-docs.cerebras.ai/support/deprecation
+// https://openrouter.ai/collections/free-models
+export function validateCatalog(entries: ProviderDefaults[]) {
+  const ids = new Set<string>();
+  for (const p of entries) {
+    const invalid = p.models.some(m => !m || /\s/.test(m) ||
+      (p.id === "cerebras" && ["llama-3.3-70b", "qwen-3-32b"].includes(m)));
+    if (ids.has(p.id) || invalid || new Set(p.models).size !== p.models.length ||
+      (!p.local && p.id !== "custom" && (!p.models.includes(p.model) || new URL(p.baseUrl).protocol !== "https:"))) {
+      throw new Error("Invalid provider catalog entry: " + p.id);
+    }
+    ids.add(p.id);
+  }
+}
+validateCatalog(PROVIDER_DEFAULTS);
 
 export const providerDefaults = (id: string): ProviderDefaults => PROVIDER_DEFAULTS.find((p) => p.id === id) ?? PROVIDER_DEFAULTS[PROVIDER_DEFAULTS.length - 1];
 

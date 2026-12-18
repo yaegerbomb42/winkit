@@ -49,7 +49,8 @@ const FIXTURE_PROFILES = [
   profile("grunt", ["claude-haiku-4-5"]),
   profile("local", ["llama-3.2-3b"], { providerId: "ollama", baseUrl: "http://localhost:11434/v1" }),
 ];
-const TIER_MODEL = { pro: "claude-opus-4-1", standard: "claude-haiku-4-5", grunt: "claude-haiku-4-5", compactor: "llama-3.2-3b" };
+// Standard floor is 75 (Astra routing engine): haiku (64) is grunt-adequate only, sonnet serves standard.
+const TIER_MODEL = { pro: "claude-opus-4-1", standard: "claude-sonnet-4-5", grunt: "claude-haiku-4-5", compactor: "llama-3.2-3b" };
 
 test("fixture workload: every prompt classifies to its tier and routes to the tier model", () => {
   const settings = settingsWith(FIXTURE_PROFILES);
