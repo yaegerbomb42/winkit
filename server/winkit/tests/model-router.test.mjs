@@ -312,3 +312,60 @@ test("the usage ledger records, notifies, averages and clears turns", () => {
   assert.equal(mr.getUsageTurns().length, 0);
   assert.equal(notified, 2, "unsubscribed listeners are not called");
 });
+
+/* ───────────── measured routing: outcome ledger producer ───────────── */
+
+const outcomeEvent = (outcome) => ({ type: "winkit", event: "route:outcome", outcome });
+const gatewayOutcome = (attemptId, extra = {}) => ({
+  attemptId, requestId: "req-1", runId: "run-1", attribution: "known",
+  profileId: "a", model: "a1", normalizedModel: "a1",
+  outcome: "unknown", terminalStream: "headers", status: 200, at: 1_000,
+  ...extra,
+});
+
+test("ingestRouteOutcomeEvent feeds the ledger from daemon gateway events (success/failover/outage)", () => {
+  mr.clearRouteOutcomes();
+  let notified = 0;
+  const unsubscribe = mr.subscribeRouteOutcomes(() => notified++);
+  // Failover attempt: provider outage on the primary, then success headers on the fallback.
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:0", { outcome: "provider-outage", status: 429, terminalStream: null, fallbackReason: null })));
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:1", { model: "b1", normalizedModel: "b1", fallbackReason: "failover" })));
+  // Terminal stream evidence for the successful attempt replaces headers-only.
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:1", { model: "b1", normalizedModel: "b1", fallbackReason: "failover", terminalStream: "completed", latencyMs: 420 })));
+  const ledger = mr.getRouteOutcomes();
+  assert.equal(ledger.length, 2, "one record per attempt");
+  assert.equal(ledger[0].outcome, "provider-outage");
+  assert.equal(ledger[1].terminalStream, "completed");
+  assert.equal(ledger[1].fallbackReason, "failover");
+  assert.equal(notified, 3);
+  // Replay redelivery is exactly-once: no growth, no spurious notify.
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:1", { model: "b1", normalizedModel: "b1", fallbackReason: "failover", terminalStream: "completed", latencyMs: 420 })));
+  assert.equal(mr.getRouteOutcomes().length, 2);
+  assert.equal(notified, 3, "duplicate replay does not notify");
+  unsubscribe();
+  mr.clearRouteOutcomes();
+  assert.equal(mr.getRouteOutcomes().length, 0);
+});
+
+test("ingestRouteOutcomeEvent stamps run taskKind/tier and rejects non-outcomes and unknown attribution", () => {
+  mr.clearRouteOutcomes();
+  assert.equal(mr.ingestRouteOutcomeEvent({ type: "winkit", event: "routing_health", health: {} }), null);
+  assert.equal(mr.ingestRouteOutcomeEvent(null), null);
+  assert.equal(mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("x:0", { attribution: "unknown", runId: null }))), null,
+    "unknown attribution is never guessed into a measured bucket");
+  assert.equal(mr.getRouteOutcomes().length, 0);
+  // Daemon records carry normalize defaults (edit/standard); the run's
+  // classified kind/tier wins so the record lands in the bucket the
+  // shadow decision actually looks up.
+  mr.ingestRouteOutcomeEvent(
+    outcomeEvent(gatewayOutcome("x:1", { outcome: "model-failure", status: 422, terminalStream: null })),
+    { taskKind: "debug", tier: "pro" },
+  );
+  const [rec] = mr.getRouteOutcomes();
+  assert.equal(rec.taskKind, "debug");
+  assert.equal(rec.tier, "pro");
+  const buckets = mr.bucketPosteriors(mr.getRouteOutcomes());
+  const key = mr.outcomeBucketKey({ profileId: "a", normalizedModel: "a1", model: "a1", taskKind: "debug", capabilityTier: "text-only", contextBand: "xs", policyRevision: "measured-v1", modelVersion: null });
+  assert.equal(buckets.get(key)?.posterior.failures, 1, "model-failure is competence evidence in the looked-up bucket");
+  mr.clearRouteOutcomes();
+});
