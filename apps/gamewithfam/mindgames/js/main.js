@@ -2,30 +2,22 @@ import { h, $, clamp, normCdf } from './util.js';
 import { makeCtx, ABORT } from './ctx.js';
 import { sfx, sound } from './sound.js';
 import { GAMES } from './games/index.js';
+import { evaluate, estimateIQ } from './scoring.js';
 
 const app = $('#app');
 const KEY = 'mindgames.v1';
-const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || { best: {}, runs: [] }; } catch { return { best: {}, runs: [] }; } };
-const save = (d) => localStorage.setItem(KEY, JSON.stringify(d));
-
-// ---- Scoring -------------------------------------------------------------
-// Each game's raw result is normed against approximate adult means/SDs → z → percentile.
-// Game points = percentile (0–100). Mind Score = sum over the 10 games (0–1000).
-export function evaluate(game, raw) {
-  const z = clamp((raw - game.norm.mean) / game.norm.sd, -3, 3);
-  const pct = normCdf(z);
-  return { id: game.id, raw, z, pct, points: Math.round(pct * 100) };
-}
-
-// The mean of k correlated z-scores has SD sqrt((1+(k-1)r)/k), so rescale it back to unit
-// variance before mapping to the IQ scale (mean 100, SD 15).
-const INTERCORR = 0.3;
-export function estimateIQ(results) {
-  const k = results.length;
-  const mz = results.reduce((s, r) => s + r.z, 0) / k;
-  const cz = mz / Math.sqrt((1 + (k - 1) * INTERCORR) / k);
-  return { iq: Math.round(clamp(100 + 15 * cz, 55, 145)), margin: 11 };
-}
+// Storage may be unavailable (private mode) or hold a shape from an older
+// build/site — normalize instead of trusting JSON.parse blindly.
+const load = () => {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY)) || {};
+    return {
+      best: d.best && typeof d.best === 'object' ? d.best : {},
+      runs: Array.isArray(d.runs) ? d.runs : [],
+    };
+  } catch { return { best: {}, runs: [] }; }
+};
+const save = (d) => { try { localStorage.setItem(KEY, JSON.stringify(d)); } catch { /* storage unavailable */ } };
 
 const DOMAINS = ['Memory', 'Working Memory', 'Reasoning', 'Attention', 'Speed', 'Spatial'];
 const iqBand = (iq) => iq >= 130 ? 'Very superior' : iq >= 120 ? 'Superior' : iq >= 110 ? 'High average' : iq >= 90 ? 'Average' : iq >= 80 ? 'Low average' : 'Below average';
