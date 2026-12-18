@@ -330,6 +330,13 @@ function makeStickshotSessionId(): string {
 io.on('connection', (socket) => {
     // ----- StickShot: Find public match -----
     socket.on('stickshot:find_match', () => {
+        // Idempotent: already queued or already in a session -> no-op.
+        // (Double-emit used to queue a socket twice and pair it with itself.)
+        if (stickshotQueue.includes(socket.id) || stickshotSocketToSession.has(socket.id)) return;
+        // Drop stale queue entries (disconnected sockets) before pairing.
+        for (let i = stickshotQueue.length - 1; i >= 0; i--) {
+            if (!io.sockets.sockets.has(stickshotQueue[i])) stickshotQueue.splice(i, 1);
+        }
         // If someone is already waiting, pair them
         if (stickshotQueue.length > 0) {
             const p1Id = stickshotQueue.shift()!;
@@ -354,7 +361,8 @@ io.on('connection', (socket) => {
     });
 
     // ----- StickShot: P2 → P1 input relay -----
-    socket.on('stickshot:input', (data: { sessionId: string; inp: object }) => {
+    socket.on('stickshot:input', (data: { sessionId: string; inp: object } | null) => {
+        if (!data || typeof data.sessionId !== 'string') return;
         const session = stickshotSessions.get(data.sessionId);
         if (!session) return;
         if (socket.id === session.p2Id) {
@@ -364,7 +372,8 @@ io.on('connection', (socket) => {
     });
 
     // ----- StickShot: P1 → P2 snapshot relay -----
-    socket.on('stickshot:snapshot', (data: { sessionId: string; snap: object }) => {
+    socket.on('stickshot:snapshot', (data: { sessionId: string; snap: object } | null) => {
+        if (!data || typeof data.sessionId !== 'string') return;
         const session = stickshotSessions.get(data.sessionId);
         if (!session) return;
         if (socket.id === session.p1Id) {

@@ -129,6 +129,14 @@ try {
   const stickBundle = readFileSync(join(APP_DIR, 'games/stickshot/assets/index-D4qUMjZ6.js'), 'utf8');
   ok(stickBundle.includes(FAM_HOST), 'stickshot bundle: co-op socket origin is fam host');
   ok(!stickBundle.includes('localhost:3000'), 'stickshot bundle: no stale localhost:3000 fallback');
+  // Surgical lobby-bundle patches (2026-12-18 QA): trivia generation and
+  // cloud TTS must target the fam server (Pages origin has no /api, and
+  // Audio() bypasses the bridge fetch wrapper); the invite/QR link must
+  // keep the app path instead of pointing at the hub root.
+  ok(mainBundle.includes('https://fam.147.224.158.118.sslip.io/api/tts'), 'main lobby bundle: TTS targets fam host');
+  ok(!mainBundle.includes('`/api/tts'), 'main lobby bundle: no relative /api/tts Audio URL');
+  ok(!mainBundle.includes('location.origin.replace(":5173"'), 'main lobby bundle: trivia generate not on Pages origin');
+  ok(mainBundle.includes('window.location.pathname}?code='), 'main lobby bundle: invite link keeps app path');
 } finally {
   server.close();
 }
