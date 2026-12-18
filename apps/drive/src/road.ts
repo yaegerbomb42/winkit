@@ -176,6 +176,12 @@ export class RoadNetwork {
     return changed;
   }
 
+  resetRange() {
+    this.genMainMin = -3200; this.genMainMax = 3200;
+    this.genBranchMin = -3200; this.genBranchMax = 3200;
+    this.rebuild();
+  }
+
   query(x: number, z: number, maxDist = 14): RoadHit | null {
     const cix = Math.floor(x / this.cell), ciz = Math.floor(z / this.cell);
     let best: RoadHit | null = null; let bestD = maxDist * maxDist;
