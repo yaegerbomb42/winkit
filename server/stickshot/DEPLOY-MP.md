@@ -99,3 +99,27 @@ FS, no capabilities, health check on `/healthz`,
 `ALLOWED_ORIGINS=https://yaegerbomb42.github.io` (plus `http://localhost:*`).
 Rollback: re-run the deploy from the previous git state, or use the previous
 `ghcr.io/yaegerbomb42/stickshot-mp` image tag.
+
+## Two-client live verification (v2 arena)
+
+`scripts/live-two-client.mjs` is the production proof for the v2 arena server
+(not the v1 relay that `smoke:live` covers). It prints the health endpoint,
+joins two clients with distinct names, drives them for ~2.5 s (A right + fire,
+B left + jump + fire), and asserts: both joins ack ok in the same room/arena,
+each client sees the other in `snap`, more than 20 snapshots each, A actually
+moved, projectiles appeared, and bots are present while only two humans are
+connected. It ends with `TWO-CLIENT PASS` or `TWO-CLIENT FAIL: <reason>` and
+exits 0/1; a hard 20 s cap means it never hangs. It joins a throwaway room and
+disconnects, so it leaves no state behind.
+
+```bash
+cd server/stickshot
+npm run smoke:two                             # random room, production endpoint
+npm run smoke:two -- --global                 # the open arena
+npm run smoke:two -- --room ABCD              # explicit room code
+npm run smoke:two -- --url http://localhost:3790 --path /socket.io
+```
+
+If `https_proxy`/`HTTPS_PROXY` is set it uses `https-proxy-agent` when that
+optional module happens to be installed, and otherwise says so and connects
+directly. The module is deliberately not a dependency.

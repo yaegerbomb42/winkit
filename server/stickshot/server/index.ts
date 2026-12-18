@@ -2,8 +2,10 @@
  * StickShot arena server (Socket.IO) — server-authoritative.
  *
  * One persistent open world (server/sim.ts); an overflow shard opens only
- * when the main arena passes MAX_HUMANS_PER_ARENA humans. Join is instant:
- *   join {v, name} -> ack {ok, playerId, arena, world, tickHz, snapshotHz}
+ * when the main arena passes MAX_HUMANS_PER_ARENA humans. A join carrying a
+ * valid invite code lands in that private room instead (created on demand,
+ * same caps, separate from the global shard index space). Join is instant:
+ *   join {v, name, room?} -> ack {ok, playerId, arena, room, world, tickHz, snapshotHz}
  *   input {seq, ...} ~30 Hz (latest wins, rate-limited, sanitised)
  *   snap (volatile, 20 Hz) -> everyone in the arena
  * Bots fill each arena to TARGET_COMBATANTS and leave as humans arrive.
@@ -41,6 +43,7 @@ import {
   WORLD,
   sanitizeArenaInput,
   sanitizeName,
+  sanitizeRoomCode,
   type JoinResult,
 } from '../shared/protocol.ts';
 
@@ -52,6 +55,10 @@ export type ServerOptions = {
   allowedOrigins?: string[];
   maxArenas?: number;
   maxHumansPerArena?: number;
+  /** Cap on concurrent private room codes (default 64). */
+  maxNamedRooms?: number;
+  /** Reap a private room this long after its last human leaves (default 60 s). */
+  roomIdleMs?: number;
   /** Global live-socket cap (default 512). */
   maxConnections?: number;
   /** Live sockets per client IP (default 12); see clientIpKey. */
@@ -82,13 +89,19 @@ export function originAllowed(origin: string | undefined, allowed: string[]): bo
 
 type SocketData = {
   playerId?: string;
+  /** Global shard index (undefined while in a private room). */
   arenaIdx?: number;
+  /** Private room code (undefined while in the global arena space). */
+  roomCode?: string;
   input?: TokenBucket;
   joins?: TokenBucket;
   pings?: TokenBucket;
   ipKey?: string | null;
   joinTimer?: ReturnType<typeof setTimeout>;
 };
+
+/** A private invite-code arena. `lastHumanAt` drives idle reaping. */
+type NamedRoom = { arena: Arena; lastHumanAt: number };
 
 const IP_CHARS = /^[0-9a-fA-F:.]{3,45}$/;
 
@@ -142,16 +155,25 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const log = opts.log ?? ((m: string) => console.log(`[stickshot-arena] ${m}`));
   const maxArenas = Math.max(1, opts.maxArenas ?? 8);
   const maxHumans = Math.max(1, opts.maxHumansPerArena ?? MAX_HUMANS_PER_ARENA);
+  const maxNamedRooms = Math.max(1, opts.maxNamedRooms ?? 64);
+  const roomIdleMs = Math.max(0, opts.roomIdleMs ?? 60_000);
   const maxConnections = Math.max(1, opts.maxConnections ?? 512);
   const maxPerIp = Math.max(1, opts.maxConnectionsPerIp ?? 12);
   const trustProxy = opts.trustProxy ?? false;
   const joinTimeoutMs = opts.joinTimeoutMs ?? 30_000;
   const arenas: Arena[] = [new Arena()];
+  // Private invite rooms live outside the arenas[] index space so overflow
+  // shard reaping/splicing never has to retarget them.
+  const namedRooms = new Map<string, NamedRoom>();
   const sockets = new Map<string, Socket>(); // playerId -> live socket
   const perIp = new Map<string, number>(); // clientIpKey -> live sockets
 
-  const totalHumans = () => arenas.reduce((n, a) => n + a.humans, 0);
-  const totalBots = () => arenas.reduce((n, a) => n + a.bots, 0);
+  const totalHumans = () =>
+    arenas.reduce((n, a) => n + a.humans, 0) +
+    [...namedRooms.values()].reduce((n, r) => n + r.arena.humans, 0);
+  const totalBots = () =>
+    arenas.reduce((n, a) => n + a.bots, 0) +
+    [...namedRooms.values()].reduce((n, r) => n + r.arena.bots, 0);
 
   const http = createServer((req, res) => {
     let pathname = req.url ?? '';
@@ -163,6 +185,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         service: 'stickshot-mp',
         protocol: PROTOCOL_VERSION,
         arenas: arenas.length,
+        rooms: namedRooms.size,
         players: totalHumans(),
         bots: totalBots(),
       }));
@@ -213,12 +236,22 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
 
   const leaveCurrent = (socket: Socket) => {
     const data = socket.data as SocketData;
-    if (!data.playerId || data.arenaIdx === undefined) return;
-    arenas[data.arenaIdx]?.removePlayer(data.playerId);
-    sockets.delete(data.playerId);
-    socket.leave(`arena:${data.arenaIdx}`);
+    const playerId = data.playerId;
+    if (!playerId) return;
+    if (data.roomCode !== undefined) {
+      const room = namedRooms.get(data.roomCode);
+      room?.arena.removePlayer(playerId);
+      // Idle grace for reconnects starts when the last human leaves.
+      if (room && room.arena.humans === 0) room.lastHumanAt = Date.now();
+      socket.leave(`room:${data.roomCode}`);
+      data.roomCode = undefined;
+    } else if (data.arenaIdx !== undefined) {
+      arenas[data.arenaIdx]?.removePlayer(playerId);
+      socket.leave(`arena:${data.arenaIdx}`);
+      data.arenaIdx = undefined;
+    }
+    sockets.delete(playerId);
     data.playerId = undefined;
-    data.arenaIdx = undefined;
   };
 
   io.on('connection', (socket) => {
@@ -268,41 +301,72 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       if (!data.joins!.take(Date.now())) {
         return reply({ ok: false, error: 'rate_limited', message: 'Too many attempts. Wait a few seconds.' });
       }
-      const r = (req ?? {}) as { v?: unknown; name?: unknown };
+      const r = (req ?? {}) as { v?: unknown; name?: unknown; room?: unknown };
       if (r.v !== PROTOCOL_VERSION) {
         return reply({ ok: false, error: 'version', message: 'Your game is out of date. Refresh the page.' });
       }
       leaveCurrent(socket);
-      const arenaIdx = pickArena();
-      if (arenaIdx < 0) {
-        return reply({ ok: false, error: 'server_full', message: 'The arena is full. Try again in a minute.' });
+      // A valid invite code joins/creates its own arena; anything else
+      // falls back to the global open world (pickArena).
+      const roomCode = sanitizeRoomCode(r.room);
+      let arenaIdx = -1;
+      let arena: Arena;
+      if (roomCode) {
+        let room = namedRooms.get(roomCode);
+        if (!room) {
+          if (namedRooms.size >= maxNamedRooms) {
+            return reply({ ok: false, error: 'server_full', message: 'No room slots left. Try again in a minute.' });
+          }
+          room = { arena: new Arena(), lastHumanAt: Date.now() };
+          namedRooms.set(roomCode, room);
+          log(`private room ${roomCode} opened`);
+        }
+        if (room.arena.humans >= maxHumans) {
+          return reply({ ok: false, error: 'server_full', message: 'That room is full. Try again in a minute.' });
+        }
+        arena = room.arena;
+        room.lastHumanAt = Date.now();
+      } else {
+        arenaIdx = pickArena();
+        if (arenaIdx < 0) {
+          return reply({ ok: false, error: 'server_full', message: 'The arena is full. Try again in a minute.' });
+        }
+        arena = arenas[arenaIdx];
       }
       const name = sanitizeName(r.name, 'Player');
-      const player = arenas[arenaIdx].addHuman(name);
+      const player = arena.addHuman(name);
       clearTimeout(data.joinTimer);
       data.playerId = player.id;
-      data.arenaIdx = arenaIdx;
+      data.arenaIdx = roomCode ? undefined : arenaIdx;
+      data.roomCode = roomCode ?? undefined;
       sockets.set(player.id, socket);
-      socket.join(`arena:${arenaIdx}`);
-      log(`${name} (${player.id}) joined arena ${arenaIdx} — ${arenas[arenaIdx].humans} humans, ${arenas[arenaIdx].bots} bots`);
+      socket.join(roomCode ? `room:${roomCode}` : `arena:${arenaIdx}`);
+      log(roomCode
+        ? `${name} (${player.id}) joined room ${roomCode} — ${arena.humans} humans, ${arena.bots} bots`
+        : `${name} (${player.id}) joined arena ${arenaIdx} — ${arena.humans} humans, ${arena.bots} bots`);
       reply({
         ok: true,
         playerId: player.id,
         arena: arenaIdx,
+        room: roomCode,
         world: WORLD,
         tickHz: TICK_HZ,
         snapshotHz: SNAPSHOT_HZ,
       });
       // Immediate snapshot so the client renders the world without waiting.
-      socket.emit(EV.snap, arenas[arenaIdx].snapshot(arenaIdx, Date.now(), false));
+      socket.emit(EV.snap, arena.snapshot(arenaIdx, Date.now(), false));
     });
 
     socket.on(EV.input, (raw: unknown) => {
-      if (!data.playerId || data.arenaIdx === undefined) return;
+      if (!data.playerId) return;
+      const arena = data.roomCode !== undefined
+        ? namedRooms.get(data.roomCode)?.arena
+        : data.arenaIdx !== undefined ? arenas[data.arenaIdx] : undefined;
+      if (!arena) return;
       if (!data.input!.take(Date.now())) return;
       const inp = sanitizeArenaInput(raw);
       if (!inp) return;
-      arenas[data.arenaIdx]?.setInput(data.playerId, inp);
+      arena.setInput(data.playerId, inp);
     });
 
     socket.on(EV.leave, (ack?: unknown) => {
@@ -353,6 +417,32 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
           io.to(`arena:${i}`).volatile.emit(EV.snap, arena.snapshot(i, now));
         }
       }
+      for (const [code, room] of namedRooms) {
+        room.arena.step(1 / TICK_HZ);
+        if (room.arena.humans === 0) {
+          room.arena.drainEvents();
+        } else {
+          room.lastHumanAt = now;
+        }
+        if (sendSnap && room.arena.humans > 0) {
+          io.to(`room:${code}`).volatile.emit(EV.snap, room.arena.snapshot(-1, now));
+        }
+      }
+    }
+    // Reap idle private rooms. The grace window after the last human
+    // leaves keeps a briefly-dropped player's invite link alive.
+    const reapNow = Date.now();
+    for (const [code, room] of namedRooms) {
+      if (room.arena.humans !== 0 || reapNow - room.lastHumanAt < roomIdleMs) continue;
+      namedRooms.delete(code);
+      for (const sock of io.sockets.sockets.values()) {
+        const d = sock.data as SocketData;
+        if (d.roomCode !== code) continue;
+        sock.leave(`room:${code}`);
+        d.roomCode = undefined;
+        d.playerId = undefined;
+      }
+      log(`private room ${code} closed (idle)`);
     }
     // Reap empty overflow shards (arena 0 is the persistent world).
     // Splicing shifts later indexes — retarget sockets or their inputs and
