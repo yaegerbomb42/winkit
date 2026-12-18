@@ -493,7 +493,11 @@
     <!-- Three.js & Cannon.js (UMD) & Socket.io -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/cannon.js/0.6.2/cannon.min.js"></script>
-    <script src="https://fam.147.224.158.118.sslip.io/socket.io/socket.io.js"></script>
+    <!-- socket.io client from CDN (same version bro-vs-bro uses): loading it from
+     the game server broke whenever that origin was unreachable/TLS-broken,
+     which silently disabled multiplayer. The connection itself still targets
+     the fam host namespace below. -->
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
 </head>
 <body>
     <div id="canvas-container"></div>

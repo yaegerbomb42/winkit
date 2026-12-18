@@ -38,7 +38,23 @@ WonderMP `/mp` contract (host-authoritative playback snapshots in
 
 ```bash
 node --check apps/loop/app.js && node --check apps/loop/party.js
+cd apps/loop && npm test             # loop + party transport tests
 node ops/scripts/check-bridge.mjs   # from repo root — must PASS
 ```
 
 Serve the repo root (`python3 -m http.server`) and open `/apps/loop/`.
+
+## Shared watch rooms (history)
+
+An earlier shared-queue implementation (`loop-core.mjs` queue/play/pause/
+index state + `loop-app.mjs` shell, with `/apps/loop/watch/` as a second
+copy of the shell) was superseded by the modular app above: `party.js`
+host-authoritative snapshots carry video + playing + position over the
+same WonderMP `?room=` contract, and `watch/` is now just the legacy
+deep-link redirect (`?v=`/`?id=` plus `room`/`q`/`api` forwarded). Solo
+mode needs no room; if the video service fails the UI shows an error
+state and the library/lobby keep working.
+
+## Deploy
+
+Push `main`. This app does not need a VPS deploy.

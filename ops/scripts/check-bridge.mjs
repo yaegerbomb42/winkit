@@ -85,6 +85,10 @@ const KNOWN_EXCEPTIONS = [
   // entry. The canonical bridge is injected at publish-staging time by
   // apps/puckoff/source/scripts/publish.mjs (see apps/puckoff/README.md).
   { prefix: "apps/puckoff/source" + sep, reason: "puckoff recovered Vite source (dev entry; bridge injected at publish staging)" },
+  // Same shape: Pulse rebuilt from source; its dev entry has no bridge, the
+  // canonical block (source/bridge.html) is injected by the Vite plugin and
+  // staged into apps/curaitor/index.html (see apps/curaitor/README.md).
+  { prefix: "apps/curaitor/source" + sep, reason: "curaitor Vite source (dev entry; bridge injected at build staging)" },
 ];
 const BRIDGE_EXEMPT_SLUGS = new Set(["winkit"]);
 

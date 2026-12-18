@@ -2,39 +2,55 @@
 
 Live: https://yaegerbomb42.github.io/apps/curaitor/ · Hub pod: `curaitor`
 
-"Your taste engine": pick domains on the onboarding screen and the feed
-curates content per domain with context, confidence and a rabbit hole.
-12 bundled picks across film/food/tech/games/events/etc.
+Personal feed curator. No account. Pick interests and Pulse ranks public
+stories to them: live items come from Hacker News (Algolia), DEV, and
+Wikipedia, and starter cards still render if those fail. Bookmarks stay in
+`localStorage`.
+
+- `?board=` is a URL-encoded collection (bookmarks, or the current top of
+  the feed) — "Copy board link" shares it.
+- Share room uses `../../assets/wonder-mp.js` (WonderMP) with game key
+  `curaitor`; board snapshots sync to the room. If the VPS is down, the
+  feed stays solo.
 
 ## Layout
 
 | Path | What it is |
 |---|---|
-| `index.html` | Shell: YAEGER_API_BRIDGE + Pulse meta + pre-boot path normalization |
-| `assets/index-jgoX-sza.js` (452K) | The app bundle (React + router + feed). **No source in this repo** — it is a Lovable-generated Vite export; see below. |
-| `assets/index-i9e5gDez.css` | Tailwind build |
-| `assets/*.jpg` | Hero images used by bundle items and the og:image |
-| `pulse-enhance.js` | Additive enhancement layer (below) — never touches the bundle internals |
+| `index.html` | Staged shell: canonical YAEGER_API_BRIDGE + Pulse meta/OG/manifest + staged bundle + enhancement layers (below) |
+| `source/` | The app source (TypeScript + Vite). `source/index.html` carries the shell meta; `source/bridge.html` is the canonical bridge the Vite plugin injects |
+| `assets/index-DJz2UR8G.js` / `assets/index-B1tlBk-K.css` | Staged build output from `source/` (relative base `./`) |
+| `assets/movies-hero-DJcKT5-k.jpg` | og:image / twitter:image hero, kept across rebuilds by `source/scripts/stage.mjs` |
+| `pulse-enhance.js` | Additive AI enhancement layer (below) — never touches the bundle internals |
+| `plus/` | Pulse Plus layer (below): search palette, presets, saved drawer, share hash |
+| `manifest.webmanifest` | PWA manifest |
 | `test/smoke.mjs` | Static + unit smoke (no browser): run `node apps/curaitor/test/smoke.mjs` |
+| `tests/` | Pulse Plus + shell static tests: `cd apps/curaitor && npm test` |
 
-## Source recovery
+## Build
 
-This is a minified Lovable export (`og:title` was literally "Lovable App").
-There is no source in the repo, and a decompile is not recommended. What we
-did instead:
+```bash
+cd apps/curaitor/source
+npm install
+npm test          # vitest: rank + state
+npm run build     # typecheck + Vite + stage into apps/curaitor/
+```
 
-- Cleaned all Lovable artifacts from the shell (og/twitter/author meta, dead
-  `placeholder.svg`) and pointed og:image at a real hero asset.
-- Fixed real defects surgically, each with a unique exact-string match and a
-  smoke-test guard:
-  - **Subpath 404**: the router only had a `/` route, so `/apps/curaitor/`
-    (and the hub iframe's `index.html`) rendered "404 Page not found".
-    The router now gets `basename` derived from `location.pathname`, the
-    404 page's "Return to Home" link respects the subpath, and
-    `/index.html` normalizes to `/` before the bundle boots.
-- Recovering the actual React source from the owner remains the long-term
-  fix; everything added here is designed to survive a rebuild (delete
-  `pulse-enhance.js` + its `<script>` tag when the real source lands).
+`npm run build` copies the built `index.html` plus `assets/` here via
+`source/scripts/stage.mjs`, which also re-injects the `pulse-enhance.js`
+and `plus/main.js` tags (they live outside `source/`) and preserves the
+og:image hero. The staged page keeps `<!-- YAEGER_API_BRIDGE -->` exactly
+once. Do not hand-edit the staged bundle; edit `source/` and rebuild.
+
+## Source recovery (history)
+
+This app was a minified Lovable export with no source in the repo; the
+shell was de-Lovabled, the subpath-404 router defect was patched in the
+bundle, and `pulse-enhance.js` + `plus/` were layered on top. The
+`source/` rebuild supersedes that prebuilt bundle (retired
+`assets/index-jgoX-sza.js`, its CSS, and its item hero images are gone);
+the enhancement layers were kept because they wrap the rendered
+`<article>` cards and still apply to the rebuilt feed.
 
 ## AI curation: `pulse-enhance.js`
 
@@ -52,8 +68,7 @@ Exposes `window.PulseAPI = { health(), enhance(interests), buildPrompt(), apiBas
   best-effort from the selected onboarding chips). Hard timeout (20s),
   and the bridge's fabricated "Offline fallback active…" reply is treated
   as unavailable, never shown as a briefing.
-- The bundled feed itself is fully offline and is **never** modified by
-  this layer.
+- The feed itself is **never** modified by this layer.
 - Accessibility: aria labels on icon-only controls, alt="" on decorative
   images, focus-visible outlines, reduced-motion support.
 
@@ -66,20 +81,18 @@ Pulse still degrades gracefully whenever the backend is down.
 ## Tests
 
 ```bash
-node apps/curaitor/test/smoke.mjs            # 22 checks: branding, refs, router patch, PulseAPI behavior
+node apps/curaitor/test/smoke.mjs            # branding, refs, rebuilt-bundle shell, PulseAPI behavior
+cd apps/curaitor && npm test                 # plus core + static shell tests
+cd apps/curaitor/source && npm test          # vitest rank/state (needs npm install)
 node ops/scripts/check-bridge.mjs            # bridge canonical-hash check
 ```
-
-Browser QA (agent-browser): onboarding → pick 3 domains → feed renders 12
-picks → AI briefing button shows the graceful unavailable message while
-litellm is down → no console errors.
 
 ## Pulse Plus layer (`plus/`)
 
 | File | What it is |
 |---|---|
 | `plus/core.js` | Pure, DOM-free logic: fuzzy scoring, presets, saved-item store, JSON/Markdown export & import parsing, share-hash encode/decode, route/asset path helpers. |
-| `plus/main.js` | DOM wiring only. Observes the React-rendered feed with a `MutationObserver`, injects controls, and is wrapped so it can never throw into the host app. All styling is scoped under `.pulse-plus-`. |
+| `plus/main.js` | DOM wiring only. Observes the rendered feed with a `MutationObserver`, injects controls, and is wrapped so it can never throw into the host app. All styling is scoped under `.pulse-plus-`. |
 
 Features:
 
@@ -119,3 +132,8 @@ the real files that `index.html` carries the canonical `YAEGER_API_BRIDGE`
 exactly once (byte-identical to `apps/drive/index.html`), has no
 `lovable.dev` leftovers, references only files that exist, and that the plus
 script loads after the bundle.
+
+## Deploy
+
+Push `main` so GitHub Pages serves `apps/curaitor/`. Do not deploy the VPS
+for this app.

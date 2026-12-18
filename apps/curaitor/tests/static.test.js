@@ -63,7 +63,7 @@ test("every local src/href in index.html resolves to an existing file", () => {
 });
 
 test("plus layer script loads after the bundle and package.json is ESM", () => {
-  const bundleIdx = html.indexOf("./assets/index-jgoX-sza.js");
+  const bundleIdx = html.indexOf("./assets/index-DJz2UR8G.js");
   const plusIdx = html.indexOf("./plus/main.js");
   assert.ok(bundleIdx !== -1, "bundle script referenced");
   assert.ok(plusIdx !== -1, "plus/main.js referenced");

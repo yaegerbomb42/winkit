@@ -1,4 +1,5 @@
 import { Server, Socket } from 'socket.io';
+import { shouldReapRoom } from './roomPolicy';
 import { RoomManager } from './managers/RoomManager';
 import { HostManager } from './managers/HostManager';
 import { AnalyticsManager } from './managers/AnalyticsManager';
@@ -304,6 +305,10 @@ export class SocketManager {
         }
     }
 
+    public roomCount(): number {
+        return this.rooms.size;
+    }
+
     private cleanupRooms() {
         const now = Date.now();
         
@@ -313,7 +318,7 @@ export class SocketManager {
             
             // Nuke empty rooms immediately if idle for just 60 seconds.
             // Nuke active rooms if idle for 60 minutes.
-            if ((!hasPlayers && idleTime > 60 * 1000) || (idleTime > 60 * 60 * 1000)) {
+            if (shouldReapRoom(hasPlayers, idleTime)) {
                 console.log(`Garbage collecting inactive room: ${code}`);
                 this.destroyRoom(code);
             }
