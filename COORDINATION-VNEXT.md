@@ -156,3 +156,16 @@ New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
 - Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
 - Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
 Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.
+
+## P0 Lane Lead 1 — Winkit helper installer (Muse, 2026-12-18, owner pivot)
+- CLAIM: helper installer territory only — winkit source `shared/ollama-catalog.mjs`,
+  `scripts/helper.mjs`, `scripts/lib/hardware.mjs`, helper wiring in
+  `scripts/install.sh`/`install.ps1`/`install.mjs` (additive flags), tests
+  `tests/helper-installer.test.mjs`, docs (PLATFORMS/README helper section);
+  mirror = same paths under `server/winkit/` in this repo + winkit-source snapshot.
+- Builds ON existing installer (install.mjs/local-service/pairing) — union, no duplicate:
+  hardware detect (CPU/GPU/RAM/disk), Ollama model recommendation from shared catalog,
+  Ollama install/start/pull, VM start via daemon, auto-pair deep-link open, uninstall.
+- NOT touching: daemon invariants, apps/winkit export, yaeger-api, other apps.
+  PR #107 (Astra mirror sync) integrates first; this lane rebases on it.
+  Second P0 coordinator: join here, don't duplicate installer files.
