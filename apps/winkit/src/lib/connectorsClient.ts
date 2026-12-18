@@ -4,7 +4,6 @@ import { useSyncExternalStore } from "react";
 import { daemonBase } from "./daemon";
 import { getSettings, updateSettings, type Settings } from "./settings";
 import { BUILTIN_CONNECTORS, legacySecret, serviceOfConnector, type ConnectorHostState, type ConnectorVerification } from "./connectors";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Browser client for the daemon's vault-backed connector store (/connectors).
@@ -120,8 +119,7 @@ export async function migrateLegacyConnectorSecrets(s: Settings = getSettings())
       moved++;
       if (def.legacy === "browserUseKey") stripBrowser = true;
       else delete stripConnectors[def.legacy];
-    } catch (e) {
-      console.warn("[b3:migrateLegacyConnectorSecret]", formatErrorForLog(e));
+    } catch {
       /* keep the legacy value if the daemon refused it */
     }
   }
@@ -192,18 +190,22 @@ export function splitLegacyCustomMcp(text: string): { servers: Record<string, Re
  * browser at all (the daemon injects them from its vault). Legacy values are only forwarded while
  * the daemon is too old or unreachable to hold them.
  */
-export async function connectorRunHints(s: Settings): Promise<{ env: Record<string, string>; browserUseKey: string; mcpCustom: string }> {
+export async function connectorRunHints(s: Settings): Promise<{ env: Record<string, string>; browserUseKey: string; browserCloud: boolean; mcpCustom: string }> {
   const state = loadedFor === (s.workspaceId || "default") && host ? host : await refreshConnectors(s);
   if (state) {
     const split = splitLegacyCustomMcp(s.mcpCustom);
-    return { env: {}, browserUseKey: "", mcpCustom: split ? JSON.stringify(split.servers) : s.mcpCustom };
+    // Browser Use key lives in the vault; the daemon mounts browser-cloud through its
+    // secret proxy. The hint only tells JIT planning the server will exist.
+    const item = state.items["conn:browser-use"];
+    const browserCloud = !!item && item.enabled !== false && !!item.secrets?.BROWSER_USE_API_KEY?.hasSecret;
+    return { env: {}, browserUseKey: "", browserCloud, mcpCustom: split ? JSON.stringify(split.servers) : s.mcpCustom };
   }
   const env: Record<string, string> = {};
   for (const def of BUILTIN_CONNECTORS) {
     const v = legacySecret(def, s);
     if (v && def.legacy && def.legacy !== "browserUseKey") env[def.legacy] = v;
   }
-  return { env, browserUseKey: s.browserUseKey, mcpCustom: s.mcpCustom };
+  return { env, browserUseKey: s.browserUseKey, browserCloud: !!s.browserUseKey, mcpCustom: s.mcpCustom };
 }
 
 const subscribe = (cb: () => void) => {

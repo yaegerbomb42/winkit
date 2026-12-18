@@ -1,0 +1,36 @@
+name: repo-checks
+# Offline repo verification on every push/PR to main (no VPS access needed).
+# Complements deploy-vps.yml (manual VPS deploys) and winkit-ci.yml (app CI).
+# Runs the same checks as `make check`:
+#   1. YAEGER_API_BRIDGE integrity across staged apps (ops/scripts/check-bridge.mjs)
+#   2. env-parity + secret tripwire (ops/scripts/audit-env.mjs)
+#   3. yaeger-api route-map drift (ops/scripts/api-routes.mjs --check)
+#   4. persistence touchpoint scan (informational; ops/scripts/audit-storage.mjs)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: repo-checks-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Bridge integrity
+        run: node ops/scripts/check-bridge.mjs
+      - name: Env parity + secret tripwire
+        run: node ops/scripts/audit-env.mjs
+      - name: API route map drift
+        run: node ops/scripts/api-routes.mjs --check
+      - name: Storage scan (informational)
+        run: node ops/scripts/audit-storage.mjs

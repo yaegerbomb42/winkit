@@ -1,0 +1,2 @@
+# publish staging dir (scripts/publish.mjs) — never commit staged exports
+staging/

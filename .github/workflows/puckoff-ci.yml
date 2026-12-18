@@ -1,0 +1,40 @@
+name: puckoff-ci
+# SHA-pin policy matches winkit-ci.yml: full 40-hex SHA + `# vX.Y.Z` comment.
+# Covers the recovered source in apps/puckoff/source/ only. The live Pages
+# export (apps/puckoff/static, index.html) is a shipped CRA bundle and is
+# NOT rebuilt/published by CI — see apps/puckoff/README.md before changing that.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/puckoff/source/**'
+      - '.github/workflows/puckoff-ci.yml'
+  pull_request:
+    paths:
+      - 'apps/puckoff/source/**'
+      - '.github/workflows/puckoff-ci.yml'
+concurrency:
+  group: puckoff-ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/puckoff/source
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/puckoff/source/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Unit tests (leveling + rocketPhysics)
+        run: npm test
+      - name: Build check (ephemeral; NOT published to Pages)
+        run: npm run build

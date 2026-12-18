@@ -15,9 +15,8 @@ import {
   type SlackTask,
 } from "@/lib/connectors/slack";
 import { bridgeWorkspaceId, localDaemon, localDaemonRequest } from "@/lib/connectors/mcpBridgeServer";
-import { jsonResponse } from "@/lib/server/http";
+import { jsonResponse, resolveOwner } from "@/lib/server/http";
 import { getVault, winkitHome, writePrivateFile } from "@/lib/server/vault";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Slack Events API / slash-command webhook.
@@ -154,7 +153,7 @@ async function followRunAndPost(runId: string, creds: SlackCredentials, channelI
       }
     }
   }
-  await reader.cancel().catch((e) => { console.warn("[b3:site156]", formatErrorForLog(e)); });
+  await reader.cancel().catch(() => {});
 }
 
 /**
@@ -234,14 +233,16 @@ export async function POST(req: Request) {
   if (!payload.task.text) return jsonResponse(200, { ok: true, ignored: "empty message" });
 
   // Acknowledge immediately (Slack's 3s budget), then run in the background.
-  void dispatchTask(payload.task, workspaceId, creds).catch((e) => { console.warn("[b3:site236]", formatErrorForLog(e)); });
+  void dispatchTask(payload.task, workspaceId, creds).catch(() => {});
   // Slash commands render the response body to the user; Events API acks are ignored.
   if (payload.task.kind === "command") return jsonResponse(200, { response_type: "ephemeral", text: ":hourglass_flowing_sand: Winkit is on it…" });
   return jsonResponse(200, { ok: true });
 }
 
 /** Non-secret status for the Integrations panel. */
-export async function GET() {
+export async function GET(req: Request) {
+  const o = await resolveOwner(req);
+  if ("response" in o) return o.response;
   const creds = slackCredentials("default");
   return jsonResponse(200, {
     connector: "slack",

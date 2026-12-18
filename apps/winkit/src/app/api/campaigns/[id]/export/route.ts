@@ -1,7 +1,6 @@
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { campaignSummary, exportBundle, markCampaignExported, type Campaign, type ExportFormat } from "@/lib/campaigns";
 import { getCampaign, saveCampaign, withCampaignStore } from "../../_store";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -36,7 +35,7 @@ export async function POST(req: Request, ctx: Ctx) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
   const { id } = await ctx.params;
-  const body = await readJson(req, 32 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 32 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const format = formatOf(body.format);
   const includeUnapproved = body.includeUnapproved === true;

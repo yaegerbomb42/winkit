@@ -12,7 +12,9 @@ const short = (id: string) => id.slice(0, 14);
 /**
  * Session history drawer: lists every persisted session (Postgres or the IndexedDB
  * fallback) with search, switching, inline rename, pin, archive and delete, and
- * per-turn branching. Mounted from the Activity Log header.
+ * per-turn branching. Fork lineage (CHRONOS) renders from the session row itself:
+ * a "forked · step N" badge on forks and a parent/children tree in the expanded
+ * panel, for Postgres and local sessions alike.
  */
 export function SessionHistory({
   open,
@@ -161,6 +163,10 @@ export function SessionHistory({
             const status = sessionStatus(s);
             const isRenaming = renaming?.id === s.id;
             const armed = confirmDelete.id === s.id;
+            const parentId = s.parentSessionId ?? null;
+            // Lineage tree: the loaded sessions already carry parent links, so
+            // children render without an extra round-trip.
+            const children = sessions.filter((c) => c.parentSessionId === s.id);
             return (
               <li key={s.id} className={`rounded-xl border p-2 ${active ? "border-teal-300/30 bg-teal-300/[0.06]" : "border-white/[0.05] bg-white/[0.015] hover:border-white/10"}`}>
                 <div className="flex items-start gap-1.5">
@@ -190,10 +196,10 @@ export function SessionHistory({
                       <span>{relativeTime(s.updatedAt)}</span>
                       <span>· {s.runCount ?? 0} run{(s.runCount ?? 0) === 1 ? "" : "s"}</span>
                       {s.archivedAt && <span className="text-amber-200/60">archived</span>}
-                      {forkBadge(s as { parentSessionId?: unknown; forkedFromStep?: unknown }) && (
-                        <span className="flex items-center gap-0.5 text-teal-200/70" title="Forked from an earlier session step">
+                      {parentId && (
+                        <span className="flex items-center gap-0.5 text-teal-200/70" title={typeof s.forkedFromStep === "number" ? `Forked from ${parentId} at step ${s.forkedFromStep}` : `Forked from ${parentId}`}>
                           <GitBranch size={9} />
-                          {forkBadge(s as { parentSessionId?: unknown; forkedFromStep?: unknown })}
+                          {forkBadge(s) ?? "forked"}
                         </span>
                       )}
                       {active && <span className="text-teal-200/80">active</span>}
@@ -218,6 +224,37 @@ export function SessionHistory({
                 </div>
                 {expanded === s.id && (
                   <div className="mt-1.5 border-t border-white/[0.05] pt-1.5">
+                    {parentId && (
+                      <button
+                        onClick={() => { onOpenSession(parentId); onClose(); }}
+                        className="flex w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left font-mono text-[10.5px] text-teal-200/70 hover:bg-white/[0.04] hover:text-teal-100"
+                        title="Open the parent session"
+                      >
+                        <GitBranch size={10} />
+                        <span className="min-w-0 flex-1 truncate">forked from {short(parentId)}</span>
+                        {typeof s.forkedFromStep === "number" && <span className="flex-none text-white/30">step {s.forkedFromStep}</span>}
+                      </button>
+                    )}
+                    {children.length > 0 && (
+                      <div className="px-1 pt-1">
+                        <div className="font-mono text-[10px] uppercase tracking-wide text-white/25">forks</div>
+                        <ul className="mt-0.5 space-y-0.5">
+                          {children.map((c) => (
+                            <li key={c.id}>
+                              <button
+                                onClick={() => { onOpenSession(c.id); onClose(); }}
+                                className="flex w-full items-center gap-1.5 rounded-md px-1 py-0.5 text-left font-mono text-[10.5px] text-white/50 hover:bg-white/[0.04] hover:text-white"
+                                title="Open this fork"
+                              >
+                                <GitBranch size={10} />
+                                <span className="min-w-0 flex-1 truncate">{c.title || SESSION_TITLE_DEFAULT}</span>
+                                {typeof c.forkedFromStep === "number" && <span className="flex-none text-white/25">step {c.forkedFromStep}</span>}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                     {runs.length === 0 && <div className="px-1 font-mono text-[10.5px] text-white/30">No turns recorded yet.</div>}
                     <ul className="space-y-0.5">
                       {runs.map((r, i) => (

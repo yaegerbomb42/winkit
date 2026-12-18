@@ -1,0 +1,55 @@
+# Undercrypt — `apps/undercrypt/`
+
+Live (once merged to `main`): https://yaegerbomb42.github.io/apps/undercrypt/
+
+A turn-based roguelike dungeon crawler with **fully seeded procedural generation**.
+Same seed, same crypt: every floor's layout, enemies, loot and decorations are a pure
+function of `seed + depth`, so you can share a seed and race a friend through an
+identical dungeon.
+
+## The run
+
+- 10 floors down through five biomes (Mossy Crypt → Fungal Warrens → Drowned Halls →
+  Ember Forge → Void Sanctum), each with its own generation style and palette.
+- Take the **Amulet of the Deep** on depth 10 to win. Dying is expected; your score is
+  what matters.
+- Score = gold + 100 × (depth − 1) + 10 × kills (+5000 for winning).
+
+## Controls
+
+| Input | Action |
+|---|---|
+| `WASD` / arrows / swipe / on-screen d-pad | Move; walk into an enemy to attack |
+| `Space` | Wait a turn |
+| `Q` / `E` / `R` | Quaff potion / blink scroll / flame scroll |
+| `F` (or tap the ⬇ chip) | Descend stairs |
+| `G` | Toggle HUD |
+| Click seed chip | Copy a `?seed=` share link |
+
+## Generation
+
+- `genRooms`: BSP partitioning + MST-ish corridor graph (crypts, forges).
+- `genCaves`: cellular automata (4 smoothing passes) + largest-region extraction (warrens, sanctum).
+- `Drowned Halls` mixes both per attempt.
+- `regionsAndConnect` guarantees full connectivity; stairs are placed at the BFS-farthest cell.
+- Everything is deterministic from `makeRng(seed + ':' + depth + ':map')` — gameplay RNG
+  is a separate stream so combat rolls never desync world generation.
+
+## Systems
+
+- Recursive-shadowcasting FOV with explored-memory fog.
+- 9 enemy types with speed/energy turns, elites, two bosses, one ghost (wraiths pass walls)
+  and one thrower (cultists), simple chase/wander AI.
+- Items: potions, blink/flame scrolls, tiered weapons & armor, gold, chests, healing shrines.
+- XP/leveling, achievements (9, persisted), run autosave to `localStorage` (`undercrypt:save`),
+  local run history, and a **co-op race mode** over the shared `WonderMP` layer
+  (`assets/wonder-mp.js`, room codes + `?room=` invite links) with graceful offline fallback.
+- Leaderboard: `GET/POST /api/games/scores` (game key `undercrypt`) via the standard
+  `YAEGER_API_BRIDGE`, with localStorage fallback when the VPS is unreachable.
+
+## Integration notes
+
+- Self-contained static pod: no build step, relative paths, standard canonical bridge block.
+- Loads the shared multiplayer client from `/assets/wonder-mp.js`; if unavailable, single-player
+  is unaffected and the race UI falls back to offline mode.
+- Registered as a pod in the hub (`assets/index-*.js` pod registry, category "originals").

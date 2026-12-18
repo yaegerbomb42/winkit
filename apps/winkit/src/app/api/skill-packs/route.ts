@@ -1,6 +1,5 @@
-import { jsonResponse, readJson } from "@/lib/server/http";
+import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { executeRegisteredPack, packRunOptionsFrom, skillPackDescriptors } from "@/lib/skillPacks/registry";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Verified Skill Pack collection.
@@ -14,6 +13,8 @@ import { formatErrorForLog } from "@/lib/errorInfo";
 const BODY_LIMIT = 256 * 1024;
 
 export async function GET(req: Request) {
+  const o = await resolveOwner(req);
+  if ("response" in o) return o.response;
   const url = new URL(req.url);
   const category = url.searchParams.get("category");
   const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
@@ -25,7 +26,9 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const body = await readJson(req, BODY_LIMIT).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const o = await resolveOwner(req);
+  if ("response" in o) return o.response;
+  const body = await readJson(req, BODY_LIMIT).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const packId = typeof body.packId === "string" ? body.packId.trim() : "";
   if (!packId) return jsonResponse(400, { error: "packId is required" });
