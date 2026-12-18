@@ -41,6 +41,7 @@ import { GoalsPanel } from "./GoalsPanel";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { launchPlaybook } from "@/lib/playbookLaunch";
 import type { PlaybookLaunch } from "./PlaybookLauncher";
+import { RunNotifications } from "./RunNotifications";
 import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
@@ -643,7 +644,24 @@ export default function Workspace() {
     <>
       <LoadingScreen />
       <div className="flex h-dvh flex-col gap-3 p-4 pt-3 max-lg:h-auto max-lg:min-h-dvh">
-        <TopBar s={s} link={link} state={state} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
+        <TopBar
+          s={s}
+          link={link}
+          state={state}
+          open={open}
+          onAccount={() => setAccountOpen(true)}
+          onPalette={() => setPaletteOpen(true)}
+          notifySlot={
+            <RunNotifications
+              entries={agent.entries}
+              running={agent.running}
+              sessionId={agent.sessionId}
+              sessionTitle={agent.sessionTitle}
+              daemonRuns={state?.runs}
+              link={link}
+            />
+          }
+        />
         {linkInfo && dismissedLink !== linkKey && (
           <ErrorBanner info={linkInfo} onAction={bannerAction(linkInfo)} onDismiss={() => setDismissedLink(linkKey)} />
         )}
