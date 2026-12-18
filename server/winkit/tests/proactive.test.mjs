@@ -75,6 +75,8 @@ test("one-off schedule disables after enqueue; history recorded on finish", () =
   assert.equal(item.trigger, "schedule");
   assert.equal(schedule.enabled, false);
   assert.equal(schedule.nextRunAt, null);
+  assert.throws(() => finishQueueItem(store, item.id), /illegal lifecycle transition queued -> done/);
+  assert.equal(claimNextQueueItem(store, "default", now + 1500).id, item.id);
   finishQueueItem(store, item.id, { status: "done", runId: "run-9", tokensUsed: 120, costUsd: 0.01 }, now + 2000);
   assert.equal(schedule.history.length, 1);
   assert.equal(schedule.history[0].runId, "run-9");

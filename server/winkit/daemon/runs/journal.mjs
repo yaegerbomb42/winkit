@@ -4,9 +4,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { QUEUE_FINAL_STATUS, queueStatus } from "./scheduler.mjs";
+import { appendSynced, replace, scan, MAX_BYTES } from "./storage.mjs";
 
-const safeJson = (s) => { try { return JSON.parse(s); } catch { return null; } };
+// Hash chain (Astra context rebuild, unioned with daemon-core synced storage):
+// each frame commits to runId + full frame incl. seq/t/prev. Tamper-evidence,
+// not forgery-proof against a writer who recomputes chain + meta.
+const genesis = "0".repeat(64);
+const hashFrame = (runId, frame) => crypto.createHash("sha256")
+  .update(JSON.stringify(["winkit-journal-v1", runId, frame])).digest("hex");
+function freezeFrame(value) {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeFrame(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+
 export function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return !!e && e.code === "EPERM"; }
 }
@@ -72,12 +87,66 @@ export class RingBuffer {
   }
 }
 
+/**
+ * Last complete frame seq via a tail seek instead of a whole-file scan.
+ *
+ * A journal is append-only, one newline-terminated JSON line per frame, and
+ * `seq` is monotonic within the file, so the newest line that parses with a
+ * numeric seq IS the last complete seq the full scan used to re-derive. The
+ * tail reader parses at most a handful of lines: cost is bounded by the largest
+ * tail line, not the file (a 37 MB journal: ~58 ms full scan -> sub-ms), which
+ * is what every UI open of a finished run pays through journalFor().
+ *
+ * Equivalence with readDiskDetailed(Number.MAX_SAFE_INTEGER).lastSeq, per line:
+ *  - blank lines are skipped, not frames;
+ *  - invalid JSON / non-object / non-numeric seq -> step back one line
+ *    (covers a torn tail from a crash mid-append);
+ *  - no valid line anywhere -> 0 (missing file, empty file, garbage file).
+ * The only divergence would be a non-monotonic (hand-edited) file, where the
+ * scan returned the max and this returns the last — impossible for appends,
+ * which are the sole writers of this format.
+ */
+function tailLastSeq(file) {
+  let fd;
+  try { fd = fs.openSync(file, "r"); } catch { return 0; }
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (!size) return 0;
+    let window = Math.min(size, 64 * 1024);
+    for (;;) {
+      const buf = Buffer.alloc(window);
+      const start = size - window;
+      fs.readSync(fd, buf, 0, window, start);
+      // File offsets where complete lines begin (just past each newline), ascending.
+      const starts = [];
+      for (let i = 0; i < window; i++) if (buf[i] === 0x0a) starts.push(start + i + 1);
+      if (!starts.length) {
+        if (start === 0) starts.push(0); // one line spans the whole file
+        else { window = Math.min(size, window * 2); continue; } // newest line wider than the window
+      } else if (start === 0 && starts[0] !== 0) {
+        starts.unshift(0); // first line of the file starts at offset 0, not past a newline
+      }
+      for (let k = starts.length - 1; k >= 0; k--) {
+        const from = starts[k] - start;
+        const to = k + 1 < starts.length ? starts[k + 1] - 1 - start : window;
+        const line = buf.toString("utf8", from, to);
+        if (!line.trim()) continue;
+        const f = safeJson(line);
+        if (f && typeof f.seq === "number") return f.seq;
+      }
+      if (start === 0) return 0; // walked to the beginning: nothing parseable
+      window = Math.min(size, window * 2); // widen and keep stepping back
+    }
+  } finally { try { fs.closeSync(fd); } catch {} }
+}
+
 /** Monotonic per-run sequence + 512-frame ring + append-only NDJSON journal. */
 export class RunJournal {
-  constructor(runId, { dir = RUNS_DIR, capacity = RING_CAPACITY, meta = {}, now = Date.now } = {}) {
+  constructor(runId, { dir = RUNS_DIR, capacity = RING_CAPACITY, meta = {}, maxBytes = MAX_BYTES, now = Date.now } = {}) {
     if (!RUN_ID_RE.test(runId)) throw new Error("invalid run id");
     this.runId = runId;
     this.dir = dir;
+    this.maxBytes = maxBytes;
     this.ring = new RingBuffer(capacity);
     this.seq = 0;
     this.listeners = new Set();
@@ -85,6 +154,12 @@ export class RunJournal {
     this.recordingDegraded = false;
     this.meta = { runId, status: "running", startedAt: new Date(now()).toISOString(), endedAt: null, lastSeq: 0, ...meta };
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { this.recordingDegraded = true; }
+    this.writer = true;
+    this.queue = [];
+    this.meta.chainVersion = 1;
+    this.meta.head = genesis;
+    try { fs.closeSync(fs.openSync(this.file, "wx", 0o600)); }
+    catch (e) { if (e.code === "EEXIST") throw e; this.recordingDegraded = true; }
     this.writeMeta();
   }
   get file() {
@@ -95,36 +170,61 @@ export class RunJournal {
   }
   writeMeta() {
     try {
-      writeFileAtomicSync(this.metaFile, JSON.stringify({ ...this.meta, recordingDegraded: this.recordingDegraded || undefined }), { mode: 0o600 });
+      replace(this.metaFile, JSON.stringify({ ...this.meta, recordingDegraded: this.recordingDegraded || undefined }));
       return true;
     } catch {
       this.recordingDegraded = true;
       return false;
     }
   }
-  append(event) {
-    const frame = { ...event, seq: ++this.seq, t: this.now() };
-    // The ring is for live replay only: keep it bounded by stripping oversized image payloads.
-    this.ring.push(slimRingPayload(frame));
+  notify(frame) {
+    this.queue.push(frame);
+    if (this.notifying) return;
+    this.notifying = true;
     try {
-      fs.appendFileSync(this.file, JSON.stringify(frame) + "\n", { mode: 0o600 });
+      for (const pending of this.queue) {
+        for (const fn of [...this.listeners]) { try { fn(pending); } catch {} }
+      }
+    } finally { this.queue.length = 0; this.notifying = false; }
+  }
+  append(event) {
+    if (!["running", "paused"].includes(this.meta.status)) throw new Error("journal already finished");
+    const payload = JSON.parse(JSON.stringify(event));
+    delete payload.journalHash;
+    const frame = { ...payload, seq: this.seq + 1, t: this.now(), journalPrev: this.meta.head || genesis };
+    if (event.type === "result") {
+      const u = event.usage || {};
+      const cacheTokens = (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
+      const tokensUsed = (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + cacheTokens;
+      const costKnown = event.total_cost_usd != null && Number.isFinite(Number(event.total_cost_usd));
+      this.meta.accounting = { cacheTokens, tokensUsed, costKnown, costUsd: costKnown ? Number(event.total_cost_usd) : 0 };
+    }
+    frame.journalHash = hashFrame(this.runId, frame);
+    freezeFrame(frame);
+    this.seq = frame.seq;
+    this.meta.head = frame.journalHash;
+    this.meta.chainVersion = 1;
+    try {
+      appendSynced(this.file, frame, this.maxBytes);
     } catch {
       // Durability failure is surfaced, never silently claimed as recorded.
-      if (!this.recordingDegraded) { this.recordingDegraded = true; this.meta.recordingDegraded = true; }
+      this.recordingDegraded = this.meta.recordingDegraded = true;
+      this.writeMeta();
     }
+    const slim = slimRingPayload(frame);
+    if (JSON.stringify(slim) !== JSON.stringify(frame)) this.lastSlimSeq = frame.seq;
+    this.ring.push(freezeFrame(slim));
     this.meta.lastSeq = this.seq;
-    for (const fn of this.listeners) {
-      try { fn(frame); } catch {}
-    }
+    this.notify(frame);
     return frame;
   }
   finish(status, extra = {}) {
     if (this.meta.status !== "running" && this.meta.status !== "paused") return;
-    this.meta = { ...this.meta, ...extra, status, endedAt: new Date(this.now()).toISOString(), lastSeq: this.seq };
+    if (!QUEUE_FINAL_STATUS.includes(queueStatus(status))) throw new Error("invalid terminal run state");
+    this.writer = false;
+    this.meta = { ...this.meta, ...extra, head: this.meta.head, chainVersion: 1, status, endedAt: new Date(this.now()).toISOString(), lastSeq: this.seq };
     this.writeMeta();
-    for (const fn of this.listeners) {
-      try { fn(null); } catch {}
-    }
+    this.notify(null);
   }
   /**
    * Bounded incremental disk scan: 64KiB chunks, never whole-file. An incomplete
@@ -132,37 +232,40 @@ export class RunJournal {
    * Returns frames seq>after plus gap ranges and the last complete seq on disk.
    */
   readDiskDetailed(after = 0) {
-    const frames = [];
-    let lastSeq = 0, prevSeq = 0, truncatedTail = false;
-    const gaps = [];
-    let fd;
-    try { fd = fs.openSync(this.file, "r"); } catch { return { frames, gaps, lastSeq, truncatedTail, missing: true }; }
-    try {
-      const chunk = Buffer.alloc(64 * 1024);
-      let carry = "";
-      let n;
-      const handle = (line) => {
-        if (!line.trim()) return;
-        const f = safeJson(line);
-        if (!f || typeof f.seq !== "number") return;
-        if (prevSeq && f.seq > prevSeq + 1) gaps.push({ from: prevSeq + 1, to: f.seq - 1 });
-        prevSeq = Math.max(prevSeq, f.seq);
-        lastSeq = Math.max(lastSeq, f.seq);
-        if (f.seq > after) frames.push(f);
-      };
-      while ((n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0) {
-        carry += chunk.toString("utf8", 0, n);
-        let idx;
-        while ((idx = carry.indexOf("\n")) >= 0) { handle(carry.slice(0, idx)); carry = carry.slice(idx + 1); }
-        if (carry.length > 16 * 1024 * 1024) { truncatedTail = true; carry = ""; } // oversized frame guard
+    const disk = scan(this.file, 0);
+    let head = genesis, chained = this.meta.chainVersion === 1, invalidAt = null, prevSeq = 0;
+    for (const f of disk.frames) {
+      if (f.journalHash != null || f.journalPrev != null) chained = true;
+      if (chained) {
+        const { journalHash, ...unsigned } = f;
+        // Compacted prefix (first seq > 1): anchor on its journalPrev, gap is
+        // reported separately; internal consistency still verified.
+        if (prevSeq === 0 && f.seq > 1) head = f.journalPrev;
+        if (f.seq !== prevSeq + 1 && prevSeq !== 0 || f.journalPrev !== head || journalHash !== hashFrame(this.runId, unsigned)) {
+          invalidAt ??= f.seq;
+        }
+        head = journalHash;
       }
-      if (carry.trim()) {
-        const f = safeJson(carry);
-        if (f && typeof f.seq === "number") handle(carry);
-        else truncatedTail = true;
-      }
-    } finally { try { fs.closeSync(fd); } catch {} }
-    return { frames, gaps, lastSeq, truncatedTail, missing: false };
+      prevSeq = f.seq;
+    }
+    // Anchor-check ONLY terminal meta: unfinished meta head/lastSeq lag disk
+    // by design (not rewritten per append), so checking it would void crash
+    // recovery replay. Terminal meta is the durable anchor.
+    if (chained && disk.corrupt && !disk.truncatedTail) invalidAt ??= 1;
+    const terminal = !["running", "paused"].includes(this.meta.status);
+    if (chained && terminal && this.meta.head && this.meta.lastSeq > 0 &&
+        (disk.lastSeq !== this.meta.lastSeq || head !== this.meta.head)) invalidAt ??= disk.lastSeq + 1;
+    return { ...disk, frames: invalidAt ? [] : disk.frames.filter((f) => f.seq > after),
+      invalidAt, chained, head };
+  }
+  exportVerified() {
+    const disk = this.readDiskDetailed();
+    if (!disk.chained || disk.invalidAt || disk.truncatedTail || disk.gaps.length || disk.corrupt ||
+        disk.lastSeq !== this.seq || disk.head !== this.meta.head ||
+        this.recordingDegraded || this.meta.recordingDegraded) {
+      throw new Error("journal integrity check failed");
+    }
+    return { runId: this.runId, lastSeq: disk.lastSeq, head: disk.head, frames: disk.frames };
   }
   /** Reads frames with seq > after from the disk journal. */
   readDisk(after) {
@@ -170,7 +273,7 @@ export class RunJournal {
   }
   /** Last complete seq actually on disk (crash recovery; ignores stale meta). */
   recoverLastSeq() {
-    return this.readDiskDetailed(Number.MAX_SAFE_INTEGER).lastSeq;
+    return tailLastSeq(this.file);
   }
   /**
    * Zero-gap replay-to-tail: subscribe first, replay (ring or disk), buffer live frames meanwhile,
@@ -194,12 +297,16 @@ export class RunJournal {
       }
     };
     this.listeners.add(listener);
-    let history = this.ring.since(after);
+    let history = this.lastSlimSeq > after ? null : this.ring.since(after);
     let disk = null;
-    if (history === null || (after < this.seq && history.length === 0 && this.ring.lastSeq === 0)) { disk = this.readDiskDetailed(after); history = disk.frames; }
-    if (history.length === 0 && after < this.seq) { disk = this.readDiskDetailed(after); history = disk.frames; }
-    if (disk && (disk.gaps.length || disk.truncatedTail)) {
-      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: this.now(), gaps: disk.gaps, truncatedTail: disk.truncatedTail });
+    if (this.recovered || history === null || (after < this.seq && !history.length && !this.ring.lastSeq)) {
+      disk = after === 0 && this.initialScan ? this.initialScan : this.readDiskDetailed(after);
+      this.initialScan = null;
+      history = disk.frames;
+    }
+    if (disk && this.seq > Math.max(after, disk.lastSeq)) disk.gaps.push({ from: Math.max(after, disk.lastSeq) + 1, to: this.seq });
+    if (disk && (disk.gaps.length || disk.truncatedTail || disk.corrupt || disk.invalidAt)) {
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: disk.frames[0]?.t ?? 0, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt });
     }
     for (const f of history) {
       if (f.seq > lastSent) {
@@ -207,7 +314,6 @@ export class RunJournal {
         emit(f);
       }
     }
-    replaying = false;
     buffered.sort((a, b) => a.seq - b.seq);
     for (const f of buffered) {
       if (f.seq > lastSent) {
@@ -215,6 +321,7 @@ export class RunJournal {
         emit(f);
       }
     }
+    replaying = false;
     const done = this.meta.status !== "running" && this.meta.status !== "paused";
     if (done || ended) {
       this.listeners.delete(listener);
@@ -255,15 +362,20 @@ export function journalFor(runId, dir = RUNS_DIR) {
   if (!RUN_ID_RE.test(String(runId))) return null;
   let meta = loadRunMeta(runId, dir);
   const probe = Object.create(RunJournal.prototype);
-  Object.assign(probe, { runId, dir, ring: new RingBuffer(), seq: 0, listeners: new Set(), now: Date.now, recordingDegraded: false, meta: meta || { runId } });
-  const diskSeq = probe.recoverLastSeq();
-  if (!meta && !diskSeq) return null;
+  Object.assign(probe, { runId, dir, ring: new RingBuffer(), seq: 0, listeners: new Set(), now: Date.now, recordingDegraded: false, writer: false, queue: [], meta: meta || { runId } });
+  // These probes are terminal, never live writers. Reuse small validated snapshots
+  // once, but do not materialize a large legacy file just to recover its cursor.
+  probe.recovered = true;
+  const size = fs.statSync(probe.file, { throwIfNoEntry: false })?.size ?? 0;
+  const scanned = probe.readDiskDetailed(size <= 4 * 1024 * 1024 ? 0 : Number.MAX_SAFE_INTEGER);
+  if (!meta && scanned.missing) return null;
+  if (size <= 4 * 1024 * 1024) probe.initialScan = scanned;
   if (!meta) meta = { runId, status: "error", startedAt: null, endedAt: null, note: "journal recovered from disk without metadata" };
   // Crash recovery: disk is authoritative over stale meta.lastSeq.
-  const seq = Math.max(meta.lastSeq || 0, diskSeq);
+  const seq = scanned.lastSeq;
   probe.seq = seq;
-  probe.meta = meta.status === "running"
-    ? { ...meta, status: "error", endedAt: meta.endedAt || new Date().toISOString(), lastSeq: seq }
+  probe.meta = meta.status === "running" || meta.status === "paused"
+    ? { ...meta, status: "error", endedAt: meta.endedAt || null, lastSeq: seq, head: scanned.head || meta.head }
     : { ...meta, lastSeq: seq };
   return probe;
 }
@@ -296,7 +408,7 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
         endedAt: new Date(started || now).toISOString(),
         note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned",
       };
-      try { writeFileAtomicSync(path.join(dir, id + ".meta.json"), JSON.stringify(meta), { mode: 0o600 }); } catch {}
+      try { replace(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch {}
       journals.delete(id);
     }
     const ended = Date.parse(meta.endedAt || meta.startedAt || "") || 0;

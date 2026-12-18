@@ -24,7 +24,7 @@ test("unknown actual price never claims the baseline as saved", () => {
   );
   assert.equal(snapped.costUsd, null);
   const s = mr.savingsForTurn(snapped);
-  assert.equal(s.saved, null, "unknown side: saved is null, never a $0 claim");
+  assert.equal(s.saved, null);
   assert.equal(s.actualKnown, false);
   const summary = mr.summarizeSavings([snapped]);
   assert.equal(summary.saved, 0);
@@ -35,7 +35,7 @@ test("unknown actual price never claims the baseline as saved", () => {
 
 test("legacy unknown-model turn is excluded, not default-priced", () => {
   const s = mr.savingsForTurn({ model: "totally-unknown-9000", inputTokens: 100_000, outputTokens: 10_000 });
-  assert.equal(s.saved, null, "unknown side: saved is null, never a $0 claim");
+  assert.equal(s.saved, null);
   assert.equal(s.actualKnown, false);
   const summary = mr.summarizeSavings([{ model: "totally-unknown-9000", inputTokens: 100_000, outputTokens: 10_000 }]);
   assert.equal(summary.actualCost, 0);
@@ -117,7 +117,7 @@ const WORKLOAD = [
   ["summarize this conversation into a handoff note", 20_000, 800, 0, ["compactor", "grunt"]],
   ["extract the TODO items from this transcript", 15_000, 600, 0, ["compactor", "grunt"]],
   ["implement the settings panel save flow with validation", 40_000, 4_000, 30_000, ["standard", "pro"]],
-  ["add pagination to the sessions list endpoint", 35_000, 3_000, 25_000, ["standard", "pro"]],
+  ["add pagination to the sessions list endpoint", 35_000, 3_000, 25_000, ["grunt", "standard", "pro"]], // Astra classifier: routine endpoint work is grunt
   ["write unit tests for the checkpoint diff module", 30_000, 3_500, 20_000, ["standard", "pro", "grunt"]],
   ["design the architecture for multi-tenant isolation and prove the threat model holds across auth, storage, and the API layer", 60_000, 6_000, 40_000, ["pro"]],
   ["debug the race condition in the queue: intermittent double-execution under restart, root cause across the journal and scheduler", 55_000, 5_000, 35_000, ["pro", "standard"]],

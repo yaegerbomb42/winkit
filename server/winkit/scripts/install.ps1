@@ -22,6 +22,12 @@
 .PARAMETER Help
   Show this help.
 
+.PARAMETER Helper
+  P0 helper parity: detect CPU/GPU/RAM/disk (CIM), recommend an Ollama model
+  by RAM (thresholds mirror shared/ollama-catalog.mjs, the source of truth),
+  install Ollama via winget if missing, pull the model, then print the WSL2
+  command that finishes Winkit + VM + auto-pair. With -DryRun, changes nothing.
+
 .EXAMPLE
   .\scripts\install.ps1 -Check
 
@@ -32,7 +38,8 @@
 param(
     [switch]$DryRun,
     [switch]$Check,
-    [switch]$Help
+    [switch]$Help,
+    [switch]$Helper
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,11 +54,13 @@ function Show-Help {
 Winkit install helper (Windows 10 / 11)
 
 Usage:
-  .\scripts\install.ps1 [-Check] [-DryRun] [-Help]
+  .\scripts\install.ps1 [-Check] [-DryRun] [-Help] [-Helper]
 
 Options:
   -Check    Report OS, Node.js, WSL2 and Docker Desktop. Changes nothing.
   -DryRun   Print the setup plan and exact commands. Changes nothing.
+  -Helper   Detect hardware, install Ollama (winget) + pull the RAM-matched
+            model, then hand off to WSL2 for Winkit + VM + auto-pair.
   -Help     Show this help.
 
 Winkit's daemon runs on macOS and Linux. On Windows, install it inside WSL2:
@@ -217,9 +226,90 @@ function Invoke-Check {
     return 0
 }
 
+
+# --- P0 helper parity -------------------------------------------------------
+# RAM thresholds mirror shared/ollama-catalog.mjs minRamGb (source of truth;
+# tests/helper-installer.test.mjs asserts these numbers cannot drift).
+$CatalogRamThresholds = @(
+    @{ MinRamGb = 64; Model = 'llama3.3:70b' },
+    @{ MinRamGb = 32; Model = 'qwen2.5-coder:32b' },
+    @{ MinRamGb = 18; Model = 'qwen2.5-coder:14b' },
+    @{ MinRamGb = 10; Model = 'qwen2.5-coder:7b' },
+    @{ MinRamGb = 6;  Model = 'qwen2.5-coder:3b' }
+)
+
+function Get-HardwareState {
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $cs = Get-CimInstance Win32_ComputerSystem
+    $gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object {
+        [pscustomobject]@{ Name = $_.Name; VramGb = [math]::Round([int64]$_.AdapterRAM / 1GB, 1) }
+    })
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'"
+    return [pscustomobject]@{
+        CpuModel   = $cpu.Name
+        CpuCores   = $cpu.NumberOfLogicalProcessors
+        RamGb      = [math]::Round([int64]$cs.TotalPhysicalMemory / 1GB, 1)
+        Gpus       = $gpus
+        DiskFreeGb = [math]::Round([int64]$disk.FreeSpace / 1GB, 1)
+    }
+}
+
+function Get-RecommendedModel {
+    param([Parameter(Mandatory)][double]$RamGb)
+    foreach ($entry in $CatalogRamThresholds) {
+        if ($RamGb -ge $entry.MinRamGb) { return $entry.Model }
+    }
+    return 'qwen2.5-coder:3b'
+}
+
+function Invoke-Helper {
+    param([switch]$DryRun)
+    $hw = Get-HardwareState
+    $model = Get-RecommendedModel -RamGb $hw.RamGb
+    Write-Section ('Winkit helper (Windows)' + $(if ($DryRun) { ' (dry run: no changes)' } else { '' }))
+    Write-Row -Label 'cpu' -Detail ('{0} - {1} cores' -f $hw.CpuModel, $hw.CpuCores)
+    Write-Row -Label 'ram' -Detail ('{0} GB' -f $hw.RamGb)
+    foreach ($gpu in $hw.Gpus) { Write-Row -Label 'gpu' -Detail ('{0} - {1} GB VRAM (AdapterRAM can saturate near 4 GB)' -f $gpu.Name, $gpu.VramGb) }
+    Write-Row -Label 'disk' -Detail ('{0} GB free' -f $hw.DiskFreeGb)
+    Write-Row -Label 'model' -Detail ('{0} (recommended for {1} GB RAM)' -f $model, $hw.RamGb)
+
+    $ollama = Get-Command ollama -ErrorAction SilentlyContinue
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($null -eq $ollama -and $null -eq $winget) {
+        Write-Host ''
+        Write-Host 'Ollama is not installed and winget was not found. Install Ollama from https://ollama.com/download/windows and re-run -Helper.'
+        return 1
+    }
+    $wslCommand = 'wsl bash -lc "curl -fsSL {0} | bash -s -- --helper --model {1}"' -f $InstallUrl, $model
+    if ($DryRun) {
+        Write-Section 'Plan (nothing will be changed)'
+        if ($null -eq $ollama) { Write-Host '  winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements' }
+        Write-Host ('  ollama pull {0}' -f $model)
+        Write-Host ('  {0}' -f $wslCommand)
+        Write-Host ''
+        return 0
+    }
+    if ($null -eq $ollama) {
+        Write-Host 'Installing Ollama via winget...'
+        & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
+        if ($LASTEXITCODE -ne 0) { Write-Host 'winget install failed; install Ollama manually and re-run -Helper.'; return 1 }
+    }
+    Write-Host ('Downloading {0} (first run only)...' -f $model)
+    & ollama pull $model
+    if ($LASTEXITCODE -ne 0) { Write-Host 'ollama pull failed; check your connection and re-run -Helper (the pull resumes).'; return 1 }
+    Write-Section 'Ollama + model ready. Finish in WSL2 (daemon, VM, auto-pair):'
+    Write-Host ('  {0}' -f $wslCommand)
+    Write-Host ''
+    return 0
+}
+
 if ($Help) {
     Show-Help
     exit 0
+}
+
+if ($Helper) {
+    exit (Invoke-Helper -DryRun:$DryRun)
 }
 
 $state = Get-PlatformState
