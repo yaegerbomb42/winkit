@@ -6,7 +6,7 @@
     <title>YAEGER // STUDIO — Games, Worlds &amp; AI Pods</title>
     <meta
       name="description"
-      content="Play six browser pods in one hub: StickShot arena PvP, DWEEBS knockout brawler, FamGame party games, Infinite Worlds with Dweeb survival, Undercrypt and Winkit agents."
+      content="Play fourteen browser pods in one hub: StickShot arena PvP, DWEEBS knockout brawler, FamGame party games, Infinite Worlds with Dweeb survival, Undercrypt, hex strategy, tower defense, gravity racing, word and drawing duels, a pixel-art studio, a synth lab, and Winkit agents."
     />
     <meta name="robots" content="index, follow" />
     <link rel="canonical" href="https://yaegerbomb42.github.io/" />
@@ -19,7 +19,7 @@
     <meta property="og:title" content="YAEGER // STUDIO — Games, Worlds &amp; AI Pods" />
     <meta
       property="og:description"
-      content="Six playable pods in one wheel: arena PvP, party games, a knockout brawler, procedural worlds with survival, a roguelike and computer agents — all in the browser."
+      content="Fourteen playable pods in one hub: arena PvP, party games, a knockout brawler, procedural worlds with survival, a roguelike, strategy, word and drawing duels, tower defense, gravity racing, creative tools and computer agents — all in the browser."
     />
     <meta property="og:url" content="https://yaegerbomb42.github.io/" />
     <meta property="og:image" content="https://yaegerbomb42.github.io/apple-touch-icon.png" />
@@ -30,7 +30,7 @@
     <meta name="twitter:title" content="YAEGER // STUDIO — Games, Worlds &amp; AI Pods" />
     <meta
       name="twitter:description"
-      content="Six playable pods in one wheel: arena PvP, party games, a knockout brawler, procedural worlds with survival, a roguelike and computer agents."
+      content="Fourteen playable pods in one hub: arena PvP, party games, a knockout brawler, procedural worlds with survival, a roguelike, strategy, word and drawing duels, tower defense, gravity racing, creative tools and computer agents."
     />
     <meta name="twitter:image" content="https://yaegerbomb42.github.io/apple-touch-icon.png" />
     <meta name="twitter:image:alt" content="YAEGER // STUDIO icon" />
@@ -246,13 +246,15 @@
         background: transparent;
         color: #fff;
         font-family: inherit;
-        font-size: 15px;
+        /* 16px minimum: below this iOS Safari auto-zooms on focus. */
+        font-size: 16px;
         font-weight: 500;
         line-height: 1.4;
         outline: none;
       }
       #discovery-input::placeholder {
-        color: #64748b;
+        /* #94a3b8 on #0b0f17 is 7.5:1 (was #64748b at 4.0:1, below AA). */
+        color: #94a3b8;
       }
       #discovery-input::-webkit-search-cancel-button {
         filter: invert(0.7);
@@ -432,7 +434,8 @@
         margin: 0;
         padding: 0.55rem 0.85rem;
         border-top: 1px solid rgba(255, 255, 255, 0.06);
-        color: #64748b;
+        /* 11px hint text: #94a3b8 is 7.5:1 on the panel (was 4.0:1, below AA). */
+        color: #94a3b8;
         font-size: 11px;
       }
       .discovery-launcher {
@@ -476,17 +479,25 @@
         "@type": "WebSite",
         "name": "YAEGER // STUDIO",
         "url": "https://yaegerbomb42.github.io/",
-        "description": "Six playable browser pods: games, procedural worlds with survival, a roguelike and computer agents.",
+        "description": "Fourteen playable browser pods: games, procedural worlds with survival, a roguelike, strategy, word and drawing duels, tower defense, gravity racing, creative tools and computer agents.",
         "hasPart": {
           "@type": "ItemList",
-          "numberOfItems": 6,
+          "numberOfItems": 14,
           "itemListElement": [
             { "@type": "ListItem", "position": 1, "name": "StickShot", "url": "https://yaegerbomb42.github.io/apps/stickshot-orig/" },
             { "@type": "ListItem", "position": 2, "name": "FamGame — The Ultimate Party Game Engine", "url": "https://yaegerbomb42.github.io/apps/gamewithfam/" },
             { "@type": "ListItem", "position": 3, "name": "DWEEBS — Knockout Brawl", "url": "https://yaegerbomb42.github.io/apps/dweebs-orig/" },
             { "@type": "ListItem", "position": 4, "name": "Infinite Worlds — Explore and survive", "url": "https://yaegerbomb42.github.io/apps/world/" },
             { "@type": "ListItem", "position": 5, "name": "winkit — Agents with their own computer", "url": "https://yaegerbomb42.github.io/apps/winkit/" },
-            { "@type": "ListItem", "position": 6, "name": "Undercrypt — Seed-based roguelike", "url": "https://yaegerbomb42.github.io/apps/undercrypt/" }
+            { "@type": "ListItem", "position": 6, "name": "Undercrypt — Seed-based roguelike", "url": "https://yaegerbomb42.github.io/apps/undercrypt/" },
+            { "@type": "ListItem", "position": 7, "name": "HexGrid — Chain-reaction strategy on a hex board", "url": "https://yaegerbomb42.github.io/apps/hexgrid/" },
+            { "@type": "ListItem", "position": 8, "name": "Orbit Drift — Gravity-slingshot racing around planets", "url": "https://yaegerbomb42.github.io/apps/orbit-drift/" },
+            { "@type": "ListItem", "position": 9, "name": "Pixel Duel — Neon top-down arena dash-duel for 2-4 players", "url": "https://yaegerbomb42.github.io/apps/pixel-duel/" },
+            { "@type": "ListItem", "position": 10, "name": "Pixel Forge — Pixel art and sprite animation studio", "url": "https://yaegerbomb42.github.io/apps/pixel-forge/" },
+            { "@type": "ListItem", "position": 11, "name": "QuickDraw — Drawing-and-guessing party game", "url": "https://yaegerbomb42.github.io/apps/quickdraw/" },
+            { "@type": "ListItem", "position": 12, "name": "SoundLab — Step sequencer, drum machine and synth", "url": "https://yaegerbomb42.github.io/apps/soundlab/" },
+            { "@type": "ListItem", "position": 13, "name": "Tower Pulse — Neon tower defense, survive 30 waves", "url": "https://yaegerbomb42.github.io/apps/tower-pulse/" },
+            { "@type": "ListItem", "position": 14, "name": "Word Blitz — 90-second 4x4 word-grid duel", "url": "https://yaegerbomb42.github.io/apps/word-blitz/" }
           ]
         }
       }
@@ -499,7 +510,7 @@
     <noscript>
       <main id="main-content" tabindex="-1">
         <h1>YAEGER // STUDIO</h1>
-        <p>Six playable pods — pick one:</p>
+        <p>Fourteen playable pods — pick one:</p>
         <ul>
           <li>
             <a href="./apps/stickshot-orig/">STICKSHOT</a> — Stick-figure arena; jump
@@ -523,6 +534,38 @@
           <li>
             <a href="./apps/undercrypt/">UNDERCRYPT</a> — Seed-based roguelike dungeon
             crawler.
+          </li>
+          <li>
+            <a href="./apps/hexgrid/">HEXGRID</a> — Chain-reaction strategy on a hex
+            board.
+          </li>
+          <li>
+            <a href="./apps/orbit-drift/">ORBIT DRIFT</a> — Gravity-slingshot racing
+            around planets, solo or online.
+          </li>
+          <li>
+            <a href="./apps/pixel-duel/">PIXEL DUEL</a> — Neon top-down arena
+            dash-duel for 2–4 players.
+          </li>
+          <li>
+            <a href="./apps/pixel-forge/">PIXEL FORGE</a> — Pixel art &amp; sprite
+            animation studio with PNG export.
+          </li>
+          <li>
+            <a href="./apps/quickdraw/">QUICKDRAW</a> — Draw the secret word while
+            everyone races to guess it.
+          </li>
+          <li>
+            <a href="./apps/soundlab/">SOUNDLAB</a> — Step sequencer, drum machine
+            and synth, all in the browser.
+          </li>
+          <li>
+            <a href="./apps/tower-pulse/">TOWER PULSE</a> — Neon tower defense: bend
+            the route, survive 30 waves.
+          </li>
+          <li>
+            <a href="./apps/word-blitz/">WORD BLITZ</a> — 90-second 4×4 word-grid
+            duel vs AI, the daily board, or friends.
           </li>
         </ul>
       </main>
@@ -625,8 +668,13 @@
           "3d": "3D Worlds",
           ai: "AI",
           originals: "Originals",
+          create: "Create",
         };
-        // Offline/file:// fallback. Keep in sync with assets/apps-registry.json.
+        // Bundled catalog of every app under apps/. Used when the registry
+        // fetch fails (offline/file://) and merged into the fetched registry
+        // (see loadApps) so a lagging registry cannot hide live apps.
+        // Keep in sync with apps/ and assets/apps-registry.json: when an app
+        // is removed, delete it from BOTH lists in the same change.
         var FALLBACK_APPS = [
           { slug: "stickshot-orig", name: "Stickshot", cat: "arcade", tagline: "Stick-figure arena shooter with live PvP", emoji: "\uD83C\uDFAF", colors: ["#f36f4d", "#a14516"] },
           { slug: "gamewithfam", name: "GameWithFam", cat: "arcade", tagline: "Party games to play with family and friends", emoji: "\uD83C\uDFB2", colors: ["#f3914d", "#a16116"] },
@@ -634,6 +682,14 @@
           { slug: "world", name: "World", cat: "3d", tagline: "Procedural worlds plus Dweeb survival", emoji: "\uD83C\uDF0D", colors: ["#9cf34d", "#45a116"] },
           { slug: "winkit", name: "Winkit", cat: "ai", tagline: "Agents with their own computer", emoji: "\uD83E\uDD16", colors: ["#2dd4bf", "#0f766e"] },
           { slug: "undercrypt", name: "Undercrypt", cat: "originals", tagline: "Seed-based roguelike dungeon crawler", emoji: "\uD83D\uDD6F\uFE0F", colors: ["#7c5cff", "#2a1a4d"] },
+          { slug: "hexgrid", name: "HexGrid", cat: "arcade", tagline: "Chain-reaction strategy on a hex board", emoji: "\uD83D\uDD37", colors: ["#22d3ee", "#155e75"] },
+          { slug: "orbit-drift", name: "Orbit Drift", cat: "arcade", tagline: "Gravity-slingshot racing around planets, solo or online", emoji: "\uD83E\uDE90", colors: ["#7dd3fc", "#0369a1"] },
+          { slug: "pixel-duel", name: "Pixel Duel", cat: "arcade", tagline: "Neon top-down arena dash-duel for 2-4 players", emoji: "\u2694\uFE0F", colors: ["#38e1ff", "#9d174d"] },
+          { slug: "pixel-forge", name: "Pixel Forge", cat: "create", tagline: "Pixel art & sprite animation studio with PNG export", emoji: "\uD83C\uDFA8", colors: ["#ef7d57", "#9a3412"] },
+          { slug: "quickdraw", name: "QuickDraw", cat: "arcade", tagline: "Draw the secret word while everyone races to guess it", emoji: "\u270F\uFE0F", colors: ["#fbbf24", "#92400e"] },
+          { slug: "soundlab", name: "SoundLab", cat: "create", tagline: "Step sequencer, drum machine and synth, all in the browser", emoji: "\uD83C\uDF9B\uFE0F", colors: ["#ffb02e", "#6d28d9"] },
+          { slug: "tower-pulse", name: "Tower Pulse", cat: "arcade", tagline: "Neon tower defense: bend the route, survive 30 waves", emoji: "\uD83C\uDF30", colors: ["#ff3df0", "#15803d"] },
+          { slug: "word-blitz", name: "Word Blitz", cat: "arcade", tagline: "90-second 4x4 word-grid duel vs AI, the daily board, or friends", emoji: "\u26A1", colors: ["#ffe3a1", "#b45309"] },
         ];
 
         var root = document.getElementById("app-discovery");
@@ -975,7 +1031,7 @@
             .then(function (data) {
               var list = data && Array.isArray(data.apps) ? data.apps : [];
               if (!list.length) throw new Error("empty registry");
-              return list.map(function (app) {
+              var mapped = list.map(function (app) {
                 return {
                   slug: app.slug,
                   name: app.name,
@@ -985,6 +1041,27 @@
                   colors: app.colors,
                 };
               });
+              // The registry lags apps/ (it listed 6 of 14 live apps), which
+              // would hide shipped games from search. Append any bundled
+              // catalog entries the registry is missing; registry entries
+              // win for slugs present in both. FALLBACK_APPS is kept in sync
+              // with apps/, so this never resurrects a removed app.
+              FALLBACK_APPS.forEach(function (app) {
+                var known = mapped.some(function (entry) {
+                  return entry.slug === app.slug;
+                });
+                if (!known) {
+                  mapped.push({
+                    slug: app.slug,
+                    name: app.name,
+                    cat: app.cat || "other",
+                    tagline: app.tagline || "",
+                    emoji: app.emoji || "\u2022",
+                    colors: app.colors && app.colors.slice(),
+                  });
+                }
+              });
+              return mapped;
             })
             .catch(function () {
               return FALLBACK_APPS.slice();

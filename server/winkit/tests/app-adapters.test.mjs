@@ -252,3 +252,132 @@ test("daemon loads adapter-policy.json fail-closed", () => {
   assert.equal(bad.policy, null, "invalid policy ignored, defaults keep working");
   assert.ok(bad.errors.some((e) => e.includes("adapter-policy.json")));
 });
+
+import {
+  adapterApprovalGate,
+  adapterAuditEvent,
+  normalizeAdapterSandbox,
+  validateAdapterSandbox,
+} from "../shared/app-adapters.mjs";
+
+const sandboxed = (over = {}) => base({
+  sandbox: {
+    network: { egress: "allowlist", hosts: ["crm.acme.example", "*.acme.example"] },
+    fs: { read: ["data"], write: ["/workspace/out"] },
+  },
+  ...over,
+});
+
+test("sandbox declaration validates fail-closed", () => {
+  assert.equal(validateAdapterManifest(sandboxed()), null);
+  assert.equal(validateAdapterManifest(base({ sandbox: {} })), null, "declared empty = restrictive defaults");
+  assert.equal(validateAdapterManifest(base({ sandbox: { network: { egress: "open" } } })), null);
+  const bad = [
+    [{ sandbox: "yes" }, /sandbox must be an object/],
+    [{ sandbox: { env: ["HOME"] } }, /unknown sandbox key/],
+    [{ sandbox: { network: { egress: "sometimes" } } }, /unknown sandbox egress/],
+    [{ sandbox: { network: { egress: "allowlist" } } }, /requires sandbox\.network\.hosts/],
+    [{ sandbox: { network: { egress: "allowlist", hosts: [] } } }, /requires sandbox\.network\.hosts/],
+    [{ sandbox: { network: { egress: "none", hosts: ["a.example"] } } }, /only allowed with allowlist/],
+    [{ sandbox: { network: { egress: "allowlist", hosts: ["*"] } } }, /wildcard must be/],
+    [{ sandbox: { network: { egress: "allowlist", hosts: ["https://a.example"] } } }, /bare DNS name/],
+    [{ sandbox: { network: { egress: "allowlist", hosts: ["10.0.0.1"] } } }, /not IP literals/],
+    [{ sandbox: { network: { egress: "allowlist", hosts: ["db.internal"] } } }, /private\/loopback/],
+    [{ sandbox: { network: { egress: "allowlist", hosts: ["a.example", "a.example"] } } }, /duplicate/],
+    [{ sandbox: { fs: { write: ["../escape"] } } }, /escapes the workspace/],
+    [{ sandbox: { fs: { read: ["/etc/passwd"] } } }, /escapes the workspace/],
+    [{ sandbox: { fs: { read: ["~/secrets"] } } }, /must not use ~/],
+    [{ sandbox: { fs: { exec: ["bin"] } } }, /unknown sandbox\.fs key/],
+    [{ riskTier: "read", sandbox: { fs: { write: ["out"] } } }, /riskTier above read/],
+    [{ riskTier: "read", sandbox: { network: { egress: "open" } } }, /riskTier above read/],
+  ];
+  for (const [over, re] of bad) assert.match(validateAdapterManifest(base(over)) || "", re, JSON.stringify(over));
+  assert.equal(validateAdapterSandbox({}), null, "absent sandbox stays valid (legacy)");
+  // Sandbox is inside the signed content: widening scope breaks the signature.
+  const widened = { ...signed(sandboxed()), sandbox: { network: { egress: "open" } } };
+  assert.match(validateAdapterManifest(widened, { source: "company" }) || "", /signature mismatch/);
+});
+
+test("sandbox normalization: declared defaults restrictive, legacy stays undeclared", () => {
+  assert.deepEqual(normalizeAdapterSandbox({ sandbox: {} }),
+    { declared: true, network: { egress: "none", hosts: [] }, fs: { read: [], write: [] } });
+  const legacy = normalizeAdapter({ id: "legacy", actions: { ls: { type: "shell", argv: ["ls"] } } }, { source: "workspace" });
+  assert.equal(legacy.sandbox.declared, false);
+  assert.equal(legacy.sandbox.network.egress, "undeclared", "never dressed up as sandboxed");
+  const declared = normalizeAdapter(sandboxed(), { source: "workspace" });
+  assert.deepEqual(declared.sandbox.network.hosts, ["crm.acme.example", "*.acme.example"]);
+  assert.deepEqual(declared.sandbox.fs.write, ["/workspace/out"]);
+});
+
+test("approval gate derives from risk/auth/trust/sandbox", () => {
+  const gate = (m, source = "workspace") => normalizeAdapter(m, { source }).approval;
+  // Signed company, declared allowlist sandbox, write tier: no gate.
+  assert.deepEqual(gate(signed(sandboxed()), "company"), { required: false, level: "none", reasons: [] });
+  // Same manifest unsigned: company authScope + fs write both flag, elevated wins.
+  const unsigned = gate(sandboxed());
+  assert.equal(unsigned.required, true);
+  assert.equal(unsigned.level, "elevated");
+  assert.ok(unsigned.reasons.some((r) => r.includes("authScope")));
+  assert.ok(unsigned.reasons.some((r) => r.includes("filesystem write")));
+  // Legacy undeclared execute plugin: standard gate, honest reason.
+  const legacy = gate({ id: "legacy", actions: { ls: { type: "shell", argv: ["ls"] } } });
+  assert.deepEqual(legacy, { required: true, level: "standard", reasons: ["no declared sandbox scope"] });
+  // Read-only declared adapter: no gate even unsigned.
+  assert.equal(gate(base({ riskTier: "read", authScope: "none", sandbox: { network: { egress: "none" }, fs: { read: ["data"] } } })).required, false);
+  // Open egress and destructive tier are elevated even when signed.
+  assert.equal(gate(signed(base({ sandbox: { network: { egress: "open" } } })), "company").level, "elevated");
+  assert.equal(gate(signed(sandboxed({ riskTier: "destructive_or_external" })), "company").level, "elevated");
+  // Gate is recomputable from the normalized entry alone.
+  const entry = normalizeAdapter(sandboxed(), { source: "workspace" });
+  assert.deepEqual(adapterApprovalGate(entry), entry.approval);
+});
+
+test("resolution carries sandbox + approval and emits a redacted audit event", () => {
+  const reg = createAdapterRegistry([normalizeAdapter(sandboxed(), { source: "workspace" })]);
+  const events = [];
+  const r = resolveAdapter(reg, { app: "Acme CRM", task: "export secret customer list", audit: (e) => events.push(e) });
+  assert.equal(r.sandbox.network.egress, "allowlist");
+  assert.equal(r.approval.level, "elevated");
+  assert.equal(r.riskTier, "write");
+  assert.equal(events.length, 1);
+  const ev = events[0];
+  assert.equal(ev.event, "adapter-resolved");
+  assert.equal(ev.adapterId, "acme-crm");
+  assert.equal(ev.sandbox.fsWrite, 1);
+  assert.equal(ev.provenance.trust, "unsigned");
+  assert.ok(ev.provenance.hash);
+  assert.ok(!JSON.stringify(ev).includes("secret customer"), "task text never enters the audit event");
+  // Unresolved also emits (opt-in via ctx.audit); a throwing sink cannot break routing.
+  const miss = [];
+  assert.equal(resolveAdapter(reg, { task: "unrelated", audit: (e) => miss.push(e) }), null);
+  assert.equal(miss[0].event, "adapter-unresolved");
+  assert.ok(resolveAdapter(reg, { app: "Acme CRM", audit: () => { throw new Error("sink down"); } }));
+  assert.equal(adapterAuditEvent("adapter-loaded", normalizeAdapter(sandboxed(), {})).event, "adapter-loaded");
+});
+
+test("daemon resolveWorkspaceAdapter audits load/resolve to adapter-audit.jsonl", () => {
+  const work = tmp("winkit-adapter-audit-");
+  fs.mkdirSync(path.join(work, ".winkit", "plugins"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".winkit", "plugins", "acme.json"), JSON.stringify(sandboxed()));
+  fs.writeFileSync(path.join(work, ".winkit", "plugins", "bad.json"),
+    JSON.stringify(base({ id: "bad", sandbox: { network: { egress: "allowlist", hosts: ["localhost"] } } })));
+
+  const loadEvents = [];
+  const loaded = daemon.loadWorkspacePlugins(work, { audit: (e) => loadEvents.push(e) });
+  assert.equal(loaded.plugins.length, 1);
+  assert.equal(loaded.plugins[0].sandbox.declared, true);
+  assert.equal(loaded.plugins[0].approval.required, true);
+  assert.deepEqual(loadEvents.map((e) => e.event).sort(), ["adapter-loaded", "adapter-rejected"]);
+  assert.ok(loadEvents.find((e) => e.event === "adapter-rejected").reason.includes("localhost"));
+
+  const { resolution, route, errors } = daemon.resolveWorkspaceAdapter(work, { app: "Acme CRM", task: "export" });
+  assert.equal(resolution.adapterId, "acme-crm");
+  assert.equal(route.name, "plugin");
+  assert.equal(errors.length, 1);
+  const auditFile = path.join(work, ".winkit", "adapter-audit.jsonl");
+  const lines = fs.readFileSync(auditFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].event, "adapter-resolved");
+  assert.equal(lines[0].approval.level, "elevated");
+  assert.equal(fs.statSync(auditFile).mode & 0o777, 0o600);
+});

@@ -266,6 +266,20 @@
 <title>UNDERCRYPT — Seed-Based Dungeon Crawler</title>
 <meta name="description" content="A turn-based roguelike dungeon crawler with fully seeded procedural generation. Same seed, same crypt. Delve 10 floors, take the Amulet of the Deep." />
 <link rel="icon" href="icon.svg" type="image/svg+xml" />
+<link rel="canonical" href="https://yaegerbomb42.github.io/apps/undercrypt/" />
+<meta name="theme-color" content="#06080d" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="YAEGER // STUDIO" />
+<meta property="og:title" content="UNDERCRYPT — Seed-Based Dungeon Crawler" />
+<meta property="og:description" content="A turn-based roguelike dungeon crawler with fully seeded procedural generation. Same seed, same crypt. Delve 10 floors, take the Amulet of the Deep." />
+<meta property="og:url" content="https://yaegerbomb42.github.io/apps/undercrypt/" />
+<meta property="og:image" content="https://yaegerbomb42.github.io/apple-touch-icon.png" />
+<meta property="og:image:alt" content="YAEGER // STUDIO icon" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:title" content="UNDERCRYPT — Seed-Based Dungeon Crawler" />
+<meta name="twitter:description" content="A turn-based roguelike dungeon crawler with fully seeded procedural generation. Same seed, same crypt. Delve 10 floors, take the Amulet of the Deep." />
+<meta name="twitter:image" content="https://yaegerbomb42.github.io/apple-touch-icon.png" />
 <style>
   :root{
     --bg:#06080d; --panel:#0c111b; --panel2:#111827; --line:#1e293b;
@@ -293,13 +307,19 @@
     padding:4px 9px; white-space:nowrap;
   }
   #topbar .chip b{font-weight:600}
-  #hpwrap{width:120px; height:10px; background:#1a2233; border-radius:6px; overflow:hidden; border:1px solid var(--line)}
-  #hpbar{height:100%; width:100%; background:linear-gradient(90deg,#f35e4d,#fb923c); transition:width .25s}
-  #xpbar{height:3px; width:64px; background:#1a2233; border-radius:2px; overflow:hidden}
-  #xpfill{height:100%; width:0%; background:var(--xp); transition:width .25s}
+  #hpwrap{display:inline-block; vertical-align:middle; width:120px; height:10px; background:#1a2233; border-radius:6px; overflow:hidden; border:1px solid var(--line)}
+  #hpbar{display:block; height:100%; width:100%; background:linear-gradient(90deg,#f35e4d,#fb923c); transition:width .25s}
+  #xpbar{display:inline-block; vertical-align:middle; height:3px; width:64px; background:#1a2233; border-radius:2px; overflow:hidden}
+  #xpfill{display:block; height:100%; width:0%; background:var(--xp); transition:width .25s}
   #seedchip{cursor:pointer; font-family:"JetBrains Mono",ui-monospace,monospace; color:var(--dim)}
   #seedchip:hover{color:var(--ink)}
   .spacer{flex:1}
+  button.chip{font:inherit; color:var(--ink); cursor:pointer; min-height:32px}
+  button.chip:hover{border-color:#334155}
+  button.chip.empty{opacity:.38}
+  button.chip .key{color:var(--dim); font-size:10.5px}
+  #btnDescend{display:none; background:#14532d; border-color:#22c55e; color:#bbf7d0; font-weight:600}
+  #btnDescend.show{display:inline-flex}
   button.ctl{
     pointer-events:auto; cursor:pointer; background:rgba(12,17,27,.85); color:var(--ink);
     border:1px solid var(--line); border-radius:8px; padding:5px 10px; font:inherit; font-size:12px;
@@ -406,6 +426,10 @@
   <span class="chip">ATK <b id="uiAtk">2</b> · DEF <b id="uiDef">0</b></span>
   <span class="chip">LVL <b id="uiLvl">1</b> <span id="xpbar"><span id="xpfill"></span></span></span>
   <span class="chip" style="color:var(--gold)">◉ <b id="uiGold">0</b></span>
+  <button class="chip" id="invPotion" title="Quaff potion (Q)"><span style="color:#f35e4d">!</span> <b id="uiPotion">2</b> <span class="key">Q</span></button>
+  <button class="chip" id="invBlink" title="Blink scroll (E)"><span style="color:#67e8f9">?</span> <b id="uiBlink">0</b> <span class="key">E</span></button>
+  <button class="chip" id="invFlame" title="Flame scroll (R)"><span style="color:#fb923c">*</span> <b id="uiFlame">0</b> <span class="key">R</span></button>
+  <button class="chip" id="btnDescend" title="Descend stairs (F)">⬇ Descend</button>
   <span class="spacer"></span>
   <span class="chip" id="seedchip" title="Click to copy / share seed"> Seed —</span>
   <button class="ctl" id="btnRace" title="Co-op race">⚑ Race</button>
@@ -463,8 +487,9 @@
 <div class="overlay" id="ovHelp">
   <div class="panel">
     <h2>How to play</h2>
-    <p><kbd>WASD</kbd> / <kbd>←↑↓→</kbd> or swipe — move & attack (walk into an enemy to strike). <kbd>Space</kbd> wait a turn. <kbd>Q</kbd> quaff potion, <kbd>E</kbd> blink scroll, <kbd>R</kbd> flame scroll, <kbd>F</kbd> descend stairs, <kbd>G</kbd> toggle HUD.</p>
+    <p><kbd>WASD</kbd> / <kbd>←↑↓→</kbd> or swipe — move & attack (walk into an enemy to strike). <kbd>Space</kbd> wait a turn. <kbd>Q</kbd> quaff potion, <kbd>E</kbd> blink scroll, <kbd>R</kbd> flame scroll, <kbd>F</kbd> descend stairs, <kbd>G</kbd> toggle HUD. On touch, tap the <b>!</b> / <b>?</b> / <b>*</b> chips in the top bar to use items, tap an adjacent tile to move or attack, and tap <b>⬇ Descend</b> on stairs.</p>
     <p>Stairs <b style="color:#7ee0a3">›</b> appear on every floor — step on one and press <kbd>F</kbd> (or tap the ⬇ chip) to descend. Shrines <b style="color:#a78bfa">╫</b> heal you once. Chests <b style="color:#fbbf24">▤</b> hold loot. Gold ◉ is your score.</p>
+    <p>Denizens that spot you <b>hunt</b>: they path around corners and remember where you went for a few turns after losing sight of you, so breaking line of sight buys time, not safety. Cultists keep their distance and shoot; wraiths drift through walls.</p>
     <p>Depth 10 holds the <b style="color:#a78bfa">Amulet of the Deep</b>. Take it to win. Dying sends your score to the global leaderboard — if the VPS is down, it stays on this device until you're back online.</p>
     <p class="sub">Fully seeded: every floor is generated from your seed + depth. Same seed → identical crypt, enemies and loot.</p>
     <div class="btnrow"><button class="ctl primary" id="helpClose">Back</button></div>
@@ -886,7 +911,7 @@ var UC = (function () {
       speed: base.speed, energy: 0, bolts: base.ranged ? base.bolts : 0,
       elite: !!elite, boss: !!base.boss, ghost: !!base.ghost,
       slow: base.speed === 0.5, ranged: !!base.ranged,
-      cool: 0
+      cool: 0, aggro: 0
     };
   }
 
@@ -1055,6 +1080,7 @@ var UC = (function () {
       }
     } else if (action === 'wait') {
       acted = true;
+      afterMove(run, rng, out);
     } else if (action === 'potion' && run.inv.potion > 0) {
       run.inv.potion--;
       var heal = Math.min(12, p.maxhp - p.hp);
@@ -1088,6 +1114,7 @@ var UC = (function () {
       acted = true;
     } else if (action === 'descend') {
       if (run.tiles[idx(p.x, p.y)] === T.STAIRS) {
+        run.lastDescendFlawless = p.damageTakenThisFloor === 0;
         run.depth++;
         out.push({ cls: 'gold', text: 'You descend to depth ' + run.depth + ' — ' + biomeFor(run.depth).name + '.' });
         loadFloor(run, null);
@@ -1098,6 +1125,7 @@ var UC = (function () {
     }
     if (acted) {
       run.turn++;
+      recomputeFOV(run);
       enemyTurn(run, rng, out);
       recomputeFOV(run);
       // tile effects after enemies (chest under player, shrine)
@@ -1109,15 +1137,14 @@ var UC = (function () {
   function afterMove(run, rng, out, postEnemy) {
     var p = run.player;
     var t = run.tiles[idx(p.x, p.y)];
-    if (t === T.SHRINE) {
+    if (t === T.SHRINE && !postEnemy) {
       if (p.hp < p.maxhp) {
-        var heal = p.maxhp - p.hp;
         p.hp = p.maxhp;
         out.push({ cls: 'good', text: 'The shrine\'s cool light pours into you. Fully restored.' });
+        run.tiles[idx(p.x, p.y)] = T.FLOOR;
       } else {
-        out.push({ cls: 'info', text: 'The shrine hums. You are already whole.' });
+        out.push({ cls: 'info', text: 'The shrine hums, saving its light. You are already whole.' });
       }
-      run.tiles[idx(p.x, p.y)] = T.FLOOR;
     } else if (t === T.CHEST) {
       run.tiles[idx(p.x, p.y)] = T.CHEST_OPEN;
       var roll = rng();
@@ -1134,8 +1161,8 @@ var UC = (function () {
       else { var g2 = 40 + run.depth * 10; p.gold += g2; out.push({ cls: 'gold', text: '▤ A hoard! +' + g2 + ' ◉' }); }
     }
     if (!postEnemy) {
-      var it = itemAt(run, p.x, p.y);
-      if (it) pickupItem(run, it, out);
+      var it;
+      while ((it = itemAt(run, p.x, p.y))) pickupItem(run, it, out);
     }
   }
 
@@ -1169,13 +1196,17 @@ var UC = (function () {
   /* ============ enemy turn ============ */
   function enemyTurn(run, rng, out) {
     var p = run.player;
+    // one BFS flow field per turn: alerted foes path around corners to the player
+    var field = bfsDistances(run.tiles, p.x, p.y);
     for (var i = 0; i < run.ents.length; i++) {
       var e = run.ents[i];
       if (e.hp <= 0) continue;
+      var sees = !!run.visible[idx(e.x, e.y)];
+      if (sees) e.aggro = e.boss ? 10 : 6;      // memory: hunt a few turns after losing sight
+      else if (e.aggro > 0) e.aggro--;
       e.energy += e.speed;
       while (e.energy >= 1) {
         e.energy -= 1;
-        var sees = run.visible[idx(e.x, e.y)];
         var dx = p.x - e.x, dy = p.y - e.y;
         var dist = Math.abs(dx) + Math.abs(dy);
         if (dist === 1) {
@@ -1189,8 +1220,9 @@ var UC = (function () {
           p.hp -= rdmg;
           p.damageTakenThisFloor += rdmg;
           out.push({ cls: 'bad', text: 'A bolt from the ' + ENEMY_TYPES[e.type].name + ' strikes you for ' + rdmg + '.' });
-        } else if (sees && (dist <= (e.boss ? 9 : 7))) {
-          stepToward(run, e, dx, dy);
+        } else if (e.aggro > 0 || sees) {
+          if (e.ranged && sees && dist < 4) stepOnField(run, e, field, true); // cultist backs off to shoot
+          else if (!stepOnField(run, e, field, false)) stepToward(run, e, dx, dy); // ghost in a wall: drift direct
         } else if (rng.chance(0.4)) {
           stepToward(run, e, rng.int(-1, 1), rng.int(-1, 1));
         }
@@ -1200,12 +1232,36 @@ var UC = (function () {
     }
   }
 
+  /* step to the 4-neighbour with the lowest (or, fleeing, highest) BFS distance
+     to the player. Returns false when no field step exists (e.g. ghost in rock). */
+  function stepOnField(run, e, field, flee) {
+    var here = field[idx(e.x, e.y)];
+    if (here < 0 && !flee) return false;
+    var dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+    var best = null, bestD = flee ? -1 : 1e9;
+    for (var d = 0; d < 4; d++) {
+      var nx = e.x + dirs[d][0], ny = e.y + dirs[d][1];
+      if (!inBounds(nx, ny)) continue;
+      if (nx === run.player.x && ny === run.player.y) continue;
+      if (entityAt(run, nx, ny)) continue;
+      if (run.tiles[idx(nx, ny)] === T.WALL && !e.ghost) continue;
+      var fd = field[idx(nx, ny)];
+      if (fd < 0) continue;
+      if (flee ? fd > bestD : fd < bestD) { bestD = fd; best = [nx, ny]; }
+    }
+    if (!best) return false;
+    if (!flee && bestD >= here) return false; // no progress (blocked corridor mouth etc.)
+    if (flee && here >= 0 && bestD <= here) return false;
+    e.x = best[0]; e.y = best[1];
+    return true;
+  }
+
   function stepToward(run, e, dx, dy) {
     var sx = dx === 0 ? 0 : (dx > 0 ? 1 : -1);
     var sy = dy === 0 ? 0 : (dy > 0 ? 1 : -1);
     var options;
-    if (Math.abs(dx) > Math.abs(dy)) options = [[sx, 0], [0, sy], [sx, sy]];
-    else options = [[0, sy], [sx, 0], [sx, sy]];
+    if (Math.abs(dx) > Math.abs(dy)) options = [[sx, 0], [0, sy]];
+    else options = [[0, sy], [sx, 0]];
     for (var o = 0; o < options.length; o++) {
       var nx = e.x + options[o][0], ny = e.y + options[o][1];
       if (!inBounds(nx, ny)) continue;
@@ -1493,6 +1549,14 @@ var UC = (function () {
     $('uiLvl').textContent = p.lvl;
     $('xpfill').style.width = Math.min(100, (p.xp / UC_.xpNeeded(p.lvl)) * 100) + '%';
     $('uiGold').textContent = p.gold;
+    $('uiPotion').textContent = run.inv.potion;
+    $('uiBlink').textContent = run.inv.blink;
+    $('uiFlame').textContent = run.inv.flame;
+    $('invPotion').classList.toggle('empty', run.inv.potion <= 0);
+    $('invBlink').classList.toggle('empty', run.inv.blink <= 0);
+    $('invFlame').classList.toggle('empty', run.inv.flame <= 0);
+    $('btnDescend').classList.toggle('show',
+      run.tiles[UC_.idx(p.x, p.y)] === UC_.T.STAIRS && !dead && !won);
     $('seedchip').firstChild.nodeValue = ' ' + run.seed + ' ';
     var biomeName = run.biome.name;
     document.title = 'UNDERCRYPT — ' + biomeName + ' · Depth ' + run.depth;
@@ -1669,19 +1733,23 @@ var UC = (function () {
   /* ---------- input ---------- */
   function act(action, payload) {
     if (!run || dead || won) return;
+    if ((action === 'potion' || action === 'blink' || action === 'flame') && run.inv[action] <= 0) {
+      logOne('info', action === 'potion' ? 'No potions left.' : 'No ' + action + ' scrolls left.');
+      return;
+    }
     var wasOnStairs = run.tiles[UC_.idx(run.player.x, run.player.y)] === UC_.T.STAIRS;
+    var depthBefore = run.depth;
     var events = UC_.playerAct(run, rngGame, action, payload || {});
     log(events);
     var p = run.player;
-    if (action === 'descend' && run.tiles[UC_.idx(p.x, p.y)] !== UC_.T.STAIRS && run.depth > 1) {
-      // just descended — flawless-floor check
-      if (p.damageTakenThisFloor === 0) unlockCheck({ flawlessFloor: true });
+    if (action === 'descend' && run.depth > depthBefore) {
+      if (run.lastDescendFlawless) unlockCheck({ flawlessFloor: true });
       floorTurns = 0;
     }
     if (p.amulet && !won) { endRun(true); updateHud(); return; }
     if (p.hp <= 0) { endRun(false); updateHud(); return; }
     if (run.tiles[UC_.idx(p.x, p.y)] === UC_.T.STAIRS && !wasOnStairs) {
-      logOne('accent', 'Stairs › descend with F (or tap the ⬇ chip).');
+      logOne('accent', 'Stairs › descend with F or the ⬇ Descend button.');
     }
     floorTurns++;
     persist();
@@ -1719,7 +1787,7 @@ var UC = (function () {
     if (!tStart) return;
     var dx = ev.changedTouches[0].clientX - tStart.x, dy = ev.changedTouches[0].clientY - tStart.y;
     tStart = null;
-    if (Math.abs(dx) < 18 && Math.abs(dy) < 18) return;
+    if (Math.abs(dx) < 18 && Math.abs(dy) < 18) { tapTile(ev.changedTouches[0].clientX, ev.changedTouches[0].clientY); return; }
     if (Math.abs(dx) > Math.abs(dy)) act('move', { dx: dx > 0 ? 1 : -1, dy: 0 });
     else act('move', { dx: 0, dy: dy > 0 ? 1 : -1 });
   }, { passive: true });
@@ -1730,6 +1798,26 @@ var UC = (function () {
     });
   });
   $('tWait').addEventListener('click', function () { act('wait'); });
+  $('invPotion').addEventListener('click', function () { act('potion'); });
+  $('invBlink').addEventListener('click', function () { act('blink'); });
+  $('invFlame').addEventListener('click', function () { act('flame'); });
+  $('btnDescend').addEventListener('click', function () { act('descend'); });
+
+  /* tap/click an adjacent tile to move or attack; tap yourself on stairs to descend */
+  function tapTile(clientX, clientY) {
+    if (!run || dead || won || anyOpen()) return;
+    var tx = Math.floor((clientX - view.ox) / view.ts);
+    var ty = Math.floor((clientY - view.oy) / view.ts);
+    var dx = tx - run.player.x, dy = ty - run.player.y;
+    if (dx === 0 && dy === 0) {
+      if (run.tiles[UC_.idx(tx, ty)] === UC_.T.STAIRS) act('descend');
+      return;
+    }
+    if (Math.abs(dx) + Math.abs(dy) === 1) act('move', { dx: dx, dy: dy });
+  }
+  canvas.addEventListener('pointerup', function (ev) {
+    if (ev.pointerType === 'mouse') tapTile(ev.clientX, ev.clientY);
+  });
 
   /* ---------- overlays ---------- */
   function openOv(id) { closeAll(); $(id).classList.add('open'); }
