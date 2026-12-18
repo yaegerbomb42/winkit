@@ -1,9 +1,8 @@
 import { compileGenomeToRuntimeConfig } from "@/lib/agentConfigCompiler";
 import { blendChampionsAtPoint, findArchiveEntry, type BlendContributor } from "@/lib/evolutionArchive";
 import { parseGenome, type AgentGenome } from "@/lib/genome";
-import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
+import { jsonResponse, readJson, resolveOwner, workspaceNamespaceBlocked } from "@/lib/server/http";
 import { loadActive, loadArchive, safeWorkspaceId, saveActive } from "../store";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * POST /api/genomes/activate
@@ -18,6 +17,8 @@ export async function GET(req: Request) {
   if ("response" in o) return o.response;
   const url = new URL(req.url);
   const workspaceId = safeWorkspaceId(url.searchParams.get("workspaceId"));
+  const blocked = workspaceNamespaceBlocked(o.user, workspaceId);
+  if (blocked) return blocked;
   const sessionId = url.searchParams.get("sessionId");
   const active = loadActive(workspaceId);
   const record = sessionId ? active[sessionId] : active.latest;
@@ -28,9 +29,11 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 256 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 256 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const workspaceId = safeWorkspaceId(body.workspaceId);
+  const blocked = workspaceNamespaceBlocked(o.user, workspaceId);
+  if (blocked) return blocked;
   const archive = loadArchive(workspaceId);
   const now = new Date().toISOString();
 

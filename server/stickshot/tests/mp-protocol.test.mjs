@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const P = await import('../shared/protocol.ts');
+const P = await import('../shared/protocol-v1.ts');
 
 test('protocol: room codes normalise and validate', () => {
   assert.equal(P.normalizeRoomCode('abcd'), 'ABCD');

@@ -1,4 +1,3 @@
-import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Local Ollama discovery (isomorphic, dependency-free).
  *
@@ -151,6 +150,17 @@ export function parseOllamaShow(json: unknown): OllamaCapabilities {
   };
 }
 
+/** Reported-capability descriptor for the shared resolver (source: "reported"). */
+export function ollamaCapabilityMeta(caps: OllamaCapabilities) {
+  return {
+    vision: caps.vision,
+    nativeComputerUse: false,
+    toolCalling: caps.tools,
+    structuredOutput: caps.tools,
+    ...(caps.contextWindow > 0 ? { contextWindow: caps.contextWindow } : {}),
+  };
+}
+
 export const EMPTY_OLLAMA_CAPABILITIES: OllamaCapabilities = {
   completion: true,
   vision: false,
@@ -203,7 +213,7 @@ export type DiscoverOllamaOptions = {
 
 async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown }> {
   const r = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-  const body = await r.json().catch((e) => { console.warn("[b3:readJsonResponse]", formatErrorForLog(e)); return null; });
+  const body = await r.json().catch(() => null);
   return { ok: r.ok, status: r.status, body };
 }
 
@@ -241,8 +251,7 @@ export async function discoverOllama(opts: DiscoverOllamaOptions = {}): Promise<
         try {
           const r = await readJsonResponse(fetchImpl, host + "/api/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: id }) }, timeoutMs);
           if (r.ok) caps.set(id, parseOllamaShow(r.body));
-        } catch (e) {
-          console.warn("[b3:worker]", formatErrorForLog(e));
+        } catch {
           /* one model's metadata failing must not fail discovery */
         }
       }

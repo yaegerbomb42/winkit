@@ -12,7 +12,7 @@ import type { GameSnapshot } from './coop';
 import { MultiplayerClient, UNREACHABLE_MESSAGE, type ConnStatus } from './net/MultiplayerClient';
 import { LobbyUI } from './net/LobbyUI';
 import { SnapshotBuffer, SnapshotEncoder, snapshotPlayers } from './net/snapshot';
-import { SNAPSHOT_HZ, resolveServerEndpoints, roomFromSearch, roomLink, type MpEndpoint, type MpInput, type RoomState } from '../shared/protocol.ts';
+import { SNAPSHOT_HZ, resolveServerEndpoints, roomFromSearch, roomLink, type MpEndpoint, type MpInput, type RoomState } from '../shared/protocol-v1.ts';
 import { pickEndpoint } from './net/endpoint';
 import { OPERATIVES, type OperativeDef } from './game/operatives/OperativeRegistry';
 import { CHALLENGES, type ChallengeDef } from './game/modes/AdditionalModes';
@@ -883,7 +883,7 @@ function wireTouch() {
 // ─── Online multiplayer (up to 4) ─────────────────────────────────────────
 // Host-authoritative relay: the room creator's engine simulates everyone;
 // guests render the host's snapshots and send their controls. See
-// shared/protocol.ts and DEPLOY-MP.md.
+// shared/protocol-v1.ts and DEPLOY-MP.md.
 
 function mpServerEndpoints(): MpEndpoint[] {
   return resolveServerEndpoints({

@@ -1,7 +1,7 @@
 /**
  * Pick which realtime relay to use before opening the Socket.IO connection.
  *
- * Production has two candidates on the same TLS host (shared/protocol.ts
+ * Production has two candidates on the same TLS host (shared/protocol-v1.ts
  * resolveServerEndpoints): the dedicated stickshot-mp relay and yaeger-api's
  * compatible relay. A wrong WebSocket path on that host is answered by the
  * default upstream, which accepts the upgrade and then never speaks
@@ -10,7 +10,7 @@
  * CORS error) when the path is not a Socket.IO server.
  */
 
-import { handshakeUrl, isEngineIoOpen, type MpEndpoint } from '../../shared/protocol.ts';
+import { handshakeUrl, isEngineIoOpen, type MpEndpoint } from '../../shared/protocol-v1.ts';
 
 export type FetchLike = (url: string, init?: { signal?: AbortSignal; cache?: RequestCache; credentials?: RequestCredentials }) => Promise<{ ok: boolean; text(): Promise<string> }>;
 

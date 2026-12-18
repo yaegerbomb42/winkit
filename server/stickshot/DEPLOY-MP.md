@@ -1,3 +1,9 @@
+> **Superseded for production (2026-12-17):** this doc describes the
+> protocol-v1 relay deploy. The live `stickshot-mp` runs the protocol-v2
+> arena server (`server/index.ts`); deploy only via
+> `node ops/scripts/vps.mjs deploy stickshot` (see `ops/AGENTS.md`).
+> Do not apply the proxy/`55.conf` changes below without the owner's go.
+
 # StickShot multiplayer: relay + proxy
 
 The game is static and served only from GitHub Pages

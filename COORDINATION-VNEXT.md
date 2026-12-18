@@ -11,6 +11,7 @@ functionality online.
 
 | Partition | Paths you may edit | Owner |
 |---|---|---|
+| Multiplayer contract CI | `tests/mp/**`, `.github/workflows/mp.yml` | Arena (2026-12-17, local only) |
 | Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace only additions), `assets/wonder-mp.js`, this file | Ember coordinator session |
 | Winkit local VM | `server/winkit/deploy/**`, `server/winkit/scripts/**`, `Makefile` winkit-local target, `docs/WINKIT-LOCAL.md` | Ember coordinator session |
 | Hub + bridge | `index.html`, `assets/index-*`, `README.md` (hub claims only), `ops/scripts/check-bridge.mjs` (new) | Ember coordinator workers (claimed 2026-12-16 ~17:45 CT). NOTE: do NOT edit `apps/*/index.html` bridge lines in Grok-owned dirs (puckoff/drive/loop/world/curaitor) — report needed bridge changes here instead. |
@@ -124,3 +125,34 @@ User assigned stickshot (`apps/stickshot-orig/**`, `server/stickshot/**`) to Gro
 `npm run pod`; retired `wonder-stickshot.js`. Client prefers a dedicated `/stickshot/socket.io/`
 route (proposed 55.conf location in `server/stickshot/DEPLOY-MP.md`, NOT applied) and falls back
 to yaeger-api's `/socket.io/` StickShot relay, which is live. No VPS changes made.
+## Muse wave 2 (user: continue, 2026-12-16 ~20:50 CT)
+- muse/winkit-export: rebuild Pages export from current source, smoke+drift green
+- muse/qa-links, muse/qa-mobile: relaunched report lanes
+- Winkit source repo: app-adapter registry implementation lane
+- Integration: VPS doctor, lane merges as they land
+
+## Arena session (user: "work on the apps, then PR", 2026-12-17)
+- Claimed `apps/drive/**` for this session (branch `arena/972f9509-yaegerbomb42-github-io`,
+  PR to main). Grok drive lane: please rebase on top / ping before editing `apps/drive`.
+- Work shipped: GPU-leak fixes (road-group/terrain/car disposal + cached road
+  materials), impact-event audio fix (repeat landings were silent), input
+  robustness (window-blur / pointercancel release), trip + top-speed HUD with
+  localStorage record, frame()/collideStructures()/query() refactors, dead-code
+  removal (sky/road/terrain). Tests: verify 80→84, headless 85→110, smoke covers
+  stats HUD + blur; bridge check 19 ok / 0 drift; visual spot-check green.
+## Arena follow-up 2026-12-17
+Completed Ember core handoff note: Arena working locally on /mp room lifecycle only in server/yaeger-api/realtime.mjs with tests/mp. No client or deployment changes.
+
+## Agent 3 - engineering foundation (claimed 2026-12-17)
+
+New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
+- NEW `ops/scripts/`: `api-routes.mjs` (generated route map + drift check), `audit-env.mjs` (env parity + secret tripwire), `audit-storage.mjs` (persistence scan), `wonderments.mjs` (unified CLI: list | check | api | storage + vps.mjs passthrough)
+- NEW generated/curated docs: `ops/api-routes.json`, `ops/API-ROUTES.md`, `ops/STORAGE-MAP.md`
+- NEW `.github/workflows/repo-checks.yml` (offline checks on push/PR); `Makefile` additive targets (`check`, `api-routes`, `storage-scan`, `wonderments`); doc touch-ups in `AGENTS.md`, `ops/README.md`, `ops/AGENTS.md`
+- Contract for everyone: after changing routes in `server/yaeger-api/server.mjs`, run `node ops/scripts/api-routes.mjs --write` or the CI route-drift check fails. Pre-push secret check: `node ops/scripts/audit-env.mjs`.
+## Agent 1 (Vibe) — new pod: UNDERCRYPT (2026-12-17)
+- Claimed a NEW partition (no overlap with any existing claim): `apps/undercrypt/**`, plus one additive hub-registry entry and this note.
+- Built `apps/undercrypt/`: turn-based seeded roguelike dungeon crawler. Static pod, no build step, canonical bridge byte-identical (check-bridge.mjs passes), leaderboard via `/api/games/scores` (game key `undercrypt`), co-op race via shared `WonderMP` with offline fallback, localStorage saves + achievements.
+- Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
+- Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
+Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.

@@ -7,8 +7,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { io } from 'socket.io-client';
 
-const { startServer } = await import('../server/index.ts');
-const { EV, PROTOCOL_VERSION } = await import('../shared/protocol.ts');
+const { startServer } = await import('../server/relay-v1.ts');
+const { EV, PROTOCOL_VERSION } = await import('../shared/protocol-v1.ts');
 
 const quiet = () => {};
 

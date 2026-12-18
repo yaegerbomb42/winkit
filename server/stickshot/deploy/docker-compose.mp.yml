@@ -1,4 +1,4 @@
-# StickShot multiplayer relay on the Oracle VPS (own compose project, own
+# StickShot arena server on the Oracle VPS (own compose project, own
 # folder, no SwarmAgents containers touched). Published only on the docker
 # bridge gateway 172.17.0.1:3790 — not on the public internet — so the
 # Nginx Proxy Manager container "traffic-controller" can reach it (same
@@ -22,7 +22,7 @@ services:
     environment:
       PORT: "3790"
       ALLOWED_ORIGINS: "https://yaegerbomb42.github.io"
-      MAX_ROOMS: "500"
+      MAX_ARENAS: "8"
     mem_limit: 256m
     cpus: 0.5
     pids_limit: 128

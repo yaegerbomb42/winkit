@@ -6,7 +6,7 @@
  * All player-provided text goes in via textContent (never innerHTML).
  */
 
-import { MAX_NAME_LENGTH, type RoomState } from '../../shared/protocol.ts';
+import { MAX_NAME_LENGTH, type RoomState } from '../../shared/protocol-v1.ts';
 
 export type LobbyHandlers = {
   onJoin: (name: string, inviteCode?: string) => void;

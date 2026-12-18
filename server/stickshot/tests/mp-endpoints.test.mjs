@@ -13,9 +13,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 
-const P = await import('../shared/protocol.ts');
+const P = await import('../shared/protocol-v1.ts');
 const { probeEndpoint, pickEndpoint } = await import('../src/net/endpoint.ts');
-const { startServer } = await import('../server/index.ts');
+const { startServer } = await import('../server/relay-v1.ts');
 const { MultiplayerClient } = await import('../src/net/MultiplayerClient.ts');
 
 const quiet = () => {};

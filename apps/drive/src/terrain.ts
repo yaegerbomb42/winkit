@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { World, mulberry32, clamp } from './noise';
 import { RoadNetwork, MODE_SKYWAY } from './road';
 
-const CHUNK = 160, RES = 32, VIEW = 3; // 7x7 chunks
+const CHUNK = 160, RES = 32; // 7x7 chunks at view radius 3
 
 const SURF_COLOR: Record<string, number> = {
   grass: 0x5d8a3c, dirt: 0x8a6a45, gravel: 0x9a938a, rock: 0x7d7a76, snow: 0xeef2f5, asphalt: 0x3a3f45, skyway: 0x3a3f45, tunnel: 0x3a3f45
@@ -17,9 +17,12 @@ export class TerrainStream {
   private lastCX = 1e9; private lastCZ = 1e9;
   private treeTrunks!: THREE.InstancedMesh;
   private treeTops!: THREE.InstancedMesh;
-  private treeCount = 0;
   private treeCap = 9000;
+  // one shared material for every chunk — identical params, and the streaming
+  // loop only disposes geometries (see dispose() for the material)
+  private chunkMat!: THREE.MeshStandardMaterial;
   private firstFill = true;
+  view = 3;
   private rockMesh!: THREE.InstancedMesh;
   private rockCap = 1400;
   // a chunk-local hash gives a stable, well-spread scatter (no clustering)
@@ -39,7 +42,16 @@ export class TerrainStream {
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
     this.rockMesh = new THREE.InstancedMesh(rockGeo, new THREE.MeshStandardMaterial({ color: 0x8b8c90, roughness: 0.95, flatShading: true }), this.rockCap);
     this.rockMesh.castShadow = true; this.rockMesh.frustumCulled = false;
+    this.chunkMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
     this.group.add(this.treeTrunks, this.treeTops, this.rockMesh);
+  }
+
+  /** Draw distance in chunks (adaptive quality). Re-streams on next update. */
+  setView(v: number) {
+    const next = Math.max(1, Math.min(5, Math.round(v)));
+    if (next === this.view) return;
+    this.view = next;
+    this.lastCX = 1e9;
   }
 
   update(px: number, pz: number) {
@@ -48,7 +60,7 @@ export class TerrainStream {
     this.lastCX = cx; this.lastCZ = cz;
     const wanted = new Set<string>();
     const missing: [number, number][] = [];
-    for (let ix = cx - VIEW; ix <= cx + VIEW; ix++) for (let iz = cz - VIEW; iz <= cz + VIEW; iz++) {
+    for (let ix = cx - this.view; ix <= cx + this.view; ix++) for (let iz = cz - this.view; iz <= cz + this.view; iz++) {
       const key = `${ix},${iz}`;
       wanted.add(key);
       if (!this.chunks.has(key)) missing.push([ix, iz]);
@@ -97,7 +109,7 @@ export class TerrainStream {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
     g.setIndex(idx); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
+    const m = new THREE.Mesh(g, this.chunkMat);
     m.receiveShadow = true;
     this.group.add(m);
     return m;
@@ -106,7 +118,7 @@ export class TerrainStream {
   private rebuildTrees(px: number, pz: number) {
     const m = new THREE.Matrix4(); const q = new THREE.Quaternion();
     let n = 0, rn = 0;
-    const R = CHUNK * (VIEW + 0.5);
+    const R = CHUNK * (this.view + 0.5);
     const tries = 9000;
     for (let i = 0; i < tries && (n < this.treeCap || rn < this.rockCap); i++) {
       const x = px + (this.scatter(i, 1) * 2 - 1) * R;
@@ -140,11 +152,23 @@ export class TerrainStream {
     this.treeTrunks.instanceMatrix.needsUpdate = true;
     this.treeTops.instanceMatrix.needsUpdate = true;
     this.rockMesh.instanceMatrix.needsUpdate = true;
-    this.treeCount = n;
+  }
+
+  /** Synchronously re-stream every chunk around a position (race start). */
+  refill(px: number, pz: number) {
+    this.lastCX = 1e9;
+    this.firstFill = true;
+    this.update(px, pz);
   }
 
   dispose() {
     for (const [, mesh] of this.chunks) { this.group.remove(mesh); mesh.geometry.dispose(); }
     this.chunks.clear();
+    this.chunkMat.dispose();
+    for (const inst of [this.treeTrunks, this.treeTops, this.rockMesh]) {
+      this.group.remove(inst);
+      inst.geometry.dispose();
+      (inst.material as THREE.Material).dispose();
+    }
   }
 }

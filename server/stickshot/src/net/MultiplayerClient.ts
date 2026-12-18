@@ -1,6 +1,6 @@
 /**
  * Browser side of StickShot online play: one Socket.IO connection to the
- * relay (shared/protocol.ts). Handles create/join, transparent reconnects
+ * relay (shared/protocol-v1.ts). Handles create/join, transparent reconnects
  * (re-joins with the slot's secret token), input throttling + heartbeat,
  * host snapshot upload and RTT pings. UI lives in main.ts / LobbyUI.ts.
  */
@@ -18,7 +18,7 @@ import {
   type MpInput,
   type RelayedInput,
   type RoomState,
-} from '../../shared/protocol.ts';
+} from '../../shared/protocol-v1.ts';
 import type { NetSnapshot } from './snapshot';
 
 export type ConnStatus = 'connecting' | 'online' | 'reconnecting' | 'offline';

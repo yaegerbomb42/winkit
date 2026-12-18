@@ -8,7 +8,7 @@
  *   npm run smoke:live                  # production candidates, auto-picked
  *   npm run smoke:live -- https://h/p/  # one explicit relay (origin + Socket.IO path)
  */
-import { resolveServerEndpoints, parseEndpoint, handshakeUrl, DEFAULT_MP_SERVER_URL } from '../shared/protocol.ts';
+import { resolveServerEndpoints, parseEndpoint, handshakeUrl, DEFAULT_MP_SERVER_URL } from '../shared/protocol-v1.ts';
 import { probeEndpoint, pickEndpoint } from '../src/net/endpoint.ts';
 import { MultiplayerClient } from '../src/net/MultiplayerClient.ts';
 

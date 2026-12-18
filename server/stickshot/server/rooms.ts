@@ -15,7 +15,7 @@ import {
   type JoinErrorCode,
   type PlayerInfo,
   type RoomState,
-} from '../shared/protocol.ts';
+} from '../shared/protocol-v1.ts';
 
 export type Player = {
   id: string;

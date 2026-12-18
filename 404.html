@@ -1,0 +1,478 @@
+<!doctype html>
+<!--
+  404 page for the YAEGER // STUDIO hub (GitHub Pages root).
+  Fully self-contained: inline CSS only, no external fonts, scripts or images.
+  Links are root-absolute because GitHub Pages serves this file at the URL
+  that was requested, which can be any depth.
+-->
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>404 — Pod not found // YAEGER // STUDIO</title>
+    <meta
+      name="description"
+      content="That page isn't on the wheel. Head back to the YAEGER // STUDIO hub or jump into one of the nine browser apps."
+    />
+    <meta name="robots" content="noindex" />
+    <meta name="theme-color" content="#06080d" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #06080d;
+        --panel: #0a0d13;
+        --ink: #e6edf5;
+        --muted: #8b97a8;
+        --faint: #5b6675;
+        --line: rgba(255, 255, 255, 0.09);
+        --line-strong: rgba(255, 255, 255, 0.2);
+        --sans: "Space Grotesk", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+          "Helvetica Neue", Arial, sans-serif;
+        --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+          "Liberation Mono", "Courier New", monospace;
+        --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--bg);
+      }
+
+      body {
+        color: var(--ink);
+        font-family: var(--sans);
+        font-size: 16px;
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+        overflow-x: hidden;
+      }
+
+      /* Ambient glow + faint grid, echoing the hub's dark stage. */
+      body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: -2;
+        pointer-events: none;
+        background:
+          radial-gradient(55ch 38ch at 50% -12%, rgba(70, 236, 213, 0.1), transparent 72%),
+          radial-gradient(45ch 30ch at 88% 8%, rgba(172, 75, 255, 0.08), transparent 72%),
+          radial-gradient(38ch 26ch at 6% 18%, rgba(255, 210, 54, 0.05), transparent 72%);
+      }
+
+      body::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: -1;
+        pointer-events: none;
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+        background-size: 64px 64px;
+        -webkit-mask-image: radial-gradient(70ch 50ch at 50% 0%, #000 20%, transparent 85%);
+        mask-image: radial-gradient(70ch 50ch at 50% 0%, #000 20%, transparent 85%);
+      }
+
+      a {
+        color: inherit;
+      }
+
+      :focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 3px;
+      }
+
+      .wrap {
+        width: min(100% - 2.5rem, 68rem);
+        margin-inline: auto;
+        padding: clamp(2.5rem, 7vw, 5.5rem) 0 3rem;
+      }
+
+      .kicker {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.6rem;
+        margin: 0 0 1.25rem;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        font-weight: 500;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .kicker::before {
+        content: "";
+        width: 0.5rem;
+        height: 0.5rem;
+        border-radius: 999px;
+        background: #46ecd5;
+        box-shadow: 0 0 12px rgba(70, 236, 213, 0.8);
+        animation: blink 2.4s ease-in-out infinite;
+      }
+
+      @keyframes blink {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.35;
+        }
+      }
+
+      .code {
+        margin: 0;
+        font-family: var(--serif);
+        font-weight: 400;
+        font-size: clamp(5.5rem, 20vw, 11rem);
+        line-height: 0.82;
+        letter-spacing: -0.03em;
+        background: linear-gradient(180deg, #ffffff 15%, rgba(255, 255, 255, 0.3) 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .headline {
+        margin: 0.35rem 0 0;
+        font-size: clamp(1.35rem, 3.4vw, 2rem);
+        font-weight: 600;
+        letter-spacing: -0.02em;
+      }
+
+      .lede {
+        max-width: 44ch;
+        margin: 0.9rem 0 0;
+        color: var(--muted);
+        font-size: clamp(0.95rem, 1.6vw, 1.05rem);
+      }
+
+      .lede code {
+        font-family: var(--mono);
+        font-size: 0.85em;
+        color: var(--ink);
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid var(--line);
+        border-radius: 0.35rem;
+        padding: 0.1em 0.35em;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.7rem;
+        margin-top: 1.75rem;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-height: 2.75rem;
+        padding: 0 1.15rem;
+        border: 1px solid var(--line-strong);
+        border-radius: 999px;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        font-weight: 500;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        text-decoration: none;
+        color: var(--ink);
+        background: rgba(255, 255, 255, 0.03);
+        transition:
+          background 0.18s ease,
+          border-color 0.18s ease,
+          transform 0.18s ease;
+      }
+
+      .btn:hover {
+        background: rgba(255, 255, 255, 0.08);
+        border-color: rgba(255, 255, 255, 0.38);
+        transform: translateY(-1px);
+      }
+
+      .btn-primary {
+        background: #fff;
+        border-color: #fff;
+        color: #06080d;
+      }
+
+      .btn-primary:hover {
+        background: #d9f6f1;
+        border-color: #d9f6f1;
+      }
+
+      .section {
+        margin-top: clamp(2.75rem, 7vw, 4.5rem);
+      }
+
+      .section-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 1rem;
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .section-title {
+        margin: 0;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        font-weight: 500;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: var(--muted);
+      }
+
+      .section-count {
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+        color: var(--faint);
+        white-space: nowrap;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr));
+        gap: 0.7rem;
+        margin: 1rem 0 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .card {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        height: 100%;
+        padding: 0.95rem 1rem 1rem;
+        border: 1px solid var(--line);
+        border-radius: 0.75rem;
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.015));
+        text-decoration: none;
+        overflow: hidden;
+        transition:
+          border-color 0.18s ease,
+          background 0.18s ease,
+          transform 0.18s ease;
+      }
+
+      .card::before {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 2px;
+        background: var(--dot, #46ecd5);
+        opacity: 0.55;
+        transition: opacity 0.18s ease;
+      }
+
+      .card:hover {
+        border-color: var(--line-strong);
+        background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
+        transform: translateY(-2px);
+      }
+
+      .card:hover::before {
+        opacity: 1;
+      }
+
+      .card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+      }
+
+      .name {
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        font-weight: 600;
+        letter-spacing: 0.13em;
+        text-transform: uppercase;
+      }
+
+      .dot {
+        flex: none;
+        width: 0.45rem;
+        height: 0.45rem;
+        border-radius: 999px;
+        background: var(--dot, #46ecd5);
+        box-shadow: 0 0 10px color-mix(in srgb, var(--dot, #46ecd5) 70%, transparent);
+      }
+
+      .desc {
+        color: var(--muted);
+        font-size: 0.83rem;
+        line-height: 1.45;
+      }
+
+      .arrow {
+        margin-top: auto;
+        padding-top: 0.55rem;
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        letter-spacing: 0.1em;
+        color: var(--faint);
+        transition: color 0.18s ease;
+      }
+
+      .card:hover .arrow {
+        color: var(--ink);
+      }
+
+      .foot {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem 1.5rem;
+        margin-top: clamp(2.5rem, 6vw, 4rem);
+        padding-top: 1.25rem;
+        border-top: 1px solid var(--line);
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: var(--faint);
+      }
+
+      .foot a {
+        color: var(--muted);
+        text-decoration: none;
+        border-bottom: 1px solid transparent;
+        transition:
+          color 0.18s ease,
+          border-color 0.18s ease;
+      }
+
+      .foot a:hover {
+        color: var(--ink);
+        border-color: var(--ink);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="wrap">
+      <header>
+        <p class="kicker">Signal lost // YAEGER // STUDIO</p>
+        <h1 class="code">404</h1>
+        <p class="headline">This pod isn&rsquo;t on the wheel.</p>
+        <p class="lede">
+          The page you were looking for drifted off into the void. The hub and all nine apps are
+          still spinning &mdash; pick a destination below.
+        </p>
+        <div class="actions">
+          <a class="btn btn-primary" href="/">&larr; Back to the hub</a>
+          <a class="btn" href="#apps">Browse the nine apps</a>
+        </div>
+      </header>
+
+      <section class="section" id="apps" aria-labelledby="apps-title">
+        <div class="section-head">
+          <h2 class="section-title" id="apps-title">Pick a pod</h2>
+          <span class="section-count">09 online</span>
+        </div>
+        <ul class="grid">
+          <li>
+            <a class="card" href="/apps/drive/" style="--dot: #46ecd5">
+              <span class="card-top"><span class="name">DRIVE</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">Infinite procedural mountains, skyways &amp; tunnels.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/puckoff/" style="--dot: #ffd236">
+              <span class="card-top"><span class="name">puckOFF</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">Ultimate 3D arena combat: smash, stomp and knock out.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/stickshot-orig/" style="--dot: #ff6568">
+              <span class="card-top"><span class="name">StickShot</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">Stick-figure shooter: find a co-op partner, dash and fire.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/gamewithfam/" style="--dot: #ac4bff">
+              <span class="card-top"><span class="name">FamGame</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">The ultimate party game engine for family nights.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/dweebs-orig/" style="--dot: #00b7d7">
+              <span class="card-top"><span class="name">DWEEBS</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">A physics knockout brawler in your browser.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/world/" style="--dot: #5ee9b5">
+              <span class="card-top"><span class="name">Infinite Worlds</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">A procedural universe with its own geology, climate &amp; ruins.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/winkit/" style="--dot: #efe9dd">
+              <span class="card-top"><span class="name">Winkit</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">Agents with their own computer.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/loop/" style="--dot: #f6339a">
+              <span class="card-top"><span class="name">Loop</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">Infinite video discovery: search, scroll, watch.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+          <li>
+            <a class="card" href="/apps/curaitor/" style="--dot: #00d294">
+              <span class="card-top"><span class="name">Pulse</span><span class="dot" aria-hidden="true"></span></span>
+              <span class="desc">Your personal feed curator &mdash; an AI taste engine for every domain.</span>
+              <span class="arrow" aria-hidden="true">Enter &nearr;</span>
+            </a>
+          </li>
+        </ul>
+      </section>
+
+      <footer class="foot">
+        <span>Error 404 &middot; Pod not found</span>
+        <span><a href="/">yaegerbomb42.github.io</a> &middot; Nine pods, one wheel</span>
+      </footer>
+    </main>
+  </body>
+</html>

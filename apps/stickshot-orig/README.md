@@ -1,47 +1,76 @@
-# StickShot pod (`apps/stickshot-orig/`)
+# StickShot Arena
 
-Built output of `server/stickshot/` (the full game + relay source). Do not edit
-files here by hand. Change the source and restage.
+Pod at https://yaegerbomb42.github.io/apps/stickshot-orig/ — open 2D
+stick-figure arena. **One click Start → instantly fighting** online
+players, with bots filling the arena when few humans are on. No rooms,
+codes, or lobby.
 
-Live: https://yaegerbomb42.github.io/apps/stickshot-orig/ (also the STICKSHOT pod
-in the hub at https://yaegerbomb42.github.io/?app=stickshot).
+## How to play
 
-## Build
+- Enter a name (persisted), hit **START FIGHTING**.
+- Move `A`/`D`, jump/double-jump `W`/`Space`, aim with mouse,
+  fire left-click/`J`, melee `Q`/`F`, bomb `E`/middle-click,
+  shield right-click/`L`, dodge roll `Shift`/`S`, scoreboard `Tab`,
+  help `H`. Touch: left joystick + buttons (auto-aim at nearest enemy).
+- Items (heal/shield/rapid/bombs/speed), bounce pads, lava hazard,
+  cover platforms. Death → 3s respawn. Most kills tops the scoreboard.
+- **Practice vs bots (offline)** runs a local simulation (7 bots) with
+  the same renderer — also the fallback offered if the server is down.
+  It never pretends to be online.
 
-```bash
-cd server/stickshot
-npm ci
-npm test && npm run typecheck
-npm run pod      # vite build (base ./) -> stage here with the canonical API bridge
-node ../../ops/scripts/check-bridge.mjs   # bridge drift check, repo root
-```
+## Architecture
 
-`npm run pod` replaces only `index.html` and `assets/` here and refuses builds with
-root-absolute URLs, so the pod works both standalone and in the hub iframe.
-Check it locally from the repo root:
+- Hand-built single-file client: `index.html` (canvas, procedural
+  stick animation, interpolation ~110ms behind snaps, camera
+  lookahead + shake, particles, minimap, kill feed). No build step,
+  no external assets; socket.io client loads from the VPS origin
+  (CDN fallback). `manifest.webmanifest` + `sw.js` (scope
+  `/apps/stickshot-orig/`, modeled on loop pod) + `icon-256.png`.
+- Server-authoritative contract with `stickshot-mp`
+  (source `server/stickshot/`, bind `172.17.0.1:3790`, health
+  https://147-224-158-118.sslip.io/stickshot-healthz):
+  `join {name}` → ack `{playerId, world}`; `input {seq,left,right,
+  jump,dodge,shield,attack,fire,bomb,aimAngle}` ~30Hz;
+  `snap` 20Hz `{tick,players,projectiles,bombs,items,events}`.
+  Client tolerates missing fields and both array/object flag shapes.
+- Route: socket.io to `https://147-224-158-118.sslip.io` first
+  (same origin as wonder-mp; the legacy `stickshot.swarmagents.codes`
+  host did not answer when checked 2026-12-16), legacy host as
+  fallback, `http://localhost:3790` when served from localhost.
+- `index.html` starts with the injected `YAEGER_API_BRIDGE`
+  (byte-identical across pods — do not fork; `ops/scripts/check-bridge.mjs`
+  enforces). Note: that checker still expects a wonder-mp reference
+  and reports an MP "gap" for this pod — the arena talks to its own
+  game server directly, so the checker rule needs an own-server
+  exemption (ops lane), and it counts the `localhost:3790` dev route
+  strings. Bridge itself: canonical, 0 drift.
+- The old staged export bundle and `wonder-stickshot.js` room layer
+  were removed in the arena overhaul; gameplay changes now happen
+  directly in `index.html`.
+- Backend deploy: `node ops/scripts/vps.mjs deploy stickshot`
+  (see `ops/AGENTS.md`); never hand-copy to the VPS.
 
-```bash
-python3 -m http.server 8765
-# http://localhost:8765/apps/stickshot-orig/   (uses a local relay: npm run mp:server)
-# http://localhost:8765/?app=stickshot         (hub iframe)
-```
+## Tests
 
-## Deploy
+`node --test apps/stickshot-orig/tests/stickshot.test.mjs` — pure
+logic (interpolation, input shaping, camera, flags, name cleaning)
+extracted from the page, bridge byte-parity vs sibling pod,
+manifest/SW scope, inline-script syntax.
 
-- **Game (Pages):** merge to `main`. GitHub Pages serves this folder as-is.
-- **Relay (VPS):** `node ops/scripts/vps.mjs deploy stickshot-mp` (rsyncs
-  `server/stickshot`, rebuilds the `stickshot-mp` container). Read `ops/AGENTS.md` first,
-  and get the owner's OK before production deploys. Proxy route and current
-  status: `server/stickshot/DEPLOY-MP.md`.
+## Limits
 
-## Play
+- No client-side prediction: local player renders freshest server
+  state with smoothing; remote players interpolate. High-latency
+  play will feel the round trip on movement.
+- Single arena instance on one VPS; capacity bounded by it.
+- PWA icon is 256px only (install prompts may vary by platform).
 
-- Move A/D or arrows, jump W/Space/Up, aim with the mouse and click (or J) to
-  shoot, Shift to dash (a slide on the ground), hold into a wall to wall-slide
-  and jump to kick off, weapons 1-5, Q/E or the mouse wheel. Touch controls
-  appear on phones.
-- **Online:** press **🌐 Play Online** then **Join Online**. You land in an open
-  room or start one (up to 4 players). **Copy invite link** shares
-  `?room=CODE`. Friends who open it join that room with one click.
-- Refreshing or a dropped connection rejoins the same slot within 30 seconds.
-- No server? The lobby says so and solo play keeps working.
+## Recovered original client source (PR #9)
+
+The original StickShot client source recovered in PR #9 lives in
+`server/stickshot/src/` (protocol v1, host-authoritative rooms; see
+`server/stickshot/shared/protocol-v1.ts`). It is preserved and tested
+but NOT staged into this pod: the hand-built arena client above
+superseded the staged bundle on 2026-12-17. Do not run
+`npm run pod` in `server/stickshot/` without an explicit decision to
+replace the arena pod — it overwrites `index.html` and `assets/`.

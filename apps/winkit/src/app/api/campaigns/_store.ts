@@ -9,7 +9,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { winkitHome, writePrivateFile } from "@/lib/server/vault";
 import { normalizeBrief, normalizeQuota, scoreAgainstRubric, type Campaign, type CampaignAsset, type ChannelId, type QuotaUsage } from "@/lib/campaigns";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 type StoreFile = { v: 1; campaigns: Record<string, Campaign[]> };
 
@@ -74,7 +73,7 @@ export function normalizeStoredCampaign(c: Campaign): Campaign {
 let tail: Promise<unknown> = Promise.resolve();
 export function withCampaignStore<T>(fn: () => T | Promise<T>): Promise<T> {
   const run = tail.then(fn, fn);
-  tail = run.catch((e) => { console.warn("[b3:usage]", formatErrorForLog(e)); });
+  tail = run.catch(() => {});
   return run;
 }
 

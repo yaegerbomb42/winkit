@@ -1,6 +1,6 @@
 /**
  * Co-op snapshot types shared by the engine (snapshotForKillcam) and the
- * online guest renderer. Networking lives in src/net + shared/protocol.ts.
+ * online guest renderer. Networking lives in src/net + shared/protocol-v1.ts.
  */
 
 export type CoopRole = 'NONE' | 'P1' | 'P2';

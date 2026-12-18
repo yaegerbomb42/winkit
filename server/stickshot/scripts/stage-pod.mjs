@@ -2,6 +2,11 @@
 /**
  * Stage the Vite build (dist/) as the GitHub Pages pod apps/stickshot-orig/.
  *
+ * WARNING (2026-12-17): the pod is now the hand-built arena client
+ * (apps/stickshot-orig/index.html, protocol v2). Running this script
+ * OVERWRITES that pod with the recovered v1 client build. Only run it
+ * after an explicit decision to replace the arena pod.
+ *
  *   npm run pod        # vite build + this script
  *
  * - Replaces only what the pod owns (index.html, assets/, and the retired

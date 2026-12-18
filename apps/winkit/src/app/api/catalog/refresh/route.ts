@@ -1,15 +1,17 @@
 import { revalidateTag } from "next/cache";
 import { CATALOG_TAG, getAggregatedCatalog } from "@/lib/catalog-cache";
-import { crossSiteBlocked, currentUser, jsonResponse } from "@/lib/server/http";
+import { crossSiteBlocked, currentUser, jsonResponse, loginRequired } from "@/lib/server/http";
 
 
 const COOLDOWN_MS = 15_000;
 const g = globalThis as typeof globalThis & { __winkitCatalogRefreshAt?: number };
 
-/** On-demand catalog revalidation. Same-origin only; admin-only when WINKIT_REQUIRE_LOGIN is set. */
+/** On-demand catalog revalidation. Same-origin only; sign-in required whenever login is required. */
 export async function POST(req: Request) {
   if (crossSiteBlocked(req)) return jsonResponse(403, { error: "cross-site request blocked" });
-  if (/^(1|true|yes|on)$/i.test(process.env.WINKIT_REQUIRE_LOGIN || "")) {
+  // loginRequired() also covers "auto" (accounts exist, env unset) — the old
+  // env-only check let anonymous callers trigger registry revalidation there.
+  if (await loginRequired()) {
     const user = await currentUser(req);
     if (!user) return jsonResponse(401, { error: "sign in required" });
   }

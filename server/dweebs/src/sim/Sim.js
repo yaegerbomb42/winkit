@@ -211,6 +211,13 @@ export class Sim {
       const it = this.itemById(d.held);
       if (it) it.heldBy = 0;
     }
+    // A KO'd holder lets go of the dweeb it carried. Without this the victim keeps grabbedBy
+    // forever: no agency, frozen timers (swimFlail never counts down), so it free-falls past
+    // the lagoon without ever being KO'd and the match can never end.
+    if (d.heldKind === 'dweeb' && d.held) {
+      const victim = this.byId(d.held);
+      if (victim && victim.grabbedBy === d.id) victim.grabbedBy = 0;
+    }
     // If someone was carrying this dweeb, the carry ends — a KO is not a carry.
     for (const other of this.dweebs) {
       if (other && other.held === d.id && other.heldKind === 'dweeb') {
@@ -248,6 +255,10 @@ export class Sim {
     this.events.tick = this.tick;
     const seated = this.dweebs.filter(Boolean);
     const playing = this.match.phase === Phase.PLAYING;
+
+    // 0. grab integrity: a grab only lasts while its holder is in play and still holding
+    //    this victim, and the victim always wriggles free on its escape clock.
+    this._settleGrabs(seated, api);
 
     // 1. input → state machine
     //
@@ -313,6 +324,30 @@ export class Sim {
     it.pos[0] = p.x; it.pos[1] = p.y; it.pos[2] = p.z;
     it.vel[0] = v.x; it.vel[1] = v.y; it.vel[2] = v.z;
     it.spin[0] = a.x; it.spin[1] = a.y; it.spin[2] = a.z;
+  }
+
+  /**
+   * Keep both sides of every dweeb-on-dweeb grab consistent. A victim is released when its
+   * holder is gone, KO'd, out, eliminated, parked, or no longer holding it (respawn/park reset
+   * the holder's hands without touching the victim), and when its escape timer runs out — the
+   * "wriggle free on a clock" counterplay `Combat.grab` promises. Runs before input so a freed
+   * victim acts on this very tick.
+   */
+  _settleGrabs(seated, api) {
+    for (const v of seated) {
+      if (!v.grabbedBy) continue;
+      const h = this.byId(v.grabbedBy);
+      const holding = h && h.active && !h.out && !h.eliminated && h.held === v.id && h.heldKind === 'dweeb';
+      if (!holding) { v.grabbedBy = 0; v.escapeTimer = 0; continue; }
+      v.escapeTimer = (v.escapeTimer ?? 0) - TICK_DT;
+      if (v.escapeTimer <= 0) {
+        v.grabbedBy = 0;
+        v.escapeTimer = 0;
+        h.held = 0;
+        h.heldKind = '';
+        api.emit?.('drop', { a: h.id, b: v.id });
+      }
+    }
   }
 
   /** A held item rides in the holder's hands: pinned just above and in front of them. */

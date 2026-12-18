@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { startServer } = await import('../server/index.ts');
+const { startServer } = await import('../server/relay-v1.ts');
 const { MultiplayerClient, UNREACHABLE_MESSAGE } = await import('../src/net/MultiplayerClient.ts');
 
 const quiet = () => {};

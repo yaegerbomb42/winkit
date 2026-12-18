@@ -1,13 +1,11 @@
 "use client";
 
 import { Hand, Lock, Maximize2, Play, Power } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { deriveStatus } from "@/lib/statusView";
-import { chooseComputeMode, resolveApproval, resumeAgent, takeOverVm, vncViewerUrl, type HitlStatus } from "@/lib/daemon";
-import { useHitlStatus } from "@/lib/statusPolls";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { chooseComputeMode, fetchHitl, resolveApproval, resumeAgent, takeOverVm, vncViewerUrl, type HitlStatus } from "@/lib/daemon";
 import { VM_PRESETS, fitVmPreset, getSettings, updateSettings, useSettings, type VmPresetId } from "@/lib/settings";
 import type { DaemonState, Link } from "@/lib/daemon";
-import { formatErrorForLog, classifyError } from "@/lib/errorInfo";
+import { classifyError } from "@/lib/errorInfo";
 import {
   composeResumeNote,
   deriveHitlUi,
@@ -20,6 +18,8 @@ import {
   type StepFrame,
 } from "@/lib/hitl";
 import { ErrorBanner } from "./ErrorBanner";
+import { LIVE_PHASE_LABEL, cursorIndex, isViewerMessage, livePhase, returnToLive, shouldReconnectViewer, type WorkspaceCursor } from "@/lib/workspaceCursor";
+import type { Entry } from "@/lib/agent";
 import { Panel } from "./ui";
 
 export function VmScreen({
@@ -30,13 +30,12 @@ export function VmScreen({
   buildLine,
   error,
   autoStatus = "",
-  hitl: hitlProp = undefined,
-  hitlStale: hitlStaleProp = undefined,
-  refreshHitl: refreshHitlProp = undefined,
-  lastSeenMs = null,
   onStart,
   onStop,
   onSetup,
+  cursor,
+  onCursor,
+  entries = [],
 }: {
   state: DaemonState | null;
   link: Link;
@@ -46,87 +45,81 @@ export function VmScreen({
   error: string;
   /** Live status while the app pairs and boots compute automatically (empty when idle). */
   autoStatus?: string;
-  /** Lifted HITL poll (Workspace owns the single poll; see statusPolls.ts).
-   *  Omit all three to keep VmScreen's internal poll (standalone use). */
-  hitl?: HitlStatus | null;
-  hitlStale?: boolean;
-  refreshHitl?: () => Promise<void>;
-  /** ms since last successful daemon poll (statusView stale input). */
-  lastSeenMs?: number | null;
   onStart: () => void;
   onStop: () => void;
   onSetup: () => void;
+  cursor?: WorkspaceCursor;
+  onCursor?: (c: WorkspaceCursor) => void;
+  entries?: Entry[];
 }) {
   const frame = useRef<HTMLDivElement>(null);
   const settings = useSettings();
   const live = link === "online" && state?.vm === "running";
-  // HITL poll: Workspace-owned when_props are supplied (single poll, also
-  // feeds TopBar/RunPill approvals); internal fallback otherwise.
-  const internalHitl = useHitlStatus(hitlProp === undefined && live, agent);
-  const hitl: HitlStatus | null = hitlProp !== undefined ? hitlProp : internalHitl.hitl;
-  const hitlStale = hitlStaleProp !== undefined ? hitlStaleProp : internalHitl.hitlStale;
-  const refreshHitl = refreshHitlProp ?? internalHitl.refreshHitl;
-  // Canonical status for the surfaces migrated in Patch C (header pill,
-  // agent-lock label, offline button). HITL choreography below still reads
-  // `hitl`/`deriveHitlUi` directly — deliberately unchanged.
-  const view = useMemo(
-    () =>
-      deriveStatus({
-        daemon:
-          link === "online"
-            ? { reachable: true, lastSeenMs }
-            : link === "auth"
-              ? { reachable: false, lastSeenMs, auth: true }
-              : link === "offline"
-                ? { reachable: false, lastSeenMs }
-                : null,
-        docker: state?.dockerRuntime
-          ? {
-              status: state.dockerRuntime.status === "unavailable" ? "down" : state.dockerRuntime.status,
-              provider: state.dockerRuntime.provider,
-              error: state.dockerRuntime.error,
-            }
-          : state
-            ? { status: state.docker ? "running" : "stopped", error: state.dockerError || undefined }
-            : null,
-        vm: state ? { state: state.vm, detail: state.build || undefined } : null,
-        agent: { running: agent },
-        approvals: hitl ? { pending: hitl.approvals.filter((a) => a.status === "pending").length } : null,
-      }),
-    [link, state, agent, hitl, lastSeenMs],
-  );
-  const agentNode = view.nodes.find((n) => n.id === "agent");
-  // Boot error detail via the landed taxonomy (same classifyError the shell
-  // ErrorBanner uses): sanitized, single-line-folded, rendered WRAPPED below
-  // (Patch B) instead of the old CSS-truncated raw line. No role here — the
-  // shell banner already announces it; this is the persistent in-stage copy.
-  const bootError = error ? classifyError(error, "vm-boot") : null;
   // Phase A daemons serve the display only through the authenticated ticket proxy.
   const proxied = !!state?.vnc;
   const workspaceId = state?.workspaceId ?? "default";
   const [viewer, setViewer] = useState<{ key: string; url: string } | null>(null);
   const [viewerError, setViewerError] = useState("");
   const [reloads, setReloads] = useState(0);
+  const [viewerConnected, setViewerConnected] = useState(false);
+  const [syncEntry, setSyncEntry] = useState<{ id: number; tag: string; text: string; checkpoint: string | null } | null>(null);
+  const [seenWorkspace, setSeenWorkspace] = useState(workspaceId);
+  if (seenWorkspace !== workspaceId) { setSeenWorkspace(workspaceId); setViewerConnected(false); setReloads(0); setViewer(null); setSyncEntry(null); }
   const viewerKey = `${workspaceId}:${reloads}`;
+  const src = proxied ? (viewer && viewer.key === viewerKey ? viewer.url : null) : state?.screen ?? null;
+  const [hitl, setHitl] = useState<HitlStatus | null>(null);
+  const [hitlStale, setHitlStale] = useState(false);
   const [hitlError, setHitlError] = useState("");
   const [note, setNote] = useState("");
   const [actingKind, setActingKind] = useState<"takeover" | "resume" | "approval" | null>(null);
   const acting = actingKind !== null;
   const [handover, setHandover] = useState<HandoverState>(initialHandover);
+  // Trajectory sync: log selection shows here; clicking the VM frame asks the
+  // log to jump to the latest action. Link age is tracked so a frozen frame
+  // is labeled stale instead of pretending to be live.
+  const [linkSince, setLinkSince] = useState<number>(0);
+  const [nowTick, setNowTick] = useState<number>(0);
+  const linkKey = `${link}:${state?.vm ?? ""}`;
+  const [seenLinkKey, setSeenLinkKey] = useState(linkKey);
+  if (seenLinkKey !== linkKey) { setSeenLinkKey(linkKey); setLinkSince(nowTick); }
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const cursorEntry = cursor && cursor.seq !== null ? entries[cursorIndex(cursor, entries)] : undefined;
+  const syncFromCursor = cursorEntry ? { id: cursorEntry.id, tag: cursorEntry.tag, text: cursorEntry.text.slice(0, 120), checkpoint: cursorEntry.checkpoint?.postSha ?? null } : null;
+  const staleSec = live ? 0 : Math.floor((nowTick - linkSince) / 1000);
   const frameRef = useRef<HTMLIFrameElement>(null);
 
-  // Best-effort step frame: the VNC viewer is daemon-origin, so canvas
-  // capture usually throws cross-origin; the strip then shows timestamped
-  // before/after slots instead of images.
+  // Best-effort step frame: the VNC viewer iframe is daemon-origin, so the
+  // parent can never touch its canvas directly (cross-origin). The viewer
+  // page owns the canvas and answers a postMessage capture request
+  // ("winkit:capture-frame" → "winkit:frame", see VIEWER_HTML in the
+  // daemon); captureFrame returns the timestamped slot immediately and the
+  // image is patched in when the reply arrives. Older daemons without the
+  // listener never reply (timeout below) and the strip shows plain slots,
+  // exactly like the previous cross-origin fallback.
+  const pendingCaptures = useRef<Map<StepFrame["kind"], (image: string | null) => void>>(new Map());
   const captureFrame = useCallback((kind: StepFrame["kind"]): StepFrame => {
-    let image: string | null = null;
-    try {
-      const canvas = frameRef.current?.contentDocument?.querySelector("canvas");
-      if (canvas) image = canvas.toDataURL("image/jpeg", 0.6);
-    } catch {
-      image = null;
+    const at = new Date().toISOString();
+    const viewer = frameRef.current?.contentWindow;
+    if (viewer && typeof viewer.postMessage === "function") {
+      const timer = setTimeout(() => pendingCaptures.current.delete(kind), 1000);
+      pendingCaptures.current.set(kind, (image) => {
+        clearTimeout(timer);
+        setHandover((h) => ({
+          ...h,
+          frames: h.frames.map((f) => (f.kind === kind && f.at === at && !f.image ? { ...f, image } : f)),
+        }));
+      });
+      try {
+        viewer.postMessage({ type: "winkit:capture-frame", kind }, "*");
+      } catch {
+        clearTimeout(timer);
+        pendingCaptures.current.delete(kind);
+      }
     }
-    return { kind, at: new Date().toISOString(), image };
+    return { kind, at, image: null };
   }, []);
 
   const host = state ? { platform: state.host.platform, hostCores: state.host.cores, hostMemGb: state.host.memTotal / 1024 ** 3 } : null;
@@ -163,16 +156,61 @@ export function VmScreen({
   }, [live, proxied, workspaceId, viewerKey]);
 
   useEffect(() => {
-    // The viewer asks the parent for a fresh ticket when its single-use ticket was consumed and the stream dropped.
+    // Viewer lifecycle messages are trusted only from our iframe instance.
     const onMessage = (e: MessageEvent) => {
-      if (e.data === "winkit:ticket-required") setReloads((n) => n + 1);
+      let origin: string | null = null;
+      try { origin = src ? new URL(src).origin : null; } catch {}
+      if (!isViewerMessage(e, frameRef.current?.contentWindow, origin)) return;
+      if (e.data === "winkit:connected") { setViewerConnected(true); setReloads(0); }
+      else if (e.data === "winkit:disconnected") setViewerConnected(false);
+      else if (e.data === "winkit:ticket-required") {
+        setViewerConnected(false);
+        setReloads((n) => (shouldReconnectViewer(n) ? n + 1 : n));
+        if (!shouldReconnectViewer(reloads)) setViewerError("Display connection lost after repeated reconnect attempts.");
+      }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
+  }, [src, reloads]);
+
+  useEffect(() => {
+    // The VNC viewer answers captureFrame's postMessage with the frame image
+    // (see VIEWER_HTML in the daemon). Only image data URLs are accepted.
+    const onFrame = (e: MessageEvent) => {
+      if (!isViewerMessage(e, frameRef.current?.contentWindow, null)) return;
+      const d = e.data as { type?: string; kind?: string; image?: unknown } | null;
+      if (!d || d.type !== "winkit:frame" || (d.kind !== "before" && d.kind !== "after")) return;
+      const image = typeof d.image === "string" && d.image.startsWith("data:image/") ? d.image : null;
+      const resolve = pendingCaptures.current.get(d.kind);
+      if (resolve) {
+        pendingCaptures.current.delete(d.kind);
+        resolve(image);
+      }
+    };
+    window.addEventListener("message", onFrame);
+    return () => window.removeEventListener("message", onFrame);
   }, []);
 
-  // refreshHitl + its poll now live in useHitlStatus (statusPolls.ts),
-  // owned by Workspace when the lifted props above are supplied.
+  const refreshHitl = useCallback(async () => {
+    try {
+      setHitl(await fetchHitl(getSettings()));
+      setHitlStale(false);
+    } catch {
+      // Older daemons have no HITL endpoints, or the daemon is unreachable:
+      // keep the last known lock state but mark it stale so the UI says so.
+      setHitlStale(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!live && link !== "online") return;
+    const first = setTimeout(() => void refreshHitl(), 0);
+    const t = setInterval(() => void refreshHitl(), agent ? 1500 : 5000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, [live, link, agent, refreshHitl]);
 
   const act = async (fn: () => Promise<unknown>, kind: "takeover" | "resume" | "approval" = "approval") => {
     setActingKind(kind);
@@ -237,7 +275,6 @@ export function VmScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, acting, hitl?.locked, note]);
 
-  const src = proxied ? (viewer && viewer.key === viewerKey ? viewer.url : null) : state?.screen ?? null;
   const working = busy || state?.vm === "building" || state?.vm === "starting";
   // Hosted daemon framing: admin workspace gets the full-box Admin VM; anyone
   // else on an admin-only hosted daemon gets bring-your-own-compute guidance.
@@ -248,7 +285,7 @@ export function VmScreen({
   const [switchingLocal, setSwitchingLocal] = useState(false);
   const switchToLocal = async () => {
     setSwitchingLocal(true);
-    const r = await chooseComputeMode("local", workspaceId).catch((e) => { console.warn("[b3:switchToLocal]", formatErrorForLog(e)); return null; });
+    const r = await chooseComputeMode("local", workspaceId).catch(() => null);
     setSwitchingLocal(false);
     if (r && !r.error) window.location.reload();
   };
@@ -261,13 +298,23 @@ export function VmScreen({
     acting: actingKind === "takeover" || actingKind === "resume" ? actingKind : null,
   });
   const pending = (hitl?.approvals ?? []).filter((a) => a.status === "pending");
+  const replaying = cursor?.mode === "replay";
+  const phase = livePhase({
+    runnerReachable: link === "online",
+    vmRunning: state?.vm === "running",
+    viewerConnected,
+    controlAvailable: !!state?.runner?.capabilities?.computerUse || live,
+    mode: cursor?.mode ?? "live",
+    humanControl,
+    viewerExpected: live && proxied,
+  });
 
   return (
     <Panel
       title="Linux"
       className="min-h-0 flex-1"
       action={
-        live ? (
+        live && (
           <>
             {hitlUi.actionLabel && (
               <button
@@ -294,21 +341,6 @@ export function VmScreen({
               <Power size={13} />
             </button>
           </>
-        ) : (
-          <span className="flex items-center gap-1.5 text-[11px] text-white/55" aria-label={`VM status: ${view.pill.label}. ${view.pill.detail}`}>
-            <i
-              className="dot"
-              data-tone={view.pill.tone === "ok" ? "on" : view.pill.tone === "warn" || view.pill.tone === "danger" ? "warn" : "off"}
-              style={
-                view.pill.tone === "danger"
-                  ? { color: "#f87171" }
-                  : view.pill.tone === "unknown"
-                    ? { color: "rgb(148 163 184)" }
-                    : undefined
-              }
-            />
-            {view.pill.label}
-          </span>
         )
       }
     >
@@ -316,8 +348,17 @@ export function VmScreen({
         {live && state ? (
           <div
             ref={frame}
+            onClick={() => window.dispatchEvent(new Event("winkit:vm-focus"))}
             className="relative h-full w-full overflow-hidden rounded-[18px] border border-white/[0.08] bg-black shadow-[0_24px_64px_-24px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.06)]"
           >
+            <div className="glass pointer-events-none absolute left-3 top-3 z-10 flex max-w-[80%] items-center gap-1.5 rounded-full px-2.5 py-1 font-mono text-[9.5px] text-white/60">
+              <i className={`dot ${phase === "live" ? "dot-live text-teal-300" : phase === "human-control" || phase === "replay" ? "text-amber-300" : "text-white/40"}`} />
+              <span>{LIVE_PHASE_LABEL[phase]}{phase === "disconnected" && staleSec > 0 ? ` ${staleSec}s` : ""}</span>
+              <span className="text-white/35" title="Runner reachable · VM running · viewer connected · control transport">
+                {link === "online" ? "runner✓" : "runner✗"} {state?.vm === "running" ? "vm✓" : "vm—"} {viewerConnected ? "viewer✓" : "viewer—"}
+              </span>
+              {(syncFromCursor ?? syncEntry) && <span className="truncate text-teal-100/80">#{(syncFromCursor ?? syncEntry)!.id} {(syncFromCursor ?? syncEntry)!.tag}: {(syncFromCursor ?? syncEntry)!.text}{(syncFromCursor ?? syncEntry)!.checkpoint ? ` · ⛳ ${(syncFromCursor ?? syncEntry)!.checkpoint!.slice(0, 8)}` : ""}</span>}
+            </div>
             {src ? (
               <iframe ref={frameRef} key={src} src={src} title="VM" className="h-full w-full border-0" allow="clipboard-read; clipboard-write; fullscreen" />
             ) : (
@@ -334,11 +375,24 @@ export function VmScreen({
                 <div className="flex h-full w-full items-center justify-center gap-2 font-mono text-[11px] text-white/40"><i className="dot dot-live text-teal-300" />Connecting display…</div>
               )
             )}
-            {agent && !humanControl && (
+            {replaying && (
+              <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-black/70 p-6 text-center" role="status" aria-label="Replay mode">
+                <div className="text-[13px] font-medium text-amber-100">Replay — historical evidence</div>
+                <div className="max-w-md text-[12px] leading-relaxed text-white/60">
+                  {syncFromCursor ? `#${syncFromCursor.id} ${syncFromCursor.tag}: ${syncFromCursor.text}` : "Select a trajectory step."}
+                  <br />No screenshot retained for this step. Replay never sends input to the VM.
+                  {agent ? " A run is still live in the background." : ""}
+                </div>
+                {onCursor && cursor && (
+                  <button className="go-btn h-8 rounded-full px-4 text-[12px]" onClick={() => onCursor(returnToLive(cursor))}>Return to live</button>
+                )}
+              </div>
+            )}
+            {agent && !humanControl && !replaying && (
               <div className="absolute inset-0 cursor-not-allowed">
                 <div className="glass absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full py-1.5 pl-4 pr-1.5 text-[12px] font-medium text-white/85 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.8)]">
                   <Lock size={12} className="text-teal-200" />
-                  <span>{agentNode?.label ?? "Agent"}</span>
+                  <span>Agent</span>
                   <i className="dot dot-live text-teal-300" />
                   <button
                     className="pointer-events-auto ml-1 flex h-7 items-center gap-1 rounded-full border border-white/[0.12] bg-white/[0.06] px-3 text-[11.5px] font-medium text-white/90 transition hover:bg-white/[0.12] disabled:opacity-40"
@@ -452,6 +506,32 @@ export function VmScreen({
                 <div className="spin h-9 w-9 rounded-full border-2 border-white/10 border-t-teal-300" />
                 <div className="max-w-[70%] truncate font-mono text-[11px] tabular-nums text-white/40">{working && line ? line : autoStatus || line}</div>
               </>
+            ) : link === "online" && state?.runner?.runnerEnabled && !state.runner.vmAttach ? (
+              <div className="flex max-w-[80%] flex-col items-center gap-2 rounded-2xl border border-teal-300/[0.18] bg-teal-300/[0.04] px-6 py-5 text-center">
+                <div className="text-[13px] font-medium text-teal-100/90">Runner active — no VM attached</div>
+                <div className="text-[12px] leading-relaxed text-white/55">
+                  Agents run headless 24/7 on this daemon (shell, files, browser-via-proxy).
+                  Attach a local VM only when you want computer-use and the live desktop.
+                </div>
+                <div className="font-mono text-[11px] tabular-nums text-white/45">
+                  {state.runner.queueDepth} queued · {state.runner.activeJobs.length} active
+                  {state.runner.pausedAll ? " · paused" : ""}
+                </div>
+                {pending.length > 0 && (
+                  <div className="mt-2 w-full space-y-2 text-left" role="alert" aria-label="Pending approvals">
+                    <div className="text-[12px] font-medium text-amber-100">Approval required (headless)</div>
+                    {pending.map((a) => (
+                      <div key={a.id} className="space-y-1.5 rounded-xl border border-amber-300/20 bg-black/25 p-2.5">
+                        <div className="truncate font-mono text-[11px] text-white/70" title={a.input}>{a.tool} · {a.reason}</div>
+                        <div className="flex gap-2">
+                          <button className="go-btn h-7 rounded-full px-3.5 text-[11.5px] disabled:opacity-40" disabled={acting} onClick={() => act(() => resolveApproval(getSettings(), a.id, "approve"))}>Approve</button>
+                          <button className="neo-btn h-7 rounded-full px-3.5 text-[11.5px] disabled:opacity-40" disabled={acting} onClick={() => act(() => resolveApproval(getSettings(), a.id, "deny"))}>Deny</button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : link === "online" && (state?.docker || state?.dockerRuntime?.autoStart !== false) ? (
               <>
                 {hosted && !hosted.adminOnly && hosted.limit > 0 && (
@@ -518,18 +598,14 @@ export function VmScreen({
                   })}
                 </div>
                 )}
-                {bootError && (
-                  <div className="max-w-[85%] text-center font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-red-300/85">
-                    {bootError.detail}
-                  </div>
-                )}
+                {error && <div className="max-w-[70%] truncate text-[12px] text-red-300/80">{error}</div>}
                   </>
                 )}
               </>
             ) : (
               <>
                 <button onClick={onSetup} className="neo-btn h-11 rounded-full px-6 text-[13px]">
-                  {link === "online" ? state?.dockerError || "Docker" : link === "unpaired" ? "Connect compute" : link === "auth" ? "Re-pair compute" : view.pill.label}
+                  {link === "online" ? state?.dockerError || "Docker" : link === "unpaired" ? "Connect compute" : link === "auth" ? "Re-pair compute" : "Compute offline"}
                 </button>
               </>
             )}
