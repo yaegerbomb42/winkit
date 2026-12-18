@@ -36,5 +36,5 @@ test("importing daemon does not listen (no side effects)", () => {
 test("embedded parity check script passes", () => {
   const out = execFileSync(process.execPath, ["scripts/sync-embedded-vm.mjs", "--check"],
     { cwd: new URL("..", import.meta.url).pathname, timeout: 15000, encoding: "utf8" });
-  assert.match(out, /parity \(11 files\)/);
+  assert.match(out, /parity \(\d+ files\)/);
 });

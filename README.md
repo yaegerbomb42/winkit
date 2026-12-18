@@ -64,6 +64,29 @@ The local supervisor is not a system service: it does not survive a reboot.
 Run `~/.winkit/bin/winkit start` again after rebooting (the compose
 deployment below does restart with Docker).
 
+### One-command local dev with VM powering
+
+From the repo root (or `npm run local` in `server/winkit`):
+
+```bash
+make winkit-local        # daemon :7777 + web :3000, auto-pair, browser opens
+make winkit-local-vm     # same, but require the Docker engine up first
+make winkit-local-down   # stop the container-mode stack (--docker mode)
+```
+
+`winkit-local` runs the daemon and Next dev server as host processes
+(`scripts/dev.mjs`) and checks your Docker engine first: if it is up but small
+(e.g. Colima at 4 CPU / 4 GiB), it prints the exact resize command instead of
+silently clamping your VM. The computer-use VM starts on demand from the UI
+(the daemon starts Docker itself if needed). `npm run local -- --docker` is the
+container stack (web + runner; it cannot power a local VM by design), and
+`--takeover` is the explicit opt-in to kill whatever holds ports 3000/7777.
+
+On this 14-core / 36 GB class of Mac, `colima stop && colima start --cpu 6
+--memory 12 --disk 60` (or Docker Desktop → Resources) gives the VM real
+headroom. The always-on Oracle VPS runner (hosted mode, admins) is the
+alternative when your laptop sleeps.
+
 ## Self-host (production web + runner)
 
 ```bash

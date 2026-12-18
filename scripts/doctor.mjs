@@ -10,6 +10,7 @@
 // A missing token is reported as skipped, not as success. The token itself is
 // never printed, logged or included in --json output.
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -172,6 +173,19 @@ export function doctorChecks(input) {
     else add("ports", "ports", "ok", `daemon ${input.ports.daemon ? "open" : "closed"}${input.webUrl ? `, web ${input.ports.web ? "open" : "closed"}` : ""}`);
   }
 
+  if (input.docker === undefined) {
+    add("docker", "docker", "skip", offline ? "not probed (--dry-run)" : "not probed");
+  } else if (!input.docker || !input.docker.ok) {
+    add("docker", "docker", "warn", "Docker engine unreachable — local VM / computer-use needs it (start Docker Desktop or colima)");
+  } else {
+    const d = input.docker;
+    const memGiB = Number(d.memGiB) || 0;
+    const small = (Number(d.cpus) || 0) < 6 || memGiB < 12;
+    add("docker", "docker", small ? "warn" : "ok",
+      `engine reachable${d.context ? ` (context ${d.context})` : ""}: ${d.cpus || "?"} CPU, ${memGiB ? memGiB.toFixed(1) + " GiB" : "? memory"}` +
+      (small ? `; VM headroom is tight (want 6+ CPU / 12+ GiB)${d.context === "colima" ? " — colima stop && colima start --cpu 6 --memory 12 --disk 60" : " — raise it in your Docker engine settings"}` : ""));
+  }
+
   if (!input.disk) {
     add("disk", "disk", "skip", "not measured");
   } else {
@@ -229,6 +243,18 @@ function portOpen(port, host = "127.0.0.1", timeoutMs = 800) {
   });
 }
 
+function dockerInfo() {
+  try {
+    const out = execFileSync("docker", ["info", "--format", "{{.NCPU}}|{{.MemTotal}}"], { encoding: "utf8", timeout: 15000 }).trim();
+    const [cpus, mem] = out.split("|");
+    let context = "";
+    try { context = execFileSync("docker", ["context", "show"], { encoding: "utf8", timeout: 5000 }).trim(); } catch {}
+    return { ok: true, cpus: Number(cpus) || 0, memGiB: (Number(mem) || 0) / 1024 ** 3, context };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function diskFree(dir) {
   try {
     let p = path.resolve(dir);
@@ -278,6 +304,7 @@ export async function runDoctor(opts, deps = {}) {
     webVersion,
     prefixMode: prefixMode(opts.prefix),
     disk: opts.disk ?? (deps.diskFree ? deps.diskFree(opts.prefix) : diskFree(opts.prefix)),
+    docker: opts.dryRun ? undefined : (deps.dockerInfo ? deps.dockerInfo() : dockerInfo()),
   };
   if (!opts.dryRun) {
     const fetchFn = deps.fetchJson || fetchJson;
@@ -346,6 +373,16 @@ async function main() {
   process.exitCode = fails || (opts.strict && warns) ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Symlink-safe self-invocation (see install.mjs invokedDirectly).
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (invokedDirectly()) {
   await main();
 }

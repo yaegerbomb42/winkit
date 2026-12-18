@@ -18,6 +18,7 @@ import { SchedulerPanel } from "./SchedulerPanel";
 import { GenomePanel } from "./GenomePanel";
 import { CampaignStudio } from "./CampaignStudio";
 import { SkillPackRunner } from "./SkillPackRunner";
+import { PlaybookLauncher } from "./PlaybookLauncher";
 import { ProceduresPanel } from "./ProceduresPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
@@ -27,7 +28,7 @@ const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
 ];
 
-type ToolsSection = "catalog" | "connectors" | "integrations" | "skills" | "campaigns" | "skillpacks" | "procedures";
+type ToolsSection = "catalog" | "connectors" | "integrations" | "skills" | "campaigns" | "skillpacks" | "procedures" | "playbooks";
 const TOOLS_SECTIONS: { id: ToolsSection; label: string }[] = [
   { id: "catalog", label: "MCP Catalog" },
   { id: "connectors", label: "Service Connectors" },
@@ -36,6 +37,7 @@ const TOOLS_SECTIONS: { id: ToolsSection; label: string }[] = [
   { id: "campaigns", label: "Campaigns" },
   { id: "skillpacks", label: "Skill Packs" },
   { id: "procedures", label: "Teach Winkit" },
+  { id: "playbooks", label: "Playbooks" },
 ];
 
 /** Grouped sheet section: one quiet card with a consistent header rhythm. */
@@ -289,6 +291,17 @@ function ToolsTab({
         {section === "skillpacks" && (
           <div className="scroll min-h-0 flex-1 overflow-y-auto">
             <SkillPackRunner />
+          </div>
+        )}
+        {section === "playbooks" && (
+          <div className="scroll min-h-0 flex-1 overflow-y-auto">
+            {/* Host session wiring pending: launch copies the compiled
+                mission brief so it can be pasted into a session. */}
+            <PlaybookLauncher
+              onLaunch={(launch) => {
+                void navigator.clipboard?.writeText(launch.prompt).catch(() => {});
+              }}
+            />
           </div>
         )}
         {section === "procedures" && (

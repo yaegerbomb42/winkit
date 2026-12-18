@@ -1,5 +1,5 @@
 {
-  "name": "nextjs-postgresql-template",
+  "name": "winkit",
   "version": "0.2.0",
   "private": true,
   "scripts": {
@@ -14,6 +14,8 @@
     "install:local": "node scripts/install.mjs",
     "doctor": "node scripts/doctor.mjs",
     "service": "node scripts/local-service.mjs",
+    "local": "node scripts/local-up.mjs",
+    "local:vm": "node scripts/local-up.mjs --vm",
     "workspace:export": "node scripts/workspace-bundle.mjs export",
     "workspace:import": "node scripts/workspace-bundle.mjs import",
     "compose:check": "docker compose -f deploy/selfhost/docker-compose.yml config -q",
