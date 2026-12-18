@@ -96,6 +96,10 @@ export function normalizeRouteOutcome(raw) {
     status: numOrNull(raw.status),
     terminalStream: ["completed", "error", "aborted", "headers"].includes(raw.terminalStream) ? raw.terminalStream : null,
     attribution: raw.attribution === "known" ? "known" : "unknown",
+    // App-adapter attribution (docs/notes/12 policy-as-data): which adapter
+    // surface served the attempt, so measured success can feed resolution.
+    adapterId: str(raw.adapterId, 64) || null,
+    adapterSurface: ["plugin", "code", "dom", "gui"].includes(raw.adapterSurface) ? raw.adapterSurface : null,
     at: num(raw.at) || Date.now(),
   };
 }

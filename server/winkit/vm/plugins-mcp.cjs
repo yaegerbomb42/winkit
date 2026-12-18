@@ -56,7 +56,7 @@ function loadPlugins() {
 function listActive() {
   const { plugins, errors } = loadPlugins();
   return {
-    plugins: [...plugins.values()].map((p) => ({ id: p.id, name: p.name || p.id, kind: p.mcp ? "mcp" : "declarative", description: p.description || "", match: p.match || {}, actions: p.mcp ? [] : Object.keys(p.actions || {}) })),
+    plugins: [...plugins.values()].map((p) => ({ id: p.id, name: p.name || p.id, kind: p.mcp ? "mcp" : "declarative", description: p.description || "", match: p.match || {}, actions: p.mcp ? [] : Object.keys(p.actions || {}), version: p.version || "0.0.0", surfaces: Array.isArray(p.surfaces) && p.surfaces.length ? p.surfaces : ["plugin"], riskTier: p.riskTier || "execute", authScope: p.authScope || "workspace", signed: typeof p.signature === "string" && p.signature.startsWith("sha256:") })),
     errors,
   };
 }

@@ -9,7 +9,7 @@ export interface RouteOutcome {
   inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
   latencyMs: number | null; timeToHeadersMs: number | null; costUsd: number | null;
   priceSource: PriceSource; baselineModel: string | null; baselineCostUsd: number | null;
-  fallbackReason: string | null; status: number | null; terminalStream: string | null; attribution: "known" | "unknown"; at: number;
+  fallbackReason: string | null; status: number | null; terminalStream: string | null; attribution: "known" | "unknown"; adapterId: string | null; adapterSurface: "plugin" | "code" | "dom" | "gui" | null; at: number;
 }
 export interface Posterior {
   successes: number; failures: number; outages: number; cancelled: number; unknown: number;
