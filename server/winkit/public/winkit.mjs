@@ -321,7 +321,15 @@ export class SessionStore {
   save() {
     if (!this.file) return;
     try {
-      fs.writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
+      // Atomic replace: a crash mid-write must never truncate sessions.json
+      // (which would log out every paired browser on the next restart).
+      const tmp = this.file + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
+      fs.chmodSync(tmp, 0o600);
+      try { fs.renameSync(tmp, this.file); } catch (e) {
+        try { fs.unlinkSync(tmp); } catch {}
+        throw e;
+      }
     } catch {}
   }
   create({ scope = "workspace", label = "", namespace = null } = {}) {
@@ -10590,9 +10598,21 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
   return store;
 }
 
+/**
+ * Journal status for crash reconciliation. A journal finalized by
+ * `pruneRunJournals` because its process died (`interrupted: true`) is NOT a
+ * terminal outcome — the scheduler must not treat it as a real error, or
+ * repeat-safe jobs would be failed instead of re-queued on restart.
+ */
+function schedulerJournalStatus(meta) {
+  if (!meta || meta.status === "running" || meta.status === "paused") return null;
+  if (meta.interrupted === true) return null;
+  return meta.status === "completed" ? "done" : meta.status;
+}
+
 function readSchedulerStore(now = Date.now()) {
   return normalizeSchedulerStore(readJsonFile(SCHEDULER_FILE), now, process.pid, {
-    journalStatus: (runId) => { const m = loadRunMeta(runId); return m && m.status !== "running" ? m.status === "completed" ? "done" : m.status : null; },
+    journalStatus: (runId) => schedulerJournalStatus(loadRunMeta(runId)),
   });
 }
 
@@ -12665,10 +12685,19 @@ export function desktopBrokerFor(w) {
 export async function desktopAttachment(w, env = process.env) {
   const cfg = runnerConfig(env);
   if (!cfg.vmAttach) return { attached: false, reason: "vm_attach_disabled" };
-  if (w.vm !== "running") return { attached: false, reason: "vm_not_running" };
+  // The cached w.vm state starts "off" after a daemon restart and is only
+  // refreshed by the 1.5 s Docker tick. The VM controller socket is the real
+  // authority: if the VM is still running (controller answers on vm.sock),
+  // a restart must not silently drop the runner's desktop attachment.
+  const socketPresent = !!(w && w.runDir && fs.existsSync(vmSocketPath(w)));
+  if (w.vm !== "running" && !socketPresent) return { attached: false, reason: "vm_not_running" };
   const broker = desktopBrokerFor(w);
   const healthy = await broker.health();
-  return healthy ? { attached: true, broker } : { attached: false, reason: "transport_unhealthy" };
+  if (!healthy) {
+    return { attached: false, reason: w.vm === "running" ? "transport_unhealthy" : "vm_not_running" };
+  }
+  if (w.vm !== "running" && socketPresent) w.vm = "running"; // reconcile stale cached state
+  return { attached: true, broker };
 }
 
 /** Writes Claude Code hook config into the per-workspace home so PreToolUse runs the safety hook. */
@@ -15745,9 +15774,15 @@ async function handlePair(req, res) {
   // be burned by a malformed request (invalid workspace id -> 400, retry works).
   const namespace = pairWorkspace(req, body);
   let method = null;
-  const redeemed = pairing.redeem(code);
-  if (redeemed.ok) method = "code";
-  else if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  // Operator token is an explicit alternate credential: check it FIRST so a
+  // manual operator pairing never burns the one-time pairing code's failure
+  // budget (5 wrong-looking attempts would otherwise revoke the real code).
+  if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  let redeemed = null;
+  if (!method) {
+    redeemed = pairing.redeem(code);
+    if (redeemed.ok) method = "code";
+  }
   if (!method) {
     if (!pairing.active && !redeemed.revoked) issuePairingCode("previous code expired or was used");
     return json(res, 401, { error: redeemed.reason || "invalid pairing code", revoked: !!redeemed.revoked });

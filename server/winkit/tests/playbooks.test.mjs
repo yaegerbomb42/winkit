@@ -330,13 +330,26 @@ test("authority: the three levels are complete, ordered and mapped per playbook"
     "ship-micro-app": "vm-full",
     "scrape-to-csv": "workspace-auto",
     "repo-bug-hunt": "workspace-auto",
-    "research-dossier": "safe-read",
+    "research-dossier": "workspace-auto",
     "price-monitor": "workspace-auto",
     "media-pipeline": "vm-full",
   });
   for (const playbook of pb.PLAYBOOKS) {
     assert.ok(pb.PLAYBOOK_AUTHORITY_META[playbook.recommendedAuthority], `${playbook.id} authority has metadata`);
   }
+});
+
+test("authority: a brief that writes files or fetches the web is never recommended safe-read", () => {
+  // safe-read allows reads and safe inspection only: no file writes, no curl/wget,
+  // no installs. A playbook promising those under safe-read cannot be completed.
+  const mutating = /\b(?:curl|wget|nohup|install)\b|\b(?:write|save|create)\b[^.\n]{0,60}(?:\.\/|\.md\b|\.json\b|\.csv\b|\.html\b|file|directory)/i;
+  for (const playbook of pb.PLAYBOOKS) {
+    const prompt = pb.compilePlaybookPrompt(playbook.id, sampleFor(playbook.id));
+    if (mutating.test(prompt)) {
+      assert.notEqual(playbook.recommendedAuthority, "safe-read", `${playbook.id} needs writes/network but recommends safe-read`);
+    }
+  }
+  assert.equal(pb.getPlaybook("research-dossier").recommendedAuthority, "workspace-auto", "the dossier writes its sources and output");
 });
 
 /* ───────────────────────── invariants over the new sources ───────────────────────── */
@@ -350,6 +363,27 @@ test("sources: no forbidden lane terms anywhere in the new files", () => {
     for (const term of forbidden) {
       assert.equal(source.includes(term), false, `${rel} must not contain the forbidden term`);
     }
+  }
+});
+
+test("sources: the launcher renders every field type the catalog declares", () => {
+  const launcher = fs.readFileSync(new URL("../src/components/PlaybookLauncher.tsx", import.meta.url), "utf8");
+  const declared = new Set(pb.PLAYBOOKS.flatMap((p) => p.fields.map((f) => f.type)));
+  assert.deepEqual([...declared].sort(), [...FIELD_TYPES].sort(), "the catalog exercises every field type");
+  for (const type of declared) {
+    const control =
+      type === "boolean"
+        ? /field\.type === "boolean"/
+        : type === "select"
+          ? /field\.type === "select"/
+          : type === "textarea"
+            ? /field\.type === "textarea"/
+            : type === "number"
+              ? /field\.type === "number" \? "number"/
+              : type === "url"
+                ? /field\.type === "url" \? "url"/
+                : /: "text"/;
+    assert.match(launcher, control, `${type} fields have an input control`);
   }
 });
 

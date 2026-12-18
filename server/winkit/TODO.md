@@ -27,7 +27,7 @@
 
 ## 1. User-Powered Local Compute for VMs (CPU / RAM / GPU)
 - **Difficulty**: Easy–Medium (CPU/RAM easy; GPU OS-dependent)
-- **Design Note**: [01-local-compute-vm.md](file:///Users/yaeger/Desktop/winkit/docs/notes/01-local-compute-vm.md)
+- **Design Note**: [01-local-compute-vm.md](docs/notes/01-local-compute-vm.md)
 - **Goal**: Power the user's VM directly with their own laptop/host hardware according to user-configured limits.
 - **Tasks**:
   - [x] Expose CPU core count, RAM limit, and GPU passthrough toggles in `SettingsDrawer` -> Compute tab (`src/lib/settings.ts`).
@@ -36,7 +36,7 @@
 
 ## 2. Live-Updating Libraries (MCPs, Tools, Connectors)
 - **Difficulty**: Easy
-- **Design Note**: [02-live-catalog.md](file:///Users/yaeger/Desktop/winkit/docs/notes/02-live-catalog.md)
+- **Design Note**: [02-live-catalog.md](docs/notes/02-live-catalog.md)
 - **Goal**: Keep the catalog of every known MCP server, tool, and connector continuously up to date instead of static lists in `src/lib/catalog.ts`.
 - **Tasks**:
   - [x] Add a Next.js API route (`/api/catalog`) that fetches and caches live entries from the official MCP Registry / curated GitHub sources with local fallback.
@@ -45,7 +45,7 @@
 
 ## 3. Multi-Provider Expansion & "Paste-to-Add" Provider Onboarding
 - **Difficulty**: Easy
-- **Design Note**: [03-multi-provider-onboarding.md](file:///Users/yaeger/Desktop/winkit/docs/notes/03-multi-provider-onboarding.md)
+- **Design Note**: [03-multi-provider-onboarding.md](docs/notes/03-multi-provider-onboarding.md)
 - **Goal**: Support all major LLM providers and make adding any new or custom provider dead simple — once one provider is active, paste keys/docs/info to the agent and have it auto-configure the provider.
 - **Tasks**:
   - [x] Extend `src/lib/agent.ts` and `src/lib/settings.ts` with adapters for OpenAI, Gemini, OpenRouter, Groq, xAI, Ollama/LM Studio, and arbitrary OpenAI-compatible endpoints.
@@ -54,25 +54,25 @@
 
 ## 4. Universal LLM Full VM Control (Core Moat)
 - **Difficulty**: Medium–Hard
-- **Design Note**: [04-universal-vm-control.md](file:///Users/yaeger/Desktop/winkit/docs/notes/04-universal-vm-control.md)
+- **Design Note**: [04-universal-vm-control.md](docs/notes/04-universal-vm-control.md)
 - **Goal**: Enable *any* LLM — via Claude Code, `browser-use`, custom code, or company/user plugins — to natively control the entire VM and interact with any application using click, cursor, typing (via vision, DOM parsing, or direct code/API).
 - **Tasks**:
-  - [ ] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates.
-  - [ ] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably.
-  - [ ] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code.
-  - [ ] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution.
+  - [x] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates. — `vm/winkit_daemon.py` (socket server, `normalize_to_pixel`) behind the `vm/computer-mcp.cjs` shim (`computer_observe`/`computer_act`/`batch_actions`).
+  - [x] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably. — `som_walk`/`som_overlay` in `vm/winkit_daemon.py` (bounded AT-SPI2 walk: 200 ms deadline, depth ≤ 12, ≤ 120 nodes, numbered overlay on request).
+  - [x] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code. — Claude Code is the brain runtime driving the VM through the shared MCP shims (`vm/computer-mcp.cjs`, `vm/browser-mcp.cjs` local Chromium/CDP + `vm/browser-fast.cjs`, `vm/fast-tools.cjs`); the external browser-use service is available as the `conn:browser-use` connector (key-gated), not as an in-VM binary.
+  - [x] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution. — `shared/app-adapters.mjs` registry (fail-closed manifests, provenance, Plugin > Code > DOM > GUI resolution) loaded by the daemon (`public/winkit.mjs`), surfaced in `src/components/AdaptersPanel.tsx`; see `docs/notes/12-app-adapters.md`.
 
 ## 5. Multi-Context Management (Claude Code Contexts)
 - **Difficulty**: Easy–Medium
-- **Design Note**: [04-universal-vm-control.md](file:///Users/yaeger/Desktop/winkit/docs/notes/04-universal-vm-control.md#L48-L62)
+- **Design Note**: [04-universal-vm-control.md](docs/notes/04-universal-vm-control.md#L48-L62)
 - **Goal**: Evolve the `Contexts` panel into a live multi-context manager for short-term memory, long-term memory, conversation history, tool-use history, and active workspace/file/image contexts.
 - **Tasks**:
-  - [ ] Define structured context store types in `src/lib/agent.ts` (`shortMemory`, `longMemory`, `conversationHistory`, `toolHistory`, plus `repos`/`files`/`images`).
-  - [ ] Allow inspecting, pinning, pruning, and routing individual context stores from `ContextPanels.tsx`.
+  - [x] Define structured context store types in `src/lib/agent.ts` (`shortMemory`, `longMemory`, `conversationHistory`, `toolHistory`, plus `repos`/`files`/`images`). — Implemented under different names/shapes (the literal field names above were never adopted): `src/lib/contextEngine.ts` compiles four tiers (`protected`/`retrieved`/`compressed`/`live`) from seven inspectable buckets (`ContextBucketId`: `pinnedFiles`, `rules`, `goals`, `memories`, `workspaceDiff`, `sessionSummary`, `activeWindow`), with daemon-side 5-plane stats (`src/lib/daemon.ts` `ContextStats`) and per-workspace pin/prune state in `shared/contexts.mjs`.
+  - [x] Allow inspecting, pinning, pruning, and routing individual context stores from `ContextPanels.tsx`. — Context State sheet pins/prunes/resets each workspace context (`shared/contexts.mjs` states); per-bucket controls (`enabled`/`weight`/`pinned`, `excludedRefs`, `editedTexts` in `contextEngine.ts` `ContextControls`) are wired in `src/components/ContextPanels.tsx` and change compilation for real.
 
 ## 6. Persistence, Session Replay & Disconnect Recovery
 - **Difficulty**: Medium
-- **Design Note**: [05-persistence-replay.md](file:///Users/yaeger/Desktop/winkit/docs/notes/05-persistence-replay.md)
+- **Design Note**: [05-persistence-replay.md](docs/notes/05-persistence-replay.md)
 - **Goal**: Persist sessions, runs, events, contexts, and checkpoints in Postgres (with IndexedDB fallback) and allow seamless SSE replay/reconnection after browser refreshes.
 - **Tasks**:
   - [x] Define Drizzle schema (`sessions`, `runs`, `runEvents`, `contexts`, `checkpoints`) in `src/db/schema.ts` and make `src/db/index.ts` gracefully handle missing `DATABASE_URL`.
@@ -81,7 +81,7 @@
 
 ## 7. Attribute-to-Runtime Compiler (`TopographicField.tsx` -> Agent)
 - **Difficulty**: Easy–Medium
-- **Design Note**: [06-attribute-compiler.md](file:///Users/yaeger/Desktop/winkit/docs/notes/06-attribute-compiler.md)
+- **Design Note**: [06-attribute-compiler.md](docs/notes/06-attribute-compiler.md)
 - **Goal**: Compile the 12 attributes from `TopographicField.tsx` into sampling params, thinking budgets, system directives, HITL guardrails, tool concurrency, and memory compaction thresholds.
 - **Tasks**:
   - [x] Implement `src/lib/agentConfigCompiler.ts` (`compileAgentConfig()` + FNV-1a fingerprinting + `inspectorSummary`).
@@ -90,7 +90,7 @@
 
 ## 8. Daemon Security, Origin Hardening & Multi-Workspace VMs
 - **Difficulty**: Medium
-- **Design Note**: [07-daemon-security-multi-vm.md](file:///Users/yaeger/Desktop/winkit/docs/notes/07-daemon-security-multi-vm.md)
+- **Design Note**: [07-daemon-security-multi-vm.md](docs/notes/07-daemon-security-multi-vm.md)
 - **Goal**: Harden `public/winkit.mjs` against DNS rebinding, CORS/PNA probing, CSWSH on noVNC, and secret exfiltration while isolating VMs per workspace.
 - **Tasks**:
   - [x] Enforce `ALLOWED_HOSTS` / `ALLOWED_ORIGINS`, rate-limited `/auth/pair`, and authenticated `/workspaces/:id/vnc` WS ticket proxy.
@@ -99,7 +99,7 @@
 
 ## 9. Turn-Level Shadow Git Checkpoints, Diff Viewer & Rollback
 - **Difficulty**: Easy–Medium
-- **Design Note**: [08-shadow-git-checkpoints.md](file:///Users/yaeger/Desktop/winkit/docs/notes/08-shadow-git-checkpoints.md)
+- **Design Note**: [08-shadow-git-checkpoints.md](docs/notes/08-shadow-git-checkpoints.md)
 - **Goal**: Capture sub-50ms shadow git snapshots before/after each agent turn without touching `/workspace/.git`, and expose diff inspection + one-click rollback in `ActivityLog.tsx`.
 - **Tasks**:
   - [x] Add `ShadowCheckpointEngine` and `startRun()` pre/post turn hooks in `public/winkit.mjs`.

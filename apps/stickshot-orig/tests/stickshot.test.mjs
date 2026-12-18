@@ -205,7 +205,7 @@ test('inviteUrl: keeps current URL, swaps room, drops mode flags', () => {
 
 test('zero-click wiring: auto-join, v2 join, invite, private room, fallback', () => {
   for (const needle of [
-    's.emit("join", buildJoinPayload(myName, roomCode)',
+    's.emit("join", buildJoinPayload(myName, roomCode, sessionToken)',
     'bootMode(location.search)',
     'parseRoomCode(location.search)',
     'startOnline();',
@@ -315,4 +315,30 @@ test('wiring: touch aim, live scoreboard, help suspends input', () => {
   // the old stale-mouse render path and one-shot scoreboard are gone
   assert.ok(!html.includes('touch.fire || touch.bomb || touch.attack) {\n      var snap'),
     'input no longer has its own divergent touch-aim branch');
+});
+
+test('one-click arena: session token helpers and join payload', () => {
+  const { buildJoinPayload, playerCountLabel } = loadPure();
+  // join payload always carries protocol v2; room/session only when present
+  const p = buildJoinPayload('  <b>Rex</b> ', '');
+  assert.equal(p.v, 2); assert.equal(p.name, 'bRex/b'); assert.equal(p.room, undefined);
+  const q = buildJoinPayload('Nova', 'KQ7-2M4X', 'tok');
+  assert.equal(q.v, 2); assert.equal(q.name, 'Nova'); assert.equal(q.room, 'KQ7-2M4X'); assert.equal(q.session, 'tok');
+  assert.equal(playerCountLabel(0, 0), '');
+  assert.ok(playerCountLabel(1, 7).includes('8 fighting') && playerCountLabel(1, 7).includes('1 player'));
+  assert.ok(playerCountLabel(2, 6).includes('2 players') && playerCountLabel(2, 6).includes('6 bots'));
+  assert.ok(playerCountLabel(8, 0).includes('8 players') && !playerCountLabel(8, 0).includes('bot'));
+});
+
+test('one-click arena wiring: session reconnect, rename, visible player count', () => {
+  for (const needle of [
+      // session token round-trip for seamless reconnect (same room + score)
+      'sessionStorage.getItem("stickshot_session")', 'saveSession(ack.session)',
+      'buildJoinPayload(myName, roomCode, sessionToken)',
+      // mid-session rename (auto-generated name stays editable)
+      '"rename"', 'btn-rename', 'rename-bar', 'submitRename',
+      // visible player count (humans + bots) in the HUD
+      'playerCountLabel(humans, bots)', 'snap.humans', 'snap.bots',
+      'room ' + '" + roomCode',
+  ]) assert.ok(html.includes(needle), 'missing ' + needle);
 });
