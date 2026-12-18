@@ -346,6 +346,7 @@
 
 <div id="hud-btns" hidden>
   <button type="button" class="hud-btn" id="btn-rename" title="Change your name" aria-label="Change your name">✏️</button>
+  <button type="button" class="hud-btn" id="btn-invite" title="Copy invite link" aria-label="Copy invite link">🔗</button>
   <button type="button" class="hud-btn" id="btn-score" title="Scoreboard (Tab)" aria-label="Scoreboard (Tab)">🏆</button>
   <button type="button" class="hud-btn" id="btn-help" title="Help (H)" aria-label="Help (H)">?</button>
   <button type="button" class="hud-btn" id="btn-leave" title="Leave to menu" aria-label="Leave to menu">✕</button>
@@ -370,14 +371,17 @@
 
 <div class="overlay" id="menu">
   <h1 class="logo">STICKSHOT<br>ARENA</h1>
-  <p class="tag">One click and you're fighting. Open 2D arena, online players + bots,
+  <p class="tag">You're in. This is the settings screen: edit your name, jump back in,
+     or open a private room. Open 2D arena with online players + bots,
      guns, bombs, shields and double jumps. <b>Most kills wins the moment.</b></p>
   <div id="online-count" role="status"></div>
   <div id="name-row">
     <input id="name" maxlength="20" placeholder="your name" autocomplete="off" aria-label="Your name" />
     <button type="button" id="start">▶ START FIGHTING</button>
   </div>
+  <p class="tag" style="font-size:.8rem;margin-top:-6px">Your name is editable here anytime — it saves automatically.</p>
   <button type="button" class="ghost" id="practice">Practice vs bots (offline)</button>
+  <button type="button" class="ghost" id="private-room">🔒 Private room with friends</button>
   <div id="menu-status" role="status"></div>
   <div class="controls">
     <div><span>Move</span><span><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd></span></div>
@@ -403,7 +407,7 @@
 <div class="overlay" id="death" hidden aria-live="polite">
   <h2 id="death-title">KNOCKED OUT</h2>
   <p id="death-by"></p>
-  <p>Respawning <span id="respawn-num">…</span></p>
+  <p>Respawning in <span id="respawn-num">1</span></p>
 </div>
 
 <div class="overlay" id="score" hidden>
@@ -434,8 +438,9 @@
 <script>
 "use strict";
 /* StickShot Arena client — hand-built, server-authoritative.
-   Contract: join{name} -> ack{playerId,world}; input{...} ~30Hz;
-   snap 20Hz {tick,players,projectiles,bombs,items,events}. */
+   Contract v2: join{v:2,name,room?} -> ack{ok,playerId,arena,room,world,tickHz,snapshotHz};
+   input{...} ~30Hz; snap 20Hz {tick,players,projectiles,bombs,items,events}.
+   Zero-click: the landing page joins immediately (menu only via ?menu=1). */
 var SS = (function () {
 
 // ---------- pure helpers (unit-tested) ----------
@@ -483,45 +488,6 @@ function cleanName(v) {
   var n = String(v == null ? "" : v).replace(/[<>\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 20);
   return n || "Player";
 }
-// Auto-generated fighter name for zero-click entry (editable later).
-// rand in [0,1); deterministic for tests.
-function autoName(rand) {
-  var r = (typeof rand === "number" && isFinite(rand)) ? clamp(rand, 0, 0.999999) : 0.5;
-  var words = ["Rookie", "Vex", "Pixel", "Dash", "Nova", "Echo", "Bolt", "Rogue",
-               "Flick", "Jinx", "Kite", "Tango", "Fizz", "Orbit", "Zap", "Comet"];
-  var n = Math.floor(r * 10000);
-  return words[Math.floor(r * words.length) % words.length] + "-" + (1000 + (n % 9000));
-}
-// Invite room code from the page query (?room=abc123) — uppercase A-Z0-9, max 8.
-// Hand-parsed (no URLSearchParams dependency) so it works in any sandbox.
-function roomFromUrl(search) {
-  var q = String(search || "").replace(/^\?/, "");
-  if (!q) return "";
-  var parts = q.split("&");
-  for (var i = 0; i < parts.length; i++) {
-    var kv = parts[i].split("=");
-    if (decodeURIComponent(kv[0] || "") !== "room") continue;
-    var v = "";
-    try { v = decodeURIComponent((kv[1] || "").replace(/\+/g, " ")); } catch (e) { v = kv[1] || ""; }
-    return v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-  }
-  return "";
-}
-// Join payload for the arena server (protocol v2): always carries v, plus
-// room when joining an invite room and session token when rejoining.
-function joinPayload(name, room, session) {
-  var p = { v: 2, name: cleanName(name) };
-  if (room) p.room = String(room);
-  if (session) p.session = String(session);
-  return p;
-}
-// Visible player count: humans first, bots as supporting cast.
-function playerCountLabel(humans, bots) {
-  var h = Math.max(0, humans | 0), b = Math.max(0, bots | 0);
-  var total = h + b;
-  if (total <= 0) return "";
-  return "👥 " + total + " fighting · " + h + " player" + (h === 1 ? "" : "s") + (b > 0 ? " + " + b + " bot" + (b === 1 ? "" : "s") : "");
-}
 // Aim resolution shared by input + rendering. Mouse aim is the fallback;
 // touch has no cursor, so aim auto-targets the nearest living opponent
 // (same angle the shot uses — the gun must never render from a stale mouse
@@ -566,11 +532,86 @@ function reconnectDelay(attempt, rand) {
   var r = (typeof rand === "number" && isFinite(rand)) ? clamp(rand, 0, 1) : 0.5;
   return Math.round(Math.min(800 * Math.pow(2, a), 8000) * (0.75 + 0.5 * r));
 }
+// ---------- join-flow helpers ----------
+// Room codes use the server's grammar: 3-12 chars, uppercase A-Z/0-9/dash,
+// starting alphanumeric. Anything else means the global open arena.
+var ROOM_RE = /^[A-Z0-9][A-Z0-9-]{2,11}$/;
+function parseRoomCode(search) {
+  var s = String(search == null ? "" : search);
+  var m = /[?&]room=([^&]*)/.exec(s.indexOf("?") >= 0 ? s : "?" + s);
+  var raw = "";
+  if (m) { try { raw = decodeURIComponent(m[1]); } catch (e) { raw = m[1]; } }
+  var code = raw.trim().toUpperCase();
+  return ROOM_RE.test(code) ? code : "";
+}
+var NAME_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+function randChar(rnd, alphabet) {
+  var r = typeof rnd === "function" ? rnd() : Math.random();
+  r = clamp(typeof r === "number" && isFinite(r) ? r : 0, 0, 0.999999);
+  return alphabet.charAt(Math.floor(r * alphabet.length));
+}
+// "Stick-XXXX": friendly default handle when nothing is saved yet.
+function genName(rnd) {
+  var s = "Stick-";
+  for (var i = 0; i < 4; i++) s += randChar(rnd, NAME_ALPHABET);
+  return s;
+}
+// Fresh invite code, e.g. "KQ7-2M4X" (always matches ROOM_RE).
+function genRoomCode(rnd) {
+  var s = "";
+  for (var i = 0; i < 3; i++) s += randChar(rnd, NAME_ALPHABET);
+  s += "-";
+  for (var j = 0; j < 4; j++) s += randChar(rnd, NAME_ALPHABET);
+  return s;
+}
+// The v2 join frame: the protocol version is REQUIRED by the server.
+function buildJoinPayload(name, room, session) {
+  var code = String(room == null ? "" : room).trim().toUpperCase();
+  var p = { v: 2, name: cleanName(name), room: ROOM_RE.test(code) ? code : undefined };
+  if (session) p.session = String(session);
+  return p;
+}
+// Landing behavior: default is zero-click into the arena; query flags opt out.
+function bootMode(search) {
+  var s = String(search == null ? "" : search);
+  if (/(?:^|[?&])(practice|offline)=1(?:&|$)/.test(s)) return "practice";
+  if (/(?:^|[?&])menu=1(?:&|$)/.test(s)) return "menu";
+  return "online";
+}
+// Respawn overlay: trust the server's remaining seconds, else the 1s default.
+function respawnSeconds(respawnIn, msLeft) {
+  if (typeof respawnIn === "number" && isFinite(respawnIn)) return Math.max(1, Math.ceil(respawnIn));
+  if (typeof msLeft === "number" && isFinite(msLeft)) return Math.max(1, Math.ceil(msLeft / 1000));
+  return 1;
+}
+// Visible player count: humans first, bots as supporting cast.
+function playerCountLabel(humans, bots) {
+  var h = Math.max(0, humans | 0), b = Math.max(0, bots | 0);
+  var total = h + b;
+  if (total <= 0) return "";
+  return "👥 " + total + " fighting · " + h + " player" + (h === 1 ? "" : "s") + (b > 0 ? " + " + b + " bot" + (b === 1 ? "" : "s") : "");
+}
+// Invite link: keep the current URL, drop stale room/mode flags (an invite
+// should always auto-join), add the live room code.
+function inviteUrl(base, room) {
+  var b = String(base == null ? "" : base);
+  var hash = "", hi = b.indexOf("#");
+  if (hi >= 0) { hash = b.slice(hi); b = b.slice(0, hi); }
+  var qi = b.indexOf("?"), baseUrl = qi >= 0 ? b.slice(0, qi) : b;
+  var parts = (qi >= 0 ? b.slice(qi + 1) : "").split("&").filter(function (x) {
+    return x && !/^(room|menu|practice|offline)=/.test(x);
+  });
+  var code = String(room == null ? "" : room).trim().toUpperCase();
+  if (ROOM_RE.test(code)) parts.push("room=" + encodeURIComponent(code));
+  return baseUrl + (parts.length ? "?" + parts.join("&") : "") + hash;
+}
 var PURE = { clamp: clamp, lerp: lerp, flag: flag, isDead: isDead, interpEntity: interpEntity,
              shapeInput: shapeInput, cameraStep: cameraStep, cleanName: cleanName,
              reconnectDelay: reconnectDelay, pickAim: pickAim, gateInput: gateInput,
              scoreRows: scoreRows, scoreSignature: scoreSignature,
-             autoName: autoName, roomFromUrl: roomFromUrl, joinPayload: joinPayload,
+             parseRoomCode: parseRoomCode, genName: genName, genRoomCode: genRoomCode,
+             buildJoinPayload: buildJoinPayload, bootMode: bootMode,
+             respawnSeconds: respawnSeconds, inviteUrl: inviteUrl,
              playerCountLabel: playerCountLabel };
 if (typeof module !== "undefined" && module.exports) { module.exports = PURE; return PURE; }
 if (typeof document === "undefined") return PURE;
@@ -606,6 +647,7 @@ window.addEventListener("resize", resize); resize();
 // ---------- state ----------
 var mode = "menu";           // menu | connecting | online | local
 var socket = null, myId = null, world = null;
+var roomCode = "";           // sanitized invite code; "" = global open arena
 // connectGen invalidates in-flight connect/join work whenever the user
 // changes their mind (practice, leave) or a newer attempt supersedes it.
 var connectGen = 0, reconnectAttempt = 0, reconnectTimer = null, reconnecting = false;
@@ -621,12 +663,19 @@ var touch = { left: false, right: false, jump: false, dodge: false, shield: fals
 // True once the player drives with touch controls (until the mouse moves
 // again): aim then auto-targets instead of reading a stale mouse position.
 var touchAim = false;
-var myName = "Player";
-try { myName = cleanName(localStorage.getItem("stickshot_name") || ""); if (myName === "Player") myName = ""; } catch (e) {}
+// Auto-name: no saved handle -> generate "Stick-XXXX" and persist it.
+// The menu input stays editable, so players can rename after leaving.
+var myName = "";
+try { myName = String(localStorage.getItem("stickshot_name") || "").trim(); } catch (e) {}
+if (!myName) {
+  myName = genName();
+  try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
+}
+myName = cleanName(myName);
 $("name").value = myName;
-// One-click arena: no name prompt blocks play. An empty name becomes a
-// generated fighter name; the player can edit it mid-fight (rename).
-var roomCode = roomFromUrl(location.search);
+// Seamless reconnect: the server issues a session token at join; sending it
+// back restores the same room and score after a drop. sessionStorage keeps
+// it per-tab (a fresh tab is a fresh fighter).
 var sessionToken = "";
 try { sessionToken = sessionStorage.getItem("stickshot_session") || ""; } catch (e) {}
 function saveSession(tok) {
@@ -635,10 +684,6 @@ function saveSession(tok) {
     if (sessionToken) sessionStorage.setItem("stickshot_session", sessionToken);
     else sessionStorage.removeItem("stickshot_session");
   } catch (e) {}
-}
-function displayName() {
-  if (!myName) myName = autoName(Math.random());
-  return myName;
 }
 
 // ---------- socket.io loader ----------
@@ -692,6 +737,29 @@ function showConnBanner(t) {
   var b = $("conn-banner");
   b.textContent = t || ""; b.hidden = !t;
 }
+// Brief banner that never clobbers a newer message (reconnect, invite fallback).
+function flashBanner(t, ms) {
+  showConnBanner(t);
+  setTimeout(function () {
+    if ($("conn-banner").textContent === t) showConnBanner("");
+  }, ms || 2200);
+}
+function copyInvite() {
+  var url = inviteUrl(location.href, roomCode);
+  var btn = $("btn-invite");
+  function copied() {
+    if (btn) {
+      btn.title = "Link copied!";
+      setTimeout(function () { btn.title = "Copy invite link"; }, 1800);
+    }
+    flashBanner("🔗 Invite link copied" + (roomCode ? " — room " + roomCode : ""));
+  }
+  // No clipboard permission? Show the link so it can still be selected/copied.
+  function fallback() { showConnBanner("Invite link: " + url); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(copied, fallback);
+  } else fallback();
+}
 // Drop every held control so alt-tab / blur / disconnect can't leave the
 // fighter running or firing on its own.
 function clearHeldInput() {
@@ -709,10 +777,10 @@ function closeSocket() {
 
 function startOnline() {
   if (mode === "connecting") return;
-  var typed = cleanName($("name").value);
-  // Never block on an empty name: generate one so one click is enough.
-  myName = (typed && typed !== "Player") ? typed : displayName();
-  $("name").value = myName;
+  // START from the menu honors ?room= in the URL (private-room codes are
+  // written there before joining); auto-join already set this at boot.
+  if (mode === "menu") roomCode = parseRoomCode(location.search);
+  myName = cleanName($("name").value);
   try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
   var gen = ++connectGen;
   cancelReconnect(); closeSocket(); clearHeldInput();
@@ -727,7 +795,7 @@ function startOnline() {
     joinSocket(s, gen, false);
   }).catch(function () {
     if (gen !== connectGen) return;
-    failOnline("Couldn't reach the arena server. Check your connection, retry, or practice vs bots offline.");
+    goOfflineFallback();
   });
 }
 // Join on an already-connected socket. isReconnect: failures retry with
@@ -738,24 +806,21 @@ function joinSocket(s, gen, isReconnect) {
   var to = setTimeout(function () {
     if (acked || gen !== connectGen || socket !== s) return;
     if (isReconnect) { reconnecting = false; scheduleReconnect(gen); }
-    else failOnline("Server didn't answer join — it may be updating. Try again, or practice offline.");
+    else goOfflineFallback();
   }, 8000);
-  s.emit("join", joinPayload(myName, roomCode, sessionToken), function (ack) {
+  // v2 protocol: join carries the version, name and optional room code.
+  s.emit("join", buildJoinPayload(myName, roomCode, sessionToken), function (ack) {
     acked = true; clearTimeout(to);
     if (gen !== connectGen || socket !== s) return;
     if (!ack || ack.playerId == null || !ack.world) {
       if (isReconnect) { reconnecting = false; scheduleReconnect(gen); return; }
-      return failOnline("Arena refused the join" + (ack && ack.error ? ": " + ack.error : "") + ". Practice offline meanwhile.");
+      return goOfflineFallback();
     }
     myId = ack.playerId; world = normalizeWorld(ack.world);
     if (ack.session) saveSession(ack.session);
-    if (ack.room) {
-      roomCode = ack.room;
-      if (roomCode && roomCode !== "MAIN" && roomFromUrl(location.search) !== roomCode) {
-        try { history.replaceState(null, "", location.pathname + "?room=" + encodeURIComponent(roomCode)); } catch (e) {}
-      }
-    }
     if (ack.name && ack.name !== myName) { myName = ack.name; $("name").value = myName; }
+    // Remember where the server actually put us (named room or global).
+    roomCode = ack.room ? String(ack.room).toUpperCase() : "";
     reconnecting = false; reconnectAttempt = 0; showConnBanner("");
     enterGame("online");
   });
@@ -768,7 +833,7 @@ function joinSocket(s, gen, isReconnect) {
     if (!acked) { // dropped mid-join: don't wait out the ack timeout
       acked = true; clearTimeout(to);
       if (isReconnect) { reconnecting = false; scheduleReconnect(gen); }
-      else failOnline("Connection dropped while joining. Retry, or practice vs bots offline.");
+      else goOfflineFallback();
       return;
     }
     if (mode !== "online") return;
@@ -812,6 +877,15 @@ function failOnline(msg) {
   hideConnecting();
   $("menu").hidden = false; $("hud-btns").hidden = true; $("touch").classList.remove("on");
   $("death").hidden = true; $("score").hidden = true; setHelp(false); setStatus(msg);
+}
+// First join failed for good (routes down / refused / timeout): don't strand
+// the player on a menu screen - drop straight into offline bots with a banner.
+// Reconnects deliberately keep their backoff behavior instead.
+function goOfflineFallback() {
+  connectGen++; cancelReconnect(); clearHeldInput(); stopInput(); closeSocket();
+  hideConnecting(); $("start").disabled = false;
+  startLocal();
+  showConnBanner("Couldn't reach the arena — fighting bots offline. ✕ for menu.");
 }
 function normalizeWorld(w) {
   w = w || {};
@@ -1057,7 +1131,7 @@ function makeLocalSim(name) {
     events.push({ type: "hit", targetId: victim.id, attackerId: attacker && attacker.id,
                   amount: amt, x: victim.x, y: victim.y });
     if (victim.hp <= 0) {
-      victim.flags.dead = true; victim.deaths++; victim.respawn = 0.5;
+      victim.flags.dead = true; victim.deaths++; victim.respawn = 1;
       if (attacker && attacker !== victim) attacker.kills++;
       events.push({ type: "kill", killerId: attacker && attacker.id, victimId: victim.id,
                     x: victim.x, y: victim.y });
@@ -1458,7 +1532,7 @@ function drawHUD(snap, me, now) {
   });
   ctx.globalAlpha = 1;
   if (!me) return;
-  // visible arena population + room (top center under the banner slot)
+  // visible arena population (online only): humans + bots fighting now
   var humans = snap.humans != null ? snap.humans : (snap.players || []).filter(function (p) { return p && !p.bot; }).length;
   var bots = snap.bots != null ? snap.bots : (snap.players || []).filter(function (p) { return p && p.bot; }).length;
   var plabel = playerCountLabel(humans, bots);
@@ -1478,7 +1552,7 @@ function drawHUD(snap, me, now) {
   ctx.fillText("❤️ " + Math.max(0, Math.round(me.hp == null ? 100 : me.hp)) +
     "   ⚔ " + (me.kills || 0) + "   💀 " + (me.deaths || 0) +
     "   · " + (me.name || myName) +
-    (roomCode && roomCode !== "MAIN" ? "   · room " + roomCode : "") +
+    (roomCode ? "   · room " + roomCode : "") +
     (mode === "local" ? "   · OFFLINE PRACTICE" : ""), bx, by - 8);
   ctx.fillStyle = "rgba(255,255,255,.14)"; rr(bx, by, bw, 15, 7); ctx.fill();
   var hg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
@@ -1549,7 +1623,6 @@ function enterGame(m) {
 }
 function startLocal() {
   myName = cleanName($("name").value);
-  if (myName === "Player") myName = displayName();
   try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
   // Practice is an escape hatch even mid-connect/reconnect: invalidate any
   // in-flight online attempt so its late ack can't hijack the local game.
@@ -1562,6 +1635,9 @@ function startLocal() {
 function leaveGame() {
   connectGen++; cancelReconnect(); clearHeldInput();
   stopInput(); closeSocket();
+  // Back to settings: keep the room only if the URL still asks for it, so
+  // START never silently re-enters a room the player has navigated away from.
+  roomCode = parseRoomCode(location.search);
   saveSession("");
   localSim = null; mode = "menu"; $("start").disabled = false;
   $("menu").hidden = false; $("hud-btns").hidden = true;
@@ -1570,12 +1646,10 @@ function leaveGame() {
   $("rename-bar").hidden = true;
   refreshOnlineCount();
 }
-// Mid-session rename (the auto-generated name is always editable).
+// Mid-session rename: the auto-generated name is always editable in-fight.
 function submitRename() {
-  var inp = $("rename-input");
-  var next = cleanName(inp.value);
+  var next = cleanName($("rename-input").value);
   $("rename-bar").hidden = true;
-  if (!myName) myName = next;
   if (next === "Player" || next === myName) return;
   myName = next;
   $("name").value = myName;
@@ -1625,10 +1699,13 @@ function toggleHelp() { setHelp(!helpOpen()); }
 
 $("start").addEventListener("click", startOnline);
 $("practice").addEventListener("click", startLocal);
-$("btn-leave").addEventListener("click", leaveGame);
-$("btn-help").addEventListener("click", toggleHelp);
-$("help-close").addEventListener("click", function () { setHelp(false); });
-$("btn-score").addEventListener("click", function () { showScore($("score").hidden); });
+$("private-room").addEventListener("click", function () {
+  // Fresh code, URL becomes the invite, then join that room directly.
+  var code = genRoomCode();
+  roomCode = code;
+  try { history.replaceState(null, "", location.pathname + "?room=" + encodeURIComponent(code) + location.hash); } catch (e) {}
+  startOnline();
+});
 $("btn-rename").addEventListener("click", function () {
   var bar = $("rename-bar");
   var open = bar.hidden;
@@ -1640,16 +1717,11 @@ $("rename-input").addEventListener("keydown", function (e) {
   if (e.key === "Enter") { e.preventDefault(); submitRename(); }
   if (e.key === "Escape") { $("rename-bar").hidden = true; }
 });
-// One-click arena: straight into a live fight on load. No menu, no lobby,
-// no name prompt — an empty name gets a generated one (editable via ✏️).
-// A failed join falls back to the menu with a one-click retry + practice.
-var autoJoinStarted = false;
-function autoJoin() {
-  if (autoJoinStarted || mode !== "menu") return;
-  autoJoinStarted = true;
-  startOnline();
-}
-window.addEventListener("load", function () { setTimeout(autoJoin, 0); });
+$("btn-invite").addEventListener("click", copyInvite);
+$("btn-leave").addEventListener("click", leaveGame);
+$("btn-help").addEventListener("click", toggleHelp);
+$("help-close").addEventListener("click", function () { setHelp(false); });
+$("btn-score").addEventListener("click", function () { showScore($("score").hidden); });
 
 function refreshOnlineCount() {
   fetch(HEALTH_URL, { cache: "no-store" }).then(function (r) { return r.json(); })
@@ -1699,13 +1771,13 @@ function frame(now) {
     snap = (function () { var o = {}; for (var key in snap) o[key] = snap[key];
       o.players = snap.players.map(function (p) { return p.id === myId ? me : p; }); return o; })();
     cameraStep(cam, me.x, me.y - 40, me.vx, me.vy, VW, VH, world, dt);
-    // death / respawn overlay — server-driven, near-instant respawn
+    // death / respawn overlay
     if (isDead(me)) {
-      if (!deadSince) deadSince = now;
+      if (!deadSince) { deadSince = now; respawnAt = now + 1000; }
       $("death").hidden = false;
       $("death-by").textContent = killerName ? "Taken out by " + killerName : "";
-      var leftS = (me.respawnIn != null && isFinite(me.respawnIn)) ? me.respawnIn : 0.5;
-      $("respawn-num").textContent = leftS > 1 ? Math.ceil(leftS) + "s" : "now…";
+      // Server snap carries respawnIn seconds; fall back to the 1s default.
+      $("respawn-num").textContent = respawnSeconds(me.respawnIn, respawnAt - now);
     } else { deadSince = 0; killerName = ""; $("death").hidden = true; }
   }
   shake = Math.max(0, shake - dt * 46);
@@ -1725,6 +1797,16 @@ function frame(now) {
   }
 }
 requestAnimationFrame(frame);
+
+// ---------- boot: zero clicks to fighting ----------
+// Default landing joins immediately. ?menu=1 opts out (settings screen);
+// ?practice=1 / ?offline=1 go straight to local bots. Leaving with ✕ does
+// not re-trigger this - it only runs once at load.
+roomCode = parseRoomCode(location.search);
+var boot = bootMode(location.search);
+if (boot === "practice") startLocal();
+else if (boot === "online") startOnline();
+// boot === "menu": stay put; START (re)joins on demand.
 
 if ("serviceWorker" in navigator && (location.protocol === "https:" || IS_LOCAL)) {
   window.addEventListener("load", function () {

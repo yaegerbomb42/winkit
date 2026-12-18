@@ -128,6 +128,98 @@ test('reconnectDelay backs off exponentially, caps, jitters, tolerates junk', ()
   assert.equal(reconnectDelay(0, 42), 1000); // rand clamped to [0,1]
 });
 
+test('parseRoomCode: sanitizes invite codes, rejects junk', () => {
+  const { parseRoomCode } = loadPure();
+  assert.equal(parseRoomCode('?room=abc-123'), 'ABC-123');
+  assert.equal(parseRoomCode('room=abc123'), 'ABC123');
+  assert.equal(parseRoomCode('?foo=1&room=AbC-9&x=2'), 'ABC-9');
+  assert.equal(parseRoomCode('https://x.test/apps/stickshot-orig/?room=kq7-2m4x'), 'KQ7-2M4X');
+  assert.equal(parseRoomCode('?room=%20abc12'), 'ABC12'); // decoded + trimmed
+  for (const bad of ['', '?menu=1', '?room=', '?room=ab', '?room=ABC!', '?room=---',
+                     '?room=' + 'A'.repeat(13), '?room=%3Cscript%3E']) {
+    assert.equal(parseRoomCode(bad), '', JSON.stringify(bad));
+  }
+});
+
+test('genName/genRoomCode: deterministic defaults match the code grammar', () => {
+  const { genName, genRoomCode } = loadPure();
+  assert.match(genName(() => 0), /^Stick-[A-Z0-9]{4}$/);
+  assert.equal(genName(() => 0), genName(() => 0));
+  assert.notEqual(genName(() => 0), genName(() => 0.9));
+  assert.equal(genName(() => 0).length, 10);
+  assert.equal(genRoomCode(() => 0), 'AAA-AAAA');
+  assert.match(genRoomCode(() => 0), /^[A-Z0-9][A-Z0-9-]{2,11}$/);
+  assert.match(genRoomCode(Math.random), /^[A-Z0-9][A-Z0-9-]{2,11}$/);
+});
+
+test('buildJoinPayload: always v2, room only when valid', () => {
+  const { buildJoinPayload } = loadPure();
+  const p = buildJoinPayload('  Rex  ', 'abc-123');
+  assert.equal(p.v, 2);
+  assert.equal(p.name, 'Rex');
+  assert.equal(p.room, 'ABC-123');
+  const global = buildJoinPayload('Nova', '');
+  assert.equal(global.v, 2);
+  assert.equal(global.name, 'Nova');
+  assert.equal(global.room, undefined);
+  assert.equal(JSON.stringify(global), '{"v":2,"name":"Nova"}'); // room omitted
+  assert.equal(buildJoinPayload('X', 'nope!').room, undefined);
+  assert.equal(buildJoinPayload('', '').name, 'Player');
+});
+
+test('bootMode: auto-join by default, menu/practice opt-outs', () => {
+  const { bootMode } = loadPure();
+  assert.equal(bootMode(''), 'online');
+  assert.equal(bootMode('?room=ABC-123'), 'online');
+  assert.equal(bootMode('?menu=1'), 'menu');
+  assert.equal(bootMode('?menu=1&room=ABC'), 'menu');
+  assert.equal(bootMode('?practice=1'), 'practice');
+  assert.equal(bootMode('?offline=1'), 'practice');
+  assert.equal(bootMode('?menu=1&practice=1'), 'practice'); // practice wins
+  assert.equal(bootMode('?menu=0'), 'online');
+});
+
+test('respawnSeconds: snap respawnIn wins (ceil), else 1s default', () => {
+  const { respawnSeconds } = loadPure();
+  assert.equal(respawnSeconds(2.2, 99999), 3);
+  assert.equal(respawnSeconds(0.4, 99999), 1);
+  assert.equal(respawnSeconds(0, 99999), 1);
+  assert.equal(respawnSeconds(undefined, 1200), 2);
+  assert.equal(respawnSeconds(null, -5), 1);
+  assert.equal(respawnSeconds(NaN, 500), 1);
+  assert.equal(respawnSeconds(undefined, undefined), 1);
+});
+
+test('inviteUrl: keeps current URL, swaps room, drops mode flags', () => {
+  const { inviteUrl } = loadPure();
+  assert.equal(inviteUrl('https://x.test/a/?menu=1', 'abc-123'),
+    'https://x.test/a/?room=ABC-123');
+  assert.equal(inviteUrl('https://x.test/a/?room=OLD&menu=1', ''),
+    'https://x.test/a/');
+  assert.equal(inviteUrl('https://x.test/a/', ''), 'https://x.test/a/');
+  assert.equal(inviteUrl('https://x.test/a/?practice=1&room=OLD', 'kq7-2m4x'),
+    'https://x.test/a/?room=KQ7-2M4X');
+  assert.equal(inviteUrl('https://x.test/a/#frag', 'KQ7-2M4X'),
+    'https://x.test/a/?room=KQ7-2M4X#frag');
+});
+
+test('zero-click wiring: auto-join, v2 join, invite, private room, fallback', () => {
+  for (const needle of [
+    's.emit("join", buildJoinPayload(myName, roomCode, sessionToken)',
+    'bootMode(location.search)',
+    'parseRoomCode(location.search)',
+    'startOnline();',
+    'id="btn-invite"',
+    'id="private-room"',
+    'history.replaceState',
+    'goOfflineFallback',
+    "Couldn't reach the arena",
+    'respawnSeconds(me.respawnIn',
+  ]) assert.ok(html.includes(needle), 'missing ' + needle);
+  assert.ok(!html.includes('s.emit("join", { name: myName }'),
+    'old versionless join payload is gone');
+});
+
 test('contract wiring present: join/input/snap, routes, controls', () => {
   for (const needle of ['"join"', '"input"', '"snap"',
       '147-224-158-118.sslip.io', 'stickshot.swarmagents.codes', 'localhost:3790',
@@ -225,48 +317,28 @@ test('wiring: touch aim, live scoreboard, help suspends input', () => {
     'input no longer has its own divergent touch-aim branch');
 });
 
-test('one-click arena: autoName, roomFromUrl, joinPayload', () => {
-  const { autoName, roomFromUrl, joinPayload } = loadPure();
-  // autoName is deterministic for a given rand, non-empty, and never "Player"
-  const n1 = autoName(0);
-  assert.equal(n1, autoName(0));
-  assert.ok(/^[A-Za-z]+-\d{4}$/.test(n1), n1);
-  assert.notEqual(autoName(0.1), autoName(0.9));
-  assert.ok(/^[A-Za-z]+-\d{4}$/.test(autoName(NaN)), 'junk rand still yields a name');
-  // room code from ?room=, normalised upper-case A-Z0-9, capped at 8
-  assert.equal(roomFromUrl('?room=abc123'), 'ABC123');
-  assert.equal(roomFromUrl('?x=1&room=sq-99!'), 'SQ99');
-  assert.equal(roomFromUrl('?room='), '');
-  assert.equal(roomFromUrl(''), '');
-  assert.equal(roomFromUrl('?room=' + 'a'.repeat(40)).length, 8);
+test('one-click arena: session token helpers and join payload', () => {
+  const { buildJoinPayload, playerCountLabel } = loadPure();
   // join payload always carries protocol v2; room/session only when present
-  const p = joinPayload('  <b>Rex</b> ', '', '');
-  assert.equal(p.v, 2); assert.equal(p.name, 'bRex/b');
-  assert.equal('room' in p, false); assert.equal('session' in p, false);
-  const q = joinPayload('Nova', 'abc123', 'tok');
-  assert.equal(q.v, 2); assert.equal(q.name, 'Nova'); assert.equal(q.room, 'abc123'); assert.equal(q.session, 'tok');
-  assert.equal(joinPayload('', '', '').name, 'Player');
-});
-
-test('one-click arena: playerCountLabel', () => {
-  const { playerCountLabel } = loadPure();
+  const p = buildJoinPayload('  <b>Rex</b> ', '');
+  assert.equal(p.v, 2); assert.equal(p.name, 'bRex/b'); assert.equal(p.room, undefined);
+  const q = buildJoinPayload('Nova', 'KQ7-2M4X', 'tok');
+  assert.equal(q.v, 2); assert.equal(q.name, 'Nova'); assert.equal(q.room, 'KQ7-2M4X'); assert.equal(q.session, 'tok');
   assert.equal(playerCountLabel(0, 0), '');
   assert.ok(playerCountLabel(1, 7).includes('8 fighting') && playerCountLabel(1, 7).includes('1 player'));
   assert.ok(playerCountLabel(2, 6).includes('2 players') && playerCountLabel(2, 6).includes('6 bots'));
   assert.ok(playerCountLabel(8, 0).includes('8 players') && !playerCountLabel(8, 0).includes('bot'));
 });
 
-test('one-click arena wiring: auto-join, session reconnect, rename, counts', () => {
+test('one-click arena wiring: session reconnect, rename, visible player count', () => {
   for (const needle of [
-      // auto-join on load, no name prompt blocking play
-      'function autoJoin()', 'window.addEventListener("load"', 'autoJoinStarted',
-      'displayName()', 'autoName(Math.random())',
-      // protocol v2 join payload + invite room + session token
-      'joinPayload(myName, roomCode, sessionToken)', 'roomFromUrl(location.search)',
-      'sessionStorage.setItem("stickshot_session"', 'saveSession(ack.session)',
-      // mid-session rename
+      // session token round-trip for seamless reconnect (same room + score)
+      'sessionStorage.getItem("stickshot_session")', 'saveSession(ack.session)',
+      'buildJoinPayload(myName, roomCode, sessionToken)',
+      // mid-session rename (auto-generated name stays editable)
       '"rename"', 'btn-rename', 'rename-bar', 'submitRename',
-      // visible player count + server-driven respawn overlay
-      'playerCountLabel(humans, bots)', 'snap.humans', 'me.respawnIn',
+      // visible player count (humans + bots) in the HUD
+      'playerCountLabel(humans, bots)', 'snap.humans', 'snap.bots',
+      'room ' + '" + roomCode',
   ]) assert.ok(html.includes(needle), 'missing ' + needle);
 });

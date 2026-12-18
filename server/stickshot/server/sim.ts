@@ -12,6 +12,7 @@ import {
   MAX_BOTS,
   NEUTRAL_INPUT,
   PLAYER_COLORS,
+  RESPAWN_SECONDS,
   TARGET_COMBATANTS,
   TICK_HZ,
   WORLD,
@@ -64,7 +65,7 @@ export const TUNING = {
   bombDamage: 56,
   bigBombRadius: 235,
   bigBombDamage: 82,
-  respawnTime: 0.5, // near-instant respawn: death is a beat, not a wait
+  respawnTime: RESPAWN_SECONDS,
   spawnShieldTime: 2,
   itemRespawnMin: 13,
   itemRespawnMax: 22,
@@ -149,7 +150,7 @@ export type ArenaOptions = {
   maxBots?: number;
   /** Set false for tests that want a bot-free arena. */
   botFill?: boolean;
-  /** Prefix for combatant ids so ids are unique across arenas in one server. */
+  /** Prefix for combatant ids so ids stay unique across arenas in one server. */
   idPrefix?: string;
 };
 
@@ -224,7 +225,7 @@ export class Arena {
     return true;
   }
 
-  /** Rename a seated human (in-place display name change). */
+  /** Rename a seated human (mid-session display name change). */
   renamePlayer(id: string, name: string): boolean {
     const p = this.players.get(id);
     if (!p || p.bot || p.name === name) return !!p;

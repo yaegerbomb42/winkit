@@ -30,6 +30,8 @@ export const MAX_HUMANS_PER_ARENA = 24;
 export const TARGET_COMBATANTS = 8;
 /** Hard cap on bots in one arena (empty world => this many bots). */
 export const MAX_BOTS = 10;
+/** Seconds from death to respawn (instant-feel arena pacing). */
+export const RESPAWN_SECONDS = 1;
 /** Default production server. */
 export const DEFAULT_MP_SERVER_URL = 'https://stickshot.swarmagents.codes';
 export const DEFAULT_DEV_MP_SERVER_URL = 'http://localhost:3790';
@@ -42,9 +44,6 @@ export const EV = {
   snap: 'snap',
   ping: 'ping',
 } as const;
-
-/** Open-arena room alias: `?room=MAIN` means the default open arena. */
-export const MAIN_ROOM = 'MAIN';
 
 /* ------------------------------------------------------------------ */
 /* World geometry (shared data: server collides, client renders)       */
@@ -168,32 +167,27 @@ export const PLAYER_COLORS: readonly string[] = [
 export type JoinRequest = {
   v: number;
   name?: string;
-  /** Private invite room code; absent or MAIN joins the open arena. */
   room?: string;
-  /** Session token from a previous join — restores score in the same room. */
+  /** Reconnect token from a previous join — restores room + score. */
   session?: string;
 };
 
 export type JoinOk = {
   ok: true;
   playerId: string;
-  /** Arena/shard index (0 = main world). */
+  /** Arena/shard index (0 = main world, -1 = private room). */
   arena: number;
+  /** Private room code the player joined, or null for the global open arena. */
+  room: string | null;
   world: WorldDef;
   tickHz: number;
   snapshotHz: number;
   /** Reconnect token: send it back on join to keep room + score. */
   session: string;
-  /** Room code (MAIN for the open arena). */
-  room: string;
   /** Server-sanitised display name. */
   name: string;
 };
-export type JoinErr = {
-  ok: false;
-  error: 'version' | 'bad_request' | 'rate_limited' | 'server_full' | 'room_full';
-  message: string;
-};
+export type JoinErr = { ok: false; error: 'version' | 'bad_request' | 'rate_limited' | 'server_full'; message: string };
 export type JoinResult = JoinOk | JoinErr;
 
 /** One client's controls. Booleans are held-state; server edge-detects. */
@@ -265,6 +259,7 @@ export type Snapshot = {
   tick: number;
   /** Server time (ms epoch) when the snapshot was taken. */
   time: number;
+  /** Arena/shard index (-1 = private room; see JoinOk.room). */
   arena: number;
   humans: number;
   bots: number;
@@ -279,17 +274,24 @@ export type Snapshot = {
 /* Validation / helpers (untrusted input in, clean data out)           */
 /* ------------------------------------------------------------------ */
 
+const ROOM_CODE = /^[A-Z0-9][A-Z0-9-]{2,11}$/;
+
+/**
+ * Canonical private-room code, or null when absent/invalid. Uppercased and
+ * trimmed so invite links are case-insensitive; 3-12 chars of A-Z, 0-9, '-'
+ * starting with a letter or digit.
+ */
+export function sanitizeRoomCode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim().toUpperCase();
+  return ROOM_CODE.test(s) ? s : null;
+}
+
 /** Printable, trimmed, length-capped display name. */
 export function sanitizeName(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const s = raw.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
   return s || fallback;
-}
-
-/** Uppercase alphanumeric invite code, 1..8 chars, or '' when unusable. */
-export function sanitizeRoom(raw: unknown): string {
-  if (typeof raw !== 'string') return '';
-  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
 
 const bool = (v: unknown): boolean => v === true;
