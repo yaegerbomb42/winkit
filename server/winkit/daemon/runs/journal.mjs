@@ -13,6 +13,13 @@ import { appendSynced, replace, scan, MAX_BYTES } from "./storage.mjs";
 const genesis = "0".repeat(64);
 const hashFrame = (runId, frame) => crypto.createHash("sha256")
   .update(JSON.stringify(["winkit-journal-v1", runId, frame])).digest("hex");
+/** Parse one journal line; null on torn/corrupt/non-object input (never throws). */
+function safeJson(line) {
+  try {
+    const value = JSON.parse(line);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch { return null; }
+}
 function freezeFrame(value) {
   if (value && typeof value === "object") {
     for (const child of Object.values(value)) freezeFrame(child);
@@ -233,7 +240,8 @@ export class RunJournal {
    */
   readDiskDetailed(after = 0) {
     const disk = scan(this.file, 0);
-    let head = genesis, chained = this.meta.chainVersion === 1, invalidAt = null, prevSeq = 0;
+    const meta = this.meta ?? {}; // meta-less reader (recovery probe): chain state comes from frames alone
+    let head = genesis, chained = meta.chainVersion === 1, invalidAt = null, prevSeq = 0;
     for (const f of disk.frames) {
       if (f.journalHash != null || f.journalPrev != null) chained = true;
       if (chained) {
@@ -252,9 +260,9 @@ export class RunJournal {
     // by design (not rewritten per append), so checking it would void crash
     // recovery replay. Terminal meta is the durable anchor.
     if (chained && disk.corrupt && !disk.truncatedTail) invalidAt ??= 1;
-    const terminal = !["running", "paused"].includes(this.meta.status);
-    if (chained && terminal && this.meta.head && this.meta.lastSeq > 0 &&
-        (disk.lastSeq !== this.meta.lastSeq || head !== this.meta.head)) invalidAt ??= disk.lastSeq + 1;
+    const terminal = meta.status != null && !["running", "paused"].includes(meta.status);
+    if (chained && terminal && meta.head && meta.lastSeq > 0 &&
+        (disk.lastSeq !== meta.lastSeq || head !== meta.head)) invalidAt ??= disk.lastSeq + 1;
     return { ...disk, frames: invalidAt ? [] : disk.frames.filter((f) => f.seq > after),
       invalidAt, chained, head };
   }

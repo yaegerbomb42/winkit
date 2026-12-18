@@ -77,3 +77,12 @@ test("ledger cap evictions are counted, not silent", () => {
   mr.clearUsageTurns();
   assert.equal(mr.getUsageDroppedTurns(), 0);
 });
+
+test("savings card surfaces freeLocalTurns + droppedTurns (not silent)", async () => {
+  const fs = await import("node:fs");
+  const panel = fs.readFileSync(new URL("../src/components/ProviderProfilesPanel.tsx", import.meta.url), "utf8");
+  assert.match(panel, /savings\.freeLocalTurns/);
+  assert.match(panel, /savings\.droppedTurns/);
+  assert.match(panel, /b\.freeLocalTurns/);
+  assert.match(panel, /evicted at the ledger cap/);
+});

@@ -577,7 +577,18 @@ export function ProviderProfilesPanel() {
               <span>frontier-only {savings.baselineCost > 0 ? formatUsd(savings.baselineCost) : "unknown"}</span>
               <span>in {savings.inputTokens.toLocaleString("en-US")} tok</span>
               <span>out {savings.outputTokens.toLocaleString("en-US")} tok</span>
+              <span className={savings.freeLocalTurns > 0 ? "text-emerald-300/70" : undefined}>
+                free-local {savings.freeLocalTurns} turn{savings.freeLocalTurns === 1 ? "" : "s"} · $0
+              </span>
+              <span className={savings.droppedTurns > 0 ? "text-amber-200/70" : undefined}>
+                ledger-dropped {savings.droppedTurns} turn{savings.droppedTurns === 1 ? "" : "s"}
+              </span>
             </div>
+            {savings.droppedTurns > 0 && (
+              <div className="mt-1 font-mono text-[10px] text-amber-200/60">
+                {savings.droppedTurns} oldest turn{savings.droppedTurns === 1 ? "" : "s"} evicted at the ledger cap — totals above cover only the turns still held
+              </div>
+            )}
             <p className={`mt-1.5 text-[10px] leading-relaxed ${savingsProv.incomplete ? "text-amber-200/65" : "text-white/25"}`}>
               {savingsProv.label}{savingsProv.detail ? ` · ${savingsProv.detail}` : ""}
             </p>
@@ -603,6 +614,7 @@ export function ProviderProfilesPanel() {
                     <span className="flex-none">
                       {b.turns} turns · {b.knownCostTurns === 0 && b.unknownCostTurns > 0 ? "cost unknown" : formatUsd(b.actualCost)} ·{" "}
                       {b.knownSavingsTurns > 0 ? `saved ${formatUsd(b.saved)}` : b.unknownCostTurns || b.unknownBaselineTurns ? "savings unknown" : `saved ${formatUsd(b.saved)}`}
+                      {b.freeLocalTurns > 0 ? ` · ${b.freeLocalTurns} free-local` : ""}
                     </span>
                   </div>
                 ))}
