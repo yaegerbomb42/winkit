@@ -20,6 +20,19 @@
  *   Workspace adapters may be unsigned but are labeled trust:"unsigned".
  * - Registry precedence is explicit: pin > company > workspace > builtin.
  *   Shadowed duplicates are reported, never silently merged.
+ * - Sandbox scope is declared, not assumed: a manifest may declare
+ *   `sandbox: { network: { egress, hosts }, fs: { read, write } }`, validated
+ *   fail-closed (unknown keys, wildcard/private hosts, escaping paths all
+ *   reject). Declaring a sandbox opts into restrictive defaults (no egress,
+ *   no fs access) for anything omitted. A legacy manifest without one is
+ *   normalized as egress:"undeclared" — never dressed up as sandboxed — and
+ *   the approval gate treats undeclared scope as needing a human look.
+ * - Every normalized adapter and every resolution carries approval-gate
+ *   data (adapterApprovalGate) derived from risk tier, auth scope, trust
+ *   and declared sandbox, plus a redacted audit event (adapterAuditEvent)
+ *   for the trajectory / audit log. This module decides and records; the
+ *   execution layer (vm/plugins-mcp.cjs, browser broker, HITL approvals)
+ *   enforces.
  */
 
 import { sha256Hex } from "./context-receipt.mjs";
@@ -45,6 +58,9 @@ export const ADAPTER_RISK_TIERS = ["read", "write", "execute", "destructive_or_e
 export const ADAPTER_AUTH_SCOPES = ["none", "workspace", "user", "company"];
 
 export const ADAPTER_SOURCES = ["builtin", "workspace", "company"];
+
+/** Declared network egress modes. "undeclared" is loader-assigned only. */
+export const ADAPTER_EGRESS_MODES = ["none", "allowlist", "open"];
 
 /** Higher wins when two sources ship the same adapter id. */
 const SOURCE_PRECEDENCE = { builtin: 1, workspace: 2, company: 3 };
@@ -78,6 +94,164 @@ export function adapterManifestHash(manifest) {
 /** The signature a publisher embeds: "sha256:<adapterManifestHash>". */
 export function signAdapterManifest(manifest) {
   return "sha256:" + adapterManifestHash(manifest);
+}
+
+
+const MAX_SANDBOX_ENTRIES = 32;
+const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const PRIVATE_HOST_RE = /(^|\.)(localhost|local|internal|intranet|home|lan)$/;
+
+function validateSandboxHost(h) {
+  if (typeof h !== "string" || h.length > 253 || h !== h.toLowerCase()) return "invalid sandbox host " + h;
+  if (h === "*" || h.startsWith("*") && !h.startsWith("*.")) return "sandbox host wildcard must be *.domain: " + h;
+  if (h.includes("://") || h.includes("/") || h.includes(":")) return "sandbox host must be a bare DNS name: " + h;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h.replace(/^\*\./, ""))) {
+    return "sandbox hosts must be DNS names, not IP literals: " + h;
+  }
+  if (!HOST_RE.test(h)) return "invalid sandbox host " + h;
+  if (PRIVATE_HOST_RE.test(h.replace(/^\*\./, ""))) return "sandbox host is private/loopback: " + h;
+  return null;
+}
+
+function validateSandboxPath(p, label) {
+  if (typeof p !== "string" || !p || p.length > 300) return "invalid sandbox " + label + " path";
+  if (p.includes("\0") || p.includes("\\")) return "invalid sandbox " + label + " path " + p;
+  if (p === "~" || p.startsWith("~/")) return "sandbox " + label + " path must not use ~: " + p;
+  const rel = p.startsWith("/workspace/") ? p.slice("/workspace/".length) : p;
+  if (rel.startsWith("/") || rel.split("/").includes("..")) {
+    return "sandbox " + label + " path escapes the workspace: " + p;
+  }
+  return null;
+}
+
+function sandboxList(v, label, check) {
+  if (!Array.isArray(v) || v.length > MAX_SANDBOX_ENTRIES) return "sandbox." + label + " must be an array of at most " + MAX_SANDBOX_ENTRIES;
+  if (new Set(v).size !== v.length) return "duplicate sandbox." + label + " entries";
+  for (const item of v) { const e = check(item); if (e) return e; }
+  return null;
+}
+
+/** Validate a declared sandbox scope. Error string, or null when valid/absent. */
+export function validateAdapterSandbox(m) {
+  if (m.sandbox === undefined) return null;
+  const sb = m.sandbox;
+  if (!isObj(sb)) return "sandbox must be an object";
+  for (const k of Object.keys(sb)) if (!["network", "fs"].includes(k)) return "unknown sandbox key " + k;
+  if (sb.network !== undefined) {
+    if (!isObj(sb.network)) return "sandbox.network must be an object";
+    for (const k of Object.keys(sb.network)) if (!["egress", "hosts"].includes(k)) return "unknown sandbox.network key " + k;
+    const egress = sb.network.egress ?? "none";
+    if (!ADAPTER_EGRESS_MODES.includes(egress)) return "unknown sandbox egress " + egress;
+    if (egress === "allowlist") {
+      if (!Array.isArray(sb.network.hosts) || !sb.network.hosts.length) return "allowlist egress requires sandbox.network.hosts";
+      const e = sandboxList(sb.network.hosts, "network.hosts", validateSandboxHost);
+      if (e) return e;
+    } else if (sb.network.hosts !== undefined) {
+      return "sandbox.network.hosts only allowed with allowlist egress";
+    }
+  }
+  if (sb.fs !== undefined) {
+    if (!isObj(sb.fs)) return "sandbox.fs must be an object";
+    for (const k of Object.keys(sb.fs)) if (!["read", "write"].includes(k)) return "unknown sandbox.fs key " + k;
+    for (const label of ["read", "write"]) {
+      if (sb.fs[label] === undefined) continue;
+      const e = sandboxList(sb.fs[label], "fs." + label, (p) => validateSandboxPath(p, "fs." + label));
+      if (e) return e;
+    }
+    // Declared scope must not contradict the declared risk tier.
+    if (sb.fs.write?.length && m.riskTier === "read") return "sandbox.fs.write requires a riskTier above read";
+  }
+  if (sb.network?.egress === "open" && m.riskTier === "read") return "open egress requires a riskTier above read";
+  return null;
+}
+
+/**
+ * Normalized sandbox scope. Declared-but-omitted parts default restrictive
+ * (egress none, no fs). Undeclared legacy manifests stay "undeclared" so
+ * provenance/UI never claim a sandbox that was never promised.
+ */
+export function normalizeAdapterSandbox(m) {
+  if (!isObj(m?.sandbox)) {
+    return { declared: false, network: { egress: "undeclared", hosts: [] }, fs: { read: [], write: [] } };
+  }
+  const sb = m.sandbox;
+  return {
+    declared: true,
+    network: {
+      egress: ADAPTER_EGRESS_MODES.includes(sb.network?.egress) ? sb.network.egress : "none",
+      hosts: Array.isArray(sb.network?.hosts) ? [...sb.network.hosts] : [],
+    },
+    fs: {
+      read: Array.isArray(sb.fs?.read) ? [...sb.fs.read] : [],
+      write: Array.isArray(sb.fs?.write) ? [...sb.fs.write] : [],
+    },
+  };
+}
+
+/**
+ * Approval-gate data for one normalized adapter: whether a human approval
+ * is required before first use / on scope change, at what level, and why.
+ * Pure data for the HITL layer; deterministic from risk/auth/trust/sandbox.
+ */
+export function adapterApprovalGate(adapter) {
+  const reasons = [];
+  let level = "none";
+  const raise = (next, reason) => {
+    reasons.push(reason);
+    if (next === "elevated" || level === "none") level = next;
+  };
+  const sandbox = adapter.sandbox || normalizeAdapterSandbox(null);
+  const trust = adapter.provenance?.trust;
+  if (adapter.riskTier === "destructive_or_external") raise("elevated", "riskTier destructive_or_external");
+  if (sandbox.network.egress === "open") raise("elevated", "open network egress");
+  if ((adapter.authScope === "company" || adapter.authScope === "user") && trust !== "signed") {
+    raise("elevated", adapter.authScope + " authScope on an unsigned adapter");
+  }
+  if (!sandbox.declared && adapter.riskTier !== "read") raise("standard", "no declared sandbox scope");
+  if (sandbox.fs.write.length && trust !== "signed") raise("standard", "filesystem write scope on an unsigned adapter");
+  if (adapter.riskTier === "execute" && trust !== "signed" && sandbox.declared) {
+    raise("standard", "execute riskTier on an unsigned adapter");
+  }
+  return { required: level !== "none", level, reasons };
+}
+
+/**
+ * Redacted trajectory/audit event for an adapter load or resolution.
+ * Ids, tiers, declared scope and provenance hash only — never task text,
+ * action argv/expressions, or credentials (connectorAuditEntry pattern).
+ * `kind`: "adapter-loaded" | "adapter-rejected" | "adapter-shadowed" |
+ * "adapter-resolved" | "adapter-unresolved".
+ */
+export function adapterAuditEvent(kind, subject = {}, extra = {}) {
+  const sandbox = subject.sandbox || null;
+  return {
+    t: new Date().toISOString(),
+    type: "winkit",
+    event: kind,
+    adapterId: subject.adapterId || subject.id || undefined,
+    version: subject.version || undefined,
+    surface: subject.surface || undefined,
+    surfaceSource: subject.surfaceSource || undefined,
+    tier: typeof subject.tier === "number" ? subject.tier : undefined,
+    riskTier: subject.riskTier || undefined,
+    authScope: subject.authScope || undefined,
+    sandbox: sandbox ? {
+      declared: !!sandbox.declared,
+      egress: sandbox.network?.egress,
+      hosts: sandbox.network?.hosts ? [...sandbox.network.hosts] : [],
+      fsRead: sandbox.fs?.read?.length ?? 0,
+      fsWrite: sandbox.fs?.write?.length ?? 0,
+    } : undefined,
+    approval: subject.approval || undefined,
+    provenance: subject.provenance ? {
+      source: subject.provenance.source,
+      trust: subject.provenance.trust,
+      hash: subject.provenance.hash,
+      file: subject.provenance.file || undefined,
+    } : undefined,
+    reason: subject.reason ? String(subject.reason).slice(0, 300) : undefined,
+    ...extra,
+  };
 }
 
 function validateActions(m) {
@@ -132,6 +306,8 @@ export function validateAdapterManifest(m, opts = {}) {
   if (m.capabilities !== undefined && !strList(m.capabilities, MAX_CAPABILITIES)) return "invalid capabilities";
   if (m.riskTier !== undefined && !ADAPTER_RISK_TIERS.includes(m.riskTier)) return "unknown riskTier " + m.riskTier;
   if (m.authScope !== undefined && !ADAPTER_AUTH_SCOPES.includes(m.authScope)) return "unknown authScope " + m.authScope;
+  const sandboxProblem = validateAdapterSandbox(m);
+  if (sandboxProblem) return sandboxProblem;
   if (m.match !== undefined) {
     if (!isObj(m.match)) return "match must be an object";
     for (const key of ["apps", "domains", "keywords"]) {
@@ -171,7 +347,7 @@ export function adapterSurfaces(m) {
 export function normalizeAdapter(m, provenance = {}) {
   const source = ADAPTER_SOURCES.includes(provenance.source) ? provenance.source : "workspace";
   const signed = typeof m.signature === "string" && m.signature === signAdapterManifest(m);
-  return {
+  const entry = {
     id: m.id,
     name: m.name || m.id,
     version: m.version || "0.0.0",
@@ -194,7 +370,10 @@ export function normalizeAdapter(m, provenance = {}) {
       hash: adapterManifestHash(m),
       trust: signed ? "signed" : "unsigned",
     },
+    sandbox: normalizeAdapterSandbox(m),
   };
+  entry.approval = adapterApprovalGate(entry);
+  return entry;
 }
 
 /**
@@ -270,6 +449,10 @@ function matchScore(adapter, ctx) {
  * routeTier()'s generic tiers. Provenance rides along for trajectory/audit.
  */
 export function resolveAdapter(registry, ctx = {}) {
+  const emitAudit = (kind, subject) => {
+    if (typeof ctx.audit !== "function") return;
+    try { ctx.audit(adapterAuditEvent(kind, subject)); } catch { /* audit sink must not break routing */ }
+  };
   const adapters = registry?.adapters || [];
   let candidates = adapters
     .map((adapter) => ({ adapter, ...matchScore(adapter, ctx) }))
@@ -278,7 +461,10 @@ export function resolveAdapter(registry, ctx = {}) {
     const pinned = adapters.find((a) => a.id === ctx.pin);
     if (pinned) candidates = [{ adapter: pinned, score: Number.MAX_SAFE_INTEGER, reasons: ["pinned"] }];
   }
-  if (!candidates.length) return null;
+  if (!candidates.length) {
+    emitAudit("adapter-unresolved", { reason: "no adapter matched" });
+    return null;
+  }
   candidates.sort((a, b) =>
     b.score - a.score ||
     SOURCE_PRECEDENCE[b.adapter.provenance?.source] - SOURCE_PRECEDENCE[a.adapter.provenance?.source] ||
@@ -286,7 +472,7 @@ export function resolveAdapter(registry, ctx = {}) {
   const { adapter, score, reasons } = candidates[0];
   const picked = resolveAdapterSurface(adapter, ctx);
   const { tier, name } = SURFACE_TIERS[picked.surface];
-  return {
+  const resolution = {
     adapterId: adapter.id,
     version: adapter.version,
     surface: picked.surface,
@@ -296,7 +482,13 @@ export function resolveAdapter(registry, ctx = {}) {
     score: score === Number.MAX_SAFE_INTEGER ? null : score,
     reason: (reasons.join(", ") || "adapter match") + "; surface: " + picked.reason,
     provenance: { ...adapter.provenance },
+    riskTier: adapter.riskTier,
+    authScope: adapter.authScope,
+    sandbox: adapter.sandbox || normalizeAdapterSandbox(null),
+    approval: adapter.approval || adapterApprovalGate(adapter),
   };
+  emitAudit("adapter-resolved", resolution);
+  return resolution;
 }
 
 /* ── Surface policy as data (docs/notes/12 slice 3) ──────────────────────

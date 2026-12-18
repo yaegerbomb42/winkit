@@ -40,8 +40,8 @@ import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
 import { buildContextReceipt, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
-import { createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
-export { createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
+import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
+export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
 import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -12376,9 +12376,14 @@ export function validatePluginManifest(m) {
  * duplicates and per-file errors. Response shape stays backward compatible
  * with the old { plugins, errors }.
  */
-export function loadWorkspacePlugins(workDir) {
+export function loadWorkspacePlugins(workDir, opts = {}) {
   const entries = [];
   const errors = [];
+  const audit = typeof opts.audit === "function" ? opts.audit : null;
+  const emitAudit = (kind, subject, extra) => {
+    if (!audit) return;
+    try { audit(adapterAuditEvent(kind, subject, extra)); } catch { /* audit sink must not break loading */ }
+  };
   const dirs = [
     { dir: path.join(workDir, ".winkit", "plugins"), source: "workspace" },
     { dir: path.join(workDir, ".winkit", "adapters", "company"), source: "company" },
@@ -12388,8 +12393,13 @@ export function loadWorkspacePlugins(workDir) {
     try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort(); } catch { continue; }
     for (const f of files) {
       const { adapter, error } = parseAdapterManifest(fs.readFileSync(path.join(dir, f), "utf8"), { source, file: f });
-      if (error) errors.push(f + ": " + error);
-      else entries.push(adapter);
+      if (error) {
+        errors.push(f + ": " + error);
+        emitAudit("adapter-rejected", { reason: error }, { file: f, source });
+      } else {
+        entries.push(adapter);
+        emitAudit("adapter-loaded", adapter);
+      }
     }
   }
   const registry = createAdapterRegistry(entries);
@@ -12401,7 +12411,42 @@ export function loadWorkspacePlugins(workDir) {
     if (parsed.error) errors.push("adapter-policy.json: " + parsed.error);
     else policy = parsed.policy;
   } catch { /* no policy file: defaults */ }
+  for (const s of registry.shadowed) {
+    emitAudit("adapter-shadowed", { id: s.id, reason: s.source + " shadowed by " + s.shadowedBy });
+  }
   return { plugins: registry.adapters, shadowed: registry.shadowed, errors, policy };
+}
+
+/**
+ * Durable adapter audit sink: redacted events appended to
+ * .winkit/adapter-audit.jsonl (0600, capped rotation — connector-audit
+ * pattern). Returns a function suitable for loadWorkspacePlugins opts.audit
+ * and resolveAdapter ctx.audit.
+ */
+export function adapterAuditSink(workDir) {
+  return (entry) => {
+    try {
+      const dir = path.join(workDir, ".winkit");
+      fs.mkdirSync(dir, { recursive: true });
+      appendJsonlCapped(path.join(dir, "adapter-audit.jsonl"), JSON.stringify(entry) + "\n");
+    } catch { /* audit persistence must not break routing/loading */ }
+  };
+}
+
+/**
+ * Resolve the app adapter for a task in a workspace: loads manifests +
+ * surface policy, resolves adapter/surface, and emits the redacted
+ * trajectory/audit event to .winkit/adapter-audit.jsonl. The resolution
+ * carries sandbox scope + approval-gate data for the HITL/execution layer.
+ * Returns { resolution, route, errors } — resolution null means the generic
+ * routeTier tiers apply.
+ */
+export function resolveWorkspaceAdapter(workDir, ctx = {}) {
+  const audit = adapterAuditSink(workDir);
+  const loaded = loadWorkspacePlugins(workDir);
+  const registry = createAdapterRegistry(loaded.plugins);
+  const resolution = resolveAdapter(registry, { ...ctx, policy: ctx.policy ?? loaded.policy, audit });
+  return { resolution, route: routeTier({ ...ctx, adapter: resolution || undefined }), errors: loaded.errors };
 }
 
 /**
@@ -12420,7 +12465,7 @@ export function resolveRunAdapter(w, ctx = {}) {
     return resolveAdapter(createAdapterRegistry(plugins), {
       task: str(ctx.task, 4000), app: str(ctx.app, 200), domain: str(ctx.domain, 200),
       capability: str(ctx.capability, 120), pin: str(ctx.pin, 64), surface: str(ctx.surface, 16),
-      policy, outcomes: Array.isArray(w.routeOutcomes) ? w.routeOutcomes : [],
+      policy, outcomes: Array.isArray(w.routeOutcomes) ? w.routeOutcomes : [], audit: adapterAuditSink(w.work),
     });
   } catch { return null; }
 }
