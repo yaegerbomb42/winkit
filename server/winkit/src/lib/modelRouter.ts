@@ -593,6 +593,8 @@ export type SavingsBucket = {
   knownBaselineTurns: number;
   unknownBaselineTurns: number;
   knownSavingsTurns: number;
+  /** Turns served free/local (priceSource free-local): $0 actual, savings only vs a known baseline. */
+  freeLocalTurns: number;
 };
 
 export type SavingsSummary = {
@@ -612,14 +614,19 @@ export type SavingsSummary = {
   unknownBaselineTurns: number;
   knownSavingsTurns: number;
   byPriceSource: Record<string, number>;
+  /** Free/local turns in the summary ($0 actual API fees; hardware excluded). */
+  freeLocalTurns: number;
+  /** Turns evicted by the USAGE_LEDGER_MAX cap — surfaced, never silent. */
+  droppedTurns: number;
   byRole: Record<string, SavingsBucket>;
   byModel: Record<string, SavingsBucket>;
 };
 
-const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0, knownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0 });
+const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0, knownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0, freeLocalTurns: 0 });
 
 function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
   b.turns++;
+  if (turn.priceSource === "free-local") b.freeLocalTurns++;
   b.inputTokens += nonNeg(turn.inputTokens);
   b.outputTokens += nonNeg(turn.outputTokens);
   if (s.actual == null) b.unknownCostTurns++;
@@ -644,7 +651,7 @@ function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
  * per-turn baseline when turns carry snapshots (one shared value, or
  * "mixed (frozen per turn)"), otherwise the caller's baseline argument.
  */
-export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BASELINE_FRONTIER_MODEL): SavingsSummary {
+export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BASELINE_FRONTIER_MODEL, opts: { droppedTurns?: number } = {}): SavingsSummary {
   const total = emptyBucket();
   const byRole: Record<string, SavingsBucket> = Object.create(null);
   const byModel: Record<string, SavingsBucket> = Object.create(null);
@@ -685,6 +692,8 @@ export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BAS
     unknownBaselineTurns: total.unknownBaselineTurns,
     knownSavingsTurns: total.knownSavingsTurns,
     byPriceSource,
+    freeLocalTurns: total.freeLocalTurns,
+    droppedTurns: Math.max(0, Math.floor(opts.droppedTurns ?? (turns === usageTurns ? usageDroppedTurns : 0))),
     byRole,
     byModel,
   };
@@ -720,6 +729,9 @@ export const EMPTY_USAGE: UsageTurn[] = [];
 
 let usageTurns: UsageTurn[] = EMPTY_USAGE;
 let usageLoaded = false;
+/** Turns evicted by the ledger cap (persisted sidecar so the meter never silently drops history). */
+let usageDroppedTurns = 0;
+const USAGE_DROPPED_KEY = "winkit.usage.dropped.v1";
 const recordedIds = new Set<string>();
 let storageDirty = false;
 const usageListeners = new Set<() => void>();
@@ -753,9 +765,13 @@ function loadUsage(): void {
     const rows = Array.isArray(parsed) ? parsed : data?.turns; // migrate v1 arrays
     if (Array.isArray(data?.ids)) for (const id of data.ids) if (typeof id === "string") recordedIds.add(id);
     if (Array.isArray(rows)) {
-      usageTurns = rows.filter((t): t is UsageTurn => !!t && typeof t.model === "string").map(normalizeUsageTurn).slice(-USAGE_LEDGER_MAX);
+      const all = rows.filter((t): t is UsageTurn => !!t && typeof t.model === "string").map(normalizeUsageTurn);
+      usageDroppedTurns += Math.max(0, all.length - USAGE_LEDGER_MAX);
+      usageTurns = all.slice(-USAGE_LEDGER_MAX);
       for (const t of usageTurns) if (t.id) recordedIds.add(t.id);
     }
+    const dropped = Number(window.localStorage.getItem(USAGE_DROPPED_KEY));
+    if (Number.isFinite(dropped) && dropped > 0) usageDroppedTurns += Math.floor(dropped);
   } catch {
     // Keep in-memory rows: a transient corrupt/partial read must not wipe
     // the visible ledger on the next persist.
@@ -764,7 +780,7 @@ function loadUsage(): void {
 
 function persistUsage(): void {
   try {
-    if (typeof window !== "undefined") window.localStorage.setItem(USAGE_KEY, JSON.stringify({ turns: usageTurns, ids: [...recordedIds] }));
+    if (typeof window !== "undefined") { window.localStorage.setItem(USAGE_KEY, JSON.stringify({ turns: usageTurns, ids: [...recordedIds] })); window.localStorage.setItem(USAGE_DROPPED_KEY, String(usageDroppedTurns)); }
     storageDirty = false;
   } catch {
     storageDirty = true; // preserve this tab’s uncommitted IDs when storage is unavailable
@@ -788,7 +804,9 @@ export function recordUsageTurn(input: UsageTurn | UsageTurn[]): UsageTurn[] {
     return true;
   });
   if (!next.length) return usageTurns;
-  usageTurns = [...usageTurns, ...next].slice(-USAGE_LEDGER_MAX);
+  const merged = [...usageTurns, ...next];
+  usageDroppedTurns += Math.max(0, merged.length - USAGE_LEDGER_MAX);
+  usageTurns = merged.slice(-USAGE_LEDGER_MAX);
   persistUsage();
   return usageTurns;
 }
@@ -807,10 +825,16 @@ export async function commitUsage(turn: UsageTurn): Promise<boolean> {
     ? navigator.locks.request(USAGE_KEY, commit) : commit();
 }
 
+export function getUsageDroppedTurns(): number {
+  loadUsage();
+  return usageDroppedTurns;
+}
+
 export function clearUsageTurns(): void {
   loadUsage();
   recordedIds.clear();
   usageTurns = EMPTY_USAGE;
+  usageDroppedTurns = 0;
   persistUsage();
 }
 
