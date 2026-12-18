@@ -6386,15 +6386,33 @@ export function verifyGateBlockerText(verification) {
 }
 
 /** Exponential backoff for attempt n (0-based), capped. Jitter is injected for testability. */
-export function autonomousBackoffMs(attempt, config, random = Math.random) {
+export function autonomousBackoffMs(attempt, config, random = Math.random, retryAfterMs = null) {
   const cfg = normalizeAutonomousConfig(config);
   const base = Math.min(cfg.backoffMaxMs, cfg.backoffBaseMs * 2 ** Math.max(0, attempt));
-  return Math.round(base * (0.8 + 0.4 * Math.min(1, Math.max(0, random()))));
+  const jittered = Math.round(base * (0.8 + 0.4 * Math.min(1, Math.max(0, random()))));
+  // A provider retry-after is a floor, never shortened by our own schedule.
+  return retryAfterMs ? Math.max(jittered, Math.min(retryAfterMs, 60 * MINUTE)) : jittered;
+}
+
+/** Provider retry-after hint from error text (header or prose), ms, capped 1h. */
+export function parseRetryAfterMs(text) {
+  const t = String(text || "");
+  const m = t.match(/retry[-_ ]?after[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)?/i)
+    || t.match(/try again in\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = (m[2] || "s").toLowerCase();
+  const mult = unit === "ms" ? 1 : unit.startsWith("m") ? 60_000 : 1000;
+  return Math.min(Math.round(n * mult), 60 * MINUTE);
 }
 
 /** Classifies a cycle failure: transient kinds back off and retry; the rest count toward the stuck breaker. */
 export function classifyAutonomousError(text) {
   const t = String(text || "");
+  // Auth/billing never self-heals: terminal until a human fixes key/credits.
+  // Retrying burns cycles (and can lock accounts); engines pause on "auth".
+  if (/\b40[123]\b|unauthorized|forbidden|invalid (x-)?api[-_ ]?key|authentication_error|insufficient (credits|balance|funds)|billing|payment required/i.test(t)) return "auth";
   if (/\b429\b|rate.?limit|too many requests|overloaded|quota exceeded/i.test(t)) return "rate-limit";
   if (/\b5\d\d\b|bad gateway|service unavailable|gateway timeout|internal server error|econnreset|etimedout|socket hang up|network error|fetch failed/i.test(t)) return "server";
   if (/vm is not running|container.*(not running|exited|died)|docker.*(not running|unavailable)|oom|out of memory/i.test(t)) return "vm";
@@ -8257,11 +8275,16 @@ export class AutonomousSupervisor {
       // Quoted STATUS text in result output or a stale handoff proves nothing.
       let complete = stateAdvanced && autonomousStateComplete(stateAfter);
 
+      if (errorKind === "auth") {
+        // Key/credits problem: pause for a human instead of retry-looping cycles.
+        this.pauseRecovery("provider auth/billing failure — fix the API key or credits, then resume: " + String(result.errorText || result.text || "").slice(0, 300));
+        return;
+      }
       if (errorKind === "rate-limit" || errorKind === "server" || errorKind === "vm") {
         // Transient infrastructure/provider failure: back off, recover the VM, resume
         // from the last saved state.md. Never counts toward the stuck breaker.
         this.lastError = String(result.errorText || result.text || errorKind).slice(0, 500);
-        const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random);
+        const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random, parseRetryAfterMs(result.errorText || result.text));
         this.journal({ event: "backoff", kind: errorKind, waitMs, error: this.lastError });
         this.transition("backoff");
         await this.waitInterruptible(waitMs);
@@ -9380,8 +9403,12 @@ export class SculptingEngine {
   async recoverOrPause(label, failure) {
     const kind = (failure && failure.errorKind) || classifyAutonomousError((failure && failure.errorText) || "");
     this.lastError = String((failure && failure.errorText) || kind).slice(0, 500);
+    if (kind === "auth") {
+      this.pauseRecovery("provider auth/billing failure — fix the API key or credits, then resume: " + this.lastError.slice(0, 300));
+      return false;
+    }
     if (kind === "rate-limit" || kind === "server" || kind === "vm") {
-      const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random);
+      const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random, parseRetryAfterMs(failure && failure.errorText));
       this.journal({ event: "backoff", phase: label, kind, waitMs, error: this.lastError });
       this.transition("backoff");
       await this.waitInterruptible(waitMs);
@@ -10784,6 +10811,20 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
 export function releaseQueueItem(store, id, { error = null, retryAt = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item || item.status !== "running") return null;
+  // A job that repeatedly cannot start (bad profile/model, broken runner)
+  // must fail honestly, not requeue every retry interval forever. Cap mirrors
+  // reconcileInterrupted's restart cap. VM-not-running never reaches here —
+  // the pump defers those before claiming, without burning an attempt.
+  if ((item.attempts || 0) >= 3) {
+    item.status = "error";
+    item.pid = null;
+    item.bootId = null;
+    item.startedAt = null;
+    item.retryAt = null;
+    item.finishedAt = now;
+    item.error = (error || item.error || "run could not start") + ` (gave up after ${item.attempts} attempts)`;
+    return item;
+  }
   item.status = "queued";
   item.pid = null;
   item.bootId = null;
