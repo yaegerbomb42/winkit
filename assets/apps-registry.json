@@ -8,7 +8,10 @@
       "cat": "arcade",
       "tagline": "Stick-figure arena shooter with live PvP",
       "emoji": "🎯",
-      "colors": ["#f36f4d", "#a14516"],
+      "colors": [
+        "#f36f4d",
+        "#a14516"
+      ],
       "href": "/?app=stickshot-orig",
       "direct": "/apps/stickshot-orig/index.html"
     },
@@ -18,7 +21,10 @@
       "cat": "arcade",
       "tagline": "Party games to play with family and friends",
       "emoji": "🎲",
-      "colors": ["#f3914d", "#a16116"],
+      "colors": [
+        "#f3914d",
+        "#a16116"
+      ],
       "href": "/?app=gamewithfam",
       "direct": "/apps/gamewithfam/index.html"
     },
@@ -28,7 +34,10 @@
       "cat": "3d",
       "tagline": "Build a voxel world, brawl with dweebs",
       "emoji": "🟢",
-      "colors": ["#f3e54d", "#9aa116"],
+      "colors": [
+        "#f3e54d",
+        "#9aa116"
+      ],
       "href": "/?app=dweebs-orig",
       "direct": "/apps/dweebs-orig/index.html"
     },
@@ -38,7 +47,10 @@
       "cat": "3d",
       "tagline": "Procedural worlds plus Dweeb survival",
       "emoji": "🌍",
-      "colors": ["#9cf34d", "#45a116"],
+      "colors": [
+        "#9cf34d",
+        "#45a116"
+      ],
       "href": "/?app=world",
       "direct": "/apps/world/index.html"
     },
@@ -48,7 +60,10 @@
       "cat": "ai",
       "tagline": "Agents with their own computer",
       "emoji": "🤖",
-      "colors": ["#2dd4bf", "#0f766e"],
+      "colors": [
+        "#2dd4bf",
+        "#0f766e"
+      ],
       "href": "/?app=winkit",
       "direct": "/apps/winkit/index.html"
     },
@@ -58,9 +73,116 @@
       "cat": "originals",
       "tagline": "Seed-based roguelike dungeon crawler",
       "emoji": "🕯️",
-      "colors": ["#7c5cff", "#2a1a4d"],
+      "colors": [
+        "#7c5cff",
+        "#2a1a4d"
+      ],
       "href": "/?app=undercrypt",
       "direct": "/apps/undercrypt/index.html"
+    },
+    {
+      "slug": "hexgrid",
+      "name": "HexGrid",
+      "cat": "arcade",
+      "tagline": "Chain-reaction strategy on a hex board",
+      "emoji": "🔷",
+      "colors": [
+        "#22d3ee",
+        "#155e75"
+      ],
+      "href": "/?app=hexgrid",
+      "direct": "/apps/hexgrid/index.html"
+    },
+    {
+      "slug": "orbit-drift",
+      "name": "Orbit Drift",
+      "cat": "arcade",
+      "tagline": "Gravity-slingshot racing around planets, solo or online",
+      "emoji": "🪐",
+      "colors": [
+        "#7dd3fc",
+        "#0369a1"
+      ],
+      "href": "/?app=orbit-drift",
+      "direct": "/apps/orbit-drift/index.html"
+    },
+    {
+      "slug": "pixel-duel",
+      "name": "Pixel Duel",
+      "cat": "arcade",
+      "tagline": "Neon top-down arena dash-duel for 2-4 players",
+      "emoji": "⚔️",
+      "colors": [
+        "#38e1ff",
+        "#9d174d"
+      ],
+      "href": "/?app=pixel-duel",
+      "direct": "/apps/pixel-duel/index.html"
+    },
+    {
+      "slug": "pixel-forge",
+      "name": "Pixel Forge",
+      "cat": "create",
+      "tagline": "Pixel art & sprite animation studio with PNG export",
+      "emoji": "🎨",
+      "colors": [
+        "#ef7d57",
+        "#9a3412"
+      ],
+      "href": "/?app=pixel-forge",
+      "direct": "/apps/pixel-forge/index.html"
+    },
+    {
+      "slug": "quickdraw",
+      "name": "QuickDraw",
+      "cat": "arcade",
+      "tagline": "Draw the secret word while everyone races to guess it",
+      "emoji": "✏️",
+      "colors": [
+        "#fbbf24",
+        "#92400e"
+      ],
+      "href": "/?app=quickdraw",
+      "direct": "/apps/quickdraw/index.html"
+    },
+    {
+      "slug": "soundlab",
+      "name": "SoundLab",
+      "cat": "create",
+      "tagline": "Step sequencer, drum machine and synth, all in the browser",
+      "emoji": "🎛️",
+      "colors": [
+        "#ffb02e",
+        "#6d28d9"
+      ],
+      "href": "/?app=soundlab",
+      "direct": "/apps/soundlab/index.html"
+    },
+    {
+      "slug": "tower-pulse",
+      "name": "Tower Pulse",
+      "cat": "arcade",
+      "tagline": "Neon tower defense: bend the route, survive 30 waves",
+      "emoji": "🌰",
+      "colors": [
+        "#ff3df0",
+        "#15803d"
+      ],
+      "href": "/?app=tower-pulse",
+      "direct": "/apps/tower-pulse/index.html"
+    },
+    {
+      "slug": "word-blitz",
+      "name": "Word Blitz",
+      "cat": "arcade",
+      "tagline": "90-second 4x4 word-grid duel vs AI, the daily board, or friends",
+      "emoji": "⚡",
+      "colors": [
+        "#ffe3a1",
+        "#b45309"
+      ],
+      "href": "/?app=word-blitz",
+      "direct": "/apps/word-blitz/index.html"
     }
   ]
 }

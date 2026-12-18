@@ -97,6 +97,26 @@ test('different seeds generate different terrain', () => {
   assert.notEqual(snapshot(a), snapshot(b));
 });
 
+// Gate: deterministic-seed — same seed -> same world hash.
+test('worldHash is a stable deterministic hash of the world state', () => {
+  const a = W.createWorld(SEED);
+  const b = W.createWorld(SEED);
+  const c = W.createWorld('different-seed');
+
+  assert.equal(typeof a.worldHash, 'function');
+  assert.ok(/^[0-9a-f]{8}$/.test(a.worldHash()), `hex uint32: ${a.worldHash()}`);
+
+  // Same seed -> identical hash, every time.
+  assert.equal(a.worldHash(), b.worldHash());
+
+  // Different seed -> different hash.
+  assert.notEqual(a.worldHash(), c.worldHash());
+
+  // A block edit changes the hash (world is not frozen by the hash).
+  a.set(4, 20, 4, 'brick');
+  assert.notEqual(a.worldHash(), b.worldHash());
+});
+
 test('every sampled column has a surface block at heightAt', () => {
   const world = W.createWorld(SEED);
 

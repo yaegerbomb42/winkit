@@ -15,7 +15,7 @@
  * "Inspect Prompt Context" panel and used on the send path.
  */
 
-import { memoryEvidenceClass, memoryPaths, normalizeMemoryText, normalizePath, retrieveMemories, type MemoryRecord } from "./memory";
+import { memoryEvidenceClass, memoryPaths, normalizeMemoryText, normalizePath, retrieveMemories, type MemoryRecord, type MemoryScoreParts } from "./memory";
 import { buildContextReceipt, type ContextReceipt } from "../../shared/context-receipt.mjs";
 
 export type { ContextReceipt };
@@ -569,7 +569,7 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     return true;
   });
   const goalItems: PackItem[] = (input.goals ?? []).slice(0, 18).map((g) => ({ label: `goal: ${g.title}`.slice(0, 80), text: g.text, bucket: "goals" as const, ref: g.id }));
-  const t2Items: PackItem[] = [...goalItems, ...topMemories.map((m) => ({ label: m.bucket, text: `- [${m.source === "auto:taste" ? "latent preference, inferred" : memoryEvidenceClass(m) === "inferred" ? `${m.bucket}, inferred` : m.bucket}] ${m.text}`, bucket: "memories" as const, ref: m.id }))];
+  const t2Items: PackItem[] = [...goalItems, ...topMemories.map((m) => ({ label: m.bucket, text: `- [${m.source === "auto:taste" ? "latent preference, inferred" : memoryEvidenceClass(m) === "inferred" ? `${m.bucket}, inferred${"scoreParts" in m && (m.scoreParts as MemoryScoreParts).evidence < 0.6 ? ", stale — verify before relying on it" : ""}` : m.bucket}] ${m.text}`, bucket: "memories" as const, ref: m.id }))];
   const cap2 = Math.min(remaining, nominal("retrieved") + carry1);
   const t2Controlled = applyControls(t2Items);
   const packed2 = packItems("retrieved", t2Controlled, cap2, estimate, MIN_PARTIAL_TURN);
