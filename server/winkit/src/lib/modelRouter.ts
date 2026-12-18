@@ -521,7 +521,13 @@ export function turnCost(turn: UsageTurn, price?: ModelPrice): number | null {
   return list ? costForTokens(turn, list) : null;
 }
 
-export type TurnSavings = { actual: number | null; baseline: number | null; saved: number | null };
+export type TurnSavings = {
+  actual: number | null; baseline: number | null; saved: number | null;
+  /** False when the actual price is unknown; actual is null and excluded, never $0 evidence. */
+  actualKnown: boolean;
+  /** False when the baseline price is unknown; baseline/saved are null and excluded. */
+  baselineKnown: boolean;
+};
 
 /** What this turn cost vs. running the same tokens on the baseline frontier model. */
 export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE_FRONTIER_MODEL): TurnSavings {
@@ -532,12 +538,12 @@ export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE
   if (turn.costUsd !== undefined || turn.baselineCostUsd !== undefined) {
     const actual = validUsd(turn.costUsd);
     const baseline = validUsd(turn.baselineCostUsd);
-    return { actual, baseline, saved: actual != null && baseline != null ? baseline - actual : null };
+    return { actual, baseline, saved: actual != null && baseline != null ? baseline - actual : null, actualKnown: actual != null, baselineKnown: baseline != null };
   }
   const actual = turnCost(turn);
   const list = listPriceForModel(baselineModel);
   const baseline = list ? costForTokens(turn, list) : null;
-  return { actual, baseline, saved: actual != null && baseline != null ? baseline - actual : null };
+  return { actual, baseline, saved: actual != null && baseline != null ? baseline - actual : null, actualKnown: actual != null, baselineKnown: baseline != null };
 }
 
 /**
@@ -572,6 +578,10 @@ export type SavingsBucket = {
   unknownCostTurns: number;
   /** Turns with both prices known (the population `saved` is computed over). */
   baselineKnownTurns: number;
+  knownCostTurns: number;
+  knownBaselineTurns: number;
+  unknownBaselineTurns: number;
+  knownSavingsTurns: number;
 };
 
 export type SavingsSummary = {
@@ -587,22 +597,28 @@ export type SavingsSummary = {
   knownCostTurns: number;
   baselineKnownTurns: number;
   pairedActualCost: number;
+  unknownBaselineTurns: number;
+  knownSavingsTurns: number;
+  byPriceSource: Record<string, number>;
   byRole: Record<string, SavingsBucket>;
   byModel: Record<string, SavingsBucket>;
 };
 
-const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0 });
+const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0, knownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0 });
 
 function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
   b.turns++;
   b.inputTokens += nonNeg(turn.inputTokens);
   b.outputTokens += nonNeg(turn.outputTokens);
   if (s.actual == null) b.unknownCostTurns++;
-  else b.actualCost += s.actual;
+  else { b.knownCostTurns++; b.actualCost += s.actual; }
+  if (s.baseline == null) b.unknownBaselineTurns++;
+  else b.knownBaselineTurns++;
   // Baseline and savings count only paired turns (both prices known):
   // an unknown actual price must never pose as $0 actual / 100% saved.
   if (s.actual != null && s.baseline != null && s.saved != null) {
     b.baselineKnownTurns++;
+    b.knownSavingsTurns++;
     b.pairedActualCost += s.actual;
     b.baselineCost += s.baseline;
     b.saved += s.saved;
@@ -621,11 +637,14 @@ export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BAS
   const byRole: Record<string, SavingsBucket> = {};
   const byModel: Record<string, SavingsBucket> = {};
   const frozen = new Set<string | null>();
+  const byPriceSource: Record<string, number> = {};
   for (const turn of turns ?? []) {
     if (!turn || typeof turn.model !== "string" || !turn.model) continue;
     const s = savingsForTurn(turn, baselineModel);
     addToBucket(total, turn, s);
     if (turn.baselineModel !== undefined) frozen.add(turn.baselineModel);
+    const source = turn.priceSource ?? (s.actualKnown ? "list" : "unknown");
+    byPriceSource[source] = (byPriceSource[source] ?? 0) + 1;
     const role = turn.role ?? "unassigned";
     addToBucket((byRole[role] ??= emptyBucket()), turn, s);
     addToBucket((byModel[turn.model] ??= emptyBucket()), turn, s);
@@ -644,6 +663,9 @@ export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BAS
     knownCostTurns: total.turns - total.unknownCostTurns,
     baselineKnownTurns: total.baselineKnownTurns,
     pairedActualCost: round(total.pairedActualCost),
+    unknownBaselineTurns: total.unknownBaselineTurns,
+    knownSavingsTurns: total.knownSavingsTurns,
+    byPriceSource,
     byRole,
     byModel,
   };
