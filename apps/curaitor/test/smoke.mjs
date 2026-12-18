@@ -26,12 +26,14 @@ ok(!/lovable/i.test(stripped), 'no Lovable artifacts in meta (og/twitter/author)
 ok(stripped.includes('og:title" content="Pulse'), 'og:title is Pulse');
 ok(stripped.includes('https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero'), 'og:image points at the live Pulse hero asset');
 ok(stripped.includes('pulse-enhance.js'), 'enhancement layer is loaded');
-// Subpath routing: the bundle router has a single "/" route, so it must get a
-// basename derived from the deploy path, and /index.html must normalize to "/"
-// before it boots (hub iframe uses .../index.html).
-const bundle = readFileSync(join(APP_DIR, 'assets/index-jgoX-sza.js'), 'utf8');
-ok(/basename:location\.pathname\.replace/.test(bundle), 'router basename is derived from location (subpath-safe)');
-ok(/if \(\/\\\/index\\\.html\$\/\.test\(location\.pathname\)\)/.test(html), 'index.html path normalizes to / before boot');
+// Rebuilt from source/ (the retired prebuilt bundle and its router
+// subpath hacks are gone): the shell mounts #app, loads the staged
+// bundle + WonderMP client, and the source tree is present to rebuild.
+ok(stripped.includes('id="app"'), 'shell mounts #app for the rebuilt Pulse');
+ok(stripped.includes('./assets/index-DJz2UR8G.js'), 'staged bundle from source/ is loaded');
+ok(!stripped.includes('index-jgoX-sza'), 'retired prebuilt bundle is not referenced');
+ok(stripped.includes('../../assets/wonder-mp.js'), 'WonderMP shared-room client is loaded');
+ok(existsSync(join(APP_DIR, 'source/src/main.ts')), 'Pulse source is in-repo (source/src/main.ts)');
 ok(!existsSync(join(APP_DIR, 'placeholder.svg')) || html.includes('placeholder.svg'), 'dead Lovable placeholder.svg removed (or referenced)');
 
 // static serve + local references
@@ -106,12 +108,16 @@ const h2 = await live.health();
 ok(h2.ok === false && h2.offlineFallback === true, 'health: bridge offline-fallback → offline (honest pill)');
 
 // canonical bridge intact
+// check-bridge exits nonzero for unrelated apps too (known stickshot-orig
+// FAIL), so judge only the curaitor lines, from stdout either way.
+let bridgeOut = '';
 try {
-  const out = execFileSync(process.execPath, [join(REPO_ROOT, 'ops/scripts/check-bridge.mjs')], { encoding: 'utf8' });
-  ok(/apps\/curaitor\/index\.html/.test(out) && !/DRIFT|MISSING/.test(out.split('\n').find((l) => l.includes('curaitor')) || ''), 'bridge check: curaitor carries canonical bridge');
+  bridgeOut = execFileSync(process.execPath, [join(REPO_ROOT, 'ops/scripts/check-bridge.mjs')], { encoding: 'utf8' });
 } catch (e) {
-  ok(false, `bridge check passes (exit ${e.status})`);
+  bridgeOut = e.stdout || '';
 }
+const curaitorLines = bridgeOut.split('\n').filter((l) => l.includes('apps/curaitor/index.html'));
+ok(curaitorLines.some((l) => l.startsWith('OK')) && !curaitorLines.some((l) => /DRIFT|MISSING/.test(l)), 'bridge check: curaitor carries canonical bridge');
 
 console.log(failures ? `\n${failures} failure(s)` : '\nsmoke OK');
 process.exit(failures ? 1 : 0);
