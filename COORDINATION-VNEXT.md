@@ -156,3 +156,9 @@ New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
 - Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
 - Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
 Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.
+
+## Muse focus-plan fleet 2 (owner commission 2026-12-18 16:51)
+Winkit focus plan (local Ollama recommended-by-hardware OR BYO key; no cloud quota/paid/ads).
+Claimed lanes in Winkit source worktrees (branches focus/*): helper installer, landing→first-task UX,
+Ollama catalog/reliability, BYO-key two-click, leave-and-return continuity, saved-work/replay UX.
+Mirror sync via PR after source merges; snapshot refresh after. First coordinator keeps #107→#108-110 merge order.
