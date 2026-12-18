@@ -228,7 +228,7 @@ test("KV: writing through /api/kv/:ns/:key stores the whole body; DELETE removes
 test("KV: /api/kv/ with no namespace is a 400; /api/apps lists namespaces", async () => {
   const bad = await srv.req("/api/kv/");
   assert.equal(bad.status, 400);
-  assert.deepEqual(bad.json, { error: "Namespace required" });
+  assert.deepEqual(bad.json, { error: "Namespace must be 1-32 lowercase letters, digits, _ or -" });
 
   const apps = await srv.req("/api/apps");
   assert.equal(apps.status, 200);
