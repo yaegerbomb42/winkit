@@ -2,7 +2,6 @@ import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { ANGLE_INFO, CHANNEL_INFO, DEFAULT_QUOTA, campaignStatus, campaignSummary, createCampaign, generateCampaignContent, normalizeBrief, type QuotaConfig } from "@/lib/campaigns";
 import { campaignRow, extractBrief, repoBriefInput } from "./_shared";
 import { listCampaigns, saveCampaign, withCampaignStore } from "./_store";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
@@ -26,7 +25,7 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 1024 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 1024 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
 
   const repo = repoBriefInput(body);

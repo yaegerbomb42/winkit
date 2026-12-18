@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SoundLab — Step Sequencer, Drum Machine &amp; Live Synth</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e14'/%3E%3Crect x='5' y='14' width='3' height='10' rx='1' fill='%23ffb02e'/%3E%3Crect x='10' y='8' width='3' height='16' rx='1' fill='%2338e1ff'/%3E%3Crect x='15' y='11' width='3' height='13' rx='1' fill='%23b388ff'/%3E%3Crect x='20' y='5' width='3' height='19' rx='1' fill='%23ff6ec7'/%3E%3Crect x='25' y='12' width='3' height='12' rx='1' fill='%234caf7d'/%3E%3C/svg%3E" />
+<script src="../../assets/wonder-mp.js"></script>
+<style>
+  :root{
+    --bg:#0b0e14; --panel:#12161f; --panel2:#171c28; --line:#232b3a;
+    --text:#e8ecf3; --dim:#93a0b4; --acc:#ffb02e; --acc2:#38e1ff;
+    --ok:#3ddc84; --danger:#ff5a5a;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  body{background:radial-gradient(900px 500px at 20% -10%,#1b2334 0%,var(--bg) 55%),radial-gradient(800px 500px at 90% -10%,#1d1830 0%,transparent 60%),var(--bg);min-height:100vh}
+  button{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:7px 12px;cursor:pointer}
+  button:hover{border-color:#3a465e;background:#1d2434}
+  button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
+  button[aria-pressed="true"]{background:#2a3348}
+  input[type="range"]{accent-color:var(--acc);height:28px}
+  input[type="number"],input[type="text"],select{background:#0d1119;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 9px;font:inherit}
+  label{color:var(--dim);font-size:12px;letter-spacing:.04em;text-transform:uppercase}
+  .wrap{max-width:1080px;margin:0 auto;padding:16px 14px 90px}
+  header.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:10px;padding:6px 2px 14px}
+  .brand h1{margin:0;font-size:34px;letter-spacing:.14em;font-weight:900}
+  .brand h1 span{color:var(--acc)}
+  .brand p{margin:2px 0 0;color:var(--dim);font-size:13px;letter-spacing:.06em}
+  .card{background:linear-gradient(180deg,#141926,#10141d);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin:0 0 14px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .row + .row{margin-top:12px}
+  .grow{flex:1 1 auto}
+  .ctl{display:flex;flex-direction:column;gap:3px}
+  .ctl.inline{flex-direction:row;align-items:center;gap:8px}
+  .val{font-variant-numeric:tabular-nums;color:var(--text);font-weight:700;min-width:52px;text-align:right}
+  #playBtn{background:var(--acc);color:#141005;border-color:var(--acc);font-weight:900;letter-spacing:.08em;padding:12px 26px;border-radius:12px;font-size:16px;min-width:128px}
+  #playBtn:hover{background:#ffc95e}
+  #playBtn.playing{background:var(--danger);border-color:var(--danger);color:#fff}
+  .btn-acc{background:#1d2b3a;border-color:#2c4a63}
+  .btn-acc:hover{background:#24384c}
+  .preset-btn.active{background:var(--acc);color:#141005;border-color:var(--acc);font-weight:800}
+  #status,#jamStatus,#exportStatus{color:var(--dim);font-size:13px}
+  #status.ok{color:var(--ok)}
+  /* step grid */
+  .track{display:grid;grid-template-columns:168px 1fr;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #1b2231}
+  .track:last-child{border-bottom:none}
+  .track-head{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .track-top{display:flex;align-items:center;gap:6px}
+  .track-name{font-weight:800;letter-spacing:.05em;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .preview-btn{width:26px;height:26px;padding:0;border-radius:50%;flex:0 0 auto;font-size:11px;line-height:1}
+  .ms-btn{width:28px;height:26px;padding:0;font-size:11px;font-weight:800;flex:0 0 auto}
+  .ms-btn.m-on{background:#e5484d;border-color:#e5484d;color:#fff}
+  .ms-btn.s-on{background:var(--acc);border-color:var(--acc);color:#141005}
+  .vol{display:flex;align-items:center;gap:6px}
+  .vol input[type="range"]{flex:1;min-width:40px;height:22px}
+  .vol .vol-val{font-size:11px;color:var(--dim);width:30px;text-align:right;font-variant-numeric:tabular-nums}
+  .steps{display:grid;grid-template-columns:repeat(16,1fr);gap:4px}
+  .cell{height:46px;padding:0;border-radius:8px;background:#171d2a;border:1px solid #263048;font-size:10px;font-weight:800;color:transparent;position:relative;min-width:0}
+  .cell.beat{background:#1c2436}
+  .cell.beat::after{content:"";position:absolute;left:50%;bottom:4px;width:4px;height:4px;border-radius:50%;transform:translateX(-50%);background:#46557a}
+  .cell:hover{border-color:var(--tc,#5a6c8f)}
+  .cell.on{background:var(--tc);border-color:var(--tc);color:#10131a}
+  .cell.on.beat::after{background:rgba(0,0,0,.35)}
+  .cell.melodic{color:var(--dim)}
+  .cell.melodic.on{color:#10131a}
+  .cell.is-now{box-shadow:0 0 0 2px #fff inset,0 0 14px rgba(255,255,255,.25)}
+  .cell.is-now:not(.on){background:#2b3852}
+  .track.is-muted .steps{opacity:.38}
+  .track.is-muted .track-name{color:var(--dim);text-decoration:line-through}
+  .beat-nums{display:grid;grid-template-columns:168px 1fr;gap:10px;padding:0 0 4px}
+  .beat-nums .nums{display:grid;grid-template-columns:repeat(16,1fr);gap:4px;color:#5b6a84;font-size:10px;text-align:center;font-variant-numeric:tabular-nums}
+  .editor{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+  .pitch-row{display:flex;flex-wrap:wrap;gap:5px}
+  .pitch-btn{min-width:38px;padding:6px 4px;font-size:12px;font-weight:700}
+  .pitch-btn.sel{background:var(--tc,#b388ff);color:#10131a;border-color:var(--tc,#b388ff)}
+  .hint{color:var(--dim);font-size:12px;line-height:1.5}
+  kbd{background:#0d1119;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 5px;font-family:inherit;font-size:11px;color:var(--text)}
+  /* piano */
+  .piano{display:flex;position:relative;height:118px;margin-top:10px;user-select:none;-webkit-user-select:none;touch-action:none}
+  .pkey{position:relative;flex:1 1 0;border:1px solid #0a0d13;border-radius:0 0 7px 7px;background:linear-gradient(180deg,#f4f6fa,#c9d1de);color:#39445a;padding:0;display:flex;align-items:flex-end;justify-content:center;font-size:10px;font-weight:800;padding-bottom:6px;cursor:pointer}
+  .pkey:hover{background:linear-gradient(180deg,#fff,#dbe3f2)}
+  .pkey.active{background:linear-gradient(180deg,var(--acc2),#7deeff);color:#07242c}
+  .pkey.black{position:absolute;top:0;height:64px;background:linear-gradient(180deg,#2b3242,#11151f);color:#aeb9cc;z-index:2;border-radius:0 0 6px 6px}
+  .pkey.black:hover{background:linear-gradient(180deg,#3a4358,#171c28)}
+  .pkey.black.active{background:linear-gradient(180deg,#ff9d2e,#ffb02e);color:#141005}
+  .synth-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 16px}
+  .synth-grid .ctl input[type="range"]{width:100%}
+  .out{color:var(--acc);font-weight:700;font-size:12px;font-variant-numeric:tabular-nums}
+  footer{color:var(--dim);font-size:12px;line-height:1.6;padding:0 2px}
+  .now-step{font-weight:900;color:var(--acc);font-variant-numeric:tabular-nums}
+  @media (max-width:620px){
+    .brand h1{font-size:27px}
+    .track{grid-template-columns:1fr;gap:6px}
+    .track-head{flex-direction:row;align-items:center;flex-wrap:wrap}
+    .track-head .vol{flex:1 1 130px}
+    .beat-nums{grid-template-columns:1fr}
+    .beat-nums .nums{display:none}
+    .cell{height:40px;font-size:9px;border-radius:6px}
+    #playBtn{width:100%}
+    .piano{height:104px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>SOUND<span>LAB</span></h1>
+      <p>16-step sequencer · synthesized drums · live polyphonic synth · WAV export</p>
+    </div>
+    <div class="hint">Press <kbd>Space</kbd> to play/stop<br/>Step <span class="now-step" id="nowStep" aria-live="off">—</span> / 16 · <span id="barCount">Bar 1</span></div>
+  </header>
+
+  <section class="card" aria-label="Transport and pattern controls">
+    <div class="row">
+      <button id="playBtn" type="button" aria-pressed="false">▶ PLAY</button>
+      <div class="ctl">
+        <label for="bpm">Tempo</label>
+        <div class="row" style="gap:6px;margin:0">
+          <input id="bpm" type="range" min="60" max="200" step="1" value="124" aria-label="Tempo in BPM" style="width:130px" />
+          <input id="bpmNum" type="number" min="60" max="200" step="1" value="124" aria-label="Tempo value" style="width:68px" />
+          <span class="hint">BPM</span>
+        </div>
+      </div>
+      <div class="ctl">
+        <label for="swing">Swing <span class="out" id="swingVal">5%</span></label>
+        <input id="swing" type="range" min="0" max="60" step="1" value="5" aria-label="Swing percent" style="width:110px" />
+      </div>
+      <div class="ctl">
+        <label for="masterVol">Master <span class="out" id="masterVal">85%</span></label>
+        <input id="masterVol" type="range" min="0" max="100" step="1" value="85" aria-label="Master volume" style="width:110px" />
+      </div>
+    </div>
+    <div class="row" role="group" aria-label="Presets">
+      <span class="hint" style="font-weight:800;letter-spacing:.05em">PRESET</span>
+      <span id="presetRow" class="row" style="margin:0"></span>
+      <button id="randomBtn" type="button">🎲 Randomize</button>
+      <button id="clearBtn" type="button">Clear</button>
+    </div>
+    <div class="row">
+      <div class="ctl inline">
+        <label for="rootSel">Key</label>
+        <select id="rootSel" aria-label="Key root"></select>
+      </div>
+      <div class="ctl inline">
+        <label for="scaleSel">Scale</label>
+        <select id="scaleSel" aria-label="Scale"></select>
+      </div>
+      <div class="ctl inline">
+        <label for="barsSel">Export</label>
+        <select id="barsSel" aria-label="Bars to export">
+          <option value="1">1 bar</option>
+          <option value="2" selected>2 bars</option>
+          <option value="4">4 bars</option>
+          <option value="8">8 bars</option>
+        </select>
+        <button id="exportBtn" type="button" class="btn-acc">⬇ Export WAV</button>
+        <span id="exportStatus" role="status"></span>
+      </div>
+    </div>
+    <div class="row">
+      <button id="copyLinkBtn" type="button" class="btn-acc">🔗 Copy link</button>
+      <span id="status" role="status">Pattern lives in the URL — copy the link to share this groove.</span>
+    </div>
+    <div class="row">
+      <div class="ctl inline">
+        <label for="mpName">Jam name</label>
+        <input id="mpName" type="text" maxlength="20" value="Player" aria-label="Your jam name" style="width:130px" />
+      </div>
+      <button id="jamBtn" type="button">🎧 Jam online</button>
+      <span id="jamStatus" role="status">Solo mode — open a jam room and share the invite to play together.</span>
+    </div>
+  </section>
+
+  <section class="card" aria-label="Step sequencer grid">
+    <div class="beat-nums" aria-hidden="true"><span></span><div class="nums" id="beatNums"></div></div>
+    <div id="grid"></div>
+    <div class="editor">
+      <span class="hint" style="font-weight:800;letter-spacing:.05em">NOTE EDITOR</span>
+      <span role="group" aria-label="Melodic track">
+        <button id="editBassBtn" type="button" aria-pressed="true">Bass</button>
+        <button id="editLeadBtn" type="button" aria-pressed="false">Lead</button>
+      </span>
+      <span class="hint">Pitch for clicked steps:</span>
+      <div class="pitch-row" id="pitchRow" role="group" aria-label="Step pitch"></div>
+    </div>
+    <p class="hint" style="margin:10px 0 0">Drum cells: click to toggle. Melodic cells: click to place/toggle the selected pitch (click again on the same pitch to clear). Scroll on a melodic cell to shift its pitch. <kbd>▶</kbd> previews a drum.</p>
+  </section>
+
+  <section class="card" aria-label="Live keyboard synth">
+    <div class="row" style="margin-top:0">
+      <span class="hint" style="font-weight:800;letter-spacing:.05em;font-size:14px;color:var(--text)">LIVE SYNTH</span>
+      <span class="hint" id="octaveLabel">Octave 4 (C4–C5)</span>
+      <span role="group" aria-label="Octave">
+        <button id="octDown" type="button" aria-label="Octave down (Z)">− Octave (Z)</button>
+        <button id="octUp" type="button" aria-label="Octave up (X)">+ Octave (X)</button>
+      </span>
+      <span class="hint">Play: <kbd>A</kbd> <kbd>W</kbd> <kbd>S</kbd> <kbd>E</kbd> <kbd>D</kbd> <kbd>F</kbd> <kbd>T</kbd> <kbd>G</kbd> <kbd>Y</kbd> <kbd>H</kbd> <kbd>U</kbd> <kbd>J</kbd> <kbd>K</kbd> · <kbd>Z</kbd>/<kbd>X</kbd> octave</span>
+    </div>
+    <div class="synth-grid" style="margin-top:10px">
+      <div class="ctl">
+        <label for="waveSel">Waveform</label>
+        <select id="waveSel" aria-label="Waveform">
+          <option value="sawtooth">Sawtooth</option>
+          <option value="square">Square</option>
+          <option value="triangle">Triangle</option>
+          <option value="sine">Sine</option>
+        </select>
+      </div>
+      <div class="ctl">
+        <label for="cutoff">Filter cutoff <span class="out" id="cutoffVal">3200 Hz</span></label>
+        <input id="cutoff" type="range" min="200" max="8000" step="10" value="3200" aria-label="Filter cutoff" />
+      </div>
+      <div class="ctl">
+        <label for="atk">Attack <span class="out" id="atkVal">10 ms</span></label>
+        <input id="atk" type="range" min="1" max="500" step="1" value="10" aria-label="Attack milliseconds" />
+      </div>
+      <div class="ctl">
+        <label for="dec">Decay <span class="out" id="decVal">0.25 s</span></label>
+        <input id="dec" type="range" min="5" max="100" step="1" value="25" aria-label="Decay centiseconds" />
+      </div>
+      <div class="ctl">
+        <label for="sus">Sustain <span class="out" id="susVal">45%</span></label>
+        <input id="sus" type="range" min="0" max="100" step="1" value="45" aria-label="Sustain percent" />
+      </div>
+      <div class="ctl">
+        <label for="rel">Release <span class="out" id="relVal">0.35 s</span></label>
+        <input id="rel" type="range" min="2" max="200" step="1" value="35" aria-label="Release centiseconds" />
+      </div>
+    </div>
+    <div class="piano" id="piano" role="group" aria-label="On-screen piano"></div>
+    <p class="hint" style="margin:8px 0 0">Tap / click / drag across keys (multi-touch works). The sequencer Lead track uses these synth settings; Bass has its own darker settings from the preset.</p>
+  </section>
+
+  <footer>
+    Shortcuts: <kbd>Space</kbd> play/stop · <kbd>Z</kbd>/<kbd>X</kbd> octave · piano keys A–K as above (ignored while typing in a field).
+    Everything is synthesized live — no samples. Your pattern is always in the URL hash; “Copy link” shares the exact groove.
+  </footer>
+</div>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

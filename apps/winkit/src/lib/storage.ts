@@ -2,10 +2,20 @@
  * WinkitPersistenceClient (docs/notes/05).
  * Writes to /api/sessions/* when Postgres is configured and transparently mirrors to the
  * IndexedDB database "winkit_local_v1" otherwise (or when the server is unreachable).
+ * CHRONOS time travel works in both modes: getTimeline/getStepDiff/forkFromStep
+ * build the timeline from whichever store actually holds the session.
  */
 
+import { planFork, forkEventPayload, type ForkOptions, type ForkPlan } from "./checkpointFork";
 import { branchPlan, searchBundle, sortSessions } from "./sessionHistory";
-import { formatErrorForLog } from "@/lib/errorInfo";
+import {
+  computeStepDiff,
+  forkStepForRun,
+  getSessionTimeline,
+  type ForkRecord,
+  type StepDiff as TimelineStepDiff,
+  type TimelineSource,
+} from "./timeline";
 
 export type StoredSession = {
   id: string;
@@ -13,6 +23,9 @@ export type StoredSession = {
   workspaceId: string;
   claudeSessionId: string | null;
   providerProfileId: string | null;
+  /** Fork lineage (CHRONOS): set when this session was forked from a parent's timeline step. */
+  parentSessionId?: string | null;
+  forkedFromStep?: number | null;
   createdAt: string;
   updatedAt: string;
   archivedAt: string | null;
@@ -34,9 +47,17 @@ export type StoredRun = {
   endedAt: string | null;
 };
 
-export type StoredEvent = { runId: string; seq: number; kind: string; payload: unknown };
+export type StoredEvent = {
+  runId: string;
+  seq: number;
+  kind: string;
+  payload: unknown;
+  /** Provenance when copied into a branch/fork run (original daemon identity). */
+  origin?: { runId: string; seq: number };
+  createdAt?: string | null;
+};
 export type StoredContext = { id: string; sessionId: string; kind: "repo" | "file" | "image"; label: string; source: "attached" | "agent" };
-export type StoredCheckpoint = { id: string; sessionId: string; runId: string | null; label: string; gitRef: string | null; createdAt: string };
+export type StoredCheckpoint = { id: string; sessionId: string; runId: string | null; label: string; gitRef: string | null; createdAt: string; seq?: number | null };
 
 export type SessionBundle = {
   session: StoredSession;
@@ -95,7 +116,7 @@ export async function closeLocalDb(): Promise<void> {
   if (!p) return;
   try {
     (await p).close();
-  } catch (e) { console.warn("[b3:closeLocalDb]", formatErrorForLog(e)); }
+  } catch {}
 }
 
 async function tx<T>(store: (typeof STORES)[number], mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
@@ -233,19 +254,33 @@ export class WinkitPersistenceClient {
     }
   }
 
-  async createSession(input: { title?: string; workspaceId?: string; providerProfileId?: string | null } = {}): Promise<StoredSession> {
+  async createSession(
+    input: { title?: string; workspaceId?: string; providerProfileId?: string | null; parentSessionId?: string | null; forkedFromStep?: number | null } = {},
+  ): Promise<StoredSession> {
     if (this.mode !== "indexeddb") {
       const r = await this.api("/api/sessions", { method: "POST", body: JSON.stringify(input) });
       if (r && r.status === 201) {
         const s = r.body.session as StoredSession;
         // Mirror to IndexedDB so the fallback store is complete if the server goes away.
-        await this.local.putSession(s).catch((e) => { console.warn("[b3:body]", formatErrorForLog(e)); });
+        await this.local.putSession(s).catch(() => {});
         return s;
       }
     }
     const now = new Date().toISOString();
-    const s: StoredSession = { id: "sess_" + rid(), title: input.title || "New session", workspaceId: input.workspaceId || "default", claudeSessionId: null, providerProfileId: input.providerProfileId ?? null, createdAt: now, updatedAt: now, archivedAt: null, pinned: false };
-    await this.local.putSession(s).catch((e) => { console.warn("[b3:body]", formatErrorForLog(e)); });
+    const s: StoredSession = {
+      id: "sess_" + rid(),
+      title: input.title || "New session",
+      workspaceId: input.workspaceId || "default",
+      claudeSessionId: null,
+      providerProfileId: input.providerProfileId ?? null,
+      parentSessionId: input.parentSessionId ?? null,
+      forkedFromStep: typeof input.forkedFromStep === "number" ? input.forkedFromStep : null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+      pinned: false,
+    };
+    await this.local.putSession(s).catch(() => {});
     return s;
   }
 
@@ -274,7 +309,7 @@ export class WinkitPersistenceClient {
       if (r && r.status === 200) return r.body as unknown as SessionBundle;
       if (r && r.status === 404) return null;
     }
-    return this.local.bundle(id).catch((e) => { console.warn("[b3:site276]", formatErrorForLog(e)); return null; });
+    return this.local.bundle(id).catch(() => null);
   }
 
   async updateSession(
@@ -283,7 +318,7 @@ export class WinkitPersistenceClient {
   ) {
     if (this.mode !== "indexeddb") await this.api("/api/sessions/" + encodeURIComponent(id), { method: "PATCH", body: JSON.stringify(patch) });
     // Always mirror: the local store is the fallback when the server is unreachable.
-    const s = await this.local.getSession(id).catch((e) => { console.warn("[b3:site285]", formatErrorForLog(e)); return null; });
+    const s = await this.local.getSession(id).catch(() => null);
     if (s) {
       const next: StoredSession = {
         ...s,
@@ -294,7 +329,7 @@ export class WinkitPersistenceClient {
         archivedAt: patch.archived === undefined ? s.archivedAt : patch.archived ? new Date().toISOString() : null,
         updatedAt: new Date().toISOString(),
       };
-      await this.local.putSession(next).catch((e) => { console.warn("[b3:site296]", formatErrorForLog(e)); });
+      await this.local.putSession(next).catch(() => {});
     }
   }
 
@@ -304,20 +339,28 @@ export class WinkitPersistenceClient {
       const r = await this.api("/api/sessions/" + encodeURIComponent(id), { method: "DELETE" });
       ok = !!r && r.status === 200;
     }
-    await this.local.deleteSession(id).catch((e) => { console.warn("[b3:site306]", formatErrorForLog(e)); });
+    await this.local.deleteSession(id).catch(() => {});
     return ok;
   }
 
   /**
    * Forks a session from a checkpoint/turn: copies the visible history up to the
    * cut into a new session with a fresh Claude context. Works in Postgres and
-   * IndexedDB mode through the same primitives.
+   * IndexedDB mode through the same primitives. The child records its parent and
+   * the timeline step it forked from, so lineage badges render in both modes.
    */
   async branchSession(sourceId: string, opts: { fromRunId?: string | null; fromSeq?: number | null } = {}): Promise<StoredSession | null> {
     const bundle = await this.loadSession(sourceId);
     if (!bundle) return null;
     const plan = branchPlan(bundle, { ...opts, newRunId: "br_" + rid() });
-    const s = await this.createSession({ title: plan.title, workspaceId: plan.workspaceId, providerProfileId: plan.providerProfileId });
+    const forkedFromStep = forkStepForRun(bundle.runs, bundle.events, opts.fromRunId ?? null, opts.fromSeq ?? null);
+    const s = await this.createSession({
+      title: plan.title,
+      workspaceId: plan.workspaceId,
+      providerProfileId: plan.providerProfileId,
+      parentSessionId: bundle.session.id,
+      forkedFromStep,
+    });
     await this.startRun(s.id, { id: plan.run.id, prompt: plan.run.prompt });
     if (plan.events.length || plan.contexts.length || plan.checkpoints.length) {
       await this.appendEvents(s.id, plan.run.id, plan.events, { contexts: plan.contexts, checkpoints: plan.checkpoints });
@@ -326,33 +369,173 @@ export class WinkitPersistenceClient {
     return s;
   }
 
+  /* ── CHRONOS: local-mode time travel ── */
+
+  /** Fork records known locally: lineage columns, plus legacy marker events in the bundle. */
+  private async localForkRecords(bundle: SessionBundle): Promise<ForkRecord[]> {
+    const sessions = await this.local.listSessions({ includeArchived: true }).catch(() => [] as StoredSession[]);
+    const records: ForkRecord[] = [];
+    for (const s of sessions) {
+      if (s.parentSessionId) {
+        records.push({
+          sessionId: s.id,
+          parentSessionId: s.parentSessionId,
+          forkedFromStep: typeof s.forkedFromStep === "number" ? s.forkedFromStep : null,
+          targetSha: null,
+          createdAt: s.createdAt ?? null,
+        });
+      }
+    }
+    // Forks persisted before the columns existed carry only the winkit marker
+    // event inside the child session's own history. Scan every local session
+    // without columns (reads are IndexedDB-only, never extra API traffic) so a
+    // parent's tree still lists its legacy forks as children.
+    for (const s of sessions) {
+      if (s.parentSessionId) continue; // already recorded from the columns
+      const sb = s.id === bundle.session.id ? bundle : await this.local.bundle(s.id).catch(() => null);
+      if (!sb) continue;
+      for (const e of sb.events) {
+        const p = (e.payload ?? {}) as Record<string, unknown>;
+        if (p.event !== "fork" || typeof p.parentSessionId !== "string") continue;
+        records.push({
+          sessionId: s.id,
+          parentSessionId: p.parentSessionId,
+          forkedFromStep: typeof p.forkedFromStep === "number" ? p.forkedFromStep : null,
+          targetSha: typeof p.targetSha === "string" ? p.targetSha : null,
+          createdAt: null,
+        });
+        break; // one lineage record per session
+      }
+    }
+    return records;
+  }
+
+  /** Timeline source over the persistence client: server bundle or the IndexedDB mirror. */
+  private timelineSource(): TimelineSource {
+    return {
+      load: async (sessionId) => {
+        const bundle = await this.loadSession(sessionId);
+        if (!bundle) return null;
+        return {
+          session: {
+            id: bundle.session.id,
+            title: bundle.session.title,
+            workspaceId: bundle.session.workspaceId,
+            providerProfileId: bundle.session.providerProfileId,
+          },
+          runs: bundle.runs,
+          events: bundle.events,
+          forks: await this.localForkRecords(bundle),
+        };
+      },
+    };
+  }
+
+  /**
+   * Builds the session timeline (frames, stats, lineage tree with children) from
+   * the store that actually holds the session — Postgres when reachable, the
+   * IndexedDB mirror otherwise. Never fabricates frames: fields the local store
+   * does not record (event timestamps, latency, token usage) stay null.
+   */
+  async getTimeline(sessionId: string) {
+    return getSessionTimeline(sessionId, this.timelineSource());
+  }
+
+  /**
+   * Step diff from locally stored data. Without a shadow repo in the browser this
+   * carries only what was recorded (checkpoint refs + recorded turn summary);
+   * file bodies are never invented.
+   */
+  async getStepDiff(sessionId: string, fromStep: number, toStep: number): Promise<TimelineStepDiff | null> {
+    return computeStepDiff(sessionId, fromStep, toStep, this.timelineSource());
+  }
+
+  /**
+   * Forks the session at a timeline step through the persistence primitives, so
+   * it works offline: copied history up to the step (renumbered after the seq-0
+   * fork marker), lineage columns on the child, its own workspace id. Parent
+   * rows are never modified.
+   */
+  async forkFromStep(sessionId: string, stepIndex: number, opts: ForkOptions = {}): Promise<StoredSession | null> {
+    const bundle = await this.loadSession(sessionId);
+    if (!bundle) return null;
+    const plan: ForkPlan | null = planFork(bundle, stepIndex, { ...opts, newRunId: "fork_" + rid(), workspaceNonce: rid() });
+    if (!plan) return null;
+    const child = await this.createSession({
+      title: plan.title,
+      workspaceId: plan.workspaceId,
+      providerProfileId: plan.providerProfileId,
+      parentSessionId: plan.parentSessionId,
+      forkedFromStep: plan.forkedFromStep,
+    });
+    await this.startRun(child.id, {
+      id: plan.runId,
+      prompt: plan.prompt,
+      configSnapshot: {
+        fork: {
+          parentSessionId: plan.parentSessionId,
+          forkedFromStep: plan.forkedFromStep,
+          targetSha: plan.targetSha,
+          providerOverride: plan.providerOverride,
+          modelOverride: plan.modelOverride,
+        },
+      },
+    });
+    const marker: StoredEvent = { runId: plan.runId, seq: 0, kind: "winkit", payload: forkEventPayload(plan) };
+    const copied: StoredEvent[] = plan.events.map((e, i) => ({ runId: plan.runId, seq: i + 1, kind: e.kind || "event", payload: e.payload ?? null, ...(e.origin ? { origin: e.origin } : {}) }));
+    await this.appendEvents(child.id, plan.runId, [marker, ...copied], { contexts: plan.contexts, checkpoints: plan.checkpoints });
+    await this.setRunStatus(child.id, plan.runId, "completed");
+    return child;
+  }
+
   async startRun(sessionId: string, run: { id: string; prompt: string; configSnapshot?: unknown }) {
     const row: StoredRun = { id: run.id, sessionId, status: "running", prompt: run.prompt, configSnapshot: run.configSnapshot ?? null, stats: null, lastSeq: 0, startedAt: new Date().toISOString(), endedAt: null };
-    await this.local.putRun(row).catch((e) => { console.warn("[b3:startRun]", formatErrorForLog(e)); });
+    await this.local.putRun(row).catch(() => {});
     if (this.mode !== "indexeddb") await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", { method: "POST", body: JSON.stringify({ runId: run.id, events: [], run: { status: "running", prompt: run.prompt, configSnapshot: run.configSnapshot } }) });
   }
 
-  async appendEvents(sessionId: string, runId: string, events: StoredEvent[], extra: { run?: Partial<StoredRun>; contexts?: Omit<StoredContext, "id" | "sessionId">[]; checkpoints?: { label?: string; gitRef?: string | null; seq?: number | null }[]; claudeSessionId?: string | null } = {}) {
-    await this.local.putEvents(events).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
-    const local = await this.local.getRun(runId).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); return null; });
+  /**
+   * Appends events; resolves { ok, ackedSeqs } — ok only when a durable store
+   * positively acknowledged (server 200, or IndexedDB write in local mode).
+   * Callers with an outbox retain the batch when ok is false.
+   */
+  async appendEvents(sessionId: string, runId: string, events: StoredEvent[], extra: { run?: Partial<StoredRun>; contexts?: Omit<StoredContext, "id" | "sessionId">[]; checkpoints?: { label?: string; gitRef?: string | null; seq?: number | null }[]; claudeSessionId?: string | null } = {}): Promise<{ ok: boolean; ackedSeqs: number[] }> {
+    let localOk = false;
+    try {
+      await this.local.putEvents(events);
+      localOk = true;
+    } catch {}
+    const local = await this.local.getRun(runId).catch(() => null);
     if (local) {
       const maxSeq = events.reduce((m, e) => Math.max(m, e.seq), local.lastSeq);
-      await localStore
+      await this.local
         .putRun({ ...local, ...extra.run, lastSeq: maxSeq, endedAt: extra.run?.status && extra.run.status !== "running" ? new Date().toISOString() : local.endedAt } as StoredRun)
-        .catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
+        .catch(() => {});
     }
-    if (extra.contexts?.length) await this.local.putContexts(sessionId, extra.contexts.map((c) => ({ ...c, id: "", sessionId }))).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
-    for (const cp of extra.checkpoints ?? []) await this.local.putCheckpoint({ id: "cp_" + rid(), sessionId, runId, label: cp.label ?? "", gitRef: cp.gitRef ?? null, createdAt: new Date().toISOString() }).catch((e) => { console.warn("[b3:appendEvents]", formatErrorForLog(e)); });
-    if (this.mode === "indexeddb") return;
-    await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", {
+    if (extra.contexts?.length) await this.local.putContexts(sessionId, extra.contexts.map((c) => ({ ...c, id: "", sessionId }))).catch(() => {});
+    for (const cp of extra.checkpoints ?? []) await this.local.putCheckpoint({ id: "cp_" + rid(), sessionId, runId, label: cp.label ?? "", gitRef: cp.gitRef ?? null, createdAt: new Date().toISOString() }).catch(() => {});
+    const ackedSeqs = events.map((e) => e.seq);
+    if (this.mode === "indexeddb") return { ok: localOk, ackedSeqs: localOk ? ackedSeqs : [] };
+    const r = await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", {
       method: "POST",
-      body: JSON.stringify({ runId, events: events.map((e) => ({ seq: e.seq, kind: e.kind, payload: e.payload })), ...extra }),
+      body: JSON.stringify({
+        runId,
+        events: events.map((e) => ({
+          seq: e.seq,
+          kind: e.kind,
+          // Provenance rides inside the payload so Postgres and IndexedDB agree.
+          payload: e.origin && e.payload && typeof e.payload === "object" ? { ...(e.payload as Record<string, unknown>), _origin: e.origin } : e.payload,
+        })),
+        ...extra,
+      }),
     });
+    const serverOk = !!r && r.status >= 200 && r.status < 300;
+    return { ok: serverOk || localOk, ackedSeqs: serverOk || localOk ? ackedSeqs : [] };
   }
 
   async setRunStatus(sessionId: string, runId: string, status: StoredRun["status"]) {
-    const local = await this.local.getRun(runId).catch((e) => { console.warn("[b3:setRunStatus]", formatErrorForLog(e)); return null; });
-    if (local) await this.local.putRun({ ...local, status, endedAt: status === "running" ? null : new Date().toISOString() }).catch((e) => { console.warn("[b3:setRunStatus]", formatErrorForLog(e)); });
+    const local = await this.local.getRun(runId).catch(() => null);
+    if (local) await this.local.putRun({ ...local, status, endedAt: status === "running" ? null : new Date().toISOString() }).catch(() => {});
     if (this.mode !== "indexeddb") await this.api("/api/sessions/" + encodeURIComponent(sessionId) + "/events", { method: "PATCH", body: JSON.stringify({ runId, status }) });
   }
 
@@ -361,6 +544,81 @@ export class WinkitPersistenceClient {
     if (this.mode === "indexeddb" || typeof navigator === "undefined" || !navigator.sendBeacon) return;
     try {
       navigator.sendBeacon("/api/sessions/" + encodeURIComponent(sessionId) + "/events", new Blob([JSON.stringify(body)], { type: "application/json" }));
-    } catch (e) { console.warn("[b3:beacon]", formatErrorForLog(e)); }
+    } catch {}
+  }
+}
+
+/**
+ * Bounded, serialized persistence outbox (Worker 06).
+ * - Batches are keyed by (sessionId, runId): a previous run's events can never
+ *   flush into a newly selected session.
+ * - Events are deduped by (runId, seq) while pending and retained until the
+ *   sender positively acknowledges them; a failed append stays recoverable
+ *   and is retried on the next flush.
+ * - Flushes serialize on one chain; pending size is bounded (oldest batches
+ *   are kept, new events beyond the cap are reported, never silently dropped).
+ */
+export type OutboxSend = (sessionId: string, runId: string, events: StoredEvent[]) => Promise<{ ok: boolean; ackedSeqs: number[] }>;
+
+export class EventOutbox {
+  private queues = new Map<string, Map<number, StoredEvent>>();
+  private chain: Promise<void> = Promise.resolve();
+  private maxPending: number;
+  private maxBatch: number;
+  private send: OutboxSend;
+  constructor(send: OutboxSend, opts: { maxPending?: number; maxBatch?: number } = {}) {
+    this.send = send;
+    this.maxPending = opts.maxPending ?? 5000;
+    this.maxBatch = opts.maxBatch ?? 200;
+  }
+  get pendingCount(): number {
+    let n = 0;
+    for (const q of this.queues.values()) n += q.size;
+    return n;
+  }
+  /** Returns events rejected by the bound (caller decides; nothing vanishes silently). */
+  enqueue(sessionId: string, runId: string, events: StoredEvent[]): StoredEvent[] {
+    const key = sessionId + "\u0000" + runId;
+    let q = this.queues.get(key);
+    if (!q) { q = new Map(); this.queues.set(key, q); }
+    const rejected: StoredEvent[] = [];
+    for (const e of events) {
+      if (q.has(e.seq)) continue; // duplicate identity already pending
+      if (this.pendingCount >= this.maxPending) { rejected.push(e); continue; }
+      q.set(e.seq, e);
+    }
+    return rejected;
+  }
+  /** Serialized flush; resolves acked seqs per run. Failures retain their batch. */
+  flush(): Promise<Map<string, number[]>> {
+    const run = async (): Promise<Map<string, number[]>> => {
+      const acked = new Map<string, number[]>();
+      for (const [key, q] of [...this.queues.entries()]) {
+        const [sessionId, runId] = key.split("\u0000");
+        while (q.size) {
+          const batch = [...q.values()].sort((a, b) => a.seq - b.seq).slice(0, this.maxBatch);
+          let result: { ok: boolean; ackedSeqs: number[] };
+          try {
+            result = await this.send(sessionId, runId, batch);
+          } catch {
+            result = { ok: false, ackedSeqs: [] };
+          }
+          if (!result.ok || !result.ackedSeqs.length) break; // retain, retry next flush
+          for (const seq of result.ackedSeqs) q.delete(seq);
+          acked.set(runId, [...(acked.get(runId) ?? []), ...result.ackedSeqs]);
+          if (result.ackedSeqs.length < batch.length) break; // partial ack: keep the rest
+        }
+        if (!q.size) this.queues.delete(key);
+      }
+      return acked;
+    };
+    const result = this.chain.then(run, run);
+    this.chain = result.then(() => {}, () => {});
+    return result;
+  }
+  /** Pending events for one run (page-hide beacon / inspection). */
+  pendingFor(sessionId: string, runId: string): StoredEvent[] {
+    const q = this.queues.get(sessionId + "\u0000" + runId);
+    return q ? [...q.values()].sort((a, b) => a.seq - b.seq) : [];
   }
 }

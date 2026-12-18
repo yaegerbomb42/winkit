@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Pixel Forge — Pixel Art &amp; Sprite Studio</title>
+<meta name="description" content="Pixel Forge is a zero-dependency pixel art and sprite animation studio: draw, animate, export spritesheets, share by link.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%2311121c'/%3E%3Crect x='2' y='2' width='5' height='5' fill='%23ffcd75'/%3E%3Crect x='9' y='9' width='5' height='5' fill='%23ef7d57'/%3E%3Crect x='9' y='2' width='5' height='5' fill='%2338b764'/%3E%3Crect x='2' y='9' width='5' height='5' fill='%2341a6f6'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0d0f16; --panel:#151824; --panel2:#1b1f30; --line:#2a2f45; --ink:#e8eaf2;
+  --muted:#9aa3bd; --accent:#ffcd75; --accent2:#ef7d57; --good:#38b764; --radius:14px;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+button{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:7px 11px;cursor:pointer}
+button:hover{border-color:#454c6e;background:#222740}
+button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button[aria-pressed="true"]{background:var(--accent);color:#1a1c2c;border-color:var(--accent);font-weight:700}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select{background:#0d1020;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 9px;font:inherit}
+input[type="color"]{padding:2px;height:38px;width:52px;cursor:pointer}
+input[type="range"]{accent-color:var(--accent);padding:0}
+label{font-size:.85rem;color:var(--muted)}
+kbd{background:#0d1020;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 5px;font-size:.72rem;font-family:inherit}
+header.top{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px 16px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+header.top h1{font-size:1.25rem;margin:0;letter-spacing:.02em}
+header.top h1 .logo{display:inline-block;width:18px;height:18px;border-radius:4px;margin-right:8px;vertical-align:-3px;background:conic-gradient(#ffcd75 25%,#ef7d57 0 50%,#38b764 0 75%,#41a6f6 0)}
+header.top .sub{color:var(--muted);font-size:.85rem;margin:0}
+header.top .spacer{flex:1}
+.layout{display:grid;grid-template-columns:84px minmax(0,1fr) 308px;gap:12px;padding:12px;max-width:1440px;margin:0 auto;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px}
+.panel h2{font-size:.9rem;margin:0 0 10px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.panel h2:not(:first-child){margin-top:16px}
+.rail{display:flex;flex-direction:column;gap:8px;position:sticky;top:76px}
+.rail button{display:flex;flex-direction:column;align-items:center;gap:2px;padding:9px 4px;font-size:.78rem}
+.rail button .ico{font-size:1.05rem;line-height:1}
+.rail .sep{height:1px;background:var(--line);margin:4px 0}
+.stage-panel{display:flex;flex-direction:column;gap:10px;align-items:center}
+.stage-toolbar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:center;width:100%}
+.stage-toolbar .grp{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.canvas-wrap{background:#07080f;border:1px solid var(--line);border-radius:var(--radius);padding:18px;display:flex;align-items:center;justify-content:center;min-height:300px;width:100%;overflow:auto}
+#stage{image-rendering:pixelated;image-rendering:crisp-edges;touch-action:none;cursor:crosshair;border-radius:4px;box-shadow:0 10px 40px rgba(0,0,0,.55);max-width:100%;height:auto}
+.status-line{color:var(--muted);font-size:.85rem;min-height:1.2em;text-align:center}
+.side{display:flex;flex-direction:column;gap:12px}
+.current-color{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+#currentSwatch{width:44px;height:44px;border-radius:10px;border:1px solid var(--line);flex:none}
+#currentSwatch.transparent{background:repeating-conic-gradient(#3a3f57 0 25%,#23263a 0 50%) 0 0/14px 14px}
+.current-color .hex{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9rem}
+.swatches{display:grid;grid-template-columns:repeat(8,1fr);gap:6px;margin:8px 0}
+.swatch{aspect-ratio:1;border-radius:7px;border:1px solid rgba(255,255,255,.18);padding:0;cursor:pointer}
+.swatch[aria-pressed="true"]{outline:3px solid var(--ink);outline-offset:1px}
+.swatch.transparent{background:repeating-conic-gradient(#3a3f57 0 25%,#23263a 0 50%) 0 0/12px 12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row>*{flex:0 0 auto}
+.stackbtns{display:flex;flex-direction:column;gap:8px}
+.stackbtns button{text-align:left}
+.timeline{margin:0 12px 12px;max-width:1416px;margin-left:auto;margin-right:auto;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px}
+.timeline-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px}
+.timeline-head h2{font-size:.9rem;margin:0;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.frames{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
+.frame-thumb{flex:none;display:flex;flex-direction:column;align-items:center;gap:4px;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:6px;cursor:pointer}
+.frame-thumb[aria-current="true"]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent) inset}
+.frame-thumb canvas{image-rendering:pixelated;border-radius:4px;background:#07080f}
+.frame-thumb .n{font-size:.72rem;color:var(--muted)}
+.preview-row{display:flex;gap:10px;align-items:center}
+#preview{image-rendering:pixelated;border:1px solid var(--line);border-radius:8px;background:#07080f}
+.help{max-width:1440px;margin:0 auto;padding:0 12px 20px;color:var(--muted);font-size:.88rem}
+.help summary{cursor:pointer;color:var(--ink);font-weight:600}
+.help ul{columns:2;column-gap:28px}
+.help li{break-inside:avoid;margin-bottom:4px}
+#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#232740;color:var(--ink);border:1px solid var(--line);border-radius:999px;padding:9px 16px;font-size:.88rem;z-index:9999;opacity:0;pointer-events:none;transition:opacity .25s;max-width:92vw;text-align:center}
+#toast.show{opacity:1}
+.file-btn{display:inline-block}
+.file-btn input{position:absolute;width:1px;height:1px;opacity:0}
+@media (max-width:980px){
+  .layout{grid-template-columns:84px minmax(0,1fr)}
+  .side{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+}
+@media (max-width:620px){
+  .layout{grid-template-columns:1fr;padding:8px}
+  .rail{flex-direction:row;flex-wrap:wrap;position:static;order:-1}
+  .rail button{flex:1 0 56px}
+  .rail .sep{display:none}
+  .canvas-wrap{padding:10px;min-height:220px}
+  .help ul{columns:1}
+  header.top{padding-right:120px}
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1><span class="logo" aria-hidden="true"></span>Pixel Forge</h1>
+    <p class="sub">Pixel art &amp; sprite animation studio</p>
+  </div>
+  <div class="spacer"></div>
+  <button type="button" id="undoBtn" title="Undo (Ctrl+Z)">↶ Undo</button>
+  <button type="button" id="redoBtn" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>
+  <button type="button" id="newBtn" title="Start a blank document">New</button>
+  <button type="button" id="collabBtn" title="Open a collaborative room">👥 Collab room</button>
+  <button type="button" id="shareBtnTop" title="Copy a shareable link to this sprite">🔗 Share link</button>
+</header>
+
+<main class="layout">
+  <!-- Tool rail -->
+  <nav class="panel rail" aria-label="Drawing tools">
+    <button type="button" data-tool="pencil" aria-pressed="true"><span class="ico" aria-hidden="true">✏️</span>Pencil <kbd>B</kbd></button>
+    <button type="button" data-tool="eraser" aria-pressed="false"><span class="ico" aria-hidden="true">🧽</span>Eraser <kbd>E</kbd></button>
+    <button type="button" data-tool="fill" aria-pressed="false"><span class="ico" aria-hidden="true">🪣</span>Fill <kbd>G</kbd></button>
+    <button type="button" data-tool="line" aria-pressed="false"><span class="ico" aria-hidden="true">╱</span>Line <kbd>L</kbd></button>
+    <button type="button" data-tool="eyedropper" aria-pressed="false"><span class="ico" aria-hidden="true">💧</span>Pick <kbd>I</kbd></button>
+    <div class="sep" aria-hidden="true"></div>
+    <button type="button" id="mirrorBtn" aria-pressed="false" title="Cycle mirror mode (M)"><span class="ico" aria-hidden="true">◐</span><span id="mirrorLabel">Mirror: off</span></button>
+    <button type="button" id="gridBtn" aria-pressed="true" title="Toggle grid (H)"><span class="ico" aria-hidden="true">#</span>Grid</button>
+    <button type="button" id="onionBtn" aria-pressed="false" title="Onion skin the previous frame (O)">🧅 Onion</button>
+  </nav>
+
+  <!-- Stage -->
+  <section class="panel stage-panel" aria-label="Canvas">
+    <div class="stage-toolbar">
+      <span class="grp">
+        <label for="sizeSelect">Canvas</label>
+        <select id="sizeSelect" aria-label="Canvas size">
+          <option value="8">8 × 8</option>
+          <option value="16" selected>16 × 16</option>
+          <option value="32">32 × 32</option>
+        </select>
+      </span>
+      <span class="grp">
+        <label for="zoomRange">Zoom</label>
+        <input type="range" id="zoomRange" min="6" max="44" step="2" value="24" aria-label="Zoom, pixels per cell">
+        <span id="zoomVal" aria-live="polite">24px</span>
+        <button type="button" id="fitBtn">Fit</button>
+      </span>
+      <span class="grp">
+        <label><input type="checkbox" id="gridToggle" checked> Grid</label>
+        <label><input type="checkbox" id="onionToggle"> Onion skin</label>
+      </span>
+      <span class="grp">
+        <button type="button" id="clearBtn">Clear frame</button>
+      </span>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="stage" width="384" height="384" tabindex="0" role="application"
+        aria-label="Pixel canvas. Draw with mouse, touch or pen. Keyboard: B pencil, E eraser, G fill, I eyedropper, M mirror, L line."></canvas>
+    </div>
+    <p class="status-line" id="statusLine" role="status">Ready — pick a color and draw.</p>
+  </section>
+
+  <!-- Side panels -->
+  <div class="side">
+    <section class="panel" aria-labelledby="colorH">
+      <h2 id="colorH">Color</h2>
+      <div class="current-color">
+        <div id="currentSwatch" aria-hidden="true"></div>
+        <div>
+          <div class="hex" id="currentHex">#ff004d</div>
+          <div class="row" style="margin-top:4px">
+            <label for="customColor">Custom</label>
+            <input type="color" id="customColor" value="#ff004d" aria-label="Custom color picker">
+            <button type="button" id="transparentBtn" aria-pressed="false" title="Transparent (erase)">Transparent</button>
+          </div>
+        </div>
+      </div>
+      <label for="paletteSelect">Palette</label>
+      <select id="paletteSelect" style="width:100%;margin:4px 0 2px" aria-label="Color palette"></select>
+      <div class="swatches" id="swatches" role="group" aria-label="Palette colors"></div>
+      <h2>Recent</h2>
+      <div class="swatches" id="recentSwatches" role="group" aria-label="Recent colors"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="animH">
+      <h2 id="animH">Animation</h2>
+      <div class="row">
+        <label for="fpsRange">FPS</label>
+        <input type="range" id="fpsRange" min="1" max="24" step="1" value="8" aria-label="Frames per second">
+        <span id="fpsVal">8</span>
+      </div>
+      <div class="preview-row" style="margin-top:10px">
+        <canvas id="preview" width="96" height="96" aria-label="Animation preview"></canvas>
+        <div class="stackbtns">
+          <button type="button" id="playBtn" aria-pressed="false">▶ Play preview</button>
+          <span class="status-line" id="previewInfo" style="text-align:left">Frame 1 of 1</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="exportH">
+      <h2 id="exportH">Export &amp; share</h2>
+      <div class="stackbtns">
+        <div class="row">
+          <label for="scaleSelect">PNG scale</label>
+          <select id="scaleSelect" aria-label="PNG export scale">
+            <option value="1">1×</option>
+            <option value="4" selected>4×</option>
+            <option value="8">8×</option>
+            <option value="16">16×</option>
+          </select>
+        </div>
+        <button type="button" id="exportPngBtn">⬇ PNG — current frame</button>
+        <button type="button" id="exportSheetBtn">⬇ PNG — spritesheet (all frames)</button>
+        <button type="button" id="exportJsonBtn">⬇ JSON — document</button>
+        <label class="file-btn"><button type="button" id="importJsonBtn">⬆ Import JSON…</button><input type="file" id="importFile" accept=".json,application/json" aria-label="Import JSON document file"></label>
+        <button type="button" id="shareBtn">🔗 Copy share link</button>
+        <span class="status-line" id="shareInfo" style="text-align:left">Share links encode the whole sprite in the URL hash.</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="collabH">
+      <h2 id="collabH">Collaborate</h2>
+      <div class="stackbtns">
+        <label for="collabName">Your name</label>
+        <input type="text" id="collabName" maxlength="20" placeholder="Artist" autocomplete="name">
+        <button type="button" id="collabBtn2">👥 Start collab room</button>
+        <button type="button" id="leaveCollabBtn" hidden>Leave room</button>
+        <span class="status-line" id="collabInfo" style="text-align:left">Solo mode. Start a room to draw together live.</span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<section class="timeline" aria-labelledby="timelineH">
+  <div class="timeline-head">
+    <h2 id="timelineH">Frames</h2>
+    <span class="spacer" style="flex:1"></span>
+    <button type="button" id="addFrameBtn">＋ Add frame</button>
+    <button type="button" id="dupFrameBtn">⧉ Duplicate</button>
+    <button type="button" id="delFrameBtn">🗑 Delete</button>
+    <button type="button" id="moveLeftBtn" aria-label="Move frame earlier">◀ Earlier</button>
+    <button type="button" id="moveRightBtn" aria-label="Move frame later">Later ▶</button>
+  </div>
+  <div class="frames" id="framesRow" role="listbox" aria-label="Animation frames"></div>
+</section>
+
+<details class="help">
+  <summary>Shortcuts &amp; help</summary>
+  <ul>
+    <li><kbd>B</kbd> pencil · <kbd>E</kbd> eraser · <kbd>G</kbd> fill bucket · <kbd>L</kbd> line · <kbd>I</kbd> eyedropper</li>
+    <li><kbd>M</kbd> cycle mirror (off → horizontal → vertical → both)</li>
+    <li><kbd>H</kbd> grid · <kbd>O</kbd> onion skin</li>
+    <li><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> undo · <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> or <kbd>Ctrl</kbd>+<kbd>Y</kbd> redo</li>
+    <li><kbd>[</kbd> / <kbd>]</kbd> previous / next frame · <kbd>Space</kbd> play-pause preview (when canvas focused)</li>
+    <li>Alt+click picks a color with any tool. Drawing supports mouse, touch and pen; fast strokes are interpolated.</li>
+    <li>Exports: PNG frame &amp; horizontal spritesheet at 1×/4×/8×/16×, and JSON (size, fps, palette, RLE frames) that can be re-imported.</li>
+    <li>Share links put the whole sprite (palette + RLE frames, base64url) in the URL hash — no upload needed.</li>
+    <li>Collab rooms sync individual pixel edits live; the host shares the full document to newcomers. Offline just stays solo.</li>
+  </ul>
+</details>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="../../assets/wonder-mp.js"></script>
+<script src="../../assets/wonder-id.js"></script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

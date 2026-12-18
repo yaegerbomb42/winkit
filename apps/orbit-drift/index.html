@@ -1,0 +1,640 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Orbit Drift — Gravity Slingshot Racing</title>
+<meta name="description" content="Slingshot around planets, thread checkpoint gates, race friends online or chase your own ghost in Orbit Drift.">
+<link rel="icon" href="data:,">
+<script src="../../assets/wonder-mp.js"></script>
+<script src="../../assets/wonder-id.js"></script>
+<style>
+  :root{
+    --bg:#050914; --panel:rgba(10,16,32,.88); --panel2:rgba(13,22,44,.92);
+    --line:rgba(148,197,255,.22); --text:#e8eefc; --muted:#9fb2d8;
+    --accent:#7dd3fc; --accent2:#34d399; --gold:#fbbf24; --danger:#f87171;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    overflow:hidden; -webkit-user-select:none; user-select:none;
+    -webkit-tap-highlight-color:transparent;
+  }
+  input,textarea{user-select:text; -webkit-user-select:text}
+  [hidden]{display:none !important}
+  button{font:inherit; cursor:pointer}
+  button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible{
+    outline:2px solid var(--accent); outline-offset:2px;
+  }
+  #game{position:fixed; inset:0; display:block; touch-action:none}
+
+  /* ---------- top HUD bar ---------- */
+  #hud{
+    position:fixed; top:0; left:0; right:0; z-index:40;
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;
+    background:linear-gradient(180deg, rgba(3,7,18,.88), rgba(3,7,18,.55) 70%, transparent);
+    pointer-events:none;
+  }
+  #hud > *{pointer-events:auto}
+  .brand{
+    font-weight:800; letter-spacing:.04em; font-size:17px; white-space:nowrap;
+    background:linear-gradient(90deg,#7dd3fc,#a5b4fc,#f9a8d4);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .brand .sub{display:block; font-size:9px; letter-spacing:.28em; color:var(--muted); -webkit-text-fill-color:var(--muted)}
+  #hudStats{
+    display:flex; align-items:center; gap:12px; flex-wrap:wrap;
+    background:rgba(8,13,28,.72); border:1px solid var(--line); border-radius:999px;
+    padding:5px 14px; font-variant-numeric:tabular-nums; font-size:13px;
+  }
+  #hudStats .lab{color:var(--muted); font-size:10px; text-transform:uppercase; letter-spacing:.12em; margin-right:3px}
+  #modeBadge{
+    color:#0b1226; background:linear-gradient(90deg,var(--accent),var(--accent2));
+    font-weight:700; border-radius:999px; padding:2px 10px; font-size:12px; white-space:nowrap;
+  }
+  .fuelwrap{display:flex; align-items:center; gap:6px}
+  .fuelbar{width:110px; height:10px; border-radius:999px; background:rgba(255,255,255,.12); border:1px solid var(--line); overflow:hidden}
+  #fuelFill{height:100%; width:100%; background:linear-gradient(90deg,#f59e0b,#facc15); transition:width .12s linear}
+  #fuelFill.low{background:linear-gradient(90deg,#dc2626,#f87171)}
+  .hudbtns{margin-left:auto; display:flex; gap:6px}
+  .iconbtn{
+    width:38px; height:38px; border-radius:50%; border:1px solid var(--line);
+    background:rgba(10,16,32,.85); color:var(--text); font-size:17px; line-height:1;
+    display:inline-flex; align-items:center; justify-content:center;
+  }
+  .iconbtn:hover{border-color:var(--accent)}
+  .iconbtn:active{transform:scale(.94)}
+
+  /* ---------- countdown / toast ---------- */
+  #countdownText{
+    position:fixed; inset:0; z-index:35; display:flex; align-items:center; justify-content:center;
+    font-size:clamp(64px,18vw,150px); font-weight:900; color:#fff;
+    text-shadow:0 0 34px rgba(125,211,252,.8), 0 4px 0 rgba(0,0,0,.35);
+    pointer-events:none;
+  }
+  #toast{
+    position:fixed; left:50%; bottom:92px; transform:translate(-50%,16px); z-index:90;
+    background:rgba(8,13,28,.94); border:1px solid var(--line); color:var(--text);
+    border-radius:999px; padding:9px 18px; font-size:13px; max-width:92vw; text-align:center;
+    opacity:0; pointer-events:none; transition:opacity .25s, transform .25s;
+  }
+  #toast.show{opacity:1; transform:translate(-50%,0)}
+
+  /* ---------- standings ---------- */
+  #standingsPanel{
+    position:fixed; top:74px; right:12px; z-index:30; width:212px; max-width:46vw;
+    background:var(--panel); border:1px solid var(--line); border-radius:var(--radius);
+    padding:10px 12px; backdrop-filter:blur(8px);
+  }
+  #standingsPanel h3{margin:0 0 6px; font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:var(--accent)}
+  #standingsPanel ol, #resultStandings, #boardList{list-style:none; margin:0; padding:0}
+  #standingsPanel li, #resultStandings li, #boardList li{
+    display:flex; justify-content:space-between; gap:8px; padding:4px 2px;
+    font-size:13px; border-bottom:1px solid rgba(255,255,255,.06); font-variant-numeric:tabular-nums;
+  }
+  #standingsPanel li.me, #resultStandings li.me{color:var(--gold); font-weight:700}
+
+  /* WonderMP pill: move below our HUD so it never covers touch controls */
+  #wondermp-pill{top:118px !important; bottom:auto !important; right:12px !important}
+
+  /* ---------- overlays / panels ---------- */
+  .overlay{
+    position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center;
+    padding:16px; background:radial-gradient(ellipse at center, rgba(3,7,18,.35), rgba(3,7,18,.72));
+    overflow-y:auto;
+  }
+  .panel{
+    background:var(--panel); border:1px solid var(--line); border-radius:20px;
+    padding:22px 22px 18px; width:min(94vw,560px); max-height:94vh; overflow-y:auto;
+    box-shadow:0 24px 70px rgba(0,0,0,.55); backdrop-filter:blur(10px);
+  }
+  .panel h1{
+    margin:0; font-size:clamp(30px,7vw,42px); font-weight:900; letter-spacing:.01em; text-align:center;
+    background:linear-gradient(90deg,#7dd3fc,#a5b4fc 55%,#f9a8d4);
+    -webkit-background-clip:text; background-clip:text; color:transparent;
+  }
+  .panel h2{margin:0 0 10px; font-size:22px; text-align:center}
+  .tagline{text-align:center; color:var(--muted); margin:2px 0 14px; font-size:13.5px}
+  .panel label{display:block; font-size:12px; letter-spacing:.1em; text-transform:uppercase; color:var(--muted); margin:12px 0 5px}
+  .panel input[type="text"], .panel textarea{
+    width:100%; background:rgba(255,255,255,.06); border:1px solid var(--line); border-radius:10px;
+    color:var(--text); padding:10px 12px; font:inherit; font-size:15px;
+  }
+  .panel textarea{min-height:58px; resize:vertical; font-size:12px; word-break:break-all}
+  fieldset{border:1px solid var(--line); border-radius:12px; margin:12px 0 0; padding:10px 12px 12px}
+  legend{font-size:11px; letter-spacing:.12em; text-transform:uppercase; color:var(--muted); padding:0 6px}
+  .segrow{display:flex; gap:8px; flex-wrap:wrap}
+  .segbtn{
+    flex:1 1 auto; padding:9px 12px; border-radius:10px; border:1px solid var(--line);
+    background:rgba(255,255,255,.05); color:var(--text); font-weight:600; font-size:14px;
+  }
+  .segbtn[aria-pressed="true"]{background:linear-gradient(90deg,rgba(125,211,252,.25),rgba(52,211,153,.25)); border-color:var(--accent); color:#fff}
+  .segbtn:hover{border-color:var(--accent)}
+  .info{color:var(--muted); font-size:13px; margin:8px 0 0}
+  .info b{color:var(--accent)}
+  .btnrow{display:flex; gap:8px; flex-wrap:wrap; margin-top:14px}
+  .btn{
+    flex:1 1 140px; padding:12px 16px; border-radius:12px; border:1px solid var(--line);
+    background:rgba(255,255,255,.06); color:var(--text); font-weight:700; font-size:15px;
+  }
+  .btn:hover{border-color:var(--accent)}
+  .btn:active{transform:scale(.98)}
+  .btn.primary{
+    background:linear-gradient(90deg,#0284c7,#059669); border-color:transparent; color:#fff;
+    box-shadow:0 6px 22px rgba(2,132,199,.35);
+  }
+  .btn.primary:hover{filter:brightness(1.15)}
+  .btn.gold{background:linear-gradient(90deg,#d97706,#b45309); border-color:transparent; color:#fff}
+  .btn:disabled{opacity:.55; cursor:wait}
+  .btn.small{flex:0 1 auto; padding:8px 13px; font-size:13px}
+  .hint{font-size:12px; color:var(--muted); margin-top:12px; text-align:center}
+  .howlist{margin:8px 0 0; padding-left:18px; color:var(--muted); font-size:13.5px}
+  .howlist b{color:var(--text)}
+  kbd{
+    background:rgba(255,255,255,.1); border:1px solid rgba(255,255,255,.25); border-bottom-width:2px;
+    border-radius:5px; padding:0 5px; font:11px/1.6 ui-monospace,monospace; color:#fff;
+  }
+  #roomCodeBig{
+    text-align:center; font-size:34px; font-weight:900; letter-spacing:.22em; color:var(--gold);
+    background:rgba(251,191,36,.1); border:1px dashed rgba(251,191,36,.5); border-radius:12px;
+    padding:8px 0 8px 10px; margin:6px 0;
+  }
+  #lobbyPlayers{list-style:none; margin:6px 0; padding:0}
+  #lobbyPlayers li{padding:5px 8px; border-bottom:1px solid rgba(255,255,255,.06); font-size:14px}
+  #resultStats p{margin:4px 0; text-align:center; color:var(--muted)}
+  #resultStats p:first-child{color:var(--text); font-weight:700; font-size:17px}
+  #resultStandingsWrap{margin-top:12px}
+  #resultStandingsWrap h3{margin:0 0 4px; font-size:12px; letter-spacing:.14em; text-transform:uppercase; color:var(--accent)}
+  #boardList li span:last-child{color:var(--muted); font-size:12px; text-align:right}
+  .subpanel{border-top:1px solid var(--line); margin-top:16px; padding-top:12px}
+
+  /* ---------- touch controls ---------- */
+  #touchControls{
+    position:fixed; left:0; right:0; bottom:calc(12px + env(safe-area-inset-bottom,0px)); z-index:45;
+    display:none; justify-content:space-between; align-items:flex-end; padding:0 14px;
+    pointer-events:none;
+  }
+  body.touch-on.in-run #touchControls:not([hidden]){display:flex}
+  @media (pointer:coarse){ body.in-run #touchControls:not([hidden]){display:flex} }
+  .touchcluster{display:flex; gap:10px; pointer-events:auto}
+  .touchbtn{
+    width:64px; height:64px; border-radius:50%; border:1px solid var(--line);
+    background:rgba(10,16,32,.72); color:#fff; font-size:13px; font-weight:800;
+    display:flex; align-items:center; justify-content:center; touch-action:none;
+    backdrop-filter:blur(6px);
+  }
+  .touchbtn.big{width:78px; height:78px; font-size:14px}
+  .touchbtn.held{background:rgba(125,211,252,.4); border-color:#fff}
+  .touchbtn.thrustbtn{border-color:rgba(251,191,36,.65)}
+  .touchbtn.boostbtn{border-color:rgba(125,211,252,.7)}
+
+  @media (max-width:560px){
+    .brand{font-size:15px}
+    #hudStats{gap:8px; padding:4px 10px; font-size:12px}
+    .fuelbar{width:64px}
+    #standingsPanel{top:108px; width:172px}
+    #wondermp-pill{top:150px !important}
+    .panel{padding:16px 14px 14px}
+    #toast{bottom:118px}
+  }
+  @media (prefers-reduced-motion: reduce){
+    #toast{transition:none}
+    #fuelFill{transition:none}
+  }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Orbit Drift game canvas. Use the controls below or keyboard to fly."></canvas>
+
+<header id="hud">
+  <div class="brand">🛰 ORBIT DRIFT<span class="sub">GRAVITY SLINGSHOT RACING</span></div>
+  <div id="hudStats" hidden>
+    <span id="modeBadge">Time Trial</span>
+    <span><span class="lab">Time</span><span id="timeVal">0.0s</span></span>
+    <span><span class="lab">Speed</span><span id="speedVal">0 px/s</span></span>
+    <span><span class="lab" id="gateLabel">Gate</span><span id="gateVal">0/0</span></span>
+    <span class="fuelwrap"><span class="fuelbar" role="img" aria-label="Fuel"><span id="fuelFill" style="display:block"></span></span><span id="fuelText">⛽ 100</span></span>
+  </div>
+  <nav class="hudbtns" aria-label="Game controls">
+    <button type="button" class="iconbtn" id="leaderboardBtn" aria-label="Leaderboard" title="Leaderboard">🏆</button>
+    <button type="button" class="iconbtn" id="pauseBtn" aria-label="Pause or resume" title="Pause (P)">⏸</button>
+    <button type="button" class="iconbtn" id="restartBtn" aria-label="Restart run" title="Restart (R)">↻</button>
+    <button type="button" class="iconbtn" id="muteBtn" aria-label="Toggle sound" title="Sound (M)" aria-pressed="false">🔊</button>
+  </nav>
+</header>
+
+<div id="countdownText" hidden aria-live="polite">3</div>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<aside id="standingsPanel" hidden aria-label="Race standings">
+  <h3>Live standings</h3>
+  <ol id="standingsList"></ol>
+</aside>
+
+<section class="overlay" id="menuOverlay" aria-label="Main menu">
+  <div class="panel" role="dialog" aria-labelledby="menuTitle">
+    <h1 id="menuTitle">Orbit Drift</h1>
+    <p class="tagline">Slingshot around planets. Thread every gate. Beat the clock — or your own ghost.</p>
+
+    <div id="menuMain">
+      <label for="nameInput">Pilot name (leaderboard &amp; online)</label>
+      <input type="text" id="nameInput" maxlength="24" autocomplete="nickname" placeholder="Pilot">
+
+      <fieldset>
+        <legend>Mode</legend>
+        <div class="segrow">
+          <button type="button" class="segbtn" id="modeTTBtn" aria-pressed="true">🏁 Time Trial</button>
+          <button type="button" class="segbtn" id="modeSurvBtn" aria-pressed="false">🪐 Survival</button>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Course</legend>
+        <div class="segrow">
+          <button type="button" class="segbtn" id="courseDailyBtn" aria-pressed="true">📅 Daily</button>
+          <button type="button" class="segbtn" id="courseRandomBtn" aria-pressed="false">🎲 Random</button>
+          <button type="button" class="segbtn" id="courseCustomBtn" aria-pressed="false">✏️ Custom seed</button>
+        </div>
+        <div id="customSeedWrap" hidden>
+          <label for="customSeedInput">Seed text or number</label>
+          <input type="text" id="customSeedInput" placeholder="e.g. nebula-42" maxlength="40">
+        </div>
+        <p class="info" id="seedInfo"></p>
+        <p class="info" id="bestInfo"></p>
+      </fieldset>
+
+      <div class="btnrow">
+        <button type="button" class="btn primary" id="launchBtn">▶ Launch</button>
+        <button type="button" class="btn gold" id="onlineBtn">🌐 Race online</button>
+      </div>
+      <div class="btnrow">
+        <button type="button" class="btn small" id="howBtn" aria-expanded="false">How to play</button>
+        <button type="button" class="btn small" id="boardBtn2">🏆 Leaderboard</button>
+        <button type="button" class="btn small" id="accountBtn">Account / sign in</button>
+      </div>
+
+      <div id="howPanel" hidden>
+        <ul class="howlist">
+          <li><b>Goal (Time Trial):</b> fly through the numbered gates in order, finish at the ★ gate, set your best time.</li>
+          <li><b>Goal (Survival):</b> stay alive among drifting gravity wells and debris. Grab <b>fuel cells</b> ◆ to survive longer.</li>
+          <li><b>Rotate:</b> <kbd>←</kbd><kbd>→</kbd> or <kbd>A</kbd><kbd>D</kbd> · <b>Thrust:</b> <kbd>↑</kbd> or <kbd>W</kbd> · <b>Boost:</b> <kbd>Shift</kbd> or <kbd>Space</kbd></li>
+          <li><b>Restart</b> <kbd>R</kbd> · <b>Pause</b> <kbd>P</kbd>/<kbd>Esc</kbd> · <b>Mute</b> <kbd>M</kbd>. On mobile use the on-screen buttons.</li>
+          <li>Gravity is free speed: dive close to a planet (not into it!) and slingshot out faster than you came in. The dashed line shows your coasting path.</li>
+          <li>Crashing into a planet, black hole or asteroid ends the run. Gates and fuel cells refill your tank.</li>
+        </ul>
+      </div>
+
+      <div class="subpanel">
+        <label for="ghostImportText">Ghost replay — share your best runs</label>
+        <p class="info" id="ghostInfo"></p>
+        <textarea id="ghostImportText" placeholder="Paste a ghost string here to import a rival's (or your own) best run…" aria-label="Ghost import"></textarea>
+        <div class="btnrow">
+          <button type="button" class="btn small" id="ghostCopyBtn">Copy my ghost</button>
+          <button type="button" class="btn small" id="ghostImportBtn">Import ghost</button>
+        </div>
+      </div>
+
+      <div id="boardPanel" class="subpanel" hidden>
+        <h2 style="font-size:18px">Leaderboard</h2>
+        <ol id="boardList"></ol>
+        <p class="info" id="boardNote"></p>
+        <div class="btnrow">
+          <button type="button" class="btn small" id="boardRefreshBtn">Refresh</button>
+          <button type="button" class="btn small" id="boardCloseBtn">Close</button>
+        </div>
+        <p class="hint">Scores: Time Trial = round(6,000,000 ÷ seconds), so faster is higher. Survival = 10/sec survived + 25 per fuel cell.</p>
+      </div>
+
+      <p class="hint">Daily course is the same for everyone today (UTC). <kbd>Enter</kbd> launches instantly.</p>
+    </div>
+
+    <div id="lobbyMain" hidden>
+      <h2>Online race lobby</h2>
+      <p class="info" style="text-align:center">Room code</p>
+      <div id="roomCodeBig">····</div>
+      <p class="info" id="lobbySeedInfo" style="text-align:center"></p>
+      <ul id="lobbyPlayers"></ul>
+      <p class="info" id="lobbyStatus"></p>
+      <div class="btnrow">
+        <button type="button" class="btn" id="copyInviteBtn">Copy invite link</button>
+        <button type="button" class="btn" id="readyBtn">Ready ✓</button>
+        <button type="button" class="btn primary" id="startRaceBtn">🏁 Start race</button>
+      </div>
+      <div class="btnrow">
+        <button type="button" class="btn small" id="leaveLobbyBtn">Leave room</button>
+      </div>
+      <p class="hint">Everyone races the same course seed the host picked. Your ship pose streams live — watch the standings!</p>
+    </div>
+  </div>
+</section>
+
+<section class="overlay" id="pauseOverlay" hidden aria-label="Paused">
+  <div class="panel" role="dialog" aria-labelledby="pauseTitle" style="width:min(94vw,400px)">
+    <h2 id="pauseTitle">Paused</h2>
+    <p class="tagline">Take a breath. The planets will wait.</p>
+    <div class="btnrow">
+      <button type="button" class="btn primary" id="resumeBtn">▶ Resume</button>
+    </div>
+    <div class="btnrow">
+      <button type="button" class="btn" id="pauseRestartBtn">↻ Restart</button>
+      <button type="button" class="btn" id="pauseMenuBtn">Menu</button>
+    </div>
+  </div>
+</section>
+
+<section class="overlay" id="resultOverlay" hidden aria-label="Run results">
+  <div class="panel" role="dialog" aria-labelledby="resultTitle">
+    <h2 id="resultTitle">🏁 Course Complete!</h2>
+    <div id="resultStats"></div>
+    <div id="resultStandingsWrap" hidden>
+      <h3>Race standings</h3>
+      <ol id="resultStandings"></ol>
+    </div>
+    <div class="btnrow">
+      <button type="button" class="btn primary" id="retryBtn">↻ Race again</button>
+      <button type="button" class="btn" id="resultBoardBtn">🏆 Leaderboard</button>
+    </div>
+    <div class="btnrow">
+      <button type="button" class="btn small" id="resultCopyGhostBtn">Copy ghost</button>
+      <button type="button" class="btn small" id="resultMenuBtn">Menu</button>
+    </div>
+  </div>
+</section>
+
+<div id="touchControls" hidden aria-label="Touch flight controls">
+  <div class="touchcluster">
+    <button type="button" class="touchbtn" id="btnLeft" aria-label="Rotate left">◀</button>
+    <button type="button" class="touchbtn" id="btnRight" aria-label="Rotate right">▶</button>
+  </div>
+  <div class="touchcluster">
+    <button type="button" class="touchbtn thrustbtn" id="btnThrust" aria-label="Thrust">THRUST</button>
+    <button type="button" class="touchbtn big boostbtn" id="btnBoost" aria-label="Boost">BOOST</button>
+  </div>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

@@ -264,13 +264,52 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="./favicon.ico" />
     <title>Pulse — Your Personal Feed Curator</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
     <meta name="description" content="Pulse is your AI taste engine. Curated content from every domain you care about, surfaced with context and insight." />
+    <meta name="author" content="YAEGER // STUDIO" />
 
+    <!-- Open Graph / social cards -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="YAEGER // STUDIO" />
     <meta property="og:title" content="Pulse — Your Personal Feed Curator" />
     <meta property="og:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
-    <meta property="og:type" content="website" />
     <meta property="og:url" content="https://yaegerbomb42.github.io/apps/curaitor/" />
     <meta property="og:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <meta property="og:image:alt" content="Pulse feed curator hero image" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Pulse — Your Personal Feed Curator" />
+    <meta name="twitter:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
+    <meta name="twitter:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <!-- Additive enhancement layer: AI status pill + optional /api/llm/chat
+         briefing + a11y labels. Never modifies the app bundle. -->
+    <script defer src="./pulse-enhance.js"></script>
+    <!-- Normalize /apps/curaitor/index.html → /apps/curaitor/ BEFORE the
+         bundle boots: its router has a single "/" route, so the index.html
+         path (hub iframe form) rendered the 404 page. Runs during parse,
+         ahead of the deferred module; relative ./assets stay correct. -->
+    <script>
+      if (/\/index\.html$/.test(location.pathname)) {
+        history.replaceState(null, "", location.pathname.replace(/\/index\.html$/, "/") + location.search + location.hash);
+      }
+    </script>
+    <title>Pulse — Your Personal Feed Curator</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="description" content="Pulse is your AI taste engine. Curated content from every domain you care about, surfaced with context and insight." />
+    <link rel="icon" href="./favicon.ico" />
+    <title>Pulse — Your Personal Feed Curator</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="description" content="Pulse is your AI taste engine. Curated content from every domain you care about, surfaced with context and insight." />
+    <meta name="author" content="YAEGER // STUDIO" />
+
+    <!-- Open Graph / social cards -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="YAEGER // STUDIO" />
+    <meta property="og:title" content="Pulse — Your Personal Feed Curator" />
+    <meta property="og:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
+    <meta property="og:url" content="https://yaegerbomb42.github.io/apps/curaitor/" />
+    <meta property="og:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <meta property="og:image:alt" content="Pulse feed curator hero image" />
 
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="Pulse — Your Personal Feed Curator" />
