@@ -1,5 +1,3 @@
-# DRIVE — Procedural Mountain Skyway Racer
-
 Live: <https://yaegerbomb42.github.io/apps/drive/> (staged export in this
 directory; hub at repo root).
 
@@ -82,6 +80,13 @@ fails if the result is missing or non-relative. Commit the published
 
 Headless-testable logic (road, race, mp) has no DOM/three.js dependency so
 `verify` runs anywhere.
+
+
+**Ghost free-drive:** from the home screen, **GHOST ROOM** creates a
+free-drive room (or **JOIN** with a code / `?room=CODE` link): the host seed
+syncs, everyone drives the same world, and translucent ghost cars sync at
+~12 Hz. Leave the race lobby first — ghost rooms and race rooms are
+mutually exclusive in one session.
 
 ## Online play & offline behaviour
 

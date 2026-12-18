@@ -533,6 +533,13 @@
   <div class="menu">
     <button id="btnRace" class="btn primary big">▶&nbsp; QUICK RACE</button>
     <button id="btnFriends" class="btn secondary big">👥&nbsp; RACE FRIENDS</button>
+    <div class="row" style="margin-top:10px">
+      <button id="mp-create" class="btn ghost" aria-label="Create ghost room">👥 GHOST ROOM</button>
+      <input id="mp-code" placeholder="ROOM CODE" maxlength="8" style="width:130px;text-transform:uppercase" aria-label="Room code" />
+      <button id="mp-join" class="btn ghost" aria-label="Join ghost room">JOIN</button>
+      <button id="mp-copy" class="btn ghost" style="display:none" aria-label="Copy invite link">📋 COPY INVITE LINK</button>
+    </div>
+    <div id="mp-status" style="margin-top:8px;font-size:13px;letter-spacing:1px;opacity:.85">Solo — create a room to ghost-race friends on the same world</div>
     <button id="btnFree" class="btn ghost">FREE DRIVE</button>
   </div>
   <div class="home-fields">

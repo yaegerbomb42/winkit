@@ -16,6 +16,7 @@ import { Ui, PositionView } from './ui';
 import { QualityManager, QualityLevel } from './quality';
 import { MultiplayerSession, RaceStartInfo, packCarState, cleanName, loadWonderMP, SessionHandlers, MPRoom } from './mp';
 import { RemoteFleet } from './remote';
+import { DriveMp } from './mp';
 
 // ---------------- boot ----------------
 const app = document.getElementById('app')!;
@@ -497,6 +498,7 @@ const handlers: SessionHandlers = {
 };
 
 async function openFriends() {
+  if (mp.online) { try { mp.client?.leave(); } catch {} mp.client = null; }
   audio.init();
   leaveSession();
   lobbyOpen = true;
@@ -994,6 +996,11 @@ function frame(now: number) {
     updateRaceHud(now);
     updatePositionsHud(now);
     if (now - mmTick > 90) { mmTick = now; drawMinimap(); }
+    mp.tick(now, {
+      x: vehicle.pos.x, y: vehicle.pos.y - 0.34, z: vehicle.pos.z,
+      yaw: vehicle.yaw, pitch: vehicle.pitchAngle, roll: vehicle.rollAngle,
+      speed: vehicle.speed, seed: world.seedStr,
+    });
   } else if (paused) {
     input.takeLook(); // drop pointer deltas accumulated behind the menu
   } else if (!running) {
@@ -1008,6 +1015,31 @@ function frame(now: number) {
   renderer.render(scene, camera);
   quality.update(rawDt);
 }
+// ---------- multiplayer (WonderMP ghost racing) ----------
+const mp = new DriveMp(root);
+const mpStatus = document.getElementById('mp-status')!;
+const mpCopy = document.getElementById('mp-copy') as HTMLButtonElement;
+mp.onStatus = (t) => { mpStatus.textContent = t; mpCopy.style.display = mp.online ? '' : 'none'; };
+mp.onSeed = (seed) => {
+  if (seed !== world.seedStr) { if (seedInput) seedInput.value = seed; makeWorld(seed); ui.toast('WORLD SYNCED: ' + seed); }
+};
+async function mpJoin(code?: string) {
+  if (session?.online) { ui.toast('LEAVE THE RACE LOBBY FIRST'); return; }
+  mpStatus.textContent = 'Connecting…';
+  const ok = await mp.join(seedInput?.value?.trim() || 'alpine-7', code);
+  if (!ok) mpStatus.textContent = 'Multiplayer unavailable — solo driving still works';
+}
+document.getElementById('mp-create')!.addEventListener('click', () => mpJoin());
+document.getElementById('mp-join')!.addEventListener('click', () => {
+  const code = (document.getElementById('mp-code') as HTMLInputElement).value.trim().toUpperCase();
+  if (code) mpJoin(code);
+});
+mpCopy.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(mp.inviteUrl()); ui.toast('INVITE LINK COPIED'); }
+  catch { ui.toast(mp.inviteUrl()); }
+});
+
+
 requestAnimationFrame(frame);
 
 addEventListener('resize', () => {
