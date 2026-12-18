@@ -480,7 +480,12 @@ export default function Workspace() {
       // Fresh-session launches (playbooks) reset only once every gate has
       // passed, so a gated send never wipes the current conversation view;
       // the previous session stays in history either way.
-      if (opts.freshSession && agent.entries.length > 0) agent.reset();
+      if (opts.freshSession && agent.entries.length > 0) {
+        agent.reset();
+        // send() reads the entry/context refs for its brain context; yield one
+        // macrotask so the cleared log is committed before the new run is prepared.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
       agent.send(prompt, atts);
       return true;
     },
@@ -496,7 +501,10 @@ export default function Workspace() {
     async (launch: PlaybookLaunch) => {
       const outcome = await launchPlaybook(launch, {
         daemonOnline: link === "online",
-        running: agent.running,
+        // The daemon registry is the truth: a workspace run is exclusive, so a
+        // run from another tab, session or runner job blocks a new one even
+        // when this agent's local `running` flag is idle.
+        running: agent.running || !!state?.running,
         startRun: (prompt) => onSend(prompt, [], { freshSession: true }),
         copyBrief: async (prompt) => {
           try {
@@ -510,7 +518,7 @@ export default function Workspace() {
       if (outcome.status === "started") setTab(null);
       return outcome;
     },
-    [agent.running, link, onSend],
+    [agent.running, link, onSend, state?.running],
   );
 
   const open = useCallback((t: SettingsTab) => setTab(t), []);

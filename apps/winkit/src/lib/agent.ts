@@ -23,7 +23,7 @@ import {
   type TasteRule,
 } from "./tasteLedger";
 import { FocusWatchdog, loadGraveyard, recordDeadEnd, type GraveyardEntry, type WatchdogVerdict } from "./focusWatchdog";
-import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, commitUsage, isFreeModel, routeEstimate, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
+import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, commitUsage, isFreeModel, recordUsageTurn, routeEstimate, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
 import type { McpServerCandidate, SkillCandidate } from "./skillRouter";
 import type { SkillDef } from "./skills";
 import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
@@ -773,7 +773,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   useEffect(() => { entriesRef.current = entries; }, [entries]);
   useEffect(() => { ctxRef.current = ctx; }, [ctx]);
   // Live-brain state for the in-flight run: router role, savings baseline, memory snapshot.
-  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; baselineFree: boolean; confidence?: number; startSeq: number; memories: MemoryRecord[] } | null>(null);
+  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; baselineFree: boolean; confidence?: number; startSeq: number; memories: MemoryRecord[]; freeLocal?: boolean; baselineFreeLocal?: boolean } | null>(null);
   const escalation = useRef<EscalationState | null>(null);
 
   const add = useCallback((e: Omit<Entry, "id">) => {

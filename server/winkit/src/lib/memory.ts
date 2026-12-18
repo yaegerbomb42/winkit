@@ -577,10 +577,75 @@ export function memoryStem(word: string): string {
   return w;
 }
 
+/**
+ * Curated concept groups for semantic recall without embeddings: terms in
+ * one group are near-synonyms in this product's domain, so "ship it to
+ * production" finds the deploy memory and "restore a snapshot" finds the
+ * checkpoint memory. Local and deterministic — no key, no network, no fake
+ * vectors. Concept hits score below stem hits (a synonym is weaker evidence
+ * than the same word) and never widen past one group hop.
+ */
+export const MEMORY_CONCEPT_GROUPS: readonly (readonly string[])[] = [
+  ["deploy", "ship", "release", "publish", "rollout", "production", "pipeline", "launch"],
+  ["checkpoint", "snapshot", "rollback", "restore", "fork", "revert", "undo"],
+  ["auth", "login", "signin", "sign", "credential", "session", "token", "password", "cookie"],
+  ["cost", "save", "saving", "cheap", "spend", "budget", "price", "routing", "grunt"],
+  ["database", "postgres", "sql", "migration", "schema", "table"],
+  ["backup", "archive", "snapshot", "restore", "recovery"],
+  ["secret", "vault", "credential", "apikey", "key", "password"],
+  ["test", "verify", "suite", "ci", "gate", "lint", "typecheck"],
+  ["provider", "model", "llm", "vendor", "catalog"],
+  ["preview", "hmr", "devserver", "port", "bridge", "proxy"],
+  ["vm", "container", "sandbox", "preset", "cpu", "ram", "disk"],
+  ["reply", "terse", "verbose", "format", "scoreboard", "explanation"],
+  ["memory", "recall", "remember", "preference", "fact"],
+  ["browser", "chrome", "cdp", "page", "click", "screenshot"],
+  ["queue", "schedule", "cron", "watcher", "proactive", "autonomous"],
+  ["error", "fail", "bug", "crash", "fix", "broken"],
+  ["merge", "branch", "commit", "pr", "main", "push"],
+  ["install", "setup", "configure", "onboard", "pairing"],
+];
+
+const CONCEPT_INDEX = new Map<string, Set<string>>();
+for (const group of MEMORY_CONCEPT_GROUPS) {
+  const stems = group.map(memoryStem);
+  for (const s of stems) {
+    const set = CONCEPT_INDEX.get(s) ?? new Set<string>();
+    for (const other of stems) if (other !== s) set.add(other);
+    CONCEPT_INDEX.set(s, set);
+  }
+}
+
+/** Synonym stems for a query stem (one concept hop), empty when ungrouped. */
+export function memoryConceptSynonyms(stem: string): ReadonlySet<string> {
+  return CONCEPT_INDEX.get(memoryStem(stem)) ?? EMPTY_SET;
+}
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+/** Character trigrams of the keyword stream — typo/compound tolerance. */
+function trigrams(text: string): Set<string> {
+  const joined = memoryKeywords(text).map(memoryStem).join(" ");
+  const out = new Set<string>();
+  for (let i = 0; i + 3 <= joined.length; i++) out.add(joined.slice(i, i + 3));
+  return out;
+}
+
+export function memoryTrigramCosine(a: string, b: string): number {
+  const ta = trigrams(a);
+  const tb = trigrams(b);
+  if (!ta.size || !tb.size) return 0;
+  let shared = 0;
+  for (const t of ta) if (tb.has(t)) shared++;
+  return shared / Math.sqrt(ta.size * tb.size);
+}
+
 /** Query-derived signals, computed once per retrieval instead of once per memory. */
 type QuerySignals = {
   qKeywords: Set<string>;
   qStems: Set<string>;
+  /** Synonym stem → query stems it expands (coverage credit per term). */
+  qConcepts: Map<string, Set<string>>;
+  qText: string;
   qPaths: Set<string>;
   qNorm: string;
   /** Stem → rarity weight in [0.6, 1.6]; common terms count for less. */
@@ -605,31 +670,76 @@ function querySignals(query: MemoryQuery, corpus: readonly Pick<MemoryRecord, "t
       rarity.set(s, Math.round((1.6 - Math.min(1, share * 2)) * 100) / 100);
     }
   }
+  const qConcepts = new Map<string, Set<string>>();
+  for (const s of qStems) {
+    for (const syn of memoryConceptSynonyms(s)) {
+      if (qStems.has(syn)) continue;
+      const via = qConcepts.get(syn) ?? new Set<string>();
+      via.add(s);
+      qConcepts.set(syn, via);
+    }
+  }
   return {
     qKeywords,
     qStems,
+    qConcepts,
+    qText,
     qPaths: new Set([...(query.paths ?? []), ...memoryPaths(qText)].map(normalizePath)),
     qNorm: normalizeMemoryText(qText),
     rarity,
   };
 }
 
-function relevanceWith(memory: Pick<MemoryRecord, "text" | "paths" | "keywords">, signals: QuerySignals): number {
+function relevanceWith(
+  memory: Pick<MemoryRecord, "text" | "paths" | "keywords">,
+  signals: QuerySignals,
+  out?: { semantic: number },
+): number {
   let score = 0;
   let keywordScore = 0;
+  let semanticScore = 0;
   const counted = new Set<string>();
+  const conceptCounted = new Set<string>();
+  /** Query terms already credited via a synonym — synonyms of one term don't stack. */
+  const conceptCoveredTerms = new Set<string>();
   for (const k of memory.keywords ?? memoryKeywords(memory.text)) {
     const s = memoryStem(k);
-    if (counted.has(s)) continue;
+    if (counted.has(s) || conceptCounted.has(s)) continue;
     const exact = signals.qKeywords.has(k);
-    if (!exact && !signals.qStems.has(s)) continue;
-    counted.add(s);
-    keywordScore += (exact ? 2 : 1.4) * (signals.rarity.get(s) ?? 1);
+    if (exact || signals.qStems.has(s)) {
+      counted.add(s);
+      keywordScore += (exact ? 2 : 1.4) * (signals.rarity.get(s) ?? 1);
+      continue;
+    }
+    // Semantic hit: the memory uses a synonym of a query term. Weaker than a
+    // stem hit and no rarity boost (a synonym is not rare evidence); a stem
+    // expanding several query terms ("deploy" for "ship"+"production")
+    // counts for each, capped at two.
+    const via = signals.qConcepts.get(s);
+    if (via) {
+      conceptCounted.add(s);
+      const fresh = [...via].filter((t) => !conceptCoveredTerms.has(t) && !counted.has(t));
+      for (const t of fresh) conceptCoveredTerms.add(t);
+      semanticScore += 0.95 * Math.min(2, fresh.length);
+    }
   }
   // Coverage: matching 1 of 5 query terms is far weaker than matching 4 of 5,
-  // even when that one term is exact. Single-term queries are unaffected.
-  const coverage = signals.qStems.size > 1 ? 0.6 + 0.4 * (counted.size / signals.qStems.size) : 1;
-  score += Math.min(6, keywordScore * coverage);
+  // even when that one term is exact. Synonym coverage counts at 0.7.
+  // Single-term queries are unaffected.
+  const covered = counted.size + 0.7 * Math.min(conceptCoveredTerms.size, signals.qStems.size);
+  const coverage = signals.qStems.size > 1 ? 0.6 + 0.4 * Math.min(1, covered / signals.qStems.size) : 1;
+  const semanticPart = Math.min(3, semanticScore * coverage);
+  score += Math.min(6, keywordScore * coverage) + semanticPart;
+  if (out) out.semantic = semanticPart;
+  // Trigram fallback: near-miss spellings/compounds with no keyword signal.
+  if (keywordScore === 0 && semanticScore === 0 && signals.qText) {
+    const cos = memoryTrigramCosine(signals.qText, memory.text);
+    if (cos >= 0.32) {
+      const tri = Math.min(1.2, (cos - 0.32) * 2.4);
+      score += tri;
+      if (out) out.semantic += tri;
+    }
+  }
   let pathHits = 0;
   if (signals.qPaths.size) for (const p of memory.paths ?? memoryPaths(memory.text)) if (signals.qPaths.has(normalizePath(p))) pathHits++;
   score += Math.min(6, pathHits * 3);
@@ -639,6 +749,8 @@ function relevanceWith(memory: Pick<MemoryRecord, "text" | "paths" | "keywords">
 
 export type MemoryScoreParts = {
   relevance: number;
+  /** Portion of relevance from concept-synonym/trigram semantic matching. */
+  semantic: number;
   /** Evidence-class multiplier actually applied (declared > observed > inferred, inferred decays with age). */
   evidence: number;
   recency: number;
@@ -672,7 +784,8 @@ function scorePartsWith(
   signals: QuerySignals,
   now: number,
 ): { score: number; parts: MemoryScoreParts } {
-  const relevance = relevanceWith(memory, signals);
+  const sem = { semantic: 0 };
+  const relevance = relevanceWith(memory, signals, sem);
   const evidence = memoryEvidenceWeight(memory, now);
   const at = Date.parse(memory.updatedAt ?? "");
   const recency = Number.isFinite(at) ? 2 * Math.exp(-Math.max(0, (now - at) / 86_400_000) / 30) : 0;
@@ -682,6 +795,7 @@ function scorePartsWith(
     score: Math.round(score * 1000) / 1000,
     parts: {
       relevance: Math.round(relevance * 1000) / 1000,
+      semantic: Math.round(sem.semantic * 1000) / 1000,
       evidence,
       recency: Math.round(recency * 1000) / 1000,
       hits: Math.round(hits * 1000) / 1000,

@@ -2,6 +2,8 @@
 # Winkit installer entrypoint for macOS and Linux.
 #
 #   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+#     ^ P0 helper: hardware detect + Ollama model + VM + auto-pair (scripts/helper.mjs)
 #   ./scripts/install.sh --check          # report the environment, change nothing
 #   ./scripts/install.sh --dry-run        # plan the install, change nothing
 #   ./scripts/install.sh --help
@@ -31,6 +33,13 @@ Platform options:
                    next steps. Reads only; downloads and installs nothing.
   --dry-run        Print the install plan without changing anything.
   -h, --help       Show this help.
+
+Helper options:
+  --helper         Full first-run setup: detect CPU/GPU/RAM/disk, recommend and
+                   pull an Ollama model (installing Ollama if missing), install
+                   Winkit, create/start the VM, open the web app already paired.
+                   Extra helper flags pass through (--model, --no-vm, --no-open,
+                   --uninstall, --purge). --check/--dry-run stay read-only.
 
 Installer options (passed through to install.mjs):
   --prefix <dir>   Install root (default: ~/.winkit, or $WINKIT_PREFIX)
@@ -194,6 +203,14 @@ run_installer() {
     */install.sh|install.sh)
       here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
       if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/local-service.mjs" ]; then
+        for a in "$@"; do
+          if [ "$a" = "--helper" ]; then
+            # Strip --helper; the rest are helper.mjs flags (array-safe).
+            helper_args=()
+            for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
+            exec node "$here/helper.mjs" "${helper_args[@]}"
+          fi
+        done
         exec node "$here/install.mjs" "$@"
       fi
       ;;
@@ -207,12 +224,34 @@ run_installer() {
   base=${WINKIT_INSTALL_BASE_URL:-$DEFAULT_INSTALL_BASE_URL}
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/winkit-install.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
-  mkdir -p "$tmp/scripts/lib"
+  mkdir -p "$tmp/scripts/lib" "$tmp/shared"
   curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
   curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
   curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"
+  # Helper files only when --helper was requested (plain installs fetch
+  # exactly what install.mjs imports, nothing more). Same layout as the
+  # repo so relative imports resolve.
+  for a in "$@"; do
+    if [ "$a" = "--helper" ]; then
+      curl -fsSL "$base/helper.mjs" -o "$tmp/scripts/helper.mjs"
+      curl -fsSL "$base/lib/hardware.mjs" -o "$tmp/scripts/lib/hardware.mjs"
+      curl -fsSL "$base/lib/service-unit.mjs" -o "$tmp/scripts/lib/service-unit.mjs"
+      curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
+      break
+    fi
+  done
 
-  if node "$tmp/scripts/install.mjs" "$@"; then
+  entry="$tmp/scripts/install.mjs"
+  for a in "$@"; do
+    if [ "$a" = "--helper" ]; then
+      entry="$tmp/scripts/helper.mjs"
+      helper_args=()
+      for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
+      set -- "${helper_args[@]}"
+      break
+    fi
+  done
+  if node "$entry" "$@"; then
     status=0
   else
     status=$?

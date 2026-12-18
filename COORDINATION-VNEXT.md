@@ -156,3 +156,34 @@ New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
 - Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
 - Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
 Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.
+
+## Muse focus-plan fleet 2 (owner commission 2026-12-18 16:51)
+Winkit focus plan (local Ollama recommended-by-hardware OR BYO key; no cloud quota/paid/ads).
+Claimed lanes in Winkit source worktrees (branches focus/*): helper installer, landing→first-task UX,
+Ollama catalog/reliability, BYO-key two-click, leave-and-return continuity, saved-work/replay UX.
+Mirror sync via PR after source merges; snapshot refresh after. First coordinator keeps #107→#108-110 merge order.
+
+## Muse focus-plan fleet 2 — Persistent Mode add (owner 2026-12-18 16:59)
+Toggleable Persistent Mode: time/deadline budget (10m/1h/6h/24h/until-done) + optional token/cost ceiling,
+plan→execute→inspect→backtrack→verify loops, chained trajectories, governor (budget/stall/approval gates/
+kill switch/scope guard), honesty UI (burn warning). Lanes focus/persist-engine, focus/persist-governor,
+focus/persist-ui in Winkit source. Local Ollama + BYO-key only.
+
+## Muse focus-plan fleet 2 — Capability Store add (owner 2026-12-18 17:00)
+Integrate ~/workspace/astra/capability-marketplace (audited: only secret-scan regex matches, no secrets)
+as Winkit Capability Store: catalog browse, one-click install MCP/skills/workflows into context
+(signed+versioned, adapter sandbox/risk gates), publish flow with secret-scan. Lane focus/capability-store.
+Correction (owner 17:01): Capability Store is AGENT-managed — auto-install on task need, user prompted
+only for credentials/profile access (vault-first approval card), read-only provenance view, installs journaled with reason.
+## P0 Lane Lead 1 — Winkit helper installer (Muse, 2026-12-18, owner pivot)
+- CLAIM: helper installer territory only — winkit source `shared/ollama-catalog.mjs`,
+  `scripts/helper.mjs`, `scripts/lib/hardware.mjs`, helper wiring in
+  `scripts/install.sh`/`install.ps1`/`install.mjs` (additive flags), tests
+  `tests/helper-installer.test.mjs`, docs (PLATFORMS/README helper section);
+  mirror = same paths under `server/winkit/` in this repo + winkit-source snapshot.
+- Builds ON existing installer (install.mjs/local-service/pairing) — union, no duplicate:
+  hardware detect (CPU/GPU/RAM/disk), Ollama model recommendation from shared catalog,
+  Ollama install/start/pull, VM start via daemon, auto-pair deep-link open, uninstall.
+- NOT touching: daemon invariants, apps/winkit export, yaeger-api, other apps.
+  PR #107 (Astra mirror sync) integrates first; this lane rebases on it.
+  Second P0 coordinator: join here, don't duplicate installer files.

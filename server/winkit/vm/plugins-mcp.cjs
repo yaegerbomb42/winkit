@@ -8,6 +8,8 @@ const fs = require("fs");
 const path = require("path");
 const { execFile } = require("child_process");
 const crypto = require("crypto");
+const http = require("http");
+const net = require("net");
 
 const DIRS = (process.env.WINKIT_PLUGIN_DIRS || "/workspace/.winkit/plugins:/workspace/.winkit/adapters/company:/opt/winkit/plugins").split(":").filter(Boolean);
 const ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -189,6 +191,72 @@ function auditInvocation(entry) {
     fs.appendFileSync(AUDIT_FILE, JSON.stringify(entry) + "\n", { mode: 0o600 });
   } catch (e) { /* audit persistence must not break invocation */ }
 }
+
+/* ── Egress mediation ────────────────────────────────────────────────────
+ * Arg inspection cannot see URLs an adapter constructs internally. For
+ * shell actions we start a per-invocation allowlist proxy on 127.0.0.1
+ * (ephemeral port) and inject HTTP(S)_PROXY into the child env, so
+ * proxy-honoring tools (curl/wget/git/most HTTP libs) can only CONNECT
+ * to allowlisted https hosts on 443; everything else gets 403 and an
+ * adapter-egress audit event. Plain-http absolute-form requests are
+ * denied (https-only policy). Honest tail: a child that ignores proxy
+ * env and opens raw sockets, or tunnels via DNS, is NOT mediated here —
+ * that needs VM network policy (netns/iptables), which this process
+ * cannot impose from inside the VM. cdp_eval expressions are scanned
+ * for URL literals and denied on non-allowlisted literals; URLs built
+ * at runtime in the page remain unmediated (named, not hidden).
+ */
+function egressDecision(sandbox, host, port) {
+  const h = String(host || "").toLowerCase().replace(/\.$/, "");
+  if (!h || /[@\s/]/.test(h)) return { allowed: false, reason: "malformed CONNECT host" };
+  if (Number(port) !== 443) return { allowed: false, reason: "only port 443 egress is mediated (got " + port + ")" };
+  const c = checkUrl(sandbox, "https://" + h + "/");
+  return { allowed: c.allowed, reason: c.reason, target: "https://" + h };
+}
+function startEgressProxy(sandbox, onDecision) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const d = { allowed: false, reason: "plain http egress denied (https CONNECT only)", target: String(req.url || "").slice(0, 200) };
+      if (onDecision) onDecision(d);
+      res.writeHead(403, { "content-type": "text/plain" }); res.end("adapter egress denied: " + d.reason);
+    });
+    server.on("connect", (req, clientSocket, head) => {
+      const raw = String(req.url || "");
+      const i = raw.lastIndexOf(":");
+      const host = i > 0 ? raw.slice(0, i) : raw;
+      const port = i > 0 ? raw.slice(i + 1) : "443";
+      const d = egressDecision(sandbox, host, port);
+      if (onDecision) onDecision(d);
+      if (!d.allowed) {
+        clientSocket.write("HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\n\r\nadapter egress denied: " + d.reason);
+        clientSocket.destroy();
+        return;
+      }
+      const upstream = net.connect(443, host, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head && head.length) upstream.write(head);
+        upstream.pipe(clientSocket); clientSocket.pipe(upstream);
+      });
+      upstream.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => upstream.destroy());
+    });
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve({
+      port: server.address().port,
+      url: "http://127.0.0.1:" + server.address().port,
+      close: () => new Promise((r) => server.close(r)),
+    }));
+  });
+}
+function cdpLiteralEgress(sandbox, expression) {
+  const denied = [];
+  for (const m of String(expression || "").matchAll(/https?:\/\/[^\s"'<>\\)`]+/gi)) {
+    const c = checkUrl(sandbox, m[0]);
+    if (!c.allowed) denied.push({ target: c.target, reason: c.reason });
+  }
+  return denied;
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Explicit human approval via the same /run/winkit/approvals protocol as the pretool hook. */
 async function requestApproval(tool, reason, summary) {
@@ -350,13 +418,36 @@ async function invoke(id, action, args) {
     let result;
     if (a.type === "shell") {
       const argv = substituteArgv(a.argv, args);
-      result = await new Promise((resolve) => {
-        execFile(argv[0], argv.slice(1), { cwd: WORKSPACE, timeout: Math.min(120000, a.timeoutMs || 30000), maxBuffer: 1 << 22, shell: false }, (err, stdout, stderr) => {
-          resolve({ ok: !err, code: err && typeof err.code === "number" ? err.code : err ? 1 : 0, stdout: String(stdout).slice(-20000), stderr: String(stderr).slice(-4000) });
+      const proxy = await startEgressProxy(sandbox, (d) => auditInvocation({
+        t: new Date().toISOString(), type: "winkit", event: "adapter-egress",
+        adapterId: p.id, action: String(action).slice(0, 64), surface,
+        scope: { decision: d.allowed ? "allow" : "deny", reasons: [d.reason], targets: [{ kind: "network", target: String(d.target || "").slice(0, 200), allowed: d.allowed }] },
+        approval: { tier: gate.tier, action: gate.action, decidedBy },
+        outcome: d.allowed ? "egress-allowed" : "egress-denied",
+        provenance: { source: p.source || "workspace", trust: manifestSignatureOk(p) ? "signed" : "unsigned" },
+      }));
+      provenance.egress = { mediation: "proxy-env", proxy: proxy.url };
+      try {
+        result = await new Promise((resolve) => {
+          execFile(argv[0], argv.slice(1), {
+            cwd: WORKSPACE, timeout: Math.min(120000, a.timeoutMs || 30000), maxBuffer: 1 << 22, shell: false,
+            env: Object.assign({}, process.env, {
+              HTTP_PROXY: proxy.url, HTTPS_PROXY: proxy.url, http_proxy: proxy.url, https_proxy: proxy.url,
+              NO_PROXY: "", no_proxy: "", WINKIT_ADAPTER_EGRESS: "allowlist-proxy",
+            }),
+          }, (err, stdout, stderr) => {
+            resolve({ ok: !err, code: err && typeof err.code === "number" ? err.code : err ? 1 : 0, stdout: String(stdout).slice(-20000), stderr: String(stderr).slice(-4000) });
+          });
         });
-      });
+      } finally { await proxy.close(); }
     } else {
       const expr = substituteArgv([a.expression], args)[0];
+      const denied = cdpLiteralEgress(sandbox, expr);
+      if (denied.length) {
+        audit("denied-egress-literal", decidedBy);
+        return { ok: false, code: 403, error: "adapter egress denied: " + denied.map((d) => d.target + " (" + d.reason + ")").join("; "), adapter: provenance };
+      }
+      provenance.egress = { mediation: "cdp-literal-scan" };
       result = { ok: true, value: await cdpEval(expr) };
     }
     audit(result.ok ? "ok" : "error", decidedBy);
@@ -413,4 +504,4 @@ if (require.main === module) process.stdin.on("data", (d) => {
   }
 });
 
-module.exports = { validateManifest, substituteArgv, loadPlugins, negotiateProtocolVersion, invoke, normalizeSandbox, scopeDecision, scopeRequestFromArgs, riskGate, manifestSignatureOk };
+module.exports = { validateManifest, substituteArgv, loadPlugins, negotiateProtocolVersion, invoke, normalizeSandbox, scopeDecision, scopeRequestFromArgs, riskGate, manifestSignatureOk, egressDecision, startEgressProxy, cdpLiteralEgress };
