@@ -34,7 +34,9 @@ const HIGH_STAKES = /\b(pay|payment|purchase|buy now|checkout|place order|delete
 const INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;
 // Email/calendar/files sends + deletes always ask (unless HITL mode is "never"): the
 // winkit-connectors tools by name, and direct proxy/action-API calls that would bypass them.
-const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|issue_create|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
+
+
+const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
 
 
 const HITL_STALE_MS = 10 * 60 * 1000;
