@@ -130,16 +130,23 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
  * Falls back to treating the value as a token when talking to a pre-Phase-A daemon.
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
-  const r = await fetch(`${daemonUrl.replace(/\/+$/, "")}/auth/pair`, {
+  const base = daemonUrl.replace(/\/+$/, "");
+  const r = await fetch(`${base}/auth/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ code }),
   }).catch(() => null);
-  if (!r) return code;
+  // An unreachable daemon is not a legacy daemon: never treat the pairing code
+  // as a token, or the UI reports "paired" and every later call fails as auth.
+  if (!r) throw new Error(`Daemon unreachable at ${base} — check the URL and that winkit is running.`);
   if (r.status === 404) return code;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
-  if (!r.ok || !j.token) throw new Error(j.error || `pairing failed (${r.status})`);
+  if (!r.ok || !j.token) {
+    const retryAfter = r.headers?.get?.("retry-after");
+    const retry = r.status === 429 ? ` (retry in ${retryAfter || "a minute"})` : "";
+    throw new Error((j.error || `pairing failed (${r.status})`) + retry);
+  }
   return j.token;
 }
 
