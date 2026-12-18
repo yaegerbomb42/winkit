@@ -18,7 +18,10 @@ export default {
     hud.set('lives', 3);
     while (strikes < 3) {
       hud.set('level', count);
-      const spots = shuffle([...Array(COLS * ROWS).keys()]).slice(0, count);
+      // Board capacity is finite: a perfect player past 40 numbers must not
+      // reach an empty choice set (ctx.choose would wait forever).
+      const n = Math.min(count, COLS * ROWS);
+      const spots = shuffle([...Array(COLS * ROWS).keys()]).slice(0, n);
       const tiles = spots.map((s, i) => {
         const t = h('button', { class: 'chimp-tile', style: { 'grid-column': (s % COLS) + 1, 'grid-row': Math.floor(s / COLS) + 1 } }, i + 1);
         return t;
@@ -26,7 +29,7 @@ export default {
       board.replaceChildren(...tiles);
       msg.textContent = 'Tap 1 when ready';
       let ok = true;
-      for (let k = 0; k < count; k++) {
+      for (let k = 0; k < n; k++) {
         const i = await ctx.choose(tiles.filter((t) => !t.disabled).map((t) => [t, tiles.indexOf(t)]));
         if (k === 0) { board.classList.add('hidden'); msg.textContent = '…'; }
         if (i !== k) {
@@ -39,7 +42,7 @@ export default {
         fx.tick(k);
       }
       board.classList.remove('hidden');
-      if (ok) { best = count++; hud.set('score', best); fx.good(); msg.textContent = 'Nice!'; }
+      if (ok) { best = n; count = Math.min(count + 1, COLS * ROWS); hud.set('score', best); fx.good(); msg.textContent = 'Nice!'; }
       else { strikes++; hud.set('lives', 3 - strikes); fx.bad(); msg.textContent = strikes < 3 ? 'Strike. Try again.' : 'Game over'; }
       await ctx.sleep(1000);
     }

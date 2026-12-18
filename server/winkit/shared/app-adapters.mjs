@@ -605,13 +605,32 @@ function appPolicyFor(policy, adapter, ctx) {
  * Pick the surface for a resolved adapter.
  * ctx: { surface? (explicit pin), app?, policy?, outcomes? (route records) }
  * Returns { surface, source: "pin"|"policy"|"measured"|"default", reason }.
+ *
+ * Honesty: a pin the adapter does not declare, and a policy that disables every
+ * declared surface, are reported in the reason — never silently skipped.
  */
 export function resolveAdapterSurface(adapter, ctx = {}) {
-  const declared = Array.isArray(adapter.surfaces) && adapter.surfaces.length ? adapter.surfaces : ["plugin"];
   // Fail closed on an unvalidated policy: a malformed document must never
   // steer surface choice. Callers normally pass a parsed policy, but this
   // contract is also used directly by the browser and tests.
   const policy = ctx.policy && validateAdapterPolicy(ctx.policy) === null ? ctx.policy : null;
+  const picked = pickAdapterSurface(adapter, { ...ctx, policy });
+  const declared = Array.isArray(adapter.surfaces) ? adapter.surfaces : [];
+  const notes = [];
+  if (ctx.surface && !declared.includes(ctx.surface)) {
+    notes.push("pin '" + ctx.surface + "' not declared by adapter — ignored");
+  }
+  const appPolicy = appPolicyFor(policy, adapter, ctx);
+  const disabled = new Set(appPolicy?.disabledSurfaces || []);
+  if (picked.source !== "pin" && declared.length && declared.every((s) => disabled.has(s))) {
+    notes.push("all declared surfaces policy-disabled — declared order used as fail-safe");
+  }
+  return notes.length ? { ...picked, reason: picked.reason + "; " + notes.join("; ") } : picked;
+}
+
+function pickAdapterSurface(adapter, ctx = {}) {
+  const declared = Array.isArray(adapter.surfaces) && adapter.surfaces.length ? adapter.surfaces : ["plugin"];
+  const policy = ctx.policy ?? null;
   const appPolicy = appPolicyFor(policy, adapter, ctx);
   const disabled = new Set(appPolicy?.disabledSurfaces || []);
   const usable = declared.filter((s) => !disabled.has(s));

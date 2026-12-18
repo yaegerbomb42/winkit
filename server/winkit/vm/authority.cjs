@@ -237,7 +237,7 @@ const READ_TOOL = /^(Read|Grep|Glob|LS|WebFetch|WebSearch|TodoRead|NotebookRead|
 const WRITE_TOOL = /^(Write|Edit|MultiEdit|NotebookEdit|ApplyPatch|create_file|write_file|edit_file|str_replace|delete_file|Delete|Move|Rename|mkdir|touch)$/i;
 const SHELL_TOOL = /^(Bash|Shell|Terminal|terminal|exec|execute|run_command|run_shell|shell)$/i;
 const BROWSER_TOOL = /^(mcp__computer__|mcp__browser|computer|browser)/i;
-const CONNECTOR_MUTATION = /(email_delete|calendar_delete|drive_delete|delete_account)\b|connectors\/action[^\n]*(email\.delete|calendar\.delete|drive\.delete)|\/(gmail|gcal|gdrive)\/[^\s"']*(?:\/trash\b|batchDelete)/i;
+const CONNECTOR_MUTATION = /(email_delete|calendar_delete|drive_delete|issue_create|pr_create|pr_merge|repo_create|delete_account)\b|connectors\/action[^\n]*(email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(?:\/trash\b|batchDelete)|\/repos\/[^\s"']*(?:issues|pulls)(?:\/|$|\?)/i;
 
 const PATH_KEYS = new Set(["file_path", "filepath", "path", "directory", "dir", "cwd", "target", "working_directory", "notebook_path", "filename", "file", "source", "destination", "dest"]);
 
@@ -360,7 +360,7 @@ function isSafeInspectionCommand(command) {
 /* ───────────────────── guardrail detectors (hard denies) ───────────────────── */
 
 const EXTERNAL_SEND_TOOL = /(?:^|__)(?:send|publish|post|post_message|email|mail|tweet|webhook|deploy|transfer_money|send_money|payment|pay|purchase|checkout|place_order|wire)(?:_|$)/i;
-const EXTERNAL_SEND_TEXT = /\b(?:send\s+(?:email|message|sms|mail)|send_email|send_message|email_send|post_message|publish(?:\s+post)?|tweet|slack_post|discord[^\n]*message|deploy(?:\s+app)?|wire\s+funds|transfer\s+(?:funds|money))\b|connectors\/action[^\n]*(?:email\.send|message|publish)|(?:gmail|gcal|gdrive)\/[^\s"']*(?:send|trash|batchDelete)/i;
+const EXTERNAL_SEND_TEXT = /\b(?:send\s+(?:email|message|sms|mail)|send_email|send_message|email_send|post_message|publish(?:\s+post)?|tweet|slack_post|discord[^\n]*message|deploy(?:\s+app)?|wire\s+funds|transfer\s+(?:funds|money))\b|connectors\/action[^\n]*(?:email\.send|message|publish|issue\.create|pr\.create|pr\.merge)|(?:gmail|gcal|gdrive)\/[^\s"']*(?:send|trash|batchDelete)|\/repos\/[^\s"']*(?:issues|pulls)(?:\/|$|\?)/i;
 const CURL_SEND = /\b(?:curl|wget)\b[^\n|;&]*(?:\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--post-data|--post-file|-X\s*(?:POST|PUT|PATCH))\b)/i;
 const REMOTE_COPY = /\b(?:scp|rsync|sftp)\b[^\n]*(?:@[^\s:]+:|:\/)/i;
 const PAYMENT_TEXT = /\b(?:pay(?:ment)?(?:[_ -](?:invoice|now|bill|order))?|purchase|buy\s+now|place\s+order|wire\s+funds|transfer[_ -](?:funds|money)|checkout\s+(?:page|cart|order|payment|now)|stripe(?:[_ -](?:charge|payment|refund|payout|checkout))?|paypal|send\s+money)\b/i;
