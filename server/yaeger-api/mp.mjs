@@ -85,6 +85,11 @@ export function normalizeCode(value) {
   return code;
 }
 
+// Room statuses a host may publish (PR #14 allowlist). Anything else is
+// ignored rather than coerced to "open", so a garbage status mid-game can
+// never make a playing room quick-joinable again.
+export const MP_STATUS_ALLOW = new Set(["open", "playing", "closed", "lobby", "waiting", "in-game"]);
+
 export function normalizeMaxPlayers(value) {
   const n = Math.trunc(Number(value));
   if (!Number.isFinite(n)) return 4;
@@ -219,6 +224,7 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
     }
     for (const p of removals) {
       room.players = room.players.filter((x) => x !== p);
+      if (room.formerHostId === p.id) { room.formerHostId = null; room.formerHostUntil = 0; }
       if (p.socketId) roomOf.delete(p.socketId);
       if (room.hostId === p.id && !room.players.some((x) => x.id === room.hostId)) room.hostId = null;
     }
@@ -257,6 +263,8 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
       lastActivity: now(),
       emptySince: null,
       hostDisconnectedAt: null,
+      formerHostId: null, // host who dropped (not left); reclaim within grace restores the crown
+      formerHostUntil: 0,
     };
     rooms.set(keyOf(room), room);
     return room;
@@ -352,6 +360,16 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
     if (me && room.hostId === me.id) {
       // Promote straight away so the room keeps a live authority while the
       // old host's slot is held for reconnect. `promoteHost` emits mp:host-left.
+      // A transport drop (not an explicit leave) also records the former host:
+      // reclaiming inside the grace window restores their crown (PR #14's
+      // held-host intent) without leaving the room authority-less meanwhile.
+      if (!explicit) {
+        room.formerHostId = me.id;
+        room.formerHostUntil = now() + limits.reconnectGraceMs;
+      } else if (room.formerHostId === me.id) {
+        room.formerHostId = null;
+        room.formerHostUntil = 0;
+      }
       room.hostDisconnectedAt = null;
       promoteHost(room);
       if (room.players.every((p) => p.id !== room.hostId)) room.hostId = null;
@@ -508,7 +526,18 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
           const name = sanitizeName(req.name, "");
           if (name) me.name = name;
           if (room.hostId === me.id) room.hostDisconnectedAt = null;
-          return enterRoom(room, me, socket, ack);
+          // Former host back inside the grace window: restore the crown from
+          // the interim host promoted at drop time.
+          const restoreCrown =
+            room.formerHostId === me.id && now() <= room.formerHostUntil && room.hostId !== me.id;
+          if (room.formerHostId === me.id) { room.formerHostId = null; room.formerHostUntil = 0; }
+          if (restoreCrown) room.hostId = me.id;
+          enterRoom(room, me, socket, ack);
+          if (restoreCrown) {
+            nsp.to(channelOf(room)).emit("mp:host-left", { code: room.code, newHostId: me.id, reason: "host-returned" });
+            emitRoom(room);
+          }
+          return;
         }
       }
 
@@ -569,7 +598,7 @@ export function createMpHub({ nsp, now = () => Date.now(), limits = MP_LIMITS, l
       const me = room && activePlayer(room, socket);
       if (!room || !me || room.hostId !== me.id) return; // host-authoritative
       const status = String(req?.status ?? "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 16);
-      if (!status) return;
+      if (!MP_STATUS_ALLOW.has(status)) return;
       room.status = status;
       room.lastActivity = now();
       emitRoom(room);

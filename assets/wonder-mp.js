@@ -38,11 +38,26 @@
   var SOCKET_IO_URL = ORIGIN + "/socket.io/socket.io.js";
   var ACK_TIMEOUT_MS = 7000;
   var CONNECT_TIMEOUT_MS = 6000;
+  var SCRIPT_TIMEOUT_MS = 8000;
   var PILL_ID = "wondermp-pill";
+  // Mirror the server caps (mp.mjs MP_LIMITS) so an oversized payload is
+  // dropped locally instead of round-tripping to be dropped there.
+  var MSG_MAX_BYTES = 8 * 1024;
+  var STATE_MAX_BYTES = 32 * 1024;
+  var STATE_MIN_INTERVAL_MS = 100; // setState coalesces to 10 Hz latest-wins
+
+  function jsonBytes(v) {
+    try {
+      var text = JSON.stringify(v);
+      return text == null ? 0 : text.length;
+    } catch (e) {
+      return Infinity;
+    }
+  }
 
   function cleanName(value, fallback) {
     var clean = String(value == null ? "" : value)
-      .replace(/[\u0000-\u001f\u007f<>]/g, "")
+      .replace(/[\u0000-\u001f\u007f<>&"'`]/g, "")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 20);
@@ -60,11 +75,25 @@
   function loadSocketIo() {
     return new Promise(function (resolve, reject) {
       if (global.io) return resolve(global.io);
+      var done = false;
+      var timer = setTimeout(function () {
+        if (!done) { done = true; reject(new Error("socket.io script timed out: " + SOCKET_IO_URL)); }
+      }, SCRIPT_TIMEOUT_MS);
       var s = document.createElement("script");
       s.src = SOCKET_IO_URL;
       s.async = true;
-      s.onload = function () { global.io ? resolve(global.io) : reject(new Error("socket.io failed to load")); };
-      s.onerror = function () { reject(new Error("socket.io script unreachable: " + SOCKET_IO_URL)); };
+      s.onload = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        global.io ? resolve(global.io) : reject(new Error("socket.io failed to load"));
+      };
+      s.onerror = function () {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        reject(new Error("socket.io script unreachable: " + SOCKET_IO_URL));
+      };
       document.head.appendChild(s);
     });
   }
@@ -112,7 +141,7 @@
   }
 
   function WonderMPClient(opts) {
-    this.game = String(opts.game || "game").toLowerCase();
+    this.game = String(opts.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
     this.name = cleanName(opts.name || storedName(), "Player");
     this.maxPlayers = Math.min(8, Math.max(2, Number(opts.maxPlayers) || 4));
     this.meta = opts.meta || null;
@@ -131,7 +160,22 @@
     this._socket = null;
     this._token = "";
     this._joined = false;
+    this._left = false; // intentional leave(): never auto-rejoin afterwards
+    this._rejoining = false;
+    this._stateTimer = null;
+    this._statePending = null;
+    this._stateLastSent = 0;
     this._connectPromise = null;
+    // PR #14 aliases: token/_reconnecting mirror _token/reconnecting.
+    var self = this;
+    Object.defineProperty(this, "token", {
+      get: function () { return self._token || null; },
+      set: function (v) { self._token = v || ""; },
+    });
+    Object.defineProperty(this, "_reconnecting", {
+      get: function () { return self.reconnecting; },
+      set: function (v) { self.reconnecting = Boolean(v); },
+    });
     saveName(this.name);
   }
 
@@ -153,14 +197,44 @@
 
   WonderMPClient.prototype.send = function (event, data) {
     if (!this.online || !this._socket) return false;
-    this._socket.emit("mp:msg", { event: String(event).slice(0, 64), data: data == null ? null : data });
+    var payload = data == null ? null : data;
+    if (jsonBytes(payload) > MSG_MAX_BYTES) {
+      console.warn("[WonderMP] send dropped: payload exceeds " + MSG_MAX_BYTES + " bytes");
+      return false;
+    }
+    var evt = String(event || "msg").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 64) || "msg";
+    this._socket.emit("mp:msg", { event: evt, data: payload });
     return true;
   };
 
   WonderMPClient.prototype.setState = function (state) {
     if (!this.online || !this._socket) return false;
     if (!this.isHost) return false; // server enforces host-authoritative state
-    this._socket.emit("mp:state", { state: state });
+    if (jsonBytes(state) > STATE_MAX_BYTES) {
+      console.warn("[WonderMP] setState dropped: snapshot exceeds " + STATE_MAX_BYTES + " bytes");
+      return false;
+    }
+    // Latest-wins coalescing: a game calling setState every frame (60 Hz)
+    // would flood the server and every peer. Flush at most every 100 ms,
+    // always with the newest snapshot.
+    var self = this;
+    var now = Date.now();
+    var wait = STATE_MIN_INTERVAL_MS - (now - this._stateLastSent);
+    if (wait <= 0) {
+      this._stateLastSent = now;
+      this._socket.emit("mp:state", { state: state });
+      return true;
+    }
+    this._statePending = state;
+    if (!this._stateTimer) {
+      this._stateTimer = setTimeout(function () {
+        self._stateTimer = null;
+        if (!self.online || !self._socket || self._statePending == null) return;
+        self._stateLastSent = Date.now();
+        self._socket.emit("mp:state", { state: self._statePending });
+        self._statePending = null;
+      }, wait);
+    }
     return true;
   };
 
@@ -179,6 +253,9 @@
   };
 
   WonderMPClient.prototype.leave = function () {
+    this._left = true;
+    if (this._stateTimer) { clearTimeout(this._stateTimer); this._stateTimer = null; }
+    this._statePending = null;
     this._joined = false;
     this.online = false;
     this.reconnecting = false;
@@ -249,17 +326,20 @@
 
   WonderMPClient.prototype._rejoin = function (socket) {
     var self = this;
-    if (!this._joined || !this.code) return;
+    if (!this._joined || this._left || this._rejoining || !this.code) return;
+    this._rejoining = true;
     emitAck(socket, "mp:join", this._joinPayload(this.code, false))
       .catch(function () {
         // Room expired while the transport was down: fall back to a quick join.
         return emitAck(socket, "mp:join", self._joinPayload(null, false));
       })
       .then(function (res) {
+        self._rejoining = false;
         self._rememberJoin(res);
-        self.onStatus({ online: true, reconnected: true, code: self.code });
+        self.onStatus({ online: true, reconnected: true, rejoined: true, code: self.code });
       })
       .catch(function (err) {
+        self._rejoining = false;
         self.online = false;
         self.reconnecting = false;
         self.onStatus({ online: false, reason: String((err && err.message) || "reconnect failed") });
@@ -274,8 +354,12 @@
 
   WonderMPClient.prototype._connect = function () {
     var self = this;
+    this._left = false; // a fresh connect clears any previous intentional leave
     var urlCode = new URLSearchParams(location.search).get("room");
-    var code = (this._optsCode || urlCode || "").toUpperCase() || undefined;
+    var rawCode = (this._optsCode || urlCode || "").toUpperCase();
+    // Only a well-formed code is sent; a malformed ?room= link falls back to
+    // quick-join instead of a hard error. (Server codes are 4-8 chars.)
+    var code = /^[A-Z0-9]{4,8}$/.test(rawCode) ? rawCode : undefined;
 
     return loadSocketIo()
       .then(function (io) {
@@ -284,7 +368,16 @@
           var timer = setTimeout(function () {
             if (!settled) { settled = true; reject(new Error("VPS connection timed out")); }
           }, CONNECT_TIMEOUT_MS);
-          var socket = io(ORIGIN + "/mp", { transports: ["websocket", "polling"], reconnectionAttempts: 8, timeout: CONNECT_TIMEOUT_MS });
+          // Fast reconnect schedule: the server holds our slot for the
+          // reconnect grace (30s), so retries must fit inside that window.
+          var socket = io(ORIGIN + "/mp", {
+            transports: ["websocket", "polling"],
+            reconnectionAttempts: 8,
+            reconnectionDelay: 400,
+            reconnectionDelayMax: 2000,
+            randomizationFactor: 0.4,
+            timeout: CONNECT_TIMEOUT_MS,
+          });
           self._socket = socket;
           var firstConnect = true;
           socket.on("connect", function () {
@@ -297,8 +390,16 @@
             self._rejoin(socket);
           });
           socket.on("disconnect", function (reason) {
-            if (!self._joined) return;
+            if (!self._joined || self._left) return;
             self.online = false;
+            if (reason === "io server disconnect") {
+              // Server-initiated kick: socket.io will NOT retry those, and we
+              // must not fight the server by reconnecting on our own.
+              self.reconnecting = false;
+              self._joined = false;
+              self.onStatus({ online: false, reconnecting: false, reason: "server_disconnect" });
+              return;
+            }
             self.reconnecting = true;
             self.onStatus({ online: false, reconnecting: true, reason: String(reason || "transport closed") });
           });
@@ -326,7 +427,15 @@
         socket.on("mp:room", function (room) { self._applyRoom(room); });
         socket.on("mp:state", function (m) { try { self.onState(m.state, m.from); } catch (e) { console.error("[WonderMP] onState", e); } });
         socket.on("mp:msg", function (m) { try { self.onMsg(m); } catch (e) { console.error("[WonderMP] onMsg", e); } });
-        socket.on("mp:host-left", function (m) { try { self.onStatus({ hostLeft: true, newHostId: m && m.newHostId }); } catch (e) {} });
+        socket.on("mp:host-left", function (m) {
+          // Update host identity immediately; the mp:room that follows will
+          // confirm it via _applyRoom, but the pill must not show a stale host.
+          if (self.room && m && m.newHostId) {
+            self.room.hostId = m.newHostId;
+            self.isHost = self.playerId === m.newHostId;
+          }
+          try { self.onStatus({ hostLeft: true, newHostId: m && m.newHostId }); } catch (e) {}
+        });
         socket.on("mp:error", function (m) { try { self.onStatus({ error: (m && m.code) || "error" }); } catch (e) {} });
         socket.on("mp:closed", function (m) {
           self.online = false;
@@ -361,9 +470,11 @@
   function mountPill(client, opts) {
     opts = opts || {};
     var existing = document.getElementById(PILL_ID);
+    if (existing && existing._wonderClient === client) return existing; // never stack duplicates
     if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
     var pill = document.createElement("div");
     pill.id = PILL_ID;
+    pill._wonderClient = client;
     pill.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:99999;display:flex;gap:8px;align-items:center;" +
       "background:rgba(10,12,16,.88);color:#e8ecf3;border:1px solid rgba(255,255,255,.14);border-radius:999px;" +
       "padding:8px 12px;font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;backdrop-filter:blur(8px)";

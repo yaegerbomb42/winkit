@@ -485,9 +485,9 @@ function denyAdmin(res) {
   return json(res, 403, { success: false, error: "admin authorization required" });
 }
 
-function json(res, status, data) {
+function json(res, status, data, headers = {}) {
   if (res.writableEnded) return;
-  res.writeHead(status, { "Content-Type": "application/json" });
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
   res.end(JSON.stringify(data));
 }
 
@@ -797,7 +797,7 @@ const server = http.createServer(async (req, res) => {
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
       let litellmOk = false;
       try {
-        const r = await fetch(`${LITELLM_URL}/health/liveliness`);
+        const r = await fetch(`${LITELLM_URL}/health/liveliness`, { signal: AbortSignal.timeout(2000) });
         litellmOk = r.ok;
       } catch {}
       return json(res, 200, {
@@ -1161,13 +1161,14 @@ const server = http.createServer(async (req, res) => {
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
       const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
         .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) // newest first (PR #14)
         .slice(0, limit)
         .map((r) => ({
           code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
           players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
           createdAt: r.createdAt,
         }));
-      return json(res, 200, { rooms, count: rooms.length });
+      return json(res, 200, { rooms, count: rooms.length }, { "Cache-Control": "no-store" });
     }
 
     // Anonymous/user session for REST writes (HMAC token, no database lookup).

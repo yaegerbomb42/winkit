@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { Server as SocketIOServer } from "socket.io";
 import { WebSocketServer } from "ws";
-import { createMpHub, isAllowedOrigin } from "./mp.mjs";
+import { createMpHub, isAllowedOrigin, MP_LIMITS } from "./mp.mjs";
 import { createPuckAuthority, PUCK_LIMITS } from "./puck-authority.mjs";
 import { metrics } from "./metrics.mjs";
 import { logEvent } from "./log.mjs";
@@ -368,10 +368,16 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
         if (!room) return;
         socket.leave(`ss:${room.code}`);
         room.players = room.players.filter((p) => p.id !== pid);
-        if (room.players.length === 0 || room.hostId === pid) {
+        if (room.players.length === 0) {
           nsp.to(`ss:${room.code}`).emit("room:closed", { reason: "host_left" });
           stickRooms.delete(room.code);
         } else {
+          // PR #14: host leave migrates the crown instead of closing the room
+          // out from under the remaining players.
+          if (room.hostId === pid) {
+            room.hostId = room.players[0].id;
+            nsp.to(`ss:${room.code}`).emit("room:host-left", { code: room.code, newHostId: room.hostId });
+          }
           nsp.to(`ss:${room.code}`).emit("room:state", stickRoomState(room));
         }
       };
@@ -1343,7 +1349,14 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   // Contract: COORDINATION-VNEXT.md. Client lib: assets/wonder-mp.js (window.WonderMP).
   // The hardened hub (validation, per-socket rate limits, host-only state, room
   // GC, reconnect grace) lives in mp.mjs and is covered by test/mp.test.mjs.
-  const mpHub = createMpHub({ nsp: io.of("/mp") });
+  // PR #14 env knobs (defaults unchanged): shorten the reconnect hold / sweep
+  // in tests or ops without a code change. Invalid values fall back to defaults.
+  const mpLimits = { ...MP_LIMITS };
+  const holdMs = Number(process.env.MP_RECONNECT_HOLD_MS);
+  if (Number.isFinite(holdMs) && holdMs > 0) mpLimits.reconnectGraceMs = Math.trunc(holdMs);
+  const sweepMs = Number(process.env.MP_SWEEP_MS);
+  if (Number.isFinite(sweepMs) && sweepMs > 0) mpLimits.sweepIntervalMs = Math.trunc(sweepMs);
+  const mpHub = createMpHub({ nsp: io.of("/mp"), limits: mpLimits });
   mpHubRef = mpHub;
   // Public lobby listing for hub/lobby pages (also served as REST in server.mjs).
   globalThis.__wonderMpRooms = mpHub.rooms;
