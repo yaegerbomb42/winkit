@@ -5,6 +5,13 @@
 
 const CDP = "http://127.0.0.1:" + (process.env.WINKIT_CDP_PORT || "9222");
 
+// Fast browser primitives live in browser-fast.cjs. The embedded single-file
+// fallback only ships the classic vm files, so degrade instead of crashing.
+let fast = null;
+try { fast = require("./browser-fast.cjs"); } catch (e) { fast = null; }
+// Ref map from the latest compact snapshot; batch steps resolve @eN through it.
+let lastRefMap = null;
+
 async function pageTarget() {
   const list = await (await fetch(CDP + "/json/list")).json();
   const page = list.find((t) => t.type === "page" && !/^devtools:/.test(t.url));
@@ -53,35 +60,138 @@ const SNAPSHOT_JS = `(() => {
       text: (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '').trim().slice(0, 80) })) };
 })()`;
 
+// SceneV1 DOM evidence (Astra Worker 03): read-only extraction of visible actionable
+// elements from the foreground tab. Fixed script — no caller-supplied JS is evaluated.
+// Rects are CSS px relative to the viewport; scene.cjs calibrates them to the desktop
+// or marks them domOnly. Password values are never read.
+const DOM_SCENE_JS = `(() => {
+  const sel = 'a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable=true],h1,h2,h3,[role=dialog],[role=alertdialog]';
+  const els = Array.from(document.querySelectorAll(sel)).filter(e => {
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return false;
+    const s = getComputedStyle(e);
+    return s.visibility !== 'hidden' && s.display !== 'none';
+  }).slice(0, 150);
+  const labelOf = (e) => {
+    const type = (e.getAttribute('type') || '').toLowerCase();
+    if (type === 'password') return '[sensitive]';
+    return (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') ||
+      e.getAttribute('title') || (e.tagName === 'INPUT' ? '' : e.value) || '').trim().slice(0, 120);
+  };
+  return {
+    url: location.href, title: document.title,
+    visibility: document.visibilityState, hasFocus: document.hasFocus(),
+    viewport: { innerWidth, innerHeight, outerWidth, outerHeight, screenX, screenY,
+      devicePixelRatio: window.devicePixelRatio || 1 },
+    elements: els.map(e => {
+      const r = e.getBoundingClientRect();
+      const type = (e.getAttribute('type') || '').toLowerCase();
+      return {
+        tag: e.tagName.toLowerCase(),
+        role: e.getAttribute('role') || (type === 'checkbox' ? 'checkbox' : type === 'radio' ? 'radio' : undefined),
+        inputType: type || undefined,
+        label: labelOf(e),
+        rect: { x: r.x, y: r.y, w: r.width, h: r.height },
+        enabled: e.disabled === true ? false : (e.getAttribute('aria-disabled') === 'true' ? false : true),
+        focused: document.activeElement === e,
+        sensitive: type === 'password',
+      };
+    }),
+  };
+})()`;
+
+// DOM scene from the foreground Chromium tab only. A background/hidden tab yields
+// status "unavailable" rather than evidence from a page the user is not looking at.
+async function domScene() {
+  try {
+    const r = await withPage((send) => evaluate(send, DOM_SCENE_JS));
+    if (!r || r.visibility !== "visible") {
+      return { status: "unavailable", elements: [], viewport: (r && r.viewport) || null, title: (r && r.title) || "" };
+    }
+    return { status: "ok", elements: r.elements || [], viewport: r.viewport, title: r.title || "", url: r.url || "" };
+  } catch (e) {
+    return { status: /timeout/i.test(String(e && e.message)) ? "timeout" : "unavailable", elements: [], viewport: null, title: "" };
+  }
+}
+
 const refExpr = (ref, body) => {
-  if (!/^e\d{1,4}$/.test(String(ref))) throw new Error("ref must look like e12");
-  return "(() => { const el = document.querySelector('[data-winkit-ref=\"" + ref + "\"]'); if (!el) return { miss: true }; " + body + " })()";
+  // Accept both the classic "e12" and the compact-snapshot "@e12" spelling.
+  const normalized = String(ref == null ? "" : ref).trim().replace(/^@/, "");
+  if (!/^e\d{1,4}$/.test(normalized)) throw new Error("ref must look like e12 or @e12");
+  return "(() => { const el = document.querySelector('[data-winkit-ref=\"" + normalized + "\"]'); if (!el) return { miss: true }; " + body + " })()";
 };
+
+const STEP_SCHEMA = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["fill", "click", "press", "select", "wait_for_selector", "wait_ms"] },
+    target: { type: "string", description: "@eN ref from browser_compact_snapshot or a CSS selector." },
+    text: { type: "string", description: "fill text, or the key for press." },
+    key: { type: "string", description: "press key, e.g. Enter." },
+    value: { type: "string", description: "select option value." },
+    values: { type: "array", items: { type: "string" }, description: "select option values (multi-select)." },
+    ms: { type: "number", description: "wait_ms duration." },
+    timeoutMs: { type: "number", description: "wait_for_selector timeout." },
+    state: { type: "string", enum: ["attached", "visible", "hidden"], description: "wait_for_selector state (default visible)." },
+  },
+  required: ["action"],
+};
+
+// Only advertise the fast tools when browser-fast.cjs is available in this install.
+const FAST_TOOLS = [
+  { name: "browser_compact_snapshot", description: "Compact semantic snapshot of the VM Chromium tab: visible interactive elements get short refs (@e1, @e2...) with role, accessible label, value/state and rounded bounding boxes. Far fewer tokens than raw HTML; reuse refs with browser_click, browser_type or batch_browser_steps.", inputSchema: { type: "object", properties: { maxElements: { type: "integer" }, maxLabel: { type: "integer" }, maxValue: { type: "integer" } } } },
+  { name: "batch_browser_steps", description: "Run several browser steps in one call: fill, click, press, select, wait_for_selector, wait_ms. Targets are @eN refs from browser_compact_snapshot or CSS selectors. Returns per-step results and aborts on the first error by default.", inputSchema: { type: "object", properties: { steps: { type: "array", items: STEP_SCHEMA, minItems: 1, maxItems: 25 }, abortOnError: { type: "boolean", description: "false keeps going after a failed step (default true)." } }, required: ["steps"] } },
+  { name: "extract_structured_content", description: "Extract clean readable text, tables (headers + rows) and links from the VM Chromium tab under a strict character budget, with explicit truncation markers.", inputSchema: { type: "object", properties: { maxChars: { type: "integer" }, maxTables: { type: "integer" }, maxTableRows: { type: "integer" }, maxLinks: { type: "integer" } } } },
+];
 
 const TOOLS = [
   { name: "browser_navigate", description: "Navigate the VM Chromium tab to a URL.", inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } },
   { name: "browser_snapshot", description: "List interactive DOM elements in the VM Chromium tab with refs (e1, e2...). Reports canvas count; canvases/WebGL need computer_act.", inputSchema: { type: "object", properties: {} } },
-  { name: "browser_click", description: "Click an element by ref from browser_snapshot.", inputSchema: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] } },
+  { name: "browser_click", description: "Click an element by ref from browser_snapshot or browser_compact_snapshot.", inputSchema: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] } },
   { name: "browser_type", description: "Focus an element by ref and type text (replaces existing value).", inputSchema: { type: "object", properties: { ref: { type: "string" }, text: { type: "string" }, submit: { type: "boolean" } }, required: ["ref", "text"] } },
   { name: "browser_read", description: "Return visible text of the page (truncated).", inputSchema: { type: "object", properties: {} } },
-];
+  { name: "browser_dom_scene", description: "Read-only SceneV1 DOM evidence from the foreground tab: visible actionable elements with viewport rects, roles, labels, enabled/focused/sensitive flags, plus viewport geometry for desktop calibration. No page mutation.", inputSchema: { type: "object", properties: {} } },
+].concat(fast ? FAST_TOOLS : []);
 
 async function call(name, a) {
   if (name === "browser_navigate") {
     const url = String(a.url || "");
     if (!/^(https?:|file:|about:)/.test(url)) throw new Error("only http(s), file and about URLs are allowed");
-    return withPage(async (send) => { await send("Page.enable"); await send("Page.navigate", { url }); // Poll for load completion: a fixed sleep races slow pages and snapshots then see the previous document.
-      for (let i = 0; i < 24; i++) { try { if ((await evaluate(send, "document.readyState")) === "complete") break; } catch (e) { /* execution context is being replaced mid-navigation */ } await new Promise((r) => setTimeout(r, 250)); } return { url: await evaluate(send, "location.href"), title: await evaluate(send, "document.title") }; });
+    return withPage(async (send) => { await send("Page.enable"); await send("Page.navigate", { url }); await new Promise((r) => setTimeout(r, 800)); return { url: await evaluate(send, "location.href"), title: await evaluate(send, "document.title") }; });
   }
-  if (name === "browser_snapshot") return withPage((send) => evaluate(send, SNAPSHOT_JS));
-  if (name === "browser_click") return withPage(async (send) => { const before = await evaluate(send, "location.href"); const r = await evaluate(send, refExpr(a.ref, "el.scrollIntoView({block:'center'}); el.click(); return { clicked: true };")); // Live testing: clicks that navigate race the next snapshot/read. Wait for the href to change (navigation committed), then for the new document to finish loading; non-navigating clicks fall through after ~1.2s.
-    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-    let navigated = false;
-    for (let i = 0; i < 6 && !navigated; i++) { await sleep(200); try { navigated = (await evaluate(send, "location.href")) !== before; } catch (e) { navigated = true; } }
-    if (navigated) for (let i = 0; i < 20; i++) { try { if ((await evaluate(send, "document.readyState")) === "complete") break; } catch (e) { /* context replaced mid-navigation */ } await sleep(250); }
-    return r; });
+  if (name === "browser_snapshot") return withPage(async (send) => {
+    const r = await evaluate(send, SNAPSHOT_JS);
+    if (r && Array.isArray(r.elements)) {
+      const map = {};
+      for (const el of r.elements) if (el && el.ref) map["@" + el.ref] = { selector: '[data-winkit-ref="' + el.ref + '"]' };
+      lastRefMap = map;
+    }
+    return r;
+  });
+  if (name === "browser_dom_scene") return domScene();
+  if (name === "browser_compact_snapshot") {
+    if (!fast) throw new Error("browser-fast.cjs is unavailable in this install");
+    return withPage(async (send) => {
+      const snap = await fast.buildCompactDomSnapshot({ evaluate: (expr) => evaluate(send, expr) }, a);
+      lastRefMap = snap.refMap;
+      return snap;
+    });
+  }
+  if (name === "batch_browser_steps") {
+    if (!fast) throw new Error("browser-fast.cjs is unavailable in this install");
+    return withPage((send) => {
+      const page = fast.createDomPageAdapter((expr) => evaluate(send, expr));
+      return fast.runBatchSteps(a.steps, page, { refMap: lastRefMap, abortOnError: a.abortOnError, maxSteps: 25 });
+    });
+  }
+  if (name === "extract_structured_content") {
+    if (!fast) throw new Error("browser-fast.cjs is unavailable in this install");
+    return withPage((send) => fast.extractStructuredContent({ evaluate: (expr) => evaluate(send, expr) }, a));
+  }
+  if (name === "browser_click") return withPage((send) => evaluate(send, refExpr(a.ref, "el.scrollIntoView({block:'center'}); el.click(); return { clicked: true };")));
   if (name === "browser_type") return withPage((send) => evaluate(send, refExpr(a.ref, "el.focus(); if ('value' in el) { el.value = " + JSON.stringify(String(a.text || "")) + "; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); } else { el.textContent = " + JSON.stringify(String(a.text || "")) + "; } " + (a.submit ? "el.form && el.form.requestSubmit ? el.form.requestSubmit() : el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));" : "") + " return { typed: true };")));
-  if (name === "browser_read") return withPage(async (send) => { for (let i = 0; i < 10; i++) { if ((await evaluate(send, "document.readyState")) === "complete") break; await new Promise((r) => setTimeout(r, 200)); } return { url: await evaluate(send, "location.href"), text: String(await evaluate(send, "document.body ? document.body.innerText : ''")).slice(0, 12000) }; });
+  if (name === "browser_read") return withPage(async (send) => ({ url: await evaluate(send, "location.href"), text: String(await evaluate(send, "document.body ? document.body.innerText : ''")).slice(0, 12000) }));
   throw new Error("unknown tool " + name);
 }
 
@@ -120,4 +230,4 @@ if (require.main === module) process.stdin.on("data", (d) => {
   }
 });
 
-module.exports = Object.assign(module.exports || {}, { negotiateProtocolVersion });
+module.exports = Object.assign(module.exports || {}, { negotiateProtocolVersion, domScene, DOM_SCENE_JS });

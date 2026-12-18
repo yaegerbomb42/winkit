@@ -20,6 +20,7 @@ export interface ContextReceipt {
   digest: string;
   runtimeDigest: string;
   textDigest: string | null;
+  wireDigest?: string;
   estimatedTokens: number;
   runtimeEstimatedTokens: number;
 }
@@ -44,3 +45,5 @@ export declare function diffContextReceipts(prev: ContextReceipt | null, next: C
   changed: Array<{ id: string; bucket: string; source: string; from: string; to: string; tokenDelta: number }>;
   digestChanged: boolean; tokenDelta: number; summary: string;
 };
+
+export declare function matchesContextBytes(receipt: ContextReceipt | null, text: string): boolean;

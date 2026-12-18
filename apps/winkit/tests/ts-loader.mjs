@@ -17,13 +17,7 @@ export async function resolve(specifier, context, nextResolve) {
     return await nextResolve(specifier, context);
   } catch (err) {
     if ((specifier.startsWith("./") || specifier.startsWith("../")) && !/\.[cm]?[jt]s$/.test(specifier)) {
-      // TypeScript resolves "<dir>" to "<dir>/index.ts"; mirror it for tests that
-      // import folder modules (e.g. src/db) through relative paths.
-      try {
-        return await nextResolve(specifier + ".ts", context);
-      } catch {
-        return nextResolve(specifier + "/index.ts", context);
-      }
+      return nextResolve(specifier + ".ts", context);
     }
     throw err;
   }

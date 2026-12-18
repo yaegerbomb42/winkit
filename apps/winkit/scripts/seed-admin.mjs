@@ -6,17 +6,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-
-// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
-function logCatch(tag, err) {
-  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
-  const raw = String((err && err.message) || err || "").slice(0, 300);
-  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
-  console.error(`[winkit:seed-admin:${tag}] ${err && err.code ? err.code + " " : ""}${msg}`);
-}
-
 
 function loadEnvFile(file) {
   if (!fs.existsSync(file)) return;
@@ -28,74 +17,71 @@ function loadEnvFile(file) {
     process.env[m[1]] = v;
   }
 }
-if (IS_MAIN) {
-  loadEnvFile(path.resolve(".env.local"));
-  loadEnvFile(path.resolve(".env"));
+loadEnvFile(path.resolve(".env.local"));
+loadEnvFile(path.resolve(".env"));
 
-  const email = String(process.env.WINKIT_ADMIN_EMAIL || "").trim().toLowerCase();
-  const password = String(process.env.WINKIT_ADMIN_PASSWORD || "");
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    console.error("seed:admin: set WINKIT_ADMIN_EMAIL in .env.local");
-    process.exit(1);
-  }
-  if (password.length < 8) {
-    console.error("seed:admin: set WINKIT_ADMIN_PASSWORD (at least 8 characters) in .env.local");
-    process.exit(1);
-  }
-
-  const SCRYPT = { N: 1 << 15, r: 8, p: 1 };
-  function hashPassword(pw) {
-    const salt = crypto.randomBytes(16);
-    const hash = crypto.scryptSync(pw, salt, 64, { ...SCRYPT, maxmem: 128 * SCRYPT.N * SCRYPT.r * 2 });
-    return ["scrypt", SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString("base64"), hash.toString("base64")].join("$");
-  }
-
-  const home = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
-
-  async function seedFile() {
-    const file = path.join(home, "auth.json");
-    let data = { v: 1, users: [], sessions: [] };
-    try {
-      data = { v: 1, users: [], sessions: [], ...JSON.parse(fs.readFileSync(file, "utf8")) };
-    } catch (e) { logCatch("seedFile", e); }
-    const now = new Date().toISOString();
-    let user = data.users.find((u) => u.email === email);
-    let action = "updated";
-    if (!user) {
-      user = { id: "usr_" + crypto.randomBytes(10).toString("hex"), email, createdAt: now, computeMode: "local" };
-      data.users.push(user);
-      action = "created";
-    }
-    Object.assign(user, { passwordHash: hashPassword(password), role: "admin", tier: "paid", computeMode: user.computeMode === "vps" ? "vps" : "local", updatedAt: now });
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const tmp = file + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-    fs.chmodSync(file, 0o600);
-    return { action, store: "file" };
-  }
-
-  async function seedPostgres() {
-    const { default: pg } = await import("pg");
-    const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
-    try {
-      await pool.query(`create table if not exists users (
-        id text primary key, email text not null unique, password_hash text not null,
-        role text not null default 'user', tier text not null default 'free', compute_mode text not null default 'local',
-        created_at timestamptz not null default now(), updated_at timestamptz not null default now())`);
-      const r = await pool.query(
-        `insert into users (id, email, password_hash, role, tier) values ($1, $2, $3, 'admin', 'paid')
-         on conflict (email) do update set password_hash = excluded.password_hash, role = 'admin', tier = 'paid', updated_at = now()
-         returning (xmax = 0) as inserted`,
-        ["usr_" + crypto.randomBytes(10).toString("hex"), email, hashPassword(password)],
-      );
-      return { action: r.rows[0]?.inserted ? "created" : "updated", store: "postgres" };
-    } finally {
-      await pool.end();
-    }
-  }
-
-  const result = process.env.DATABASE_URL ? await seedPostgres() : await seedFile();
-  console.log("seed:admin: " + result.action + " admin " + email + " (role=admin, tier=paid, store=" + result.store + ")");
-
+const email = String(process.env.WINKIT_ADMIN_EMAIL || "").trim().toLowerCase();
+const password = String(process.env.WINKIT_ADMIN_PASSWORD || "");
+if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  console.error("seed:admin: set WINKIT_ADMIN_EMAIL in .env.local");
+  process.exit(1);
 }
+if (password.length < 8) {
+  console.error("seed:admin: set WINKIT_ADMIN_PASSWORD (at least 8 characters) in .env.local");
+  process.exit(1);
+}
+
+const SCRYPT = { N: 1 << 15, r: 8, p: 1 };
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  const hash = crypto.scryptSync(pw, salt, 64, { ...SCRYPT, maxmem: 128 * SCRYPT.N * SCRYPT.r * 2 });
+  return ["scrypt", SCRYPT.N, SCRYPT.r, SCRYPT.p, salt.toString("base64"), hash.toString("base64")].join("$");
+}
+
+const home = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
+
+async function seedFile() {
+  const file = path.join(home, "auth.json");
+  let data = { v: 1, users: [], sessions: [] };
+  try {
+    data = { v: 1, users: [], sessions: [], ...JSON.parse(fs.readFileSync(file, "utf8")) };
+  } catch {}
+  const now = new Date().toISOString();
+  let user = data.users.find((u) => u.email === email);
+  let action = "updated";
+  if (!user) {
+    user = { id: "usr_" + crypto.randomBytes(10).toString("hex"), email, createdAt: now, computeMode: "local" };
+    data.users.push(user);
+    action = "created";
+  }
+  Object.assign(user, { passwordHash: hashPassword(password), role: "admin", tier: "paid", computeMode: user.computeMode === "vps" ? "vps" : "local", updatedAt: now });
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const tmp = file + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  fs.chmodSync(file, 0o600);
+  return { action, store: "file" };
+}
+
+async function seedPostgres() {
+  const { default: pg } = await import("pg");
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  try {
+    await pool.query(`create table if not exists users (
+      id text primary key, email text not null unique, password_hash text not null,
+      role text not null default 'user', tier text not null default 'free', compute_mode text not null default 'local',
+      created_at timestamptz not null default now(), updated_at timestamptz not null default now())`);
+    const r = await pool.query(
+      `insert into users (id, email, password_hash, role, tier) values ($1, $2, $3, 'admin', 'paid')
+       on conflict (email) do update set password_hash = excluded.password_hash, role = 'admin', tier = 'paid', updated_at = now()
+       returning (xmax = 0) as inserted`,
+      ["usr_" + crypto.randomBytes(10).toString("hex"), email, hashPassword(password)],
+    );
+    return { action: r.rows[0]?.inserted ? "created" : "updated", store: "postgres" };
+  } finally {
+    await pool.end();
+  }
+}
+
+const result = process.env.DATABASE_URL ? await seedPostgres() : await seedFile();
+console.log("seed:admin: " + result.action + " admin " + email + " (role=admin, tier=paid, store=" + result.store + ")");

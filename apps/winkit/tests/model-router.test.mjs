@@ -269,6 +269,42 @@ test("the savings summary aggregates turns by role and model with a percentage",
   assert.equal(mr.summarizeSavings([{ model: "", inputTokens: 10 }]).turns, 0, "model-less turns are ignored");
 });
 
+test("spendSince honours frozen snapshots: free-local is $0, unknown is excluded, never repriced at list/default", () => {
+  const now = 10_000;
+  const freeSnap = { model: "claude-opus-4-1", inputTokens: 1_000_000, outputTokens: 0, costUsd: 0, priceSource: "free-local", at: now };
+  const unknownSnap = { model: "totally-unknown-9000", inputTokens: 1_000_000, outputTokens: 0, costUsd: null, priceSource: "unknown", at: now };
+  const knownSnap = { model: "claude-opus-4-1", inputTokens: 1_000_000, outputTokens: 0, costUsd: 0.5, priceSource: "reported", at: now };
+  const legacyKnown = { model: "claude-haiku-4", inputTokens: 1_000_000, outputTokens: 0, at: now };
+  assert.equal(mr.spendSince([freeSnap], 0), 0, "snapshotted free turn must not be repriced at opus list ($15)");
+  assert.equal(mr.spendSince([unknownSnap], 0), 0, "unknown snapshot price is excluded, not the $1/$4 default");
+  assert.equal(mr.spendSince([knownSnap], 0), 0.5, "snapshot cost wins over list price");
+  assert.ok(Math.abs(mr.spendSince([legacyKnown], 0) - 1) < 1e-12, "pre-snapshot turns still price at known list");
+  assert.equal(mr.spendSince([knownSnap], now + 1), 0, "window filter still applies");
+});
+
+test("unknown list prices never rank as cheap: compactor tier, cost-first pool, tier model choice", () => {
+  // Compactor preference: known-cheap and free-local beat an unpriced model even when listed first.
+  const s1 = settingsWith([profile("a", ["totally-unknown-9000"]), profile("b", ["gemini-2.5-flash"])]);
+  assert.equal(mr.tierRoute(s1, "compactor").primary.model, "gemini-2.5-flash");
+  const s2 = settingsWith([
+    profile("a", ["totally-unknown-9000"]),
+    profile("b", ["gemini-2.5-flash"]),
+    profile("c", ["my-local-7b"], { providerId: "ollama", baseUrl: "http://localhost:11434/v1" }),
+  ]);
+  assert.equal(mr.tierRoute(s2, "compactor").primary.model, "my-local-7b", "free-local compactor beats every priced model");
+  // Cost-first pool ordering: name-free first, known price next, unknown last.
+  const pool = [
+    { profileId: "a", model: "totally-unknown-9000" },
+    { profileId: "b", model: "gemini-2.5-flash" },
+    { profileId: "c", model: "something:free" },
+  ];
+  assert.deepEqual(mr.orderModelPool(pool, "cost-first").order.map((r) => r.model), ["something:free", "gemini-2.5-flash", "totally-unknown-9000"]);
+  // Tier choice: a capable-but-unpriced model must not win grunt/standard on an invented default price.
+  const s3 = settingsWith([profile("a", ["opus-custom-9x"]), profile("b", ["claude-haiku-4-5"])]);
+  assert.equal(mr.selectTierModel(s3, "grunt").ref.model, "claude-haiku-4-5");
+  assert.equal(mr.selectTierModel(s3, "standard").ref.model, "claude-haiku-4-5");
+});
+
 test("usd formatting stays compact for tiny and large amounts", () => {
   assert.equal(mr.formatUsd(0), "$0.00");
   assert.equal(mr.formatUsd(0.0004), "<$0.01");
@@ -311,4 +347,105 @@ test("the usage ledger records, notifies, averages and clears turns", () => {
   mr.clearUsageTurns();
   assert.equal(mr.getUsageTurns().length, 0);
   assert.equal(notified, 2, "unsubscribed listeners are not called");
+});
+
+/* ───────────── measured routing: outcome ledger producer ───────────── */
+
+const outcomeEvent = (outcome) => ({ type: "winkit", event: "route:outcome", outcome });
+const gatewayOutcome = (attemptId, extra = {}) => ({
+  attemptId, requestId: "req-1", runId: "run-1", attribution: "known",
+  profileId: "a", model: "a1", normalizedModel: "a1",
+  outcome: "unknown", terminalStream: "headers", status: 200, at: 1_000,
+  ...extra,
+});
+
+test("ingestRouteOutcomeEvent feeds the ledger from daemon gateway events (success/failover/outage)", () => {
+  mr.clearRouteOutcomes();
+  let notified = 0;
+  const unsubscribe = mr.subscribeRouteOutcomes(() => notified++);
+  // Failover attempt: provider outage on the primary, then success headers on the fallback.
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:0", { outcome: "provider-outage", status: 429, terminalStream: null, fallbackReason: null })));
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:1", { model: "b1", normalizedModel: "b1", fallbackReason: "failover" })));
+  // Terminal stream evidence for the successful attempt replaces headers-only.
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:1", { model: "b1", normalizedModel: "b1", fallbackReason: "failover", terminalStream: "completed", latencyMs: 420 })));
+  const ledger = mr.getRouteOutcomes();
+  assert.equal(ledger.length, 2, "one record per attempt");
+  assert.equal(ledger[0].outcome, "provider-outage");
+  assert.equal(ledger[1].terminalStream, "completed");
+  assert.equal(ledger[1].fallbackReason, "failover");
+  assert.equal(notified, 3);
+  // Replay redelivery is exactly-once: no growth, no spurious notify.
+  mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("req-1:1", { model: "b1", normalizedModel: "b1", fallbackReason: "failover", terminalStream: "completed", latencyMs: 420 })));
+  assert.equal(mr.getRouteOutcomes().length, 2);
+  assert.equal(notified, 3, "duplicate replay does not notify");
+  unsubscribe();
+  mr.clearRouteOutcomes();
+  assert.equal(mr.getRouteOutcomes().length, 0);
+});
+
+test("ingestRouteOutcomeEvent stamps run taskKind/tier and rejects non-outcomes and unknown attribution", () => {
+  mr.clearRouteOutcomes();
+  assert.equal(mr.ingestRouteOutcomeEvent({ type: "winkit", event: "routing_health", health: {} }), null);
+  assert.equal(mr.ingestRouteOutcomeEvent(null), null);
+  assert.equal(mr.ingestRouteOutcomeEvent(outcomeEvent(gatewayOutcome("x:0", { attribution: "unknown", runId: null }))), null,
+    "unknown attribution is never guessed into a measured bucket");
+  assert.equal(mr.getRouteOutcomes().length, 0);
+  // Daemon records carry normalize defaults (edit/standard); the run's
+  // classified kind/tier wins so the record lands in the bucket the
+  // shadow decision actually looks up.
+  mr.ingestRouteOutcomeEvent(
+    outcomeEvent(gatewayOutcome("x:1", { outcome: "model-failure", status: 422, terminalStream: null })),
+    { taskKind: "debug", tier: "pro" },
+  );
+  const [rec] = mr.getRouteOutcomes();
+  assert.equal(rec.taskKind, "debug");
+  assert.equal(rec.tier, "pro");
+  const buckets = mr.bucketPosteriors(mr.getRouteOutcomes());
+  const key = mr.outcomeBucketKey({ profileId: "a", normalizedModel: "a1", model: "a1", taskKind: "debug", capabilityTier: "text-only", contextBand: "xs", policyRevision: "measured-v1", modelVersion: null });
+  assert.equal(buckets.get(key)?.posterior.failures, 1, "model-failure is competence evidence in the looked-up bucket");
+  mr.clearRouteOutcomes();
+});
+
+test("unknown prices are excluded from savings totals, never counted as $0", () => {
+  const unknownTurn = mr.snapshotTurnEconomics({ id: "u1", model: "totally-unknown-9000", inputTokens: 1_000, outputTokens: 100 }, "claude-opus-4-1");
+  const knownTurn = mr.snapshotTurnEconomics({ id: "k1", model: "claude-haiku-4", inputTokens: 1_000_000, outputTokens: 0 }, "claude-opus-4-1");
+  assert.equal(unknownTurn.costUsd, null);
+
+  const s = mr.summarizeSavings([unknownTurn, knownTurn]);
+  assert.equal(s.turns, 2);
+  assert.equal(s.knownCostTurns, 1);
+  assert.equal(s.unknownCostTurns, 1);
+  assert.equal(s.knownSavingsTurns, 1);
+  assert.equal(s.byPriceSource.unknown, 1);
+  assert.equal(s.byPriceSource.list, 1);
+  assert.ok(Math.abs(s.actualCost - knownTurn.costUsd) < 1e-12, "unknown actual cost is excluded, not added as 0");
+  assert.ok(Math.abs(s.saved - (knownTurn.baselineCostUsd - knownTurn.costUsd)) < 1e-12, "unknown turn cannot contribute savings");
+  assert.equal(s.byModel["totally-unknown-9000"].unknownCostTurns, 1);
+
+  // All-unknown ledger reports unknown pricing, not $0 spent/saved.
+  const onlyUnknown = mr.summarizeSavings([unknownTurn]);
+  assert.equal(onlyUnknown.knownCostTurns, 0);
+  assert.equal(onlyUnknown.unknownCostTurns, 1);
+  assert.equal(onlyUnknown.actualCost, 0);
+  assert.equal(onlyUnknown.saved, 0);
+  assert.equal(mr.savingsForTurn(unknownTurn, "claude-opus-4-1").actualKnown, false);
+
+  // Unsapped/legacy turns with an unknown model family are unknown too.
+  const legacyUnknown = mr.savingsForTurn({ model: "totally-unknown-9000", inputTokens: 1_000, outputTokens: 100 });
+  assert.equal(legacyUnknown.actualKnown, false);
+  assert.equal(legacyUnknown.saved, null);
+
+  // Unknown baseline excludes baseline/savings while keeping known actual spend.
+  const baselineUnknown = mr.snapshotTurnEconomics({ id: "k2", model: "claude-haiku-4", inputTokens: 1_000, outputTokens: 100 }, "totally-unknown-baseline");
+  const bu = mr.savingsForTurn(baselineUnknown, "totally-unknown-baseline");
+  assert.equal(bu.actualKnown, true);
+  assert.equal(bu.baselineKnown, false);
+  assert.equal(bu.saved, null);
+  const mixed = mr.summarizeSavings([baselineUnknown]);
+  assert.equal(mixed.knownCostTurns, 1);
+  assert.equal(mixed.unknownBaselineTurns, 1);
+  assert.equal(mixed.knownSavingsTurns, 0);
+  assert.ok(mixed.actualCost > 0);
+  assert.equal(mixed.baselineCost, 0);
+  assert.equal(mixed.saved, 0);
 });

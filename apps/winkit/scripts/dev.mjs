@@ -15,16 +15,6 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
-
-// Batch-3 (builder-62): minimal local logCatch (logging-only; Batch-1 daemon semantics).
-function logCatch(tag, err) {
-  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
-  const raw = String((err && err.message) || err || "").slice(0, 300);
-  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
-  console.error(`[winkit:dev:${tag}] ${err && err.code ? err.code + " " : ""}${msg}`);
-}
-
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NEXT_BIN = path.join(ROOT, "node_modules", "next", "dist", "bin", "next");
@@ -156,7 +146,7 @@ function killTree(child, signal) {
   } catch {
     try {
       child.kill(signal);
-    } catch (e) { logCatch("killTree", e); }
+    } catch {}
   }
 }
 
@@ -213,7 +203,7 @@ async function main() {
   startChild("web", webArgs, webEnv);
 }
 
-if (IS_MAIN) main().catch((e) => {
+main().catch((e) => {
   log("dev", String(e && e.stack ? e.stack : e));
   shutdown(1);
 });

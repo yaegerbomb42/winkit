@@ -14,7 +14,15 @@
 - **Linux**: Bind-mounted Unix domain socket (`~/.winkit/run/{id}/secret-proxy.sock` -> `/run/winkit/secret-proxy.sock`), completely removing `--add-host host.docker.internal:host-gateway` so the container cannot reach `:7777` or host services.
 - **macOS / Windows**: Automatic fallback to a per-workspace loopback listener (`host.docker.internal:<port>`) authenticated with `WINKIT_PROXY_TOKEN`.
 - **Policy Enforcement**:
-  - Hardcoded `upstreamOrigin` per service (`anthropic`, `github`, `slack`), method allowlist (blocks `DELETE` on GitHub), blocked high-risk paths (`/user/keys`, `/authorizations`, `/admin.*`), path traversal rejection, and **`redirect: "manual"`** so secrets never leak on 3xx redirects.
+  - Hardcoded `upstreamOrigin` per service (`anthropic`, `github`, `slack`, `linear`, `notion`, `vercel`, `browseruse`), method allowlist (blocks `DELETE` on GitHub), blocked high-risk paths (`/user/keys`, `/authorizations`, `/admin.*`), path traversal rejection, and **`redirect: "manual"`** so secrets never leak on 3xx redirects.
+  - Service connectors (GitHub, Slack, Linear, Notion, Vercel, Browser Use) resolve vault-first; their env names (`GH_TOKEN`, `SLACK_BOT_TOKEN`, `LINEAR_API_KEY`, `NOTION_TOKEN`, `VERCEL_TOKEN`, `BROWSER_USE_API_KEY`) are stripped from the agent env and serialized MCP config. The GitHub and Browser Use remote MCP endpoints are repointed at the proxy (`127.0.0.1:8787/github/mcp`, `127.0.0.1:8787/browseruse/v3/mcp`) with Authorization injected host-side. Browser Use routing is deny-by-default to `/v3/(mcp|tasks|browsers|profiles|files|workspaces|domains|cookies|sessions)`; account/billing/API-key paths are blocked. Legacy browser-settings values are only a proxy-resolution fallback when no vault item exists — they never enter VM env.
+  - Test Connection is honest per service: Verified only on a confirming identity/handshake response (Browser Use: MCP `initialize` JSON-RPC result), Invalid on 401/403 or explicit auth failure, Unchecked otherwise. Results never carry the token.
+
+## Residual Risks (accepted, documented)
+- **Custom/locked MCP secrets**: arbitrary user MCP servers can still receive vault secrets via env/header `${NAME}` expansion inside the VM (0400 env file, passed by name). The agent process can read its own environment, so a custom MCP secret is exposed to agent-run code by design; only built-in service connectors are proxy-only.
+- **Legacy plaintext settings**: pre-vault provider/connector keys may sit in browser localStorage until migration runs; migration moves them to the host vault and strips them, and `stripLegacySecrets` prevents write-back.
+- **Proxy token in VM**: the per-workspace proxy token is readable inside the VM (`/run/winkit/proxy-token`, 0400) and doubles as the placeholder `ANTHROPIC_API_KEY`. It authorizes proxied API calls but is not itself a provider/service credential; upstream keys never enter the VM.
+- **VNC password**: per-workspace, host-persisted `0600`, DES password file `0400` in the VM run dir; never in env, prompts, events, or API responses.
 
 ---
 

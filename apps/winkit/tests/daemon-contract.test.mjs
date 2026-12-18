@@ -1,0 +1,40 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { daemon } from "./helpers.mjs";
+import * as registry from "../daemon/runs/registry.mjs";
+import * as journal from "../daemon/runs/journal.mjs";
+
+test("facade re-exports extracted modules identically", () => {
+  for (const k of ["RunRegistry", "runRegistryFor", "activeRuns", "normalizeRunConcurrency", "providerFingerprint"])
+    assert.equal(daemon[k], registry[k], k);
+  for (const k of ["RunJournal", "RingBuffer", "slimRingPayload", "loadRunMeta", "pruneRunJournals", "runJournals"])
+    assert.equal(daemon[k], journal[k], k);
+  assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
+});
+
+test("export surface characterized (551 names after adapter provenance + worker-task timezone/preflight)", () => {
+  const names = Object.keys(daemon);
+  assert.equal(names.length, 551);
+  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages"])
+    assert.ok(k in daemon, k);
+});
+
+test("generated Dockerfile/entrypoint shapes stable", () => {
+  assert.match(daemon.dockerfileText(), /^FROM /m);
+  assert.match(daemon.entrypointText(), /winkit/);
+  assert.ok(Object.keys(daemon.EMBEDDED_VM_FILES).includes("scene.cjs"));
+});
+
+test("importing daemon does not listen (no side effects)", () => {
+  const out = execFileSync(process.execPath, ["-e",
+    "import('./public/winkit.mjs').then(()=>{console.log('imported');process.exit(0)})"],
+    { cwd: new URL("..", import.meta.url).pathname, timeout: 15000, encoding: "utf8" });
+  assert.match(out, /imported/);
+});
+
+test("embedded parity check script passes", () => {
+  const out = execFileSync(process.execPath, ["scripts/sync-embedded-vm.mjs", "--check"],
+    { cwd: new URL("..", import.meta.url).pathname, timeout: 15000, encoding: "utf8" });
+  assert.match(out, /parity \(\d+ files\)/);
+});

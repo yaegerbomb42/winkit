@@ -110,6 +110,26 @@ test("frames normalize recorded steps: provider/model, tokens, latency, files, s
   fs.rmSync(fx.store, { recursive: true, force: true });
 });
 
+test("timeline usage: message replays replace (not double-charge); result cost is per-run max", () => {
+  const at = (s) => `2026-12-13T11:00:${String(s).padStart(2, "0")}.000Z`;
+  const assistant = (seq, id, input, output, text) => ({
+    runId: "run-1", seq, kind: "assistant", createdAt: at(seq),
+    payload: { type: "assistant", message: { id, usage: { input_tokens: input, output_tokens: output }, content: [{ type: "text", text }] } },
+  });
+  const runs = [{ id: "run-1", prompt: "count tokens", startedAt: at(0) }];
+  const turns = [assistant(1, "msg-1", 80, 20, "first"), assistant(2, "msg-1", 100, 40, "first revised"), assistant(3, "msg-2", 30, 10, "second")];
+  const open = timeline.cumulativeStats(timeline.buildFrames(runs, turns));
+  assert.equal(open.inputTokens, 130, "replay of msg-1 replaces 80, it does not add");
+  assert.equal(open.outputTokens, 50);
+  const result = (seq, cost) => ({ runId: "run-1", seq, kind: "result", createdAt: at(seq), payload: {
+    type: "result", is_error: false, result: "done", total_cost_usd: cost,
+    usage: { input_tokens: 120, cache_read_input_tokens: 20, output_tokens: 55 } } });
+  const closed = timeline.cumulativeStats(timeline.buildFrames(runs, [...turns, result(4, 0.02), result(5, 0.03)]));
+  assert.equal(closed.inputTokens, 130, "terminal usage duplicates assistant usage; never re-added");
+  assert.equal(closed.outputTokens, 50);
+  assert.equal(closed.costUsd, 0.03, "total_cost_usd is cumulative per run: max, not sum");
+});
+
 test("step diff is accurate against the real shadow repo; preview is non-destructive", async () => {
   const fx = await workspaceFixture();
   const bundle = bundleFixture(fx);

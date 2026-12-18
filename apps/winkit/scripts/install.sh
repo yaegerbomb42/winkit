@@ -1,0 +1,253 @@
+#!/usr/bin/env bash
+# Winkit installer entrypoint for macOS and Linux.
+#
+#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
+#   ./scripts/install.sh --check          # report the environment, change nothing
+#   ./scripts/install.sh --dry-run        # plan the install, change nothing
+#   ./scripts/install.sh --help
+#
+# From a checkout this forwards to scripts/install.mjs. When piped, it downloads
+# the installer and the modules it imports into a temporary directory first.
+# Everything is installed under ~/.winkit (override with --prefix or
+# WINKIT_PREFIX); this script never needs elevated privileges and never runs
+# destructive commands.
+set -euo pipefail
+
+MIN_NODE_MAJOR=20
+RECOMMENDED_NODE_MAJOR=22
+DEFAULT_INSTALL_BASE_URL="https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts"
+NODE_DOWNLOAD_URL="https://nodejs.org"
+
+usage() {
+  cat <<'EOF'
+Winkit install (macOS / Linux)
+
+Usage:
+  ./scripts/install.sh [options]      # from a checkout
+  curl -fsSL <install.sh url> | bash  # one-command install
+
+Platform options:
+  --check          Detect OS/arch, Node, Docker/Colima/OrbStack/Podman and print
+                   next steps. Reads only; downloads and installs nothing.
+  --dry-run        Print the install plan without changing anything.
+  -h, --help       Show this help.
+
+Installer options (passed through to install.mjs):
+  --prefix <dir>   Install root (default: ~/.winkit, or $WINKIT_PREFIX)
+  --source <dir>   Use an existing checkout instead of cloning
+  --repo <url>     Source repository
+  --ref <branch>   Git ref to install
+  --runner         Headless runner daemon (VPS; no VM, no Docker, no web)
+  --web            Build/start the web app even with --runner
+  --no-web         Do not build/start the web app
+  --no-start       Prepare the install but start nothing
+  --skip-deps      Do not run npm ci
+  --skip-build     Do not build the web app
+  --force          Reinstall dependencies and rebuild
+  --json           Machine-readable output
+
+Winkit needs Node.js 20+ to bootstrap (22 LTS recommended). Docker is optional:
+only the computer-use VM needs it. On Windows use scripts/install.ps1 and WSL2.
+EOF
+}
+
+have() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+check_environment() {
+  local dry_run=$1
+  local os arch arch_label os_label os_ok node_ok node_detail node_major node_version
+  local npm_detail docker_cmd docker_detail candidate colima_found orbstack_found desktop_found
+
+  os=$(uname -s 2>/dev/null || printf 'unknown')
+  arch=$(uname -m 2>/dev/null || printf 'unknown')
+
+  case "$arch" in
+    arm64|aarch64) arch_label="arm64" ;;
+    x86_64|amd64) arch_label="x86_64" ;;
+    *) arch_label=$arch ;;
+  esac
+
+  os_ok=1
+  case "$os" in
+    Darwin) os_label="macOS ($arch_label)" ;;
+    Linux) os_label="Linux ($arch_label)" ;;
+    *)
+      os_label="$os ($arch_label)"
+      os_ok=0
+      ;;
+  esac
+
+  node_ok=1
+  node_major=0
+  node_version=""
+  if have node; then
+    node_version=$(node --version 2>/dev/null || true)
+    node_version=${node_version#v}
+    node_major=${node_version%%.*}
+    case "$node_major" in
+      ''|*[!0-9]*) node_major=0 ;;
+    esac
+  fi
+  if ! have node; then
+    node_ok=0
+    node_detail="not found (install Node ${MIN_NODE_MAJOR}+ from ${NODE_DOWNLOAD_URL})"
+  elif [ -z "$node_version" ]; then
+    node_ok=0
+    node_detail="node found but its version could not be read"
+  elif [ "$node_major" -ge "$MIN_NODE_MAJOR" ]; then
+    node_detail="v${node_version} (>= ${MIN_NODE_MAJOR})"
+    if [ "$node_major" -lt "$RECOMMENDED_NODE_MAJOR" ]; then
+      node_detail="${node_detail}; Node ${RECOMMENDED_NODE_MAJOR} LTS recommended"
+    fi
+  else
+    node_ok=0
+    node_detail="v${node_version} is too old (need >= ${MIN_NODE_MAJOR})"
+  fi
+
+  if have npm; then
+    npm_detail=$(npm --version 2>/dev/null || printf 'found')
+  else
+    npm_detail="not found (usually ships with Node.js)"
+  fi
+
+  docker_cmd=""
+  for candidate in docker podman; do
+    if have "$candidate"; then
+      docker_cmd=$candidate
+      break
+    fi
+  done
+  colima_found=0
+  if have colima; then
+    colima_found=1
+  fi
+  orbstack_found=0
+  if have orb || [ -d "/Applications/OrbStack.app" ]; then
+    orbstack_found=1
+  fi
+  desktop_found=0
+  if [ -d "/Applications/Docker.app" ]; then
+    desktop_found=1
+  fi
+
+  if [ -n "$docker_cmd" ]; then
+    docker_detail="$docker_cmd CLI found (optional)"
+  else
+    docker_detail="not found (optional)"
+  fi
+  if [ "$colima_found" -eq 1 ]; then
+    docker_detail="$docker_detail; Colima"
+  fi
+  if [ "$orbstack_found" -eq 1 ]; then
+    docker_detail="$docker_detail; OrbStack"
+  fi
+  if [ "$desktop_found" -eq 1 ]; then
+    docker_detail="$docker_detail; Docker Desktop"
+  fi
+
+  if [ "$dry_run" -eq 1 ]; then
+    printf '\nWinkit platform check (dry run: no changes)\n\n'
+  else
+    printf '\nWinkit platform check\n\n'
+  fi
+  printf '  %-8s %s\n' "os" "$os_label"
+  printf '  %-8s %s\n' "node" "$node_detail"
+  printf '  %-8s %s\n' "npm" "$npm_detail"
+  printf '  %-8s %s\n' "docker" "$docker_detail"
+  printf '\n'
+  printf 'Docker is optional: only the computer-use VM needs it. Runner mode never does.\n'
+
+  if [ "$os_ok" -eq 0 ]; then
+    printf '\nThis installer supports macOS and Linux.\n'
+    printf 'On Windows run scripts/install.ps1, then use WSL2 for the Linux install.\n'
+    return 1
+  fi
+  if [ "$node_ok" -eq 0 ]; then
+    printf '\nInstall Node.js %s+ from %s and re-run --check.\n' "$MIN_NODE_MAJOR" "$NODE_DOWNLOAD_URL"
+    return 1
+  fi
+  if [ "$node_major" -lt "$RECOMMENDED_NODE_MAJOR" ]; then
+    printf '\nNode %s LTS is recommended for Winkit. Upgrade from %s if the installer asks.\n' "$RECOMMENDED_NODE_MAJOR" "$NODE_DOWNLOAD_URL"
+  fi
+
+  printf '\nNext steps\n'
+  printf '  %s\n' "./scripts/install.sh --dry-run          # review the plan"
+  printf '  %s\n' "./scripts/install.sh                    # install under ~/.winkit and start"
+  printf '  %s\n' "~/.winkit/bin/winkit status             # health check"
+  printf '  %s\n' "~/.winkit/bin/winkit doctor             # deeper diagnostics"
+  if [ -z "$docker_cmd" ]; then
+    printf '\nNo Docker engine found. Everything works without it; install Docker Desktop,\n'
+    printf 'Colima, OrbStack or Podman only when you want the computer-use VM.\n'
+  fi
+  printf '\n'
+  return 0
+}
+
+run_installer() {
+  local here tmp base status
+
+  # Local checkout only when invoked as a real file next to install.mjs.
+  # Piped via stdin, $0 is the shell name and there is no local installer.
+  case "$0" in
+    */install.sh|install.sh)
+      here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
+      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/local-service.mjs" ]; then
+        exec node "$here/install.mjs" "$@"
+      fi
+      ;;
+  esac
+
+  if ! have curl; then
+    printf '%s\n' "curl is required for the one-command install (or clone the repo and run scripts/install.sh)" >&2
+    return 1
+  fi
+
+  base=${WINKIT_INSTALL_BASE_URL:-$DEFAULT_INSTALL_BASE_URL}
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/winkit-install.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT INT TERM
+  mkdir -p "$tmp/scripts/lib"
+  curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
+  curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
+  curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"
+
+  if node "$tmp/scripts/install.mjs" "$@"; then
+    status=0
+  else
+    status=$?
+  fi
+  rm -rf "$tmp"
+  trap - EXIT INT TERM
+  return "$status"
+}
+
+main() {
+  local arg want_check=0 want_dry_run=0 want_help=0
+
+  for arg in "$@"; do
+    case "$arg" in
+      --check) want_check=1 ;;
+      --dry-run) want_dry_run=1 ;;
+      --help|-h) want_help=1 ;;
+    esac
+  done
+
+  if [ "$want_help" -eq 1 ]; then
+    usage
+    return 0
+  fi
+
+  # --check is answered entirely by this script: no downloads, no installer,
+  # no changes. Combining it with --dry-run is allowed and equally read-only.
+  if [ "$want_check" -eq 1 ]; then
+    if check_environment "$want_dry_run"; then
+      return 0
+    fi
+    return 1
+  fi
+
+  run_installer "$@"
+}
+
+main "$@"

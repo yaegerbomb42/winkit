@@ -7,13 +7,7 @@
 
 import path from "node:path";
 import { exportVmContext } from "../public/winkit.mjs";
-import fs from "node:fs";
-import { fileURLToPath } from "node:url";
-const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 
-if (IS_MAIN) {
-  const dir = path.resolve(process.argv[2] || ".vm-context");
-  const image = exportVmContext(dir);
-  console.log(image);
-
-}
+const dir = path.resolve(process.argv[2] || ".vm-context");
+const image = exportVmContext(dir);
+console.log(image);

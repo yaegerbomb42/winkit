@@ -47,6 +47,6 @@
 ---
 
 ## 4. Host Protection & Edge Cases
-- **`--oom-score-adj=500`** & **`--pids-limit=2048`** on container creation so the kernel reaps the VM before the host desktop/IDE and blocks fork bombs.
+- **`--oom-score-adj=500`** & **`--pids-limit=512`** on container creation so the kernel reaps the VM before the host desktop/IDE and blocks fork bombs.
 - **Thermal throttling**: Poll every 10s (`pmset -g therm` on macOS, `/sys/class/thermal` on Linux). Hysteresis: 3 consecutive throttled samples (30s) -> step down CPU 25%; 6 consecutive cool samples (60s) -> step back up.
 - **Fallback loop prevention**: When falling back to `cpu`, set `com.winkit.compute.gpu-backend=cpu` label so UI doesn't loop "Recreate required".

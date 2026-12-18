@@ -40,18 +40,17 @@ Winkit has three homes; do not confuse them:
 |---|---|---|
 | `apps/winkit/` (this dir, `main`) | GitHub Pages static export, live at https://yaegerbomb42.github.io/apps/winkit/ | Built output — never hand-edit, never deploy daemon from it |
 | `server/winkit/` (`main`) | Daemon + web source mirror | Mirrors the `winkit-source` branch |
-| `winkit-source` branch | Snapshot of the Winkit source repo (`~/workspace/winkit`, main `059ac0e` at last snapshot `d6b7146`) | What the VPS runner builds |
+| `winkit-source` branch | Snapshot of the Winkit source repo (`~/workspace/winkit`; snapshot `e1c6918` at 2026-12-18 export) | What the VPS runner builds |
 
 Flow: develop in the Winkit source repo → snapshot-push `winkit-source` →
 refresh `server/winkit/` mirror → rebuild Pages export into `apps/winkit/` →
 deploy daemon with `node ops/scripts/vps.mjs deploy winkit` (branch flow;
 read `ops/AGENTS.md` first, ask owner before production deploy) → verify
 https://147-224-158-118.sslip.io/winkit/health (0.2.0, runner, vmAttach false
-at 2026-12-16).
+at 2026-12-18).
 
 Checks (no deps):
 - `node apps/winkit/smoke/smoke.mjs` — static-serve export, index + assets 200.
 - `node apps/winkit/smoke/check-drift.mjs` — export vs daemon `src/` drift;
-  exit 1 = rebuild export. Known drift 2026-12-16: 131 src files differ,
-  export `package.json` has no version field (daemon 0.2.0); export predates
-  daemon modules (`daemon/`, measured routing, workspace cursor).
+  exit 1 = rebuild export. Export rebuilt 2026-12-18 from `server/winkit`
+  @ main `7c535fb`: drift 0 (206/206 src files), smoke pass. See `VERSION`.

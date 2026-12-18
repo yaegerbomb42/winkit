@@ -39,6 +39,8 @@ import { RunnerPanel } from "./RunnerPanel";
 import { ProactivePanel } from "./ProactivePanel";
 import { GoalsPanel } from "./GoalsPanel";
 import { SettingsDrawer } from "./SettingsDrawer";
+import { launchPlaybook } from "@/lib/playbookLaunch";
+import type { PlaybookLaunch } from "./PlaybookLauncher";
 import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
@@ -444,8 +446,9 @@ export default function Workspace() {
     refresh();
   }, [agent, auto, refresh]);
 
+  /** Resolves true only when the run was dispatched; false when gated (prompt kept pending). */
   const onSend = useCallback(
-    async (prompt: string, atts: Attachment[]) => {
+    async (prompt: string, atts: Attachment[], opts: { freshSession?: boolean } = {}): Promise<boolean> => {
       const cur = getSettings();
       const hasProfile = !!v2.activeProfileId && !!v2.profiles[v2.activeProfileId];
       if (!hasProfile && cur.provider !== "custom" && !cur.apiKey) {
@@ -458,12 +461,13 @@ export default function Workspace() {
           dismissed = JSON.parse(localStorage.getItem("winkit.ignition.v1") || "{}").status === "dismissed";
         } catch {}
         if (dismissed) setTab("model");
-        return;
+        return false;
       }
       if (link !== "online") {
         setPendingPrompt(prompt);
         setPendingAttachments(atts);
-        return setTab("compute");
+        setTab("compute");
+        return false;
       }
       // Runner-first daemon executes headlessly: never boot Docker/VM for a
       // send when the runner is enabled. Legacy VM daemons keep boot-on-send.
@@ -471,11 +475,50 @@ export default function Workspace() {
       if (!runnerReady && state?.vm !== "running" && !(await bootVm())) {
         setPendingPrompt(prompt);
         setPendingAttachments(atts);
-        return;
+        return false;
+      }
+      // Fresh-session launches (playbooks) reset only once every gate has
+      // passed, so a gated send never wipes the current conversation view;
+      // the previous session stays in history either way.
+      if (opts.freshSession && agent.entries.length > 0) {
+        agent.reset();
+        // send() reads the entry/context refs for its brain context; yield one
+        // macrotask so the cleared log is committed before the new run is prepared.
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
       agent.send(prompt, atts);
+      return true;
     },
     [agent, bootVm, link, state?.vm, state?.runner?.runnerEnabled, v2],
+  );
+
+  /**
+   * Playbook host wiring: start a fresh session/run with the compiled brief
+   * through the same gated send path as the composer. Clipboard is only the
+   * fallback (daemon unreachable, run in flight, or send gated).
+   */
+  const onPlaybookLaunch = useCallback(
+    async (launch: PlaybookLaunch) => {
+      const outcome = await launchPlaybook(launch, {
+        daemonOnline: link === "online",
+        // The daemon registry is the truth: a workspace run is exclusive, so a
+        // run from another tab, session or runner job blocks a new one even
+        // when this agent's local `running` flag is idle.
+        running: agent.running || !!state?.running,
+        startRun: (prompt) => onSend(prompt, [], { freshSession: true }),
+        copyBrief: async (prompt) => {
+          try {
+            await navigator.clipboard.writeText(prompt);
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      });
+      if (outcome.status === "started") setTab(null);
+      return outcome;
+    },
+    [agent.running, link, onSend, state?.running],
   );
 
   const open = useCallback((t: SettingsTab) => setTab(t), []);
@@ -752,7 +795,7 @@ export default function Workspace() {
           }}
           onOpenCompute={() => setTab("compute")}
         />
-        {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} />}
+        {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} onPlaybookLaunch={onPlaybookLaunch} />}
       </div>
     </>
   );

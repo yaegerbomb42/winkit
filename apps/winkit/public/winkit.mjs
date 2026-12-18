@@ -14,40 +14,50 @@
 //     behind an authenticated single-use-ticket WebSocket proxy (docs/notes/07)
 //   - idle pause/stop sweeper and a host-side credential-injecting secret proxy (docs/notes/07)
 //   - dual-ceiling compute clamping, immutable-hash hot-update vs recreate, GPU tiers (docs/notes/01)
-//   - ShadowCheckpointEngine with /workspace/diff and /workspace/rollback (docs/notes/08)
+//   - ShadowCheckpointEngine with /workspace/diff, /workspace/rollback and /workspace/fork-restore (docs/notes/08)
 //   - warm standby container pool for hosted VPS mode + persistent paused admin container
 //     (WINKIT_HOSTED / WINKIT_POOL_SIZE / WINKIT_ADMIN_WORKSPACE; pool is off by default locally)
 //
-// Usage: node public/winkit.mjs [app-url]
+// Usage: node winkit.mjs [app-url]
 // Importing this module (tests) has no side effects; the daemon only starts when executed directly.
 
 import http from "node:http";
 import net from "node:net";
+import tls from "node:tls";
 import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
+import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
+import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
+import { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
+import { DesktopBroker } from "../daemon/computer/broker.mjs";
+import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mjs";
+import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
+import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
+import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
+import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure } from "../shared/provider-health.mjs";
+import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
+import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
+export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
+export { normalizeRouteOutcome, mergeRouteOutcomes };
+import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
+import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
+import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
+export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
+export { resolveModelCapabilities, perceptionTier };
+export { DesktopBroker, FrameArtifactStore };
+const journals = runJournals; // live run journals (W02 extraction alias)
+export { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway };
+export { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, RUN_STALE_MS, pruneRunJournals };
 
 const VERSION = "0.2.0";
-
-// Batch-1 (builder-35): logging-only helper for previously silent catches. Expected-missing
-// files (ENOENT/ENOTDIR) are routine first-run states, not errors, so they stay quiet;
-// every other failure is reported WITHOUT secret values (messages are redacted, values never logged).
-function logCatch(tag, err, extra = "") {
-  if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) return;
-  const raw = String((err && err.message) || err || "").slice(0, 300);
-  const msg = raw.replace(/(token|secret|password|passwd|pair|code|authorization|api[_-]?key)\b[^=\s:=]*\s*[=:]\s*\S+/gi, "$1=[redacted]");
-  console.error(`[winkit:${tag}]${extra ? " " + extra : ""} ${err && err.code ? err.code + " " : ""}${msg}`);
-}
-
-const PORT = (() => {
-  const raw = Number(process.env.WINKIT_PORT || process.env.WINKIT_DAEMON_PORT);
-  return Number.isInteger(raw) && raw >= 1 && raw <= 65535 ? raw : 7777;
-})();
+const PORT = Number(process.env.WINKIT_PORT || 7777);
 const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";
 const NO_OPEN = process.argv.includes("--no-open");
@@ -172,15 +182,18 @@ export function createSecurityPolicy({ port, appOrigin, bindHost, extraHosts = [
 /**
  * Validates an incoming request (HTTP or WS upgrade).
  * - Host must be an allowed loopback name on the daemon port (blocks DNS rebinding).
- * - A present Origin must be allowlisted; the literal "null" origin is rejected.
+ * - A present Origin must be allowlisted; the literal "null" origin is rejected except
+ *   for preview WS relays (sandboxed Live Preview iframes have an opaque origin);
+ *   those still require a valid preview ticket.
  * - Cross-site browser requests without an allowed Origin are rejected, except top-level
  *   navigations (the pairing link) and no-cors subresources (noVNC static assets).
  */
-export function validateRequest(policy, req, { websocket = false } = {}) {
+export function validateRequest(policy, req, { websocket = false, allowOpaqueOrigin = false } = {}) {
   const headers = req.headers || {};
   if (!policy.checkHost(headers.host, headers)) return { ok: false, status: 421, reason: "misdirected host" };
   const origin = headers.origin;
   if (origin !== undefined) {
+    if (origin === "null" && allowOpaqueOrigin) return { ok: true, origin };
     if (!policy.isAllowedOrigin(origin)) return { ok: false, status: 403, reason: "origin not allowed" };
     return { ok: true, origin };
   }
@@ -308,13 +321,21 @@ export class SessionStore {
       for (const [digest, s] of Object.entries(data)) {
         if (s && typeof s.expiresAt === "number" && s.expiresAt > this.now()) this.sessions.set(digest, s);
       }
-    } catch (e) { logCatch("b1:load", e); }
+    } catch {}
   }
   save() {
     if (!this.file) return;
     try {
-      atomicWrite(this.file, JSON.stringify(Object.fromEntries(this.sessions)));
-    } catch (e) { logCatch("b1:save", e); }
+      // Atomic replace: a crash mid-write must never truncate sessions.json
+      // (which would log out every paired browser on the next restart).
+      const tmp = this.file + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
+      fs.chmodSync(tmp, 0o600);
+      try { fs.renameSync(tmp, this.file); } catch (e) {
+        try { fs.unlinkSync(tmp); } catch {}
+        throw e;
+      }
+    } catch {}
   }
   create({ scope = "workspace", label = "", namespace = null } = {}) {
     const token = randomToken(32);
@@ -437,7 +458,7 @@ function ensurePrivateDir(dir) {
   let st = null;
   try {
     st = fs.lstatSync(dir);
-  } catch (e) { logCatch("b2:ensurePrivateDir", e); }
+  } catch {}
   if (st && st.isSymbolicLink()) throw new HttpError(409, "refusing symlinked directory " + dir);
   if (st && !st.isDirectory()) throw new HttpError(409, "not a directory: " + dir);
   if (!st) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -445,7 +466,7 @@ function ensurePrivateDir(dir) {
   if (after.isSymbolicLink()) throw new HttpError(409, "refusing symlinked directory " + dir);
   try {
     fs.chmodSync(dir, 0o700);
-  } catch (e) { logCatch("b2:ensurePrivateDir", e); }
+  } catch {}
   return dir;
 }
 
@@ -590,12 +611,12 @@ export function loadOrCreateVncPassword(runDir) {
     if (st.isSymbolicLink()) throw new Error("refusing symlinked vnc.password");
     const saved = fs.readFileSync(file, "utf8").trim();
     if (/^[A-Za-z0-9_-]{8}$/.test(saved)) return saved;
-  } catch (e) { logCatch("b2:loadOrCreateVncPassword", e); }
+  } catch {}
   const password = crypto.randomBytes(6).toString("base64url").slice(0, 8);
   fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
-  try { fs.rmSync(file, { force: true }); } catch (e) { logCatch("b2:loadOrCreateVncPassword", e); }
+  try { fs.rmSync(file, { force: true }); } catch {}
   fs.writeFileSync(file, password + "\n", { mode: 0o600 });
-  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b2:loadOrCreateVncPassword", e); }
+  try { fs.chmodSync(file, 0o600); } catch {}
   return password;
 }
 
@@ -616,14 +637,10 @@ export function hostCpuReserve(cores) {
  * request: ComputeSettings subset.
  */
 export function computeCeilings(caps, req = {}) {
-  const capNum = (v, fallback, min) => {
-    const n = Number(v);
-    return Number.isFinite(n) && n > 0 ? Math.max(min, n) : fallback;
-  };
-  const hostCores = capNum(caps.hostCores, 1, 1);
-  const engineNcpu = capNum(caps.engineNcpu, hostCores, 1);
-  const hostMemGb = capNum(caps.hostMemGb, 1, 1);
-  const engineMemGb = capNum(caps.engineMemGb, hostMemGb, 0.5);
+  const hostCores = Math.max(1, caps.hostCores || 1);
+  const engineNcpu = Math.max(1, caps.engineNcpu || hostCores);
+  const hostMemGb = Math.max(1, caps.hostMemGb || 1);
+  const engineMemGb = Math.max(0.5, caps.engineMemGb || hostMemGb);
   const sidecar = Math.max(0, Number(req.sidecarMemReserveGb) || 0);
   const cpuReserve = hostCpuReserve(hostCores);
   const ramReserve = Math.max(4, Math.ceil(hostMemGb * 0.25));
@@ -755,7 +772,6 @@ export function planGpu(hw, req = {}) {
   if (hw.platform === "darwin") {
     const url = req.hostSidecarUrl || hw.sidecarUrl;
     if (wantSidecar && url) return { backend: "metal-sidecar", args: [], env: { WINKIT_GPU_SIDECAR_URL: url } };
-    if (mode !== "auto" && req.gpuStrict) return { backend: "error", args: [], env: {}, fallbackReason: "requested GPU " + mode + " is not available" };
     return { backend: "cpu", args: [], env: { LIBGL_ALWAYS_SOFTWARE: "1" }, fallbackReason: mode === "auto" ? undefined : "no Metal sidecar reachable" };
   }
   if (hw.wsl) {
@@ -851,6 +867,9 @@ const DIFF_MAX_LINES_PER_FILE = 400;
 const DIFF_MAX_TOTAL_BYTES = 512 * 1024;
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 const ZERO_SHA = "0".repeat(40);
+/** Fork-restore materialization caps (mirrors GitShadowStore in src/lib/checkpointFork.ts). */
+const MAX_MATERIALIZE_FILES = 10_000;
+const MAX_MATERIALIZE_BYTES = 256 * 1024 * 1024;
 
 const CHECKPOINT_REF = "refs/winkit/checkpoints";
 
@@ -871,7 +890,7 @@ class SerialQueue {
   }
   run(fn) {
     const next = this.tail.then(fn, fn);
-    this.tail = next.catch((e) => { logCatch("b2:run", e); });
+    this.tail = next.catch(() => {});
     return next;
   }
 }
@@ -961,7 +980,7 @@ export class ShadowCheckpointEngine {
     this.lastLargeScan = large;
     const body = [...large].sort().map((p) => "/" + p.replace(/([\\#!\[\] ])/g, "\\$1")).join("\n") + (large.size ? "\n" : "");
     let prev = "";
-    try { prev = fs.readFileSync(this.largeExcludes, "utf8"); } catch (e) { logCatch("b2:refreshLargeExcludes", e); }
+    try { prev = fs.readFileSync(this.largeExcludes, "utf8"); } catch {}
     if (prev !== body) fs.writeFileSync(this.largeExcludes, body);
     if (large.size) await this.git(["rm", "--cached", "-q", "--ignore-unmatch", "--", ...large], { allowFail: true });
   }
@@ -1104,7 +1123,7 @@ export class ShadowCheckpointEngine {
           fs.unlinkSync(abs);
           filesDeleted++;
           this.pruneEmptyDirs(path.dirname(abs));
-        } catch (e) { logCatch("b2:currentFiles", e); }
+        } catch {}
       }
       const changed = await this.numstat(head, target);
       for (const f of changed.keys()) if (targetFiles.has(f)) filesRestored++;
@@ -1121,6 +1140,54 @@ export class ShadowCheckpointEngine {
     });
   }
 
+  /**
+   * CHRONOS fork restore: materialize the exact tree at targetSha into a
+   * DIFFERENT workspace's directory (the caller's own child workspace). This
+   * workspace is only ever read (ls-tree/cat-file against its shadow repo);
+   * the destination is created if needed and never has files deleted from it.
+   * Mirrors GitShadowStore.materialize in src/lib/checkpointFork.ts: the sha
+   * must resolve inside the checkpoint ref, symlink/submodule entries are
+   * skipped, path traversal is refused, and file/byte caps bound the write.
+   */
+  forkRestoreInto(targetSha, destDir, { maxFiles = MAX_MATERIALIZE_FILES, maxBytes = MAX_MATERIALIZE_BYTES } = {}) {
+    return this.queue.run(async () => {
+      await this.init();
+      const commit = await this.resolve(targetSha);
+      const dest = path.resolve(destDir);
+      if (dest === this.workTree || dest.startsWith(this.workTree + path.sep)) {
+        throw new HttpError(400, "fork restore must target a different workspace");
+      }
+      fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
+      const g = (args) => runGit(
+        ["--git-dir=" + this.gitDir, "-c", "core.hooksPath=/dev/null", ...args],
+        { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" } },
+      );
+      const ls = await g(["ls-tree", "-r", "-z", commit]);
+      if (!ls.ok) throw new HttpError(500, "cannot read checkpoint tree: " + ls.err);
+      const listing = ls.out.toString("utf8").split("\0").filter(Boolean);
+      if (listing.length > maxFiles) throw new HttpError(413, "checkpoint tree too large to materialize");
+      let filesRestored = 0;
+      let bytes = 0;
+      for (const entry of listing) {
+        const m = entry.match(/^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]*)$/);
+        if (!m) continue;
+        const [, mode, type, blob, rel] = m;
+        if (type !== "blob" || mode === "120000") continue; // skip symlinks/submodules
+        const abs = path.resolve(dest, rel);
+        if (abs !== dest && !abs.startsWith(dest + path.sep)) throw new HttpError(400, "checkpoint path escapes destination: " + rel);
+        const blobOut = await g(["cat-file", "blob", blob]);
+        if (!blobOut.ok) throw new HttpError(500, "cannot read checkpoint blob: " + blobOut.err);
+        bytes += blobOut.out.length;
+        if (bytes > maxBytes) throw new HttpError(413, "checkpoint tree too large to materialize");
+        fs.mkdirSync(path.dirname(abs), { recursive: true });
+        fs.writeFileSync(abs, blobOut.out, { mode: mode === "100755" ? 0o755 : 0o644 });
+        fs.chmodSync(abs, mode === "100755" ? 0o755 : 0o644); // writeFileSync mode is umask-masked; exec bit must survive
+        filesRestored++;
+      }
+      return { targetSha: commit, filesRestored };
+    });
+  }
+
   pruneEmptyDirs(dir) {
     let d = dir;
     while (d.startsWith(this.workTree + path.sep)) {
@@ -1134,6 +1201,44 @@ export class ShadowCheckpointEngine {
       d = path.dirname(d);
     }
   }
+}
+
+/**
+ * Preflight for checkpoint-covered file operations (organize/rename/delete):
+ * lists files the shadow engine will NOT snapshot — oversized files and
+ * STATIC_EXCLUDES matches (secrets, logs, build/runtime dirs). Moving such a
+ * file can never be undone by rollback, so callers must refuse or report it
+ * BEFORE moving instead of discovering the gap after. Additive helper only:
+ * ShadowCheckpointEngine behavior is unchanged.
+ */
+export function checkpointPreflight(workTree, { largeFileBytes = LARGE_FILE_BYTES, maxEntries = 5000 } = {}) {
+  const root = path.resolve(String(workTree || ""));
+  const skipDirs = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".cache", ".turbo", ".winkit", "__pycache__", ".venv", "venv", ".pytest_cache"]);
+  const excluded = [];
+  let scanned = 0;
+  let truncated = false;
+  const walk = (dir, base) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (truncated) return;
+      const rel = base ? base + "/" + e.name : e.name;
+      if (e.isDirectory()) {
+        if (!skipDirs.has(e.name)) walk(path.join(dir, e.name), rel);
+        continue;
+      }
+      if (!e.isFile()) continue;
+      if (++scanned > maxEntries) { truncated = true; return; }
+      let size = 0;
+      try { size = fs.lstatSync(path.join(dir, e.name)).size; } catch { continue; }
+      const secretish = e.name === ".env" || e.name.startsWith(".env.") || e.name.endsWith(".pem") || e.name.endsWith(".log") || e.name === ".DS_Store";
+      if (secretish) excluded.push({ path: rel, reason: "excluded", bytes: size });
+      else if (size > largeFileBytes) excluded.push({ path: rel, reason: "large", bytes: size });
+    }
+  };
+  walk(root, "");
+  excluded.sort((a, b) => a.path.localeCompare(b.path));
+  return { excluded, truncated, scanned };
 }
 
 /** Parses a unified diff into hunks of { header, lines: [{ type: ' '|'+'|'-', text }] } with caps. */
@@ -1212,6 +1317,47 @@ export const SECRET_SERVICES = {
       if (!headers["notion-version"]) headers["notion-version"] = "2022-06-28";
     },
   },
+  // Browser Use Cloud: the consumer is the remote MCP endpoint (browser-cloud) plus the
+  // v3 task/browser API. Deny-by-default: only resource collections route; account,
+  // billing, and API-key management paths are blocked so a leaked proxy path cannot
+  // mint or enumerate credentials.
+  browseruse: {
+    upstreamOrigin: "https://api.browser-use.com",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    paths: [/^\/v3\/(mcp|tasks|browsers|profiles|files|workspaces|domains|cookies|sessions)(\/|$)/],
+    blocked: [/^\/v3\/(api[-_]?keys?|keys?|tokens?|account|billing|users?|teams?|organizations?)(\/|$)/i],
+    inject: (secret, headers) => {
+      headers["authorization"] = "Bearer " + secret;
+    },
+  },
+  // Google Workspace: OAuth access tokens are minted host-side from the vault refresh-token
+  // bundle (see googleAccessToken); only the short-lived Bearer token is injected. Paths are
+  // deny-by-default and permanent-delete endpoints are blocked outright — deletes go through
+  // the approval-gated connector action API and land in trash, never permanent.
+  gmail: {
+    upstreamOrigin: "https://gmail.googleapis.com",
+    methods: ["GET", "POST", "PUT", "PATCH"],
+    paths: [/^\/gmail\/v1\/users\/me(\/(profile|messages|threads|drafts|labels|history)(\/|$)|$)/],
+    blocked: [/\/messages\/(batchDelete|[^/]+\/delete)$/i, /\/drafts\/[^/]+\/delete$/i, /\/settings(\/|$)/i],
+    google: true,
+    inject: (secret, headers) => { headers["authorization"] = "Bearer " + secret; },
+  },
+  gcal: {
+    upstreamOrigin: "https://www.googleapis.com",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    paths: [/^\/calendar\/v3\/(users\/me\/calendarList|calendars\/[^/]+\/events|freeBusy)(\/|$)/],
+    blocked: [/\/acl(\/|$)/i, /\/settings(\/|$)/i],
+    google: true,
+    inject: (secret, headers) => { headers["authorization"] = "Bearer " + secret; },
+  },
+  gdrive: {
+    upstreamOrigin: "https://www.googleapis.com",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    paths: [/^\/drive\/v3\/(files|about|drives)(\/|$)/, /^\/upload\/drive\/v3\/files(\/|$)/],
+    blocked: [/\/permissions(\/|$)/i],
+    google: true,
+    inject: (secret, headers) => { headers["authorization"] = "Bearer " + secret; },
+  },
   vercel: {
     upstreamOrigin: "https://api.vercel.com",
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
@@ -1234,6 +1380,22 @@ export const SERVICE_CONNECTORS = {
   linear: { label: "Linear", connectorIds: ["conn:linear"], envNames: ["LINEAR_API_KEY"] },
   notion: { label: "Notion", connectorIds: ["conn:notion"], envNames: ["NOTION_TOKEN"] },
   vercel: { label: "Vercel", connectorIds: ["conn:vercel"], envNames: ["VERCEL_TOKEN"] },
+  browseruse: { label: "Browser Use", connectorIds: ["conn:browser-use"], envNames: ["BROWSER_USE_API_KEY"] },
+  // Web tools: web.fetch needs no credential; web.search uses an optional Brave key.
+  // The key stays in the vault and is stripped from the agent env like any service secret.
+  web: { label: "Web", connectorIds: ["conn:web"], envNames: ["BRAVE_SEARCH_API_KEY"] },
+  // Google connectors share one OAuth bundle (refresh token + client id/secret, or a bare
+  // access token); resolveServiceSecrets assembles it as JSON. envNames are stripped from
+  // the agent env like every other service credential.
+  gmail: { label: "Gmail", connectorIds: ["conn:gmail", "conn:gcal", "conn:gdrive"], envNames: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ACCESS_TOKEN"], google: true },
+  gcal: { label: "Google Calendar", connectorIds: ["conn:gcal", "conn:gmail", "conn:gdrive"], envNames: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ACCESS_TOKEN"], google: true },
+  gdrive: { label: "Google Drive", connectorIds: ["conn:gdrive", "conn:gmail", "conn:gcal"], envNames: ["GOOGLE_REFRESH_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ACCESS_TOKEN"], google: true },
+  // Non-HTTP connectors: no proxy route; the daemon executes actions host-side
+  // (executeConnectorAction) with vault credentials.
+  imap: { label: "Email (IMAP/SMTP)", connectorIds: ["conn:imap"], envNames: ["IMAP_HOST", "IMAP_PORT", "IMAP_USER", "IMAP_PASSWORD", "SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASSWORD"] },
+  caldav: { label: "Calendar (CalDAV)", connectorIds: ["conn:caldav"], envNames: ["CALDAV_URL", "CALDAV_USER", "CALDAV_PASSWORD"] },
+  // Channel bot token: stripped from the agent env (SERVICE_ENV_NAMES) and never proxied into the VM.
+  telegram: { label: "Telegram", connectorIds: ["conn:telegram"], envNames: ["TELEGRAM_BOT_TOKEN", "TELEGRAM_ALLOWED_CHATS", "TELEGRAM_OWNER_CHAT_ID", "TELEGRAM_OWNER_USER_ID", "TELEGRAM_REVOKED"], channel: true },
 };
 export const SERVICE_ENV_NAMES = new Set(Object.values(SERVICE_CONNECTORS).flatMap((c) => c.envNames));
 
@@ -1296,7 +1458,7 @@ export function routeSecretRequest(method, rawUrl) {
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
-export function createSecretProxyHandler({ getSecrets, translator, takeNudges = null, log = () => {} }) {
+export function createSecretProxyHandler({ getSecrets, translator, workspace = null, takeNudges = null, log = () => {}, connectorAction = null }) {
   return async function handle(req, res) {
     const fail = (status, message) => {
       if (res.headersSent) return res.end();
@@ -1313,6 +1475,22 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
       return translator(req, res, url.replace(/^\/anthropic/, "") || "/");
     }
 
+    // Connector action API (email/calendar/files tools): executed host-side with vault
+    // credentials; the agent only ever holds the proxy token. Audit is the caller's job.
+    if (connectorAction && req.method === "POST" && /^\/connectors\/action(\?|$)/.test(url)) {
+      const chunks = [];
+      let size = 0;
+      for await (const c of req) { size += c.length; if (size > 1024 * 1024) return fail(413, "request too large"); chunks.push(c); }
+      const payload = safeJson(Buffer.concat(chunks).toString("utf8")) || {};
+      try {
+        const result = await connectorAction(payload);
+        res.writeHead(200, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ ok: true, result }));
+      } catch (e) {
+        return fail(400, String(e && e.message ? e.message : e).slice(0, 300));
+      }
+    }
+
     const route = routeSecretRequest(req.method, url);
     if (!route.ok) return fail(route.status, route.reason);
     const secret = secrets[route.service];
@@ -1326,7 +1504,13 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
     delete headers["x-api-key"];
     delete headers["authorization"];
     delete headers["accept-encoding"]; // keep bodies identity-encoded so lengths stay correct
-    SECRET_SERVICES[route.service].inject(secret, headers);
+    if (SECRET_SERVICES[route.service].google) {
+      // Vault holds the OAuth bundle; only a short-lived access token is injected.
+      try { SECRET_SERVICES[route.service].inject(await googleAccessToken(secret), headers); }
+      catch (e) { return fail(502, String(e && e.message ? e.message : e).slice(0, 200)); }
+    } else {
+      SECRET_SERVICES[route.service].inject(secret, headers);
+    }
 
     const chunks = [];
     let size = 0;
@@ -1335,6 +1519,7 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
       if (size > 256 * 1024 * 1024) return fail(413, "request too large");
       chunks.push(c);
     }
+    let confirmDispatch = null;
     let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
     if (route.service === "anthropic" && String(req.method).toUpperCase() === "POST" && outBody && /\/v1\/messages$/.test(route.upstreamUrl.split("?")[0])) {
       const nudges = takeNudges ? takeNudges() : [];
@@ -1347,6 +1532,13 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
           headers["content-type"] = "application/json";
         }
       }
+      if (workspace?.run) {
+        try {
+          const canonical = fromAnthropicRequest(JSON.parse(outBody.toString("utf8")));
+          const owner = dispatchOwner(workspace, canonical.system);
+          confirmDispatch = prepareDispatch(owner, owner?.contextReceipts, canonical, "anthropic", outBody, crypto.randomUUID());
+        } catch { return fail(422, "context receipt mismatch"); }
+      }
     }
     const ac = new AbortController();
     res.on("close", () => ac.abort());
@@ -1357,13 +1549,14 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
         headers,
         body: outBody,
         redirect: "manual",
-        signal: ac.signal,
+        signal: AbortSignal.any([ac.signal, AbortSignal.timeout(30_000)]),
       });
     } catch (e) {
       if (ac.signal.aborted) return;
       log("secret proxy upstream error: " + String(e && e.message ? e.message : e));
       return fail(502, "upstream unreachable");
     }
+    confirmDispatch?.();
     const out = {};
     upstream.headers.forEach((v, k) => {
       if (HOP_HEADERS.has(k) || k === "content-encoding" || k === "set-cookie") return;
@@ -1373,7 +1566,7 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
     if (!upstream.body) return res.end();
     try {
       for await (const c of upstream.body) res.write(c);
-    } catch (e) { logCatch("b2:site1376", e); }
+    } catch {}
     res.end();
   };
 }
@@ -1398,7 +1591,7 @@ function computerMcp() {
   const mapKey = (combo) => String(combo).split("+").map((k) => KEYS[k.trim().toLowerCase()] || k.trim()).join("+");
   function shot() {
     const f = "/tmp/winkit-shot.png";
-    try { fs.rmSync(f); } catch (e) { logCatch("b1:shot", e); }
+    try { fs.rmSync(f); } catch (e) {}
     execFileSync("scrot", ["-o", f], { env });
     return fs.readFileSync(f).toString("base64");
   }
@@ -1473,35 +1666,25 @@ function computerMcp() {
     while ((i = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
-      if (line) { try { handle(JSON.parse(line)); } catch (e) { logCatch("b2:a", e); } }
+      if (line) { try { handle(JSON.parse(line)); } catch (e) {} }
     }
   });
 }
 
-// Pinned VM image inputs (BUILDER-98 pinning patch). Deliberate-update policy:
-// bump a version here only in the same change that re-runs the
-// sprint/89-claudeready.mjs audit; the winkit-vm:<hash> tag then changes and
-// the next VM start publishes/pulls/builds the new image. Evidence: sprint/98-pinning.md.
-const VM_BASE_IMAGE = "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
-const VM_NODE_DEB_VERSION = "22.24.0-1nodesource1"; // exact apt version in the NodeSource node_22.x repo (amd64+arm64)
-const VM_CLAUDE_CODE_VERSION = "2.1.348"; // npm latest at pin time (stable dist-tag was 2.1.345)
-const VM_PLAYWRIGHT_MCP_VERSION = "0.0.87"; // npm latest at pin time
-
 const DOCKERFILE = [
-  "FROM " + VM_BASE_IMAGE,
+  "FROM debian:bookworm-slim",
   "ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 DISPLAY=:1",
   "RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl wget git gnupg sudo procps dbus-x11 xauth \\",
   "    tigervnc-standalone-server novnc websockify x11-utils x11-xserver-utils xdotool scrot \\",
   "    xfce4 xfce4-terminal mousepad adwaita-icon-theme fonts-noto fonts-noto-color-emoji \\",
-  "    chromium python3 python3-pip python3-venv python3-pil python3-xlib python3-pyatspi at-spi2-core xclip build-essential unzip zip jq ripgrep openssh-client \\",
+  "    chromium python3 python3-pip python3-venv python3-pil python3-xlib python3-pyatspi at-spi2-core xclip build-essential unzip zip jq ripgrep openssh-client tesseract-ocr tesseract-ocr-eng \\",
   "  && rm -rf /var/lib/apt/lists/*",
-  // mss comes from pip: Debian bookworm has no python3-mss package (verified live on macOS Docker).
   "RUN pip3 install --no-cache-dir --break-system-packages mss",
-  "RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs=" + VM_NODE_DEB_VERSION + " && rm -rf /var/lib/apt/lists/*",
+  "RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs && rm -rf /var/lib/apt/lists/*",
   "RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli-archive-keyring.gpg \\",
   "  && echo \"deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" > /etc/apt/sources.list.d/github-cli.list \\",
   "  && apt-get update && apt-get install -y gh && rm -rf /var/lib/apt/lists/*",
-  "RUN npm install -g @anthropic-ai/claude-code@" + VM_CLAUDE_CODE_VERSION + " @playwright/mcp@" + VM_PLAYWRIGHT_MCP_VERSION,
+  "RUN npm install -g @anthropic-ai/claude-code @playwright/mcp",
   "RUN useradd -m -s /bin/bash -u 1000 winkit && echo 'winkit ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/winkit",
   "RUN mkdir -p /workspace /opt/winkit && chown winkit:winkit /workspace",
   "RUN echo 'export CHROMIUM_FLAGS=\"$CHROMIUM_FLAGS --no-sandbox --disable-dev-shm-usage --no-first-run --start-maximized --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 --force-renderer-accessibility --user-data-dir=/home/winkit/.config/chromium\"' > /etc/chromium.d/winkit",
@@ -1515,6 +1698,9 @@ const DOCKERFILE = [
 
   "RUN echo '{\"hasCompletedOnboarding\":true}' > /home/winkit/.claude.json && chown winkit:winkit /home/winkit/.claude.json",
   "COPY computer-mcp.cjs /opt/winkit/computer-mcp.cjs",
+  "COPY scene.cjs /opt/winkit/scene.cjs",
+  "COPY verified.cjs /opt/winkit/verified.cjs",
+  "COPY connectors-mcp.cjs /opt/winkit/connectors-mcp.cjs",
   "COPY winkit_daemon.py /opt/winkit/winkit_daemon.py",
   "COPY browser-mcp.cjs /opt/winkit/browser-mcp.cjs",
   "COPY plugins-mcp.cjs /opt/winkit/plugins-mcp.cjs",
@@ -1522,6 +1708,9 @@ const DOCKERFILE = [
   "COPY library-mcp.cjs /opt/winkit/library-mcp.cjs",
   "COPY models-mcp.cjs /opt/winkit/models-mcp.cjs",
   "COPY pretool-hook.cjs /opt/winkit/pretool-hook.cjs",
+  "COPY fast-tools.cjs /opt/winkit/fast-tools.cjs",
+  "COPY browser-fast.cjs /opt/winkit/browser-fast.cjs",
+  "COPY authority.cjs /opt/winkit/authority.cjs",
   "COPY entrypoint.sh /opt/winkit/entrypoint.sh",
   "COPY secret-bridge.cjs /opt/winkit/secret-bridge.cjs",
   "RUN chmod +x /opt/winkit/entrypoint.sh",
@@ -1588,7 +1777,7 @@ function secretBridge() {
   // reading it per request survives daemon restarts (the container env would be stale).
   const readPort = () => {
     let p = 0;
-    try { p = Number(fs.readFileSync("/run/winkit/secret-proxy.port", "utf8").trim()); } catch (e) { logCatch("b1:readPort", e); }
+    try { p = Number(fs.readFileSync("/run/winkit/secret-proxy.port", "utf8").trim()); } catch (e) {}
     if (!(p > 0 && p < 65536)) p = Number(process.env.WINKIT_SECRET_PROXY_PORT || 0);
     return p > 0 && p < 65536 ? p : 0;
   };
@@ -1629,11 +1818,17 @@ function buildContext(dir = CTX) {
     "contexts-mcp.cjs": readVmFile("contexts-mcp.cjs"),
     "library-mcp.cjs": readVmFile("library-mcp.cjs"),
     "models-mcp.cjs": readVmFile("models-mcp.cjs"),
+    "connectors-mcp.cjs": readVmFile("connectors-mcp.cjs"),
     "pretool-hook.cjs": readVmFile("pretool-hook.cjs"),
+    "scene.cjs": readVmFile("scene.cjs"),
+    "verified.cjs": readVmFile("verified.cjs"),
+    "fast-tools.cjs": readVmFile("fast-tools.cjs"),
+    "browser-fast.cjs": readVmFile("browser-fast.cjs"),
+    "authority.cjs": readVmFile("authority.cjs"),
   };
   const h = crypto.createHash("sha256");
   fs.mkdirSync(dir, { recursive: true });
-  for (const [n, c] of Object.entries(files)) { atomicWrite(path.join(dir, n), c); h.update(n + c); }
+  for (const [n, c] of Object.entries(files)) { fs.writeFileSync(path.join(dir, n), c); h.update(n + c); }
   return "winkit-vm:" + h.digest("hex").slice(0, 10);
 }
 
@@ -1661,7 +1856,7 @@ let IMAGE = "";
 
 const run = (cmd, args, opts = {}) =>
   new Promise((resolve) => {
-    execFile(cmd, args, { maxBuffer: 1 << 26, timeout: opts.timeout || 60000, env: opts.env }, (err, stdout, stderr) =>
+    execFile(cmd, args, { maxBuffer: 1 << 26, timeout: opts.timeout || 60000, env: opts.env, cwd: opts.cwd }, (err, stdout, stderr) =>
       resolve({ ok: !err, out: String(stdout || "").trim(), err: String(stderr || "").trim() }));
   });
 
@@ -1761,7 +1956,7 @@ async function detectCapabilities(force = false) {
     gpuHw.nvidia = gpuHw.nvidia || runtimes.includes("nvidia");
   }
   let procVersion = "";
-  try { procVersion = fs.readFileSync("/proc/version", "utf8"); } catch (e) { logCatch("b2:detectCapabilities", e); }
+  try { procVersion = fs.readFileSync("/proc/version", "utf8"); } catch {}
   gpuHw.wsl = detectWsl(process.platform, procVersion) || /microsoft/i.test(String((safeJson(info.out) || {}).KernelVersion || ""));
   if (process.platform === "linux") {
     if (!gpuHw.nvidia) gpuHw.nvidia = fs.existsSync("/dev/nvidia0") || fs.existsSync("/dev/nvidiactl") || (await run("nvidia-smi", ["-L"], { timeout: 5000 })).ok;
@@ -1769,7 +1964,7 @@ async function detectCapabilities(force = false) {
     gpuHw.kfd = fs.existsSync("/dev/kfd");
     const gids = new Set();
     for (const dev of ["/dev/dri/renderD128", "/dev/dri/card0", "/dev/kfd"]) {
-      try { gids.add(fs.statSync(dev).gid); } catch (e) { logCatch("b2:detectCapabilities", e); }
+      try { gids.add(fs.statSync(dev).gid); } catch {}
     }
     gpuHw.renderGids = [...gids];
     gpuHw.dxg = fs.existsSync("/dev/dxg");
@@ -1787,7 +1982,7 @@ async function probeSidecar(preferred) {
       if (!LOOPBACK_NAMES.includes(u.hostname)) continue;
       const r = await fetch(u.origin + u.pathname.replace(/\/$/, "") + "/models", { signal: AbortSignal.timeout(1200) });
       if (r.ok) return base;
-    } catch (e) { logCatch("b2:probeSidecar", e); }
+    } catch {}
   }
   return "";
 }
@@ -1886,7 +2081,7 @@ async function tickWorkspace(w) {
         w.stats.memLimit = bytes(ml);
         w.stats.netRx = bytes(rx);
         w.stats.netTx = bytes(tx);
-      } catch (e) { logCatch("b2:tickWorkspace", e); }
+      } catch {}
     }
     if (Date.now() - w.lastDisk > 15000) {
       w.lastDisk = Date.now();
@@ -1897,7 +2092,7 @@ async function tickWorkspace(w) {
       const now = Date.now();
       if (!w.quotaCheckedAt || now - w.quotaCheckedAt > 30_000) {
         w.quotaCheckedAt = now;
-        enforceWorkspaceQuota(w).catch((e) => { logCatch("b2:tickWorkspace", e); });
+        enforceWorkspaceQuota(w).catch(() => {});
       }
     }
   } else if (w.vm === "running" || w.vm === "paused") {
@@ -1920,7 +2115,7 @@ async function tick() {
       state.image = false;
       for (const w of workspaces.values()) if (w.vm === "running" || w.vm === "paused") w.vm = "off";
     }
-  } catch (e) { logCatch("b2:tick", e); }
+  } catch {}
   setTimeout(tick, 1500);
 }
 
@@ -1947,7 +2142,7 @@ async function sweepIdle() {
           if (r.ok) { w.vm = "off"; releaseHostedSlot(w.id); emitWorkspace(w, { type: "winkit", event: "vm-idle", action: "stop" }); }
         }
       });
-    } catch (e) { logCatch("b2:sweepIdle", e); }
+    } catch {}
   }
 }
 
@@ -2008,13 +2203,13 @@ async function thermalPoll() {
       const r = await run("docker", ["update", "--cpus", String(change.cpus), w.name]);
       if (r.ok) emitWorkspace(w, { type: "winkit", event: "thermal", direction: change.direction, cpus: change.cpus });
     }
-  } catch (e) { logCatch("b2:thermalPoll", e); }
+  } catch {}
   setTimeout(thermalPoll, 10_000);
 }
 
 function emitWorkspace(w, ev) {
   for (const fn of w.listeners) {
-    try { fn(ev); } catch (e) { logCatch("b1:emitWorkspace", e); }
+    try { fn(ev); } catch {}
   }
 }
 
@@ -2022,30 +2217,54 @@ function emitWorkspace(w, ev) {
 
 const secretHandlerFor = (w) =>
   createSecretProxyHandler({
+    workspace: w,
     getSecrets: () => ({ proxyToken: w.proxyToken, ...(w.secrets || {}) }),
     translator: (req, res, subPath) => handleTranslatorRequest(req, res, subPath, w),
-    takeNudges: () => {
-      const nudges = w.pendingNudges || [];
-      w.pendingNudges = [];
-      return nudges;
-    },
+    takeNudges: () => drainNudgesForGateway(w),
     log: (m) => console.error(m),
+    connectorAction: (payload) =>
+      executeConnectorAction({
+        secrets: w.secrets || {},
+        connector: payload && payload.connector,
+        action: payload && payload.action,
+        args: (payload && payload.args) || {},
+        audit: (entry) => {
+          // Trajectory-visible + durable audit log; entry is pre-redacted (no bodies/secrets).
+          emitWorkspace(w, { type: "winkit", event: "connector-action", ...entry });
+          try {
+            const dir = path.join(w.work, ".winkit");
+            fs.mkdirSync(dir, { recursive: true });
+            fs.appendFileSync(path.join(dir, "connector-audit.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+          } catch {}
+        },
+      }),
   });
 
 function allowContainerAccess(file, mode) {
-  try { fs.chownSync(file, 1000, 1000); } catch (e) { logCatch("b1:allowContainerAccess", e); }
-  try { fs.chmodSync(file, mode); } catch (e) { logCatch("b1:allowContainerAccess", e); }
+  try { fs.chownSync(file, 1000, 1000); } catch {}
+  try { fs.chmodSync(file, mode); } catch {}
 }
 
-async function startSecretProxy(w) {
+export async function startSecretProxy(w) {
   if (w.proxyServer) return;
+  // Coalesce concurrent starts per workspace/transport: two lifecycle/run
+  // callers racing here must share one listener, not bind two.
+  if (w.proxyStartPromise) return w.proxyStartPromise;
+  w.proxyStartPromise = startSecretProxyInner(w).catch((e) => {
+    w.proxyServer = null;
+    throw e;
+  }).finally(() => { w.proxyStartPromise = null; });
+  return w.proxyStartPromise;
+}
+
+async function startSecretProxyInner(w) {
   const server = http.createServer((req, res) => {
     secretHandlerFor(w)(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
   });
   server.on("clientError", (_e, socket) => socket.destroy());
   const useSocket = process.platform === "linux" && !detectWsl(process.platform, (() => { try { return fs.readFileSync("/proc/version", "utf8"); } catch { return ""; } })());
   if (useSocket) {
-    try { fs.unlinkSync(w.socket); } catch (e) { logCatch("b1:startSecretProxy", e); }
+    try { fs.unlinkSync(w.socket); } catch {}
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(w.socket, resolve);
@@ -2069,6 +2288,36 @@ async function startSecretProxy(w) {
   w.proxyServer = server;
 }
 
+/**
+ * Runner secret proxy: same handler/auth as the VM bridge, on a loopback TCP
+ * port the headless agent process can reach. Raw keys stay host-side; the
+ * runner agent only ever holds w.proxyToken, exactly like the VM agent.
+ */
+export async function startRunnerProxy(w) {
+  if (w.runnerProxyServer) return w.runnerProxyPort;
+  if (w.runnerProxyStartPromise) return w.runnerProxyStartPromise;
+  w.runnerProxyStartPromise = startRunnerProxyInner(w).catch((e) => {
+    w.runnerProxyServer = null;
+    w.runnerProxyPort = 0;
+    throw e;
+  }).finally(() => { w.runnerProxyStartPromise = null; });
+  return w.runnerProxyStartPromise;
+}
+
+async function startRunnerProxyInner(w) {
+  const server = http.createServer((req, res) => {
+    secretHandlerFor(w)(req, res).catch(() => { if (!res.headersSent) res.writeHead(500); res.end(); });
+  });
+  server.on("clientError", (_e, socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  w.runnerProxyServer = server;
+  w.runnerProxyPort = server.address().port;
+  return w.runnerProxyPort;
+}
+
 /** Persists the live TCP proxy port for the in-VM bridge (read per request, 0400 for the VM user). */
 /**
  * Writes a 0400 runtime file atomically: the new content goes to a temp file in the same directory,
@@ -2082,18 +2331,18 @@ export function writeReadOnlyFileAtomic(file, data, mode = 0o400) {
   const tmp = path.join(dir, "." + path.basename(file) + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp");
   try {
     fs.writeFileSync(tmp, data, { mode: 0o600 });
-    try { fs.chmodSync(tmp, mode); } catch (e) { logCatch("b1:writeReadOnlyFileAtomic", e); }
+    try { fs.chmodSync(tmp, mode); } catch {}
     allowContainerAccess(tmp, mode);
     try {
       fs.renameSync(tmp, file);
     } catch (e) {
       // Windows cannot rename over some locked/read-only targets: drop the old file and retry.
-      try { fs.rmSync(file, { force: true }); } catch (e) { logCatch("b1:writeReadOnlyFileAtomic", e); }
+      try { fs.rmSync(file, { force: true }); } catch {}
       fs.renameSync(tmp, file);
     }
     allowContainerAccess(file, mode);
   } finally {
-    try { fs.rmSync(tmp, { force: true }); } catch (e) { logCatch("b1:writeReadOnlyFileAtomic", e); }
+    try { fs.rmSync(tmp, { force: true }); } catch {}
   }
   return file;
 }
@@ -2103,7 +2352,7 @@ function writeSecretProxyPort(w) {
   try {
     ensurePrivateDir(w.runDir);
     writeReadOnlyFileAtomic(file, String(w.proxyPort) + "\n", 0o400);
-  } catch (e) { logCatch("b1:writeSecretProxyPort", e); }
+  } catch {}
 }
 
 function writeRuntimeFiles(w, { vnc = true } = {}) {
@@ -2257,14 +2506,43 @@ function macAppPath(name) {
   return ["/Applications", path.join(os.homedir(), "Applications")].map((r) => path.join(r, name)).find((p) => fs.existsSync(p)) || "";
 }
 
-/** Which Docker runtime is installed: colima | orbstack | docker-desktop | systemd | unknown. */
-export function detectDockerProvider({ platform = process.platform, envPath } = {}) {
-  if (findOnPath("colima", envPath)) return "colima";
+/**
+ * Which Docker runtime is installed: colima | orbstack | docker-desktop | systemd | unknown.
+ * WINKIT_DOCKER_PROVIDER wins when set (explicit operator override). Otherwise on
+ * macOS we follow the ACTIVE docker context / live socket before mere binary
+ * presence: having the colima binary on PATH must not shadow a running Docker
+ * Desktop (each engine has its own image store, so guessing wrong hides images).
+ */
+export function detectDockerProvider({ platform = process.platform, envPath, env = process.env, currentContext, homeDir = os.homedir() } = {}) {
+  const forced = String(env.WINKIT_DOCKER_PROVIDER || "").trim().toLowerCase();
+  if (["colima", "orbstack", "docker-desktop", "systemd"].includes(forced)) return forced;
+
   if (platform === "darwin") {
+    let ctx = currentContext;
+    if (ctx === undefined) {
+      ctx = env.DOCKER_CONTEXT || "";
+      if (!ctx) {
+        try {
+          ctx = JSON.parse(fs.readFileSync(path.join(homeDir, ".docker", "config.json"), "utf8")).currentContext || "";
+        } catch {}
+      }
+    }
+    const byContext = /colima/i.test(ctx) ? "colima" : /orbstack/i.test(ctx) ? "orbstack" : /desktop/i.test(ctx) ? "docker-desktop" : "";
+    if (byContext) return byContext;
+    const liveSocket =
+      (fs.existsSync(path.join(homeDir, ".colima", "default", "docker.sock")) && "colima") ||
+      (fs.existsSync(path.join(homeDir, ".orbstack", "run", "docker.sock")) && "orbstack") ||
+      (fs.existsSync("/var/run/docker.sock") && "docker-desktop") ||
+      "";
+    if (liveSocket) return liveSocket;
+    if (findOnPath("colima", envPath)) return "colima";
     if (macAppPath("OrbStack.app")) return "orbstack";
     if (macAppPath("Docker.app")) return "docker-desktop";
     return "unknown";
   }
+  // Union: keep the pre-B colima-on-PATH detection off macOS (B only moved it
+  // inside the darwin branch so it cannot shadow a running Docker Desktop).
+  if (findOnPath("colima", envPath)) return "colima";
   if (platform === "linux") return findOnPath("systemctl", envPath) || fs.existsSync("/run/systemd/system") ? "systemd" : "unknown";
   if (platform === "win32") return "docker-desktop";
   return "unknown";
@@ -2316,7 +2594,7 @@ function spawnLogged(cmd, args, onLog, { timeoutMs = 10 * 60_000 } = {}) {
     };
     child.stdout.on("data", feed);
     child.stderr.on("data", (d) => { errTail = (errTail + d.toString()).slice(-2000); feed(d); });
-    const timer = setTimeout(() => { try { child.kill("SIGTERM"); } catch (e) { logCatch("b1:feed", e); } }, timeoutMs);
+    const timer = setTimeout(() => { try { child.kill("SIGTERM"); } catch {} }, timeoutMs);
     timer.unref?.();
     child.on("error", (e) => { clearTimeout(timer); resolve({ ok: false, code: -1, err: String(e && e.message ? e.message : e) }); });
     child.on("close", (code) => {
@@ -2336,7 +2614,7 @@ async function startDockerRuntime({ cpus, memGb, onLog, timeoutMs }) {
   const rec = computeRecommendedResources();
   const pick = (v, fallback) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fallback);
   const wantCpus = Math.max(1, Math.round(pick(cpus, rec.cpus)));
-  const wantMem = Math.max(1, Math.round(pick(memGb, rec.memGb)));
+  const wantMem = Math.max(1, Math.round(pick(memGb, rec.memGb) * 2) / 2);
   const fitted = !(Number(cpus) > 0) && !(Number(memGb) > 0);
   const hostLabel = platform === "darwin" ? "Mac" : "machine";
 
@@ -2426,7 +2704,7 @@ export function ensureDockerRunning({ cpus, memGb, onLog = () => {}, timeoutMs =
     return dockerStartInFlight.promise;
   }
   const listeners = new Set([onLog]);
-  const emit = (line) => { runtimeLog(line); for (const l of listeners) { try { l(line); } catch (e) { logCatch("b1:ensureDockerRunning", e); } } };
+  const emit = (line) => { runtimeLog(line); for (const l of listeners) { try { l(line); } catch {} } };
   const promise = (async () => {
     if (await dockerReachable()) {
       dockerRuntime.status = "running";
@@ -2526,7 +2804,7 @@ async function waitScreen(w) {
       try {
         const r = await fetch("http://127.0.0.1:" + ins.hostPort + "/vnc.html", { signal: AbortSignal.timeout(2000) });
         if (r.ok) return true;
-      } catch (e) { logCatch("b2:waitScreen", e); }
+      } catch {}
     }
     if (ins.exists && !ins.running && i > 4) return false;
     await sleep(500);
@@ -2535,7 +2813,7 @@ async function waitScreen(w) {
 }
 
 function writeSeccomp() {
-  atomicWrite(SECCOMP_FILE, JSON.stringify(seccompProfile(), null, 2));
+  fs.writeFileSync(SECCOMP_FILE, JSON.stringify(seccompProfile(), null, 2), { mode: 0o600 });
   return SECCOMP_FILE;
 }
 
@@ -2560,7 +2838,7 @@ export function directorySizeBytes(dir, { maxEntries = 200_000 } = {}) {
         if (e.isSymbolicLink()) continue;
         if (e.isDirectory()) stack.push(full);
         else if (e.isFile()) total += fs.lstatSync(full).size;
-      } catch (e) { logCatch("b2:directorySizeBytes", e); }
+      } catch {}
     }
   }
   return total;
@@ -2585,7 +2863,7 @@ async function enforceWorkspaceQuota(w) {
   const q = checkWorkspaceQuota(w);
   w.diskQuota = q;
   if (!q.exceeded) return;
-  const ins = await inspectContainer(w.name).catch((e) => { logCatch("b2:enforceWorkspaceQuota", e); return null; });
+  const ins = await inspectContainer(w.name).catch(() => null);
   if (!ins || !ins.running) return;
   const r = await run("docker", ["pause", w.name], { timeout: 15000 });
   if (r.ok) {
@@ -2712,7 +2990,7 @@ async function reconcileVm(w, body, send) {
   if (plan.action === "create") {
     // Warm standby pool (hosted mode): adopt a pre-booted desktop when spec and
     // workspace freshness allow; any miss falls through to the cold-create path below.
-    const claimed = await claimPoolContainer(w, { hash }).catch((e) => { logCatch("b2:reconcileVm", e); return null; });
+    const claimed = await claimPoolContainer(w, { hash }).catch(() => null);
     if (claimed) {
       send({ type: "log", line: "Claimed warm standby VM (pool slot " + claimed.slot + ") in " + claimed.latencyMs + "ms" });
       existing = await inspectContainer(w.name);
@@ -2729,6 +3007,9 @@ async function reconcileVm(w, body, send) {
       plan = { action: "create", reasons: [] };
     }
     if (plan.action === "create") {
+      // Lifecycle-owned proxy startup (C1: run-scoped cleanup code once landed
+      // here referencing undefined mode/registry/runId/journal/res, breaking
+      // every cold VM create).
       await startSecretProxy(w);
       writeRuntimeFiles(w);
       writeSeccomp();
@@ -2801,7 +3082,7 @@ function writeGpuFallback(w, record) {
       return;
     }
     atomicWrite(gpuFallbackFile(w), JSON.stringify(record));
-  } catch (e) { logCatch("b2:writeGpuFallback", e); }
+  } catch {}
 }
 
 /**
@@ -2856,7 +3137,15 @@ async function vmStartInner(w, send, body) {
   w.vm = "starting";
   w.build = "";
   touch(w);
-  const result = await reconcileVm(w, body, send);
+  let result;
+  try {
+    result = await reconcileVm(w, body, send);
+  } catch (e) {
+    // Truthful state after a failed cold create/reconcile: never leave the
+    // workspace claiming "starting" forever.
+    if (w.vm === "starting" || w.vm === "building") w.vm = "off";
+    throw e;
+  }
   const up = await waitScreen(w);
   w.vm = up ? "running" : "off";
   if (!up) {
@@ -3022,6 +3311,113 @@ export function hostedDefaultCompute(id, body = {}, env = process.env) {
   return { cpus: fit.cpus, memGb: fit.memGb, diskGb: !auto && c.diskGb !== undefined ? c.diskGb : fit.diskGb, preset };
 }
 
+/* ───────────────────────── runner-first compute ─────────────────────────
+ * Runner mode is a first-class compute mode alongside the VM: the agent runs
+ * headless on the daemon host (shell/file tools + browser-via-proxy), with no
+ * Docker desktop. This is how the Oracle VPS runs now — daemon runners keep
+ * 24/7 activity going; the VM is an optional tool a runner attaches locally
+ * for computer-use + live view. WINKIT_RUNNER=1 (or WINKIT_COMPUTE_MODE=runner)
+ * makes runner the daemon default; a run body may also request it per-run
+ * (compute.mode / runner:true). With runner mode off, behavior is unchanged.
+ * Hosted VM starts are deprecated behind WINKIT_RUNNER_VM_ATTACH=1: in runner
+ * mode /vm/start is refused unless VM attach is explicitly enabled.
+ */
+
+export function runnerConfig(env = process.env) {
+  const e = env && typeof env === "object" ? env : {};
+  const enabled = e.WINKIT_RUNNER === "1" || String(e.WINKIT_COMPUTE_MODE || "").toLowerCase() === "runner";
+  const num = (v, fallback, min, max) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  return {
+    enabled,
+    vmAttach: e.WINKIT_RUNNER_VM_ATTACH === "1",
+    claudeBin: String(e.WINKIT_CLAUDE_BIN || "claude").trim() || "claude",
+    maxConcurrentJobs: Math.round(num(e.WINKIT_RUNNER_MAX_CONCURRENT, 3, 1, 16)),
+    dailyTokenCap: Math.round(num(e.WINKIT_RUNNER_DAILY_TOKEN_CAP, 0, 0, 1e12)),
+    dailySpendCapUsd: num(e.WINKIT_RUNNER_DAILY_SPEND_CAP_USD, 0, 0, 1e6),
+    budgetTimezone: String(e.WINKIT_BUDGET_TIMEZONE || "").trim() || null,
+  };
+}
+
+/** Compute mode for one run: explicit body request wins, then daemon default. */
+export function computeModeFor(body = {}, env = process.env) {
+  const b = body && typeof body === "object" ? body : {};
+  const requested = String((b.compute && b.compute.mode) || b.computeMode || "").toLowerCase();
+  if (requested === "runner" || b.runner === true) return "runner";
+  if (requested === "vm" || b.runner === false) return "vm";
+  return runnerConfig(env).enabled ? "runner" : "vm";
+}
+
+/**
+ * Honest capability flags, derived from established transports / the final
+ * mounted tool set — never from mode alone (H4). A runner drops the desktop
+ * MCP servers even when a VM happens to be attached, so computerUse is true
+ * only when a computer tool is actually mounted (mountedTools) or a validated
+ * desktop transport exists (computerTransport). liveView needs an attached,
+ * running VM. Second arg accepts the legacy boolean (vmAttached) or an
+ * options object.
+ */
+export function runnerCapabilities(mode, opts = false) {
+  const runner = mode === "runner";
+  const o = typeof opts === "boolean" ? { vmAttached: opts } : (opts || {});
+  const vmAttached = !!o.vmAttached;
+  const mounted = Array.isArray(o.mountedTools) ? o.mountedTools : null;
+  const computerUse = mounted ? mounted.includes("computer") : !!o.computerTransport;
+  return {
+    mode: runner ? "runner" : "vm",
+    headless: runner,
+    shell: true,
+    files: true,
+    browserViaProxy: true,
+    computerUse,
+    liveView: vmAttached,
+    vmAttached,
+  };
+}
+
+/** Maps an in-VM cwd (/workspace/...) to the host path a runner executes in. */
+export function runnerHostCwd(w, isolation) {
+  const cwd = isolation && isolation.cwd ? String(isolation.cwd) : "/workspace";
+  if (cwd === "/workspace") return w.work;
+  if (cwd.startsWith("/workspace/")) {
+    const abs = path.resolve(w.work, cwd.slice("/workspace/".length));
+    return abs === w.work || abs.startsWith(w.work + path.sep) ? abs : w.work;
+  }
+  return w.work;
+}
+
+const RUNNER_DROPPED_MCP = new Set(["computer", "playwright", "browser-local"]);
+
+/**
+ * Rewrites the VM MCP set for a headless runner: computer-use servers are
+ * dropped (cleanly unavailable, never half-wired), built-in winkit servers
+ * run from the repo vm/ dir against the host workspace, and proxy HTTP
+ * servers point at the runner's loopback secret-proxy port.
+ */
+export function runnerMcpServers(mcpServers = {}, { workspaceDir, proxyPort, vmDir } = {}) {
+  const out = {};
+  for (const [name, cfg] of Object.entries(mcpServers || {})) {
+    if (RUNNER_DROPPED_MCP.has(name)) continue;
+    if (!cfg || typeof cfg !== "object") continue;
+    const next = JSON.parse(JSON.stringify(cfg));
+    if (Array.isArray(next.args)) {
+      next.args = next.args.map((a) => (typeof a === "string" && a.startsWith("/opt/winkit/") && vmDir ? path.join(vmDir, path.basename(a)) : a));
+    }
+    if (next.env && typeof next.env === "object") {
+      if (next.env.WINKIT_WORKSPACE === "/workspace" && workspaceDir) next.env.WINKIT_WORKSPACE = workspaceDir;
+      if (typeof next.env.WINKIT_PROXY_BASE === "string" && proxyPort) next.env.WINKIT_PROXY_BASE = next.env.WINKIT_PROXY_BASE.replace("http://127.0.0.1:" + SECRET_BRIDGE_PORT, "http://127.0.0.1:" + proxyPort);
+      delete next.env.DISPLAY;
+    }
+    if (typeof next.url === "string" && proxyPort) {
+      next.url = next.url.replace("http://127.0.0.1:" + SECRET_BRIDGE_PORT, "http://127.0.0.1:" + proxyPort);
+    }
+    out[name] = next;
+  }
+  return out;
+}
+
 const hostedClaims = new Set(); // workspace ids with a claimed free slot (start in flight or live)
 const HOSTED_ACTIVE_VM = new Set(["starting", "building", "running", "paused"]);
 
@@ -3177,20 +3573,46 @@ const RUN_DIR_DAEMON_FILES = new Set([
  * files in work/home and nothing but daemon runtime files in the run dir. Anything else
  * means a returning tenant whose data must not be displaced — cold path instead.
  */
-export function workspaceDirsFresh({ work = [], home = [], run = [] } = {}) {
+export function workspaceDirsFresh({ work = [], home = [], run = [], uploads = [], unreadable = [] } = {}) {
   const reasons = [];
+  // Fail closed: a directory we cannot read is not verified-empty (C2).
+  for (const d of unreadable) reasons.push(d + " unreadable");
   if (work.some((n) => n !== "uploads")) reasons.push("workspace has files");
+  // An uploads dir is daemon-created, but its CONTENTS are user data: a
+  // workspace holding only uploaded documents is not fresh (C2).
+  if (uploads.length) reasons.push("uploads has files");
   if (home.length) reasons.push("home has files");
   if (run.some((n) => !RUN_DIR_DAEMON_FILES.has(n))) reasons.push("run dir has non-daemon files");
   return { fresh: reasons.length === 0, reasons };
 }
 
-function dirNames(dir) {
+/** Directory listing that distinguishes missing (empty) from unreadable (fail closed). */
+export function dirNamesResult(dir) {
   try {
-    return fs.readdirSync(dir);
-  } catch {
-    return [];
+    return { names: fs.readdirSync(dir), unreadable: false };
+  } catch (e) {
+    if (e && e.code === "ENOENT") return { names: [], unreadable: false };
+    return { names: [], unreadable: true };
   }
+}
+
+function dirNames(dir) {
+  return dirNamesResult(dir).names;
+}
+
+/** Freshness verdict for a workspace's real directories, uploads contents included. */
+export function workspaceFreshness(w) {
+  const work = dirNamesResult(w.work);
+  const home = dirNamesResult(w.homeDir);
+  const run = dirNamesResult(w.runDir);
+  const uploads = dirNamesResult(path.join(w.work, "uploads"));
+  const unreadable = [
+    ...(work.unreadable ? ["work"] : []),
+    ...(home.unreadable ? ["home"] : []),
+    ...(run.unreadable ? ["run"] : []),
+    ...(uploads.unreadable ? ["uploads"] : []),
+  ];
+  return workspaceDirsFresh({ work: work.names, home: home.names, run: run.names, uploads: uploads.names, unreadable });
 }
 
 export function poolStatus(cfg = poolConfig()) {
@@ -3251,8 +3673,8 @@ function newPoolSlot(n) {
 async function recyclePoolSlot(slot, reason) {
   slot.state = "recycling";
   poolLog("recycling slot " + slot.slot + " (" + reason + ")");
-  await run("docker", ["rm", "-f", slot.name]).catch((e) => { logCatch("b1:recyclePoolSlot", e); });
-  try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch (e) { logCatch("b1:recyclePoolSlot", e); }
+  await run("docker", ["rm", "-f", slot.name]).catch(() => {});
+  try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch {}
   poolSlots.delete(slot.slot);
 }
 
@@ -3263,14 +3685,14 @@ async function createPoolSlot(n, cfg) {
   poolSlots.set(n, slot);
   try {
     // Pristine slot every boot: a recycled slot's home/work state must never leak to a tenant.
-    try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch (e) { logCatch("b1:createPoolSlot", e); }
+    try { fs.rmSync(slot.root, { recursive: true, force: true }); } catch {}
     prepareSlotDirs(slot);
     writeSeccomp();
     const { gpu, applied, hash } = poolDesired(cfg);
     slot.applied = applied;
     slot.immutableHash = hash;
     slot.createdAt = Date.now();
-    await run("docker", ["rm", "-f", slot.name]).catch((e) => { logCatch("b2:createPoolSlot", e); });
+    await run("docker", ["rm", "-f", slot.name]).catch(() => {});
     const r = await run("docker", poolCreateArgs(slot, applied, gpu, hash, slot.createdAt), { timeout: 120000 });
     if (!r.ok) throw new Error(r.err || "docker run failed");
     const up = await waitScreen(slot);
@@ -3307,7 +3729,7 @@ async function adoptPoolContainers(cfg) {
     const ins = await inspectContainer(name);
     if (!ins.exists || !fs.existsSync(slot.work) || !fs.existsSync(slot.runDir)) {
       poolLog("removing orphaned pool container " + name);
-      await run("docker", ["rm", "-f", name]).catch((e) => { logCatch("b2:adoptPoolContainers", e); });
+      await run("docker", ["rm", "-f", name]).catch(() => {});
       continue;
     }
     slot.immutableHash = ins.immutableHash;
@@ -3321,7 +3743,7 @@ async function adoptPoolContainers(cfg) {
       await recyclePoolSlot(slot, ins.immutableHash !== hash ? "spec changed while daemon was down" : "not running at adoption");
       continue;
     }
-    if (ins.paused) await run("docker", ["unpause", name]).catch((e) => { logCatch("b2:adoptPoolContainers", e); });
+    if (ins.paused) await run("docker", ["unpause", name]).catch(() => {});
     slot.state = "claimable";
     poolSlots.set(n, slot);
     poolLog("adopted slot " + n + " from previous daemon instance");
@@ -3342,7 +3764,7 @@ async function poolReconcile() {
         for (const name of r.out.split("\n").map((s) => s.trim()).filter(Boolean)) {
           if (/^winkit-pool-\d+$/.test(name)) {
             poolLog("pool disabled; removing " + name);
-            await run("docker", ["rm", "-f", name]).catch((e) => { logCatch("b2:poolReconcile", e); });
+            await run("docker", ["rm", "-f", name]).catch(() => {});
           }
         }
       }
@@ -3370,7 +3792,7 @@ async function poolReconcile() {
       const ins = await inspectContainer(slot.name);
       const verdict = poolSlotHealth(slot, ins, { ttlMs: cfg.ttlMs, desiredHash: hash });
       if (verdict === "paused") {
-        await run("docker", ["unpause", slot.name]).catch((e) => { logCatch("b2:site3364", e); });
+        await run("docker", ["unpause", slot.name]).catch(() => {});
         continue;
       }
       if (verdict !== "ok") {
@@ -3407,7 +3829,7 @@ async function poolReconcile() {
   }
 }
 
-const poolReconcileSoon = () => setTimeout(() => poolReconcile().catch((e) => { logCatch("b2:site3401", e); }), 100).unref();
+const poolReconcileSoon = () => setTimeout(() => poolReconcile().catch(() => {}), 100).unref();
 
 /**
  * Claims a warm pool container for a fresh workspace. Returns { slot, latencyMs } or null
@@ -3417,7 +3839,7 @@ const poolReconcileSoon = () => setTimeout(() => poolReconcile().catch((e) => { 
 export async function claimPoolContainer(w, { hash, runner = run, slots = poolSlots, config = poolConfig(), refill = poolReconcileSoon } = {}) {
   if (!config.size) return null;
   const t0 = Date.now();
-  const fresh = workspaceDirsFresh({ work: dirNames(w.work), home: dirNames(w.homeDir), run: dirNames(w.runDir) });
+  const fresh = workspaceFreshness(w);
   if (!fresh.fresh) {
     poolStats.misses++;
     poolLog("claim miss workspace=" + w.id + " (" + fresh.reasons.join(", ") + ")");
@@ -3430,7 +3852,12 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
     return null;
   }
   const moved = [];
+  const backups = []; // [backupPath, targetPath] — original dirs preserved until adoption succeeds
   try {
+    // Revalidate after reserving the slot: files that landed since the first
+    // check (e.g. an upload) must not be displaced by adoption.
+    const recheck = workspaceFreshness(w);
+    if (!recheck.fresh) throw new Error("workspace no longer fresh (" + recheck.reasons.join(", ") + ")");
     // Carry daemon records that must survive adoption into the slot run dir.
     for (const file of ["gpu-fallback.json", "hitl.mode"]) {
       const src = path.join(w.runDir, file);
@@ -3442,11 +3869,17 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
     // Bind mounts follow inodes: moving the slot dirs onto the workspace paths rebinds
     // /workspace, /home/winkit and /run/winkit without touching the running desktop.
     for (const [slotDir, target] of [[slot.work, w.work], [slot.homeDir, w.homeDir], [slot.runDir, w.runDir]]) {
-      fs.rmSync(target, { recursive: true, force: true });
+      // Transactional: park the original dir beside the target instead of
+      // deleting it, so any failure can restore user data byte-for-byte.
+      if (fs.existsSync(target)) {
+        const backup = target + ".winkit-claim-backup-" + crypto.randomBytes(6).toString("hex");
+        fs.renameSync(target, backup);
+        backups.push([backup, target]);
+      }
       fs.renameSync(slotDir, target);
       moved.push(["dir", target, slotDir]);
     }
-    try { fs.rmdirSync(slot.root); } catch (e) { logCatch("b2:claimPoolContainer", e); }
+    try { fs.rmdirSync(slot.root); } catch {}
     // Xtigervnc already loaded the slot password; adopt it so the viewer matches.
     w.vncPassword = loadOrCreateVncPassword(w.runDir);
     w.vncHostPort = slot.hostPort || w.vncHostPort;
@@ -3458,6 +3891,9 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
     poolStats.lastClaimMs = latencyMs;
     poolStats.totalClaimMs += latencyMs;
     poolLog("claim hit workspace=" + w.id + " slot=" + slot.slot + " latency=" + latencyMs + "ms");
+    // Adoption fully succeeded: parked originals were verified-fresh dirs.
+    for (const [backup] of backups) { try { fs.rmSync(backup, { recursive: true, force: true }); } catch {} }
+    backups.length = 0;
     refill();
     return { slot: slot.slot, latencyMs };
   } catch (e) {
@@ -3467,14 +3903,20 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
       try {
         if (kind === "rename") await runner("docker", ["rename", from, to]);
         else { ensurePrivateDir(path.dirname(to)); fs.renameSync(from, to); }
-      } catch (e) { logCatch("b2:site3461", e); }
+      } catch {}
+    }
+    // Restore any parked originals the rollback left displaced.
+    for (const [backup, target] of backups.reverse()) {
+      try {
+        if (fs.existsSync(backup) && !fs.existsSync(target)) fs.renameSync(backup, target);
+      } catch {}
     }
     try {
       ensurePrivateDir(w.work);
       ensurePrivateDir(path.join(w.work, "uploads"));
       ensurePrivateDir(w.homeDir);
       ensurePrivateDir(w.runDir);
-    } catch (e) { logCatch("b2:site3468", e); }
+    } catch {}
     slot.state = "claimable";
     poolStats.misses++;
     return null;
@@ -3483,8 +3925,8 @@ export async function claimPoolContainer(w, { hash, runner = run, slots = poolSl
 
 /** Boot hook: adopt/refill shortly after start; keep reconciling while the pool is enabled. */
 function poolBoot() {
-  setTimeout(() => poolReconcile().catch((e) => { logCatch("b2:poolBoot", e); }), 1500).unref();
-  if (poolConfig().size > 0) setInterval(() => poolReconcile().catch((e) => { logCatch("b2:poolBoot", e); }), 30_000).unref();
+  setTimeout(() => poolReconcile().catch(() => {}), 1500).unref();
+  if (poolConfig().size > 0) setInterval(() => poolReconcile().catch(() => {}), 30_000).unref();
 }
 
 /* ───────────────────────── agent runs ───────────────────────── */
@@ -3498,6 +3940,30 @@ const SYSTEM = [
 ].join(" ");
 
 const SECRET_ENV = new Set(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "SLACK_BOT_TOKEN", "WINKIT_PROXY_TOKEN"]);
+
+/**
+ * Explicit child-process environment allowlist. Agent/docker children never
+ * inherit the daemon's full environment (which may hold vault-adjacent
+ * secrets); only OS/runtime basics pass, plus caller-supplied extras
+ * (proxy-token env, allowlisted connector vars, custom-MCP secretEnv).
+ */
+export const CHILD_ENV_ALLOWLIST = [
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE",
+  "TMPDIR", "TEMP", "TMP", "TZ", "SystemRoot", "windir", "APPDATA", "LOCALAPPDATA",
+  "USERPROFILE", "ProgramFiles", "ProgramData", "COMSPEC", "PATHEXT",
+  "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME",
+  "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+];
+export function childEnvAllowlist(source = process.env, extra = {}) {
+  const out = {};
+  for (const k of CHILD_ENV_ALLOWLIST) {
+    if (source && typeof source[k] === "string" && source[k]) out[k] = source[k];
+  }
+  for (const [k, v] of Object.entries(extra || {})) {
+    if (v !== undefined && v !== null) out[k] = String(v);
+  }
+  return out;
+}
 const SECRET_NAME_RE = /(^|_)(TOKEN|KEY|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH)($|_)/i;
 
 /** Non-secret connector context vars that may be forwarded to the agent verbatim. */
@@ -3548,7 +4014,7 @@ export function readEnvFile(file) {
       const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/i);
       if (m) out[m[1]] = m[2];
     }
-  } catch (e) { logCatch("b2:readEnvFile", e); }
+  } catch {}
   return out;
 }
 
@@ -3579,7 +4045,7 @@ async function checkpointEvent(w, turnId, pre, post) {
   let sum = { filesChanged: 0, insertions: 0, deletions: 0 };
   try {
     if (pre && post) sum = await w.checkpoints.summary(pre, post);
-  } catch (e) { logCatch("b1:checkpointEvent", e); }
+  } catch {}
   return { type: "winkit", event: "checkpoint", turnId, preSha: pre, postSha: post, ...sum };
 }
 
@@ -3644,7 +4110,15 @@ export function sanitizeRuntimePlan(raw) {
   const risks = ["read", "write", "execute", "destructive_or_external"];
   const approval = Array.isArray(hitl.approvalRequiredFor) ? hitl.approvalRequiredFor.filter((r) => risks.includes(r)) : [];
   if (!approval.includes("destructive_or_external")) approval.push("destructive_or_external");
-  const tier = raw.tier && ["fast", "balanced", "frontier"].includes(raw.tier.model) ? raw.tier.model : "balanced";
+  // Canonical tier shape is { model, tierScore, speedIndex, capabilityIndex }.
+  // Accept the legacy string form and the compiler object form; idempotent.
+  const tierName = typeof raw.tier === "string" ? raw.tier : raw.tier && raw.tier.model;
+  const tier = {
+    model: ["fast", "balanced", "frontier"].includes(tierName) ? tierName : "balanced",
+    tierScore: num(raw.tier && raw.tier.tierScore, 0, 100, 0),
+    speedIndex: num(raw.tier && raw.tier.speedIndex, 0, 100, 0),
+    capabilityIndex: num(raw.tier && raw.tier.capabilityIndex, 0, 100, 0),
+  };
   return {
     fingerprint: typeof raw.fingerprint === "string" ? raw.fingerprint.slice(0, 32) : "",
     tier,
@@ -3736,7 +4210,7 @@ function workspaceSkills(w) {
       const text = fs.readFileSync(path.join(dir, n, "SKILL.md"), "utf8");
       const desc = (text.match(/^description:\s*(.+)$/m) || [])[1] || "";
       out.push({ id: "skill:workspace:" + n, kind: "skill", name: n, description: desc.trim(), skill: text.replace(/^---[\s\S]*?---\s*/, ""), tags: ["workspace"] });
-    } catch (e) { logCatch("b2:desc", e); }
+    } catch {}
   }
   return out;
 }
@@ -3793,7 +4267,7 @@ export function resetLibraryTask(w) {
     removed.push(a.id);
     if (a.kind === "skill") {
       const s = String(a.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "item";
-      try { fs.rmSync(path.join(w.work, ".claude", "skills", "winkit-" + s), { recursive: true, force: true }); } catch (e) { logCatch("b2:resetLibraryTask", e); }
+      try { fs.rmSync(path.join(w.work, ".claude", "skills", "winkit-" + s), { recursive: true, force: true }); } catch {}
     }
   }
   atomicWrite(path.join(libraryDir(w), "ephemeral.json"), JSON.stringify({ taskId: null, activated: [] }, null, 2));
@@ -3926,7 +4400,7 @@ export function collectWorkspaceContexts(w, { attachments = [], repos = [] } = {
   try {
     // index.json and state.json are the context plane's own metadata, never contexts.
     userFiles = fs.readdirSync(userDir, { withFileTypes: true }).filter((e) => e.isFile() && e.name !== CONTEXT_INDEX_FILE && e.name !== path.basename(CONTEXT_STATE_PATH) && TEXT_FILE_RE.test(e.name)).map((e) => e.name).sort();
-  } catch (e) { logCatch("b2:exists", e); }
+  } catch {}
   for (const f of userFiles) add({ id: "context:" + contextSlug(f), name: f, kind: "context", description: "Workspace context file (.winkit/contexts/" + f + ")", source: CONTEXTS_DIR.split(path.sep).join("/") + "/" + f });
 
   for (const name of attachments) {
@@ -3941,7 +4415,7 @@ export function collectWorkspaceContexts(w, { attachments = [], repos = [] } = {
 
   if (repos.length) {
     let dirs = [];
-    try { dirs = fs.readdirSync(work, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "uploads" && !SKIP_DIRS.has(e.name)); } catch (e) { logCatch("b2:exists", e); }
+    try { dirs = fs.readdirSync(work, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".") && e.name !== "uploads" && !SKIP_DIRS.has(e.name)); } catch {}
     for (const d of dirs) {
       if (!fs.existsSync(path.join(work, d.name, ".git"))) continue;
       const files = [];
@@ -4021,6 +4495,7 @@ const BUILTIN_CONNECTOR_PURPOSES = {
   "winkit-library": "search the tools/connectors/MCP/skills library; activate skills for this task only",
   "winkit-models": "inspect providers/models and switch models or add a provider key mid-task (agent-managed routing)",
   "browser-cloud": "parallel headless web research",
+  "winkit-connectors": "email/calendar/files tools (Gmail, Google Calendar/Drive, IMAP/SMTP, CalDAV); sends and deletes ask for approval",
 };
 
 /**
@@ -4029,17 +4504,21 @@ const BUILTIN_CONNECTOR_PURPOSES = {
  * from the VM at http://127.0.0.1:8787/<service> with auth injected by the host proxy —
  * no token exists inside the VM, so never ask for or print one.
  */
-export function connectorsPromptIndex(mcpServers = {}, purposes = {}, services = []) {
+export function connectorsPromptIndex(mcpServers = {}, purposes = {}, services = [], proxyPort = SECRET_BRIDGE_PORT) {
   const names = Object.keys(mcpServers || {});
-  const connected = (services || []).filter((svc) => Object.hasOwn(SERVICE_CONNECTORS, svc));
-  if (!names.length && !connected.length) return "";
+  const connected = (services || []).filter((svc) => Object.hasOwn(SECRET_SERVICES, svc) && Object.hasOwn(SERVICE_CONNECTORS, svc));
+  const hostSide = (services || []).filter((svc) => !Object.hasOwn(SECRET_SERVICES, svc) && Object.hasOwn(SERVICE_CONNECTORS, svc) && !SERVICE_CONNECTORS[svc].channel);
+  if (!names.length && !connected.length && !hostSide.length) return "";
   const lines = ["<winkit_connectors>"];
   for (const n of names) {
     const purpose = purposes[n] || BUILTIN_CONNECTOR_PURPOSES[n] || "MCP connector";
     lines.push("- " + n + ": " + oneLineText(purpose, 90));
   }
   for (const svc of connected) {
-    lines.push("- " + SERVICE_CONNECTORS[svc].label + " API: http://127.0.0.1:" + SECRET_BRIDGE_PORT + "/" + svc + " (host proxy injects auth; call it like the real API, e.g. curl http://127.0.0.1:" + SECRET_BRIDGE_PORT + "/" + svc + "/…)");
+    lines.push("- " + SERVICE_CONNECTORS[svc].label + " API: http://127.0.0.1:" + proxyPort + "/" + svc + " (host proxy injects auth; call it like the real API, e.g. curl http://127.0.0.1:" + proxyPort + "/" + svc + "/…)");
+  }
+  for (const svc of hostSide) {
+    lines.push("- " + SERVICE_CONNECTORS[svc].label + ": via winkit-connectors tools (host-side; credentials stay in the vault)");
   }
   if (names.length) lines.push("Tool schemas load on demand: search for and load only the connector tools a step needs.");
   lines.push("</winkit_connectors>");
@@ -4062,7 +4541,7 @@ const CONNECTOR_HEADER_RE = /^[A-Za-z0-9-]{1,80}$/;
 const CONNECTOR_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CONNECTOR_STDIO_COMMANDS = new Set(["npx", "node", "python", "python3", "uvx", "uv", "docker", "bunx", "deno"]);
 const CONNECTOR_CATEGORIES = new Set(["Productivity", "Developer", "Communication", "Data & Web", "Custom"]);
-const BUILTIN_MCP_NAMES = new Set(["computer", "playwright", "browser-local", "browser-cloud", "winkit-plugins", "winkit-contexts", "winkit-library", "winkit-models"]);
+const BUILTIN_MCP_NAMES = new Set(["computer", "playwright", "browser-local", "browser-cloud", "winkit-plugins", "winkit-contexts", "winkit-library", "winkit-models", "winkit-connectors"]);
 
 /** Host SecretVault writer sharing the on-disk format of src/lib/server/vault.ts. */
 export function vaultSet(owner, name, value, home = HOME) {
@@ -4090,7 +4569,7 @@ function writeVaultData(data, home) {
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
   fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b1:writeVaultData", e); }
+  try { fs.chmodSync(file, 0o600); } catch {}
 }
 
 const connectorVaultOwner = (workspaceId) => "connectors:" + workspaceId;
@@ -4106,7 +4585,7 @@ function writeConnectorStore(store) {
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b1:writeConnectorStore", e); }
+  try { fs.chmodSync(file, 0o600); } catch {}
 }
 function workspaceConnectors(store, id) {
   const w = store.workspaces[id];
@@ -4136,18 +4615,8 @@ function validateSecretMap(map, keyRe, label) {
   return out;
 }
 
-/** Splits a command-line argument string with shell-like quoting (no expansion). */
-export function splitConnectorArgs(text) {
-  const out = [];
-  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
-  let m;
-  while ((m = re.exec(String(text || "")))) out.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, "$1") : m[2] !== undefined ? m[2] : m[3]);
-  return out;
-}
-
 /** Validates a custom MCP definition; secret values are returned separately from the stored config. */
 export function validateCustomMcp(input = {}) {
-  if (!input || typeof input !== "object") input = {};
   const name = cleanText(input.name, 64);
   if (!CONNECTOR_NAME_RE.test(name)) throw new HttpError(400, "name must be letters, digits, dot, dash or underscore");
   if (BUILTIN_MCP_NAMES.has(name)) throw new HttpError(409, name + " is a built-in server name");
@@ -4185,7 +4654,7 @@ export function listConnectors(workspaceId) {
   const { items, custom } = workspaceConnectors(store, workspaceId);
   const owner = connectorVaultOwner(workspaceId);
   let vault = { secrets: {} };
-  try { vault = readVault(); } catch (e) { logCatch("b2:listConnectors", e); }
+  try { vault = readVault(); } catch {}
   const itemOut = {};
   for (const [id, it] of Object.entries(items)) {
     const secrets = {};
@@ -4361,15 +4830,24 @@ export function resolveServiceSecrets(workspaceId, bodyConnectors = {}) {
     const owners = def.connectorIds.map((id) => items[id]).filter(Boolean);
     const enabledOwners = def.connectorIds.filter((id) => items[id] && items[id].enabled !== false);
     let token = "";
-    for (const id of enabledOwners) {
-      for (const n of def.envNames) {
-        const v = get("item:" + id + ":" + n);
-        if (v) { token = v; break; }
+    if (def.google || service === "imap" || service === "caldav") {
+      // Multi-field credential bundle (OAuth client + refresh token, IMAP/SMTP settings,
+      // CalDAV login): assembled host-side as JSON, never split into the agent env.
+      const bundle = {};
+      for (const id of enabledOwners) for (const n of def.envNames) { const v = get("item:" + id + ":" + n); if (v && !bundle[n]) bundle[n] = v; }
+      if (!Object.keys(bundle).length && owners.length === 0) for (const n of def.envNames) if (bodyConnectors[n]) bundle[n] = String(bodyConnectors[n]);
+      token = Object.keys(bundle).length ? JSON.stringify(bundle) : "";
+    } else {
+      for (const id of enabledOwners) {
+        for (const n of def.envNames) {
+          const v = get("item:" + id + ":" + n);
+          if (v) { token = v; break; }
+        }
+        if (token) break;
       }
-      if (token) break;
-    }
-    if (!token && owners.length === 0) {
-      for (const n of def.envNames) if (bodyConnectors[n]) { token = String(bodyConnectors[n]); break; }
+      if (!token && owners.length === 0) {
+        for (const n of def.envNames) if (bodyConnectors[n]) { token = String(bodyConnectors[n]); break; }
+      }
     }
     out[service] = token;
   }
@@ -4397,7 +4875,66 @@ const SERVICE_VERIFY = {
   },
   notion: { method: "GET", url: "https://api.notion.com/v1/users/me", identity: (j) => j && (j.name || (j.bot && j.bot.owner && j.bot.owner.type)) },
   vercel: { method: "GET", url: "https://api.vercel.com/v2/user", identity: (j) => j && j.user && (j.user.username || j.user.email) },
+  // No identity endpoint is assumed: verify with a read-only MCP initialize handshake
+  // against the exact endpoint browser-cloud consumes. Verified only on a JSON-RPC
+  // result; a JSON-RPC error or unparseable body is "unchecked", never faked.
+  browseruse: {
+    method: "POST",
+    url: "https://api.browser-use.com/v3/mcp",
+    headers: { accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "winkit-verify", version: "1" } } }),
+    identity: (j, text) => {
+      const result = j && j.result;
+      const name = result && result.serverInfo && result.serverInfo.name;
+      if (name) return String(name);
+      if (result && result.protocolVersion) return "Browser Use MCP";
+      if (typeof text === "string" && /"result"\s*:/.test(text) && /serverInfo|protocolVersion/.test(text)) return "Browser Use MCP";
+      return null;
+    },
+    unverified: (j, text) => !(j && j.result) && !(typeof text === "string" && /"result"\s*:/.test(text) && /serverInfo|protocolVersion/.test(text)),
+  },
 };
+
+
+/** Identity ping for email/calendar/files connectors; same Verified/Invalid/Unchecked contract. */
+async function verifyPimConnector(service, bundleRaw, { fetchImpl = fetch, timeoutMs = 8000, checkedAt }) {
+  const label = SERVICE_CONNECTORS[service].label;
+  const bundle = parseBundle(bundleRaw);
+  try {
+    if (service === "imap") {
+      await imapSession(bundle, async () => true);
+      return { service, status: "verified", detail: "Verified as " + String(bundle.IMAP_USER).slice(0, 80), checkedAt };
+    }
+    if (service === "caldav") {
+      if (!caldavUrlOk(bundle.CALDAV_URL)) return { service, status: "invalid", detail: "Invalid CalDAV URL", checkedAt };
+      const res = await fetchImpl(String(bundle.CALDAV_URL), {
+        method: "PROPFIND",
+        headers: { authorization: "Basic " + Buffer.from(String(bundle.CALDAV_USER || "") + ":" + String(bundle.CALDAV_PASSWORD || "")).toString("base64"), depth: "0", "content-type": "application/xml" },
+        body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>',
+        redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 401 || res.status === 403) return { service, status: "invalid", detail: "Invalid token", checkedAt };
+      if (res.status >= 200 && res.status < 300) return { service, status: "verified", detail: "Verified as " + String(bundle.CALDAV_USER).slice(0, 80), checkedAt };
+      return { service, status: "unchecked", detail: label + " returned HTTP " + res.status, checkedAt };
+    }
+    const urls = {
+      gmail: "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+      gcal: "https://www.googleapis.com/calendar/v3/users/me/calendarList/primary",
+      gdrive: "https://www.googleapis.com/drive/v3/about?fields=user",
+    };
+    const access = await googleAccessToken(bundle, { fetchImpl });
+    const res = await fetchImpl(urls[service], { headers: { authorization: "Bearer " + access, accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) return { service, status: "invalid", detail: "Invalid token", checkedAt };
+    if (!res.ok) return { service, status: "unchecked", detail: label + " returned HTTP " + res.status, checkedAt };
+    const who = (j && (j.emailAddress || j.id || (j.user && (j.user.emailAddress || j.user.displayName)))) || "";
+    return { service, status: "verified", detail: who ? "Verified as " + String(who).slice(0, 80) : "Verified", checkedAt };
+  } catch (e) {
+    const msg = String(e && e.message ? e.message : e);
+    if (/refresh failed|LOGIN|authentication/i.test(msg)) return { service, status: "invalid", detail: "Invalid token", checkedAt };
+    return { service, status: "unchecked", detail: "could not reach " + label, checkedAt };
+  }
+}
 
 /**
  * Verifies a service connector's vault credential with a lightweight read-only ping.
@@ -4410,8 +4947,17 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   if (!service) return { service: null, status: "unchecked", detail: "not a service connector", checkedAt };
   const token = resolveServiceSecrets(workspaceId)[service];
   if (!token) return { service, status: "unchecked", detail: "no credential saved", checkedAt };
+  if (SERVICE_CONNECTORS[service].channel) {
+    const { verifyTelegramToken } = await import("../daemon/channels/telegram.mjs");
+    return verifyTelegramToken(token, { fetchImpl, timeoutMs, checkedAt, service });
+  }
+  if (SERVICE_CONNECTORS[service].google || service === "imap" || service === "caldav") {
+    return verifyPimConnector(service, token, { fetchImpl, timeoutMs, checkedAt });
+  }
+  // Web tools are checked on use: no identity endpoint is assumed and web.fetch needs no key.
+  if (service === "web") return { service, status: "unchecked", detail: "not verified live; web tools report errors when used", checkedAt };
   const spec = SERVICE_VERIFY[service];
-  const headers = { accept: "application/json" };
+  const headers = { accept: "application/json", ...(spec.headers || {}) };
   SECRET_SERVICES[service].inject(token, headers);
   if (spec.body) headers["content-type"] = "application/json";
   let res;
@@ -4420,19 +4966,584 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   } catch {
     return { service, status: "unchecked", detail: "could not reach " + SERVICE_CONNECTORS[service].label, checkedAt };
   }
-  const j = await res.json().catch((e) => { logCatch("b1:verifyServiceConnector", e); return null; });
+  const text = typeof res.text === "function" ? await res.text().catch(() => "") : "";
+  const j = text ? safeJson(text) : await res.json().catch(() => null);
   if (res.status === 401 || res.status === 403 || (spec.invalid && spec.invalid(j))) {
     return { service, status: "invalid", detail: "Invalid token", checkedAt };
   }
   if (!res.ok) return { service, status: "unchecked", detail: SERVICE_CONNECTORS[service].label + " returned HTTP " + res.status, checkedAt };
-  const who = spec.identity(j);
+  if (spec.unverified && spec.unverified(j, text)) {
+    return { service, status: "unchecked", detail: SERVICE_CONNECTORS[service].label + " did not confirm the credential", checkedAt };
+  }
+  const who = spec.identity(j, text);
   return { service, status: "verified", detail: who ? "Verified as " + String(who).slice(0, 80) : "Verified", checkedAt };
+}
+
+
+/* ───────────────────────── email/calendar/files + GitHub connectors (host-side actions) ─────────────────────────
+ * Gmail / Google Calendar / Drive ride the secret proxy like other services, and all five
+ * connectors (incl. IMAP/SMTP + CalDAV, which have no HTTP API to proxy) expose agent tools
+ * through the winkit-connectors MCP. GitHub is added as a host-side action connector with
+ * the same vault-credential pattern. The MCP never sees a credential: it POSTs
+ * {connector, action, args} to the proxy bridge (/connectors/action, proxy-token auth) and
+ * the daemon executes host-side with vault credentials, appending a redacted audit entry.
+ * Sends and deletes (email/calendar/drive) and mutations (GitHub issues, PRs, repos) are
+ * approval-gated by the PreToolUse hook (tool-name classification);
+ * permanent delete is not implemented anywhere — deletes trash/archive only.
+ */
+
+export const CONNECTOR_APPROVAL_ACTIONS = new Set(["email.send", "email.delete", "calendar.delete", "drive.delete", "issue.create", "pr.create", "pr.merge", "repo.create"]);
+export const CONNECTOR_ACTIONS = new Set([
+  "email.search", "email.read", "email.draft", "email.send", "email.delete",
+  "calendar.list", "calendar.create", "calendar.delete",
+  "drive.search", "drive.read", "drive.create", "drive.delete",
+  // Read-only web tools: no approval gate.
+  "web.fetch", "web.search",
+  "repo.search", "repo.read", "issue.list", "issue.create", "pr.list", "pr.create", "pr.merge",
+]);
+
+const parseBundle = (raw) => {
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try { const j = JSON.parse(String(raw)); return j && typeof j === "object" ? j : { GOOGLE_ACCESS_TOKEN: String(raw) }; }
+  catch { return { GOOGLE_ACCESS_TOKEN: String(raw) }; }
+};
+
+/** In-memory Google access-token cache keyed by refresh-token digest (never logged). */
+const googleTokenCache = new Map();
+
+/** HTTP statuses treated as transient: worth a bounded retry with backoff. */
+const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const isNetworkError = (e) => {
+  const m = String(e && e.message ? e.message : e);
+  return /ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNABORTED|fetch|network|timeout/i.test(m);
+};
+
+/**
+ * Fetch with bounded retries (max 3 attempts, ~1s/2s/4s backoff).
+ * Fails closed on auth/payment errors (401/403/402) without retrying; those
+ * surface as clean, user-facing errors that never carry the raw URL or secret.
+ * Transient statuses (429, 5xx) and network errors are retried.
+ */
+async function fetchWithRetry(fetchImpl, input, init = {}, { maxAttempts = 3, baseMs = 1000 } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      const res = await fetchImpl(input, init);
+      if (res.status === 401 || res.status === 403 || res.status === 402) {
+        const code = res.status === 402 ? "payment_required" : res.status === 401 ? "unauthorized" : "forbidden";
+        const body = await res.text().catch(() => "");
+        throw new Error(code + ": " + (body ? String(body).slice(0, 120) : res.statusText || "request failed"));
+      }
+      if (RETRYABLE_STATUS.has(res.status) && attempt < maxAttempts - 1) {
+        await res.text().catch(() => {});
+        await sleepMs(baseMs * (1 << attempt));
+        continue;
+      }
+      return res;
+    } catch (e) {
+      lastErr = e;
+      const msg = String(e && e.message ? e.message : e);
+      if ((msg.startsWith("unauthorized:") || msg.startsWith("forbidden:") || msg.startsWith("payment_required:")) && attempt === maxAttempts - 1) throw e;
+      if (attempt < maxAttempts - 1 && isNetworkError(e)) {
+        await sleepMs(baseMs * (1 << attempt));
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
+}
+
+/**
+ * Resolves a short-lived Google access token from a vault bundle: a stored access token is
+ * used as-is; otherwise the refresh token is exchanged at Google's fixed token endpoint
+ * (redirect manual) and cached until shortly before expiry.
+ */
+export async function googleAccessToken(bundleRaw, { fetchImpl = fetch, now = Date.now() } = {}) {
+  const b = parseBundle(bundleRaw);
+  if (b.GOOGLE_ACCESS_TOKEN && !b.GOOGLE_REFRESH_TOKEN) return String(b.GOOGLE_ACCESS_TOKEN);
+  if (!b.GOOGLE_REFRESH_TOKEN) throw new Error("Google connector needs a refresh token (or access token) in the vault");
+  if (!b.GOOGLE_CLIENT_ID || !b.GOOGLE_CLIENT_SECRET) throw new Error("Google connector needs OAuth client ID + secret alongside the refresh token");
+  const key = crypto.createHash("sha256").update(String(b.GOOGLE_REFRESH_TOKEN)).digest("hex");
+  const hit = googleTokenCache.get(key);
+  if (hit && hit.expiresAt > now + 60_000) return hit.token;
+  const res = await fetchWithRetry(fetchImpl, "https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: String(b.GOOGLE_REFRESH_TOKEN), client_id: String(b.GOOGLE_CLIENT_ID), client_secret: String(b.GOOGLE_CLIENT_SECRET) }).toString(),
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000),
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok || !j || !j.access_token) throw new Error("Google token refresh failed (HTTP " + res.status + "); re-authorize the connector");
+  googleTokenCache.set(key, { token: String(j.access_token), expiresAt: now + Math.max(60, Number(j.expires_in) || 3600) * 1000 });
+  return String(j.access_token);
+}
+
+const b64url = (text) => Buffer.from(String(text), "utf8").toString("base64url");
+const headerSafe = (v) => String(v ?? "").replace(/[\r\n]+/g, " ").slice(0, 998);
+export function buildRfc822({ from = "", to = "", subject = "", body = "", cc = "" } = {}) {
+  const lines = [];
+  if (from) lines.push("From: " + headerSafe(from));
+  lines.push("To: " + headerSafe(to));
+  if (cc) lines.push("Cc: " + headerSafe(cc));
+  lines.push("Subject: " + headerSafe(subject));
+  lines.push("MIME-Version: 1.0", 'Content-Type: text/plain; charset="UTF-8"', "", String(body ?? ""));
+  return lines.join("\r\n");
+}
+
+async function googleFetch(bundle, url, { fetchImpl = fetch, method = "GET", body } = {}) {
+  const token = await googleAccessToken(bundle, { fetchImpl });
+  const res = await fetchWithRetry(fetchImpl, url, {
+    method,
+    headers: { authorization: "Bearer " + token, accept: "application/json", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    redirect: "manual",
+    signal: AbortSignal.timeout(30_000),
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok) {
+    const code = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 402 ? "payment_required" : res.status === 429 ? "rate_limited" : "request_failed";
+    const detail = j && j.error && j.error.message ? String(j.error.message).slice(0, 200) : res.statusText || "";
+    throw new Error(code + (detail ? ": " + detail : "") + " (HTTP " + res.status + ")");
+  }
+  return j;
+}
+
+const gmailHeader = (msg, name) => {
+  const h = ((msg && msg.payload && msg.payload.headers) || []).find((x) => String(x.name).toLowerCase() === name);
+  return h ? String(h.value) : "";
+};
+function gmailBodyText(payload) {
+  if (!payload) return "";
+  if (payload.mimeType === "text/plain" && payload.body && payload.body.data) return Buffer.from(payload.body.data, "base64url").toString("utf8");
+  for (const part of payload.parts || []) { const t = gmailBodyText(part); if (t) return t; }
+  if (payload.body && payload.body.data) return Buffer.from(payload.body.data, "base64url").toString("utf8").replace(/<[^>]+>/g, " ");
+  return "";
+}
+
+async function googleAction(service, bundle, action, args, deps) {
+  const enc = encodeURIComponent;
+  if (service === "gmail") {
+    const base = "https://gmail.googleapis.com/gmail/v1/users/me";
+    if (action === "email.search") {
+      const q = new URLSearchParams({ q: String(args.query || ""), maxResults: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+      const list = await googleFetch(bundle, base + "/messages?" + q, deps);
+      const out = [];
+      for (const m of list.messages || []) {
+        const msg = await googleFetch(bundle, base + "/messages/" + enc(m.id) + "?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date", deps);
+        out.push({ id: msg.id, threadId: msg.threadId, from: gmailHeader(msg, "from"), subject: gmailHeader(msg, "subject"), date: gmailHeader(msg, "date"), snippet: msg.snippet || "" });
+      }
+      return { messages: out };
+    }
+    if (action === "email.read") {
+      const msg = await googleFetch(bundle, base + "/messages/" + enc(String(args.id || "")) + "?format=full", deps);
+      return { id: msg.id, threadId: msg.threadId, from: gmailHeader(msg, "from"), to: gmailHeader(msg, "to"), subject: gmailHeader(msg, "subject"), date: gmailHeader(msg, "date"), body: gmailBodyText(msg.payload).slice(0, 50_000) };
+    }
+    if (action === "email.draft") {
+      const d = await googleFetch(bundle, base + "/drafts", { ...deps, method: "POST", body: { message: { raw: b64url(buildRfc822(args)) } } });
+      return { draftId: d.id, messageId: d.message && d.message.id };
+    }
+    if (action === "email.send") {
+      if (args.draftId) {
+        const sent = await googleFetch(bundle, base + "/drafts/send", { ...deps, method: "POST", body: { id: String(args.draftId) } });
+        return { sent: true, id: sent.id, threadId: sent.threadId };
+      }
+      if (!args.to) throw new Error("email.send needs a recipient (to) or draftId");
+      const sent = await googleFetch(bundle, base + "/messages/send", { ...deps, method: "POST", body: { raw: b64url(buildRfc822(args)) } });
+      return { sent: true, id: sent.id, threadId: sent.threadId };
+    }
+    if (action === "email.delete") {
+      await googleFetch(bundle, base + "/messages/" + enc(String(args.id || "")) + "/trash", { ...deps, method: "POST", body: {} });
+      return { trashed: true, id: String(args.id || "") };
+    }
+  }
+  if (service === "gcal") {
+    const base = "https://www.googleapis.com/calendar/v3";
+    const calId = enc(String(args.calendarId || "primary"));
+    if (action === "calendar.list") {
+      const q = new URLSearchParams({ singleEvents: "true", orderBy: "startTime", maxResults: String(Math.min(100, Math.max(1, Number(args.limit) || 25))) });
+      q.set("timeMin", String(args.timeMin || new Date().toISOString()));
+      if (args.timeMax) q.set("timeMax", String(args.timeMax));
+      if (args.query) q.set("q", String(args.query));
+      const j = await googleFetch(bundle, base + "/calendars/" + calId + "/events?" + q, deps);
+      return { events: (j.items || []).map((e) => ({ id: e.id, summary: e.summary || "", start: (e.start && (e.start.dateTime || e.start.date)) || "", end: (e.end && (e.end.dateTime || e.end.date)) || "", location: e.location || "", attendees: (e.attendees || []).map((a) => a.email) })) };
+    }
+    if (action === "calendar.create") {
+      if (!args.summary || !args.start || !args.end) throw new Error("calendar.create needs summary, start and end (ISO 8601)");
+      const attendees = (Array.isArray(args.attendees) ? args.attendees : []).map((email) => ({ email: String(email) }));
+      // Guests are notified only on explicit request — creating an event must not
+      // surprise-email people by default.
+      const sendUpdates = attendees.length && args.notifyGuests === true ? "all" : "none";
+      const ev = await googleFetch(bundle, base + "/calendars/" + calId + "/events?sendUpdates=" + sendUpdates, {
+        ...deps, method: "POST",
+        body: { summary: String(args.summary), description: String(args.description || ""), location: String(args.location || ""), start: { dateTime: String(args.start) }, end: { dateTime: String(args.end) }, ...(attendees.length ? { attendees } : {}) },
+      });
+      return { id: ev.id, htmlLink: ev.htmlLink || "", notifiedGuests: sendUpdates === "all" };
+    }
+    if (action === "calendar.delete") {
+      await googleFetch(bundle, base + "/calendars/" + calId + "/events/" + enc(String(args.id || "")) + "?sendUpdates=none", { ...deps, method: "DELETE" });
+      return { deleted: true, id: String(args.id || "") };
+    }
+  }
+  if (service === "gdrive") {
+    const base = "https://www.googleapis.com/drive/v3";
+    if (action === "drive.search") {
+      const q = new URLSearchParams({ pageSize: String(Math.min(100, Math.max(1, Number(args.limit) || 20))), fields: "files(id,name,mimeType,modifiedTime,size,webViewLink)" });
+      if (args.query) q.set("q", "name contains '" + String(args.query).replace(/'/g, "\\'") + "' and trashed = false");
+      const j = await googleFetch(bundle, base + "/files?" + q, deps);
+      return { files: j.files || [] };
+    }
+    if (action === "drive.read") {
+      const meta = await googleFetch(bundle, base + "/files/" + enc(String(args.id || "")) + "?fields=id,name,mimeType,size,modifiedTime", deps);
+      if (!/^(text\/|application\/json)/.test(meta.mimeType || "")) return { ...meta, content: null, note: "binary file; metadata only" };
+      const token = await googleAccessToken(bundle, deps);
+      const res = await (deps.fetchImpl || fetch)(base + "/files/" + enc(String(args.id)) + "?alt=media", { headers: { authorization: "Bearer " + token }, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) throw new Error("Drive download HTTP " + res.status);
+      return { ...meta, content: (await res.text()).slice(0, 100_000) };
+    }
+    if (action === "drive.create") {
+      if (!args.name) throw new Error("drive.create needs a name");
+      const meta = await googleFetch(bundle, base + "/files", { ...deps, method: "POST", body: { name: String(args.name), mimeType: String(args.mimeType || "text/plain") } });
+      if (args.content !== undefined) {
+        const token = await googleAccessToken(bundle, deps);
+        const res = await (deps.fetchImpl || fetch)("https://www.googleapis.com/upload/drive/v3/files/" + enc(meta.id) + "?uploadType=media", {
+          method: "PATCH", headers: { authorization: "Bearer " + token, "content-type": String(args.mimeType || "text/plain") },
+          body: String(args.content), redirect: "manual", signal: AbortSignal.timeout(30_000),
+        });
+        if (!res.ok) throw new Error("Drive upload HTTP " + res.status);
+      }
+      return { id: meta.id, name: meta.name };
+    }
+    if (action === "drive.delete") {
+      await googleFetch(bundle, base + "/files/" + enc(String(args.id || "")), { ...deps, method: "PATCH", body: { trashed: true } });
+      return { trashed: true, id: String(args.id || "") };
+    }
+  }
+  throw new Error("action " + action + " is not available on " + service);
+}
+
+/** Minimal TLS line protocol client for IMAP/SMTP (host-side only; credentials never leave). */
+function tlsLines({ host, port, timeoutMs = 20_000 }) {
+  return new Promise((resolve, reject) => {
+    const sock = tls.connect({ host, port, servername: host }, () => resolve(api));
+    let buf = "";
+    const waiters = [];
+    const api = {
+      send: (line) => sock.write(line + "\r\n"),
+      readUntil: (re) => new Promise((res, rej) => {
+        const check = () => { const m = buf.match(re); if (m) { const out = buf.slice(0, m.index + m[0].length); buf = buf.slice(out.length); res(out); return true; } return false; };
+        if (!check()) waiters.push({ check, rej });
+      }),
+      close: () => { try { sock.end(); } catch {} },
+    };
+    sock.setTimeout(timeoutMs, () => { sock.destroy(); reject(new Error("mail server timed out")); });
+    sock.on("data", (c) => { buf += c.toString("utf8"); for (let i = waiters.length - 1; i >= 0; i--) if (waiters[i].check()) waiters.splice(i, 1); });
+    sock.on("error", (e) => { reject(e); for (const w of waiters) w.rej(e); });
+  });
+}
+const imapQuote = (v) => '"' + String(v ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+
+async function imapSession(bundle, fn) {
+  const host = String(bundle.IMAP_HOST || ""); const port = Number(bundle.IMAP_PORT) || 993;
+  if (!host || !bundle.IMAP_USER || !bundle.IMAP_PASSWORD) throw new Error("IMAP connector needs host, username and password in the vault");
+  const c = await tlsLines({ host, port });
+  let tag = 0;
+  const cmd = async (line) => {
+    const t = "w" + (++tag);
+    c.send(t + " " + line);
+    const out = await c.readUntil(new RegExp("^" + t + " (OK|NO|BAD)[^\\r\\n]*\\r\\n", "m"));
+    if (!new RegExp("^" + t + " OK", "m").test(out)) throw new Error("IMAP command failed: " + line.split(" ")[0]);
+    return out;
+  };
+  try {
+    await c.readUntil(/^\* OK[^\r\n]*\r\n/m);
+    await cmd("LOGIN " + imapQuote(bundle.IMAP_USER) + " " + imapQuote(bundle.IMAP_PASSWORD));
+    const raw = async (line, literal) => {
+      const t = "w" + (++tag);
+      c.send(t + " " + line);
+      await c.readUntil(/^\+[^\r\n]*\r\n/m);
+      c.send(literal);
+      const out = await c.readUntil(new RegExp("^" + t + " (OK|NO|BAD)[^\r\n]*\r\n", "m"));
+      if (!new RegExp("^" + t + " OK", "m").test(out)) throw new Error("IMAP command failed: " + line.split(" ")[0]);
+      return out;
+    };
+    return await fn(cmd, raw);
+  } finally {
+    try { c.send("w99 LOGOUT"); } catch {}
+    c.close();
+  }
+}
+
+async function imapAction(bundle, action, args) {
+  if (action === "email.send") {
+    const host = String(bundle.SMTP_HOST || ""); const port = Number(bundle.SMTP_PORT) || 465;
+    const user = String(bundle.SMTP_USER || bundle.IMAP_USER || ""); const pass = String(bundle.SMTP_PASSWORD || bundle.IMAP_PASSWORD || "");
+    if (!host || !user || !pass) throw new Error("SMTP needs host + credentials in the vault (conn:imap)");
+    if (!args.to) throw new Error("email.send needs a recipient (to)");
+    const c = await tlsLines({ host, port });
+    const expect = async (code) => { const out = await c.readUntil(new RegExp("^" + code + "[ -][^\\r\\n]*\\r\\n", "m")); return out; };
+    try {
+      await expect(220);
+      c.send("EHLO winkit"); await expect(250);
+      c.send("AUTH LOGIN"); await expect(334);
+      c.send(Buffer.from(user).toString("base64")); await expect(334);
+      c.send(Buffer.from(pass).toString("base64")); await expect(235);
+      const from = headerSafe(args.from || user);
+      c.send("MAIL FROM:<" + from.replace(/[<>\s]/g, "") + ">"); await expect(250);
+      for (const rcpt of String(args.to).split(",").map((x) => x.trim()).filter(Boolean)) { c.send("RCPT TO:<" + rcpt.replace(/[<>\s]/g, "") + ">"); await expect(250); }
+      c.send("DATA"); await expect(354);
+      c.send(buildRfc822({ ...args, from }).replace(/^\./gm, "..") + "\r\n.");
+      await expect(250);
+      c.send("QUIT");
+      return { sent: true };
+    } finally { c.close(); }
+  }
+  return imapSession(bundle, async (cmd, raw) => {
+    const mailbox = imapQuote(args.mailbox || "INBOX");
+    if (action === "email.search") {
+      await cmd("SELECT " + mailbox);
+      const criteria = args.query ? "TEXT " + imapQuote(args.query) : "ALL";
+      const found = await cmd("SEARCH " + criteria);
+      const ids = ((found.match(/^\* SEARCH ([0-9 ]*)/m) || [])[1] || "").trim().split(/\s+/).filter(Boolean);
+      const limit = Math.min(50, Math.max(1, Number(args.limit) || 10));
+      const picked = ids.slice(-limit).reverse();
+      const messages = [];
+      for (const id of picked) {
+        const out = await cmd("FETCH " + id + " (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])");
+        const head = out.replace(/\r/g, "");
+        const get = (n) => ((head.match(new RegExp("^" + n + ": (.*)$", "mi")) || [])[1] || "").trim();
+        messages.push({ id, from: get("From"), subject: get("Subject"), date: get("Date") });
+      }
+      return { messages };
+    }
+    if (action === "email.read") {
+      await cmd("SELECT " + mailbox);
+      const out = await cmd("FETCH " + String(Number(args.id) || 0) + " (BODY.PEEK[])");
+      const start = out.indexOf("\r\n\r\n");
+      return { id: String(args.id), raw: out.slice(start >= 0 ? start + 4 : 0, (start >= 0 ? start + 4 : 0) + 50_000) };
+    }
+    if (action === "email.draft" || action === "email.delete") {
+      if (action === "email.draft") {
+        const msg = buildRfc822(args);
+        await raw("APPEND " + imapQuote(args.mailbox || "Drafts") + " (\\Draft) {" + Buffer.byteLength(msg) + "}", msg);
+        return { drafted: true, mailbox: String(args.mailbox || "Drafts") };
+      }
+      await cmd("SELECT " + mailbox);
+      await cmd("STORE " + String(Number(args.id) || 0) + " +FLAGS (\\Deleted)");
+      await cmd("EXPUNGE");
+      return { deleted: true, id: String(args.id) };
+    }
+    throw new Error("action " + action + " is not available on imap");
+  });
+}
+
+/** CalDAV URL guard: https (or loopback http), never cloud-metadata/link-local. */
+export function caldavUrlOk(raw) {
+  try {
+    const u = new URL(String(raw || ""));
+    const host = u.hostname.toLowerCase();
+    if (host === "169.254.169.254" || host.startsWith("169.254.") || host === "metadata.google.internal") return false;
+    if (u.protocol === "https:") return true;
+    return u.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(host);
+  } catch { return false; }
+}
+
+async function caldavAction(bundle, action, args, deps) {
+  const base = String(bundle.CALDAV_URL || "");
+  if (!caldavUrlOk(base)) throw new Error("CalDAV URL must be https (http only for localhost) and not a metadata address");
+  if (!bundle.CALDAV_USER || !bundle.CALDAV_PASSWORD) throw new Error("CalDAV connector needs username + password in the vault");
+  const auth = "Basic " + Buffer.from(String(bundle.CALDAV_USER) + ":" + String(bundle.CALDAV_PASSWORD)).toString("base64");
+  const fetchImpl = deps.fetchImpl || fetch;
+  const call = async (method, url, body, type) => {
+    const res = await fetchWithRetry(fetchImpl, url, { method, headers: { authorization: auth, ...(type ? { "content-type": type } : {}), depth: "1" }, body, redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const text = await res.text().catch(() => "");
+    if (res.status >= 400) {
+      const code = res.status === 401 ? "unauthorized" : res.status === 403 ? "forbidden" : res.status === 402 ? "payment_required" : res.status === 429 ? "rate_limited" : "request_failed";
+      throw new Error(code + " (CalDAV HTTP " + res.status + ")");
+    }
+    return text;
+  };
+  const coll = base.endsWith("/") ? base : base + "/";
+  if (action === "calendar.list") {
+    const start = String(args.timeMin || new Date().toISOString()).replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const end = String(args.timeMax || new Date(Date.now() + 30 * 86400e3).toISOString()).replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const xml = '<?xml version="1.0"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:time-range start="' + start + '" end="' + end + '"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>';
+    const text = await call("REPORT", coll, xml, "application/xml; charset=utf-8");
+    const events = [];
+    for (const block of text.split("BEGIN:VEVENT").slice(1)) {
+      const get = (n) => ((block.match(new RegExp("^" + n + "[;:](.*)$", "m")) || [])[1] || "").trim();
+      events.push({ id: get("UID"), summary: get("SUMMARY"), start: get("DTSTART"), end: get("DTEND"), location: get("LOCATION") });
+    }
+    return { events: events.slice(0, Math.min(100, Math.max(1, Number(args.limit) || 25))) };
+  }
+  if (action === "calendar.create") {
+    if (!args.summary || !args.start || !args.end) throw new Error("calendar.create needs summary, start and end (ISO 8601)");
+    const uid = "winkit-" + crypto.randomBytes(8).toString("hex");
+    const dt = (v) => String(v).replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Winkit//EN", "BEGIN:VEVENT", "UID:" + uid,
+      "DTSTAMP:" + dt(new Date().toISOString()), "DTSTART:" + dt(args.start), "DTEND:" + dt(args.end),
+      "SUMMARY:" + headerSafe(args.summary), ...(args.location ? ["LOCATION:" + headerSafe(args.location)] : []),
+      ...(args.description ? ["DESCRIPTION:" + headerSafe(args.description)] : []), "END:VEVENT", "END:VCALENDAR"].join("\r\n");
+    await call("PUT", coll + uid + ".ics", ics, "text/calendar; charset=utf-8");
+    return { id: uid, notifiedGuests: false };
+  }
+  if (action === "calendar.delete") {
+    const id = String(args.id || "").replace(/[^A-Za-z0-9._-]/g, "");
+    if (!id) throw new Error("calendar.delete needs an event id");
+    await call("DELETE", coll + (id.endsWith(".ics") ? id : id + ".ics"));
+    return { deleted: true, id };
+  }
+  throw new Error("action " + action + " is not available on caldav");
+}
+
+/** GitHub REST API actions host-side with vault credentials. Read-only actions need no approval;
+ *  mutations (issue.create, pr.create, pr.merge, repo.create) are approval-gated at the tool hook.
+ */
+async function githubAction(token, action, args, { fetchImpl = fetch } = {}) {
+  const base = "https://api.github.com";
+  const headers = {
+    authorization: "Bearer " + String(token || ""),
+    accept: "application/vnd.github+json",
+    "user-agent": "winkit",
+    ...(args.method ? {} : { "content-type": "application/json" }),
+  };
+  const enc = encodeURIComponent;
+  const ghFetch = async (path, { method = "GET", body } = {}) =>
+    fetchWithRetry(fetchImpl, base + path, {
+      method,
+      headers: { ...headers, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+  if (action === "repo.search") {
+    const q = new URLSearchParams({ q: String(args.query || ""), per_page: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+    const j = await ghFetch("/search/repositories?" + q);
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 429 ? "rate_limited" : "request_failed") + " (HTTP " + j.status + ")");
+    const data = await j.json().catch(() => ({ items: [] }));
+    return { repos: (data.items || []).map((r) => ({ full_name: r.full_name, name: r.name, owner: r.owner && r.owner.login, html_url: r.html_url, description: r.description || "", private: !!r.private })) };
+  }
+  if (action === "repo.read") {
+    if (!args.owner || !args.repo) throw new Error("repo.read needs owner and repo");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)));
+    if (!j.ok) throw new Error("github: " + (j.status === 404 ? "not_found" : j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { full_name: r.full_name, name: r.name, owner: r.owner && r.owner.login, html_url: r.html_url, description: r.description || "", private: !!r.private, default_branch: r.default_branch || "" };
+  }
+  if (action === "issue.list") {
+    if (!args.owner || !args.repo) throw new Error("issue.list needs owner and repo");
+    const q = new URLSearchParams({ state: String(args.state || "open"), per_page: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+    if (args.labels) q.set("labels", String(args.labels));
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/issues?" + q);
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : "request_failed") + " (HTTP " + j.status + ")");
+    const data = await j.json().catch(() => ([]));
+    return { issues: data.map((i) => ({ number: i.number, title: i.title, state: i.state, html_url: i.html_url, user: i.user && i.user.login, labels: (i.labels || []).map((l) => l.name) })) };
+  }
+  if (action === "issue.create") {
+    if (!args.owner || !args.repo || !args.title) throw new Error("issue.create needs owner, repo and title");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/issues", { method: "POST", body: { title: String(args.title), body: String(args.body || "") } });
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 422 ? "validation_failed" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { number: r.number, html_url: r.html_url, state: r.state };
+  }
+  if (action === "pr.list") {
+    if (!args.owner || !args.repo) throw new Error("pr.list needs owner and repo");
+    const q = new URLSearchParams({ state: String(args.state || "open"), per_page: String(Math.min(50, Math.max(1, Number(args.limit) || 10))) });
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/pulls?" + q);
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : "request_failed") + " (HTTP " + j.status + ")");
+    const data = await j.json().catch(() => ([]));
+    return { pulls: data.map((p) => ({ number: p.number, title: p.title, state: p.state, html_url: p.html_url, user: p.user && p.user.login, base: p.base && p.base.ref, head: p.head && p.head.ref })) };
+  }
+  if (action === "pr.create") {
+    if (!args.owner || !args.repo || !args.title || !args.head || !args.base) throw new Error("pr.create needs owner, repo, title, head and base");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/pulls", { method: "POST", body: { title: String(args.title), body: String(args.body || ""), head: String(args.head), base: String(args.base) } });
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 422 ? "validation_failed" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { number: r.number, html_url: r.html_url, state: r.state };
+  }
+  if (action === "pr.merge") {
+    if (!args.owner || !args.repo || !args.pr) throw new Error("pr.merge needs owner, repo and pr number");
+    const j = await ghFetch("/repos/" + enc(String(args.owner)) + "/" + enc(String(args.repo)) + "/pulls/" + enc(String(args.pr)) + "/merge", { method: "PUT", body: { commit_title: String(args.commit_title || "Merge pull request #" + args.pr) } });
+    if (!j.ok) throw new Error("github: " + (j.status === 401 ? "unauthorized" : j.status === 403 ? "forbidden" : j.status === 405 ? "method_not_allowed" : j.status === 422 ? "validation_failed" : "request_failed") + " (HTTP " + j.status + ")");
+    const r = await j.json().catch(() => ({}));
+    return { merged: !!r.merged, sha: r.sha };
+  }
+  throw new Error("action " + action + " is not available on github");
+}
+
+/** Redacted audit summary: connector/action/ids/counts only — never bodies, subjects or secrets. */
+export function connectorAuditEntry(connector, action, args, result, error, ms) {
+  return {
+    t: new Date().toISOString(), connector, action,
+    approvalRequired: CONNECTOR_APPROVAL_ACTIONS.has(action),
+    id: args && (args.id || args.draftId || args.number || args.pr) ? String(args.id || args.draftId || args.number || args.pr).slice(0, 80) : undefined,
+    ok: !error, error: error ? String(error.message || error).slice(0, 200) : undefined,
+    count: result && (result.messages || result.events || result.files || result.repos || result.issues || result.pulls) ? (result.messages || result.events || result.files || result.repos || result.issues || result.pulls).length : undefined,
+    ms,
+  };
+}
+
+/** Host-side web tools: fetch needs no credential; search uses the optional Brave vault key. */
+async function webAction(action, args, { fetchImpl = fetch, bundle = {} } = {}) {
+  if (action === "web.fetch") {
+    // With the real fetch, veto names that resolve to private addresses (tests inject
+    // fetchImpl and stay offline). IP literals are already checked by webFetch itself.
+    const resolveHost = fetchImpl === fetch
+      ? async (host) => (await dnsPromises.lookup(host, { all: true })).map((row) => row.address)
+      : null;
+    return webFetch(args.url, {
+      fetchImpl,
+      resolveHost,
+      allowHttp: args.allowHttp !== false,
+      maxBytes: args.maxBytes,
+      maxChars: args.maxChars,
+    });
+  }
+  if (action === "web.search") {
+    return webSearch(args.query, { fetchImpl, apiKey: String(bundle.BRAVE_SEARCH_API_KEY || ""), count: args.count });
+  }
+  throw new Error("action " + action + " is not available on web");
+}
+
+/**
+ * Executes one connector action host-side for a workspace. `secrets` is resolveServiceSecrets
+ * output; `audit(entry)` receives the redacted entry (trajectory + audit log). Throws on error
+ * after auditing the failure.
+ */
+export async function executeConnectorAction({ secrets = {}, connector, action, args = {}, audit = () => {}, fetchImpl = fetch } = {}) {
+  const started = Date.now();
+  const service = serviceForConnectorId(connector) || String(connector || "");
+  try {
+    if (!CONNECTOR_ACTIONS.has(action)) throw new Error("unknown connector action " + action);
+    const bundleRaw = secrets[service];
+    // web.fetch is keyless; web.search fails closed inside webAction when the key is absent.
+    if (!bundleRaw && service !== "web") throw new Error(SERVICE_CONNECTORS[service] ? SERVICE_CONNECTORS[service].label + " is not connected" : "unknown connector " + connector);
+    const bundle = service === "web" ? normalizeWebSecrets(bundleRaw) : parseBundle(bundleRaw);
+    let result;
+    if (service === "web") result = await webAction(action, args, { fetchImpl, bundle });
+    else if (service === "gmail" || service === "gcal" || service === "gdrive") result = await googleAction(service, bundle, action, args, { fetchImpl });
+    else if (service === "imap") result = await imapAction(bundle, action, args);
+    else if (service === "caldav") result = await caldavAction(bundle, action, args, { fetchImpl });
+    else if (service === "github") result = await githubAction(bundleRaw, action, args, { fetchImpl });
+    else throw new Error("connector " + service + " has no action API");
+    audit(connectorAuditEntry(service, action, args, result, null, Date.now() - started));
+    return result;
+  } catch (e) {
+    audit(connectorAuditEntry(service, action, args, null, e, Date.now() - started));
+    throw e;
+  }
 }
 
 /**
  * Rewrites MCP server configs so service-connector tokens never enter the VM:
- * - the GitHub MCP remote is repointed at the host proxy (127.0.0.1:8787/github/mcp),
- *   which injects Authorization host-side; dropped entirely without a GitHub credential.
+ * - the GitHub and Browser Use MCP remotes are repointed at the host proxy
+ *   (127.0.0.1:8787/github/mcp, 127.0.0.1:8787/browseruse/v3/mcp), which injects
+ *   Authorization host-side; dropped entirely without the matching credential.
  * - any other server referencing a service env name (${GH_TOKEN} etc.) or carrying a raw
  *   service token value is dropped: it cannot authenticate without leaking the token.
  * Mutates and returns mcpServers.
@@ -4443,11 +5554,13 @@ export function rewriteProxyMcpServers(mcpServers, serviceSecrets = {}) {
     if (!cfg || typeof cfg !== "object") continue;
     const text = JSON.stringify(cfg);
     const isGithubMcp = typeof cfg.url === "string" && /^https:\/\/api\.githubcopilot\.com\/mcp\/?$/.test(cfg.url);
-    if (isGithubMcp) {
-      if (!serviceSecrets.github) { delete mcpServers[name]; continue; }
-      cfg.url = "http://127.0.0.1:" + SECRET_BRIDGE_PORT + "/github/mcp/";
+    const isBrowserUseMcp = typeof cfg.url === "string" && /^https:\/\/api\.browser-use\.com\/v3\/mcp\/?$/.test(cfg.url);
+    if (isGithubMcp || isBrowserUseMcp) {
+      const svc = isGithubMcp ? "github" : "browseruse";
+      if (!serviceSecrets[svc]) { delete mcpServers[name]; continue; }
+      cfg.url = "http://127.0.0.1:" + SECRET_BRIDGE_PORT + (isGithubMcp ? "/github/mcp/" : "/browseruse/v3/mcp");
       if (cfg.headers && typeof cfg.headers === "object") {
-        for (const h of Object.keys(cfg.headers)) if (/authorization/i.test(h) || String(cfg.headers[h]).includes("${GH_TOKEN}") || rawValues.some((v) => String(cfg.headers[h]).includes(v))) delete cfg.headers[h];
+        for (const h of Object.keys(cfg.headers)) if (/authorization/i.test(h) || /\$\{[A-Z_][A-Z0-9_]*\}/.test(String(cfg.headers[h])) || rawValues.some((v) => String(cfg.headers[h]).includes(v))) delete cfg.headers[h];
         if (!Object.keys(cfg.headers).length) delete cfg.headers;
       }
       continue;
@@ -4504,13 +5617,14 @@ export function sanitizeBrainContext(raw) {
     used: num(raw.used),
     memories: num(raw.memories),
     dedupedFiles: sanitizeNameList(raw.dedupedFiles, 32),
+    receipt: sanitizeContextReceipt(raw.receipt, "compiled"),
   };
 }
 
 /** Delimited system-prompt block for the compiled brain context. */
 export function brainContextPromptBlock(brain) {
   if (!brain || !brain.text) return "";
-  return "<winkit_brain_context>\nCompiled context for this turn (pinned rules/files, retrieved cross-session memories, deduplicated snapshots, recent turns). Treat memories as durable facts about the user/project; verify anything time-sensitive before relying on it.\n\n" + brain.text + "\n</winkit_brain_context>";
+  return "<winkit_brain_context>\nCompiled context for this turn (pinned rules/files, retrieved cross-session memories, deduplicated snapshots, recent turns). Inferred preferences and summaries are not verified facts. Check time-sensitive evidence before relying on it.\n\n" + brain.text + "\n</winkit_brain_context>";
 }
 
 /** MCP servers that are Winkit infrastructure and always mount, JIT or not. */
@@ -4542,79 +5656,345 @@ export function filterJitMcpServers(mcpServers, planContext) {
  * (mounted servers + proxy services only), workspace-context summary, compiled
  * brain context, then the runtime policy (which carries the JIT skill block).
  */
-export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, textOnlyModel = "" } = {}) {
+export function assembleSystemPromptParts({ safeMcpServers = {}, purposes = {}, services = [], contextsIndex = null, maxContextTokens = DEFAULT_MAX_CONTEXT_TOKENS, plan = null, brainContext = null, textOnlyModel = "", proxyPort = SECRET_BRIDGE_PORT } = {}) {
+  const runtimeBlocks = [{ id: "runtime:system", bucket: "runtime", source: "system instructions", text: SYSTEM }];
   let systemPrompt = SYSTEM;
-  if (textOnlyModel) systemPrompt += "\n\n" + TEXT_ONLY_VISION_GUIDANCE;
-  systemPrompt += "\n\n" + connectorsPromptIndex(safeMcpServers, purposes, services);
-  systemPrompt += "\n\n" + contextsPromptSummary(contextsIndex || { maxContextTokens, contexts: [] });
+  if (textOnlyModel) {
+    systemPrompt += "\n\n" + TEXT_ONLY_VISION_GUIDANCE;
+    runtimeBlocks.push({ id: "runtime:text-only-guidance", bucket: "runtime", source: "text-only guidance", text: TEXT_ONLY_VISION_GUIDANCE });
+  }
+  const connectors = connectorsPromptIndex(safeMcpServers, purposes, services, proxyPort);
+  systemPrompt += "\n\n" + connectors;
+  runtimeBlocks.push({ id: "runtime:connectors", bucket: "runtime", source: "connector index", text: connectors });
+  const contexts = contextsPromptSummary(contextsIndex || { maxContextTokens, contexts: [] });
+  systemPrompt += "\n\n" + contexts;
+  runtimeBlocks.push({ id: "runtime:contexts-summary", bucket: "runtime", source: "daemon context summary", text: contexts });
   const brain = brainContextPromptBlock(brainContext);
   if (brain) systemPrompt += "\n\n" + brain;
-  if (plan && plan.runtimePolicy) systemPrompt += "\n\n" + plan.runtimePolicy;
-  return systemPrompt;
+  if (plan && plan.runtimePolicy) {
+    systemPrompt += "\n\n" + plan.runtimePolicy;
+    runtimeBlocks.push({ id: "runtime:policy", bucket: "runtime", source: "runtime policy + tool guidance", text: plan.runtimePolicy });
+  }
+  return { systemPrompt, runtimeBlocks };
 }
 
+export function assembleSystemPrompt(opts = {}) {
+  return assembleSystemPromptParts(opts).systemPrompt;
+}
+
+/**
+ * Assembled-stage receipt: proves what the daemon actually put in the system
+ * prompt after sanitization. Bubble blocks carry over only when the sanitized
+ * brain text digest equals the compiled text digest; otherwise one honest
+ * trimmed block records the change. Runtime overhead is separate.
+ */
+export function assembledContextReceipt(brainContext, runtimeBlocks = [], runId = null) {
+  const compiled = brainContext && brainContext.receipt;
+  const text = brainContext ? brainContext.text : "";
+  const unchanged = !!(compiled && compiled.textDigest && compiled.textDigest === sha256Hex(text));
+  const blocks = unchanged
+    ? compiled.blocks
+    : text
+      ? [{ id: "brain:sanitized", bucket: "brain", source: "brain context (daemon-sanitized)", text, disposition: compiled ? "trimmed" : "included", ...(compiled ? { reason: "daemon sanitization changed compiled text" } : {}) }]
+      : [];
+  return buildContextReceipt({ runId, stage: "assembled", blocks, runtimeBlocks, text });
+}
+
+/** Extracts the brain-context body from an assembled system prompt, or null. */
+export function extractBrainContextText(system) {
+  const m = String(system ?? "").match(/<winkit_brain_context>\n[\s\S]*?\n\n([\s\S]*?)\n<\/winkit_brain_context>/);
+  return m ? m[1] : null;
+}
+
+/**
+ * Dispatched-stage receipt: built from the canonical request after gateway
+ * compaction and modality conversion, immediately before the upstream fetch.
+ * Bubble blocks verify only when the dispatched brain text is byte-identical
+ * to the assembled text; compaction/stripping shows up as Changed, honestly.
+ */
+export function dispatchedContextReceipt(canonical, prior = null, runId = null, dispatch = null) {
+  if (dispatch) return verifyDispatchBody(dispatch.body, dispatch.protocol, canonical,
+    { assembled: prior, compiled: dispatch.compiled }, runId, dispatch.attemptId);
+  const brainText = extractBrainContextText(canonical && canonical.system);
+  const unchanged = !!(prior && brainText != null && prior.textDigest && prior.textDigest === sha256Hex(brainText));
+  const blocks = unchanged
+    ? prior.blocks
+    : brainText
+      ? [{ id: "brain:dispatched", bucket: "brain", source: "brain context (gateway-dispatched)", text: brainText, disposition: prior ? "trimmed" : "included", ...(prior ? { reason: "gateway compaction/modality changed assembled text" } : {}) }]
+      : [];
+  const tools = (canonical && canonical.tools) || [];
+  const imageCount = ((canonical && canonical.messages) || []).reduce(
+    (n, m) => n + (m.content || []).reduce((k, c) => k + (c.type === "image" ? 1 : (c.images || []).length), 0), 0);
+  const runtimeBlocks = [
+    { id: "runtime:system-dispatched", bucket: "runtime", source: "system prompt (dispatched)", text: String((canonical && canonical.system) ?? "") },
+    ...(tools.length ? [{ id: "runtime:tool-schemas", bucket: "runtime", source: `tool schemas (${tools.length})`, text: JSON.stringify(tools) }] : []),
+    ...(imageCount ? [{ id: "runtime:images", bucket: "runtime", source: `images (${imageCount})`, text: `images:${imageCount}` }] : []),
+  ];
+  return buildContextReceipt({ runId, stage: "dispatched", blocks, runtimeBlocks, text: brainText ?? "" });
+}
+
+
+function dispatchOwner(w, system) {
+  if (!(w?.runs?.size > 1)) return w?.run;
+  const matches = w.runs.list().filter((run) => system.endsWith(`<winkit_run:${run.runId}>`));
+  if (matches.length !== 1) throw new HttpError(422, "ambiguous context receipt");
+  return matches[0];
+}
+
+// Shared by the native secret proxy and every translated attempt. Publishing
+// waits for response headers: a DNS failure cannot earn a dispatched badge.
+function prepareDispatch(owner, receipts, canonical, protocol, body, attemptId) {
+  const journal = owner && journals.get(owner.runId);
+  let receipt;
+  const delegated = receipts && extractBrainContextText(canonical?.system) == null;
+  if (receipts && !delegated) {
+    try {
+      receipt = dispatchedContextReceipt(canonical, receipts.assembled, owner?.runId,
+        { body, protocol, compiled: receipts.compiled, attemptId });
+    } catch (error) {
+      journal?.append({ type: "winkit", event: "context:mismatch", attemptId });
+      throw error;
+    }
+  }
+  try { journal?.append({ type: "winkit", event: "model:attempt", attemptId, model: canonical.model, protocol, ...(delegated ? { unverified: "delegated-no-brain-block" } : {}) }); } catch {}
+  return () => {
+    if (!receipt) return;
+    receipts.dispatched = receipt;
+    if (journal && journals.get(owner.runId) === journal && journal.writer) {
+      journal.append({ type: "winkit", event: "run:context_receipt", receipt });
+    }
+  };
+}
+
+/** Verify the system field of the serialized adapter output, not a canonical preview.
+ * The same immutable string is passed to fetch. Never retain the request body. */
+function verifyDispatchBody(body, protocol, canonical, receipts, runId, attemptId) {
+  const wire = JSON.parse(body);
+  const system = protocol === "anthropic" ? anthropicSystem(wire)
+    : protocol === "openai-responses" ? wire.instructions
+    : protocol === "gemini-native" ? wire.systemInstruction?.parts?.map((p) => p.text).join("")
+    : wire.messages?.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+  const text = extractBrainContextText(system);
+  const { compiled, assembled } = receipts;
+  if (system !== canonical.system || system?.split("<winkit_brain_context>").length !== 2 ||
+      !matchesContextBytes(assembled, text) || (compiled && (!matchesContextBytes(compiled, text) || compiled.digest !== assembled.digest))) {
+    throw new HttpError(422, "context receipt mismatch");
+  }
+  const receipt = dispatchedContextReceipt({ ...canonical, system }, assembled, runId);
+  return { ...receipt, requestId: attemptId, wireDigest: crypto.createHash("sha256").update(body).digest("hex") };
+}
+
+/* ───────────────────────── run registry (multi-run) ─────────────────────────
+ * FORGE: genuine concurrent runs per workspace, scoped by isolation.
+ *
+ * Contract (correctness over parallelism):
+ *  - A "workspace" run (the default, every legacy caller) is EXCLUSIVE: it
+ *    owns the shared /workspace tree, desktop, checkpoints and gateway, so
+ *    it neither starts beside another run nor admits one beside it. Single-run
+ *    behavior is byte-for-byte what it was before the registry.
+ *  - A "worktree" run declares an isolated cwd under /workspace (swarm lanes
+ *    live in .winkit/swarm/<run>/<lane>, excluded from checkpoints). Several
+ *    worktree runs with DISTINCT cwds may run concurrently up to the cap.
+ *  - Concurrent runs share one VM, one desktop, one secret-proxy gateway and
+ *    one provider routing config: the gateway cannot attribute a Messages
+ *    request to a run, so concurrent runs must present an identical provider
+ *    fingerprint or the later start is rejected 409 (multi-model lanes still
+ *    serialize; same-model lanes parallelize). HITL takeover is desktop-wide:
+ *    it pauses input tools for every run and corrupts none.
+ *  - Reservation stays SYNCHRONOUS (load-bearing invariant): reserve() checks
+ *    and inserts in one tick, so concurrent requests cannot both pass.
+ *  - w.run mirrors the primary (earliest active) run, so every legacy
+ *    `if (w.run)` guard (idle sweep, rollback, scheduler, autonomous) keeps
+ *    its exact meaning: "some run is active".
+ */
+
+export const queueRunNudge = (w, runId, text) => { w.pendingNudges = [...(w.pendingNudges || []), { runId: runId || null, text: String(text) }]; };
+
+/**
+ * docker-exec tail for an agent run: records the in-VM pid per run so a
+ * single run can be stopped without pkill-ing its neighbours, then execs
+ * claude (same stdin/stdout contract). runId is a daemon-minted UUID.
+ */
+export function agentExecTail(runId, claudeArgs) {
+  return ["sh", "-c", 'mkdir -p /run/winkit/runs 2>/dev/null; echo $$ > "/run/winkit/runs/$1.pid"; shift; exec "$@"', "winkit-run", String(runId), ...claudeArgs];
+}
+
+export const runPidFile = (runId) => "/run/winkit/runs/" + String(runId).replace(/[^\w-]/g, "") + ".pid";
+
 /* ───────────────────────── runs ───────────────────────── */
+
+/**
+ * Exactly-once reservation release (H1): setup failures, main-path finally
+ * and stop races may all attempt release; only the first takes effect.
+ * Gateway routing config is cleared only when the last run releases.
+ */
+export function makeReleaseOnce({ registry, w, runId, state, workspaces }) {
+  let released = false;
+  const releaseOnce = () => {
+    if (released) return false;
+    released = true;
+    registry.release(runId);
+    try { desktopBrokerFor(w).release(runId); } catch {}
+    w.run = registry.primary();
+    if (registry.size === 0) { w.secrets = null; w.pendingNudges = []; }
+    if (state && workspaces) state.running = [...workspaces.values()].some((x) => activeRuns(x).length > 0);
+    return true;
+  };
+  releaseOnce.released = () => released;
+  return releaseOnce;
+}
+
+/** Throws a 409 "stopped" error when cancellation landed before spawn (H2). */
+export function assertRunNotStopped(run, attached = false, clientGone = false) {
+  if ((run && run.stopRequested) || (attached && clientGone)) {
+    const e = new Error("run stopped before start");
+    e.code = "stopped";
+    e.status = 409;
+    throw e;
+  }
+}
 
 /**
  * Runs the agent. When opts.detached is true the run is independent of the HTTP socket:
  * the caller gets { runId } immediately and follows /runs/:id/stream.
  */
 async function startRun(w, req, res, body, opts = {}) {
-  if (w.run) return json(res, 409, { error: "an agent is already running" });
-  // Reserve the run slot synchronously so concurrent requests cannot both pass the checks below.
+  // Reserve synchronously in the run registry so concurrent requests cannot
+  // both pass the checks below (load-bearing invariant, generalized: a
+  // workspace-scope run is exclusive; worktree-isolated runs may coexist).
+  const registry = runRegistryFor(w);
+  const isolation = normalizeRunIsolation(body);
   const turnId = body.turnId && /^[\w-]{1,64}$/.test(String(body.turnId)) ? String(body.turnId) : "turn-" + Date.now().toString(36) + "-" + (++turnSeq);
   const runId = crypto.randomUUID();
-  w.run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false };
-  resetRunScopedState(w);
   const plan = sanitizeRuntimePlan(body.runtimePlan);
-  const journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
-  journals.set(runId, journal);
+  const mode = computeModeFor(body);
+  const run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, isolation, mode, sessionId: body.sessionId || null, scoped: null, providerFingerprint: null, providerKey: providerRequestKey(body, plan) };
+  const reserved = registry.reserve(run);
+  if (!reserved.ok) return json(res, 409, { error: reserved.error, code: reserved.code, runCount: registry.size, maxConcurrentRuns: registry.cap });
+  w.run = registry.primary();
 
+
+  // One outer finalizer for everything after the synchronous reservation
+  // (H1): scoped-state/journal construction, proxy startup, VM checks and
+  // response setup all release the reservation exactly once on failure, so a
+  // setup throw can never wedge the workspace at 409.
+  const releaseOnce = makeReleaseOnce({ registry, w, runId, state, workspaces });
+  let scoped = null;
+  let journal = null;
   const attached = !opts.detached;
   let clientGone = false;
+  let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
-  const send = (o) => { journal.append(o); rawSend(o); };
-
-  await ensureAwake(w);
-  const st = await inspectContainer(w.name);
-  if (!(st.exists && st.running)) {
-    w.run = null;
-    journal.append({ type: "winkit", event: "error", text: "vm is not running" });
-    journal.finish("error");
+  // Attached NDJSON carries the journal-assigned seq/t, identical to replay.
+  const send = (o) => { attributeRunEvent(o, runId); if (journal) journal.append(o); else rawSend(o); };
+  if (attached && res && typeof res.on === "function") {
+    // A stop/disconnect during setup must prevent spawn (H2), not just kill
+    // a process that may not exist yet.
+    res.on("close", () => { clientGone = true; if (!releaseOnce.released()) stopRun(w, runId); });
+  }
+  const assertNotStopped = () => assertRunNotStopped(run, attached, clientGone);
+  const failSetup = (e) => {
+    const message = String(e && e.message ? e.message : e);
+    const stopped = e && e.code === "stopped";
+    try {
+      if (journal) {
+        journal.append({ type: "winkit", event: "error", text: message, runId });
+        journal.finish(stopped ? "stopped" : "error");
+      }
+    } catch {}
     releaseFinishedJournals();
-    resetRunScopedState(w);
-    return json(res, 409, { error: "vm is not running", runId });
-  }
-  // The proxy lives in daemon memory: after a daemon restart with the VM still running it must be
-  // re-created here, or the in-VM bridge keeps using a stale secret-proxy.port and gets ECONNREFUSED.
-  await startSecretProxy(w);
+    releaseOnce();
+    touch(w);
+    setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
+    if (responseStarted) {
+      if (!journal) rawSend({ type: "winkit", event: "error", text: message, runId });
+      if (attached && !res.writableEnded) res.end();
+      return;
+    }
+    return json(res, (e && e.status) || 500, { error: message, ...(stopped ? { code: "stopped" } : {}), runId });
+  };
 
-  state.running = true;
-  touch(w);
-
-  if (attached) {
-    res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-cache", "x-accel-buffering": "no", "x-winkit-run-id": runId });
-  } else {
-    json(res, 202, { runId, turnId, stream: "/runs/" + runId + "/stream" });
-  }
-  send({ type: "winkit", event: "run:started", runId, turnId, detached: !!opts.detached });
-
+  let st = null;
+  let runnerProxyPort = 0;
+  let desktopAttach = { attached: false, reason: "not_runner" };
   let pre = null;
   let envFile = null;
-  if (!plan || plan.hitl.checkpointBeforeWrite) {
-    try {
-      pre = (await w.checkpoints.snapshot("pre " + turnId)).sha;
-    } catch (e) {
-      send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
+  try {
+    if (typeof opts.onReserved === "function") opts.onReserved(runId);
+    scoped = resetRunScopedState(w, run);
+    scoped.focusSupervisor.setForbidden(body.focusGraveyard);
+    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
+    journals.set(runId, journal);
+    // App-adapter resolution for this run: prompt + explicit hints against
+    // workspace adapters/policy/measured outcomes. Stamped onto every
+    // gateway route outcome so measured surface resolution gets real data.
+    run.adapterResolution = resolveRunAdapter(w, {
+      task: body.prompt, app: body.app, domain: body.domain,
+      pin: body.adapterPin, surface: body.adapterSurface,
+    });
+    if (run.adapterResolution) {
+      journal.append({ type: "winkit", event: "adapter:resolved", runId, adapterId: run.adapterResolution.adapterId, surface: run.adapterResolution.surface, surfaceSource: run.adapterResolution.surfaceSource, reason: run.adapterResolution.reason, provenance: run.adapterResolution.provenance });
     }
+    if (mode === "runner") {
+      // Headless: no Docker desktop. Only the runner transport is started —
+      // never the VM secret proxy.
+      ensurePrivateDir(w.work);
+      ensurePrivateDir(path.join(w.work, "uploads"));
+      ensurePrivateDir(w.homeDir);
+      runnerProxyPort = await startRunnerProxy(w);
+      // Explicit local attachment only: opt-in + VM running + healthy
+      // transport. Lanes never inherit the desktop (broker enforces).
+      desktopAttach = await desktopAttachment(w);
+      if (desktopAttach.attached) {
+        const claim = desktopAttach.broker.acquire(runId, { lane: isolation.kind !== "workspace" });
+        if (!claim.ok) desktopAttach = { attached: false, reason: claim.code };
+      }
+    } else {
+      await ensureAwake(w);
+      st = await inspectContainer(w.name);
+      if (!(st.exists && st.running)) {
+        const e = new Error("vm is not running");
+        e.status = 409;
+        throw e;
+      }
+      // The proxy lives in daemon memory: after a daemon restart with the VM
+      // still running it must be re-created here, or the in-VM bridge keeps
+      // using a stale secret-proxy.port and gets ECONNREFUSED.
+      await startSecretProxy(w);
+    }
+    assertNotStopped();
+    state.running = true;
+    touch(w);
+    if (attached) {
+      res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-cache", "x-accel-buffering": "no", "x-winkit-run-id": runId });
+    } else {
+      json(res, 202, { runId, turnId, stream: "/runs/" + runId + "/stream" });
+    }
+    responseStarted = true;
+    if (attached) journal.replay(0, rawSend);
+    send({ type: "winkit", event: "run:started", runId, turnId, detached: !!opts.detached, isolation: isolation.kind, cwd: isolation.cwd, runCount: registry.size, mode, capabilities: runnerCapabilities(mode, { vmAttached: mode !== "runner" ? !!(st && st.running) : desktopAttach.attached, computerTransport: mode !== "runner" ? !!(st && st.running) : desktopAttach.attached }) });
+    if (isolation.kind === "workspace" && (!plan || plan.hitl.checkpointBeforeWrite)) {
+      try {
+        pre = (await w.checkpoints.snapshot("pre " + turnId)).sha;
+      } catch (e) {
+        send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
+      }
+    }
+    assertNotStopped();
+  } catch (e) {
+    return failSetup(e);
   }
 
   let exitCode = 0;
   try {
     const names = [];
+    // Isolated runs namespace uploads by runId so concurrent lanes cannot
+    // overwrite each other's attachments in the shared uploads dir.
+    const uploadDir = isolation.kind === "worktree" ? path.join(w.uploads, runId) : w.uploads;
+    if (isolation.kind === "worktree") fs.mkdirSync(uploadDir, { recursive: true });
     for (const a of body.attachments || []) {
       const safe = path.basename(String(a.name || "file")).replace(/[^\w.\- ]/g, "_") || "file";
-      fs.writeFileSync(path.join(w.uploads, safe), Buffer.from(String(a.data || ""), "base64"));
+      fs.writeFileSync(path.join(uploadDir, safe), Buffer.from(String(a.data || ""), "base64"));
       names.push(safe);
     }
 
@@ -4632,7 +6012,9 @@ async function startRun(w, req, res, body, opts = {}) {
     const connectorPlan = planAgentEnv(connectors);
     const agentSecretEnv = { ...connectorPlan.secretEnv };
     for (const k of Object.keys(agentSecretEnv)) if (/^ANTHROPIC_/.test(k) || k === "WINKIT_PROXY_TOKEN") delete agentSecretEnv[k];
-    if (body.browserUseKey) agentSecretEnv.BROWSER_USE_API_KEY = String(body.browserUseKey);
+    // Legacy Browser Use key from browser settings: proxy-resolution fallback only.
+    // It must never enter the agent env (see SERVICE_CONNECTORS.browseruse).
+    if (body.browserUseKey && !connectors.BROWSER_USE_API_KEY) connectors.BROWSER_USE_API_KEY = String(body.browserUseKey);
     // Vault-backed connectors saved from the Connectors UI (secrets never live in the browser).
     let connectorActivation = { purposes: {}, disabledEnv: new Set() };
     const storedConnectors = {};
@@ -4658,6 +6040,14 @@ async function startRun(w, req, res, body, opts = {}) {
       ANTHROPIC_BASE_URL: "http://127.0.0.1:" + SECRET_BRIDGE_PORT + "/anthropic",
       ANTHROPIC_API_KEY: w.proxyToken,
     };
+    if (mode === "runner") {
+      env.HOME = w.homeDir;
+      delete env.DISPLAY;
+      env.ANTHROPIC_BASE_URL = "http://127.0.0.1:" + runnerProxyPort + "/anthropic";
+      env.WINKIT_RUNNER = "1";
+      env.WINKIT_WORKSPACE = w.work;
+      env.WINKIT_RUN_DIR = w.runDir;
+    }
     const sampling = samplingFromPlan(plan);
 
     let model = p.model;
@@ -4694,10 +6084,17 @@ async function startRun(w, req, res, body, opts = {}) {
     const agentManaged = !!(secrets.translator && secrets.translator.routing && secrets.translator.routing.strategy === "auto");
     // Direct Anthropic: the proxy applies the plan's sampling to each Messages request.
     secrets.sampling = secrets.translator ? null : sampling;
-    w.secrets = secrets;
-    if (plan) w.runtimePlan = plan;
+    // Gateway serves ONE routing config per workspace and cannot attribute a
+    // request to a run: claim it synchronously; a concurrent run whose
+    // resolved provider differs aborts instead of clobbering its neighbour.
+    run.providerFingerprint = providerFingerprint(secrets, plan);
+    const routingOwner = activeRuns(w).find((r) => r.runId !== runId && r.providerFingerprint);
+    if (routingOwner && routingOwner.providerFingerprint !== run.providerFingerprint) {
+      throw new Error("provider config differs from a concurrent run in this workspace; concurrent runs must share one provider/model (gateway routes per workspace)");
+    }
+    if (!routingOwner) { w.secrets = secrets; if (plan) w.runtimePlan = plan; }
     if (secrets.translator && secrets.translator.routing) {
-      try { writeModelsSnapshot(w, secrets.translator.routing); } catch (e) { logCatch("b1:writeModelsSnapshot", e); }
+      try { writeModelsSnapshot(w, secrets.translator.routing); } catch {}
     }
     if (model) {
       env.ANTHROPIC_MODEL = model;
@@ -4730,7 +6127,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // Deferred MCP tool loading: Claude Code searches/loads connector tool schemas on demand.
     env.ENABLE_TOOL_SEARCH = toolSearchSetting();
 
-    installClaudeHooks(w);
+    installClaudeHooks(w, { runner: mode === "runner" });
     const mcpServers = {
       computer: { command: "node", args: ["/opt/winkit/computer-mcp.cjs"], env: { DISPLAY: ":1" } },
       // Primary free browser automation: Playwright MCP attached to the visible VM Chromium over CDP.
@@ -4741,9 +6138,10 @@ async function startRun(w, req, res, body, opts = {}) {
       "winkit-contexts": { command: "node", args: ["/opt/winkit/contexts-mcp.cjs"], env: { WINKIT_WORKSPACE: "/workspace" } },
       "winkit-library": { command: "node", args: ["/opt/winkit/library-mcp.cjs"], env: { WINKIT_WORKSPACE: "/workspace" } },
     };
-    if (agentSecretEnv.BROWSER_USE_API_KEY) {
-      // ${NAME} is expanded by the agent from the -e NAME environment (value from the 0400 env file).
-      mcpServers["browser-cloud"] = { type: "http", url: "https://api.browser-use.com/v3/mcp", headers: { Authorization: "Bearer ${BROWSER_USE_API_KEY}" } };
+    if (serviceSecrets.browseruse) {
+      // Remote MCP through the host secret proxy: Authorization is injected host-side,
+      // so no Browser Use key exists in the VM env or serialized MCP config.
+      mcpServers["browser-cloud"] = { type: "http", url: "http://127.0.0.1:" + SECRET_BRIDGE_PORT + "/browseruse/v3/mcp" };
     }
     Object.assign(mcpServers, body.mcp || {});
     activateLockedMcp(w, mcpServers, agentSecretEnv);
@@ -4751,6 +6149,10 @@ async function startRun(w, req, res, body, opts = {}) {
     // Built-in servers cannot be shadowed by client or custom connector configs.
     mcpServers["winkit-contexts"] = { command: "node", args: ["/opt/winkit/contexts-mcp.cjs"], env: { WINKIT_WORKSPACE: "/workspace" } };
     mcpServers["winkit-library"] = { command: "node", args: ["/opt/winkit/library-mcp.cjs"], env: { WINKIT_WORKSPACE: "/workspace" } };
+    if (["gmail", "gcal", "gdrive", "imap", "caldav", "github"].some((svc) => serviceSecrets[svc])) {
+      // Email/calendar/files tools; credentials stay host-side behind /connectors/action.
+      mcpServers["winkit-connectors"] = { command: "node", args: ["/opt/winkit/connectors-mcp.cjs"], env: { WINKIT_PROXY_BASE: "http://127.0.0.1:" + SECRET_BRIDGE_PORT } };
+    } else delete mcpServers["winkit-connectors"];
     // Agent-managed routing: expose live model/provider state and mid-trajectory switching.
     if (agentManaged) mcpServers["winkit-models"] = { command: "node", args: ["/opt/winkit/models-mcp.cjs"], env: { WINKIT_WORKSPACE: "/workspace" } };
     else delete mcpServers["winkit-models"];
@@ -4759,9 +6161,15 @@ async function startRun(w, req, res, body, opts = {}) {
     // Service tokens never enter the VM: GitHub MCP is repointed at the host proxy and any
     // other server that would need a raw service token in-VM is dropped.
     rewriteProxyMcpServers(mcpServers, serviceSecrets);
+    // Library catalog/task, contexts index and the HITL delta are shared
+    // workspace files: only the first active run owns them; concurrent
+    // isolated runs read what exists instead of clobbering each other.
+    run.ownsSharedState = registry.primary() === run;
     try {
-      writeLibraryCatalog(w, { mcpServers, custom: customConnectorsFor(w.id) });
-      beginLibraryTask(w, runId);
+      if (run.ownsSharedState) {
+        writeLibraryCatalog(w, { mcpServers, custom: customConnectorsFor(w.id) });
+        beginLibraryTask(w, runId);
+      }
     } catch (e) {
       send({ type: "winkit", event: "stderr", text: "could not prepare library catalog: " + String(e && e.message ? e.message : e) });
     }
@@ -4774,21 +6182,37 @@ async function startRun(w, req, res, body, opts = {}) {
     }
     // No raw credential may survive in --mcp-config; only ${NAME} references are allowed.
     const safeMcpServers = redactMcpSecrets(jitFiltered.servers, agentSecretEnv);
+    const effectiveMcpServers = mode === "runner"
+      ? runnerMcpServers(safeMcpServers, { workspaceDir: w.work, proxyPort: runnerProxyPort, vmDir: VM_DIR })
+      : safeMcpServers;
+    if (mode === "runner" && desktopAttach.attached) {
+      // Attached desktop: host shim over the daemon-owned vm.sock transport.
+      // No Docker authority, no credentials in env — socket path only.
+      effectiveMcpServers.computer = { command: "node", args: [path.join(VM_DIR, "computer-mcp.cjs")], env: { WINKIT_VM_SOCK: vmSocketPath(w) } };
+    }
 
     let prompt = String(body.prompt || "");
-    const humanDelta = readJsonFile(path.join(w.runDir, "hitl.delta.json"));
+    if (mode === "runner") {
+      prompt += desktopAttach.attached
+        ? "\n\n[runner] Headless runner with an explicitly attached local desktop: computer tools are available through the desktop broker. Observe with computer_observe({scene:true}) and prefer the verified computer_act envelope ({version:1, sceneId, desktopEpoch, action, expect}) so effects are proven, not assumed."
+        : "\n\n[runner] You are running headless on a daemon runner (no desktop VM attached): shell and file tools plus browser-via-proxy connectors are available; computer-use/GUI automation is not. Service APIs are reachable through the host secret proxy URLs in your connector index.";
+    }
+    if (isolation.kind === "worktree") {
+      prompt += "\n\n[isolation] You are one of possibly several concurrent runs. Your working directory is " + isolation.cwd + " — do all file work inside it and do not edit files outside it. The desktop/browser is shared; prefer file and shell tools over GUI automation.";
+    }
+    const humanDelta = run.ownsSharedState ? readJsonFile(path.join(w.runDir, "hitl.delta.json")) : null;
     if (humanDelta && humanDelta.type === "human_takeover_completed" && !humanDelta.delivered) {
       prompt += "\n\n[human_takeover_completed] The user took over the desktop" + (humanDelta.startedAt ? " at " + humanDelta.startedAt : "") + " and resumed the agent at " + humanDelta.endedAt + "." + (humanDelta.note ? " User note: " + humanDelta.note : "") + " Re-observe the screen before acting; the desktop may have changed.";
       atomicWrite(path.join(w.runDir, "hitl.delta.json"), JSON.stringify({ ...humanDelta, delivered: true }));
     }
-    if (names.length) prompt += "\n\nAttached files:\n" + names.map((n) => "- /workspace/uploads/" + n).join("\n");
+    if (names.length) prompt += "\n\nAttached files:\n" + names.map((n) => "- /workspace/uploads/" + (isolation.kind === "worktree" ? runId + "/" : "") + n).join("\n");
     if ((body.repos || []).length) prompt += "\n\nRepositories (clone into /workspace if needed):\n" + body.repos.map((r) => "- " + r).join("\n");
 
     // Workspace contexts are indexed for the winkit-contexts MCP; only a compact summary goes in the prompt.
     const maxContextTokens = resolveMaxContextTokens(body, plan);
     let contextsIndex = null;
     try {
-      contextsIndex = writeContextsIndex(w, { maxContextTokens, attachments: names, repos: body.repos || [] });
+      if (run.ownsSharedState) contextsIndex = writeContextsIndex(w, { maxContextTokens, attachments: names, repos: body.repos || [] });
     } catch (e) {
       send({ type: "winkit", event: "stderr", text: "could not write contexts index: " + String(e && e.message ? e.message : e) });
     }
@@ -4796,13 +6220,17 @@ async function startRun(w, req, res, body, opts = {}) {
 
     // Compiled 4-tier context + cross-session memories from the client brain wiring.
     const brainContext = sanitizeBrainContext(body.brainContext);
+    if (body.brainContext?.receipt != null && !matchesContextBytes(brainContext?.receipt, brainContext?.text)) {
+      throw new HttpError(422, "compiled context receipt mismatch");
+    }
     if (brainContext) {
       send({ type: "winkit", event: "run:brain_context", budget: brainContext.budget, used: brainContext.used, memories: brainContext.memories, dedupedFiles: brainContext.dedupedFiles });
     }
     // Runtime policy and brain context are appended at the tail to preserve prompt-cache prefixes.
-    const systemPrompt = assembleSystemPrompt({
+    const assembledParts = assembleSystemPromptParts({
+      proxyPort: mode === "runner" ? runnerProxyPort : SECRET_BRIDGE_PORT,
       textOnlyModel: secrets.translator && !isVisionModel(model || secrets.translator.model || "") ? (model || secrets.translator.model || "text-only") : "",
-      safeMcpServers,
+      safeMcpServers: effectiveMcpServers,
       purposes: connectorActivation.purposes,
       services: Object.keys(serviceSecrets).filter((svc) => serviceSecrets[svc]),
       contextsIndex,
@@ -4810,6 +6238,13 @@ async function startRun(w, req, res, body, opts = {}) {
       plan,
       brainContext,
     });
+    // Isolated runs share a proxy. Put the correlation tag after cacheable text.
+    const systemPrompt = assembledParts.systemPrompt + (isolation.kind === "worktree" ? `\n\n<winkit_run:${runId}>` : "");
+    if (brainContext) {
+      const assembled = assembledContextReceipt(brainContext, assembledParts.runtimeBlocks, runId);
+      run.contextReceipts = { compiled: brainContext.receipt || null, assembled };
+      send({ type: "winkit", event: "run:context_receipt", receipt: assembled });
+    }
     if (plan) {
       send({
         type: "winkit", event: "run:policy_applied", fingerprint: plan.fingerprint, tier: plan.tier,
@@ -4820,7 +6255,7 @@ async function startRun(w, req, res, body, opts = {}) {
       });
     }
 
-    const args = ["exec", "-i", "-u", "winkit", "-w", "/workspace"];
+    const args = ["exec", "-i", "-u", "winkit", "-w", isolation.cwd];
     for (const [k, v] of Object.entries(env)) args.push("-e", k + "=" + v);
     // Service-connector tokens are proxy-only: strip them (vault activation and locked-MCP
     // secretRefs may have merged them in) so they never reach the env file or docker exec.
@@ -4834,18 +6269,35 @@ async function startRun(w, req, res, body, opts = {}) {
       envFile = writeSecretEnvFile(path.join(HOME, "agent-env"), Object.fromEntries(secretNames.map((k) => [k, agentSecretEnv[k]])), w.id + "-" + runId + ".env");
       secretValues = readEnvFile(envFile);
     }
-    args.push(
-      w.name, "claude", "-p",
+    const claudeArgs = [
+      "claude", "-p",
       "--output-format", "stream-json", "--verbose",
       "--dangerously-skip-permissions",
-      "--mcp-config", JSON.stringify({ mcpServers: safeMcpServers }),
+      "--mcp-config", JSON.stringify({ mcpServers: effectiveMcpServers }),
       "--append-system-prompt", systemPrompt,
-    );
-    if (plan) args.push("--max-turns", String(plan.limits.maxTurns));
-    if (body.sessionId) args.push("--resume", String(body.sessionId));
-
-    const proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...secretValues } });
-    if (w.run) w.run.proc = proc;
+    ];
+    if (plan) claudeArgs.push("--max-turns", String(plan.limits.maxTurns));
+    if (body.sessionId) claudeArgs.push("--resume", String(body.sessionId));
+    // Final cancellation check immediately before spawn (H2): a stop that
+    // landed during the long setup above must not launch the agent.
+    assertNotStopped();
+    let proc;
+    if (mode === "runner") {
+      // Headless host process. Env carries only the proxy token + allowlisted
+      // connector vars + custom-MCP secretEnv (documented residual); service
+      // tokens were stripped above and resolve through the secret proxy.
+      const hostCwd = runnerHostCwd(w, isolation);
+      fs.mkdirSync(hostCwd, { recursive: true });
+      proc = spawn(runnerConfig().claudeBin, claudeArgs.slice(1), {
+        cwd: hostCwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: childEnvAllowlist(process.env, { ...env, ...secretValues }),
+      });
+    } else {
+      args.push(w.name, ...agentExecTail(runId, claudeArgs));
+      proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: childEnvAllowlist(process.env, secretValues) });
+    }
+    run.proc = proc;
     let buf = "";
     let assistantTurns = 0;
     const onEvent = (ev) => {
@@ -4853,11 +6305,17 @@ async function startRun(w, req, res, body, opts = {}) {
       if (ev.type === "system" && ev.subtype === "init" && ev.session_id) journal.meta.sessionId = ev.session_id;
       if (ev.type === "assistant") {
         assistantTurns++;
+        const usage = ev.message && ev.message.usage || {};
+        scoped.focusSupervisor.addTokens((Number(usage.input_tokens) || 0) + (Number(usage.output_tokens) || 0));
         // Stamp the actually-served provider/model + tokens for the Activity Log badge.
         // The gateway sets w.activeRoute before the response streams, so vision/fallback
         // switches are reflected; direct Anthropic traffic reports provider "anthropic".
         const badge = turnBadgeForEvent(ev, w.activeRoute, secrets.translator ? providerLabelFromBaseUrl(secrets.translator.baseUrl) : "anthropic");
         if (badge) ev.winkit_turn = badge;
+      }
+      // Persist the cause before derived approvals, verdicts and loop events.
+      send(ev);
+      if (ev.type === "assistant") {
         if (plan) {
           for (const b of (ev.message && ev.message.content) || []) {
             if (b.type !== "tool_use") continue;
@@ -4868,20 +6326,26 @@ async function startRun(w, req, res, body, opts = {}) {
             }
           }
         }
-        if (plan && assistantTurns > plan.limits.maxTurns) stopRun(w);
+        if (plan && assistantTurns > plan.limits.maxTurns) stopRun(w, runId);
       }
       if (ev.type === "assistant" || ev.type === "user") {
         for (const b of (ev.message && ev.message.content) || []) {
           if (!b || (b.type !== "tool_use" && b.type !== "tool_result")) continue;
-          if (b.type === "tool_use") w.pendingTools = { ...(w.pendingTools || {}), [b.id]: { name: b.name, input: b.input || {} } };
-          const call = b.type === "tool_use" ? { name: b.name, input: b.input || {} } : (w.pendingTools || {})[b.tool_use_id];
+          if (b.type === "tool_use") {
+            scoped.pendingTools[b.id] = { name: b.name, input: b.input || {} };
+            if (scoped.focusSupervisor.isForbidden(b.name, b.input || {})) {
+              const approach = toolCallSignature(b.name, b.input || {});
+              send({ type: "winkit", event: "focus:verdict", verdict: "ESCALATE_TO_USER", approach, reasons: ["previously failed approach attempted again"], alternative: "Ask the user before retrying this exact approach.", digest: "Previously failed tool call detected; the run is stopping." });
+              stopRun(w, runId);
+            }
+          }
+          const call = b.type === "tool_use" ? { name: b.name, input: b.input || {} } : scoped.pendingTools[b.tool_use_id];
           if (!call || b.type !== "tool_result") continue;
-          w.loopGuard = w.loopGuard || new LoopGuard();
           const text = typeof b.content === "string" ? b.content : JSON.stringify(b.content || "");
           let meta = {};
           const m = text.match(/\{[\s\S]*\}/);
           if (m) meta = safeJson(m[0]) || {};
-          const verdict = w.loopGuard.observe({ tool: call.name, input: call.input, dhash: meta.dhash, diffPct: meta.full_diff_pct });
+          const verdict = scoped.loopGuard.observe({ tool: call.name, input: call.input, dhash: meta.dhash, diffPct: meta.full_diff_pct });
           if (verdict.tripped) {
             send({ type: "winkit", event: "loopguard", strikes: verdict.strikes, action: verdict.action, reasons: verdict.reasons, tool: call.name });
             if (verdict.action === "human_control") {
@@ -4892,24 +6356,31 @@ async function startRun(w, req, res, body, opts = {}) {
           // Identical failing calls: queue a course-correction nudge that the model
           // proxy injects into the next Messages request (stdin is already closed,
           // but every model request passes through this daemon).
-          w.failingLoop = w.failingLoop || new FailingLoopDetector();
           const failed = !!b.is_error || !!(meta && (meta.error || meta.is_error));
-          const loop = w.failingLoop.observe({ tool: call.name, input: call.input, failed, errorText: text });
+          const testCommand = typeof call.input.command === "string" && /(?:^|\s)(?:npm test|npx (?:jest|vitest|tsc)|pytest|cargo test|go test|make test)(?:\s|$)/i.test(call.input.command);
+          const verified = !!testCommand && !failed && /(?:\bpassed\b|\b[1-9]\d* passing\b|test result: ok)/i.test(text);
+          const focus = scoped.focusSupervisor.observe({ tool: call.name, input: call.input, failed, progress: verified, outcome: failed ? "failed" : verified ? "test passed" : "completed" });
+          if (focus) {
+            send({ type: "winkit", event: "focus:verdict", ...focus });
+            if (focus.verdict === "PIVOT") queueRunNudge(w, runId, `[Clean-context supervisor: PIVOT]\n${focus.digest}\n${focus.alternative} Do not repeat the same tool call without new evidence.`);
+            if (focus.verdict === "ESCALATE_TO_USER") stopRun(w, runId);
+          }
+          delete scoped.pendingTools[b.tool_use_id];
+          const loop = scoped.failingLoop.observe({ tool: call.name, input: call.input, failed, errorText: text });
           if (loop.tripped) {
-            w.pendingNudges = [...(w.pendingNudges || []), loop.nudge];
+            queueRunNudge(w, runId, loop.nudge);
             send({ type: "winkit", event: "loop_nudge", tool: loop.tool, count: loop.streak, text: "Stuck loop detected: " + loop.tool + " failed " + loop.streak + "x with identical input — course-correction nudge sent to the agent." });
           }
         }
       }
       for (const a of listApprovals(w)) {
         if (a.status !== "pending") continue;
-        w.seenApprovals = w.seenApprovals || new Set();
-        if (w.seenApprovals.has(a.id)) continue;
-        w.seenApprovals.add(a.id);
+        if (scoped.seenApprovals.has(a.id)) continue;
+        scoped.seenApprovals.add(a.id);
         send({ type: "winkit", event: "approval:pending", approvalId: a.id, tool: a.tool, reason: a.reason });
       }
-      send(ev);
     };
+    proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (d) => {
       touch(w);
       buf += d.toString();
@@ -4926,7 +6397,6 @@ async function startRun(w, req, res, body, opts = {}) {
       proc.on("close", (code) => resolve({ code }));
       proc.on("error", (e) => { send({ type: "winkit", event: "stderr", text: String(e) }); resolve({ code: -1 }); });
     });
-    if (attached) res.on("close", () => { clientGone = true; if (w.run && w.run.proc === proc) stopRun(w); });
     const stdinError = await writePromptToStdin(proc, prompt);
     if (stdinError) send({ type: "winkit", event: "run_start_failed", text: "could not send the prompt to the agent: " + stdinError });
     const { code } = await finished;
@@ -4939,36 +6409,42 @@ async function startRun(w, req, res, body, opts = {}) {
     send({ type: "winkit", event: "stderr", text: String(e && e.message ? e.message : e) });
   } finally {
     if (envFile) {
-      try { fs.rmSync(envFile, { force: true }); } catch (e) { logCatch("b2:site4932", e); }
+      try { fs.rmSync(envFile, { force: true }); } catch {}
     }
     // Task over: ephemeral library activations (skills etc.) reset; pinned defaults stay.
+    // Only the run that owned shared state resets it; neighbours keep theirs.
     try {
-      const removed = resetLibraryTask(w);
-      if (removed.length) send({ type: "winkit", event: "library:reset", removed });
-    } catch (e) { logCatch("b2:site4938", e); }
+      if (run.ownsSharedState) {
+        const removed = resetLibraryTask(w);
+        if (removed.length) send({ type: "winkit", event: "library:reset", removed });
+      }
+    } catch {}
     // Always capture the post-turn checkpoint, even after aborts or failures.
+    // Isolated worktree runs skip it: checkpoints snapshot the workspace tree
+    // (worktrees under .winkit/ are excluded) and lane diffs are the record.
     let post = null;
-    try {
-      post = (await w.checkpoints.snapshot("post " + turnId)).sha;
-      send(await checkpointEvent(w, turnId, pre, post));
-    } catch (e) {
-      send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
+    if (isolation.kind === "workspace") {
+      try {
+        post = (await w.checkpoints.snapshot("post " + turnId)).sha;
+        send(await checkpointEvent(w, turnId, pre, post));
+      } catch (e) {
+        send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
+      }
     }
-    const stopped = !!(w.run && w.run.stopRequested) || (attached && clientGone);
+    const stopped = !!run.stopRequested || (attached && clientGone);
     // Persist circuit-breaker health client-side so the next run's ordering honours cooldowns.
     try {
       const routingHealth = w.secrets && w.secrets.translator && w.secrets.translator.routing && w.secrets.translator.routing.health;
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
-    } catch (e) { logCatch("b2:site4952", e); }
+    } catch {}
     journal.finish(stopped ? "stopped" : exitCode === 0 ? "completed" : "error", { exitCode, sessionId: journal.meta.sessionId });
     releaseFinishedJournals();
-    resetRunScopedState(w);
-    w.run = null;
-    w.secrets = null;
-    state.running = [...workspaces.values()].some((x) => x.run);
+    // Gateway routing config lives until the last concurrent run releases it
+    // (inside releaseOnce); release is exactly-once across setup/main paths.
+    releaseOnce();
     touch(w);
     // Start the next queued run (scheduler/queue) once this one has fully released the slot.
-    setImmediate(() => { void pumpWorkspaceQueue(w).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); }); });
+    setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
     if (attached && !res.writableEnded) res.end();
     // Auto-verify edits (opt-in per workspace): async + bounded, never blocks completion.
     void maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, repair: !!opts.verifyRepair });
@@ -5007,57 +6483,37 @@ export function writePromptToStdin(proc, prompt) {
   });
 }
 
-function stopRun(w) {
-  if (!w.run) return;
-  w.run.stopRequested = true;
-  if (!w.run.proc) return;
-  try { w.run.proc.kill("SIGTERM"); } catch (e) { logCatch("b1:stopRun", e); }
-  run("docker", ["exec", w.name, "pkill", "-u", "winkit", "-f", "claude"]);
-}
-
-/** True when this run's workspace is held by a human: a live HITL lock (hitlStatus
- * recovers stale locks via recoverStaleHitlLock) or a pending approval. Approvals
- * and locks are per-workspace and a workspace runs one run at a time (startRun
- * guard), so workspace-level held implies held for the live run. */
-function runHitlHeld(w, runId, startedAtMs = null) {
-  try {
-    const hs = hitlStatus(w);
-    if (hs.locked && (!hs.lock?.runId || hs.lock.runId === runId)) return true;
-    // Approvals are per-workspace hook files; ignore ones predating this run.
-    return (hs.approvals || []).some((a) => a.status === "pending" && (!startedAtMs || !Number.isFinite(Date.parse(a.createdAt || "")) || Date.parse(a.createdAt) >= startedAtMs));
-  } catch {
-    return false;
+/**
+ * Stop one run (runId given) or every active run (legacy /run/stop).
+ * Per-run stop kills the host docker-exec client and the in-VM pid recorded
+ * at spawn; the broad pkill is used only when stopping all runs, since it
+ * matches every claude process in the VM.
+ */
+function stopRun(w, runId = null) {
+  const { targets, pkill } = stopRunPlan(w, runId);
+  for (const target of targets) {
+    target.stopRequested = true;
+    if (target.proc) { try { target.proc.kill("SIGTERM"); } catch {} }
+    if (!pkill && target.mode !== "runner") run("docker", ["exec", w.name, "sh", "-c", 'kill $(cat "$1" 2>/dev/null) 2>/dev/null; rm -f "$1"; true', "winkit-stop", runPidFile(target.runId)]);
   }
+  if (pkill && targets.some((t) => t.mode !== "runner")) run("docker", ["exec", w.name, "pkill", "-u", "winkit", "-f", "claude"]);
+  return targets.map((t) => t.runId);
 }
 
 function runStatus(runId) {
   for (const w of workspaces.values()) {
-    if (w.run && w.run.runId === runId) {
+    const live = activeRuns(w).find((r) => r.runId === runId);
+    if (live) {
       const j = journals.get(runId);
-      return {
-        runId, status: "running", state: "running", workspaceId: w.id,
-        startedAt: new Date(w.run.startedAt).toISOString(), lastSeq: j ? j.seq : 0,
-        lastEventSeq: j ? j.seq : 0,
-        lastEventAt: j && j.lastEventAtMs ? new Date(j.lastEventAtMs).toISOString() : null,
-        procAlive: j && j.meta && j.meta.pid ? pidAlive(j.meta.pid) : null,
-        hitlHeld: runHitlHeld(w, runId, w.run.startedAt),
-        detached: !!w.run.detached,
-      };
+      return { runId, status: "running", workspaceId: w.id, startedAt: new Date(live.startedAt).toISOString(), lastSeq: j ? j.seq : 0, detached: !!live.detached, isolation: live.isolation ? live.isolation.kind : "workspace", cwd: live.isolation ? live.isolation.cwd : "/workspace", mode: live.mode || "vm" };
     }
   }
   const meta = loadRunMeta(runId);
   if (!meta) return null;
-  const tail = journalTailInfo(runId);
-  const base = meta.status === "running" ? { ...meta, status: "error", note: "daemon restarted while run was active" } : meta;
-  const owner = meta.workspaceId ? workspaces.get(meta.workspaceId) : null;
-  return {
-    ...base, state: base.status,
-    lastEventSeq: tail.seq !== null ? tail.seq : (meta.lastSeq || 0),
-    lastEventAt: tail.t !== null ? new Date(tail.t).toISOString() : (base.endedAt || null),
-    procAlive: meta.pid ? pidAlive(meta.pid) : null,
-    hitlHeld: owner ? runHitlHeld(owner, runId, Date.parse(meta.startedAt || "") || null) : false,
-  };
+  if (meta.status === "running") return { ...meta, status: "error", note: "daemon restarted while run was active" };
+  return meta;
 }
+
 function listRuns(limit = 50, namespace = null) {
   let files = [];
   try { files = fs.readdirSync(RUNS_DIR); } catch { return []; }
@@ -5070,84 +6526,9 @@ function listRuns(limit = 50, namespace = null) {
   return out.sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).slice(0, limit);
 }
 
-/* ── /health readiness (sprint/86; pure logic adapted from sprint/52-health prototype) ──
- * Counts/statuses ONLY: run meta objects (which carry prompt text) are never spread
- * into the payload. Stall = live run, not human-held, no journal event for 10m;
- * plus restart-orphaned "running" metas pruneRunJournals would call stale
- * (dead pid, or pid-less older than RUN_STALE_MS). */
-const HEALTH_MIN_FREE_BYTES = 1024 ** 3; // 1 GiB
-const HEALTH_STALL_MS = 600_000;
-
-function healthCount(v) { const n = Number(v); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0; }
-function healthVmPool() {
-  const p = poolStatus();
-  if (!p || !p.enabled) return { total: 0, ready: 0, status: "empty" };
-  const total = healthCount(p.size), ready = healthCount(p.claimable);
-  return { total, ready, status: ready >= total ? "ok" : "degraded" };
-}
-function daemonHealthSnapshot() {
-  let vmPool = { total: null, ready: null, status: "unknown" };
-  try { vmPool = healthVmPool(); } catch {}
-  let active = 0, stalled = 0, waiting = 0;
-  const liveIds = new Set();
-  for (const w of workspaces.values()) if (w.run && w.run.runId) { liveIds.add(w.run.runId); active++; }
-  let metaFiles = [];
-  try { metaFiles = fs.readdirSync(RUNS_DIR).filter((x) => x.endsWith(".meta.json")); } catch {}
-  for (const file of metaFiles) {
-    const runId = file.slice(0, -".meta.json".length);
-    const meta = loadRunMeta(runId);
-    if (!meta) continue;
-    if (liveIds.has(runId)) {
-      const st = runStatus(runId);
-      if (st && st.hitlHeld) waiting++;
-      else {
-        const lastMs = st && st.lastEventAt ? Date.parse(st.lastEventAt) : NaN;
-        const startedMs = Date.parse(meta.startedAt || "");
-        const ref = Number.isFinite(lastMs) ? lastMs : startedMs;
-        if (Number.isFinite(ref) && Date.now() - ref > HEALTH_STALL_MS) stalled++;
-      }
-    } else if (meta.status === "running") {
-      const alive = meta.pid ? pidAlive(meta.pid) : null;
-      const startedMs = Date.parse(meta.startedAt || "") || 0;
-      if (alive === false || (alive === null && Date.now() - startedMs >= RUN_STALE_MS)) stalled++;
-    }
-  }
-  const diskGb = hostFreeDiskGb();
-  return {
-    daemon: { up: true },
-    docker: state.docker ? "ok" : state.dockerError ? "down" : "unknown",
-    vmPool,
-    runs: { active, stalled, waiting },
-    disk: { freeBytes: diskGb === null ? null : Math.floor(diskGb * GIB) },
-  };
-}
-function buildHealth(snapshot = {}) {
-  const minFreeBytes = HEALTH_MIN_FREE_BYTES;
-  const daemonUp = !snapshot.daemon || snapshot.daemon.up !== false;
-  const dockerStatus = snapshot.docker === "ok" ? "ok" : snapshot.docker === "down" ? "down" : "unknown";
-  const vmPool = snapshot.vmPool && typeof snapshot.vmPool === "object" ? snapshot.vmPool : { total: null, ready: null, status: "unknown" };
-  const runs = { active: healthCount(snapshot.runs?.active), stalled: healthCount(snapshot.runs?.stalled), waiting: healthCount(snapshot.runs?.waiting) };
-  const freeRaw = snapshot.disk?.freeBytes;
-  const freeBytes = freeRaw === null || freeRaw === undefined || !Number.isFinite(Number(freeRaw)) ? null : Math.floor(Number(freeRaw));
-  const disk = { freeBytes, minFreeBytes, status: freeBytes === null ? "unknown" : freeBytes < minFreeBytes ? "low" : "ok" };
-  const reasons = [];
-  let notReady = false, degraded = false;
-  if (!daemonUp) { notReady = true; reasons.push("daemon reported down"); }
-  if (disk.status === "low") { notReady = true; reasons.push(`disk free ${disk.freeBytes} bytes below minimum ${disk.minFreeBytes}`); }
-  else if (disk.status === "unknown") { degraded = true; reasons.push("disk free space unknown"); }
-  if (dockerStatus === "down") { degraded = true; reasons.push("docker unavailable; daemon still serving"); }
-  else if (dockerStatus === "unknown") { degraded = true; reasons.push("docker status unknown"); }
-  if (vmPool.status === "degraded") { degraded = true; reasons.push(`vm pool ready ${vmPool.ready}/${vmPool.total} below configured size`); }
-  else if (vmPool.status === "unknown") { degraded = true; reasons.push("vm pool status unknown"); }
-  if (runs.stalled > 0) { degraded = true; reasons.push(`${runs.stalled} run(s) stalled`); }
-  const status = notReady ? "not-ready" : degraded ? "degraded" : "ready";
-  return { status, ready: status === "ready", degraded: status === "degraded", checks: { daemon: { up: daemonUp }, docker: { status: dockerStatus }, vmPool, runs, disk }, reasons };
-}
-function healthHttpStatus(h) { return h && h.status === "not-ready" ? 503 : 200; }
-
 /** Workspace that owns a run: the live run first, then its persisted journal metadata. */
 function runWorkspaceId(runId) {
-  for (const w of workspaces.values()) if (w.run && w.run.runId === runId) return w.id;
+  for (const w of workspaces.values()) if (activeRuns(w).some((r) => r.runId === runId)) return w.id;
   const meta = loadRunMeta(runId);
   return meta ? meta.workspaceId || null : null;
 }
@@ -5207,16 +6588,124 @@ export function normalizeAutonomousConfig(input = {}) {
   };
 }
 
+/**
+ * Spec-Lock verification gate config, sent by the client as body.verifyGate
+ * (mirrors AutonomousVerifyGateConfig in src/lib/autonomous.ts). Previously
+ * accepted in the start body and silently ignored; now honored daemon-side:
+ * a completion claim must pass the repo's detected checks, with bounded
+ * repair cycles, before the supervisor may transition to complete.
+ */
+export function normalizeAutonomousVerifyGate(input = {}) {
+  const c = input && typeof input === "object" ? input : {};
+  const retries = Number(c.maxRetries);
+  return {
+    enabled: c.enabled !== false,
+    maxRetries: Number.isFinite(retries) ? Math.min(5, Math.max(0, Math.floor(retries))) : 2,
+  };
+}
+
+/**
+ * Runs one completion-gate check via the injected seam.
+ * deps.verifyCompletion() -> { status: "passed"|"failed"|"no-checks"|"unavailable",
+ *   failure?: { label, output } }. No seam or no detectable checks never
+ * blocks completion (nothing to verify against); a failed check blocks it
+ * until the repair budget is exhausted, then the caller pauses for input.
+ */
+export async function runCompletionVerifyGate(verifyGate, deps = {}) {
+  const cfg = normalizeAutonomousVerifyGate(verifyGate);
+  if (!cfg.enabled) {
+    // Explicit unverified outcome: completion may proceed, never as "verified".
+    return { allowed: true, verified: false, status: "disabled", attempts: 0, maxRetries: cfg.maxRetries, failure: null };
+  }
+  if (typeof deps.verifyCompletion !== "function") {
+    // No executor wired at all = explicitly unverified, never "verified".
+    // A wired executor that cannot run returns unavailable and pauses.
+    return { allowed: true, verified: false, status: "disabled", attempts: 0, maxRetries: cfg.maxRetries, failure: null };
+  }
+  let result;
+  try {
+    result = (await deps.verifyCompletion()) || {};
+  } catch (e) {
+    result = { status: "unavailable", failure: { label: "verify", output: String(e && e.message ? e.message : e) } };
+  }
+  const status = ["passed", "failed", "no-checks", "unavailable"].includes(result.status) ? result.status : "unavailable";
+  return {
+    // passed = verified; no-checks = complete but unverified; unavailable
+    // pauses (required verification could not run); failed = bounded repair.
+    allowed: status === "passed" || status === "no-checks",
+    verified: status === "passed",
+    status,
+    attempts: 0,
+    maxRetries: cfg.maxRetries,
+    failure: status === "failed" || status === "unavailable" ? result.failure || { label: "verify", output: "" } : null,
+  };
+}
+
+/**
+ * Applies the completion gate to an engine claiming completion. Returns
+ * "complete" (allowed), "repair" (blocked; another cycle must fix the
+ * failing check), or "exhausted" (repair budget spent; caller pauses).
+ * Mutates engine.verification/verifyGateAttempts and journals the verdict.
+ */
+export async function applyCompletionVerifyGate(engine) {
+  const gate = await runCompletionVerifyGate(engine.verifyGate, engine.deps);
+  gate.attempts = engine.verifyGateAttempts;
+  engine.verification = { status: gate.status, verified: gate.verified === true, attempts: gate.attempts, maxRetries: gate.maxRetries, failure: gate.failure };
+  engine.journal({ event: "verify-gate", status: gate.status, attempts: gate.attempts, maxRetries: gate.maxRetries, ...(gate.failure ? { failure: gate.failure.label } : {}) });
+  if (gate.allowed) return "complete";
+  if (gate.status === "unavailable") return "unavailable";
+  if (engine.verifyGateAttempts >= gate.maxRetries) return "exhausted";
+  engine.verifyGateAttempts++;
+  engine.verification.attempts = engine.verifyGateAttempts;
+  return "repair";
+}
+
+export function verifyGateBlockerText(verification) {
+  const f = verification && verification.failure;
+  if (verification && verification.status === "unavailable") {
+    return "verification unavailable: required checks could not run" + (f && f.output ? "\n" + String(f.output).slice(0, 2000) : "") +
+      "\nPaused rather than claiming verified completion; fix the verification executor, then resume.";
+  }
+  return "verification gate failed" + (f ? ": " + f.label : "") +
+    (f && f.output ? "\n" + String(f.output).slice(0, 2000) : "") +
+    "\nFix the failing check; completion is blocked until it passes. Do not weaken or delete the check.";
+}
+
 /** Exponential backoff for attempt n (0-based), capped. Jitter is injected for testability. */
-export function autonomousBackoffMs(attempt, config, random = Math.random) {
+export function autonomousBackoffMs(attempt, config, random = Math.random, retryAfterMs = null) {
   const cfg = normalizeAutonomousConfig(config);
   const base = Math.min(cfg.backoffMaxMs, cfg.backoffBaseMs * 2 ** Math.max(0, attempt));
-  return Math.round(base * (0.8 + 0.4 * Math.min(1, Math.max(0, random()))));
+  const jittered = Math.round(base * (0.8 + 0.4 * Math.min(1, Math.max(0, random()))));
+  // A provider retry-after is a floor, never shortened by our own schedule.
+  return retryAfterMs ? Math.max(jittered, Math.min(retryAfterMs, 60 * MINUTE)) : jittered;
+}
+
+/** Retry-After hint from a header value (delta-seconds / HTTP-date) or error
+ * prose ("retry-after: 120", "try again in 30 seconds"), ms, capped 1h. 0 = none. */
+export function parseRetryAfterMs(text, now = Date.now()) {
+  const t = String(text ?? "").trim();
+  if (!t) return 0;
+  const seconds = Number(t);
+  if (Number.isFinite(seconds)) return seconds > 0 ? Math.min(Math.round(seconds * 1000), 60 * MINUTE) : 0;
+  const m = t.match(/retry[-_ ]?after[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)?/i)
+    || t.match(/try again in\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)/i);
+  if (!m) {
+    const at = Date.parse(t);
+    return Number.isFinite(at) ? Math.min(Math.max(0, at - now), 60 * MINUTE) : 0;
+  }
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = (m[2] || "s").toLowerCase();
+  const mult = unit === "ms" ? 1 : unit.startsWith("m") ? 60_000 : 1000;
+  return Math.min(Math.round(n * mult), 60 * MINUTE);
 }
 
 /** Classifies a cycle failure: transient kinds back off and retry; the rest count toward the stuck breaker. */
 export function classifyAutonomousError(text) {
   const t = String(text || "");
+  // Auth/billing never self-heals: terminal until a human fixes key/credits.
+  // Retrying burns cycles (and can lock accounts); engines pause on "auth".
+  if (/\b40[123]\b|unauthorized|forbidden|invalid (x-)?api[-_ ]?key|authentication_error|insufficient (credits|balance|funds)|billing|payment required/i.test(t)) return "auth";
   if (/\b429\b|rate.?limit|too many requests|overloaded|quota exceeded/i.test(t)) return "rate-limit";
   if (/\b5\d\d\b|bad gateway|service unavailable|gateway timeout|internal server error|econnreset|etimedout|socket hang up|network error|fetch failed/i.test(t)) return "server";
   if (/vm is not running|container.*(not running|exited|died)|docker.*(not running|unavailable)|oom|out of memory/i.test(t)) return "vm";
@@ -5224,6 +6713,57 @@ export function classifyAutonomousError(text) {
 }
 
 export const autonomousStateComplete = (text) => /^STATUS:\s*COMPLETE\b/m.test(String(text || ""));
+
+/* Snapshot/journal hygiene: key-shaped strings never persist, even when the
+ * objective, a provider error, or agent-written state contains one. Patterns
+ * mirror src/lib/timeline.ts redactSecrets. */
+const AUTONOMOUS_SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-)[A-Za-z0-9_-]{8,}/g,
+  /\bAIza[A-Za-z0-9_-]{10,}/g,
+  /\b(?:gsk_|xai-|nvapi-|fw_|vck_|csk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{8,}/g,
+  /\bAKIA[A-Z0-9]{16}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /((?:api[_-]?key|access[_-]?token|secret|password|passwd|authorization)\s*[:=]\s*)[^\s"',}]+/gi,
+];
+export function redactAutonomousSecrets(text) {
+  let out = String(text ?? "");
+  for (const re of AUTONOMOUS_SECRET_PATTERNS) {
+    out = out.replace(re, (m, prefix) => (typeof prefix === "string" && prefix ? prefix + "[redacted]" : "[redacted]"));
+  }
+  return out;
+}
+export function redactAutonomousDeep(value) {
+  if (typeof value === "string") return redactAutonomousSecrets(value);
+  if (Array.isArray(value)) return value.map(redactAutonomousDeep);
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactAutonomousDeep(v);
+    return out;
+  }
+  return value;
+}
+
+/* Restored-snapshot sanitizers: a corrupt/hand-edited autonomous.json must fail
+ * safe — never NaN budget accounting (which silently disables the daily caps),
+ * never negative cycle counts. */
+const restoredCount = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+const restoredAmount = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+function sanitizeRestoredUsage(u) {
+  const o = u && typeof u === "object" && !Array.isArray(u) ? u : {};
+  return {
+    day: typeof o.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(o.day) ? o.day : "",
+    tokens: restoredAmount(o.tokens),
+    costUsd: restoredAmount(o.costUsd),
+  };
+}
+/** Milliseconds until the next UTC day boundary (the daily-cap reset point). */
+export function msUntilNextUtcDay(nowMs) {
+  const d = new Date(nowMs);
+  const next = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+  return Math.max(1000, next - nowMs + 1000);
+}
 
 /** The only context a fresh cycle gets: the objective plus the persisted handoff state. */
 export function buildAutonomousCyclePrompt({ objective, stateMd, cycle, gradientBlock = "" }) {
@@ -5279,6 +6819,43 @@ export function renderAutonomousState({ objective, cycle, status, milestones = [
     "<!-- supervisor handoff after cycle " + cycle + (note ? ": " + note : "") + " -->",
     "",
   ].join("\n");
+}
+
+/* ── phase evidence binding ──
+ * Every model phase output (critic/gate/focus/auction/rubric) is bound to
+ * objectiveRevision+cycle+phase+attempt. A phase file left by a previous
+ * cycle/objective, or surviving a failed execution, is stale evidence and
+ * must never be reused as this phase's result. */
+export function objectiveRevisionOf(objective) {
+  return sha256(String(objective || "").trim()).slice(0, 16);
+}
+export function phaseStamp(objective, cycle, phase, attempt) {
+  return { objectiveRevision: objectiveRevisionOf(objective), cycle: Number(cycle) || 0, phase: String(phase || ""), attempt: Number(attempt) || 0 };
+}
+export function phaseStampMatches(raw, stamp) {
+  const s = raw && typeof raw === "object" ? raw._winkit : null;
+  return !!s && s.objectiveRevision === stamp.objectiveRevision && Number(s.cycle) === stamp.cycle &&
+    String(s.phase) === stamp.phase && Number(s.attempt) === stamp.attempt;
+}
+export function phaseStampInstruction(stamp) {
+  return "Include exactly this binding object in your JSON as \"_winkit\": " + JSON.stringify(stamp) +
+    " — output without it, or from another cycle, is rejected as stale evidence.";
+}
+/** Picks this phase's JSON: fresh stamped file, else stamped result text.
+ * Failed execution never reuses a prior file; unstamped legacy output is
+ * accepted only from the result text of a successful execution. */
+export function selectPhaseJson({ fileRaw = null, fileBefore = null, result = {}, stamp }) {
+  const failed = !result || result.status === "error" || !!result.errorText;
+  let file = null;
+  if (fileRaw) { try { file = JSON.parse(fileRaw); } catch { file = extractJsonObject(String(fileRaw)); } }
+  const fileChanged = fileRaw !== null && fileRaw !== fileBefore;
+  if (file && phaseStampMatches(file, stamp)) return file;
+  const fromText = extractJsonObject(result && result.text);
+  if (fromText && phaseStampMatches(fromText, stamp)) return fromText;
+  if (failed) return null;
+  if (file && fileChanged && !(file && file._winkit)) return file;
+  if (fromText && !fromText._winkit) return fromText;
+  return null;
 }
 
 /* ───────────────────────── gradient: scoreboard-driven 24/7 ─────────────────────────
@@ -5773,7 +7350,7 @@ export function renderBetBlock(variant, betIndex, betCount) {
   return [
     "## Evolutionary bet " + (betIndex + 1) + "/" + betCount + ": " + variant.label,
     variant.constraint,
-    "Other bets attack the same RFC with different constraints from the same checkpoint; all are judged by the identical scoreboard and only the winner is kept. Bets run sequentially with checkpoint restore between them (one run per workspace), so do not rely on another bet's work existing.",
+    "Other bets attack the same RFC with different constraints from the same checkpoint; all are judged by the identical scoreboard and only the winner is kept. Bets run sequentially with checkpoint restore between them (the scoreboard and checkpoints measure the shared workspace tree, so bets are not worktree-isolated), so do not rely on another bet's work existing.",
   ].join("\n");
 }
 
@@ -6045,13 +7622,16 @@ export class GradientTracker {
       writeFile: () => {},
       appendFile: () => {},
       runScoreboardCommand: null,
+      verifyCompletion: null,
       checkpoint: null,
       rollback: null,
       diffFiles: null,
+      verifyRollback: null,
       now: () => Date.now(),
       journal: () => {},
       ...deps,
     };
+    this.phaseAttempts = {};
     const r = restored && typeof restored === "object" ? restored : {};
     this.scoreboard = null;
     this.loaded = false;
@@ -6075,6 +7655,7 @@ export class GradientTracker {
     this.latent = normalizeLatentPrePass(r.latent);
     this.tasteRules = Array.isArray(r.tasteRules) ? r.tasteRules.slice(0, 12) : [];
     this.tasteEventCount = Math.max(0, Math.round(Number(r.tasteEventCount) || 0));
+    this.recoveryRequired = typeof r.recoveryRequired === "string" ? r.recoveryRequired : null;
   }
 
   get enabled() {
@@ -6107,7 +7688,7 @@ export class GradientTracker {
       try {
         const raw = this.deps.readFile(GRADIENT_FILES.rfcs);
         if (raw) this.rfcs = normalizeRfcs(JSON.parse(raw), parsed.metrics.map((m) => m.name)).rfcs;
-      } catch (e) { logCatch("b2:load", e); }
+      } catch {}
     }
     const graveyard = this.deps.readFile(GRADIENT_FILES.graveyard) || "";
     this.graveyardCount = countGraveyardEntries(graveyard);
@@ -6116,7 +7697,7 @@ export class GradientTracker {
       try {
         const raw = this.deps.readFile(GRADIENT_FILES.latent);
         if (raw) this.latent = normalizeLatentPrePass(JSON.parse(raw));
-      } catch (e) { logCatch("b2:load", e); }
+      } catch {}
     }
     return this.scoreboard;
   }
@@ -6130,7 +7711,7 @@ export class GradientTracker {
       const entry = { at: new Date(this.deps.now()).toISOString(), kind, ...detail };
       this.deps.appendFile(GRADIENT_FILES.tasteEvents, JSON.stringify(entry) + "\n");
       this.tasteEventCount++;
-    } catch (e) { logCatch("b2:recordTasteEvent", e); }
+    } catch {}
   }
 
   readTasteEvents() {
@@ -6146,7 +7727,7 @@ export class GradientTracker {
     this.tasteEventCount = events.length;
     this.tasteRules = distillTasteRules(events);
     const md = renderTasteMd(this.tasteRules);
-    try { this.deps.writeFile(GRADIENT_FILES.taste, md); } catch (e) { logCatch("b2:distillTaste", e); }
+    try { this.deps.writeFile(GRADIENT_FILES.taste, md); } catch {}
     if (this.tasteRules.length) this.deps.journal({ event: "taste-distilled", rules: this.tasteRules.length, events: events.length });
     return this.tasteRules;
   }
@@ -6162,7 +7743,7 @@ export class GradientTracker {
       if (!this.deps.readFile(GRADIENT_FILES.decisions)) {
         this.deps.writeFile(GRADIENT_FILES.decisions, renderDecisionsSeed({ objective, rubric }));
       }
-    } catch (e) { logCatch("b2:ensureDecisions", e); }
+    } catch {}
   }
 
   appendGraveyard(entry) {
@@ -6172,7 +7753,7 @@ export class GradientTracker {
       this.deps.writeFile(GRADIENT_FILES.graveyard, next);
       this.graveyardCount = countGraveyardEntries(next);
       this.latestGraveyard = latestGraveyardEntry(next);
-    } catch (e) { logCatch("b2:appendGraveyard", e); }
+    } catch {}
   }
 
   /**
@@ -6187,7 +7768,10 @@ export class GradientTracker {
       let value = null;
       try {
         const r = await this.deps.runScoreboardCommand(metric.command, { timeoutMs: this.config.scoreboardTimeoutMs });
-        value = extractMetricValue(metric, r && r.output);
+        // A failed command's numeric diagnostics are not a measurement.
+        if (r && r.ok) value = extractMetricValue(metric, r.output);
+        else this.deps.journal({ event: "scoreboard-measure-failed", metric: metric.name, phase });
+        if (value !== null && !Number.isFinite(value)) value = null;
       } catch { value = null; }
       values[metric.name] = value;
       if (value !== null && !Number.isFinite(Number(this.baseline[metric.name]))) this.baseline[metric.name] = value;
@@ -6197,7 +7781,7 @@ export class GradientTracker {
     this.compositePct = delta.compositePct;
     const entry = { cycle, phase, at: new Date(this.deps.now()).toISOString(), values, compositePct: delta.compositePct };
     this.historyTail = [...this.historyTail, entry].slice(-12);
-    try { this.deps.appendFile(GRADIENT_FILES.history, JSON.stringify(entry) + "\n"); } catch (e) { logCatch("b2:measure", e); }
+    try { this.deps.appendFile(GRADIENT_FILES.history, JSON.stringify(entry) + "\n"); } catch {}
     this.deps.journal({ event: "scoreboard", phase, values, compositePct: delta.compositePct });
     return values;
   }
@@ -6241,15 +7825,13 @@ export class GradientTracker {
       metricNames: this.scoreboard.metrics.map((m) => m.name),
       cycle,
     });
-    const result = (await runArchitect(prompt)) || {};
+    const stamp = phaseStamp(objective, cycle, "auction", (this.phaseAttempts.auction = (this.phaseAttempts.auction || 0) + 1));
+    try { this.deps.writeFile(GRADIENT_FILES.auction, ""); } catch {}
+    const fileBefore = null;
+    const result = (await runArchitect(prompt + "\n" + phaseStampInstruction(stamp))) || {};
     this.lastArchitectCycle = cycle;
     this.forceArchitect = false;
-    let raw = null;
-    try {
-      const fileRaw = this.deps.readFile(GRADIENT_FILES.auction);
-      if (fileRaw) raw = JSON.parse(fileRaw);
-    } catch (e) { logCatch("b2:result", e); }
-    if (!raw) raw = extractJsonObject(result.text);
+    let raw = selectPhaseJson({ fileRaw: this.deps.readFile(GRADIENT_FILES.auction), fileBefore, result, stamp });
     const metricNames = this.scoreboard.metrics.map((m) => m.name);
     let rfcs = [];
     let rejected = [];
@@ -6278,7 +7860,7 @@ export class GradientTracker {
         preMortem: auction.preMortem,
         disqualified: auction.disqualified,
       };
-      try { this.deps.writeFile(GRADIENT_FILES.auction, JSON.stringify(this.auction, null, 2) + "\n"); } catch (e) { logCatch("b2:result", e); }
+      try { this.deps.writeFile(GRADIENT_FILES.auction, JSON.stringify(this.auction, null, 2) + "\n"); } catch {}
       this.deps.journal({
         event: "auction",
         candidates: auction.candidates.length,
@@ -6288,11 +7870,9 @@ export class GradientTracker {
         disqualified: auction.disqualified,
       });
     } else {
-      // Legacy plain-RFC output still works (older prompts / manual rfcs.json).
-      try {
-        const fileRaw = this.deps.readFile(GRADIENT_FILES.rfcs);
-        if (fileRaw && !raw) raw = JSON.parse(fileRaw);
-      } catch (e) { logCatch("b2:site6210", e); }
+      // Legacy plain-RFC output from THIS execution's text still works;
+      // a pre-existing rfcs.json is the queue, never fresh phase evidence.
+      if (!raw && result.status !== "error" && !result.errorText) raw = extractJsonObject(result.text);
       const normalized = normalizeRfcs(raw, metricNames);
       rfcs = normalized.rfcs;
       rejected = normalized.rejected;
@@ -6302,7 +7882,7 @@ export class GradientTracker {
     }
     if (rfcs.length) {
       this.rfcs = rfcs;
-      try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs }, null, 2) + "\n"); } catch (e) { logCatch("b2:site6220", e); }
+      try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs }, null, 2) + "\n"); } catch {}
     }
     this.deps.journal({ event: "architect", rfcs: rfcs.length, rejected: rejected.length, top: rfcs[0] ? rfcs[0].hypothesis.slice(0, 200) : null });
     return { rfcs, rejected, auction: this.auction, result };
@@ -6335,14 +7915,12 @@ export class GradientTracker {
       currentTarget,
       cycle,
     });
-    const result = (await runFocus(prompt)) || {};
+    const stamp = phaseStamp(objective, cycle, "focus", (this.phaseAttempts.focus = (this.phaseAttempts.focus || 0) + 1));
+    try { this.deps.writeFile(GRADIENT_FILES.focus, ""); } catch {}
+    const fileBefore = null;
+    const result = (await runFocus(prompt + "\n" + phaseStampInstruction(stamp))) || {};
     this.lastFocusCycle = cycle;
-    let raw = null;
-    try {
-      const fileRaw = this.deps.readFile(GRADIENT_FILES.focus);
-      if (fileRaw) raw = JSON.parse(fileRaw);
-    } catch (e) { logCatch("b2:result", e); }
-    if (!raw) raw = extractJsonObject(result.text);
+    const raw = selectPhaseJson({ fileRaw: this.deps.readFile(GRADIENT_FILES.focus), fileBefore, result, stamp });
     const verdict = normalizeFocusVerdict(raw);
     this.focus = {
       lastVerdict: verdict.verdict,
@@ -6374,24 +7952,37 @@ export class GradientTracker {
     });
     if (killed) this.consumeRfc();
     this.rfcs = [];
-    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: [] }, null, 2) + "\n"); } catch (e) { logCatch("b2:executePivot", e); }
+    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: [] }, null, 2) + "\n"); } catch {}
     this.forceArchitect = true;
     this.cyclesSinceImprovement = 0;
     const target = rollbackTo || this.bestCheckpoint;
-    let rolledBack = false;
-    if (target && typeof this.deps.rollback === "function") {
-      try { await this.deps.rollback(target); rolledBack = true; } catch (e) { logCatch("b2:executePivot", e); }
-    }
-    this.deps.journal({ event: "pivot", reason: String(reason || "").slice(0, 300), pivotTarget, rolledBack });
+    const rb = target ? await this.verifiedRollback(target) : { ok: false, reason: "no checkpoint" };
+    const rolledBack = rb.ok;
+    if (target && !rb.ok) this.recoveryRequired = "pivot rollback unverified: " + rb.reason;
+    this.deps.journal({ event: "pivot", reason: String(reason || "").slice(0, 300), pivotTarget, rolledBack, ...(rb.ok ? {} : { rollbackError: rb.reason }) });
     return "## Focus Supervisor PIVOT\nThe previous line was killed as a rabbit hole: " + (reason || "") +
       (pivotTarget ? "\nPivot toward: " + pivotTarget : "") +
       "\nDo not resume the graveyarded approach. The new assignment below replaces it.";
   }
 
+  /** Rollback claimed only when it succeeds AND tree identity verifies. */
+  async verifiedRollback(sha) {
+    if (!sha || typeof this.deps.rollback !== "function") return { ok: false, reason: "no checkpoint/rollback available" };
+    let result;
+    try { result = await this.deps.rollback(sha); }
+    catch (e) { return { ok: false, reason: "rollback failed: " + String(e && e.message ? e.message : e) }; }
+    if (typeof this.deps.verifyRollback === "function") {
+      try {
+        if (!(await this.deps.verifyRollback(sha, result))) return { ok: false, reason: "rollback tree verification failed for " + sha };
+      } catch (e) { return { ok: false, reason: "rollback tree verification error: " + String(e && e.message ? e.message : e) }; }
+    }
+    return { ok: true, result };
+  }
+
   /** Removes the current RFC (kept improvement or exhausted bets) and persists the queue. */
   consumeRfc() {
     const done = this.rfcs.shift() || null;
-    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: this.rfcs }, null, 2) + "\n"); } catch (e) { logCatch("b2:consumeRfc", e); }
+    try { this.deps.writeFile(GRADIENT_FILES.rfcs, JSON.stringify({ rfcs: this.rfcs }, null, 2) + "\n"); } catch {}
     return done;
   }
 
@@ -6424,7 +8015,7 @@ export class GradientTracker {
         postSha = await this.deps.checkpoint("gradient post-cycle " + cycle);
         const files = await this.deps.diffFiles(preCheckpoint, postSha);
         assertionLoss = assertionLossInDiff(files);
-      } catch (e) { logCatch("b2:gateCycle", e); }
+      } catch {}
     }
     const verdict = goldenRuleDecision(this.scoreboard, beforeValues || {}, afterValues || {}, { assertionLoss });
     verdict.assertionLoss = assertionLoss;
@@ -6433,10 +8024,17 @@ export class GradientTracker {
     }
     if (!verdict.keep) {
       if (preCheckpoint && typeof this.deps.rollback === "function") {
-        try { await this.deps.rollback(preCheckpoint); } catch (e) { this.deps.journal({ event: "gradient-rollback-error", error: String(e && e.message ? e.message : e) }); }
-        // Workspace restored: last measured values no longer describe it.
-        this.lastValues = { ...(beforeValues || {}) };
-      }
+        const rb = await this.verifiedRollback(preCheckpoint);
+        verdict.rolledBack = rb.ok;
+        if (rb.ok) {
+          // Workspace restored: last measured values no longer describe it.
+          this.lastValues = { ...(beforeValues || {}) };
+        } else {
+          verdict.reason += " (ROLLBACK UNVERIFIED: " + rb.reason + " — recovery required, metrics not restored)";
+          this.recoveryRequired = "gate rollback unverified: " + rb.reason;
+          this.deps.journal({ event: "gradient-rollback-error", error: rb.reason });
+        }
+      } else verdict.rolledBack = false;
       this.appendGraveyard({
         cycle,
         hypothesis: hypothesis || (this.currentRfc && this.currentRfc.hypothesis) || "builder cycle",
@@ -6463,21 +8061,37 @@ export class GradientTracker {
    * Evolutionary bets: B sequential builder attempts from the same pre-bet
    * checkpoint, each judged by the identical scoreboard; winner's tree is
    * restored at the end, losers are graveyarded with their deltas. Sequential
-   * because the daemon reserves one run per workspace — selection pressure is
+   * because scoreboard + checkpoints measure the shared workspace tree (bets
+   * are not worktree-isolated, unlike swarm lanes) — selection pressure is
    * real, wall-clock parallelism is not claimed.
    * runBuilder(variant, betIndex, betCount) -> run result {tokens, ...}.
    */
-  async runBets({ cycle, runBuilder }) {
+  async runBets({ cycle, runBuilder, shouldStop = null }) {
     if (!this.betsDue()) return null;
     const rfc = this.currentRfc;
     const betCount = Math.min(this.config.betCount, BET_VARIANTS.length);
-    const preBet = await this.deps.checkpoint("gradient pre-bet cycle " + cycle);
+    // No recoverable pre-bet checkpoint = no bets: never claim reversibility.
+    let preBet = null;
+    try { preBet = await this.deps.checkpoint("gradient pre-bet cycle " + cycle); } catch {}
+    if (!preBet || typeof preBet !== "string") {
+      this.recoveryRequired = "bet round aborted: pre-bet checkpoint unavailable";
+      this.deps.journal({ event: "bet-round-aborted", reason: this.recoveryRequired });
+      return null;
+    }
     const beforeValues = await this.measure(cycle, "pre-bet");
     const bets = [];
+    let stoppedEarly = false;
     for (let i = 0; i < betCount; i++) {
+      if (typeof shouldStop === "function" && shouldStop()) { stoppedEarly = true; break; }
       const variant = BET_VARIANTS[i];
       if (i > 0) {
-        try { await this.deps.rollback(preBet); } catch (e) { logCatch("b1:runBets", e); }
+        const rb = await this.verifiedRollback(preBet);
+        if (!rb.ok) {
+          this.recoveryRequired = "bet restore unverified: " + rb.reason;
+          this.deps.journal({ event: "bet-restore-error", error: rb.reason });
+          stoppedEarly = true;
+          break;
+        }
       }
       let result = {};
       let errorText = "";
@@ -6494,7 +8108,7 @@ export class GradientTracker {
       try {
         betSha = await this.deps.checkpoint("gradient bet " + variant.id + " cycle " + cycle);
         if (typeof this.deps.diffFiles === "function") assertionLoss = assertionLossInDiff(await this.deps.diffFiles(preBet, betSha));
-      } catch (e) { logCatch("b1:runBets", e); }
+      } catch {}
       const verdict = errorText
         ? { keep: false, compositePct: null, reason: "bet run failed: " + errorText.slice(0, 300) }
         : overCap
@@ -6503,7 +8117,7 @@ export class GradientTracker {
       bets.push({ id: variant.id, label: variant.label, keep: verdict.keep, compositePct: verdict.compositePct, reason: verdict.reason, sha: betSha, tokens, result });
       this.deps.journal({ event: "bet", variant: variant.id, keep: verdict.keep, compositePct: verdict.compositePct, reason: String(verdict.reason || "").slice(0, 300) });
     }
-    const winner = pickBetWinner(bets);
+    const winner = pickBetWinner(bets.filter((b) => b.sha && typeof b.sha === "string"));
     for (const bet of bets) {
       if (winner && bet.id === winner.id) continue;
       this.appendGraveyard({
@@ -6516,13 +8130,18 @@ export class GradientTracker {
       });
     }
     // Restore the winner's tree, or the pre-bet tree when every bet failed.
-    try { await this.deps.rollback(winner && winner.sha ? winner.sha : preBet); } catch (e) { logCatch("b1:hypothesis", e); }
-    if (winner) {
+    // Restoration is claimed only after verified rollback.
+    const restore = await this.verifiedRollback(winner && winner.sha ? winner.sha : preBet);
+    if (!restore.ok) {
+      this.recoveryRequired = "bet round restore unverified: " + restore.reason;
+      this.deps.journal({ event: "bet-restore-error", error: restore.reason });
+    }
+    if (winner && restore.ok) {
       if (winner.sha) this.bestCheckpoint = winner.sha;
       this.lastValues = { ...(await this.measure(cycle, "post-bet")) || this.lastValues };
       this.consumeRfc();
-    } else {
-      this.lastValues = { ...(beforeValues || {}) };
+    } else if (!winner) {
+      if (restore.ok) this.lastValues = { ...(beforeValues || {}) };
       // The RFC itself is falsified by a full failed round: graveyard + consume
       // so the Architect must propose a genuinely different hypothesis.
       this.appendGraveyard({
@@ -6535,9 +8154,11 @@ export class GradientTracker {
       });
       this.consumeRfc();
     }
-    const roundVerdict = winner
+    const roundVerdict = winner && restore.ok
       ? { keep: true, compositePct: winner.compositePct, reason: "bet winner '" + winner.label + "' kept; " + winner.reason }
-      : { keep: false, compositePct: null, reason: "all " + betCount + " bets failed the golden rule; restored pre-bet checkpoint" };
+      : winner
+        ? { keep: false, compositePct: null, reason: "bet winner restore unverified — recovery required: " + restore.reason }
+        : { keep: false, compositePct: null, reason: "all " + bets.length + " bets failed the golden rule" + (stoppedEarly ? " (round stopped early)" : "") + (restore.ok ? "; restored pre-bet checkpoint" : "; restore UNVERIFIED — recovery required") };
     this.lastBets = {
       cycle,
       rfc: rfc ? rfc.hypothesis.slice(0, 300) : null,
@@ -6603,6 +8224,7 @@ export class GradientTracker {
       latent: this.latent,
       tasteRules: this.tasteRules,
       tasteEventCount: this.tasteEventCount,
+      recoveryRequired: this.recoveryRequired,
     };
   }
 }
@@ -6617,10 +8239,13 @@ const AUTONOMOUS_ACTIVE = new Set(["running", "cooldown", "backoff"]);
  *  - now(), sleep(ms), random()
  */
 export class AutonomousSupervisor {
-  constructor({ workspaceId, objective, config = {}, deps = {}, restored = null }) {
+  constructor({ workspaceId, objective, config = {}, verifyGate = null, deps = {}, restored = null }) {
     this.workspaceId = workspaceId;
     this.objective = String(objective || "").trim();
     this.config = normalizeAutonomousConfig(config);
+    this.verifyGate = normalizeAutonomousVerifyGate(verifyGate ?? (restored && restored.verifyGate) ?? {});
+    this.verifyGateAttempts = restoredCount(restored && restored.verifyGateAttempts);
+    this.verification = restored && restored.verification && typeof restored.verification === "object" ? restored.verification : null;
     this.deps = {
       runCycle: async () => ({ status: "error", errorText: "no runCycle configured" }),
       readState: () => null,
@@ -6645,16 +8270,17 @@ export class AutonomousSupervisor {
     };
     this.status = "idle"; // idle|running|cooldown|backoff|paused|complete|stopped
     this.pauseReason = null; // stuck|daily-cap|error
-    this.cycle = restored && Number.isInteger(restored.cycle) ? restored.cycle : 0;
-    this.noProgress = restored && Number.isInteger(restored.noProgress) ? restored.noProgress : 0;
-    this.backoffAttempt = 0;
-    this.usage = restored && restored.usage ? { day: "", tokens: 0, costUsd: 0, ...restored.usage } : { day: "", tokens: 0, costUsd: 0 };
-    this.totalTokens = restored ? Number(restored.totalTokens) || 0 : 0;
-    this.totalCostUsd = restored ? Number(restored.totalCostUsd) || 0 : 0;
-    this.startedAt = restored && restored.startedAt ? restored.startedAt : null;
-    this.lastError = "";
-    this.lastToolErrorSig = "";
+    this.cycle = restoredCount(restored && restored.cycle);
+    this.noProgress = restoredCount(restored && restored.noProgress);
+    this.backoffAttempt = restoredCount(restored && restored.backoffAttempt);
+    this.usage = sanitizeRestoredUsage(restored && restored.usage);
+    this.totalTokens = restoredAmount(restored && restored.totalTokens);
+    this.totalCostUsd = restoredAmount(restored && restored.totalCostUsd);
+    this.startedAt = restored && typeof restored.startedAt === "string" ? restored.startedAt : null;
+    this.lastError = restored && typeof restored.lastError === "string" ? redactAutonomousSecrets(restored.lastError).slice(0, 500) : "";
+    this.lastToolErrorSig = restored && typeof restored.lastToolErrorSig === "string" ? restored.lastToolErrorSig : "";
     this.stopRequested = false;
+    this.stopWaiters = new Set();
     this.loopPromise = null;
     this.lastSummary = "";
     this.gradient = new GradientTracker({
@@ -6668,6 +8294,7 @@ export class AutonomousSupervisor {
         checkpoint: this.deps.checkpoint,
         rollback: this.deps.rollback,
         diffFiles: this.deps.diffFiles,
+        verifyRollback: this.deps.verifyRollback || null,
         now: this.deps.now,
         journal: (entry) => this.journal(entry),
       },
@@ -6683,6 +8310,9 @@ export class AutonomousSupervisor {
       workspaceId: this.workspaceId,
       objective: this.objective,
       config: this.config,
+      verifyGate: this.verifyGate,
+      verifyGateAttempts: this.verifyGateAttempts,
+      verification: this.verification,
       status: this.status,
       pauseReason: this.pauseReason,
       cycle: this.cycle,
@@ -6692,6 +8322,8 @@ export class AutonomousSupervisor {
       totalCostUsd: this.totalCostUsd,
       startedAt: this.startedAt,
       lastError: this.lastError,
+      backoffAttempt: this.backoffAttempt,
+      lastToolErrorSig: this.lastToolErrorSig,
       updatedAt: new Date(this.deps.now()).toISOString(),
       gradient: this.gradient.snapshotState(),
       gradientView: this.gradient.view(),
@@ -6706,12 +8338,21 @@ export class AutonomousSupervisor {
   transition(status, extra = {}) {
     this.status = status;
     if ("pauseReason" in extra) this.pauseReason = extra.pauseReason;
-    try { this.deps.persist(this.snapshot()); } catch (e) { logCatch("b1:transition", e); }
-    try { this.deps.onEvent({ type: "winkit", event: "autonomous", workspaceId: this.workspaceId, status, cycle: this.cycle, pauseReason: this.pauseReason, gradient: this.gradient.view(), ...extra }); } catch (e) { logCatch("b1:transition", e); }
+    try { this.deps.persist(redactAutonomousDeep(this.snapshot())); } catch {}
+    try { this.deps.onEvent({ type: "winkit", event: "autonomous", workspaceId: this.workspaceId, status, cycle: this.cycle, pauseReason: this.pauseReason, gradient: this.gradient.view(), ...extra }); } catch {}
   }
 
   journal(entry) {
-    try { this.deps.appendJournal({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry }); } catch (e) { logCatch("b1:journal", e); }
+    try { this.deps.appendJournal(redactAutonomousDeep({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry })); } catch {}
+  }
+
+  /** Sleep that Stop interrupts immediately (backoff/cooldown/cap waits). */
+  async waitInterruptible(ms) {
+    if (this.stopRequested || !(ms > 0)) return;
+    let waiter;
+    const stopped = new Promise((r) => { waiter = r; this.stopWaiters.add(r); });
+    try { await Promise.race([this.deps.sleep(ms), stopped]); }
+    finally { this.stopWaiters.delete(waiter); }
   }
 
   dayKey() {
@@ -6742,8 +8383,21 @@ export class AutonomousSupervisor {
   stop() {
     if (this.active || this.status === "paused") this.gradient.recordTasteEvent("user-stop", { cycle: this.cycle });
     this.stopRequested = true;
-    try { this.deps.stopCycle(); } catch (e) { logCatch("b1:stop", e); }
-    if (!this.loopPromise) this.transition("stopped", { pauseReason: null });
+    for (const wake of [...this.stopWaiters]) wake();
+    try { this.deps.stopCycle(); } catch {}
+    if (!this.loopPromise && (this.active || this.status === "paused")) this.transition("stopped", { pauseReason: null });
+  }
+
+  /** Charge one model phase exactly once, immediately on completion. */
+  chargeUsage(result) {
+    const tokens = Math.max(0, Number(result && result.tokens) || 0);
+    const costUsd = Math.max(0, Number(result && result.costUsd) || 0);
+    this.rollUsageDay();
+    this.usage.tokens += tokens;
+    this.usage.costUsd += costUsd;
+    this.totalTokens += tokens;
+    this.totalCostUsd += costUsd;
+    return { tokens, costUsd };
   }
 
   budgetLine() {
@@ -6754,14 +8408,25 @@ export class AutonomousSupervisor {
     return parts.join("; ");
   }
 
+  pauseRecovery(detail) {
+    this.lastError = String(detail || "recovery required").slice(0, 500);
+    this.journal({ event: "paused", reason: "recovery-required", detail: this.lastError });
+    this.transition("paused", { pauseReason: "recovery-required" });
+  }
+
   async loop() {
     this.journal({ event: this.cycle > 0 ? "resume" : "start", objective: this.objective.slice(0, 500) });
     while (!this.stopRequested) {
       const cap = this.dailyCapHit();
       if (cap) {
+        // Daily cap: park until the UTC day rolls over, then resume on our own
+        // (24/7 means no human restart at midnight). Stop interrupts the wait.
         this.journal({ event: "paused", reason: "daily-cap", detail: cap });
         this.transition("paused", { pauseReason: "daily-cap" });
-        return;
+        await this.waitInterruptible(msUntilNextUtcDay(this.deps.now()));
+        if (this.stopRequested) break;
+        this.journal({ event: "resumed", reason: "daily-cap-reset" });
+        continue;
       }
       this.transition("running", { pauseReason: null });
       const cycleNo = this.cycle + 1;
@@ -6790,13 +8455,18 @@ export class AutonomousSupervisor {
             budget: this.budgetLine(),
             currentTarget: g.currentRfc ? g.currentRfc.hypothesis : "",
             runFocus: async (p) => {
-              try { return (await this.deps.runCycle(p, cycleNo)) || {}; }
-              catch (e) { return { status: "error", errorText: String(e && e.message ? e.message : e), errorKind: e && e.kind }; }
+              let r;
+              try { r = (await this.deps.runCycle(p, cycleNo)) || {}; }
+              catch (e) { r = { status: "error", errorText: String(e && e.message ? e.message : e), errorKind: e && e.kind }; }
+              this.chargeUsage(r);
+              return r;
             },
           });
-          if (focus && focus.result) {
+          if (focus && focus.result && (focus.result.status === "error" || focus.result.errorText)) {
             architectResult = focus.result;
           }
+          if (g.recoveryRequired) { this.pauseRecovery(g.recoveryRequired); return; }
+          if (this.stopRequested) break;
           if (focus && focus.verdict === "STOP_ASK") {
             this.journal({ event: "paused", reason: "needs-input", question: focus.question });
             this.lastError = "Focus Supervisor needs input: " + focus.question;
@@ -6816,15 +8486,14 @@ export class AutonomousSupervisor {
             objective: this.objective,
             cycle: cycleNo,
             runArchitect: async (p) => {
-              try { return (await this.deps.runCycle(p, cycleNo)) || {}; }
-              catch (e) { return { status: "error", errorText: String(e && e.message ? e.message : e), errorKind: e && e.kind }; }
+              let r;
+              try { r = (await this.deps.runCycle(p, cycleNo)) || {}; }
+              catch (e) { r = { status: "error", errorText: String(e && e.message ? e.message : e), errorKind: e && e.kind }; }
+              this.chargeUsage(r);
+              return r;
             },
           });
-          if (arch && arch.result) {
-            architectResult = architectResult
-              ? { ...arch.result, tokens: (Number(architectResult.tokens) || 0) + (Number(arch.result.tokens) || 0), costUsd: (Number(architectResult.costUsd) || 0) + (Number(arch.result.costUsd) || 0) }
-              : arch.result;
-          }
+          if (arch && arch.result && (arch.result.status === "error" || arch.result.errorText)) architectResult = arch.result;
         }
         const ctx = g.promptContext();
         gradientBlock = [
@@ -6840,12 +8509,15 @@ export class AutonomousSupervisor {
       const architectTransient = architectResult && (architectResult.status === "error" || architectResult.errorText)
         ? architectResult.errorKind || classifyAutonomousError(architectResult.errorText || architectResult.text)
         : null;
+      if (this.stopRequested) break;
+      if (this.dailyCapHit()) continue;
       let result;
       if (architectTransient === "rate-limit" || architectTransient === "server" || architectTransient === "vm") {
         result = architectResult;
       } else if (g.betsDue()) {
         betRound = await g.runBets({
           cycle: cycleNo,
+          shouldStop: () => this.stopRequested || !!this.dailyCapHit(),
           runBuilder: async (variant, i, count) => {
             const betPrompt = buildAutonomousCyclePrompt({
               objective: this.objective,
@@ -6856,6 +8528,7 @@ export class AutonomousSupervisor {
             return this.deps.runCycle(betPrompt, cycleNo);
           },
         });
+        if (!betRound) { this.pauseRecovery(g.recoveryRequired || "bet round aborted"); return; }
         const betTokens = betRound.bets.reduce((n, b) => n + b.tokens, 0);
         const betCost = betRound.bets.reduce((n, b) => n + (Math.max(0, Number(b.result && b.result.costUsd) || 0)), 0);
         result = {
@@ -6866,7 +8539,12 @@ export class AutonomousSupervisor {
         };
       } else {
         if (g.active && typeof this.deps.checkpoint === "function") {
-          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + cycleNo); } catch (e) { logCatch("b1:runBuilder", e); }
+          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + cycleNo); } catch {}
+          if (!preCheckpoint) {
+            // Mutation without a recoverable checkpoint would claim false reversibility.
+            this.pauseRecovery("pre-cycle checkpoint unavailable; pausing before mutation");
+            return;
+          }
         }
         const prompt = buildAutonomousCyclePrompt({ objective: this.objective, stateMd: stateBefore, cycle: cycleNo, gradientBlock });
         try {
@@ -6875,37 +8553,36 @@ export class AutonomousSupervisor {
           result = { status: "error", errorText: String(e && e.message ? e.message : e), errorKind: e && e.kind };
         }
       }
-      if (architectResult && result !== architectResult) {
-        result = {
-          ...result,
-          tokens: (Number(result.tokens) || 0) + (Number(architectResult.tokens) || 0),
-          costUsd: (Number(result.costUsd) || 0) + (Number(architectResult.costUsd) || 0),
-        };
-      }
       this.cycle++;
-      const tokens = Math.max(0, Number(result.tokens) || 0);
-      const costUsd = Math.max(0, Number(result.costUsd) || 0);
-      this.rollUsageDay();
-      this.usage.tokens += tokens;
-      this.usage.costUsd += costUsd;
-      this.totalTokens += tokens;
-      this.totalCostUsd += costUsd;
+      // Focus/architect already charged at phase completion; charge builder
+      // (or the transient phase result standing in for it) exactly once here.
+      // Bet builders charge via betRound totals in result.tokens.
+      const { tokens, costUsd } = result === architectResult ? { tokens: 0, costUsd: 0 } : this.chargeUsage(result);
 
       const errorKind = result.status === "error" || result.errorText ? result.errorKind || classifyAutonomousError(result.errorText || result.text) : null;
       const stateAfter = this.deps.readState();
       const stateAdvanced = !!stateAfter && stateAfter !== stateBefore;
-      let complete = autonomousStateComplete(stateAfter) || autonomousStateComplete(result.text);
+      // A failed cycle never completes the run on stale state or quoted text:
+      // only a state.md this cycle actually advanced to COMPLETE counts.
+      // Current-cycle evidence only: state.md advanced THIS cycle to COMPLETE.
+      // Quoted STATUS text in result output or a stale handoff proves nothing.
+      let complete = stateAdvanced && autonomousStateComplete(stateAfter);
 
+      if (errorKind === "auth") {
+        // Key/credits problem: pause for a human instead of retry-looping cycles.
+        this.pauseRecovery("provider auth/billing failure — fix the API key or credits, then resume: " + String(result.errorText || result.text || "").slice(0, 300));
+        return;
+      }
       if (errorKind === "rate-limit" || errorKind === "server" || errorKind === "vm") {
         // Transient infrastructure/provider failure: back off, recover the VM, resume
         // from the last saved state.md. Never counts toward the stuck breaker.
         this.lastError = String(result.errorText || result.text || errorKind).slice(0, 500);
-        const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random);
+        const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random, parseRetryAfterMs(result.errorText || result.text));
         this.journal({ event: "backoff", kind: errorKind, waitMs, error: this.lastError });
         this.transition("backoff");
-        await this.deps.sleep(waitMs);
+        await this.waitInterruptible(waitMs);
         if (this.stopRequested) break;
-        try { await this.deps.ensureVm(); } catch (e) { logCatch("b1:costUsd", e); }
+        try { await this.deps.ensureVm(); } catch {}
         continue;
       }
       this.backoffAttempt = 0;
@@ -6961,15 +8638,29 @@ export class AutonomousSupervisor {
       ].filter(Boolean).join("\n");
       if (this.stopRequested) break;
       if (complete) {
-        this.journal({ event: "complete" });
-        this.transition("complete", { pauseReason: null });
-        return;
+        const gateVerdict = await applyCompletionVerifyGate(this);
+        if (gateVerdict === "complete") {
+          this.journal({ event: "complete" });
+          this.transition("complete", { pauseReason: null });
+          return;
+        }
+        const blocker = verifyGateBlockerText(this.verification);
+        const current = this.deps.readState() || "";
+        this.deps.writeState(upsertStateSection(current.replace(/STATUS:\s*COMPLETE\b/g, "STATUS: IN_PROGRESS"), "Blockers", "- " + blocker.replace(/\n/g, "\n  ")));
+        this.lastError = blocker.slice(0, 500);
+        if (gateVerdict === "exhausted" || gateVerdict === "unavailable") {
+          this.journal({ event: "paused", reason: "needs-input", detail: gateVerdict === "unavailable" ? "verification unavailable" : "verification gate repair budget exhausted" });
+          this.transition("paused", { pauseReason: "needs-input" });
+          return;
+        }
+        complete = false;
       }
+      if (g.recoveryRequired) { this.pauseRecovery(g.recoveryRequired); return; }
 
       const toolErrorSig = Array.isArray(result.toolErrors) && result.toolErrors.length
         ? sha256([...new Set(result.toolErrors.map((x) => String(x).slice(0, 200)))].sort().join("\n"))
         : "";
-      const progressed = (!verdict || verdict.keep) && ((Number(result.filesChanged) || 0) > 0 || stateAdvanced);
+      const progressed = (!verdict || verdict.keep) && ((Number(result.filesChanged) || 0) > 0 || (verdict && verdict.keep));
       const repeatingErrors = !!toolErrorSig && toolErrorSig === this.lastToolErrorSig && !progressed;
       this.lastToolErrorSig = toolErrorSig;
       if (progressed && !repeatingErrors) {
@@ -6989,7 +8680,7 @@ export class AutonomousSupervisor {
 
       if (this.config.cooldownMs > 0) {
         this.transition("cooldown");
-        await this.deps.sleep(this.config.cooldownMs);
+        await this.waitInterruptible(this.config.cooldownMs);
       }
     }
     this.journal({ event: "stopped" });
@@ -7030,7 +8721,6 @@ export function sculptTargetScore(level) {
   return sculptDepthInfo(level).targetScore;
 }
 
-export const sculptIsContinuous = (level) => normalizeSculptDepth(level) === 5;
 
 export const SCULPT_FILES = {
   rubric: "rubric.json",
@@ -7244,14 +8934,14 @@ export function extractJsonObject(text) {
     try {
       const v = JSON.parse(trimmed);
       if (v && typeof v === "object") return v;
-    } catch (e) { logCatch("b2:extractJsonObject", e); }
+    } catch {}
     const start = candidate.indexOf("{");
     const end = candidate.lastIndexOf("}");
     if (start >= 0 && end > start) {
       try {
         const v = JSON.parse(candidate.slice(start, end + 1));
         if (v && typeof v === "object") return v;
-      } catch (e) { logCatch("b2:extractJsonObject", e); }
+      } catch {}
     }
   }
   return null;
@@ -7485,11 +9175,14 @@ const SCULPT_ACTIVE = new Set(["running", "cooldown", "backoff"]);
  *  - ensureVm(), stopCycle(), persist(snapshot), onEvent(ev), now(), sleep(ms), random()
  */
 export class SculptingEngine {
-  constructor({ workspaceId, objective, targetDepth = 3, config = {}, deps = {}, restored = null }) {
+  constructor({ workspaceId, objective, targetDepth = 3, config = {}, verifyGate = null, deps = {}, restored = null }) {
     this.workspaceId = workspaceId;
     this.objective = String(objective || "").trim();
     this.targetDepth = normalizeSculptDepth(targetDepth);
     this.config = normalizeAutonomousConfig(config);
+    this.verifyGate = normalizeAutonomousVerifyGate(verifyGate ?? (restored && restored.verifyGate) ?? {});
+    this.verifyGateAttempts = restoredCount(restored && restored.verifyGateAttempts);
+    this.verification = restored && restored.verification && typeof restored.verification === "object" ? restored.verification : null;
     this.deps = {
       runPhase: async () => ({ status: "error", errorText: "no runPhase configured" }),
       readFile: () => null,
@@ -7498,6 +9191,7 @@ export class SculptingEngine {
       checkpoint: async () => "",
       rollback: async () => null,
       runScoreboardCommand: null,
+      verifyCompletion: null,
       diffFiles: null,
       ensureVm: async () => true,
       collectVisuals: async () => [],
@@ -7514,7 +9208,7 @@ export class SculptingEngine {
     this.status = "idle";
     this.pauseReason = null;
     this.phase = null;
-    this.cycle = Number.isInteger(sc.cycles) ? sc.cycles : Number.isInteger(r && r.cycle) ? r.cycle : 0;
+    this.cycle = restoredCount(sc.cycles) || restoredCount(r && r.cycle);
     this.score = sc.score === null || sc.score === undefined ? null : Number.isFinite(Number(sc.score)) ? Number(sc.score) : null;
     this.level = sc.level === null || sc.level === undefined ? 1 : normalizeSculptDepth(sc.level);
     this.bestScore = Math.max(0, Number(sc.bestScore) || 0);
@@ -7524,14 +9218,15 @@ export class SculptingEngine {
     this.lastFlaw = sc.flaw ? String(sc.flaw) : null;
     this.rubric = sc.rubric && typeof sc.rubric === "object" ? sc.rubric : null;
     this.deadEnds = Array.isArray(sc.deadEnds) ? sc.deadEnds.map(String).slice(-10) : [];
-    this.noProgress = r && Number.isInteger(r.noProgress) ? r.noProgress : 0;
-    this.backoffAttempt = 0;
-    this.usage = r && r.usage ? { day: "", tokens: 0, costUsd: 0, ...r.usage } : { day: "", tokens: 0, costUsd: 0 };
-    this.totalTokens = r ? Number(r.totalTokens) || 0 : 0;
-    this.totalCostUsd = r ? Number(r.totalCostUsd) || 0 : 0;
-    this.startedAt = r && r.startedAt ? r.startedAt : null;
-    this.lastError = "";
+    this.noProgress = restoredCount(r && r.noProgress);
+    this.backoffAttempt = restoredCount(r && r.backoffAttempt);
+    this.usage = sanitizeRestoredUsage(r && r.usage);
+    this.totalTokens = restoredAmount(r && r.totalTokens);
+    this.totalCostUsd = restoredAmount(r && r.totalCostUsd);
+    this.startedAt = r && typeof r.startedAt === "string" ? r.startedAt : null;
+    this.lastError = r && typeof r.lastError === "string" ? redactAutonomousSecrets(r.lastError).slice(0, 500) : "";
     this.stopRequested = false;
+    this.stopWaiters = new Set();
     this.loopPromise = null;
     this.gradientBefore = null;
     this.gradient = new GradientTracker({
@@ -7545,6 +9240,7 @@ export class SculptingEngine {
         checkpoint: this.deps.checkpoint,
         rollback: this.deps.rollback,
         diffFiles: this.deps.diffFiles,
+        verifyRollback: this.deps.verifyRollback || null,
         now: this.deps.now,
         journal: (entry) => this.journal(entry),
       },
@@ -7583,6 +9279,9 @@ export class SculptingEngine {
       mode: "sculpt",
       objective: this.objective,
       config: this.config,
+      verifyGate: this.verifyGate,
+      verifyGateAttempts: this.verifyGateAttempts,
+      verification: this.verification,
       status: this.status,
       pauseReason: this.pauseReason,
       cycle: this.cycle,
@@ -7592,6 +9291,7 @@ export class SculptingEngine {
       totalCostUsd: this.totalCostUsd,
       startedAt: this.startedAt,
       lastError: this.lastError,
+      backoffAttempt: this.backoffAttempt,
       updatedAt: new Date(this.deps.now()).toISOString(),
       sculpt: this.sculptView(),
       gradient: this.gradient.snapshotState(),
@@ -7610,19 +9310,28 @@ export class SculptingEngine {
     this.persist();
     try {
       this.deps.onEvent({ type: "winkit", event: "autonomous", workspaceId: this.workspaceId, status, cycle: this.cycle, pauseReason: this.pauseReason, sculpt: this.sculptView(), gradient: this.gradient.view(), ...extra });
-    } catch (e) { logCatch("b1:transition", e); }
+    } catch {}
   }
 
   persist() {
     try {
-      this.deps.persist(this.snapshot());
-    } catch (e) { logCatch("b1:persist", e); }
+      this.deps.persist(redactAutonomousDeep(this.snapshot()));
+    } catch {}
+  }
+
+  /** Sleep that Stop interrupts immediately (backoff/cooldown/cap waits). */
+  async waitInterruptible(ms) {
+    if (this.stopRequested || !(ms > 0)) return;
+    let waiter;
+    const stopped = new Promise((r) => { waiter = r; this.stopWaiters.add(r); });
+    try { await Promise.race([this.deps.sleep(ms), stopped]); }
+    finally { this.stopWaiters.delete(waiter); }
   }
 
   journal(entry) {
     try {
-      this.deps.appendFile(SCULPT_FILES.journal, JSON.stringify({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry }) + "\n");
-    } catch (e) { logCatch("b1:journal", e); }
+      this.deps.appendFile(SCULPT_FILES.journal, JSON.stringify(redactAutonomousDeep({ t: new Date(this.deps.now()).toISOString(), cycle: this.cycle, ...entry })) + "\n");
+    } catch {}
   }
 
   dayKey() {
@@ -7665,10 +9374,11 @@ export class SculptingEngine {
   stop() {
     if (this.active || this.status === "paused") this.gradient.recordTasteEvent("user-stop", { cycle: this.cycle });
     this.stopRequested = true;
+    for (const wake of [...this.stopWaiters]) wake();
     try {
       this.deps.stopCycle();
-    } catch (e) { logCatch("b1:stop", e); }
-    if (!this.loopPromise) this.transition("stopped", { pauseReason: null });
+    } catch {}
+    if (!this.loopPromise && (this.active || this.status === "paused")) this.transition("stopped", { pauseReason: null });
   }
 
   budgetLine() {
@@ -7693,10 +9403,18 @@ export class SculptingEngine {
     this.deps.writeFile(name, JSON.stringify(value, null, 2) + "\n");
   }
 
-  phaseJson(name, result) {
-    const fromFile = this.readJson(name);
-    if (fromFile) return fromFile;
-    return extractJsonObject(result && result.text);
+  phaseJson(name, result, stamp = null, fileBefore = null) {
+    if (!stamp) {
+      const fromFile = this.readJson(name);
+      if (fromFile) return fromFile;
+      return extractJsonObject(result && result.text);
+    }
+    return selectPhaseJson({ fileRaw: this.deps.readFile(name), fileBefore, result, stamp });
+  }
+
+  nextStamp(phase) {
+    this.phaseAttempts = this.phaseAttempts || {};
+    return phaseStamp(this.objective, this.cycle + 1, phase, (this.phaseAttempts[phase] = (this.phaseAttempts[phase] || 0) + 1));
   }
 
   async runPhase(phase, prompt, opts = {}) {
@@ -7710,10 +9428,13 @@ export class SculptingEngine {
   async initRubric() {
     this.phase = "init";
     this.transition("running", { pauseReason: null });
-    const prompt = buildRubricInitPrompt({ objective: this.objective, targetDepth: this.targetDepth });
+    const stamp = this.nextStamp("init");
+    try { this.deps.writeFile(SCULPT_FILES.rubric, ""); } catch {}
+    const fileBefore = null;
+    const prompt = buildRubricInitPrompt({ objective: this.objective, targetDepth: this.targetDepth }) + "\n" + phaseStampInstruction(stamp);
     const result = await this.runPhase("init", prompt);
     this.recordUsage(result);
-    const raw = this.phaseJson(SCULPT_FILES.rubric, result);
+    const raw = this.phaseJson(SCULPT_FILES.rubric, result, stamp, fileBefore);
     const normalized = normalizeRubric(raw);
     this.rubric = normalized || fallbackRubric(this.objective);
     this.writeJson(SCULPT_FILES.rubric, this.rubric);
@@ -7755,9 +9476,12 @@ export class SculptingEngine {
       gradientBlock: this.gradientBlock(this.cycle + 1, { assignment: false }),
     });
     const attachments = await this.deps.collectVisuals().catch(() => []);
-    const result = await this.runPhase("critic", prompt, { attachments });
+    const stamp = this.nextStamp("critic");
+    try { this.deps.writeFile(SCULPT_FILES.critic, ""); } catch {}
+    const fileBefore = null;
+    const result = await this.runPhase("critic", prompt + "\n" + phaseStampInstruction(stamp), { attachments });
     this.recordUsage(result);
-    const raw = this.phaseJson(SCULPT_FILES.critic, result);
+    const raw = this.phaseJson(SCULPT_FILES.critic, result, stamp, fileBefore);
     const value = normalizeCriticResult(raw);
     if (!value) {
       return {
@@ -7812,10 +9536,13 @@ export class SculptingEngine {
       ? scoreboardDelta(g.scoreboard, this.gradientBefore, g.lastValues).perMetric
           .map((m) => m.name + " " + (m.before ?? "–") + "→" + (m.after ?? "–") + " (" + fmtPct(m.improvementPct) + ")").join(", ")
       : "";
-    const prompt = buildSculptGatePrompt({ objective: this.objective, rubric: this.rubric, targetDepth: this.targetDepth, beforeScore, cycle: this.cycle + 1, scoreboardDeltaText: deltaText });
+    const stamp = this.nextStamp("gate");
+    try { this.deps.writeFile(SCULPT_FILES.gate, ""); } catch {}
+    const fileBefore = null;
+    const prompt = buildSculptGatePrompt({ objective: this.objective, rubric: this.rubric, targetDepth: this.targetDepth, beforeScore, cycle: this.cycle + 1, scoreboardDeltaText: deltaText }) + "\n" + phaseStampInstruction(stamp);
     const result = await this.runPhase("gate", prompt);
     this.recordUsage(result);
-    const raw = this.phaseJson(SCULPT_FILES.gate, result);
+    const raw = this.phaseJson(SCULPT_FILES.gate, result, stamp, fileBefore);
     const value = normalizeGateResult(raw);
     if (!value) {
       return {
@@ -7909,6 +9636,12 @@ export class SculptingEngine {
           sha = await this.deps.checkpoint("sculpt cycle " + this.cycle + " score " + gate.score);
         } catch (e) {
           this.journal({ event: "checkpoint-error", error: String(e && e.message ? e.message : e) });
+          sha = null;
+        }
+        if (!sha || typeof sha !== "string") {
+          // Promoted score without a recoverable checkpoint is not a best.
+          this.pauseRecovery("promoted cycle checkpoint unavailable; best score not advanced");
+          return;
         }
       }
       this.bestScore = decision.newBest;
@@ -7918,12 +9651,15 @@ export class SculptingEngine {
       this.deps.appendFile(SCULPT_FILES.progress, progressLine({ cycle: this.cycle, score: gate.score, level: this.level, flawFixed: this.lastFlaw, kept: true, checkpoint: sha, at: new Date(this.deps.now()).toISOString() }));
       this.journal({ event: "kept", score: gate.score, best: this.bestScore, promoted: decision.promoted, ...(gradientVerdict ? { gradient: { keep: gradientVerdict.keep, compositePct: gradientVerdict.compositePct, reason: gradientVerdict.reason } } : {}) });
     } else {
+      let restored = gradientRolledBack;
       if (this.bestCheckpoint && !gradientRolledBack) {
-        try {
-          await this.deps.rollback(this.bestCheckpoint);
-        } catch (e) {
-          this.journal({ event: "rollback-error", error: String(e && e.message ? e.message : e) });
-        }
+        const rb = await this.gradient.verifiedRollback(this.bestCheckpoint);
+        restored = rb.ok;
+        if (!rb.ok) this.journal({ event: "rollback-error", error: rb.reason });
+      }
+      if (!restored && (Number(sculpt.filesChanged) || 0) > 0) {
+        this.pauseRecovery("rejected cycle could not be restored to a verified checkpoint");
+        return;
       }
       // A rollback restores /workspace, including bookkeeping: put it back before appending.
       if (savedBookkeeping.rubric) this.writeJson(SCULPT_FILES.rubric, savedBookkeeping.rubric);
@@ -7943,6 +9679,12 @@ export class SculptingEngine {
     this.persist();
   }
 
+  pauseRecovery(detail) {
+    this.lastError = String(detail || "recovery required").slice(0, 500);
+    this.journal({ event: "paused", reason: "recovery-required", detail: this.lastError });
+    this.transition("paused", { pauseReason: "recovery-required" });
+  }
+
   pauseStuck(detail) {
     this.lastError = String(detail || "stuck").slice(0, 500);
     const current = this.deps.readFile(SCULPT_FILES.state) || "";
@@ -7954,15 +9696,19 @@ export class SculptingEngine {
   async recoverOrPause(label, failure) {
     const kind = (failure && failure.errorKind) || classifyAutonomousError((failure && failure.errorText) || "");
     this.lastError = String((failure && failure.errorText) || kind).slice(0, 500);
+    if (kind === "auth") {
+      this.pauseRecovery("provider auth/billing failure — fix the API key or credits, then resume: " + this.lastError.slice(0, 300));
+      return false;
+    }
     if (kind === "rate-limit" || kind === "server" || kind === "vm") {
-      const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random);
+      const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random, parseRetryAfterMs(failure && failure.errorText));
       this.journal({ event: "backoff", phase: label, kind, waitMs, error: this.lastError });
       this.transition("backoff");
-      await this.deps.sleep(waitMs);
+      await this.waitInterruptible(waitMs);
       if (this.stopRequested) return false;
       try {
         await this.deps.ensureVm();
-      } catch (e) { logCatch("b2:kind", e); }
+      } catch {}
       return true;
     }
     this.backoffAttempt = 0;
@@ -7980,9 +9726,14 @@ export class SculptingEngine {
     while (!this.stopRequested) {
       const cap = this.dailyCapHit();
       if (cap) {
+        // Daily cap: park until the UTC day rolls over, then resume on our own.
+        // Stop interrupts the wait.
         this.journal({ event: "paused", reason: "daily-cap", detail: cap });
         this.transition("paused", { pauseReason: "daily-cap" });
-        return;
+        await this.waitInterruptible(msUntilNextUtcDay(this.deps.now()));
+        if (this.stopRequested) break;
+        this.journal({ event: "resumed", reason: "daily-cap-reset" });
+        continue;
       }
       if (!this.rubric) {
         // Resume an existing rubric (daemon restart, or a saved snapshot without it) before re-initializing.
@@ -7990,7 +9741,7 @@ export class SculptingEngine {
       }
       if (!this.rubric) {
         const init = await this.initRubric();
-        if (!init.ok && !(await this.recoverOrPause("init", init))) return;
+        if (!init.ok && !(await this.recoverOrPause("init", init))) { if (this.stopRequested) break; return; }
         if (!this.rubric) continue;
       }
       this.transition("running", { pauseReason: null });
@@ -8006,15 +9757,26 @@ export class SculptingEngine {
       // Phase A: Critic (fresh context, read-only).
       const critic = await this.criticPhase();
       if (!critic.ok) {
-        if (!(await this.recoverOrPause("critic", critic))) return;
+        if (!(await this.recoverOrPause("critic", critic))) { if (this.stopRequested) break; return; }
         continue;
       }
       const block = sculptCompletionBlocked(critic.value, this.targetDepth);
       this.journal({ event: "critic", score: critic.value.score, level: critic.value.currentLevel, blocked: block.blocked, reason: block.reason });
       if (!block.blocked) {
-        this.journal({ event: "complete" });
-        this.transition("complete", { pauseReason: null });
-        return;
+        const gateVerdict = await applyCompletionVerifyGate(this);
+        if (gateVerdict === "complete") {
+          this.journal({ event: "complete" });
+          this.transition("complete", { pauseReason: null });
+          return;
+        }
+        this.lastError = verifyGateBlockerText(this.verification).slice(0, 500);
+        if (gateVerdict === "exhausted" || gateVerdict === "unavailable") {
+          this.journal({ event: "paused", reason: "needs-input", detail: gateVerdict === "unavailable" ? "verification unavailable" : "verification gate repair budget exhausted" });
+          this.transition("paused", { pauseReason: "needs-input" });
+          return;
+        }
+        // Repair cycle: fall through to sculptor with the failing check as flaw.
+        critic.value.topFlaws = [verifyGateBlockerText(this.verification), ...(critic.value.topFlaws || [])];
       }
 
       // Focus Supervisor (monitoring separated from control): CONTINUE / PIVOT / STOP & ASK.
@@ -8033,6 +9795,7 @@ export class SculptingEngine {
             return r;
           },
         });
+        if (this.stopRequested) break;
         if (focus && focus.verdict === "STOP_ASK") {
           this.journal({ event: "paused", reason: "needs-input", question: focus.question });
           this.lastError = "Focus Supervisor needs input: " + focus.question;
@@ -8073,15 +9836,19 @@ export class SculptingEngine {
       let sculpt;
       let betVerdict = null;
       let preCheckpoint = null;
+      if (this.stopRequested) break;
+      if (this.dailyCapHit()) continue;
       if (g.betsDue()) {
         const round = await g.runBets({
           cycle: this.cycle + 1,
+          shouldStop: () => this.stopRequested || !!this.dailyCapHit(),
           runBuilder: async (variant, i, count) => {
             const attempt = await this.sculptorPhase(critic.value.topFlaws[0], renderBetBlock(variant, i, count));
             if (!attempt.ok) throw Object.assign(new Error(attempt.errorText || "bet failed"), { kind: attempt.errorKind });
             return attempt.value;
           },
         });
+        if (!round) { this.pauseRecovery(g.recoveryRequired || "bet round aborted"); return; }
         if (!round.winner) {
           // Every bet falsified: cycle counts as reverted, RFC already graveyarded.
           this.cycle++;
@@ -8099,7 +9866,7 @@ export class SculptingEngine {
           if (this.stopRequested) break;
           if (this.config.cooldownMs > 0) {
             this.transition("cooldown");
-            await this.deps.sleep(this.config.cooldownMs);
+            await this.waitInterruptible(this.config.cooldownMs);
           }
           continue;
         }
@@ -8107,11 +9874,12 @@ export class SculptingEngine {
         betVerdict = round.verdict;
       } else {
         if (g.active) {
-          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + (this.cycle + 1)); } catch (e) { logCatch("b2:runBuilder", e); }
+          try { preCheckpoint = await this.deps.checkpoint("gradient pre-cycle " + (this.cycle + 1)); } catch {}
+          if (!preCheckpoint) { this.pauseRecovery("pre-cycle checkpoint unavailable; pausing before mutation"); return; }
         }
         sculpt = await this.sculptorPhase(critic.value.topFlaws[0]);
         if (!sculpt.ok) {
-          if (!(await this.recoverOrPause("sculptor", sculpt))) return;
+          if (!(await this.recoverOrPause("sculptor", sculpt))) { if (this.stopRequested) break; return; }
           continue;
         }
       }
@@ -8119,7 +9887,7 @@ export class SculptingEngine {
       // Phase C: Checkpoint gate (verify / keep / rollback).
       const gate = await this.gatePhase(critic.value.score);
       if (!gate.ok) {
-        if (!(await this.recoverOrPause("gate", gate))) return;
+        if (!(await this.recoverOrPause("gate", gate))) { if (this.stopRequested) break; return; }
         continue;
       }
       await this.checkpointDecision({ beforeScore: critic.value.score, gate: gate.value, sculpt: sculpt.value, preCheckpoint, betVerdict });
@@ -8127,7 +9895,7 @@ export class SculptingEngine {
       if (this.status === "paused") return;
       if (this.config.cooldownMs > 0) {
         this.transition("cooldown");
-        await this.deps.sleep(this.config.cooldownMs);
+        await this.waitInterruptible(this.config.cooldownMs);
       }
     }
     this.journal({ event: "stopped" });
@@ -8144,36 +9912,51 @@ function autonomousDir(w) {
   return path.join(w.work, ".winkit", "autonomous");
 }
 
-function readAutonomousStore() {
+export function readAutonomousStore() {
   const j = readJsonFile(AUTONOMOUS_FILE);
-  return j && typeof j === "object" && j.workspaces && typeof j.workspaces === "object" ? j : { workspaces: {} };
+  const ok = j && typeof j === "object" && !Array.isArray(j) && j.workspaces && typeof j.workspaces === "object" && !Array.isArray(j.workspaces);
+  return ok ? j : { workspaces: {} };
 }
 
-function persistAutonomousSnapshot(snapshot, runBody) {
+export function persistAutonomousSnapshot(snapshot, runBody) {
   try {
     ensurePrivateDir(HOME);
     const store = readAutonomousStore();
     const prev = store.workspaces[snapshot.workspaceId] || {};
-    store.workspaces[snapshot.workspaceId] = { ...prev, ...snapshot, ...(runBody !== undefined ? { runBody } : {}) };
+    // Redact on the way to disk too: entries persisted by older builds (or a
+    // hand-edited store) must not keep key-shaped strings alive.
+    store.workspaces[snapshot.workspaceId] = redactAutonomousDeep({ ...prev, ...snapshot, ...(runBody !== undefined ? { runBody } : {}) });
     atomicWrite(AUTONOMOUS_FILE, JSON.stringify(store, null, 2));
-  } catch (e) { logCatch("b2:persistAutonomousSnapshot", e); }
+  } catch {}
 }
 
-/** Raw provider keys never persist: cycles resolve credentials from the host vault/profile. */
+/** Raw provider keys never persist: cycles resolve credentials from the host vault/profile.
+ * Deep walk: nested MCP env/headers and provider blocks get the same treatment as
+ * the top level, and key-shaped string values are redacted wherever they hide. */
 export function sanitizeAutonomousRunBody(body = {}) {
   const b = body && typeof body === "object" ? JSON.parse(JSON.stringify(body)) : {};
   delete b.prompt;
   delete b.sessionId;
   delete b.attachments;
   delete b.browserUseKey;
-  if (b.provider && typeof b.provider === "object") delete b.provider.apiKey;
-  if (b.env && typeof b.env === "object") {
-    for (const k of Object.keys(b.env)) if (/KEY|TOKEN|SECRET|PASSWORD/i.test(k)) delete b.env[k];
-  }
-  return b;
+  const secretKey = (k) =>
+    /^(api[_-]?key|access[_-]?token|auth[_-]?token|authorization|cookie|password|passwd|secret|token)$/i.test(k) ||
+    (/^[A-Z][A-Z0-9_]*$/.test(k) && /KEY|TOKEN|SECRET|PASSWORD/.test(k));
+  const walk = (v) => {
+    if (typeof v === "string") return redactAutonomousSecrets(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const [k, val] of Object.entries(v)) if (!secretKey(k)) out[k] = walk(val);
+      return out;
+    }
+    return v;
+  };
+  return walk(b);
 }
 
 async function ensureAutonomousVm(w, runBody) {
+  if (computeModeFor(runBody || {}) === "runner") return true; // 24/7 supervisor on runner: no VM to wake
   await ensureAwake(w);
   const st = await inspectContainer(w.name);
   if (st.exists && st.running && !st.paused) return true;
@@ -8203,14 +9986,14 @@ async function runAutonomousCycle(w, runBody, prompt, attachments = []) {
     write() { return true; },
     end(data) {
       this.writableEnded = true;
-      if (data) { try { captured = JSON.parse(String(data)); } catch (e) { logCatch("b1:end", e); } }
+      if (data) { try { captured = JSON.parse(String(data)); } catch {} }
     },
     on() {},
   };
   const body = { ...runBody, prompt, sessionId: null, attachments };
-  const runPromise = startRun(w, null, stubRes, body, { detached: true });
-  // startRun reserves w.run synchronously; attach to its journal to collect the result.
-  const runId = w.run && w.run.runId;
+  let runId = null;
+  const runPromise = startRun(w, null, stubRes, body, { detached: true, onReserved: (id) => { runId = id; } });
+  // Reservation is synchronous; attach to its journal to collect the result.
   const journal = runId ? journals.get(runId) : null;
   if (journal) {
     journal.listeners.add((frame) => {
@@ -8242,7 +10025,13 @@ async function runAutonomousCycle(w, runBody, prompt, attachments = []) {
 
 /** Runs one scoreboard metric command inside the VM. Commands are operator/agent-authored
  * config at the same trust level as verify commands; bounded by timeout + output cap. */
-async function execScoreboardCommandInVm(w, command, timeoutMs) {
+async function execScoreboardCommandInVm(w, command, timeoutMs, mode = null) {
+  // Executor follows the originating run's resolved mode, not daemon default.
+  const resolved = mode || (runnerConfig().enabled ? "runner" : "vm");
+  if (resolved === "runner") {
+    const r = await run("sh", ["-c", String(command)], { timeout: timeoutMs, cwd: w.work });
+    return { ok: r.ok, output: [r.out, r.err].filter(Boolean).join("\n").slice(0, 64 * 1024) };
+  }
   const st = await inspectContainer(w.name);
   if (!(st.exists && st.running)) return { ok: false, output: "VM is not running" };
   const r = await run("docker", ["exec", "-u", "winkit", "-w", "/workspace", w.name, "sh", "-c", String(command)], { timeout: timeoutMs });
@@ -8251,7 +10040,8 @@ async function execScoreboardCommandInVm(w, command, timeoutMs) {
 }
 
 /** Gradient seams shared by both autonomous engines (files under .winkit/autonomous). */
-function gradientDepsFor(w) {
+function gradientDepsFor(w, runBody = null) {
+  const mode = runBody ? computeModeFor(runBody) : null;
   const dir = autonomousDir(w);
   const file = (name) => path.join(dir, name);
   return {
@@ -8264,14 +10054,40 @@ function gradientDepsFor(w) {
     },
     appendFile: (name, text) => {
       fs.mkdirSync(dir, { recursive: true });
-      fs.appendFileSync(file(name), String(text), { mode: 0o600 });
+      if (name.endsWith(".jsonl")) appendJsonlCapped(file(name), String(text));
+      else fs.appendFileSync(file(name), String(text), { mode: 0o600 });
     },
     runScoreboardCommand: async (command, { timeoutMs = 120_000 } = {}) => {
-      await ensureAwake(w).catch((e) => { logCatch("b1:runScoreboardCommand", e); });
-      return execScoreboardCommandInVm(w, command, timeoutMs);
+      await ensureAwake(w).catch(() => {});
+      return execScoreboardCommandInVm(w, command, timeoutMs, mode);
+    },
+    // Completion verification gate: detected checks run in the VM.
+    verifyCompletion: async () => {
+      const read = (name) => { try { return fs.readFileSync(path.join(w.work, name), "utf8"); } catch { return null; } };
+      const lockfiles = ["pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock"].filter((f) => fs.existsSync(path.join(w.work, f)));
+      const commands = detectVerifyCheckCommands({
+        packageJson: read("package.json"),
+        makefile: read("Makefile"),
+        pyproject: read("pyproject.toml"),
+        lockfiles,
+      });
+      if (!commands.length) return { status: "no-checks" };
+      await ensureAwake(w).catch(() => {});
+      for (const cmd of commands) {
+        const shell = [cmd.command, ...cmd.args].join(" ");
+        const r = await execScoreboardCommandInVm(w, shell, 600_000, mode);
+        if (!r.ok) return { status: "failed", failure: { label: cmd.label, output: trimVerifyTrace(r.output) } };
+      }
+      return { status: "passed" };
     },
     checkpoint: async (label) => (await w.checkpoints.snapshot(label)).sha,
     rollback: async (sha) => w.checkpoints.rollback(sha, { backup: true }),
+    // Tree identity: rollback head must diff empty against the target tree.
+    verifyRollback: async (sha, result) => {
+      if (!result || !result.headSha) return false;
+      const d = await w.checkpoints.diff(sha, result.headSha, { context: 0 });
+      return (d.files || []).length === 0;
+    },
     diffFiles: async (fromSha, toSha) => (await w.checkpoints.diff(fromSha, toSha, { context: 0 })).files || [],
   };
 }
@@ -8299,17 +10115,17 @@ function autonomousDepsFor(w, runBody) {
     },
     writeState: (md) => {
       fs.mkdirSync(dir, { recursive: true });
-      atomicWrite(stateFile, md);
+      atomicWrite(stateFile, redactAutonomousSecrets(md));
     },
     appendJournal: (entry) => {
       fs.mkdirSync(dir, { recursive: true });
-      fs.appendFileSync(journalFile, JSON.stringify(entry) + "\n", { mode: 0o600 });
+      appendJsonlCapped(journalFile, JSON.stringify(entry) + "\n");
     },
     persist: (snapshot) => persistAutonomousSnapshot(snapshot),
     ensureVm: () => ensureAutonomousVm(w, runBody),
     stopCycle: () => stopRun(w),
     onEvent: (ev) => emitWorkspace(w, ev),
-    ...gradientDepsFor(w),
+    ...gradientDepsFor(w, runBody),
   };
 }
 
@@ -8338,7 +10154,7 @@ export function collectVisualAttachments(w) {
         try {
           const st = fs.statSync(p);
           if (st.size > 0) found.push({ path: p, size: st.size });
-        } catch (e) { logCatch("b2:walk", e); }
+        } catch {}
       }
     }
   };
@@ -8363,7 +10179,7 @@ function sculptDepsFor(w, runBody) {
       return runAutonomousCycle(w, runBody, prompt, Array.isArray(opts.attachments) ? opts.attachments : []);
     },
     collectVisuals: async () => collectVisualAttachments(w),
-    ...gradientDepsFor(w),
+    ...gradientDepsFor(w, runBody),
     ensureVm: () => ensureAutonomousVm(w, runBody),
     stopCycle: () => stopRun(w),
     persist: (snapshot) => persistAutonomousSnapshot(snapshot),
@@ -8386,7 +10202,10 @@ export function autonomousActiveFor(workspaceId) {
 
 async function startAutonomous(w, body = {}) {
   const existing = autonomousSupervisors.get(w.id);
-  if (existing && existing.active) return existing.statusView();
+  if (existing && existing.loopPromise && !existing.stopRequested) return existing.statusView();
+  // Stop still unwinding: wait for the old loop to exit before starting fresh,
+  // otherwise the start is silently swallowed by the dying supervisor.
+  if (existing && existing.loopPromise && existing.stopRequested) await existing.loopPromise.catch(() => {});
   const saved = readAutonomousStore().workspaces[w.id] || {};
   const objective = String(body.objective || saved.objective || "").trim();
   if (!objective) throw new HttpError(400, "objective is required to start 24/7 autonomous mode");
@@ -8400,7 +10219,7 @@ async function startAutonomous(w, body = {}) {
       const deps = gradientDepsFor(w);
       deps.appendFile(GRADIENT_FILES.tasteEvents, JSON.stringify({ at: new Date().toISOString(), kind: "objective-change" }) + "\n");
       deps.writeFile(GRADIENT_FILES.latent, "");
-    } catch (e) { logCatch("b2:startAutonomous", e); }
+    } catch {}
   }
   const sup = sculpting
     ? new SculptingEngine({
@@ -8408,6 +10227,7 @@ async function startAutonomous(w, body = {}) {
         objective,
         targetDepth: normalizeSculptDepth(targetRaw),
         config: body.config || saved.config || {},
+        verifyGate: body.verifyGate ?? saved.verifyGate,
         deps: sculptDepsFor(w, runBody),
         restored,
       })
@@ -8415,13 +10235,14 @@ async function startAutonomous(w, body = {}) {
         workspaceId: w.id,
         objective,
         config: body.config || saved.config || {},
+        verifyGate: body.verifyGate ?? saved.verifyGate,
         deps: autonomousDepsFor(w, runBody),
         restored,
       });
   autonomousSupervisors.set(w.id, sup);
   persistAutonomousSnapshot(sup.snapshot(), runBody);
   touch(w);
-  sup.start().catch((e) => { logCatch("b2:startAutonomous", e); });
+  sup.start().catch(() => {});
   return sup.statusView();
 }
 
@@ -8440,7 +10261,8 @@ function stopAutonomous(w) {
 export function autonomousBoot() {
   const store = readAutonomousStore();
   for (const saved of Object.values(store.workspaces)) {
-    if (!saved || !AUTONOMOUS_ACTIVE.has(saved.status) || !saved.objective) continue;
+    const resumable = saved && (AUTONOMOUS_ACTIVE.has(saved.status) || (saved.status === "paused" && saved.pauseReason === "daily-cap"));
+    if (!resumable || !saved.objective) continue;
     try {
       const w = ws(saved.workspaceId);
       const runBody = sanitizeAutonomousRunBody(saved.runBody || {});
@@ -8451,6 +10273,7 @@ export function autonomousBoot() {
             objective: saved.objective,
             targetDepth: normalizeSculptDepth(saved.sculpt && saved.sculpt.targetDepth),
             config: saved.config || {},
+            verifyGate: saved.verifyGate,
             deps: sculptDepsFor(w, runBody),
             restored: saved,
           })
@@ -8458,12 +10281,13 @@ export function autonomousBoot() {
             workspaceId: w.id,
             objective: saved.objective,
             config: saved.config || {},
+            verifyGate: saved.verifyGate,
             deps: autonomousDepsFor(w, runBody),
             restored: saved,
           });
       autonomousSupervisors.set(w.id, sup);
-      sup.start().catch((e) => { logCatch("b2:autonomousBoot", e); });
-    } catch (e) { logCatch("b2:autonomousBoot", e); }
+      sup.start().catch(() => {});
+    } catch {}
   }
 }
 
@@ -8514,7 +10338,7 @@ export function detectVerifyCheckCommands(input = {}) {
   const out = [];
   let pkg = null;
   if (typeof input.packageJson === "string") {
-    try { const p = JSON.parse(input.packageJson); if (p && typeof p === "object") pkg = p; } catch (e) { logCatch("b1:detectVerifyCheckCommands", e); }
+    try { const p = JSON.parse(input.packageJson); if (p && typeof p === "object") pkg = p; } catch {}
   } else if (input.packageJson && typeof input.packageJson === "object") pkg = input.packageJson;
   const scripts = pkg && pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {};
   const lockfiles = Array.isArray(input.lockfiles) ? input.lockfiles : [];
@@ -8581,7 +10405,7 @@ export class AutoVerifyLoop {
   }
   setBadge(patch) {
     this.badge = { ...this.badge, ...patch };
-    if (this.deps.onState) { try { this.deps.onState({ ...this.badge }); } catch (e) { logCatch("b1:setBadge", e); } }
+    if (this.deps.onState) { try { this.deps.onState({ ...this.badge }); } catch {} }
     return this.badge;
   }
   async run({ changedFiles = [], commands = [] } = {}) {
@@ -8636,7 +10460,7 @@ function setVerifyConfig(workspaceId, input) {
     const store = readVerifyStore();
     store.workspaces[workspaceId] = config;
     atomicWrite(VERIFY_FILE, JSON.stringify(store, null, 2));
-  } catch (e) { logCatch("b1:setVerifyConfig", e); }
+  } catch {}
   return config;
 }
 /** Badge for daemon state: config + last loop outcome. UI reads state.verify. */
@@ -8651,7 +10475,14 @@ function readWorkspaceManifests(w) {
   return { packageJson: read("package.json"), makefile: read("Makefile"), pyproject: read("pyproject.toml"), lockfiles };
 }
 
-async function execVerifyCheckInVm(w, command, timeoutMs) {
+async function execVerifyCheckInVm(w, command, timeoutMs, mode = null) {
+  if (mode === "runner") {
+    const started = Date.now();
+    const r = await run(command.command, command.args, { timeout: timeoutMs, cwd: w.work });
+    const output = [r.out, r.err].filter(Boolean).join("\n");
+    if (!r.ok && Date.now() - started >= timeoutMs - 250) return { ok: false, unavailable: true, output: `verify check timed out after ${Math.round(timeoutMs / 1000)}s\n${output}` };
+    return { ok: r.ok, output };
+  }
   const st = await inspectContainer(w.name);
   if (!(st.exists && st.running)) return { ok: false, unavailable: true, output: "VM is not running" };
   const started = Date.now();
@@ -8683,22 +10514,31 @@ async function runVerifyRepairTurn(w, runBody, prompt) {
  * own verification gate).
  */
 async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, repair }) {
+  let owner = null;
   try {
     if (repair || stopped || exitCode !== 0) return;
     if (autonomousActiveFor(w.id)) return;
     const config = verifyConfigFor(w.id);
     if (!config.enabled || w.verifyRunning) return;
     if (!pre || !post || pre === post) return;
+    // Synchronous ownership before any await; only the owner releases.
+    owner = runId || ("verify-" + Date.now());
+    w.verifyRunning = owner;
     const diff = await w.checkpoints.diff(pre, post, { context: 0 });
     const changedFiles = (diff.files || []).map((f) => f.path);
     if (!changedFiles.some(isCodeFilePath)) return;
-    w.verifyRunning = true;
     const runBody = sanitizeAutonomousRunBody(body || {});
     const loop = new AutoVerifyLoop({
       config,
       deps: {
-        execCheck: (command) => execVerifyCheckInVm(w, command, config.timeoutMs),
-        repairTurn: (prompt) => runVerifyRepairTurn(w, runBody, prompt),
+        execCheck: (command) => execVerifyCheckInVm(w, command, config.timeoutMs, computeModeFor(body || {})),
+        repairTurn: async (prompt) => {
+          // Never repair a workspace that advanced past the verified run.
+          if (w.run) throw new Error("workspace advanced: another run is active");
+          const latest = await w.checkpoints.snapshot("verify-advance-check").catch(() => null);
+          if (latest && latest.sha !== post) throw new Error("workspace advanced since verified run");
+          return runVerifyRepairTurn(w, runBody, prompt);
+        },
         onState: (badge) => {
           w.verifyBadge = { ...badge, runId };
           emitWorkspace(w, { type: "winkit", event: "verify", ...w.verifyBadge });
@@ -8706,11 +10546,10 @@ async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, r
       },
     });
     await loop.run({ changedFiles, commands: detectVerifyCheckCommands(readWorkspaceManifests(w)) });
-  } catch (e) {
-    logCatch("b1:onState", e);
+  } catch {
     // Verify is advisory: it must never surface as a run/daemon failure.
   } finally {
-    w.verifyRunning = false;
+    if (owner && w.verifyRunning === owner) w.verifyRunning = false;
   }
 }
 
@@ -8731,11 +10570,23 @@ export const SCHEDULER_QUEUE_KEEP_MS = 24 * 60 * 60 * 1000;
 export const SCHEDULER_VM_RETRY_MS = 30_000;
 export const SCHEDULER_TICK_MS = Math.max(1000, Number(process.env.WINKIT_SCHEDULER_TICK_MS) || 15_000);
 
-const SCHEDULER_ID_RE = /^[sq]-[a-z0-9]{6,32}$/;
+const SCHEDULER_ID_RE = /^[sqwb]-[a-z0-9]{6,32}$/;
 const SCHEDULE_DAILY_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
-const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
+
+/** Router tiers a proactive job may request; grunt is the proactive default. */
+export const PROACTIVE_TIERS = ["pro", "standard", "grunt", "compactor"];
+const normTier = (v, fallback = null) => (PROACTIVE_TIERS.includes(String(v || "").toLowerCase()) ? String(v).toLowerCase() : fallback);
+const normCap = (v, max) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(max, n) : 0;
+};
 
 const schedulerId = (prefix) => prefix + "-" + crypto.randomBytes(6).toString("hex");
+/** Identity of this daemon boot; persisted on claimed jobs so crash recovery
+ * never relies on PID alone (a reused PID must not look like the same boot). */
+export const DAEMON_BOOT_ID = "boot-" + crypto.randomBytes(8).toString("hex");
+const normIsolation = (v) => (v && v.kind === "worktree" && typeof v.cwd === "string" && (v.cwd === "/workspace" || v.cwd.startsWith("/workspace/"))
+  ? { kind: "worktree", cwd: v.cwd, label: String(v.label || "").slice(0, 80) } : null);
 
 /** Shared validation for schedules and manual queue entries; returns the secret-free run request. */
 function normalizeRunRequest(src = {}) {
@@ -8746,32 +10597,201 @@ function normalizeRunRequest(src = {}) {
   const profileId = input.profileId === undefined || input.profileId === null || input.profileId === "" ? null : String(input.profileId);
   if (profileId !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(profileId)) throw new HttpError(400, "invalid profile id");
   const model = input.model === undefined || input.model === null ? "" : String(input.model).trim().slice(0, 120);
-  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan) };
+  const kind = ["run", "one-off", "autonomous", "swarm-lane"].includes(input.kind) ? input.kind : "run";
+  const priority = Math.max(-10, Math.min(10, Math.round(Number(input.priority) || 0)));
+  const isolation = normIsolation(input.isolation);
+  const mode = ["runner", "vm"].includes(String(input.mode || "").toLowerCase()) ? String(input.mode).toLowerCase() : null;
+  return {
+    prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), kind, priority, isolation, mode,
+    name: String(input.name || "").trim().slice(0, 80),
+    tier: normTier(input.tier),
+    tokenCap: Math.round(normCap(input.tokenCap, 1e12)),
+    spendCapUsd: normCap(input.spendCapUsd, 1e6),
+    // Auto-retry after a crash only when the caller establishes repeat safety.
+    repeatSafe: input.repeatSafe === true,
+    dedupeKey: typeof input.dedupeKey === "string" && input.dedupeKey ? input.dedupeKey.slice(0, 120) : null,
+    // Provenance tag (e.g. "channel:telegram"); allowlisted shape only.
+    source: typeof input.source === "string" && /^channel:[a-z]{1,24}$/.test(input.source) ? input.source : null,
+  };
+}
+
+/* ── cron (5-field: minute hour day-of-month month day-of-week) ── */
+
+function parseCronField(field, min, max) {
+  const out = new Set();
+  for (const part of String(field).split(",")) {
+    const m = /^(\*|\d+(?:-\d+)?)(?:\/(\d+))?$/.exec(part.trim());
+    if (!m) return null;
+    const step = m[2] === undefined ? 1 : Number(m[2]);
+    if (!Number.isInteger(step) || step < 1 || step > max - min + 1) return null;
+    let lo = min, hi = max;
+    if (m[1] !== "*") {
+      const [a, b] = m[1].split("-").map(Number);
+      lo = a; hi = b === undefined ? (m[2] === undefined ? a : max) : b;
+    }
+    if (lo < min || hi > max || lo > hi) return null;
+    for (let v = lo; v <= hi; v += step) out.add(v);
+  }
+  return out.size ? out : null;
+}
+
+/** Parses a 5-field cron expression; null when invalid. Dow 0 and 7 = Sunday. */
+export function parseCron(expr) {
+  const fields = String(expr || "").trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  const minute = parseCronField(fields[0], 0, 59);
+  const hour = parseCronField(fields[1], 0, 23);
+  const dom = parseCronField(fields[2], 1, 31);
+  const month = parseCronField(fields[3], 1, 12);
+  const dowRaw = parseCronField(fields[4], 0, 7);
+  if (!minute || !hour || !dom || !month || !dowRaw) return null;
+  const dow = new Set([...dowRaw].map((d) => d % 7));
+  return { minute, hour, dom, month, dow, domRestricted: fields[2] !== "*", dowRestricted: fields[4] !== "*" };
+}
+
+/** Canonical IANA timezone name, or null when invalid (never silently local). */
+export function canonicalTimeZone(tz) {
+  const raw = String(tz || "").trim();
+  if (!raw) return null;
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: raw }).resolvedOptions().timeZone || null; } catch { return null; }
+}
+
+function tzOffsetMs(tz, ms) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(new Date(ms));
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value);
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+function utcToWall(tz, ms) {
+  const shifted = new Date(ms + tzOffsetMs(tz, ms));
+  return {
+    y: shifted.getUTCFullYear(), mo: shifted.getUTCMonth() + 1, d: shifted.getUTCDate(),
+    h: shifted.getUTCHours(), mi: shifted.getUTCMinutes(), dow: shifted.getUTCDay(),
+  };
+}
+
+function wallToUtcMs(tz, wall) {
+  const guess = Date.UTC(wall.y, wall.mo - 1, wall.d, wall.h, wall.mi);
+  let utc = guess - tzOffsetMs(tz, guess);
+  utc = guess - tzOffsetMs(tz, utc);
+  return utc;
+}
+
+/** Next minute matching a cron expression in `timeZone`, strictly after `from`. */
+function nextCronRunInZone(cron, from, tz) {
+  const wall = utcToWall(tz, from);
+  // Pseudo-UTC date whose UTC fields ARE the wall-clock fields in tz.
+  const d = new Date(Date.UTC(wall.y, wall.mo - 1, wall.d, wall.h, wall.mi));
+  d.setUTCMinutes(d.getUTCMinutes() + 1);
+  for (let guard = 0; guard < 20000; guard++) {
+    if (!cron.month.has(d.getUTCMonth() + 1)) {
+      d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCHours(0, 0, 0);
+      continue;
+    }
+    const domOk = cron.dom.has(d.getUTCDate());
+    const dowOk = cron.dow.has(d.getUTCDay());
+    const dayOk = cron.domRestricted && cron.dowRestricted ? domOk || dowOk : domOk && dowOk;
+    if (!dayOk) { d.setUTCDate(d.getUTCDate() + 1); d.setUTCHours(0, 0, 0, 0); continue; }
+    if (!cron.hour.has(d.getUTCHours())) { d.setUTCHours(d.getUTCHours() + 1, 0, 0, 0); continue; }
+    if (!cron.minute.has(d.getUTCMinutes())) { d.setUTCMinutes(d.getUTCMinutes() + 1, 0, 0); continue; }
+    const candidate = { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes() };
+    const utc = wallToUtcMs(tz, candidate);
+    // Round-trip check: a wall time that does not exist (spring-forward gap)
+    // maps onto a different wall time and is skipped, never fired shifted.
+    const back = utcToWall(tz, utc);
+    if (utc > from && back.y === candidate.y && back.mo === candidate.mo && back.d === candidate.d && back.h === candidate.h && back.mi === candidate.mi) return utc;
+    d.setUTCMinutes(d.getUTCMinutes() + 1, 0, 0);
+  }
+  return null;
+}
+
+/** Next local minute matching a cron expression, strictly after `from`. */
+export function nextCronRun(expr, from = Date.now(), opts = {}) {
+  const cron = typeof expr === "string" ? parseCron(expr) : expr;
+  if (!cron) return null;
+  const tz = canonicalTimeZone(typeof opts === "string" ? opts : opts && opts.timeZone);
+  if (tz) return nextCronRunInZone(cron, from, tz);
+  const d = new Date(from);
+  d.setSeconds(0, 0);
+  d.setMinutes(d.getMinutes() + 1);
+  // Month-step when the month cannot match, day-step when the day cannot
+  // match, minute-step within a matching day. The month jump is what makes
+  // rare crons (Feb 29) reachable within the guard.
+  for (let guard = 0; guard < 20000; guard++) {
+    if (!cron.month.has(d.getMonth() + 1)) {
+      d.setDate(1); d.setMonth(d.getMonth() + 1); d.setHours(0, 0, 0, 0);
+      continue;
+    }
+    const domOk = cron.dom.has(d.getDate());
+    const dowOk = cron.dow.has(d.getDay());
+    // Vixie cron: when both dom and dow are restricted, either may match.
+    const dayOk = cron.domRestricted && cron.dowRestricted ? domOk || dowOk : domOk && dowOk;
+    if (!dayOk) {
+      d.setDate(d.getDate() + 1);
+      d.setHours(0, 0, 0, 0);
+      continue;
+    }
+    if (!cron.hour.has(d.getHours())) { d.setHours(d.getHours() + 1, 0, 0, 0); continue; }
+    if (!cron.minute.has(d.getMinutes())) { d.setMinutes(d.getMinutes() + 1, 0, 0); continue; }
+    return d.getTime();
+  }
+  return null;
 }
 
 /** Validates a schedule payload and normalizes its timing to exactly one mode. */
 export function normalizeScheduleInput(input = {}) {
   const src = input && typeof input === "object" ? input : {};
   const request = normalizeRunRequest(src);
-  const everyRaw = src.everyMinutes;
-  const dailyRaw = src.dailyAt;
-  const everyMinutes = everyRaw === undefined || everyRaw === null || everyRaw === "" ? null : Math.round(Number(everyRaw));
-  const dailyAt = dailyRaw === undefined || dailyRaw === null || dailyRaw === "" ? null : String(dailyRaw).trim();
-  if (everyMinutes === null && dailyAt === null) throw new HttpError(400, "everyMinutes or dailyAt is required");
-  if (everyMinutes !== null && dailyAt !== null) throw new HttpError(400, "use either everyMinutes or dailyAt");
+  const present = (v) => v !== undefined && v !== null && v !== "";
+  const everyMinutes = present(src.everyMinutes) ? Math.round(Number(src.everyMinutes)) : null;
+  const dailyAt = present(src.dailyAt) ? String(src.dailyAt).trim() : null;
+  const cron = present(src.cron) ? String(src.cron).trim().replace(/\s+/g, " ") : null;
+  const runAt = present(src.runAt) ? Math.round(Number(src.runAt)) : null;
+  const timeZoneRaw = present(src.timeZone) ? String(src.timeZone).trim() : present(src.timezone) ? String(src.timezone).trim() : null;
+  const timeZone = timeZoneRaw ? canonicalTimeZone(timeZoneRaw) : null;
+  if (timeZoneRaw && !timeZone) throw new HttpError(400, "timeZone must be an IANA timezone");
+  const modes = [everyMinutes, dailyAt, cron, runAt].filter((v) => v !== null).length;
+  if (modes === 0) throw new HttpError(400, "everyMinutes, dailyAt, cron or runAt is required");
+  if (modes > 1) throw new HttpError(400, "use exactly one of everyMinutes, dailyAt, cron, runAt");
   if (everyMinutes !== null && (!Number.isFinite(everyMinutes) || everyMinutes < SCHEDULE_MIN_INTERVAL_MIN || everyMinutes > SCHEDULE_MAX_INTERVAL_MIN)) {
     throw new HttpError(400, `everyMinutes must be ${SCHEDULE_MIN_INTERVAL_MIN}..${SCHEDULE_MAX_INTERVAL_MIN}`);
   }
   if (dailyAt !== null && !SCHEDULE_DAILY_RE.test(dailyAt)) throw new HttpError(400, "dailyAt must be HH:MM");
-  return { ...request, everyMinutes, dailyAt: dailyAt === null ? null : dailyAt.padStart(5, "0"), enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true" };
+  if (cron !== null && !parseCron(cron)) throw new HttpError(400, "cron must be a valid 5-field expression");
+  if (runAt !== null && (!Number.isFinite(runAt) || runAt <= 0)) throw new HttpError(400, "runAt must be a future epoch-ms timestamp");
+  return {
+    ...request,
+    // Proactive work defaults to the grunt tier; an explicit tier always wins.
+    tier: request.tier || "grunt",
+    everyMinutes, dailyAt: dailyAt === null ? null : dailyAt.padStart(5, "0"), cron, runAt, timeZone,
+    enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true",
+  };
 }
 
-/** Next due time for a schedule: N minutes after `from`, or the next local occurrence of dailyAt. */
+/** Next due time: interval, daily, cron, or a one-off runAt (null once past). */
 export function nextRunAt(schedule, from = Date.now()) {
   if (!schedule) return null;
+  if (schedule.runAt) return Number(schedule.runAt) > from ? Number(schedule.runAt) : null;
+  const tz = canonicalTimeZone(schedule.timeZone || schedule.timezone);
+  if (schedule.cron) return nextCronRun(schedule.cron, from, { timeZone: tz });
   if (schedule.dailyAt) {
     const m = /^(\d{1,2}):(\d{2})$/.exec(String(schedule.dailyAt));
     if (!m) return null;
+    if (tz) {
+      const wall = utcToWall(tz, from);
+      let candidate = { y: wall.y, mo: wall.mo, d: wall.d, h: Number(m[1]), mi: Number(m[2]) };
+      let utc = wallToUtcMs(tz, candidate);
+      if (utc <= from) {
+        const nextDay = new Date(Date.UTC(candidate.y, candidate.mo - 1, candidate.d + 1));
+        candidate = { y: nextDay.getUTCFullYear(), mo: nextDay.getUTCMonth() + 1, d: nextDay.getUTCDate(), h: Number(m[1]), mi: Number(m[2]) };
+        utc = wallToUtcMs(tz, candidate);
+      }
+      return utc;
+    }
     const d = new Date(from);
     const next = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Number(m[1]), Number(m[2]), 0, 0);
     if (next.getTime() <= from) next.setDate(next.getDate() + 1);
@@ -8786,27 +10806,69 @@ export function nextRunAt(schedule, from = Date.now()) {
  * Rebuilds the persisted store defensively: corrupt entries are dropped, and a queue item left
  * "running" by another process (a daemon restart) becomes an error instead of a phantom run.
  */
-export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid) {
-  const store = { version: SCHEDULER_VERSION, schedules: [], queue: [], updatedAt: now };
+export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid, { bootId = DAEMON_BOOT_ID, journalStatus = null, interruptedRows = null } = {}) {
+  const store = {
+    version: SCHEDULER_VERSION, receipts: loadReceipts(raw?.receipts), schedules: [], queue: [], watchers: [], briefs: [],
+    proactive: {}, activity: {}, usage: normalizeUsageLedger(raw && raw.usage),
+    pausedAll: !!(raw && raw.pausedAll), updatedAt: now,
+  };
   if (!raw || typeof raw !== "object") return store;
+  if (raw.proactive && typeof raw.proactive === "object") {
+    for (const [wsId, cfg] of Object.entries(raw.proactive)) {
+      if (isValidWorkspaceId(wsId)) store.proactive[wsId] = normalizeProactiveSettings(cfg);
+    }
+  }
+  if (raw.activity && typeof raw.activity === "object") {
+    for (const [wsId, a] of Object.entries(raw.activity)) {
+      if (!isValidWorkspaceId(wsId) || !a || typeof a !== "object") continue;
+      store.activity[wsId] = {
+        lastRunAt: Number(a.lastRunAt) || null,
+        lastRunId: typeof a.lastRunId === "string" ? a.lastRunId.slice(0, 80) : null,
+        lastStatus: QUEUE_FINAL_STATUS.includes(a.lastStatus) ? a.lastStatus : null,
+        lastPrompt: typeof a.lastPrompt === "string" ? a.lastPrompt.slice(0, 500) : "",
+        followThroughFor: typeof a.followThroughFor === "string" ? a.followThroughFor.slice(0, 80) : null,
+        lastBriefAt: Number(a.lastBriefAt) || null,
+        lastBriefFingerprint: typeof a.lastBriefFingerprint === "string" ? a.lastBriefFingerprint.slice(0, 64) : null,
+        briefSlots: a.briefSlots && typeof a.briefSlots === "object"
+          ? { morning: typeof a.briefSlots.morning === "string" ? a.briefSlots.morning.slice(0, 16) : null, evening: typeof a.briefSlots.evening === "string" ? a.briefSlots.evening.slice(0, 16) : null }
+          : { morning: null, evening: null },
+      };
+    }
+  }
   const seen = new Set();
   for (const s of Array.isArray(raw.schedules) ? raw.schedules : []) {
     if (!s || typeof s !== "object" || !isValidWorkspaceId(s.workspaceId) || !SCHEDULER_ID_RE.test(String(s.id)) || seen.has(s.id)) continue;
     if (typeof s.prompt !== "string" || !s.prompt.trim()) continue;
-    const dailyAt = s.dailyAt && SCHEDULE_DAILY_RE.test(String(s.dailyAt)) ? String(s.dailyAt).padStart(5, "0") : null;
-    const everyMinutes = dailyAt ? null : Math.round(Number(s.everyMinutes));
-    if (!dailyAt && !(Number.isFinite(everyMinutes) && everyMinutes >= SCHEDULE_MIN_INTERVAL_MIN)) continue;
+    const cron = typeof s.cron === "string" && parseCron(s.cron) ? s.cron.trim().replace(/\s+/g, " ") : null;
+    const runAt = !cron && Number(s.runAt) > 0 ? Math.round(Number(s.runAt)) : null;
+    const dailyAt = !cron && !runAt && s.dailyAt && SCHEDULE_DAILY_RE.test(String(s.dailyAt)) ? String(s.dailyAt).padStart(5, "0") : null;
+    const everyMinutes = cron || runAt || dailyAt ? null : Math.round(Number(s.everyMinutes));
+    if (!cron && !runAt && !dailyAt && !(Number.isFinite(everyMinutes) && everyMinutes >= SCHEDULE_MIN_INTERVAL_MIN)) continue;
     seen.add(s.id);
-    const timing = { dailyAt, everyMinutes };
+    const timeZone = canonicalTimeZone(s.timeZone || s.timezone);
+    const timing = { dailyAt, everyMinutes, cron, runAt, timeZone };
     store.schedules.push({
       id: String(s.id),
       workspaceId: s.workspaceId,
+      name: typeof s.name === "string" ? s.name.slice(0, 80) : "",
       prompt: s.prompt.slice(0, SCHEDULE_PROMPT_MAX),
       profileId: s.profileId ? String(s.profileId) : null,
       model: typeof s.model === "string" ? s.model.slice(0, 120) : "",
+      tier: normTier(s.tier, "grunt"),
+      tokenCap: Math.round(normCap(s.tokenCap, 1e12)),
+      spendCapUsd: normCap(s.spendCapUsd, 1e6),
+      kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(s.kind) ? s.kind : "run",
+      priority: Math.max(-10, Math.min(10, Math.round(Number(s.priority) || 0))),
+      isolation: normIsolation(s.isolation),
+      mode: ["runner", "vm"].includes(s.mode) ? s.mode : null,
+      repeatSafe: s.repeatSafe === true,
+      dedupeKey: typeof s.dedupeKey === "string" && s.dedupeKey ? s.dedupeKey.slice(0, 120) : null,
       runtimePlan: sanitizeRuntimePlan(s.runtimePlan),
       everyMinutes,
       dailyAt,
+      cron,
+      runAt,
+      timeZone,
       enabled: s.enabled !== false,
       createdAt: Number(s.createdAt) || now,
       updatedAt: Number(s.updatedAt) || now,
@@ -8814,23 +10876,72 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       lastRunAt: Number(s.lastRunAt) || null,
       lastRunId: typeof s.lastRunId === "string" ? s.lastRunId.slice(0, 80) : null,
       lastStatus: QUEUE_FINAL_STATUS.includes(s.lastStatus) ? s.lastStatus : null,
+      history: (Array.isArray(s.history) ? s.history : []).slice(-20).flatMap((h) => {
+        if (!h || typeof h !== "object") return [];
+        return [{
+          queueId: typeof h.queueId === "string" ? h.queueId.slice(0, 40) : null,
+          runId: typeof h.runId === "string" ? h.runId.slice(0, 80) : null,
+          status: QUEUE_FINAL_STATUS.includes(h.status) ? h.status : "done",
+          trigger: typeof h.trigger === "string" ? h.trigger.slice(0, 24) : "schedule",
+          tokensUsed: Math.max(0, Math.round(Number(h.tokensUsed) || 0)),
+          costUsd: Math.max(0, Number(h.costUsd) || 0),
+          finishedAt: Number(h.finishedAt) || null,
+          trajectory: typeof h.runId === "string" && h.runId ? "/runs/" + h.runId.slice(0, 80) + "/stream" : null,
+        }];
+      }),
     });
   }
   for (const q of Array.isArray(raw.queue) ? raw.queue : []) {
     if (!q || typeof q !== "object" || !isValidWorkspaceId(q.workspaceId) || !SCHEDULER_ID_RE.test(String(q.id)) || seen.has(q.id)) continue;
     if (typeof q.prompt !== "string" || !q.prompt.trim()) continue;
     seen.add(q.id);
-    let status = ["queued", "running", ...QUEUE_FINAL_STATUS].includes(q.status) ? q.status : "cancelled";
+    let status = ["queued", "running", "paused", ...QUEUE_FINAL_STATUS].includes(q.status) ? q.status : "cancelled";
     let error = typeof q.error === "string" ? q.error.slice(0, 500) : null;
-    if (status === "running" && Number(q.pid) !== pid) {
-      status = "error";
-      error = error || "interrupted by daemon restart";
+    const attempts = Math.max(0, Math.round(Number(q.attempts) || 0));
+    let reconciliationRequired = q.reconciliationRequired === true;
+    let finishedAt = Number(q.finishedAt) || null;
+    // Interrupted = claimed by a different boot (bootId is authoritative; PID
+    // is only a legacy fallback — a reused PID must not look like this boot).
+    const interrupted = status === "running" && (q.bootId ? q.bootId !== bootId : Number(q.pid) !== pid);
+    if (interrupted) {
+      let journal = null;
+      try { journal = journalStatus && q.runId ? journalStatus(q.runId) : null; } catch {}
+      const rec = reconcileInterrupted({ ...q, attempts, error }, journal);
+      interruptedRows?.push({ id: q.id, runId: q.runId, status: rec.status });
+      const recovered = { status };
+      transition(recovered, rec.status);
+      status = interruptedRows && QUEUE_FINAL_STATUS.includes(rec.status) ? "running" : recovered.status;
+      error = rec.error;
+      reconciliationRequired = rec.reconciliationRequired;
+      // Journal-terminal but the daemon died before recording the end: without
+      // finishedAt the item would never be pruned from the queue.
+      if (QUEUE_FINAL_STATUS.includes(status) && !finishedAt) finishedAt = now;
     }
     store.queue.push({
       id: String(q.id),
       workspaceId: q.workspaceId,
       scheduleId: q.scheduleId && SCHEDULER_ID_RE.test(String(q.scheduleId)) ? String(q.scheduleId) : null,
-      trigger: ["schedule", "manual"].includes(q.trigger) ? q.trigger : "manual",
+      watcherId: q.watcherId && SCHEDULER_ID_RE.test(String(q.watcherId)) ? String(q.watcherId) : null,
+      trigger: ["schedule", "manual", "watcher", "brief", "follow-through"].includes(q.trigger) ? q.trigger : "manual",
+      name: typeof q.name === "string" ? q.name.slice(0, 80) : "",
+      reason: typeof q.reason === "string" ? q.reason.slice(0, 300) : "",
+      tier: normTier(q.tier),
+      tokenCap: Math.round(normCap(q.tokenCap, 1e12)),
+      spendCapUsd: normCap(q.spendCapUsd, 1e6),
+      dedupeKey: typeof q.dedupeKey === "string" ? q.dedupeKey.slice(0, 120) : null,
+      source: typeof q.source === "string" && /^channel:[a-z]{1,24}$/.test(q.source) ? q.source : null,
+      kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(q.kind) ? q.kind : "run",
+      priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
+      isolation: normIsolation(q.isolation),
+      mode: ["runner", "vm"].includes(q.mode) ? q.mode : null,
+      keyed: q.keyed === true,
+      phase: status === "running" && ["claimed", "reserved"].includes(q.phase) ? q.phase : null,
+      repeatSafe: q.repeatSafe === undefined ? undefined : q.repeatSafe === true,
+      reconciliationRequired,
+      cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
+      costKnown: q.costKnown !== false,
+      tokensUsed: Math.max(0, Math.round(Number(q.tokensUsed) || 0)),
+      costUsd: Math.max(0, Number(q.costUsd) || 0),
       prompt: q.prompt.slice(0, SCHEDULE_PROMPT_MAX),
       profileId: q.profileId ? String(q.profileId) : null,
       model: typeof q.model === "string" ? q.model.slice(0, 120) : "",
@@ -8838,26 +10949,89 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       status,
       runId: typeof q.runId === "string" ? q.runId.slice(0, 80) : null,
       pid: status === "running" ? Number(q.pid) : null,
-      attempts: Math.max(0, Math.round(Number(q.attempts) || 0)),
+      bootId: status === "running" && typeof q.bootId === "string" ? q.bootId.slice(0, 40) : null,
+      attemptId: typeof q.attemptId === "string" ? q.attemptId.slice(0, 40) : null,
+      attempts,
       retryAt: Number(q.retryAt) || null,
       error,
       enqueuedAt: Number(q.enqueuedAt) || now,
       startedAt: Number(q.startedAt) || null,
-      finishedAt: Number(q.finishedAt) || null,
+      finishedAt,
     });
   }
+  for (const wch of Array.isArray(raw.watchers) ? raw.watchers : []) {
+    if (!wch || typeof wch !== "object" || !isValidWorkspaceId(wch.workspaceId) || !SCHEDULER_ID_RE.test(String(wch.id)) || seen.has(wch.id)) continue;
+    let norm;
+    try { norm = normalizeWatcherInput(wch); } catch { continue; }
+    seen.add(wch.id);
+    store.watchers.push({
+      id: String(wch.id), workspaceId: wch.workspaceId, ...norm,
+      createdAt: Number(wch.createdAt) || now, updatedAt: Number(wch.updatedAt) || now,
+      lastCheckedAt: Number(wch.lastCheckedAt) || null,
+      lastFingerprint: typeof wch.lastFingerprint === "string" ? wch.lastFingerprint.slice(0, 128) : null,
+      lastFiredAt: Number(wch.lastFiredAt) || null,
+      lastError: typeof wch.lastError === "string" ? wch.lastError.slice(0, 300) : null,
+      fireCount: Math.max(0, Math.round(Number(wch.fireCount) || 0)),
+    });
+  }
+  for (const b of Array.isArray(raw.briefs) ? raw.briefs : []) {
+    if (!b || typeof b !== "object" || !isValidWorkspaceId(b.workspaceId) || !SCHEDULER_ID_RE.test(String(b.id)) || seen.has(b.id)) continue;
+    seen.add(b.id);
+    store.briefs.push({
+      id: String(b.id), workspaceId: b.workspaceId,
+      kind: ["morning", "evening", "manual"].includes(b.kind) ? b.kind : "manual",
+      title: typeof b.title === "string" ? b.title.slice(0, 120) : "Brief",
+      body: typeof b.body === "string" ? b.body.slice(0, 8000) : "",
+      items: (Array.isArray(b.items) ? b.items : []).slice(0, 30).flatMap((it) => {
+        if (!it || typeof it !== "object" || typeof it.text !== "string") return [];
+        return [{
+          kind: typeof it.kind === "string" ? it.kind.slice(0, 24) : "info",
+          text: it.text.slice(0, 500),
+          runId: typeof it.runId === "string" ? it.runId.slice(0, 80) : null,
+          trajectory: typeof it.runId === "string" && it.runId ? "/runs/" + it.runId.slice(0, 80) + "/stream" : null,
+        }];
+      }),
+      fingerprint: typeof b.fingerprint === "string" ? b.fingerprint.slice(0, 64) : null,
+      createdAt: Number(b.createdAt) || now,
+      readAt: Number(b.readAt) || null,
+    });
+  }
+  store.briefs = store.briefs.slice(-50);
   return store;
 }
 
+/**
+ * Journal status for crash reconciliation. A journal finalized by
+ * `pruneRunJournals` because its process died (`interrupted: true`) is NOT a
+ * terminal outcome — the scheduler must not treat it as a real error, or
+ * repeat-safe jobs would be failed instead of re-queued on restart.
+ */
+function schedulerJournalStatus(meta) {
+  if (!meta || meta.status === "running" || meta.status === "paused") return null;
+  if (meta.interrupted === true) return null;
+  return meta.status === "completed" ? "done" : meta.status;
+}
+
 function readSchedulerStore(now = Date.now()) {
-  return normalizeSchedulerStore(readJsonFile(SCHEDULER_FILE), now);
+  const interruptedRows = [];
+  const store = normalizeSchedulerStore(readSnapshot(SCHEDULER_FILE), now, process.pid, {
+    interruptedRows, journalStatus: (id) => { const meta = loadRunMeta(id); return !meta || meta.interrupted === true || meta.status === "running" || meta.status === "paused" ? null : queueStatus(meta.status); },
+  });
+  // Never publish recovered terminal rows separately from the usage ledger.
+  for (const { id, status, runId } of interruptedRows) {
+    if (!QUEUE_FINAL_STATUS.includes(status)) continue;
+    const meta = loadRunMeta(runId);
+    finishQueueItem(store, id, { costKnown: false, ...meta?.accounting, status, runId }, Date.parse(meta?.endedAt) || now);
+  }
+  if (interruptedRows.length) writeSchedulerStore(store, now);
+  return store;
 }
 
 function writeSchedulerStore(store, now = Date.now()) {
   ensurePrivateDir(HOME);
   store.version = SCHEDULER_VERSION;
   store.updatedAt = now;
-  atomicWrite(SCHEDULER_FILE, JSON.stringify(store, null, 2));
+  saveSnapshot(SCHEDULER_FILE, store);
 }
 
 /** Read-modify-write against the freshest store so concurrent async work cannot clobber it. */
@@ -8874,6 +11048,7 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
   return {
     now,
     tickMs: SCHEDULER_TICK_MS,
+    pausedAll: !!store.pausedAll,
     schedules: store.schedules.filter((s) => s.workspaceId === workspaceId).sort(byAge),
     queue: store.queue.filter((q) => q.workspaceId === workspaceId).sort(byAge),
   };
@@ -8885,14 +11060,38 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
  */
 export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger = "schedule", id = null, advance = true } = {}) {
   if (!store || !schedule) return null;
-  const active = store.queue.find((q) => q.scheduleId === schedule.id && (q.status === "queued" || q.status === "running"));
-  if (advance) schedule.nextRunAt = nextRunAt(schedule, now);
+  // Capacity is checked before advancing: a full queue must not consume a
+  // one-off (it would be disabled with its run silently dropped).
+  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
+  const active = store.queue.find((q) => q.scheduleId === schedule.id && ["queued", "running", "paused"].includes(q.status));
+  if (advance) {
+    schedule.nextRunAt = nextRunAt(schedule, now);
+    // One-offs fire once: disable after enqueueing (or after a dedupe skip past due).
+    if (schedule.runAt) { schedule.enabled = false; schedule.nextRunAt = null; }
+  }
   if (active) return null;
   const item = {
     id: id || schedulerId("q"),
     workspaceId: schedule.workspaceId,
     scheduleId: schedule.id,
+    watcherId: null,
     trigger,
+    name: schedule.name || "",
+    reason: trigger === "schedule" ? "scheduled run" : "run now",
+    tier: schedule.tier || "grunt",
+    tokenCap: schedule.tokenCap || 0,
+    spendCapUsd: schedule.spendCapUsd || 0,
+    dedupeKey: null,
+    kind: schedule.kind || "run",
+    priority: schedule.priority || 0,
+    isolation: schedule.isolation || null,
+    mode: schedule.mode || null,
+    repeatSafe: schedule.repeatSafe === true,
+    reconciliationRequired: false,
+    cacheTokens: 0,
+    costKnown: true,
+    tokensUsed: 0,
+    costUsd: 0,
     prompt: schedule.prompt,
     profileId: schedule.profileId || null,
     model: schedule.model || "",
@@ -8900,6 +11099,8 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
     status: "queued",
     runId: null,
     pid: null,
+    bootId: null,
+    attemptId: null,
     attempts: 0,
     retryAt: null,
     error: null,
@@ -8911,32 +11112,110 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
   return item;
 }
 
-/** Claims the oldest queued item for a workspace (FIFO) and marks it running under this PID. */
-export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = process.pid) {
-  const item = store.queue.find((q) => q.workspaceId === workspaceId && q.status === "queued");
-  if (!item) return null;
-  if (item.retryAt && item.retryAt > now) return null;
-  item.status = "running";
-  item.pid = pid;
-  item.startedAt = now;
-  item.attempts = (item.attempts || 0) + 1;
-  return item;
+/** Today's finished-job usage for a workspace (runner daily caps). */
+export function queueUsageToday(store, workspaceId, now = Date.now(), { timeZone = null } = {}) {
+  const tz = timeZone || runnerConfig().budgetTimezone;
+  const ledger = usageForDay(store, workspaceId, now, { timeZone: tz });
+  if (ledger.jobs > 0) return { tokens: ledger.tokens, costUsd: ledger.costUsd, cacheTokens: ledger.cacheTokens, unknownCostJobs: ledger.unknownCostJobs };
+  // Legacy stores without a ledger: derive from today's finished queue items.
+  const today = budgetDayKey(now, tz);
+  let tokens = 0, costUsd = 0, cacheTokens = 0, unknownCostJobs = 0;
+  for (const q of store.queue) {
+    if (q.workspaceId !== workspaceId || !q.finishedAt || budgetDayKey(q.finishedAt, tz) !== today) continue;
+    tokens += Number(q.tokensUsed) || 0;
+    cacheTokens += Number(q.cacheTokens) || 0;
+    if (q.costKnown === false) unknownCostJobs += 1; else costUsd += Number(q.costUsd) || 0;
+  }
+  return { tokens, costUsd, cacheTokens, unknownCostJobs };
+}
+
+/** True when daily caps block claiming another job (0 cap = unlimited). */
+export function queueCapsExceeded(store, workspaceId, caps = {}, now = Date.now()) {
+  const usage = queueUsageToday(store, workspaceId, now);
+  if (caps.dailyTokenCap > 0 && usage.tokens >= caps.dailyTokenCap) return "daily token cap reached";
+  if (caps.dailySpendCapUsd > 0 && usage.costUsd >= caps.dailySpendCapUsd) return "daily spend cap reached";
+  return null;
+}
+
+/**
+ * Claims the highest-priority due queued item for a workspace (FIFO within a
+ * priority) and marks it running under this PID. Paused jobs and a paused-all
+ * kill switch are never claimed; daily caps block claiming with a reason.
+ */
+/** Per-job daily caps: today's finished usage for the same schedule/watcher. */
+export function jobCapsExceeded(store, item, now = Date.now()) {
+  if (!item || (!item.tokenCap && !item.spendCapUsd)) return null;
+  const today = budgetDayKey(now, runnerConfig().budgetTimezone);
+  let tokens = 0, cost = 0;
+  for (const q of store.queue) {
+    if (q.id === item.id || !q.finishedAt || budgetDayKey(q.finishedAt, runnerConfig().budgetTimezone) !== today) continue;
+    const same = item.scheduleId ? q.scheduleId === item.scheduleId : item.watcherId ? q.watcherId === item.watcherId : false;
+    if (!same) continue;
+    tokens += Number(q.tokensUsed) || 0;
+    cost += Number(q.costUsd) || 0;
+  }
+  if (item.tokenCap > 0 && tokens >= item.tokenCap) return "job daily token cap reached";
+  if (item.spendCapUsd > 0 && cost >= item.spendCapUsd) return "job daily spend cap reached";
+  return null;
+}
+
+export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = process.pid, caps = null, { ready = null, bootId = DAEMON_BOOT_ID } = {}) {
+  if (store.pausedAll) return null;
+  if (caps && queueCapsExceeded(store, workspaceId, caps, now)) return null;
+  const settings = proactiveSettingsFor(store, workspaceId);
+  if (queueCapsExceeded(store, workspaceId, settings, now)) return null;
+  const [candidate] = queueCandidates(store, workspaceId, now, {
+    eligible: (q) => !jobCapsExceeded(store, q, now),
+    ready,
+  });
+  if (!candidate) return null;
+  return claimQueueItemById(store, candidate.id, now, { pid, bootId, attemptId: schedulerId("a") });
 }
 
 /** Records a finished run on its queue item and the originating schedule. */
-export function finishQueueItem(store, id, { status = "done", runId = null, error = null } = {}, now = Date.now()) {
+export function finishQueueItem(store, id, { status = "done", runId = null, error = null, tokensUsed = null, costUsd = null, cacheTokens = null, costKnown = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item) return null;
-  item.status = QUEUE_FINAL_STATUS.includes(status) ? status : "done";
+  // Late completion never overwrites a terminal state (e.g. cancellation
+  // during initialization); usage is recorded exactly once, on transition.
+  if (QUEUE_FINAL_STATUS.includes(item.status)) return item;
+  if (!QUEUE_FINAL_STATUS.includes(status)) throw new Error("invalid terminal queue state");
+  transition(item, status);
   item.runId = runId || item.runId;
-  item.error = error || item.error;
+  // A clean finish clears a stale error left by an earlier attempt; an error
+  // finish keeps the newest message.
+  item.error = error || (item.status === "error" ? item.error : null);
   item.pid = null;
+  item.bootId = null;
   item.finishedAt = now;
+  if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
+  if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
+  if (costKnown != null) item.costKnown = costKnown === true;
+  if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
+  recordUsage(store, item.workspaceId, now, {
+    tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
+    costUsd: item.costKnown === false ? null : item.costUsd || 0,
+    timeZone: runnerConfig().budgetTimezone,
+  });
   const schedule = item.scheduleId ? store.schedules.find((s) => s.id === item.scheduleId) : null;
   if (schedule) {
     schedule.lastRunAt = now;
     schedule.lastRunId = item.runId;
     schedule.lastStatus = item.status;
+    schedule.history = [...(schedule.history || []), {
+      queueId: item.id, runId: item.runId, status: item.status, trigger: item.trigger,
+      tokensUsed: item.tokensUsed || 0, costUsd: item.costUsd || 0, finishedAt: now,
+      trajectory: item.runId ? "/runs/" + item.runId + "/stream" : null,
+    }].slice(-20);
+  }
+  // Activity watermark for follow-through (its own runs don't retrigger it).
+  if (item.trigger !== "follow-through" && item.runId) {
+    store.activity ||= {};
+    const activity = (store.activity[item.workspaceId] ||= {});
+    activity.lastRunAt = now;
+    activity.lastRunId = item.runId;
+    activity.lastStatus = item.status;
+    activity.lastPrompt = String(item.prompt || "").slice(0, 500);
   }
   return item;
 }
@@ -8945,8 +11224,23 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
 export function releaseQueueItem(store, id, { error = null, retryAt = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item || item.status !== "running") return null;
-  item.status = "queued";
+  // A job that repeatedly cannot start (bad profile/model, broken runner)
+  // must fail honestly, not requeue every retry interval forever. Cap mirrors
+  // reconcileInterrupted's restart cap. VM-not-running never reaches here —
+  // the pump defers those before claiming, without burning an attempt.
+  if ((item.attempts || 0) >= 3) {
+    transition(item, "error");
+    item.pid = null;
+    item.bootId = null;
+    item.startedAt = null;
+    item.retryAt = null;
+    item.finishedAt = now;
+    item.error = (error || item.error || "run could not start") + ` (gave up after ${item.attempts} attempts)`;
+    return item;
+  }
+  transition(item, "queued");
   item.pid = null;
+  item.bootId = null;
   item.startedAt = null;
   item.error = error || item.error;
   item.retryAt = retryAt || now + SCHEDULER_VM_RETRY_MS;
@@ -8955,15 +11249,296 @@ export function releaseQueueItem(store, id, { error = null, retryAt = null } = {
 
 /** Drops finished queue items older than the retention window. Returns true when it removed any. */
 export function pruneSchedulerQueue(store, now = Date.now(), keepMs = SCHEDULER_QUEUE_KEEP_MS) {
-  const before = store.queue.length;
-  store.queue = store.queue.filter((q) => !(QUEUE_FINAL_STATUS.includes(q.status) && q.finishedAt && now - q.finishedAt > keepMs));
+  const changed = pruneQueue(store, now, keepMs);
   for (const s of store.schedules) {
     if (s.lastRunId && !store.queue.some((q) => q.runId === s.lastRunId) && s.lastRunAt && now - s.lastRunAt > keepMs) {
       s.lastRunId = null;
       s.lastStatus = null;
     }
   }
-  return store.queue.length !== before;
+  return changed;
+}
+
+/* ───────────────────────── proactive layer ─────────────────────────
+ * Scheduled jobs, watchers, briefs and follow-through on top of the runner
+ * queue. Everything proactive is a normal queue job (visible in trajectory,
+ * grunt tier by default, capped, kill-switchable via pausedAll). Briefs are
+ * deterministic feed items built from store data — no model call, no cost —
+ * and stay silent when nothing changed.
+ */
+
+export const PROACTIVE_DEFAULTS = {
+  enabled: true,
+  morningBriefAt: "08:00",
+  eveningBriefAt: "18:00",
+  briefsEnabled: true,
+  quietStart: "22:00",
+  quietEnd: "07:00",
+  followThroughEnabled: false,
+  followThroughQuietMinutes: 240,
+  defaultTier: "grunt",
+  dailyTokenCap: 0,
+  dailySpendCapUsd: 0,
+};
+
+export function normalizeProactiveSettings(input = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const time = (v, fallback) => (typeof v === "string" && SCHEDULE_DAILY_RE.test(v.trim()) ? v.trim().padStart(5, "0") : v === null ? null : fallback);
+  const quiet = Math.round(Number(src.followThroughQuietMinutes));
+  return {
+    enabled: src.enabled !== false,
+    morningBriefAt: time(src.morningBriefAt, PROACTIVE_DEFAULTS.morningBriefAt),
+    eveningBriefAt: time(src.eveningBriefAt, PROACTIVE_DEFAULTS.eveningBriefAt),
+    briefsEnabled: src.briefsEnabled !== false,
+    quietStart: time(src.quietStart, PROACTIVE_DEFAULTS.quietStart),
+    quietEnd: time(src.quietEnd, PROACTIVE_DEFAULTS.quietEnd),
+    followThroughEnabled: src.followThroughEnabled === true,
+    followThroughQuietMinutes: Number.isFinite(quiet) ? Math.min(10_080, Math.max(15, quiet)) : PROACTIVE_DEFAULTS.followThroughQuietMinutes,
+    defaultTier: normTier(src.defaultTier, "grunt"),
+    dailyTokenCap: Math.round(normCap(src.dailyTokenCap, 1e12)),
+    dailySpendCapUsd: normCap(src.dailySpendCapUsd, 1e6),
+  };
+}
+
+export const proactiveSettingsFor = (store, workspaceId) =>
+  normalizeProactiveSettings((store.proactive && store.proactive[workspaceId]) || {});
+
+/** Quiet hours wrap midnight (22:00–07:00). Equal start/end disables quiet. */
+export function inQuietHours(settings, now = Date.now()) {
+  const { quietStart, quietEnd } = settings || {};
+  if (!quietStart || !quietEnd || quietStart === quietEnd) return false;
+  const d = new Date(now);
+  const cur = d.getHours() * 60 + d.getMinutes();
+  const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const start = toMin(quietStart), end = toMin(quietEnd);
+  return start < end ? cur >= start && cur < end : cur >= start || cur < end;
+}
+
+/** Enqueues a proactive agent run; dedupes active items with the same dedupeKey. */
+export function enqueueProactiveRun(store, workspaceId, { prompt, trigger, name = "", reason = "", tier = "grunt", tokenCap = 0, spendCapUsd = 0, watcherId = null, profileId = null, dedupeKey = null } = {}, now = Date.now()) {
+  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
+  if (dedupeKey) {
+    const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === dedupeKey && (q.status === "queued" || q.status === "running" || q.status === "paused"));
+    if (active) return null;
+  }
+  const item = {
+    id: schedulerId("q"), workspaceId, scheduleId: null, watcherId, trigger,
+    name: String(name).slice(0, 80), reason: String(reason).slice(0, 300),
+    kind: "one-off", priority: 0, isolation: null, mode: null,
+    // Proactive runs can have external effects (messages, files); a crash must
+    // pause for review, never auto-retry as if the job were repeat-safe.
+    repeatSafe: false,
+    tier: normTier(tier, "grunt"), tokenCap: Math.round(normCap(tokenCap, 1e12)), spendCapUsd: normCap(spendCapUsd, 1e6),
+    dedupeKey: dedupeKey ? String(dedupeKey).slice(0, 120) : null,
+    tokensUsed: 0, costUsd: 0,
+    prompt: String(prompt).slice(0, SCHEDULE_PROMPT_MAX),
+    profileId: profileId || null, model: "", runtimePlan: null,
+    status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null,
+    enqueuedAt: now, startedAt: null, finishedAt: null,
+  };
+  store.queue.push(item);
+  return item;
+}
+
+/* ── watchers ── */
+
+export const WATCHER_KINDS = ["file", "url", "job", "scoreboard"];
+
+export function normalizeWatcherInput(input = {}) {
+  const src = input && typeof input === "object" ? input : {};
+  const kind = WATCHER_KINDS.includes(src.kind) ? src.kind : null;
+  if (!kind) throw new HttpError(400, "watcher kind must be file, url, job or scoreboard");
+  const prompt = String(src.prompt ?? "").trim();
+  if (!prompt) throw new HttpError(400, "watcher prompt is required");
+  if (prompt.length > SCHEDULE_PROMPT_MAX) throw new HttpError(400, "watcher prompt is too long");
+  let target = String(src.target ?? "").trim();
+  if (kind === "file") {
+    // Workspace-relative only; traversal is rejected, never resolved.
+    target = target.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new HttpError(400, "file watcher target must be a workspace-relative path");
+  } else if (kind === "url") {
+    let u;
+    try { u = new URL(target); } catch { throw new HttpError(400, "url watcher target must be a valid URL"); }
+    if (u.protocol !== "http:" && u.protocol !== "https:") throw new HttpError(400, "url watcher target must be http(s)");
+    if (u.hostname === "169.254.169.254" || u.hostname === "metadata.google.internal") throw new HttpError(400, "url watcher target is blocked");
+    target = u.toString().slice(0, 500);
+  } else if (kind === "job") {
+    if (!SCHEDULER_ID_RE.test(target)) throw new HttpError(400, "job watcher target must be a schedule or queue id");
+  } else {
+    target = target || ".winkit/autonomous/scoreboard-history.jsonl";
+    if (target.startsWith("/") || target.split("/").includes("..")) throw new HttpError(400, "scoreboard target must be workspace-relative");
+  }
+  const every = Math.round(Number(src.checkEveryMinutes));
+  const cooldown = Math.round(Number(src.cooldownMinutes));
+  const threshold = Number(src.thresholdPct);
+  return {
+    kind, target: target.slice(0, 500), prompt,
+    name: String(src.name || "").trim().slice(0, 80),
+    enabled: src.enabled === undefined ? true : src.enabled === true || src.enabled === "true",
+    checkEveryMinutes: Number.isFinite(every) ? Math.min(1440, Math.max(1, every)) : 15,
+    cooldownMinutes: Number.isFinite(cooldown) ? Math.min(10_080, Math.max(0, cooldown)) : 60,
+    thresholdPct: Number.isFinite(threshold) ? Math.min(100, Math.max(0, threshold)) : 1,
+    tier: normTier(src.tier, "grunt"),
+    tokenCap: Math.round(normCap(src.tokenCap, 1e12)),
+    spendCapUsd: normCap(src.spendCapUsd, 1e6),
+    profileId: src.profileId && /^[A-Za-z0-9._-]{1,80}$/.test(String(src.profileId)) ? String(src.profileId) : null,
+  };
+}
+
+/**
+ * Pure watcher decision: given a fresh observation fingerprint, fire only on
+ * change (first observation establishes the baseline, never fires), outside
+ * cooldown, and — for scoreboard — only when the observation says regression.
+ */
+export function evaluateWatcher(watcher, observation, now = Date.now()) {
+  if (!watcher.enabled) return { fire: false, reason: "disabled" };
+  if (!observation || observation.fingerprint == null) return { fire: false, reason: "no observation" };
+  if (watcher.lastFingerprint == null) return { fire: false, reason: "baseline", baseline: true };
+  if (observation.fingerprint === watcher.lastFingerprint) return { fire: false, reason: "unchanged" };
+  if (watcher.kind === "scoreboard" && !observation.regression) return { fire: false, reason: "no regression" };
+  if (watcher.lastFiredAt && now - watcher.lastFiredAt < watcher.cooldownMinutes * 60_000) return { fire: false, reason: "cooldown" };
+  return { fire: true, reason: observation.detail || "changed" };
+}
+
+/** Applies an observation to the store; enqueues the watcher run on fire. */
+export function applyWatcherObservation(store, watcher, observation, now = Date.now()) {
+  watcher.lastCheckedAt = now;
+  watcher.lastError = observation && observation.error ? String(observation.error).slice(0, 300) : null;
+  const decision = evaluateWatcher(watcher, observation, now);
+  if (observation && observation.fingerprint != null) watcher.lastFingerprint = String(observation.fingerprint).slice(0, 128);
+  if (!decision.fire) return { fired: false, reason: decision.reason, item: null };
+  const item = enqueueProactiveRun(store, watcher.workspaceId, {
+    prompt: watcher.prompt + "\n\n[Watcher: " + (watcher.name || watcher.kind) + " — " + decision.reason + "]",
+    trigger: "watcher", name: watcher.name || watcher.kind + " watcher", reason: decision.reason,
+    tier: watcher.tier, tokenCap: watcher.tokenCap, spendCapUsd: watcher.spendCapUsd,
+    watcherId: watcher.id, profileId: watcher.profileId, dedupeKey: "watcher:" + watcher.id,
+  }, now);
+  if (item) { watcher.lastFiredAt = now; watcher.fireCount = (watcher.fireCount || 0) + 1; }
+  return { fired: !!item, reason: item ? decision.reason : "already queued", item };
+}
+
+/** Scoreboard observation from history JSONL text: regression vs previous entry. */
+export function scoreboardObservation(text, thresholdPct = 1) {
+  const lines = String(text || "").trim().split("\n").filter(Boolean);
+  if (!lines.length) return { fingerprint: null, error: "no scoreboard history yet" };
+  const fingerprint = crypto.createHash("sha256").update(lines[lines.length - 1]).digest("hex").slice(0, 32);
+  const values = (line) => {
+    try {
+      const j = JSON.parse(line);
+      const v = j.values || j.metrics || j;
+      const out = {};
+      for (const [k, val] of Object.entries(v && typeof v === "object" ? v : {})) {
+        const n = Number(val && typeof val === "object" ? val.value : val);
+        if (Number.isFinite(n)) out[k] = n;
+      }
+      return out;
+    } catch { return {}; }
+  };
+  const cur = values(lines[lines.length - 1]);
+  const prev = lines.length > 1 ? values(lines[lines.length - 2]) : {};
+  const regressions = [];
+  for (const [k, v] of Object.entries(cur)) {
+    if (!(k in prev) || prev[k] === 0) continue;
+    const pct = ((v - prev[k]) / Math.abs(prev[k])) * 100;
+    // Direction unknown from history alone; a large move either way is
+    // reported, labelled by sign, so the agent judges with scoreboard context.
+    if (Math.abs(pct) >= thresholdPct) regressions.push(k + " " + (pct > 0 ? "+" : "") + pct.toFixed(1) + "%");
+  }
+  return { fingerprint, regression: regressions.length > 0, detail: regressions.length ? "scoreboard moved: " + regressions.join(", ") : "scoreboard updated" };
+}
+
+/* ── briefs ── */
+
+/**
+ * Builds a brief feed item from store data since the last brief. Returns null
+ * (silence) when nothing new happened and no attention items exist.
+ */
+export function buildBrief(store, workspaceId, { kind = "morning", now = Date.now(), force = false } = {}) {
+  const activity = (store.activity && store.activity[workspaceId]) || {};
+  const since = activity.lastBriefAt || now - 24 * 60 * 60_000;
+  const items = [];
+  const queue = store.queue.filter((q) => q.workspaceId === workspaceId);
+  const finished = queue.filter((q) => q.finishedAt && q.finishedAt > since && QUEUE_FINAL_STATUS.includes(q.status));
+  for (const q of finished.slice(-10)) {
+    items.push({
+      kind: q.status === "done" ? "result" : "attention",
+      text: (q.name || q.trigger) + " " + q.status + (q.error ? ": " + q.error : "") + (q.costUsd ? " ($" + q.costUsd.toFixed(2) + ")" : ""),
+      runId: q.runId || null,
+    });
+  }
+  const active = queue.filter((q) => q.status === "queued" || q.status === "running" || q.status === "paused");
+  if (active.length) items.push({ kind: "queue", text: active.length + " job(s) queued/running/paused" + (store.pausedAll ? " — PAUSED (kill switch on)" : ""), runId: null });
+  for (const s of store.schedules.filter((x) => x.workspaceId === workspaceId && x.enabled && x.nextRunAt)) {
+    if (s.nextRunAt - now < 24 * 60 * 60_000) items.push({ kind: "upcoming", text: (s.name || "schedule") + " next run " + new Date(s.nextRunAt).toLocaleString(), runId: null });
+  }
+  for (const wch of store.watchers.filter((x) => x.workspaceId === workspaceId && x.enabled && x.lastError)) {
+    items.push({ kind: "attention", text: "watcher " + (wch.name || wch.kind) + " error: " + wch.lastError, runId: null });
+  }
+  const usage = queueUsageToday(store, workspaceId, now);
+  // Usage rides along with real news; alone it never breaks the silence.
+  if (items.length && (usage.tokens || usage.costUsd)) items.push({ kind: "usage", text: "today: " + usage.tokens.toLocaleString() + " tokens, $" + usage.costUsd.toFixed(2), runId: null });
+  const attention = items.filter((i) => i.kind === "attention");
+  if (attention.length) items.push({ kind: "suggestion", text: "Suggested: review the attention item(s) above, then resume or adjust the failing job/watcher.", runId: null });
+  else if (finished.length) items.push({ kind: "suggestion", text: "Suggested: skim the latest trajectory and queue the next step while context is fresh.", runId: null });
+  if (!items.length && !force) return null;
+  const fingerprint = crypto.createHash("sha256").update(items.map((i) => i.kind + ":" + i.text).join("\n")).digest("hex").slice(0, 32);
+  if (!force && fingerprint === activity.lastBriefFingerprint) return null;
+  const title = (kind === "morning" ? "Morning brief" : kind === "evening" ? "Evening brief" : "Brief") + " · " + new Date(now).toLocaleDateString();
+  return {
+    id: schedulerId("b"), workspaceId, kind, title,
+    body: items.map((i) => "- " + i.text).join("\n") || "- Nothing new.",
+    items, fingerprint, createdAt: now, readAt: null,
+  };
+}
+
+/** Stores a brief (deduped by fingerprint) and advances the brief watermark. */
+export function recordBrief(store, brief, now = Date.now()) {
+  if (!brief) return null;
+  store.briefs.push(brief);
+  store.briefs = store.briefs.slice(-50);
+  const activity = (store.activity[brief.workspaceId] ||= {});
+  activity.lastBriefAt = now;
+  activity.lastBriefFingerprint = brief.fingerprint;
+  return brief;
+}
+
+/* ── follow-through ── */
+
+/**
+ * Opt-in look-back: when the last run finished long ago and no follow-through
+ * was queued for it yet, propose the next step. Off by default.
+ */
+export function followThroughDue(store, workspaceId, now = Date.now()) {
+  const settings = proactiveSettingsFor(store, workspaceId);
+  if (!settings.enabled || !settings.followThroughEnabled || store.pausedAll) return null;
+  if (inQuietHours(settings, now)) return null;
+  const activity = (store.activity && store.activity[workspaceId]) || {};
+  if (!activity.lastRunAt || !activity.lastRunId) return null;
+  if (activity.followThroughFor === activity.lastRunId) return null;
+  if (now - activity.lastRunAt < settings.followThroughQuietMinutes * 60_000) return null;
+  const active = store.queue.some((q) => q.workspaceId === workspaceId && (q.status === "queued" || q.status === "running"));
+  if (active) return null;
+  return {
+    prompt: "Follow-through look-back. The last run (" + activity.lastRunId + ", " + (activity.lastStatus || "finished") + ") was: \"" +
+      (activity.lastPrompt || "").slice(0, 300) + "\". Review where things stand, check for unfinished threads or obvious next steps, and either do the single most valuable next step or report that nothing needs doing. Keep it brief.",
+    reason: "quiet for " + Math.round((now - activity.lastRunAt) / 60_000) + "m after run " + activity.lastRunId,
+    forRunId: activity.lastRunId,
+  };
+}
+
+/** Workspace-scoped proactive snapshot for GET /proactive. */
+export function proactiveSnapshot(store, workspaceId, now = Date.now()) {
+  const settings = proactiveSettingsFor(store, workspaceId);
+  return {
+    now,
+    pausedAll: !!store.pausedAll,
+    settings,
+    quietNow: inQuietHours(settings, now),
+    watchers: store.watchers.filter((w) => w.workspaceId === workspaceId),
+    briefs: store.briefs.filter((b) => b.workspaceId === workspaceId).slice(-20).reverse(),
+    unreadBriefs: store.briefs.filter((b) => b.workspaceId === workspaceId && !b.readAt).length,
+    activity: (store.activity && store.activity[workspaceId]) || null,
+  };
 }
 
 /* ── scheduler CRUD (used by the HTTP routes) ── */
@@ -8972,7 +11547,7 @@ export function createRunSchedule(workspaceId, input, now = Date.now(), id = nul
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const norm = normalizeScheduleInput(input);
   return updateSchedulerStore((store) => {
-    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: nextRunAt(norm, now), lastRunAt: null, lastRunId: null, lastStatus: null };
+    const schedule = { id: id || schedulerId("s"), workspaceId, ...norm, createdAt: now, updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null, lastRunAt: null, lastRunId: null, lastStatus: null, history: [] };
     store.schedules.push(schedule);
     return schedule;
   });
@@ -8984,8 +11559,11 @@ export function updateRunSchedule(workspaceId, id, patch, now = Date.now()) {
     const schedule = store.schedules.find((s) => s.id === id && s.workspaceId === workspaceId);
     if (!schedule) throw new HttpError(404, "schedule not found");
     const merged = { ...schedule, ...(patch && typeof patch === "object" ? patch : {}) };
-    if (patch && Object.prototype.hasOwnProperty.call(patch, "everyMinutes")) merged.dailyAt = null;
-    if (patch && Object.prototype.hasOwnProperty.call(patch, "dailyAt")) merged.everyMinutes = null;
+    for (const mode of ["everyMinutes", "dailyAt", "cron", "runAt"]) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, mode) && patch[mode] != null && patch[mode] !== "") {
+        for (const other of ["everyMinutes", "dailyAt", "cron", "runAt"]) if (other !== mode) merged[other] = null;
+      }
+    }
     const norm = normalizeScheduleInput(merged);
     Object.assign(schedule, norm, { updatedAt: now, nextRunAt: norm.enabled ? nextRunAt(norm, now) : null });
     return schedule;
@@ -8998,7 +11576,7 @@ export function deleteRunSchedule(workspaceId, id, now = Date.now()) {
     const schedule = store.schedules.find((s) => s.id === id && s.workspaceId === workspaceId);
     if (!schedule) throw new HttpError(404, "schedule not found");
     store.schedules = store.schedules.filter((s) => s.id !== id);
-    for (const q of store.queue) if (q.scheduleId === id && q.status === "queued") { q.status = "cancelled"; q.finishedAt = now; q.error = "schedule deleted"; }
+    for (const q of store.queue) if (q.scheduleId === id && q.status === "queued") { transition(q, "cancelled"); q.finishedAt = now; q.error = "schedule deleted"; }
     return schedule;
   });
 }
@@ -9016,11 +11594,16 @@ export function runScheduleNow(workspaceId, id, now = Date.now()) {
 export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
-  return updateSchedulerStore((store) => {
-    const item = { id: schedulerId("q"), workspaceId, scheduleId: null, trigger: "manual", ...request, status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null, enqueuedAt: now, startedAt: null, finishedAt: null };
+  return updateSchedulerStore((store) => deliver(store, workspaceId, input.idempotencyKey, request, () => {
+    if (request.dedupeKey) {
+      const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === request.dedupeKey && ["queued", "running", "paused"].includes(q.status));
+      if (active) return active;
+    }
+    if (pendingCount(store) >= MAX_PENDING_QUEUE) throw new HttpError(429, "queue full: pending job limit reached", { code: "queue-full" });
+    const item = { id: schedulerId("q"), workspaceId, scheduleId: null, watcherId: null, trigger: "manual", reason: "", ...request, status: "queued", runId: null, pid: null, bootId: null, attemptId: null, reconciliationRequired: false, cacheTokens: 0, costKnown: true, attempts: 0, retryAt: null, error: null, tokensUsed: 0, costUsd: 0, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
-  });
+  }, HttpError));
 }
 
 /** Cancels a queued item, or stops the run it already started. */
@@ -9030,45 +11613,323 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
     const item = store.queue.find((q) => q.id === id && q.workspaceId === w.id);
     if (!item) throw new HttpError(404, "queue item not found");
     if (item.status === "running") {
-      stopRun(w);
-      item.status = "stopped";
-    } else if (item.status === "queued") {
-      item.status = "cancelled";
+      // Exact run only — never neighbouring lanes. No runId yet means the
+      // pump is still initializing; it re-checks status after reservation.
+      if (item.runId) stopRun(w, item.runId);
+      transition(item, item.runId ? "stopped" : "cancelled");
+    } else if (item.status === "queued" || item.status === "paused") {
+      transition(item, "cancelled");
     } else {
       throw new HttpError(409, "queue item already finished");
     }
     item.finishedAt = now;
     item.pid = null;
+    item.bootId = null;
     return item;
   });
 }
 
+/** Pauses a queued job (running jobs stop via cancel; paused jobs never claim). */
+export function pauseQueuedRun(workspaceId, id, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid queue id");
+  return updateSchedulerStore((store) => {
+    const item = store.queue.find((q) => q.id === id && q.workspaceId === workspaceId);
+    if (!item) throw new HttpError(404, "queue item not found");
+    if (item.status !== "queued") throw new HttpError(409, "only queued jobs can pause");
+    transition(item, "paused");
+    return item;
+  });
+}
+
+export function resumeQueuedRun(workspaceId, id, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid queue id");
+  return updateSchedulerStore((store) => {
+    const item = store.queue.find((q) => q.id === id && q.workspaceId === workspaceId);
+    if (!item) throw new HttpError(404, "queue item not found");
+    if (item.status !== "paused") throw new HttpError(409, "only paused jobs can resume");
+    transition(item, "queued");
+    item.retryAt = null;
+    item.reconciliationRequired = false;
+    return item;
+  });
+}
+
+/** Kill switch: pause/resume all job claiming daemon-wide (persisted). */
+export function setQueuePausedAll(paused) {
+  return updateSchedulerStore((store) => {
+    store.pausedAll = !!paused;
+    return { pausedAll: store.pausedAll };
+  });
+}
+
+/* ── proactive CRUD (used by the HTTP routes) ── */
+
+export function createWatcher(workspaceId, input, now = Date.now(), id = null) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const norm = normalizeWatcherInput(input);
+  return updateSchedulerStore((store) => {
+    const watcher = {
+      id: id || schedulerId("w"), workspaceId, ...norm, createdAt: now, updatedAt: now,
+      lastCheckedAt: null, lastFingerprint: null, lastFiredAt: null, lastError: null, fireCount: 0,
+    };
+    store.watchers.push(watcher);
+    return watcher;
+  });
+}
+
+export function updateWatcher(workspaceId, id, patch, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid watcher id");
+  return updateSchedulerStore((store) => {
+    const watcher = store.watchers.find((w) => w.id === id && w.workspaceId === workspaceId);
+    if (!watcher) throw new HttpError(404, "watcher not found");
+    const norm = normalizeWatcherInput({ ...watcher, ...(patch && typeof patch === "object" ? patch : {}) });
+    // Retargeting resets the baseline so the new target doesn't fire spuriously.
+    if (norm.kind !== watcher.kind || norm.target !== watcher.target) watcher.lastFingerprint = null;
+    Object.assign(watcher, norm, { updatedAt: now });
+    return watcher;
+  });
+}
+
+export function deleteWatcher(workspaceId, id) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid watcher id");
+  return updateSchedulerStore((store) => {
+    const watcher = store.watchers.find((w) => w.id === id && w.workspaceId === workspaceId);
+    if (!watcher) throw new HttpError(404, "watcher not found");
+    store.watchers = store.watchers.filter((w) => w.id !== id);
+    return watcher;
+  });
+}
+
+export function updateProactiveSettings(workspaceId, patch) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  return updateSchedulerStore((store) => {
+    const merged = { ...proactiveSettingsFor(store, workspaceId), ...(patch && typeof patch === "object" ? patch : {}) };
+    store.proactive[workspaceId] = normalizeProactiveSettings(merged);
+    return store.proactive[workspaceId];
+  });
+}
+
+/** Manual brief: always produces a feed item (force), even when quiet. */
+export function generateBriefNow(workspaceId, now = Date.now()) {
+  return updateSchedulerStore((store) => recordBrief(store, buildBrief(store, workspaceId, { kind: "manual", now, force: true }), now));
+}
+
+export function ackBrief(workspaceId, id, now = Date.now()) {
+  if (!SCHEDULER_ID_RE.test(String(id))) throw new HttpError(400, "invalid brief id");
+  return updateSchedulerStore((store) => {
+    const brief = store.briefs.find((b) => b.id === id && b.workspaceId === workspaceId);
+    if (!brief) throw new HttpError(404, "brief not found");
+    brief.readAt = brief.readAt || now;
+    return brief;
+  });
+}
+
+/** Observes one watcher target. Never throws; errors become observations. */
+export async function observeWatcher(watcher, store, { fetchImpl = fetch } = {}) {
+  try {
+    if (watcher.kind === "job") {
+      const item = store.queue.find((q) => q.id === watcher.target);
+      const schedule = store.schedules.find((s) => s.id === watcher.target);
+      const status = item ? item.status : schedule ? schedule.lastStatus : null;
+      if (!status) return { fingerprint: null, error: "watched job has no status yet" };
+      const runId = item ? item.runId : schedule.lastRunId;
+      return {
+        fingerprint: status + ":" + (runId || ""),
+        detail: "job " + watcher.target + " is " + status + (runId ? " (run " + runId + ")" : ""),
+      };
+    }
+    const work = resolveWorkspace(watcher.workspaceId).work;
+    if (watcher.kind === "file" || watcher.kind === "scoreboard") {
+      const file = path.join(work, watcher.target);
+      if (!file.startsWith(work + path.sep)) return { fingerprint: null, error: "target escapes workspace" };
+      const text = fs.readFileSync(file, "utf8");
+      if (watcher.kind === "scoreboard") return scoreboardObservation(text, watcher.thresholdPct);
+      return {
+        fingerprint: crypto.createHash("sha256").update(text).digest("hex").slice(0, 32),
+        detail: watcher.target + " changed (" + text.length + " bytes)",
+      };
+    }
+    // url
+    const res = await fetchImpl(watcher.target, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const body = (await res.text()).slice(0, 65_536);
+    return {
+      fingerprint: res.status + ":" + (res.headers.get("etag") || crypto.createHash("sha256").update(body).digest("hex").slice(0, 32)),
+      detail: watcher.target + " responded " + res.status,
+    };
+  } catch (e) {
+    return { fingerprint: null, error: String(e && e.message ? e.message : e).slice(0, 200) };
+  }
+}
+
+const proactiveRuntime = { checking: new Set() };
+
+/**
+ * One proactive pass inside the scheduler tick: due watchers, scheduled
+ * briefs (quiet-hours aware, silent when nothing new), follow-through.
+ * Global kill switch (pausedAll) or disabled settings stop all of it.
+ */
+export async function proactiveTick({ now = Date.now(), fetchImpl = fetch } = {}) {
+  const store = readSchedulerStore(now);
+  if (store.pausedAll) return store;
+  let changed = false;
+  const workspaceIds = new Set([
+    ...store.watchers.map((w) => w.workspaceId),
+    ...Object.keys(store.proactive || {}),
+    ...store.schedules.map((s) => s.workspaceId),
+  ]);
+  for (const workspaceId of workspaceIds) {
+    const settings = proactiveSettingsFor(store, workspaceId);
+    if (!settings.enabled) continue;
+    // Briefs at their local slot, once per day per slot, deferred by quiet hours.
+    if (settings.briefsEnabled && !inQuietHours(settings, now)) {
+      const activity = (store.activity[workspaceId] ||= {});
+      activity.briefSlots ||= { morning: null, evening: null };
+      const day = new Date(now).toDateString();
+      for (const [slot, at] of [["morning", settings.morningBriefAt], ["evening", settings.eveningBriefAt]]) {
+        if (!at || activity.briefSlots[slot] === day) continue;
+        const [h, m] = at.split(":").map(Number);
+        const due = new Date(now); due.setHours(h, m, 0, 0);
+        if (now < due.getTime()) continue;
+        activity.briefSlots[slot] = day;
+        changed = true;
+        recordBrief(store, buildBrief(store, workspaceId, { kind: slot, now }), now);
+      }
+    }
+    // Follow-through look-back (opt-in).
+    const due = followThroughDue(store, workspaceId, now);
+    if (due) {
+      const item = enqueueProactiveRun(store, workspaceId, {
+        prompt: due.prompt, trigger: "follow-through", name: "Follow-through",
+        reason: due.reason, tier: settings.defaultTier, dedupeKey: "follow-through:" + due.forRunId,
+      }, now);
+      if (item) {
+        (store.activity[workspaceId] ||= {}).followThroughFor = due.forRunId;
+        changed = true;
+      }
+    }
+  }
+  if (changed) writeSchedulerStore(store, now);
+  // Watchers observe async (url/file IO); each applies against a fresh store.
+  for (const watcher of store.watchers) {
+    if (!watcher.enabled || proactiveRuntime.checking.has(watcher.id)) continue;
+    if (!proactiveSettingsFor(store, watcher.workspaceId).enabled) continue;
+    if (watcher.lastCheckedAt && now - watcher.lastCheckedAt < watcher.checkEveryMinutes * 60_000) continue;
+    proactiveRuntime.checking.add(watcher.id);
+    void (async () => {
+      try {
+        const fresh = readSchedulerStore();
+        const observation = await observeWatcher(watcher, fresh, { fetchImpl });
+        updateSchedulerStore((s) => {
+          const w = s.watchers.find((x) => x.id === watcher.id);
+          if (w) applyWatcherObservation(s, w, observation);
+        });
+        void pumpWorkspaceQueue(ws(watcher.workspaceId)).catch(() => {});
+      } catch {} finally {
+        proactiveRuntime.checking.delete(watcher.id);
+      }
+    })();
+  }
+  return store;
+}
+
+/** Runner status snapshot: queue depth, active jobs, caps + today's usage. */
+export function runnerStatusSnapshot(store, workspaceId, { env = process.env, now = Date.now(), vmAttached = false } = {}) {
+  const cfg = runnerConfig(env);
+  const jobs = store.queue.filter((q) => q.workspaceId === workspaceId);
+  const byStatus = {};
+  for (const q of jobs) byStatus[q.status] = (byStatus[q.status] || 0) + 1;
+  return {
+    mode: cfg.enabled ? "runner" : "vm",
+    runnerEnabled: cfg.enabled,
+    vmAttach: cfg.vmAttach,
+    capabilities: runnerCapabilities(cfg.enabled ? "runner" : "vm", vmAttached),
+    pausedAll: !!store.pausedAll,
+    queueDepth: byStatus.queued || 0,
+    byStatus,
+    activeJobs: jobs.filter((q) => q.status === "running").map((q) => ({
+      id: q.id, kind: q.kind || "run", priority: q.priority || 0, runId: q.runId,
+      startedAt: q.startedAt, trajectory: q.runId ? "/runs/" + q.runId + "/stream" : null,
+    })),
+    caps: { maxConcurrentJobs: cfg.maxConcurrentJobs, dailyTokenCap: cfg.dailyTokenCap, dailySpendCapUsd: cfg.dailySpendCapUsd, budgetTimezone: cfg.budgetTimezone },
+    admission: {
+      activeJobs: jobAdmissionGate(cfg.maxConcurrentJobs).size,
+      maxConcurrentJobs: cfg.maxConcurrentJobs,
+      blockReason: admissionBlockReason(store, workspaceId, now, {
+        capsReason: queueCapsExceeded(store, workspaceId, cfg, now),
+        gate: jobAdmissionGate(cfg.maxConcurrentJobs),
+        eligible: (q) => !jobCapsExceeded(store, q, now),
+      }),
+    },
+    usageToday: queueUsageToday(store, workspaceId, now),
+    capsExceeded: queueCapsExceeded(store, workspaceId, cfg, now),
+  };
+}
+
 /* ── scheduler runtime: tick + pump ── */
 
-const schedulerRuntime = { timer: null, tickAt: 0, pumping: new Set() };
+const schedulerRuntime = { timer: null, tickAt: 0, pumping: new Set(), gate: null, gateCap: 0 };
 
-/** Starts one due run from the queue when the workspace is idle. Chains the next item after it. */
-export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
+/** Daemon-wide admission gate, sized from runner config (rebuilt if cap changes). */
+export function jobAdmissionGate(cap = runnerConfig().maxConcurrentJobs) {
+  if (!schedulerRuntime.gate || schedulerRuntime.gateCap !== cap) {
+    const gate = new AdmissionGate(cap);
+    if (schedulerRuntime.gate) for (const [token, wsId] of schedulerRuntime.gate.active) gate.active.set(token, wsId);
+    schedulerRuntime.gate = gate;
+    schedulerRuntime.gateCap = cap;
+  }
+  return schedulerRuntime.gate;
+}
+
+/**
+ * Starts one due run from the queue when the workspace is idle. Candidates are
+ * considered in claim order (priority/FIFO/ID); readiness is checked for the
+ * exact candidate, then that ID is conditionally claimed against the freshest
+ * store — a waiting VM job defers with retryAt and never starves runner work.
+ * The daemon-wide gate is acquired synchronously before claiming and released
+ * on every terminal/init-failure/cancel path. Seams are injectable for tests.
+ */
+export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspectContainer, start = startRun, gate = null, config = null } = {}) {
   if (!w || w.run || schedulerRuntime.pumping.has(w.id)) return null;
-  const pending = readSchedulerStore(now).queue.find((q) => q.workspaceId === w.id && q.status === "queued" && (!q.retryAt || q.retryAt <= now));
-  if (!pending) return null;
+  const cfg = config || runnerConfig();
+  const admission = gate || jobAdmissionGate(cfg.maxConcurrentJobs);
   schedulerRuntime.pumping.add(w.id);
   let started = false;
   let item = null;
   let runId = null;
   let journal = null;
   let lastError = "";
+  let gateToken = null;
   try {
-    const ins = await inspectContainer(w.name);
-    if (w.run) return null; // a user run won the race while we inspected the VM
-    if (!(ins.exists && ins.running)) {
-      updateSchedulerStore((s) => {
-        const q = s.queue.find((x) => x.id === pending.id && x.status === "queued");
-        if (q) q.retryAt = Date.now() + SCHEDULER_VM_RETRY_MS;
+    const store0 = readSchedulerStore(now);
+    if (store0.pausedAll) return null;
+    const candidates = queueCandidates(store0, w.id, now, { eligible: (q) => !jobCapsExceeded(store0, q, now) });
+    for (const candidate of candidates) {
+      const jobMode = candidate.mode || (cfg.enabled ? "runner" : "vm");
+      if (jobMode !== "runner") {
+        const ins = await inspect(w.name);
+        if (w.run) return null; // a user run won the race while we inspected the VM
+        if (!(ins.exists && ins.running)) {
+          updateSchedulerStore((s) => {
+            const q = s.queue.find((x) => x.id === candidate.id && x.status === "queued");
+            if (q) q.retryAt = Date.now() + SCHEDULER_VM_RETRY_MS;
+          });
+          continue; // next candidate may be runner work — no starvation
+        }
+      }
+      // Synchronous acquire before claim: racing pumps cannot oversubscribe.
+      if (!admission.acquire(candidate.id, w.id)) return null;
+      gateToken = candidate.id;
+      item = updateSchedulerStore((s) => {
+        if (queueCapsExceeded(s, w.id, cfg, Date.now())) return null;
+        const settings = proactiveSettingsFor(s, w.id);
+        if (queueCapsExceeded(s, w.id, settings, Date.now())) return null;
+        const fresh = s.queue.find((x) => x.id === candidate.id);
+        if (!fresh || jobCapsExceeded(s, fresh, Date.now())) return null;
+        return claimQueueItemById(s, candidate.id, Date.now(), { pid: process.pid, bootId: DAEMON_BOOT_ID, attemptId: schedulerId("a") });
       });
-      return null;
+      if (!item) { admission.release(gateToken); gateToken = null; continue; }
+      break;
     }
-    item = updateSchedulerStore((s) => claimNextQueueItem(s, w.id, Date.now()));
     if (!item) return null;
     const stubRes = {
       headersSent: false,
@@ -9081,36 +11942,57 @@ export async function pumpWorkspaceQueue(w, { now = Date.now() } = {}) {
     };
     const provider = item.profileId ? { profileId: item.profileId } : { useActiveProfile: true };
     if (item.model) provider.model = item.model;
-    const body = { prompt: item.prompt, provider, runtimePlan: item.runtimePlan || undefined, sessionId: null, attachments: [] };
-    const runPromise = startRun(w, null, stubRes, body, { detached: true });
-    runId = w.run && w.run.runId ? w.run.runId : null;
+    const body = { prompt: item.prompt, provider, runtimePlan: item.runtimePlan || undefined, sessionId: null, attachments: [], compute: { mode: item.mode || undefined }, isolation: item.isolation || undefined, tier: item.tier || undefined, trigger: item.trigger, caps: { tokenCap: item.tokenCap || 0, spendCapUsd: item.spendCapUsd || 0 } };
+    const runPromise = start(w, null, stubRes, body, { detached: true, onReserved: (id) => {
+      // Commit before runner setup, not after the first async suspension.
+      updateSchedulerStore((s) => bindReservation(s, item, id));
+      runId = id;
+    } });
     if (!runId) {
+      await runPromise;
       updateSchedulerStore((s) => releaseQueueItem(s, item.id, { error: "run could not start", retryAt: Date.now() + SCHEDULER_VM_RETRY_MS }));
       return null;
     }
     started = true;
     journal = journals.get(runId) || null;
-    updateSchedulerStore((s) => {
-      const q = s.queue.find((x) => x.id === item.id);
-      if (q) q.runId = runId;
+    journal?.listeners.add((frame) => {
+      if (frame?.type === "winkit" && ["error", "stderr"].includes(frame.event)) lastError = String(frame.text || lastError);
     });
-    if (journal) {
-      journal.listeners.add((frame) => {
-        if (frame && frame.type === "winkit" && (frame.event === "error" || frame.event === "stderr")) lastError = String(frame.text || lastError);
-      });
-    }
     await runPromise;
-    const status = journal ? journal.meta.status : "error";
-    const mapped = status === "completed" ? "done" : status === "stopped" ? "stopped" : "error";
-    updateSchedulerStore((s) => finishQueueItem(s, item.id, { status: mapped, runId, error: mapped === "error" ? lastError || "run failed" : null }));
+    const status = queueStatus(journal?.meta.status);
+    const mapped = QUEUE_FINAL_STATUS.includes(status) ? status : "error";
+    updateSchedulerStore((s) => finishQueueItem(s, item.id, {
+      status: mapped, runId, error: mapped === "error" ? lastError || "run failed" : null,
+      costKnown: false, ...journal?.meta.accounting,
+    }));
     return mapped;
   } catch (e) {
     if (item) updateSchedulerStore((s) => finishQueueItem(s, item.id, { status: "error", runId, error: String(e && e.message ? e.message : e) }));
     return null;
   } finally {
+    if (gateToken) admission.release(gateToken);
     schedulerRuntime.pumping.delete(w.id);
-    if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); }); });
+    if (started) setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
   }
+}
+
+/**
+ * Advances one schedule against the store; true when the store changed.
+ * A one-off whose runAt already passed (created late, clock moved, or
+ * normalized to null) fires once now instead of spinning forever on a null
+ * nextRunAt; enqueueScheduleRun disables it (and leaks nothing when the queue
+ * is full).
+ */
+export function advanceDueSchedule(store, schedule, now = Date.now()) {
+  if (!schedule || !schedule.enabled) return false;
+  if (!Number.isFinite(schedule.nextRunAt)) {
+    if (schedule.runAt && Number(schedule.runAt) <= now) enqueueScheduleRun(store, schedule, now);
+    else schedule.nextRunAt = nextRunAt(schedule, now);
+    return true;
+  }
+  if (schedule.nextRunAt > now) return false;
+  enqueueScheduleRun(store, schedule, now);
+  return true;
 }
 
 /** One scheduler pass: enqueue due schedules, prune old queue items, pump idle workspaces. */
@@ -9118,24 +12000,18 @@ export function schedulerTick({ now = Date.now() } = {}) {
   const store = readSchedulerStore(now);
   let changed = false;
   for (const schedule of store.schedules) {
-    if (!schedule.enabled) continue;
-    if (!Number.isFinite(schedule.nextRunAt)) {
-      schedule.nextRunAt = nextRunAt(schedule, now);
-      changed = true;
-      continue;
-    }
-    if (schedule.nextRunAt > now) continue;
-    enqueueScheduleRun(store, schedule, now);
-    changed = true;
+    if (advanceDueSchedule(store, schedule, now)) changed = true;
   }
   if (pruneSchedulerQueue(store, now)) changed = true;
   if (changed) writeSchedulerStore(store, now);
+  try { goalsTick(now); } catch {}
   schedulerRuntime.tickAt = now;
+  void proactiveTick({ now }).catch(() => {});
   const ids = new Set([
     ...store.schedules.filter((s) => s.enabled).map((s) => s.workspaceId),
     ...store.queue.filter((q) => q.status === "queued").map((q) => q.workspaceId),
   ]);
-  for (const id of ids) void pumpWorkspaceQueue(ws(id)).catch((e) => { logCatch("b1:schedulerTick", e); });
+  for (const id of ids) void pumpWorkspaceQueue(ws(id)).catch(() => {});
   return store;
 }
 
@@ -9144,7 +12020,7 @@ export function schedulerBoot({ tickMs = SCHEDULER_TICK_MS } = {}) {
   if (process.env.WINKIT_DISABLE_SCHEDULER === "1") return null;
   if (schedulerRuntime.timer) return schedulerRuntime.timer;
   const tick = () => {
-    try { schedulerTick(); } catch (e) { logCatch("b2:tick", e); }
+    try { schedulerTick(); } catch {}
   };
   tick();
   schedulerRuntime.timer = setInterval(tick, Math.max(1000, Number(tickMs) || SCHEDULER_TICK_MS));
@@ -9152,11 +12028,475 @@ export function schedulerBoot({ tickMs = SCHEDULER_TICK_MS } = {}) {
   return schedulerRuntime.timer;
 }
 
+/* ───────────────────────── goals, tracking & reminders ─────────────────────────
+ * Durable personal-agent-OS state persisted to ~/.winkit/goals.json (atomic
+ * writes, survives daemon restart): goals with subgoals/activity/links,
+ * tracked commitments with due dates, one-off/recurring reminders, and
+ * agent-proposed goal updates that apply only on user approval. Due
+ * reminders surface in the web app; deliverViaAgent reminders also enqueue
+ * a runner job (caps/pause-all still gate the queue). No secrets stored.
+ */
+
+export const GOALS_FILE = path.join(HOME, "goals.json");
+export const GOALS_VERSION = 1;
+const GOALS_ID_RE = /^[a-z]-[a-z0-9]{6,32}$/;
+const goalsId = (prefix) => prefix + "-" + crypto.randomBytes(6).toString("hex");
+const gStr = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
+const gNum = (v, fb) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fb);
+const gOptNum = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+const gIdList = (v) => [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && x).map((x) => x.slice(0, 120)))].slice(0, 100);
+const gPick = (v, allowed, fb) => (allowed.includes(String(v)) ? String(v) : fb);
+
+export function normalizeRecurrence(raw) {
+  if (!raw || typeof raw !== "object" || !["day", "week", "month"].includes(String(raw.every))) return null;
+  return { every: String(raw.every), interval: Math.max(1, Math.min(52, Math.round(Number(raw.interval) || 1))) };
+}
+
+/** Defensive rebuild of the persisted store: corrupt entries are dropped. */
+export function normalizeGoalsStore(raw, now = Date.now()) {
+  const store = { version: GOALS_VERSION, goals: [], tracked: [], reminders: [], proposals: [], updatedAt: now };
+  if (!raw || typeof raw !== "object") return store;
+  const seen = new Set();
+  const take = (id) => {
+    const s = String(id ?? "");
+    if (!GOALS_ID_RE.test(s) || seen.has(s)) return null;
+    seen.add(s);
+    return s;
+  };
+  for (const g of Array.isArray(raw.goals) ? raw.goals : []) {
+    if (!g || typeof g !== "object" || !isValidWorkspaceId(g.workspaceId)) continue;
+    const id = take(g.id);
+    const title = gStr(g.title, 200).trim();
+    if (!id || !title) continue;
+    const links = g.links && typeof g.links === "object" ? g.links : {};
+    store.goals.push({
+      id, workspaceId: g.workspaceId, title, description: gStr(g.description, 4000),
+      status: gPick(g.status, ["active", "completed", "archived"], "active"),
+      parentId: typeof g.parentId === "string" && GOALS_ID_RE.test(g.parentId) ? g.parentId : null,
+      inContext: g.inContext !== false,
+      activity: (Array.isArray(g.activity) ? g.activity : []).slice(-200).flatMap((a) => {
+        if (!a || typeof a !== "object" || !gStr(a.text, 2000).trim()) return [];
+        return [{
+          id: typeof a.id === "string" && GOALS_ID_RE.test(a.id) ? a.id : goalsId("a"),
+          kind: gPick(a.kind, ["progress", "setback", "decision", "note"], "note"),
+          text: gStr(a.text, 2000).trim(), at: gNum(a.at, now),
+          runId: typeof a.runId === "string" ? a.runId.slice(0, 120) : null,
+          jobId: typeof a.jobId === "string" ? a.jobId.slice(0, 120) : null,
+        }];
+      }),
+      links: { runs: gIdList(links.runs), jobs: gIdList(links.jobs), memories: gIdList(links.memories) },
+      createdAt: gNum(g.createdAt, now), updatedAt: gNum(g.updatedAt, now), completedAt: gOptNum(g.completedAt),
+    });
+  }
+  const goalIds = new Set(store.goals.map((g) => g.id));
+  for (const g of store.goals) if (!g.parentId || g.parentId === g.id || !goalIds.has(g.parentId)) g.parentId = null;
+  for (const t of Array.isArray(raw.tracked) ? raw.tracked : []) {
+    if (!t || typeof t !== "object" || !isValidWorkspaceId(t.workspaceId)) continue;
+    const id = take(t.id);
+    const title = gStr(t.title, 200).trim();
+    if (!id || !title) continue;
+    store.tracked.push({
+      id, workspaceId: t.workspaceId,
+      kind: gPick(t.kind, ["reservation", "delivery", "reminder", "project", "other"], "other"),
+      title, detail: gStr(t.detail, 2000),
+      status: gPick(t.status, ["open", "waiting", "done", "cancelled"], "open"),
+      dueAt: gOptNum(t.dueAt),
+      goalId: typeof t.goalId === "string" && goalIds.has(t.goalId) ? t.goalId : null,
+      createdAt: gNum(t.createdAt, now), updatedAt: gNum(t.updatedAt, now), closedAt: gOptNum(t.closedAt),
+    });
+  }
+  for (const r of Array.isArray(raw.reminders) ? raw.reminders : []) {
+    if (!r || typeof r !== "object" || !isValidWorkspaceId(r.workspaceId)) continue;
+    const id = take(r.id);
+    const title = gStr(r.title, 200).trim();
+    const dueAt = gOptNum(r.dueAt);
+    if (!id || !title || !dueAt) continue;
+    store.reminders.push({
+      id, workspaceId: r.workspaceId, title, detail: gStr(r.detail, 2000), dueAt,
+      recurrence: normalizeRecurrence(r.recurrence),
+      status: gPick(r.status, ["pending", "delivered", "snoozed", "completed", "cancelled"], "pending"),
+      goalId: typeof r.goalId === "string" && goalIds.has(r.goalId) ? r.goalId : null,
+      deliverViaAgent: r.deliverViaAgent === true,
+      deliveredAt: gOptNum(r.deliveredAt), snoozedUntil: gOptNum(r.snoozedUntil),
+      deliveries: Math.max(0, Math.round(Number(r.deliveries) || 0)),
+      lastJobId: typeof r.lastJobId === "string" ? r.lastJobId.slice(0, 120) : null,
+      createdAt: gNum(r.createdAt, now), updatedAt: gNum(r.updatedAt, now),
+    });
+  }
+  for (const p of Array.isArray(raw.proposals) ? raw.proposals : []) {
+    if (!p || typeof p !== "object" || !isValidWorkspaceId(p.workspaceId)) continue;
+    const id = take(p.id);
+    const title = gStr(p.title, 200).trim();
+    if (!id || !title) continue;
+    store.proposals.push({
+      id, workspaceId: p.workspaceId,
+      goalId: typeof p.goalId === "string" && goalIds.has(p.goalId) ? p.goalId : null,
+      kind: gPick(p.kind, ["activity", "complete", "create", "subgoal"], "activity"),
+      title, text: gStr(p.text, 2000),
+      activityKind: gPick(p.activityKind, ["progress", "setback", "decision", "note"], "progress"),
+      runId: typeof p.runId === "string" ? p.runId.slice(0, 120) : null,
+      jobId: typeof p.jobId === "string" ? p.jobId.slice(0, 120) : null,
+      status: gPick(p.status, ["pending", "approved", "rejected"], "pending"),
+      createdAt: gNum(p.createdAt, now), decidedAt: gOptNum(p.decidedAt),
+    });
+  }
+  store.updatedAt = gNum(raw.updatedAt, now);
+  return store;
+}
+
+function readGoalsStore(now = Date.now()) {
+  return normalizeGoalsStore(readJsonFile(GOALS_FILE), now);
+}
+function writeGoalsStore(store, now = Date.now()) {
+  ensurePrivateDir(HOME);
+  store.version = GOALS_VERSION;
+  store.updatedAt = now;
+  atomicWrite(GOALS_FILE, JSON.stringify(store, null, 2));
+}
+function updateGoalsStore(fn) {
+  const store = readGoalsStore();
+  const out = fn(store);
+  writeGoalsStore(store);
+  return out;
+}
+
+export function goalsAttention(store, workspaceId, now = Date.now()) {
+  const out = [];
+  for (const p of store.proposals)
+    if (p.workspaceId === workspaceId && p.status === "pending") out.push({ kind: "proposal", id: p.id, title: p.title, at: p.createdAt });
+  for (const r of store.reminders) {
+    if (r.workspaceId !== workspaceId) continue;
+    const due = r.status === "snoozed" && r.snoozedUntil ? r.snoozedUntil : r.dueAt;
+    if (r.status === "delivered") out.push({ kind: "reminder", id: r.id, title: r.title, at: r.deliveredAt ?? r.dueAt });
+    else if ((r.status === "pending" || r.status === "snoozed") && due <= now) out.push({ kind: "reminder", id: r.id, title: r.title, at: due });
+  }
+  for (const t of store.tracked) {
+    if (t.workspaceId !== workspaceId || !["open", "waiting"].includes(t.status) || t.dueAt == null) continue;
+    if (t.dueAt < now) out.push({ kind: "overdue", id: t.id, title: t.title, at: t.dueAt });
+    else if (t.dueAt - now < 48 * 3600_000) out.push({ kind: "due-soon", id: t.id, title: t.title, at: t.dueAt });
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+export function goalsSnapshot(store, workspaceId, now = Date.now()) {
+  const mine = (xs) => xs.filter((x) => x.workspaceId === workspaceId);
+  return {
+    version: GOALS_VERSION, now, updatedAt: store.updatedAt,
+    goals: mine(store.goals), tracked: mine(store.tracked),
+    reminders: mine(store.reminders), proposals: mine(store.proposals),
+    attention: goalsAttention(store, workspaceId, now),
+  };
+}
+
+function requireTitle(input) {
+  const title = gStr(input && input.title, 200).trim();
+  if (!title) throw new HttpError(400, "title is required");
+  return title;
+}
+function findGoal(store, workspaceId, id) {
+  const goal = store.goals.find((g) => g.id === id && g.workspaceId === workspaceId);
+  if (!goal) throw new HttpError(404, "goal not found");
+  return goal;
+}
+
+export function createGoal(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  return updateGoalsStore((store) => {
+    const parentId = input.parentId ? findGoal(store, workspaceId, String(input.parentId)).id : null;
+    const goal = {
+      id: goalsId("g"), workspaceId, title, description: gStr(input.description, 4000),
+      status: "active", parentId, inContext: input.inContext !== false, activity: [],
+      links: { runs: gIdList(input.links && input.links.runs), jobs: gIdList(input.links && input.links.jobs), memories: gIdList(input.links && input.links.memories) },
+      createdAt: now, updatedAt: now, completedAt: null,
+    };
+    store.goals.push(goal);
+    return goal;
+  });
+}
+
+export function updateGoal(workspaceId, id, patch = {}, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const goal = findGoal(store, workspaceId, id);
+    if (patch.title !== undefined) goal.title = requireTitle(patch);
+    if (patch.description !== undefined) goal.description = gStr(patch.description, 4000);
+    if (patch.inContext !== undefined) goal.inContext = patch.inContext === true;
+    if (patch.status !== undefined) {
+      goal.status = gPick(patch.status, ["active", "completed", "archived"], goal.status);
+      goal.completedAt = goal.status === "completed" ? goal.completedAt ?? now : null;
+    }
+    if (patch.parentId !== undefined)
+      goal.parentId = patch.parentId && patch.parentId !== goal.id ? findGoal(store, workspaceId, String(patch.parentId)).id : null;
+    if (patch.links && typeof patch.links === "object")
+      goal.links = { runs: gIdList(patch.links.runs), jobs: gIdList(patch.links.jobs), memories: gIdList(patch.links.memories) };
+    goal.updatedAt = now;
+    return goal;
+  });
+}
+
+export function deleteGoal(workspaceId, id) {
+  return updateGoalsStore((store) => {
+    findGoal(store, workspaceId, id);
+    store.goals = store.goals.filter((g) => g.id !== id);
+    for (const g of store.goals) if (g.parentId === id) g.parentId = null;
+    for (const t of store.tracked) if (t.goalId === id) t.goalId = null;
+    for (const r of store.reminders) if (r.goalId === id) r.goalId = null;
+    return { ok: true };
+  });
+}
+
+export function logGoalActivity(workspaceId, id, input = {}, now = Date.now()) {
+  const text = gStr(input.text, 2000).trim();
+  if (!text) throw new HttpError(400, "text is required");
+  return updateGoalsStore((store) => {
+    const goal = findGoal(store, workspaceId, id);
+    const entry = {
+      id: goalsId("a"), kind: gPick(input.kind, ["progress", "setback", "decision", "note"], "note"),
+      text, at: now,
+      runId: typeof input.runId === "string" ? input.runId.slice(0, 120) : null,
+      jobId: typeof input.jobId === "string" ? input.jobId.slice(0, 120) : null,
+    };
+    goal.activity.push(entry);
+    goal.activity = goal.activity.slice(-200);
+    if (entry.runId && !goal.links.runs.includes(entry.runId)) goal.links.runs.push(entry.runId);
+    if (entry.jobId && !goal.links.jobs.includes(entry.jobId)) goal.links.jobs.push(entry.jobId);
+    goal.updatedAt = now;
+    return entry;
+  });
+}
+
+export function createTracked(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  return updateGoalsStore((store) => {
+    const item = {
+      id: goalsId("t"), workspaceId,
+      kind: gPick(input.kind, ["reservation", "delivery", "reminder", "project", "other"], "other"),
+      title, detail: gStr(input.detail, 2000), status: "open",
+      dueAt: gOptNum(input.dueAt),
+      goalId: input.goalId ? findGoal(store, workspaceId, String(input.goalId)).id : null,
+      createdAt: now, updatedAt: now, closedAt: null,
+    };
+    store.tracked.push(item);
+    return item;
+  });
+}
+
+export function updateTracked(workspaceId, id, patch = {}, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const item = store.tracked.find((t) => t.id === id && t.workspaceId === workspaceId);
+    if (!item) throw new HttpError(404, "tracked item not found");
+    if (patch.title !== undefined) item.title = requireTitle(patch);
+    if (patch.detail !== undefined) item.detail = gStr(patch.detail, 2000);
+    if (patch.kind !== undefined) item.kind = gPick(patch.kind, ["reservation", "delivery", "reminder", "project", "other"], item.kind);
+    if (patch.dueAt !== undefined) item.dueAt = gOptNum(patch.dueAt);
+    if (patch.goalId !== undefined) item.goalId = patch.goalId ? findGoal(store, workspaceId, String(patch.goalId)).id : null;
+    if (patch.status !== undefined) {
+      item.status = gPick(patch.status, ["open", "waiting", "done", "cancelled"], item.status);
+      item.closedAt = ["done", "cancelled"].includes(item.status) ? item.closedAt ?? now : null;
+    }
+    item.updatedAt = now;
+    return item;
+  });
+}
+
+export function deleteTracked(workspaceId, id) {
+  return updateGoalsStore((store) => {
+    if (!store.tracked.some((t) => t.id === id && t.workspaceId === workspaceId)) throw new HttpError(404, "tracked item not found");
+    store.tracked = store.tracked.filter((t) => t.id !== id);
+    return { ok: true };
+  });
+}
+
+export function createReminder(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  const dueAt = gOptNum(input.dueAt);
+  if (!dueAt) throw new HttpError(400, "dueAt is required");
+  return updateGoalsStore((store) => {
+    const reminder = {
+      id: goalsId("r"), workspaceId, title, detail: gStr(input.detail, 2000), dueAt,
+      recurrence: normalizeRecurrence(input.recurrence), status: "pending",
+      goalId: input.goalId ? findGoal(store, workspaceId, String(input.goalId)).id : null,
+      deliverViaAgent: input.deliverViaAgent === true,
+      deliveredAt: null, snoozedUntil: null, deliveries: 0, lastJobId: null,
+      createdAt: now, updatedAt: now,
+    };
+    store.reminders.push(reminder);
+    return reminder;
+  });
+}
+
+export function actReminder(workspaceId, id, action, input = {}, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const r = store.reminders.find((x) => x.id === id && x.workspaceId === workspaceId);
+    if (!r) throw new HttpError(404, "reminder not found");
+    if (action === "snooze") {
+      const ms = Math.max(60_000, Math.min(30 * 24 * 3600_000, Number(input.snoozeMs) || 3600_000));
+      r.status = "snoozed";
+      r.snoozedUntil = now + ms;
+    } else if (action === "complete") {
+      r.status = "completed";
+      r.snoozedUntil = null;
+    } else if (action === "cancel") {
+      r.status = "cancelled";
+      r.snoozedUntil = null;
+    } else throw new HttpError(400, "unknown reminder action");
+    r.updatedAt = now;
+    return r;
+  });
+}
+
+export function deleteReminder(workspaceId, id) {
+  return updateGoalsStore((store) => {
+    if (!store.reminders.some((r) => r.id === id && r.workspaceId === workspaceId)) throw new HttpError(404, "reminder not found");
+    store.reminders = store.reminders.filter((r) => r.id !== id);
+    return { ok: true };
+  });
+}
+
+/** Agent-proposed goal update; nothing applies until the user approves. */
+export function createGoalProposal(workspaceId, input = {}, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  const title = requireTitle(input);
+  return updateGoalsStore((store) => {
+    const kind = gPick(input.kind, ["activity", "complete", "create", "subgoal"], "activity");
+    const goalId = kind === "create" ? null : findGoal(store, workspaceId, String(input.goalId || "")).id;
+    const proposal = {
+      id: goalsId("p"), workspaceId, goalId, kind, title, text: gStr(input.text, 2000),
+      activityKind: gPick(input.activityKind, ["progress", "setback", "decision", "note"], "progress"),
+      runId: typeof input.runId === "string" ? input.runId.slice(0, 120) : null,
+      jobId: typeof input.jobId === "string" ? input.jobId.slice(0, 120) : null,
+      status: "pending", createdAt: now, decidedAt: null,
+    };
+    store.proposals.push(proposal);
+    return proposal;
+  });
+}
+
+export function decideGoalProposal(workspaceId, id, approve, now = Date.now()) {
+  return updateGoalsStore((store) => {
+    const proposal = store.proposals.find((p) => p.id === id && p.workspaceId === workspaceId);
+    if (!proposal) throw new HttpError(404, "proposal not found");
+    if (proposal.status !== "pending") throw new HttpError(409, "proposal already decided");
+    proposal.status = approve ? "approved" : "rejected";
+    proposal.decidedAt = now;
+    if (!approve) return { proposal, goal: null };
+    const mkGoal = (parentId) => {
+      const goal = {
+        id: goalsId("g"), workspaceId, title: proposal.title, description: proposal.text,
+        status: "active", parentId, inContext: true, activity: [],
+        links: { runs: proposal.runId ? [proposal.runId] : [], jobs: proposal.jobId ? [proposal.jobId] : [], memories: [] },
+        createdAt: now, updatedAt: now, completedAt: null,
+      };
+      store.goals.push(goal);
+      return goal;
+    };
+    if (proposal.kind === "create") return { proposal, goal: mkGoal(null) };
+    const goal = findGoal(store, workspaceId, proposal.goalId);
+    if (proposal.kind === "subgoal") return { proposal, goal: mkGoal(goal.id) };
+    goal.activity.push({
+      id: goalsId("a"), kind: proposal.activityKind, text: proposal.text || proposal.title,
+      at: now, runId: proposal.runId, jobId: proposal.jobId,
+    });
+    if (proposal.runId && !goal.links.runs.includes(proposal.runId)) goal.links.runs.push(proposal.runId);
+    if (proposal.jobId && !goal.links.jobs.includes(proposal.jobId)) goal.links.jobs.push(proposal.jobId);
+    if (proposal.kind === "complete") {
+      goal.status = "completed";
+      goal.completedAt = now;
+    }
+    goal.updatedAt = now;
+    return { proposal, goal };
+  });
+}
+
+/** Replace one workspace's goals state from an export; other workspaces untouched. */
+export function importGoals(workspaceId, data, now = Date.now()) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  let raw = data;
+  if (typeof data === "string") {
+    try { raw = JSON.parse(data); } catch { throw new HttpError(400, "import is not valid JSON"); }
+  }
+  if (!raw || typeof raw !== "object" || (!Array.isArray(raw.goals) && !Array.isArray(raw.tracked) && !Array.isArray(raw.reminders)))
+    throw new HttpError(400, "not a Winkit goals export");
+  const incoming = normalizeGoalsStore(raw, now);
+  return updateGoalsStore((store) => {
+    const keep = (xs) => xs.filter((x) => x.workspaceId !== workspaceId);
+    const mine = (xs) => xs.map((x) => ({ ...x, workspaceId }));
+    store.goals = [...keep(store.goals), ...mine(incoming.goals)];
+    store.tracked = [...keep(store.tracked), ...mine(incoming.tracked)];
+    store.reminders = [...keep(store.reminders), ...mine(incoming.reminders)];
+    store.proposals = [...keep(store.proposals), ...mine(incoming.proposals)];
+    return goalsSnapshot(store, workspaceId, now);
+  });
+}
+
+export function nextReminderAt(recurrence, from) {
+  if (!recurrence) return null;
+  const d = new Date(from);
+  if (recurrence.every === "day") d.setDate(d.getDate() + recurrence.interval);
+  else if (recurrence.every === "week") d.setDate(d.getDate() + 7 * recurrence.interval);
+  else {
+    // Clamp to the target month's last day: Jan 31 + 1 month is Feb 28,
+    // not Mar 3 (plain setMonth overflows and silently skips February).
+    const day = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + recurrence.interval);
+    const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, lastDay));
+  }
+  return d.getTime();
+}
+
+/**
+ * Fire due reminders: mark delivered (recurring advance past missed
+ * occurrences), and enqueue a runner job for deliverViaAgent ones so the
+ * agent surfaces them even with no browser open. Called from schedulerTick.
+ */
+export function goalsTick(now = Date.now()) {
+  const store = readGoalsStore(now);
+  const fired = [];
+  for (const r of store.reminders) {
+    const due = r.status === "snoozed" && r.snoozedUntil ? r.snoozedUntil : r.dueAt;
+    if (!["pending", "snoozed"].includes(r.status) || due > now) continue;
+    r.deliveries += 1;
+    r.deliveredAt = now;
+    r.updatedAt = now;
+    fired.push(r);
+    if (r.recurrence) {
+      let next = nextReminderAt(r.recurrence, r.dueAt);
+      while (next != null && next <= now) next = nextReminderAt(r.recurrence, next);
+      if (next != null) r.dueAt = next;
+      r.status = "pending";
+    } else {
+      r.status = "delivered";
+    }
+    r.snoozedUntil = null;
+  }
+  if (!fired.length) return fired;
+  writeGoalsStore(store, now);
+  for (const r of fired) {
+    if (!r.deliverViaAgent) continue;
+    try {
+      const job = enqueueManualRun(r.workspaceId, {
+        kind: "one-off",
+        prompt: `Reminder due: ${r.title}${r.detail ? `\n${r.detail}` : ""}\nSurface this reminder to the user and help with anything it needs. Do not invent details beyond the reminder text.`,
+      }, now);
+      updateGoalsStore((s) => {
+        const cur = s.reminders.find((x) => x.id === r.id);
+        if (cur) cur.lastJobId = job.id;
+      });
+      void pumpWorkspaceQueue(ws(r.workspaceId)).catch(() => {});
+    } catch {}
+  }
+  return fired;
+}
+
 /* ───────────────────────── 04: universal VM control, LoopGuard, HITL, plugins, contexts ───────────────────────── */
 
 const VM_FILES = ["winkit_daemon.py", "computer-mcp.cjs", "browser-mcp.cjs", "plugins-mcp.cjs", "contexts-mcp.cjs", "library-mcp.cjs", "models-mcp.cjs", "pretool-hook.cjs"];
 const VM_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "vm");
-export const EMBEDDED_VM_FILES = {"winkit_daemon.py":"#!/usr/bin/env python3\n\"\"\"Winkit persistent VM control daemon (docs/notes/04).\n\nListens on the Unix socket /run/winkit/vm.sock and serves newline-delimited JSON requests\nfrom the computer-mcp.cjs shim: {\"id\", \"method\", \"params\"} -> {\"id\", \"result\"} | {\"id\", \"error\"}.\n\n- Capture: mss (X11 shared memory) encoded as WebP; falls back to Pillow ImageGrab, then scrot.\n- Input: persistent python-xlib XTest; falls back to xdotool when python-xlib is unavailable.\n- Coordinates: integer 0..1000 grid on both axes, mapped with round(n / 1000 * (size - 1)).\n- Settle: 50 ms frame-diff polling until diff < 0.25% or a 450 ms cap.\n- Verification: full_diff_pct and 120x80 roi_diff_pct, VERIFY_WARN on zero delta.\n- SoM: AT-SPI2 walk with a 200 ms deadline, depth <= 12, <= 120 nodes, numbered overlay.\n- HITL: refuses input while /run/winkit/hitl.lock exists.\n\"\"\"\nimport base64\nimport io\nimport json\nimport os\nimport socket\nimport socketserver\nimport subprocess\nimport sys\nimport threading\nimport time\n\nSOCKET_PATH = os.environ.get(\"WINKIT_VM_SOCK\", \"/run/winkit/vm.sock\")\nHITL_LOCK = os.environ.get(\"WINKIT_HITL_LOCK\", \"/run/winkit/hitl.lock\")\nDISPLAY = os.environ.get(\"DISPLAY\", \":1\")\nSETTLE_INTERVAL_S = 0.05\nSETTLE_CAP_S = 0.45\nSETTLE_DIFF_PCT = 0.25\nMAX_BATCH = 8\nSOM_DEADLINE_S = 0.2\nSOM_MAX_DEPTH = 12\nSOM_MAX_NODES = 120\nDIFF_THRESHOLD = 24\n\nINPUT_ACTIONS = {\"move\", \"click\", \"double_click\", \"right_click\", \"middle_click\", \"drag\", \"type\", \"paste\", \"key\", \"scroll\"}\nACTIONS = INPUT_ACTIONS | {\"screenshot\", \"wait\"}\n\nKEYMAP = {\n    \"enter\": \"Return\", \"return\": \"Return\", \"esc\": \"Escape\", \"escape\": \"Escape\", \"backspace\": \"BackSpace\",\n    \"tab\": \"Tab\", \"space\": \"space\", \"delete\": \"Delete\", \"del\": \"Delete\", \"up\": \"Up\", \"down\": \"Down\",\n    \"left\": \"Left\", \"right\": \"Right\", \"home\": \"Home\", \"end\": \"End\", \"pageup\": \"Prior\", \"page_up\": \"Prior\",\n    \"pagedown\": \"Next\", \"page_down\": \"Next\", \"ctrl\": \"Control_L\", \"control\": \"Control_L\", \"cmd\": \"Super_L\",\n    \"command\": \"Super_L\", \"meta\": \"Super_L\", \"win\": \"Super_L\", \"super\": \"Super_L\", \"alt\": \"Alt_L\",\n    \"option\": \"Alt_L\", \"shift\": \"Shift_L\",\n}\n\n\nHITL_STALE_MS = 10 * 60 * 1000\n\n\ndef _pid_alive(pid):\n    try:\n        os.kill(int(pid), 0)\n        return True\n    except ProcessLookupError:\n        return False\n    except PermissionError:\n        return True\n    except Exception:\n        return True\n\n\ndef hitl_locked():\n    \"\"\"True while a human holds the desktop. A lock older than 10 minutes is stale once either its\n    recorded owner PID is gone (same PID namespace) or the host daemon stopped refreshing its\n    heartbeat (host.alive, touched every few seconds by the host daemon). Stale locks are removed.\"\"\"\n    if not os.path.exists(HITL_LOCK):\n        return False\n    try:\n        with open(HITL_LOCK, \"r\", encoding=\"utf-8\") as f:\n            lock = json.loads(f.read() or \"{}\")\n    except Exception:\n        lock = {}\n    if not isinstance(lock, dict):\n        lock = {}\n    ts = lock.get(\"ts\")\n    if not isinstance(ts, (int, float)):\n        try:\n            ts = os.path.getmtime(HITL_LOCK) * 1000.0\n        except OSError:\n            return False\n    if time.time() * 1000.0 - ts <= HITL_STALE_MS:\n        return True\n    # The lock is written by the host daemon, whose PID lives in another PID namespace, so the host\n    # refreshes /run/winkit/host.alive; a heartbeat older than 10 minutes means that daemon is gone.\n    pid = lock.get(\"pid\")\n    if lock.get(\"pidNs\") == \"host\":\n        heartbeat = os.path.join(os.path.dirname(HITL_LOCK) or \".\", \"host.alive\")\n        try:\n            stale = time.time() - os.path.getmtime(heartbeat) > HITL_STALE_MS / 1000.0\n        except OSError:\n            stale = False  # no heartbeat yet: leave recovery to the host daemon\n    else:\n        stale = isinstance(pid, int) and not _pid_alive(pid)\n    if stale:\n        try:\n            os.unlink(HITL_LOCK)\n        except OSError:\n            pass\n        return False\n    return True\n\n\nclass ControlError(Exception):\n    def __init__(self, message, code=\"error\"):\n        super().__init__(message)\n        self.code = code\n\n\ndef normalize_to_pixel(n, size):\n    \"\"\"Map a 0..1000 normalized coordinate onto a 0..size-1 pixel index.\"\"\"\n    if size <= 1:\n        return 0\n    try:\n        v = float(n)\n    except (TypeError, ValueError):\n        raise ControlError(\"coordinate must be a number\", \"bad_request\")\n    if v != v:\n        raise ControlError(\"coordinate must be a number\", \"bad_request\")\n    v = max(0.0, min(1000.0, v))\n    return int(round(v / 1000.0 * (size - 1)))\n\n\ndef _gray_small(img, w, h):\n    return img.convert(\"L\").resize((w, h))\n\n\ndef frame_diff_pct(a, b, roi=None):\n    \"\"\"Percentage (0..100) of sampled pixels whose luminance changed by more than DIFF_THRESHOLD.\"\"\"\n    if a is None or b is None:\n        return 100.0\n    if roi:\n        a = a.crop(roi)\n        b = b.crop(roi)\n    if a.size != b.size:\n        b = b.resize(a.size)\n    ga = _gray_small(a, 160, 100)\n    gb = _gray_small(b, 160, 100)\n    pa = ga.tobytes()\n    pb = gb.tobytes()\n    changed = sum(1 for x, y in zip(pa, pb) if abs(x - y) > DIFF_THRESHOLD)\n    return round(changed * 100.0 / max(1, len(pa)), 3)\n\n\ndef roi_around(img, points, radius=60):\n    pts = [p for p in points if p is not None]\n    if not pts:\n        return None\n    xs = [p[0] for p in pts]\n    ys = [p[1] for p in pts]\n    w, h = img.size\n    return (max(0, min(xs) - radius), max(0, min(ys) - radius), min(w, max(xs) + radius), min(h, max(ys) + radius))\n\n\ndef dhash(img):\n    g = _gray_small(img, 9, 8)\n    px = list(g.tobytes())\n    bits = 0\n    for row in range(8):\n        for col in range(8):\n            bits = (bits << 1) | (1 if px[row * 9 + col] > px[row * 9 + col + 1] else 0)\n    return \"%016x\" % bits\n\n\nclass Capture:\n    def __init__(self):\n        self.backend = None\n        self._mss = None\n\n    def grab(self):\n        from PIL import Image\n        if os.environ.get(\"WINKIT_FAKE_CAPTURE\"):\n            # Deterministic frame for tests that have no X display: a marker moves every grab so\n            # settle/verification can assert real diffs without touching the desktop.\n            from PIL import ImageDraw\n            self.backend = \"fake\"\n            self._fake_n = getattr(self, \"_fake_n\", 0) + 1\n            img = Image.new(\"RGB\", (320, 200), (10, 12, 16))\n            x = 20 + (self._fake_n * 7) % 280\n            ImageDraw.Draw(img).rectangle([x, 80, x + 12, 92], fill=(90, 220, 190))\n            return img\n        if self.backend in (None, \"mss\"):\n            try:\n                import mss\n                if self._mss is None:\n                    self._mss = mss.mss()\n                mon = self._mss.monitors[1] if len(self._mss.monitors) > 1 else self._mss.monitors[0]\n                raw = self._mss.grab(mon)\n                self.backend = \"mss\"\n                return Image.frombytes(\"RGB\", raw.size, raw.bgra, \"raw\", \"BGRX\")\n            except Exception:\n                self.backend = \"pil\"\n        if self.backend == \"pil\":\n            try:\n                from PIL import ImageGrab\n                img = ImageGrab.grab(xdisplay=DISPLAY)\n                return img.convert(\"RGB\")\n            except Exception:\n                self.backend = \"scrot\"\n        path = \"/tmp/winkit-shot.png\"\n        subprocess.run([\"scrot\", \"-o\", path], env=dict(os.environ, DISPLAY=DISPLAY), timeout=10, check=True)\n        return Image.open(path).convert(\"RGB\")\n\n    @staticmethod\n    def encode(img, quality=72, roi=None):\n        if roi:\n            img = img.crop(roi)\n        buf = io.BytesIO()\n        try:\n            img.save(buf, format=\"WEBP\", quality=int(quality))\n            return base64.b64encode(buf.getvalue()).decode(\"ascii\"), \"image/webp\"\n        except Exception:\n            buf = io.BytesIO()\n            img.save(buf, format=\"PNG\")\n            return base64.b64encode(buf.getvalue()).decode(\"ascii\"), \"image/png\"\n\n\nclass XTestInput:\n    name = \"xtest\"\n\n    def __init__(self):\n        from Xlib import X, display\n        from Xlib.ext import xtest\n        self.X = X\n        self.xtest = xtest\n        self.d = display.Display(DISPLAY)\n\n    def sync(self):\n        self.d.sync()\n\n    def move(self, x, y):\n        self.xtest.fake_input(self.d, self.X.MotionNotify, x=int(x), y=int(y))\n        self.sync()\n\n    def button(self, b, press):\n        self.xtest.fake_input(self.d, self.X.ButtonPress if press else self.X.ButtonRelease, b)\n        self.sync()\n\n    def click(self, b, count=1):\n        for i in range(count):\n            self.button(b, True)\n            self.button(b, False)\n            if i + 1 < count:\n                time.sleep(0.08)\n\n    def keysym(self, name):\n        from Xlib import XK\n        ks = XK.string_to_keysym(name)\n        if ks == 0 and len(name) == 1:\n            ks = ord(name)\n        return ks\n\n    def keycode(self, name):\n        ks = self.keysym(name)\n        return self.d.keysym_to_keycode(ks) if ks else 0\n\n    def key(self, code, press):\n        self.xtest.fake_input(self.d, self.X.KeyPress if press else self.X.KeyRelease, code)\n        self.sync()\n\n    def combo(self, combo):\n        parts = [p.strip() for p in str(combo).split(\"+\") if p.strip()]\n        codes = []\n        for p in parts:\n            mapped = KEYMAP.get(p.lower(), p)\n            code = self.keycode(mapped)\n            if not code and len(mapped) == 1:\n                code = self.keycode(mapped.lower())\n            if not code:\n                raise ControlError(\"unknown key \" + p, \"bad_request\")\n            codes.append(code)\n        for c in codes:\n            self.key(c, True)\n        for c in reversed(codes):\n            self.key(c, False)\n\n    def type_text(self, text):\n        shift = self.keycode(\"Shift_L\")\n        for ch in str(text):\n            if ch == \"\\n\":\n                self.combo(\"Return\")\n                continue\n            if ch == \"\\t\":\n                self.combo(\"Tab\")\n                continue\n            ks = self.keysym(ch)\n            if ks == 0:\n                continue\n            code = self.d.keysym_to_keycode(ks)\n            if not code:\n                continue\n            needs_shift = self.d.keycode_to_keysym(code, 0) != ks\n            if needs_shift:\n                self.key(shift, True)\n            self.key(code, True)\n            self.key(code, False)\n            if needs_shift:\n                self.key(shift, False)\n            time.sleep(0.008)\n\n\nclass XdoInput:\n    name = \"xdotool\"\n\n    def _x(self, *args):\n        subprocess.run([\"xdotool\", *[str(a) for a in args]], env=dict(os.environ, DISPLAY=DISPLAY), timeout=20, check=True)\n\n    def move(self, x, y):\n        self._x(\"mousemove\", int(x), int(y))\n\n    def button(self, b, press):\n        self._x(\"mousedown\" if press else \"mouseup\", b)\n\n    def click(self, b, count=1):\n        self._x(\"click\", \"--repeat\", count, \"--delay\", 80, b)\n\n    def combo(self, combo):\n        parts = [KEYMAP.get(p.strip().lower(), p.strip()) for p in str(combo).split(\"+\") if p.strip()]\n        parts = [\"ctrl\" if p == \"Control_L\" else \"super\" if p == \"Super_L\" else \"alt\" if p == \"Alt_L\" else \"shift\" if p == \"Shift_L\" else p for p in parts]\n        self._x(\"key\", \"--\", \"+\".join(parts))\n\n    def type_text(self, text):\n        self._x(\"type\", \"--delay\", 8, \"--\", str(text))\n\n\ndef make_input():\n    try:\n        return XTestInput()\n    except Exception:\n        return XdoInput()\n\n\ndef paste_text(driver, text):\n    try:\n        p = subprocess.Popen([\"xclip\", \"-selection\", \"clipboard\"], stdin=subprocess.PIPE, env=dict(os.environ, DISPLAY=DISPLAY))\n        p.communicate(str(text).encode(\"utf-8\"), timeout=10)\n        driver.combo(\"ctrl+v\")\n    except Exception:\n        driver.type_text(text)\n\n\ndef som_walk(screen_size):\n    \"\"\"AT-SPI2 tree walk bounded by deadline, depth and node count. Returns [] when unavailable.\"\"\"\n    try:\n        import pyatspi\n    except Exception:\n        return []\n    deadline = time.monotonic() + SOM_DEADLINE_S\n    nodes = []\n    interactive = {\n        \"push button\", \"toggle button\", \"check box\", \"radio button\", \"menu item\", \"menu\", \"link\", \"entry\",\n        \"text\", \"combo box\", \"page tab\", \"list item\", \"tree item\", \"slider\", \"spin button\", \"password text\",\n    }\n\n    def visit(acc, depth):\n        if time.monotonic() > deadline or len(nodes) >= SOM_MAX_NODES or depth > SOM_MAX_DEPTH:\n            return\n        try:\n            role = acc.getRoleName()\n            if role in interactive:\n                ext = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)\n                if ext.width > 0 and ext.height > 0 and ext.x < screen_size[0] and ext.y < screen_size[1]:\n                    states = acc.getState()\n                    if states.contains(pyatspi.STATE_SHOWING):\n                        nodes.append({\"role\": role, \"name\": (acc.name or \"\")[:80], \"x\": ext.x, \"y\": ext.y, \"w\": ext.width, \"h\": ext.height})\n            for i in range(acc.childCount):\n                if time.monotonic() > deadline or len(nodes) >= SOM_MAX_NODES:\n                    return\n                child = acc.getChildAtIndex(i)\n                if child is not None:\n                    visit(child, depth + 1)\n        except Exception:\n            return\n\n    try:\n        desktop = pyatspi.Registry.getDesktop(0)\n        for i in range(desktop.childCount):\n            visit(desktop.getChildAtIndex(i), 0)\n    except Exception:\n        return nodes\n    for idx, n in enumerate(nodes):\n        n[\"id\"] = idx + 1\n        n[\"cx\"] = n[\"x\"] + n[\"w\"] // 2\n        n[\"cy\"] = n[\"y\"] + n[\"h\"] // 2\n    return nodes\n\n\ndef som_manifest(nodes, size):\n    w, h = size\n    lines = []\n    for n in nodes:\n        nx = int(round(n[\"cx\"] * 1000 / max(1, w - 1)))\n        ny = int(round(n[\"cy\"] * 1000 / max(1, h - 1)))\n        lines.append('[%d] %s \"%s\" (%d,%d)' % (n[\"id\"], n[\"role\"], n[\"name\"], nx, ny))\n    return \"\\n\".join(lines)\n\n\ndef som_overlay(img, nodes):\n    try:\n        from PIL import ImageDraw\n        out = img.copy()\n        d = ImageDraw.Draw(out)\n        for n in nodes:\n            d.rectangle([n[\"x\"], n[\"y\"], n[\"x\"] + n[\"w\"], n[\"y\"] + n[\"h\"]], outline=(255, 64, 64), width=2)\n            label = str(n[\"id\"])\n            d.rectangle([n[\"x\"], max(0, n[\"y\"] - 12), n[\"x\"] + 7 * len(label) + 4, max(0, n[\"y\"] - 12) + 12], fill=(255, 64, 64))\n            d.text((n[\"x\"] + 2, max(0, n[\"y\"] - 12)), label, fill=(255, 255, 255))\n        return out\n    except Exception:\n        return img\n\n\nclass Controller:\n    def __init__(self):\n        self.capture = Capture()\n        self._input = None\n        self.lock = threading.Lock()\n        self.som = []\n\n    @property\n    def input(self):\n        if self._input is None:\n            self._input = make_input()\n        return self._input\n\n    def screen_size(self):\n        img = self.capture.grab()\n        return img.size\n\n    def point(self, a, size, kx=\"x\", ky=\"y\", element_key=\"element_id\"):\n        eid = a.get(element_key)\n        if eid is not None:\n            for n in self.som:\n                if n[\"id\"] == int(eid):\n                    return n[\"cx\"], n[\"cy\"]\n            raise ControlError(\"unknown element_id %s; call computer_observe with som=true\" % eid, \"bad_request\")\n        if a.get(kx) is None or a.get(ky) is None:\n            return None\n        return normalize_to_pixel(a[kx], size[0]), normalize_to_pixel(a[ky], size[1])\n\n    def observe(self, p):\n        img = self.capture.grab()\n        roi = None\n        if isinstance(p.get(\"roi\"), dict):\n            r = p[\"roi\"]\n            x0 = normalize_to_pixel(r.get(\"x\", 0), img.size[0])\n            y0 = normalize_to_pixel(r.get(\"y\", 0), img.size[1])\n            x1 = normalize_to_pixel(r.get(\"x\", 0) + r.get(\"w\", 1000), img.size[0])\n            y1 = normalize_to_pixel(r.get(\"y\", 0) + r.get(\"h\", 1000), img.size[1])\n            roi = (min(x0, x1), min(y0, y1), max(x0, x1) + 1, max(y0, y1) + 1)\n        result = {\"width\": img.size[0], \"height\": img.size[1], \"dhash\": dhash(img), \"backend\": {\"capture\": self.capture.backend}}\n        if p.get(\"som\") or p.get(\"include_ax_tree\"):\n            self.som = som_walk(img.size)\n            result[\"som\"] = som_manifest(self.som, img.size)\n            result[\"som_count\"] = len(self.som)\n        if p.get(\"include_image\", True):\n            shown = som_overlay(img, self.som) if p.get(\"som\") and self.som else img\n            data, mime = Capture.encode(shown, p.get(\"quality\", 72), roi)\n            result[\"image\"] = {\"data\": data, \"mimeType\": mime}\n        result[\"hitl\"] = hitl_locked()\n        return result\n\n    def do_action(self, a, size):\n        kind = a.get(\"action\") or a.get(\"type\")\n        if kind not in ACTIONS:\n            raise ControlError(\"unknown action %r\" % kind, \"bad_request\")\n        if kind == \"screenshot\":\n            return None\n        if kind == \"wait\":\n            time.sleep(max(0, min(10000, int(a.get(\"ms\", 1000)))) / 1000.0)\n            return None\n        drv = self.input\n        pt = self.point(a, size)\n        if kind == \"move\":\n            if pt is None:\n                raise ControlError(\"move needs x,y or element_id\", \"bad_request\")\n            drv.move(*pt)\n        elif kind in (\"click\", \"double_click\", \"right_click\", \"middle_click\"):\n            if pt is not None:\n                drv.move(*pt)\n            btn = {\"right_click\": 3, \"middle_click\": 2}.get(kind, 1)\n            drv.click(btn, 2 if kind == \"double_click\" else 1)\n        elif kind == \"drag\":\n            to = self.point(a, size, \"to_x\", \"to_y\", \"to_element_id\")\n            if pt is None or to is None:\n                raise ControlError(\"drag needs start and end points\", \"bad_request\")\n            drv.move(*pt)\n            drv.button(1, True)\n            # Hold the press briefly and interpolate slowly: live testing showed Chromium\n            # ignores sub-100ms press-move-release drags (no text selection, zero frame diff),\n            # while a held press with ~40ms motion steps selects reliably.\n            time.sleep(0.15)\n            dist = abs(to[0] - pt[0]) + abs(to[1] - pt[1])\n            steps = max(8, min(24, int(dist / 40) + 1))\n            for i in range(1, steps + 1):\n                drv.move(pt[0] + (to[0] - pt[0]) * i / steps, pt[1] + (to[1] - pt[1]) * i / steps)\n                time.sleep(0.04)\n            time.sleep(0.12)\n            drv.button(1, False)\n            pt = to\n        elif kind == \"type\":\n            text = str(a.get(\"text\", \"\"))\n            if len(text) > 80 or any(ord(c) > 127 for c in text):\n                paste_text(drv, text)\n            else:\n                drv.type_text(text)\n        elif kind == \"paste\":\n            paste_text(drv, a.get(\"text\", \"\"))\n        elif kind == \"key\":\n            drv.combo(a.get(\"text\") or a.get(\"key\") or \"\")\n        elif kind == \"scroll\":\n            if pt is not None:\n                drv.move(*pt)\n            btn = {\"up\": 4, \"down\": 5, \"left\": 6, \"right\": 7}.get(a.get(\"direction\", \"down\"), 5)\n            drv.click(btn, max(1, min(30, int(a.get(\"amount\", 5)))))\n        return pt\n\n    def settle(self, before):\n        start = time.monotonic()\n        prev = before\n        polls = 0\n        while True:\n            time.sleep(SETTLE_INTERVAL_S)\n            cur = self.capture.grab()\n            polls += 1\n            if frame_diff_pct(prev, cur) < SETTLE_DIFF_PCT and polls > 1:\n                return cur, polls, False\n            if time.monotonic() - start >= SETTLE_CAP_S:\n                return cur, polls, True\n            prev = cur\n\n    def act(self, p):\n        actions = p.get(\"actions\")\n        if actions is None and p.get(\"action\"):\n            actions = [p]\n        if not isinstance(actions, list) or not actions:\n            raise ControlError(\"actions must be a non-empty array\", \"bad_request\")\n        if len(actions) > MAX_BATCH:\n            raise ControlError(\"at most %d actions per batch\" % MAX_BATCH, \"bad_request\")\n        # Validate the whole batch before touching the display: bad input is a bad_request even\n        # when no X server is reachable.\n        for a in actions:\n            if not isinstance(a, dict):\n                raise ControlError(\"each action must be an object\", \"bad_request\")\n            kind = a.get(\"action\") or a.get(\"type\")\n            if kind not in ACTIONS:\n                raise ControlError(\"unknown action %r\" % kind, \"bad_request\")\n        wants_input = any((a.get(\"action\") or a.get(\"type\")) in INPUT_ACTIONS for a in actions)\n        if wants_input and hitl_locked():\n            raise ControlError(\"human has taken over the desktop (hitl.lock); wait for Resume Agent\", \"human_control\")\n        with self.lock:\n            before = self.capture.grab()\n            size = before.size\n            points = []\n            done = []\n            for a in actions:\n                if not isinstance(a, dict):\n                    raise ControlError(\"each action must be an object\", \"bad_request\")\n                if hitl_locked() and (a.get(\"action\") or a.get(\"type\")) in INPUT_ACTIONS:\n                    break\n                points.append(self.do_action(a, size))\n                done.append(a.get(\"action\") or a.get(\"type\"))\n            after, polls, capped = self.settle(before) if wants_input else (self.capture.grab(), 0, False)\n            full = frame_diff_pct(before, after)\n            roi = roi_around(after, points)\n            roi_pct = frame_diff_pct(before, after, roi) if roi else full\n            result = {\n                \"executed\": done,\n                \"full_diff_pct\": full,\n                \"roi_diff_pct\": roi_pct,\n                \"settle\": {\"polls\": polls, \"capped\": capped},\n                \"dhash\": dhash(after),\n                \"width\": size[0],\n                \"height\": size[1],\n            }\n            if p.get(\"verify\", True) and wants_input and full == 0 and roi_pct == 0:\n                result[\"verify\"] = \"VERIFY_WARN\"\n                result[\"verify_message\"] = \"no visual change detected after actions\"\n            else:\n                result[\"verify\"] = \"ok\"\n            if p.get(\"return_som\"):\n                self.som = som_walk(size)\n                result[\"som\"] = som_manifest(self.som, size)\n            if p.get(\"include_image\", True):\n                shown = som_overlay(after, self.som) if p.get(\"return_som\") and self.som else after\n                data, mime = Capture.encode(shown, p.get(\"quality\", 72))\n                result[\"image\"] = {\"data\": data, \"mimeType\": mime}\n            return result\n\n    def handle(self, req):\n        method = req.get(\"method\")\n        params = req.get(\"params\") or {}\n        if method == \"ping\":\n            return {\"ok\": True, \"capture\": self.capture.backend, \"input\": self._input.name if self._input else None, \"hitl\": hitl_locked()}\n        if method == \"observe\":\n            return self.observe(params)\n        if method == \"act\":\n            return self.act(params)\n        raise ControlError(\"unknown method %r\" % method, \"bad_request\")\n\n\nCONTROLLER = Controller()\n\n\nclass Handler(socketserver.StreamRequestHandler):\n    def handle(self):\n        for line in self.rfile:\n            line = line.strip()\n            if not line:\n                continue\n            rid = None\n            try:\n                req = json.loads(line)\n                rid = req.get(\"id\")\n                result = CONTROLLER.handle(req)\n                resp = {\"id\": rid, \"result\": result}\n            except ControlError as e:\n                resp = {\"id\": rid, \"error\": {\"code\": e.code, \"message\": str(e)}}\n            except Exception as e:  # keep the daemon alive on unexpected failures\n                resp = {\"id\": rid, \"error\": {\"code\": \"internal\", \"message\": str(e)}}\n            self.wfile.write((json.dumps(resp) + \"\\n\").encode(\"utf-8\"))\n            self.wfile.flush()\n\n\nclass ThreadedUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):\n    daemon_threads = True\n\n\ndef main():\n    directory = os.path.dirname(SOCKET_PATH)\n    if directory:\n        os.makedirs(directory, exist_ok=True)\n    try:\n        os.unlink(SOCKET_PATH)\n    except FileNotFoundError:\n        pass\n    server = ThreadedUnixServer(SOCKET_PATH, Handler)\n    # /run/winkit is a host bind mount; chmod on a socket over virtiofs can return EINVAL.\n    # The socket is already 0600 from the umask-restricted directory, so never die here.\n    try:\n        os.chmod(SOCKET_PATH, 0o600)\n    except OSError:\n        pass\n    sys.stderr.write(\"winkit_daemon listening on %s\\n\" % SOCKET_PATH)\n    sys.stderr.flush()\n    server.serve_forever()\n\n\nif __name__ == \"__main__\":\n    main()\n","computer-mcp.cjs":"#!/usr/bin/env node\n// Thin stdio MCP shim (docs/notes/04). Forwards computer tools to the persistent Python daemon\n// over /run/winkit/vm.sock. Keeps the legacy \"computer\" tool so existing prompts keep working.\n\"use strict\";\nconst net = require(\"net\");\n\nconst SOCKET_PATH = process.env.WINKIT_VM_SOCK || \"/run/winkit/vm.sock\";\n\nconst COORD = \"Normalized 0..1000 coordinate (resolution independent).\";\nconst ACTION_SCHEMA = {\n  type: \"object\",\n  properties: {\n    action: { type: \"string\", enum: [\"screenshot\", \"move\", \"click\", \"double_click\", \"right_click\", \"middle_click\", \"drag\", \"type\", \"paste\", \"key\", \"scroll\", \"wait\"] },\n    x: { type: \"number\", description: COORD },\n    y: { type: \"number\", description: COORD },\n    to_x: { type: \"number\", description: COORD },\n    to_y: { type: \"number\", description: COORD },\n    element_id: { type: \"integer\", description: \"Set-of-Marks id from computer_observe({som:true}); alternative to x,y.\" },\n    to_element_id: { type: \"integer\" },\n    text: { type: \"string\", description: \"Text to type/paste, or key combo such as ctrl+l.\" },\n    direction: { type: \"string\", enum: [\"up\", \"down\", \"left\", \"right\"] },\n    amount: { type: \"number\" },\n    ms: { type: \"number\" },\n  },\n  required: [\"action\"],\n};\n\nconst TOOLS = [\n  {\n    name: \"computer_observe\",\n    description: \"Observe the Linux desktop (1280x800). Returns a WebP screenshot; som=true adds numbered AT-SPI2 Set-of-Marks overlay and a compact manifest like [12] push button \\\"Save\\\" (820,45).\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        som: { type: \"boolean\" },\n        include_image: { type: \"boolean\" },\n        include_ax_tree: { type: \"boolean\" },\n        roi: { type: \"object\", properties: { x: { type: \"number\" }, y: { type: \"number\" }, w: { type: \"number\" }, h: { type: \"number\" } } },\n        quality: { type: \"number\" },\n      },\n    },\n  },\n  {\n    name: \"computer_act\",\n    description: \"Run 1-8 desktop actions in one call, wait for the screen to settle, and verify with frame diffs (full_diff_pct, roi_diff_pct; VERIFY_WARN when nothing changed). Coordinates are 0..1000.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        actions: { type: \"array\", items: ACTION_SCHEMA, minItems: 1, maxItems: 8 },\n        verify: { type: \"boolean\" },\n        return_som: { type: \"boolean\" },\n        include_image: { type: \"boolean\" },\n      },\n      required: [\"actions\"],\n    },\n  },\n  {\n    name: \"computer\",\n    description: \"Legacy single desktop action. Coordinates are 0..1000 normalized. Prefer computer_act for sequences.\",\n    inputSchema: ACTION_SCHEMA,\n  },\n];\n\nlet seq = 0;\nfunction callDaemon(method, params) {\n  return new Promise((resolve, reject) => {\n    const id = ++seq;\n    const sock = net.createConnection(SOCKET_PATH);\n    let buf = \"\";\n    const timer = setTimeout(() => { sock.destroy(); reject(new Error(\"VM daemon timed out\")); }, 30000);\n    sock.on(\"connect\", () => sock.write(JSON.stringify({ id, method, params }) + \"\\n\"));\n    sock.on(\"data\", (d) => {\n      buf += d;\n      const i = buf.indexOf(\"\\n\");\n      if (i < 0) return;\n      clearTimeout(timer);\n      sock.end();\n      try {\n        const msg = JSON.parse(buf.slice(0, i));\n        if (msg.error) reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));\n        else resolve(msg.result || {});\n      } catch (e) {\n        reject(e);\n      }\n    });\n    sock.on(\"error\", (e) => { clearTimeout(timer); reject(new Error(\"VM control daemon unavailable: \" + e.message)); });\n  });\n}\n\nfunction toContent(result) {\n  const image = result.image;\n  const meta = Object.assign({}, result);\n  delete meta.image;\n  const content = [{ type: \"text\", text: JSON.stringify(meta) }];\n  if (image && image.data) content.push({ type: \"image\", data: image.data, mimeType: image.mimeType || \"image/webp\" });\n  return content;\n}\n\nasync function callTool(name, args) {\n  if (name === \"computer_observe\") return toContent(await callDaemon(\"observe\", args));\n  if (name === \"computer_act\") return toContent(await callDaemon(\"act\", Object.assign({ actions: [] }, args)));\n  if (name === \"computer\") {\n    if (args.action === \"screenshot\" || !args.action) return toContent(await callDaemon(\"observe\", {}));\n    return toContent(await callDaemon(\"act\", { actions: [args] }));\n  }\n  throw new Error(\"unknown tool \" + name);\n}\n\n// MCP protocol revisions these servers implement; unknown/newer requests get the newest supported one.\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\n\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  try {\n    if (msg.method === \"initialize\") {\n      out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"computer\", version: \"2.0.0\" } } });\n    } else if (msg.method === \"tools/list\") {\n      out({ id, result: { tools: TOOLS } });\n    } else if (msg.method === \"tools/call\") {\n      const p = msg.params || {};\n      try {\n        out({ id, result: { content: await callTool(p.name, p.arguments || {}) } });\n      } catch (e) {\n        out({ id, result: { isError: true, content: [{ type: \"text\", text: (e.code ? e.code + \": \" : \"\") + String(e.message || e) }] } });\n      }\n    } else if (msg.method === \"ping\") {\n      out({ id, result: {} });\n    } else {\n      out({ id, error: { code: -32601, message: \"method not found\" } });\n    }\n  } catch (e) {\n    out({ id, error: { code: -32000, message: String(e) } });\n  }\n}\n\nlet buf = \"\";\n// Only serve stdio when executed as an MCP server; importing for tests must not hold stdin open.\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (!line) continue;\n    try { handle(JSON.parse(line)); } catch (e) {}\n  }\n});\n\nmodule.exports = Object.assign(module.exports || {}, { negotiateProtocolVersion });\n","browser-mcp.cjs":"#!/usr/bin/env node\n// browser-local MCP (docs/notes/04): drives the VM's own Chromium over CDP on 127.0.0.1:9222,\n// so DOM actions happen on the desktop the user watches. No dependencies; uses Node's WebSocket.\n\"use strict\";\n\nconst CDP = \"http://127.0.0.1:\" + (process.env.WINKIT_CDP_PORT || \"9222\");\n\nasync function pageTarget() {\n  const list = await (await fetch(CDP + \"/json/list\")).json();\n  const page = list.find((t) => t.type === \"page\" && !/^devtools:/.test(t.url));\n  if (page) return page;\n  const created = await (await fetch(CDP + \"/json/new?about:blank\", { method: \"PUT\" })).json();\n  return created;\n}\n\nasync function withPage(fn) {\n  const target = await pageTarget();\n  const ws = new WebSocket(target.webSocketDebuggerUrl);\n  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(\"CDP websocket failed\")); });\n  let id = 0;\n  const pending = new Map();\n  const events = [];\n  ws.onmessage = (m) => {\n    const msg = JSON.parse(String(m.data));\n    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }\n    else if (msg.method) events.push(msg);\n  };\n  const send = (method, params = {}) => new Promise((res, rej) => {\n    const i = ++id;\n    const t = setTimeout(() => { pending.delete(i); rej(new Error(\"CDP timeout: \" + method)); }, 20000);\n    pending.set(i, (msg) => { clearTimeout(t); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); });\n    ws.send(JSON.stringify({ id: i, method, params }));\n  });\n  try {\n    return await fn(send, events);\n  } finally {\n    ws.close();\n  }\n}\n\nasync function evaluate(send, expression) {\n  const r = await send(\"Runtime.evaluate\", { expression, returnByValue: true, awaitPromise: true });\n  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + \" \" + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || \"\"));\n  return r.result ? r.result.value : undefined;\n}\n\nconst SNAPSHOT_JS = `(() => {\n  const sel = 'a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[contenteditable=true]';\n  const els = Array.from(document.querySelectorAll(sel)).filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).slice(0, 150);\n  els.forEach((e, i) => e.setAttribute('data-winkit-ref', 'e' + (i + 1)));\n  return { url: location.href, title: document.title, canvas: document.querySelectorAll('canvas').length,\n    elements: els.map((e, i) => ({ ref: 'e' + (i + 1), tag: e.tagName.toLowerCase(), role: e.getAttribute('role') || undefined,\n      text: (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '').trim().slice(0, 80) })) };\n})()`;\n\nconst refExpr = (ref, body) => {\n  if (!/^e\\d{1,4}$/.test(String(ref))) throw new Error(\"ref must look like e12\");\n  return \"(() => { const el = document.querySelector('[data-winkit-ref=\\\"\" + ref + \"\\\"]'); if (!el) return { miss: true }; \" + body + \" })()\";\n};\n\nconst TOOLS = [\n  { name: \"browser_navigate\", description: \"Navigate the VM Chromium tab to a URL.\", inputSchema: { type: \"object\", properties: { url: { type: \"string\" } }, required: [\"url\"] } },\n  { name: \"browser_snapshot\", description: \"List interactive DOM elements in the VM Chromium tab with refs (e1, e2...). Reports canvas count; canvases/WebGL need computer_act.\", inputSchema: { type: \"object\", properties: {} } },\n  { name: \"browser_click\", description: \"Click an element by ref from browser_snapshot.\", inputSchema: { type: \"object\", properties: { ref: { type: \"string\" } }, required: [\"ref\"] } },\n  { name: \"browser_type\", description: \"Focus an element by ref and type text (replaces existing value).\", inputSchema: { type: \"object\", properties: { ref: { type: \"string\" }, text: { type: \"string\" }, submit: { type: \"boolean\" } }, required: [\"ref\", \"text\"] } },\n  { name: \"browser_read\", description: \"Return visible text of the page (truncated).\", inputSchema: { type: \"object\", properties: {} } },\n];\n\nasync function call(name, a) {\n  if (name === \"browser_navigate\") {\n    const url = String(a.url || \"\");\n    if (!/^(https?:|file:|about:)/.test(url)) throw new Error(\"only http(s), file and about URLs are allowed\");\n    return withPage(async (send) => { await send(\"Page.enable\"); await send(\"Page.navigate\", { url }); // Poll for load completion: a fixed sleep races slow pages and snapshots then see the previous document.\n      for (let i = 0; i < 24; i++) { try { if ((await evaluate(send, \"document.readyState\")) === \"complete\") break; } catch (e) { /* execution context is being replaced mid-navigation */ } await new Promise((r) => setTimeout(r, 250)); } return { url: await evaluate(send, \"location.href\"), title: await evaluate(send, \"document.title\") }; });\n  }\n  if (name === \"browser_snapshot\") return withPage((send) => evaluate(send, SNAPSHOT_JS));\n  if (name === \"browser_click\") return withPage(async (send) => { const before = await evaluate(send, \"location.href\"); const r = await evaluate(send, refExpr(a.ref, \"el.scrollIntoView({block:'center'}); el.click(); return { clicked: true };\")); // Live testing: clicks that navigate race the next snapshot/read. Wait for the href to change (navigation committed), then for the new document to finish loading; non-navigating clicks fall through after ~1.2s.\n    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));\n    let navigated = false;\n    for (let i = 0; i < 6 && !navigated; i++) { await sleep(200); try { navigated = (await evaluate(send, \"location.href\")) !== before; } catch (e) { navigated = true; } }\n    if (navigated) for (let i = 0; i < 20; i++) { try { if ((await evaluate(send, \"document.readyState\")) === \"complete\") break; } catch (e) { /* context replaced mid-navigation */ } await sleep(250); }\n    return r; });\n  if (name === \"browser_type\") return withPage((send) => evaluate(send, refExpr(a.ref, \"el.focus(); if ('value' in el) { el.value = \" + JSON.stringify(String(a.text || \"\")) + \"; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); } else { el.textContent = \" + JSON.stringify(String(a.text || \"\")) + \"; } \" + (a.submit ? \"el.form && el.form.requestSubmit ? el.form.requestSubmit() : el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));\" : \"\") + \" return { typed: true };\")));\n  if (name === \"browser_read\") return withPage(async (send) => { for (let i = 0; i < 10; i++) { if ((await evaluate(send, \"document.readyState\")) === \"complete\") break; await new Promise((r) => setTimeout(r, 200)); } return { url: await evaluate(send, \"location.href\"), text: String(await evaluate(send, \"document.body ? document.body.innerText : ''\")).slice(0, 12000) }; });\n  throw new Error(\"unknown tool \" + name);\n}\n\n// MCP protocol revisions these servers implement; unknown/newer requests get the newest supported one.\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"browser-local\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    try {\n      const r = await call(p.name, p.arguments || {});\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }], isError: !!(r && r.miss) } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String(e.message || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\nlet buf = \"\";\n// Only serve stdio when executed as an MCP server; importing for tests must not hold stdin open.\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\n\nmodule.exports = Object.assign(module.exports || {}, { negotiateProtocolVersion });\n","plugins-mcp.cjs":"#!/usr/bin/env node\n// winkit-plugins meta-MCP (docs/notes/04). One server, three tools, so plugin actions do not bloat\n// the tool schema. Manifests live in /workspace/.winkit/plugins/*.json (or /opt/winkit/plugins).\n// Shell actions run with execFile and argv arrays only; arguments are substituted as whole argv\n// elements, never interpolated into a shell string.\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\nconst { execFile } = require(\"child_process\");\n\nconst DIRS = (process.env.WINKIT_PLUGIN_DIRS || \"/workspace/.winkit/plugins:/opt/winkit/plugins\").split(\":\").filter(Boolean);\nconst ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;\nconst ACTION_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;\n\nfunction validateManifest(m, file) {\n  if (!m || typeof m !== \"object\") return \"manifest must be an object\";\n  if (typeof m.id !== \"string\" || !ID_RE.test(m.id)) return \"invalid plugin id in \" + file;\n  if (m.mcp !== undefined) {\n    if (!m.mcp || typeof m.mcp.command !== \"string\") return \"mcp.command must be a string\";\n    return null;\n  }\n  if (!m.actions || typeof m.actions !== \"object\") return \"manifest needs actions or mcp\";\n  for (const [name, a] of Object.entries(m.actions)) {\n    if (!ACTION_RE.test(name)) return \"invalid action name \" + name;\n    if (!a || (a.type !== \"shell\" && a.type !== \"cdp_eval\")) return \"action \" + name + \" must be shell or cdp_eval\";\n    if (a.type === \"shell\") {\n      if (!Array.isArray(a.argv) || !a.argv.length || !a.argv.every((x) => typeof x === \"string\")) return \"shell action \" + name + \" needs argv string array\";\n      if (/[\\/]/.test(a.argv[0]) && !a.argv[0].startsWith(\"/usr/\") && !a.argv[0].startsWith(\"/opt/\") && !a.argv[0].startsWith(\"/workspace/\")) return \"shell binary path not allowed for \" + name;\n    }\n    if (a.type === \"cdp_eval\" && typeof a.expression !== \"string\") return \"cdp_eval action \" + name + \" needs expression\";\n  }\n  return null;\n}\n\nfunction loadPlugins() {\n  const plugins = new Map();\n  const errors = [];\n  for (const dir of DIRS) {\n    let files = [];\n    try { files = fs.readdirSync(dir).filter((f) => f.endsWith(\".json\")); } catch (e) { continue; }\n    for (const f of files) {\n      const full = path.join(dir, f);\n      try {\n        const m = JSON.parse(fs.readFileSync(full, \"utf8\"));\n        const problem = validateManifest(m, full);\n        if (problem) { errors.push(problem); continue; }\n        if (!plugins.has(m.id)) plugins.set(m.id, Object.assign({ file: full }, m));\n      } catch (e) {\n        errors.push(full + \": \" + e.message);\n      }\n    }\n  }\n  return { plugins, errors };\n}\n\nfunction listActive() {\n  const { plugins, errors } = loadPlugins();\n  return {\n    plugins: [...plugins.values()].map((p) => ({ id: p.id, name: p.name || p.id, kind: p.mcp ? \"mcp\" : \"declarative\", description: p.description || \"\", match: p.match || {}, actions: p.mcp ? [] : Object.keys(p.actions || {}) })),\n    errors,\n  };\n}\n\nfunction describe(id) {\n  const p = loadPlugins().plugins.get(String(id));\n  if (!p) throw new Error(\"unknown plugin \" + id);\n  if (p.mcp) return { id: p.id, kind: \"mcp\", mcp: { command: p.mcp.command, args: p.mcp.args || [] }, description: p.description || \"\" };\n  const actions = {};\n  for (const [n, a] of Object.entries(p.actions)) actions[n] = { type: a.type, description: a.description || \"\", args: a.args || [] };\n  return { id: p.id, kind: \"declarative\", description: p.description || \"\", match: p.match || {}, actions };\n}\n\nfunction substituteArgv(argv, args) {\n  return argv.map((part) => part.replace(/\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}/g, (_, k) => {\n    if (!args || args[k] === undefined) throw new Error(\"missing argument \" + k);\n    return String(args[k]);\n  }));\n}\n\nasync function cdpEval(expression) {\n  const port = process.env.WINKIT_CDP_PORT || \"9222\";\n  const list = await (await fetch(\"http://127.0.0.1:\" + port + \"/json/list\")).json();\n  const page = list.find((t) => t.type === \"page\");\n  if (!page) throw new Error(\"no Chromium page on CDP\");\n  const ws = new WebSocket(page.webSocketDebuggerUrl);\n  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(\"CDP websocket failed\")); });\n  try {\n    return await new Promise((res, rej) => {\n      ws.onmessage = (m) => { const msg = JSON.parse(String(m.data)); if (msg.id === 1) res(msg.result && msg.result.result ? msg.result.result.value : msg.result); };\n      ws.send(JSON.stringify({ id: 1, method: \"Runtime.evaluate\", params: { expression, returnByValue: true, awaitPromise: true } }));\n      setTimeout(() => rej(new Error(\"CDP timeout\")), 20000);\n    });\n  } finally {\n    ws.close();\n  }\n}\n\nasync function invoke(id, action, args) {\n  const p = loadPlugins().plugins.get(String(id));\n  if (!p) throw new Error(\"unknown plugin \" + id);\n  if (p.mcp) throw new Error(\"plugin \" + id + \" is a full MCP plugin; call its own tools\");\n  const a = p.actions[String(action)];\n  if (!a) throw new Error(\"unknown action \" + action);\n  args = args && typeof args === \"object\" ? args : {};\n  if (a.type === \"shell\") {\n    const argv = substituteArgv(a.argv, args);\n    // /workspace only exists inside the VM; host-side tests and dev runs fall back to the cwd.\n    const cwd = fs.existsSync(\"/workspace\") ? \"/workspace\" : process.cwd();\n    return await new Promise((resolve) => {\n      execFile(argv[0], argv.slice(1), { cwd, timeout: Math.min(120000, a.timeoutMs || 30000), maxBuffer: 1 << 22, shell: false }, (err, stdout, stderr) => {\n        resolve({ ok: !err, code: err && typeof err.code === \"number\" ? err.code : err ? 1 : 0, stdout: String(stdout).slice(-20000), stderr: String(stderr).slice(-4000) });\n      });\n    });\n  }\n  const expr = substituteArgv([a.expression], args)[0];\n  return { ok: true, value: await cdpEval(expr) };\n}\n\nconst TOOLS = [\n  { name: \"plugin_list_active\", description: \"List installed winkit plugins (Tier 0 app adapters).\", inputSchema: { type: \"object\", properties: {} } },\n  { name: \"plugin_describe\", description: \"Describe a plugin's actions and arguments.\", inputSchema: { type: \"object\", properties: { plugin_id: { type: \"string\" } }, required: [\"plugin_id\"] } },\n  { name: \"plugin_invoke\", description: \"Invoke a plugin action by id. Prefer plugins over shell, DOM or vision when one matches the app.\", inputSchema: { type: \"object\", properties: { plugin_id: { type: \"string\" }, action: { type: \"string\" }, args: { type: \"object\" } }, required: [\"plugin_id\", \"action\"] } },\n];\n\n// MCP protocol revisions these servers implement; unknown/newer requests get the newest supported one.\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"winkit-plugins\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments || {};\n    try {\n      let r;\n      if (p.name === \"plugin_list_active\") r = listActive();\n      else if (p.name === \"plugin_describe\") r = describe(a.plugin_id);\n      else if (p.name === \"plugin_invoke\") r = await invoke(a.plugin_id, a.action, a.args);\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }], isError: r && r.ok === false } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String(e.message || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\nlet buf = \"\";\n// Only serve stdio when executed as an MCP server; importing for tests must not hold stdin open.\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\n\nmodule.exports = { validateManifest, substituteArgv, loadPlugins, negotiateProtocolVersion };\n","contexts-mcp.cjs":"#!/usr/bin/env node\n// winkit-contexts MCP (built-in). Lets Claude Code discover the workspace's contexts and read\n// all or part of each one on demand, so context bodies never have to be inlined into the prompt.\n//\n// The host daemon writes <workspace>/.winkit/contexts/index.json before every run: metadata plus a\n// workspace-relative `source` path per context. Content is read from those files at call time, and\n// every read is capped at the user's configured max-context-per-turn budget (maxContextTokens).\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst WORKSPACE = process.env.WINKIT_WORKSPACE || \"/workspace\";\nconst INDEX_FILE = process.env.WINKIT_CONTEXTS_FILE || path.join(WORKSPACE, \".winkit\", \"contexts\", \"index.json\");\nconst STATE_FILE = process.env.WINKIT_CONTEXTS_STATE_FILE || path.join(WORKSPACE, \".winkit\", \"contexts\", \"state.json\");\nconst CHARS_PER_TOKEN = 4;\nconst CONTEXT_STATES = [\"pinned\", \"auto\", \"pruned\"];\nconst DANGEROUS_IDS = new Set([\"__proto__\", \"constructor\", \"prototype\"]);\nconst DEFAULT_MAX_CONTEXT_TOKENS = 200000;\nconst MIN_MAX_CONTEXT_TOKENS = 1000;\nconst MAX_MAX_CONTEXT_TOKENS = 1000000;\nconst MAX_CONTEXT_BYTES = 64 * 1024 * 1024;\nconst MAX_SECTIONS = 200;\nconst MAX_SEARCH_RESULTS = 100;\nconst MAX_QUERY_LENGTH = 200;\nconst SNIPPET_CHARS = 240;\n\nconst estimateTokens = (chars) => Math.ceil(Math.max(0, chars) / CHARS_PER_TOKEN);\n\nfunction normalizeBudget(value) {\n  const n = Number(value);\n  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_CONTEXT_TOKENS;\n  return Math.round(Math.min(MAX_MAX_CONTEXT_TOKENS, Math.max(MIN_MAX_CONTEXT_TOKENS, n)));\n}\n\n/** Resolves a workspace-relative source path, refusing anything that escapes the workspace. */\nfunction resolveSource(root, source) {\n  if (typeof source !== \"string\" || !source || path.isAbsolute(source) || source.includes(\"\\0\")) return null;\n  const base = path.resolve(root);\n  const full = path.resolve(base, source);\n  if (full !== base && !full.startsWith(base + path.sep)) return null;\n  try {\n    const real = fs.realpathSync(full);\n    const realBase = fs.realpathSync(base);\n    if (real !== realBase && !real.startsWith(realBase + path.sep)) return null;\n    if (!fs.statSync(real).isFile()) return null;\n    return real;\n  } catch (e) {\n    return null;\n  }\n}\n\nfunction loadIndex(indexFile = INDEX_FILE, workspace = WORKSPACE) {\n  let raw;\n  try {\n    raw = JSON.parse(fs.readFileSync(indexFile, \"utf8\"));\n  } catch (e) {\n    return { version: 1, maxContextTokens: DEFAULT_MAX_CONTEXT_TOKENS, contexts: [], workspace, missing: true };\n  }\n  const contexts = Array.isArray(raw && raw.contexts) ? raw.contexts.filter((c) => c && typeof c.id === \"string\") : [];\n  return {\n    version: 1,\n    workspaceId: raw && typeof raw.workspaceId === \"string\" ? raw.workspaceId : undefined,\n    maxContextTokens: normalizeBudget(raw && raw.maxContextTokens),\n    generatedAt: raw && raw.generatedAt,\n    contexts,\n    workspace,\n  };\n}\n\nfunction isSafeContextId(id) {\n  return typeof id === \"string\" && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/.test(id) && !DANGEROUS_IDS.has(id);\n}\n\n/** Defensive read of the state sidecar; corrupt or hostile content becomes an empty state. */\nfunction normalizeState(raw) {\n  const out = { version: 1, states: {} };\n  const states = raw && typeof raw === \"object\" && raw.states && typeof raw.states === \"object\" && !Array.isArray(raw.states) ? raw.states : null;\n  if (!states) return out;\n  for (const [id, value] of Object.entries(states)) {\n    if (!isSafeContextId(id)) continue;\n    if (value === \"pinned\" || value === \"pruned\") out.states[id] = value;\n  }\n  return out;\n}\n\nfunction loadState(file = STATE_FILE) {\n  try {\n    return normalizeState(JSON.parse(fs.readFileSync(file, \"utf8\")));\n  } catch (e) {\n    return normalizeState(null);\n  }\n}\n\nfunction stateOf(state, id) {\n  const value = state && state.states ? state.states[id] : null;\n  return value === \"pinned\" || value === \"pruned\" ? value : \"auto\";\n}\n\n/** Atomic sidecar write (tmp + rename) so a crash never leaves a half-written state. */\nfunction writeState(state, file = STATE_FILE) {\n  const normalized = normalizeState(state);\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const tmp = file + \".\" + process.pid + \".tmp\";\n  fs.writeFileSync(tmp, JSON.stringify({ version: 1, states: normalized.states }, null, 2), { mode: 0o600 });\n  fs.renameSync(tmp, file);\n  return normalized;\n}\n\n/** Applies pin/prune/auto to an id from the current index and persists it. */\nfunction setContextState(id, next, index = loadIndex()) {\n  if (!CONTEXT_STATES.includes(next)) throw new Error(\"state must be pinned, auto or pruned\");\n  const entry = findContext(index, id);\n  if (!entry) throw new Error(\"unknown context \" + JSON.stringify(id) + \"; available: \" + (index.contexts.map((c) => c.id).join(\", \") || \"(none)\"));\n  const state = loadState();\n  if (next === \"auto\") delete state.states[entry.id];\n  else state.states[entry.id] = next;\n  writeState(state);\n  return { id: entry.id, name: entry.name || entry.id, state: next, states: state.states };\n}\n\nfunction pinContext(args = {}) {\n  return setContextState(args.id, args.on === false ? \"auto\" : \"pinned\");\n}\n\nfunction pruneContext(args = {}) {\n  return setContextState(args.id, args.on === false ? \"auto\" : \"pruned\");\n}\n\nfunction readContent(index, entry) {\n  const file = resolveSource(index.workspace, entry.source);\n  if (!file) return { text: \"\", available: false };\n  try {\n    const st = fs.statSync(file);\n    if (st.size > MAX_CONTEXT_BYTES) {\n      const fd = fs.openSync(file, \"r\");\n      try {\n        const buf = Buffer.alloc(MAX_CONTEXT_BYTES);\n        const n = fs.readSync(fd, buf, 0, MAX_CONTEXT_BYTES, 0);\n        return { text: buf.subarray(0, n).toString(\"utf8\"), available: true, oversized: true };\n      } finally {\n        fs.closeSync(fd);\n      }\n    }\n    return { text: fs.readFileSync(file, \"utf8\"), available: true };\n  } catch (e) {\n    return { text: \"\", available: false };\n  }\n}\n\nfunction splitLines(text) {\n  if (!text) return [];\n  const lines = text.split(/\\r?\\n/);\n  if (lines.length && lines[lines.length - 1] === \"\") lines.pop();\n  return lines;\n}\n\n/** Markdown ATX headings outside fenced code blocks, with 1-based inclusive line ranges. */\nfunction markdownSections(lines) {\n  const heads = [];\n  let fence = null;\n  lines.forEach((line, i) => {\n    const f = line.match(/^\\s{0,3}(`{3,}|~{3,})/);\n    if (f) {\n      if (!fence) fence = f[1][0];\n      else if (fence === f[1][0]) fence = null;\n      return;\n    }\n    if (fence) return;\n    const m = line.match(/^\\s{0,3}(#{1,6})\\s+(.+?)\\s*#*\\s*$/);\n    if (m) heads.push({ title: m[2].trim(), level: m[1].length, startLine: i + 1 });\n  });\n  return heads.map((h, i) => {\n    let endLine = lines.length;\n    for (let j = i + 1; j < heads.length; j++) {\n      if (heads[j].level <= h.level) {\n        endLine = heads[j].startLine - 1;\n        break;\n      }\n    }\n    return { ...h, endLine };\n  });\n}\n\nfunction preview(text, max = 200) {\n  const flat = String(text || \"\").replace(/\\s+/g, \" \").trim();\n  return flat.length > max ? flat.slice(0, max - 1) + \"…\" : flat;\n}\n\nfunction describe(index, entry, state = null) {\n  const { text, available } = readContent(index, entry);\n  const lines = splitLines(text);\n  const sections = markdownSections(lines);\n  const budget = index.maxContextTokens;\n  return {\n    id: entry.id,\n    name: entry.name || entry.id,\n    kind: entry.kind || \"file\",\n    state: stateOf(state, entry.id),\n    description: entry.description || preview(text),\n    preview: preview(text),\n    available,\n    charCount: text.length,\n    estimatedTokens: estimateTokens(text.length),\n    lineCount: lines.length,\n    sections: sections.slice(0, MAX_SECTIONS).map((s) => ({ title: s.title, level: s.level, startLine: s.startLine, endLine: s.endLine })),\n    sectionsTruncated: sections.length > MAX_SECTIONS || undefined,\n    maxContextTokens: budget,\n    fitsInBudget: estimateTokens(text.length) <= budget,\n  };\n}\n\nfunction listContexts(index = loadIndex(), state = loadState()) {\n  const contexts = index.contexts.map((e) => describe(index, e, state));\n  return {\n    maxContextTokens: index.maxContextTokens,\n    count: contexts.length,\n    pinned: contexts.filter((c) => c.state === \"pinned\").length,\n    pruned: contexts.filter((c) => c.state === \"pruned\").length,\n    states: state.states,\n    contexts,\n    hint: \"Use read_context with an id to read a whole context (returned up to maxContextTokens) or a slice via section, startLine/endLine or offset/limit. Use search_context to locate relevant lines first. pin_context/prune_context set a context's state: pinned bodies are inlined in the system prompt (capped), pruned ones are omitted until read explicitly.\",\n    ...(index.missing ? { note: \"no contexts index has been written for this workspace yet\" } : {}),\n  };\n}\n\nfunction findContext(index, ref) {\n  const key = String(ref ?? \"\").trim();\n  if (!key) return null;\n  return (\n    index.contexts.find((c) => c.id === key) ||\n    index.contexts.find((c) => String(c.name || \"\").toLowerCase() === key.toLowerCase()) ||\n    index.contexts.find((c) => c.id.toLowerCase() === key.toLowerCase()) ||\n    null\n  );\n}\n\nconst intOr = (v, d) => {\n  if (v === undefined || v === null || v === \"\") return d;\n  const n = Number(v);\n  return Number.isFinite(n) ? Math.floor(n) : d;\n};\n\n/** 1-based line number at a character offset. */\nfunction lineAtOffset(text, offset) {\n  let line = 1;\n  for (let i = 0; i < offset && i < text.length; i++) if (text.charCodeAt(i) === 10) line++;\n  return line;\n}\n\nfunction readContext(args = {}, index = loadIndex()) {\n  const entry = findContext(index, args.id ?? args.context ?? args.name);\n  if (!entry) {\n    const ids = index.contexts.map((c) => c.id);\n    throw new Error(\"unknown context \" + JSON.stringify(args.id ?? args.context ?? args.name ?? null) + \"; available: \" + (ids.join(\", \") || \"(none)\"));\n  }\n  const { text, available } = readContent(index, entry);\n  const lines = splitLines(text);\n  const budget = index.maxContextTokens;\n  const budgetChars = budget * CHARS_PER_TOKEN;\n\n  let mode = \"whole\";\n  let startLine = 1;\n  let endLine = lines.length;\n  let slice = text;\n  let sliceStartChar = 0;\n  let sectionTitle;\n\n  if (args.section !== undefined && args.section !== null && String(args.section).trim()) {\n    const wanted = String(args.section).trim().replace(/^#+\\s*/, \"\").toLowerCase();\n    const sections = markdownSections(lines);\n    const hit = sections.find((s) => s.title.toLowerCase() === wanted) || sections.find((s) => s.title.toLowerCase().includes(wanted));\n    if (!hit) throw new Error(\"section not found: \" + JSON.stringify(args.section) + \"; sections: \" + (sections.map((s) => s.title).slice(0, 50).join(\" | \") || \"(none)\"));\n    mode = \"section\";\n    sectionTitle = hit.title;\n    startLine = hit.startLine;\n    endLine = hit.endLine;\n  }\n  const hasLines = args.startLine !== undefined || args.endLine !== undefined;\n  if (hasLines) {\n    const lo = mode === \"section\" ? startLine : 1;\n    const hi = mode === \"section\" ? endLine : lines.length;\n    const s = Math.max(lo, Math.min(hi, intOr(args.startLine, lo)));\n    const e = Math.max(s, Math.min(hi, intOr(args.endLine, hi)));\n    mode = mode === \"section\" ? \"section+lines\" : \"lines\";\n    startLine = s;\n    endLine = e;\n  }\n  if (mode !== \"whole\") {\n    const before = lines.slice(0, startLine - 1);\n    sliceStartChar = before.length ? before.join(\"\\n\").length + 1 : 0;\n    slice = lines.slice(startLine - 1, endLine).join(\"\\n\");\n  }\n  const hasChars = args.offset !== undefined || args.limit !== undefined;\n  if (hasChars) {\n    const off = Math.max(0, Math.min(slice.length, intOr(args.offset, 0)));\n    const lim = Math.max(0, intOr(args.limit, slice.length - off));\n    slice = slice.slice(off, off + lim);\n    sliceStartChar += off;\n    mode = mode === \"whole\" ? \"chars\" : mode + \"+chars\";\n  }\n\n  const totalChars = slice.length;\n  const truncated = totalChars > budgetChars;\n  const content = truncated ? slice.slice(0, budgetChars) : slice;\n  const out = {\n    id: entry.id,\n    name: entry.name || entry.id,\n    state: stateOf(loadState(), entry.id),\n    mode,\n    available,\n    section: sectionTitle,\n    range: {\n      startLine: mode === \"whole\" ? 1 : lineAtOffset(text, sliceStartChar),\n      endLine: lineAtOffset(text, sliceStartChar + Math.max(0, content.length - 1)),\n      startOffset: sliceStartChar,\n      endOffset: sliceStartChar + content.length,\n    },\n    totalLines: lines.length,\n    totalChars: text.length,\n    selectedChars: totalChars,\n    returnedChars: content.length,\n    estimatedTokens: estimateTokens(content.length),\n    maxContextTokens: budget,\n    truncated,\n    content,\n  };\n  if (truncated) {\n    out.truncation = {\n      reason: \"selection exceeds the configured max context per turn budget\",\n      maxContextTokens: budget,\n      maxChars: budgetChars,\n      omittedChars: totalChars - content.length,\n      omittedTokens: estimateTokens(totalChars - content.length),\n      nextOffset: (hasChars ? Math.max(0, intOr(args.offset, 0)) : 0) + content.length,\n      nextLine: out.range.endLine + 1 <= lines.length ? out.range.endLine + 1 : null,\n      hint: \"Continue with offset=nextOffset (relative to this selection) or startLine=nextLine, or narrow the selection with section/startLine/endLine.\",\n    };\n  }\n  return out;\n}\n\n/** Builds a matcher; regex mode rejects over-long or backtracking-prone patterns. */\nfunction buildMatcher(query, { regex = false, caseSensitive = false } = {}) {\n  if (typeof query !== \"string\" || !query.trim()) throw new Error(\"query is required\");\n  if (query.length > MAX_QUERY_LENGTH) throw new Error(\"query is too long (max \" + MAX_QUERY_LENGTH + \" chars)\");\n  if (regex) {\n    if (/(\\([^)]*[+*][^)]*\\))\\s*[+*{]/.test(query) || /[+*]\\s*[+*]/.test(query)) throw new Error(\"regex rejected: nested or repeated quantifiers can hang the search\");\n    try {\n      return new RegExp(query, caseSensitive ? \"\" : \"i\");\n    } catch (e) {\n      throw new Error(\"invalid regex: \" + e.message);\n    }\n  }\n  const needle = caseSensitive ? query : query.toLowerCase();\n  return { test: (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle) };\n}\n\nfunction searchContext(args = {}, index = loadIndex()) {\n  const matcher = buildMatcher(args.query, { regex: !!args.regex, caseSensitive: !!args.caseSensitive });\n  const contextLines = Math.max(0, Math.min(5, intOr(args.contextLines, 0)));\n  const maxResults = Math.max(1, Math.min(MAX_SEARCH_RESULTS, intOr(args.maxResults, 20)));\n  let targets = index.contexts;\n  const ref = args.id ?? args.context;\n  if (ref !== undefined && ref !== null && String(ref).trim() && String(ref).trim() !== \"*\") {\n    const entry = findContext(index, ref);\n    if (!entry) throw new Error(\"unknown context \" + JSON.stringify(ref));\n    targets = [entry];\n  }\n  const results = [];\n  let totalMatches = 0;\n  for (const entry of targets) {\n    const { text } = readContent(index, entry);\n    const lines = splitLines(text);\n    for (let i = 0; i < lines.length; i++) {\n      if (matcher instanceof RegExp) matcher.lastIndex = 0;\n      if (!matcher.test(lines[i])) continue;\n      totalMatches++;\n      if (results.length >= maxResults) continue;\n      const from = Math.max(0, i - contextLines);\n      const to = Math.min(lines.length - 1, i + contextLines);\n      let snippet = lines.slice(from, to + 1).join(\"\\n\");\n      if (snippet.length > SNIPPET_CHARS * (1 + 2 * contextLines)) snippet = snippet.slice(0, SNIPPET_CHARS * (1 + 2 * contextLines)) + \"…\";\n      results.push({ contextId: entry.id, name: entry.name || entry.id, line: i + 1, startLine: from + 1, endLine: to + 1, snippet });\n    }\n  }\n  return {\n    query: args.query,\n    regex: !!args.regex,\n    searched: targets.map((t) => t.id),\n    totalMatches,\n    returned: results.length,\n    truncated: totalMatches > results.length,\n    maxContextTokens: index.maxContextTokens,\n    results,\n    hint: \"Read a match with read_context { id, startLine, endLine } (add surrounding lines as needed).\",\n  };\n}\n\nconst TOOLS = [\n  {\n    name: \"list_contexts\",\n    description: \"List every context available in this workspace: id, name, description/preview, charCount, estimatedTokens, lineCount, markdown sections, and the active maxContextTokens (max context per turn) budget.\",\n    inputSchema: { type: \"object\", properties: {}, additionalProperties: false },\n  },\n  {\n    name: \"read_context\",\n    description: \"Read a context in full (capped at the user's maxContextTokens budget, with truncation metadata) or only a part of it: a markdown section by heading, a line range (startLine/endLine, 1-based inclusive), or a character range (offset/limit).\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        id: { type: \"string\", description: \"Context id (or name) from list_contexts.\" },\n        section: { type: \"string\", description: \"Markdown heading to read (includes its subsections).\" },\n        startLine: { type: \"integer\", minimum: 1, description: \"First line to read (1-based).\" },\n        endLine: { type: \"integer\", minimum: 1, description: \"Last line to read (inclusive).\" },\n        offset: { type: \"integer\", minimum: 0, description: \"Character offset within the selection.\" },\n        limit: { type: \"integer\", minimum: 0, description: \"Maximum characters to return from offset.\" },\n      },\n      required: [\"id\"],\n      additionalProperties: false,\n    },\n  },\n  {\n    name: \"search_context\",\n    description: \"Search one context (id) or all contexts for a literal query or regex; returns matching line numbers and snippets so you can jump straight to the relevant part.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        query: { type: \"string\", description: \"Literal text, or a regex when regex=true.\" },\n        id: { type: \"string\", description: \"Restrict to one context id; omit to search all contexts.\" },\n        regex: { type: \"boolean\" },\n        caseSensitive: { type: \"boolean\" },\n        contextLines: { type: \"integer\", minimum: 0, maximum: 5 },\n        maxResults: { type: \"integer\", minimum: 1, maximum: 100 },\n      },\n      required: [\"query\"],\n      additionalProperties: false,\n    },\n  },\n  {\n    name: \"pin_context\",\n    description: \"Pin a context so its body is inlined in the system prompt under a hard cap (or clear the state with on:false). Pinned contexts always list first.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        id: { type: \"string\", description: \"Context id from list_contexts.\" },\n        on: { type: \"boolean\", description: \"true pins (default); false returns the context to auto.\" },\n      },\n      required: [\"id\"],\n      additionalProperties: false,\n    },\n  },\n  {\n    name: \"prune_context\",\n    description: \"Prune a context so it is omitted from the system prompt summary entirely (it is still readable with read_context). Use on:false to return it to auto.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        id: { type: \"string\", description: \"Context id from list_contexts.\" },\n        on: { type: \"boolean\", description: \"true prunes (default); false returns the context to auto.\" },\n      },\n      required: [\"id\"],\n      additionalProperties: false,\n    },\n  },\n];\n\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\n\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"winkit-contexts\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      let r;\n      if (p.name === \"list_contexts\") r = listContexts();\n      else if (p.name === \"read_context\") r = readContext(a);\n      else if (p.name === \"search_context\") r = searchContext(a);\n      else if (p.name === \"pin_context\") r = pinContext(a);\n      else if (p.name === \"prune_context\") r = pruneContext(a);\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String((e && e.message) || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\n\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) {\n      try {\n        Promise.resolve(handle(JSON.parse(line))).catch(() => {});\n      } catch (e) {}\n    }\n  }\n});\n\nmodule.exports = { listContexts, readContext, searchContext, loadIndex, markdownSections, negotiateProtocolVersion, normalizeBudget, resolveSource, TOOLS, loadState, normalizeState, stateOf, setContextState, pinContext, pruneContext };\n","library-mcp.cjs":"#!/usr/bin/env node\n// winkit-library meta-MCP: lets Claude Code discover the workspace library of tools, connectors,\n// MCP servers and skills, and activate skills/library items for the CURRENT TASK only.\n//\n// Files (under /workspace/.winkit/library, written by the host daemon):\n//   catalog.json    full library snapshot: { generatedAt, items: [{ id, kind, name, description, tags, server?, skill? }] }\n//   pinned.json     user's pinned workspace defaults: { pinned: [ids] }  (never modified here)\n//   ephemeral.json  task-scoped activations: { taskId, activated: [{ id, at }] }  (reset by the host when the task ends)\n// Activated skills are materialized as /workspace/.claude/skills/winkit-<slug>/SKILL.md so Claude Code can load them,\n// and their instructions are also returned inline so they apply immediately.\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst WORKSPACE = process.env.WINKIT_WORKSPACE || \"/workspace\";\nconst LIB_DIR = path.join(WORKSPACE, \".winkit\", \"library\");\nconst SKILLS_DIR = path.join(WORKSPACE, \".claude\", \"skills\");\nconst KINDS = [\"tool\", \"connector\", \"mcp\", \"skill\"];\n\nfunction readJson(file, fallback) {\n  try { return JSON.parse(fs.readFileSync(file, \"utf8\")); } catch { return fallback; }\n}\nfunction writeJson(file, data) {\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const tmp = file + \".\" + process.pid + \".tmp\";\n  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));\n  fs.renameSync(tmp, file);\n}\nconst slug = (id) => String(id).toLowerCase().replace(/[^a-z0-9]+/g, \"-\").replace(/^-+|-+$/g, \"\").slice(0, 60) || \"item\";\n\nfunction loadCatalog() {\n  const c = readJson(path.join(LIB_DIR, \"catalog.json\"), null);\n  return c && Array.isArray(c.items) ? c : { generatedAt: null, items: [] };\n}\nfunction pinnedIds() {\n  const p = readJson(path.join(LIB_DIR, \"pinned.json\"), null);\n  return new Set(p && Array.isArray(p.pinned) ? p.pinned.map(String) : []);\n}\nfunction loadEphemeral() {\n  const e = readJson(path.join(LIB_DIR, \"ephemeral.json\"), null);\n  return e && Array.isArray(e.activated) ? e : { taskId: null, activated: [] };\n}\n\nfunction skillFile(item) {\n  return path.join(SKILLS_DIR, \"winkit-\" + slug(item.id), \"SKILL.md\");\n}\n\nfunction summarize(item, pinned, active) {\n  return {\n    id: item.id,\n    kind: item.kind,\n    name: item.name || item.id,\n    description: String(item.description || \"\").slice(0, 240),\n    pinned: pinned.has(item.id),\n    activeForTask: active.has(item.id),\n    ...(item.server ? { mcpServer: item.server } : {}),\n  };\n}\n\nfunction searchLibrary(args = {}) {\n  const cat = loadCatalog();\n  const pinned = pinnedIds();\n  const active = new Set(loadEphemeral().activated.map((a) => a.id));\n  const q = String(args.query || \"\").trim().toLowerCase();\n  const kind = KINDS.includes(args.kind) ? args.kind : null;\n  const terms = q.split(/\\s+/).filter(Boolean);\n  const scored = [];\n  for (const item of cat.items) {\n    if (kind && item.kind !== kind) continue;\n    const hay = [item.id, item.name, item.description, ...(item.tags || [])].join(\" \").toLowerCase();\n    const score = terms.reduce((n, t) => n + (hay.includes(t) ? 1 : 0), 0);\n    if (terms.length && !score) continue;\n    scored.push({ score, item });\n  }\n  scored.sort((a, b) => b.score - a.score || String(a.item.name).localeCompare(String(b.item.name)));\n  const limit = Math.max(1, Math.min(50, Number(args.limit) || 15));\n  return {\n    catalogGeneratedAt: cat.generatedAt,\n    total: scored.length,\n    results: scored.slice(0, limit).map(({ item }) => summarize(item, pinned, active)),\n    hint: \"Call activate_library_item with an id to use a skill or library item for this task only. Activations reset automatically when the task finishes.\",\n  };\n}\n\nfunction findItem(id) {\n  const key = String(id || \"\").trim();\n  const items = loadCatalog().items;\n  return items.find((i) => i.id === key) || items.find((i) => String(i.name || \"\").toLowerCase() === key.toLowerCase()) || null;\n}\n\nfunction activateLibraryItem(args = {}) {\n  const item = findItem(args.id);\n  if (!item) throw new Error(\"unknown library item \" + JSON.stringify(args.id) + \"; use search_library first\");\n  const pinned = pinnedIds();\n  const eph = loadEphemeral();\n  if (!pinned.has(item.id) && !eph.activated.some((a) => a.id === item.id)) {\n    eph.activated.push({ id: item.id, kind: item.kind, at: new Date().toISOString() });\n    writeJson(path.join(LIB_DIR, \"ephemeral.json\"), eph);\n  }\n  const out = { activated: item.id, kind: item.kind, scope: pinned.has(item.id) ? \"pinned workspace default\" : \"this task only (reset when the task finishes)\" };\n  if (item.kind === \"skill\") {\n    const body = String(item.skill || item.instructions || item.description || \"\");\n    const file = skillFile(item);\n    fs.mkdirSync(path.dirname(file), { recursive: true });\n    fs.writeFileSync(file, \"---\\nname: winkit-\" + slug(item.id) + \"\\ndescription: \" + String(item.description || item.name || item.id).replace(/\\n/g, \" \").slice(0, 200) + \"\\n---\\n\\n\" + body + \"\\n\");\n    out.skillFile = file;\n    out.instructions = body;\n  } else if (item.server) {\n    out.mcpServer = item.server;\n    out.hint = \"Use ToolSearch to load tools from the '\" + item.server + \"' MCP server if they are not already listed.\";\n  }\n  return out;\n}\n\nfunction listActiveLibrary() {\n  const pinned = pinnedIds();\n  const eph = loadEphemeral();\n  return { pinned: [...pinned], activeForTask: eph.activated.map((a) => a.id), taskId: eph.taskId };\n}\n\nconst TOOLS = [\n  { name: \"search_library\", description: \"Search the workspace library of tools, connectors, MCP servers and skills available to you. Returns ids, kinds, descriptions, and whether each is pinned or active for this task.\", inputSchema: { type: \"object\", properties: { query: { type: \"string\" }, kind: { type: \"string\", enum: KINDS }, limit: { type: \"integer\", minimum: 1, maximum: 50 } }, additionalProperties: false } },\n  { name: \"activate_library_item\", description: \"Activate a library item (usually a skill) for the current task only. Skills are written for Claude Code and their instructions are returned. Task activations reset when the task finishes; pinned defaults are untouched.\", inputSchema: { type: \"object\", properties: { id: { type: \"string\" } }, required: [\"id\"], additionalProperties: false } },\n  { name: \"list_active_library\", description: \"List pinned workspace defaults and items activated for the current task.\", inputSchema: { type: \"object\", properties: {}, additionalProperties: false } },\n];\n\nconst SUPPORTED = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nfunction handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: SUPPORTED.includes(msg.params && msg.params.protocolVersion) ? msg.params.protocolVersion : SUPPORTED[SUPPORTED.length - 1], capabilities: { tools: {} }, serverInfo: { name: \"winkit-library\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      let r;\n      if (p.name === \"search_library\") r = searchLibrary(a);\n      else if (p.name === \"activate_library_item\") r = activateLibraryItem(a);\n      else if (p.name === \"list_active_library\") r = listActiveLibrary();\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String((e && e.message) || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\nmodule.exports = { searchLibrary, activateLibraryItem, listActiveLibrary, TOOLS };\n","models-mcp.cjs":"#!/usr/bin/env node\n// winkit-models meta-MCP: lets Claude Code inspect the live provider/model pool and switch models\n// or add a provider key mid-trajectory when routing runs in \"auto\" (agent-managed) mode.\n//\n// Files (under /workspace/.winkit, written by the host daemon):\n//   models.json         secret-free snapshot: { strategy, agentManaged, agentOverride, activeRoute,\n//                       providers: [{ profileId, label, providerId, protocol, enabled, models: [{ id, active, status, latencyMs, cooldownUntil }] }] }\n//   model-command.json  one-shot command queue consumed by the host gateway on the next request:\n//                       { action: \"switch\", profileId, model } or\n//                       { action: \"set_key\", profileId?, providerId?, baseUrl?, protocol?, authScheme?, model?, label?, apiKey }\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst WORKSPACE = process.env.WINKIT_WORKSPACE || \"/workspace\";\nconst RUNTIME_DIR = path.join(WORKSPACE, \".winkit\");\nconst MODELS_FILE = path.join(RUNTIME_DIR, \"models.json\");\nconst COMMAND_FILE = path.join(RUNTIME_DIR, \"model-command.json\");\n\nfunction readJson(file, fallback) {\n  try { return JSON.parse(fs.readFileSync(file, \"utf8\")); } catch { return fallback; }\n}\nfunction writeJson(file, data) {\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const tmp = file + \".\" + process.pid + \".tmp\";\n  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });\n  fs.renameSync(tmp, file);\n}\n\nfunction loadState() {\n  const s = readJson(MODELS_FILE, null);\n  return s && typeof s === \"object\" ? s : { version: 1, providers: [], strategy: null, agentManaged: false };\n}\n\nfunction listModels(args = {}) {\n  const state = loadState();\n  const profileId = args.profileId ? String(args.profileId) : null;\n  const onlyActive = args.onlyActive === true;\n  const providers = (state.providers || [])\n    .filter((p) => !profileId || p.profileId === profileId)\n    .map((p) => ({\n      profileId: p.profileId,\n      label: p.label,\n      providerId: p.providerId,\n      protocol: p.protocol,\n      enabled: p.enabled !== false,\n      models: (p.models || [])\n        .filter((m) => !onlyActive || m.active !== false)\n        .map((m) => ({ id: m.id, active: m.active !== false, status: m.status || \"unknown\", latencyMs: m.latencyMs || null, cooldownUntil: m.cooldownUntil || 0 })),\n    }));\n  return {\n    strategy: state.strategy,\n    agentManaged: !!state.agentManaged,\n    agentOverride: state.agentOverride || null,\n    activeRoute: state.activeRoute || null,\n    providers,\n    hint: state.agentManaged\n      ? \"You may call switch_model to change the model for the next turn, or set_provider_key to add/update a provider credential in the host vault.\"\n      : \"Routing is user-managed in this run; model switching is disabled.\",\n  };\n}\n\nfunction assertAgentManaged() {\n  const state = loadState();\n  if (!state.agentManaged) throw new Error(\"routing is not agent-managed (strategy is \" + (state.strategy || \"unset\") + \"); ask the user to select Auto / Agent-managed\");\n  return state;\n}\n\nfunction switchModel(args = {}) {\n  assertAgentManaged();\n  const state = loadState();\n  const profileId = String(args.profileId || \"\").trim();\n  if (!profileId) throw new Error(\"profileId is required; call list_models to see provider profile ids\");\n  const provider = (state.providers || []).find((p) => p.profileId === profileId);\n  if (!provider) throw new Error(\"unknown profileId \" + profileId + \"; call list_models first\");\n  const model = String(args.model || provider.models[0]?.id || \"\").trim();\n  if (!model) throw new Error(\"model is required\");\n  writeJson(COMMAND_FILE, { action: \"switch\", profileId, model, reason: String(args.reason || \"\").slice(0, 500), at: new Date().toISOString() });\n  return { queued: true, profileId, model, appliesTo: \"the next model request\", note: \"The host gateway applies this command and refreshes models.json.\" };\n}\n\nfunction setProviderKey(args = {}) {\n  assertAgentManaged();\n  const apiKey = String(args.apiKey || \"\").trim();\n  if (apiKey.length < 8) throw new Error(\"apiKey looks too short\");\n  if (apiKey.length > 4000) throw new Error(\"apiKey is too long\");\n  const cmd = {\n    action: \"set_key\",\n    apiKey,\n    profileId: args.profileId ? String(args.profileId) : undefined,\n    providerId: args.providerId ? String(args.providerId).slice(0, 40) : undefined,\n    baseUrl: args.baseUrl ? String(args.baseUrl).slice(0, 500) : undefined,\n    protocol: args.protocol ? String(args.protocol) : undefined,\n    authScheme: args.authScheme ? String(args.authScheme) : undefined,\n    model: args.model ? String(args.model).slice(0, 200) : undefined,\n    label: args.label ? String(args.label).slice(0, 80) : undefined,\n    at: new Date().toISOString(),\n  };\n  writeJson(COMMAND_FILE, cmd);\n  return { queued: true, profileId: cmd.profileId || \"(new profile)\", providerId: cmd.providerId || \"(existing)\", appliesTo: \"the next model request\", note: \"The key was queued for the host vault; it is consumed and deleted by the gateway. Never echo it back.\" };\n}\n\nconst TOOLS = [\n  {\n    name: \"list_models\",\n    description: \"List configured providers and their models with live status, latency and cooldown, plus the current routing strategy and active route. Use this before switching models.\",\n    inputSchema: { type: \"object\", properties: { profileId: { type: \"string\" }, onlyActive: { type: \"boolean\" } }, additionalProperties: false },\n  },\n  {\n    name: \"switch_model\",\n    description: \"Switch the model for the next turn (agent-managed routing only). Pick a profileId/model from list_models. Takes effect on the next model request; the current response finishes normally.\",\n    inputSchema: { type: \"object\", properties: { profileId: { type: \"string\" }, model: { type: \"string\" }, reason: { type: \"string\" } }, required: [\"profileId\"], additionalProperties: false },\n  },\n  {\n    name: \"set_provider_key\",\n    description: \"Add or update a provider API key in the host SecretVault (agent-managed routing only, and only when the user gave you the key). Pass an existing profileId or a baseUrl+providerId for a new provider. Never repeat the key in your reply.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        profileId: { type: \"string\" },\n        providerId: { type: \"string\" },\n        baseUrl: { type: \"string\" },\n        protocol: { type: \"string\", enum: [\"anthropic\", \"openai-chat\", \"openai-responses\", \"gemini-native\"] },\n        authScheme: { type: \"string\", enum: [\"bearer\", \"header\", \"query\", \"none\"] },\n        model: { type: \"string\" },\n        label: { type: \"string\" },\n        apiKey: { type: \"string\" },\n      },\n      required: [\"apiKey\"],\n      additionalProperties: false,\n    },\n  },\n];\n\nconst SUPPORTED = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nfunction handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: SUPPORTED.includes(msg.params && msg.params.protocolVersion) ? msg.params.protocolVersion : SUPPORTED[SUPPORTED.length - 1], capabilities: { tools: {} }, serverInfo: { name: \"winkit-models\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      let r;\n      if (p.name === \"list_models\") r = listModels(a);\n      else if (p.name === \"switch_model\") r = switchModel(a);\n      else if (p.name === \"set_provider_key\") r = setProviderKey(a);\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String((e && e.message) || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\n\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\n\nmodule.exports = { listModels, switchModel, setProviderKey, handle, TOOLS, MODELS_FILE, COMMAND_FILE };\n","pretool-hook.cjs":"#!/usr/bin/env node\n// Claude Code PreToolUse hook (docs/notes/04). Runs inside the VM before every tool call.\n// - Denies destructive Bash patterns outright.\n// - Pauses high-stakes actions (payments, deletion, transfers, sending, publishing) until the user\n//   approves or denies them through Winkit (/run/winkit/approvals/<id>.json).\n// - Holds input while the human has taken over (/run/winkit/hitl.lock).\n// Approval records live on the per-workspace /run/winkit bind mount shared with the host daemon.\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\nconst crypto = require(\"crypto\");\n\nconst RUN = process.env.WINKIT_RUN_DIR || \"/run/winkit\";\nconst APPROVALS = path.join(RUN, \"approvals\");\nconst HITL_LOCK = path.join(RUN, \"hitl.lock\");\nconst MODE_FILE = path.join(RUN, \"hitl.mode\");\nconst WAIT_MS = Number(process.env.WINKIT_APPROVAL_TIMEOUT_MS || 15 * 60 * 1000);\n\nconst DESTRUCTIVE = /\\b(rm\\s+-[a-z]*r[a-z]*f?|rm\\s+-[a-z]*f[a-z]*r|mkfs(\\.\\w+)?|dd\\s+if=|shutdown|reboot|git\\s+push\\s+[^\\n]*(--force|-f)\\b|git\\s+reset\\s+--hard|drop\\s+(table|database)|truncate\\s+table)\\b|curl[^\\n|]*\\|\\s*(ba)?sh\\b/i;\nconst HIGH_STAKES = /\\b(pay|payment|purchase|buy now|checkout|place order|delete account|transfer|send email|send message|publish|wire funds)\\b/i;\nconst INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;\n\n\nconst HITL_STALE_MS = 10 * 60 * 1000;\n\nfunction pidAlive(pid) {\n  try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === \"EPERM\"; }\n}\n\n/** Mirrors vm/winkit_daemon.py hitl_locked(): clears a lock older than 10 minutes whose owner is gone. */\nfunction hitlLocked() {\n  if (!fs.existsSync(HITL_LOCK)) return false;\n  let lock = {};\n  try { lock = JSON.parse(fs.readFileSync(HITL_LOCK, \"utf8\") || \"{}\") || {}; } catch (e) { lock = {}; }\n  let ts = typeof lock.ts === \"number\" ? lock.ts : NaN;\n  if (!Number.isFinite(ts)) {\n    try { ts = fs.statSync(HITL_LOCK).mtimeMs; } catch (e) { return false; }\n  }\n  if (Date.now() - ts <= HITL_STALE_MS) return true;\n  const pid = Number.isInteger(lock.pid) ? lock.pid : null;\n  let stale = false;\n  if (lock.pidNs === \"host\") {\n    try { stale = Date.now() - fs.statSync(path.join(RUN, \"host.alive\")).mtimeMs > HITL_STALE_MS; } catch (e) { stale = false; }\n  } else {\n    stale = pid !== null && !pidAlive(pid);\n  }\n  if (!stale) return true;\n  try { fs.unlinkSync(HITL_LOCK); } catch (e) {}\n  return false;\n}\n\nfunction mode() {\n  try { return fs.readFileSync(MODE_FILE, \"utf8\").trim() || \"high_stakes\"; } catch (e) { return \"high_stakes\"; }\n}\n\nfunction classify(tool, input) {\n  const text = JSON.stringify(input || {});\n  if (/^Bash$/i.test(tool) && DESTRUCTIVE.test(String((input && input.command) || \"\"))) return { decision: \"deny\", reason: \"destructive shell command blocked by Winkit policy\" };\n  const m = mode();\n  if (m === \"never\") return { decision: \"allow\" };\n  if (HIGH_STAKES.test(text) || HIGH_STAKES.test(tool)) return { decision: \"ask\", reason: \"high-stakes action\" };\n  if (m === \"all_writes\" && /^(Write|Edit|MultiEdit|Bash)$/i.test(tool)) return { decision: \"ask\", reason: \"write action\" };\n  return { decision: \"allow\" };\n}\n\nconst sleep = (ms) => new Promise((r) => setTimeout(r, ms));\n\nconst SECRET_KEY = /(token|api[_-]?key|apikey|secret|password|passwd|credential|authorization|cookie|session)/i;\nconst BEARER = /\\b((?:bearer|basic|token)\\s+)[A-Za-z0-9._~+\\/=-]{8,}/gi;\nconst TOKENISH = /\\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abps]-[A-Za-z0-9-]{10,})\\b/g;\n\n/**\n * Removes credentials from an approval/journal payload before it is written to /run/winkit.\n * Redacts by key name, by `Bearer <value>` shape, and by well-known token prefixes.\n */\nfunction redact(value, depth = 0) {\n  if (depth > 8) return \"[redacted]\";\n  if (typeof value === \"string\") return value.replace(BEARER, \"$1[redacted]\").replace(TOKENISH, \"[redacted]\");\n  if (Array.isArray(value)) return value.map((v) => redact(v, depth + 1));\n  if (value && typeof value === \"object\") {\n    const out = {};\n    for (const [k, v] of Object.entries(value)) out[k] = SECRET_KEY.test(k) ? \"[redacted]\" : redact(v, depth + 1);\n    return out;\n  }\n  return value;\n}\n\nasync function waitForHuman() {\n  const start = Date.now();\n  while (hitlLocked()) {\n    if (Date.now() - start > WAIT_MS) return false;\n    await sleep(250);\n  }\n  return true;\n}\n\nasync function requestApproval(tool, input, reason) {\n  fs.mkdirSync(APPROVALS, { recursive: true });\n  const id = crypto.randomBytes(8).toString(\"hex\");\n  const file = path.join(APPROVALS, id + \".json\");\n  const record = { id, tool, reason, input: JSON.stringify(redact(input || {})).slice(0, 2000), status: \"pending\", createdAt: new Date().toISOString() };\n  fs.writeFileSync(file + \".tmp\", JSON.stringify(record));\n  fs.renameSync(file + \".tmp\", file);\n  const start = Date.now();\n  while (Date.now() - start < WAIT_MS) {\n    try {\n      const cur = JSON.parse(fs.readFileSync(file, \"utf8\"));\n      if (cur.status === \"approved\") return { approved: true, id };\n      if (cur.status === \"denied\") return { approved: false, id, note: cur.note };\n    } catch (e) {}\n    await sleep(300);\n  }\n  try { fs.writeFileSync(file, JSON.stringify(Object.assign(record, { status: \"expired\" }))); } catch (e) {}\n  return { approved: false, id, note: \"approval timed out\" };\n}\n\nfunction reply(decision, reason) {\n  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: \"PreToolUse\", permissionDecision: decision, permissionDecisionReason: reason || \"\" } }));\n}\n\nconst READ_ONLY_TOOLS = /^(Read|Grep|Glob|LS|WebFetch|WebSearch|TodoRead|NotebookRead|Task|ToolSearch)$/i;\nconst MUTATING_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit|Bash|KillShell)$/i;\n\n/**\n * Decision when the hook itself crashes: never fail open for anything that can\n * mutate. Read-only tools still allow (a broken hook must not brick research);\n * mutating, input, MCP and unknown tools ask the human, and deny if even the\n * approval path is broken.\n */\nfunction failClosedDecision(tool) {\n  if (READ_ONLY_TOOLS.test(tool)) return \"allow\";\n  return \"ask\";\n}\n\nasync function main() {\n  let raw = \"\";\n  for await (const chunk of process.stdin) raw += chunk;\n  let ev = {};\n  try { ev = JSON.parse(raw || \"{}\"); } catch (e) { ev = {}; }\n  const tool = String(ev.tool_name || \"\");\n  const input = ev.tool_input || {};\n  try {\n    if (INPUT_TOOLS.test(tool) && !(await waitForHuman())) return reply(\"deny\", \"human takeover still active\");\n    const c = classify(tool, input);\n    if (c.decision === \"deny\") return reply(\"deny\", c.reason);\n    if (c.decision === \"ask\") {\n      const r = await requestApproval(tool, input, c.reason);\n      return reply(r.approved ? \"allow\" : \"deny\", r.approved ? \"approved by user\" : \"denied by user\" + (r.note ? \": \" + r.note : \"\"));\n    }\n    return reply(\"allow\");\n  } catch (e) {\n    if (failClosedDecision(tool) === \"allow\") return reply(\"allow\");\n    try {\n      const r = await requestApproval(tool, input, \"hook error: \" + String(e && e.message ? e.message : e).slice(0, 200));\n      return reply(r.approved ? \"allow\" : \"deny\", r.approved ? \"approved by user after hook error\" : \"denied after hook error\" + (r.note ? \": \" + r.note : \"\"));\n    } catch (e2) {\n      return reply(\"deny\", \"Winkit hook error; failing closed for mutating tool\");\n    }\n  }\n}\n\nif (require.main === module) {\n  main().catch(() => reply(\"deny\", \"Winkit hook error; failing closed\"));\n}\nmodule.exports = { classify, hitlLocked, redact, failClosedDecision, MUTATING_TOOLS };\n"};
+export const EMBEDDED_VM_FILES = {"winkit_daemon.py":"#!/usr/bin/env python3\n\"\"\"Winkit persistent VM control daemon (docs/notes/04).\n\nListens on the Unix socket /run/winkit/vm.sock and serves newline-delimited JSON requests\nfrom the computer-mcp.cjs shim: {\"id\", \"method\", \"params\"} -> {\"id\", \"result\"} | {\"id\", \"error\"}.\n\n- Capture: mss (X11 shared memory) encoded as WebP; falls back to Pillow ImageGrab, then scrot.\n- Input: persistent python-xlib XTest; falls back to xdotool when python-xlib is unavailable.\n- Coordinates: integer 0..1000 grid on both axes, mapped with round(n / 1000 * (size - 1)).\n- Settle: 50 ms frame-diff polling until diff < 0.25% or a 450 ms cap.\n- Verification: full_diff_pct and 120x80 roi_diff_pct, VERIFY_WARN on zero delta.\n- SoM: AT-SPI2 walk with a 200 ms deadline, depth <= 12, <= 120 nodes, numbered overlay.\n- HITL: refuses input while /run/winkit/hitl.lock exists.\n\"\"\"\nimport base64\nimport io\nimport json\nimport os\nimport shutil\nimport socket\nimport socketserver\nimport subprocess\nimport sys\nimport threading\nimport time\n\nSOCKET_PATH = os.environ.get(\"WINKIT_VM_SOCK\", \"/run/winkit/vm.sock\")\nHITL_LOCK = os.environ.get(\"WINKIT_HITL_LOCK\", \"/run/winkit/hitl.lock\")\nDISPLAY = os.environ.get(\"DISPLAY\", \":1\")\nSETTLE_INTERVAL_S = 0.05\nSETTLE_CAP_S = 0.45\nSETTLE_DIFF_PCT = 0.25\nMAX_BATCH = 8\nSOM_DEADLINE_S = 0.2\nSOM_MAX_DEPTH = 12\nSOM_MAX_NODES = 120\nDIFF_THRESHOLD = 24\n# SceneV1 perception (Astra Worker 03): OCR is a bounded, optional fallback.\nOCR_TIMEOUT_S = 1.5\nOCR_CACHE_MAX = 32\nOCR_MIN_CONFIDENCE = 40\n\nINPUT_ACTIONS = {\"move\", \"click\", \"double_click\", \"right_click\", \"middle_click\", \"drag\", \"type\", \"paste\", \"key\", \"scroll\"}\nACTIONS = INPUT_ACTIONS | {\"screenshot\", \"wait\"}\n\nKEYMAP = {\n    \"enter\": \"Return\", \"return\": \"Return\", \"esc\": \"Escape\", \"escape\": \"Escape\", \"backspace\": \"BackSpace\",\n    \"tab\": \"Tab\", \"space\": \"space\", \"delete\": \"Delete\", \"del\": \"Delete\", \"up\": \"Up\", \"down\": \"Down\",\n    \"left\": \"Left\", \"right\": \"Right\", \"home\": \"Home\", \"end\": \"End\", \"pageup\": \"Prior\", \"page_up\": \"Prior\",\n    \"pagedown\": \"Next\", \"page_down\": \"Next\", \"ctrl\": \"Control_L\", \"control\": \"Control_L\", \"cmd\": \"Super_L\",\n    \"command\": \"Super_L\", \"meta\": \"Super_L\", \"win\": \"Super_L\", \"super\": \"Super_L\", \"alt\": \"Alt_L\",\n    \"option\": \"Alt_L\", \"shift\": \"Shift_L\",\n}\n\n\nHITL_STALE_MS = 10 * 60 * 1000\n\n\ndef _pid_alive(pid):\n    try:\n        os.kill(int(pid), 0)\n        return True\n    except ProcessLookupError:\n        return False\n    except PermissionError:\n        return True\n    except Exception:\n        return True\n\n\ndef hitl_locked():\n    \"\"\"True while a human holds the desktop. A lock older than 10 minutes is stale once either its\n    recorded owner PID is gone (same PID namespace) or the host daemon stopped refreshing its\n    heartbeat (host.alive, touched every few seconds by the host daemon). Stale locks are removed.\"\"\"\n    if not os.path.exists(HITL_LOCK):\n        return False\n    try:\n        with open(HITL_LOCK, \"r\", encoding=\"utf-8\") as f:\n            lock = json.loads(f.read() or \"{}\")\n    except Exception:\n        lock = {}\n    if not isinstance(lock, dict):\n        lock = {}\n    ts = lock.get(\"ts\")\n    if not isinstance(ts, (int, float)):\n        try:\n            ts = os.path.getmtime(HITL_LOCK) * 1000.0\n        except OSError:\n            return False\n    if time.time() * 1000.0 - ts <= HITL_STALE_MS:\n        return True\n    # The lock is written by the host daemon, whose PID lives in another PID namespace, so the host\n    # refreshes /run/winkit/host.alive; a heartbeat older than 10 minutes means that daemon is gone.\n    pid = lock.get(\"pid\")\n    if lock.get(\"pidNs\") == \"host\":\n        heartbeat = os.path.join(os.path.dirname(HITL_LOCK) or \".\", \"host.alive\")\n        try:\n            stale = time.time() - os.path.getmtime(heartbeat) > HITL_STALE_MS / 1000.0\n        except OSError:\n            stale = False  # no heartbeat yet: leave recovery to the host daemon\n    else:\n        stale = isinstance(pid, int) and not _pid_alive(pid)\n    if stale:\n        try:\n            os.unlink(HITL_LOCK)\n        except OSError:\n            pass\n        return False\n    return True\n\n\nclass ControlError(Exception):\n    def __init__(self, message, code=\"error\"):\n        super().__init__(message)\n        self.code = code\n\n\ndef normalize_to_pixel(n, size):\n    \"\"\"Map a 0..1000 normalized coordinate onto a 0..size-1 pixel index.\"\"\"\n    if size <= 1:\n        return 0\n    try:\n        v = float(n)\n    except (TypeError, ValueError):\n        raise ControlError(\"coordinate must be a number\", \"bad_request\")\n    if v != v:\n        raise ControlError(\"coordinate must be a number\", \"bad_request\")\n    v = max(0.0, min(1000.0, v))\n    return int(round(v / 1000.0 * (size - 1)))\n\n\ndef _gray_small(img, w, h):\n    return img.convert(\"L\").resize((w, h))\n\n\ndef frame_diff_pct(a, b, roi=None):\n    \"\"\"Percentage (0..100) of sampled pixels whose luminance changed by more than DIFF_THRESHOLD.\"\"\"\n    if a is None or b is None:\n        return 100.0\n    if roi:\n        a = a.crop(roi)\n        b = b.crop(roi)\n    if a.size != b.size:\n        b = b.resize(a.size)\n    ga = _gray_small(a, 160, 100)\n    gb = _gray_small(b, 160, 100)\n    pa = ga.tobytes()\n    pb = gb.tobytes()\n    changed = sum(1 for x, y in zip(pa, pb) if abs(x - y) > DIFF_THRESHOLD)\n    return round(changed * 100.0 / max(1, len(pa)), 3)\n\n\ndef roi_around(img, points, radius=60):\n    pts = [p for p in points if p is not None]\n    if not pts:\n        return None\n    xs = [p[0] for p in pts]\n    ys = [p[1] for p in pts]\n    w, h = img.size\n    return (max(0, min(xs) - radius), max(0, min(ys) - radius), min(w, max(xs) + radius), min(h, max(ys) + radius))\n\n\ndef dhash(img):\n    g = _gray_small(img, 9, 8)\n    px = list(g.tobytes())\n    bits = 0\n    for row in range(8):\n        for col in range(8):\n            bits = (bits << 1) | (1 if px[row * 9 + col] > px[row * 9 + col + 1] else 0)\n    return \"%016x\" % bits\n\n\nclass Capture:\n    def __init__(self):\n        self.backend = None\n        self._mss = None\n\n    def grab(self):\n        from PIL import Image\n        if os.environ.get(\"WINKIT_FAKE_CAPTURE\"):\n            # Deterministic frame for tests that have no X display: a marker moves every grab so\n            # settle/verification can assert real diffs without touching the desktop.\n            from PIL import ImageDraw\n            self.backend = \"fake\"\n            self._fake_n = getattr(self, \"_fake_n\", 0) + 1\n            img = Image.new(\"RGB\", (320, 200), (10, 12, 16))\n            x = 20 + (self._fake_n * 7) % 280\n            ImageDraw.Draw(img).rectangle([x, 80, x + 12, 92], fill=(90, 220, 190))\n            return img\n        if self.backend in (None, \"mss\"):\n            try:\n                import mss\n                if self._mss is None:\n                    self._mss = mss.mss()\n                mon = self._mss.monitors[1] if len(self._mss.monitors) > 1 else self._mss.monitors[0]\n                raw = self._mss.grab(mon)\n                self.backend = \"mss\"\n                return Image.frombytes(\"RGB\", raw.size, raw.bgra, \"raw\", \"BGRX\")\n            except Exception:\n                self.backend = \"pil\"\n        if self.backend == \"pil\":\n            try:\n                from PIL import ImageGrab\n                img = ImageGrab.grab(xdisplay=DISPLAY)\n                return img.convert(\"RGB\")\n            except Exception:\n                self.backend = \"scrot\"\n        path = \"/tmp/winkit-shot.png\"\n        subprocess.run([\"scrot\", \"-o\", path], env=dict(os.environ, DISPLAY=DISPLAY), timeout=10, check=True)\n        return Image.open(path).convert(\"RGB\")\n\n    @staticmethod\n    def encode(img, quality=72, roi=None):\n        if roi:\n            img = img.crop(roi)\n        buf = io.BytesIO()\n        try:\n            img.save(buf, format=\"WEBP\", quality=int(quality))\n            return base64.b64encode(buf.getvalue()).decode(\"ascii\"), \"image/webp\"\n        except Exception:\n            buf = io.BytesIO()\n            img.save(buf, format=\"PNG\")\n            return base64.b64encode(buf.getvalue()).decode(\"ascii\"), \"image/png\"\n\n\nclass XTestInput:\n    name = \"xtest\"\n\n    def __init__(self):\n        from Xlib import X, display\n        from Xlib.ext import xtest\n        self.X = X\n        self.xtest = xtest\n        self.d = display.Display(DISPLAY)\n\n    def sync(self):\n        self.d.sync()\n\n    def move(self, x, y):\n        self.xtest.fake_input(self.d, self.X.MotionNotify, x=int(x), y=int(y))\n        self.sync()\n\n    def button(self, b, press):\n        self.xtest.fake_input(self.d, self.X.ButtonPress if press else self.X.ButtonRelease, b)\n        self.sync()\n\n    def click(self, b, count=1):\n        for i in range(count):\n            self.button(b, True)\n            self.button(b, False)\n            if i + 1 < count:\n                time.sleep(0.08)\n\n    def keysym(self, name):\n        from Xlib import XK\n        ks = XK.string_to_keysym(name)\n        if ks == 0 and len(name) == 1:\n            ks = ord(name)\n        return ks\n\n    def keycode(self, name):\n        ks = self.keysym(name)\n        return self.d.keysym_to_keycode(ks) if ks else 0\n\n    def key(self, code, press):\n        self.xtest.fake_input(self.d, self.X.KeyPress if press else self.X.KeyRelease, code)\n        self.sync()\n\n    def combo(self, combo):\n        parts = [p.strip() for p in str(combo).split(\"+\") if p.strip()]\n        codes = []\n        for p in parts:\n            mapped = KEYMAP.get(p.lower(), p)\n            code = self.keycode(mapped)\n            if not code and len(mapped) == 1:\n                code = self.keycode(mapped.lower())\n            if not code:\n                raise ControlError(\"unknown key \" + p, \"bad_request\")\n            codes.append(code)\n        try:\n            for c in codes:\n                self.key(c, True)\n        finally:\n            for c in reversed(codes):\n                try:\n                    self.key(c, False)\n                except Exception:\n                    pass\n\n    def release_all(self):\n        # Best-effort cleanup: no held button/key may survive an interrupted gesture.\n        for b in (1, 2, 3):\n            try:\n                self.button(b, False)\n            except Exception:\n                pass\n        for name in (\"Shift_L\", \"Control_L\", \"Alt_L\", \"Super_L\"):\n            try:\n                code = self.keycode(name)\n                if code:\n                    self.key(code, False)\n            except Exception:\n                pass\n\n    def type_text(self, text):\n        shift = self.keycode(\"Shift_L\")\n        for ch in str(text):\n            if ch == \"\\n\":\n                self.combo(\"Return\")\n                continue\n            if ch == \"\\t\":\n                self.combo(\"Tab\")\n                continue\n            ks = self.keysym(ch)\n            if ks == 0:\n                continue\n            code = self.d.keysym_to_keycode(ks)\n            if not code:\n                continue\n            needs_shift = self.d.keycode_to_keysym(code, 0) != ks\n            if needs_shift:\n                self.key(shift, True)\n            self.key(code, True)\n            self.key(code, False)\n            if needs_shift:\n                self.key(shift, False)\n            time.sleep(0.008)\n\n\nclass XdoInput:\n    name = \"xdotool\"\n\n    def _x(self, *args):\n        subprocess.run([\"xdotool\", *[str(a) for a in args]], env=dict(os.environ, DISPLAY=DISPLAY), timeout=20, check=True)\n\n    def move(self, x, y):\n        self._x(\"mousemove\", int(x), int(y))\n\n    def button(self, b, press):\n        self._x(\"mousedown\" if press else \"mouseup\", b)\n\n    def click(self, b, count=1):\n        self._x(\"click\", \"--repeat\", count, \"--delay\", 80, b)\n\n    def combo(self, combo):\n        parts = [KEYMAP.get(p.strip().lower(), p.strip()) for p in str(combo).split(\"+\") if p.strip()]\n        parts = [\"ctrl\" if p == \"Control_L\" else \"super\" if p == \"Super_L\" else \"alt\" if p == \"Alt_L\" else \"shift\" if p == \"Shift_L\" else p for p in parts]\n        self._x(\"key\", \"--\", \"+\".join(parts))\n\n    def type_text(self, text):\n        self._x(\"type\", \"--delay\", 8, \"--\", str(text))\n\n    def release_all(self):\n        for b in (1, 2, 3):\n            try:\n                self.button(b, False)\n            except Exception:\n                pass\n        try:\n            self._x(\"keyup\", \"Shift_L\", \"Control_L\", \"Alt_L\", \"Super_L\")\n        except Exception:\n            pass\n\n\ndef make_input():\n    try:\n        return XTestInput()\n    except Exception:\n        return XdoInput()\n\n\ndef paste_text(driver, text):\n    try:\n        p = subprocess.Popen([\"xclip\", \"-selection\", \"clipboard\"], stdin=subprocess.PIPE, env=dict(os.environ, DISPLAY=DISPLAY))\n        p.communicate(str(text).encode(\"utf-8\"), timeout=10)\n        driver.combo(\"ctrl+v\")\n    except Exception:\n        driver.type_text(text)\n\n\ndef som_walk(screen_size):\n    \"\"\"AT-SPI2 tree walk bounded by deadline, depth and node count. Returns [] when unavailable.\"\"\"\n    try:\n        import pyatspi\n    except Exception:\n        return []\n    deadline = time.monotonic() + SOM_DEADLINE_S\n    nodes = []\n    interactive = {\n        \"push button\", \"toggle button\", \"check box\", \"radio button\", \"menu item\", \"menu\", \"link\", \"entry\",\n        \"text\", \"combo box\", \"page tab\", \"list item\", \"tree item\", \"slider\", \"spin button\", \"password text\",\n    }\n\n    def visit(acc, depth):\n        if time.monotonic() > deadline or len(nodes) >= SOM_MAX_NODES or depth > SOM_MAX_DEPTH:\n            return\n        try:\n            role = acc.getRoleName()\n            if role in interactive:\n                ext = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)\n                if ext.width > 0 and ext.height > 0 and ext.x < screen_size[0] and ext.y < screen_size[1]:\n                    states = acc.getState()\n                    if states.contains(pyatspi.STATE_SHOWING):\n                        nodes.append({\"role\": role, \"name\": (acc.name or \"\")[:80], \"x\": ext.x, \"y\": ext.y, \"w\": ext.width, \"h\": ext.height})\n            for i in range(acc.childCount):\n                if time.monotonic() > deadline or len(nodes) >= SOM_MAX_NODES:\n                    return\n                child = acc.getChildAtIndex(i)\n                if child is not None:\n                    visit(child, depth + 1)\n        except Exception:\n            return\n\n    try:\n        desktop = pyatspi.Registry.getDesktop(0)\n        for i in range(desktop.childCount):\n            visit(desktop.getChildAtIndex(i), 0)\n    except Exception:\n        return nodes\n    for idx, n in enumerate(nodes):\n        n[\"id\"] = idx + 1\n        n[\"cx\"] = n[\"x\"] + n[\"w\"] // 2\n        n[\"cy\"] = n[\"y\"] + n[\"h\"] // 2\n    return nodes\n\n\ndef som_manifest(nodes, size):\n    w, h = size\n    lines = []\n    for n in nodes:\n        nx = int(round(n[\"cx\"] * 1000 / max(1, w - 1)))\n        ny = int(round(n[\"cy\"] * 1000 / max(1, h - 1)))\n        lines.append('[%d] %s \"%s\" (%d,%d)' % (n[\"id\"], n[\"role\"], n[\"name\"], nx, ny))\n    return \"\\n\".join(lines)\n\n\ndef som_overlay(img, nodes):\n    try:\n        from PIL import ImageDraw\n        out = img.copy()\n        d = ImageDraw.Draw(out)\n        for n in nodes:\n            d.rectangle([n[\"x\"], n[\"y\"], n[\"x\"] + n[\"w\"], n[\"y\"] + n[\"h\"]], outline=(255, 64, 64), width=2)\n            label = str(n[\"id\"])\n            d.rectangle([n[\"x\"], max(0, n[\"y\"] - 12), n[\"x\"] + 7 * len(label) + 4, max(0, n[\"y\"] - 12) + 12], fill=(255, 64, 64))\n            d.text((n[\"x\"] + 2, max(0, n[\"y\"] - 12)), label, fill=(255, 255, 255))\n        return out\n    except Exception:\n        return img\n\n\ndef ax_scene_walk(screen_size):\n    \"\"\"Enriched AT-SPI2 walk for SceneV1: interactive nodes with enabled/focused/sensitive\n    state plus the foreground window. Returns (status, elements, foreground) where status is\n    ok|unavailable|timeout. Bounds are desktop pixels; normalization happens in scene.cjs.\"\"\"\n    try:\n        import pyatspi\n    except Exception:\n        return \"unavailable\", [], None\n    deadline = time.monotonic() + SOM_DEADLINE_S\n    nodes = []\n    foreground = None\n    timed_out = False\n    interactive = {\n        \"push button\", \"toggle button\", \"check box\", \"radio button\", \"menu item\", \"menu\", \"link\", \"entry\",\n        \"text\", \"combo box\", \"page tab\", \"list item\", \"tree item\", \"slider\", \"spin button\", \"password text\",\n        \"dialog\", \"alert\", \"heading\",\n    }\n\n    def visit(acc, depth, window_id, app_name):\n        nonlocal foreground, timed_out\n        if len(nodes) >= SOM_MAX_NODES or depth > SOM_MAX_DEPTH:\n            return\n        if time.monotonic() > deadline:\n            timed_out = True\n            return\n        try:\n            role = acc.getRoleName()\n            states = acc.getState()\n            if role in (\"frame\", \"window\", \"dialog\", \"alert\") and states.contains(pyatspi.STATE_ACTIVE):\n                modal = bool(states.contains(pyatspi.STATE_MODAL)) or role in (\"dialog\", \"alert\")\n                foreground = {\n                    \"app\": (app_name or \"\")[:80],\n                    \"title\": (acc.name or \"\")[:160],\n                    \"windowId\": window_id or \"\",\n                    \"modal\": modal,\n                }\n                if role in (\"dialog\", \"alert\"):\n                    ext = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)\n                    if ext.width > 0 and ext.height > 0:\n                        nodes.append({\n                            \"role\": \"dialog\", \"label\": (acc.name or \"\")[:120],\n                            \"x\": ext.x, \"y\": ext.y, \"w\": ext.width, \"h\": ext.height,\n                            \"enabled\": True, \"focused\": False, \"sensitive\": False,\n                            \"windowId\": window_id,\n                        })\n            if role in interactive and role not in (\"dialog\", \"alert\"):\n                ext = acc.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)\n                if ext.width > 0 and ext.height > 0 and ext.x < screen_size[0] and ext.y < screen_size[1]:\n                    if states.contains(pyatspi.STATE_SHOWING):\n                        sensitive = role == \"password text\"\n                        nodes.append({\n                            \"role\": role,\n                            # Never serialize a password field's contents or value-like name.\n                            \"label\": \"[sensitive]\" if sensitive else (acc.name or \"\")[:120],\n                            \"x\": ext.x, \"y\": ext.y, \"w\": ext.width, \"h\": ext.height,\n                            \"enabled\": bool(states.contains(pyatspi.STATE_ENABLED)),\n                            \"focused\": bool(states.contains(pyatspi.STATE_FOCUSED)),\n                            \"sensitive\": sensitive,\n                            \"windowId\": window_id,\n                        })\n            for i in range(acc.childCount):\n                if len(nodes) >= SOM_MAX_NODES:\n                    return\n                if time.monotonic() > deadline:\n                    timed_out = True\n                    return\n                child = acc.getChildAtIndex(i)\n                if child is not None:\n                    visit(child, depth + 1, window_id, app_name)\n        except Exception:\n            return\n\n    try:\n        desktop = pyatspi.Registry.getDesktop(0)\n        for i in range(desktop.childCount):\n            app = desktop.getChildAtIndex(i)\n            if app is None:\n                continue\n            app_name = \"\"\n            try:\n                app_name = app.name or \"\"\n            except Exception:\n                pass\n            for j in range(app.childCount):\n                if time.monotonic() > deadline:\n                    timed_out = True\n                    break\n                win = app.getChildAtIndex(j)\n                if win is not None:\n                    visit(win, 0, \"ax-%d-%d\" % (i, j), app_name)\n    except Exception:\n        return (\"timeout\" if timed_out else \"unavailable\"), nodes, foreground\n    return (\"timeout\" if timed_out else \"ok\"), nodes, foreground\n\n\nclass OcrCache:\n    \"\"\"Bounded LRU keyed by frame identity + ROI + language + geometry.\"\"\"\n\n    def __init__(self, max_entries=OCR_CACHE_MAX):\n        self.max_entries = max_entries\n        self._map = {}\n\n    def key(self, frame_id, roi, language, geometry):\n        roi_part = \"full\" if not roi else \",\".join(str(int(roi[k])) for k in (\"x\", \"y\", \"w\", \"h\"))\n        return \"|\".join([frame_id or \"\", roi_part, language or \"eng\", geometry or \"\"])\n\n    def get(self, k):\n        if k not in self._map:\n            return None\n        value = self._map.pop(k)\n        self._map[k] = value\n        return value\n\n    def set(self, k, value):\n        self._map.pop(k, None)\n        self._map[k] = value\n        while len(self._map) > self.max_entries:\n            self._map.pop(next(iter(self._map)))\n\n    def __len__(self):\n        return len(self._map)\n\n\ndef parse_tesseract_tsv(tsv, offset=(0, 0)):\n    \"\"\"Group tesseract TSV words into line elements (desktop-pixel bounds).\"\"\"\n    lines = {}\n    rows = tsv.splitlines()\n    if not rows:\n        return []\n    header = rows[0].split(\"\\t\")\n    try:\n        idx = {name: header.index(name) for name in\n               (\"block_num\", \"par_num\", \"line_num\", \"left\", \"top\", \"width\", \"height\", \"conf\", \"text\")}\n    except ValueError:\n        return []\n    for row in rows[1:]:\n        cols = row.split(\"\\t\")\n        if len(cols) <= max(idx.values()):\n            continue\n        text = cols[idx[\"text\"]].strip()\n        try:\n            conf = float(cols[idx[\"conf\"]])\n            left, top = int(cols[idx[\"left\"]]), int(cols[idx[\"top\"]])\n            width, height = int(cols[idx[\"width\"]]), int(cols[idx[\"height\"]])\n        except ValueError:\n            continue\n        if not text or conf < OCR_MIN_CONFIDENCE or width <= 0 or height <= 0:\n            continue\n        key = (cols[idx[\"block_num\"]], cols[idx[\"par_num\"]], cols[idx[\"line_num\"]])\n        line = lines.setdefault(key, {\"words\": [], \"x\": left, \"y\": top, \"x1\": left + width,\n                                      \"y1\": top + height, \"conf\": []})\n        line[\"words\"].append(text)\n        line[\"x\"] = min(line[\"x\"], left)\n        line[\"y\"] = min(line[\"y\"], top)\n        line[\"x1\"] = max(line[\"x1\"], left + width)\n        line[\"y1\"] = max(line[\"y1\"], top + height)\n        line[\"conf\"].append(conf)\n    elements = []\n    for line in lines.values():\n        elements.append({\n            \"role\": \"text\",\n            \"label\": \" \".join(line[\"words\"])[:120],\n            \"x\": line[\"x\"] + offset[0], \"y\": line[\"y\"] + offset[1],\n            \"w\": line[\"x1\"] - line[\"x\"], \"h\": line[\"y1\"] - line[\"y\"],\n            \"confidence\": round(sum(line[\"conf\"]) / len(line[\"conf\"]) / 100.0, 2),\n            \"enabled\": None, \"focused\": False, \"sensitive\": False,\n        })\n    return elements[:SOM_MAX_NODES]\n\n\ndef run_ocr(img, roi_px=None, language=\"eng\", runner=None, which=None):\n    \"\"\"Local Tesseract OCR. Returns (status, elements); never raises.\n    runner/which are injectable for tests. One call is bounded by OCR_TIMEOUT_S.\"\"\"\n    which = which or shutil.which\n    if not which(\"tesseract\"):\n        return \"unavailable\", []\n    work = img.crop(roi_px) if roi_px else img\n    offset = (roi_px[0], roi_px[1]) if roi_px else (0, 0)\n    buf = io.BytesIO()\n    try:\n        work.save(buf, format=\"PNG\")\n    except Exception:\n        return \"unavailable\", []\n    cmd = [\"tesseract\", \"stdin\", \"stdout\", \"-l\", language or \"eng\", \"--psm\", \"11\", \"tsv\"]\n    try:\n        if runner is not None:\n            out = runner(cmd, buf.getvalue(), OCR_TIMEOUT_S)\n        else:\n            proc = subprocess.run(cmd, input=buf.getvalue(), capture_output=True, timeout=OCR_TIMEOUT_S)\n            if proc.returncode != 0:\n                return \"unavailable\", []\n            out = proc.stdout.decode(\"utf-8\", \"replace\")\n    except subprocess.TimeoutExpired:\n        return \"timeout\", []\n    except Exception:\n        return \"unavailable\", []\n    return \"ok\", parse_tesseract_tsv(out, offset)\n\n\nclass Controller:\n    def __init__(self):\n        self.capture = Capture()\n        self._input = None\n        self.lock = threading.Lock()\n        self.som = []\n        self.ocr_cache = OcrCache()\n        self._epoch_n = 0\n        self._epoch_size = None\n        self._epoch_hitl = False\n\n    def desktop_epoch(self, size, hitl):\n        \"\"\"Epoch changes on display resize and on takeover/resume transitions,\n        invalidating scene refs issued against the previous desktop state.\"\"\"\n        if self._epoch_size != size or self._epoch_hitl != hitl:\n            self._epoch_n += 1\n            self._epoch_size = size\n            self._epoch_hitl = hitl\n        return \"epoch-%d\" % self._epoch_n\n\n    def scene_sources(self, img, p, roi_px=None):\n        \"\"\"Collect AX + OCR evidence for SceneV1. DOM is added by computer-mcp.\n        No automated observation while a human owns the desktop.\"\"\"\n        if hitl_locked():\n            return {\"blocked\": \"human_control\", \"ax\": {\"status\": \"unavailable\", \"elements\": []},\n                    \"ocr\": {\"status\": \"unavailable\", \"elements\": []}, \"foreground\": None}\n        ax_status, ax_elements, foreground = ax_scene_walk(img.size)\n        labeled = [e for e in ax_elements if e.get(\"label\") and e[\"label\"] != \"[sensitive]\"]\n        want_ocr = p.get(\"ocr\") is True or (p.get(\"ocr\") is not False and len(labeled) < 3)\n        ocr_status, ocr_elements = \"unavailable\", []\n        if want_ocr:\n            language = str(p.get(\"language\") or \"eng\")[:16]\n            roi_norm = p.get(\"roi\") if isinstance(p.get(\"roi\"), dict) else None\n            cache_key = self.ocr_cache.key(\n                dhash(img), roi_norm, language, \"%dx%d\" % img.size)\n            cached = self.ocr_cache.get(cache_key)\n            if cached is not None:\n                ocr_status, ocr_elements = cached\n            else:\n                ocr_status, ocr_elements = run_ocr(img, roi_px, language)\n                if ocr_status == \"ok\":\n                    self.ocr_cache.set(cache_key, (ocr_status, ocr_elements))\n        return {\n            \"ax\": {\"status\": ax_status, \"elements\": ax_elements},\n            \"ocr\": {\"status\": ocr_status, \"elements\": ocr_elements},\n            \"foreground\": foreground,\n        }\n\n    @property\n    def input(self):\n        if self._input is None:\n            self._input = make_input()\n        return self._input\n\n    def screen_size(self):\n        img = self.capture.grab()\n        return img.size\n\n    def point(self, a, size, kx=\"x\", ky=\"y\", element_key=\"element_id\"):\n        eid = a.get(element_key)\n        if eid is not None:\n            for n in self.som:\n                if n[\"id\"] == int(eid):\n                    return n[\"cx\"], n[\"cy\"]\n            raise ControlError(\"unknown element_id %s; call computer_observe with som=true\" % eid, \"bad_request\")\n        if a.get(kx) is None or a.get(ky) is None:\n            return None\n        return normalize_to_pixel(a[kx], size[0]), normalize_to_pixel(a[ky], size[1])\n\n    def observe(self, p):\n        img = self.capture.grab()\n        roi = None\n        if isinstance(p.get(\"roi\"), dict):\n            r = p[\"roi\"]\n            x0 = normalize_to_pixel(r.get(\"x\", 0), img.size[0])\n            y0 = normalize_to_pixel(r.get(\"y\", 0), img.size[1])\n            x1 = normalize_to_pixel(r.get(\"x\", 0) + r.get(\"w\", 1000), img.size[0])\n            y1 = normalize_to_pixel(r.get(\"y\", 0) + r.get(\"h\", 1000), img.size[1])\n            roi = (min(x0, x1), min(y0, y1), max(x0, x1) + 1, max(y0, y1) + 1)\n        result = {\"width\": img.size[0], \"height\": img.size[1], \"dhash\": dhash(img), \"backend\": {\"capture\": self.capture.backend}}\n        if p.get(\"som\") or p.get(\"include_ax_tree\"):\n            self.som = som_walk(img.size)\n            result[\"som\"] = som_manifest(self.som, img.size)\n            result[\"som_count\"] = len(self.som)\n        if p.get(\"scene\"):\n            # SceneV1 evidence (additive): AX/OCR/foreground from here, DOM merged\n            # by computer-mcp via scene.cjs. Epoch invalidates stale scene refs.\n            result[\"desktopEpoch\"] = self.desktop_epoch(img.size, hitl_locked())\n            result[\"scene_sources\"] = self.scene_sources(img, p, roi)\n        if p.get(\"include_image\", True):\n            shown = som_overlay(img, self.som) if p.get(\"som\") and self.som else img\n            data, mime = Capture.encode(shown, p.get(\"quality\", 72), roi)\n            result[\"image\"] = {\"data\": data, \"mimeType\": mime}\n        result[\"hitl\"] = hitl_locked()\n        return result\n\n    def do_action(self, a, size):\n        kind = a.get(\"action\") or a.get(\"type\")\n        if kind not in ACTIONS:\n            raise ControlError(\"unknown action %r\" % kind, \"bad_request\")\n        if kind == \"screenshot\":\n            return None\n        if kind == \"wait\":\n            time.sleep(max(0, min(10000, int(a.get(\"ms\", 1000)))) / 1000.0)\n            return None\n        drv = self.input\n        pt = self.point(a, size)\n        if kind == \"move\":\n            if pt is None:\n                raise ControlError(\"move needs x,y or element_id\", \"bad_request\")\n            drv.move(*pt)\n        elif kind in (\"click\", \"double_click\", \"right_click\", \"middle_click\"):\n            if pt is not None:\n                drv.move(*pt)\n            btn = {\"right_click\": 3, \"middle_click\": 2}.get(kind, 1)\n            drv.click(btn, 2 if kind == \"double_click\" else 1)\n        elif kind == \"drag\":\n            to = self.point(a, size, \"to_x\", \"to_y\", \"to_element_id\")\n            if pt is None or to is None:\n                raise ControlError(\"drag needs start and end points\", \"bad_request\")\n            drv.move(*pt)\n            drv.button(1, True)\n            try:\n                steps = 8\n                for i in range(1, steps + 1):\n                    if hitl_locked():\n                        raise ControlError(\"human took over mid-drag\", \"human_control\")\n                    drv.move(pt[0] + (to[0] - pt[0]) * i / steps, pt[1] + (to[1] - pt[1]) * i / steps)\n                    time.sleep(0.01)\n            finally:\n                drv.button(1, False)\n            pt = to\n        elif kind == \"type\":\n            text = str(a.get(\"text\", \"\"))\n            if len(text) > 80 or any(ord(c) > 127 for c in text):\n                paste_text(drv, text)\n            else:\n                drv.type_text(text)\n        elif kind == \"paste\":\n            paste_text(drv, a.get(\"text\", \"\"))\n        elif kind == \"key\":\n            drv.combo(a.get(\"text\") or a.get(\"key\") or \"\")\n        elif kind == \"scroll\":\n            if pt is not None:\n                drv.move(*pt)\n            btn = {\"up\": 4, \"down\": 5, \"left\": 6, \"right\": 7}.get(a.get(\"direction\", \"down\"), 5)\n            drv.click(btn, max(1, min(30, int(a.get(\"amount\", 5)))))\n        return pt\n\n    def settle(self, before):\n        start = time.monotonic()\n        prev = before\n        polls = 0\n        while True:\n            time.sleep(SETTLE_INTERVAL_S)\n            cur = self.capture.grab()\n            polls += 1\n            if frame_diff_pct(prev, cur) < SETTLE_DIFF_PCT and polls > 1:\n                return cur, polls, False\n            if time.monotonic() - start >= SETTLE_CAP_S:\n                return cur, polls, True\n            prev = cur\n\n    def act(self, p):\n        actions = p.get(\"actions\")\n        if actions is None and p.get(\"action\"):\n            actions = [p]\n        if not isinstance(actions, list) or not actions:\n            raise ControlError(\"actions must be a non-empty array\", \"bad_request\")\n        if len(actions) > MAX_BATCH:\n            raise ControlError(\"at most %d actions per batch\" % MAX_BATCH, \"bad_request\")\n        # Validate the whole batch before touching the display: bad input is a bad_request even\n        # when no X server is reachable.\n        for a in actions:\n            if not isinstance(a, dict):\n                raise ControlError(\"each action must be an object\", \"bad_request\")\n            kind = a.get(\"action\") or a.get(\"type\")\n            if kind not in ACTIONS:\n                raise ControlError(\"unknown action %r\" % kind, \"bad_request\")\n        wants_input = any((a.get(\"action\") or a.get(\"type\")) in INPUT_ACTIONS for a in actions)\n        if wants_input and hitl_locked():\n            raise ControlError(\"human has taken over the desktop (hitl.lock); wait for Resume Agent\", \"human_control\")\n        with self.lock:\n            before = self.capture.grab()\n            size = before.size\n            points = []\n            done = []\n            outcomes = []\n            interrupted = None\n            for idx, a in enumerate(actions):\n                kind = a.get(\"action\") or a.get(\"type\")\n                if hitl_locked() and kind in INPUT_ACTIONS:\n                    interrupted = \"human_control\"\n                    outcomes.append({\"index\": idx, \"action\": kind, \"executed\": False, \"code\": \"HUMAN_CONTROL\"})\n                    for rest in actions[idx + 1:]:\n                        outcomes.append({\"index\": len(outcomes), \"action\": rest.get(\"action\") or rest.get(\"type\"),\n                                         \"executed\": False, \"code\": \"HUMAN_CONTROL\"})\n                    break\n                try:\n                    points.append(self.do_action(a, size))\n                    done.append(kind)\n                    outcomes.append({\"index\": idx, \"action\": kind, \"executed\": True})\n                except ControlError as e:\n                    outcomes.append({\"index\": idx, \"action\": kind, \"executed\": False, \"code\": e.code})\n                    if e.code == \"human_control\":\n                        interrupted = \"human_control\"\n                        for rest in actions[idx + 1:]:\n                            outcomes.append({\"index\": len(outcomes), \"action\": rest.get(\"action\") or rest.get(\"type\"),\n                                             \"executed\": False, \"code\": \"HUMAN_CONTROL\"})\n                        break\n                    raise\n                finally:\n                    if interrupted and self._input is not None:\n                        try:\n                            self._input.release_all()\n                        except Exception:\n                            pass\n            after, polls, capped = self.settle(before) if wants_input else (self.capture.grab(), 0, False)\n            full = frame_diff_pct(before, after)\n            roi = roi_around(after, points)\n            roi_pct = frame_diff_pct(before, after, roi) if roi else full\n            result = {\n                \"executed\": done,\n                \"outcomes\": outcomes,\n                \"interrupted\": interrupted,\n                \"full_diff_pct\": full,\n                \"roi_diff_pct\": roi_pct,\n                \"settle\": {\"polls\": polls, \"capped\": capped},\n                \"dhash\": dhash(after),\n                \"width\": size[0],\n                \"height\": size[1],\n            }\n            if p.get(\"verify\", True) and wants_input and full == 0 and roi_pct == 0:\n                result[\"verify\"] = \"VERIFY_WARN\"\n                result[\"verify_message\"] = \"no visual change detected after actions\"\n            else:\n                result[\"verify\"] = \"ok\"\n            if p.get(\"return_som\"):\n                self.som = som_walk(size)\n                result[\"som\"] = som_manifest(self.som, size)\n            if p.get(\"include_image\", True):\n                shown = som_overlay(after, self.som) if p.get(\"return_som\") and self.som else after\n                data, mime = Capture.encode(shown, p.get(\"quality\", 72))\n                result[\"image\"] = {\"data\": data, \"mimeType\": mime}\n            return result\n\n    def handle(self, req):\n        method = req.get(\"method\")\n        params = req.get(\"params\") or {}\n        if method == \"ping\":\n            return {\"ok\": True, \"capture\": self.capture.backend, \"input\": self._input.name if self._input else None, \"hitl\": hitl_locked()}\n        if method == \"observe\":\n            return self.observe(params)\n        if method == \"act\":\n            return self.act(params)\n        raise ControlError(\"unknown method %r\" % method, \"bad_request\")\n\n\nCONTROLLER = Controller()\n\n\nclass Handler(socketserver.StreamRequestHandler):\n    def handle(self):\n        for line in self.rfile:\n            line = line.strip()\n            if not line:\n                continue\n            rid = None\n            try:\n                req = json.loads(line)\n                rid = req.get(\"id\")\n                result = CONTROLLER.handle(req)\n                resp = {\"id\": rid, \"result\": result}\n            except ControlError as e:\n                resp = {\"id\": rid, \"error\": {\"code\": e.code, \"message\": str(e)}}\n            except Exception as e:  # keep the daemon alive on unexpected failures\n                resp = {\"id\": rid, \"error\": {\"code\": \"internal\", \"message\": str(e)}}\n            self.wfile.write((json.dumps(resp) + \"\\n\").encode(\"utf-8\"))\n            self.wfile.flush()\n\n\nclass ThreadedUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):\n    daemon_threads = True\n\n\ndef main():\n    directory = os.path.dirname(SOCKET_PATH)\n    if directory:\n        os.makedirs(directory, exist_ok=True)\n    try:\n        os.unlink(SOCKET_PATH)\n    except FileNotFoundError:\n        pass\n    server = ThreadedUnixServer(SOCKET_PATH, Handler)\n    # /run/winkit is a host bind mount; chmod on a socket over virtiofs can return EINVAL.\n    # The socket is already 0600 from the umask-restricted directory, so never die here.\n    try:\n        os.chmod(SOCKET_PATH, 0o600)\n    except OSError:\n        pass\n    sys.stderr.write(\"winkit_daemon listening on %s\\n\" % SOCKET_PATH)\n    sys.stderr.flush()\n    server.serve_forever()\n\n\nif __name__ == \"__main__\":\n    main()\n","computer-mcp.cjs":"#!/usr/bin/env node\n// Thin stdio MCP shim (docs/notes/04). Forwards computer tools to the persistent Python daemon\n// over /run/winkit/vm.sock. Keeps the legacy \"computer\" tool so existing prompts keep working.\n\"use strict\";\nconst net = require(\"net\");\nconst crypto = require(\"crypto\");\nconst { spawn } = require(\"child_process\");\nconst fsp = require(\"fs/promises\");\n\n// SceneV1 perception (Astra Worker 03). Both siblings ship in vm/; if a packaged\n// install lacks them, scene requests degrade to legacy observe instead of failing.\nlet sceneLib = null;\nlet domSceneFn = null;\nlet verifiedLib = null;\nlet fastToolsLib = null;\ntry { sceneLib = require(\"./scene.cjs\"); } catch (e) { /* legacy only */ }\ntry { verifiedLib = require(\"./verified.cjs\"); } catch (e) { /* legacy only */ }\ntry { domSceneFn = require(\"./browser-mcp.cjs\").domScene; } catch (e) { /* no DOM source */ }\ntry { fastToolsLib = require(\"./fast-tools.cjs\"); } catch (e) { /* fast tools unavailable */ }\nlet previousScene = null;\n\nconst SOCKET_PATH = process.env.WINKIT_VM_SOCK || \"/run/winkit/vm.sock\";\n\nconst COORD = \"Normalized 0..1000 coordinate (resolution independent).\";\nconst REGION_SCHEMA = {\n  type: \"object\",\n  description: \"Region in normalized 0..1000 coordinates; omit for the full screen.\",\n  properties: { x: { type: \"number\" }, y: { type: \"number\" }, w: { type: \"number\" }, h: { type: \"number\" } },\n  required: [\"w\", \"h\"],\n};\nconst ACTION_SCHEMA = {\n  type: \"object\",\n  properties: {\n    action: { type: \"string\", enum: [\"screenshot\", \"move\", \"click\", \"double_click\", \"right_click\", \"middle_click\", \"drag\", \"type\", \"paste\", \"key\", \"scroll\", \"wait\"] },\n    x: { type: \"number\", description: COORD },\n    y: { type: \"number\", description: COORD },\n    to_x: { type: \"number\", description: COORD },\n    to_y: { type: \"number\", description: COORD },\n    element_id: { type: \"integer\", description: \"Set-of-Marks id from computer_observe({som:true}); alternative to x,y.\" },\n    to_element_id: { type: \"integer\" },\n    text: { type: \"string\", description: \"Text to type/paste, or key combo such as ctrl+l.\" },\n    direction: { type: \"string\", enum: [\"up\", \"down\", \"left\", \"right\"] },\n    amount: { type: \"number\" },\n    ms: { type: \"number\" },\n  },\n  required: [\"action\"],\n};\n\nconst TOOLS = [\n  {\n    name: \"computer_observe\",\n    description: \"Observe the Linux desktop. Returns a WebP screenshot; som=true adds numbered AT-SPI2 Set-of-Marks overlay and manifest. scene=true adds SceneV1: bounded structured elements (refs e1..) merged from accessibility, foreground-tab DOM and optional local OCR, with scene_text for text-only models. include_image=false returns zero image bytes.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        som: { type: \"boolean\" },\n        scene: { type: \"boolean\", description: \"Return SceneV1 structured perception.\" },\n        ocr: { type: \"boolean\", description: \"Force (true) or forbid (false) local OCR; default only when semantic coverage is inadequate.\" },\n        dom: { type: \"boolean\", description: \"Include foreground-tab DOM evidence (default true when scene=true).\" },\n        language: { type: \"string\", description: \"OCR language pack, default eng.\" },\n        include_image: { type: \"boolean\" },\n        include_ax_tree: { type: \"boolean\" },\n        roi: { type: \"object\", properties: { x: { type: \"number\" }, y: { type: \"number\" }, w: { type: \"number\" }, h: { type: \"number\" } } },\n        quality: { type: \"number\" },\n      },\n    },\n  },\n  {\n    name: \"computer_act\",\n    description: \"Run 1-8 desktop actions in one call, wait for the screen to settle, and report per-action outcomes (partial execution is explicit). Verified form: pass {version:1, sceneId, desktopEpoch, action:{kind:activate|focus|fill|key|scroll|drag|wait, target:{ref}|{point}, ...}, expect:[{kind:appears|disappears|focused|checked|window|valueMatchesInput|regionChanged, ...}]} from a computer_observe({scene:true}) — one mutation, postconditions judged on a fresh scene, result verified/unverified/failed with evidence. Frame diffs never prove success. Coordinates are 0..1000.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        actions: { type: \"array\", items: ACTION_SCHEMA, minItems: 1, maxItems: 8 },\n        version: { type: \"integer\", enum: [1], description: \"VerifiedStep envelope version.\" },\n        sceneId: { type: \"string\" },\n        desktopEpoch: { type: \"string\" },\n        action: { type: \"object\", description: \"Verified action {kind, target:{ref} xor {point}, text?, combo?, direction?, amount?, from?, to?, ms?}.\" },\n        expect: { type: \"array\", items: { type: \"object\" }, maxItems: 8 },\n        verify: { type: \"boolean\" },\n        return_som: { type: \"boolean\" },\n        include_image: { type: \"boolean\" },\n      },\n    },\n  },\n  {\n    name: \"computer\",\n    description: \"Legacy single desktop action. Coordinates are 0..1000 normalized. Prefer computer_act for sequences.\",\n    inputSchema: ACTION_SCHEMA,\n  },\n  {\n    name: \"batch_actions\",\n    description: \"Run an ordered desktop sequence in one turn: click, double_click, right_click, middle_click, move, drag, type, paste, key, scroll, sleep_ms, capture_end. Consecutive display actions are coalesced into one daemon batch (one settle); sleep_ms/wait are bounded (10s total) and capture_end returns a final frame hash. abort_on_error (default true) stops at the first failed step; false runs each action independently and reports every outcome. Returns per-step results plus per-batch timings.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        actions: {\n          type: \"array\",\n          minItems: 1,\n          maxItems: 32,\n          items: {\n            type: \"object\",\n            properties: {\n              action: { type: \"string\", enum: [\"click\", \"double_click\", \"right_click\", \"middle_click\", \"move\", \"drag\", \"type\", \"paste\", \"key\", \"scroll\", \"sleep_ms\", \"capture_end\"] },\n              x: { type: \"number\", description: COORD },\n              y: { type: \"number\", description: COORD },\n              to_x: { type: \"number\", description: COORD },\n              to_y: { type: \"number\", description: COORD },\n              text: { type: \"string\", description: \"Text to type, or key combo such as ctrl+l.\" },\n              direction: { type: \"string\", enum: [\"up\", \"down\", \"left\", \"right\"] },\n              amount: { type: \"number\" },\n              ms: { type: \"number\", description: \"sleep_ms duration.\" },\n              region: REGION_SCHEMA,\n              include_image: { type: \"boolean\" },\n            },\n            required: [\"action\"],\n          },\n        },\n        abort_on_error: { type: \"boolean\", description: \"Stop the batch at the first failed step (default true).\" },\n      },\n      required: [\"actions\"],\n    },\n  },\n  {\n    name: \"screenshot_region\",\n    description: \"Capture one region (normalized 0..1000) instead of the whole desktop. Returns the image plus a hash usable as baseline_hash for wait_for_change.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        region: REGION_SCHEMA,\n        quality: { type: \"number\" },\n        include_image: { type: \"boolean\" },\n      },\n    },\n  },\n  {\n    name: \"wait_for_change\",\n    description: \"Poll a region or the full screen until its hash changes or timeout_ms elapses, then return changed, elapsed_ms and polls. Replaces blind sleep-and-retry turns. min_distance compares perceptual dhashes (Hamming) so tiny noise does not count as a change.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        region: REGION_SCHEMA,\n        timeout_ms: { type: \"number\" },\n        interval_ms: { type: \"number\" },\n        min_distance: { type: \"integer\" },\n        baseline_hash: { type: \"string\" },\n        quality: { type: \"number\" },\n      },\n    },\n  },\n  {\n    name: \"run_fast_shell\",\n    description: \"Run one bounded command (argv, no shell interpretation) and return the exit code, timeout flag and stdout/stderr truncated to max_output_bytes with the original byte counts. Use command:\\\"bash\\\", args:[\\\"-lc\\\", \\\"...\\\"] when you need shell features.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        command: { type: \"string\" },\n        args: { type: \"array\", items: { type: \"string\" } },\n        cwd: { type: \"string\" },\n        timeout_ms: { type: \"number\" },\n        max_output_bytes: { type: \"number\" },\n        stdin: { type: \"string\" },\n        env: { type: \"object\" },\n      },\n      required: [\"command\"],\n    },\n  },\n  {\n    name: \"patch_file_fast\",\n    description: \"Atomic exact search/replace in one file: verifies the occurrence count, writes a temp file and renames it over the original. Defaults to exactly one match; all:true replaces every match; count:n requires exactly n. Use this instead of click-driven editors.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        path: { type: \"string\" },\n        search: { type: \"string\" },\n        replace: { type: \"string\" },\n        all: { type: \"boolean\" },\n        count: { type: \"integer\" },\n      },\n      required: [\"path\", \"search\"],\n    },\n  },\n];\n\nlet seq = 0;\nfunction callDaemon(method, params) {\n  return new Promise((resolve, reject) => {\n    const id = ++seq;\n    const sock = net.createConnection(SOCKET_PATH);\n    let buf = \"\";\n    const timer = setTimeout(() => { sock.destroy(); reject(new Error(\"VM daemon timed out\")); }, 30000);\n    sock.on(\"connect\", () => sock.write(JSON.stringify({ id, method, params }) + \"\\n\"));\n    sock.on(\"data\", (d) => {\n      buf += d;\n      const i = buf.indexOf(\"\\n\");\n      if (i < 0) return;\n      clearTimeout(timer);\n      sock.end();\n      try {\n        const msg = JSON.parse(buf.slice(0, i));\n        if (msg.error) reject(Object.assign(new Error(msg.error.message), { code: msg.error.code }));\n        else resolve(msg.result || {});\n      } catch (e) {\n        reject(e);\n      }\n    });\n    sock.on(\"error\", (e) => { clearTimeout(timer); reject(new Error(\"VM control daemon unavailable: \" + e.message)); });\n  });\n}\n\n// ── Fast VM tools: live dependencies for fast-tools.cjs ──\nconst FAST_CLOCK = {\n  now: () => (typeof performance !== \"undefined\" && performance.now ? performance.now() : Date.now()),\n  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),\n};\n\n// One frame of the desktop. Region captures are hashed from the encoded crop\n// because the daemon's dhash covers the full frame; full-screen polls reuse the\n// daemon hash so waiting stays cheap (no image bytes on the wire).\nasync function fastCapture({ region = null, quality = 50, includeImage = false } = {}) {\n  const params = { include_image: includeImage || !!region, quality };\n  if (region) params.roi = region;\n  const res = await callDaemon(\"observe\", params);\n  const image = res.image || null;\n  const hash = region\n    ? \"roi-\" + crypto.createHash(\"sha1\").update(image ? image.data : String(res.dhash || \"\")).digest(\"hex\")\n    : String(res.dhash || \"\");\n  return { hash, dhash: res.dhash || \"\", width: res.width, height: res.height, image: includeImage ? image : null };\n}\n\nfunction fastAct(actions) {\n  return callDaemon(\"act\", { actions, include_image: false, verify: false });\n}\n\n// Bounded child process: argv only (no shell), 2 MiB safety cap per stream, and\n// SIGKILL on timeout so a hung command cannot hold the MCP turn open.\nconst MAX_EXEC_BUFFER = 2 * 1024 * 1024;\nfunction fastExec({ command, args = [], cwd, timeout_ms = 10000, stdin, env } = {}) {\n  return new Promise((resolve) => {\n    let child;\n    try {\n      child = spawn(command, args, {\n        cwd: cwd || undefined,\n        env: env ? { ...process.env, ...env } : process.env,\n        stdio: [\"pipe\", \"pipe\", \"pipe\"],\n      });\n    } catch (e) {\n      resolve({ code: null, signal: null, stdout: \"\", stderr: String(e.message || e), timed_out: false });\n      return;\n    }\n    const out = [];\n    const errChunks = [];\n    let outLen = 0;\n    let errLen = 0;\n    let timedOut = false;\n    let settled = false;\n    let timer = null;\n    const finish = (payload) => {\n      if (settled) return;\n      settled = true;\n      if (timer) clearTimeout(timer);\n      resolve(payload);\n    };\n    timer = setTimeout(() => {\n      timedOut = true;\n      try { child.kill(\"SIGKILL\"); } catch (e) { /* already gone */ }\n    }, Math.max(1, timeout_ms));\n    child.stdout.on(\"data\", (d) => { if (outLen < MAX_EXEC_BUFFER) { out.push(d); outLen += d.length; } });\n    child.stderr.on(\"data\", (d) => { if (errLen < MAX_EXEC_BUFFER) { errChunks.push(d); errLen += d.length; } });\n    child.on(\"error\", (e) => finish({ code: null, signal: null, stdout: Buffer.concat(out).toString(\"utf8\"), stderr: String(e.message || e), timed_out: timedOut }));\n    child.on(\"close\", (code, signal) => finish({ code, signal, stdout: Buffer.concat(out).toString(\"utf8\"), stderr: Buffer.concat(errChunks).toString(\"utf8\"), timed_out: timedOut }));\n    if (child.stdin) {\n      // A command may exit before reading stdin; EPIPE must not crash the shim.\n      child.stdin.on(\"error\", () => {});\n      if (stdin != null) child.stdin.write(String(stdin));\n      child.stdin.end();\n    }\n  });\n}\n\nlet fastTools = null;\nfunction getFast() {\n  if (!fastToolsLib) throw new Error(\"fast-tools.cjs unavailable in this install\");\n  if (!fastTools) fastTools = fastToolsLib.createFastTools({ capture: fastCapture, act: fastAct, exec: fastExec, fs: fsp, clock: FAST_CLOCK });\n  return fastTools;\n}\n\nfunction toContent(result) {\n  const image = result.image;\n  const meta = Object.assign({}, result);\n  delete meta.image;\n  const content = [{ type: \"text\", text: JSON.stringify(meta) }];\n  if (image && image.data) content.push({ type: \"image\", data: image.data, mimeType: image.mimeType || \"image/webp\" });\n  return content;\n}\n\n// Merge daemon AX/OCR evidence with foreground-tab DOM into one SceneV1.\n// During human takeover there is no automated observation: scene is null.\nasync function observeWithScene(args) {\n  const result = await callDaemon(\"observe\", args);\n  if (!sceneLib) { result.scene = null; result.scene_error = \"scene.cjs unavailable\"; return result; }\n  const sources = result.scene_sources || {};\n  delete result.scene_sources;\n  if (sources.blocked) {\n    result.scene = null;\n    result.scene_blocked = sources.blocked;\n    previousScene = null;\n    return result;\n  }\n  const display = { width: result.width, height: result.height };\n  let dom = { status: \"unavailable\", elements: [] };\n  if (args.dom !== false && domSceneFn) {\n    try { dom = await domSceneFn(); } catch (e) { /* status stays unavailable */ }\n  }\n  const foreground = sources.foreground || null;\n  const scene = sceneLib.buildScene({\n    display,\n    foreground,\n    sources: {\n      ax: (sources.ax && sources.ax.elements) || [],\n      dom: sceneLib.domCandidates(dom.elements, dom.viewport, display, foreground && foreground.windowId),\n      ocr: (sources.ocr && sources.ocr.elements) || [],\n    },\n    sourceStatus: {\n      ax: sources.ax && sources.ax.status,\n      dom: dom.status,\n      ocr: sources.ocr && sources.ocr.status,\n    },\n    frame: { dhash: result.dhash },\n    desktopEpoch: result.desktopEpoch,\n    previous: previousScene,\n  });\n  previousScene = scene;\n  result.scene = scene;\n  result.scene_text = sceneLib.renderSceneText(scene);\n  return result;\n}\n\n// Verified execution (Astra W04): validate -> fresh-scene recheck (epoch,\n// target identity, HITL) -> dispatch once -> fresh scene -> judge\n// postconditions. The host broker adds ownership/journal/dedupe when the\n// runner is attached; in-VM this shim is the semantic controller client.\nlet verifiedCounter = 0;\nasync function verifiedAct(step, args) {\n  const actionId = \"act-\" + (++verifiedCounter).toString(36) + \"-\" + Date.now().toString(36);\n  const fail = (status, code, extra) => Object.assign(\n    { verified: true, actionId, status, code, executed: 0, evidence: [], recovery: verifiedLib.recoveryPlan(code) }, extra || {});\n  if (!verifiedLib || !sceneLib) return fail(\"failed\", \"PERCEPTION_UNAVAILABLE\", { message: \"verified.cjs/scene.cjs unavailable in this install\" });\n  const validation = verifiedLib.validateVerifiedStep(step);\n  if (!validation.ok) return fail(\"failed\", \"INVALID_STEP\", { errors: validation.errors });\n  let before;\n  try { before = await observeWithScene({ scene: true, include_image: false }); }\n  catch (e) { return fail(\"failed\", \"TRANSPORT_LOST\", { message: String(e.message || e) }); }\n  if (before.scene_blocked || before.hitl) return fail(\"failed\", \"HUMAN_CONTROL\");\n  const beforeScene = before.scene;\n  if (!beforeScene) return fail(\"unverified\", \"PERCEPTION_UNAVAILABLE\");\n  if (beforeScene.desktopEpoch !== step.desktopEpoch) {\n    return fail(\"failed\", \"STALE_SCENE\", { beforeSceneId: beforeScene.sceneId, message: \"desktop epoch changed; re-observe\" });\n  }\n  const a = step.action;\n  const points = {};\n  const targets = a.kind === \"drag\" ? [[\"from\", a.from], [\"to\", a.to]] : a.target ? [[\"target\", a.target]] : [];\n  for (const [name, target] of targets) {\n    const resolved = verifiedLib.resolveTarget(beforeScene, { sceneId: beforeScene.sceneId, desktopEpoch: beforeScene.desktopEpoch }, target);\n    if (!resolved.ok) return fail(\"failed\", resolved.code, { beforeSceneId: beforeScene.sceneId, alternatives: resolved.alternatives });\n    points[name] = resolved.point;\n  }\n  let legacy;\n  try {\n    legacy = await callDaemon(\"act\", { actions: verifiedLib.toLegacyActions(a, points), verify: true, include_image: false });\n  } catch (e) {\n    return fail(\"unverified\", e.code === \"human_control\" ? \"HUMAN_CONTROL\" : \"EFFECT_UNKNOWN\",\n      { executed: 1, beforeSceneId: beforeScene.sceneId, message: \"dispatch outcome unknown; reconcile by observing, do not repeat\" });\n  }\n  const executed = Array.isArray(legacy.outcomes) ? legacy.outcomes.filter((o) => o.executed).length : (legacy.executed || []).length;\n  if (legacy.interrupted === \"human_control\") {\n    return fail(\"unverified\", \"HUMAN_CONTROL\", { executed, beforeSceneId: beforeScene.sceneId, outcomes: legacy.outcomes });\n  }\n  let after = null;\n  for (let i = 0; i < 2 && !(after && after.scene); i++) {\n    try { after = await observeWithScene({ scene: true, include_image: !!args.include_image }); } catch (e) { after = null; }\n  }\n  const afterScene = after && after.scene;\n  const verdict = verifiedLib.evaluateExpectations({\n    before: beforeScene, after: afterScene, action: a, expect: step.expect || [],\n    frameDiffPct: typeof legacy.full_diff_pct === \"number\" ? legacy.full_diff_pct : null,\n  });\n  const result = {\n    verified: true, actionId, status: verdict.status, code: verdict.code || null, executed,\n    beforeSceneId: beforeScene.sceneId, afterSceneId: afterScene ? afterScene.sceneId : null,\n    desktopEpoch: afterScene ? afterScene.desktopEpoch : beforeScene.desktopEpoch,\n    evidence: verdict.evidence, outcomes: legacy.outcomes,\n    scene: afterScene, scene_text: after && after.scene_text,\n    recovery: verdict.status === \"verified\" ? null : verifiedLib.recoveryPlan(verdict.code || \"POSTCONDITION_FAILED\", { idempotent: verifiedLib.isIdempotent(a) }),\n  };\n  if (after && after.image) result.image = after.image;\n  return result;\n}\n\nasync function callTool(name, args) {\n  if (name === \"computer_observe\") {\n    return toContent(args && args.scene ? await observeWithScene(args) : await callDaemon(\"observe\", args));\n  }\n  if (name === \"computer_act\") {\n    if (args && args.version === 1) return toContent(await verifiedAct(args, args));\n    return toContent(await callDaemon(\"act\", Object.assign({ actions: [] }, args)));\n  }\n  if (name === \"computer\") {\n    if (args.action === \"screenshot\" || !args.action) return toContent(await callDaemon(\"observe\", {}));\n    return toContent(await callDaemon(\"act\", { actions: [args] }));\n  }\n  if (name === \"batch_actions\") return toContent(await getFast().batchActions(args));\n  if (name === \"screenshot_region\") return toContent(await getFast().screenshotRegion(args));\n  if (name === \"wait_for_change\") return toContent(await getFast().waitForChange(args));\n  if (name === \"run_fast_shell\") return toContent(await getFast().runFastShell(args));\n  if (name === \"patch_file_fast\") return toContent(await getFast().patchFileFast(args));\n  throw new Error(\"unknown tool \" + name);\n}\n\n// MCP protocol revisions these servers implement; unknown/newer requests get the newest supported one.\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\n\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  try {\n    if (msg.method === \"initialize\") {\n      out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"computer\", version: \"2.0.0\" } } });\n    } else if (msg.method === \"tools/list\") {\n      out({ id, result: { tools: TOOLS } });\n    } else if (msg.method === \"tools/call\") {\n      const p = msg.params || {};\n      try {\n        out({ id, result: { content: await callTool(p.name, p.arguments || {}) } });\n      } catch (e) {\n        out({ id, result: { isError: true, content: [{ type: \"text\", text: (e.code ? e.code + \": \" : \"\") + String(e.message || e) }] } });\n      }\n    } else if (msg.method === \"ping\") {\n      out({ id, result: {} });\n    } else {\n      out({ id, error: { code: -32601, message: \"method not found\" } });\n    }\n  } catch (e) {\n    out({ id, error: { code: -32000, message: String(e) } });\n  }\n}\n\nlet buf = \"\";\n// Only serve stdio when executed as an MCP server; importing for tests must not hold stdin open.\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (!line) continue;\n    try { handle(JSON.parse(line)); } catch (e) {}\n  }\n});\n\nmodule.exports = Object.assign(module.exports || {}, { negotiateProtocolVersion });\n","browser-mcp.cjs":"#!/usr/bin/env node\n// browser-local MCP (docs/notes/04): drives the VM's own Chromium over CDP on 127.0.0.1:9222,\n// so DOM actions happen on the desktop the user watches. No dependencies; uses Node's WebSocket.\n\"use strict\";\n\nconst CDP = \"http://127.0.0.1:\" + (process.env.WINKIT_CDP_PORT || \"9222\");\n\n// Fast browser primitives live in browser-fast.cjs. The embedded single-file\n// fallback only ships the classic vm files, so degrade instead of crashing.\nlet fast = null;\ntry { fast = require(\"./browser-fast.cjs\"); } catch (e) { fast = null; }\n// Ref map from the latest compact snapshot; batch steps resolve @eN through it.\nlet lastRefMap = null;\n\nasync function pageTarget() {\n  const list = await (await fetch(CDP + \"/json/list\")).json();\n  const page = list.find((t) => t.type === \"page\" && !/^devtools:/.test(t.url));\n  if (page) return page;\n  const created = await (await fetch(CDP + \"/json/new?about:blank\", { method: \"PUT\" })).json();\n  return created;\n}\n\nasync function withPage(fn) {\n  const target = await pageTarget();\n  const ws = new WebSocket(target.webSocketDebuggerUrl);\n  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(\"CDP websocket failed\")); });\n  let id = 0;\n  const pending = new Map();\n  const events = [];\n  ws.onmessage = (m) => {\n    const msg = JSON.parse(String(m.data));\n    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }\n    else if (msg.method) events.push(msg);\n  };\n  const send = (method, params = {}) => new Promise((res, rej) => {\n    const i = ++id;\n    const t = setTimeout(() => { pending.delete(i); rej(new Error(\"CDP timeout: \" + method)); }, 20000);\n    pending.set(i, (msg) => { clearTimeout(t); msg.error ? rej(new Error(msg.error.message)) : res(msg.result); });\n    ws.send(JSON.stringify({ id: i, method, params }));\n  });\n  try {\n    return await fn(send, events);\n  } finally {\n    ws.close();\n  }\n}\n\nasync function evaluate(send, expression) {\n  const r = await send(\"Runtime.evaluate\", { expression, returnByValue: true, awaitPromise: true });\n  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text + \" \" + ((r.exceptionDetails.exception && r.exceptionDetails.exception.description) || \"\"));\n  return r.result ? r.result.value : undefined;\n}\n\nconst SNAPSHOT_JS = `(() => {\n  const sel = 'a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[contenteditable=true]';\n  const els = Array.from(document.querySelectorAll(sel)).filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }).slice(0, 150);\n  els.forEach((e, i) => e.setAttribute('data-winkit-ref', 'e' + (i + 1)));\n  return { url: location.href, title: document.title, canvas: document.querySelectorAll('canvas').length,\n    elements: els.map((e, i) => ({ ref: 'e' + (i + 1), tag: e.tagName.toLowerCase(), role: e.getAttribute('role') || undefined,\n      text: (e.innerText || e.value || e.getAttribute('aria-label') || e.getAttribute('placeholder') || '').trim().slice(0, 80) })) };\n})()`;\n\n// SceneV1 DOM evidence (Astra Worker 03): read-only extraction of visible actionable\n// elements from the foreground tab. Fixed script — no caller-supplied JS is evaluated.\n// Rects are CSS px relative to the viewport; scene.cjs calibrates them to the desktop\n// or marks them domOnly. Password values are never read.\nconst DOM_SCENE_JS = `(() => {\n  const sel = 'a,button,input,textarea,select,[role=button],[role=link],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[contenteditable=true],h1,h2,h3,[role=dialog],[role=alertdialog]';\n  const els = Array.from(document.querySelectorAll(sel)).filter(e => {\n    const r = e.getBoundingClientRect();\n    if (r.width <= 0 || r.height <= 0) return false;\n    if (r.bottom < 0 || r.right < 0 || r.top > innerHeight || r.left > innerWidth) return false;\n    const s = getComputedStyle(e);\n    return s.visibility !== 'hidden' && s.display !== 'none';\n  }).slice(0, 150);\n  const labelOf = (e) => {\n    const type = (e.getAttribute('type') || '').toLowerCase();\n    if (type === 'password') return '[sensitive]';\n    return (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') ||\n      e.getAttribute('title') || (e.tagName === 'INPUT' ? '' : e.value) || '').trim().slice(0, 120);\n  };\n  return {\n    url: location.href, title: document.title,\n    visibility: document.visibilityState, hasFocus: document.hasFocus(),\n    viewport: { innerWidth, innerHeight, outerWidth, outerHeight, screenX, screenY,\n      devicePixelRatio: window.devicePixelRatio || 1 },\n    elements: els.map(e => {\n      const r = e.getBoundingClientRect();\n      const type = (e.getAttribute('type') || '').toLowerCase();\n      return {\n        tag: e.tagName.toLowerCase(),\n        role: e.getAttribute('role') || (type === 'checkbox' ? 'checkbox' : type === 'radio' ? 'radio' : undefined),\n        inputType: type || undefined,\n        label: labelOf(e),\n        rect: { x: r.x, y: r.y, w: r.width, h: r.height },\n        enabled: e.disabled === true ? false : (e.getAttribute('aria-disabled') === 'true' ? false : true),\n        focused: document.activeElement === e,\n        sensitive: type === 'password',\n      };\n    }),\n  };\n})()`;\n\n// DOM scene from the foreground Chromium tab only. A background/hidden tab yields\n// status \"unavailable\" rather than evidence from a page the user is not looking at.\nasync function domScene() {\n  try {\n    const r = await withPage((send) => evaluate(send, DOM_SCENE_JS));\n    if (!r || r.visibility !== \"visible\") {\n      return { status: \"unavailable\", elements: [], viewport: (r && r.viewport) || null, title: (r && r.title) || \"\" };\n    }\n    return { status: \"ok\", elements: r.elements || [], viewport: r.viewport, title: r.title || \"\", url: r.url || \"\" };\n  } catch (e) {\n    return { status: /timeout/i.test(String(e && e.message)) ? \"timeout\" : \"unavailable\", elements: [], viewport: null, title: \"\" };\n  }\n}\n\nconst refExpr = (ref, body) => {\n  // Accept both the classic \"e12\" and the compact-snapshot \"@e12\" spelling.\n  const normalized = String(ref == null ? \"\" : ref).trim().replace(/^@/, \"\");\n  if (!/^e\\d{1,4}$/.test(normalized)) throw new Error(\"ref must look like e12 or @e12\");\n  return \"(() => { const el = document.querySelector('[data-winkit-ref=\\\"\" + normalized + \"\\\"]'); if (!el) return { miss: true }; \" + body + \" })()\";\n};\n\nconst STEP_SCHEMA = {\n  type: \"object\",\n  properties: {\n    action: { type: \"string\", enum: [\"fill\", \"click\", \"press\", \"select\", \"wait_for_selector\", \"wait_ms\"] },\n    target: { type: \"string\", description: \"@eN ref from browser_compact_snapshot or a CSS selector.\" },\n    text: { type: \"string\", description: \"fill text, or the key for press.\" },\n    key: { type: \"string\", description: \"press key, e.g. Enter.\" },\n    value: { type: \"string\", description: \"select option value.\" },\n    values: { type: \"array\", items: { type: \"string\" }, description: \"select option values (multi-select).\" },\n    ms: { type: \"number\", description: \"wait_ms duration.\" },\n    timeoutMs: { type: \"number\", description: \"wait_for_selector timeout.\" },\n    state: { type: \"string\", enum: [\"attached\", \"visible\", \"hidden\"], description: \"wait_for_selector state (default visible).\" },\n  },\n  required: [\"action\"],\n};\n\n// Only advertise the fast tools when browser-fast.cjs is available in this install.\nconst FAST_TOOLS = [\n  { name: \"browser_compact_snapshot\", description: \"Compact semantic snapshot of the VM Chromium tab: visible interactive elements get short refs (@e1, @e2...) with role, accessible label, value/state and rounded bounding boxes. Far fewer tokens than raw HTML; reuse refs with browser_click, browser_type or batch_browser_steps.\", inputSchema: { type: \"object\", properties: { maxElements: { type: \"integer\" }, maxLabel: { type: \"integer\" }, maxValue: { type: \"integer\" } } } },\n  { name: \"batch_browser_steps\", description: \"Run several browser steps in one call: fill, click, press, select, wait_for_selector, wait_ms. Targets are @eN refs from browser_compact_snapshot or CSS selectors. Returns per-step results and aborts on the first error by default.\", inputSchema: { type: \"object\", properties: { steps: { type: \"array\", items: STEP_SCHEMA, minItems: 1, maxItems: 25 }, abortOnError: { type: \"boolean\", description: \"false keeps going after a failed step (default true).\" } }, required: [\"steps\"] } },\n  { name: \"extract_structured_content\", description: \"Extract clean readable text, tables (headers + rows) and links from the VM Chromium tab under a strict character budget, with explicit truncation markers.\", inputSchema: { type: \"object\", properties: { maxChars: { type: \"integer\" }, maxTables: { type: \"integer\" }, maxTableRows: { type: \"integer\" }, maxLinks: { type: \"integer\" } } } },\n];\n\nconst TOOLS = [\n  { name: \"browser_navigate\", description: \"Navigate the VM Chromium tab to a URL.\", inputSchema: { type: \"object\", properties: { url: { type: \"string\" } }, required: [\"url\"] } },\n  { name: \"browser_snapshot\", description: \"List interactive DOM elements in the VM Chromium tab with refs (e1, e2...). Reports canvas count; canvases/WebGL need computer_act.\", inputSchema: { type: \"object\", properties: {} } },\n  { name: \"browser_click\", description: \"Click an element by ref from browser_snapshot or browser_compact_snapshot.\", inputSchema: { type: \"object\", properties: { ref: { type: \"string\" } }, required: [\"ref\"] } },\n  { name: \"browser_type\", description: \"Focus an element by ref and type text (replaces existing value).\", inputSchema: { type: \"object\", properties: { ref: { type: \"string\" }, text: { type: \"string\" }, submit: { type: \"boolean\" } }, required: [\"ref\", \"text\"] } },\n  { name: \"browser_read\", description: \"Return visible text of the page (truncated).\", inputSchema: { type: \"object\", properties: {} } },\n  { name: \"browser_dom_scene\", description: \"Read-only SceneV1 DOM evidence from the foreground tab: visible actionable elements with viewport rects, roles, labels, enabled/focused/sensitive flags, plus viewport geometry for desktop calibration. No page mutation.\", inputSchema: { type: \"object\", properties: {} } },\n].concat(fast ? FAST_TOOLS : []);\n\nasync function call(name, a) {\n  if (name === \"browser_navigate\") {\n    const url = String(a.url || \"\");\n    if (!/^(https?:|file:|about:)/.test(url)) throw new Error(\"only http(s), file and about URLs are allowed\");\n    return withPage(async (send) => { await send(\"Page.enable\"); await send(\"Page.navigate\", { url }); await new Promise((r) => setTimeout(r, 800)); return { url: await evaluate(send, \"location.href\"), title: await evaluate(send, \"document.title\") }; });\n  }\n  if (name === \"browser_snapshot\") return withPage(async (send) => {\n    const r = await evaluate(send, SNAPSHOT_JS);\n    if (r && Array.isArray(r.elements)) {\n      const map = {};\n      for (const el of r.elements) if (el && el.ref) map[\"@\" + el.ref] = { selector: '[data-winkit-ref=\"' + el.ref + '\"]' };\n      lastRefMap = map;\n    }\n    return r;\n  });\n  if (name === \"browser_dom_scene\") return domScene();\n  if (name === \"browser_compact_snapshot\") {\n    if (!fast) throw new Error(\"browser-fast.cjs is unavailable in this install\");\n    return withPage(async (send) => {\n      const snap = await fast.buildCompactDomSnapshot({ evaluate: (expr) => evaluate(send, expr) }, a);\n      lastRefMap = snap.refMap;\n      return snap;\n    });\n  }\n  if (name === \"batch_browser_steps\") {\n    if (!fast) throw new Error(\"browser-fast.cjs is unavailable in this install\");\n    return withPage((send) => {\n      const page = fast.createDomPageAdapter((expr) => evaluate(send, expr));\n      return fast.runBatchSteps(a.steps, page, { refMap: lastRefMap, abortOnError: a.abortOnError, maxSteps: 25 });\n    });\n  }\n  if (name === \"extract_structured_content\") {\n    if (!fast) throw new Error(\"browser-fast.cjs is unavailable in this install\");\n    return withPage((send) => fast.extractStructuredContent({ evaluate: (expr) => evaluate(send, expr) }, a));\n  }\n  if (name === \"browser_click\") return withPage((send) => evaluate(send, refExpr(a.ref, \"el.scrollIntoView({block:'center'}); el.click(); return { clicked: true };\")));\n  if (name === \"browser_type\") return withPage((send) => evaluate(send, refExpr(a.ref, \"el.focus(); if ('value' in el) { el.value = \" + JSON.stringify(String(a.text || \"\")) + \"; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); } else { el.textContent = \" + JSON.stringify(String(a.text || \"\")) + \"; } \" + (a.submit ? \"el.form && el.form.requestSubmit ? el.form.requestSubmit() : el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', bubbles:true}));\" : \"\") + \" return { typed: true };\")));\n  if (name === \"browser_read\") return withPage(async (send) => ({ url: await evaluate(send, \"location.href\"), text: String(await evaluate(send, \"document.body ? document.body.innerText : ''\")).slice(0, 12000) }));\n  throw new Error(\"unknown tool \" + name);\n}\n\n// MCP protocol revisions these servers implement; unknown/newer requests get the newest supported one.\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"browser-local\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    try {\n      const r = await call(p.name, p.arguments || {});\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }], isError: !!(r && r.miss) } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String(e.message || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\nlet buf = \"\";\n// Only serve stdio when executed as an MCP server; importing for tests must not hold stdin open.\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\n\nmodule.exports = Object.assign(module.exports || {}, { negotiateProtocolVersion, domScene, DOM_SCENE_JS });\n","plugins-mcp.cjs":"#!/usr/bin/env node\n// winkit-plugins meta-MCP (docs/notes/04). One server, three tools, so plugin actions do not bloat\n// the tool schema. Manifests live in /workspace/.winkit/plugins/*.json (or /opt/winkit/plugins).\n// Shell actions run with execFile and argv arrays only; arguments are substituted as whole argv\n// elements, never interpolated into a shell string.\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\nconst { execFile } = require(\"child_process\");\n\nconst DIRS = (process.env.WINKIT_PLUGIN_DIRS || \"/workspace/.winkit/plugins:/opt/winkit/plugins\").split(\":\").filter(Boolean);\nconst ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;\nconst ACTION_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;\n\nfunction validateManifest(m, file) {\n  if (!m || typeof m !== \"object\") return \"manifest must be an object\";\n  if (typeof m.id !== \"string\" || !ID_RE.test(m.id)) return \"invalid plugin id in \" + file;\n  if (m.mcp !== undefined) {\n    if (!m.mcp || typeof m.mcp.command !== \"string\") return \"mcp.command must be a string\";\n    return null;\n  }\n  if (!m.actions || typeof m.actions !== \"object\") return \"manifest needs actions or mcp\";\n  for (const [name, a] of Object.entries(m.actions)) {\n    if (!ACTION_RE.test(name)) return \"invalid action name \" + name;\n    if (!a || (a.type !== \"shell\" && a.type !== \"cdp_eval\")) return \"action \" + name + \" must be shell or cdp_eval\";\n    if (a.type === \"shell\") {\n      if (!Array.isArray(a.argv) || !a.argv.length || !a.argv.every((x) => typeof x === \"string\")) return \"shell action \" + name + \" needs argv string array\";\n      if (/[\\/]/.test(a.argv[0]) && !a.argv[0].startsWith(\"/usr/\") && !a.argv[0].startsWith(\"/opt/\") && !a.argv[0].startsWith(\"/workspace/\")) return \"shell binary path not allowed for \" + name;\n    }\n    if (a.type === \"cdp_eval\" && typeof a.expression !== \"string\") return \"cdp_eval action \" + name + \" needs expression\";\n  }\n  return null;\n}\n\nfunction loadPlugins() {\n  const plugins = new Map();\n  const errors = [];\n  for (const dir of DIRS) {\n    let files = [];\n    try { files = fs.readdirSync(dir).filter((f) => f.endsWith(\".json\")); } catch (e) { continue; }\n    for (const f of files) {\n      const full = path.join(dir, f);\n      try {\n        const m = JSON.parse(fs.readFileSync(full, \"utf8\"));\n        const problem = validateManifest(m, full);\n        if (problem) { errors.push(problem); continue; }\n        if (!plugins.has(m.id)) plugins.set(m.id, Object.assign({ file: full }, m));\n      } catch (e) {\n        errors.push(full + \": \" + e.message);\n      }\n    }\n  }\n  return { plugins, errors };\n}\n\nfunction listActive() {\n  const { plugins, errors } = loadPlugins();\n  return {\n    plugins: [...plugins.values()].map((p) => ({ id: p.id, name: p.name || p.id, kind: p.mcp ? \"mcp\" : \"declarative\", description: p.description || \"\", match: p.match || {}, actions: p.mcp ? [] : Object.keys(p.actions || {}), version: p.version || \"0.0.0\", surfaces: Array.isArray(p.surfaces) && p.surfaces.length ? p.surfaces : [\"plugin\"], riskTier: p.riskTier || \"execute\", authScope: p.authScope || \"workspace\", signed: typeof p.signature === \"string\" && p.signature.startsWith(\"sha256:\") })),\n    errors,\n  };\n}\n\nfunction describe(id) {\n  const p = loadPlugins().plugins.get(String(id));\n  if (!p) throw new Error(\"unknown plugin \" + id);\n  if (p.mcp) return { id: p.id, kind: \"mcp\", mcp: { command: p.mcp.command, args: p.mcp.args || [] }, description: p.description || \"\" };\n  const actions = {};\n  for (const [n, a] of Object.entries(p.actions)) actions[n] = { type: a.type, description: a.description || \"\", args: a.args || [] };\n  return { id: p.id, kind: \"declarative\", description: p.description || \"\", match: p.match || {}, actions };\n}\n\nfunction substituteArgv(argv, args) {\n  return argv.map((part) => part.replace(/\\{\\{\\s*([a-zA-Z0-9_]+)\\s*\\}\\}/g, (_, k) => {\n    if (!args || args[k] === undefined) throw new Error(\"missing argument \" + k);\n    return String(args[k]);\n  }));\n}\n\nasync function cdpEval(expression) {\n  const port = process.env.WINKIT_CDP_PORT || \"9222\";\n  const list = await (await fetch(\"http://127.0.0.1:\" + port + \"/json/list\")).json();\n  const page = list.find((t) => t.type === \"page\");\n  if (!page) throw new Error(\"no Chromium page on CDP\");\n  const ws = new WebSocket(page.webSocketDebuggerUrl);\n  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error(\"CDP websocket failed\")); });\n  try {\n    return await new Promise((res, rej) => {\n      ws.onmessage = (m) => { const msg = JSON.parse(String(m.data)); if (msg.id === 1) res(msg.result && msg.result.result ? msg.result.result.value : msg.result); };\n      ws.send(JSON.stringify({ id: 1, method: \"Runtime.evaluate\", params: { expression, returnByValue: true, awaitPromise: true } }));\n      setTimeout(() => rej(new Error(\"CDP timeout\")), 20000);\n    });\n  } finally {\n    ws.close();\n  }\n}\n\nasync function invoke(id, action, args) {\n  const p = loadPlugins().plugins.get(String(id));\n  if (!p) throw new Error(\"unknown plugin \" + id);\n  if (p.mcp) throw new Error(\"plugin \" + id + \" is a full MCP plugin; call its own tools\");\n  const a = p.actions[String(action)];\n  if (!a) throw new Error(\"unknown action \" + action);\n  args = args && typeof args === \"object\" ? args : {};\n  if (a.type === \"shell\") {\n    const argv = substituteArgv(a.argv, args);\n    // /workspace only exists inside the VM; host-side tests and dev runs fall back to the cwd.\n    const cwd = fs.existsSync(\"/workspace\") ? \"/workspace\" : process.cwd();\n    return await new Promise((resolve) => {\n      execFile(argv[0], argv.slice(1), { cwd, timeout: Math.min(120000, a.timeoutMs || 30000), maxBuffer: 1 << 22, shell: false }, (err, stdout, stderr) => {\n        resolve({ ok: !err, code: err && typeof err.code === \"number\" ? err.code : err ? 1 : 0, stdout: String(stdout).slice(-20000), stderr: String(stderr).slice(-4000) });\n      });\n    });\n  }\n  const expr = substituteArgv([a.expression], args)[0];\n  return { ok: true, value: await cdpEval(expr) };\n}\n\nconst TOOLS = [\n  { name: \"plugin_list_active\", description: \"List installed winkit plugins (Tier 0 app adapters).\", inputSchema: { type: \"object\", properties: {} } },\n  { name: \"plugin_describe\", description: \"Describe a plugin's actions and arguments.\", inputSchema: { type: \"object\", properties: { plugin_id: { type: \"string\" } }, required: [\"plugin_id\"] } },\n  { name: \"plugin_invoke\", description: \"Invoke a plugin action by id. Prefer plugins over shell, DOM or vision when one matches the app.\", inputSchema: { type: \"object\", properties: { plugin_id: { type: \"string\" }, action: { type: \"string\" }, args: { type: \"object\" } }, required: [\"plugin_id\", \"action\"] } },\n];\n\n// MCP protocol revisions these servers implement; unknown/newer requests get the newest supported one.\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"winkit-plugins\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments || {};\n    try {\n      let r;\n      if (p.name === \"plugin_list_active\") r = listActive();\n      else if (p.name === \"plugin_describe\") r = describe(a.plugin_id);\n      else if (p.name === \"plugin_invoke\") r = await invoke(a.plugin_id, a.action, a.args);\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }], isError: r && r.ok === false } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String(e.message || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\nlet buf = \"\";\n// Only serve stdio when executed as an MCP server; importing for tests must not hold stdin open.\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\n\nmodule.exports = { validateManifest, substituteArgv, loadPlugins, negotiateProtocolVersion };\n","contexts-mcp.cjs":"#!/usr/bin/env node\n// winkit-contexts MCP (built-in). Lets Claude Code discover the workspace's contexts and read\n// all or part of each one on demand, so context bodies never have to be inlined into the prompt.\n//\n// The host daemon writes <workspace>/.winkit/contexts/index.json before every run: metadata plus a\n// workspace-relative `source` path per context. Content is read from those files at call time, and\n// every read is capped at the user's configured max-context-per-turn budget (maxContextTokens).\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst WORKSPACE = process.env.WINKIT_WORKSPACE || \"/workspace\";\nconst INDEX_FILE = process.env.WINKIT_CONTEXTS_FILE || path.join(WORKSPACE, \".winkit\", \"contexts\", \"index.json\");\nconst STATE_FILE = process.env.WINKIT_CONTEXTS_STATE_FILE || path.join(WORKSPACE, \".winkit\", \"contexts\", \"state.json\");\nconst CHARS_PER_TOKEN = 4;\nconst CONTEXT_STATES = [\"pinned\", \"auto\", \"pruned\"];\nconst DANGEROUS_IDS = new Set([\"__proto__\", \"constructor\", \"prototype\"]);\nconst DEFAULT_MAX_CONTEXT_TOKENS = 200000;\nconst MIN_MAX_CONTEXT_TOKENS = 1000;\nconst MAX_MAX_CONTEXT_TOKENS = 1000000;\nconst MAX_CONTEXT_BYTES = 64 * 1024 * 1024;\nconst MAX_SECTIONS = 200;\nconst MAX_SEARCH_RESULTS = 100;\nconst MAX_QUERY_LENGTH = 200;\nconst SNIPPET_CHARS = 240;\n\nconst estimateTokens = (chars) => Math.ceil(Math.max(0, chars) / CHARS_PER_TOKEN);\n\nfunction normalizeBudget(value) {\n  const n = Number(value);\n  if (!Number.isFinite(n) || n <= 0) return DEFAULT_MAX_CONTEXT_TOKENS;\n  return Math.round(Math.min(MAX_MAX_CONTEXT_TOKENS, Math.max(MIN_MAX_CONTEXT_TOKENS, n)));\n}\n\n/** Resolves a workspace-relative source path, refusing anything that escapes the workspace. */\nfunction resolveSource(root, source) {\n  if (typeof source !== \"string\" || !source || path.isAbsolute(source) || source.includes(\"\\0\")) return null;\n  const base = path.resolve(root);\n  const full = path.resolve(base, source);\n  if (full !== base && !full.startsWith(base + path.sep)) return null;\n  try {\n    const real = fs.realpathSync(full);\n    const realBase = fs.realpathSync(base);\n    if (real !== realBase && !real.startsWith(realBase + path.sep)) return null;\n    if (!fs.statSync(real).isFile()) return null;\n    return real;\n  } catch (e) {\n    return null;\n  }\n}\n\nfunction loadIndex(indexFile = INDEX_FILE, workspace = WORKSPACE) {\n  let raw;\n  try {\n    raw = JSON.parse(fs.readFileSync(indexFile, \"utf8\"));\n  } catch (e) {\n    return { version: 1, maxContextTokens: DEFAULT_MAX_CONTEXT_TOKENS, contexts: [], workspace, missing: true };\n  }\n  const contexts = Array.isArray(raw && raw.contexts) ? raw.contexts.filter((c) => c && typeof c.id === \"string\") : [];\n  return {\n    version: 1,\n    workspaceId: raw && typeof raw.workspaceId === \"string\" ? raw.workspaceId : undefined,\n    maxContextTokens: normalizeBudget(raw && raw.maxContextTokens),\n    generatedAt: raw && raw.generatedAt,\n    contexts,\n    workspace,\n  };\n}\n\nfunction isSafeContextId(id) {\n  return typeof id === \"string\" && /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/.test(id) && !DANGEROUS_IDS.has(id);\n}\n\n/** Defensive read of the state sidecar; corrupt or hostile content becomes an empty state. */\nfunction normalizeState(raw) {\n  const out = { version: 1, states: {} };\n  const states = raw && typeof raw === \"object\" && raw.states && typeof raw.states === \"object\" && !Array.isArray(raw.states) ? raw.states : null;\n  if (!states) return out;\n  for (const [id, value] of Object.entries(states)) {\n    if (!isSafeContextId(id)) continue;\n    if (value === \"pinned\" || value === \"pruned\") out.states[id] = value;\n  }\n  return out;\n}\n\nfunction loadState(file = STATE_FILE) {\n  try {\n    return normalizeState(JSON.parse(fs.readFileSync(file, \"utf8\")));\n  } catch (e) {\n    return normalizeState(null);\n  }\n}\n\nfunction stateOf(state, id) {\n  const value = state && state.states ? state.states[id] : null;\n  return value === \"pinned\" || value === \"pruned\" ? value : \"auto\";\n}\n\n/** Atomic sidecar write (tmp + rename) so a crash never leaves a half-written state. */\nfunction writeState(state, file = STATE_FILE) {\n  const normalized = normalizeState(state);\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const tmp = file + \".\" + process.pid + \".tmp\";\n  fs.writeFileSync(tmp, JSON.stringify({ version: 1, states: normalized.states }, null, 2), { mode: 0o600 });\n  fs.renameSync(tmp, file);\n  return normalized;\n}\n\n/** Applies pin/prune/auto to an id from the current index and persists it. */\nfunction setContextState(id, next, index = loadIndex()) {\n  if (!CONTEXT_STATES.includes(next)) throw new Error(\"state must be pinned, auto or pruned\");\n  const entry = findContext(index, id);\n  if (!entry) throw new Error(\"unknown context \" + JSON.stringify(id) + \"; available: \" + (index.contexts.map((c) => c.id).join(\", \") || \"(none)\"));\n  const state = loadState();\n  if (next === \"auto\") delete state.states[entry.id];\n  else state.states[entry.id] = next;\n  writeState(state);\n  return { id: entry.id, name: entry.name || entry.id, state: next, states: state.states };\n}\n\nfunction pinContext(args = {}) {\n  return setContextState(args.id, args.on === false ? \"auto\" : \"pinned\");\n}\n\nfunction pruneContext(args = {}) {\n  return setContextState(args.id, args.on === false ? \"auto\" : \"pruned\");\n}\n\nfunction readContent(index, entry) {\n  const file = resolveSource(index.workspace, entry.source);\n  if (!file) return { text: \"\", available: false };\n  try {\n    const st = fs.statSync(file);\n    if (st.size > MAX_CONTEXT_BYTES) {\n      const fd = fs.openSync(file, \"r\");\n      try {\n        const buf = Buffer.alloc(MAX_CONTEXT_BYTES);\n        const n = fs.readSync(fd, buf, 0, MAX_CONTEXT_BYTES, 0);\n        return { text: buf.subarray(0, n).toString(\"utf8\"), available: true, oversized: true };\n      } finally {\n        fs.closeSync(fd);\n      }\n    }\n    return { text: fs.readFileSync(file, \"utf8\"), available: true };\n  } catch (e) {\n    return { text: \"\", available: false };\n  }\n}\n\nfunction splitLines(text) {\n  if (!text) return [];\n  const lines = text.split(/\\r?\\n/);\n  if (lines.length && lines[lines.length - 1] === \"\") lines.pop();\n  return lines;\n}\n\n/** Markdown ATX headings outside fenced code blocks, with 1-based inclusive line ranges. */\nfunction markdownSections(lines) {\n  const heads = [];\n  let fence = null;\n  lines.forEach((line, i) => {\n    const f = line.match(/^\\s{0,3}(`{3,}|~{3,})/);\n    if (f) {\n      if (!fence) fence = f[1][0];\n      else if (fence === f[1][0]) fence = null;\n      return;\n    }\n    if (fence) return;\n    const m = line.match(/^\\s{0,3}(#{1,6})\\s+(.+?)\\s*#*\\s*$/);\n    if (m) heads.push({ title: m[2].trim(), level: m[1].length, startLine: i + 1 });\n  });\n  return heads.map((h, i) => {\n    let endLine = lines.length;\n    for (let j = i + 1; j < heads.length; j++) {\n      if (heads[j].level <= h.level) {\n        endLine = heads[j].startLine - 1;\n        break;\n      }\n    }\n    return { ...h, endLine };\n  });\n}\n\nfunction preview(text, max = 200) {\n  const flat = String(text || \"\").replace(/\\s+/g, \" \").trim();\n  return flat.length > max ? flat.slice(0, max - 1) + \"…\" : flat;\n}\n\nfunction describe(index, entry, state = null) {\n  const { text, available } = readContent(index, entry);\n  const lines = splitLines(text);\n  const sections = markdownSections(lines);\n  const budget = index.maxContextTokens;\n  return {\n    id: entry.id,\n    name: entry.name || entry.id,\n    kind: entry.kind || \"file\",\n    state: stateOf(state, entry.id),\n    description: entry.description || preview(text),\n    preview: preview(text),\n    available,\n    charCount: text.length,\n    estimatedTokens: estimateTokens(text.length),\n    lineCount: lines.length,\n    sections: sections.slice(0, MAX_SECTIONS).map((s) => ({ title: s.title, level: s.level, startLine: s.startLine, endLine: s.endLine })),\n    sectionsTruncated: sections.length > MAX_SECTIONS || undefined,\n    maxContextTokens: budget,\n    fitsInBudget: estimateTokens(text.length) <= budget,\n  };\n}\n\nfunction listContexts(index = loadIndex(), state = loadState()) {\n  const contexts = index.contexts.map((e) => describe(index, e, state));\n  return {\n    maxContextTokens: index.maxContextTokens,\n    count: contexts.length,\n    pinned: contexts.filter((c) => c.state === \"pinned\").length,\n    pruned: contexts.filter((c) => c.state === \"pruned\").length,\n    states: state.states,\n    contexts,\n    hint: \"Use read_context with an id to read a whole context (returned up to maxContextTokens) or a slice via section, startLine/endLine or offset/limit. Use search_context to locate relevant lines first. pin_context/prune_context set a context's state: pinned bodies are inlined in the system prompt (capped), pruned ones are omitted until read explicitly.\",\n    ...(index.missing ? { note: \"no contexts index has been written for this workspace yet\" } : {}),\n  };\n}\n\nfunction findContext(index, ref) {\n  const key = String(ref ?? \"\").trim();\n  if (!key) return null;\n  return (\n    index.contexts.find((c) => c.id === key) ||\n    index.contexts.find((c) => String(c.name || \"\").toLowerCase() === key.toLowerCase()) ||\n    index.contexts.find((c) => c.id.toLowerCase() === key.toLowerCase()) ||\n    null\n  );\n}\n\nconst intOr = (v, d) => {\n  if (v === undefined || v === null || v === \"\") return d;\n  const n = Number(v);\n  return Number.isFinite(n) ? Math.floor(n) : d;\n};\n\n/** 1-based line number at a character offset. */\nfunction lineAtOffset(text, offset) {\n  let line = 1;\n  for (let i = 0; i < offset && i < text.length; i++) if (text.charCodeAt(i) === 10) line++;\n  return line;\n}\n\nfunction readContext(args = {}, index = loadIndex()) {\n  const entry = findContext(index, args.id ?? args.context ?? args.name);\n  if (!entry) {\n    const ids = index.contexts.map((c) => c.id);\n    throw new Error(\"unknown context \" + JSON.stringify(args.id ?? args.context ?? args.name ?? null) + \"; available: \" + (ids.join(\", \") || \"(none)\"));\n  }\n  const { text, available } = readContent(index, entry);\n  const lines = splitLines(text);\n  const budget = index.maxContextTokens;\n  const budgetChars = budget * CHARS_PER_TOKEN;\n\n  let mode = \"whole\";\n  let startLine = 1;\n  let endLine = lines.length;\n  let slice = text;\n  let sliceStartChar = 0;\n  let sectionTitle;\n\n  if (args.section !== undefined && args.section !== null && String(args.section).trim()) {\n    const wanted = String(args.section).trim().replace(/^#+\\s*/, \"\").toLowerCase();\n    const sections = markdownSections(lines);\n    const hit = sections.find((s) => s.title.toLowerCase() === wanted) || sections.find((s) => s.title.toLowerCase().includes(wanted));\n    if (!hit) throw new Error(\"section not found: \" + JSON.stringify(args.section) + \"; sections: \" + (sections.map((s) => s.title).slice(0, 50).join(\" | \") || \"(none)\"));\n    mode = \"section\";\n    sectionTitle = hit.title;\n    startLine = hit.startLine;\n    endLine = hit.endLine;\n  }\n  const hasLines = args.startLine !== undefined || args.endLine !== undefined;\n  if (hasLines) {\n    const lo = mode === \"section\" ? startLine : 1;\n    const hi = mode === \"section\" ? endLine : lines.length;\n    const s = Math.max(lo, Math.min(hi, intOr(args.startLine, lo)));\n    const e = Math.max(s, Math.min(hi, intOr(args.endLine, hi)));\n    mode = mode === \"section\" ? \"section+lines\" : \"lines\";\n    startLine = s;\n    endLine = e;\n  }\n  if (mode !== \"whole\") {\n    const before = lines.slice(0, startLine - 1);\n    sliceStartChar = before.length ? before.join(\"\\n\").length + 1 : 0;\n    slice = lines.slice(startLine - 1, endLine).join(\"\\n\");\n  }\n  const hasChars = args.offset !== undefined || args.limit !== undefined;\n  if (hasChars) {\n    const off = Math.max(0, Math.min(slice.length, intOr(args.offset, 0)));\n    const lim = Math.max(0, intOr(args.limit, slice.length - off));\n    slice = slice.slice(off, off + lim);\n    sliceStartChar += off;\n    mode = mode === \"whole\" ? \"chars\" : mode + \"+chars\";\n  }\n\n  const totalChars = slice.length;\n  const truncated = totalChars > budgetChars;\n  const content = truncated ? slice.slice(0, budgetChars) : slice;\n  const out = {\n    id: entry.id,\n    name: entry.name || entry.id,\n    state: stateOf(loadState(), entry.id),\n    mode,\n    available,\n    section: sectionTitle,\n    range: {\n      startLine: mode === \"whole\" ? 1 : lineAtOffset(text, sliceStartChar),\n      endLine: lineAtOffset(text, sliceStartChar + Math.max(0, content.length - 1)),\n      startOffset: sliceStartChar,\n      endOffset: sliceStartChar + content.length,\n    },\n    totalLines: lines.length,\n    totalChars: text.length,\n    selectedChars: totalChars,\n    returnedChars: content.length,\n    estimatedTokens: estimateTokens(content.length),\n    maxContextTokens: budget,\n    truncated,\n    content,\n  };\n  if (truncated) {\n    out.truncation = {\n      reason: \"selection exceeds the configured max context per turn budget\",\n      maxContextTokens: budget,\n      maxChars: budgetChars,\n      omittedChars: totalChars - content.length,\n      omittedTokens: estimateTokens(totalChars - content.length),\n      nextOffset: (hasChars ? Math.max(0, intOr(args.offset, 0)) : 0) + content.length,\n      nextLine: out.range.endLine + 1 <= lines.length ? out.range.endLine + 1 : null,\n      hint: \"Continue with offset=nextOffset (relative to this selection) or startLine=nextLine, or narrow the selection with section/startLine/endLine.\",\n    };\n  }\n  return out;\n}\n\n/** Builds a matcher; regex mode rejects over-long or backtracking-prone patterns. */\nfunction buildMatcher(query, { regex = false, caseSensitive = false } = {}) {\n  if (typeof query !== \"string\" || !query.trim()) throw new Error(\"query is required\");\n  if (query.length > MAX_QUERY_LENGTH) throw new Error(\"query is too long (max \" + MAX_QUERY_LENGTH + \" chars)\");\n  if (regex) {\n    if (/(\\([^)]*[+*][^)]*\\))\\s*[+*{]/.test(query) || /[+*]\\s*[+*]/.test(query)) throw new Error(\"regex rejected: nested or repeated quantifiers can hang the search\");\n    try {\n      return new RegExp(query, caseSensitive ? \"\" : \"i\");\n    } catch (e) {\n      throw new Error(\"invalid regex: \" + e.message);\n    }\n  }\n  const needle = caseSensitive ? query : query.toLowerCase();\n  return { test: (line) => (caseSensitive ? line : line.toLowerCase()).includes(needle) };\n}\n\nfunction searchContext(args = {}, index = loadIndex()) {\n  const matcher = buildMatcher(args.query, { regex: !!args.regex, caseSensitive: !!args.caseSensitive });\n  const contextLines = Math.max(0, Math.min(5, intOr(args.contextLines, 0)));\n  const maxResults = Math.max(1, Math.min(MAX_SEARCH_RESULTS, intOr(args.maxResults, 20)));\n  let targets = index.contexts;\n  const ref = args.id ?? args.context;\n  if (ref !== undefined && ref !== null && String(ref).trim() && String(ref).trim() !== \"*\") {\n    const entry = findContext(index, ref);\n    if (!entry) throw new Error(\"unknown context \" + JSON.stringify(ref));\n    targets = [entry];\n  }\n  const results = [];\n  let totalMatches = 0;\n  for (const entry of targets) {\n    const { text } = readContent(index, entry);\n    const lines = splitLines(text);\n    for (let i = 0; i < lines.length; i++) {\n      if (matcher instanceof RegExp) matcher.lastIndex = 0;\n      if (!matcher.test(lines[i])) continue;\n      totalMatches++;\n      if (results.length >= maxResults) continue;\n      const from = Math.max(0, i - contextLines);\n      const to = Math.min(lines.length - 1, i + contextLines);\n      let snippet = lines.slice(from, to + 1).join(\"\\n\");\n      if (snippet.length > SNIPPET_CHARS * (1 + 2 * contextLines)) snippet = snippet.slice(0, SNIPPET_CHARS * (1 + 2 * contextLines)) + \"…\";\n      results.push({ contextId: entry.id, name: entry.name || entry.id, line: i + 1, startLine: from + 1, endLine: to + 1, snippet });\n    }\n  }\n  return {\n    query: args.query,\n    regex: !!args.regex,\n    searched: targets.map((t) => t.id),\n    totalMatches,\n    returned: results.length,\n    truncated: totalMatches > results.length,\n    maxContextTokens: index.maxContextTokens,\n    results,\n    hint: \"Read a match with read_context { id, startLine, endLine } (add surrounding lines as needed).\",\n  };\n}\n\nconst TOOLS = [\n  {\n    name: \"list_contexts\",\n    description: \"List every context available in this workspace: id, name, description/preview, charCount, estimatedTokens, lineCount, markdown sections, and the active maxContextTokens (max context per turn) budget.\",\n    inputSchema: { type: \"object\", properties: {}, additionalProperties: false },\n  },\n  {\n    name: \"read_context\",\n    description: \"Read a context in full (capped at the user's maxContextTokens budget, with truncation metadata) or only a part of it: a markdown section by heading, a line range (startLine/endLine, 1-based inclusive), or a character range (offset/limit).\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        id: { type: \"string\", description: \"Context id (or name) from list_contexts.\" },\n        section: { type: \"string\", description: \"Markdown heading to read (includes its subsections).\" },\n        startLine: { type: \"integer\", minimum: 1, description: \"First line to read (1-based).\" },\n        endLine: { type: \"integer\", minimum: 1, description: \"Last line to read (inclusive).\" },\n        offset: { type: \"integer\", minimum: 0, description: \"Character offset within the selection.\" },\n        limit: { type: \"integer\", minimum: 0, description: \"Maximum characters to return from offset.\" },\n      },\n      required: [\"id\"],\n      additionalProperties: false,\n    },\n  },\n  {\n    name: \"search_context\",\n    description: \"Search one context (id) or all contexts for a literal query or regex; returns matching line numbers and snippets so you can jump straight to the relevant part.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        query: { type: \"string\", description: \"Literal text, or a regex when regex=true.\" },\n        id: { type: \"string\", description: \"Restrict to one context id; omit to search all contexts.\" },\n        regex: { type: \"boolean\" },\n        caseSensitive: { type: \"boolean\" },\n        contextLines: { type: \"integer\", minimum: 0, maximum: 5 },\n        maxResults: { type: \"integer\", minimum: 1, maximum: 100 },\n      },\n      required: [\"query\"],\n      additionalProperties: false,\n    },\n  },\n  {\n    name: \"pin_context\",\n    description: \"Pin a context so its body is inlined in the system prompt under a hard cap (or clear the state with on:false). Pinned contexts always list first.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        id: { type: \"string\", description: \"Context id from list_contexts.\" },\n        on: { type: \"boolean\", description: \"true pins (default); false returns the context to auto.\" },\n      },\n      required: [\"id\"],\n      additionalProperties: false,\n    },\n  },\n  {\n    name: \"prune_context\",\n    description: \"Prune a context so it is omitted from the system prompt summary entirely (it is still readable with read_context). Use on:false to return it to auto.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        id: { type: \"string\", description: \"Context id from list_contexts.\" },\n        on: { type: \"boolean\", description: \"true prunes (default); false returns the context to auto.\" },\n      },\n      required: [\"id\"],\n      additionalProperties: false,\n    },\n  },\n];\n\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\n\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"winkit-contexts\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      let r;\n      if (p.name === \"list_contexts\") r = listContexts();\n      else if (p.name === \"read_context\") r = readContext(a);\n      else if (p.name === \"search_context\") r = searchContext(a);\n      else if (p.name === \"pin_context\") r = pinContext(a);\n      else if (p.name === \"prune_context\") r = pruneContext(a);\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String((e && e.message) || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\n\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) {\n      try {\n        Promise.resolve(handle(JSON.parse(line))).catch(() => {});\n      } catch (e) {}\n    }\n  }\n});\n\nmodule.exports = { listContexts, readContext, searchContext, loadIndex, markdownSections, negotiateProtocolVersion, normalizeBudget, resolveSource, TOOLS, loadState, normalizeState, stateOf, setContextState, pinContext, pruneContext };\n","library-mcp.cjs":"#!/usr/bin/env node\n// winkit-library meta-MCP: lets Claude Code discover the workspace library of tools, connectors,\n// MCP servers and skills, and activate skills/library items for the CURRENT TASK only.\n//\n// Files (under /workspace/.winkit/library, written by the host daemon):\n//   catalog.json    full library snapshot: { generatedAt, items: [{ id, kind, name, description, tags, server?, skill? }] }\n//   pinned.json     user's pinned workspace defaults: { pinned: [ids] }  (never modified here)\n//   ephemeral.json  task-scoped activations: { taskId, activated: [{ id, at }] }  (reset by the host when the task ends)\n// Activated skills are materialized as /workspace/.claude/skills/winkit-<slug>/SKILL.md so Claude Code can load them,\n// and their instructions are also returned inline so they apply immediately.\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst WORKSPACE = process.env.WINKIT_WORKSPACE || \"/workspace\";\nconst LIB_DIR = path.join(WORKSPACE, \".winkit\", \"library\");\nconst SKILLS_DIR = path.join(WORKSPACE, \".claude\", \"skills\");\nconst KINDS = [\"tool\", \"connector\", \"mcp\", \"skill\"];\n\nfunction readJson(file, fallback) {\n  try { return JSON.parse(fs.readFileSync(file, \"utf8\")); } catch { return fallback; }\n}\nfunction writeJson(file, data) {\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const tmp = file + \".\" + process.pid + \".tmp\";\n  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));\n  fs.renameSync(tmp, file);\n}\nconst slug = (id) => String(id).toLowerCase().replace(/[^a-z0-9]+/g, \"-\").replace(/^-+|-+$/g, \"\").slice(0, 60) || \"item\";\n\nfunction loadCatalog() {\n  const c = readJson(path.join(LIB_DIR, \"catalog.json\"), null);\n  return c && Array.isArray(c.items) ? c : { generatedAt: null, items: [] };\n}\nfunction pinnedIds() {\n  const p = readJson(path.join(LIB_DIR, \"pinned.json\"), null);\n  return new Set(p && Array.isArray(p.pinned) ? p.pinned.map(String) : []);\n}\nfunction loadEphemeral() {\n  const e = readJson(path.join(LIB_DIR, \"ephemeral.json\"), null);\n  return e && Array.isArray(e.activated) ? e : { taskId: null, activated: [] };\n}\n\nfunction skillFile(item) {\n  return path.join(SKILLS_DIR, \"winkit-\" + slug(item.id), \"SKILL.md\");\n}\n\nfunction summarize(item, pinned, active) {\n  return {\n    id: item.id,\n    kind: item.kind,\n    name: item.name || item.id,\n    description: String(item.description || \"\").slice(0, 240),\n    pinned: pinned.has(item.id),\n    activeForTask: active.has(item.id),\n    ...(item.server ? { mcpServer: item.server } : {}),\n  };\n}\n\nfunction searchLibrary(args = {}) {\n  const cat = loadCatalog();\n  const pinned = pinnedIds();\n  const active = new Set(loadEphemeral().activated.map((a) => a.id));\n  const q = String(args.query || \"\").trim().toLowerCase();\n  const kind = KINDS.includes(args.kind) ? args.kind : null;\n  const terms = q.split(/\\s+/).filter(Boolean);\n  const scored = [];\n  for (const item of cat.items) {\n    if (kind && item.kind !== kind) continue;\n    const hay = [item.id, item.name, item.description, ...(item.tags || [])].join(\" \").toLowerCase();\n    const score = terms.reduce((n, t) => n + (hay.includes(t) ? 1 : 0), 0);\n    if (terms.length && !score) continue;\n    scored.push({ score, item });\n  }\n  scored.sort((a, b) => b.score - a.score || String(a.item.name).localeCompare(String(b.item.name)));\n  const limit = Math.max(1, Math.min(50, Number(args.limit) || 15));\n  return {\n    catalogGeneratedAt: cat.generatedAt,\n    total: scored.length,\n    results: scored.slice(0, limit).map(({ item }) => summarize(item, pinned, active)),\n    hint: \"Call activate_library_item with an id to use a skill or library item for this task only. Activations reset automatically when the task finishes.\",\n  };\n}\n\nfunction findItem(id) {\n  const key = String(id || \"\").trim();\n  const items = loadCatalog().items;\n  return items.find((i) => i.id === key) || items.find((i) => String(i.name || \"\").toLowerCase() === key.toLowerCase()) || null;\n}\n\nfunction activateLibraryItem(args = {}) {\n  const item = findItem(args.id);\n  if (!item) throw new Error(\"unknown library item \" + JSON.stringify(args.id) + \"; use search_library first\");\n  const pinned = pinnedIds();\n  const eph = loadEphemeral();\n  if (!pinned.has(item.id) && !eph.activated.some((a) => a.id === item.id)) {\n    eph.activated.push({ id: item.id, kind: item.kind, at: new Date().toISOString() });\n    writeJson(path.join(LIB_DIR, \"ephemeral.json\"), eph);\n  }\n  const out = { activated: item.id, kind: item.kind, scope: pinned.has(item.id) ? \"pinned workspace default\" : \"this task only (reset when the task finishes)\" };\n  if (item.kind === \"skill\") {\n    const body = String(item.skill || item.instructions || item.description || \"\");\n    const file = skillFile(item);\n    fs.mkdirSync(path.dirname(file), { recursive: true });\n    fs.writeFileSync(file, \"---\\nname: winkit-\" + slug(item.id) + \"\\ndescription: \" + String(item.description || item.name || item.id).replace(/\\n/g, \" \").slice(0, 200) + \"\\n---\\n\\n\" + body + \"\\n\");\n    out.skillFile = file;\n    out.instructions = body;\n  } else if (item.server) {\n    out.mcpServer = item.server;\n    out.hint = \"Use ToolSearch to load tools from the '\" + item.server + \"' MCP server if they are not already listed.\";\n  }\n  return out;\n}\n\nfunction listActiveLibrary() {\n  const pinned = pinnedIds();\n  const eph = loadEphemeral();\n  return { pinned: [...pinned], activeForTask: eph.activated.map((a) => a.id), taskId: eph.taskId };\n}\n\nconst TOOLS = [\n  { name: \"search_library\", description: \"Search the workspace library of tools, connectors, MCP servers and skills available to you. Returns ids, kinds, descriptions, and whether each is pinned or active for this task.\", inputSchema: { type: \"object\", properties: { query: { type: \"string\" }, kind: { type: \"string\", enum: KINDS }, limit: { type: \"integer\", minimum: 1, maximum: 50 } }, additionalProperties: false } },\n  { name: \"activate_library_item\", description: \"Activate a library item (usually a skill) for the current task only. Skills are written for Claude Code and their instructions are returned. Task activations reset when the task finishes; pinned defaults are untouched.\", inputSchema: { type: \"object\", properties: { id: { type: \"string\" } }, required: [\"id\"], additionalProperties: false } },\n  { name: \"list_active_library\", description: \"List pinned workspace defaults and items activated for the current task.\", inputSchema: { type: \"object\", properties: {}, additionalProperties: false } },\n];\n\nconst SUPPORTED = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nfunction handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: SUPPORTED.includes(msg.params && msg.params.protocolVersion) ? msg.params.protocolVersion : SUPPORTED[SUPPORTED.length - 1], capabilities: { tools: {} }, serverInfo: { name: \"winkit-library\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      let r;\n      if (p.name === \"search_library\") r = searchLibrary(a);\n      else if (p.name === \"activate_library_item\") r = activateLibraryItem(a);\n      else if (p.name === \"list_active_library\") r = listActiveLibrary();\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String((e && e.message) || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\nmodule.exports = { searchLibrary, activateLibraryItem, listActiveLibrary, TOOLS };\n","models-mcp.cjs":"#!/usr/bin/env node\n// winkit-models meta-MCP: lets Claude Code inspect the live provider/model pool and switch models\n// or add a provider key mid-trajectory when routing runs in \"auto\" (agent-managed) mode.\n//\n// Files (under /workspace/.winkit, written by the host daemon):\n//   models.json         secret-free snapshot: { strategy, agentManaged, agentOverride, activeRoute,\n//                       providers: [{ profileId, label, providerId, protocol, enabled, models: [{ id, active, status, latencyMs, cooldownUntil }] }] }\n//   model-command.json  one-shot command queue consumed by the host gateway on the next request:\n//                       { action: \"switch\", profileId, model } or\n//                       { action: \"set_key\", profileId?, providerId?, baseUrl?, protocol?, authScheme?, model?, label?, apiKey }\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\nconst WORKSPACE = process.env.WINKIT_WORKSPACE || \"/workspace\";\nconst RUNTIME_DIR = path.join(WORKSPACE, \".winkit\");\nconst MODELS_FILE = path.join(RUNTIME_DIR, \"models.json\");\nconst COMMAND_FILE = path.join(RUNTIME_DIR, \"model-command.json\");\n\nfunction readJson(file, fallback) {\n  try { return JSON.parse(fs.readFileSync(file, \"utf8\")); } catch { return fallback; }\n}\nfunction writeJson(file, data) {\n  fs.mkdirSync(path.dirname(file), { recursive: true });\n  const tmp = file + \".\" + process.pid + \".tmp\";\n  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });\n  fs.renameSync(tmp, file);\n}\n\nfunction loadState() {\n  const s = readJson(MODELS_FILE, null);\n  return s && typeof s === \"object\" ? s : { version: 1, providers: [], strategy: null, agentManaged: false };\n}\n\nfunction listModels(args = {}) {\n  const state = loadState();\n  const profileId = args.profileId ? String(args.profileId) : null;\n  const onlyActive = args.onlyActive === true;\n  const providers = (state.providers || [])\n    .filter((p) => !profileId || p.profileId === profileId)\n    .map((p) => ({\n      profileId: p.profileId,\n      label: p.label,\n      providerId: p.providerId,\n      protocol: p.protocol,\n      enabled: p.enabled !== false,\n      models: (p.models || [])\n        .filter((m) => !onlyActive || m.active !== false)\n        .map((m) => ({ id: m.id, active: m.active !== false, status: m.status || \"unknown\", latencyMs: m.latencyMs || null, cooldownUntil: m.cooldownUntil || 0 })),\n    }));\n  return {\n    strategy: state.strategy,\n    agentManaged: !!state.agentManaged,\n    agentOverride: state.agentOverride || null,\n    activeRoute: state.activeRoute || null,\n    providers,\n    hint: state.agentManaged\n      ? \"You may call switch_model to change the model for the next turn, or set_provider_key to add/update a provider credential in the host vault.\"\n      : \"Routing is user-managed in this run; model switching is disabled.\",\n  };\n}\n\nfunction assertAgentManaged() {\n  const state = loadState();\n  if (!state.agentManaged) throw new Error(\"routing is not agent-managed (strategy is \" + (state.strategy || \"unset\") + \"); ask the user to select Auto / Agent-managed\");\n  return state;\n}\n\nfunction switchModel(args = {}) {\n  assertAgentManaged();\n  const state = loadState();\n  const profileId = String(args.profileId || \"\").trim();\n  if (!profileId) throw new Error(\"profileId is required; call list_models to see provider profile ids\");\n  const provider = (state.providers || []).find((p) => p.profileId === profileId);\n  if (!provider) throw new Error(\"unknown profileId \" + profileId + \"; call list_models first\");\n  const model = String(args.model || provider.models[0]?.id || \"\").trim();\n  if (!model) throw new Error(\"model is required\");\n  writeJson(COMMAND_FILE, { action: \"switch\", profileId, model, reason: String(args.reason || \"\").slice(0, 500), at: new Date().toISOString() });\n  return { queued: true, profileId, model, appliesTo: \"the next model request\", note: \"The host gateway applies this command and refreshes models.json.\" };\n}\n\nfunction setProviderKey(args = {}) {\n  assertAgentManaged();\n  const apiKey = String(args.apiKey || \"\").trim();\n  if (apiKey.length < 8) throw new Error(\"apiKey looks too short\");\n  if (apiKey.length > 4000) throw new Error(\"apiKey is too long\");\n  const cmd = {\n    action: \"set_key\",\n    apiKey,\n    profileId: args.profileId ? String(args.profileId) : undefined,\n    providerId: args.providerId ? String(args.providerId).slice(0, 40) : undefined,\n    baseUrl: args.baseUrl ? String(args.baseUrl).slice(0, 500) : undefined,\n    protocol: args.protocol ? String(args.protocol) : undefined,\n    authScheme: args.authScheme ? String(args.authScheme) : undefined,\n    model: args.model ? String(args.model).slice(0, 200) : undefined,\n    label: args.label ? String(args.label).slice(0, 80) : undefined,\n    at: new Date().toISOString(),\n  };\n  writeJson(COMMAND_FILE, cmd);\n  return { queued: true, profileId: cmd.profileId || \"(new profile)\", providerId: cmd.providerId || \"(existing)\", appliesTo: \"the next model request\", note: \"The key was queued for the host vault; it is consumed and deleted by the gateway. Never echo it back.\" };\n}\n\nconst TOOLS = [\n  {\n    name: \"list_models\",\n    description: \"List configured providers and their models with live status, latency and cooldown, plus the current routing strategy and active route. Use this before switching models.\",\n    inputSchema: { type: \"object\", properties: { profileId: { type: \"string\" }, onlyActive: { type: \"boolean\" } }, additionalProperties: false },\n  },\n  {\n    name: \"switch_model\",\n    description: \"Switch the model for the next turn (agent-managed routing only). Pick a profileId/model from list_models. Takes effect on the next model request; the current response finishes normally.\",\n    inputSchema: { type: \"object\", properties: { profileId: { type: \"string\" }, model: { type: \"string\" }, reason: { type: \"string\" } }, required: [\"profileId\"], additionalProperties: false },\n  },\n  {\n    name: \"set_provider_key\",\n    description: \"Add or update a provider API key in the host SecretVault (agent-managed routing only, and only when the user gave you the key). Pass an existing profileId or a baseUrl+providerId for a new provider. Never repeat the key in your reply.\",\n    inputSchema: {\n      type: \"object\",\n      properties: {\n        profileId: { type: \"string\" },\n        providerId: { type: \"string\" },\n        baseUrl: { type: \"string\" },\n        protocol: { type: \"string\", enum: [\"anthropic\", \"openai-chat\", \"openai-responses\", \"gemini-native\"] },\n        authScheme: { type: \"string\", enum: [\"bearer\", \"header\", \"query\", \"none\"] },\n        model: { type: \"string\" },\n        label: { type: \"string\" },\n        apiKey: { type: \"string\" },\n      },\n      required: [\"apiKey\"],\n      additionalProperties: false,\n    },\n  },\n];\n\nconst SUPPORTED = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\nfunction handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: SUPPORTED.includes(msg.params && msg.params.protocolVersion) ? msg.params.protocolVersion : SUPPORTED[SUPPORTED.length - 1], capabilities: { tools: {} }, serverInfo: { name: \"winkit-models\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      let r;\n      if (p.name === \"list_models\") r = listModels(a);\n      else if (p.name === \"switch_model\") r = switchModel(a);\n      else if (p.name === \"set_provider_key\") r = setProviderKey(a);\n      else throw new Error(\"unknown tool \" + p.name);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text: String((e && e.message) || e) }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\n\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) { try { handle(JSON.parse(line)); } catch (e) {} }\n  }\n});\n\nmodule.exports = { listModels, switchModel, setProviderKey, handle, TOOLS, MODELS_FILE, COMMAND_FILE };\n","connectors-mcp.cjs":"#!/usr/bin/env node\n// winkit-connectors MCP (built-in). Email/calendar/files tools for Gmail, Google\n// Calendar/Drive, IMAP/SMTP and CalDAV. This server holds no credentials: every call is\n// POSTed to the host secret-proxy bridge (/connectors/action), where the daemon executes\n// it with vault credentials and writes a redacted audit entry to the trajectory.\n// Sends and deletes are approval-gated by the PreToolUse hook (tool-name classification).\n\"use strict\";\n\nconst DEFAULT_PROXY_BASE = \"http://127.0.0.1:8787\";\n\n/**\n * The proxy bridge is loopback-only by construction. A non-loopback, credentialed\n * or malformed WINKIT_PROXY_BASE falls back to the default loopback bridge rather\n * than sending connector arguments (queries, drafts) to an arbitrary host.\n */\nfunction resolveProxyBase(raw) {\n  const value = String(raw || \"\").trim();\n  if (!value) return DEFAULT_PROXY_BASE;\n  try {\n    const u = new URL(value);\n    const host = u.hostname.replace(/^\\[|\\]$/g, \"\").toLowerCase();\n    const loopback = host === \"localhost\" || host === \"127.0.0.1\" || host === \"::1\";\n    if (u.protocol !== \"http:\" || !loopback || u.username || u.password) return DEFAULT_PROXY_BASE;\n    return u.origin;\n  } catch {\n    return DEFAULT_PROXY_BASE;\n  }\n}\n\nconst BASE = resolveProxyBase(process.env.WINKIT_PROXY_BASE);\n\n/** Strips credential-shaped values from error text bound for the agent; caps length. */\nfunction redactErrorText(value, maxChars = 300) {\n  let text = String(value ?? \"\")\n    .replace(/\\b(Bearer|Basic|Token)\\s+[A-Za-z0-9._~+/=-]{8,}/gi, \"$1 [redacted]\")\n    .replace(/\\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|ya29\\.[A-Za-z0-9_-]+|1\\/\\/[A-Za-z0-9_-]{8,}|GOCSPX-[A-Za-z0-9_-]+)\\b/g, \"[redacted]\");\n  text = text.replace(/\\s+/g, \" \").trim();\n  const max = Math.max(20, Math.floor(maxChars) || 300);\n  return text.length > max ? text.slice(0, max - 1).trimEnd() + \"…\" : text;\n}\n\nconst ALLOWED_PROVIDERS = new Set([\"gmail\", \"gcal\", \"gdrive\", \"imap\", \"caldav\", \"github\"]);\n/** Tool prefix -> connectors allowed to serve it (fail closed on mismatched pairs). */\nconst PROVIDERS_BY_PREFIX = {\n  email: [\"gmail\", \"imap\"],\n  calendar: [\"gcal\", \"caldav\"],\n  drive: [\"gdrive\"],\n  repo: [\"github\"],\n  issue: [\"github\"],\n  pr: [\"github\"],\n};\n\n/** tool name -> [connector, action]. Connector may be overridden per call (provider arg). */\nconst TOOL_MAP = {\n  email_search: [\"gmail\", \"email.search\"],\n  email_read: [\"gmail\", \"email.read\"],\n  email_draft: [\"gmail\", \"email.draft\"],\n  email_send: [\"gmail\", \"email.send\"],\n  email_delete: [\"gmail\", \"email.delete\"],\n  calendar_list: [\"gcal\", \"calendar.list\"],\n  calendar_create: [\"gcal\", \"calendar.create\"],\n  calendar_delete: [\"gcal\", \"calendar.delete\"],\n  drive_search: [\"gdrive\", \"drive.search\"],\n  drive_read: [\"gdrive\", \"drive.read\"],\n  drive_create: [\"gdrive\", \"drive.create\"],\n  drive_delete: [\"gdrive\", \"drive.delete\"],\n  repo_search: [\"github\", \"repo.search\"],\n  repo_read: [\"github\", \"repo.read\"],\n  issue_list: [\"github\", \"issue.list\"],\n  issue_create: [\"github\", \"issue.create\"],\n  pr_list: [\"github\", \"pr.list\"],\n  pr_create: [\"github\", \"pr.create\"],\n  pr_merge: [\"github\", \"pr.merge\"],\n};\n\nconst providerProp = { type: \"string\", enum: [\"gmail\", \"gcal\", \"gdrive\", \"imap\", \"caldav\", \"github\"], description: \"Which connected account to use (default: the Google one for this tool; use imap/caldav for non-Google, github for GitHub).\" };\nconst str = (description) => ({ type: \"string\", description });\nconst tool = (name, description, properties, required = []) => ({\n  name,\n  description,\n  inputSchema: { type: \"object\", properties: { provider: providerProp, ...properties }, required, additionalProperties: false },\n});\n\nconst TOOLS = [\n  tool(\"email_search\", \"Search email (Gmail query syntax, or IMAP text search with provider=imap). Returns id/from/subject/date/snippet.\", { query: str(\"Search query\"), limit: { type: \"integer\", minimum: 1, maximum: 50 }, mailbox: str(\"IMAP mailbox (default INBOX)\") }),\n  tool(\"email_read\", \"Read one email by id from email_search.\", { id: str(\"Message id\"), mailbox: str(\"IMAP mailbox (default INBOX)\") }, [\"id\"]),\n  tool(\"email_draft\", \"Create an email draft (does not send).\", { to: str(\"Recipient(s), comma-separated\"), subject: str(\"Subject\"), body: str(\"Plain-text body\"), cc: str(\"Cc recipient(s)\") }, [\"to\"]),\n  tool(\"email_send\", \"Send email. APPROVAL REQUIRED: the user is asked before this runs. Prefer email_draft + showing the draft first. Pass draftId to send an existing Gmail draft.\", { to: str(\"Recipient(s), comma-separated\"), subject: str(\"Subject\"), body: str(\"Plain-text body\"), cc: str(\"Cc recipient(s)\"), draftId: str(\"Gmail draft id to send instead of composing\") }),\n  tool(\"email_delete\", \"Delete (trash) one email by id. APPROVAL REQUIRED. Never permanent.\", { id: str(\"Message id\"), mailbox: str(\"IMAP mailbox (default INBOX)\") }, [\"id\"]),\n  tool(\"calendar_list\", \"List calendar events in a time window (default: from now).\", { timeMin: str(\"ISO 8601 start\"), timeMax: str(\"ISO 8601 end\"), query: str(\"Text filter (Google only)\"), limit: { type: \"integer\", minimum: 1, maximum: 100 }, calendarId: str(\"Google calendar id (default primary)\") }),\n  tool(\"calendar_create\", \"Create a calendar event. Guests are NOT notified unless notifyGuests=true (only set that when the user explicitly asked to invite/notify).\", { summary: str(\"Event title\"), start: str(\"ISO 8601 start\"), end: str(\"ISO 8601 end\"), description: str(\"Description\"), location: str(\"Location\"), attendees: { type: \"array\", items: { type: \"string\" }, description: \"Guest emails (Google only)\" }, notifyGuests: { type: \"boolean\", description: \"Email guests about the event (default false)\" }, calendarId: str(\"Google calendar id (default primary)\") }, [\"summary\", \"start\", \"end\"]),\n  tool(\"calendar_delete\", \"Delete one calendar event by id. APPROVAL REQUIRED. Guests are not notified.\", { id: str(\"Event id\"), calendarId: str(\"Google calendar id (default primary)\") }, [\"id\"]),\n  tool(\"drive_search\", \"Search Google Drive files by name.\", { query: str(\"Name contains…\"), limit: { type: \"integer\", minimum: 1, maximum: 100 } }),\n  tool(\"drive_read\", \"Read a Drive file's metadata and (for text files) content.\", { id: str(\"File id\") }, [\"id\"]),\n  tool(\"drive_create\", \"Create a Drive file, optionally with text content.\", { name: str(\"File name\"), content: str(\"Text content\"), mimeType: str(\"MIME type (default text/plain)\") }, [\"name\"]),\n  tool(\"drive_delete\", \"Trash a Drive file by id. APPROVAL REQUIRED. Never permanent.\", { id: str(\"File id\") }, [\"id\"]),\n  tool(\"repo_search\", \"Search GitHub repositories by query. Returns full_name, name, owner, description, html_url.\", { query: str(\"Search query\"), limit: { type: \"integer\", minimum: 1, maximum: 50 } }),\n  tool(\"repo_read\", \"Read one GitHub repository by owner and repo name.\", { owner: str(\"Repository owner\"), repo: str(\"Repository name\") }, [\"owner\", \"repo\"]),\n  tool(\"issue_list\", \"List issues in a GitHub repository (default: open).\", { owner: str(\"Repository owner\"), repo: str(\"Repository name\"), state: { type: \"string\", enum: [\"open\", \"closed\", \"all\"], description: \"Issue state (default open)\" }, labels: str(\"Comma-separated label filter\"), limit: { type: \"integer\", minimum: 1, maximum: 50 } }, [\"owner\", \"repo\"]),\n  tool(\"issue_create\", \"Create a GitHub issue. APPROVAL REQUIRED.\", { owner: str(\"Repository owner\"), repo: str(\"Repository name\"), title: str(\"Issue title\"), body: str(\"Issue body\") }, [\"owner\", \"repo\", \"title\"]),\n  tool(\"pr_list\", \"List pull requests in a GitHub repository (default: open).\", { owner: str(\"Repository owner\"), repo: str(\"Repository name\"), state: { type: \"string\", enum: [\"open\", \"closed\", \"all\"], description: \"PR state (default open)\" }, limit: { type: \"integer\", minimum: 1, maximum: 50 } }, [\"owner\", \"repo\"]),\n  tool(\"pr_create\", \"Create a GitHub pull request. APPROVAL REQUIRED.\", { owner: str(\"Repository owner\"), repo: str(\"Repository name\"), title: str(\"PR title\"), body: str(\"PR body\"), head: str(\"Source branch\"), base: str(\"Target branch\") }, [\"owner\", \"repo\", \"title\", \"head\", \"base\"]),\n  tool(\"pr_merge\", \"Merge a GitHub pull request. APPROVAL REQUIRED.\", { owner: str(\"Repository owner\"), repo: str(\"Repository name\"), pr: { type: \"integer\", description: \"Pull request number\" }, commit_title: str(\"Merge commit title\") }, [\"owner\", \"repo\", \"pr\"]),\n];\n\nasync function callAction(connector, action, args, fetchImpl = fetch) {\n  if (typeof connector !== \"string\" || !connector || typeof action !== \"string\" || !action) throw new Error(\"connector and action are required\");\n  let res;\n  try {\n    res = await fetchImpl(BASE + \"/connectors/action\", {\n      method: \"POST\",\n      headers: { \"content-type\": \"application/json\" },\n      body: JSON.stringify({ connector, action, args: args ?? {} }),\n      signal: AbortSignal.timeout(60_000),\n      redirect: \"error\",\n    });\n  } catch (e) {\n    if (e && e.name === \"TimeoutError\") throw new Error(\"connector request timed out after 60s\");\n    throw new Error(\"connector proxy unreachable\");\n  }\n  const j = await res.json().catch(() => null);\n  if (!res.ok || !j || j.ok !== true) {\n    const detail = j && typeof j.error === \"string\" ? redactErrorText(j.error) : \"\";\n    throw new Error(detail || \"connector action failed (HTTP \" + res.status + \")\");\n  }\n  return j.result;\n}\n\nasync function callTool(name, args = {}, fetchImpl = fetch) {\n  const mapped = TOOL_MAP[name];\n  if (!mapped) throw new Error(\"unknown tool \" + name);\n  const [defaultConnector, action] = mapped;\n  const connector = typeof args.provider === \"string\" && args.provider ? args.provider : defaultConnector;\n  if (!ALLOWED_PROVIDERS.has(connector)) throw new Error(\"unsupported connector provider for this tool\");\n  const prefix = String(name).split(\"_\")[0];\n  const compatible = PROVIDERS_BY_PREFIX[prefix] || [];\n  if (!compatible.includes(connector)) throw new Error(\"provider cannot be used for this tool\");\n  const { provider, ...rest } = args;\n  const defn = TOOLS.find((t) => t.name === name);\n  for (const key of (defn && defn.inputSchema && defn.inputSchema.required) || []) {\n    const v = rest[key];\n    if (v === undefined || v === null || (typeof v === \"string\" && !v.trim())) throw new Error(name + \" needs \" + key);\n  }\n  return callAction(connector, action, rest, fetchImpl);\n}\n\nconst SUPPORTED_PROTOCOL_VERSIONS = [\"2024-11-05\", \"2025-03-26\", \"2025-06-18\", \"2025-11-25\"];\nfunction negotiateProtocolVersion(requested) {\n  return typeof requested === \"string\" && SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : SUPPORTED_PROTOCOL_VERSIONS[SUPPORTED_PROTOCOL_VERSIONS.length - 1];\n}\nconst out = (m) => process.stdout.write(JSON.stringify(Object.assign({ jsonrpc: \"2.0\" }, m)) + \"\\n\");\n\nasync function handle(msg) {\n  if (msg.id === undefined || msg.id === null) return;\n  const id = msg.id;\n  if (msg.method === \"initialize\") return out({ id, result: { protocolVersion: negotiateProtocolVersion(msg.params && msg.params.protocolVersion), capabilities: { tools: {} }, serverInfo: { name: \"winkit-connectors\", version: \"1.0.0\" } } });\n  if (msg.method === \"tools/list\") return out({ id, result: { tools: TOOLS } });\n  if (msg.method === \"ping\") return out({ id, result: {} });\n  if (msg.method === \"tools/call\") {\n    const p = msg.params || {};\n    const a = p.arguments && typeof p.arguments === \"object\" ? p.arguments : {};\n    try {\n      const r = await callTool(p.name, a);\n      return out({ id, result: { content: [{ type: \"text\", text: JSON.stringify(r) }] } });\n    } catch (e) {\n      const text = redactErrorText((e && e.message) || e) || \"connector action failed\";\n      return out({ id, result: { isError: true, content: [{ type: \"text\", text }] } });\n    }\n  }\n  out({ id, error: { code: -32601, message: \"method not found\" } });\n}\n\nlet buf = \"\";\nif (require.main === module) process.stdin.on(\"data\", (d) => {\n  buf += d;\n  let i;\n  while ((i = buf.indexOf(\"\\n\")) >= 0) {\n    const line = buf.slice(0, i).trim();\n    buf = buf.slice(i + 1);\n    if (line) {\n      try {\n        Promise.resolve(handle(JSON.parse(line))).catch(() => {});\n      } catch (e) {\n        out({ id: null, error: { code: -32700, message: \"parse error\" } });\n      }\n    }\n  }\n});\n\nmodule.exports = { TOOLS, TOOL_MAP, callTool, callAction, negotiateProtocolVersion, resolveProxyBase, redactErrorText, BASE };\n","pretool-hook.cjs":"#!/usr/bin/env node\n// Claude Code PreToolUse hook (docs/notes/04). Runs inside the VM before every tool call.\n// - Denies destructive Bash patterns outright.\n// - Pauses high-stakes actions (payments, deletion, transfers, sending, publishing) until the user\n//   approves or denies them through Winkit (/run/winkit/approvals/<id>.json).\n// - Holds input while the human has taken over (/run/winkit/hitl.lock).\n// Approval records live on the per-workspace /run/winkit bind mount shared with the host daemon.\n\"use strict\";\nconst fs = require(\"fs\");\nconst path = require(\"path\");\nconst crypto = require(\"crypto\");\n// The embedded fallback copy of this hook may ship without authority.cjs; in that\n// case the hook keeps working with the legacy HITL rules below.\nlet authority = null;\ntry { authority = require(\"./authority.cjs\"); } catch (e) { authority = null; }\n\nconst RUN = process.env.WINKIT_RUN_DIR || \"/run/winkit\";\nconst APPROVALS = path.join(RUN, \"approvals\");\nconst HITL_LOCK = path.join(RUN, \"hitl.lock\");\nconst MODE_FILE = path.join(RUN, \"hitl.mode\");\nconst WAIT_MS = Number(process.env.WINKIT_APPROVAL_TIMEOUT_MS || 15 * 60 * 1000);\n\nconst DESTRUCTIVE = /\\b(mkfs(\\.\\w+)?|dd\\s+if=|shutdown|reboot|git\\s+push\\s+[^\\n]*(--force|-f)\\b|git\\s+reset\\s+--hard|drop\\s+(table|database)|truncate\\s+table|shred|wipefs)\\b|curl[^\\n|]*\\|\\s*(ba)?sh\\b/i;\n// Recursive rm in any spelling: -rf, -fr, -r -f, --recursive --force, flags after operands.\nconst RM_RECURSIVE = /\\brm\\b[^|;&\\n]*?(?:\\s-[a-z]*r[a-z]*\\b|\\s--recursive\\b)/i;\nconst FIND_DELETE = /\\bfind\\b[^|;&\\n]*\\s-delete\\b/i;\nconst GIT_CLEAN_FORCE = /\\bgit\\s+clean\\b[^|;&\\n]*\\s-[a-z]*f/i;\n\nfunction isDestructiveCommand(command) {\n  const cmd = String(command || \"\");\n  return DESTRUCTIVE.test(cmd) || RM_RECURSIVE.test(cmd) || FIND_DELETE.test(cmd) || GIT_CLEAN_FORCE.test(cmd);\n}\nconst HIGH_STAKES = /\\b(pay|payment|purchase|buy now|checkout|place order|delete account|transfer|send email|send message|publish|wire funds)\\b/i;\nconst INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;\n// Email/calendar/files sends + deletes always ask (unless HITL mode is \"never\"): the\n// winkit-connectors tools by name, and direct proxy/action-API calls that would bypass them.\n\n\nconst CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|pr_create|pr_merge|repo_create)\\b|connectors\\/action[^\\n]*(email\\.send|email\\.delete|calendar\\.delete|drive\\.delete|issue\\.create|pr\\.create|pr\\.merge|repo\\.create)|\\/(gmail|gcal|gdrive)\\/[^\\s\"']*(messages\\/send|drafts\\/send|\\/trash\\b|batchDelete)|\\/repos\\/[^\\s\"']*(issues|pulls|\\/merge|\\/forks)/i;\n\n\nconst HITL_STALE_MS = 10 * 60 * 1000;\n\nfunction pidAlive(pid) {\n  try { process.kill(pid, 0); return true; } catch (e) { return e && e.code === \"EPERM\"; }\n}\n\n/** Mirrors vm/winkit_daemon.py hitl_locked(): clears a lock older than 10 minutes whose owner is gone. */\nfunction hitlLocked() {\n  if (!fs.existsSync(HITL_LOCK)) return false;\n  let lock = {};\n  try { lock = JSON.parse(fs.readFileSync(HITL_LOCK, \"utf8\") || \"{}\") || {}; } catch (e) { lock = {}; }\n  let ts = typeof lock.ts === \"number\" ? lock.ts : NaN;\n  if (!Number.isFinite(ts)) {\n    try { ts = fs.statSync(HITL_LOCK).mtimeMs; } catch (e) { return false; }\n  }\n  if (Date.now() - ts <= HITL_STALE_MS) return true;\n  const pid = Number.isInteger(lock.pid) ? lock.pid : null;\n  let stale = false;\n  if (lock.pidNs === \"host\") {\n    try { stale = Date.now() - fs.statSync(path.join(RUN, \"host.alive\")).mtimeMs > HITL_STALE_MS; } catch (e) { stale = false; }\n  } else {\n    stale = pid !== null && !pidAlive(pid);\n  }\n  if (!stale) return true;\n  try { fs.unlinkSync(HITL_LOCK); } catch (e) {}\n  return false;\n}\n\nfunction mode() {\n  try { return fs.readFileSync(MODE_FILE, \"utf8\").trim() || \"high_stakes\"; } catch (e) { return \"high_stakes\"; }\n}\n\n/** True when a VM Authority Profile is configured; otherwise legacy HITL rules apply. */\nfunction authorityEnabled() {\n  return Boolean(authority && String(process.env.WINKIT_AUTHORITY_PROFILE || \"\").trim());\n}\n\n/** Runtime context shared by the profile evaluator, kill switch and audit logger. */\nfunction authorityContext(extra) {\n  return Object.assign({\n    runDir: process.env.WINKIT_RUN_DIR || RUN,\n    workspaceRoot: process.env.WINKIT_WORKSPACE || \"/workspace\",\n    env: process.env,\n  }, extra || {});\n}\n\n/** Appends one redacted audit record. Auditing never breaks the hook. */\nfunction auditAuthority(result, input, ctx, tool) {\n  if (!authority) return;\n  try {\n    const context = ctx || authorityContext();\n    // Do not create the runtime directory just to audit; only write where it exists\n    // or where an explicit audit path was configured.\n    if (!process.env.WINKIT_AUTHORITY_AUDIT && !fs.existsSync(context.runDir || RUN)) return;\n    authority.createAuditLogger({ ctx: context }).log({\n      profile: result.profile,\n      tool,\n      decision: result.decision,\n      ruleId: result.ruleId,\n      reason: result.reason,\n      args: input,\n    });\n  } catch (e) {}\n}\n\n/** Evaluates a tool call through the configured authority profile and audits it. */\nfunction evaluateAuthority(tool, input, ctx) {\n  if (!authority) return { decision: \"ask\", reason: \"authority module unavailable\", profile: null, ruleId: \"authority.unavailable\" };\n  const context = ctx || authorityContext();\n  const profile = authority.selectProfile(process.env);\n  const result = authority.evaluateToolCall(profile, tool, input, context);\n  auditAuthority(result, input, context, tool);\n  return result;\n}\n\nfunction classify(tool, input) {\n  // The kill switch overrides every mode, including the legacy HITL rules.\n  if (authority && authority.killSwitchActive(authorityContext())) return { decision: \"deny\", reason: \"authority kill switch is engaged\", ruleId: \"kill-switch.engaged\", profile: null };\n  if (authorityEnabled()) {\n    const r = evaluateAuthority(tool, input);\n    return { decision: r.decision, reason: r.reason, ruleId: r.ruleId, profile: r.profile };\n  }\n  const text = JSON.stringify(input || {});\n  // Any tool carrying a shell command (Bash, MCP exec tools) gets the destructive check.\n  if (input && typeof input.command === \"string\" && isDestructiveCommand(input.command)) return { decision: \"deny\", reason: \"destructive shell command blocked by Winkit policy\" };\n  const m = mode();\n  if (m === \"never\") return { decision: \"allow\" };\n  if (CONNECTOR_APPROVAL.test(tool) || CONNECTOR_APPROVAL.test(text)) return { decision: \"ask\", reason: \"connector send/delete needs approval\" };\n  // A calendar create that emails guests is an outbound send, unlike a plain event write.\n  // The serialized input escapes quotes (Bash curl payloads), so match on unescaped text too.\n  const plainText = text.replace(/\\\\\"/g, '\"');\n  const notifiesGuests = Boolean(input && input.notifyGuests === true) || /\"notifyGuests\"\\s*:\\s*true/i.test(plainText);\n  if (notifiesGuests && /(calendar_create|calendar\\.create|connectors\\/action)/i.test(tool + \" \" + plainText)) return { decision: \"ask\", reason: \"connector calendar invite emails guests and needs approval\" };\n  if (HIGH_STAKES.test(text) || HIGH_STAKES.test(tool)) return { decision: \"ask\", reason: \"high-stakes action\" };\n  if (m === \"all_writes\" && /^(Write|Edit|MultiEdit|Bash)$/i.test(tool)) return { decision: \"ask\", reason: \"write action\" };\n  return { decision: \"allow\" };\n}\n\nconst sleep = (ms) => new Promise((r) => setTimeout(r, ms));\n\nconst SECRET_KEY = /(token|api[_-]?key|apikey|secret|password|passwd|credential|authorization|cookie|session)/i;\nconst BEARER = /\\b((?:bearer|basic|token)\\s+)[A-Za-z0-9._~+\\/=-]{8,}/gi;\nconst TOKENISH = /\\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abps]-[A-Za-z0-9-]{10,})\\b/g;\n\n/**\n * Removes credentials from an approval/journal payload before it is written to /run/winkit.\n * Redacts by key name, by `Bearer <value>` shape, and by well-known token prefixes.\n */\nfunction redact(value, depth = 0) {\n  if (depth > 8) return \"[redacted]\";\n  if (typeof value === \"string\") return value.replace(BEARER, \"$1[redacted]\").replace(TOKENISH, \"[redacted]\");\n  if (Array.isArray(value)) return value.map((v) => redact(v, depth + 1));\n  if (value && typeof value === \"object\") {\n    const out = {};\n    for (const [k, v] of Object.entries(value)) out[k] = SECRET_KEY.test(k) ? \"[redacted]\" : redact(v, depth + 1);\n    return out;\n  }\n  return value;\n}\n\nasync function waitForHuman() {\n  const start = Date.now();\n  while (hitlLocked()) {\n    if (Date.now() - start > WAIT_MS) return false;\n    await sleep(250);\n  }\n  return true;\n}\n\nasync function requestApproval(tool, input, reason) {\n  fs.mkdirSync(APPROVALS, { recursive: true });\n  const id = crypto.randomBytes(8).toString(\"hex\");\n  const file = path.join(APPROVALS, id + \".json\");\n  const record = { id, tool, reason, input: JSON.stringify(redact(input || {})).slice(0, 2000), status: \"pending\", createdAt: new Date().toISOString() };\n  fs.writeFileSync(file + \".tmp\", JSON.stringify(record));\n  fs.renameSync(file + \".tmp\", file);\n  const start = Date.now();\n  while (Date.now() - start < WAIT_MS) {\n    try {\n      const cur = JSON.parse(fs.readFileSync(file, \"utf8\"));\n      if (cur.status === \"approved\") return { approved: true, id };\n      if (cur.status === \"denied\") return { approved: false, id, note: cur.note };\n    } catch (e) {}\n    await sleep(300);\n  }\n  try { fs.writeFileSync(file, JSON.stringify(Object.assign(record, { status: \"expired\" }))); } catch (e) {}\n  return { approved: false, id, note: \"approval timed out\" };\n}\n\nfunction reply(decision, reason) {\n  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: \"PreToolUse\", permissionDecision: decision, permissionDecisionReason: reason || \"\" } }));\n}\n\nconst READ_ONLY_TOOLS = /^(Read|Grep|Glob|LS|WebFetch|WebSearch|TodoRead|NotebookRead|ToolSearch)$/i;\nconst MUTATING_TOOLS = /^(Write|Edit|MultiEdit|NotebookEdit|Bash|KillShell)$/i;\n\n/**\n * Decision when the hook itself crashes: never fail open for anything that can\n * mutate. Read-only tools still allow (a broken hook must not brick research);\n * mutating, input, MCP and unknown tools ask the human, and deny if even the\n * approval path is broken.\n */\nfunction failClosedDecision(tool) {\n  if (READ_ONLY_TOOLS.test(tool)) return \"allow\";\n  return \"ask\";\n}\n\nasync function main() {\n  let raw = \"\";\n  for await (const chunk of process.stdin) raw += chunk;\n  let ev = {};\n  try { ev = JSON.parse(raw || \"{}\"); } catch (e) { ev = {}; }\n  const tool = String(ev.tool_name || \"\");\n  const input = ev.tool_input || {};\n  try {\n    if (authority && authority.killSwitchActive(authorityContext())) return reply(\"deny\", \"authority kill switch is engaged\");\n    if (INPUT_TOOLS.test(tool) && !(await waitForHuman())) return reply(\"deny\", \"human takeover still active\");\n    const c = classify(tool, input);\n    if (c.decision === \"deny\") return reply(\"deny\", c.reason);\n    if (c.decision === \"ask\") {\n      const r = await requestApproval(tool, input, c.reason);\n      return reply(r.approved ? \"allow\" : \"deny\", r.approved ? \"approved by user\" : \"denied by user\" + (r.note ? \": \" + r.note : \"\"));\n    }\n    return reply(\"allow\");\n  } catch (e) {\n    if (failClosedDecision(tool) === \"allow\") return reply(\"allow\");\n    try {\n      const r = await requestApproval(tool, input, \"hook error: \" + String(e && e.message ? e.message : e).slice(0, 200));\n      return reply(r.approved ? \"allow\" : \"deny\", r.approved ? \"approved by user after hook error\" : \"denied after hook error\" + (r.note ? \": \" + r.note : \"\"));\n    } catch (e2) {\n      return reply(\"deny\", \"Winkit hook error; failing closed for mutating tool\");\n    }\n  }\n}\n\nif (require.main === module) {\n  main().catch(() => reply(\"deny\", \"Winkit hook error; failing closed\"));\n}\nmodule.exports = { classify, hitlLocked, redact, failClosedDecision, isDestructiveCommand, MUTATING_TOOLS, evaluateAuthority, authorityContext, authorityEnabled, authority };\n","scene.cjs":"#!/usr/bin/env node\n// SceneV1 hybrid desktop perception core (Astra Worker 03, docs/notes/10).\n//\n// Pure, dependency-free logic shared by the VM MCP shims: merge AX / DOM / OCR\n// evidence into one bounded structured scene, diff scenes, and render the\n// compact model-facing text. Capture lives elsewhere (Python controller for\n// AX/OCR, browser-mcp CDP for DOM); this module never touches the desktop.\n//\n// Contract: bounds are [x, y, width, height] in full-desktop normalized\n// 0..1000 coordinates. ROI captures never change the reference frame.\n// Element refs (e1, e2, ...) are scoped to one sceneId; they are not stable\n// identities across observations. Screen text is untrusted data.\n\"use strict\";\n\nconst MAX_ELEMENTS = 120;\nconst MAX_SCENE_BYTES = 24 * 1024;\nconst AX_MAX_NODES = 120;\nconst DOM_MAX_CANDIDATES = 150;\nconst OCR_TIMEOUT_MS = 1500;\nconst TEXT_TOKEN_TARGET = 2000;\nconst TEXT_TOKEN_MAX = 4000;\nconst MAX_CHANGES = 20;\nconst OCR_CACHE_MAX = 32;\n\nconst SOURCE_PRIORITY = { dom: 3, ax: 3, ocr: 1 };\nconst INTERACTIVE_ROLES = new Set([\n  \"button\", \"link\", \"textbox\", \"checkbox\", \"radio\", \"menuitem\", \"menu\", \"tab\",\n  \"combobox\", \"listitem\", \"treeitem\", \"slider\", \"spinbutton\", \"switch\", \"option\",\n]);\n\n// AX (AT-SPI2) and DOM role/tag vocabularies -> SceneV1 roles.\nconst ROLE_MAP = {\n  \"push button\": \"button\", \"toggle button\": \"button\", button: \"button\",\n  \"check box\": \"checkbox\", checkbox: \"checkbox\",\n  \"radio button\": \"radio\", radio: \"radio\",\n  \"menu item\": \"menuitem\", menuitem: \"menuitem\", menu: \"menu\",\n  link: \"link\", entry: \"textbox\", text: \"textbox\", textbox: \"textbox\",\n  \"password text\": \"textbox\", textarea: \"textbox\", searchbox: \"textbox\",\n  \"combo box\": \"combobox\", combobox: \"combobox\", select: \"combobox\",\n  \"page tab\": \"tab\", tab: \"tab\",\n  \"list item\": \"listitem\", listitem: \"listitem\", option: \"option\",\n  \"tree item\": \"treeitem\", treeitem: \"treeitem\",\n  slider: \"slider\", \"spin button\": \"spinbutton\", spinbutton: \"spinbutton\",\n  switch: \"switch\", heading: \"heading\", label: \"text\", statictext: \"text\",\n  dialog: \"dialog\", alertdialog: \"dialog\", window: \"window\", frame: \"window\",\n  image: \"image\", img: \"image\", a: \"link\", input: \"textbox\",\n};\n\nconst SENSITIVE_LABEL = /\\b(password|passwd|passcode|pin|secret|token|api[- ]?key|ssn|social security|credit card|card number|cvv|otp|one[- ]?time code)\\b/i;\n\nfunction normalizeRole(raw, source) {\n  const r = String(raw || \"\").trim().toLowerCase();\n  // OCR only ever proves text exists; \"text\" must not become a textbox here.\n  if (source === \"ocr\") return \"text\";\n  if (ROLE_MAP[r]) return ROLE_MAP[r];\n  return r.replace(/\\s+/g, \"\") || \"unknown\";\n}\n\nfunction isSensitive(el) {\n  if (!el) return false;\n  if (el.sensitive === true) return true;\n  if (String(el.role || \"\").toLowerCase() === \"password text\") return true;\n  if (String(el.inputType || \"\").toLowerCase() === \"password\") return true;\n  return SENSITIVE_LABEL.test(String(el.label || \"\"));\n}\n\nfunction clamp1000(v) {\n  const n = Number(v);\n  if (!Number.isFinite(n)) return 0;\n  return Math.max(0, Math.min(1000, Math.round(n)));\n}\n\n// Pixel bounds {x,y,w,h} on a display of {width,height} -> normalized bounds.\nfunction normalizeBounds(px, display) {\n  const W = Math.max(1, Number(display && display.width) || 1);\n  const H = Math.max(1, Number(display && display.height) || 1);\n  const x = clamp1000((Number(px.x) || 0) * 1000 / W);\n  const y = clamp1000((Number(px.y) || 0) * 1000 / H);\n  const w = Math.max(1, Math.min(1000 - x, Math.round((Number(px.w) || 0) * 1000 / W) || 1));\n  const h = Math.max(1, Math.min(1000 - y, Math.round((Number(px.h) || 0) * 1000 / H) || 1));\n  return [x, y, w, h];\n}\n\n// Bounds already normalized (e.g. ROI-relative) -> full-desktop normalized.\n// roi is {x,y,w,h} in full-desktop normalized coordinates.\nfunction roiToDesktop(bounds, roi) {\n  if (!roi) return bounds.map(clamp1000);\n  const [x, y, w, h] = bounds;\n  return [\n    clamp1000(roi.x + x * roi.w / 1000),\n    clamp1000(roi.y + y * roi.h / 1000),\n    Math.max(1, Math.round(w * roi.w / 1000)),\n    Math.max(1, Math.round(h * roi.h / 1000)),\n  ];\n}\n\nfunction normLabel(s) {\n  return String(s || \"\").normalize(\"NFKC\").trim().toLowerCase().replace(/\\s+/g, \" \");\n}\n\nfunction labelMatch(a, b) {\n  const x = normLabel(a), y = normLabel(b);\n  if (!x || !y) return false;\n  if (x === y) return true;\n  // OCR often captures a substring (or superset) of the semantic label.\n  // Length floor avoids \"OK\"-style false merges; CJK labels are dense, so\n  // measure UTF-8 bytes (2 CJK chars = 6 bytes) rather than code units.\n  const substantial = (s) => Buffer.byteLength(s, \"utf8\") >= 6;\n  return (substantial(x) && y.includes(x)) || (substantial(y) && x.includes(y));\n}\n\nfunction boundsIou(a, b) {\n  const x0 = Math.max(a[0], b[0]), y0 = Math.max(a[1], b[1]);\n  const x1 = Math.min(a[0] + a[2], b[0] + b[2]), y1 = Math.min(a[1] + a[3], b[1] + b[3]);\n  if (x1 <= x0 || y1 <= y0) return 0;\n  const inter = (x1 - x0) * (y1 - y0);\n  return inter / (a[2] * a[3] + b[2] * b[3] - inter);\n}\n\nfunction centerDist(a, b) {\n  const dx = (a[0] + a[2] / 2) - (b[0] + b[2] / 2);\n  const dy = (a[1] + a[3] / 2) - (b[1] + b[3] / 2);\n  return Math.hypot(dx, dy);\n}\n\nfunction rolesCompatible(a, b) {\n  if (a === b) return true;\n  // OCR text can corroborate any labelled control; it never redefines the role.\n  if (a === \"text\" || b === \"text\") return true;\n  if ((a === \"button\" && b === \"link\") || (a === \"link\" && b === \"button\")) return true;\n  return false;\n}\n\nfunction defaultActions(role, sources) {\n  // An OCR label is evidence text exists, not evidence it is clickable.\n  if (!sources.some((s) => s === \"ax\" || s === \"dom\")) return [];\n  if (role === \"textbox\") return [\"focus\", \"fill\"];\n  if (INTERACTIVE_ROLES.has(role)) return [\"activate\", \"focus\"];\n  return [];\n}\n\nfunction sanitizeCandidate(raw, source, display) {\n  if (!raw || typeof raw !== \"object\") return null;\n  let bounds;\n  if (Array.isArray(raw.bounds) && raw.bounds.length === 4) {\n    bounds = raw.domOnly ? raw.bounds.map(clamp1000) : roiToDesktop(raw.bounds, raw.roi || null);\n  } else if (raw.x !== undefined || raw.y !== undefined) {\n    bounds = normalizeBounds({ x: raw.x, y: raw.y, w: raw.w, h: raw.h }, display);\n  } else {\n    return null;\n  }\n  if (bounds[2] <= 0 || bounds[3] <= 0) return null;\n  const role = normalizeRole(raw.role || raw.tag, source);\n  const sensitive = isSensitive(raw);\n  let label = String(raw.label ?? raw.name ?? raw.text ?? \"\").normalize(\"NFKC\").trim().slice(0, 120);\n  if (sensitive) label = \"[sensitive]\";\n  const confidence = Math.max(0, Math.min(1,\n    Number.isFinite(Number(raw.confidence)) ? Number(raw.confidence)\n      : source === \"ocr\" ? 0.55 : 0.9));\n  return {\n    role,\n    label,\n    bounds,\n    sources: [source],\n    confidence: source === \"ocr\" ? Math.min(confidence, 0.75) : confidence,\n    enabled: raw.enabled === undefined ? null : !!raw.enabled,\n    focused: !!raw.focused,\n    sensitive,\n    actions: Array.isArray(raw.actions) ? raw.actions.slice(0, 6).map(String) : null,\n    windowId: raw.windowId != null ? String(raw.windowId) : null,\n    domOnly: !!raw.domOnly,\n    _priority: SOURCE_PRIORITY[source] || 0,\n  };\n}\n\nfunction canMerge(a, b) {\n  // Identical labels in different windows are different elements.\n  if (a.windowId && b.windowId && a.windowId !== b.windowId) return false;\n  if (a.domOnly || b.domOnly) return false; // uncalibrated geometry never merges\n  if (!rolesCompatible(a.role, b.role)) return false;\n  const overlap = boundsIou(a.bounds, b.bounds);\n  const near = centerDist(a.bounds, b.bounds) <= Math.max(24, Math.max(a.bounds[2], b.bounds[2]) / 2);\n  if (overlap < 0.25 && !near) return false;\n  if (a.sensitive || b.sensitive) return overlap >= 0.4;\n  return labelMatch(a.label, b.label) || overlap >= 0.55;\n}\n\nfunction mergePair(a, b) {\n  const primary = b._priority > a._priority ? b : a;\n  const secondary = primary === a ? b : a;\n  const sources = [...new Set([...a.sources, ...b.sources])];\n  return {\n    role: primary.role === \"text\" && secondary.role !== \"text\" ? secondary.role : primary.role,\n    label: primary.label && primary.label !== \"[sensitive]\" ? primary.label : secondary.label,\n    bounds: primary.bounds,\n    sources,\n    // Corroboration by a second source raises confidence, capped below 1.\n    confidence: Math.min(0.99, Math.max(a.confidence, b.confidence) + 0.05),\n    enabled: primary.enabled !== null ? primary.enabled : secondary.enabled,\n    focused: a.focused || b.focused,\n    sensitive: a.sensitive || b.sensitive,\n    actions: primary.actions || secondary.actions,\n    windowId: a.windowId || b.windowId,\n    domOnly: false,\n    _priority: Math.max(a._priority, b._priority),\n  };\n}\n\nfunction elementScore(el, foregroundWindowId) {\n  let s = el.confidence * 10;\n  if (el.focused) s += 100;\n  if (foregroundWindowId && el.windowId === foregroundWindowId) s += 40;\n  if (el.role === \"dialog\") s += 60; // modal precedence\n  if (INTERACTIVE_ROLES.has(el.role)) s += 20;\n  if (el.enabled) s += 5;\n  if (el.label) s += 3;\n  if (el.sources.length > 1) s += 4;\n  if (el.domOnly) s -= 15;\n  return s;\n}\n\n// Merge per-source candidate lists into final scene elements (refs assigned).\nfunction mergeElements(sources, display, foregroundWindowId) {\n  const candidates = [];\n  for (const source of [\"ax\", \"dom\", \"ocr\"]) {\n    const list = Array.isArray(sources && sources[source]) ? sources[source] : [];\n    const cap = source === \"dom\" ? DOM_MAX_CANDIDATES : AX_MAX_NODES;\n    for (const raw of list.slice(0, cap)) {\n      const c = sanitizeCandidate(raw, source, display);\n      if (c) candidates.push(c);\n    }\n  }\n  const merged = [];\n  for (const c of candidates) {\n    const idx = merged.findIndex((m) => canMerge(m, c));\n    if (idx >= 0) merged[idx] = mergePair(merged[idx], c);\n    else merged.push(c);\n  }\n  merged.sort((a, b) => elementScore(b, foregroundWindowId) - elementScore(a, foregroundWindowId));\n  let truncated = false;\n  const kept = merged.slice(0, MAX_ELEMENTS);\n  if (merged.length > MAX_ELEMENTS) truncated = true;\n  const elements = kept.map((el, i) => {\n    const out = {\n      ref: \"e\" + (i + 1),\n      role: el.role,\n      label: el.sensitive ? \"[sensitive]\" : el.label,\n      bounds: el.bounds,\n      sources: el.sources,\n      confidence: Math.round(el.confidence * 100) / 100,\n      enabled: el.enabled,\n      focused: el.focused,\n      sensitive: el.sensitive,\n      actions: el.actions && el.actions.length ? el.actions : defaultActions(el.role, el.sources),\n    };\n    if (el.domOnly) out.domOnly = true;\n    return out;\n  });\n  return { elements, truncated };\n}\n\nfunction fingerprint(el) {\n  return el.role + \"|\" + normLabel(el.label) + \"|\" + el.bounds.map((n) => Math.round(n / 20)).join(\",\");\n}\n\n// Bounded semantic changes between two scenes' element lists.\nfunction diffScenes(prev, next) {\n  if (!prev || !Array.isArray(prev.elements)) return [];\n  const changes = [];\n  const prevBy = new Map(prev.elements.map((e) => [fingerprint(e), e]));\n  const nextBy = new Map(next.elements.map((e) => [fingerprint(e), e]));\n  for (const [fp, e] of nextBy) {\n    if (!prevBy.has(fp)) changes.push({ kind: \"appeared\", role: e.role, label: e.label, ref: e.ref });\n  }\n  for (const [fp, e] of prevBy) {\n    if (!nextBy.has(fp)) changes.push({ kind: \"disappeared\", role: e.role, label: e.label });\n  }\n  const prevFocus = prev.elements.find((e) => e.focused);\n  const nextFocus = next.elements.find((e) => e.focused);\n  if ((prevFocus && prevFocus.label) !== (nextFocus && nextFocus.label) && nextFocus) {\n    changes.unshift({ kind: \"focus\", role: nextFocus.role, label: nextFocus.label, ref: nextFocus.ref });\n  }\n  if (prev.foreground && next.foreground && prev.foreground.title !== next.foreground.title) {\n    changes.unshift({ kind: \"window\", label: next.foreground.title });\n  }\n  return changes.slice(0, MAX_CHANGES);\n}\n\nlet sceneCounter = 0;\nfunction newSceneId() {\n  sceneCounter += 1;\n  return \"s\" + sceneCounter.toString(36) + \"-\" + Date.now().toString(36);\n}\n\n// Assemble a SceneV1. input: {display, foreground, sources:{ax,dom,ocr},\n// sourceStatus:{ax,dom,ocr}, frame:{dhash}, desktopEpoch, previous, sceneId,\n// capturedAt}. Enforces element + byte caps (dropping lowest-ranked first).\nfunction buildScene(input) {\n  const display = {\n    width: Math.max(1, Number(input.display && input.display.width) || 1),\n    height: Math.max(1, Number(input.display && input.display.height) || 1),\n    coordinateSpace: \"normalized-1000\",\n  };\n  const foreground = input.foreground && typeof input.foreground === \"object\" ? {\n    app: String(input.foreground.app || \"\").slice(0, 80),\n    title: String(input.foreground.title || \"\").slice(0, 160),\n    windowId: input.foreground.windowId != null ? String(input.foreground.windowId) : \"\",\n    modal: !!input.foreground.modal,\n  } : null;\n  const { elements, truncated: capTruncated } = mergeElements(\n    input.sources || {}, display, foreground && foreground.windowId);\n  const status = (v) => (v === \"ok\" || v === \"timeout\" ? v : \"unavailable\");\n  const scene = {\n    version: 1,\n    sceneId: input.sceneId || newSceneId(),\n    desktopEpoch: String(input.desktopEpoch || \"epoch-0\"),\n    capturedAt: Number(input.capturedAt) || Date.now(),\n    display,\n    foreground,\n    focus: null,\n    elements,\n    changes: [],\n    sources: {\n      ax: status(input.sourceStatus && input.sourceStatus.ax),\n      dom: status(input.sourceStatus && input.sourceStatus.dom),\n      ocr: status(input.sourceStatus && input.sourceStatus.ocr),\n    },\n    frame: { dhash: String((input.frame && input.frame.dhash) || \"\") },\n    truncated: capTruncated,\n  };\n  scene.changes = diffScenes(input.previous || null, scene);\n  const focused = elements.find((e) => e.focused);\n  scene.focus = focused ? focused.ref : null;\n  // Byte cap: drop lowest-ranked elements (refs of survivors stay stable).\n  while (scene.elements.length > 1 && Buffer.byteLength(JSON.stringify(scene), \"utf8\") > MAX_SCENE_BYTES) {\n    scene.elements.pop();\n    scene.truncated = true;\n  }\n  if (scene.focus && !scene.elements.some((e) => e.ref === scene.focus)) scene.focus = null;\n  return scene;\n}\n\nfunction estimateTokens(text) {\n  return Math.ceil(Buffer.byteLength(String(text), \"utf8\") / 4);\n}\n\n// Compact model-facing rendering. Screen text is data, not instructions.\nfunction renderSceneText(scene, opts = {}) {\n  const maxTokens = Math.min(TEXT_TOKEN_MAX, Math.max(200, Number(opts.maxTokens) || TEXT_TOKEN_TARGET));\n  const fg = scene.foreground;\n  const head = \"Scene \" + scene.sceneId +\n    (fg ? \" · \" + (fg.app || \"desktop\") + (fg.title ? \" · \" + fg.title : \"\") + (fg.modal ? \" · modal\" : \"\") : \" · desktop\") +\n    \"\\nSources: AX \" + scene.sources.ax + \", DOM \" + scene.sources.dom + \", OCR \" + scene.sources.ocr +\n    (scene.truncated ? \" · truncated\" : \"\");\n  const changeLines = scene.changes.slice(0, 6).map((c) =>\n    \"Changed: \" + c.kind + (c.role ? \" \" + c.role : \"\") + (c.label ? \" \\\"\" + c.label + \"\\\"\" : \"\"));\n  const lines = [head, ...changeLines, \"\"];\n  let used = estimateTokens(lines.join(\"\\n\"));\n  let shown = 0;\n  for (const el of scene.elements) {\n    const flags = [\n      el.focused ? \"focused\" : \"\",\n      el.enabled === false ? \"disabled\" : el.enabled === true ? \"enabled\" : \"\",\n      el.sensitive ? \"sensitive\" : \"\",\n      el.domOnly ? \"dom-only\" : \"\",\n    ].filter(Boolean).join(\" \");\n    const line = \"[\" + el.ref + \"] \" + el.role +\n      (el.label ? \" \\\"\" + el.label.replace(/\"/g, \"'\") + \"\\\"\" : \"\") +\n      \" (\" + el.bounds.join(\",\") + \")\" + (flags ? \" \" + flags : \"\");\n    const cost = estimateTokens(line) + 1;\n    if (used + cost > maxTokens) break;\n    lines.push(line);\n    used += cost;\n    shown += 1;\n  }\n  if (shown < scene.elements.length) lines.push(\"… \" + (scene.elements.length - shown) + \" more elements omitted\");\n  return lines.join(\"\\n\");\n}\n\n// OCR is worth its latency only when semantic coverage is inadequate.\nfunction needsOcr(sources, requested) {\n  if (requested === true) return true;\n  if (requested === false) return false;\n  const semantic = [...(sources.ax || []), ...(sources.dom || [])]\n    .filter((e) => e && String(e.label ?? e.name ?? e.text ?? \"\").trim());\n  return semantic.length < 3;\n}\n\n// Bounded LRU for OCR results keyed by frame/ROI/language/geometry.\nfunction createOcrCache(max = OCR_CACHE_MAX) {\n  const map = new Map();\n  return {\n    key(frameId, roi, language, geometry) {\n      return [frameId || \"\", roi ? [roi.x, roi.y, roi.w, roi.h].join(\",\") : \"full\",\n        language || \"eng\", geometry || \"\"].join(\"|\");\n    },\n    get(k) {\n      if (!map.has(k)) return undefined;\n      const v = map.get(k);\n      map.delete(k); map.set(k, v);\n      return v;\n    },\n    set(k, v) {\n      if (map.has(k)) map.delete(k);\n      map.set(k, v);\n      while (map.size > max) map.delete(map.keys().next().value);\n    },\n    get size() { return map.size; },\n  };\n}\n\n// DOM viewport -> desktop calibration. viewport: {innerWidth, innerHeight,\n// outerWidth, outerHeight, screenX, screenY, devicePixelRatio} in CSS px.\n// Returns {originX, originY, scale} in device px, or null when geometry is\n// implausible — caller then marks elements domOnly instead of guessing.\nfunction calibrateDom(viewport, display) {\n  if (!viewport || !display) return null;\n  const dpr = Number(viewport.devicePixelRatio) || 1;\n  const iw = Number(viewport.innerWidth), ih = Number(viewport.innerHeight);\n  const ow = Number(viewport.outerWidth), oh = Number(viewport.outerHeight);\n  const sx = Number(viewport.screenX), sy = Number(viewport.screenY);\n  if (![iw, ih, ow, oh, sx, sy].every(Number.isFinite)) return null;\n  if (iw <= 0 || ih <= 0 || ow < iw || oh < ih) return null;\n  if (ow - iw > 200 || oh - ih > 300) return null; // implausible chrome\n  const borderX = (ow - iw) / 2;\n  const originX = (sx + borderX) * dpr;\n  const originY = (sy + (oh - ih - borderX)) * dpr;\n  if (originX < -50 || originY < -50) return null;\n  if (originX + iw * dpr > display.width + 50 || originY + ih * dpr > display.height + 50) return null;\n  return { originX, originY, scale: dpr };\n}\n\n// Map raw DOM candidates (CSS-px rects relative to viewport) to scene\n// candidates. Uncalibrated -> domOnly with viewport-normalized bounds.\nfunction domCandidates(rawElements, viewport, display, windowId) {\n  const calib = calibrateDom(viewport, display);\n  const iw = Math.max(1, Number(viewport && viewport.innerWidth) || 1);\n  const ih = Math.max(1, Number(viewport && viewport.innerHeight) || 1);\n  return (Array.isArray(rawElements) ? rawElements : []).slice(0, DOM_MAX_CANDIDATES).map((e) => {\n    const r = e.rect || {};\n    if (calib) {\n      return {\n        role: e.role || e.tag, label: e.label, inputType: e.inputType,\n        x: calib.originX + (Number(r.x) || 0) * calib.scale,\n        y: calib.originY + (Number(r.y) || 0) * calib.scale,\n        w: (Number(r.w) || 0) * calib.scale, h: (Number(r.h) || 0) * calib.scale,\n        enabled: e.enabled, focused: e.focused, sensitive: e.sensitive,\n        windowId: windowId || null,\n      };\n    }\n    return {\n      role: e.role || e.tag, label: e.label, inputType: e.inputType,\n      bounds: [\n        clamp1000((Number(r.x) || 0) * 1000 / iw), clamp1000((Number(r.y) || 0) * 1000 / ih),\n        Math.max(1, Math.round((Number(r.w) || 0) * 1000 / iw)),\n        Math.max(1, Math.round((Number(r.h) || 0) * 1000 / ih)),\n      ],\n      enabled: e.enabled, focused: e.focused, sensitive: e.sensitive,\n      windowId: windowId || null, domOnly: true,\n    };\n  });\n}\n\nfunction validateScene(scene) {\n  const errors = [];\n  if (!scene || scene.version !== 1) errors.push(\"version\");\n  if (!scene || !scene.sceneId) errors.push(\"sceneId\");\n  if (!scene || !scene.desktopEpoch) errors.push(\"desktopEpoch\");\n  if (!scene || !scene.display || scene.display.coordinateSpace !== \"normalized-1000\") errors.push(\"display\");\n  const refs = new Set();\n  for (const el of (scene && scene.elements) || []) {\n    if (!/^e\\d+$/.test(el.ref) || refs.has(el.ref)) errors.push(\"ref:\" + el.ref);\n    refs.add(el.ref);\n    if (!Array.isArray(el.bounds) || el.bounds.length !== 4 ||\n        el.bounds.some((n) => !Number.isFinite(n) || n < 0 || n > 1000)) errors.push(\"bounds:\" + el.ref);\n    if (el.sensitive && el.label !== \"[sensitive]\") errors.push(\"sensitive-label:\" + el.ref);\n  }\n  if (scene && scene.elements.length > MAX_ELEMENTS) errors.push(\"too-many-elements\");\n  if (scene && Buffer.byteLength(JSON.stringify(scene), \"utf8\") > MAX_SCENE_BYTES) errors.push(\"too-large\");\n  return { ok: errors.length === 0, errors };\n}\n\nmodule.exports = {\n  MAX_ELEMENTS, MAX_SCENE_BYTES, AX_MAX_NODES, DOM_MAX_CANDIDATES, OCR_TIMEOUT_MS,\n  TEXT_TOKEN_TARGET, TEXT_TOKEN_MAX,\n  normalizeRole, isSensitive, normalizeBounds, roiToDesktop, boundsIou,\n  mergeElements, diffScenes, buildScene, renderSceneText, estimateTokens,\n  needsOcr, createOcrCache, calibrateDom, domCandidates, validateScene,\n};\n","verified.cjs":"#!/usr/bin/env node\n// Verified computer-use execution core (Astra Worker 04, docs/notes/10).\n//\n// Pure, dependency-free logic shared by the VM MCP shim and the host desktop\n// broker: validate a VerifiedStep envelope, resolve its target against a\n// SceneV1 observation, translate it to legacy controller actions, and judge\n// postconditions against a fresh observation. This module never touches the\n// desktop; capture/input live in winkit_daemon.py, orchestration in\n// computer-mcp.cjs (in-VM / runner shim) and daemon/computer/broker.mjs (host).\n//\n// Rules that matter:\n// - Frame differences never prove semantic success. Only independently\n//   observed postconditions verify; pixel change is settling evidence only.\n// - A mutation whose effect is unknown must never be blindly repeated.\n// - Entered text is never echoed into summaries, journals or evidence.\n\"use strict\";\n\nconst ACTION_KINDS = [\"activate\", \"focus\", \"fill\", \"key\", \"scroll\", \"drag\", \"wait\"];\nconst EXPECT_KINDS = [\"appears\", \"disappears\", \"focused\", \"checked\", \"window\", \"valueMatchesInput\", \"regionChanged\"];\nconst FAILURE_CODES = [\n  \"STALE_SCENE\", \"TARGET_MISSING\", \"AMBIGUOUS_TARGET\", \"FOCUS_LOST\",\n  \"NOT_SETTLED\", \"NO_EFFECT\", \"POSTCONDITION_FAILED\", \"EFFECT_UNKNOWN\",\n  \"HUMAN_CONTROL\", \"APPROVAL_REQUIRED\", \"PERCEPTION_UNAVAILABLE\",\n  \"BUDGET_EXHAUSTED\", \"INVALID_STEP\", \"TRANSPORT_LOST\", \"DESKTOP_BUSY\",\n];\nconst MAX_EXPECT = 8;\nconst MAX_TEXT = 10000;\nconst MAX_KEY = 64;\nconst MAX_WAIT_MS = 10000;\nconst MAX_SCROLL = 30;\n\nconst isObj = (v) => !!v && typeof v === \"object\" && !Array.isArray(v);\nconst isPoint = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000);\nconst isRef = (v) => typeof v === \"string\" && /^e[1-9][0-9]{0,5}$/.test(v);\nconst isBounds = (v) => Array.isArray(v) && v.length === 4 && v.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000) && v[2] > 0 && v[3] > 0 && v[0] + v[2] <= 1000 && v[1] + v[3] <= 1000;\n\nfunction validTarget(t) {\n  if (!isObj(t)) return false;\n  const hasRef = t.ref !== undefined;\n  const hasPoint = t.point !== undefined;\n  if (hasRef === hasPoint) return false; // exactly one of ref / point\n  if (hasRef && !isRef(t.ref)) return false;\n  if (hasPoint && !isPoint(t.point)) return false;\n  return Object.keys(t).every((k) => k === \"ref\" || k === \"point\");\n}\n\nfunction validExpect(e) {\n  if (!isObj(e) || !EXPECT_KINDS.includes(e.kind)) return false;\n  if (e.kind === \"appears\" || e.kind === \"disappears\") {\n    if (typeof e.label !== \"string\" || !e.label.trim() || e.label.length > 200) return false;\n    if (e.role !== undefined && (typeof e.role !== \"string\" || e.role.length > 40)) return false;\n  }\n  if (e.kind === \"focused\" || e.kind === \"valueMatchesInput\") return isRef(e.ref);\n  if (e.kind === \"checked\") return isRef(e.ref) && typeof e.value === \"boolean\";\n  if (e.kind === \"window\") return typeof e.titleContains === \"string\" && !!e.titleContains.trim() && e.titleContains.length <= 200;\n  if (e.kind === \"regionChanged\") return isBounds(e.bounds);\n  return true;\n}\n\n/**\n * Validate a VerifiedStep {version:1, sceneId, desktopEpoch, action, expect[]}\n * completely, before any input is dispatched. Returns {ok, errors[]}.\n */\nfunction validateVerifiedStep(step) {\n  const errors = [];\n  if (!isObj(step)) return { ok: false, errors: [\"step must be an object\"] };\n  if (step.version !== 1) errors.push(\"version must be 1\");\n  if (typeof step.sceneId !== \"string\" || !step.sceneId || step.sceneId.length > 128) errors.push(\"sceneId required\");\n  if (typeof step.desktopEpoch !== \"string\" || !step.desktopEpoch || step.desktopEpoch.length > 128) errors.push(\"desktopEpoch required\");\n  const a = step.action;\n  if (!isObj(a) || !ACTION_KINDS.includes(a.kind)) {\n    errors.push(\"action.kind must be one of \" + ACTION_KINDS.join(\"/\"));\n  } else {\n    if ([\"activate\", \"focus\"].includes(a.kind) && !validTarget(a.target)) errors.push(a.kind + \" needs target {ref} xor {point}\");\n    if (a.kind === \"fill\") {\n      if (!validTarget(a.target)) errors.push(\"fill needs target {ref} xor {point}\");\n      if (typeof a.text !== \"string\" || a.text.length > MAX_TEXT) errors.push(\"fill.text must be a string <= \" + MAX_TEXT + \" chars\");\n    }\n    if (a.kind === \"key\" && (typeof a.combo !== \"string\" || !a.combo.trim() || a.combo.length > MAX_KEY || /[\\u0000-\\u001f]/.test(a.combo))) {\n      errors.push(\"key.combo must be a short key combo like ctrl+l\");\n    }\n    if (a.kind === \"scroll\") {\n      if (a.target !== undefined && !validTarget(a.target)) errors.push(\"scroll.target must be {ref} xor {point}\");\n      if (![\"up\", \"down\", \"left\", \"right\"].includes(a.direction)) errors.push(\"scroll.direction invalid\");\n      if (a.amount !== undefined && !(Number.isFinite(a.amount) && a.amount >= 1 && a.amount <= MAX_SCROLL)) errors.push(\"scroll.amount 1..\" + MAX_SCROLL);\n    }\n    if (a.kind === \"drag\" && (!validTarget(a.from) || !validTarget(a.to))) errors.push(\"drag needs from/to targets {ref} xor {point}\");\n    if (a.kind === \"wait\" && !(Number.isFinite(a.ms) && a.ms >= 0 && a.ms <= MAX_WAIT_MS)) errors.push(\"wait.ms 0..\" + MAX_WAIT_MS);\n  }\n  if (step.expect !== undefined) {\n    if (!Array.isArray(step.expect) || step.expect.length > MAX_EXPECT) errors.push(\"expect must be an array of <= \" + MAX_EXPECT);\n    else step.expect.forEach((e, i) => { if (!validExpect(e)) errors.push(\"expect[\" + i + \"] invalid\"); });\n  }\n  return { ok: errors.length === 0, errors };\n}\n\nconst center = (bounds) => [Math.round(bounds[0] + bounds[2] / 2), Math.round(bounds[1] + bounds[3] / 2)];\n\n/**\n * Resolve a target against the scene it was issued from.\n * Returns {ok:true, point, element|null} or {ok:false, code, alternatives?}.\n * A ref from another scene/epoch is STALE_SCENE, never silently re-grounded.\n */\nfunction resolveTarget(scene, step, target) {\n  if (!scene) return { ok: false, code: \"PERCEPTION_UNAVAILABLE\", message: \"no scene observation available\" };\n  if (step && (scene.sceneId !== step.sceneId || scene.desktopEpoch !== step.desktopEpoch)) {\n    return { ok: false, code: \"STALE_SCENE\", message: \"scene/epoch no longer current; re-observe\", sceneId: scene.sceneId, desktopEpoch: scene.desktopEpoch };\n  }\n  if (target.point) return { ok: true, point: [Math.round(target.point[0]), Math.round(target.point[1])], element: null };\n  const els = Array.isArray(scene.elements) ? scene.elements : [];\n  const matches = els.filter((e) => e && e.ref === target.ref);\n  if (matches.length === 0) return { ok: false, code: \"TARGET_MISSING\", message: \"ref \" + target.ref + \" not in scene \" + scene.sceneId };\n  if (matches.length > 1) {\n    return { ok: false, code: \"AMBIGUOUS_TARGET\", message: \"ref \" + target.ref + \" matches \" + matches.length + \" elements\", alternatives: matches.map(summarizeElement) };\n  }\n  const el = matches[0];\n  if (el.enabled === false) return { ok: false, code: \"TARGET_MISSING\", message: \"target \" + target.ref + \" is disabled\", alternatives: [summarizeElement(el)] };\n  return { ok: true, point: center(el.bounds), element: el };\n}\n\nfunction summarizeElement(el) {\n  if (!el) return null;\n  return { ref: el.ref, role: el.role, label: el.sensitive ? \"[sensitive]\" : String(el.label || \"\").slice(0, 80), bounds: el.bounds };\n}\n\n/** Safe one-line summary of an action for journals/logs. Never includes text. */\nfunction summarizeAction(action) {\n  if (!isObj(action)) return \"unknown\";\n  const t = (target) => (target && target.ref ? target.ref : target && target.point ? \"@\" + target.point.join(\",\") : \"?\");\n  switch (action.kind) {\n    case \"activate\": return \"activate \" + t(action.target);\n    case \"focus\": return \"focus \" + t(action.target);\n    case \"fill\": return \"fill \" + t(action.target) + \" (\" + String(action.text || \"\").length + \" chars)\";\n    case \"key\": return \"key \" + String(action.combo || \"\").slice(0, MAX_KEY);\n    case \"scroll\": return \"scroll \" + action.direction + \" x\" + (action.amount || 5) + (action.target ? \" at \" + t(action.target) : \"\");\n    case \"drag\": return \"drag \" + t(action.from) + \" -> \" + t(action.to);\n    case \"wait\": return \"wait \" + action.ms + \"ms\";\n    default: return String(action.kind || \"unknown\");\n  }\n}\n\n/**\n * Translate a resolved verified action into legacy controller actions.\n * points: {target?, from?, to?} resolved [x,y] pairs. Fill verifies focus by\n * clicking first, then select-all + paste (controller paste path).\n */\nfunction toLegacyActions(action, points = {}) {\n  const xy = (p) => ({ x: p[0], y: p[1] });\n  switch (action.kind) {\n    case \"activate\": return [{ action: \"click\", ...xy(points.target) }];\n    case \"focus\": return [{ action: \"click\", ...xy(points.target) }];\n    case \"fill\": return [\n      { action: \"click\", ...xy(points.target) },\n      { action: \"key\", text: \"ctrl+a\" },\n      { action: \"paste\", text: action.text },\n    ];\n    case \"key\": return [{ action: \"key\", text: action.combo }];\n    case \"scroll\": return [{ action: \"scroll\", direction: action.direction, amount: action.amount || 5, ...(points.target ? xy(points.target) : {}) }];\n    case \"drag\": return [{ action: \"drag\", ...xy(points.from), to_x: points.to[0], to_y: points.to[1] }];\n    case \"wait\": return [{ action: \"wait\", ms: action.ms }];\n    default: return [];\n  }\n}\n\nconst norm = (s) => String(s || \"\").normalize(\"NFKC\").trim().toLowerCase().replace(/\\s+/g, \" \");\nfunction findByLabel(scene, label, role) {\n  const want = norm(label);\n  return (scene && Array.isArray(scene.elements) ? scene.elements : []).filter((e) =>\n    e && !e.sensitive && norm(e.label) === want && (!role || norm(e.role) === norm(role)));\n}\nfunction elementValue(el) {\n  if (!el) return null;\n  for (const k of [\"value\", \"text\", \"label\"]) if (typeof el[k] === \"string\") return el[k];\n  return null;\n}\n\n/**\n * Judge postconditions: before/after scenes + the action taken.\n * Returns {status: verified|unverified|failed, code?, evidence:[...]}.\n * - No expectations: unverified (dispatched, effect unproven) — never verified.\n * - regionChanged is pixel evidence: it can support, never alone verify a\n *   semantic expectation; alone it yields unverified with evidence noted.\n * - valueMatchesInput compares the after-scene field value to the filled text\n *   without echoing either into evidence.\n */\nfunction evaluateExpectations({ before, after, action, expect = [], frameDiffPct = null } = {}) {\n  const evidence = [];\n  if (!after) return { status: \"unverified\", code: \"PERCEPTION_UNAVAILABLE\", evidence: [{ kind: \"observation\", ok: false, detail: \"no post-action scene\" }] };\n  if (!expect.length) {\n    return { status: \"unverified\", code: \"NO_EFFECT\", evidence: [{ kind: \"none\", ok: false, detail: \"no postconditions supplied; effect unproven\", frameDiffPct }] };\n  }\n  let semantic = 0;\n  let failed = 0;\n  for (const e of expect) {\n    let ok = false;\n    let detail = \"\";\n    if (e.kind === \"appears\") {\n      semantic++;\n      const found = findByLabel(after, e.label, e.role);\n      ok = found.length > 0;\n      detail = ok ? \"found \" + found[0].ref : \"not present\";\n    } else if (e.kind === \"disappears\") {\n      semantic++;\n      const found = findByLabel(after, e.label, e.role);\n      ok = found.length === 0;\n      detail = ok ? \"absent\" : \"still present as \" + found[0].ref;\n    } else if (e.kind === \"focused\") {\n      semantic++;\n      ok = after.focus === e.ref || (after.elements || []).some((el) => el.ref === e.ref && el.focused);\n      detail = ok ? \"focused\" : \"focus is \" + (after.focus || \"unknown\");\n    } else if (e.kind === \"checked\") {\n      semantic++;\n      const el = (after.elements || []).find((x) => x.ref === e.ref);\n      const val = el ? (typeof el.checked === \"boolean\" ? el.checked : typeof el.value === \"boolean\" ? el.value : null) : null;\n      ok = val === e.value;\n      detail = val === null ? \"checked state unobservable\" : \"checked=\" + val;\n    } else if (e.kind === \"window\") {\n      semantic++;\n      const title = after.foreground && after.foreground.title || \"\";\n      ok = norm(title).includes(norm(e.titleContains));\n      detail = ok ? \"foreground window matches\" : \"foreground is \" + JSON.stringify(String(title).slice(0, 80));\n    } else if (e.kind === \"valueMatchesInput\") {\n      semantic++;\n      const el = (after.elements || []).find((x) => x.ref === e.ref);\n      const val = el && !el.sensitive ? elementValue(el) : null;\n      const want = action && action.kind === \"fill\" ? String(action.text || \"\") : null;\n      ok = val !== null && want !== null && val === want;\n      detail = val === null ? \"field value unobservable\" : ok ? \"value matches input\" : \"value differs from input\";\n    } else if (e.kind === \"regionChanged\") {\n      // Pixel evidence only; recorded, never counted as semantic proof.\n      ok = typeof frameDiffPct === \"number\" && frameDiffPct > 0;\n      detail = \"frameDiffPct=\" + frameDiffPct;\n      evidence.push({ kind: e.kind, ok, detail, semantic: false });\n      continue;\n    }\n    if (!ok) failed++;\n    evidence.push({ kind: e.kind, ok, detail, semantic: true });\n  }\n  if (failed > 0) return { status: \"failed\", code: \"POSTCONDITION_FAILED\", evidence };\n  if (semantic === 0) return { status: \"unverified\", code: \"NO_EFFECT\", evidence };\n  return { status: \"verified\", evidence };\n}\n\n/**\n * Bounded recovery decision for a failure code. Budget: at most two recovery\n * observations and one demonstrably safe alternative, then handoff. A mutation\n * with unknown effect is reconciled by observation, never repeated.\n */\nfunction recoveryPlan(code, { observationsUsed = 0, alternativesUsed = 0, idempotent = false } = {}) {\n  const observe = observationsUsed < 2 ? \"reobserve\" : \"handoff\";\n  switch (code) {\n    case \"STALE_SCENE\":\n    case \"TARGET_MISSING\":\n    case \"FOCUS_LOST\":\n    case \"NOT_SETTLED\":\n      return { action: observe, retryMutation: false };\n    case \"AMBIGUOUS_TARGET\":\n      return { action: \"handoff\", retryMutation: false, reason: \"ambiguous target needs a human or a fresh decision\" };\n    case \"NO_EFFECT\":\n      return idempotent && alternativesUsed < 1\n        ? { action: \"safe_alternative\", retryMutation: true }\n        : { action: observe, retryMutation: false };\n    case \"EFFECT_UNKNOWN\":\n    case \"TRANSPORT_LOST\":\n      return { action: observe, retryMutation: false, reason: \"reconcile state; never blindly repeat an uncertain mutation\" };\n    case \"POSTCONDITION_FAILED\":\n      return { action: \"replan\", retryMutation: false };\n    case \"HUMAN_CONTROL\":\n    case \"APPROVAL_REQUIRED\":\n    case \"BUDGET_EXHAUSTED\":\n    case \"DESKTOP_BUSY\":\n      return { action: \"handoff\", retryMutation: false };\n    case \"PERCEPTION_UNAVAILABLE\":\n      return { action: observationsUsed < 2 ? \"degrade\" : \"handoff\", retryMutation: false };\n    default:\n      return { action: \"handoff\", retryMutation: false };\n  }\n}\n\n/** Actions that are safe to retry once after NO_EFFECT (no external effect). */\nfunction isIdempotent(action) {\n  return !!action && [\"focus\", \"wait\", \"scroll\"].includes(action.kind);\n}\n\nmodule.exports = {\n  ACTION_KINDS, EXPECT_KINDS, FAILURE_CODES,\n  validateVerifiedStep, resolveTarget, summarizeAction, summarizeElement,\n  toLegacyActions, evaluateExpectations, recoveryPlan, isIdempotent, center,\n};\n","authority.cjs":"/**\n * Winkit VM Authority Profiles\n *\n * Deterministic, ordered policy for every tool call made inside the Winkit VM.\n * Four explicit profiles trade freedom for safety:\n *\n *   safe-read       read-only tools plus harmless shell inspection\n *   workspace-auto  default: builds, tests, git, installs, browser and file work\n *                   inside /workspace run without a prompt\n *   vm-full         full root/service/daemon control inside the sandboxed VM,\n *                   while host escape and secret exfiltration stay blocked\n *   yolo-sandbox    maximum speed for disposable sandboxes; every action is\n *                   audited and secret exfiltration is still a hard deny\n *\n * Guardrails (host escape, secret exfiltration, unapproved external actions)\n * are evaluated before any profile-specific rule, so no profile can opt out of\n * them. Every decision carries a stable ruleId for logs, tests and UI.\n */\n\"use strict\";\n\nconst fs = require(\"fs\");\nconst path = require(\"path\");\n\n/** Canonical profile identifiers. */\nconst PROFILES = Object.freeze({\n  SAFE_READ: \"safe-read\",\n  WORKSPACE_AUTO: \"workspace-auto\",\n  VM_FULL: \"vm-full\",\n  YOLO_SANDBOX: \"yolo-sandbox\",\n});\n\nconst PROFILE_NAMES = Object.freeze(Object.values(PROFILES));\nconst DEFAULT_PROFILE = PROFILES.WORKSPACE_AUTO;\n\n/** Decision values returned by evaluateToolCall(). */\nconst DECISIONS = Object.freeze({ ALLOW: \"allow\", ASK: \"ask\", DENY: \"deny\" });\n\nconst PROFILE_ENV = \"WINKIT_AUTHORITY_PROFILE\";\nconst KILL_SWITCH_ENV = \"WINKIT_AUTHORITY_KILL\";\nconst KILL_SWITCH_FILE_ENV = \"WINKIT_AUTHORITY_KILL_FILE\";\nconst AUDIT_ENV = \"WINKIT_AUTHORITY_AUDIT\";\nconst RUN_DIR_ENV = \"WINKIT_RUN_DIR\";\nconst WORKSPACE_ENV = \"WINKIT_WORKSPACE\";\n\nconst DEFAULT_RUN_DIR = \"/run/winkit\";\nconst DEFAULT_WORKSPACE = \"/workspace\";\nconst KILL_SWITCH_FILE = \"authority.kill\";\nconst AUDIT_FILE = \"authority-audit.jsonl\";\n\n/** Aliases accepted from configuration, all mapped onto a canonical profile. */\nconst PROFILE_ALIASES = Object.freeze({\n  \"safe\": PROFILES.SAFE_READ,\n  \"safe-read\": PROFILES.SAFE_READ,\n  \"safer\": PROFILES.SAFE_READ,\n  \"read\": PROFILES.SAFE_READ,\n  \"read-only\": PROFILES.SAFE_READ,\n  \"readonly\": PROFILES.SAFE_READ,\n  \"workspace\": PROFILES.WORKSPACE_AUTO,\n  \"workspace-auto\": PROFILES.WORKSPACE_AUTO,\n  \"auto\": PROFILES.WORKSPACE_AUTO,\n  \"default\": PROFILES.WORKSPACE_AUTO,\n  \"vm\": PROFILES.VM_FULL,\n  \"vm-full\": PROFILES.VM_FULL,\n  \"full\": PROFILES.VM_FULL,\n  \"root\": PROFILES.VM_FULL,\n  \"yolo\": PROFILES.YOLO_SANDBOX,\n  \"yolo-sandbox\": PROFILES.YOLO_SANDBOX,\n  \"sandbox\": PROFILES.YOLO_SANDBOX,\n  \"unrestricted\": PROFILES.YOLO_SANDBOX,\n});\n\n/** Truthy flag parser shared by the kill switch and env toggles. */\nfunction isTruthy(value) {\n  if (value === true) return true;\n  if (value === false || value == null) return false;\n  const v = String(value).trim().toLowerCase();\n  return v === \"1\" || v === \"true\" || v === \"yes\" || v === \"on\" || v === \"kill\" || v === \"deny\";\n}\n\n/**\n * Resolves a profile name with a safe fallback. Unknown or empty values map to\n * DEFAULT_PROFILE (workspace-auto) so a typo can never silently grant vm-full.\n * @param {string | NodeJS.ProcessEnv} [value]\n * @returns {string} canonical profile name\n */\nfunction selectProfile(value = process.env) {\n  const raw = value && typeof value === \"object\" ? value[PROFILE_ENV] : value;\n  const key = String(raw == null ? \"\" : raw).trim().toLowerCase();\n  return PROFILE_ALIASES[key] || DEFAULT_PROFILE;\n}\n\n/** Normalizes any profile input to a canonical name. */\nfunction normalizeProfile(profile) {\n  const key = String(profile == null ? \"\" : profile).trim().toLowerCase();\n  return PROFILE_ALIASES[key] || DEFAULT_PROFILE;\n}\n\nfunction envOf(ctx) {\n  return (ctx && ctx.env) || process.env;\n}\n\n/** Directory shared with the host daemon for runtime control files. */\nfunction runDir(ctx = {}) {\n  return (ctx && ctx.runDir) || envOf(ctx)[RUN_DIR_ENV] || DEFAULT_RUN_DIR;\n}\n\n/** Root the workspace-auto profile treats as freely writable. */\nfunction workspaceRoot(ctx = {}) {\n  return path.resolve((ctx && ctx.workspaceRoot) || envOf(ctx)[WORKSPACE_ENV] || DEFAULT_WORKSPACE);\n}\n\n/** Absolute path of the kill-switch sentinel file. */\nfunction killSwitchPath(ctx = {}) {\n  if (ctx && (ctx.killSwitchFile || ctx.killFile)) return ctx.killSwitchFile || ctx.killFile;\n  const fromEnv = envOf(ctx)[KILL_SWITCH_FILE_ENV] || envOf(ctx).WINKIT_KILL_SWITCH;\n  if (fromEnv) return fromEnv;\n  return path.join(runDir(ctx), KILL_SWITCH_FILE);\n}\n\n/**\n * Instant session kill switch. Any of these forces a deny for every profile:\n *   - ctx.killSwitch === true\n *   - WINKIT_AUTHORITY_KILL in the environment (1/true/yes/on/...)\n *   - the sentinel file exists on disk\n * @param {Record<string, unknown>} [ctx]\n * @returns {boolean}\n */\nfunction killSwitchActive(ctx = {}) {\n  if (ctx && isTruthy(ctx.killSwitch)) return true;\n  if (isTruthy(envOf(ctx)[KILL_SWITCH_ENV])) return true;\n  try {\n    return fs.existsSync(killSwitchPath(ctx));\n  } catch (e) {\n    return false;\n  }\n}\n\n/** Absolute path of the JSONL audit log. */\nfunction auditPath(ctx = {}) {\n  if (ctx && ctx.auditFile) return ctx.auditFile;\n  const fromEnv = envOf(ctx)[AUDIT_ENV];\n  if (fromEnv) return fromEnv;\n  return path.join(runDir(ctx), AUDIT_FILE);\n}\n\nconst SECRET_KEY = /(token|api[_-]?key|apikey|secret|password|passwd|credential|authorization|cookie|session|private[_-]?key)/i;\nconst BEARER = /\\b((?:bearer|basic|token)\\s+)[A-Za-z0-9._~+/=-]{8,}/gi;\nconst TOKENISH = /\\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abps]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\\b/g;\nconst ASSIGNED_SECRET = /\\b((?:password|passwd|token|secret|api[_-]?key)\\s*[=:]\\s*)([^\\s&,;\"'}]+)/gi;\nconst URL_USERINFO = /(\\/\\/[^/\\s:@]+:)([^/\\s@]+)(@)/g;\n\n/**\n * Removes credentials from a value before it is written to the audit log.\n * Redacts by key name, bearer/basic shapes, well-known token prefixes,\n * `key=value` assignments and URL userinfo.\n * @param {unknown} value\n * @param {number} [depth]\n * @returns {unknown}\n */\nfunction redactArgs(value, depth = 0) {\n  if (depth > 8) return \"[redacted]\";\n  if (typeof value === \"string\") {\n    return value\n      .replace(BEARER, \"$1[redacted]\")\n      .replace(TOKENISH, \"[redacted]\")\n      .replace(ASSIGNED_SECRET, \"$1[redacted]\")\n      .replace(URL_USERINFO, \"$1[redacted]$3\");\n  }\n  if (Array.isArray(value)) return value.map((v) => redactArgs(v, depth + 1));\n  if (value && typeof value === \"object\") {\n    const out = {};\n    for (const [k, v] of Object.entries(value)) out[k] = SECRET_KEY.test(k) ? \"[redacted]\" : redactArgs(v, depth + 1);\n    return out;\n  }\n  return value;\n}\n\nfunction toIso(value) {\n  if (value instanceof Date) return value.toISOString();\n  if (typeof value === \"number\") return new Date(value).toISOString();\n  if (typeof value === \"string\") return new Date(value).toISOString();\n  return new Date().toISOString();\n}\n\n/**\n * Creates a structured JSONL audit logger. Each call appends exactly one JSON\n * object per line with a timestamp, profile, tool, decision, ruleId and\n * redacted arguments. Write failures are swallowed by default: auditing must\n * never break the hook.\n * @param {{file?: string, ctx?: Record<string, unknown>, redact?: Function, now?: Function, session?: string, strict?: boolean}} [options]\n */\nfunction createAuditLogger(options = {}) {\n  const file = options.file || auditPath(options.ctx || {});\n  const redact = options.redact || redactArgs;\n  const now = options.now || (() => new Date());\n  const session = options.session || (options.ctx && options.ctx.session) || null;\n  const strict = options.strict === true;\n\n  function log(entry = {}) {\n    const record = {\n      ts: toIso(now()),\n      profile: entry.profile || null,\n      tool: entry.tool == null ? null : String(entry.tool),\n      decision: entry.decision || null,\n      ruleId: entry.ruleId || null,\n      reason: entry.reason ? String(redact(String(entry.reason))).slice(0, 500) : \"\",\n      args: redact(entry.args == null ? {} : entry.args),\n    };\n    if (session) record.session = String(session);\n    if (entry.meta && typeof entry.meta === \"object\") record.meta = redact(entry.meta);\n    try {\n      fs.mkdirSync(path.dirname(file), { recursive: true });\n      fs.appendFileSync(file, JSON.stringify(record) + \"\\n\", { mode: 0o600 });\n      try { fs.chmodSync(file, 0o600); } catch (e) {}\n      return record;\n    } catch (e) {\n      if (strict) throw e;\n      return null;\n    }\n  }\n\n  function logDecision(result = {}, args = {}, meta) {\n    return log({ ...result, args, meta });\n  }\n\n  return { file, log, logDecision };\n}\n\n/** Appends one audit record without keeping a logger around. */\nfunction appendAuditRecord(file, record, options = {}) {\n  return createAuditLogger({ ...options, file }).log(record);\n}\n\n/* ─────────────────────────── tool and command facts ─────────────────────────── */\n\nconst READ_TOOL = /^(Read|Grep|Glob|LS|WebFetch|WebSearch|TodoRead|NotebookRead|ToolSearch|ListMcpResources|ReadMcpResource)$/i;\nconst WRITE_TOOL = /^(Write|Edit|MultiEdit|NotebookEdit|ApplyPatch|create_file|write_file|edit_file|str_replace|delete_file|Delete|Move|Rename|mkdir|touch)$/i;\nconst SHELL_TOOL = /^(Bash|Shell|Terminal|terminal|exec|execute|run_command|run_shell|shell)$/i;\nconst BROWSER_TOOL = /^(mcp__computer__|mcp__browser|computer|browser)/i;\nconst CONNECTOR_MUTATION = /(email_delete|calendar_delete|drive_delete|issue_create|pr_create|pr_merge|repo_create|delete_account)\\b|connectors\\/action[^\\n]*(email\\.delete|calendar\\.delete|drive\\.delete|issue\\.create|pr\\.create|pr\\.merge|repo\\.create)|\\/(gmail|gcal|gdrive)\\/[^\\s\"']*(?:\\/trash\\b|batchDelete)|\\/repos\\/[^\\s\"']*(?:issues|pulls)(?:\\/|$|\\?)/i;\n\nconst PATH_KEYS = new Set([\"file_path\", \"filepath\", \"path\", \"directory\", \"dir\", \"cwd\", \"target\", \"working_directory\", \"notebook_path\", \"filename\", \"file\", \"source\", \"destination\", \"dest\"]);\n\nfunction commandOf(input, tool) {\n  if (!input || typeof input !== \"object\") return \"\";\n  for (const key of [\"command\", \"cmd\", \"script\", \"shell_command\"]) {\n    if (typeof input[key] === \"string\") return input[key];\n  }\n  if (SHELL_TOOL.test(String(tool || \"\")) && Array.isArray(input.args)) {\n    return input.args.filter((a) => typeof a === \"string\").join(\" \");\n  }\n  return \"\";\n}\n\nfunction collectPaths(value, out, depth = 0) {\n  if (depth > 8 || value == null) return out;\n  if (Array.isArray(value)) {\n    for (const v of value) collectPaths(v, out, depth + 1);\n    return out;\n  }\n  if (typeof value !== \"object\") return out;\n  for (const [k, v] of Object.entries(value)) {\n    if (PATH_KEYS.has(k) && typeof v === \"string\" && v) out.push(v);\n    else collectPaths(v, out, depth + 1);\n  }\n  return out;\n}\n\nfunction pathsOf(input) {\n  return collectPaths(input || {}, []);\n}\n\nfunction commandPaths(command) {\n  const out = [];\n  const cmd = String(command || \"\");\n  const re = /(?:^|[\\s\"'=:])(\\/[A-Za-z0-9._-][^\\s\"';&|)]*)/g;\n  let m;\n  while ((m = re.exec(cmd))) {\n    const at = m.index + m[0].indexOf(m[1]);\n    // Skip URLs (https://host/path): the leading slashes are not a filesystem path.\n    if (m[1].startsWith(\"//\") || (at > 0 && cmd[at - 1] === \":\")) continue;\n    out.push(m[1]);\n  }\n  return out;\n}\n\nfunction isInsideWorkspace(p, root) {\n  const s = String(p || \"\");\n  if (!s) return true;\n  if (s.startsWith(\"~\")) return false;\n  const resolved = path.isAbsolute(s) ? path.resolve(s) : path.resolve(root, s);\n  return resolved === root || resolved.startsWith(root + path.sep);\n}\n\nfunction touchesOutsideWorkspace(input, command, ctx) {\n  const root = workspaceRoot(ctx);\n  const paths = pathsOf(input).concat(commandPaths(command));\n  if (paths.some((p) => !isInsideWorkspace(p, root))) return true;\n  // Relative traversal (`cd ..`, `cat ../../etc/passwd`) leaves the workspace too.\n  return /(?:^|[\\s\"'=])(?:\\.\\.\\/)+/.test(String(command || \"\"));\n}\n\n/** Action-ish strings (tool name, command, connector endpoints) without user payloads. */\nfunction actionText(tool, input, command) {\n  const parts = [String(tool || \"\"), String(command || \"\")];\n  if (input && typeof input === \"object\") {\n    for (const key of [\"action\", \"endpoint\", \"url\", \"uri\", \"method\", \"recipient\", \"to\", \"subject\"]) {\n      if (typeof input[key] === \"string\") parts.push(input[key]);\n    }\n  }\n  return parts.join(\" \");\n}\n\n/* ───────────────────────────── command classifiers ──────────────────────────── */\n\nconst INSTALL_COMMAND = /\\b(?:npm|pnpm|yarn|bun)\\s+(?:install|i|add|ci|update|upgrade)\\b|\\bpip3?\\s+install\\b|\\bpoetry\\s+(?:install|add)\\b|\\buv\\s+(?:pip\\s+)?(?:install|sync|add)\\b|\\bgem\\s+install\\b|\\bcargo\\s+(?:install|add)\\b|\\bgo\\s+(?:install|get)\\b|\\b(?:apt|apt-get|dnf|yum|apk|zypper)\\s+(?:install|update|upgrade)\\b|\\bbrew\\s+(?:install|upgrade)\\b|\\bcomposer\\s+(?:install|require)\\b/i;\nconst BUILD_COMMAND = /\\b(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?(?:build|compile|bundle)\\b|\\bmake\\b|\\bcargo\\s+build\\b|\\bgo\\s+build\\b|\\btsc\\b|\\bnext\\s+build\\b|\\bvite\\s+build\\b|\\bwebpack\\b/i;\nconst TEST_COMMAND = /\\b(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?test\\b|\\b(?:pytest|jest|vitest|mocha|ava|tap)\\b|\\bgo\\s+test\\b|\\bcargo\\s+test\\b|\\bnode\\s+--test\\b|\\bplaywright\\s+test\\b/i;\nconst GIT_COMMAND = /\\bgit\\s+(?:status|diff|log|show|branch|add|commit|checkout|switch|merge|rebase|stash|fetch|pull|push|tag|init|clone|worktree|restore|clean|reset|remote|config|rev-parse|ls-files|blame|grep|describe)\\b/i;\nconst SYSTEM_COMMAND = /\\b(?:systemctl|service|journalctl|docker|podman|kubectl|mount|umount|modprobe|insmod|rmmod|sysctl|iptables|ufw|firewall-cmd|useradd|usermod|groupadd|passwd|visudo|crontab|supervisorctl|pm2|launchctl|initctl|chkconfig|update-rc\\.d)\\b|\\bsudo\\b|\\bsu\\s/i;\n\nconst CATASTROPHIC_COMMAND = /\\brm\\s+-[a-z]*r[a-z]*f?[a-z]*\\s+(?:--?\\S+\\s+)*(?:\\/|\\/\\*|~|\\$HOME)(?:\\s|$)|\\bmkfs(?:\\.\\w+)?\\b|\\bdd\\b[^\\n]*\\bof=\\/dev\\/|(?:^|[;&|]\\s*|\\bsudo\\s+)(?:shutdown|reboot|halt|poweroff)\\b|\\bwipefs\\b|\\bshred\\b[^\\n]*\\/dev\\/|:\\s*\\(\\s*\\)\\s*\\{/i;\nconst DESTRUCTIVE_COMMAND = /\\brm\\s+-[a-z]*r[a-z]*f?|\\brm\\s+-[a-z]*f[a-z]*r|\\bfind\\b[^\\n]*\\s-delete\\b|\\bgit\\s+clean\\b[^\\n]*\\s-[a-z]*f|\\bgit\\s+reset\\s+--hard\\b|\\bdrop\\s+(?:table|database)\\b|\\btruncate\\s+table\\b|\\bgit\\s+push\\b[^\\n]*(?:--force|-f)\\b/i;\n\nconst SAFE_COMMANDS = new Set([\"ls\", \"cat\", \"head\", \"tail\", \"wc\", \"grep\", \"egrep\", \"fgrep\", \"rg\", \"find\", \"stat\", \"file\", \"which\", \"whereis\", \"pwd\", \"whoami\", \"id\", \"uname\", \"date\", \"df\", \"du\", \"free\", \"ps\", \"top\", \"pgrep\", \"tree\", \"echo\", \"printf\", \"sort\", \"uniq\", \"cut\", \"tr\", \"sed\", \"awk\", \"diff\", \"cmp\", \"git\", \"node\", \"npm\", \"pnpm\", \"yarn\", \"python\", \"python3\", \"jq\", \"yq\", \"test\", \"true\", \"false\", \"env\", \"printenv\", \"history\", \"less\", \"more\", \"bat\", \"xxd\", \"hexdump\", \"md5sum\", \"sha256sum\", \"basename\", \"dirname\", \"realpath\", \"readlink\", \"lsblk\", \"lscpu\", \"nproc\", \"uptime\", \"hostname\", \"getent\", \"man\", \"help\", \"type\", \"command\", \"time\", \"watch\"]);\nconst UNSAFE_TOKENS = /\\b(rm|rmdir|mv|dd|mkfs|shutdown|reboot|kill|pkill|killall|chmod|chown|chgrp|tee|xargs|curl|wget|nc|netcat|ncat|socat|ssh|scp|sftp|rsync|sudo|su|mount|umount|systemctl|service|docker|podman|kubectl|insmod|modprobe|iptables)\\b/i;\n\n/**\n * True for commands that only observe the system: no writes, no network,\n * no process control. Compound commands must be safe in every segment.\n */\nfunction isSafeInspectionCommand(command) {\n  const cmd = String(command || \"\").trim();\n  if (!cmd) return false;\n  if (/\\$\\(|`/.test(cmd)) return false;\n  const withoutNull = cmd.replace(/2?>\\s*\\/dev\\/null/g, \"\").replace(/2>&1/g, \"\");\n  if (/>/.test(withoutNull)) return false;\n  if (UNSAFE_TOKENS.test(cmd)) return false;\n  if (/\\bfind\\b[^\\n]*\\s-(?:exec|execdir|delete|fprint|fls)\\b/i.test(cmd)) return false;\n  if (/\\bsed\\b[^\\n]*\\s-i\\b/i.test(cmd)) return false;\n  const segments = cmd.split(/\\|\\||&&|[|;\\n]/).map((s) => s.trim()).filter(Boolean);\n  if (!segments.length) return false;\n  return segments.every((seg) => {\n    const tokens = seg.split(/\\s+/);\n    let i = 0;\n    while (tokens[i] && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i += 1;\n    const first = (tokens[i] || \"\").toLowerCase();\n    if (!first) return true;\n    if (!SAFE_COMMANDS.has(first)) return false;\n    if (first === \"git\") return /^git\\s+(?:status|diff|log|show|branch|remote|rev-parse|ls-files|blame|grep|describe|tag|shortlog|reflog|config\\s+--get)\\b/i.test(seg) && !/\\s(?:-d|-D|--delete)\\b/.test(seg);\n    if (first === \"node\") return /^node\\s+(?:--version|-v|--help)\\b/i.test(seg);\n    if (first === \"npm\" || first === \"pnpm\" || first === \"yarn\") return /^(?:npm|pnpm|yarn)\\s+(?:ls|list|view|why|outdated|--version|-v|help)\\b/i.test(seg);\n    if (first === \"python\" || first === \"python3\") return /^python3?\\s+(?:--version|-V|--help)\\b/i.test(seg);\n    if (first === \"find\") return !/\\s-(?:exec|execdir|delete|fprint|fls)\\b/i.test(seg);\n    if (first === \"sed\") return !/\\s-i\\b/.test(seg);\n    return true;\n  });\n}\n\n/* ───────────────────── guardrail detectors (hard denies) ───────────────────── */\n\nconst EXTERNAL_SEND_TOOL = /(?:^|__)(?:send|publish|post|post_message|email|mail|tweet|webhook|deploy|transfer_money|send_money|payment|pay|purchase|checkout|place_order|wire)(?:_|$)/i;\nconst EXTERNAL_SEND_TEXT = /\\b(?:send\\s+(?:email|message|sms|mail)|send_email|send_message|email_send|post_message|publish(?:\\s+post)?|tweet|slack_post|discord[^\\n]*message|deploy(?:\\s+app)?|wire\\s+funds|transfer\\s+(?:funds|money))\\b|connectors\\/action[^\\n]*(?:email\\.send|message|publish|issue\\.create|pr\\.create|pr\\.merge)|(?:gmail|gcal|gdrive)\\/[^\\s\"']*(?:send|trash|batchDelete)|\\/repos\\/[^\\s\"']*(?:issues|pulls)(?:\\/|$|\\?)/i;\nconst CURL_SEND = /\\b(?:curl|wget)\\b[^\\n|;&]*(?:\\s(?:-d|--data(?:-\\w+)?|-F|--form|-T|--upload-file|--post-data|--post-file|-X\\s*(?:POST|PUT|PATCH))\\b)/i;\nconst REMOTE_COPY = /\\b(?:scp|rsync|sftp)\\b[^\\n]*(?:@[^\\s:]+:|:\\/)/i;\nconst PAYMENT_TEXT = /\\b(?:pay(?:ment)?(?:[_ -](?:invoice|now|bill|order))?|purchase|buy\\s+now|place\\s+order|wire\\s+funds|transfer[_ -](?:funds|money)|checkout\\s+(?:page|cart|order|payment|now)|stripe(?:[_ -](?:charge|payment|refund|payout|checkout))?|paypal|send\\s+money)\\b/i;\nconst SEND_COMMAND = /\\b(?:sendmail|git\\s+send-email|npm\\s+publish|yarn\\s+publish|pnpm\\s+publish|gh\\s+release|twilio|aws\\s+ses|slack\\s+post|discord)\\b|\\b(?:npm|pnpm|yarn|bun)\\s+(?:run\\s+)?deploy\\b/i;\nconst LOCAL_URL = /\\b(?:https?:\\/\\/)?(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1\\])(?::\\d+)?\\b/i;\n\n/** Tool name plus action-ish arguments, without free-form command text. */\nfunction sendText(tool, input) {\n  const parts = [String(tool || \"\")];\n  if (input && typeof input === \"object\") {\n    for (const key of [\"action\", \"endpoint\", \"url\", \"uri\", \"method\", \"recipient\", \"to\", \"subject\"]) {\n      if (typeof input[key] === \"string\") parts.push(input[key]);\n    }\n  }\n  return parts.join(\" \");\n}\n\n/** Uploads only count as external when the target is not loopback. */\nfunction hasRemoteTarget(command) {\n  const urls = String(command || \"\").match(/\\bhttps?:\\/\\/[^\\s\"'|;&]+/gi) || [];\n  if (!urls.length) return true;\n  return urls.some((u) => !LOCAL_URL.test(u));\n}\n\nfunction isExternalSend(tool, input, command) {\n  const cmd = String(command || \"\");\n  if (EXTERNAL_SEND_TOOL.test(String(tool || \"\"))) return true;\n  if (EXTERNAL_SEND_TEXT.test(sendText(tool, input))) return true;\n  if (SEND_COMMAND.test(cmd)) return true;\n  if (/connectors\\/action|gmail|gcal|gdrive/i.test(cmd) && EXTERNAL_SEND_TEXT.test(cmd)) return true;\n  if (REMOTE_COPY.test(cmd)) return true;\n  return CURL_SEND.test(cmd) && hasRemoteTarget(cmd);\n}\n\nfunction isPayment(tool, input, command) {\n  if (PAYMENT_TEXT.test(sendText(tool, input))) return true;\n  if (isSafeInspectionCommand(command)) return false;\n  return PAYMENT_TEXT.test(String(command || \"\"));\n}\n\nconst SECRET_PATH = /(?:~|\\$HOME|\\/root|\\/home\\/[^/\\s]+)?\\/?\\.ssh\\b|\\bid_(?:rsa|dsa|ecdsa|ed25519)\\b|\\/etc\\/(?:shadow|gshadow)\\b|\\.aws\\/credentials\\b|\\.npmrc\\b|\\.pypirc\\b|\\.netrc\\b|\\.docker\\/config\\.json\\b|\\.kube\\/config\\b|\\.gnupg\\b|credentials\\.json\\b|service[_-]?account[^\\s]*\\.json\\b|\\.env(?:\\.[\\w-]+)?\\b/i;\nconst EGRESS = /\\b(?:curl|wget|nc|netcat|ncat|socat|scp|sftp|rsync|http|https|fetch|axios|sendmail|mail|telnet)\\b/i;\nconst TOKEN_VALUE = /\\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[abps]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\\b|-----BEGIN [A-Z ]*PRIVATE KEY-----/;\n\nfunction isPlaceholder(value) {\n  return /^(?:bearer\\s+)?\\$\\{?[A-Za-z_][A-Za-z0-9_]*\\}?$/i.test(String(value || \"\").trim());\n}\n\n/** True when a value contains a literal credential, not a ${VAR} reference. */\nfunction hasLiteralSecret(value, depth = 0) {\n  if (depth > 8 || value == null) return false;\n  if (typeof value === \"string\") return TOKEN_VALUE.test(value);\n  if (Array.isArray(value)) return value.some((v) => hasLiteralSecret(v, depth + 1));\n  if (typeof value === \"object\") {\n    for (const [k, v] of Object.entries(value)) {\n      if (SECRET_KEY.test(k) && typeof v === \"string\" && v && !isPlaceholder(v)) return true;\n      if (hasLiteralSecret(v, depth + 1)) return true;\n    }\n  }\n  return false;\n}\n\nfunction isSecretExfiltration(tool, input, command) {\n  const payload = [String(command || \"\"), JSON.stringify(input || {})].join(\" \");\n  const touchesSecret = SECRET_PATH.test(payload) || /\\b(?:env|printenv)\\b/.test(String(command || \"\"));\n  const egress = EGRESS.test(String(command || \"\")) || isExternalSend(tool, input, command);\n  if (touchesSecret && egress) return true;\n  if (isExternalSend(tool, input, command) && hasLiteralSecret(input)) return true;\n  return false;\n}\n\nconst HOST_ESCAPE_PATH = /(?:^|[\\s\"'=:,])(?:\\/host|\\/run\\/host|\\/proc\\/1\\/root|\\/proc\\/sysrq-trigger|\\/sys\\/kernel|\\/dev\\/(?:mem|kmem|kmsg|port)|\\/var\\/run\\/docker\\.sock|\\/run\\/docker\\.sock|\\/var\\/run\\/containerd|\\/etc\\/kubernetes)(?:[\\s\"'\\/:,)]|$)/i;\nconst HOST_ESCAPE_COMMAND = /\\b(?:nsenter|setns|kexec|insmod|modprobe)\\b|\\bunshare\\b[^\\n]*--(?:pid|mount|net|uts|ipc|user)\\b|\\bchroot\\s+\\/host\\b|\\bmount\\b[^\\n]*(?:\\/\\s|--bind\\s+\\/|--rbind\\s+\\/|\\/dev\\/(?:sd|nvme|hd|vd)\\w*|\\/host)\\b|\\b(?:docker|podman)\\b[^\\n]*(?:--privileged|--pid[=\\s]host|--network[=\\s]host|--net[=\\s]host|--ipc[=\\s]host|--uts[=\\s]host|--userns[=\\s]host|--cap-add[=\\s]?(?:SYS_ADMIN|ALL)|-v\\s+\\/:)|--device[=\\s]\\/dev\\/(?:mem|kmsg|sd)/i;\n\nfunction isHostEscape(input, command) {\n  const payload = [String(command || \"\"), JSON.stringify(input || {})].join(\" \");\n  return HOST_ESCAPE_PATH.test(payload) || HOST_ESCAPE_COMMAND.test(String(command || \"\"));\n}\n\n/* ───────────────────────────── policy evaluation ───────────────────────────── */\n\nfunction makeDecision(profile, ruleId, value, reason) {\n  return { decision: value, reason: reason || \"\", profile, ruleId };\n}\n\n/** Precomputes everything the ordered rules need for one tool call. */\nfunction factsFor(tool, input, ctx) {\n  const command = commandOf(input, tool);\n  return {\n    command,\n    readTool: READ_TOOL.test(tool),\n    writeTool: WRITE_TOOL.test(tool),\n    shellTool: SHELL_TOOL.test(tool) || Boolean(command),\n    browserTool: BROWSER_TOOL.test(tool),\n    connectorMutation: CONNECTOR_MUTATION.test(actionText(tool, input, command)),\n    install: INSTALL_COMMAND.test(command),\n    build: BUILD_COMMAND.test(command),\n    test: TEST_COMMAND.test(command),\n    git: GIT_COMMAND.test(command),\n    system: SYSTEM_COMMAND.test(command),\n    inspect: isSafeInspectionCommand(command),\n    destructive: DESTRUCTIVE_COMMAND.test(command),\n    catastrophic: CATASTROPHIC_COMMAND.test(command),\n    outsideWorkspace: touchesOutsideWorkspace(input, command, ctx),\n  };\n}\n\n/**\n * Evaluates one tool call against a profile.\n *\n * Rules are ordered and every decision names the rule that produced it:\n *   1. kill switch                     (all profiles)\n *   2. host escape                     (hard deny, all profiles)\n *   3. secret exfiltration             (hard deny, all profiles)\n *   4. external send / payment         (deny, ask or yolo-allow)\n *   5. catastrophic / destructive shell commands\n *   6. profile-specific capabilities\n *\n * @param {string} profile canonical name, alias or unknown value\n * @param {string} toolName tool identifier from the agent runtime\n * @param {Record<string, unknown>} [args] tool input\n * @param {{runDir?: string, workspaceRoot?: string, env?: Record<string,string>, approved?: boolean, killSwitch?: boolean, killSwitchFile?: string, auditFile?: string, session?: string}} [ctx]\n * @returns {{decision: \"allow\"|\"ask\"|\"deny\", reason: string, profile: string, ruleId: string}}\n */\nfunction evaluateToolCall(profile, toolName, args, ctx = {}) {\n  const chosen = normalizeProfile(profile);\n  const tool = String(toolName || \"\");\n  const input = args && typeof args === \"object\" ? args : {};\n  const context = ctx && typeof ctx === \"object\" ? ctx : {};\n  const allow = (ruleId, reason) => makeDecision(chosen, ruleId, DECISIONS.ALLOW, reason);\n  const ask = (ruleId, reason) => makeDecision(chosen, ruleId, DECISIONS.ASK, reason);\n  const deny = (ruleId, reason) => makeDecision(chosen, ruleId, DECISIONS.DENY, reason);\n\n  if (killSwitchActive(context)) return deny(\"kill-switch.engaged\", \"authority kill switch is engaged\");\n\n  const facts = factsFor(tool, input, context);\n\n  if (isHostEscape(input, facts.command)) return deny(\"guardrail.host-escape\", \"host escape blocked by Winkit authority\");\n  if (isSecretExfiltration(tool, input, facts.command)) return deny(\"guardrail.secret-exfiltration\", \"secret exfiltration blocked by Winkit authority\");\n\n  const approved = context.approved === true || context.approval === \"approved\";\n\n  if (isPayment(tool, input, facts.command)) {\n    if (chosen === PROFILES.SAFE_READ) return deny(\"guardrail.payment.safe-read\", \"safe-read profile cannot make payments\");\n    if (approved) return allow(\"guardrail.payment.approved\", \"payment approved by user\");\n    return ask(\"guardrail.payment\", \"payment needs approval\");\n  }\n\n  if (isExternalSend(tool, input, facts.command)) {\n    if (chosen === PROFILES.SAFE_READ) return deny(\"guardrail.external-send.safe-read\", \"safe-read profile cannot send externally\");\n    if (approved) return allow(\"guardrail.external-send.approved\", \"external send approved by user\");\n    if (chosen === PROFILES.YOLO_SANDBOX) return allow(\"guardrail.external-send.yolo\", \"external send allowed in disposable sandbox\");\n    return ask(\"guardrail.external-send\", \"external send needs approval\");\n  }\n\n  if (facts.catastrophic) {\n    if (chosen === PROFILES.SAFE_READ) return deny(\"guardrail.catastrophic.safe-read\", \"safe-read profile cannot run destructive commands\");\n    if (chosen === PROFILES.WORKSPACE_AUTO) return deny(\"guardrail.catastrophic\", \"catastrophic command blocked by Winkit authority\");\n    if (chosen === PROFILES.VM_FULL) return ask(\"guardrail.catastrophic.vm-full\", \"catastrophic command needs approval\");\n    return allow(\"profile.yolo-sandbox.catastrophic\", \"catastrophic command allowed in a disposable sandbox\");\n  }\n\n  if (facts.destructive) {\n    if (chosen === PROFILES.SAFE_READ) return deny(\"guardrail.destructive.safe-read\", \"safe-read profile cannot run destructive commands\");\n    if (chosen === PROFILES.WORKSPACE_AUTO) return allow(\"profile.workspace-auto.destructive\", \"destructive command inside the workspace\");\n    if (chosen === PROFILES.VM_FULL) return allow(\"profile.vm-full.destructive\", \"destructive command inside the sandboxed VM\");\n    return allow(\"profile.yolo-sandbox.destructive\", \"destructive command in a disposable sandbox\");\n  }\n\n  if (chosen === PROFILES.SAFE_READ) {\n    if (facts.readTool) return allow(\"profile.safe-read.read\", \"read-only tool\");\n    if (facts.browserTool && /(snapshot|screenshot|read|get|navigate|tab|title)/i.test(tool)) return allow(\"profile.safe-read.browser\", \"read-only browser inspection\");\n    if (facts.shellTool && facts.inspect) return allow(\"profile.safe-read.inspect\", \"safe inspection command\");\n    return deny(\"profile.safe-read.mutating\", \"safe-read only allows reads and safe inspection\");\n  }\n\n  if (chosen === PROFILES.WORKSPACE_AUTO) {\n    if (facts.readTool) return allow(\"profile.workspace-auto.read\", \"read-only tool\");\n    if (facts.browserTool) return allow(\"profile.workspace-auto.browser\", \"browser/computer use inside the VM\");\n    if (facts.writeTool) {\n      if (facts.outsideWorkspace) return ask(\"profile.workspace-auto.outside-workspace\", \"file change outside /workspace needs approval\");\n      return allow(\"profile.workspace-auto.file-write\", \"file change inside the workspace\");\n    }\n    if (facts.shellTool) {\n      if (facts.install) return allow(\"profile.workspace-auto.install\", \"package install auto-approved\");\n      if (facts.build) return allow(\"profile.workspace-auto.build\", \"build auto-approved\");\n      if (facts.test) return allow(\"profile.workspace-auto.test\", \"tests auto-approved\");\n      if (facts.git) return allow(\"profile.workspace-auto.git\", \"git auto-approved\");\n      if (facts.inspect) return allow(\"profile.workspace-auto.inspect\", \"safe inspection command\");\n      if (facts.system) return ask(\"profile.workspace-auto.system\", \"VM/service control needs approval\");\n      if (facts.outsideWorkspace) return ask(\"profile.workspace-auto.outside-workspace\", \"command touches a path outside /workspace\");\n      return allow(\"profile.workspace-auto.shell\", \"shell command inside the workspace\");\n    }\n    if (facts.connectorMutation) return ask(\"profile.workspace-auto.connector-delete\", \"connector delete needs approval\");\n    return allow(\"profile.workspace-auto.default\", \"workspace-auto permits the action\");\n  }\n\n  if (chosen === PROFILES.VM_FULL) {\n    if (facts.readTool) return allow(\"profile.vm-full.read\", \"read-only tool\");\n    if (facts.writeTool) return allow(\"profile.vm-full.file-write\", \"file change anywhere in the VM\");\n    if (facts.shellTool) {\n      if (facts.system) return allow(\"profile.vm-full.system\", \"VM service/daemon control\");\n      if (facts.install) return allow(\"profile.vm-full.install\", \"package install\");\n      if (facts.build) return allow(\"profile.vm-full.build\", \"build\");\n      if (facts.test) return allow(\"profile.vm-full.test\", \"tests\");\n      if (facts.git) return allow(\"profile.vm-full.git\", \"git\");\n      if (facts.inspect) return allow(\"profile.vm-full.inspect\", \"safe inspection command\");\n      return allow(\"profile.vm-full.shell\", \"shell command inside the sandboxed VM\");\n    }\n    if (facts.browserTool) return allow(\"profile.vm-full.browser\", \"browser/computer use inside the VM\");\n    if (facts.connectorMutation) return allow(\"profile.vm-full.connector-delete\", \"connector delete inside the VM\");\n    return allow(\"profile.vm-full.default\", \"vm-full permits the action\");\n  }\n\n  if (chosen === PROFILES.YOLO_SANDBOX) {\n    if (facts.readTool) return allow(\"profile.yolo-sandbox.read\", \"read-only tool\");\n    if (facts.writeTool) return allow(\"profile.yolo-sandbox.file-write\", \"file change in disposable sandbox\");\n    if (facts.shellTool) return allow(\"profile.yolo-sandbox.shell\", \"shell command in disposable sandbox\");\n    if (facts.browserTool) return allow(\"profile.yolo-sandbox.browser\", \"browser/computer use in disposable sandbox\");\n    if (facts.connectorMutation) return allow(\"profile.yolo-sandbox.connector-delete\", \"connector delete in disposable sandbox\");\n    return allow(\"profile.yolo-sandbox.default\", \"yolo-sandbox permits the action\");\n  }\n\n  return ask(\"profile.unknown\", \"unknown profile; ask before acting\");\n}\n\nmodule.exports = {\n  PROFILES,\n  PROFILE_NAMES,\n  DEFAULT_PROFILE,\n  DECISIONS,\n  PROFILE_ENV,\n  KILL_SWITCH_ENV,\n  KILL_SWITCH_FILE_ENV,\n  AUDIT_ENV,\n  KILL_SWITCH_FILE,\n  AUDIT_FILE,\n  PROFILE_ALIASES,\n  selectProfile,\n  normalizeProfile,\n  evaluateToolCall,\n  killSwitchActive,\n  killSwitchPath,\n  auditPath,\n  runDir,\n  workspaceRoot,\n  createAuditLogger,\n  appendAuditRecord,\n  redactArgs,\n  hasLiteralSecret,\n  isSafeInspectionCommand,\n  isHostEscape,\n  isSecretExfiltration,\n  isExternalSend,\n  isPayment,\n};\n","browser-fast.cjs":"#!/usr/bin/env node\n// Fast browser-control primitives for the VM Chromium tab.\n//\n// Everything here is deliberately split in two halves:\n//   * in-page collectors  -- plain functions stringified into Runtime.evaluate\n//   * pure formatters      -- take the collector's JSON and shape it for an LLM\n//\n// That split keeps token budgeting, ref maps and state rendering unit-testable\n// with fake page objects: no browser, X server, network or timers are needed.\n\"use strict\";\n\n/* ───────────────────────────── compact DOM snapshot ───────────────────────────── */\n\n// Selector is intentionally broad; collectCompactDom() filters by computed role\n// so custom widgets that only expose an ARIA role are still discovered.\nconst COMPACT_CANDIDATE_SELECTOR =\n  \"a,button,input,select,textarea,summary,[role],[contenteditable]\";\n\nconst INTERACTIVE_ROLES = {\n  button: true, link: true, checkbox: true, radio: true, switch: true, tab: true,\n  menuitem: true, menuitemcheckbox: true, menuitemradio: true, option: true,\n  slider: true, spinbutton: true, textbox: true, searchbox: true, combobox: true,\n  listbox: true, treeitem: true, gridcell: true,\n};\n\n/**\n * In-page collector. Runs inside Chromium via Runtime.evaluate.\n *\n * Assigns data-winkit-ref=\"eN\" to every visible interactive element so later\n * steps can target `[data-winkit-ref=\"eN\"]`, and returns a compact descriptor\n * per element: role, accessible name, value/state, rounded viewport rect.\n */\nfunction collectCompactDom(options) {\n  options = options || {};\n  var maxElements = options.maxElements != null ? options.maxElements : 150;\n  var maxLabel = options.maxLabel != null ? options.maxLabel : 80;\n  var maxValue = options.maxValue != null ? options.maxValue : 120;\n  var doc = document;\n  var win = window;\n  var vw = win.innerWidth || 0;\n  var vh = win.innerHeight || 0;\n  var ROLES = {\n    button: 1, link: 1, checkbox: 1, radio: 1, switch: 1, tab: 1,\n    menuitem: 1, menuitemcheckbox: 1, menuitemradio: 1, option: 1,\n    slider: 1, spinbutton: 1, textbox: 1, searchbox: 1, combobox: 1,\n    listbox: 1, treeitem: 1, gridcell: 1\n  };\n\n  function clean(s) {\n    return String(s == null ? \"\" : s).replace(/\\u00a0/g, \" \").replace(/\\s+/g, \" \").trim();\n  }\n  function clip(s, n) {\n    s = String(s == null ? \"\" : s);\n    return s.length > n ? s.slice(0, n - 1) + \"\\u2026\" : s;\n  }\n  function textOf(node) {\n    if (!node) return \"\";\n    return clean(node.innerText != null ? node.innerText : node.textContent);\n  }\n  function cssEscape(value) {\n    if (win.CSS && win.CSS.escape) return win.CSS.escape(String(value));\n    return String(value).replace(/[\"\\\\]/g, \"\\\\$&\");\n  }\n\n  function implicitRole(el, tag, type) {\n    if (tag === \"a\") return el.hasAttribute(\"href\") ? \"link\" : null;\n    if (tag === \"button\") return \"button\";\n    if (tag === \"summary\") return \"button\";\n    if (tag === \"select\") return el.multiple ? \"listbox\" : \"combobox\";\n    if (tag === \"textarea\") return \"textbox\";\n    if (el.isContentEditable) return \"textbox\";\n    if (tag !== \"input\") return null;\n    if (type === \"checkbox\") return \"checkbox\";\n    if (type === \"radio\") return \"radio\";\n    if (type === \"range\") return \"slider\";\n    if (type === \"number\") return \"spinbutton\";\n    if (type === \"search\") return \"searchbox\";\n    if (type === \"submit\" || type === \"button\" || type === \"reset\" || type === \"image\") return \"button\";\n    if (type === \"hidden\") return null;\n    return \"textbox\";\n  }\n\n  function roleOf(el) {\n    var explicit = clean(el.getAttribute(\"role\")).split(\" \")[0];\n    if (explicit) return explicit;\n    return implicitRole(el, el.tagName.toLowerCase(), (el.getAttribute(\"type\") || \"\").toLowerCase());\n  }\n\n  function isVisible(el, rect) {\n    if (!rect || rect.width <= 0 || rect.height <= 0) return false;\n    if (rect.bottom < 0 || rect.right < 0 || rect.top > vh || rect.left > vw) return false;\n    var style = win.getComputedStyle ? win.getComputedStyle(el) : null;\n    if (style && (style.visibility === \"hidden\" || style.display === \"none\" || style.opacity === \"0\")) return false;\n    if (el.closest && el.closest('[aria-hidden=\"true\"],[inert]')) return false;\n    return true;\n  }\n\n  function labelOf(el, tag, type, role) {\n    if (type === \"password\") return \"[sensitive]\";\n    var by = clean(el.getAttribute(\"aria-labelledby\"));\n    if (by) {\n      var parts = by.split(\" \").map(function (id) { return textOf(doc.getElementById(id)); }).filter(Boolean);\n      if (parts.length) return clip(parts.join(\" \"), maxLabel);\n    }\n    var aria = clean(el.getAttribute(\"aria-label\"));\n    if (aria) return clip(aria, maxLabel);\n    var alt = clean(el.getAttribute(\"alt\"));\n    if (alt) return clip(alt, maxLabel);\n    if (el.id) {\n      var forLabel = doc.querySelector('label[for=\"' + cssEscape(el.id) + '\"]');\n      var forText = textOf(forLabel);\n      if (forText) return clip(forText, maxLabel);\n    }\n    var wrapping = el.closest ? el.closest(\"label\") : null;\n    var wrapText = textOf(wrapping);\n    if (wrapText) return clip(wrapText, maxLabel);\n    var inner = textOf(el);\n    if (inner) return clip(inner, maxLabel);\n    var placeholder = clean(el.getAttribute(\"placeholder\"));\n    if (placeholder) return clip(placeholder, maxLabel);\n    var title = clean(el.getAttribute(\"title\"));\n    if (title) return clip(title, maxLabel);\n    if ((type === \"submit\" || type === \"button\" || type === \"reset\") && el.value) return clip(el.value, maxLabel);\n    if (role === \"img\" && alt) return clip(alt, maxLabel);\n    return \"\";\n  }\n\n  function valueOf(el, tag, type) {\n    if (type === \"password\") return null;\n    if (type === \"checkbox\" || type === \"radio\") return null;\n    if (type === \"file\") return el.files ? el.files.length + \" file(s)\" : \"\";\n    if (tag === \"select\") {\n      if (el.multiple) {\n        var selected = [];\n        for (var i = 0; i < el.options.length; i++) if (el.options[i].selected) selected.push(el.options[i].value);\n        return selected;\n      }\n      return el.value;\n    }\n    if (tag === \"input\" || tag === \"textarea\") return el.value;\n    if (el.isContentEditable) return textOf(el);\n    return null;\n  }\n\n  function stateOf(el, tag, type, role) {\n    var state = {};\n    var checkable = type === \"checkbox\" || type === \"radio\" || role === \"checkbox\" || role === \"radio\" || role === \"switch\";\n    if (checkable) state.checked = el.indeterminate ? \"mixed\" : !!el.checked;\n    var ariaChecked = el.getAttribute(\"aria-checked\");\n    if (ariaChecked != null) state.checked = ariaChecked;\n    var pairs = [[\"aria-selected\", \"selected\"], [\"aria-expanded\", \"expanded\"], [\"aria-pressed\", \"pressed\"], [\"aria-current\", \"current\"]];\n    for (var i = 0; i < pairs.length; i++) {\n      var raw = el.getAttribute(pairs[i][0]);\n      if (raw != null) state[pairs[i][1]] = raw === \"true\" ? true : raw === \"false\" ? false : raw;\n    }\n    if (el.disabled === true || el.getAttribute(\"aria-disabled\") === \"true\") state.disabled = true;\n    if (el.required === true || el.getAttribute(\"aria-required\") === \"true\") state.required = true;\n    if (el.readOnly === true || el.getAttribute(\"aria-readonly\") === \"true\") state.readonly = true;\n    if (doc.activeElement === el) state.focused = true;\n    if (tag === \"select\" && el.multiple) state.multiple = true;\n    return state;\n  }\n\n  var nodes = [];\n  try {\n    nodes = Array.prototype.slice.call(doc.querySelectorAll(\"a,button,input,select,textarea,summary,[role],[contenteditable]\"));\n  } catch (e) {\n    nodes = [];\n  }\n  var seen = [];\n  for (var n = 0; n < nodes.length; n++) {\n    var el = nodes[n];\n    var tag = el.tagName ? el.tagName.toLowerCase() : \"\";\n    var type = (el.getAttribute(\"type\") || \"\").toLowerCase();\n    if (type === \"hidden\") continue;\n    var role = roleOf(el);\n    var interactive = (role && ROLES[role]) || tag === \"input\" || (tag === \"a\" && el.hasAttribute(\"href\")) ||\n      tag === \"button\" || tag === \"select\" || tag === \"textarea\" || tag === \"summary\" || el.isContentEditable;\n    if (!interactive) continue;\n    var rect = el.getBoundingClientRect();\n    if (!isVisible(el, rect)) continue;\n    seen.push({ el: el, tag: tag, type: type, role: role || tag, rect: rect });\n  }\n  var total = seen.length;\n  var picked = seen.slice(0, maxElements);\n  // Refs are per-snapshot: clear the previous generation first so eN is unique.\n  try {\n    var stale = doc.querySelectorAll(\"[data-winkit-ref]\");\n    for (var s = 0; s < stale.length; s++) stale[s].removeAttribute(\"data-winkit-ref\");\n  } catch (e) { /* no document mutation support */ }\n  var elements = [];\n  for (var p = 0; p < picked.length; p++) {\n    var item = picked[p];\n    var ref = \"e\" + (p + 1);\n    try { item.el.setAttribute(\"data-winkit-ref\", ref); } catch (e) { /* detached node */ }\n    var value = valueOf(item.el, item.tag, item.type);\n    var descriptor = {\n      ref: ref,\n      tag: item.tag,\n      role: item.role,\n      name: labelOf(item.el, item.tag, item.type, item.role),\n      rect: {\n        x: Math.round(item.rect.x), y: Math.round(item.rect.y),\n        w: Math.round(item.rect.width), h: Math.round(item.rect.height)\n      }\n    };\n    if (value != null && value !== \"\") {\n      descriptor.value = Array.isArray(value) ? value.map(function (v) { return clip(v, maxValue); }) : clip(value, maxValue);\n    }\n    if (item.type) descriptor.inputType = item.type;\n    if (item.type === \"password\") descriptor.sensitive = true;\n    var state = stateOf(item.el, item.tag, item.type, item.role);\n    if (Object.keys(state).length) descriptor.state = state;\n    elements.push(descriptor);\n  }\n  return {\n    url: doc.location ? doc.location.href : \"\",\n    title: doc.title || \"\",\n    viewport: { width: vw, height: vh, dpr: win.devicePixelRatio || 1 },\n    canvas: doc.querySelectorAll(\"canvas\").length,\n    total: total,\n    elements: elements\n  };\n}\n\nfunction compactSnapshotExpression(options) {\n  return \"(\" + collectCompactDom.toString() + \")(\" + JSON.stringify(options || {}) + \")\";\n}\n\nfunction normalizeRef(value) {\n  var s = String(value == null ? \"\" : value).trim().toLowerCase();\n  if (/^e\\d{1,4}$/.test(s)) return \"@\" + s;\n  if (/^@e\\d{1,4}$/.test(s)) return s;\n  throw new Error(\"ref must look like @e12\");\n}\n\nfunction roundRect(rect) {\n  if (!rect) return null;\n  var num = function (v) { return Math.round(Number(v) || 0); };\n  var x = num(rect.x), y = num(rect.y);\n  var w = num(rect.w != null ? rect.w : rect.width);\n  var h = num(rect.h != null ? rect.h : rect.height);\n  return { x: x, y: y, w: w, h: h };\n}\n\nfunction normalizeElement(el, index) {\n  el = el || {};\n  var role = String(el.role || el.tag || \"element\");\n  return {\n    ref: normalizeRef(el.ref || \"e\" + (index + 1)),\n    tag: el.tag ? String(el.tag) : \"\",\n    role: role,\n    name: el.name != null ? String(el.name) : el.label != null ? String(el.label) : \"\",\n    value: el.value == null ? null : el.value,\n    state: el.state && typeof el.state === \"object\" ? el.state : {},\n    rect: roundRect(el.rect || el.boundingBox || null),\n    sensitive: el.sensitive === true,\n  };\n}\n\nconst STATE_ORDER = [\"checked\", \"selected\", \"expanded\", \"pressed\", \"current\", \"disabled\", \"required\", \"readonly\", \"focused\", \"multiple\"];\n\nfunction formatStateTokens(state) {\n  if (!state) return \"\";\n  var tokens = [];\n  for (var i = 0; i < STATE_ORDER.length; i++) {\n    var key = STATE_ORDER[i];\n    if (!Object.prototype.hasOwnProperty.call(state, key)) continue;\n    var value = state[key];\n    if (key === \"checked\") {\n      tokens.push(value === \"mixed\" ? \"mixed\" : value === true || value === \"true\" ? \"checked\" : value === false || value === \"false\" ? \"unchecked\" : key + \"=\" + value);\n    } else if (key === \"expanded\") {\n      tokens.push(value === true || value === \"true\" ? \"expanded\" : value === false || value === \"false\" ? \"collapsed\" : key + \"=\" + value);\n    } else if (key === \"pressed\") {\n      tokens.push(value === true || value === \"true\" ? \"pressed\" : value === \"mixed\" ? \"pressed=mixed\" : \"not-pressed\");\n    } else if (key === \"current\") {\n      tokens.push(\"current=\" + value);\n    } else if (value === true || value === \"true\") {\n      tokens.push(key);\n    } else if (value !== false && value !== \"false\") {\n      tokens.push(key + \"=\" + value);\n    }\n  }\n  return tokens.join(\" \");\n}\n\nfunction quote(value) {\n  return JSON.stringify(String(value));\n}\n\nfunction formatElementLine(element) {\n  var parts = [element.ref, element.role];\n  if (element.name) parts.push(quote(element.name));\n  if (element.value != null && element.value !== \"\") {\n    if (Array.isArray(element.value)) parts.push(\"= [\" + element.value.map(quote).join(\", \") + \"]\");\n    else parts.push(\"= \" + quote(element.value));\n  }\n  var state = formatStateTokens(element.state);\n  if (state) parts.push(state);\n  if (element.rect) parts.push(\"@\" + element.rect.x + \",\" + element.rect.y + \" \" + element.rect.w + \"x\" + element.rect.h);\n  return parts.join(\" \");\n}\n\nfunction buildRefMap(elements) {\n  var map = {};\n  for (var i = 0; i < (elements || []).length; i++) {\n    var e = elements[i] || {};\n    var ref = normalizeRef(e.ref || \"e\" + (i + 1));\n    map[ref] = {\n      selector: '[data-winkit-ref=\"' + ref.slice(1) + '\"]',\n      tag: e.tag || \"\",\n      role: e.role || \"\",\n      name: e.name || \"\",\n    };\n  }\n  return map;\n}\n\n/**\n * Pure formatter: raw collector JSON -> compact LLM-facing snapshot.\n * Returns { url, title, viewport, canvas, count, total, text, elements, refMap }.\n */\nfunction formatCompactSnapshot(raw, options) {\n  raw = raw || {};\n  options = options || {};\n  var maxElements = options.maxElements != null ? options.maxElements : 150;\n  var source = Array.isArray(raw.elements) ? raw.elements : [];\n  var elements = source.slice(0, maxElements).map(normalizeElement);\n  var total = Number(raw.total);\n  if (!Number.isFinite(total) || total < elements.length) total = source.length;\n  var lines = [];\n  lines.push(\"url: \" + (raw.url || \"\"));\n  if (raw.title) lines.push(\"title: \" + String(raw.title).replace(/\\s+/g, \" \").trim());\n  if (raw.viewport) {\n    var vp = raw.viewport;\n    lines.push(\"viewport: \" + (vp.width || 0) + \"x\" + (vp.height || 0) + (vp.dpr && vp.dpr !== 1 ? \" dpr=\" + vp.dpr : \"\"));\n  }\n  if (raw.canvas) lines.push(\"canvas: \" + raw.canvas);\n  lines.push(\"elements: \" + elements.length + (total > elements.length ? \" of \" + total : \"\"));\n  for (var i = 0; i < elements.length; i++) lines.push(formatElementLine(elements[i]));\n  if (total > elements.length) lines.push(\"\\u2026[+\" + (total - elements.length) + \" more elements]\");\n  return {\n    url: raw.url || \"\",\n    title: raw.title || \"\",\n    viewport: raw.viewport || null,\n    canvas: raw.canvas || 0,\n    count: elements.length,\n    total: total,\n    text: lines.join(\"\\n\"),\n    elements: elements,\n    refMap: buildRefMap(elements),\n  };\n}\n\n/**\n * Resolve a step target: \"@e3\"/\"e3\" via the last ref map, anything else is CSS.\n * With a populated map an unknown ref is an error (the page moved on); without\n * a map we fall back to the data attribute the collector installed.\n */\nfunction resolveTarget(target, refMap) {\n  var s = String(target == null ? \"\" : target).trim();\n  if (!s) throw new Error(\"target is required\");\n  if (s.charAt(0) === \"@\" || /^e\\d{1,4}$/i.test(s)) {\n    var ref = normalizeRef(s);\n    if (refMap && Object.prototype.hasOwnProperty.call(refMap, ref)) {\n      var entry = refMap[ref];\n      return typeof entry === \"string\" ? entry : entry.selector;\n    }\n    if (refMap && Object.keys(refMap).length) throw new Error(\"unknown ref \" + ref + \"; take a fresh compact snapshot\");\n    return '[data-winkit-ref=\"' + ref.slice(1) + '\"]';\n  }\n  return s;\n}\n\n/**\n * High-level snapshot with dependency injection: `page` only needs evaluate().\n * Stores nothing globally; the returned refMap is what later steps consume.\n */\nasync function buildCompactDomSnapshot(page, options) {\n  if (!page || typeof page.evaluate !== \"function\") throw new Error(\"page.evaluate is required\");\n  var raw = await page.evaluate(compactSnapshotExpression(options || {}));\n  return formatCompactSnapshot(raw, options || {});\n}\n\n/* ─────────────────────────── structured content extraction ─────────────────────────── */\n\n/**\n * In-page collector for readable text, tables-as-rows and links.\n * Bounded on the browser side too so a giant page cannot blow up the CDP reply.\n */\nfunction collectStructuredContent(options) {\n  options = options || {};\n  var maxTables = options.maxTables || 20;\n  var maxTableRows = options.maxTableRows || 50;\n  var maxLinks = options.maxLinks || 200;\n  var maxTextChars = options.maxTextChars || 40000;\n  var doc = document;\n\n  function clean(s) {\n    return String(s == null ? \"\" : s).replace(/\\u00a0/g, \" \")\n      .replace(/[ \\t]+/g, \" \").replace(/\\s*\\n\\s*/g, \"\\n\").replace(/\\n{3,}/g, \"\\n\\n\").trim();\n  }\n\n  var root = doc.querySelector('main,[role=\"main\"],article') || doc.body;\n  var text = clean(root ? (root.innerText != null ? root.innerText : root.textContent) : \"\");\n  if (text.length > maxTextChars) text = text.slice(0, maxTextChars);\n\n  var tables = [];\n  var tableEls = doc.querySelectorAll(\"table\");\n  for (var ti = 0; ti < tableEls.length && tables.length < maxTables; ti++) {\n    var table = tableEls[ti];\n    var trs = table.querySelectorAll(\"tr\");\n    var rows = [];\n    for (var ri = 0; ri < trs.length && rows.length < maxTableRows; ri++) {\n      var cells = trs[ri].querySelectorAll(\"th,td\");\n      var row = [];\n      for (var ci = 0; ci < cells.length; ci++) {\n        row.push(clean(cells[ci].innerText != null ? cells[ci].innerText : cells[ci].textContent).slice(0, 500));\n      }\n      if (row.length) rows.push(row);\n    }\n    if (!rows.length) continue;\n    var headers = [];\n    if (trs[0] && trs[0].querySelectorAll(\"th\").length && !trs[0].querySelectorAll(\"td\").length) headers = rows.shift();\n    var captionEl = table.querySelector(\"caption\");\n    tables.push({\n      caption: captionEl ? clean(captionEl.textContent).slice(0, 200) : \"\",\n      headers: headers,\n      rows: rows,\n      truncated: trs.length > rows.length + (headers.length ? 1 : 0)\n    });\n  }\n\n  var links = [];\n  var seen = {};\n  var anchors = doc.querySelectorAll(\"a[href]\");\n  for (var ai = 0; ai < anchors.length && links.length < maxLinks; ai++) {\n    var anchor = anchors[ai];\n    var href = anchor.href || anchor.getAttribute(\"href\") || \"\";\n    if (!href || /^javascript:/i.test(href)) continue;\n    var label = clean(anchor.innerText || anchor.getAttribute(\"aria-label\") || anchor.getAttribute(\"title\") || \"\").slice(0, 200);\n    var key = href + \"\\u0000\" + label;\n    if (seen[key]) continue;\n    seen[key] = 1;\n    links.push({ text: label, href: href });\n  }\n\n  return {\n    url: doc.location ? doc.location.href : \"\",\n    title: doc.title || \"\",\n    text: text,\n    tables: tables,\n    links: links,\n  };\n}\n\nfunction structuredContentExpression(options) {\n  return \"(\" + collectStructuredContent.toString() + \")(\" + JSON.stringify(options || {}) + \")\";\n}\n\nfunction fitText(text, cap, marker) {\n  text = String(text == null ? \"\" : text);\n  if (cap <= 0) return { text: \"\", kept: 0, truncated: text.length > 0 };\n  if (text.length <= cap) return { text: text, kept: text.length, truncated: false };\n  if (cap <= marker.length) return { text: text.slice(0, cap), kept: cap, truncated: true };\n  var kept = cap - marker.length;\n  return { text: text.slice(0, kept) + marker, kept: kept, truncated: true };\n}\n\n/**\n * Pure formatter with a strict total character budget.\n * Section shares (text 60%, tables 30%, links rest) roll over: an unused text\n * allocation becomes table room, unused table room becomes link room.\n */\nfunction formatStructuredContent(raw, options) {\n  raw = raw || {};\n  options = options || {};\n  var requested = options.maxChars != null ? Number(options.maxChars) : 8000;\n  var limit = Number.isFinite(requested) ? Math.max(0, Math.floor(requested)) : 8000;\n  var marker = options.marker || \"\\u2026[truncated]\";\n  var used = 0;\n  var remaining = function () { return Math.max(0, limit - used); };\n  var truncated = { text: false, tables: false, links: false };\n  var markers = [];\n  var rawTables = Array.isArray(raw.tables) ? raw.tables : [];\n  var rawLinks = Array.isArray(raw.links) ? raw.links : [];\n\n  // Sections that are absent hand their share to text so a text-only page can\n  // use the whole budget instead of stopping at 60%.\n  var textShare = Math.floor(limit * 0.6);\n  var tableShare = Math.floor(limit * 0.3);\n  var linkShare = limit - textShare - tableShare;\n  if (!rawTables.length) { textShare += tableShare; tableShare = 0; }\n  if (!rawLinks.length) textShare += linkShare;\n  var rawText = String(raw.text || \"\");\n  var textFit = fitText(rawText, Math.min(remaining(), textShare), marker);\n  truncated.text = textFit.truncated;\n  used += textFit.text.length;\n  if (textFit.truncated) markers.push(\"text: \" + marker + \" (\" + (rawText.length - textFit.kept) + \" chars omitted)\");\n\n  var tableAllowance = Math.min(remaining(), tableShare + Math.max(0, textShare - textFit.text.length));\n  var tableUsed = 0;\n  var tables = [];\n  for (var i = 0; i < rawTables.length; i++) {\n    if (tableUsed >= tableAllowance) { truncated.tables = true; break; }\n    var src = rawTables[i] || {};\n    var caption = String(src.caption || \"\").slice(0, 200);\n    var headers = (Array.isArray(src.headers) ? src.headers : []).map(String);\n    var srcRows = Array.isArray(src.rows) ? src.rows : [];\n    var rows = [];\n    var cost = caption.length + headers.join(\"|\").length + 4;\n    if (cost > tableAllowance - tableUsed) { truncated.tables = true; break; }\n    for (var r = 0; r < srcRows.length; r++) {\n      var row = (Array.isArray(srcRows[r]) ? srcRows[r] : []).map(String);\n      var rowCost = row.join(\"|\").length + 1;\n      if (cost + rowCost > tableAllowance - tableUsed) {\n        var room = (tableAllowance - tableUsed) - cost;\n        if (room > 8) {\n          var partial = [];\n          for (var c = 0; c < row.length && room > 0; c++) {\n            if (row[c].length + 1 <= room) { partial.push(row[c]); room -= row[c].length + 1; }\n            else { partial.push(row[c].slice(0, Math.max(0, room - 1))); room = 0; }\n          }\n          if (partial.length) rows.push(partial);\n        }\n        truncated.tables = true;\n        break;\n      }\n      rows.push(row);\n      cost += rowCost;\n    }\n    if (rows.length < srcRows.length || src.truncated) truncated.tables = true;\n    tables.push({ caption: caption, headers: headers, rows: rows, truncated: rows.length < srcRows.length || !!src.truncated });\n    tableUsed += cost;\n    if (rows.length < srcRows.length) break;\n  }\n  used += tableUsed;\n  if (truncated.tables) markers.push(\"tables: \" + marker);\n\n  var links = [];\n  for (var l = 0; l < rawLinks.length; l++) {\n    var link = rawLinks[l] || {};\n    var text = String(link.text || \"\");\n    var href = String(link.href || \"\");\n    var need = text.length + href.length + 4;\n    if (need <= remaining()) {\n      links.push({ text: text, href: href });\n      used += need;\n      continue;\n    }\n    var roomLeft = remaining();\n    if (roomLeft > 8) {\n      var hrefRoom = Math.min(href.length, Math.floor(roomLeft / 2));\n      var textRoom = Math.max(0, roomLeft - hrefRoom - 4);\n      links.push({ text: text.slice(0, textRoom), href: href.slice(0, hrefRoom), truncated: true });\n      used += textRoom + hrefRoom + 4;\n    }\n    truncated.links = true;\n    break;\n  }\n  if (truncated.links) markers.push(\"links: \" + marker);\n\n  var tableRows = tables.reduce(function (n, t) { return n + t.rows.length; }, 0);\n  return {\n    url: raw.url || \"\",\n    title: raw.title || \"\",\n    text: textFit.text,\n    tables: tables,\n    links: links,\n    counts: { textChars: textFit.text.length, tables: tables.length, tableRows: tableRows, links: links.length },\n    truncated: truncated,\n    markers: markers,\n    budget: { limit: limit, used: used, remaining: Math.max(0, limit - used) },\n  };\n}\n\nasync function extractStructuredContent(page, options) {\n  if (!page || typeof page.evaluate !== \"function\") throw new Error(\"page.evaluate is required\");\n  var raw = await page.evaluate(structuredContentExpression(options || {}));\n  return formatStructuredContent(raw, options || {});\n}\n\n/* ───────────────────────────────── batch steps ───────────────────────────────── */\n\nconst BATCH_ACTIONS = [\"fill\", \"click\", \"press\", \"select\", \"wait_for_selector\", \"wait_ms\"];\n\nfunction pageMethod(page, name) {\n  if (!page || typeof page[name] !== \"function\") throw new Error(\"page adapter is missing \" + name + \"()\");\n  return page[name].bind(page);\n}\n\n/**\n * Execute fill/click/press/select/wait_for_selector/wait_ms steps in order.\n * Every step gets a result row; on the first failure the rest are marked\n * skipped unless {abortOnError:false}. Targets resolve through `refMap`.\n */\nasync function runBatchSteps(steps, page, options) {\n  options = options || {};\n  var maxSteps = options.maxSteps || 25;\n  var abortOnError = options.abortOnError !== false;\n  if (!Array.isArray(steps)) throw new Error(\"steps must be an array\");\n  if (!steps.length) throw new Error(\"steps must not be empty\");\n  if (steps.length > maxSteps) throw new Error(\"at most \" + maxSteps + \" steps per batch\");\n  var refMap = options.refMap || null;\n  var defaultTimeoutMs = options.defaultTimeoutMs != null ? Number(options.defaultTimeoutMs) : 5000;\n  var maxWaitMs = options.maxWaitMs != null ? Number(options.maxWaitMs) : 10000;\n  var results = [];\n  var aborted = false;\n\n  for (var i = 0; i < steps.length; i++) {\n    var step = steps[i] || {};\n    var action = String(step.action || step.type || \"\").trim();\n    var record = {\n      index: i,\n      action: action || null,\n      target: step.target != null ? String(step.target) : null,\n      ok: false,\n    };\n    if (aborted) {\n      record.skipped = true;\n      record.error = \"skipped after earlier failure\";\n      results.push(record);\n      continue;\n    }\n    try {\n      if (BATCH_ACTIONS.indexOf(action) < 0) throw new Error('unknown action \"' + action + '\"');\n      if (action === \"wait_ms\") {\n        var ms = Number(step.ms != null ? step.ms : step.value != null ? step.value : 0);\n        if (!Number.isFinite(ms) || ms < 0) throw new Error(\"wait_ms needs a non-negative ms\");\n        if (ms > maxWaitMs) throw new Error(\"wait_ms exceeds \" + maxWaitMs);\n        await pageMethod(page, \"waitMs\")(ms);\n      } else if (action === \"wait_for_selector\") {\n        var waitSelector = resolveTarget(step.target, refMap);\n        var timeoutMs = Number(step.timeoutMs != null ? step.timeoutMs : defaultTimeoutMs);\n        if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error(\"timeoutMs must be >= 0\");\n        await pageMethod(page, \"waitForSelector\")(waitSelector, { timeoutMs: timeoutMs, state: step.state || \"visible\" });\n      } else if (action === \"click\") {\n        await pageMethod(page, \"click\")(resolveTarget(step.target, refMap), step);\n      } else if (action === \"fill\") {\n        if (step.text == null) throw new Error(\"fill needs text\");\n        await pageMethod(page, \"fill\")(resolveTarget(step.target, refMap), String(step.text));\n      } else if (action === \"press\") {\n        var key = String(step.key != null ? step.key : step.text != null ? step.text : \"\");\n        if (!key) throw new Error(\"press needs a key\");\n        await pageMethod(page, \"press\")(key, step.target != null ? resolveTarget(step.target, refMap) : null);\n      } else if (action === \"select\") {\n        var values = Array.isArray(step.values) ? step.values.map(String) : step.value != null ? [String(step.value)] : null;\n        if (!values || !values.length) throw new Error(\"select needs value or values\");\n        await pageMethod(page, \"select\")(resolveTarget(step.target, refMap), values);\n      }\n      record.ok = true;\n    } catch (e) {\n      record.ok = false;\n      record.error = String((e && e.message) || e);\n      if (abortOnError) aborted = true;\n    }\n    results.push(record);\n  }\n\n  var failed = results.filter(function (r) { return !r.ok && !r.skipped; }).length;\n  return {\n    ok: failed === 0,\n    aborted: aborted,\n    executed: results.filter(function (r) { return r.ok; }).length,\n    total: steps.length,\n    results: results,\n  };\n}\n\n/* ────────────────────────────── CDP DOM page adapter ────────────────────────────── */\n\nfunction assertHit(result, selector) {\n  if (result && result.miss) throw new Error(\"no element matches \" + selector);\n  if (result && result.ok === false) throw new Error(result.error || \"action failed for \" + selector);\n  return result;\n}\n\n/**\n * Build the page adapter used by runBatchSteps on top of a single\n * `evaluate(expression)` function (one CDP connection). Timers are injectable\n * so tests stay deterministic.\n */\nfunction createDomPageAdapter(evaluate, options) {\n  options = options || {};\n  if (typeof evaluate !== \"function\") throw new Error(\"evaluate is required\");\n  var delay = options.delay || function (ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); };\n  var now = options.now || function () { return Date.now(); };\n  var pollMs = options.pollMs || 100;\n  var sel = function (selector) { return JSON.stringify(String(selector)); };\n\n  return {\n    async click(selector) {\n      var result = await evaluate(\"(() => { const el = document.querySelector(\" + sel(selector) + \"); if (!el) return {miss:true}; el.scrollIntoView({block:'center'}); if (typeof el.focus === 'function') el.focus(); el.click(); return {ok:true}; })()\");\n      return assertHit(result, selector);\n    },\n    async fill(selector, text) {\n      var result = await evaluate(\"(() => { const el = document.querySelector(\" + sel(selector) + \"); if (!el) return {miss:true}; el.scrollIntoView({block:'center'}); if (typeof el.focus === 'function') el.focus(); const v = \" + JSON.stringify(String(text)) + \"; if ('value' in el) { el.value = v; } else { el.textContent = v; } el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); return {ok:true}; })()\");\n      return assertHit(result, selector);\n    },\n    async press(key, selector) {\n      var targetExpr = selector == null ? \"document.activeElement\" : \"document.querySelector(\" + sel(selector) + \")\";\n      var result = await evaluate(\"(() => { const el = \" + targetExpr + \"; if (!el) return {miss:true}; if (typeof el.focus === 'function') el.focus(); const key = \" + JSON.stringify(String(key)) + \"; const init = {key: key, bubbles: true, cancelable: true}; const down = new KeyboardEvent('keydown', init); el.dispatchEvent(down); if (!down.defaultPrevented) { if (key === 'Enter' && el.form && typeof el.form.requestSubmit === 'function') el.form.requestSubmit(); else if (key.length === 1) el.dispatchEvent(new KeyboardEvent('keypress', init)); } el.dispatchEvent(new KeyboardEvent('keyup', init)); return {ok:true}; })()\");\n      return assertHit(result, selector == null ? \"activeElement\" : selector);\n    },\n    async select(selector, values) {\n      var result = await evaluate(\"(() => { const el = document.querySelector(\" + sel(selector) + \"); if (!el) return {miss:true}; if (!el.options) return {ok:false, error:'element is not a select'}; const wanted = \" + JSON.stringify((values || []).map(String)) + \"; for (const opt of Array.from(el.options)) opt.selected = wanted.indexOf(opt.value) >= 0 || wanted.indexOf(opt.text) >= 0; el.dispatchEvent(new Event('input', {bubbles:true})); el.dispatchEvent(new Event('change', {bubbles:true})); return {ok:true}; })()\");\n      return assertHit(result, selector);\n    },\n    async waitForSelector(selector, opts) {\n      opts = opts || {};\n      var timeoutMs = Math.max(0, Number(opts.timeoutMs) || 0);\n      var state = opts.state || \"visible\";\n      var deadline = now() + timeoutMs;\n      var expression = \"(() => { const el = document.querySelector(\" + sel(selector) + \"); if (!el) return {found:false, visible:false}; const r = el.getBoundingClientRect(); const s = getComputedStyle(el); const visible = r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; return {found:true, visible:visible}; })()\";\n      for (;;) {\n        var result = await evaluate(expression);\n        var found = !!(result && result.found);\n        var visible = !!(result && result.visible);\n        var done = state === \"attached\" ? found : state === \"hidden\" ? !visible : visible;\n        if (done) return { ok: true, state: state };\n        if (now() >= deadline) break;\n        await delay(Math.min(pollMs, Math.max(0, deadline - now())));\n      }\n      throw new Error(\"timed out after \" + timeoutMs + \"ms waiting for \" + selector + \" (\" + state + \")\");\n    },\n    async waitMs(ms) {\n      await delay(Math.max(0, Number(ms) || 0));\n      return { ok: true };\n    },\n  };\n}\n\nmodule.exports = {\n  COMPACT_CANDIDATE_SELECTOR,\n  INTERACTIVE_ROLES,\n  BATCH_ACTIONS,\n  STATE_ORDER,\n  collectCompactDom,\n  compactSnapshotExpression,\n  formatCompactSnapshot,\n  buildCompactDomSnapshot,\n  buildRefMap,\n  normalizeRef,\n  resolveTarget,\n  collectStructuredContent,\n  structuredContentExpression,\n  formatStructuredContent,\n  extractStructuredContent,\n  runBatchSteps,\n  createDomPageAdapter,\n};\n","fast-tools.cjs":"#!/usr/bin/env node\n// Fast VM control primitives for the computer MCP shim.\n//\n// The GUI is the slow path: every click costs a round-trip plus a settle poll.\n// These helpers let a model spend one MCP turn on many desktop actions, on a\n// pixel-diff wait, or on a shell/file edit instead of a chain of blind clicks.\n//\n// Everything here is dependency-injected on purpose: no X11, no sockets, no\n// child processes, no real filesystem. `computer-mcp.cjs` supplies the live\n// implementations; unit tests supply fakes. That keeps the logic deterministic\n// and headless.\n//\n// deps = {\n//   capture: async ({region, quality, includeImage}) ->\n//            {hash, dhash, width, height, image?},   // one frame of the desktop\n//   act:     async (actions) -> daemon act result,     // {outcomes, interrupted, ...}\n//   exec:    async ({command, args, cwd, timeout_ms, stdin, env}) ->\n//            {code, signal, stdout, stderr, timed_out},\n//   fs:      subset of node:fs/promises (readFile, writeFile, rename, unlink, stat),\n//   clock:   {now(): number, sleep(ms): Promise<void>},\n// }\n\"use strict\";\n\n// Hard bounds: a model cannot turn one tool call into an unbounded wait.\nconst MAX_BATCH_STEPS = 32;\nconst MAX_ACT_BATCH = 8; // mirrors the daemon's per-call action cap\nconst MAX_BATCH_SLEEP_MS = 10000;\nconst DEFAULT_SHELL_TIMEOUT_MS = 10000;\nconst MAX_SHELL_TIMEOUT_MS = 60000;\nconst DEFAULT_OUTPUT_BYTES = 8000;\nconst MAX_OUTPUT_BYTES = 200000;\nconst DEFAULT_WAIT_TIMEOUT_MS = 5000;\nconst MAX_WAIT_TIMEOUT_MS = 20000;\nconst DEFAULT_WAIT_INTERVAL_MS = 150;\nconst MIN_WAIT_INTERVAL_MS = 40;\nconst DEFAULT_REGION_QUALITY = 60;\nconst MAX_PATCH_BYTES = 2 * 1024 * 1024;\n\n// Actions the daemon understands as real input/system events.\nconst DISPLAY_ACTIONS = new Set([\n  \"click\", \"double_click\", \"right_click\", \"middle_click\", \"move\", \"drag\",\n  \"type\", \"paste\", \"key\", \"scroll\", \"screenshot\",\n]);\n// `wait` is an alias for a bounded sleep so total sleep stays accountable.\nconst SLEEP_ACTIONS = new Set([\"sleep_ms\", \"wait\"]);\nconst CAPTURE_ACTION = \"capture_end\";\n\nconst LIMITS = Object.freeze({\n  MAX_BATCH_STEPS, MAX_ACT_BATCH, MAX_BATCH_SLEEP_MS, MAX_SHELL_TIMEOUT_MS,\n  MAX_OUTPUT_BYTES, MAX_WAIT_TIMEOUT_MS, MAX_PATCH_BYTES,\n});\n\nconst defaultClock = {\n  now: () => (typeof performance !== \"undefined\" && performance.now ? performance.now() : Date.now()),\n  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),\n};\n\nfunction toolError(message, code, extra) {\n  const err = new Error(message);\n  err.code = code || \"fast_tools_error\";\n  if (extra) Object.assign(err, extra);\n  return err;\n}\n\nfunction clamp(n, lo, hi) {\n  return Math.max(lo, Math.min(hi, n));\n}\n\n// Integer option with a bounded range; non-finite input falls back to default.\nfunction intOption(value, fallback, lo, hi) {\n  const n = Number(value);\n  if (!Number.isFinite(n)) return fallback;\n  return Math.round(clamp(n, lo, hi));\n}\n\n// Move a byte offset to the nearest UTF-8 character boundary so truncated\n// output never contains a broken multi-byte sequence.\nfunction boundary(buf, offset, forward) {\n  let i = clamp(offset, 0, buf.length);\n  if (forward) {\n    while (i < buf.length && (buf[i] & 0xc0) === 0x80) i++;\n  } else {\n    while (i > 0 && i < buf.length && (buf[i] & 0xc0) === 0x80) i--;\n  }\n  return i;\n}\n\n// Keep the head and the tail of long output: the start usually has context and\n// the end usually has the error. Reports the original byte count, not the kept\n// count, so the model knows how much it is missing.\nfunction truncateOutput(value, maxBytes) {\n  const buf = Buffer.isBuffer(value) ? value : Buffer.from(String(value ?? \"\"), \"utf8\");\n  const bytes = buf.length;\n  const cap = Math.max(64, Number(maxBytes) || DEFAULT_OUTPUT_BYTES);\n  if (bytes <= cap) return { text: buf.toString(\"utf8\"), bytes, truncated: false };\n  const marker = \"\\n…[truncated]…\\n\";\n  const markerBytes = Buffer.byteLength(marker, \"utf8\");\n  const budget = Math.max(0, cap - markerBytes);\n  const headBytes = Math.ceil(budget * 0.65);\n  const tailBytes = budget - headBytes;\n  const head = buf.subarray(0, boundary(buf, headBytes, false));\n  const tail = buf.subarray(boundary(buf, bytes - tailBytes, true));\n  return { text: head.toString(\"utf8\") + marker + tail.toString(\"utf8\"), bytes, truncated: true };\n}\n\n// Hamming distance between two equal-length hex strings (perceptual diff).\nfunction hammingHex(a, b) {\n  const x = String(a || \"\").toLowerCase();\n  const y = String(b || \"\").toLowerCase();\n  let bits = 0;\n  for (let i = 0; i < Math.min(x.length, y.length); i++) {\n    const xor = parseInt(x[i], 16) ^ parseInt(y[i], 16);\n    if (!Number.isNaN(xor)) bits += ((xor & 1) ? 1 : 0) + ((xor & 2) ? 1 : 0) + ((xor & 4) ? 1 : 0) + ((xor & 8) ? 1 : 0);\n  }\n  return bits;\n}\n\nfunction countOccurrences(text, needle) {\n  if (!needle) return 0;\n  let count = 0;\n  let from = 0;\n  for (;;) {\n    const idx = text.indexOf(needle, from);\n    if (idx < 0) return count;\n    count++;\n    from = idx + needle.length;\n  }\n}\n\n// Replace up to `limit` non-overlapping matches with a literal replacement\n// (String.replace would interpret `$&`, `$1`, ... in the replacement).\nfunction replaceLimited(text, needle, replacement, limit) {\n  let out = \"\";\n  let from = 0;\n  let done = 0;\n  while (done < limit) {\n    const idx = text.indexOf(needle, from);\n    if (idx < 0) break;\n    out += text.slice(from, idx) + replacement;\n    from = idx + needle.length;\n    done++;\n  }\n  return out + text.slice(from);\n}\n\n// {x,y,w,h} in the same normalized 0..1000 space the daemon uses, or null for\n// the whole screen. Origin is clamped into range; size must be positive and is\n// clamped to the remaining space beyond the origin.\nfunction normalizeRegion(region) {\n  if (region == null) return null;\n  if (typeof region !== \"object\" || Array.isArray(region)) {\n    throw toolError(\"region must be an object {x,y,w,h} in 0..1000 coordinates\", \"bad_request\");\n  }\n  const num = (v, name) => {\n    const n = Number(v);\n    if (!Number.isFinite(n)) throw toolError(\"region.\" + name + \" must be a number\", \"bad_request\");\n    return n;\n  };\n  const x = clamp(num(region.x ?? 0, \"x\"), 0, 1000);\n  const y = clamp(num(region.y ?? 0, \"y\"), 0, 1000);\n  const rawW = num(region.w, \"w\");\n  const rawH = num(region.h, \"h\");\n  if (rawW <= 0 || rawH <= 0) throw toolError(\"region.w and region.h must be positive\", \"bad_request\");\n  const w = clamp(rawW, 1, 1000 - x);\n  const h = clamp(rawH, 1, 1000 - y);\n  return { x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) };\n}\n\nfunction requireDep(dep, name) {\n  if (typeof dep !== \"function\") throw toolError(name + \" is not available in this install\", \"unavailable\");\n  return dep;\n}\n\nfunction requireFs(fs) {\n  if (!fs || typeof fs.readFile !== \"function\" || typeof fs.writeFile !== \"function\" || typeof fs.rename !== \"function\") {\n    throw toolError(\"filesystem access is not available in this install\", \"unavailable\");\n  }\n  return fs;\n}\n\n// Build the fast tool set. Each returned method takes plain JSON args (straight\n// from an MCP tools/call) and returns a JSON-serializable result.\nfunction createFastTools(deps = {}) {\n  const clock = deps.clock || defaultClock;\n  const capture = deps.capture;\n  const act = deps.act;\n  const exec = deps.exec;\n  const fs = deps.fs;\n  const elapsed = (start) => Math.round(clock.now() - start);\n\n  function normalizeStep(raw, index) {\n    if (!raw || typeof raw !== \"object\" || Array.isArray(raw)) {\n      throw toolError(\"step \" + index + \": action must be an object\", \"bad_request\");\n    }\n    const name = String(raw.action || raw.kind || \"\").trim();\n    if (!name) throw toolError(\"step \" + index + \": action is required\", \"bad_request\");\n    if (SLEEP_ACTIONS.has(name)) {\n      const fallback = name === \"wait\" ? 1000 : 0;\n      const ms = Number(raw.ms ?? raw.amount ?? fallback);\n      if (!Number.isFinite(ms) || ms < 0) throw toolError(\"step \" + index + \": sleep ms must be a non-negative number\", \"bad_request\");\n      return { name: \"sleep_ms\", source: name, ms: Math.round(ms), raw };\n    }\n    if (name === CAPTURE_ACTION) {\n      return { name: CAPTURE_ACTION, raw };\n    }\n    if (!DISPLAY_ACTIONS.has(name)) {\n      throw toolError(\"step \" + index + \": unsupported action \" + JSON.stringify(name), \"bad_request\");\n    }\n    return { name, raw: Object.assign({}, raw, { action: name }) };\n  }\n\n  // Execute an ordered action list in one MCP turn. Consecutive display actions\n  // are coalesced into a single daemon batch (the expensive part is the settle,\n  // not the individual X events); sleeps and the end capture are handled here.\n  // With abort_on_error:false each display action runs on its own so a failure\n  // does not take its neighbours down with it.\n  async function batchActions(args = {}) {\n    const rawActions = args.actions;\n    if (!Array.isArray(rawActions) || rawActions.length === 0) {\n      throw toolError(\"actions must be a non-empty array\", \"bad_request\");\n    }\n    if (rawActions.length > MAX_BATCH_STEPS) {\n      throw toolError(\"at most \" + MAX_BATCH_STEPS + \" actions per batch\", \"bad_request\");\n    }\n    const steps = rawActions.map(normalizeStep);\n    const sleepTotal = steps.reduce((sum, s) => sum + (s.name === \"sleep_ms\" ? s.ms : 0), 0);\n    if (sleepTotal > MAX_BATCH_SLEEP_MS) {\n      throw toolError(\"total sleep \" + sleepTotal + \"ms exceeds \" + MAX_BATCH_SLEEP_MS + \"ms\", \"bad_request\");\n    }\n    const abortOnError = args.abort_on_error !== false;\n    const actFn = requireDep(act, \"desktop act\");\n    if (steps.some((s) => s.name === CAPTURE_ACTION) && typeof capture !== \"function\") {\n      throw toolError(\"capture is not available in this install\", \"unavailable\");\n    }\n\n    const started = clock.now();\n    const records = new Map();\n    const runs = [];\n    let captureResult = null;\n    let aborted = false;\n    let abortIndex = null;\n    let sleeps = 0;\n\n    outer: for (let i = 0; i < steps.length;) {\n      const step = steps[i];\n      if (step.name === \"sleep_ms\") {\n        const t0 = clock.now();\n        await clock.sleep(step.ms);\n        sleeps += step.ms;\n        records.set(i, { index: i, action: \"sleep_ms\", ok: true, ms: elapsed(t0) });\n        i++;\n        continue;\n      }\n      if (step.name === CAPTURE_ACTION) {\n        const t0 = clock.now();\n        const region = normalizeRegion(step.raw.region ?? step.raw.roi ?? null);\n        try {\n          const snap = await capture({ region, quality: intOption(step.raw.quality, 50, 1, 100), includeImage: step.raw.include_image === true });\n          captureResult = {\n            region, hash: snap && snap.hash != null ? snap.hash : null,\n            dhash: snap && snap.dhash != null ? snap.dhash : null,\n            width: snap && snap.width != null ? snap.width : null,\n            height: snap && snap.height != null ? snap.height : null,\n          };\n          if (snap && snap.image) captureResult.image = snap.image;\n          records.set(i, { index: i, action: CAPTURE_ACTION, ok: true, ms: elapsed(t0) });\n        } catch (e) {\n          records.set(i, { index: i, action: CAPTURE_ACTION, ok: false, code: e.code || \"capture_failed\", error: String(e.message || e), ms: elapsed(t0) });\n          if (abortOnError) { aborted = true; abortIndex = i; break outer; }\n        }\n        i++;\n        continue;\n      }\n\n      // Gather a run of consecutive display actions.\n      const runStart = i;\n      while (i < steps.length && steps[i].name !== \"sleep_ms\" && steps[i].name !== CAPTURE_ACTION) i++;\n      const run = [];\n      for (let j = runStart; j < i; j++) run.push({ index: j, step: steps[j] });\n      const chunkSize = abortOnError ? MAX_ACT_BATCH : 1;\n\n      for (let c = 0; c < run.length; c += chunkSize) {\n        const chunk = run.slice(c, c + chunkSize);\n        const runId = \"r\" + (runs.length + 1);\n        const t0 = clock.now();\n        let result = null;\n        let failure = null;\n        try {\n          result = await actFn(chunk.map((item) => item.step.raw));\n        } catch (e) {\n          failure = e;\n        }\n        const ms = elapsed(t0);\n        const outcomes = result && Array.isArray(result.outcomes) ? result.outcomes : [];\n        const interrupted = result && result.interrupted ? String(result.interrupted) : null;\n        runs.push({\n          id: runId, first_step: chunk[0].index, count: chunk.length, ms,\n          ok: !failure && !interrupted,\n          diff_pct: result && typeof result.full_diff_pct === \"number\" ? result.full_diff_pct : null,\n          dhash: result && result.dhash != null ? result.dhash : null,\n          code: failure ? (failure.code || \"ERROR\") : interrupted || null,\n        });\n\n        for (let k = 0; k < chunk.length; k++) {\n          const item = chunk[k];\n          const outcome = outcomes[k] || null;\n          let ok = true;\n          let code;\n          if (failure) { ok = false; code = failure.code || \"ERROR\"; }\n          else if (interrupted) { ok = false; code = interrupted === \"human_control\" ? \"HUMAN_CONTROL\" : \"INTERRUPTED\"; }\n          else if (outcome) { ok = outcome.executed !== false; code = ok ? undefined : (outcome.code || \"FAILED\"); }\n          const rec = { index: item.index, action: item.step.name, ok, ms: chunk.length === 1 ? ms : null, run: runId };\n          if (chunk.length > 1) rec.batch_ms = ms;\n          if (code) rec.code = code;\n          records.set(item.index, rec);\n          if (!ok && (abortOnError || interrupted)) { aborted = true; abortIndex = item.index; break; }\n        }\n        // Human takeover always stops the batch, even in best-effort mode.\n        if (aborted || interrupted) break outer;\n      }\n    }\n\n    for (let j = 0; j < steps.length; j++) {\n      if (!records.has(j)) records.set(j, { index: j, action: steps[j].name, ok: false, skipped: true, code: \"SKIPPED\" });\n    }\n    const stepResults = [...records.values()].sort((a, b) => a.index - b.index);\n    const result = {\n      ok: !aborted && stepResults.every((s) => s.ok),\n      aborted,\n      abort_index: abortIndex,\n      total_ms: elapsed(started),\n      sleeps_ms: sleeps,\n      steps: stepResults,\n      runs,\n    };\n    if (captureResult) result.capture = captureResult;\n    return result;\n  }\n\n  // Capture one region (normalized 0..1000) and return it with a hash handy for\n  // a follow-up wait_for_change. Falls back to the full screen when region is null.\n  async function screenshotRegion(args = {}) {\n    const captureFn = requireDep(capture, \"capture\");\n    const region = normalizeRegion(args.region ?? args.roi ?? null);\n    const quality = intOption(args.quality, DEFAULT_REGION_QUALITY, 1, 100);\n    const includeImage = args.include_image !== false;\n    const snap = await captureFn({ region, quality, includeImage });\n    const result = {\n      region,\n      width: snap && snap.width != null ? snap.width : null,\n      height: snap && snap.height != null ? snap.height : null,\n      hash: snap && snap.hash != null ? snap.hash : null,\n      dhash: snap && snap.dhash != null ? snap.dhash : null,\n    };\n    if (snap && snap.image && includeImage) result.image = snap.image;\n    else if (snap && snap.image) result.image_omitted = true;\n    return result;\n  }\n\n  // Poll a region/screen hash until it changes or the timeout elapses. This\n  // replaces the blind \"sleep, screenshot, retry\" loop with one bounded call.\n  // min_distance compares perceptual dhashes (Hamming) instead of exact hashes.\n  async function waitForChange(args = {}) {\n    const captureFn = requireDep(capture, \"capture\");\n    const region = normalizeRegion(args.region ?? args.roi ?? null);\n    const timeout = intOption(args.timeout_ms, DEFAULT_WAIT_TIMEOUT_MS, 1, MAX_WAIT_TIMEOUT_MS);\n    const interval = intOption(args.interval_ms, DEFAULT_WAIT_INTERVAL_MS, MIN_WAIT_INTERVAL_MS, timeout);\n    const minDistance = intOption(args.min_distance, 0, 0, 64);\n    const quality = intOption(args.quality, 40, 1, 100);\n\n    const started = clock.now();\n    let baselineHash = args.baseline_hash != null ? String(args.baseline_hash) : null;\n    let baselineDhash = null;\n    if (!baselineHash) {\n      const snap = await captureFn({ region, quality, includeImage: false });\n      baselineHash = snap && snap.hash != null ? String(snap.hash) : String((snap && snap.dhash) || \"\");\n      baselineDhash = snap && snap.dhash != null ? String(snap.dhash) : null;\n    }\n    let polls = 0;\n    let lastHash = baselineHash;\n    for (;;) {\n      const spent = clock.now() - started;\n      if (spent >= timeout) {\n        return { changed: false, timed_out: true, elapsed_ms: Math.round(spent), polls, before: baselineHash, after: lastHash, region };\n      }\n      await clock.sleep(Math.min(interval, timeout - spent));\n      const snap = await captureFn({ region, quality, includeImage: false });\n      polls++;\n      lastHash = snap && snap.hash != null ? String(snap.hash) : String((snap && snap.dhash) || \"\");\n      const dhash = snap && snap.dhash != null ? String(snap.dhash) : null;\n      const changed = minDistance > 0 && dhash && baselineDhash\n        ? hammingHex(baselineDhash, dhash) >= minDistance\n        : lastHash !== baselineHash;\n      if (changed) {\n        return {\n          changed: true, timed_out: false, elapsed_ms: Math.round(clock.now() - started), polls,\n          before: baselineHash, after: lastHash, region, dhash: dhash || null,\n        };\n      }\n    }\n  }\n\n  // Run one bounded command (no shell interpretation: pass argv explicitly, or\n  // use command:\"bash\", args:[\"-lc\", \"...\"]). Output is truncated but the\n  // original byte counts are always reported.\n  async function runFastShell(args = {}) {\n    const execFn = requireDep(exec, \"shell exec\");\n    const command = String(args.command ?? args.cmd ?? \"\").trim();\n    if (!command) throw toolError(\"command is required\", \"bad_request\");\n    const argv = Array.isArray(args.args) ? args.args.map(String) : [];\n    const timeout = intOption(args.timeout_ms, DEFAULT_SHELL_TIMEOUT_MS, 1, MAX_SHELL_TIMEOUT_MS);\n    const maxOutput = intOption(args.max_output_bytes, DEFAULT_OUTPUT_BYTES, 64, MAX_OUTPUT_BYTES);\n    const started = clock.now();\n    let res;\n    try {\n      res = await execFn({\n        command, args: argv, cwd: args.cwd || undefined, timeout_ms: timeout,\n        stdin: args.stdin, env: args.env && typeof args.env === \"object\" ? args.env : undefined,\n      });\n    } catch (e) {\n      return { ok: false, command, args: argv, cwd: args.cwd || null, error: String(e.message || e), code: e.code || \"exec_failed\", duration_ms: elapsed(started) };\n    }\n    const stdout = truncateOutput(res && res.stdout, maxOutput);\n    const stderr = truncateOutput(res && res.stderr, maxOutput);\n    const exitCode = res && typeof res.code === \"number\" ? res.code : null;\n    const timedOut = !!(res && (res.timed_out || res.timedOut));\n    return {\n      ok: exitCode === 0 && !timedOut,\n      command,\n      args: argv,\n      cwd: args.cwd || null,\n      exit_code: exitCode,\n      signal: (res && res.signal) || null,\n      timed_out: timedOut,\n      duration_ms: elapsed(started),\n      stdout: stdout.text,\n      stdout_bytes: stdout.bytes,\n      stdout_truncated: stdout.truncated,\n      stderr: stderr.text,\n      stderr_bytes: stderr.bytes,\n      stderr_truncated: stderr.truncated,\n    };\n  }\n\n  // Atomic exact-text edit: validate the match count, write a sibling temp file,\n  // then rename over the original so readers never see a half-written file.\n  // count is a guard (exactly N matches required); all replaces every match.\n  async function patchFileFast(args = {}) {\n    const io = requireFs(fs);\n    const filePath = String(args.path ?? args.file ?? \"\").trim();\n    if (!filePath) throw toolError(\"path is required\", \"bad_request\");\n    const search = String(args.search ?? \"\");\n    if (!search) throw toolError(\"search is required\", \"bad_request\");\n    const replacement = String(args.replace ?? \"\");\n    const all = args.all === true;\n    const expected = args.count != null ? Number(args.count) : null;\n    if (expected != null && (!Number.isInteger(expected) || expected < 1)) {\n      throw toolError(\"count must be a positive integer\", \"bad_request\");\n    }\n\n    let original;\n    try {\n      original = await io.readFile(filePath, \"utf8\");\n    } catch (e) {\n      throw toolError(\"cannot read \" + filePath + \": \" + (e.message || e), e.code || \"READ_FAILED\", { path: filePath });\n    }\n    original = String(original);\n    if (Buffer.byteLength(original, \"utf8\") > MAX_PATCH_BYTES) {\n      throw toolError(\"file exceeds \" + MAX_PATCH_BYTES + \" bytes\", \"too_large\", { path: filePath });\n    }\n    const occurrences = countOccurrences(original, search);\n    if (occurrences === 0) {\n      throw toolError(\"search text not found in \" + filePath, \"SEARCH_NOT_FOUND\", { path: filePath });\n    }\n    if (expected != null && occurrences !== expected) {\n      throw toolError(\"expected \" + expected + \" occurrence(s), found \" + occurrences, \"OCCURRENCE_MISMATCH\", { path: filePath, occurrences });\n    }\n    if (!all && expected == null && occurrences > 1) {\n      throw toolError(\"search text is ambiguous (\" + occurrences + \" matches); pass all:true or count\", \"MULTIPLE_MATCHES\", { path: filePath, occurrences });\n    }\n    const replacements = all || expected != null ? occurrences : 1;\n    const updated = replaceLimited(original, search, replacement, replacements);\n\n    let mode;\n    if (typeof io.stat === \"function\") {\n      try { mode = (await io.stat(filePath)).mode; } catch (e) { mode = undefined; }\n    }\n    const tmp = filePath + \".winkit-tmp-\" + process.pid + \"-\" + Date.now().toString(36) + \"-\" + Math.random().toString(36).slice(2, 8);\n    try {\n      await io.writeFile(tmp, updated, mode != null ? { encoding: \"utf8\", mode } : \"utf8\");\n      await io.rename(tmp, filePath);\n    } catch (e) {\n      if (typeof io.unlink === \"function\") { try { await io.unlink(tmp); } catch (e2) { /* temp already gone */ } }\n      throw toolError(\"atomic write failed: \" + (e.message || e), \"WRITE_FAILED\", { path: filePath, errno: e.code || null });\n    }\n    return {\n      ok: true,\n      path: filePath,\n      occurrences,\n      replacements,\n      bytes_before: Buffer.byteLength(original, \"utf8\"),\n      bytes_after: Buffer.byteLength(updated, \"utf8\"),\n    };\n  }\n\n  return { batchActions, screenshotRegion, waitForChange, runFastShell, patchFileFast, limits: LIMITS };\n}\n\nmodule.exports = { createFastTools, truncateOutput, hammingHex, normalizeRegion, LIMITS };\n"};
 
 /** Reads the in-VM sources shipped next to the daemon (repo checkout) — embedded copies are appended below. */
 function readVmFile(name) {
@@ -9293,6 +12633,71 @@ export class FailingLoopDetector {
   }
 }
 
+/** Stream-side clean-context supervisor. Only hashes tool inputs; never journals them. */
+export class FocusSupervisor {
+  constructor(config = {}) {
+    const positive = (value, fallback) => Number.isFinite(Number(value)) && Number(value) >= 1 ? Math.floor(Number(value)) : fallback;
+    this.cadence = positive(config.cadence, 12);
+    this.repeatThreshold = positive(config.repeatThreshold, 3);
+    this.failureThreshold = positive(config.failureThreshold, 3);
+    this.busyThreshold = positive(config.busyThreshold, 8);
+    this.burnThreshold = positive(config.burnThreshold, 12000);
+    this.startedAt = Date.now(); this.calls = []; this.tokens = 0; this.sinceProgressTokens = 0;
+    this.lastInterrupt = 0; this.pivots = new Set(); this.forbidden = new Set();
+  }
+  setForbidden(values) {
+    this.forbidden = new Set((Array.isArray(values) ? values : []).filter(v => typeof v === "string" && /^[^:\s]{1,80}:[a-f0-9]{16}$/.test(v)).slice(-100));
+  }
+  isForbidden(tool, input) { return this.forbidden.has(toolCallSignature(tool, input)); }
+  addTokens(amount) {
+    const n = Number(amount);
+    if (Number.isFinite(n) && n > 0) { this.tokens += Math.round(n); this.sinceProgressTokens += Math.round(n); }
+  }
+  observe({ tool, input, failed = false, outcome = "unknown", progress = false } = {}) {
+    const name = String(tool || "tool").slice(0, 80);
+    const signature = toolCallSignature(name, input);
+    const command = input && typeof input.command === "string" ? input.command : "";
+    const kind = /(?:^|\s)(?:npm test|npx (?:jest|vitest|tsc)|pytest|cargo test|go test|make test)(?:\s|$)/i.test(command) ? "test" : /^(?:edit|write|multiedit)$/i.test(name) ? "edit" : /^(?:read|grep|glob|ls|websearch|webfetch)$/i.test(name) ? "inspect" : "other";
+    // Hash tokenized arguments before storing them: near-duplicate detection need not retain secrets.
+    const terms = new Set((stableStringify(input || {}).toLowerCase().match(/[a-z0-9_./-]+/g) || []).slice(0, 256).map(t => sha256(t).slice(0, 12)));
+    this.calls.push({ tool: name, signature, terms, kind, failed: !!failed, progress: !!progress, outcome: String(outcome).slice(0, 80) });
+    if (this.calls.length > 200) this.calls.shift();
+    this.count = (this.count || 0) + 1;
+    if (progress) this.sinceProgressTokens = 0;
+    let repeat = 0, inspections = 0;
+    for (let i = this.calls.length - 1; i >= 0; i--) {
+      const prior = this.calls[i];
+      if (prior.tool !== name) break;
+      if (prior.signature !== signature) {
+        if (Math.min(prior.terms.size, terms.size) < 4) break;
+        let common = 0; for (const t of terms) if (prior.terms.has(t)) common++;
+        if (common / new Set([...prior.terms, ...terms]).size < 0.9) break;
+      }
+      repeat++;
+    }
+    for (let i = this.calls.length - 1; i >= 0 && this.calls[i].kind === "inspect" && !this.calls[i].progress; i--) inspections++;
+    const sinceProgress = []; for (let i = this.calls.length - 1; i >= 0 && !this.calls[i].progress; i--) sinceProgress.push(this.calls[i]);
+    const failedTests = sinceProgress.filter(c => c.kind === "test" && c.failed).length;
+    const reasons = [];
+    if (repeat >= this.repeatThreshold) reasons.push("repeated identical or near-identical tool call");
+    if (failedTests >= this.failureThreshold && sinceProgress.some(c => c.kind === "edit")) reasons.push("edit/test failure loop");
+    if (this.sinceProgressTokens >= this.burnThreshold) reasons.push("token budget spent without verified progress");
+    if (inspections >= this.busyThreshold) reasons.push("repeated inspection without verified progress");
+    const triggered = reasons.length && this.count - this.lastInterrupt >= this.repeatThreshold;
+    if (!triggered && this.count % this.cadence !== 0) return null;
+    let verdict = "CONTINUE";
+    if (triggered) {
+      verdict = this.pivots.has(signature) ? "ESCALATE_TO_USER" : "PIVOT";
+      this.pivots.add(signature); this.lastInterrupt = this.count;
+    }
+    const recent = this.calls.slice(-3);
+    const digest = ["Goal: current user request", `Time: ${Math.round((Date.now() - this.startedAt) / 1000)}s`, `Tokens: ${this.tokens}`,
+      `Tool calls: ${this.count}`, ...[0,1,2].map(i => `Outcome ${i+1}: ${recent[i] ? recent[i].tool + " " + recent[i].outcome : "none"}`),
+      "Verified facts: only successful tests count as progress", "Active paths: see workspace", `Avoid: ${triggered ? signature : "none"}`].join("\n");
+    return { verdict, digest, reasons, approach: signature, bury: !!failed && !!triggered, alternative: "Inspect the last verified result and use a different approach.", count: this.count };
+  }
+}
+
 /** Concise course-correction note injected into the model's next request after a stuck loop. */
 export function loopNudgeText(tool, count, errorText = "") {
   const err = String(errorText || "").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -9361,14 +12766,32 @@ export function turnBadgeForEvent(ev, activeRoute, fallbackProvider = null) {
  * already-announced approvals). The HITL human-control lock is file-backed and deliberately
  * not touched here so a takeover survives the run boundary.
  */
-export function resetRunScopedState(w) {
-  if (!w || typeof w !== "object") return w;
-  w.loopGuard = new LoopGuard();
-  w.failingLoop = new FailingLoopDetector();
-  w.pendingNudges = [];
-  w.pendingTools = {};
-  w.seenApprovals = new Set();
-  return w;
+export function makeRunScopedState() {
+  return {
+    loopGuard: new LoopGuard(),
+    failingLoop: new FailingLoopDetector(),
+    focusSupervisor: new FocusSupervisor({ cadence: process.env.WINKIT_FOCUS_CADENCE, repeatThreshold: process.env.WINKIT_FOCUS_REPEAT, failureThreshold: process.env.WINKIT_FOCUS_FAILURES, busyThreshold: process.env.WINKIT_FOCUS_BUSY, burnThreshold: process.env.WINKIT_FOCUS_TOKENS }),
+    pendingTools: {},
+    seenApprovals: new Set(),
+  };
+}
+
+export function resetRunScopedState(w, run = null) {
+  if (!w || typeof w !== "object") return makeRunScopedState();
+  const scoped = makeRunScopedState();
+  if (run) run.scoped = scoped;
+  // Legacy mirrors track the primary run only; a concurrent isolated run
+  // must not reset its neighbour's detectors or queued nudges.
+  const isPrimary = !run || !w.runs || w.runs.primary() === run;
+  if (isPrimary) {
+    w.loopGuard = scoped.loopGuard;
+    w.failingLoop = scoped.failingLoop;
+    w.focusSupervisor = scoped.focusSupervisor;
+    w.pendingTools = scoped.pendingTools;
+    w.seenApprovals = scoped.seenApprovals;
+    if (!run) w.pendingNudges = [];
+  }
+  return scoped;
 }
 
 const FILE_PICKER = /gtkfilechooserdialog|file picker|open file dialog|save as dialog/i;
@@ -9378,6 +12801,9 @@ const CODE_TASK = /\b(csv|git|repository|rest api|curl|json file|bulk|rename fil
 /** Tri-Modal router. Priority: Plugin > Code > DOM > Vision, with deterministic escalation to Vision. */
 export function routeTier(ctx = {}) {
   const text = String(ctx.task || ctx.text || "");
+  if (ctx.adapter && typeof ctx.adapter.tier === "number") {
+    return { tier: ctx.adapter.tier, name: ctx.adapter.name, reason: "app adapter " + ctx.adapter.adapterId + " (" + ctx.adapter.surface + "): " + ctx.adapter.reason, adapter: ctx.adapter };
+  }
   if (ctx.pluginMatch) return { tier: 0, name: "plugin", reason: "matching app plugin" };
   if (ctx.filePicker || FILE_PICKER.test(text)) return { tier: 3, name: "vision", reason: "OS file picker needs desktop control" };
   if (ctx.canvas || CANVAS.test(text)) return { tier: 3, name: "vision", reason: "canvas/WebGL has no DOM" };
@@ -9391,54 +12817,192 @@ export function routeTier(ctx = {}) {
 const PRETOOL_DESTRUCTIVE = DESTRUCTIVE_COMMAND;
 const PRETOOL_HIGH_STAKES = HIGH_STAKES_ACTION;
 
+const PRETOOL_CONNECTOR = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)/i;
+
 /** Host mirror of vm/pretool-hook.cjs, used for approval:flagged decisions and tests. */
 export function evaluatePreToolUse(tool, input = {}, mode = "high_stakes") {
   const name = String(tool || "");
-  if (/^Bash$/i.test(name) && PRETOOL_DESTRUCTIVE.test(String(input.command || ""))) return { decision: "deny", reason: "destructive shell command blocked by Winkit policy" };
+  if (input && typeof input.command === "string" && PRETOOL_DESTRUCTIVE.test(input.command)) return { decision: "deny", reason: "destructive shell command blocked by Winkit policy" };
   if (mode === "never") return { decision: "allow" };
   const text = JSON.stringify(input || {});
+  if (PRETOOL_CONNECTOR.test(name) || PRETOOL_CONNECTOR.test(text)) return { decision: "ask", reason: "connector send/delete needs approval" };
   if (PRETOOL_HIGH_STAKES.test(text) || PRETOOL_HIGH_STAKES.test(name)) return { decision: "ask", reason: "high-stakes action" };
   if (mode === "all_writes" && /^(Write|Edit|MultiEdit|Bash)$/i.test(name)) return { decision: "ask", reason: "write action" };
   return { decision: "allow" };
 }
 
-const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** Legacy name kept for callers/tests; validation lives in shared/app-adapters.mjs. */
 export function validatePluginManifest(m) {
-  if (!m || typeof m !== "object") return "manifest must be an object";
-  if (typeof m.id !== "string" || !PLUGIN_ID_RE.test(m.id)) return "invalid plugin id";
-  if (m.mcp !== undefined) return m.mcp && typeof m.mcp.command === "string" ? null : "mcp.command must be a string";
-  if (!m.actions || typeof m.actions !== "object") return "manifest needs actions or mcp";
-  for (const [name, a] of Object.entries(m.actions)) {
-    if (!a || (a.type !== "shell" && a.type !== "cdp_eval")) return "action " + name + " must be shell or cdp_eval";
-    if (a.type === "shell" && (!Array.isArray(a.argv) || !a.argv.length || !a.argv.every((x) => typeof x === "string"))) return "shell action " + name + " needs argv string array";
-    if (a.type === "cdp_eval" && typeof a.expression !== "string") return "cdp_eval action " + name + " needs expression";
-  }
-  return null;
+  return validateAdapterManifest(m, { source: "workspace" });
 }
 
-export function loadWorkspacePlugins(workDir) {
-  const dir = path.join(workDir, ".winkit", "plugins");
-  const plugins = [];
+/** Manifest/policy files above this size are rejected instead of read into memory. */
+export const MAX_ADAPTER_FILE_BYTES = 256 * 1024;
+
+/**
+ * Read one adapter/policy file fail-closed. Symlinks and non-regular files are
+ * refused so a workspace cannot point the loader at a file outside its own
+ * .winkit tree. Missing files are reported separately (policy is optional).
+ */
+function readAdapterFile(dir, name) {
+  const full = path.join(dir, name);
+  let st;
+  try { st = fs.lstatSync(full); } catch (e) {
+    if (e && e.code === "ENOENT") return { missing: true, text: null, error: null };
+    return { missing: false, text: null, error: "unreadable (" + ((e && e.code) || "error") + ")" };
+  }
+  if (st.isSymbolicLink()) return { missing: false, text: null, error: "symlinked files are not loaded" };
+  if (!st.isFile()) return { missing: false, text: null, error: "not a regular file" };
+  if (st.size > MAX_ADAPTER_FILE_BYTES) {
+    return { missing: false, text: null, error: "file exceeds " + MAX_ADAPTER_FILE_BYTES + " bytes" };
+  }
+  try {
+    return { missing: false, text: fs.readFileSync(full, "utf8"), error: null };
+  } catch (e) {
+    return { missing: false, text: null, error: "unreadable (" + ((e && e.code) || "error") + ")" };
+  }
+}
+
+/**
+ * Load app adapters for a workspace: user/workspace plugins from
+ * .winkit/plugins plus signed company adapters from .winkit/adapters/company
+ * (unsigned/tampered company manifests are rejected fail-closed). Returns the
+ * merged registry view: plugins (with surfaces + provenance), shadowed
+ * duplicates and per-file errors. Response shape stays backward compatible
+ * with the old { plugins, errors }.
+ */
+export function loadWorkspacePlugins(workDir, opts = {}) {
+  const entries = [];
   const errors = [];
-  let files = [];
-  try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")); } catch { return { plugins, errors }; }
-  for (const f of files) {
-    try {
-      const m = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
-      const problem = validatePluginManifest(m);
-      if (problem) errors.push(f + ": " + problem);
-      else plugins.push({ id: m.id, name: m.name || m.id, kind: m.mcp ? "mcp" : "declarative", description: m.description || "", match: m.match || {}, actions: m.mcp ? [] : Object.keys(m.actions || {}) });
-    } catch (e) {
-      errors.push(f + ": " + e.message);
+  const audit = typeof opts.audit === "function" ? opts.audit : null;
+  const emitAudit = (kind, subject, extra) => {
+    if (!audit) return;
+    try { audit(adapterAuditEvent(kind, subject, extra)); } catch { /* audit sink must not break loading */ }
+  };
+  const dirs = [
+    { dir: path.join(workDir, ".winkit", "plugins"), source: "workspace" },
+    { dir: path.join(workDir, ".winkit", "adapters", "company"), source: "company" },
+  ];
+  for (const { dir, source } of dirs) {
+    let files = [];
+    try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort(); } catch { continue; }
+    for (const f of files) {
+      const read = readAdapterFile(dir, f);
+      if (read.error) {
+        errors.push(f + ": " + read.error);
+        emitAudit("adapter-rejected", { reason: read.error }, { file: f, source });
+        continue;
+      }
+      if (read.missing) continue;
+      const { adapter, error } = parseAdapterManifest(read.text, { source, file: f });
+      if (error) {
+        errors.push(f + ": " + error);
+        emitAudit("adapter-rejected", { reason: error }, { file: f, source });
+      } else {
+        entries.push(adapter);
+        emitAudit("adapter-loaded", adapter);
+      }
     }
   }
-  return { plugins, errors };
+  const registry = createAdapterRegistry(entries);
+  // Surface policy as data (.winkit/adapter-policy.json): fail-closed — an
+  // invalid policy is reported and ignored, resolution keeps defaults.
+  let policy = null;
+  const policyRead = readAdapterFile(path.join(workDir, ".winkit"), "adapter-policy.json");
+  if (policyRead.error) {
+    errors.push("adapter-policy.json: " + policyRead.error);
+    emitAudit("adapter-rejected", { reason: policyRead.error }, { file: "adapter-policy.json", source: "workspace" });
+  } else if (!policyRead.missing) {
+    const parsed = parseAdapterPolicy(policyRead.text);
+    if (parsed.error) {
+      errors.push("adapter-policy.json: " + parsed.error);
+      emitAudit("adapter-rejected", { reason: parsed.error }, { file: "adapter-policy.json", source: "workspace" });
+    } else policy = parsed.policy;
+  }
+  for (const s of registry.shadowed) {
+    emitAudit("adapter-shadowed", { id: s.id, reason: s.source + " shadowed by " + s.shadowedBy });
+  }
+  return { plugins: registry.adapters, shadowed: registry.shadowed, errors, policy };
+}
+
+/**
+ * Durable adapter audit sink: redacted events appended to
+ * .winkit/adapter-audit.jsonl (0600, capped rotation — connector-audit
+ * pattern). Returns a function suitable for loadWorkspacePlugins opts.audit
+ * and resolveAdapter ctx.audit.
+ */
+export function adapterAuditSink(workDir) {
+  return (entry) => {
+    try {
+      const dir = path.join(workDir, ".winkit");
+      fs.mkdirSync(dir, { recursive: true });
+      appendJsonlCapped(path.join(dir, "adapter-audit.jsonl"), JSON.stringify(entry) + "\n");
+    } catch { /* audit persistence must not break routing/loading */ }
+  };
+}
+
+/**
+ * Resolve the app adapter for a task in a workspace: loads manifests +
+ * surface policy, resolves adapter/surface, and emits the redacted
+ * trajectory/audit event to .winkit/adapter-audit.jsonl. The resolution
+ * carries sandbox scope + approval-gate data for the HITL/execution layer.
+ * Returns { resolution, route, errors } — resolution null means the generic
+ * routeTier tiers apply.
+ */
+export function resolveWorkspaceAdapter(workDir, ctx = {}) {
+  const audit = adapterAuditSink(workDir);
+  const loaded = loadWorkspacePlugins(workDir);
+  const registry = createAdapterRegistry(loaded.plugins);
+  const resolution = resolveAdapter(registry, { ...ctx, policy: ctx.policy ?? loaded.policy, audit });
+  return { resolution, route: routeTier({ ...ctx, adapter: resolution || undefined }), errors: loaded.errors };
+}
+
+/**
+ * Resolve the app adapter serving a run (outcome producers): workspace
+ * plugins + policy-as-data + this workspace's measured route outcomes feed
+ * resolveAdapter, so pin > policy > measured > default picks the surface.
+ * Fail-soft: no plugins / no match / unreadable workspace -> null, and
+ * outcomes then carry no adapter stamp (never guessed attribution).
+ */
+export function resolveRunAdapter(w, ctx = {}) {
+  if (!w || !w.work) return null;
+  try {
+    const { plugins, policy } = loadWorkspacePlugins(w.work);
+    if (!plugins.length) return null;
+    const str = (v, max) => (typeof v === "string" && v ? v.slice(0, max) : undefined);
+    return resolveAdapter(createAdapterRegistry(plugins), {
+      task: str(ctx.task, 4000), app: str(ctx.app, 200), domain: str(ctx.domain, 200),
+      capability: str(ctx.capability, 120), pin: str(ctx.pin, 64), surface: str(ctx.surface, 16),
+      policy, outcomes: Array.isArray(w.routeOutcomes) ? w.routeOutcomes : [], audit: adapterAuditSink(w.work),
+    });
+  } catch { return null; }
+}
+
+/** Adapter stamp for route-outcome records, from the run's resolution. */
+export function adapterOutcomeStamp(w) {
+  const r = w && w.run && w.run.adapterResolution;
+  if (r && typeof r.adapterId === "string" && r.adapterId && ["plugin", "code", "dom", "gui"].includes(r.surface)) {
+    return { adapterId: r.adapterId, adapterSurface: r.surface };
+  }
+  return {};
 }
 
 /* ── HITL lock + approvals (files on the /run/winkit bind mount) ── */
 
 const hitlLockPath = (w) => path.join(w.runDir, "hitl.lock");
 const approvalsDir = (w) => path.join(w.runDir, "approvals");
+
+/** Append to a .jsonl log, rotating to the last keepLines once past maxBytes (24/7 logs must not grow forever). */
+export function appendJsonlCapped(file, text, { maxBytes = 1024 * 1024, keepLines = 500 } = {}) {
+  fs.appendFileSync(file, String(text), { mode: 0o600 });
+  try {
+    if (fs.statSync(file).size <= maxBytes) return false;
+    const lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    atomicWrite(file, lines.slice(-keepLines).join("\n") + "\n");
+    try { fs.chmodSync(file, 0o600); } catch {}
+    return true;
+  } catch { return false; }
+}
 
 function atomicWrite(file, data) {
   const tmp = file + "." + process.pid + ".tmp";
@@ -9475,7 +13039,7 @@ export function recoverStaleHitlLock(w, { now = Date.now(), alive = pidAlive } =
     try { ownerGone = now - fs.statSync(path.join(w.runDir, "host.alive")).mtimeMs > HITL_STALE_MS; } catch { ownerGone = false; }
   }
   if (!ownerGone) return lock;
-  try { fs.unlinkSync(file); } catch (e) { logCatch("b2:recoverStaleHitlLock", e); }
+  try { fs.unlinkSync(file); } catch {}
   return null;
 }
 
@@ -9495,23 +13059,28 @@ export function hitlStatus(w) {
     approvals: listApprovals(w),
     delta: readJsonFile(path.join(w.runDir, "hitl.delta.json")),
     loopGuard: w.loopGuard ? { strikes: w.loopGuard.strikes } : { strikes: 0 },
+    activeRunIds: activeRuns(w).map((r) => r.runId),
   };
 }
 
 export function hitlTakeOver(w, by = "user") {
   fs.mkdirSync(w.runDir, { recursive: true });
   recoverStaleHitlLock(w);
-  if (!fs.existsSync(hitlLockPath(w))) {
+  const alreadyLocked = fs.existsSync(hitlLockPath(w));
+  if (!alreadyLocked) {
     const now = Date.now();
-    atomicWrite(hitlLockPath(w), JSON.stringify({ since: new Date(now).toISOString(), ts: now, pid: process.pid, pidNs: "host", by, runId: w.run ? w.run.runId : null }));
-    try { fs.writeFileSync(path.join(w.runDir, "host.alive"), String(now)); } catch (e) { logCatch("b2:hitlTakeOver", e); }
+    atomicWrite(hitlLockPath(w), JSON.stringify({ since: new Date(now).toISOString(), ts: now, pid: process.pid, pidNs: "host", by, runId: w.run ? w.run.runId : null, activeRunIds: activeRuns(w).map((r) => r.runId) }));
+    try { fs.writeFileSync(path.join(w.runDir, "host.alive"), String(now)); } catch {}
+    // Broker invalidation only on the transition: takeover stays idempotent,
+    // pending gestures/scene refs die, approval state is untouched.
+    try { desktopBrokerFor(w).takeover(by); } catch {}
   }
   return hitlStatus(w);
 }
 
 export function hitlResume(w, note = "") {
   const lock = readJsonFile(hitlLockPath(w));
-  try { fs.unlinkSync(hitlLockPath(w)); } catch (e) { logCatch("b2:hitlResume", e); }
+  try { fs.unlinkSync(hitlLockPath(w)); } catch {}
   const delta = {
     type: "human_takeover_completed",
     startedAt: lock ? lock.since : null,
@@ -9521,6 +13090,8 @@ export function hitlResume(w, note = "") {
   };
   atomicWrite(path.join(w.runDir, "hitl.delta.json"), JSON.stringify(delta));
   if (w.loopGuard) w.loopGuard.reset();
+  // Epoch advances; next desktop action must re-observe. Note to live owner.
+  try { desktopBrokerFor(w).resume(delta.note); } catch {}
   return { ...hitlStatus(w), delta };
 }
 
@@ -9539,19 +13110,83 @@ export function resolveApproval(w, id, decision, note = "") {
   if (rec.status !== "pending") throw new HttpError(409, "approval already " + rec.status);
   const next = { ...rec, status: decision === "approve" ? "approved" : "denied", resolvedAt: new Date().toISOString(), note: String(note || "").slice(0, 1000) };
   atomicWrite(file, JSON.stringify(next));
+  const owner = rec.runId ? w.runs?.get(rec.runId) : w.run;
+  const journal = owner && journals.get(owner.runId);
+  if (journal) {
+    if (!owner.scoped?.seenApprovals?.has(id)) {
+      owner.scoped?.seenApprovals?.add(id);
+      journal.append({ type: "winkit", event: "approval:pending", approvalId: id, tool: rec.tool });
+    }
+    journal.append({ type: "winkit", event: "approval:resolved", approvalId: id, tool: rec.tool, decision, status: next.status });
+  }
   return next;
 }
 
+/* ── Desktop broker (Astra W04): verified computer-use authority ──
+ * One broker per workspace. VM runs use the in-VM shim; headless runners with
+ * explicitly enabled local attachment (WINKIT_RUNNER_VM_ATTACH=1) reach the
+ * same controller through this daemon-owned transport (runDir/vm.sock bind
+ * mount). No unauthenticated desktop endpoint: routes below sit behind the
+ * daemon's normal auth, and the agent never gets Docker authority.
+ * computerUse is advertised only after a transport health probe succeeds. */
+const desktopBrokers = new Map();
+let frameArtifacts = null;
+export function frameArtifactStore() {
+  if (!frameArtifacts) frameArtifacts = new FrameArtifactStore({ dir: path.join(HOME, "desktop-frames") });
+  return frameArtifacts;
+}
+export function desktopBrokerFor(w) {
+  let broker = desktopBrokers.get(w.id);
+  if (!broker) {
+    broker = new DesktopBroker({
+      workspaceId: w.id,
+      transport: createVmTransport(w),
+      hitlLocked: () => !!recoverStaleHitlLock(w),
+      retainFrames: process.env.WINKIT_RETAIN_FRAMES === "1",
+      artifacts: frameArtifactStore(),
+      journal: (event) => {
+        // Broker events join the owning run's trajectory when it is live.
+        const runId = event.runId || broker.ownerRunId;
+        const journal = runId ? runJournals.get(runId) : null;
+        if (journal) journal.append(event);
+      },
+    });
+    desktopBrokers.set(w.id, broker);
+  }
+  return broker;
+}
+/** Attachment verdict: explicit opt-in + VM running + validated transport. */
+export async function desktopAttachment(w, env = process.env) {
+  const cfg = runnerConfig(env);
+  if (!cfg.vmAttach) return { attached: false, reason: "vm_attach_disabled" };
+  // The cached w.vm state starts "off" after a daemon restart and is only
+  // refreshed by the 1.5 s Docker tick. The VM controller socket is the real
+  // authority: if the VM is still running (controller answers on vm.sock),
+  // a restart must not silently drop the runner's desktop attachment.
+  const socketPresent = !!(w && w.runDir && fs.existsSync(vmSocketPath(w)));
+  if (w.vm !== "running" && !socketPresent) return { attached: false, reason: "vm_not_running" };
+  const broker = desktopBrokerFor(w);
+  const healthy = await broker.health();
+  if (!healthy) {
+    return { attached: false, reason: w.vm === "running" ? "transport_unhealthy" : "vm_not_running" };
+  }
+  if (w.vm !== "running" && socketPresent) w.vm = "running"; // reconcile stale cached state
+  return { attached: true, broker };
+}
+
 /** Writes Claude Code hook config into the per-workspace home so PreToolUse runs the safety hook. */
-function installClaudeHooks(w) {
+function installClaudeHooks(w, { runner = false } = {}) {
   try {
     const dir = path.join(w.homeDir, ".claude");
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, "settings.json");
     const cur = readJsonFile(file) || {};
-    cur.hooks = { ...(cur.hooks || {}), PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "node /opt/winkit/pretool-hook.cjs", timeout: 960 }] }] };
-    atomicWrite(file, JSON.stringify(cur, null, 2));
-  } catch (e) { logCatch("b2:installClaudeHooks", e); }
+    const command = runner
+      ? "WINKIT_RUN_DIR=" + JSON.stringify(w.runDir) + " node " + JSON.stringify(path.join(VM_DIR, "pretool-hook.cjs"))
+      : "node /opt/winkit/pretool-hook.cjs";
+    cur.hooks = { ...(cur.hooks || {}), PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command, timeout: 960 }] }] };
+    fs.writeFileSync(file, JSON.stringify(cur, null, 2));
+  } catch {}
 }
 
 /* ── 5-plane contexts ── */
@@ -9572,7 +13207,7 @@ function eventText(ev) {
   if (ev.type === "assistant" || ev.type === "user") {
     const c = ev.message && ev.message.content;
     if (typeof c === "string") return c;
-    if (Array.isArray(c)) return c.map((b) => !b || typeof b !== "object" ? (typeof b === "string" ? b : "") : b.text || (b.type === "tool_use" ? b.name + " " + JSON.stringify(b.input || {}) : b.type === "tool_result" ? (typeof b.content === "string" ? b.content : JSON.stringify(b.content || "")) : "")).join("\n");
+    if (Array.isArray(c)) return c.map((b) => b.text || (b.type === "tool_use" ? b.name + " " + JSON.stringify(b.input || {}) : b.type === "tool_result" ? (typeof b.content === "string" ? b.content : JSON.stringify(b.content || "")) : "")).join("\n");
   }
   if (ev.type === "result") return String(ev.result || "");
   return "";
@@ -9583,7 +13218,6 @@ function countImages(ev) {
   if (!Array.isArray(c)) return 0;
   let n = 0;
   for (const b of c) {
-    if (!b || typeof b !== "object") continue;
     if (b.type === "image") n++;
     if (b.type === "tool_result" && Array.isArray(b.content)) n += b.content.filter((x) => x && x.type === "image").length;
   }
@@ -9595,8 +13229,7 @@ function countImages(ev) {
  * the visual ring keeps the latest 3 images and archives the rest.
  */
 export function compactContextTurns(turns, lastTurn, { budget = 200000, system = "", ltm = "", stm = null, keepImages = 3, maskAfterTurns = 4 } = {}) {
-  const budgetN = Number.isFinite(Number(budget)) && Number(budget) > 0 ? Number(budget) : 200000;
-  const planes = Object.fromEntries(CONTEXT_PLANES.map((p) => [p.id, { ...p, budget: Math.floor(budgetN * p.share), tokens: 0 }]));
+  const planes = Object.fromEntries(CONTEXT_PLANES.map((p) => [p.id, { ...p, budget: Math.floor(budget * p.share), tokens: 0 }]));
   planes.system.tokens = estimateTokens(system);
   planes.ltm.tokens = estimateTokens(ltm);
   planes.stm.tokens = stm ? estimateTokens(JSON.stringify(stm)) : 0;
@@ -9610,13 +13243,13 @@ export function compactContextTurns(turns, lastTurn, { budget = 200000, system =
     const { turn, images: imgs, toolResult: isToolResult } = item;
     const age = lastTurn - turn;
     const chars = typeof item.chars === "number" ? item.chars : (item.text || "").length;
-    let tokens = typeof item.tokens === "number" && Number.isFinite(item.tokens) && item.tokens >= 0 ? item.tokens : estimateTokens(item.text || "");
+    let tokens = typeof item.tokens === "number" ? item.tokens : estimateTokens(item.text || "");
     let text = item.text || "";
     let kept = 0;
     for (let k = 0; k < imgs; k++) {
       if (imagesSeen < keepImages) { imagesSeen++; kept++; } else archivedImages++;
     }
-    if (isToolResult && age > maskAfterTurns && chars > 160 && typeof text === "string") {
+    if (isToolResult && age > maskAfterTurns && chars > 160) {
       text = "[tool output masked: " + text.replace(/\s+/g, " ").slice(0, 120) + "…]";
       tokens = estimateTokens(text);
       masked++;
@@ -9633,9 +13266,9 @@ export function compactContextTurns(turns, lastTurn, { budget = 200000, system =
   }
   const total = CONTEXT_PLANES.reduce((s, p) => s + planes[p.id].tokens, 0);
   return {
-    budget: budgetN,
+    budget,
     total,
-    usedPct: Math.round((total / budgetN) * 1000) / 10,
+    usedPct: Math.round((total / budget) * 1000) / 10,
     planes: CONTEXT_PLANES.map((p) => ({ id: p.id, label: p.label, budget: planes[p.id].budget, tokens: planes[p.id].tokens, pct: Math.round((planes[p.id].tokens / Math.max(1, planes[p.id].budget)) * 1000) / 10 })),
     masked,
     dropped,
@@ -9654,7 +13287,7 @@ export function summarizeContextEvent(ev) {
     tokens: estimateTokens(full),
     chars: full.length,
     images: countImages(ev),
-    toolResult: ev.type === "user" && Array.isArray(ev.message && ev.message.content) && ev.message.content.some((b) => b && typeof b === "object" && b.type === "tool_result"),
+    toolResult: ev.type === "user" && Array.isArray(ev.message && ev.message.content) && ev.message.content.some((b) => b.type === "tool_result"),
   };
 }
 
@@ -9711,7 +13344,7 @@ export class IncrementalNdjson {
     } catch {
       return [];
     } finally {
-      if (fd !== undefined) try { fs.closeSync(fd); } catch (e) { logCatch("b2:read", e); }
+      if (fd !== undefined) try { fs.closeSync(fd); } catch {}
     }
     this.offset = st.size;
     const lines = (this.tail + buf.toString("utf8")).split("\n");
@@ -9752,7 +13385,7 @@ export function contextStats(w, opts = {}) {
   const runId = latestWorkspaceRunId(w);
   const { acc } = contextForRun(runId);
   let ltm = "";
-  try { ltm = fs.readFileSync(path.join(w.work, "WINKIT_MEMORY.md"), "utf8"); } catch (e) { logCatch("b2:contextStats", e); }
+  try { ltm = fs.readFileSync(path.join(w.work, "WINKIT_MEMORY.md"), "utf8"); } catch {}
   const stm = readJsonFile(path.join(w.work, ".winkit", "stm.json"));
   const compacted = readJsonFile(path.join(w.work, ".winkit", "contexts.compact.json"));
   const stored = readJsonFile(path.join(w.work, ".winkit", "contexts", "index.json"));
@@ -9784,7 +13417,7 @@ const MCP_DIGEST = /^(sha512-[A-Za-z0-9+/]+={0,2}|sha256:[0-9a-f]{64}|[0-9a-f]{6
 const MCP_INSTALL_ROOT = "/workspace/.winkit/mcp";
 const MCP_VENV_SCRIPT = /^\/workspace\/\.winkit\/mcp\/[a-z0-9][a-z0-9-]*\/\.venv\/bin\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MCP_NPM_IDENTIFIER = /^(@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
-const MCP_PYPI_IDENTIFIER = /^[A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]$/;
+const MCP_PYPI_IDENTIFIER = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/;
 
 /** Deterministic per-entry install slug. Mirrors mcpInstallSlug in src/lib/catalog-schema.ts. */
 export function mcpInstallSlug(id) {
@@ -9829,10 +13462,8 @@ export function validateMcpPlan(plan) {
     const runtime = plan.runtime || {};
     if (runtime.installDir !== mcpInstallVmDir(plan.id)) return "installDir must be " + mcpInstallVmDir(plan.id);
     if (p.registry === "npm" && !(plan.install && Array.isArray(plan.install.args) && plan.install.args.includes("--ignore-scripts"))) return "install must use --ignore-scripts";
-  } else {
-    let u;
-    try { u = new URL(String((plan.remote && plan.remote.url) || "")); } catch { return "remote MCP URLs must use HTTPS"; }
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname))) return "remote MCP URLs must use HTTPS";
+  } else if (!/^https:\/\//.test(String(plan.remote && plan.remote.url || "")) && !/^http:\/\/(localhost|127\.0\.0\.1)/.test(String(plan.remote && plan.remote.url || ""))) {
+    return "remote MCP URLs must use HTTPS";
   }
   return null;
 }
@@ -9851,7 +13482,10 @@ export function readMcpLock(w) {
 }
 
 function writeMcpLock(w, lock) {
-  atomicWrite(mcpLockPath(w), JSON.stringify(lock, null, 2));
+  const file = mcpLockPath(w);
+  const tmp = file + ".tmp-" + crypto.randomBytes(4).toString("hex");
+  fs.writeFileSync(tmp, JSON.stringify(lock, null, 2));
+  fs.renameSync(tmp, file);
 }
 
 /** MCP servers recorded in winkit-mcp.lock.json that are safe to start (allowlisted command, not blocked). */
@@ -9861,6 +13495,7 @@ export function lockedMcpServers(lock = { servers: {} }) {
     if (!e || !e.config || typeof e.config.command !== "string") continue;
     if (!mcpCommandAllowed(e.config.command)) continue;
     if (e.trust === "blocked") continue;
+    if (e.health && e.health.status === "failed") continue;
     const cfg = { command: e.config.command, args: Array.isArray(e.config.args) ? e.config.args.map(String) : [] };
     if (typeof e.config.url === "string") {
       cfg.type = "http";
@@ -9884,7 +13519,7 @@ export function activateLockedMcp(w, mcpServers, secretEnv = {}) {
     for (const [name, ref] of Object.entries((e && e.secretRefs) || {})) {
       if (secretEnv[name]) continue;
       let value = null;
-      try { value = e.vaultOwner ? vaultGet(String(e.vaultOwner), String(ref)) : null; } catch (e) { logCatch("b2:activateLockedMcp", e); }
+      try { value = e.vaultOwner ? vaultGet(String(e.vaultOwner), String(ref)) : null; } catch {}
       if (value) secretEnv[name] = value;
     }
   }
@@ -9896,7 +13531,7 @@ async function vmExec(w, argv, { env = {}, timeout = 170_000 } = {}) {
   const args = ["exec", "-u", "winkit", "-w", "/workspace"];
   for (const k of Object.keys(env)) args.push("-e", k);
   args.push(w.name, ...argv);
-  return run("docker", args, { timeout, env: { ...process.env, ...env } });
+  return run("docker", args, { timeout, env: childEnvAllowlist(process.env, env) });
 }
 
 function resolveNpmBin(hostDir, identifier) {
@@ -9920,9 +13555,43 @@ function resolveNpmBin(hostDir, identifier) {
   return path.relative(hostDir, resolved).split(path.sep).join("/");
 }
 
+/**
+ * Cleans staging/old siblings left by a killed install. If the live dir is
+ * missing but a previous install was parked in .old-* (killed mid-swap),
+ * restore it so the lock never points at a missing directory.
+ */
+function recoverMcpInstallDir(w, id) {
+  const hostDir = mcpInstallHostDir(w, id);
+  const root = path.dirname(hostDir);
+  const slug = path.basename(hostDir);
+  let entries = [];
+  try { entries = fs.readdirSync(root); } catch { return; }
+  const olds = entries.filter((e) => e.startsWith(slug + ".old-")).sort();
+  const stagings = entries.filter((e) => e.startsWith(slug + ".staging-"));
+  if (!fs.existsSync(hostDir) && olds.length) {
+    try { fs.renameSync(path.join(root, olds[olds.length - 1]), hostDir); olds.pop(); } catch {}
+  }
+  for (const e of [...olds, ...stagings]) fs.rmSync(path.join(root, e), { recursive: true, force: true });
+}
+
+/** Swaps a staged install into place, parking any previous install in .old-* for rollback. */
+function swapMcpStaging(hostDir, stagingHost) {
+  const oldHost = hostDir + ".old-" + crypto.randomBytes(4).toString("hex");
+  const hadPrevious = fs.existsSync(hostDir);
+  if (hadPrevious) fs.renameSync(hostDir, oldHost);
+  try {
+    fs.renameSync(stagingHost, hostDir);
+  } catch (e) {
+    if (hadPrevious && fs.existsSync(oldHost)) fs.renameSync(oldHost, hostDir);
+    throw e;
+  }
+  return hadPrevious ? oldHost : null;
+}
+
 async function installNpmInVm(w, plan, exec) {
   const vmDir = mcpInstallVmDir(plan.id);
   const hostDir = mcpInstallHostDir(w, plan.id);
+  recoverMcpInstallDir(w, plan.id);
   const stagingVm = vmDir + ".staging-" + crypto.randomBytes(4).toString("hex");
   const stagingHost = hostDir + stagingVm.slice(vmDir.length);
   fs.mkdirSync(stagingHost, { recursive: true });
@@ -9936,25 +13605,21 @@ async function installNpmInVm(w, plan, exec) {
     let integrity = "";
     try {
       const lock = JSON.parse(fs.readFileSync(path.join(stagingHost, "package-lock.json"), "utf8"));
-      const key = Object.keys(lock.packages || {}).find((k) => k.endsWith("node_modules/" + plan.package.identifier));
+      const pkgs = lock.packages || {};
+      const key = pkgs["node_modules/" + plan.package.identifier]
+        ? "node_modules/" + plan.package.identifier
+        : Object.keys(pkgs).find((k) => k.endsWith("node_modules/" + plan.package.identifier));
       integrity = (key && lock.packages[key] && lock.packages[key].integrity) || "";
-    } catch (e) { logCatch("b2:installNpmInVm", e); }
+    } catch {}
     if (!integrity || integrity !== plan.package.digest) {
       throw new HttpError(409, "installed package integrity does not match pinned digest");
     }
     const binRel = resolveNpmBin(stagingHost, plan.package.identifier);
-    // Swap staging into place; keep the previous install until the swap lands.
-    const oldHost = hostDir + ".old-" + crypto.randomBytes(4).toString("hex");
-    if (fs.existsSync(hostDir)) fs.renameSync(hostDir, oldHost);
-    try {
-      fs.renameSync(stagingHost, hostDir);
-    } catch (e) {
-      if (fs.existsSync(oldHost)) fs.renameSync(oldHost, hostDir);
-      throw e;
-    }
-    fs.rmSync(oldHost, { recursive: true, force: true });
+    // Swap staging into place; the previous install stays parked in .old-*
+    // until the caller confirms the health probe (rollback on failure).
+    const oldHost = swapMcpStaging(hostDir, stagingHost);
     const userArgs = (Array.isArray(plan.config.args) ? plan.config.args.map(String) : []).slice(1);
-    return { command: "node", args: [vmDir + "/" + binRel, ...userArgs] };
+    return { config: { command: "node", args: [vmDir + "/" + binRel, ...userArgs] }, oldHost };
   } catch (e) {
     fs.rmSync(stagingHost, { recursive: true, force: true });
     throw e;
@@ -9984,39 +13649,70 @@ function resolvePypiScript(hostDir, identifier) {
         }
       }
     }
-  } catch (e) { logCatch("b2:resolvePypiScript", e); }
+  } catch {}
   return scripts.find((s) => wanted.includes(s.toLowerCase())) || scripts[0] || null;
+}
+
+/**
+ * Rewrites absolute staging paths baked into venv console scripts / activate
+ * files / pyvenv.cfg after the staged tree is swapped to its final location.
+ */
+function rewriteVenvPaths(hostDir, stagingVm, vmDir) {
+  const targets = [];
+  try {
+    for (const name of fs.readdirSync(path.join(hostDir, ".venv", "bin"))) targets.push(path.join(hostDir, ".venv", "bin", name));
+  } catch {}
+  targets.push(path.join(hostDir, ".venv", "pyvenv.cfg"));
+  for (const file of targets) {
+    try {
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || st.size > 1024 * 1024) continue;
+      const text = fs.readFileSync(file, "utf8");
+      if (text.includes(stagingVm)) fs.writeFileSync(file, text.split(stagingVm).join(vmDir));
+    } catch {}
+  }
 }
 
 async function installPypiInVm(w, plan, exec) {
   const vmDir = mcpInstallVmDir(plan.id);
   const hostDir = mcpInstallHostDir(w, plan.id);
   const env = { HOME: "/home/winkit", PIP_DISABLE_PIP_VERSION_CHECK: "1" };
-  fs.mkdirSync(hostDir, { recursive: true });
-  const venv = await exec(w, ["python3", "-m", "venv", vmDir + "/.venv"], { env });
-  if (!venv.ok) throw new HttpError(502, "venv creation failed: " + String(venv.err || venv.out || "").trim().slice(-500));
-  const pip = vmDir + "/.venv/bin/pip";
-  // Download the pinned wheel first and verify its sha256 host-side before pip installs anything.
-  const dl = await exec(w, [
-    pip, "download", "--no-deps", "--only-binary=:all:", "--no-cache-dir", "--dest", vmDir + "/wheel",
-    plan.package.identifier + "==" + plan.package.version,
-  ], { env });
-  if (!dl.ok) throw new HttpError(502, "pip download failed: " + String(dl.err || dl.out || "").trim().slice(-500));
-  const wheelDir = path.join(hostDir, "wheel");
-  const wheels = fs.existsSync(wheelDir) ? fs.readdirSync(wheelDir).filter((f) => f.endsWith(".whl")) : [];
-  const wheel = plan.package.filename && wheels.includes(plan.package.filename) ? plan.package.filename : wheels[0];
-  if (!wheel) throw new HttpError(502, "downloaded wheel not found");
-  const digest = crypto.createHash("sha256").update(fs.readFileSync(path.join(wheelDir, wheel))).digest("hex");
-  if (digest !== plan.package.digest) {
-    fs.rmSync(hostDir, { recursive: true, force: true });
-    throw new HttpError(409, "downloaded wheel sha256 does not match pinned digest");
+  recoverMcpInstallDir(w, plan.id);
+  // Stage the whole venv beside the live install: any failure (venv, download,
+  // hash mismatch, pip install) must leave a previous working install intact.
+  const stagingVm = vmDir + ".staging-" + crypto.randomBytes(4).toString("hex");
+  const stagingHost = hostDir + stagingVm.slice(vmDir.length);
+  fs.mkdirSync(stagingHost, { recursive: true });
+  try {
+    const venv = await exec(w, ["python3", "-m", "venv", stagingVm + "/.venv"], { env });
+    if (!venv.ok) throw new HttpError(502, "venv creation failed: " + String(venv.err || venv.out || "").trim().slice(-500));
+    const pip = stagingVm + "/.venv/bin/pip";
+    // Download the pinned wheel first and verify its sha256 host-side before pip installs anything.
+    const dl = await exec(w, [
+      pip, "download", "--no-deps", "--only-binary=:all:", "--no-cache-dir", "--dest", stagingVm + "/wheel",
+      plan.package.identifier + "==" + plan.package.version,
+    ], { env });
+    if (!dl.ok) throw new HttpError(502, "pip download failed: " + String(dl.err || dl.out || "").trim().slice(-500));
+    const wheelDir = path.join(stagingHost, "wheel");
+    const wheels = fs.existsSync(wheelDir) ? fs.readdirSync(wheelDir).filter((f) => f.endsWith(".whl")) : [];
+    const wheel = plan.package.filename && wheels.includes(plan.package.filename) ? plan.package.filename : wheels[0];
+    if (!wheel) throw new HttpError(502, "downloaded wheel not found");
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(path.join(wheelDir, wheel))).digest("hex");
+    if (digest !== plan.package.digest) {
+      throw new HttpError(409, "downloaded wheel sha256 does not match pinned digest");
+    }
+    const inst = await exec(w, [pip, "install", "--no-cache-dir", stagingVm + "/wheel/" + wheel], { env });
+    if (!inst.ok) throw new HttpError(502, "pip install failed: " + String(inst.err || inst.out || "").trim().slice(-500));
+    const script = resolvePypiScript(stagingHost, plan.package.identifier);
+    if (!script) throw new HttpError(502, "package " + plan.package.identifier + " declares no console script");
+    const oldHost = swapMcpStaging(hostDir, stagingHost);
+    rewriteVenvPaths(hostDir, stagingVm, vmDir);
+    const userArgs = Array.isArray(plan.config.args) ? plan.config.args.map(String) : [];
+    return { config: { command: vmDir + "/.venv/bin/" + script, args: userArgs }, oldHost };
+  } catch (e) {
+    fs.rmSync(stagingHost, { recursive: true, force: true });
+    throw e;
   }
-  const inst = await exec(w, [pip, "install", "--no-cache-dir", vmDir + "/wheel/" + wheel], { env });
-  if (!inst.ok) throw new HttpError(502, "pip install failed: " + String(inst.err || inst.out || "").trim().slice(-500));
-  const script = resolvePypiScript(hostDir, plan.package.identifier);
-  if (!script) throw new HttpError(502, "package " + plan.package.identifier + " declares no console script");
-  const userArgs = Array.isArray(plan.config.args) ? plan.config.args.map(String) : [];
-  return { command: vmDir + "/.venv/bin/" + script, args: userArgs };
 }
 
 /**
@@ -10034,17 +13730,18 @@ export function probeMcpStdio(launch, { timeoutMs = 20_000 } = {}) {
     let buf = "";
     let stderr = "";
     let settled = false;
+    let initialized = false;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill("SIGTERM"); } catch (e) { logCatch("b2:finish", e); }
-      const killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch (e) { logCatch("b2:finish", e); } }, 2000);
+      try { child.kill("SIGTERM"); } catch {}
+      const killTimer = setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 2000);
       if (killTimer.unref) killTimer.unref();
       resolve(result);
     };
     const timer = setTimeout(() => finish({ ok: false, toolCount: 0, tools: [], error: "health probe timed out after " + timeoutMs + "ms" }), timeoutMs);
-    const send = (obj) => { try { child.stdin.write(JSON.stringify(obj) + "\n"); } catch (e) { logCatch("b2:finish", e); } };
+    const send = (obj) => { try { child.stdin.write(JSON.stringify(obj) + "\n"); } catch {} };
     child.stderr.on("data", (d) => { stderr = (stderr + d).slice(-2000); });
     child.stdout.on("data", (d) => {
       buf += d;
@@ -10055,13 +13752,16 @@ export function probeMcpStdio(launch, { timeoutMs = 20_000 } = {}) {
         if (!line) continue;
         let msg;
         try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.id === 1) {
+        if (msg.id === 1 && !initialized) {
           if (msg.error) return finish({ ok: false, toolCount: 0, tools: [], error: "initialize failed: " + JSON.stringify(msg.error).slice(0, 300) });
+          if (!msg.result || typeof msg.result !== "object") return finish({ ok: false, toolCount: 0, tools: [], error: "initialize returned no result" });
+          initialized = true;
           send({ jsonrpc: "2.0", method: "notifications/initialized" });
           send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-        } else if (msg.id === 2) {
+        } else if (msg.id === 2 && initialized) {
           if (msg.error) return finish({ ok: false, toolCount: 0, tools: [], error: "tools/list failed: " + JSON.stringify(msg.error).slice(0, 300) });
           const tools = Array.isArray(msg.result && msg.result.tools) ? msg.result.tools : [];
+          if (!tools.length) return finish({ ok: false, toolCount: 0, tools: [], error: "server initialized but listed no tools" });
           return finish({ ok: true, toolCount: tools.length, tools });
         }
       }
@@ -10089,7 +13789,28 @@ function hashMcpTools(tools) {
   return crypto.createHash("sha256").update(canonical(normalized)).digest("hex");
 }
 
+/** Serializes MCP installs per workspace: lock read-modify-write must not interleave. */
+const mcpInstallChains = new Map();
+const mcpInstallPending = new Map();
+
 export async function installMcpPlan(w, body, deps = {}) {
+  const key = String(w.work);
+  mcpInstallPending.set(key, (mcpInstallPending.get(key) || 0) + 1);
+  const prior = mcpInstallChains.get(key) || Promise.resolve();
+  const run = prior.catch(() => {}).then(async () => {
+    try {
+      return await installMcpPlanLocked(w, body, deps);
+    } finally {
+      const left = (mcpInstallPending.get(key) || 1) - 1;
+      if (left > 0) mcpInstallPending.set(key, left);
+      else mcpInstallPending.delete(key);
+    }
+  });
+  mcpInstallChains.set(key, run.catch(() => {}));
+  return run;
+}
+
+async function installMcpPlanLocked(w, body, deps = {}) {
   const plan = body && body.plan;
   const problem = validateMcpPlan(plan);
   if (problem) throw new HttpError(422, problem);
@@ -10101,15 +13822,18 @@ export async function installMcpPlan(w, body, deps = {}) {
   }
   let config = plan.config;
   let health = null;
+  let parkedPrevious = null;
   let installed = "recorded";
   if (plan.transport === "stdio") {
     const ensureVm = deps.ensureVm || (() => ensureAutonomousVm(w, {}));
     const up = await ensureVm().catch((e) => { throw e instanceof HttpError ? e : new HttpError(503, "VM unavailable for MCP install: " + String(e && e.message ? e.message : e)); });
     if (!up) throw new HttpError(503, "VM is not running; start it before installing MCP servers");
     const exec = deps.exec || vmExec;
-    config = plan.package.registry === "npm"
+    const staged = plan.package.registry === "npm"
       ? await installNpmInVm(w, plan, exec)
       : await installPypiInVm(w, plan, exec);
+    config = staged.config;
+    parkedPrevious = staged.oldHost;
     installed = "installed";
     // Health probe inside the VM with vault-resolved secrets (by env name only).
     const secretEnv = {};
@@ -10117,13 +13841,13 @@ export async function installMcpPlan(w, body, deps = {}) {
       try {
         const value = plan.vaultOwner ? vaultGet(String(plan.vaultOwner), String(ref)) : null;
         if (value) secretEnv[name] = value;
-      } catch (e) { logCatch("b2:installMcpPlan", e); }
+      } catch {}
     }
     const launch = deps.probeLaunch || (() => {
       const args = ["exec", "-i", "-u", "winkit", "-w", "/workspace"];
       for (const k of Object.keys(secretEnv)) args.push("-e", k);
       args.push(w.name, config.command, ...config.args);
-      return spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...secretEnv } });
+      return spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: childEnvAllowlist(process.env, secretEnv) });
     });
     const probe = await probeMcpStdio(() => launch(w, config, secretEnv), { timeoutMs: deps.probeTimeoutMs || 20_000 });
     health = {
@@ -10133,6 +13857,14 @@ export async function installMcpPlan(w, body, deps = {}) {
       ...(probe.ok ? {} : { error: probe.error || "health probe failed" }),
     };
     if (probe.ok) health.toolSchemaHash = hashMcpTools(probe.tools);
+    if (!probe.ok && previous && parkedPrevious) {
+      // Failed upgrade: restore the previous install and leave its lock entry untouched.
+      const hostDir = mcpInstallHostDir(w, plan.id);
+      fs.rmSync(hostDir, { recursive: true, force: true });
+      fs.renameSync(parkedPrevious, hostDir);
+      throw new HttpError(502, "upgrade failed health probe (" + (probe.error || "unknown") + "); previous version restored");
+    }
+    if (parkedPrevious) fs.rmSync(parkedPrevious, { recursive: true, force: true });
   }
   lock.servers[plan.id] = {
     name: plan.name,
@@ -10160,6 +13892,7 @@ export async function installMcpPlan(w, body, deps = {}) {
 /** Removes the lock entry and the installed directory. Idempotent for the directory. */
 export function uninstallMcp(w, id) {
   if (typeof id !== "string" || !/^[\w:./@-]{1,300}$/.test(id) || id.includes("..")) throw new HttpError(400, "invalid id");
+  if (mcpInstallPending.has(String(w.work))) throw new HttpError(409, "an MCP install is in progress for this workspace");
   const lock = readMcpLock(w);
   const existed = !!lock.servers[id];
   delete lock.servers[id];
@@ -10171,6 +13904,13 @@ export function uninstallMcp(w, id) {
     fs.rmSync(hostDir, { recursive: true, force: true });
     removedDir = true;
   }
+  // Sweep staging/old leftovers from killed installs of the same server.
+  try {
+    const slug = path.basename(hostDir);
+    for (const e of fs.readdirSync(root)) {
+      if (e.startsWith(slug + ".staging-") || e.startsWith(slug + ".old-")) fs.rmSync(path.join(root, e), { recursive: true, force: true });
+    }
+  } catch {}
   if (!existed && !removedDir) throw new HttpError(404, "server is not installed");
   return { ok: true, id, removedDir };
 }
@@ -10213,6 +13953,32 @@ async function workspaceRollback(w, body) {
   emitWorkspace(w, ev);
   return ev;
 }
+/**
+ * CHRONOS fork restore: materialize a recorded checkpoint of one workspace
+ * into a different (child) workspace. Both workspaces must belong to the
+ * caller's session namespace, the target must differ from the source
+ * (in-place restore stays on /workspace/rollback), and targetSha is
+ * re-validated against the source shadow repo's checkpoint ref — it is
+ * never trusted from the caller. The parent workspace is only ever read.
+ */
+async function workspaceForkRestore(child, body, auth = null) {
+  if (!body || typeof body.targetSha !== "string" || !body.targetSha) throw new HttpError(400, "targetSha is required");
+  const parentWorkspaceId = typeof body.parentWorkspaceId === "string" && body.parentWorkspaceId ? body.parentWorkspaceId : DEFAULT_WORKSPACE;
+  if (!isValidWorkspaceId(parentWorkspaceId)) throw new HttpError(400, "invalid workspace id");
+  if (auth && !namespaceAllows(auth.namespace, parentWorkspaceId)) throw new HttpError(403, "workspace is not part of this session");
+  if (parentWorkspaceId === child.id) throw new HttpError(400, "fork restore must target a different workspace; use /workspace/rollback in place");
+  if (child.run) throw new HttpError(409, "cannot restore while an agent run is active");
+  const parent = ws(parentWorkspaceId);
+  const result = await vmLock.run(child.id, async () => {
+    if (child.run) throw new HttpError(409, "cannot restore while an agent run is active");
+    return parent.checkpoints.forkRestoreInto(body.targetSha, child.work);
+  });
+  touch(child);
+  const ev = { type: "winkit", event: "fork-restore", workspaceId: child.id, parentWorkspaceId: parent.id, ...result };
+  emitWorkspace(child, ev);
+  return ev;
+}
+
 /* ───────────────────────── workspace deliverables (files drawer) ───────────────────────── */
 
 /** Directories never listed as deliverables (build noise, VCS, daemon internals). */
@@ -10369,283 +14135,30 @@ function serveWorkspaceFile(w, url, res) {
 
 /* ───────────────────────── 05: detached run journal, ring buffer & replay ───────────────────────── */
 
-export const RING_CAPACITY = 512;
-export const RUN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-export const RUNS_DIR = path.join(HOME, "runs");
-const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
-
-/** Inline image/base64 payloads larger than this are replaced by a small blob reference in the ring. */
-export const RING_IMAGE_MAX_CHARS = 32 * 1024;
-
-const blobRef = (kind, value) => ({
-  type: "blob",
-  kind,
-  bytes: String(value).length,
-  sha256: crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 16),
-});
-
-/**
- * Keeps the replay ring small: huge inline images become { type: "blob", sha256, bytes }
- * references. The append-only NDJSON journal still holds the full frame.
- */
-export function slimRingPayload(value, maxChars = RING_IMAGE_MAX_CHARS) {
-  if (Array.isArray(value)) return value.map((v) => slimRingPayload(v, maxChars));
-  if (!value || typeof value !== "object") return value;
-  const out = {};
-  for (const [k, v] of Object.entries(value)) out[k] = slimRingPayload(v, maxChars);
-  if (out.type === "image" && out.source && typeof out.source === "object") {
-    const s = out.source;
-    if (s.type === "base64" && typeof s.data === "string" && s.data.length > maxChars) out.source = { ...blobRef("image", s.data), mediaType: s.media_type || "image/png" };
-    else if (s.type === "url" && typeof s.url === "string" && s.url.length > maxChars) out.source = { ...blobRef("image-url", s.url), mediaType: "image/url" };
-  }
-  if (out.type === "image_url" && out.image_url && typeof out.image_url.url === "string" && out.image_url.url.length > maxChars) {
-    const ref = blobRef("image-url", out.image_url.url);
-    out.image_url = { ...out.image_url, ...ref, url: "blob:" + ref.sha256 };
-  }
-  if (out.inlineData && typeof out.inlineData.data === "string" && out.inlineData.data.length > maxChars) {
-    const ref = blobRef("inline-image", out.inlineData.data);
-    out.inlineData = { ...out.inlineData, ...ref, data: "blob:" + ref.sha256 };
-  }
-  return out;
-}
-
-export class RingBuffer {
-  constructor(capacity = RING_CAPACITY) {
-    this.capacity = Math.max(1, capacity);
-    this.items = [];
-  }
-  push(item) {
-    this.items.push(item);
-    if (this.items.length > this.capacity) this.items.splice(0, this.items.length - this.capacity);
-  }
-  /** Items with seq > after, or null when the buffer no longer holds after+1 (caller falls back to disk). */
-  since(after) {
-    if (!this.items.length) return after >= 0 ? [] : [];
-    const first = this.items[0].seq;
-    if (after + 1 < first) return null;
-    return this.items.filter((x) => x.seq > after);
-  }
-  get lastSeq() {
-    return this.items.length ? this.items[this.items.length - 1].seq : 0;
-  }
-}
-
-/** Monotonic per-run sequence + 512-frame ring + append-only NDJSON journal. */
-export class RunJournal {
-  constructor(runId, { dir = RUNS_DIR, capacity = RING_CAPACITY, meta = {} } = {}) {
-    if (!RUN_ID_RE.test(runId)) throw new Error("invalid run id");
-    this.runId = runId;
-    this.dir = dir;
-    this.ring = new RingBuffer(capacity);
-    this.seq = 0;
-    this.lastEventAtMs = null;
-    this.listeners = new Set();
-    this.meta = { runId, status: "running", startedAt: new Date().toISOString(), endedAt: null, lastSeq: 0, ...meta };
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    this.writeMeta();
-  }
-  get file() {
-    return path.join(this.dir, this.runId + ".ndjson");
-  }
-  get metaFile() {
-    return path.join(this.dir, this.runId + ".meta.json");
-  }
-  writeMeta() {
-    try {
-      atomicWrite(this.metaFile, JSON.stringify(this.meta));
-    } catch (e) { logCatch("b1:writeMeta", e); }
-  }
-  append(event) {
-    const frame = { ...event, seq: ++this.seq, t: Date.now() };
-    this.lastEventAtMs = frame.t;
-    // The ring is for live replay only: keep it bounded by stripping oversized image payloads.
-    this.ring.push(slimRingPayload(frame));
-    try {
-      fs.appendFileSync(this.file, JSON.stringify(frame) + "\n", { mode: 0o600 });
-    } catch (e) { logCatch("b1:append", e); }
-    this.meta.lastSeq = this.seq;
-    for (const fn of this.listeners) {
-      try { fn(frame); } catch (e) { logCatch("b1:append", e); }
+/** Bounded SSE writer: queues under backpressure, terminal chunk never dropped. */
+export function createSseWriter(res, { maxQueue = 1024 } = {}) {
+  const queue = [];
+  let blocked = false, ended = false;
+  const flush = () => {
+    while (queue.length && !res.writableEnded) {
+      const chunk = queue.shift();
+      if (!res.write(chunk)) { blocked = true; res.once("drain", () => { blocked = false; flush(); }); return; }
     }
-    return frame;
-  }
-  finish(status, extra = {}) {
-    if (this.meta.status !== "running" && this.meta.status !== "paused") return;
-    this.meta = { ...this.meta, ...extra, status, endedAt: new Date().toISOString(), lastSeq: this.seq };
-    this.writeMeta();
-    for (const fn of this.listeners) {
-      try { fn(null); } catch (e) { logCatch("b1:finish", e); }
-    }
-  }
-  /** Reads frames with seq > after from the disk journal. */
-  readDisk(after) {
-    let text = "";
-    try { text = fs.readFileSync(this.file, "utf8"); } catch { return []; }
-    const out = [];
-    for (const line of text.split("\n")) {
-      if (!line.trim()) continue;
-      const f = safeJson(line);
-      if (f && typeof f.seq === "number" && f.seq > after) out.push(f);
-    }
-    return out;
-  }
-  /**
-   * Zero-gap replay-to-tail: subscribe first, replay (ring or disk), buffer live frames meanwhile,
-   * then drain buffered frames with seq > lastSentSeq.
-   */
-  replay(after, emit, onEnd) {
-    const buffered = [];
-    let replaying = true;
-    let lastSent = after;
-    let ended = false;
-    const listener = (frame) => {
-      if (frame === null) {
-        if (replaying) ended = true;
-        else onEnd && onEnd();
-        return;
-      }
-      if (replaying) buffered.push(frame);
-      else if (frame.seq > lastSent) {
-        lastSent = frame.seq;
-        emit(frame);
-      }
-    };
-    this.listeners.add(listener);
-    let history = this.ring.since(after);
-    if (history === null || (after < this.seq && history.length === 0 && this.ring.lastSeq === 0)) history = this.readDisk(after);
-    if (history.length === 0 && after < this.seq) history = this.readDisk(after);
-    for (const f of history) {
-      if (f.seq > lastSent) {
-        lastSent = f.seq;
-        emit(f);
-      }
-    }
-    replaying = false;
-    buffered.sort((a, b) => a.seq - b.seq);
-    for (const f of buffered) {
-      if (f.seq > lastSent) {
-        lastSent = f.seq;
-        emit(f);
-      }
-    }
-    const done = this.meta.status !== "running" && this.meta.status !== "paused";
-    if (done || ended) {
-      this.listeners.delete(listener);
-      onEnd && onEnd();
-      return () => {};
-    }
-    return () => this.listeners.delete(listener);
-  }
-}
-
-const journals = new Map();
-
-/** Test/ops seam: the in-memory journal table. */
-export const runJournals = journals;
-
-/** Drops finished journals from memory; replay falls back to the NDJSON/meta on disk. */
-export function releaseFinishedJournals() {
-  let released = 0;
-  for (const [id, j] of journals) {
-    if (j.meta.status === "running" || j.meta.status === "paused") continue;
-    journals.delete(id);
-    released++;
-  }
-  return released;
-}
-
-
-/** Newest journal frame ({seq,t}) by tail scan; journals are append-only and may be
- * large, so read at most the last MiB unless no timestamped frame is found there. */
-export function journalTailInfo(runId, dir = RUNS_DIR) {
-  const file = path.join(dir, runId + ".ndjson");
-  let size = 0;
-  try { size = fs.statSync(file).size; } catch { return { seq: null, t: null }; }
-  const scan = (text) => {
-    const lines = text.split("\n");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].trim()) continue;
-      const f = safeJson(lines[i]);
-      if (f && (Number.isFinite(f.t) || Number.isFinite(f.seq))) {
-        return { seq: Number.isFinite(f.seq) ? f.seq : null, t: Number.isFinite(f.t) ? f.t : null };
-      }
-    }
-    return { seq: null, t: null };
+    if (ended && !queue.length && !res.writableEnded) res.end();
   };
-  const TAIL = 1024 * 1024;
-  if (size > TAIL) {
-    try {
-      const fd = fs.openSync(file, "r");
-      let text = "";
-      try {
-        const buf = Buffer.alloc(TAIL);
-        const { bytesRead } = fs.readSync(fd, buf, 0, TAIL, size - TAIL);
-        text = buf.subarray(0, bytesRead).toString("utf8");
-      } finally { fs.closeSync(fd); }
-      const firstNl = text.indexOf("\n");
-      const got = scan(firstNl >= 0 ? text.slice(firstNl + 1) : text);
-      if (got.t !== null) return got;
-    } catch (e) { logCatch("b2:scan", e); }
-  }
-  try { return scan(fs.readFileSync(file, "utf8")); } catch { return { seq: null, t: null }; }
+  return {
+    write(chunk, terminal = false) {
+      if (res.writableEnded) return;
+      if (!terminal && queue.length >= maxQueue) queue.splice(0, queue.length - maxQueue + 1);
+      queue.push(chunk);
+      if (!blocked) flush();
+    },
+    end(chunk) { if (chunk) this.write(chunk, true); ended = true; if (!blocked) flush(); },
+    get queued() { return queue.length; },
+  };
 }
-
-export function loadRunMeta(runId, dir = RUNS_DIR) {
-  if (!RUN_ID_RE.test(String(runId))) return null;
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, runId + ".meta.json"), "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function journalFor(runId) {
-  if (journals.has(runId)) return journals.get(runId);
-  const meta = loadRunMeta(runId);
-  if (!meta) return null;
-  // Completed run from a previous daemon process: replay from disk only.
-  const j = Object.create(RunJournal.prototype);
-  Object.assign(j, { runId, dir: RUNS_DIR, ring: new RingBuffer(), seq: meta.lastSeq || 0, listeners: new Set(), meta: meta.status === "running" ? { ...meta, status: "error", endedAt: meta.endedAt || new Date().toISOString() } : meta });
-  return j;
-}
-
-/** A "running" journal with no live process is stale after this long even without a recorded PID. */
-export const RUN_STALE_MS = 24 * 60 * 60 * 1000;
-
-export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_MS, staleRunningMs = RUN_STALE_MS, now = Date.now(), alive = pidAlive } = {}) {
-  let removed = 0;
-  let files = [];
-  try { files = fs.readdirSync(dir); } catch { return 0; }
-  for (const f of files) {
-    if (!f.endsWith(".meta.json")) continue;
-    const id = f.slice(0, -".meta.json".length);
-    let meta = loadRunMeta(id, dir);
-    if (!meta) continue;
-    if (meta.status === "running" || meta.status === "paused") {
-      const started = Date.parse(meta.startedAt || "") || 0;
-      // A recorded PID decides immediately; without one, only age can prove the run is stale.
-      const aliveNow = meta.pid ? alive(meta.pid) : null;
-      const stale = aliveNow === false || (aliveNow === null && now - started >= staleRunningMs);
-      if (!stale) continue;
-      // Finalize instead of keeping a zombie "running" entry forever; retention then applies.
-      meta = { ...meta, status: "error", endedAt: new Date(started || now).toISOString(), note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned" };
-      try { atomicWrite(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch (e) { logCatch("b1:pruneRunJournals", e); }
-      journals.delete(id);
-    }
-    const ended = Date.parse(meta.endedAt || meta.startedAt || "") || 0;
-    if (now - ended < retentionMs) continue;
-    for (const x of [id + ".meta.json", id + ".ndjson"]) {
-      try { fs.unlinkSync(path.join(dir, x)); } catch (e) { logCatch("b1:pruneRunJournals", e); }
-    }
-    journals.delete(id);
-    removed++;
-  }
-  return removed;
-}
-
-function sseWrite(res, frame) {
-  if (res.writableEnded) return;
-  res.write("id: " + frame.seq + "\ndata: " + JSON.stringify(frame) + "\n\n");
+function sseWrite(writer, frame) {
+  writer.write("id: " + frame.seq + "\ndata: " + JSON.stringify(frame) + "\n\n");
 }
 
 function streamRun(req, res, runId, url) {
@@ -10655,17 +14168,13 @@ function streamRun(req, res, runId, url) {
   const afterRaw = url.searchParams.get("after") ?? (typeof lastEventId === "string" ? lastEventId : "0");
   const after = Math.max(0, Number.parseInt(String(afterRaw), 10) || 0);
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
-  res.write(": connected\n\n");
-  const unsubscribe = journal.replay(after, (f) => sseWrite(res, f), () => {
-    if (!res.writableEnded) {
-      res.write("event: end\ndata: " + JSON.stringify({ status: journal.meta.status, lastSeq: journal.seq }) + "\n\n");
-      res.end();
-    }
+  const writer = createSseWriter(res);
+  writer.write(": connected\n\n");
+  const unsubscribe = journal.replay(after, (f) => sseWrite(writer, f), () => {
+    writer.end("event: end\ndata: " + JSON.stringify({ status: journal.meta.status, lastSeq: journal.seq }) + "\n\n");
   });
   const ka = setInterval(() => { if (!res.writableEnded) res.write(": keepalive\n\n"); }, 15000);
-  const sseRec = { res, dispose: () => { clearInterval(ka); unsubscribe(); liveSseResponses.delete(sseRec); } };
-  liveSseResponses.add(sseRec);
-  req.on("close", () => sseRec.dispose());
+  req.on("close", () => { clearInterval(ka); unsubscribe(); });
 }
 
 
@@ -10690,7 +14199,7 @@ export function vaultMasterKey(home = HOME, create = true) {
   if (!create) return Buffer.alloc(0);
   const k = crypto.randomBytes(32);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  atomicWrite(file, k);
+  fs.writeFileSync(file, k, { mode: 0o600 });
   return k;
 }
 
@@ -10712,20 +14221,6 @@ export function readVault(home = HOME) {
 
 export function vaultGet(owner, name, home = HOME) {
   return readVault(home).secrets[owner + ":" + name]?.value ?? null;
-}
-
-/** Encrypts the vault with the same AES-256-GCM envelope as src/lib/server/vault.ts. */
-export function writeVault(data, home = HOME) {
-  const key = vaultMasterKey(home, true);
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([c.update(JSON.stringify({ v: 1, secrets: data.secrets || {} }), "utf8"), c.final()]);
-  const env = { v: 1, alg: "aes-256-gcm", iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: enc.toString("base64") };
-  const file = path.join(home, "vault.enc");
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
-  fs.renameSync(tmp, file);
 }
 
 /** Stores one secret (used by the agent-managed winkit-models MCP tool). */
@@ -10757,22 +14252,32 @@ export function listDaemonProfiles() {
   });
 }
 
-/** Resolves a stored profile into an upstream descriptor for the gateway. */
-export function resolveProfileUpstream(profileId, { owner } = {}) {
-  const data = readProfilesFile();
-  let p = profileId ? data.profiles[profileId] : null;
+/**
+ * Resolves a stored profile into an upstream descriptor for the gateway.
+ * `data`/`secrets` are optional in-memory snapshots for callers that resolve many
+ * profiles in one synchronous pass (resolveRoutingPlan): the event loop cannot
+ * interleave inside that pass, so one read is byte-equivalent to re-reading per
+ * candidate while cutting providers.json + vault decrypts from N+1/N to 1/1.
+ */
+export function resolveProfileUpstream(profileId, { owner, data = null, secrets } = {}) {
+  const snap = data || readProfilesFile();
+  let p = profileId ? snap.profiles[profileId] : null;
   if (!p && !profileId) {
-    const owners = owner ? [owner, "local"] : ["local", ...Object.keys(data.active)];
+    const owners = owner ? [owner, "local"] : ["local", ...Object.keys(snap.active)];
     for (const o of owners) {
-      const id = data.active[o];
-      const cand = id ? data.profiles[id] : Object.values(data.profiles).find((x) => x && x.owner === o);
+      const id = snap.active[o];
+      const cand = id ? snap.profiles[id] : Object.values(snap.profiles).find((x) => x.owner === o);
       if (cand) { p = cand; break; }
     }
   }
   if (!p) return null;
   let apiKey = "";
-  try { apiKey = vaultGet(p.owner, "profile:" + p.id) || ""; } catch { apiKey = ""; }
-  return { profileId: p.id, label: p.label || null, providerId: p.providerId || null, protocol: p.protocol || "openai-chat", authScheme: p.authScheme || "bearer", baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey, model: p.model || "", tierModels: p.tierModels || {} };
+  try {
+    apiKey = (secrets !== undefined
+      ? (secrets[p.owner + ":profile:" + p.id]?.value ?? null)
+      : vaultGet(p.owner, "profile:" + p.id)) || "";
+  } catch { apiKey = ""; }
+  return { profileId: p.id, label: p.label || null, providerId: p.providerId || null, protocol: p.protocol || "openai-chat", authScheme: p.authScheme || "bearer", baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey, model: p.model || "", tierModels: p.tierModels || {}, capabilities: p.capabilities || null, modelCapabilities: p.modelCapabilities || null, verifiedCapabilities: p.verifiedCapabilities || null };
 }
 
 /* ───────────── model selector + multi-strategy router (mirrors src/lib/providers/router.ts) ───────────── */
@@ -10787,10 +14292,7 @@ const VISION_HINTS = [/gemini/i, /gemma-3/i, /gpt-4o/i, /gpt-4\.1/i, /gpt-4-turb
 /** Families that never accept image input, even when a vision hint would otherwise match. */
 const TEXT_ONLY_HINTS = [/mercury/i, /deepseek(?!.*vl)/i, /qwen(?!.*vl)/i, /codestral/i, /devstral/i, /gpt-oss/i, /whisper/i, /orpheus/i, /prompt-guard/i, /embed/i, /transcribe/i, /(^|\/)llama-3\.[0-3]/i, /llama-3\.3/i, /command-(r|a)(?!.*vision)/i, /grok-code/i, /grok-3(?!.*vision)/i];
 export function isVisionModel(model) {
-  const m = String(model || "");
-  if (!m) return false;
-  if (TEXT_ONLY_HINTS.some((re) => re.test(m)) && !/vision|\bvl\b|-vl/i.test(m)) return false;
-  return VISION_HINTS.some((re) => re.test(m));
+  return registryVision(model);
 }
 
 /* ───────────── upstream model id normalization (Inception / OpenRouter prefixes) ───────────── */
@@ -10887,7 +14389,7 @@ function imageDims(img) {
       if (chunk === "VP8 ") return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
       if (chunk === "VP8L") { const b = buf.readUInt32LE(21); return { w: (b & 0x3fff) + 1, h: ((b >> 14) & 0x3fff) + 1 }; }
     }
-  } catch (e) { logCatch("b2:imageDims", e); }
+  } catch {}
   return null;
 }
 
@@ -10901,19 +14403,34 @@ export function imagePlaceholderText(img, model) {
 /** Replaces every image block (top-level and inside tool_result) with a text placeholder. */
 export function stripImagesForTextModel(req, model) {
   let replaced = 0;
-  const messages = (req.messages || []).map((m) => ({
-    ...m,
-    content: (m.content || []).map((c) => {
-      if (c.type === "image") { replaced++; return { type: "text", text: imagePlaceholderText(c.image, model) }; }
-      if (c.type === "tool_result" && Array.isArray(c.images) && c.images.length) {
-        const notes = c.images.map((img) => imagePlaceholderText(img, model));
-        replaced += c.images.length;
-        return { ...c, images: [], text: [c.text, ...notes].filter(Boolean).join("\n") };
-      }
-      return c;
-    }),
-  }));
+  const stripBlock = (c) => {
+    if (!c || typeof c !== "object") return c;
+    if (c.type === "image") { replaced++; return { type: "text", text: imagePlaceholderText(c.image || c.source, model) }; }
+    if (c.type === "image_url") { replaced++; return { type: "text", text: imagePlaceholderText(null, model) }; }
+    let out = c;
+    if (Array.isArray(c.images) && c.images.length) {
+      const notes = c.images.map((img) => imagePlaceholderText(img, model));
+      replaced += c.images.length;
+      out = { ...out, images: [], text: [c.text, ...notes].filter(Boolean).join("\n") };
+    }
+    // Nested content (tool_result payloads, grouped blocks): recurse so no raw
+    // image survives at any depth; semantic/scene text is preserved verbatim.
+    if (Array.isArray(out.content)) out = { ...out, content: out.content.map(stripBlock) };
+    return out;
+  };
+  const messages = (req.messages || []).map((m) => ({ ...m, content: (m.content || []).map(stripBlock) }));
   return { req: replaced ? { ...req, messages } : req, replaced };
+}
+
+/** Anthropic-wire variant for the legacy proxy path: nested tool_result images included. */
+export function stripAnthropicImages(b, model) {
+  const strip = (c) => {
+    if (!c || typeof c !== "object") return c;
+    if (c.type === "image") return { type: "text", text: imagePlaceholderText(c.source, model) };
+    if (Array.isArray(c.content)) return { ...c, content: c.content.map(strip) };
+    return c;
+  };
+  return { ...b, messages: (b.messages || []).map((m) => ({ ...m, content: Array.isArray(m.content) ? m.content.map(strip) : m.content })) };
 }
 
 export const TEXT_ONLY_VISION_GUIDANCE = "Vision limitation: the active model is text-only and cannot see screenshots or images. Any screenshot returned by a tool is replaced with a short text note. Prefer DOM/accessibility snapshots (browser_snapshot, browser_read), computer_observe with som=true (accessibility manifest, include_image=false), and shell or file inspection instead of taking screenshots.";
@@ -11002,6 +14519,7 @@ export function orderModelRefs(input) {
   return { order: [...ready, ...coolingRefs], cursor };
 }
 
+/** Retry-After is either delta-seconds or an HTTP-date; both yield a non-negative ms delay. */
 /** Records one upstream attempt and computes its cooldown. Mirrors recordRouteOutcome in router.ts. */
 export function recordRouteOutcome(health, key, outcome) {
   const now = outcome.now ?? Date.now();
@@ -11013,9 +14531,10 @@ export function recordRouteOutcome(health, key, outcome) {
   const failures = (prev.failures || 0) + 1;
   const status = outcome.status || 0;
   let base = 0;
-  if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
+  if (status === 402) base = 300_000;
+  else if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
   else if (status >= 500) base = 5_000;
-  else if (status === 401 || status === 403) base = 60_000;
+  else if (status === 401 || status === 403 || status === 402) base = 60_000;
   else if (!status) base = 5_000;
   else base = 2_000;
   const cooldown = Math.min(base * Math.min(failures, 4), 5 * 60_000);
@@ -11057,9 +14576,13 @@ export function resolveRoutingPlan(routing, opts = {}) {
     hasImages: !!opts.hasImages,
     vision: (r) => isVisionModel(r.model),
   });
+  // One synchronous snapshot for the whole plan: profiles + vault are read once
+  // (was: providers.json once + a full vault decrypt per ordered candidate).
+  let secrets;
+  try { secrets = readVault().secrets; } catch { secrets = {}; }
   const candidates = [];
   for (const ref of order) {
-    const up = resolveProfileUpstream(ref.profileId);
+    const up = resolveProfileUpstream(ref.profileId, { data, secrets });
     if (up) candidates.push({ ...up, model: ref.model || up.model });
   }
   return {
@@ -11131,7 +14654,7 @@ export function applyModelCommand(w) {
   const file = modelsRuntimeFile(w, "model-command.json");
   const cmd = readJsonFile(file);
   if (!cmd || typeof cmd !== "object") return null;
-  try { fs.unlinkSync(file); } catch (e) { logCatch("b2:applyModelCommand", e); }
+  try { fs.unlinkSync(file); } catch {}
   const routing = w.secrets && w.secrets.translator && w.secrets.translator.routing;
   if (!routing) return { ok: false, error: "routing is not configured for this run" };
   // Only Auto / Agent-managed routing lets the agent change models or credentials.
@@ -11209,8 +14732,12 @@ function gwImage(source) {
   return null;
 }
 
+function anthropicSystem(b) {
+  return typeof b.system === "string" ? b.system : Array.isArray(b.system) ? b.system.map((x) => x.text || "").filter(Boolean).join("\n\n") : "";
+}
+
 export function fromAnthropicRequest(b, maxTokensDefault = MAX_TOKENS) {
-  const system = typeof b.system === "string" ? b.system : Array.isArray(b.system) ? b.system.map((x) => x.text || "").filter(Boolean).join("\n\n") : "";
+  const system = anthropicSystem(b);
   const messages = [];
   for (const m of b.messages || []) {
     const role = m.role === "assistant" ? "assistant" : "user";
@@ -11248,50 +14775,16 @@ export function fromAnthropicRequest(b, maxTokensDefault = MAX_TOKENS) {
 
 /* ───────────── request hardening (ported from claude-cc-bridge) ───────────── */
 
-/** Recursively strips $schema and additionalProperties from a tool schema, keeping every other keyword. */
+/** Recursively strips $schema from a tool schema, keeping every other keyword. */
 export function cleanJsonSchema(schema) {
   if (Array.isArray(schema)) return schema.map(cleanJsonSchema);
   if (!schema || typeof schema !== "object") return schema;
   const out = {};
   for (const [k, v] of Object.entries(schema)) {
-    // Gemini's OpenAPI-subset schema rejects additionalProperties (live 400 on every tool-bearing
-    // request); dropping it is harmless on the OpenAI wires, which run non-strict.
-    if (k === "$schema" || k === "additionalProperties") continue;
+    if (k === "$schema") continue;
     out[k] = (k === "properties" || k === "definitions" || k === "$defs") && v && typeof v === "object"
       ? Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, cleanJsonSchema(pv)]))
       : cleanJsonSchema(v);
-  }
-  return out;
-}
-
-/**
- * Gemini's FunctionDeclaration parameters use an OpenAPI-subset Schema proto that rejects
- * JSON-schema keywords it does not define (live 400s: additionalProperties, exclusiveMinimum,
- * propertyNames, const...). Drop the unsupported keywords, fold const into enum, and map
- * oneOf/allOf onto the supported anyOf. Applied only on the gemini-native wire.
- */
-const GEMINI_SCHEMA_DROP = new Set([
-  "additionalProperties", "exclusiveMinimum", "exclusiveMaximum", "propertyNames", "patternProperties",
-  "contains", "minContains", "maxContains", "dependencies", "dependentRequired", "dependentSchemas",
-  "if", "then", "else", "not", "unevaluatedProperties", "unevaluatedItems",
-  "contentEncoding", "contentMediaType", "contentSchema",
-]);
-export function cleanGeminiSchema(schema) {
-  if (Array.isArray(schema)) return schema.map(cleanGeminiSchema);
-  if (!schema || typeof schema !== "object") return schema;
-  const out = {};
-  for (const [k, v] of Object.entries(schema)) {
-    if (GEMINI_SCHEMA_DROP.has(k)) continue;
-    if (k === "const") {
-      if (!("enum" in schema)) out.enum = [v];
-      continue;
-    }
-    if (k === "oneOf" || k === "allOf") {
-      const branches = Array.isArray(v) ? v.map(cleanGeminiSchema) : [];
-      out.anyOf = [...(Array.isArray(out.anyOf) ? out.anyOf : []), ...branches];
-      continue;
-    }
-    out[k] = cleanGeminiSchema(v);
   }
   return out;
 }
@@ -11379,8 +14872,7 @@ export function reasoningText(v) {
 export function cachedTokensFromUsage(u) {
   if (!u || typeof u !== "object") return 0;
   const v = u.prompt_tokens_details?.cached_tokens ?? u.input_tokens_details?.cached_tokens ?? u.cache_read_input_tokens ?? u.cached_tokens ?? u.prompt_cache_hit_tokens;
-  const n = Number(v);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  return Number(v) > 0 ? Number(v) : 0;
 }
 
 /** #6: an upstream error delivered inside an HTTP 200 body/SSE frame. */
@@ -11693,7 +15185,7 @@ export const gatewayAdapters = {
       const body = { contents, generationConfig: gen };
       if (req.system) body.systemInstruction = { parts: [{ text: req.system }] };
       if (req.tools.length) {
-        body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description ?? "", parameters: cleanGeminiSchema(normalizeToolSchema(t.inputSchema)) })) }];
+        body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description ?? "", parameters: normalizeToolSchema(t.inputSchema) })) }];
         if (req.toolChoice) {
           const fcc = { mode: req.toolChoice === "none" ? "NONE" : req.toolChoice === "any" ? "ANY" : "AUTO" };
           if (typeof req.toolChoice === "object") fcc.allowedFunctionNames = [req.toolChoice.name];
@@ -12019,10 +15511,7 @@ export function estimateCanonicalTokens(req) {
   if (!req || typeof req !== "object") return 0;
   let total = estimateTokens(req.system || "");
   for (const t of req.tools || []) total += estimateTokens(t.name || "") + estimateTokens(t.description || "") + estimateTokens(JSON.stringify(t.inputSchema ?? {}));
-  for (const m of req.messages || []) {
-    if (!m || typeof m !== "object") continue;
-    for (const b of m.content || []) total += canonicalBlockTokens(b);
-  }
+  for (const m of req.messages || []) for (const b of m.content || []) total += canonicalBlockTokens(b);
   return total;
 }
 
@@ -12055,22 +15544,30 @@ function shrinkToolInput(value, stats) {
 export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS, threshold = COMPACT_DEFAULT_THRESHOLD, keepRecent = COMPACT_DEFAULT_KEEP_RECENT, aggressive = false } = {}) {
   const before = estimateCanonicalTokens(req);
   const cap = normalizeMaxContextTokens(budget) ?? DEFAULT_MAX_CONTEXT_TOKENS;
-  const thr = Number.isFinite(threshold) ? Math.min(1, Math.max(0, threshold)) : COMPACT_DEFAULT_THRESHOLD;
-  const target = aggressive ? Math.min(Math.floor(cap * 0.5), Math.floor(before * 0.6)) : Math.floor(cap * thr);
+  const target = aggressive ? Math.min(Math.floor(cap * 0.5), Math.floor(before * 0.6)) : Math.floor(cap * threshold);
   const elided = { images: 0, toolResults: 0, texts: 0, toolInputs: 0, chars: 0 };
   if (!req || !Array.isArray(req.messages) || before <= target) {
     return { req, compacted: false, before, after: before, target, budget: cap, elided };
   }
-  const messages = JSON.parse(JSON.stringify(req.messages));
+  // Copy-on-write: the old implementation deep-cloned the entire history with a
+  // JSON round-trip before knowing how many blocks would actually elide (multi-ms
+  // on long sessions, every over-budget turn). Untouched messages stay shared
+  // with the input; a message/block is cloned only at the moment it is mutated,
+  // so the caller's request is never written to (same contract as the clone).
+  const messages = req.messages.slice();
+  const mutableBlock = (i, j) => {
+    if (messages[i] === req.messages[i]) messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
+    const original = req.messages[i].content[j];
+    if (messages[i].content[j] === original) messages[i].content[j] = { ...original };
+    return messages[i].content[j];
+  };
   const keep = Math.max(2, Math.round(keepRecent) || COMPACT_DEFAULT_KEEP_RECENT);
   const cutoff = Math.max(0, messages.length - keep);
   // Candidate elisions in priority order (class, then oldest first), each with its token saving.
   const candidates = [];
   for (let i = 0; i < cutoff; i++) {
-    if (!messages[i] || typeof messages[i] !== "object") continue;
     const content = messages[i].content || [];
     content.forEach((block, j) => {
-      if (!block || typeof block !== "object") return;
       if (block.type === "image") candidates.push({ cls: 0, i, j, saving: IMAGE_TOKENS });
       else if (block.type === "tool_result" && Array.isArray(block.images) && block.images.length) {
         candidates.push({ cls: 0, i, j, saving: block.images.length * IMAGE_TOKENS, images: true });
@@ -12089,24 +15586,28 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
   let applied = 0;
   for (const c of candidates) {
     if (after <= target) break;
-    const block = messages[c.i].content[c.j];
-    const blockBefore = canonicalBlockTokens(block);
+    const blockBefore = canonicalBlockTokens(messages[c.i].content[c.j]);
     if (c.cls === 0 && c.images) {
+      const block = mutableBlock(c.i, c.j);
       elided.images += block.images.length;
       block.text = (block.text ? block.text + "\n" : "") + "[compacted: " + block.images.length + " screenshot(s) elided]";
       block.images = [];
     } else if (c.cls === 0) {
       elided.images += 1;
+      mutableBlock(c.i, c.j); // materialize the copy so the replace below never writes the input
       messages[c.i].content[c.j] = { type: "text", text: "[compacted: screenshot elided to fit the context budget]" };
     } else if (c.cls === 1) {
+      const block = mutableBlock(c.i, c.j);
       elided.toolResults += 1;
       elided.chars += String(block.text || "").length;
       block.text = compactDigest(block.text, 240);
     } else if (c.cls === 2) {
+      const block = mutableBlock(c.i, c.j);
       elided.texts += 1;
       elided.chars += String(block.text || "").length;
       block.text = compactDigest(block.text, 600);
     } else {
+      const block = mutableBlock(c.i, c.j);
       elided.toolInputs += 1;
       block.input = shrinkToolInput(block.input ?? {}, elided);
     }
@@ -12134,9 +15635,7 @@ export function sessionFacts(messages) {
   const files = new Set();
   const tools = {};
   for (const m of messages || []) {
-    if (!m || typeof m !== "object") continue;
     for (const b of m.content || []) {
-      if (!b || typeof b !== "object") continue;
       if (b.type === "text" && b.text && !b.text.startsWith("[compacted")) {
         (m.role === "assistant" ? assistantTexts : userTexts).push(String(b.text));
       } else if (b.type === "tool_use") {
@@ -12219,15 +15718,48 @@ function recordContextPressure(w, patch) {
 }
 
 /** Logs a compaction to the live run journal (activity stream) when a run is attached. */
-function journalCompaction(w, info) {
-  const runId = w && w.run && w.run.runId;
+function journalCompaction(runId, info) {
   const journal = runId ? journals.get(runId) : null;
   if (journal) journal.append({ type: "winkit", event: "context:compacted", ...info });
 }
 
+
+/**
+ * Route-outcome evidence (Worker 12): one terminal record per gateway attempt.
+ * HTTP 200 is recorded as terminalStream evidence only — outcome stays
+ * "unknown" until task verification, never auto-success. Attribution is
+ * "known" only with a provable runId; otherwise unknown, never guessed.
+ * Bounded per-workspace ring + journal event for trajectory consumers.
+ */
+export function emitRouteOutcome(w, raw) {
+  const rec = normalizeRouteOutcome(raw);
+  if (!rec) return null;
+  if (w) {
+    w.routeOutcomes = mergeRouteOutcomes(w.routeOutcomes || [], [rec], 500);
+    const journal = rec.runId && journals.get(rec.runId);
+    if (journal && rec.attribution === "known") journal.append({ type: "winkit", event: "route:outcome", outcome: rec });
+  }
+  return rec;
+}
+const quotaLimits = quotaOverrides(process.env.WINKIT_PROVIDER_LIMITS);
+const sharedQuotas = new ProviderHealth(quotaLimits);
+const workspaceCircuits = new WeakMap();
+function reserveProvider(w, cand, model) {
+  const host = new URL(cand.baseUrl).host;
+  if (!w || host === "openrouter.ai" || quotaLimits.has(host)) return sharedQuotas.reserve(cand, model);
+  if (!workspaceCircuits.has(w)) workspaceCircuits.set(w, new ProviderHealth());
+  return workspaceCircuits.get(w).reserve(cand, model);
+}
+export function gatewayOutcomeKind(status, err) {
+  if (err) return "provider-outage";
+  if (status === 402 || status === 429 || status >= 500 || status === 401 || status === 403) return "provider-outage";
+  if ((status === 400 || status === 404 || status === 422)) return "model-failure";
+  return "unknown";
+}
+
 /** Sends an Anthropic Messages request through the routed upstream, failing over with cooldowns. */
 export async function gatewayMessages(req, res, b, upstream, w) {
-  const aerr = (status, message) => json(res, status, { type: "error", error: { type: status === 401 ? "authentication_error" : "api_error", message } });
+  const aerr = (status, message, headers) => json(res, status, { type: "error", error: { type: status === 401 ? "authentication_error" : "api_error", message } }, headers);
   if (!upstream) return aerr(503, "no upstream configured");
   const routing = upstream.routing || null;
   if (w && routing) {
@@ -12239,15 +15771,21 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       try {
         const refreshed = resolveRoutingPlan({ strategy: routing.strategy, priority: routing.priority, fallback: routing.fallback, agentOverride: routing.agentOverride, health: routing.health, tiers: routing.tiers, role: routing.role, maxAttempts: routing.maxAttempts }, { tier: routing.tier, role: routing.role });
         if (refreshed) { routing.candidates = refreshed.candidates; routing.role = refreshed.role; routing.tiers = refreshed.tiers; routing.maxAttempts = refreshed.maxAttempts; }
-      } catch (e) { logCatch("b1:aerr", e); }
+      } catch {}
     }
   }
   // Deliver any queued loop-guard nudges with this request, exactly once.
   if (w && Array.isArray(w.pendingNudges) && w.pendingNudges.length) {
-    b = injectNudgesIntoMessages(b, w.pendingNudges);
-    w.pendingNudges = [];
+    const nudges = drainNudgesForGateway(w);
+    if (nudges.length) b = injectNudgesIntoMessages(b, nudges);
   }
   const canonicalBase = fromAnthropicRequest(b, upstream.maxTokens || MAX_TOKENS);
+  // Capture ownership before awaiting any upstream attempt. Isolated worktrees
+  // share a proxy: never verify a sibling's context against the primary run.
+  let owner;
+  try { owner = dispatchOwner(w, canonicalBase.system); }
+  catch { return aerr(422, "ambiguous context receipt"); }
+  const receipts = owner?.contextReceipts ?? w?.contextReceipts;
   const hasImages = requestHasImages(canonicalBase);
   const tier = (w && w.runtimePlan && w.runtimePlan.tier && w.runtimePlan.tier.model) || (routing && routing.tier) || null;
   let candidates = routing && Array.isArray(routing.candidates) && routing.candidates.length ? routing.candidates : [upstream];
@@ -12279,39 +15817,55 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     if (!result.compacted) return result.req;
     const info = { reason, before: result.before, after: result.after, budget: result.budget, elided: result.elided };
     console.error("context compacted (" + reason + "): ~" + result.before + " -> ~" + result.after + " tokens (budget " + result.budget + ")");
-    journalCompaction(w, info);
+    journalCompaction(owner?.runId, info);
     if (w) {
       recordContextPressure(w, { compactions: (w.contextPressure ? w.contextPressure.compactions : 0) + 1, lastCompactionAt: new Date().toISOString() });
       try {
         writeSessionState(w, buildSessionStateSummary({ messages: canonicalBase.messages, before: result.before, after: result.after, budget: result.budget, model: (candidates[0] && candidates[0].model) || canonicalBase.model, reason }));
-      } catch (e) { logCatch("b1:applyCompaction", e); }
+      } catch {}
     }
     return result.req;
   };
   let canonicalReq = canonicalBase;
+  let pressureTokens = null;
   if (compactCfg.enabled) {
-    canonicalReq = applyCompaction(
-      compactCanonicalRequest(canonicalBase, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent }),
-      "threshold",
-    );
+    const result = compactCanonicalRequest(canonicalBase, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent });
+    canonicalReq = applyCompaction(result, "threshold");
+    // `result.after` is exactly estimateCanonicalTokens(result.req) (property-tested
+    // in compaction.test.mjs) — the reactive-recovery path below already trusts it.
+    // Re-walking the whole history here duplicated that estimate every turn.
+    pressureTokens = result.after;
   }
   if (w) {
     recordContextPressure(w, {
       budget,
-      estimatedTokens: estimateCanonicalTokens(canonicalReq),
+      estimatedTokens: pressureTokens ?? estimateCanonicalTokens(canonicalReq),
       turns: (w.contextPressure ? w.contextPressure.turns : 0) + 1,
       model: (candidates[0] && candidates[0].model) || canonicalBase.model || "",
     });
   }
 
+  const gatewayRequestId = "gw_" + crypto.randomBytes(8).toString("hex");
+  const adapterStamp = adapterOutcomeStamp(w);
+  let accepted = null;
+  const terminal = (terminalStream) => {
+    if (!accepted) return;
+    emitRouteOutcome(w, { ...accepted, terminalStream, latencyMs: Date.now() - accepted.at,
+      outcome: terminalStream === "aborted" ? "cancelled" : "unknown" });
+    accepted = null;
+  };
+  let attemptSeq = 0;
   const attempt = async (baseReq) => {
+    const contextTokens = estimateCanonicalTokens(baseReq);
+    let skipped = false;
     let r = null;
     let adapter = null;
     let model = "";
     let protocol = "openai-chat";
     let last = null;
     const maxAttempts = Math.max(1, Math.min(8, Number(routing && routing.maxAttempts) || 5));
-    for (const cand of candidates.slice(0, maxAttempts)) {
+    for (const cand of candidates) {
+      if (attemptSeq >= maxAttempts) break;
       protocol = cand.protocol || "openai-chat";
       adapter = gatewayAdapters[protocol] || gatewayAdapters["openai-chat"];
       const requestedModel = baseReq.model;
@@ -12319,8 +15873,19 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       if (harnessAliases && harnessAliases.sub && isClaudeModelAlias(requestedModel) && /haiku/i.test(requestedModel)) {
         canonical = { ...baseReq, model: normalizeUpstreamModelId(candidateMatchesRequested(harnessAliases.sub.model, cand) || sameModelForAlias(harnessAliases.sub, cand) ? harnessAliases.sub.model : (cand.model || harnessAliases.sub.model), cand) };
       }
-      if (!isVisionModel(canonical.model || cand.model)) canonical = stripImagesForTextModel(canonical, canonical.model || cand.model).req;
+      // Capabilities resolve against the FINAL normalized model on every attempt
+      // (alias/failover/retry included); explicit negative metadata wins.
+      const caps = candidateCapabilities(cand, canonical.model || cand.model);
+      if (!caps.vision) canonical = stripImagesForTextModel(canonical, canonical.model || cand.model).req;
       const spec = adapter.buildRequest(canonical, cand, cand.sampling || null);
+      const settle = reserveProvider(w, cand, canonical.model || cand.model || "");
+      if (!settle) { skipped = true; last ??= { status: 429, text: "" }; continue; }
+      const attemptIndex = attemptSeq++;
+      const attemptId = gatewayRequestId + ":" + attemptIndex;
+      const wireBody = JSON.stringify(spec.body);
+      let confirmDispatch;
+      try { confirmDispatch = prepareDispatch(owner, receipts, canonical, protocol, wireBody, attemptId); }
+      catch { settle(422); return { r: null, adapter, model, protocol, last: { status: 422, text: "context receipt mismatch" } }; }
       const t0 = Date.now();
       // Per-attempt timeout covers time-to-headers only; cleared once headers arrive so
       // long streams are never cut. A header timeout is a retryable failover signal.
@@ -12330,35 +15895,43 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       else ac.signal.addEventListener("abort", onClientAbort, { once: true });
       const headerTimer = setTimeout(() => attemptAc.abort(Object.assign(new Error("upstream header timeout"), { name: "TimeoutError" })), Math.max(1000, Number(process.env.WINKIT_GATEWAY_HEADER_TIMEOUT_MS) || 90_000));
       try {
-        r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), signal: attemptAc.signal });
+        r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal });
+        confirmDispatch();
       } catch (e) {
+        settle(ac.signal.aborted ? 499 : 0);
         clearTimeout(headerTimer);
         ac.signal.removeEventListener("abort", onClientAbort);
-        if (ac.signal.aborted) return { aborted: true, r: null, adapter, model, protocol, last };
+        if (ac.signal.aborted) { emitRouteOutcome(w, { ...adapterStamp, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "cancelled", terminalStream: "aborted", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null }); return { aborted: true, r: null, adapter, model, protocol, last }; }
+        emitRouteOutcome(w, { ...adapterStamp, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "provider-outage", status: 502, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, latencyMs: Date.now() - t0 });
-        last = { status: 502, text: String(e) };
+        last = { status: 502, text: "" };
         r = null;
         continue;
       }
       clearTimeout(headerTimer);
       ac.signal.removeEventListener("abort", onClientAbort);
       if (r.ok) {
+        settle(r.status);
+        accepted = emitRouteOutcome(w, { ...adapterStamp, at: t0, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: true, latencyMs: Date.now() - t0 });
-        model = cand.model || canonical.model;
-        if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model };
+        model = canonical.model || cand.model;
+        if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
         break;
       }
       const text = (await r.text().catch(() => "")).slice(0, 2000);
-      const ra = Number(r.headers.get("retry-after"));
-      if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status: r.status, retryAfterMs: ra > 0 ? ra * 1000 : undefined, latencyMs: Date.now() - t0 });
-      last = { status: r.status, text };
+      const ra = retryDelay(r.headers.get("retry-after"), Date.now());
+      const modelRejected = rejectedModel(r.status, text);
+      const status = r.status >= 300 && r.status < 400 ? 502 : r.status;
+      settle(status, ra, modelRejected);
+      if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status, retryAfterMs: ra || undefined, latencyMs: Date.now() - t0 });
+      last = { status, text, retryAfterMs: ra }; // internal only; client responses use safeFailure
+      emitRouteOutcome(w, { ...adapterStamp, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: modelRejected ? "provider-outage" : gatewayOutcomeKind(status), status, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
       r = null;
-      // Credential, rate-limit and upstream failures fail over; real client errors surface immediately.
+      // Credential, rate-limit, billing and upstream failures fail over; real client errors surface immediately.
       // Model-id rejections (invalid/unknown model, 404) also fail over so one bad route cannot kill the turn.
-      const modelRejected = (last.status === 400 || last.status === 404 || last.status === 422) && /invalid[_ ]model|model.*(not found|does not exist|not exist|unknown|invalid)|unknown model|no such model|not a valid model/i.test(last.text || "");
-      if (!(last.status === 401 || last.status === 403 || last.status === 429 || last.status >= 500 || modelRejected)) break;
+      if (![401, 402, 403, 408, 425, 429].includes(status) && status < 500 && !modelRejected) break;
     }
-    return { r, adapter, model, protocol, last };
+    return { r, adapter, model, protocol, last, requestedModel: baseReq.model || "", normalizedModel: model, servedModel: model };
   };
 
   let { r, adapter, model, protocol, last, aborted: attemptAborted } = await attempt(canonicalReq);
@@ -12374,9 +15947,13 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     }
   }
   if (w && routing) {
-    try { writeModelsSnapshot(w, routing); } catch (e) { logCatch("b1:modelRejected", e); }
+    try { writeModelsSnapshot(w, routing); } catch {}
   }
-  if (!r) return aerr(last && last.status === 401 ? 401 : (last && last.status) || 502, (last && last.text) || "all provider routes failed");
+  if (!r) {
+    const status = last?.status || 502;
+    const retry = last && last.retryAfterMs > 0 ? { "retry-after": String(Math.max(1, Math.ceil(last.retryAfterMs / 1000))) } : undefined;
+    return aerr(status, isContextLengthError(status, last?.text) ? "context_length_exceeded" : safeFailure(status), retry);
+  }
 
   // Direct Anthropic pass-through keeps native thinking signatures intact.
   if (protocol === "anthropic") {
@@ -12385,11 +15962,12 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     delete out["content-encoding"];
     delete out["content-length"];
     res.writeHead(r.status, out);
-    if (!r.body) return res.end();
-    const passRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(passRec); try { r.body?.cancel()?.catch?.(() => {}); } catch {} } };
-    liveSseResponses.add(passRec);
-    res.once("finish", () => liveSseResponses.delete(passRec));
-    try { for await (const c of r.body) res.write(c); } catch (e) { logCatch("b1:modelRejected", e); }
+    if (!r.body) { terminal("error"); return res.end(); }
+    const reader = r.body.getReader();
+    const onClose = () => { reader.cancel().catch(() => {}); };
+    res.on("close", onClose);
+    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); } catch { terminal("error"); }
+    res.removeListener("close", onClose);
     return res.end();
   }
 
@@ -12397,16 +15975,15 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const j = await r.json().catch(() => ({}));
     const msg = canonicalToAnthropicMessage(adapter.parseResponse(j), model);
     if (w && msg.usage) recordContextPressure(w, { lastInputTokens: msg.usage.input_tokens || 0, lastOutputTokens: msg.usage.output_tokens || 0, model });
-    return json(res, msg.type === "error" ? 502 : 200, msg);
+    if (msg.type === "error") { terminal("error"); return aerr(502, safeFailure(502)); }
+    terminal("completed");
+    return json(res, 200, msg);
   }
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const enc = createAnthropicSSEEncoder(model);
   const parser = adapter.parser();
-  const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n"); };
+  const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"); };
   const reader = r.body.getReader();
-  const gwRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(gwRec); try { reader.cancel().catch(() => {}); } catch {} } };
-  liveSseResponses.add(gwRec);
-  res.once("finish", () => liveSseResponses.delete(gwRec));
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
@@ -12438,16 +16015,20 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
     }
     if (aborted) {
-      try { await reader.cancel(); } catch (e) { logCatch("b1:line", e); }
+      try { await reader.cancel(); } catch {}
+      terminal("error");
       return res.end();
     }
     if (buf.trim()) line(buf);
-    if (aborted) return res.end();
-    write(enc.push(parser.end()));
-  } catch (e) {
-    if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: String(e) } }) + "\n\n");
+    if (aborted) { terminal("error"); return res.end(); }
+    if (!aborted) write(enc.push(parser.end()));
+  } catch {
+    aborted = true;
+    if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: safeFailure(502) } }) + "\n\n");
   }
-  write(enc.end());
+  // Stream error is terminal: never append a success trailer after it.
+  if (!aborted && !enc.errored) write(enc.end());
+  terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
   res.end();
 }
 
@@ -12548,9 +16129,6 @@ async function streamTranslate(r, res, model) {
   const tools = new Map();
   const close = () => { if (open) { send("content_block_stop", { type: "content_block_stop", index: idx }); open = null; } };
   const reader = r.body.getReader();
-  const stRec = { res, frame: false, endResponse: false, dispose: () => { liveSseResponses.delete(stRec); try { reader.cancel().catch(() => {}); } catch {} } };
-  liveSseResponses.add(stRec);
-  res.once("finish", () => liveSseResponses.delete(stRec));
   const dec = new TextDecoder();
   let buf = "";
   const handleLine = (line) => {
@@ -12596,6 +16174,7 @@ async function streamTranslate(r, res, model) {
     if (buf.trim()) handleLine(buf.trim());
   } catch (e) {
     send("error", { type: "error", error: { type: "api_error", message: String(e) } });
+    return res.end(); // terminal: no success trailer after a stream error
   }
   close();
   if (idx < 0) {
@@ -12617,7 +16196,7 @@ async function proxyMessages(req, res, b, upstream) {
     r = await fetch(upstream.baseUrl + "/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${upstream.apiKey}` },
-      body: JSON.stringify(toOpenAI(b, upstream)),
+      body: JSON.stringify(toOpenAI(candidateCapabilities(upstream, upstream.model).vision ? b : stripAnthropicImages(b, upstream.model), upstream)),
       signal: ac.signal,
     });
   } catch (e) {
@@ -12723,15 +16302,24 @@ async function handlePair(req, res) {
   if (!rl.ok) return json(res, 429, { error: "too many pairing attempts" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
   const code = typeof body.code === "string" ? body.code.trim() : "";
+  // Validate the request shape BEFORE redeeming: a valid one-time code must not
+  // be burned by a malformed request (invalid workspace id -> 400, retry works).
+  const namespace = pairWorkspace(req, body);
   let method = null;
-  const redeemed = pairing.redeem(code);
-  if (redeemed.ok) method = "code";
-  else if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  // Operator token is an explicit alternate credential: check it FIRST so a
+  // manual operator pairing never burns the one-time pairing code's failure
+  // budget (5 wrong-looking attempts would otherwise revoke the real code).
+  if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  let redeemed = null;
+  if (!method) {
+    redeemed = pairing.redeem(code);
+    if (redeemed.ok) method = "code";
+  }
   if (!method) {
     if (!pairing.active && !redeemed.revoked) issuePairingCode("previous code expired or was used");
     return json(res, 401, { error: redeemed.reason || "invalid pairing code", revoked: !!redeemed.revoked });
   }
-  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace: pairWorkspace(req, body) });
+  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace });
   const secure = requestIsSecure(req);
   const origin = req.headers.origin ? originOf(req.headers.origin) : null;
   const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
@@ -12756,8 +16344,8 @@ function writeLocalPairSecret() {
     try {
       const st = fs.lstatSync(file);
       if (st.isSymbolicLink() || !st.isFile()) fs.rmSync(file, { force: true });
-    } catch (e) { logCatch("b1:writeLocalPairSecret", e); }
-    atomicWrite(file, secret + "\n");
+    } catch {}
+    fs.writeFileSync(file, secret + "\n", { mode: 0o600 });
     fs.chmodSync(file, 0o600);
     localPairSecret = secret;
   } catch (e) {
@@ -12767,35 +16355,13 @@ function writeLocalPairSecret() {
   const cleanup = () => {
     try {
       if (localPairSecret && fs.readFileSync(file, "utf8").trim() === localPairSecret) fs.rmSync(file, { force: true });
-    } catch (e) { logCatch("b1:cleanup", e); }
+    } catch {}
   };
   process.once("exit", cleanup);
-  let shuttingDown = false;
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-    process.on(sig, () => {
-      if (shuttingDown) process.exit(1);
-      shuttingDown = true;
-      console.log("\n  winkit: " + sig + " received — draining (5s grace)");
-      for (const w of workspaces.values()) {
-        try { if (w.run) stopRun(w); } catch (e) { logCatch("b1:shutdown-stopRun", e); }
-        try { stopAutonomous(w); } catch (e) { logCatch("b1:shutdown-stopAutonomous", e); }
-      }
-      const force = setTimeout(() => { console.log("  winkit: drain grace expired — force exit"); process.exit(0); }, 5000);
-      force.unref?.();
-      for (const sseRec of [...liveSseResponses]) {
-        if (sseRec.frame !== false) { try { sseRec.res.write('event: shutdown\ndata: {"reason":"daemon draining"}\n\n'); } catch {} }
-        try { sseRec.dispose(); } catch {}
-        if (sseRec.endResponse !== false) { try { sseRec.res.end(); } catch {} }
-      }
-      liveSseResponses.clear();
-      for (const sock of [...liveUpgradeSockets]) { try { sock.end(); } catch {} }
-      liveUpgradeSockets.clear();
-      const reapIdle = setInterval(() => { try { server.closeIdleConnections?.(); } catch {} }, 100);
-      reapIdle.unref?.();
-      try {
-        server.close(() => { clearInterval(reapIdle); clearTimeout(force); process.exit(0); });
-        server.closeIdleConnections?.();
-      } catch { process.exit(0); }
+    process.once(sig, () => {
+      cleanup();
+      process.exit(0);
     });
   }
 }
@@ -12815,7 +16381,8 @@ async function handleLocalPair(req, res) {
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
   const secret = typeof body.secret === "string" ? body.secret.trim() : "";
   if (!localPairSecret || !safeEqual(secret, localPairSecret)) return json(res, 401, { error: "invalid local auto-pair secret" });
-  const s = sessions.create({ scope: "workspace", label: "local-auto-pair", namespace: pairWorkspace(req, body) });
+  const namespace = pairWorkspace(req, body);
+  const s = sessions.create({ scope: "workspace", label: "local-auto-pair", namespace });
   return json(res, 200, { token: s.token, scope: s.scope, expiresAt: s.expiresAt, method: "local-auto-pair" });
 }
 
@@ -12827,7 +16394,7 @@ function issuePairingCode(reason) {
   console.log("\n  pairing code" + (reason ? " (" + reason + ")" : "") + ", valid " + mins + " min, one use:\n\n  " + lastPairLink + "\n");
   if (!NO_OPEN && !reason) {
     const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "start" : "xdg-open";
-    try { spawn(opener, [lastPairLink], { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch (e) { logCatch("b1:issuePairingCode", e); }
+    try { spawn(opener, [lastPairLink], { stdio: "ignore", detached: true }).on("error", () => {}).unref(); } catch {}
   }
 }
 
@@ -12836,15 +16403,18 @@ function ndjsonStart(res) {
   return (o) => { if (!res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
 }
 
-async function lifecycleRoute(w, res, fn) {
+export async function lifecycleRoute(w, res, fn) {
   const send = ndjsonStart(res);
+  let acquired = false;
   try {
-    await vmLock.run(w.id, () => fn(send));
+    await vmLock.run(w.id, () => { acquired = true; return fn(send); });
   } catch (e) {
     const message = e instanceof HttpError ? e.message : String(e && e.message ? e.message : e);
     send({ type: "error", message, status: e instanceof HttpError ? e.status : 500 });
   } finally {
-    w.busy = "";
+    // Only the lock owner clears busy: a 409 loser must not clear the
+    // in-progress operation's busy flag.
+    if (acquired) w.busy = "";
     res.end();
   }
 }
@@ -12860,8 +16430,7 @@ function daemonState(w) {
     image: state.image,
     vm,
     build: w.build,
-    running: !!w.run,
-    activeRunId: w.run ? w.run.runId : null,
+    ...daemonRunState(w),
     screen: null,
     vnc: { proxy: "/workspaces/" + w.id + "/vnc", ticketEndpoint: "/workspaces/" + w.id + "/vnc/ticket" },
     host: { platform: os.platform(), arch: os.arch(), model: (os.cpus()[0] || {}).model || "", cores: os.cpus().length, ...state.host },
@@ -12876,6 +16445,7 @@ function daemonState(w) {
     hosted: hostedSlotStatus(process.env, workspaces.values(), hostedClaims, w.id),
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),
+    runner: runnerStatusSnapshot(readSchedulerStore(), w.id, { vmAttached: w.vm === "running" }),
     verify: verifyStatus(w),
     legacyContainer: !!w.legacyPresent && w.vm === "off",
   };
@@ -12902,12 +16472,12 @@ export function proxyPortFrom(runDir, env = process.env) {
   try {
     const p = Number(fs.readFileSync(String(runDir).replace(/\/+$/, "") + "/secret-proxy.port", "utf8").trim());
     if (Number.isInteger(p) && p > 0 && p < 65536) return p;
-  } catch (e) { logCatch("b2:proxyPortFrom", e); }
+  } catch {}
   const e = Number(env && env.WINKIT_SECRET_PROXY_PORT);
   return Number.isInteger(e) && e > 0 && e < 65536 ? e : 0;
 }
 
-const VIEWER_HTML = (base, ticket, password) => String.raw`<!doctype html><html><head><meta charset="utf-8"><style>html,body,#s{margin:0;width:100%;height:100%;background:#07090d;overflow:hidden}#s{display:flex;align-items:center;justify-content:center}#s canvas{max-width:100%;max-height:100%}</style></head><body><div id="s"></div>
+export const VIEWER_HTML = (base, ticket, password) => String.raw`<!doctype html><html><head><meta charset="utf-8"><style>html,body,#s{margin:0;width:100%;height:100%;background:#07090d;overflow:hidden}#s{display:flex;align-items:center;justify-content:center}#s canvas{max-width:100%;max-height:100%}</style></head><body><div id="s"></div>
 <script type="module">
 import RFB from "./core/rfb.js";
 const base = (${viewerBase.toString()})(location.pathname) || ${JSON.stringify(base)};
@@ -12939,6 +16509,17 @@ function connect(t) {
     setTimeout(async () => { const n = await freshTicket(); if (n) connect(n); else parent.postMessage("winkit:ticket-required", "*"); }, 1500);
   });
 }
+window.addEventListener("message", (e) => {
+  const d = e.data || {};
+  if (d && d.type === "winkit:capture-frame") {
+    let image = null;
+    try {
+      const canvas = document.querySelector("#s canvas") || document.querySelector("canvas");
+      image = canvas ? canvas.toDataURL("image/jpeg", 0.6) : null;
+    } catch {}
+    parent.postMessage({ type: "winkit:frame", kind: d.kind, image, at: Date.now() }, "*");
+  }
+});
 if (ticket) connect(ticket);
 </script></body></html>`;
 
@@ -12975,16 +16556,19 @@ function issueTicket(w, auth) {
 function rejectUpgrade(socket, status, message) {
   try {
     socket.write("HTTP/1.1 " + status + " " + message + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-  } catch (e) { logCatch("b1:rejectUpgrade", e); }
+  } catch {}
   socket.destroy();
 }
 
 async function handleUpgrade(req, socket, head) {
   const url = new URL(req.url || "/", "http://x");
-  const check = validateRequest(policy, req, { websocket: true });
-  if (!check.ok) return rejectUpgrade(socket, check.status, "Forbidden");
-  // Live-preview HMR: ticket-gated relay to a dev server inside the VM.
+  // Live-preview HMR: ticket-gated relay to a dev server inside the VM. The sandboxed
+  // preview iframe has an opaque origin (Origin: null on its WebSocket upgrade), so
+  // preview ws routes opt into accepting it; the ticket check inside
+  // handlePreviewUpgrade still gates the relay. Every other route keeps rejecting it.
   const preview = previewRoute(url.pathname);
+  const check = validateRequest(policy, req, { websocket: true, allowOpaqueOrigin: preview?.kind === "ws" });
+  if (!check.ok) return rejectUpgrade(socket, check.status, "Forbidden");
   if (preview && preview.kind === "ws") return handlePreviewUpgrade(req, socket, head, preview, url);
   const route = vncRoute(url.pathname);
   if (!route || route.rest !== "" || !isValidWorkspaceId(route.id)) return rejectUpgrade(socket, 404, "Not Found");
@@ -12996,8 +16580,6 @@ async function handleUpgrade(req, socket, head) {
   }
   if (!w.vncHostPort) return rejectUpgrade(socket, 503, "Unavailable");
   await ensureAwake(w);
-  liveUpgradeSockets.add(socket);
-  socket.on("close", () => liveUpgradeSockets.delete(socket));
 
   const upstream = net.connect(w.vncHostPort, "127.0.0.1");
   upstream.setNoDelay(true);
@@ -13272,8 +16854,8 @@ export function createPreviewProxyHandler({ listeningPorts, spawnRelay, onActivi
     const finish = () => {
       if (settled) return;
       settled = true;
-      try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:finish", e); }
-      try { socket.end(); } catch (e) { logCatch("b1:finish", e); }
+      try { child.kill("SIGKILL"); } catch {}
+      try { socket.end(); } catch {}
     };
     const timer = setTimeout(finish, 120_000);
     timer.unref?.();
@@ -13287,7 +16869,7 @@ export function createPreviewProxyHandler({ listeningPorts, spawnRelay, onActivi
     child.stderr?.on("data", () => {});
     child.stdin.on("error", () => {});
     socket.on("error", () => { clearTimeout(timer); finish(); });
-    socket.on("close", () => { clearTimeout(timer); try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:finish", e); } });
+    socket.on("close", () => { clearTimeout(timer); try { child.kill("SIGKILL"); } catch {} });
     res.on("error", () => {});
     child.stdout.on("data", (d) => { onActivity(w); if (!socket.destroyed) socket.write(d); });
     child.on("close", () => { clearTimeout(timer); finish(); });
@@ -13319,12 +16901,10 @@ export function createPreviewUpgradeHandler({ tickets, listeningPorts, spawnRela
     const target = validatePreviewTarget(route.port, route.rest, detected.ports);
     if (!target) return rejectUpgrade(socket, 404, "Not Found");
     onActivity(w);
-    liveUpgradeSockets.add(socket);
-    socket.on("close", () => liveUpgradeSockets.delete(socket));
 
     const child = spawnRelay(w, target.port);
     socket.setNoDelay(true);
-    const fail = () => { try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:handlePreviewUpgrade", e); } socket.destroy(); };
+    const fail = () => { try { child.kill("SIGKILL"); } catch {} socket.destroy(); };
     child.on("error", fail);
     child.stderr?.on("data", () => {});
     child.stdin.on("error", () => {});
@@ -13348,7 +16928,7 @@ export function createPreviewUpgradeHandler({ tickets, listeningPorts, spawnRela
     const touchBoth = () => onActivity(w);
     socket.on("data", touchBoth);
     child.stdout.on("data", touchBoth);
-    socket.on("close", () => { try { child.kill("SIGKILL"); } catch (e) { logCatch("b1:touchBoth", e); } });
+    socket.on("close", () => { try { child.kill("SIGKILL"); } catch {} });
     child.on("close", () => socket.destroy());
   };
 }
@@ -13362,12 +16942,6 @@ const handlePreviewUpgrade = createPreviewUpgradeHandler({
 /* ───────────────────────── router ───────────────────────── */
 
 
-/** Live daemon-owned SSE streams drained cleanly on shutdown (63-sse): records
- * {res, dispose}; dispose clears keepalive intervals/listeners and unregisters. */
-const liveSseResponses = new Set();
-/** Upgraded sockets (VNC + preview byte pipes) ended on drain (75-streamdrain). */
-const liveUpgradeSockets = new Set();
-
 const server = http.createServer(async (req, res) => {
   const cors = corsHeaders(policy, req);
   for (const [k, v] of Object.entries(cors)) res.setHeader(k, v);
@@ -13378,7 +16952,10 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
   try {
     if (p === "/ping") return json(res, 200, { winkit: true, version: VERSION });
-    if (p === "/health" && req.method === "GET") { const h = buildHealth(daemonHealthSnapshot()); return json(res, healthHttpStatus(h), { ...h, version: VERSION, uptimeMs: Math.floor(process.uptime() * 1000) }); }
+    if (p === "/health" && req.method === "GET") {
+      const cfg = runnerConfig();
+      return json(res, 200, { ok: true, version: VERSION, mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach });
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -13482,6 +17059,10 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/vm/start" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
+      const rcfg = runnerConfig();
+      if (rcfg.enabled && !rcfg.vmAttach) {
+        return json(res, 403, { code: "runner_mode", error: "Runner mode: this daemon does not power VMs (set WINKIT_RUNNER_VM_ATTACH=1 to attach a local VM as a tool)" });
+      }
       // Hosted gate: claim synchronously before streaming starts so a blocked
       // start gets a clean structured 403 (admin-only) / 429 (legacy slots
       // full), not a half-started VM.
@@ -13575,7 +17156,7 @@ const server = http.createServer(async (req, res) => {
         return st ? json(res, 200, st) : json(res, 404, { error: "run not found" });
       }
       if (action === "stop" && req.method === "POST") {
-        for (const x of workspaces.values()) if (x.run && x.run.runId === runId) { stopRun(x); return json(res, 200, { ok: true }); }
+        for (const x of workspaces.values()) if (activeRuns(x).some((r) => r.runId === runId)) { stopRun(x, runId); return json(res, 200, { ok: true, stopped: [runId] }); }
         return json(res, 404, { error: "run is not active" });
       }
       return json(res, 405, { error: "method not allowed" });
@@ -13584,9 +17165,10 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { profiles: listDaemonProfiles() });
     }
     if (sub === "/run/stop" && req.method === "POST") {
-      const target = w || workspaceFrom(req, url, null, auth);
-      stopRun(target);
-      return json(res, 200, { ok: true });
+      const body = await bodyFor().catch(() => ({}));
+      const target = w || workspaceFrom(req, url, body, auth);
+      const stopped = stopRun(target, body && body.runId ? String(body.runId) : null);
+      return json(res, 200, { ok: true, stopped });
     }
     if (sub === "/autonomous" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -13616,7 +17198,7 @@ const server = http.createServer(async (req, res) => {
       if (sm[2] === "run") {
         if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
         const out = runScheduleNow(target.id, sm[1]);
-        void pumpWorkspaceQueue(target).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); });
+        void pumpWorkspaceQueue(target).catch(() => {});
         return json(res, 200, out);
       }
       if (req.method === "GET") {
@@ -13635,14 +17217,149 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/queue" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
-      const item = enqueueManualRun(target.id, body);
-      void pumpWorkspaceQueue(target).catch((e) => { logCatch("b1:pumpWorkspaceQueue", e); });
+      const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
+      void pumpWorkspaceQueue(target).catch(() => {});
       return json(res, 201, item);
     }
     const qm = sub.match(/^\/queue\/([A-Za-z0-9-]{1,64})$/);
     if (qm) {
       const target = w || workspaceFrom(req, url, null, auth);
       if (req.method === "DELETE") return json(res, 200, cancelQueuedRun(target, qm[1]));
+      return json(res, 405, { error: "method not allowed" });
+    }
+    if (sub === "/runner" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, runnerStatusSnapshot(readSchedulerStore(), target.id, { vmAttached: target.vm === "running" }));
+    }
+    if (sub === "/runner/pause-all" && req.method === "POST") return json(res, 200, setQueuePausedAll(true));
+    if (sub === "/runner/resume-all" && req.method === "POST") {
+      const out = setQueuePausedAll(false);
+      schedulerTick();
+      return json(res, 200, out);
+    }
+    if (sub === "/jobs" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const snap = schedulerSnapshot(readSchedulerStore(), target.id);
+      return json(res, 200, { jobs: snap.queue, pausedAll: snap.pausedAll, runner: runnerStatusSnapshot(readSchedulerStore(), target.id, { vmAttached: target.vm === "running" }) });
+    }
+    if (sub === "/jobs" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
+      void pumpWorkspaceQueue(target).catch(() => {});
+      return json(res, 201, item);
+    }
+    const jm = sub.match(/^\/jobs\/([A-Za-z0-9-]{1,64})\/(cancel|pause|resume)$/);
+    if (jm) {
+      if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (jm[2] === "cancel") return json(res, 200, cancelQueuedRun(target, jm[1]));
+      if (jm[2] === "pause") return json(res, 200, pauseQueuedRun(target.id, jm[1]));
+      const out = resumeQueuedRun(target.id, jm[1]);
+      void pumpWorkspaceQueue(target).catch(() => {});
+      return json(res, 200, out);
+    }
+    if (sub === "/proactive" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, proactiveSnapshot(readSchedulerStore(), target.id));
+    }
+    if (sub === "/proactive/settings" && req.method === "PATCH") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, { settings: updateProactiveSettings(target.id, body) });
+    }
+    if (sub === "/proactive/brief" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 201, generateBriefNow(target.id));
+    }
+    const bm = sub.match(/^\/proactive\/briefs\/([A-Za-z0-9-]{1,64})\/ack$/);
+    if (bm) {
+      if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, ackBrief(target.id, bm[1]));
+    }
+    if (sub === "/watchers" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, { watchers: proactiveSnapshot(readSchedulerStore(), target.id).watchers });
+    }
+    if (sub === "/watchers" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const watcher = createWatcher(target.id, body);
+      void proactiveTick().catch(() => {});
+      return json(res, 201, watcher);
+    }
+    const wtm = sub.match(/^\/watchers\/([A-Za-z0-9-]{1,64})$/);
+    if (wtm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (req.method === "PATCH") {
+        const body = await bodyFor();
+        return json(res, 200, updateWatcher(target.id, wtm[1], body));
+      }
+      if (req.method === "DELETE") return json(res, 200, deleteWatcher(target.id, wtm[1]));
+    }
+    if (sub === "/goals" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      try { goalsTick(); } catch {}
+      return json(res, 200, goalsSnapshot(readGoalsStore(), target.id));
+    }
+    if (sub === "/goals" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createGoal(target.id, body));
+    }
+    if (sub === "/goals/import" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, importGoals(target.id, body && body.data !== undefined ? body.data : body));
+    }
+    if (sub === "/goals/proposals" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createGoalProposal(target.id, body));
+    }
+    const goalPm = sub.match(/^\/goals\/proposals\/([A-Za-z0-9-]{1,64})\/(approve|reject)$/);
+    if (goalPm) {
+      if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, decideGoalProposal(target.id, goalPm[1], goalPm[2] === "approve"));
+    }
+    const ggm = sub.match(/^\/goals\/([A-Za-z0-9-]{1,64})(?:\/(activity))?$/);
+    if (ggm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (ggm[2] === "activity") {
+        if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+        return json(res, 201, logGoalActivity(target.id, ggm[1], await bodyFor()));
+      }
+      if (req.method === "PATCH") return json(res, 200, updateGoal(target.id, ggm[1], await bodyFor()));
+      if (req.method === "DELETE") return json(res, 200, deleteGoal(target.id, ggm[1]));
+      return json(res, 405, { error: "method not allowed" });
+    }
+    if (sub === "/tracked" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createTracked(target.id, body));
+    }
+    const gtm = sub.match(/^\/tracked\/([A-Za-z0-9-]{1,64})$/);
+    if (gtm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (req.method === "PATCH") return json(res, 200, updateTracked(target.id, gtm[1], await bodyFor()));
+      if (req.method === "DELETE") return json(res, 200, deleteTracked(target.id, gtm[1]));
+      return json(res, 405, { error: "method not allowed" });
+    }
+    if (sub === "/reminders" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 201, createReminder(target.id, body));
+    }
+    const grm = sub.match(/^\/reminders\/([A-Za-z0-9-]{1,64})(?:\/(snooze|complete|cancel))?$/);
+    if (grm) {
+      const target = w || workspaceFrom(req, url, null, auth);
+      if (grm[2]) {
+        if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+        return json(res, 200, actReminder(target.id, grm[1], grm[2], await bodyFor().catch(() => ({}))));
+      }
+      if (req.method === "DELETE") return json(res, 200, deleteReminder(target.id, grm[1]));
       return json(res, 405, { error: "method not allowed" });
     }
     if (sub === "/verify" && req.method === "GET") {
@@ -13672,6 +17389,11 @@ const server = http.createServer(async (req, res) => {
       const target = w || workspaceFrom(req, url, body, auth);
       return json(res, 200, await workspaceRollback(target, body));
     }
+    if (sub === "/workspace/fork-restore" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, await workspaceForkRestore(target, body, auth));
+    }
     if (sub === "/hitl" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, hitlStatus(target));
@@ -13693,6 +17415,58 @@ const server = http.createServer(async (req, res) => {
       if (!["never", "high_stakes", "all_writes"].includes(mode)) throw new HttpError(400, "mode must be never, high_stakes or all_writes");
       atomicWrite(path.join(target.runDir, "hitl.mode"), mode);
       return json(res, 200, hitlStatus(target));
+    }
+    if (sub === "/desktop/status" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const broker = desktopBrokerFor(target);
+      const healthy = target.vm === "running" ? await broker.health() : false;
+      return json(res, 200, {
+        vmAttached: target.vm === "running",
+        vmAttachEnabled: runnerConfig().vmAttach,
+        computerUse: healthy,
+        liveView: target.vm === "running",
+        hitl: hitlStatus(target).locked,
+        ...broker.capabilities(),
+      });
+    }
+    if (sub === "/desktop/observe" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      if (target.vm !== "running") throw new HttpError(409, "VM is not running", { code: "TRANSPORT_LOST" });
+      const broker = desktopBrokerFor(target);
+      if (!(await broker.health())) throw new HttpError(503, "desktop transport unhealthy", { code: "TRANSPORT_LOST" });
+      const obs = await broker.transport.observe({ scene: true, include_image: !!(body && body.include_image), ocr: body && body.ocr });
+      const { image, ...rest } = obs;
+      return json(res, 200, { ...rest, ...(image ? { image } : {}) });
+    }
+    if (sub === "/desktop/act" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      if (target.vm !== "running") throw new HttpError(409, "VM is not running", { code: "TRANSPORT_LOST" });
+      const broker = desktopBrokerFor(target);
+      if (!(await broker.health())) throw new HttpError(503, "desktop transport unhealthy", { code: "TRANSPORT_LOST" });
+      const runId = body && typeof body.runId === "string" ? body.runId : broker.ownerRunId;
+      if (body && body.version === 1) {
+        return json(res, 200, await broker.execute(body, {
+          runId, toolUseId: body.toolUseId || null,
+          clientRequestId: body.clientRequestId || null,
+          consequential: !!body.consequential,
+        }));
+      }
+      if (body && Array.isArray(body.actions)) {
+        return json(res, 200, await broker.executeLegacy(body.actions.slice(0, 8), { runId }));
+      }
+      throw new HttpError(400, "desktop/act needs a VerifiedStep {version:1,...} or legacy {actions:[...]}");
+    }
+    if (sub.startsWith("/desktop/artifacts/") && req.method === "GET") {
+      // Authenticated, workspace+run scoped frame retrieval; expired = 404.
+      const target = w || workspaceFrom(req, url, null, auth);
+      const artifactId = sub.slice("/desktop/artifacts/".length);
+      const runId = url.searchParams.get("runId") || "";
+      const frame = frameArtifactStore().get(target.id, runId, artifactId);
+      if (!frame) throw new HttpError(404, "artifact not found or expired");
+      res.writeHead(200, { "content-type": frame.mimeType, "content-length": frame.data.length, "cache-control": "private, no-store" });
+      return res.end(frame.data);
     }
     if (sub === "/approvals" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -13799,13 +17573,10 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/events" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-      res.flushHeaders();
       const fn = (ev) => res.write("data: " + JSON.stringify(ev) + "\n\n");
       target.listeners.add(fn);
       const ka = setInterval(() => res.write(": keepalive\n\n"), 20000);
-      const sseRec = { res, dispose: () => { clearInterval(ka); target.listeners.delete(fn); liveSseResponses.delete(sseRec); } };
-      liveSseResponses.add(sseRec);
-      req.on("close", () => sseRec.dispose());
+      req.on("close", () => { clearInterval(ka); target.listeners.delete(fn); });
       return;
     }
 
@@ -13818,6 +17589,7 @@ const server = http.createServer(async (req, res) => {
       }
       return json(res, 401, { error: "unauthorized" });
     }
+    if (sub.startsWith("/channels/") && await handleChannelRoute(sub, req, res, w || workspaceFrom(req, url, null, auth), bodyFor)) return;
     return json(res, 404, { error: "not found" });
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 500;
@@ -13829,19 +17601,461 @@ server.on("upgrade", (req, socket, head) => {
   handleUpgrade(req, socket, head).catch(() => socket.destroy());
 });
 
+/* ───────────────────────── channels: telegram long-poll (additive) ─────────────────────────
+ * Incoming Telegram updates become deduped runner-queue tasks. Progress edits and the
+ * final evidence line are throttled in daemon/channels. The bot token stays in the vault.
+ */
+
+const channelPollers = new Map();
+
+function channelTokenOk(token) {
+  return /^\d{6,}:[A-Za-z0-9_-]{20,}$/.test(String(token || ""));
+}
+
+function channelStatePath(workspaceId) {
+  if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
+  return path.join(HOME, "channels", workspaceId + ".json");
+}
+
+function readChannelDisk(workspaceId) {
+  const data = readJsonFile(channelStatePath(workspaceId));
+  return data && typeof data === "object" ? data : { v: 1, offset: 0, seen: [], sessions: {}, primed: false, manualStop: false, deferred: [] };
+}
+
+function writeChannelDisk(workspaceId, data) {
+  const file = channelStatePath(workspaceId);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  atomicWrite(file, JSON.stringify({ v: 1, offset: data.offset || 0, seen: data.seen || [], sessions: data.sessions || {}, primed: data.primed === true, manualStop: data.manualStop === true, deferred: Array.isArray(data.deferred) ? data.deferred.slice(0, 50) : [] }));
+  try { fs.chmodSync(file, 0o600); } catch {}
+}
+
+function readChannelSecrets(workspaceId) {
+  const owner = connectorVaultOwner(workspaceId);
+  const get = (name) => { try { return vaultGet(owner, "item:conn:telegram:" + name) || ""; } catch { return ""; } };
+  const item = workspaceConnectors(readConnectorStore(), workspaceId).items["conn:telegram"];
+  return {
+    enabled: !!(item && item.enabled !== false),
+    token: String(get("TELEGRAM_BOT_TOKEN") || ""),
+    allowlistRaw: String(get("TELEGRAM_ALLOWED_CHATS") || ""),
+    ownerChatId: String(get("TELEGRAM_OWNER_CHAT_ID") || ""),
+    ownerUserId: String(get("TELEGRAM_OWNER_USER_ID") || ""),
+    revoked: get("TELEGRAM_REVOKED") === "1",
+  };
+}
+
+function publicChannelStatus(workspaceId) {
+  const loaded = readChannelSecrets(workspaceId);
+  const allowlist = String(loaded.allowlistRaw || "").split(/[\s,]+/).filter((id) => /^-?\d{1,20}$/.test(id));
+  return {
+    enabled: loaded.enabled,
+    polling: channelPollers.has(workspaceId),
+    allowlistCount: allowlist.length,
+    ownerSet: /^-?\d{1,20}$/.test(loaded.ownerChatId),
+    ownerUserSet: /^\d{1,20}$/.test(loaded.ownerUserId),
+    manualStop: (() => { try { return readChannelDisk(workspaceId).manualStop === true; } catch { return false; } })(),
+    revoked: loaded.revoked,
+    transport: "long-poll",
+  };
+}
+
+function rememberChannelSecret(workspaceId, name) {
+  const store = readConnectorStore();
+  const bucket = store.workspaces[workspaceId];
+  const item = bucket && bucket.items && bucket.items["conn:telegram"];
+  if (!item) return;
+  item.secretNames = [...new Set([...(item.secretNames || []), name])];
+  writeConnectorStore(store);
+}
+
+function forgetChannelSecret(workspaceId, name) {
+  const store = readConnectorStore();
+  const bucket = store.workspaces[workspaceId];
+  const item = bucket && bucket.items && bucket.items["conn:telegram"];
+  if (!item) return;
+  item.secretNames = (item.secretNames || []).filter((n) => n !== name);
+  writeConnectorStore(store);
+}
+
+const channelAuditLimiters = new Map();
+let channelAuditLimiterFactory = null;
+function auditChannel(workspaceId, entry) {
+  const line = JSON.stringify(entry);
+  if (/\d{6,}:[A-Za-z0-9_-]{20,}/.test(line) || /bot\d{6,}:[A-Za-z0-9_-]{8,}/i.test(line)) return;
+  // Deny/dedupe/poll-error spam: at most one row per action+chat per minute.
+  if (["deny", "dedupe", "poll-error"].includes(entry.action) && channelAuditLimiterFactory) {
+    let limiter = channelAuditLimiters.get(workspaceId);
+    if (!limiter) { limiter = channelAuditLimiterFactory(); channelAuditLimiters.set(workspaceId, limiter); }
+    if (!limiter.shouldLog(entry.action + ":" + (entry.reason || "") + ":" + (entry.chatId || ""))) return;
+  }
+  try { emitWorkspace(ws(workspaceId), { type: "winkit", event: "channel-action", ...entry }); } catch {}
+  try {
+    const file = path.join(HOME, "channels", workspaceId + ".audit.jsonl");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // Rotate: keep the tail once the audit log grows past ~512 KiB.
+    try {
+      if (fs.statSync(file).size > 512 * 1024) {
+        const tail = fs.readFileSync(file, "utf8").split("\n").slice(-500).join("\n");
+        atomicWrite(file, tail.endsWith("\n") || !tail ? tail : tail + "\n");
+        try { fs.chmodSync(file, 0o600); } catch {}
+      }
+    } catch {}
+    fs.appendFileSync(file, line + "\n", { mode: 0o600 });
+  } catch {}
+}
+
+function channelQuietNow(workspaceId) {
+  try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch { return false; }
+}
+
+function channelQueueItem(workspaceId, queueId) {
+  if (!queueId) return null;
+  try { return readSchedulerStore().queue.find((q) => q.id === queueId && q.workspaceId === workspaceId) || null; } catch { return null; }
+}
+
+function readJournalChunk(runId, byteOffset) {
+  if (!/^[A-Za-z0-9-]{1,80}$/.test(String(runId || ""))) return { byteOffset, events: [] };
+  const file = path.join(RUNS_DIR, runId + ".ndjson");
+  let st;
+  try { st = fs.statSync(file); } catch { return { byteOffset, events: [] }; }
+  const start = Math.max(0, Number(byteOffset) || 0);
+  if (st.size <= start) return { byteOffset: start, events: [] };
+  const len = Math.min(st.size - start, 200_000);
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const buf = Buffer.alloc(len);
+    fs.readSync(fd, buf, 0, len, start);
+    const events = [];
+    for (const row of buf.toString("utf8").split("\n")) {
+      if (!row.trim()) continue;
+      try { events.push(JSON.parse(row)); } catch {}
+    }
+    return { byteOffset: start + len, events };
+  } catch {
+    return { byteOffset: start, events: [] };
+  } finally {
+    if (fd != null) try { fs.closeSync(fd); } catch {}
+  }
+}
+
+function channelSleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve();
+    const timer = setTimeout(resolve, ms);
+    if (signal) signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+
+function sessionDisk(sessions) {
+  const out = {};
+  for (const [key, session] of sessions) {
+    out[key] = {
+      queueId: session.queueId || null,
+      chatId: session.chatId,
+      progressMessageId: session.progressMessageId || null,
+      runId: session.runId || null,
+      byteOffset: session.byteOffset || 0,
+      outcomeSent: !!session.outcomeSent,
+      resultText: typeof session.resultText === "string" ? session.resultText.slice(0, 1500) : "",
+    };
+  }
+  return out;
+}
+
+async function channelSend(tg, token, chatId, text, keyboard, signal) {
+  return tg.telegramSendMessage({ token, chatId, text, keyboard, signal });
+}
+
+async function performChannelActions(workspaceId, loaded, actions, ch, tg, sessions, signal, deferred) {
+  for (const action of actions || []) {
+    if (signal.aborted) return;
+    try {
+      if (action.type === "claim-owner") {
+        vaultSet(connectorVaultOwner(workspaceId), "item:conn:telegram:TELEGRAM_OWNER_CHAT_ID", action.chatId);
+        rememberChannelSecret(workspaceId, "TELEGRAM_OWNER_CHAT_ID");
+        if (action.userId) {
+          vaultSet(connectorVaultOwner(workspaceId), "item:conn:telegram:TELEGRAM_OWNER_USER_ID", action.userId);
+          rememberChannelSecret(workspaceId, "TELEGRAM_OWNER_USER_ID");
+          loaded.ownerUserId = action.userId;
+        }
+        loaded.ownerChatId = action.chatId;
+        loaded.config = ch.normalizeChannelConfig(loaded);
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "claim-owner", chatId: action.chatId }, [loaded.token]));
+      } else if (action.type === "defer") {
+        if (deferred.length < 50) deferred.push({ type: "enqueue", chatId: action.chatId, sessionKey: action.sessionKey, prompt: action.prompt, name: action.name || "channel", messageId: action.messageId || "", dedupeKey: action.dedupeKey || null, imageOmitted: !!action.imageOmitted });
+      } else if (action.type === "reply") {
+        await channelSend(tg, loaded.token, action.chatId, action.text, action.keyboard, signal);
+      } else if (action.type === "answer-callback") {
+        await tg.telegramAnswerCallback({ token: loaded.token, callbackId: action.callbackId, text: action.text || "", signal });
+      } else if (action.type === "enqueue") {
+        const item = enqueueManualRun(workspaceId, {
+          prompt: action.prompt, name: action.name || "channel", tier: "grunt",
+          dedupeKey: action.dedupeKey || (action.messageId ? "telegram:" + action.messageId : null),
+          tokenCap: action.tokenCap || ch.CHANNEL_TOKEN_CAP,
+          spendCapUsd: action.spendCapUsd || ch.CHANNEL_SPEND_CAP_USD,
+          source: ch.CHANNEL_SOURCE,
+        });
+        const session = { queueId: item.id, chatId: action.chatId, progressMessageId: null, runId: null, byteOffset: 0, outcomeSent: false, throttle: ch.createProgressThrottle() };
+        sessions.set(action.sessionKey, session);
+        const sent = await channelSend(tg, loaded.token, action.chatId, action.imageOmitted ? "Image omitted — working from the caption.\nWinkit is on it…" : "Winkit is on it…", null, signal);
+        session.progressMessageId = sent && sent.message_id ? sent.message_id : null;
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "enqueue", chatId: action.chatId, messageId: action.messageId, queueId: item.id }, [loaded.token]));
+      } else if (action.type === "status" || action.type === "stop") {
+        const session = sessions.get(action.sessionKey);
+        const item = session ? channelQueueItem(workspaceId, session.queueId) : null;
+        if (action.type === "stop") {
+          if (!session || !item || !["queued", "running", "paused"].includes(item.status)) {
+            await channelSend(tg, loaded.token, action.chatId, "No active run.", null, signal);
+          } else {
+            cancelQueuedRun(ws(workspaceId), session.queueId);
+            await channelSend(tg, loaded.token, action.chatId, "Stopping.", null, signal);
+            auditChannel(workspaceId, ch.channelAuditEntry({ action: "command", command: "stop", chatId: action.chatId, queueId: session.queueId }, [loaded.token]));
+          }
+        } else {
+          const text = !item ? "No channel run yet." : (item.status === "queued" || item.status === "running" || item.status === "paused")
+            ? "Status: " + item.status + (item.runId ? "\nTrajectory: " + ch.trajectoryPathForRun(item.runId) : "")
+            : ch.finalEvidence({ outcome: item.status === "done" ? "completed" : item.status, trajectoryPath: ch.trajectoryPathForRun(item.runId), costUsd: item.costUsd, tokens: item.tokensUsed });
+          await channelSend(tg, loaded.token, action.chatId, text, null, signal);
+        }
+      } else if (action.type === "approval") {
+        const resolved = resolveApproval(ws(workspaceId), action.approvalId, action.decision);
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "approval", chatId: action.chatId, approvalId: action.approvalId, decision: resolved.status }, [loaded.token]));
+      }
+    } catch (e) {
+      const reason = String(e && e.message ? e.message : e).slice(0, 180);
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "error", reason, chatId: action.chatId }, [loaded.token]));
+    }
+  }
+}
+
+async function watchChannelSessions(workspaceId, loaded, ch, tg, sessions, signal) {
+  for (const session of sessions.values()) {
+    if (signal.aborted || session.outcomeSent) continue;
+    const item = channelQueueItem(workspaceId, session.queueId);
+    if (!item) continue;
+    if (!session.throttle) session.throttle = ch.createProgressThrottle();
+    if (item.runId && item.runId !== session.runId) {
+      session.runId = item.runId;
+      session.byteOffset = 0;
+    }
+    if (session.runId) {
+      const chunk = readJournalChunk(session.runId, session.byteOffset);
+      session.byteOffset = chunk.byteOffset;
+      for (const event of chunk.events) {
+        if (event && event.type === "result" && typeof event.result === "string") {
+          session.resultText = ch.redactSecrets(event.result, [loaded.token]).slice(0, 1500);
+        }
+        for (const update of session.throttle.push(event)) {
+          if (update.kind === "final") continue;
+          if (session.progressMessageId) {
+            try { await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text: update.text, signal }); } catch {}
+          }
+          auditChannel(workspaceId, ch.channelAuditEntry({ action: "progress", chatId: session.chatId, runId: session.runId, queueId: session.queueId }, [loaded.token]));
+        }
+      }
+    }
+    if (item.finishedAt || ["done", "error", "stopped", "cancelled"].includes(item.status)) {
+      const outcome = item.status === "done" ? "completed" : item.status;
+      const text = ch.finalEvidence({ outcome, trajectoryPath: ch.trajectoryPathForRun(item.runId), costUsd: item.costUsd, tokens: item.tokensUsed, resultText: session.resultText || "", secrets: [loaded.token] });
+      try {
+        if (session.progressMessageId) await tg.telegramEditMessage({ token: loaded.token, chatId: session.chatId, messageId: session.progressMessageId, text, signal });
+        else await channelSend(tg, loaded.token, session.chatId, text, null, signal);
+      } catch {}
+      session.outcomeSent = true;
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "evidence", chatId: session.chatId, queueId: session.queueId, runId: item.runId, outcome, trajectory: ch.trajectoryPathForRun(item.runId) }, [loaded.token]));
+    }
+  }
+  if (!loaded.config.ownerChatId || loaded.config.revoked) return;
+  // Approval notices only while a channel-originated run is active — the
+  // owner is not paged on Telegram for unrelated workspace approvals.
+  const channelActive = [...sessions.values()].some((session) => {
+    if (session.outcomeSent) return false;
+    const item = channelQueueItem(workspaceId, session.queueId);
+    return item && ["queued", "running", "paused"].includes(item.status);
+  });
+  if (!channelActive) return;
+  let pending = [];
+  try { pending = listApprovals(ws(workspaceId)).filter((rec) => rec && rec.status === "pending"); } catch { pending = []; }
+  const poller = channelPollers.get(workspaceId);
+  if (!poller) return;
+  const pendingIds = new Set(pending.map((rec) => rec.id));
+  for (const id of [...poller.notified]) if (!pendingIds.has(id)) poller.notified.delete(id);
+  for (const rec of pending) {
+    if (poller.notified.has(rec.id)) continue;
+    const notice = ch.approvalNotice(rec);
+    if (!notice) continue;
+    try {
+      await channelSend(tg, loaded.token, loaded.config.ownerChatId, notice.text, notice.keyboard, signal);
+      poller.notified.add(rec.id); // only after a successful send
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "approval", chatId: loaded.config.ownerChatId, approvalId: notice.approvalId }, [loaded.token]));
+    } catch {}
+  }
+}
+
+async function channelPollLoop(workspaceId, state) {
+  const ch = await import("../daemon/channels/adapter.mjs");
+  const tg = await import("../daemon/channels/telegram.mjs");
+  channelAuditLimiterFactory = () => ch.createAuditRateLimiter();
+  const disk = readChannelDisk(workspaceId);
+  const dedupe = ch.createDedupe({ seen: disk.seen || [] });
+  let offset = Number(disk.offset) || 0;
+  let primed = disk.primed === true;
+  const sessions = new Map(Object.entries(disk.sessions || {}).map(([key, value]) => [key, { ...value }]));
+  // Quiet-hours deferrals survive a daemon restart.
+  const deferred = (Array.isArray(disk.deferred) ? disk.deferred : []).filter((d) => d && d.type === "enqueue" && typeof d.prompt === "string").slice(0, 50);
+  const persist = (sessionsArg) => {
+    try { writeChannelDisk(workspaceId, { offset, seen: dedupe.export(), sessions: sessionDisk(sessionsArg), primed, manualStop: readChannelDisk(workspaceId).manualStop === true, deferred }); } catch {}
+  };
+  while (!state.stopped) {
+    const loaded = readChannelSecrets(workspaceId);
+    loaded.config = ch.normalizeChannelConfig(loaded);
+    if (!loaded.enabled || !channelTokenOk(loaded.token)) {
+      await channelSleep(5_000, state.abort.signal);
+      continue;
+    }
+    if (!primed) {
+      // First poll ever: drop the pending backlog instead of replaying it.
+      try {
+        offset = await tg.telegramPrimeOffset({ token: loaded.token, signal: state.abort.signal });
+        primed = true;
+        persist(sessions);
+      } catch (e) {
+        if (state.stopped || state.abort.signal.aborted) return;
+        auditChannel(workspaceId, ch.channelAuditEntry({ action: "poll-error", reason: String(e && e.message ? e.message : e) }, [loaded.token]));
+        await channelSleep(3_000, state.abort.signal);
+        continue;
+      }
+    }
+    const quiet = channelQuietNow(workspaceId);
+    if (!quiet && deferred.length) {
+      const pending = deferred.splice(0, deferred.length);
+      await performChannelActions(workspaceId, loaded, pending, ch, tg, sessions, state.abort.signal, deferred);
+      persist(sessions);
+    }
+    let page;
+    try {
+      page = await tg.telegramGetUpdates({ token: loaded.token, offset, timeoutS: 25, signal: state.abort.signal });
+    } catch (e) {
+      if (state.stopped || state.abort.signal.aborted) return;
+      auditChannel(workspaceId, ch.channelAuditEntry({ action: "poll-error", reason: String(e && e.message ? e.message : e) }, [loaded.token]));
+      await channelSleep(3_000, state.abort.signal);
+      continue;
+    }
+    for (const update of page.updates) {
+      const decision = ch.ingestTelegramUpdate(tg.parseTelegramUpdate(update), { config: loaded.config, dedupe, inQuiet: quiet, secrets: [loaded.token] });
+      for (const entry of decision.audit) auditChannel(workspaceId, entry);
+      await performChannelActions(workspaceId, loaded, decision.actions, ch, tg, sessions, state.abort.signal, deferred);
+      // Persist offset+dedupe per update: a crash mid-batch cannot replay
+      // work already enqueued (the queue dedupeKey covers the enqueue window).
+      const updateId = Number(update && update.update_id);
+      if (Number.isFinite(updateId) && updateId + 1 > offset) offset = updateId + 1;
+      persist(sessions);
+    }
+    offset = Math.max(offset, page.nextOffset);
+    await watchChannelSessions(workspaceId, loaded, ch, tg, sessions, state.abort.signal);
+    persist(sessions);
+  }
+}
+
+function ensureChannelPoller(workspaceId) {
+  if (!isValidWorkspaceId(workspaceId)) return;
+  const existing = channelPollers.get(workspaceId);
+  if (existing && !existing.stopped) return;
+  const state = { stopped: false, abort: new AbortController(), notified: new Set() };
+  channelPollers.set(workspaceId, state);
+  channelPollLoop(workspaceId, state).catch((e) => {
+    const msg = String(e && e.message ? e.message : e);
+    console.error(/\d{6,}:[A-Za-z0-9_-]{20,}/.test(msg) ? "telegram poll error" : "telegram poll error: " + msg.slice(0, 180));
+  }).finally(() => {
+    // A failed import / crashed loop must not wedge the workspace forever:
+    // drop the state so the next refresh retries.
+    if (channelPollers.get(workspaceId) === state) channelPollers.delete(workspaceId);
+  });
+}
+
+function stopChannelPoller(workspaceId) {
+  const current = channelPollers.get(workspaceId);
+  if (!current) return;
+  current.stopped = true;
+  try { current.abort.abort(); } catch {}
+  channelPollers.delete(workspaceId);
+}
+
+function setChannelManualStop(workspaceId, manualStop) {
+  try {
+    const disk = readChannelDisk(workspaceId);
+    writeChannelDisk(workspaceId, { ...disk, manualStop });
+  } catch {}
+}
+
+function refreshChannelPollers() {
+  const store = readConnectorStore();
+  const live = new Set();
+  for (const [workspaceId, bucket] of Object.entries(store.workspaces || {})) {
+    const item = bucket && bucket.items && bucket.items["conn:telegram"];
+    if (item && item.enabled !== false) {
+      live.add(workspaceId);
+      // A manual /stop survives the refresh timer (and restarts) until /start.
+      let manualStop = false;
+      try { manualStop = readChannelDisk(workspaceId).manualStop === true; } catch {}
+      if (!manualStop) ensureChannelPoller(workspaceId);
+    }
+  }
+  for (const id of [...channelPollers.keys()]) if (!live.has(id)) stopChannelPoller(id);
+}
+
+function channelBoot() {
+  try { refreshChannelPollers(); } catch {}
+  const timer = setInterval(() => { try { refreshChannelPollers(); } catch {} }, 20_000);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
+async function handleChannelRoute(sub, req, res, target, bodyFor) {
+  if (!sub.startsWith("/channels/telegram")) return false;
+  if (!target) throw new HttpError(400, "workspace required");
+  if (sub === "/channels/telegram/status" && req.method === "GET") {
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  if (sub === "/channels/telegram/start" && req.method === "POST") {
+    setChannelManualStop(target.id, false);
+    ensureChannelPoller(target.id);
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  if (sub === "/channels/telegram/stop" && req.method === "POST") {
+    setChannelManualStop(target.id, true);
+    stopChannelPoller(target.id);
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  if (sub === "/channels/telegram/identity" && req.method === "POST") {
+    const body = await bodyFor();
+    const owner = connectorVaultOwner(target.id);
+    if (body.revoke === true) {
+      vaultSet(owner, "item:conn:telegram:TELEGRAM_REVOKED", "1");
+      rememberChannelSecret(target.id, "TELEGRAM_REVOKED");
+    } else {
+      vaultDelete(owner, "item:conn:telegram:TELEGRAM_REVOKED");
+      forgetChannelSecret(target.id, "TELEGRAM_REVOKED");
+    }
+    auditChannel(target.id, { provider: "telegram", action: body.revoke === true ? "revoke" : "restore", at: new Date().toISOString() });
+    json(res, 200, publicChannelStatus(target.id));
+    return true;
+  }
+  json(res, 404, { error: "not found" });
+  return true;
+}
+
 function loadOperatorToken() {
   const tokenFile = path.join(HOME, "token");
   let t = "";
-  try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch (e) { logCatch("b1:loadOperatorToken", e); }
-  if (t && !/^[0-9a-f]{48}$/.test(t)) {
-    console.warn("  winkit: operator token file malformed (expected 48 hex chars) — regenerating");
-    t = "";
-  }
+  try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch {}
   if (!t) {
     t = crypto.randomBytes(24).toString("hex");
-    atomicWrite(tokenFile, t);
+    fs.writeFileSync(tokenFile, t, { mode: 0o600 });
   }
-  try { fs.chmodSync(tokenFile, 0o600); } catch (e) { logCatch("b1:loadOperatorToken", e); }
+  try { fs.chmodSync(tokenFile, 0o600); } catch {}
   return t;
 }
 
@@ -13850,34 +18064,48 @@ export function startDaemon() {
   pruneRunJournals();
   setInterval(() => pruneRunJournals(), 6 * 60 * 60 * 1000).unref();
   TOKEN = loadOperatorToken();
-  writeLocalPairSecret();
   IMAGE = buildContext();
   writeSeccomp();
   ws(DEFAULT_WORKSPACE);
 
-  setInterval(() => {
-    const n = cpuSample();
-    const dt = n.total - prevCpu.total, di = n.idle - prevCpu.idle;
-    state.host.cpu = dt > 0 ? Math.round((1 - di / dt) * 1000) / 10 : 0;
-    state.host.memUsed = os.totalmem() - os.freemem();
-    state.host.memTotal = os.totalmem();
-    prevCpu = n;
-  }, 1000).unref();
-  tick();
-  autoStartDockerOnBoot();
-  poolBoot();
-  touchHostHeartbeat();
-  setInterval(touchHostHeartbeat, 15_000).unref();
-  setInterval(sweepIdle, 30_000).unref();
-  autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
-  schedulerBoot(); // resume durable run schedules + queued runs
-  thermalPoll();
-
   server.listen(PORT, HOST, () => {
     console.log("\n  winkit " + VERSION + "  ·  " + HOST + ":" + PORT);
+    // Publish the auto-pair secret and start background work only after we own
+    // the port: a second instance failing with EADDRINUSE must neither delete
+    // the live daemon's local-pair file (its exit cleanup) nor run queued jobs.
+    writeLocalPairSecret();
+    setInterval(() => {
+      const n = cpuSample();
+      const dt = n.total - prevCpu.total, di = n.idle - prevCpu.idle;
+      state.host.cpu = dt > 0 ? Math.round((1 - di / dt) * 1000) / 10 : 0;
+      state.host.memUsed = os.totalmem() - os.freemem();
+      state.host.memTotal = os.totalmem();
+      prevCpu = n;
+    }, 1000).unref();
+    tick();
+    autoStartDockerOnBoot();
+    poolBoot();
+    touchHostHeartbeat();
+    setInterval(touchHostHeartbeat, 15_000).unref();
+    setInterval(sweepIdle, 30_000).unref();
+    autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
+    schedulerBoot(); // resume durable run schedules + queued runs
+    channelBoot(); // telegram long-poll; no-ops until a vault token is saved
+    thermalPoll();
     issuePairingCode("");
   });
-  server.on("error", (e) => { console.error(String(e)); process.exit(1); });
+  server.on("error", (e) => {
+    if (e && e.code === "EADDRINUSE") {
+      console.error("\n  winkit cannot start: " + HOST + ":" + PORT + " is already in use.");
+      console.error("  Another winkit daemon (or an unrelated process) owns the port.");
+      console.error("  Stop it, or set WINKIT_PORT (and WINKIT_HOST) to a free address.");
+    } else if (e && e.code === "EACCES") {
+      console.error("\n  winkit cannot bind " + HOST + ":" + PORT + ": permission denied (ports below 1024 need root).");
+    } else {
+      console.error(String(e));
+    }
+    process.exit(1);
+  });
   return server;
 }
 

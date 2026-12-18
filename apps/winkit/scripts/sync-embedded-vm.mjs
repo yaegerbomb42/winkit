@@ -9,7 +9,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const DAEMON = path.join(ROOT, "public", "winkit.mjs");
@@ -24,7 +23,13 @@ const VM_FILES = [
   "contexts-mcp.cjs",
   "library-mcp.cjs",
   "models-mcp.cjs",
+  "connectors-mcp.cjs",
   "pretool-hook.cjs",
+  "scene.cjs",
+  "verified.cjs",
+  "authority.cjs",
+  "browser-fast.cjs",
+  "fast-tools.cjs",
 ];
 
 export function buildEmbeddedMap(vmDir = VM_DIR) {
@@ -33,20 +38,23 @@ export function buildEmbeddedMap(vmDir = VM_DIR) {
   return out;
 }
 
-if (IS_MAIN) {
-  const source = fs.readFileSync(DAEMON, "utf8");
-  const lines = source.split("\n");
-  const idx = lines.findIndex((l) => l.startsWith(MARKER));
-  if (idx === -1) {
-    console.error("EMBEDDED_VM_FILES literal not found in " + DAEMON);
-    process.exit(1);
-  }
-
-  const map = buildEmbeddedMap();
-  lines[idx] = MARKER + JSON.stringify(map) + ";";
-  fs.writeFileSync(DAEMON, lines.join("\n"));
-
-  const total = Object.values(map).reduce((n, s) => n + s.length, 0);
-  console.log("synced " + Object.keys(map).length + " embedded VM files (" + total + " chars) into public/winkit.mjs");
-
+const source = fs.readFileSync(DAEMON, "utf8");
+const lines = source.split("\n");
+const idx = lines.findIndex((l) => l.startsWith(MARKER));
+if (idx === -1) {
+  console.error("EMBEDDED_VM_FILES literal not found in " + DAEMON);
+  process.exit(1);
 }
+
+const map = buildEmbeddedMap();
+const next = MARKER + JSON.stringify(map) + ";";
+if (process.argv.includes("--check")) {
+  if (lines[idx] !== next) { console.error("embedded VM files stale; run `node scripts/sync-embedded-vm.mjs`"); process.exit(1); }
+  console.log("embedded VM files in parity (" + Object.keys(map).length + " files)");
+  process.exit(0);
+}
+lines[idx] = next;
+fs.writeFileSync(DAEMON, lines.join("\n"));
+
+const total = Object.values(map).reduce((n, s) => n + s.length, 0);
+console.log("synced " + Object.keys(map).length + " embedded VM files (" + total + " chars) into public/winkit.mjs");
