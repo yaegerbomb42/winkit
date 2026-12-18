@@ -55,7 +55,7 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
     if (isStandalone(readStandaloneSignals())) return;
     const tracker = createInstallPromptTracker();
     trackerRef.current = tracker;
-    const unsubscribe = tracker.subscribe((event: BeforeInstallPromptEvent) => {
+    const unsubscribe = tracker.subscribe((event: BeforeInstallPromptEvent | null) => {
       setPrompt(event);
     });
     const onBeforeInstall = (event: Event) => {
