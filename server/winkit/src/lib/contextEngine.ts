@@ -15,7 +15,7 @@
  * "Inspect Prompt Context" panel and used on the send path.
  */
 
-import { memoryEvidenceClass, memoryPaths, normalizeMemoryText, normalizePath, retrieveMemories, type MemoryRecord, type MemoryScoreParts } from "./memory";
+import { isActiveMemory, memoryEvidenceClass, memoryPaths, normalizeMemoryText, normalizePath, retrieveMemories, type MemoryRecord, type MemoryScoreParts } from "./memory";
 import { buildContextReceipt, type ContextReceipt } from "../../shared/context-receipt.mjs";
 
 export type { ContextReceipt };
@@ -283,7 +283,8 @@ export function fitText(text: string, maxTokens: number, estimate: (text: string
       if (estimate(text.slice(0, mid) + suffix) <= maxTokens) lo = mid;
       else hi = mid - 1;
     }
-    return lo;
+    // Never cut between the UTF-16 halves of a supplementary character.
+    return /[\uD800-\uDBFF]/.test(text.charAt(lo - 1)) ? lo - 1 : lo;
   };
 
   if (estimate(TRUNCATION_MARKER) <= maxTokens) {
@@ -432,7 +433,7 @@ function packLive(turns: PromptTurn[], cap: number, estimate: (text: string) => 
   let dropped = 0;
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i];
-    const text = renderTurn(turn);
+    const text = renderTurn(turn).trimEnd();
     const remaining = cap - used;
     if (remaining <= 0) {
       dropped = i + 1;
@@ -483,18 +484,26 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
   }
   const shares = normalizedShares(weightedShares);
   const excludedRefs = new Set(controls.excludedRefs ?? []);
+  // Exact rendered bytes, not a normalized fingerprint: retain evidence labels.
+  const seenBlocks = new Set<string>();
+  const priority = (bucket: ContextBucketId) =>
+    (controls.buckets?.[bucket]?.pinned ? 10 : 0) + (controls.buckets?.[bucket]?.weight ?? 1);
   const applyControls = (items: PackItem[]): PackItem[] => {
     const kept = items.filter((it) => {
-      if (it.label === "task") return true; // the ask itself is never a context to exclude
+      if (it.label === "task" && it.bucket === "activeWindow") return true; // the ask itself is never a context to exclude
       if (controls.buckets?.[it.bucket]?.enabled === false) return false;
       if (it.ref && excludedRefs.has(it.ref)) return false;
       return true;
     }).map((it) => {
-      const edited = it.ref ? controls.editedTexts?.[it.ref] : undefined;
-      return edited ? { ...it, text: edited } : it;
+      const edited = it.ref && it.bucket !== "memories" ? controls.editedTexts?.[it.ref] : undefined;
+      const text = (typeof edited === "string" ? edited : it.text).trim();
+      return { ...it, text, pinned: it.pinned || controls.buckets?.[it.bucket]?.pinned };
     });
-    // Pinned buckets pack first inside the tier (stable within each group).
-    return [...kept.filter((it) => controls.buckets?.[it.bucket]?.pinned), ...kept.filter((it) => !controls.buckets?.[it.bucket]?.pinned)];
+    return kept.sort((a, b) => priority(b.bucket) - priority(a.bucket)).filter(({ text }) => {
+      if (!text || seenBlocks.has(text)) return false;
+      seenBlocks.add(text);
+      return true;
+    });
   };
   const nominal = (tier: ContextTier) => Math.floor(shares[tier] * budget);
 
@@ -502,6 +511,7 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
   const seenRules = new Set<string>();
   const rules: Array<{ text: string; id?: string }> = [];
   for (const rule of input.pinnedRules ?? []) {
+    if (typeof rule !== "string" && rule.id && excludedRefs.has(rule.id)) continue;
     const text = String(typeof rule === "string" ? rule : rule.text ?? "").trim();
     const key = normalizeMemoryText(text);
     if (!text || seenRules.has(key)) continue;
@@ -526,11 +536,8 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
   const taskText = (input.task ?? "").trim();
   const ruleItems: PackItem[] = rules.map((rule, i) => ({ label: `rule ${i + 1}`, text: `Rule: ${rule.text}`, bucket: "rules" as const, ...(rule.id ? { ref: rule.id } : {}), pinned: true }));
   const t1Items: PackItem[] = [
-    // First pin, then the task, then the rest: a pile of pinned rules must
-    // never crowd out the actual ask, and a pin survives even tiny budgets.
-    ...ruleItems.slice(0, 1),
+    ...ruleItems,
     ...(taskText ? [{ label: "task", text: `Task: ${taskText}`, bucket: "activeWindow" as const }] : []),
-    ...ruleItems.slice(1),
     ...[...new Set((input.graveyard ?? []).map((g) => String(g).replace(/\s+/g, " ").trim()).filter(Boolean))].slice(-20).map((g) => ({ label: "failed approach", text: `Avoid failed approach: ${g}`, bucket: "rules" as const })),
     ...pinnedFiles.map((file) => ({ ...file, bucket: "pinnedFiles" as const, pinned: true })),
     ...(input.identityDocs ?? []).filter((d) => d.text?.trim()).map((d) => ({
@@ -538,9 +545,23 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     })),
   ];
   const t1Controlled = applyControls(t1Items);
+  // Reserve admission for the ask even if a very large pin sorts first.
+  const task = t1Controlled.find((it) => it.label === "task" && it.bucket === "activeWindow");
   const need1 = t1Controlled.reduce((n, it) => n + estimate(it.text), 0);
   const cap1 = Math.min(budget, Math.max(nominal("protected"), need1));
-  const packed1 = packItems("protected", t1Controlled, cap1, estimate, 1);
+  const reserve = task && budget > 2 && t1Controlled.length > 1
+    ? Math.min(estimate(task.text), Math.floor(budget / 2)) : 0;
+  // Admission order is not wire order. Keep stable pins ahead of the volatile ask.
+  const pins = t1Controlled.filter((it) => it !== task);
+  const packed1 = packItems("protected", pins, cap1 - reserve, estimate, 1);
+  if (task) {
+    const ask = packItems("protected", [task], cap1 - packed1.used, estimate, 1);
+    packed1.blocks.push(...ask.blocks);
+    packed1.used += ask.used;
+    packed1.kept += ask.kept;
+    packed1.dropped += ask.dropped;
+    packed1.trimmed += ask.trimmed;
+  }
   let remaining = budget - packed1.used;
   const carry1 = Math.max(0, nominal("protected") - packed1.used);
 
@@ -558,10 +579,10 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
   const memoryKeys = new Map((input.memories ?? []).map((m) => [m.id, normalizeMemoryText(m.text)]));
   const keyOf = (m: MemoryRecord) => memoryKeys.get(m.id) ?? normalizeMemoryText(m.text);
   const seenMemories = new Set<string>();
-  const candidates = (input.memories ?? []).filter((m) => !pinnedRuleIds.has(m.id) && !pinnedRuleKeys.has(keyOf(m)));
+  const candidates = (input.memories ?? []).filter((m) => isActiveMemory(m) && !excludedRefs.has(m.id) && !pinnedRuleIds.has(m.id) && !pinnedRuleKeys.has(keyOf(m)));
   const topMemories = (input.preRetrieved
     ? candidates.slice(0, Math.max(0, input.topK ?? 8))
-    : retrieveMemories(candidates, { text: queryText, paths: queryPaths, now: input.now }, { topK: input.topK ?? 8 })
+    : retrieveMemories(candidates, { text: queryText, paths: queryPaths, now: input.now ?? 0 }, { topK: input.topK ?? 8 })
   ).filter((m) => {
     const key = keyOf(m);
     if (seenMemories.has(key)) return false;
@@ -569,7 +590,14 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     return true;
   });
   const goalItems: PackItem[] = (input.goals ?? []).slice(0, 18).map((g) => ({ label: `goal: ${g.title}`.slice(0, 80), text: g.text, bucket: "goals" as const, ref: g.id }));
-  const t2Items: PackItem[] = [...goalItems, ...topMemories.map((m) => ({ label: m.bucket, text: `- [${m.source === "auto:taste" ? "latent preference, inferred" : memoryEvidenceClass(m) === "inferred" ? `${m.bucket}, inferred${"scoreParts" in m && (m.scoreParts as MemoryScoreParts).evidence < 0.6 ? ", stale — verify before relying on it" : ""}` : m.bucket}] ${m.text}`, bucket: "memories" as const, ref: m.id }))];
+  const memoryItems: PackItem[] = topMemories.map((m) => {
+    const stale = "scoreParts" in m && (m.scoreParts as MemoryScoreParts).evidence < 0.6 ? ", stale — verify before relying on it" : "";
+    const label = m.source === "auto:taste" ? "latent preference, inferred"
+      : memoryEvidenceClass(m) === "inferred" ? `${m.bucket}, inferred${stale}` : m.bucket;
+    const edit = controls.editedTexts?.[m.id];
+    return { label: m.bucket, text: `- [${label}] ${typeof edit === "string" ? edit : m.text}`, bucket: "memories", ref: m.id };
+  });
+  const t2Items: PackItem[] = [...goalItems, ...memoryItems];
   const cap2 = Math.min(remaining, nominal("retrieved") + carry1);
   const t2Controlled = applyControls(t2Items);
   const packed2 = packItems("retrieved", t2Controlled, cap2, estimate, MIN_PARTIAL_TURN);
@@ -577,18 +605,13 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
   const carry2 = Math.max(0, nominal("retrieved") + carry1 - packed2.used);
 
   /* Tier 3: compressed summaries + deduplicated file snapshots */
-  const { kept: freshFiles, dropped: staleFiles } = dedupeFileSnapshots(turns.filter((t) => !!t.filePath));
+  const { kept: freshFiles, dropped: staleFiles } = dedupeFileSnapshots(turns.filter((t) => !!t.filePath && !excludedRefs.has(t.id)));
   const dedupedFiles = [...new Set(staleFiles.map((t) => normalizePath(t.filePath as string)))];
   const summaries = [...new Set((input.summaries ?? []).map((s) => String(s).trim()).filter(Boolean))];
   // A summary marks a phase boundary. Carry forward only explicit paths and
   // selected rules; never promote chat assertions to verified facts.
-  const phaseHandoff = summaries.length ? freshSlateHandoff({
-    goal: taskText,
-    paths: [...pinnedFiles.map((f) => f.ref), ...freshFiles.map((f) => f.filePath ?? "")],
-    tasteRules: topMemories.filter((m) => m.source === "auto:taste").map((m) => m.text),
-    graveyard: input.graveyard,
-    maxChars: 800,
-  }) : "";
+  // Do not echo the task, excluded files, or inferred memories via another bucket.
+  const phaseHandoff = summaries.length && taskText ? "Prior discussion is unverified; follow the current task and rules." : "";
   const t3Items: PackItem[] = [
     ...(phaseHandoff ? [{ label: "phase handoff", text: `Fresh-slate handoff:\n${phaseHandoff}`, bucket: "sessionSummary" as const, ref: "phase-handoff" }] : []),
     ...summaries.map((s, i) => ({ label: `summary ${i + 1}`, text: `Summary: ${s}`, bucket: "sessionSummary" as const, ref: `summary:${i + 1}` })).reverse(),
@@ -604,9 +627,21 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
   remaining -= packed3.used;
 
   /* Tier 4: live turns (file snapshots already live in tier 3) */
-  const liveTurns = controls.buckets?.activeWindow?.enabled === false ? [] :
+  const history = controls.buckets?.activeWindow?.enabled === false ? [] :
     turns.filter((t) => !t.filePath && !excludedRefs.has(t.id))
-      .map((t) => controls.editedTexts?.[t.id] ? { ...t, text: controls.editedTexts[t.id] } : t);
+      .map((t) => typeof controls.editedTexts?.[t.id] === "string" ? { ...t, text: controls.editedTexts[t.id] } : t);
+  // Collapse repeated scaffolding and consecutive identical tool observations
+  // only. Never merge user/assistant actions or alter the source trajectory.
+  const liveTurns: PromptTurn[] = [];
+  for (const turn of history) {
+    if (turn.role === "system") {
+      if (seenBlocks.has(renderTurn(turn))) continue;
+      seenBlocks.add(renderTurn(turn));
+    }
+    const prev = liveTurns.at(-1);
+    if (turn.role === "tool" && prev?.role === "tool" && prev.toolName === turn.toolName && prev.text === turn.text) liveTurns.pop();
+    liveTurns.push(turn);
+  }
   const cap4 = remaining;
   const packed4 = packLive(liveTurns, cap4, estimate);
 
@@ -620,7 +655,13 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     separatorAdjust.set(tier, a);
   };
   while (blocks.length && estimate(blocks.map((b) => b.text).join("\n\n")) > budget) {
-    const last = blocks[blocks.length - 1];
+    // Pay separator overhead from the lowest-priority block, oldest live first.
+    const rank = (b: ContextBlock) => (b.tier === "protected" ? 100 : 0) + (b.label === "task" ? 20 : 0) + priority(b.bucket);
+    let index = blocks.length - 1;
+    for (let i = index - 1; i >= 0; i--) {
+      if (rank(blocks[i]) < rank(blocks[index]) || (blocks[i].tier === "live" && rank(blocks[i]) === rank(blocks[index]))) index = i;
+    }
+    const last = blocks[index];
     const over = estimate(blocks.map((b) => b.text).join("\n\n")) - budget;
     const fit = fitText(last.text, Math.max(0, last.tokens - over), estimate);
     if (fit.tokens > 0 && fit.tokens < last.tokens) {
@@ -628,9 +669,15 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
       last.tokens = fit.tokens;
       bumpAdjust(last.tier, "trimmed");
     } else {
-      blocks.pop();
+      blocks.splice(index, 1);
       bumpAdjust(last.tier, "dropped");
     }
+  }
+  // Match daemon boundary normalization, including unmarked tiny truncations.
+  const tail = blocks.at(-1);
+  if (tail) {
+    tail.text = tail.text.trimEnd();
+    tail.tokens = estimate(tail.text);
   }
   const used = blocks.reduce((n, b) => n + b.tokens, 0);
   const tierUsed = (tier: ContextTier) => blocks.filter((b) => b.tier === tier).reduce((n, b) => n + b.tokens, 0);
@@ -641,7 +688,7 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     return {
       tier, label: TIER_META[tier].label, cap, used: tierUsed(tier),
       kept: Math.max(0, keptBlocks - packed.trimmed - adj.trimmed),
-      trimmed: packed.trimmed + adj.trimmed,
+      trimmed: Math.min(keptBlocks, packed.trimmed + adj.trimmed),
       dropped: packed.dropped + adj.dropped,
     };
   };
@@ -668,7 +715,7 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     promptText: blocks.map((b) => b.text).join("\n\n"),
     dedupedFiles,
     droppedTurns: packed4.dropped + (separatorAdjust.get("live")?.dropped ?? 0),
-    trimmedTurns: packed4.trimmed + (separatorAdjust.get("live")?.trimmed ?? 0),
+    trimmedTurns: tiers[3].trimmed,
   };
 }
 
@@ -985,8 +1032,8 @@ export function receiptForCompiled(
     requestId: opts.requestId ?? null,
     stage: "compiled",
     text: compiled.promptText,
-    blocks: compiled.blocks.map((b, i) => ({
-      id: `${b.bucket}:${b.ref ?? b.label}:${i}`,
+    blocks: compiled.blocks.map((b) => ({
+      id: `${b.bucket}:${b.ref ?? b.label}`,
       bucket: b.bucket,
       source: b.ref ?? b.label,
       text: b.text,

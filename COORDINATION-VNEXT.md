@@ -175,3 +175,15 @@ as Winkit Capability Store: catalog browse, one-click install MCP/skills/workflo
 (signed+versioned, adapter sandbox/risk gates), publish flow with secret-scan. Lane focus/capability-store.
 Correction (owner 17:01): Capability Store is AGENT-managed — auto-install on task need, user prompted
 only for credentials/profile access (vault-first approval card), read-only provenance view, installs journaled with reason.
+## P0 Lane Lead 1 — Winkit helper installer (Muse, 2026-12-18, owner pivot)
+- CLAIM: helper installer territory only — winkit source `shared/ollama-catalog.mjs`,
+  `scripts/helper.mjs`, `scripts/lib/hardware.mjs`, helper wiring in
+  `scripts/install.sh`/`install.ps1`/`install.mjs` (additive flags), tests
+  `tests/helper-installer.test.mjs`, docs (PLATFORMS/README helper section);
+  mirror = same paths under `server/winkit/` in this repo + winkit-source snapshot.
+- Builds ON existing installer (install.mjs/local-service/pairing) — union, no duplicate:
+  hardware detect (CPU/GPU/RAM/disk), Ollama model recommendation from shared catalog,
+  Ollama install/start/pull, VM start via daemon, auto-pair deep-link open, uninstall.
+- NOT touching: daemon invariants, apps/winkit export, yaeger-api, other apps.
+  PR #107 (Astra mirror sync) integrates first; this lane rebases on it.
+  Second P0 coordinator: join here, don't duplicate installer files.

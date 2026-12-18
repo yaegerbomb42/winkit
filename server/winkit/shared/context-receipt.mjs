@@ -124,7 +124,8 @@ export function sanitizeContextReceipt(raw, stage) {
   if (stage && raw.stage !== stage) return null;
   if (!RECEIPT_STAGES.includes(raw.stage)) return null;
   const blocks = Array.isArray(raw.blocks) ? raw.blocks.slice(0, 512) : null;
-  if (!blocks) return null;
+  if (!blocks || raw.blocks.length > 512 || blocks.some((b) =>
+    !/^[0-9a-f]{64}$/.test(b?.digest) || !Number.isSafeInteger(b.bytes) || b.bytes < 0)) return null;
   try {
     const receipt = buildContextReceipt({
       runId: raw.runId, requestId: raw.requestId, stage: raw.stage,
@@ -132,11 +133,30 @@ export function sanitizeContextReceipt(raw, stage) {
       textDigest: raw.textDigest,
     });
     // A receipt whose claimed digest disagrees with its blocks is forged/corrupt.
-    if (typeof raw.digest === "string" && raw.digest !== receipt.digest) return null;
+    if (raw.digest !== receipt.digest) return null;
     return receipt;
   } catch {
     return null;
   }
+}
+
+/** Reconstruct boundaries by byte count, never by splitting user text on blank lines. */
+export function matchesContextBytes(receipt, text) {
+  if (!receipt || typeof text !== "string" || receipt.textDigest !== sha256Hex(text) ||
+      receipt.digest !== receiptDigest(receipt.blocks)) return false;
+  const bytes = new TextEncoder().encode(text);
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  let pos = 0;
+  try {
+    for (const [i, block] of receipt.blocks.entries()) {
+      if (i && (bytes[pos++] !== 10 || bytes[pos++] !== 10)) return false;
+      const end = pos + block.bytes;
+      if (end > bytes.length || block.disposition === "omitted" ||
+          sha256Hex(decoder.decode(bytes.subarray(pos, end))) !== block.digest) return false;
+      pos = end;
+    }
+    return pos === bytes.length;
+  } catch { return false; }
 }
 
 /**
@@ -145,8 +165,8 @@ export function sanitizeContextReceipt(raw, stage) {
  */
 export function receiptBadge({ compiled = null, assembled = null, dispatched = null, sent = false } = {}) {
   if (!compiled) return sent ? "Unknown" : "Draft";
-  if (dispatched) return dispatched.digest === compiled.digest ? "Sent verified" : "Changed";
-  if (assembled) return assembled.digest === compiled.digest ? "Assembled" : "Changed";
+  if (dispatched) return dispatched.digest === compiled.digest && dispatched.textDigest === compiled.textDigest ? "Sent verified" : "Changed";
+  if (assembled) return assembled.digest === compiled.digest && assembled.textDigest === compiled.textDigest ? "Assembled" : "Changed";
   return sent ? "Unknown" : "Draft";
 }
 
