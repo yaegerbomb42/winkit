@@ -12,12 +12,15 @@ import crypto from "node:crypto";
 import {
   cleanMemoryText,
   isMemoryBucket,
+  isMemoryEvidenceClass,
   memoryFingerprint,
   memoryKeywords,
   memoryPaths,
+  normalizeMemoryProvenance,
   planMemorySave,
   type MemoryBucket,
   type MemoryCandidate,
+  type MemoryEvidenceClass,
   type MemoryRecord,
   type MemorySaveAction,
 } from "@/lib/memory";
@@ -47,6 +50,8 @@ export async function ensureMemoryTables(): Promise<void> {
         updated_at timestamptz not null default now())`);
       await persistenceQuery("alter table memories add column if not exists superseded_at timestamptz");
       await persistenceQuery("alter table memories add column if not exists superseded_by text");
+      await persistenceQuery("alter table memories add column if not exists evidence_class text");
+      await persistenceQuery("alter table memories add column if not exists provenance jsonb");
       await persistenceQuery("create unique index if not exists memories_owner_fingerprint_idx on memories (owner_id, fingerprint)");
       await persistenceQuery("create index if not exists memories_owner_bucket_idx on memories (owner_id, bucket, updated_at desc)");
     })().catch((e) => {
@@ -72,7 +77,22 @@ function jsonList(v: unknown): string[] {
   return [];
 }
 
+function jsonObject(v: unknown): Record<string, unknown> | null {
+  if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+  if (typeof v === "string") {
+    try {
+      const parsed = JSON.parse(v);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export function mapMemoryRow(row: Record<string, unknown>): MemoryRecord {
+  const evidenceClass = isMemoryEvidenceClass(row.evidence_class) ? (row.evidence_class as MemoryEvidenceClass) : null;
+  const provenance = normalizeMemoryProvenance(jsonObject(row.provenance));
   return {
     id: String(row.id),
     bucket: isMemoryBucket(row.bucket) ? row.bucket : "project_facts",
@@ -86,6 +106,8 @@ export function mapMemoryRow(row: Record<string, unknown>): MemoryRecord {
     hits: Number(row.hits ?? 0),
     supersededAt: iso(row.superseded_at),
     supersededBy: (row.superseded_by as string | null) ?? null,
+    ...(evidenceClass ? { evidenceClass } : {}),
+    ...(provenance ? { provenance } : {}),
     createdAt: iso(row.created_at) ?? new Date().toISOString(),
     updatedAt: iso(row.updated_at) ?? new Date().toISOString(),
   };
@@ -96,6 +118,8 @@ export function parseMemoryInput(raw: Record<string, unknown>): MemoryCandidate 
   const bucket = isMemoryBucket(raw.bucket) ? raw.bucket : null;
   const text = cleanMemoryText(String(raw.text ?? ""));
   if (!bucket || !text) return null;
+  const evidenceClass = isMemoryEvidenceClass(raw.evidenceClass) ? raw.evidenceClass : undefined;
+  const provenance = normalizeMemoryProvenance(raw.provenance);
   return {
     bucket,
     text,
@@ -103,6 +127,8 @@ export function parseMemoryInput(raw: Record<string, unknown>): MemoryCandidate 
     sessionId: typeof raw.sessionId === "string" ? raw.sessionId.slice(0, 120) : null,
     paths: Array.isArray(raw.paths) ? raw.paths.map(String).filter(Boolean).slice(0, 12) : memoryPaths(text),
     pinned: raw.pinned === true,
+    ...(evidenceClass ? { evidenceClass } : {}),
+    ...(provenance ? { provenance } : {}),
   };
 }
 
@@ -165,17 +191,21 @@ export async function createMemoryDetailed(owner: string, input: MemoryCandidate
 
   const id = "mem_" + crypto.randomBytes(9).toString("hex");
   const paths = candidate.paths?.length ? candidate.paths : memoryPaths(text);
+  const evidenceClass = candidate.evidenceClass && isMemoryEvidenceClass(candidate.evidenceClass) ? candidate.evidenceClass : null;
+  const provenance = candidate.provenance ? normalizeMemoryProvenance(candidate.provenance) : null;
   const r = await persistenceQuery(
-    `insert into memories (id, owner_id, bucket, text, fingerprint, source, session_id, paths, keywords, pinned)
-     values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)
+    `insert into memories (id, owner_id, bucket, text, fingerprint, source, session_id, paths, keywords, pinned, evidence_class, provenance)
+     values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12::jsonb)
      on conflict (owner_id, fingerprint) do update set
        updated_at = now(),
        pinned = memories.pinned or excluded.pinned,
        hits = memories.hits + 1,
        superseded_at = null,
-       superseded_by = null
+       superseded_by = null,
+       evidence_class = coalesce(excluded.evidence_class, memories.evidence_class),
+       provenance = coalesce(excluded.provenance, memories.provenance)
      returning *`,
-    [id, owner, candidate.bucket, text, memoryFingerprint(text), candidate.source ?? "manual", candidate.sessionId ?? null, JSON.stringify(paths), JSON.stringify(memoryKeywords(text)), !!candidate.pinned],
+    [id, owner, candidate.bucket, text, memoryFingerprint(text), candidate.source ?? "manual", candidate.sessionId ?? null, JSON.stringify(paths), JSON.stringify(memoryKeywords(text)), !!candidate.pinned, evidenceClass, provenance ? JSON.stringify(provenance) : null],
   );
   const memory = r.rows[0] ? mapMemoryRow(r.rows[0]) : null;
   const superseded: MemoryRecord[] = [];
