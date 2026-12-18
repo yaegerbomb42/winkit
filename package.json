@@ -13,6 +13,7 @@
     "test": "node --import ./tests/register-ts-loader.mjs --test tests/*.test.mjs",
     "test:tasks": "node scripts/task-suites.mjs",
     "install:local": "node scripts/install.mjs",
+    "helper": "node scripts/helper.mjs",
     "doctor": "node scripts/doctor.mjs",
     "service": "node scripts/local-service.mjs",
     "local": "node scripts/local-up.mjs",
@@ -24,7 +25,8 @@
     "import:keys": "node scripts/import-provider-keys.mjs",
     "gauntlet": "node --import ./tests/register-ts-loader.mjs scripts/gauntlet.mjs",
     "gauntlet:desktop": "node --import ./tests/register-ts-loader.mjs scripts/desktop-gauntlet.mjs",
-    "export:pages": "node scripts/export-pages.mjs"
+    "export:pages": "node scripts/export-pages.mjs",
+    "p0:gate": "node scripts/p0-gate.mjs"
   },
   "dependencies": {
     "dotenv": "17.3.1",

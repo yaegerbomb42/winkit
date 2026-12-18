@@ -301,3 +301,11 @@ export function ollamaProfilePayload(input: { host?: string; models: string[]; m
 export function ollamaChatModels(discovery: OllamaDiscovery): OllamaModel[] {
   return discovery.models.filter((m) => !m.capabilities.embedding);
 }
+
+/**
+ * Hardware-matched model catalog, shared with the helper installer
+ * (scripts/helper.mjs) via shared/ollama-catalog.mjs — one source of truth
+ * so the web model/size picker and the installer can never disagree.
+ */
+export { OLLAMA_CATALOG, recommendModel, recommendVmSize } from "../../../shared/ollama-catalog.mjs";
+export type { OllamaCatalogModel, ModelRecommendation, VmPreset } from "../../../shared/ollama-catalog.mjs";
