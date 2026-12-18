@@ -1,473 +1,282 @@
 <!doctype html>
 <html lang="en">
 <head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Loop — Infinite Video Discovery</title>
-<meta name="description" content="Loop. Infinite discovery across YouTube and the adult tube engines — search, scroll, watch.">
-<link rel="icon" href="/apps/loop/favicon.ico">
-<style>
-:root{
-  --bg:#0b0b0f; --panel:#14141c; --panel2:#1b1b26; --line:rgba(255,255,255,.09);
-  --ink:#f4f4f8; --ink2:#a7a7b8; --ink3:#6e6e82;
-  --accent:#ff3355; --yt:#ff0033; --ph:#ffa31a; --xn:#ffd21f;
-  --radius:14px; --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
-}
-*{box-sizing:border-box;margin:0}
-html{background:var(--bg)}
-body{font-family:var(--font);background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;min-height:100dvh}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
-:focus-visible{outline:2px solid rgba(255,51,85,.7);outline-offset:2px;border-radius:8px}
-.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-[hidden]{display:none!important}
-
-/* header */
-header{position:sticky;top:0;z-index:50;background:rgba(11,11,15,.86);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
-.hrow{max-width:1440px;margin:0 auto;display:flex;align-items:center;gap:16px;padding:12px 18px;flex-wrap:wrap}
-.logo{display:flex;align-items:center;gap:9px;font-size:22px;font-weight:800;letter-spacing:-.04em;cursor:pointer;flex:none}
-.logo .mark{width:30px;height:30px;border-radius:50%;background:conic-gradient(from 210deg,#ff3355,#ff8a3d,#ffd21f,#33d6ff,#ff3355);display:grid;place-items:center;color:#0b0b0f;font-size:18px;font-weight:900}
-.logo span em{font-style:normal;color:var(--accent)}
-.search{flex:1;min-width:210px;max-width:620px;display:flex;align-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:980px;padding:3px 3px 3px 18px;transition:border-color .25s}
-.search:focus-within{border-color:rgba(255,51,85,.55)}
-.search input{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font:inherit;font-size:15px;height:38px;outline:none}
-.search input::placeholder{color:var(--ink3)}
-.search button{flex:none;height:38px;padding:0 18px;border-radius:980px;background:var(--accent);color:#fff;font-weight:700;font-size:14px}
-.search button:active{transform:scale(.97)}
-.modes{display:flex;gap:4px;background:var(--panel);border:1px solid var(--line);border-radius:980px;padding:4px;flex:none}
-.modes button{padding:8px 16px;border-radius:980px;font-size:13.5px;font-weight:650;color:var(--ink2);transition:all .25s}
-.modes button:hover{color:var(--ink)}
-.modes button[aria-pressed="true"]{background:var(--ink);color:#0b0b0f}
-.modes button.adult[aria-pressed="true"]{background:var(--accent);color:#fff}
-
-/* category chips */
-.chips{max-width:1440px;margin:0 auto;display:flex;gap:8px;padding:12px 18px 4px;overflow-x:auto;scrollbar-width:none}
-.chips::-webkit-scrollbar{display:none}
-.chip{flex:none;padding:8px 15px;border-radius:980px;background:var(--panel2);border:1px solid var(--line);font-size:13px;font-weight:600;color:var(--ink2);transition:all .2s}
-.chip:hover{color:var(--ink);border-color:rgba(255,255,255,.25)}
-.chip[aria-pressed="true"]{background:var(--ink);color:#0b0b0f;border-color:transparent}
-.chip.adult[aria-pressed="true"]{background:var(--accent);color:#fff}
-
-/* grid */
-main{max-width:1440px;margin:0 auto;padding:16px 18px 70px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(245px,1fr));gap:20px 14px}
-.card{cursor:pointer;border-radius:var(--radius);overflow:hidden;background:var(--panel);border:1px solid transparent;transition:transform .35s cubic-bezier(.22,1,.36,1),border-color .3s;text-align:left;padding:0;width:100%}
-.card:hover{transform:translateY(-3px);border-color:rgba(255,255,255,.16)}
-.thumbwrap{position:relative;aspect-ratio:16/9;background:linear-gradient(135deg,#23232f,#14141c);overflow:hidden}
-.thumbwrap img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .5s cubic-bezier(.22,1,.36,1)}
-.card:hover .thumbwrap img{transform:scale(1.06)}
-.thumbwrap .empty-thumb{position:absolute;inset:0;display:grid;place-items:center;color:var(--ink3);font-size:13px}
-.badge{position:absolute;font-size:10.5px;font-weight:800;letter-spacing:.04em;padding:3px 8px;border-radius:6px;color:#0b0b0f}
-.badge.src{top:8px;left:8px}
-.badge.src.YouTube{background:var(--yt);color:#fff}
-.badge.src.Pornhub{background:var(--ph)}
-.badge.src.XNXX{background:var(--xn)}
-.badge.dur{bottom:8px;right:8px;background:rgba(0,0,0,.78);color:#fff;font-variant-numeric:tabular-nums}
-.badge.qual{bottom:8px;left:8px;background:rgba(0,0,0,.78);color:#fff}
-.play{position:absolute;inset:0;display:grid;place-items:center;opacity:0;transition:opacity .25s;background:rgba(0,0,0,.25)}
-.card:hover .play{opacity:1}
-.play i{width:52px;height:52px;border-radius:50%;background:rgba(255,51,85,.92);display:grid;place-items:center;font-style:normal;color:#fff;font-size:20px;padding-left:3px}
-.meta{padding:10px 12px 12px}
-.meta h3{font-size:14.5px;font-weight:650;line-height:1.35;letter-spacing:-.01em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:39px}
-.meta .sub{margin-top:6px;font-size:12px;color:var(--ink2);display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.meta .sub .up{color:var(--ink);font-weight:600}
-.meta .dot{color:var(--ink3)}
-.skel{border-radius:var(--radius);overflow:hidden;background:var(--panel)}
-.skel .th{aspect-ratio:16/9;background:linear-gradient(100deg,#181824 40%,#232335 50%,#181824 60%);background-size:200% 100%;animation:shim 1.4s infinite}
-.skel .ln{height:12px;margin:12px;border-radius:6px;background:#1e1e2b}
-@keyframes shim{to{background-position:-200% 0}}
-.banner{max-width:1440px;margin:14px auto 0;padding:0 18px}
-.banner .inner{display:flex;gap:12px;align-items:center;background:#2b1418;border:1px solid rgba(255,51,85,.4);border-radius:14px;padding:13px 16px;font-size:14px}
-.banner button{margin-left:auto;flex:none;background:var(--accent);color:#fff;font-weight:700;border-radius:980px;padding:8px 16px}
-.empty{text-align:center;padding:70px 20px;color:var(--ink2)}
-.empty h2{color:var(--ink);font-size:22px;letter-spacing:-.02em;margin-bottom:8px}
-.sentinel{height:10px}
-.loadingrow{text-align:center;color:var(--ink3);font-size:13px;padding:10px}
-
-/* watch */
-.watchbar{display:flex;align-items:center;gap:14px;padding:14px 18px;max-width:1440px;margin:0 auto}
-.back{display:inline-flex;align-items:center;gap:8px;background:var(--panel2);border:1px solid var(--line);border-radius:980px;padding:9px 16px;font-weight:650;font-size:14px}
-.back:hover{border-color:rgba(255,255,255,.3)}
-.watchtitle{flex:1;min-width:0}
-.watchtitle h1{font-size:clamp(17px,2.4vw,24px);font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.watchtitle p{font-size:13px;color:var(--ink2);margin-top:3px}
-.navbtns{display:flex;gap:8px;flex:none}
-.navbtns button{width:42px;height:42px;border-radius:50%;background:var(--panel2);border:1px solid var(--line);font-size:17px}
-.navbtns button:hover{border-color:rgba(255,255,255,.3)}
-.playerwrap{max-width:1440px;margin:0 auto;padding:0 18px}
-.player{position:relative;width:100%;aspect-ratio:16/9;max-height:calc(100dvh - 210px);background:#000;border-radius:18px;overflow:hidden;border:1px solid var(--line)}
-.player iframe,.player video{position:absolute;inset:0;width:100%;height:100%;border:0}
-.related{max-width:1440px;margin:0 auto;padding:26px 18px 70px}
-.related h2{font-size:16px;font-weight:700;letter-spacing:-.01em;margin-bottom:14px}
-
-/* age gate */
-.modal{position:fixed;inset:0;z-index:100;background:rgba(5,5,9,.82);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px}
-.modal .box{max-width:440px;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:32px 28px;text-align:center;box-shadow:0 30px 80px rgba(0,0,0,.6)}
-.modal .box .big{font-size:44px;margin-bottom:10px}
-.modal h2{font-size:21px;letter-spacing:-.02em;margin-bottom:10px}
-.modal p{color:var(--ink2);font-size:14px;line-height:1.55;margin-bottom:22px}
-.modal .row{display:flex;gap:10px;justify-content:center}
-.modal .yes{background:var(--accent);color:#fff;font-weight:750;border-radius:980px;padding:12px 24px}
-.modal .no{background:var(--panel2);border:1px solid var(--line);font-weight:650;border-radius:980px;padding:12px 24px;color:var(--ink2)}
-
-footer{padding:26px 18px;text-align:center;color:var(--ink3);font-size:12.5px;border-top:1px solid var(--line)}
-@media(max-width:640px){
-  .grid{grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:14px 10px}
-  .meta h3{font-size:13px;min-height:35px}
-  .hrow{gap:10px}
-  .modes{order:3;width:100%;justify-content:center}
-  .modes button{flex:1}
-}
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loop</title>
+<link rel="icon" href="../favicon.ico">
+<script>
+/* Legacy /apps/loop/watch/ deep links -> the Loop app (?id=…). */
+(function () {
+  var p = new URLSearchParams(location.search);
+  var target = new URL("../", location.href);
+  var id = p.get("id") || p.get("v");
+  if (id) target.searchParams.set("id", id);
+  ["room", "q", "api"].forEach(function (k) { if (p.get(k)) target.searchParams.set(k, p.get(k)); });
+  location.replace(target.toString() + (location.hash || ""));
+})();
+</script>
 </head>
 <body>
-<header>
-  <div class="hrow">
-    <div class="logo" id="logo" role="button" tabindex="0" aria-label="Loop home">
-      <span class="mark">∞</span><span>L<em>oo</em>p</span>
-    </div>
-    <form class="search" id="searchForm" role="search">
-      <label class="sr-only" for="q">Search videos</label>
-      <input id="q" type="search" placeholder="Search videos…" autocomplete="off" enterkeyhint="search">
-      <button type="submit">Search</button>
-    </form>
-    <nav class="modes" aria-label="Mode">
-      <button type="button" data-mode="discover" aria-pressed="true">Discover</button>
-      <button type="button" data-mode="void" class="adult" aria-pressed="false">Void</button>
-      <button type="button" data-mode="controls" class="adult" aria-pressed="false">Controls</button>
-    </nav>
-  </div>
-  <div class="chips" id="chips" aria-label="Categories"></div>
-</header>
-
-<div id="homeView">
-  <div class="banner" id="banner" hidden>
-    <div class="inner"><span id="bannerText"></span><button type="button" id="bannerRetry">Retry</button></div>
-  </div>
-  <main>
-    <div class="grid" id="grid"></div>
-    <div class="empty" id="empty" hidden>
-      <h2>Nothing in the loop… yet</h2>
-      <p id="emptyText">Try another search or category.</p>
-    </div>
-    <div class="loadingrow" id="loadingRow" hidden>Loading more…</div>
-    <div class="sentinel" id="sentinel"></div>
-  </main>
-</div>
-
-<div id="watchView" hidden>
-  <div class="watchbar">
-    <button class="back" id="backBtn" type="button">← Back to Loop</button>
-    <div class="watchtitle">
-      <h1 id="watchTitle"></h1>
-      <p id="watchMeta"></p>
-    </div>
-    <div class="navbtns">
-      <button type="button" id="prevBtn" aria-label="Previous video">‹</button>
-      <button type="button" id="nextBtn" aria-label="Next video">›</button>
-    </div>
-  </div>
-  <div class="playerwrap"><div class="player" id="player"></div></div>
-  <div class="related">
-    <h2>Up next</h2>
-    <div class="grid" id="relatedGrid"></div>
-  </div>
-</div>
-
-<div class="modal" id="ageModal" hidden role="dialog" aria-modal="true" aria-labelledby="ageTitle">
-  <div class="box">
-    <div class="big" aria-hidden="true">🔞</div>
-    <h2 id="ageTitle">Adults only</h2>
-    <p>Void and Controls stream adult content from Pornhub, XNXX and similar tube sites. By entering you confirm you are 18 or older (or the age of majority where you live) and want to see it.</p>
-    <div class="row">
-      <button class="yes" id="ageYes" type="button">I am 18+ — enter</button>
-      <button class="no" id="ageNo" type="button">Not now</button>
-    </div>
-  </div>
-</div>
-
-<footer>Loop — infinite discovery. Streams are embedded from their hosts; nothing is hosted here.</footer>
-<p class="sr-only" role="status" aria-live="polite" id="live"></p>
-
-<script>
-"use strict";
-const API = "https://147-224-158-118.sslip.io";
-const $ = (id) => document.getElementById(id);
-const MAIN_CATS = ["All","AI","Tech","Code","Music","Culture","Pets","Satisfying","Dance","Gaming","Comedy"];
-const ADULT_CATS = ["Amateur","MILF","Anal","POV","JOI","Lesbian","Blowjob","Audio","Adriana"];
-const state = {
-  mode: "discover", category: "All", query: "",
-  pool: [], seen: [], loading: false, exhausted: false, watchId: null,
-};
-
-function thumbUrl(v) {
-  if (!v || !v.thumb) return "";
-  const host = (() => { try { return new URL(v.thumb).hostname; } catch { return ""; } })();
-  if (/(^|\.)phncdn\.com$/.test(host) || /(^|\.)xnxx-cdn\.com$/.test(host)) {
-    return API + "/api/thumb?u=" + encodeURIComponent(v.thumb);
-  }
-  return v.thumb;
-}
-function sourceClass(src) { return "badge src " + (src === "YouTube" ? "YouTube" : src === "Pornhub" ? "Pornhub" : "XNXX"); }
-function metaText(v) {
-  const parts = [];
-  if (v.uploader) parts.push(v.uploader);
-  if (v.views) parts.push(v.views + (String(v.views).includes("view") ? "" : " views"));
-  if (v.rating) parts.push(v.rating);
-  if (v.category) parts.push(v.category);
-  return parts.join(" · ");
-}
-function announce(msg) { $("live").textContent = msg; }
-
-/* ---------- data fetching ---------- */
-async function fetchBatch() {
-  if (state.mode === "discover") {
-    const p = new URLSearchParams();
-    p.set("type", "short"); p.set("quality", "high");
-    if (state.query) p.set("q", state.query);
-    else if (state.category !== "All") p.set("cat", state.category);
-    const r = await fetch(API + "/api/explore?" + p.toString());
-    if (!r.ok) throw new Error("explore " + r.status);
-    const d = await r.json();
-    return d.videos || [];
-  }
-  const body = {
-    category: state.query ? "Search" : state.category,
-    query: state.query || state.category.toLowerCase(),
-    type: state.mode === "controls" ? "mp4" : "short",
-    quality: state.mode === "controls" ? "highest" : "high",
-    seen: state.seen.slice(-300),
-  };
-  const r = await fetch(API + "/api/scrape", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!r.ok) throw new Error("scrape " + r.status);
-  const d = await r.json();
-  return d.videos || [];
-}
-
-function showBanner(msg) { $("bannerText").textContent = msg; $("banner").hidden = false; }
-function hideBanner() { $("banner").hidden = true; }
-
-async function loadMore() {
-  if (state.loading || state.exhausted) return;
-  state.loading = true;
-  $("loadingRow").hidden = state.pool.length === 0;
-  try {
-    const batch = await fetchBatch();
-    const have = new Set(state.pool.map((v) => v.id));
-    const fresh = batch.filter((v) => v && v.id && !have.has(v.id));
-    if (!fresh.length) {
-      state.exhausted = true;
-      if (!state.pool.length) $("empty").hidden = false;
-    } else {
-      state.pool.push(...fresh);
-      for (const v of fresh) state.seen.push(v.sourceId || v.id);
-      appendCards(fresh, $("grid"));
-      $("empty").hidden = true;
-      hideBanner();
-    }
-  } catch (e) {
-    showBanner("Couldn't load videos — the tube engines are unreachable right now. " + (e && e.message ? e.message : ""));
-  } finally {
-    state.loading = false;
-    $("loadingRow").hidden = true;
-  }
-}
-
-/* ---------- rendering ---------- */
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = text;
-  return n;
-}
-function makeCard(v) {
-  const card = el("button", "card"); card.type = "button";
-  card.setAttribute("aria-label", (v.title || "video") + (v.duration ? ", duration " + v.duration : ""));
-  const tw = el("div", "thumbwrap");
-  const tu = thumbUrl(v);
-  if (tu) {
-    const img = document.createElement("img");
-    img.src = tu; img.alt = ""; img.loading = "lazy";
-    img.onerror = () => { img.remove(); tw.appendChild(emptyThumb()); };
-    tw.appendChild(img);
-  } else tw.appendChild(emptyThumb());
-  function emptyThumb() { const d = el("div", "empty-thumb"); d.textContent = "▶"; return d; }
-  const srcB = el("span", sourceClass(v.source), (v.source || "Video").toUpperCase().slice(0, 12));
-  tw.appendChild(srcB);
-  if (v.quality) tw.appendChild(el("span", "badge qual", v.quality));
-  if (v.duration) tw.appendChild(el("span", "badge dur", v.duration));
-  const play = el("span", "play"); const pi = el("i", null, "▶"); play.appendChild(pi);
-  tw.appendChild(play);
-  card.appendChild(tw);
-  const meta = el("div", "meta");
-  meta.appendChild(el("h3", null, v.title || "Untitled"));
-  const sub = el("div", "sub");
-  const mt = metaText(v);
-  if (mt) {
-    const up = v.uploader ? [v.uploader] : [];
-    mt.split(" · ").forEach((part, i) => {
-      if (i > 0) sub.appendChild(el("span", "dot", "·"));
-      sub.appendChild(el(up.includes(part) ? "span" : "span", up.includes(part) ? "up" : null, part));
-    });
-  }
-  meta.appendChild(sub);
-  card.appendChild(meta);
-  card.addEventListener("click", () => openWatch(v.id));
-  return card;
-}
-function appendCards(list, container) {
-  const frag = document.createDocumentFragment();
-  for (const v of list) frag.appendChild(makeCard(v));
-  container.appendChild(frag);
-}
-function renderChips() {
-  const wrap = $("chips"); wrap.textContent = "";
-  const cats = state.mode === "discover" ? MAIN_CATS : ADULT_CATS;
-  for (const c of cats) {
-    const b = el("button", "chip" + (state.mode !== "discover" ? " adult" : ""), c);
-    b.type = "button";
-    b.setAttribute("aria-pressed", String(state.category === c));
-    b.addEventListener("click", () => {
-      state.category = c; state.query = ""; $("q").value = "";
-      resetPool(); renderChips(); loadMore();
-    });
-    wrap.appendChild(b);
-  }
-}
-function resetPool() {
-  state.pool = []; state.seen = []; state.exhausted = false;
-  const g = $("grid"); g.textContent = "";
-  $("empty").hidden = true;
-}
-
-/* ---------- watch view ---------- */
-function embedFor(v) {
-  if (v.embed) return v.embed;
-  const id = v.sourceId || v.id || "";
-  if (v.source === "Pornhub" || v.id.startsWith("ph_")) return "https://www.pornhub.com/embed/" + id;
-  if (v.source === "XNXX" || v.id.startsWith("xnxx_")) return "https://www.xnxx.com/embedframe/" + id;
-  if (v.source === "YouPorn" || v.id.startsWith("yp_")) return "https://www.youporn.com/embed/" + id;
-  return "https://www.youtube.com/embed/" + id + "?autoplay=1&muted=1";
-}
-function syntheticFromId(id) {
-  let source = "YouTube", sourceId = id;
-  if (id.startsWith("ph_")) { source = "Pornhub"; sourceId = id.slice(3); }
-  else if (id.startsWith("xnxx_")) { source = "XNXX"; sourceId = id.slice(5); }
-  else if (id.startsWith("yp_")) { source = "YouPorn"; sourceId = id.slice(3); }
-  else if (id.startsWith("yt_")) sourceId = id.slice(3);
-  return { id, sourceId, source, title: id, embed: "", thumb: "", contentType: "short", category: state.category };
-}
-function openWatch(id) {
-  const v = state.pool.find((x) => x.id === id) || syntheticFromId(id);
-  state.watchId = id;
-  $("homeView").hidden = true;
-  $("watchView").hidden = false;
-  $("watchTitle").textContent = v.title || id;
-  $("watchMeta").textContent = metaText(v) || v.source || "";
-  const player = $("player"); player.textContent = "";
-  if (v.contentType === "mp4" && v.embed) {
-    const vid = document.createElement("video");
-    vid.src = v.embed; vid.controls = true; vid.autoplay = true; vid.playsInline = true;
-    player.appendChild(vid);
-  } else {
-    const fr = document.createElement("iframe");
-    let src = embedFor(v);
-    if (v.source === "XNXX") src += (src.includes("?") ? "&" : "?") + "autostart=1";
-    fr.src = src + (src.includes("?") ? "&" : "?") + "autoplay=1";
-    fr.allow = "autoplay; fullscreen; picture-in-picture";
-    fr.allowFullscreen = true;
-    fr.title = v.title || "video";
-    player.appendChild(fr);
-  }
-  const rel = $("relatedGrid"); rel.textContent = "";
-  appendCards(state.pool.filter((x) => x.id !== id).slice(0, 12), rel);
-  history.replaceState(null, "", "#/watch/" + encodeURIComponent(id));
-  window.scrollTo({ top: 0 });
-  announce("Now playing: " + (v.title || id));
-}
-function closeWatch() {
-  $("player").textContent = "";
-  $("watchView").hidden = true;
-  $("homeView").hidden = false;
-  state.watchId = null;
-  history.replaceState(null, "", location.pathname);
-}
-function stepWatch(dir) {
-  const idx = state.pool.findIndex((x) => x.id === state.watchId);
-  if (idx < 0) return;
-  const next = state.pool[idx + dir];
-  if (next) openWatch(next.id);
-  else if (dir > 0) loadMore().then(() => {
-    const ni = state.pool.findIndex((x) => x.id === state.watchId);
-    const nx = state.pool[ni + 1];
-    if (nx) openWatch(nx.id);
-  });
-}
-
-/* ---------- mode / age gate / search ---------- */
-function setMode(mode) {
-  if ((mode === "void" || mode === "controls") && localStorage.getItem("loop_age_ok") !== "1") {
-    pendingMode = mode;
-    $("ageModal").hidden = false;
-    $("ageYes").focus();
-    return;
-  }
-  applyMode(mode);
-}
-let pendingMode = null;
-function applyMode(mode) {
-  state.mode = mode;
-  document.querySelectorAll(".modes button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
-  state.category = mode === "discover" ? "All" : "Amateur";
-  state.query = ""; $("q").value = "";
-  resetPool(); renderChips(); loadMore();
-  announce(mode === "discover" ? "Discover mode" : mode === "void" ? "Void mode — adult embeds" : "Controls mode — native MP4 where available");
-}
-$("ageYes").addEventListener("click", () => {
-  localStorage.setItem("loop_age_ok", "1");
-  $("ageModal").hidden = true;
-  if (pendingMode) applyMode(pendingMode);
-  pendingMode = null;
-});
-$("ageNo").addEventListener("click", () => { $("ageModal").hidden = true; pendingMode = null; });
-document.querySelectorAll(".modes button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
-$("searchForm").addEventListener("submit", (e) => {
-  e.preventDefault();
-  state.query = $("q").value.trim();
-  if (!state.watchId) closeWatch();
-  resetPool(); loadMore();
-});
-$("bannerRetry").addEventListener("click", () => { hideBanner(); loadMore(); });
-$("backBtn").addEventListener("click", closeWatch);
-$("prevBtn").addEventListener("click", () => stepWatch(-1));
-$("nextBtn").addEventListener("click", () => stepWatch(1));
-$("logo").addEventListener("click", () => { if (state.watchId) closeWatch(); window.scrollTo({ top: 0, behavior: "smooth" }); });
-$("logo").addEventListener("keydown", (e) => { if (e.key === "Enter") $("logo").click(); });
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    if (!$("ageModal").hidden) { $("ageModal").hidden = true; pendingMode = null; return; }
-    if (state.watchId) closeWatch();
-  }
-  if (state.watchId && e.key === "ArrowRight") stepWatch(1);
-  if (state.watchId && e.key === "ArrowLeft") stepWatch(-1);
-  if (e.key === "/" && document.activeElement !== $("q")) { e.preventDefault(); $("q").focus(); }
-});
-const sentinelObs = new IntersectionObserver((es) => {
-  if (es.some((x) => x.isIntersecting) && !state.watchId) loadMore();
-}, { rootMargin: "600px" });
-sentinelObs.observe($("sentinel"));
-
-/* ---------- boot (incl. deep links) ---------- */
-renderChips();
-const bootParams = new URLSearchParams(location.search);
-const hashWatch = location.hash.match(/^#\/watch\/(.+)$/);
-const bootId = bootParams.get("id") || (hashWatch ? decodeURIComponent(hashWatch[1]) : null);
-if (bootId) {
-  openWatch(bootId);
-  loadMore();
-} else {
-  loadMore();
-}
-</script>
+<p>Opening <a href="../">Loop</a>…</p>
 </body>
 </html>

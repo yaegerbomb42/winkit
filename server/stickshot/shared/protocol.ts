@@ -1,184 +1,294 @@
 /**
- * StickShot online multiplayer protocol (shared by browser client + server).
+ * StickShot arena protocol v2 (shared by browser client + server).
  *
- * Model: host-authoritative input relay. The room creator's browser (host,
- * slot 0) runs the real engine. Guests (slots 1..3) send their controls;
- * the server relays them to the host, and relays the host's ~20 Hz world
- * snapshots back to every guest. The server never simulates the game; it
- * only owns rooms, slots, reconnect tokens and rate limits.
+ * Model: SERVER-AUTHORITATIVE persistent open arena. One global world
+ * (overflow shard only past MAX_HUMANS_PER_ARENA humans). Clicking Start
+ * joins instantly; bots fill the world to ~TARGET_COMBATANTS so there is
+ * always a fight, and leave as humans arrive. The server simulates
+ * everything (physics, combat, bots, items) at TICK_HZ and broadcasts
+ * snapshots at SNAPSHOT_HZ. Clients only send inputs and render/interpolate.
+ *
+ * Flow:
+ *   client --join {v, name}--> server --ack {ok, playerId, world}-->
+ *   client --input {seq, ...}--> server   (~30 Hz, latest wins)
+ *   server --snap--> all clients in arena (20 Hz, volatile)
  *
  * Keep this file free of DOM / Node imports and of TS-only runtime syntax
- * (no enums / namespaces) so Node can run it with type stripping.
+ * (no enums / namespaces) so Node can run it with type stripping and the
+ * browser can inline it verbatim.
  */
 
-export const PROTOCOL_VERSION = 1;
-export const MAX_PLAYERS = 4;
-export const ROOM_CODE_LENGTH = 4;
-/** No 0/O/1/I/L so codes survive being read aloud. */
-export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-/** A dropped player keeps their slot this long before it is freed. */
-export const RECONNECT_GRACE_MS = 30_000;
+export const PROTOCOL_VERSION = 2;
 export const MAX_NAME_LENGTH = 16;
-/** Host snapshot cadence and guest input heartbeat. */
+/** Server simulation rate (fixed timestep). */
+export const TICK_HZ = 30;
+/** Snapshot broadcast rate. */
 export const SNAPSHOT_HZ = 20;
-export const INPUT_HEARTBEAT_MS = 100;
-/** Default production server (see DEPLOY-MP.md). */
+/** Humans per arena before an overflow shard opens. */
+export const MAX_HUMANS_PER_ARENA = 24;
+/** Bots fill the world up to this many total combatants. */
+export const TARGET_COMBATANTS = 8;
+/** Hard cap on bots in one arena (empty world => this many bots). */
+export const MAX_BOTS = 10;
+/** Default production server. */
 export const DEFAULT_MP_SERVER_URL = 'https://stickshot.swarmagents.codes';
 export const DEFAULT_DEV_MP_SERVER_URL = 'http://localhost:3790';
 
-/** Stick colours by slot (0 = host). Mirrors engine PLAYER_SLOT_COLORS. */
-export const SLOT_COLORS: readonly string[] = ['#f3f0e8', '#80ceff', '#ffb347', '#b48cff'];
-
 export const EV = {
-  create: 'room:create',
-  join: 'room:join',
-  /** Join the first room with a free slot, or create one if all are full. */
-  autoJoin: 'room:auto',
-  leave: 'room:leave',
-  state: 'room:state',
-  closed: 'room:closed',
-  input: 'mp:input',
-  snap: 'mp:snap',
-  ping: 'mp:ping',
+  join: 'join',
+  leave: 'leave',
+  input: 'input',
+  snap: 'snap',
+  ping: 'ping',
 } as const;
 
-export type MpInput = {
-  left: boolean;
-  right: boolean;
-  jump: boolean;
-  dash: boolean;
-  fire: boolean;
-  /** Aim as 0..1 fractions of the shared (host) camera viewport. */
-  aimX: number;
-  aimY: number;
+/* ------------------------------------------------------------------ */
+/* World geometry (shared data: server collides, client renders)       */
+/* Coordinates: x right, y DOWN (canvas-style). Units are world px.     */
+/* A combatant's x,y is its CENTER.                                     */
+/* ------------------------------------------------------------------ */
+
+export type Rect = { x: number; y: number; w: number; h: number };
+/** Solid platform/block. `oneWay` platforms only collide from above. */
+export type Platform = Rect & { oneWay?: boolean; kind?: 'ground' | 'platform' | 'wall' | 'tower' };
+export type Hazard = Rect & { kind: 'spikes' | 'lava'; dps: number };
+export type BouncePad = Rect & { power: number };
+
+export type ItemKind = 'health' | 'shield' | 'rapid' | 'triple' | 'bigbomb' | 'boots';
+export type ItemSpawn = { x: number; y: number; kinds: ItemKind[] };
+
+export type WorldDef = {
+  width: number;
+  height: number;
+  platforms: Platform[];
+  hazards: Hazard[];
+  pads: BouncePad[];
+  /** Respawn points, spread across the map. */
+  spawns: { x: number; y: number }[];
+  itemSpawns: ItemSpawn[];
 };
 
-export type PlayerInfo = {
-  id: string;
-  slot: number;
-  name: string;
-  color: string;
-  connected: boolean;
-  host: boolean;
+/**
+ * The arena: 3200x1200 side-view map. Ground with two hazard pits, a
+ * central tower (high ground), flanking multi-level platforms, cover
+ * walls, bounce pads to reach the top. Layout is symmetric-ish so no
+ * spawn side is strictly better.
+ */
+export const WORLD: WorldDef = {
+  width: 3200,
+  height: 1200,
+  platforms: [
+    // Ground segments (gaps = hazard pits at x 780..1020 and 2180..2420)
+    { x: 0, y: 1080, w: 780, h: 120, kind: 'ground' },
+    { x: 1020, y: 1080, w: 1160, h: 120, kind: 'ground' },
+    { x: 2420, y: 1080, w: 780, h: 120, kind: 'ground' },
+    // Pit floors (below hazards, so falling in hurts but is escapable)
+    { x: 780, y: 1160, w: 240, h: 40, kind: 'ground' },
+    { x: 2180, y: 1160, w: 240, h: 40, kind: 'ground' },
+    // Outer walls
+    { x: -40, y: 0, w: 40, h: 1200, kind: 'wall' },
+    { x: 3200, y: 0, w: 40, h: 1200, kind: 'wall' },
+    // Central tower: base block + top platform (high ground)
+    { x: 1480, y: 820, w: 240, h: 260, kind: 'tower' },
+    { x: 1400, y: 560, w: 400, h: 28, kind: 'platform' },
+    { x: 1560, y: 588, w: 80, h: 232, kind: 'tower' },
+    // Tower approach steps
+    { x: 1240, y: 700, w: 180, h: 24, oneWay: true, kind: 'platform' },
+    { x: 1780, y: 700, w: 180, h: 24, oneWay: true, kind: 'platform' },
+    // Mid platforms over the pits (risky item spots)
+    { x: 800, y: 860, w: 200, h: 24, oneWay: true, kind: 'platform' },
+    { x: 2200, y: 860, w: 200, h: 24, oneWay: true, kind: 'platform' },
+    { x: 820, y: 640, w: 160, h: 24, oneWay: true, kind: 'platform' },
+    { x: 2220, y: 640, w: 160, h: 24, oneWay: true, kind: 'platform' },
+    // Flank structures: left keep + right keep (multi-level)
+    { x: 180, y: 900, w: 320, h: 24, oneWay: true, kind: 'platform' },
+    { x: 180, y: 924, w: 28, h: 156, kind: 'wall' },
+    { x: 472, y: 924, w: 28, h: 156, kind: 'wall' },
+    { x: 120, y: 700, w: 260, h: 24, oneWay: true, kind: 'platform' },
+    { x: 2700, y: 900, w: 320, h: 24, oneWay: true, kind: 'platform' },
+    { x: 2700, y: 924, w: 28, h: 156, kind: 'wall' },
+    { x: 2992, y: 924, w: 28, h: 156, kind: 'wall' },
+    { x: 2820, y: 700, w: 260, h: 24, oneWay: true, kind: 'platform' },
+    // Cover walls on the ground (break line of sight)
+    { x: 640, y: 940, w: 32, h: 140, kind: 'wall' },
+    { x: 2528, y: 940, w: 32, h: 140, kind: 'wall' },
+    { x: 1180, y: 960, w: 32, h: 120, kind: 'wall' },
+    { x: 1988, y: 960, w: 32, h: 120, kind: 'wall' },
+    // High sniping ledges
+    { x: 60, y: 440, w: 220, h: 24, oneWay: true, kind: 'platform' },
+    { x: 2920, y: 440, w: 220, h: 24, oneWay: true, kind: 'platform' },
+    { x: 1050, y: 420, w: 200, h: 24, oneWay: true, kind: 'platform' },
+    { x: 1950, y: 420, w: 200, h: 24, oneWay: true, kind: 'platform' },
+  ],
+  hazards: [
+    { x: 780, y: 1128, w: 240, h: 32, kind: 'spikes', dps: 55 },
+    { x: 2180, y: 1128, w: 240, h: 32, kind: 'lava', dps: 70 },
+  ],
+  pads: [
+    { x: 740, y: 1064, w: 64, h: 16, power: 1150 },
+    { x: 2396, y: 1064, w: 64, h: 16, power: 1150 },
+    { x: 1236, y: 1064, w: 64, h: 16, power: 1250 },
+    { x: 308, y: 1064, w: 64, h: 16, power: 1050 },
+    { x: 2828, y: 1064, w: 64, h: 16, power: 1050 },
+  ],
+  spawns: [
+    { x: 160, y: 1000 }, { x: 560, y: 1000 }, { x: 900, y: 780 },
+    { x: 1330, y: 620 }, { x: 1600, y: 480 }, { x: 1870, y: 620 },
+    { x: 2300, y: 780 }, { x: 2640, y: 1000 }, { x: 3040, y: 1000 },
+    { x: 340, y: 820 }, { x: 2860, y: 820 }, { x: 1600, y: 1000 },
+  ],
+  itemSpawns: [
+    { x: 1600, y: 520, kinds: ['triple', 'bigbomb', 'rapid'] }, // tower top: best loot, exposed
+    { x: 900, y: 820, kinds: ['health', 'shield', 'rapid'] },   // over spike pit
+    { x: 2300, y: 820, kinds: ['health', 'shield', 'boots'] },   // over lava pit
+    { x: 340, y: 860, kinds: ['health', 'boots', 'shield'] },    // left keep
+    { x: 2860, y: 860, kinds: ['health', 'boots', 'shield'] },   // right keep
+    { x: 170, y: 400, kinds: ['rapid', 'triple'] },              // sniper ledges
+    { x: 3030, y: 400, kinds: ['rapid', 'triple'] },
+    { x: 1150, y: 380, kinds: ['bigbomb', 'shield'] },
+    { x: 2050, y: 380, kinds: ['bigbomb', 'shield'] },
+    { x: 1600, y: 1040, kinds: ['health'] },                     // ground center
+  ],
 };
 
-export type RoomState = {
-  code: string;
-  max: number;
-  players: PlayerInfo[];
-};
+/** Combatant colours, assigned round-robin by join order. */
+export const PLAYER_COLORS: readonly string[] = [
+  '#f3f0e8', '#80ceff', '#ffb347', '#b48cff', '#7dff9a', '#ff7d9c',
+  '#ffe97d', '#7df2ff', '#c0ff7d', '#ff9c7d', '#9c7dff', '#7dffd4',
+];
 
-export type JoinErrorCode =
-  | 'not_found'
-  | 'full'
-  | 'bad_request'
-  | 'version'
-  | 'server_full'
-  | 'rate_limited';
+/* ------------------------------------------------------------------ */
+/* Messages                                                            */
+/* ------------------------------------------------------------------ */
+
+export type JoinRequest = { v: number; name?: string };
 
 export type JoinOk = {
   ok: true;
-  code: string;
   playerId: string;
-  /** Secret reconnect token: send it back in room:join to reclaim the slot. */
-  token: string;
-  slot: number;
-  rejoined: boolean;
-  state: RoomState;
+  /** Arena/shard index (0 = main world). */
+  arena: number;
+  world: WorldDef;
+  tickHz: number;
+  snapshotHz: number;
 };
-export type JoinErr = { ok: false; error: JoinErrorCode; message: string };
+export type JoinErr = { ok: false; error: 'version' | 'bad_request' | 'rate_limited' | 'server_full'; message: string };
 export type JoinResult = JoinOk | JoinErr;
 
-export type CreateRequest = { v: number; name?: string };
-export type JoinRequest = { v: number; code: string; name?: string; token?: string };
-/** `code` is optional: a ?room= link targets that room, otherwise auto-join. */
-export type AutoJoinRequest = { v: number; name?: string; code?: string };
-
-/** Relayed to the host: one guest's controls. */
-export type RelayedInput = { slot: number; inp: MpInput };
-
-export type ClosedReason = 'host_left' | 'expired' | 'kicked';
-
-export const ERROR_MESSAGES: Record<JoinErrorCode, string> = {
-  not_found: 'No room with that code. Check the code or ask the host for a new link.',
-  full: 'That room already has 4 players.',
-  bad_request: 'That request did not look right.',
-  version: 'Your game is out of date. Refresh the page.',
-  server_full: 'The server is busy. Try again in a minute.',
-  rate_limited: 'Too many attempts. Wait a few seconds.',
+/** One client's controls. Booleans are held-state; server edge-detects. */
+export type ArenaInput = {
+  seq: number;
+  left: boolean;
+  right: boolean;
+  jump: boolean;
+  dodge: boolean;
+  shield: boolean;
+  /** Melee swing. */
+  attack: boolean;
+  /** Gun fire (hold for auto until magazine empty). */
+  fire: boolean;
+  /** Throw bomb. */
+  bomb: boolean;
+  /** Aim direction, radians (0 = right, positive = down, canvas-style). */
+  aimAngle: number;
 };
 
-/** Upper-case, strip separators; null unless it is a valid code. */
-export function normalizeRoomCode(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const s = raw.toUpperCase().replace(/[\s\-_]/g, '');
-  if (s.length !== ROOM_CODE_LENGTH) return null;
-  for (const ch of s) if (!ROOM_CODE_ALPHABET.includes(ch)) return null;
-  return s;
-}
+export const NEUTRAL_INPUT: ArenaInput = {
+  seq: 0, left: false, right: false, jump: false, dodge: false,
+  shield: false, attack: false, fire: false, bomb: false, aimAngle: 0,
+};
 
-/** Random room code from `rng` (defaults to Math.random). */
-export function randomRoomCode(rng: () => number = Math.random): string {
-  let s = '';
-  for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    s += ROOM_CODE_ALPHABET[Math.floor(rng() * ROOM_CODE_ALPHABET.length) % ROOM_CODE_ALPHABET.length];
-  }
-  return s;
-}
+export type PlayerSnap = {
+  id: string;
+  name: string;
+  color: string;
+  bot: boolean;
+  x: number; y: number; vx: number; vy: number;
+  hp: number;
+  /** Overshield pool (shield-cell pickup), absorbs damage before hp. */
+  overshield: number;
+  /** Facing: -1 left, 1 right. */
+  face: number;
+  aimAngle: number;
+  grounded: boolean;
+  dead: boolean;
+  /** Seconds until respawn (0 when alive). */
+  respawnIn: number;
+  dodging: boolean;
+  shielding: boolean;
+  /** Spawn-protection shield active. */
+  spawnShield: boolean;
+  ammo: number;
+  reloading: boolean;
+  bombReady: boolean;
+  /** Active timed effects with seconds remaining. */
+  effects: { kind: ItemKind; left: number }[];
+  kills: number;
+  deaths: number;
+};
+
+export type ProjectileSnap = { id: number; owner: string; x: number; y: number; vx: number; vy: number };
+export type BombSnap = { id: number; owner: string; x: number; y: number; vx: number; vy: number; big: boolean; fuse: number };
+export type ItemSnap = { id: number; kind: ItemKind; x: number; y: number };
+
+export type ArenaEvent =
+  | { type: 'kill'; killer: string; killerName: string; victim: string; victimName: string; weapon: string }
+  | { type: 'join'; id: string; name: string; bot: boolean }
+  | { type: 'leave'; id: string; name: string }
+  | { type: 'respawn'; id: string }
+  | { type: 'pickup'; id: string; kind: ItemKind }
+  | { type: 'explosion'; x: number; y: number; radius: number }
+  | { type: 'hit'; id: string; by: string; dmg: number };
+
+export type Snapshot = {
+  tick: number;
+  /** Server time (ms epoch) when the snapshot was taken. */
+  time: number;
+  arena: number;
+  humans: number;
+  bots: number;
+  players: PlayerSnap[];
+  projectiles: ProjectileSnap[];
+  bombs: BombSnap[];
+  items: ItemSnap[];
+  events: ArenaEvent[];
+};
+
+/* ------------------------------------------------------------------ */
+/* Validation / helpers (untrusted input in, clean data out)           */
+/* ------------------------------------------------------------------ */
 
 /** Printable, trimmed, length-capped display name. */
 export function sanitizeName(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
-  // Drop control chars and angle brackets (names are rendered in the DOM/canvas).
   const s = raw.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
   return s || fallback;
 }
 
-const clamp01 = (n: unknown): number => {
-  const v = typeof n === 'number' && Number.isFinite(n) ? n : 0;
-  return v < 0 ? 0 : v > 1 ? 1 : v;
-};
+const bool = (v: unknown): boolean => v === true;
 
-/** Coerce untrusted input into a well-formed MpInput (null if not an object). */
-export function sanitizeInput(raw: unknown): MpInput | null {
-  if (!raw || typeof raw !== 'object') return null;
+/** Coerce untrusted input into a well-formed ArenaInput (null if not an object). */
+export function sanitizeArenaInput(raw: unknown): ArenaInput | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
+  const seqRaw = typeof r.seq === 'number' && Number.isFinite(r.seq) ? Math.floor(r.seq) : 0;
+  const aimRaw = typeof r.aimAngle === 'number' && Number.isFinite(r.aimAngle) ? r.aimAngle : 0;
+  // Normalise aim to (-PI, PI].
+  let aim = aimRaw % (Math.PI * 2);
+  if (aim > Math.PI) aim -= Math.PI * 2;
+  if (aim <= -Math.PI) aim += Math.PI * 2;
   return {
-    left: r.left === true,
-    right: r.right === true,
-    jump: r.jump === true,
-    dash: r.dash === true,
-    fire: r.fire === true,
-    aimX: clamp01(r.aimX),
-    aimY: clamp01(r.aimY),
+    seq: Math.max(0, Math.min(seqRaw, 2 ** 31 - 1)),
+    left: bool(r.left), right: bool(r.right), jump: bool(r.jump),
+    dodge: bool(r.dodge), shield: bool(r.shield), attack: bool(r.attack),
+    fire: bool(r.fire), bomb: bool(r.bomb),
+    aimAngle: aim,
   };
-}
-
-export function inputsEqual(a: MpInput, b: MpInput): boolean {
-  return a.left === b.left && a.right === b.right && a.jump === b.jump && a.dash === b.dash &&
-    a.fire === b.fire && Math.abs(a.aimX - b.aimX) < 0.002 && Math.abs(a.aimY - b.aimY) < 0.002;
-}
-
-/** Shareable invite link: <page>?room=CODE (keeps other query params). */
-export function roomLink(pageUrl: string, code: string): string {
-  const u = new URL(pageUrl);
-  u.hash = '';
-  u.searchParams.set('room', code);
-  return u.toString();
-}
-
-/** ?room=XXXX from a location.search string, normalised (or null). */
-export function roomFromSearch(search: string): string | null {
-  try {
-    return normalizeRoomCode(new URLSearchParams(search).get('room'));
-  } catch {
-    return null;
-  }
 }
 
 /**
  * Pick the realtime server URL. Order: explicit ?mp= override (http/https
- * only), build-time VITE_MP_SERVER_URL, localhost dev default, production.
+ * only), build-time env URL, localhost dev default, production.
  */
 export function resolveServerUrl(opts: { search?: string; envUrl?: string; hostname?: string }): string {
   const fromQuery = (() => {

@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tower Pulse — Neon Tower Defense</title>
+<meta name="description" content="Tower Pulse: a crisp neon tower-defense game. Build Pulse, Arc, Frost and Nova towers on seeded grids, survive 30 waves and push into endless mode.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='%2337e08b' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23ff3df0'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --bg:#070a14; --panel:#0d1322; --panel2:#111a2e; --line:#22304d;
+    --ink:#e8f0ff; --dim:#8fa3c8; --accent:#37e08b; --pink:#ff3df0;
+    --blue:#5cc8ff; --orange:#ff9a3d; --violet:#b78cff; --red:#ff465a;
+    --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);
+    font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;}
+  body{min-height:100vh;background:
+    radial-gradient(900px 500px at 15% -10%, rgba(55,224,139,.12), transparent 60%),
+    radial-gradient(900px 600px at 95% 0%, rgba(183,140,255,.10), transparent 55%),
+    var(--bg);}
+  button{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);
+    border-radius:10px;padding:9px 12px;cursor:pointer;}
+  button:hover{border-color:#3a5482;background:#16223c}
+  button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visible{
+    outline:2px solid var(--blue);outline-offset:2px;}
+  button[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 18px rgba(55,224,139,.35) inset}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input,select{font:inherit;color:var(--ink);background:#0a101f;border:1px solid var(--line);
+    border-radius:9px;padding:8px 10px;min-width:0}
+  label{color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.06em;font-weight:650}
+  .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+  header{max-width:1240px;margin:0 auto;padding:18px 16px 4px;display:flex;flex-wrap:wrap;gap:10px 18px;align-items:end;justify-content:space-between}
+  h1{margin:0;font-size:clamp(24px,4vw,36px);letter-spacing:.14em;font-weight:850}
+  h1 .pulse{color:var(--accent);text-shadow:0 0 18px rgba(55,224,139,.8)}
+  .tagline{color:var(--dim);margin:2px 0 0;font-size:13px}
+  .hud{display:flex;flex-wrap:wrap;gap:8px}
+  .stat{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:6px 12px;min-width:84px}
+  .stat .k{font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);font-weight:700}
+  .stat .v{font-size:19px;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums}
+  .stat.gold .v{color:#ffd23d}.stat.lives .v{color:var(--pink)}.stat.wave .v{color:var(--blue)}
+
+  main{max-width:1240px;margin:0 auto;padding:12px 16px 28px;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;align-items:start}
+  @media (max-width:900px){ main{grid-template-columns:1fr} }
+
+  .board-wrap{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px}
+  canvas#board{display:block;width:100%;height:auto;aspect-ratio:16/10;border-radius:8px;touch-action:none;cursor:crosshair;background:#0a0f1e}
+  .board-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 2px 2px}
+  .board-bar .spacer{flex:1}
+  #btn-wave{background:linear-gradient(180deg,#12422c,#0d3523);border-color:#1e7a52;font-weight:800}
+  #btn-wave:hover{border-color:var(--accent)}
+  .hint-line{color:var(--dim);font-size:12.5px;padding:2px 2px 0}
+
+  .banner{position:absolute;inset:10px;display:flex;align-items:center;justify-content:center;pointer-events:none}
+  .banner[hidden]{display:none}
+  .banner-card{pointer-events:auto;background:rgba(8,12,22,.92);border:1px solid var(--line);border-radius:16px;
+    padding:20px 24px;text-align:center;max-width:min(92%,420px);box-shadow:0 18px 60px rgba(0,0,0,.5)}
+  .banner-card h2{margin:0 0 6px;font-size:24px;letter-spacing:.04em}
+  .banner-card p{margin:0 0 14px;color:var(--dim)}
+
+  aside{display:flex;flex-direction:column;gap:12px;min-width:0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+  .card h2{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.1em;color:var(--dim)}
+  .card h2 .right{float:right;text-transform:none;letter-spacing:0;font-weight:500}
+
+  #shop{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .tower-btn{text-align:left;padding:10px 12px;display:flex;flex-direction:column;gap:2px;min-height:96px}
+  .tower-btn .tname{font-weight:850;font-size:16px}
+  .tower-btn .tname .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:7px;box-shadow:0 0 8px currentColor}
+  .tower-btn .tcost{color:#ffd23d;font-weight:750;font-size:13px}
+  .tower-btn .tstats{color:var(--dim);font-size:11.5px;font-variant-numeric:tabular-nums}
+  .tower-btn .tdesc{color:var(--dim);font-size:11.5px;line-height:1.3}
+  .tower-btn .hot{float:right;background:#0a101f;border:1px solid var(--line);border-radius:6px;padding:0 6px;font-size:11px;color:var(--dim)}
+  .tower-btn.cant-afford{opacity:.55}
+  .tower-btn .tname .hot{color:var(--dim)}
+
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .row + .row{margin-top:10px}
+  .field{display:flex;flex-direction:column;gap:4px;flex:1;min-width:120px}
+  .field select,.field input{width:100%}
+  .btn-small{padding:7px 10px;font-size:13px}
+  #placing-chip{display:none;align-items:center;gap:8px;background:#0d2b1f;border:1px solid #1e7a52;border-radius:999px;padding:5px 8px 5px 12px;font-size:13px;font-weight:650}
+  #placing-chip.show{display:inline-flex}
+  #placing-chip button{padding:2px 9px;border-radius:999px;font-size:12px}
+
+  #sel-panel{border-color:#33507e}
+  #sel-title{font-size:17px;font-weight:850;margin:0}
+  #sel-stats{color:var(--dim);font-size:13px;margin:4px 0 10px;font-variant-numeric:tabular-nums}
+  .sel-actions{display:flex;flex-wrap:wrap;gap:8px}
+  #btn-upgrade{background:linear-gradient(180deg,#1a2c52,#142243);border-color:#3a5482;font-weight:750}
+  #btn-sell{border-color:#5c2a33}
+  .kbd{background:#0a101f;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 5px;font-size:11px;font-family:inherit}
+
+  #leaderboard-list{margin:0;padding-left:22px}
+  #leaderboard-list li{padding:2px 0;font-variant-numeric:tabular-nums}
+  #leaderboard-list .p{font-weight:650}
+  #leaderboard-list .s{float:right;font-weight:800;color:#ffd23d}
+  #leaderboard-list .m{color:var(--dim);font-size:12px;display:block}
+  .empty-note{color:var(--dim);font-size:13px;margin:4px 0}
+
+  details.card summary{cursor:pointer;font-weight:750;color:var(--ink)}
+  details.card ul{margin:8px 0 0;padding-left:19px;color:var(--dim);font-size:13.5px}
+  details.card li{margin:4px 0}
+  details.card b{color:var(--ink)}
+  #msg{color:#ffb3bc;min-height:18px;font-size:13px;margin-top:8px}
+  #msg.ok{color:var(--accent)}
+  footer{max-width:1240px;margin:0 auto;padding:0 16px 26px;color:var(--dim);font-size:12.5px}
+  @media (max-width:480px){
+    .stat{min-width:70px;padding:5px 9px}.stat .v{font-size:16px}
+    #shop{grid-template-columns:1fr 1fr}
+    .tower-btn{min-height:88px;padding:8px 10px}
+  }
+  @media (max-width:640px){
+    /* clear the fixed WonderID profile pill at the top-right */
+    header{padding-top:60px}
+  }
+</style>
+<script src="../../assets/wonder-id.js"></script>
+</head>
+<body>
+<header>
+  <div>
+    <h1>TOWER <span class="pulse">PULSE</span></h1>
+    <p class="tagline">Neon tower defense on a 16×10 grid — route the swarm, don't let it through.</p>
+  </div>
+  <div class="hud" aria-label="Game status">
+    <div class="stat gold"><div class="k">Gold</div><div class="v" id="hud-gold">0</div></div>
+    <div class="stat lives"><div class="k">Lives</div><div class="v" id="hud-lives">20</div></div>
+    <div class="stat wave"><div class="k">Wave</div><div class="v" id="hud-wave">0</div></div>
+    <div class="stat"><div class="k">Score</div><div class="v" id="hud-score">0</div></div>
+    <div class="stat"><div class="k">Enemies</div><div class="v" id="hud-enemies">0</div></div>
+  </div>
+</header>
+
+<main>
+  <section class="board-wrap" aria-label="Game board">
+    <canvas id="board" width="960" height="600" tabindex="0" role="img"
+      aria-label="Tower Pulse board. Pick a tower, then tap or click a tile to build. Towers cannot completely block the enemy path."></canvas>
+    <div class="banner" id="end-banner" hidden>
+      <div class="banner-card" role="dialog" aria-labelledby="end-title">
+        <h2 id="end-title">Defeat</h2>
+        <p id="end-text"></p>
+        <button type="button" id="btn-again">Play again</button>
+      </div>
+    </div>
+    <div class="board-bar">
+      <button type="button" id="btn-wave">Start Wave 1</button>
+      <span id="placing-chip">Placing: <span id="placing-name"></span><button type="button" id="btn-cancel-place" aria-label="Cancel placement">Cancel</button></span>
+      <span class="spacer"></span>
+      <button type="button" id="btn-pause" aria-pressed="false" aria-label="Pause or resume (Space)">Pause</button>
+      <button type="button" id="btn-speed" aria-pressed="false" aria-label="Toggle game speed (F)">1×</button>
+      <button type="button" id="btn-mute" aria-pressed="false" aria-label="Mute or unmute sounds (M)">Sound: On</button>
+    </div>
+    <p class="hint-line">Build before you call · calling early pays a bonus · clearing a wave pays interest on banked gold.</p>
+    <p id="msg" role="status"></p>
+  </section>
+
+  <aside>
+    <section class="card" aria-labelledby="shop-h">
+      <h2 id="shop-h">Build towers <span class="right">keys <span class="kbd">1</span>–<span class="kbd">4</span></span></h2>
+      <div id="shop"></div>
+      <p class="empty-note">Placement always leaves the swarm a route — it reroutes around your towers.</p>
+    </section>
+
+    <section class="card" id="sel-panel" hidden aria-labelledby="sel-title">
+      <h2 id="sel-title">Tower</h2>
+      <div id="sel-stats"></div>
+      <div class="sel-actions">
+        <button type="button" id="btn-upgrade">Upgrade (<span class="kbd">U</span>)</button>
+        <button type="button" id="btn-sell">Sell (<span class="kbd">S</span>)</button>
+        <button type="button" id="btn-cycle-target">Targeting: First (<span class="kbd">T</span>)</button>
+        <button type="button" id="btn-close-sel" aria-label="Close tower panel">✕</button>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="run-h">
+      <h2 id="run-h">Run setup</h2>
+      <div class="row">
+        <div class="field">
+          <label for="mode-select">Mode</label>
+          <select id="mode-select">
+            <option value="classic" selected>Classic</option>
+            <option value="daily">Daily (UTC seed)</option>
+            <option value="endless">Endless scoring</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="map-select">Map</label>
+          <select id="map-select">
+            <option value="procedural" selected>Procedural (seeded)</option>
+            <option value="hand0">Serpent Run (handmade)</option>
+            <option value="hand1">Crossfire (handmade)</option>
+            <option value="hand2">Fortress Gates (handmade)</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label for="seed-input">Seed</label>
+          <input id="seed-input" type="text" autocomplete="off" spellcheck="false" maxlength="40">
+        </div>
+        <div class="field">
+          <label for="name-input">Commander name</label>
+          <input id="name-input" type="text" autocomplete="off" maxlength="24" placeholder="Commander">
+        </div>
+      </div>
+      <div class="row">
+        <button type="button" id="btn-random-seed" class="btn-small">Random seed</button>
+        <button type="button" id="btn-restart" class="btn-small">Restart run</button>
+        <span class="empty-note" id="best-line" style="margin:0"></span>
+      </div>
+      <p class="empty-note" id="seed-line" style="margin:8px 0 0"></p>
+    </section>
+
+    <section class="card" aria-labelledby="lb-h">
+      <h2 id="lb-h">Leaderboard <span class="right">top 10 · tower-pulse</span></h2>
+      <ol id="leaderboard-list"></ol>
+      <p class="empty-note" id="lb-empty">No scores yet — survive waves, then your score saves automatically at the end of a run.</p>
+      <div class="row">
+        <button type="button" class="btn-small" id="btn-save-score">Save score now</button>
+        <button type="button" class="btn-small" id="btn-refresh-scores">Refresh online</button>
+      </div>
+      <p class="empty-note" id="lb-status" style="margin:8px 0 0"></p>
+    </section>
+
+    <details class="card">
+      <summary>How to play &amp; controls</summary>
+      <ul>
+        <li><b>Goal:</b> stop every wave reaching the pink core. Survive 30 waves; endless scaling continues after.</li>
+        <li><b>Pulse</b> fast single-target · <b>Arc</b> chain lightning · <b>Frost</b> slows groups · <b>Nova</b> splash shells. Every tower upgrades twice; sell for 70% back.</li>
+        <li>Bosses arrive every 10 waves. Call the next wave early for bonus gold, and bank gold for wave-clear interest.</li>
+        <li><b>Keys:</b> <span class="kbd">1</span>–<span class="kbd">4</span> tower · <span class="kbd">U</span> upgrade · <span class="kbd">S</span> sell · <span class="kbd">T</span> targeting · <span class="kbd">Space</span> pause · <span class="kbd">F</span> speed · <span class="kbd">M</span> mute · <span class="kbd">Enter</span> next wave · arrows + <span class="kbd">Enter</span> on the board.</li>
+        <li><b>Targeting:</b> First (furthest along), Last, Strongest, Closest.</li>
+      </ul>
+    </details>
+  </aside>
+</main>
+
+<footer>Tower Pulse — single-player. Progress, best runs and scores also save locally, so the game works fully offline.</footer>
+<p class="sr-only" id="announce" aria-live="polite"></p>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

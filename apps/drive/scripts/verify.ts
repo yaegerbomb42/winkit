@@ -22,6 +22,16 @@ for (const seed of SEEDS) {
   const roads = new RoadNetwork(world);
   ok('segments generated', roads.segs.length > 500, `(${roads.segs.length})`);
 
+  // 0. Determinism: the same seed must rebuild bit-identical road data (the
+  // shared-seed contract for online races depends on this).
+  const roads2 = new RoadNetwork(new World(seed));
+  let identical = roads.segs.length === roads2.segs.length;
+  for (let i = 0; identical && i < roads.segs.length; i += 7) {
+    const a = roads.segs[i], b = roads2.segs[i];
+    identical = a.x === b.x && a.y === b.y && a.z === b.z && a.s === b.s && a.mode === b.mode && a.tx === b.tx;
+  }
+  ok('road generation deterministic for seed', identical);
+
   // 1. NaN / bounds
   let nanCount = 0, maxGrade = 0, maxBank = 0, maxJump = 0;
   const byRoad = new Map<number, any[]>();
@@ -151,6 +161,17 @@ for (const seed of SEEDS) {
   settle();
   ok('repeat landing at the same strength registers again', v.impactCount > c1, `(${c1} -> ${v.impactCount})`);
   ok('impact events stay debounced (not per-substep)', v.impactCount - c1 <= 3, `(+${v.impactCount - c1})`);
+}
+
+// Cross-seed: different seeds must produce different roads.
+{
+  const a = new RoadNetwork(new World('alpine-7'));
+  const b = new RoadNetwork(new World('canyon-42'));
+  let differs = false;
+  for (let i = 0; i < Math.min(a.segs.length, b.segs.length); i += 11) {
+    if (a.segs[i].x !== b.segs[i].x || a.segs[i].z !== b.segs[i].z) { differs = true; break; }
+  }
+  ok('different seeds diverge', differs);
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

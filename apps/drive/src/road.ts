@@ -180,6 +180,12 @@ export class RoadNetwork {
     return changed;
   }
 
+  resetRange() {
+    this.genMainMin = -3200; this.genMainMax = 3200;
+    this.genBranchMin = -3200; this.genBranchMax = 3200;
+    this.rebuild();
+  }
+
   query(x: number, z: number, maxDist = 14): RoadHit | null {
     const out = this.collect(x, z, maxDist, this.scratch);
     let best: RoadHit | null = null;

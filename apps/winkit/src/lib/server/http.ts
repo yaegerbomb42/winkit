@@ -1,5 +1,5 @@
 import { countUsers, ownerFor, userFromCookieHeader, type UserRecord } from "./auth";
-import { formatErrorForLog } from "@/lib/errorInfo";
+import { userNamespace, workspaceInNamespace } from "../vps-proxy";
 
 export const jsonResponse = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
@@ -21,7 +21,7 @@ export async function readJson(req: Request, limit = 1024 * 1024): Promise<Recor
         if (done) break;
         received += value.byteLength;
         if (received > limit) {
-          await reader.cancel().catch((e) => { console.warn("[b3:readJson]", formatErrorForLog(e)); });
+          await reader.cancel().catch(() => {});
           throw new Error("request too large");
         }
         text += decoder.decode(value, { stream: true });
@@ -30,7 +30,7 @@ export async function readJson(req: Request, limit = 1024 * 1024): Promise<Recor
     } finally {
       try {
         reader.releaseLock();
-      } catch (e) { console.warn("[b3:readJson]", formatErrorForLog(e)); }
+      } catch {}
     }
   }
   if (!text.trim()) return {};
@@ -136,4 +136,31 @@ export function loginLimited(key: string, max = 10, windowMs = 15 * 60_000): boo
 }
 export function loginSucceeded(key: string) {
   attempts.delete(key);
+}
+
+/**
+ * Filesystem-workspace routes (genomes, swarm) address a workspace by a
+ * client-supplied id. Authenticated non-admin accounts may only address
+ * their own namespaced workspace (same rule as the swarm coordinator);
+ * local single-user installs (no account) and admins are unrestricted.
+ * Returns a 403 response when blocked, null when allowed.
+ */
+export function workspaceNamespaceBlocked(
+  user: { id: string; role: string } | null,
+  workspaceId: string,
+): Response | null {
+  if (!user || user.role === "admin") return null;
+  if (workspaceInNamespace(workspaceId, userNamespace(user.id))) return null;
+  return jsonResponse(403, { error: "this workspace is not part of your account namespace" });
+}
+
+/**
+ * Host-global operator surfaces (gauntlet scoreboards/runs live in the app
+ * host's .winkit, not in any account): local single-user installs and admins
+ * only. An authenticated non-admin account gets 403 instead of triggering
+ * host work or reading another operator's scoreboards.
+ */
+export function hostOperatorBlocked(user: { id: string; role: string } | null): Response | null {
+  if (!user || user.role === "admin") return null;
+  return jsonResponse(403, { error: "this surface is limited to the host operator" });
 }

@@ -261,31 +261,146 @@
 </script>
 <!-- /YAEGER_API_BRIDGE -->
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<title>DRIVE — Procedural Mountain Skyway Racer</title>
-<style>html,body{color:#e8ecf1;background:#06080d;height:100%;margin:0;padding:0;font-family:Segoe UI,system-ui,sans-serif;overflow:hidden}#app{position:fixed;inset:0}canvas{display:block}.hud{pointer-events:none;z-index:10;position:fixed}#speedo{text-align:right;bottom:18px;right:22px}#speedo .spd{text-shadow:0 2px 12px #000000b3;font-size:56px;font-weight:800;line-height:1}#speedo .unit{opacity:.8;letter-spacing:2px;font-size:14px}#speedo .gear{color:#ffb02e;font-size:20px;font-weight:700}#badge{-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);background:#080c148c;border:1px solid #ffffff24;border-radius:10px;padding:8px 14px;top:18px;left:22px}#badge .surf{letter-spacing:3px;font-size:18px;font-weight:800}#badge .sub{opacity:.85;letter-spacing:1px;font-size:12px}#badge .stats{opacity:.75;letter-spacing:1px;color:#ffb02e;margin-top:3px;font-size:11px}#minimap{-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);background:#060a1299;border:2px solid #ffffff40;border-radius:50%;width:168px;height:168px;bottom:18px;left:22px}#msg{letter-spacing:2px;opacity:0;background:#080c1499;border-radius:8px;padding:8px 18px;font-size:15px;transition:opacity .3s;top:16%;left:50%;transform:translate(-50%)}#title{z-index:20;pointer-events:auto;background:radial-gradient(#04060c2e,#04060ccc);flex-direction:column;justify-content:center;align-items:center;display:flex;position:fixed;inset:0}#title h1{letter-spacing:.18em;text-shadow:0 6px 40px #000c;margin:0;font-size:min(96px,16vw);font-weight:900}#title h1 span{color:#ffb02e}#title p{opacity:.85;letter-spacing:1px;text-align:center;margin:6px 0 18px}#title .row{flex-wrap:wrap;justify-content:center;align-items:center;gap:10px;display:flex}#title input{color:#fff;text-align:center;background:#0a0e18cc;border:1px solid #ffffff40;border-radius:8px;width:220px;padding:10px 14px;font-size:15px}#title button{color:#111;letter-spacing:1px;cursor:pointer;background:#ffb02e;border:none;border-radius:8px;padding:11px 28px;font-size:16px;font-weight:800}#title button:hover{background:#ffc95e}#title .controls{opacity:.85;text-align:center;background:#080c1480;border-radius:10px;max-width:min(760px,92vw);margin-top:22px;padding:12px 22px;font-size:13px;line-height:1.9}#title .controls b{color:#ffb02e}#loading{letter-spacing:3px;opacity:.7;z-index:21;font-size:12px;position:fixed;bottom:12%;left:50%;transform:translate(-50%)}#touch{z-index:15;pointer-events:none;justify-content:space-between;padding:0 14px 90px;display:none;position:fixed;inset:auto 0 0}#touch .grp{pointer-events:auto;gap:10px;display:flex}#touch button{color:#fff;background:#0a0e188c;border:1px solid #ffffff4d;border-radius:50%;width:64px;height:64px;font-size:22px}@media (pointer:coarse){#touch{display:flex}}</style>
-  <script type="module" crossorigin src="./assets/index.src-B-twXy1D.js"></script>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#06080d" />
+<meta name="description" content="DRIVE — procedural mountain skyway racer. Race checkpoint courses solo or online with friends, or free-drive an endless generated mountain." />
+<meta property="og:title" content="DRIVE — Procedural Mountain Skyway Racer" />
+<meta property="og:description" content="Race checkpoint courses solo or online, or free-drive an endless procedural mountain. Free to play in your browser." />
+<meta property="og:type" content="website" />
+<title>DRIVE — Mountain Racer</title>
+<style>:root{--amber:#ffb02e;--amber2:#ffc95e;--blue:#4db2ff;--good:#37d67a;--bad:#ff5a5a;--bg:#06080d;--panel:#090d14d1;--line:#ffffff1f;--txt:#eef2f7;--dim:#eef2f79e;--font:"Inter",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}*{box-sizing:border-box}html,body{background:var(--bg);height:100%;color:var(--txt);font-family:var(--font);-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;overscroll-behavior:none;margin:0;padding:0;overflow:hidden}#app{position:fixed;inset:0}canvas{display:block}.hidden{display:none!important}.mono{font-variant-numeric:tabular-nums}button{font-family:var(--font)}:focus-visible{outline:2px solid var(--amber);outline-offset:2px}@media (prefers-reduced-motion:reduce){*,:before,:after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}.hud{z-index:10;pointer-events:none;position:fixed}.panel{background:var(--panel);border:1px solid var(--line);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-radius:14px;box-shadow:0 10px 30px #00000052}#raceHud{min-width:224px;padding:12px 16px;top:20px;left:22px}#raceHud .rh-top{justify-content:space-between;align-items:baseline;gap:18px;display:flex}#cpLabel{letter-spacing:.18em;color:var(--amber);font-size:11px;font-weight:800}#raceTime{letter-spacing:.02em;font-variant-numeric:tabular-nums;font-size:26px;font-weight:800;line-height:1.05}#raceBar{background:#ffffff24;border-radius:2px;height:4px;margin:9px 0 7px;overflow:hidden}#raceProgress{background:linear-gradient(90deg,var(--amber),#ff7a2e);border-radius:2px;width:0;height:100%;transition:width .18s linear}#bestLine{letter-spacing:.14em;color:var(--dim);font-size:10.5px;font-weight:700}#splitLine{letter-spacing:.04em;font-variant-numeric:tabular-nums;height:14px;margin-top:3px;font-size:12px;font-weight:800}#splitLine.good{color:var(--good)}#splitLine.bad{color:var(--bad)}#ghostLine{letter-spacing:.12em;color:var(--blue);margin-top:2px;font-size:10.5px;font-weight:700}#posHud{min-width:196px;max-width:250px;padding:10px 12px;top:74px;right:22px}#posHud h4{letter-spacing:.2em;color:var(--dim);margin:0 0 6px;font-size:10px;font-weight:800}#posList{flex-direction:column;gap:3px;margin:0;padding:0;list-style:none;display:flex}#posList li{color:var(--txt);opacity:.9;white-space:nowrap;text-overflow:ellipsis;align-items:center;gap:8px;font-size:12.5px;font-weight:600;display:flex;overflow:hidden}#posList li .n{width:16px;color:var(--dim);flex:none;font-size:11px;font-weight:800}#posList li .dot{border-radius:50%;flex:none;width:8px;height:8px}#posList li.me{color:var(--amber);opacity:1}#posList li.dnf{opacity:.45}#posList li .gap{color:var(--dim);flex:none;margin-left:auto;font-size:11px;font-weight:600}#badge{padding:7px 12px;bottom:200px;left:22px}#badge .surf{letter-spacing:.22em;font-size:15px;font-weight:800}#badge .sub{opacity:.8;letter-spacing:.08em;margin-top:1px;font-size:10.5px}#speedo{text-align:right;bottom:18px;right:22px}#speedo .spd{letter-spacing:-.02em;text-shadow:0 3px 18px #000000bf;font-variant-numeric:tabular-nums;font-size:64px;font-weight:900;line-height:.95}#speedo .unit{opacity:.75;letter-spacing:.18em;font-size:13px;font-weight:700}#speedo .gear{color:var(--amber);letter-spacing:.1em;margin-top:2px;font-size:17px;font-weight:800}#minimap{-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px);background:#060a128c;border:2px solid #ffffff38;border-radius:50%;width:168px;height:168px;bottom:18px;left:22px}#msg{letter-spacing:.16em;border:1px solid var(--line);opacity:0;text-align:center;white-space:nowrap;text-overflow:ellipsis;z-index:30;background:#080c14a8;border-radius:999px;max-width:80vw;padding:8px 18px;font-size:13px;font-weight:700;transition:opacity .3s;top:17%;left:50%;overflow:hidden;transform:translate(-50%)}#countdown{z-index:14;pointer-events:none;letter-spacing:.02em;color:#fff;text-shadow:0 0 60px #ffb02e8c,0 8px 40px #000c;justify-content:center;align-items:center;font-size:min(30vw,190px);font-weight:900;display:flex;position:fixed;inset:0}#countdown.go{color:var(--amber)}.hud-btn{z-index:11;border:1px solid var(--line);background:var(--panel);width:42px;height:42px;color:var(--txt);cursor:pointer;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);pointer-events:auto;border-radius:50%;justify-content:center;align-items:center;font-size:16px;display:flex;position:fixed;top:20px;right:20px}.hud-btn:hover{background:#ffffff24}#touch{z-index:12;padding:0 16px calc(16px + env(safe-area-inset-bottom));pointer-events:none;justify-content:space-between;align-items:flex-end;display:flex;position:fixed;inset:auto 0 0}#touch .grp{pointer-events:auto;align-items:flex-end;gap:12px;display:flex}.tbtn{color:#fff;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);touch-action:none;background:#0a0e188c;border:1px solid #ffffff4d;border-radius:50%;justify-content:center;align-items:center;width:68px;height:68px;font-size:22px;font-weight:800;display:flex}.tbtn:active{border-color:var(--amber);background:#ffb02e80}.tbtn.gas{background:#37d67a3d;border-color:#37d67a99}.tbtn.small{letter-spacing:.08em;width:58px;height:58px;font-size:10px}.screen{z-index:20;background:radial-gradient(at 50% 40%,#04060c2e,#04060cc7);justify-content:center;align-items:center;padding:22px;display:flex;position:fixed;inset:0;overflow:auto}#home{background:radial-gradient(at 50% 32%,#04060c0a,#04060c8c 62%,#04060ce6);flex-direction:column}.brand{text-align:center;margin-bottom:26px}.brand h1{letter-spacing:.14em;text-shadow:0 8px 50px #000000d9;margin:0;font-size:clamp(64px,13vw,124px);font-weight:900;line-height:.9}.brand h1 span{color:var(--amber)}.brand p{letter-spacing:.42em;text-transform:uppercase;color:var(--dim);margin:12px 0 0;font-size:11px;font-weight:700}.menu{flex-direction:column;gap:11px;width:min(340px,88vw);display:flex}.btn{letter-spacing:.06em;cursor:pointer;color:var(--txt);background:#ffffff14;border:1px solid #0000;border-radius:13px;justify-content:center;align-items:center;gap:9px;padding:13px 18px;font-size:14px;font-weight:800;transition:transform 80ms,background .15s,color .15s;display:inline-flex}.btn:hover{background:#ffffff26}.btn:active{transform:scale(.98)}.btn:disabled{opacity:.4;cursor:default;transform:none}.btn.primary{background:var(--amber);color:#141414}.btn.primary:hover{background:var(--amber2)}.btn.secondary{color:#cfe9ff;background:#4db2ff29;border-color:#4db2ff73}.btn.secondary:hover{background:#4db2ff42}.btn.ghost{border-color:var(--line);color:var(--dim);background:0 0}.btn.ghost:hover{color:var(--txt);border-color:#ffffff4d}.btn.big{border-radius:15px;padding:16px 20px;font-size:15px}.btn.small{border-radius:9px;padding:8px 12px;font-size:11px}.field{letter-spacing:.2em;color:var(--dim);flex-direction:column;gap:5px;font-size:9.5px;font-weight:800;display:flex}.field input{border:1px solid var(--line);color:var(--txt);letter-spacing:.02em;min-width:0;font-size:13px;font-weight:600;font-family:var(--font);background:#080c14cc;border-radius:10px;outline:none;padding:10px 12px}.field input:focus{border-color:#ffb02e99}.field input:disabled{opacity:.5}.field-in{gap:6px;display:flex}.field-in input{flex:1;width:100%}.mini{border:1px solid var(--line);width:38px;color:var(--txt);cursor:pointer;background:#ffffff14;border-radius:10px;flex:none;font-size:15px}.mini:hover{background:#ffffff29}.home-fields{gap:12px;width:min(420px,90vw);margin-top:18px;display:flex}.home-fields .field{flex:1}.best-line{letter-spacing:.18em;color:var(--dim);text-align:center;height:14px;margin-top:12px;font-size:10.5px;font-weight:800}.best-line b{color:var(--amber)}.hint{opacity:.65;text-align:center;max-width:min(680px,92vw);margin-top:22px;font-size:11px;line-height:1.8}.hint b{color:var(--amber);font-weight:700}.card{border:1px solid var(--line);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);background:linear-gradient(#0e141ef0,#080b11f5);border-radius:20px;width:min(560px,94vw);padding:24px;box-shadow:0 30px 90px #0009}.card-head{justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;display:flex}.card h2{letter-spacing:.04em;margin:0;font-size:24px}.kicker{letter-spacing:.26em;color:var(--amber);margin-bottom:4px;font-size:9.5px;font-weight:800}.icon{border:1px solid var(--line);width:34px;height:34px;color:var(--dim);cursor:pointer;background:0 0;border-radius:50%;flex:none;font-size:14px}.icon:hover{color:var(--txt);background:#ffffff14}.roomrow{border:1px solid var(--line);background:#ffffff0d;border-radius:13px;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px;padding:10px 12px;display:flex}.roomcode{flex-direction:column;margin-right:auto;display:flex}.roomcode span{letter-spacing:.2em;color:var(--dim);font-size:9px;font-weight:800}.roomcode b{letter-spacing:.22em;color:var(--amber);font-variant-numeric:tabular-nums;font-size:24px}.lobby-grid{grid-template-columns:1.15fr .85fr;gap:16px;display:grid}.lobby-grid h3{letter-spacing:.22em;color:var(--dim);margin:0 0 8px;font-size:10px}.player-list{flex-direction:column;gap:6px;min-height:96px;margin:0;padding:0;list-style:none;display:flex}.player-list li{border:1px solid var(--line);background:#ffffff0d;border-radius:10px;align-items:center;gap:8px;padding:8px 10px;font-size:13px;font-weight:600;display:flex}.player-list li .dot{background:var(--good);border-radius:50%;flex:none;width:8px;height:8px}.player-list li .tag{letter-spacing:.14em;color:var(--dim);background:#ffffff1a;border-radius:999px;padding:2px 6px;font-size:8.5px;font-weight:800}.player-list li .tag.host{color:var(--amber);background:#ffb02e2e}.player-list li .tag.ready{color:var(--good);background:#37d67a2e}.player-list li .tag.wait{color:var(--dim);background:#ffffff14}.player-list li.you{border-color:#ffb02e73}.lobby-side{flex-direction:column;gap:10px;display:flex}.lobby-status{color:var(--dim);min-height:30px;font-size:11px;line-height:1.5}.lobby-status b{color:var(--good)}.lobby-status.offline b{color:var(--bad)}.lobby-actions{flex-wrap:wrap;gap:10px;margin-top:18px;display:flex}.lobby-actions .btn{flex:1;min-width:130px}.fine{color:var(--dim);margin:14px 0 0;font-size:10.5px;line-height:1.6}.pause-card{text-align:center;flex-direction:column;gap:10px;width:min(340px,90vw);display:flex}.pause-card h2{letter-spacing:.16em;margin:0 0 8px;font-size:30px}.setting{border-bottom:1px solid #ffffff12;justify-content:space-between;align-items:center;gap:12px;padding:11px 0;display:flex}.setting:last-of-type{border-bottom:0}.setting>span{font-size:13px;font-weight:600}.toggle{border:1px solid var(--line);color:var(--dim);letter-spacing:.1em;cursor:pointer;background:#ffffff14;border-radius:999px;min-width:62px;padding:6px 13px;font-size:10px;font-weight:800}.toggle.on{color:var(--amber);background:#ffb02e2e;border-color:#ffb02e8c}.seg{border:1px solid var(--line);background:#ffffff0d;border-radius:10px;gap:4px;padding:3px;display:flex}.seg button{color:var(--dim);letter-spacing:.06em;cursor:pointer;background:0 0;border:0;border-radius:7px;padding:6px 9px;font-size:10px;font-weight:800}.seg button.on{background:var(--amber);color:#141414}.results-card{text-align:center;width:min(520px,94vw)}.result-time{letter-spacing:-.01em;font-variant-numeric:tabular-nums;font-size:clamp(44px,9vw,64px);font-weight:900;line-height:1.05}.result-best{letter-spacing:.18em;height:18px;color:var(--good);margin:4px 0 12px;font-size:11px;font-weight:800}.result-best.normal{color:var(--dim)}.splits{flex-wrap:wrap;justify-content:center;gap:6px;margin-bottom:14px;display:flex}.splits span{font-variant-numeric:tabular-nums;border:1px solid var(--line);color:var(--dim);background:#ffffff0f;border-radius:999px;padding:4px 8px;font-size:10.5px}.result-list{text-align:left;flex-direction:column;gap:5px;margin:0 0 16px;padding:0;list-style:none;display:flex}.result-list li{border:1px solid var(--line);background:#ffffff0d;border-radius:10px;align-items:center;gap:10px;padding:8px 11px;font-size:13px;font-weight:600;display:flex}.result-list li .n{width:18px;color:var(--dim);font-size:11px;font-weight:800}.result-list li .t{font-variant-numeric:tabular-nums;color:var(--amber);margin-left:auto;font-size:12px;font-weight:800}.result-list li.me{border-color:#ffb02e80}.result-list li.dnf .t{color:var(--dim)}#loading{letter-spacing:.3em;opacity:.6;z-index:21;pointer-events:none;font-size:10px;position:fixed;bottom:9%;left:50%;transform:translate(-50%)}@media (width<=640px),(pointer:coarse){#raceHud{min-width:170px;padding:8px 10px;top:10px;left:10px}#raceTime{font-size:20px}#cpLabel{font-size:9.5px}#bestLine{font-size:9px}#ghostLine{display:none}#posHud{min-width:140px;max-width:190px;padding:8px 9px;top:64px;right:10px}#posList li{font-size:11px}#badge{display:none}#speedo{bottom:170px;right:12px}#speedo .spd{font-size:42px}#speedo .gear{font-size:14px}#minimap{width:112px;height:112px;bottom:158px;left:12px}.hud-btn{width:38px;height:38px;top:12px;right:12px}.home-fields{flex-direction:column}.lobby-grid{grid-template-columns:1fr}.card{padding:18px}.brand{margin-bottom:18px}.hint{display:none}.tbtn{width:62px;height:62px}}@media (width<=380px){#touch{padding:0 10px calc(10px + env(safe-area-inset-bottom))}#touch .grp{gap:8px}.tbtn{width:54px;height:54px;font-size:18px}.tbtn.small{width:48px;height:48px;font-size:9px}}@media (height<=520px){.brand{margin-bottom:10px}.brand p,.hint{display:none}.menu{gap:7px}.btn{padding:10px 14px}}</style>
+  <script type="module" crossorigin src="./assets/index.src-CrmRPyeQ.js"></script>
 </head>
 <body>
 <div id="app"></div>
-<div id="badge" class="hud"><div class="surf" id="surf">HIGHWAY</div><div class="sub" id="sub">ALT 0m · CHASE CAM</div><div class="stats" id="stats">TRIP 0.00 km · TOP 0 km/h</div></div>
-<div id="speedo" class="hud"><div class="spd"><span id="spd">0</span><span class="unit"> KM/H</span></div><div class="gear" id="gear">D1</div></div>
-<canvas id="minimap" class="hud" width="336" height="336"></canvas>
-<div id="msg" class="hud"></div>
-<div id="touch"><div class="grp"><button id="tL">◀</button><button id="tR">▶</button></div><div class="grp"><button id="tB">▼</button><button id="tG">▲</button></div></div>
-<div id="title">
-  <h1>DR<span>IV</span>E</h1>
-  <p>Infinite procedural mountains · skyways · tunnels · off-road</p>
-  <div class="row">
-    <input id="seed" value="alpine-7" maxlength="32" />
-    <button id="start">START DRIVING</button>
-    <button id="newseed" style="background:#2a3348;color:#fff">🎲 NEW WORLD</button>
+
+<div id="hud" class="hidden">
+  <div id="raceHud" class="hud panel hidden">
+    <div class="rh-top"><span id="cpLabel">CP 1/6</span><span id="raceTime" class="mono">0:00.00</span></div>
+    <div id="raceBar"><div id="raceProgress"></div></div>
+    <div id="bestLine">BEST --:--.--</div>
+    <div id="splitLine"></div>
+    <div id="ghostLine" class="hidden">GHOST ON</div>
   </div>
-  <div class="controls">
-    <b>W A S D / Arrows</b> drive · <b>Space</b> handbrake/drift · <b>Shift</b> boost · <b>C</b> camera (chase/cockpit/hood/orbit) · <b>R</b> recover to road<br/>
-    <b>T</b> time of day · <b>N</b> new seed · <b>M</b> mute · <b>Mouse drag</b> look · <b>Gamepad</b> supported · <b>Esc</b> menu
+  <div id="posHud" class="hud panel hidden">
+    <h4>POSITIONS</h4>
+    <ol id="posList"></ol>
   </div>
-  <div id="loading">GENERATING WORLD…</div>
+  <div id="badge" class="hud panel"><div class="surf" id="surf">HIGHWAY</div><div class="sub" id="sub">ALT 0m · CHASE</div></div>
+  <div id="speedo" class="hud">
+    <div class="spd"><span id="spd">0</span><span class="unit"> KM/H</span></div>
+    <div class="gear" id="gear">D1</div>
+  </div>
+  <canvas id="minimap" class="hud" width="336" height="336" aria-hidden="true"></canvas>
+  <div id="countdown" aria-live="polite" aria-atomic="true"></div>
+  <button id="pauseBtn" class="hud-btn hidden" aria-label="Pause">❚❚</button>
 </div>
+
+<div id="msg" class="hud" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<div id="touch" class="hidden">
+  <div class="grp"><button id="tL" class="tbtn" aria-label="Steer left">◀</button><button id="tR" class="tbtn" aria-label="Steer right">▶</button></div>
+  <div class="grp"><button id="tHB" class="tbtn small" aria-label="Drift">DRIFT</button><button id="tB" class="tbtn" aria-label="Brake">▼</button><button id="tG" class="tbtn gas" aria-label="Throttle">▲</button></div>
+</div>
+
+<div id="home" class="screen">
+  <div class="brand"><h1>DR<span>IV</span>E</h1><p>Infinite mountain racing</p></div>
+  <div class="menu">
+    <button id="btnRace" class="btn primary big">▶&nbsp; QUICK RACE</button>
+    <button id="btnFriends" class="btn secondary big">👥&nbsp; RACE FRIENDS</button>
+    <div class="row" style="margin-top:10px">
+      <button id="mp-create" class="btn ghost" aria-label="Create ghost room">👥 GHOST ROOM</button>
+      <input id="mp-code" placeholder="ROOM CODE" maxlength="8" style="width:130px;text-transform:uppercase" aria-label="Room code" />
+      <button id="mp-join" class="btn ghost" aria-label="Join ghost room">JOIN</button>
+      <button id="mp-copy" class="btn ghost" style="display:none" aria-label="Copy invite link">📋 COPY INVITE LINK</button>
+    </div>
+    <div id="mp-status" style="margin-top:8px;font-size:13px;letter-spacing:1px;opacity:.85">Solo — create a room to ghost-race friends on the same world</div>
+    <button id="btnFree" class="btn ghost">FREE DRIVE</button>
+  </div>
+  <div class="home-fields">
+    <label class="field"><span>COURSE SEED</span><span class="field-in"><input id="seed" value="alpine-7" maxlength="32" autocomplete="off" spellcheck="false" /><button id="newseed" class="mini" aria-label="Random seed">🎲</button></span></label>
+    <label class="field"><span>YOUR NAME</span><input id="playerName" maxlength="20" placeholder="Racer" autocomplete="off" /></label>
+  </div>
+  <div id="homeBest" class="best-line"></div>
+  <div class="hint">
+    <b>W A S D</b> drive · <b>Space</b> drift · <b>Shift</b> boost · <b>C</b> camera · <b>R</b> recover ·
+    <b>T</b> time of day · <b>M</b> mute · <b>G</b> ghost · <b>Esc</b> pause
+  </div>
+</div>
+
+<div id="lobby" class="screen hidden">
+  <div class="card">
+    <div class="card-head">
+      <div><div class="kicker" id="lobbyMode">MULTIPLAYER</div><h2 id="lobbyTitle">Race Friends</h2></div>
+      <button id="lobbyClose" class="icon" aria-label="Close">✕</button>
+    </div>
+    <div id="roomRow" class="roomrow hidden">
+      <div class="roomcode"><span>ROOM CODE</span><b id="roomCode">----</b></div>
+      <button id="copyLink" class="btn small">COPY LINK</button>
+      <button id="copyCode" class="btn small ghost">CODE</button>
+    </div>
+    <div class="lobby-grid">
+      <div>
+        <h3>PLAYERS <span id="lobbyCount"></span></h3>
+        <ul id="playerList" class="player-list"></ul>
+      </div>
+      <div class="lobby-side">
+        <label class="field"><span>COURSE SEED</span><span class="field-in"><input id="lobbySeed" maxlength="32" autocomplete="off" spellcheck="false" /><button id="lobbyShuffle" class="mini" aria-label="Random seed">🎲</button></span></label>
+        <div class="setting" style="padding:6px 0"><span>Checkpoints</span><b id="lobbyGates" style="color:var(--amber)">6</b></div>
+        <div id="lobbyStatus" class="lobby-status">Connecting…</div>
+      </div>
+    </div>
+    <div class="lobby-actions">
+      <button id="readyBtn" class="btn secondary">READY</button>
+      <button id="lobbyStart" class="btn primary">START RACE</button>
+      <button id="lobbySolo" class="btn primary hidden">START SOLO</button>
+    </div>
+    <p class="fine">One click makes a room. Share the code or link, everyone readies up, then the host starts a 3-second countdown. Same seed = same road for everyone. First to the finish wins.</p>
+  </div>
+</div>
+
+<div id="pause" class="screen hidden">
+  <div class="card pause-card">
+    <h2 id="pauseTitle">PAUSED</h2>
+    <button id="resumeBtn" class="btn primary big">RESUME</button>
+    <button id="restartBtn" class="btn secondary">RESTART RACE</button>
+    <button id="recoverBtn" class="btn ghost">RECOVER TO ROAD</button>
+    <button id="settingsBtn" class="btn ghost">SETTINGS</button>
+    <button id="quitBtn" class="btn ghost">QUIT TO MENU</button>
+  </div>
+</div>
+
+<div id="settings" class="screen hidden">
+  <div class="card" style="width:min(460px,94vw)">
+    <div class="card-head"><div><div class="kicker">DRIVE</div><h2 id="settingsTitle">Settings</h2></div><button id="settingsClose" class="icon" aria-label="Close">✕</button></div>
+    <div class="setting"><span>Sound</span><button id="setSound" class="toggle on" aria-pressed="true">ON</button></div>
+    <div class="setting"><span>Graphics quality</span>
+      <div class="seg" id="setQuality"><button data-q="auto" class="on" aria-pressed="true">AUTO</button><button data-q="high" aria-pressed="false">HIGH</button><button data-q="medium" aria-pressed="false">MED</button><button data-q="low" aria-pressed="false">LOW</button></div>
+    </div>
+    <div class="setting"><span>Camera</span>
+      <div class="seg" id="setCamera"><button data-cam="1" class="on" aria-pressed="true">CHASE</button><button data-cam="0" aria-pressed="false">COCKPIT</button><button data-cam="2" aria-pressed="false">HOOD</button><button data-cam="3" aria-pressed="false">ORBIT</button></div>
+    </div>
+    <div class="setting"><span>Ghost of best run</span><button id="setGhost" class="toggle on" aria-pressed="true">ON</button></div>
+    <div class="setting"><span>Touch controls</span><button id="setTouch" class="toggle" aria-pressed="true">AUTO</button></div>
+    <p class="fine">Quality AUTO steps down if the frame rate drops. Touch controls AUTO shows on phones and tablets.</p>
+  </div>
+</div>
+
+<div id="results" class="screen hidden">
+  <div class="card results-card">
+    <div class="kicker" id="resultKicker">RACE COMPLETE</div>
+    <div id="resultTime" class="result-time mono">0:00.00</div>
+    <div id="resultBest" class="result-best">NEW BEST!</div>
+    <div id="resultSplits" class="splits"></div>
+    <ol id="resultList" class="result-list"></ol>
+    <div class="lobby-actions">
+      <button id="resultAgain" class="btn primary">RACE AGAIN</button>
+      <button id="resultMenu" class="btn ghost">MENU</button>
+    </div>
+  </div>
+</div>
+
+<div id="loading">GENERATING WORLD…</div>
+<script src="/assets/wonder-mp.js"></script>
 </body>
 </html>

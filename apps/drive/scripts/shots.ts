@@ -96,7 +96,7 @@ function shoot(name: string, camMode: 0 | 1 | 2 | 3, tod: number, headlight = fa
   for (let i = 0; i < 40; i++) {
     if (camMode === 1) vehicle.yaw += 0.0005; // let the chase cam trail naturally
     rig.look.x = 0; rig.look.y = 0;
-    rig.update(1 / 60, vehicle, (x: number, z: number) => roads.groundHeight(x, z).h);
+    rig.update(1 / 60, vehicle, (x: number, z: number) => roads.groundHeight(x, z).h, false);
   }
   camera.aspect = W / H; camera.updateProjectionMatrix();
   hpos.copy(car.group.position).add(new THREE.Vector3(0, 0.7, 2.2));

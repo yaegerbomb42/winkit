@@ -17,13 +17,23 @@
 
 /* global CustomEvent, localStorage, setTimeout, clearTimeout */
 
-import { PROTOCOL_VERSION, MAX_PLAYERS, RECONNECT_HOLD_MS } from './protocol.js';
+import { PROTOCOL_VERSION, MAX_PLAYERS, RECONNECT_HOLD_MS, makeRoomCode, isRoomCode } from './protocol.js';
 import { NetClient, defaultUrl } from './NetClient.js';
 import { SimAdapter } from '../sim/simAdapter.js';
 
 const TOKEN_KEY = 'dweebs.token';
 const JOIN_RETRY_MS = 800;         // QA's dropped-join finding: a lost join must retry
 const ONLINE_STALE_MS = 6000;      // no broadcast in a while → the number is a guess
+// Reconnect backoff after a dropped socket: ~45 s of tries in total, which outlasts the
+// server's slot hold (RECONNECT_HOLD_MS) so a phone that blips through a tunnel keeps its
+// dweeb, and a server that restarts (deploy) is found again without a page reload.
+/** Server error codes (protocol ERR) → the APP contract's codes + player-facing words. */
+const JOIN_ERRORS = {
+  room_not_found: ['ROOM_NOT_FOUND', 'Room not found'],
+  server_full: ['ROOM_FULL', 'The servers are full right now'],
+  not_in_room: ['NOT_CONNECTED', 'Not in a room'],
+};
+export const RECONNECT_DELAYS_MS = [600, 1200, 2400, 4000, 6000, 8000, 10000, 12000];
 
 const err = (code, message) => { const e = new Error(message || code); e.code = code; return e; };
 const tidyName = n => (String(n ?? '').trim().slice(0, 12) || 'dweeb');
@@ -51,6 +61,13 @@ export class NetClientApp {
     this._lastOnlineAt = 0;
     this._closed = false;
     this._lastJoin = null;
+    this._reconnecting = false;   // a backoff loop is running
+    this._reconnectTimer = null;
+    this._reconnectAttempt = 0;
+    this._savedToken = '';        // last server-issued reconnect token (see _token)
+    // Back on the network (wifi returns, laptop wakes): skip the rest of the backoff wait.
+    this._onBrowserOnline = () => { if (this._reconnecting) this._reconnectNow(); };
+    if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('online', this._onBrowserOnline);
   }
 
   get mocked() { return false; }
@@ -82,67 +99,133 @@ export class NetClientApp {
   /** Open the socket (idempotent) and keep it open for the online count. */
   async connect() {
     if (this.connected && this._wire) return;
-    await this._openWire();
-  }
-
-  async _openWire() {
     this._closed = false;
-    this._closeWire();
-    const sim = await SimAdapter.create({ players: MAX_PLAYERS, seed: (Date.now() % 2147483647) || 1 });
-    this._sim = sim;
-    const url = this.serverUrl || defaultUrl(typeof location !== 'undefined' ? location.search : '');
-    const wire = new NetClient({
-      sim, url, codec: 'bin',
-      onRoom: m => this._onRoomMessage(m),
-      onStatus: s => this._onWireStatus(s),
-      // Forward in-match sim events to the app layer instead of dropping them:
-      // the view cutover (syncViewFromState) consumes these once wired.
-      onEvent: m => this._emit('event', m),
-    });
-    wire.onOnline = m => this._onOnlineMessage(m);
-    this._wire = wire;
-    await new Promise((resolve, reject) => {
-      const to = setTimeout(() => reject(err('SERVER_UNREACHABLE', 'Could not reach the server')), 8000);
-      const prev = wire.onStatus;
-      wire.onStatus = s => {
-        prev(s);
-        if (s === 'connected') { clearTimeout(to); resolve(); }
-        if (s === 'disconnected' || (typeof s === 'string' && s.startsWith('error'))) { clearTimeout(to); reject(err('SERVER_UNREACHABLE', 'Could not reach the server')); }
-      };
-      try { wire.connect(); } catch { clearTimeout(to); reject(err('SERVER_UNREACHABLE', 'Could not reach the server')); }
-    });
+    await this._openWire();
     this.connected = true;
     this._emit('connected', { mocked: false });
   }
 
+  /**
+   * Open one wire and resolve once its socket is open. Every status callback is bound to
+   * the wire that produced it, so a stale socket closing late (the one we just replaced, a
+   * failed attempt) can never knock the live connection over or start a second reconnect.
+   */
+  async _openWire() {
+    this._closeWire();
+    const sim = await SimAdapter.create({ players: MAX_PLAYERS, seed: (Date.now() % 2147483647) || 1 });
+    this._sim = sim;
+    const url = this.serverUrl || defaultUrl(typeof location !== 'undefined' ? location.search : '');
+    let opened = false;
+    let settle = null;              // the open promise's status hook, until it settles
+    const wire = new NetClient({
+      sim, url, codec: 'bin',
+      onRoom: m => { if (wire === this._wire) this._onRoomMessage(m); },
+      onStatus: s => {
+        if (wire !== this._wire) return;             // a replaced/abandoned socket
+        if (!opened) { settle?.(s); return; }
+        this._onWireStatus(s);
+      },
+      // Forward in-match sim events to the app layer instead of dropping them:
+      // the view cutover (syncViewFromState) consumes these once wired.
+      onEvent: m => { if (wire === this._wire) this._emit('event', m); },
+    });
+    wire.onOnline = m => { if (wire === this._wire) this._onOnlineMessage(m); };
+    this._wire = wire;
+    await new Promise((resolve, reject) => {
+      const fail = () => {
+        clearTimeout(to);
+        settle = null;
+        if (wire === this._wire) this._closeWire();
+        reject(err('SERVER_UNREACHABLE', 'Could not reach the server'));
+      };
+      const to = setTimeout(fail, 8000);
+      settle = s => {
+        if (s === 'connected') { opened = true; settle = null; clearTimeout(to); resolve(); }
+        else if (s === 'disconnected' || (typeof s === 'string' && s.startsWith('error'))) fail();
+      };
+      try { wire.connect(); } catch { fail(); }
+    });
+  }
 
   _onWireStatus(s) {
     if (s === 'disconnected') {
-      const wasRoom = !!this.room;
       this.connected = false;
+      this._closeWire();
+      if (this._closed || this._reconnecting) return;
       this._emit('disconnected', { reason: 'network' });
       // Reconnect with the token; the server holds the slot for RECONNECT_HOLD_MS.
-      this._emit('reconnecting', { attempt: 1, delayMs: 600 });
-      setTimeout(() => {
-        if (this._closed) return;
-        this._openWire().then(() => {
-          this._emit('connected', { reconnected: true });
-          if (wasRoom && this._lastJoin) {
-            const { kind, code, profile } = this._lastJoin;
-            const again = kind === 'quick' ? this._joinOnce('quick', '', profile)
-              : this._joinOnce(kind === 'create' ? 'create' : 'join', code, profile);
-            again.catch(() => {});
-          }
-        }).catch(() => this._emit('error', { code: 'SERVER_UNREACHABLE', message: 'Could not reach the server' }));
-      }, 600);
+      this._scheduleReconnect(0);
+      return;
+    }
+    if (s === 'room_full') {
+      if (this._pending) this._failPending(err('ROOM_FULL', 'That room is full'));
       return;
     }
     if (typeof s === 'string' && s.startsWith('error')) {
-      this._emit('error', { code: 'SERVER_UNREACHABLE', message: 'Connection error' });
+      const code = s.slice('error:'.length);
+      // A server refusal answers the join in flight: fail it now with the real reason
+      // instead of re-sending it every 800 ms until the 10 s deadline.
+      if (code && this._pending) {
+        const known = JOIN_ERRORS[code];
+        this._failPending(err(known?.[0] || 'JOIN_FAILED', known?.[1] || `Could not join (${code})`));
+        return;
+      }
+      if (code) this._emit('error', { code: (JOIN_ERRORS[code]?.[0]) || 'SERVER_ERROR', message: JOIN_ERRORS[code]?.[1] || `Server said: ${code}` });
+      else this._emit('error', { code: 'SERVER_UNREACHABLE', message: 'Connection error' });
     }
   }
 
+  /** One step of the backoff loop; gives up (loudly) after RECONNECT_DELAYS_MS runs out. */
+  _scheduleReconnect(attempt) {
+    clearTimeout(this._reconnectTimer);
+    if (this._closed) { this._reconnecting = false; return; }
+    if (attempt >= RECONNECT_DELAYS_MS.length) {
+      this._reconnecting = false;
+      this._emit('error', { code: 'SERVER_UNREACHABLE', message: 'Lost the server. Check your connection and try again.' });
+      return;
+    }
+    this._reconnecting = true;
+    this._reconnectAttempt = attempt;
+    const delayMs = RECONNECT_DELAYS_MS[attempt];
+    this._emit('reconnecting', { attempt: attempt + 1, delayMs });
+    this._reconnectTimer = setTimeout(() => this._tryReconnect(attempt), delayMs);
+  }
+
+  _reconnectNow() {
+    clearTimeout(this._reconnectTimer);
+    this._tryReconnect(this._reconnectAttempt);
+  }
+
+  _tryReconnect(attempt) {
+    if (this._closed) { this._reconnecting = false; return; }
+    this._openWire().then(() => {
+      this._reconnecting = false;
+      this.connected = true;
+      this._emit('connected', { reconnected: true });
+      this._rejoin();
+    }).catch(() => this._scheduleReconnect(attempt + 1));
+  }
+
+  /**
+   * Put the player back where they were. The room CODE is the identity that survives: a
+   * quick-play room is rejoined by its code (not re-matched into a stranger's room), and
+   * the join carries create=true so a server that restarted re-opens the same code — the
+   * invite link the friends already have keeps working. The stored token reclaims the slot.
+   */
+  _rejoin() {
+    if (!this.room && !this._lastJoin) return;
+    const code = this.room?.code || this._lastJoin?.code || '';
+    const profile = this._lastJoin?.profile || this._profile;
+    const again = code ? this._joinOnce('create', code, profile) : this._joinOnce('quick', '', profile);
+    again.catch(() => {
+      this.room = null;
+      this._emit('error', { code: 'ROOM_NOT_FOUND', message: 'Your room closed while you were away.' });
+      this._emit('left', { reason: 'room-lost' });
+    });
+  }
+
   _closeWire() {
+    if (this._wire?.token) this._savedToken = this._wire.token;
     try { this._wire?.close(); } catch { /* already gone */ }
     this._wire = null;
   }
@@ -154,18 +237,15 @@ export class NetClientApp {
   /** Join a friend's room by its code. */
   async joinRoom(code, profile = {}) {
     const wanted = String(code || '').toUpperCase();
-    if (!/^[A-Z0-9]{4}$/.test(wanted)) throw err('ROOM_NOT_FOUND', 'Room not found');
+    if (!isRoomCode(wanted)) throw err('ROOM_NOT_FOUND', 'Room not found');
     return this._joinOnce('join', wanted, profile);
   }
   /** PLAY NOW: the server picks the room, never the player. */
   async quickPlay(profile = {}) { return this._joinOnce('quick', '', profile); }
 
-  _newCode() {
-    const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-    let s = '';
-    for (let i = 0; i < 4; i++) s += abc[Math.floor(Math.random() * abc.length)];
-    return s;
-  }
+  /** A fresh invite code from the server's own alphabet (letters only, no I/L/O): the server
+   * rejects anything else as "bad code", so a private alphabet here broke most Create Room taps. */
+  _newCode() { return makeRoomCode(); }
 
   _applyProfile(profile = {}) {
     if (profile.name) this._profile.name = tidyName(profile.name);
@@ -198,7 +278,10 @@ export class NetClientApp {
   }
 
   _token() {
-    try { return this._wire?.token || localStorage.getItem(TOKEN_KEY) || ''; } catch { return this._wire?.token || ''; }
+    // The wire's own token, else the one remembered from the last wire (it survives a
+    // reconnect even where localStorage is unavailable: private mode, sandboxed iframes).
+    const mem = this._wire?.token || this._savedToken || '';
+    try { return mem || localStorage.getItem(TOKEN_KEY) || ''; } catch { return mem; }
   }
 
   _sendJoin(create, code, profile) {
@@ -330,6 +413,8 @@ export class NetClientApp {
 
   disconnect() {
     this._closed = true;
+    this._reconnecting = false;
+    clearTimeout(this._reconnectTimer);
     if (this._pending) this._failPending(err('NOT_CONNECTED', 'Disconnected'));
     this._closeWire();
     this.connected = false;
@@ -339,6 +424,12 @@ export class NetClientApp {
 
   /** Simulate a drop for the reconnect toasts (mirrors MockNetClient.simulateDrop). */
   simulateDrop() { this._onWireStatus('disconnected'); }
+
+  /** Tear down for good (tests, page unload): no socket, no timers, no listeners. */
+  destroy() {
+    this.disconnect();
+    if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('online', this._onBrowserOnline);
+  }
 }
 
 export { PROTOCOL_VERSION, MAX_PLAYERS, RECONNECT_HOLD_MS };
