@@ -52,6 +52,19 @@ make inventory                            # refresh the read-only probe
 
 Pages (static site) deploys by pushing `main` — separate pipeline, see root `README.md`. CI deploys of backends: `.github/workflows/deploy-vps.yml` is manual-dispatch and needs repo secrets `VPS_SSH_KEY` + `VPS_HOST` (owner action, one time).
 
+## Repo checks (offline, no VPS needed)
+
+```bash
+make check                    # bridge integrity + env/secret audit + API-route drift + storage scan
+node ops/scripts/wonderments.mjs help   # unified CLI: list | check | api <filter> | storage | <vps-cmd> passthrough
+node ops/scripts/api-routes.mjs --write # regenerate ops/api-routes.json + ops/API-ROUTES.md after route changes
+node ops/scripts/audit-storage.mjs      # persistence touchpoint scan (see ops/STORAGE-MAP.md)
+```
+
+- `ops/api-routes.json` / `ops/API-ROUTES.md` are **generated** from `server/yaeger-api/server.mjs`; `.github/workflows/repo-checks.yml` fails on drift.
+- `ops/scripts/audit-env.mjs` runs a conservative secret tripwire repo-wide (always fatal) plus `.env.example` parity per service (warnings; `--strict` to gate).
+- `ops/STORAGE-MAP.md` is the curated map of every persistence system (volumes, JSON state, browser fallbacks, backups) and what is lost on restart/redeploy/host loss.
+
 ## First-time setup on a new machine
 
 1. Append `ssh-config.snippet` to `~/.ssh/config` (aliases `yaeger-vps`, `yaeger-agent`).
