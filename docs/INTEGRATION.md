@@ -11,7 +11,7 @@ browser library, designed so any application pod can adopt it in a few lines of 
 | `server/yaeger-api/wonderid.mjs` | VPS (`yaeger-api`) | All platform routes: auth, profiles, settings, achievements, friends, presence, activity, search, export, deletion |
 | `assets/wonder-id.js` | Hub + any app page | `window.WonderID` client: auth, settings sync, achievements, bus, profile UI |
 | `assets/wonder-hub.js` | Hub only | `window.WonderHub`: Ctrl/Cmd+K search palette, favorites, recents, deep links |
-| `assets/apps-registry.json` | Hub + server | Single source of truth for the 9 app pods (slug, name, category, deep-link hrefs) |
+| `assets/apps-registry.json` | Hub + server | Single source of truth for the app pods (slug, name, category, tagline, colors, deep-link hrefs); currently 14 apps and kept in sync with `WONDER_APPS` in `server/yaeger-api/wonderid.mjs` |
 
 ## Quick start (adopting WonderID in an app)
 
