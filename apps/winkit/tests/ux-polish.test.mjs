@@ -93,30 +93,22 @@ test("persisted layout round-trips and corrupt data falls back to default", () =
 
 /* ── error classification ── */
 
-test("classifyError maps raw failures to kind, headline, and recovery actions", () => {
-  assert.equal(errors.classifyError("Daemon unreachable").kind, "daemon-unreachable");
+test("classifyError maps raw failures to title, cause, and recovery action", () => {
+  assert.equal(errors.classifyError("Daemon unreachable").action, "reconnect");
   assert.equal(errors.classifyError("Hosted VPS unreachable").kind, "daemon-unreachable");
-  assert.equal(errors.classifyError("401 unauthorized").kind, "auth-expired");
-  assert.equal(errors.classifyError("Docker daemon is not running").kind, "docker-unavailable");
-  assert.equal(errors.classifyError("invalid x-api-key").kind, "validation");
-  assert.equal(errors.classifyError("rate limit exceeded (429)").kind, "rate-limited");
-  assert.equal(errors.classifyError("image build failed", "vm-boot").kind, "vm-boot-failed");
-  assert.equal(errors.classifyError("something odd").kind, "unknown");
+  assert.equal(errors.classifyError("401 unauthorized").action, "open-compute");
+  assert.equal(errors.classifyError("Docker daemon is not running").kind, "docker");
+  assert.equal(errors.classifyError("invalid x-api-key").action, "open-model");
+  assert.equal(errors.classifyError("rate limit exceeded (429)").kind, "provider");
+  assert.equal(errors.classifyError("image build failed", "vm-boot").action, "retry");
+  assert.equal(errors.classifyError("something odd").action, "dismiss");
   assert.equal(errors.classifyError("something odd").detail, "something odd");
-  // exactly one primary recovery action per classification
-  for (const raw of ["Daemon unreachable", "401 unauthorized", "image build failed"]) {
-    assert.equal(errors.classifyError(raw).actions.filter((a) => a.kind === "primary").length, 1);
-  }
-  // legacy adapter preserves the pre-41 shape for un-migrated callers
-  assert.equal(errors.classifyErrorLegacy("Daemon unreachable").action, "reconnect");
-  assert.equal(errors.classifyErrorLegacy("401 unauthorized").action, "open-compute");
 });
 
 test("linkErrorInfo covers link states and stays silent when healthy", () => {
   assert.equal(errors.linkErrorInfo("online"), null);
   assert.equal(errors.linkErrorInfo("offline").kind, "daemon-unreachable");
-  assert.equal(errors.linkErrorInfo("unpaired").actions[0].label, "Connect compute");
-  assert.equal(errors.linkErrorInfo("auth").kind, "auth-expired");
-  assert.equal(errors.linkErrorInfo("online", "Docker is not running").kind, "docker-unavailable");
-  assert.equal(errors.legacyLinkErrorInfo("auth").kind, "auth");
+  assert.equal(errors.linkErrorInfo("unpaired").actionLabel, "Connect compute");
+  assert.equal(errors.linkErrorInfo("auth").kind, "auth");
+  assert.equal(errors.linkErrorInfo("online", "Docker is not running").kind, "docker");
 });

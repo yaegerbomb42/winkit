@@ -20,7 +20,7 @@ import { exchangeLocalPairSecret, localDaemonPort, readLocalPairSecret } from "@
 import { listCustomSkills } from "@/lib/server/skills-store";
 import { winkitHome, writePrivateFile } from "@/lib/server/vault";
 import { STARTER_SKILLS } from "@/lib/skills";
-import { BRIDGE_TOOL_DEFS, MCP_BRIDGE_TOKEN_FILE, type McpTool, type McpToolResult } from "./mcpBridge";
+import { BRIDGE_TOOL_DEFS, MCP_BRIDGE_TOKEN_FILE, redactSecretText, type McpTool, type McpToolResult } from "./mcpBridge";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
 export const BRIDGE_WORKSPACE_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
@@ -117,6 +117,8 @@ export async function localDaemonRequest(
   const target = await localDaemon();
   if (!target) return { ok: false, status: 0, body: null, error: "Winkit daemon is not running on this machine" };
   const fetchImpl = init.fetchImpl ?? fetch;
+  const rawTimeout = Number(init.timeoutMs ?? 30_000);
+  const timeoutMs = Number.isFinite(rawTimeout) ? Math.min(180_000, Math.max(1_000, rawTimeout)) : 30_000;
   try {
     const r = await fetchImpl(target.base + pathname, {
       method: init.method ?? "GET",
@@ -126,12 +128,13 @@ export async function localDaemonRequest(
         "x-winkit-workspace": bridgeWorkspaceId(init.workspaceId),
       },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-      signal: AbortSignal.timeout(init.timeoutMs ?? 30_000),
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "error",
     });
     const body = await r.json().catch(() => null);
     if (!r.ok) {
       if (r.status === 401 || r.status === 403) resetLocalDaemonCache();
-      return { ok: false, status: r.status, body, error: typeof (body as { error?: unknown })?.error === "string" ? String((body as { error: string }).error) : `daemon returned HTTP ${r.status}` };
+      return { ok: false, status: r.status, body, error: typeof (body as { error?: unknown })?.error === "string" ? redactSecretText((body as { error: string }).error, 300) || `daemon returned HTTP ${r.status}` : `daemon returned HTTP ${r.status}` };
     }
     return { ok: true, status: r.status, body };
   } catch {
@@ -163,7 +166,8 @@ export function vmExec(
   const ws = bridgeWorkspaceId(workspaceId, "");
   const base = { workspaceId: ws, exitCode: null as number | null, stdout: "", stderr: "", truncated: false };
   if (!ws) return Promise.resolve({ ...base, ok: false, error: "invalid workspace id" });
-  const cmd = String(command ?? "");
+  if (typeof command !== "string") return Promise.resolve({ ...base, ok: false, error: "command must be a string" });
+  const cmd = command;
   if (!cmd.trim()) return Promise.resolve({ ...base, ok: false, error: "command is required" });
   if (cmd.length > 8000) return Promise.resolve({ ...base, ok: false, error: "command is too long (max 8000 chars)" });
   const timeout = Math.min(300_000, Math.max(1_000, Number(opts.timeoutMs) || 60_000));
@@ -207,9 +211,13 @@ function flattenStrings(value: unknown, out: string[]): void {
   else if (value && typeof value === "object") for (const v of Object.values(value)) flattenStrings(v, out);
 }
 
+/** Memory files larger than this are skipped; search never buffers unbounded reads. */
+const MEMORY_MAX_FILE_BYTES = 4 * 1024 * 1024;
+
 function memoryLines(file: string): string[] {
   let text = "";
   try {
+    if (fs.statSync(file).size > MEMORY_MAX_FILE_BYTES) return [];
     text = fs.readFileSync(file, "utf8");
   } catch {
     return [];
@@ -228,8 +236,24 @@ function memoryLines(file: string): string[] {
 
 function collectMemoryFiles(root: string, maxFiles: number): string[] {
   const out: string[] = [];
+  let rootReal = "";
+  try {
+    rootReal = fs.realpathSync(root);
+  } catch {
+    return out;
+  }
   const push = (file: string) => {
-    if (out.length < maxFiles && fs.existsSync(file) && fs.statSync(file).isFile()) out.push(file);
+    if (out.length >= maxFiles) return;
+    try {
+      const st = fs.statSync(file);
+      if (!st.isFile() || st.size > MEMORY_MAX_FILE_BYTES) return;
+      // A workspace-writable symlink must never lead the host-side search outside the workspace.
+      const real = fs.realpathSync(file);
+      if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return;
+      out.push(file);
+    } catch {
+      /* missing or unreadable files are simply not collected */
+    }
   };
   push(path.join(root, "WINKIT_MEMORY.md"));
   push(path.join(root, ".winkit", "stm.json"));
@@ -260,7 +284,7 @@ export function searchWorkspaceMemory(
 ): { workspaceId: string; query: string; root: string; files: string[]; hits: WorkspaceMemoryHit[] } {
   const ws = bridgeWorkspaceId(workspaceId);
   const root = workspaceMountDir(ws, opts.home ?? winkitHome());
-  const q = String(query ?? "").trim();
+  const q = String(query ?? "").trim().slice(0, 500);
   const tokens = q.toLowerCase().split(/\s+/).filter((t) => t.length > 1);
   if (!q || !tokens.length) return { workspaceId: ws, query: q, root, files: [], hits: [] };
   const files = collectMemoryFiles(root, Math.max(1, opts.maxFiles ?? 40));
@@ -321,6 +345,7 @@ export async function bridgeCheckpointDiff(workspaceId: string, input: { from: s
   const to = String(input.to ?? "").trim();
   if (!SHA_RE.test(from)) return { ok: false, workspaceId: ws, error: "from must be a checkpoint sha" };
   if (to && !SHA_RE.test(to)) return { ok: false, workspaceId: ws, error: "to must be a checkpoint sha" };
+  if (input.path !== undefined && String(input.path).length > 1024) return { ok: false, workspaceId: ws, error: "path is too long (max 1024 chars)" };
   const q = new URLSearchParams({ from });
   if (to) q.set("to", to);
   if (input.path) q.set("path", String(input.path));

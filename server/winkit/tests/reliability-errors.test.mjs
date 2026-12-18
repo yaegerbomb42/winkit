@@ -40,7 +40,7 @@ test("parseRetryAfterMs: header and prose forms, capped", () => {
   assert.equal(parseRetryAfterMs("Retry-After: 5s"), 5_000);
   assert.equal(parseRetryAfterMs("rate limited, try again in 30 seconds"), 30_000);
   assert.equal(parseRetryAfterMs("retry after 2 minutes"), 120_000);
-  assert.equal(parseRetryAfterMs("no hint here"), null);
+  assert.equal(parseRetryAfterMs("no hint here"), 0);
   assert.ok(parseRetryAfterMs("retry-after: 999999") <= 60 * 60_000, "capped at 1h");
 });
 

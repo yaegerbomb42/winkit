@@ -4,6 +4,7 @@ import { AlertTriangle, RefreshCw, ShieldCheck, ShieldOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { resolveAdapterSurface } from "../../shared/app-adapters.mjs";
 import { fetchAdapters, type AdapterPolicy, type AdapterRegistryState, type AppAdapter } from "@/lib/daemon";
+import { adapterApprovalReadout, adapterSandboxReadout } from "@/lib/readout";
 import type { Settings } from "@/lib/settings";
 
 const chip = "rounded-full border px-1.5 py-px font-mono text-[9.5px] leading-4";
@@ -68,8 +69,19 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
   // Same resolver the daemon uses (shared/app-adapters.mjs), fed the daemon's
   // own policy. No explicit pin or measured outcomes exist in this view, so
   // surfaceSource here is policy or default — never dressed up as more.
-  const resolved = resolveAdapterSurface(adapter, { policy });
-  const p = adapter.provenance;
+  const surfaces = Array.isArray(adapter.surfaces) && adapter.surfaces.length ? adapter.surfaces : (["plugin"] as AppAdapter["surfaces"]);
+  const resolved = resolveAdapterSurface({ ...adapter, surfaces }, { policy });
+  const p = adapter.provenance ?? null;
+  const actions = Array.isArray(adapter.actions) ? adapter.actions : [];
+  const capabilities = Array.isArray(adapter.capabilities) ? adapter.capabilities : [];
+  const sandbox = adapterSandboxReadout(adapter.sandbox);
+  const approval = adapterApprovalReadout(adapter.approval);
+  const sourceTone = p?.source ? (SOURCE_TONE[p.source] ?? SOURCE_TONE.workspace) : "border-white/[0.1] text-white/40";
+  const trustTone = p?.trust === "signed"
+    ? "border-emerald-300/25 text-emerald-300/80"
+    : p?.trust === "unsigned"
+      ? "border-amber-300/25 text-amber-200/80"
+      : "border-white/[0.12] text-white/45";
   return (
     <article className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -78,15 +90,15 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
           {adapter.id} · v{adapter.version} · {adapter.kind}
         </span>
         <span className="flex-1" />
-        <span className={`${chip} ${SOURCE_TONE[p.source] ?? SOURCE_TONE.workspace}`} title="Where this adapter was loaded from">
-          {p.source}
+        <span className={`${chip} ${sourceTone}`} title="Where this adapter was loaded from">
+          {p?.source ?? "source unknown"}
         </span>
         <span
-          className={`${chip} inline-flex items-center gap-1 ${p.trust === "signed" ? "border-emerald-300/25 text-emerald-300/80" : "border-amber-300/25 text-amber-200/80"}`}
-          title={p.trust === "signed" ? "Manifest signature verified at load" : "Unsigned manifest"}
+          className={`${chip} inline-flex items-center gap-1 ${trustTone}`}
+          title={p?.trust === "signed" ? "Manifest signature verified at load" : p?.trust === "unsigned" ? "Unsigned manifest" : "Daemon did not report trust"}
         >
-          {p.trust === "signed" ? <ShieldCheck size={10} /> : <ShieldOff size={10} />}
-          {p.trust}
+          {p?.trust === "signed" ? <ShieldCheck size={10} /> : p?.trust === "unsigned" ? <ShieldOff size={10} /> : <AlertTriangle size={10} />}
+          {p?.trust ?? "trust unknown"}
         </span>
       </header>
       {adapter.description && <p className="mt-1 text-[11.5px] leading-relaxed text-white/45">{adapter.description}</p>}
@@ -96,24 +108,44 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
           <dd>
             <span className="font-mono text-white/80">{resolved.surface}</span>
             <span className="text-white/40"> via {SURFACE_SOURCE_LABEL[resolved.source] ?? resolved.source} ({resolved.reason})</span>
-            <span className="text-white/30"> · declared {adapter.surfaces.join(", ")}</span>
+            <span className="text-white/30"> · declared {surfaces.join(", ")}</span>
           </dd>
         </div>
         <div className="flex flex-wrap items-baseline gap-x-2">
           <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Origin</dt>
           <dd className="min-w-0 font-mono text-[10.5px] text-white/45">
-            {p.file || "—"}
-            {p.installedBy && <span> · by {p.installedBy}</span>}
-            {p.hash && <span title={p.hash}> · sha256:{p.hash.slice(0, 12)}…</span>}
+            {p ? (
+              <>
+                {p.file || "—"}
+                {p.installedBy && <span> · by {p.installedBy}</span>}
+                {p.hash ? <span title={p.hash}> · sha256:{p.hash.slice(0, 12)}…</span> : <span className="text-white/25"> · hash not reported</span>}
+              </>
+            ) : (
+              "provenance not reported by daemon"
+            )}
           </dd>
         </div>
         <div className="flex flex-wrap items-baseline gap-x-2">
           <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Access</dt>
           <dd>
-            risk <span className="font-mono text-white/70">{adapter.riskTier}</span> · auth{" "}
-            <span className="font-mono text-white/70">{adapter.authScope}</span>
-            {adapter.actions.length > 0 && <span className="text-white/35"> · {adapter.actions.length} action(s): {adapter.actions.join(", ")}</span>}
-            {adapter.capabilities.length > 0 && <span className="text-white/35"> · {adapter.capabilities.join(", ")}</span>}
+            risk <span className="font-mono text-white/70">{adapter.riskTier ?? "unknown"}</span> · auth{" "}
+            <span className="font-mono text-white/70">{adapter.authScope ?? "unknown"}</span>
+            {actions.length > 0 && <span className="text-white/35"> · {actions.length} action(s): {actions.join(", ")}</span>}
+            {capabilities.length > 0 && <span className="text-white/35"> · {capabilities.join(", ")}</span>}
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Sandbox</dt>
+          <dd>
+            <span className="font-mono text-white/70">{sandbox.value}</span>
+            <span className="text-white/40"> · {sandbox.detail}</span>
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Approval</dt>
+          <dd>
+            <span className={`font-mono ${approval.value.startsWith("Required") ? "text-amber-200/85" : "text-white/70"}`}>{approval.value}</span>
+            <span className="text-white/40"> · {approval.detail}</span>
           </dd>
         </div>
       </dl>

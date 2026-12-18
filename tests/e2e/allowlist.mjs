@@ -53,6 +53,12 @@ export const SECRET_ALLOWLIST = [
       "Mirror of the apps/winkit fixture: labelled fake connector credentials in tests. Not real tokens.",
   },
   {
+    file: "server/winkit/tests/connectors-hardening.test.mjs",
+    pattern: "slack-token",
+    reason:
+      "Labelled fake Slack bot-token fixtures in redaction tests (obvious placeholder values used only to prove redaction). Not real tokens.",
+  },
+  {
     file: "server/winkit/tests/ignition.test.mjs",
     pattern: "anthropic-key",
     reason:
