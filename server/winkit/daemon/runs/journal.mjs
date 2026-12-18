@@ -340,7 +340,15 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
       const stale = aliveNow === false || (aliveNow === null && now - started >= staleRunningMs);
       if (!stale) continue;
       // Finalize instead of keeping a zombie "running" entry forever; retention then applies.
-      meta = { ...meta, status: "error", endedAt: new Date(started || now).toISOString(), note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned" };
+      // Mark it `interrupted` so the scheduler can tell a crash-cut run (re-queue
+      // repeat-safe jobs) apart from a run that genuinely ended in error.
+      meta = {
+        ...meta,
+        status: "error",
+        interrupted: true,
+        endedAt: new Date(started || now).toISOString(),
+        note: aliveNow === false ? "daemon process exited while run was active" : "stale running journal pruned",
+      };
       try { writeFileAtomicSync(path.join(dir, id + ".meta.json"), JSON.stringify(meta), { mode: 0o600 }); } catch {}
       journals.delete(id);
     }

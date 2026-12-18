@@ -206,11 +206,31 @@
       return 0;
     }
 
+    // Deterministic world hash (FNV-1a over sorted cell->type pairs). Two
+    // worlds with the same seed + edits always produce the same hash; any
+    // terrain/block difference changes it. Keys the "same seed -> same world
+    // hash" gate.
+    function worldHash() {
+      var h = 2166136261 >>> 0;
+      var items = [];
+      blocks.forEach(function (v, k) { items.push(k + "=" + v); });
+      items.sort();
+      for (var i = 0; i < items.length; i++) {
+        var s = items[i];
+        for (var j = 0; j < s.length; j++) {
+          h ^= s.charCodeAt(j);
+          h = Math.imul(h, 16777619);
+        }
+      }
+      return (h >>> 0).toString(16);
+    }
+
     return {
       seed: seed, size: size, blocks: blocks,
       heightAt: heightAt, biomeAt: biomeAt, get: get, set: set,
       isSolid: isSolid, edits: edits, applyEdits: applyEdits,
       serialize: serialize, groundY: groundY, inBounds: inBounds,
+      worldHash: worldHash,
     };
   }
 

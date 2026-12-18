@@ -594,8 +594,25 @@ function appPolicyFor(policy, adapter, ctx) {
  * Pick the surface for a resolved adapter.
  * ctx: { surface? (explicit pin), app?, policy?, outcomes? (route records) }
  * Returns { surface, source: "pin"|"policy"|"measured"|"default", reason }.
+ *
+ * Honesty: a pin the adapter does not declare, and a policy that disables every
+ * declared surface, are reported in the reason — never silently skipped.
  */
 export function resolveAdapterSurface(adapter, ctx = {}) {
+  const picked = pickAdapterSurface(adapter, ctx);
+  const notes = [];
+  if (ctx.surface && !adapter.surfaces.includes(ctx.surface)) {
+    notes.push("pin '" + ctx.surface + "' not declared by adapter — ignored");
+  }
+  const appPolicy = appPolicyFor(ctx.policy, adapter, ctx);
+  const disabled = new Set(appPolicy?.disabledSurfaces || []);
+  if (picked.source !== "pin" && adapter.surfaces.length && adapter.surfaces.every((s) => disabled.has(s))) {
+    notes.push("all declared surfaces policy-disabled — declared order used as fail-safe");
+  }
+  return notes.length ? { ...picked, reason: picked.reason + "; " + notes.join("; ") } : picked;
+}
+
+function pickAdapterSurface(adapter, ctx = {}) {
   const declared = adapter.surfaces;
   const appPolicy = appPolicyFor(ctx.policy, adapter, ctx);
   const disabled = new Set(appPolicy?.disabledSurfaces || []);

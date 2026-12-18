@@ -622,6 +622,9 @@
         // ==========================================
         // PLAYGROUND ENVIRONMENT ARENA
         // ==========================================
+        // Half-extent of the playground: perimeter walls sit at ±ARENA_SIZE
+        // and the ground plane spans 2×ARENA_SIZE. (Props spawn out to r≈60.)
+        const ARENA_SIZE = 80;
         // Ground Box Collider (Deep thick solid floor so characters never clip or sink)
         const GROUND_DEPTH = 6.0;
         const groundShape = new CANNON.Box(new CANNON.Vec3(ARENA_SIZE, GROUND_DEPTH / 2, ARENA_SIZE));
@@ -1208,11 +1211,21 @@
 
                 socket.on('joined', (data) => {
                     console.log('[Multiplayer] Joined sandbox room:', data);
+                    // Join-in-progress: the server sends everyone already in
+                    // the room, so create their ragdolls/tethers immediately.
+                    if (data && data.players) {
+                        Object.values(data.players).forEach((player) => {
+                            if (player.id === socket.id || remotePlayers.has(player.id)) return;
+                            const remoteRagdoll = createRagdoll(player.color || 0xf43f5e, 5, 25);
+                            remotePlayers.set(player.id, remoteRagdoll);
+                            addTetherConstraint(myPlayer, remoteRagdoll);
+                        });
+                    }
                     updatePlayerListUI();
                 });
 
                 socket.on('playerJoined', (player) => {
-                    if (player.id === socket.id) return;
+                    if (player.id === socket.id || remotePlayers.has(player.id)) return;
                     console.log('[Multiplayer] Real human joined:', player);
                     const remoteRagdoll = createRagdoll(player.color || 0xf43f5e, 5, 25);
                     remotePlayers.set(player.id, remoteRagdoll);
@@ -1244,6 +1257,24 @@
                             }
                         }
                     }
+                    updatePlayerListUI();
+                });
+
+                socket.on('disconnect', () => {
+                    networkStatus.innerText = 'Disconnected — reconnecting…';
+                    // The server forgets us on disconnect: drop remote ragdolls
+                    // so a reconnect starts from a clean 'joined' roster.
+                    remotePlayers.forEach((r) => {
+                        removeRagdoll(r);
+                        for (let i = activeTethers.length - 1; i >= 0; i--) {
+                            if (activeTethers[i].p2 === r) {
+                                world.removeConstraint(activeTethers[i].constraint);
+                                scene.remove(activeTethers[i].visualRope);
+                                activeTethers.splice(i, 1);
+                            }
+                        }
+                    });
+                    remotePlayers.clear();
                     updatePlayerListUI();
                 });
             } catch (err) {

@@ -321,7 +321,15 @@ export class SessionStore {
   save() {
     if (!this.file) return;
     try {
-      fs.writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
+      // Atomic replace: a crash mid-write must never truncate sessions.json
+      // (which would log out every paired browser on the next restart).
+      const tmp = this.file + "." + process.pid + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
+      fs.chmodSync(tmp, 0o600);
+      try { fs.renameSync(tmp, this.file); } catch (e) {
+        try { fs.unlinkSync(tmp); } catch {}
+        throw e;
+      }
     } catch {}
   }
   create({ scope = "workspace", label = "", namespace = null } = {}) {
@@ -10494,6 +10502,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
     let error = typeof q.error === "string" ? q.error.slice(0, 500) : null;
     const attempts = Math.max(0, Math.round(Number(q.attempts) || 0));
     let reconciliationRequired = q.reconciliationRequired === true;
+    let finishedAt = Number(q.finishedAt) || null;
     // Interrupted = claimed by a different boot (bootId is authoritative; PID
     // is only a legacy fallback — a reused PID must not look like this boot).
     const interrupted = status === "running" && (q.bootId ? q.bootId !== bootId : Number(q.pid) !== pid);
@@ -10504,6 +10513,9 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       status = rec.status;
       error = rec.error;
       reconciliationRequired = rec.reconciliationRequired;
+      // Journal-terminal but the daemon died before recording the end: without
+      // finishedAt the item would never be pruned from the queue.
+      if (QUEUE_FINAL_STATUS.includes(status) && !finishedAt) finishedAt = now;
     }
     store.queue.push({
       id: String(q.id),
@@ -10542,7 +10554,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       error,
       enqueuedAt: Number(q.enqueuedAt) || now,
       startedAt: Number(q.startedAt) || null,
-      finishedAt: Number(q.finishedAt) || null,
+      finishedAt,
     });
   }
   for (const wch of Array.isArray(raw.watchers) ? raw.watchers : []) {
@@ -10586,9 +10598,21 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
   return store;
 }
 
+/**
+ * Journal status for crash reconciliation. A journal finalized by
+ * `pruneRunJournals` because its process died (`interrupted: true`) is NOT a
+ * terminal outcome — the scheduler must not treat it as a real error, or
+ * repeat-safe jobs would be failed instead of re-queued on restart.
+ */
+function schedulerJournalStatus(meta) {
+  if (!meta || meta.status === "running" || meta.status === "paused") return null;
+  if (meta.interrupted === true) return null;
+  return meta.status === "completed" ? "done" : meta.status;
+}
+
 function readSchedulerStore(now = Date.now()) {
   return normalizeSchedulerStore(readJsonFile(SCHEDULER_FILE), now, process.pid, {
-    journalStatus: (runId) => { const m = loadRunMeta(runId); return m && m.status !== "running" ? m.status === "completed" ? "done" : m.status : null; },
+    journalStatus: (runId) => schedulerJournalStatus(loadRunMeta(runId)),
   });
 }
 
@@ -10625,6 +10649,9 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
  */
 export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger = "schedule", id = null, advance = true } = {}) {
   if (!store || !schedule) return null;
+  // Capacity is checked before advancing: a full queue must not consume a
+  // one-off (it would be disabled with its run silently dropped).
+  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && ["queued", "running", "paused"].includes(q.status));
   if (advance) {
     schedule.nextRunAt = nextRunAt(schedule, now);
@@ -10670,7 +10697,6 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
     startedAt: null,
     finishedAt: null,
   };
-  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
   store.queue.push(item);
   return item;
 }
@@ -10744,7 +10770,9 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
   if (QUEUE_FINAL_STATUS.includes(item.status)) return item;
   item.status = QUEUE_FINAL_STATUS.includes(status) ? status : "done";
   item.runId = runId || item.runId;
-  item.error = error || item.error;
+  // A clean finish clears a stale error left by an earlier attempt; an error
+  // finish keeps the newest message.
+  item.error = error || (item.status === "error" ? item.error : null);
   item.pid = null;
   item.bootId = null;
   item.finishedAt = now;
@@ -10862,6 +10890,7 @@ export function inQuietHours(settings, now = Date.now()) {
 
 /** Enqueues a proactive agent run; dedupes active items with the same dedupeKey. */
 export function enqueueProactiveRun(store, workspaceId, { prompt, trigger, name = "", reason = "", tier = "grunt", tokenCap = 0, spendCapUsd = 0, watcherId = null, profileId = null, dedupeKey = null } = {}, now = Date.now()) {
+  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
   if (dedupeKey) {
     const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === dedupeKey && (q.status === "queued" || q.status === "running" || q.status === "paused"));
     if (active) return null;
@@ -10870,6 +10899,9 @@ export function enqueueProactiveRun(store, workspaceId, { prompt, trigger, name 
     id: schedulerId("q"), workspaceId, scheduleId: null, watcherId, trigger,
     name: String(name).slice(0, 80), reason: String(reason).slice(0, 300),
     kind: "one-off", priority: 0, isolation: null, mode: null,
+    // Proactive runs can have external effects (messages, files); a crash must
+    // pause for review, never auto-retry as if the job were repeat-safe.
+    repeatSafe: false,
     tier: normTier(tier, "grunt"), tokenCap: Math.round(normCap(tokenCap, 1e12)), spendCapUsd: normCap(spendCapUsd, 1e6),
     dedupeKey: dedupeKey ? String(dedupeKey).slice(0, 120) : null,
     tokensUsed: 0, costUsd: 0,
@@ -11530,20 +11562,31 @@ export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspec
   }
 }
 
+/**
+ * Advances one schedule against the store; true when the store changed.
+ * A one-off whose runAt already passed (created late, clock moved, or
+ * normalized to null) fires once now instead of spinning forever on a null
+ * nextRunAt; enqueueScheduleRun disables it (and leaks nothing when the queue
+ * is full).
+ */
+export function advanceDueSchedule(store, schedule, now = Date.now()) {
+  if (!schedule || !schedule.enabled) return false;
+  if (!Number.isFinite(schedule.nextRunAt)) {
+    if (schedule.runAt && Number(schedule.runAt) <= now) enqueueScheduleRun(store, schedule, now);
+    else schedule.nextRunAt = nextRunAt(schedule, now);
+    return true;
+  }
+  if (schedule.nextRunAt > now) return false;
+  enqueueScheduleRun(store, schedule, now);
+  return true;
+}
+
 /** One scheduler pass: enqueue due schedules, prune old queue items, pump idle workspaces. */
 export function schedulerTick({ now = Date.now() } = {}) {
   const store = readSchedulerStore(now);
   let changed = false;
   for (const schedule of store.schedules) {
-    if (!schedule.enabled) continue;
-    if (!Number.isFinite(schedule.nextRunAt)) {
-      schedule.nextRunAt = nextRunAt(schedule, now);
-      changed = true;
-      continue;
-    }
-    if (schedule.nextRunAt > now) continue;
-    enqueueScheduleRun(store, schedule, now);
-    changed = true;
+    if (advanceDueSchedule(store, schedule, now)) changed = true;
   }
   if (pruneSchedulerQueue(store, now)) changed = true;
   try { goalsTick(now); } catch {}
@@ -12642,10 +12685,19 @@ export function desktopBrokerFor(w) {
 export async function desktopAttachment(w, env = process.env) {
   const cfg = runnerConfig(env);
   if (!cfg.vmAttach) return { attached: false, reason: "vm_attach_disabled" };
-  if (w.vm !== "running") return { attached: false, reason: "vm_not_running" };
+  // The cached w.vm state starts "off" after a daemon restart and is only
+  // refreshed by the 1.5 s Docker tick. The VM controller socket is the real
+  // authority: if the VM is still running (controller answers on vm.sock),
+  // a restart must not silently drop the runner's desktop attachment.
+  const socketPresent = !!(w && w.runDir && fs.existsSync(vmSocketPath(w)));
+  if (w.vm !== "running" && !socketPresent) return { attached: false, reason: "vm_not_running" };
   const broker = desktopBrokerFor(w);
   const healthy = await broker.health();
-  return healthy ? { attached: true, broker } : { attached: false, reason: "transport_unhealthy" };
+  if (!healthy) {
+    return { attached: false, reason: w.vm === "running" ? "transport_unhealthy" : "vm_not_running" };
+  }
+  if (w.vm !== "running" && socketPresent) w.vm = "running"; // reconcile stale cached state
+  return { attached: true, broker };
 }
 
 /** Writes Claude Code hook config into the per-workspace home so PreToolUse runs the safety hook. */
@@ -13993,6 +14045,16 @@ export function orderModelRefs(input) {
   return { order: [...ready, ...coolingRefs], cursor };
 }
 
+/** Retry-After is either delta-seconds or an HTTP-date; both yield a non-negative ms delay. */
+export function parseRetryAfterMs(value, now = Date.now()) {
+  const raw = String(value == null ? "" : value).trim();
+  if (!raw) return 0;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return seconds > 0 ? Math.round(seconds * 1000) : 0;
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, at - now) : 0;
+}
+
 /** Records one upstream attempt and computes its cooldown. Mirrors recordRouteOutcome in router.ts. */
 export function recordRouteOutcome(health, key, outcome) {
   const now = outcome.now ?? Date.now();
@@ -14006,7 +14068,7 @@ export function recordRouteOutcome(health, key, outcome) {
   let base = 0;
   if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
   else if (status >= 500) base = 5_000;
-  else if (status === 401 || status === 403) base = 60_000;
+  else if (status === 401 || status === 403 || status === 402) base = 60_000;
   else if (!status) base = 5_000;
   else base = 2_000;
   const cooldown = Math.min(base * Math.min(failures, 4), 5 * 60_000);
@@ -15212,14 +15274,14 @@ export function emitRouteOutcome(w, raw) {
 }
 export function gatewayOutcomeKind(status, err) {
   if (err) return "provider-outage";
-  if (status === 429 || status >= 500 || status === 401 || status === 403) return "provider-outage";
+  if (status === 402 || status === 429 || status >= 500 || status === 401 || status === 403) return "provider-outage";
   if ((status === 400 || status === 404 || status === 422)) return "model-failure";
   return "unknown";
 }
 
 /** Sends an Anthropic Messages request through the routed upstream, failing over with cooldowns. */
 export async function gatewayMessages(req, res, b, upstream, w) {
-  const aerr = (status, message) => json(res, status, { type: "error", error: { type: status === 401 ? "authentication_error" : "api_error", message } });
+  const aerr = (status, message, headers) => json(res, status, { type: "error", error: { type: status === 401 ? "authentication_error" : "api_error", message } }, headers);
   if (!upstream) return aerr(503, "no upstream configured");
   const routing = upstream.routing || null;
   if (w && routing) {
@@ -15361,15 +15423,15 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         break;
       }
       const text = (await r.text().catch(() => "")).slice(0, 2000);
-      const ra = Number(r.headers.get("retry-after"));
-      if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status: r.status, retryAfterMs: ra > 0 ? ra * 1000 : undefined, latencyMs: Date.now() - t0 });
-      last = { status: r.status, text };
+      const retryAfterMs = parseRetryAfterMs(r.headers.get("retry-after"));
+      if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status: r.status, retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined, latencyMs: Date.now() - t0 });
+      last = { status: r.status, text, retryAfterMs };
       emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: gatewayOutcomeKind(r.status), status: r.status, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
       r = null;
-      // Credential, rate-limit and upstream failures fail over; real client errors surface immediately.
+      // Credential, rate-limit, billing and upstream failures fail over; real client errors surface immediately.
       // Model-id rejections (invalid/unknown model, 404) also fail over so one bad route cannot kill the turn.
       const modelRejected = (last.status === 400 || last.status === 404 || last.status === 422) && /invalid[_ ]model|model.*(not found|does not exist|not exist|unknown|invalid)|unknown model|no such model|not a valid model/i.test(last.text || "");
-      if (!(last.status === 401 || last.status === 403 || last.status === 429 || last.status >= 500 || modelRejected)) break;
+      if (!(last.status === 401 || last.status === 403 || last.status === 402 || last.status === 429 || last.status >= 500 || modelRejected)) break;
     }
     return { r, adapter, model, protocol, last, requestedModel: baseReq.model || "", normalizedModel: model, servedModel: model };
   };
@@ -15389,7 +15451,12 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   if (w && routing) {
     try { writeModelsSnapshot(w, routing); } catch {}
   }
-  if (!r) return aerr(last && last.status === 401 ? 401 : (last && last.status) || 502, (last && last.text) || "all provider routes failed");
+  if (!r) {
+    const status = last && last.status === 401 ? 401 : (last && last.status) || 502;
+    // Keep the upstream Retry-After so a 429/402 client can back off instead of hammering.
+    const retry = last && last.retryAfterMs > 0 ? { "retry-after": String(Math.max(1, Math.ceil(last.retryAfterMs / 1000))) } : undefined;
+    return aerr(status, (last && last.text) || "all provider routes failed", retry);
+  }
 
   // Direct Anthropic pass-through keeps native thinking signatures intact.
   if (protocol === "anthropic") {
@@ -15735,15 +15802,24 @@ async function handlePair(req, res) {
   if (!rl.ok) return json(res, 429, { error: "too many pairing attempts" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
   const code = typeof body.code === "string" ? body.code.trim() : "";
+  // Validate the request shape BEFORE redeeming: a valid one-time code must not
+  // be burned by a malformed request (invalid workspace id -> 400, retry works).
+  const namespace = pairWorkspace(req, body);
   let method = null;
-  const redeemed = pairing.redeem(code);
-  if (redeemed.ok) method = "code";
-  else if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  // Operator token is an explicit alternate credential: check it FIRST so a
+  // manual operator pairing never burns the one-time pairing code's failure
+  // budget (5 wrong-looking attempts would otherwise revoke the real code).
+  if (code && safeEqual(code, TOKEN)) method = "operator-token";
+  let redeemed = null;
+  if (!method) {
+    redeemed = pairing.redeem(code);
+    if (redeemed.ok) method = "code";
+  }
   if (!method) {
     if (!pairing.active && !redeemed.revoked) issuePairingCode("previous code expired or was used");
     return json(res, 401, { error: redeemed.reason || "invalid pairing code", revoked: !!redeemed.revoked });
   }
-  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace: pairWorkspace(req, body) });
+  const s = sessions.create({ scope: "workspace", label: String(req.headers.origin || "local"), namespace });
   const secure = requestIsSecure(req);
   const origin = req.headers.origin ? originOf(req.headers.origin) : null;
   const crossSite = !!origin && origin.replace(/^https?:\/\//, "") !== req.headers.host;
@@ -15805,7 +15881,8 @@ async function handleLocalPair(req, res) {
   const body = safeJson(await readBody(req, 16 * 1024)) || {};
   const secret = typeof body.secret === "string" ? body.secret.trim() : "";
   if (!localPairSecret || !safeEqual(secret, localPairSecret)) return json(res, 401, { error: "invalid local auto-pair secret" });
-  const s = sessions.create({ scope: "workspace", label: "local-auto-pair", namespace: pairWorkspace(req, body) });
+  const namespace = pairWorkspace(req, body);
+  const s = sessions.create({ scope: "workspace", label: "local-auto-pair", namespace });
   return json(res, 200, { token: s.token, scope: s.scope, expiresAt: s.expiresAt, method: "local-auto-pair" });
 }
 
@@ -17487,35 +17564,48 @@ export function startDaemon() {
   pruneRunJournals();
   setInterval(() => pruneRunJournals(), 6 * 60 * 60 * 1000).unref();
   TOKEN = loadOperatorToken();
-  writeLocalPairSecret();
   IMAGE = buildContext();
   writeSeccomp();
   ws(DEFAULT_WORKSPACE);
 
-  setInterval(() => {
-    const n = cpuSample();
-    const dt = n.total - prevCpu.total, di = n.idle - prevCpu.idle;
-    state.host.cpu = dt > 0 ? Math.round((1 - di / dt) * 1000) / 10 : 0;
-    state.host.memUsed = os.totalmem() - os.freemem();
-    state.host.memTotal = os.totalmem();
-    prevCpu = n;
-  }, 1000).unref();
-  tick();
-  autoStartDockerOnBoot();
-  poolBoot();
-  touchHostHeartbeat();
-  setInterval(touchHostHeartbeat, 15_000).unref();
-  setInterval(sweepIdle, 30_000).unref();
-  autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
-  schedulerBoot(); // resume durable run schedules + queued runs
-  channelBoot(); // telegram long-poll; no-ops until a vault token is saved
-  thermalPoll();
-
   server.listen(PORT, HOST, () => {
     console.log("\n  winkit " + VERSION + "  ·  " + HOST + ":" + PORT);
+    // Publish the auto-pair secret and start background work only after we own
+    // the port: a second instance failing with EADDRINUSE must neither delete
+    // the live daemon's local-pair file (its exit cleanup) nor run queued jobs.
+    writeLocalPairSecret();
+    setInterval(() => {
+      const n = cpuSample();
+      const dt = n.total - prevCpu.total, di = n.idle - prevCpu.idle;
+      state.host.cpu = dt > 0 ? Math.round((1 - di / dt) * 1000) / 10 : 0;
+      state.host.memUsed = os.totalmem() - os.freemem();
+      state.host.memTotal = os.totalmem();
+      prevCpu = n;
+    }, 1000).unref();
+    tick();
+    autoStartDockerOnBoot();
+    poolBoot();
+    touchHostHeartbeat();
+    setInterval(touchHostHeartbeat, 15_000).unref();
+    setInterval(sweepIdle, 30_000).unref();
+    autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
+    schedulerBoot(); // resume durable run schedules + queued runs
+    channelBoot(); // telegram long-poll; no-ops until a vault token is saved
+    thermalPoll();
     issuePairingCode("");
   });
-  server.on("error", (e) => { console.error(String(e)); process.exit(1); });
+  server.on("error", (e) => {
+    if (e && e.code === "EADDRINUSE") {
+      console.error("\n  winkit cannot start: " + HOST + ":" + PORT + " is already in use.");
+      console.error("  Another winkit daemon (or an unrelated process) owns the port.");
+      console.error("  Stop it, or set WINKIT_PORT (and WINKIT_HOST) to a free address.");
+    } else if (e && e.code === "EACCES") {
+      console.error("\n  winkit cannot bind " + HOST + ":" + PORT + ": permission denied (ports below 1024 need root).");
+    } else {
+      console.error(String(e));
+    }
+    process.exit(1);
+  });
   return server;
 }
 
