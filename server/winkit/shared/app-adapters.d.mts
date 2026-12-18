@@ -4,11 +4,16 @@ export declare const SURFACE_TIERS: Record<AdapterSurface, { tier: number; name:
 export declare const ADAPTER_RISK_TIERS: readonly ["read", "write", "execute", "destructive_or_external"];
 export declare const ADAPTER_AUTH_SCOPES: readonly ["none", "workspace", "user", "company"];
 export declare const ADAPTER_SOURCES: readonly ["builtin", "workspace", "company"];
+/** Egress modes a manifest may declare. "undeclared" is loader-assigned only. */
+export declare const ADAPTER_EGRESS_MODES: readonly ["none", "allowlist", "open"];
 
 export type AdapterSurface = "plugin" | "code" | "dom" | "gui";
 export type AdapterRiskTier = "read" | "write" | "execute" | "destructive_or_external";
 export type AdapterAuthScope = "none" | "workspace" | "user" | "company";
 export type AdapterSource = "builtin" | "workspace" | "company";
+export type AdapterEgressMode = "none" | "allowlist" | "open";
+/** Normalized egress: declared modes plus "undeclared" for legacy manifests. */
+export type AdapterSandboxEgress = AdapterEgressMode | "undeclared";
 
 export interface AdapterProvenance {
   source: AdapterSource;
@@ -16,6 +21,31 @@ export interface AdapterProvenance {
   file: string;
   hash: string;
   trust: "signed" | "unsigned";
+}
+
+/** Sandbox scope as declared in a manifest; omitted parts default restrictive. */
+export interface AdapterSandboxDeclaration {
+  network?: { egress?: AdapterEgressMode; hosts?: string[] };
+  fs?: { read?: string[]; write?: string[] };
+}
+
+/**
+ * Normalized sandbox scope. `declared: false` (egress "undeclared") means the
+ * manifest promised no sandbox — never present it as sandboxed.
+ */
+export interface AdapterSandbox {
+  declared: boolean;
+  network: { egress: AdapterSandboxEgress; hosts: string[] };
+  fs: { read: string[]; write: string[] };
+}
+
+export type AdapterApprovalLevel = "none" | "standard" | "elevated";
+
+/** Approval-gate data derived from risk tier, auth scope, trust and sandbox. */
+export interface AdapterApprovalGate {
+  required: boolean;
+  level: AdapterApprovalLevel;
+  reasons: string[];
 }
 
 export interface AppAdapter {
@@ -31,6 +61,8 @@ export interface AppAdapter {
   match: { apps: string[]; domains: string[]; keywords: string[] };
   actions: string[];
   provenance: AdapterProvenance;
+  sandbox: AdapterSandbox;
+  approval: AdapterApprovalGate;
 }
 
 export interface AdapterRegistry {
@@ -49,7 +81,75 @@ export interface AdapterResolution {
   score: number | null;
   reason: string;
   provenance: AdapterProvenance;
+  riskTier: AdapterRiskTier;
+  authScope: AdapterAuthScope;
+  sandbox: AdapterSandbox;
+  approval: AdapterApprovalGate;
 }
+
+export type AdapterAuditEventKind =
+  | "adapter-loaded"
+  | "adapter-rejected"
+  | "adapter-shadowed"
+  | "adapter-resolved"
+  | "adapter-unresolved";
+
+/**
+ * What adapterAuditEvent reads from its subject: a normalized adapter, a
+ * resolution, or a partial record (e.g. `{ reason }` for a rejection).
+ */
+export interface AdapterAuditSubject {
+  adapterId?: string;
+  id?: string;
+  version?: string;
+  surface?: AdapterSurface;
+  surfaceSource?: AdapterResolution["surfaceSource"];
+  tier?: number;
+  riskTier?: AdapterRiskTier;
+  authScope?: AdapterAuthScope;
+  sandbox?: AdapterSandbox;
+  approval?: AdapterApprovalGate;
+  provenance?: Partial<AdapterProvenance>;
+  reason?: string;
+}
+
+/**
+ * Redacted trajectory/audit event: ids, tiers, declared scope and provenance
+ * hash only — never task text, action argv/expressions, or credentials.
+ * Fields the subject did not carry are present but undefined; `extra` keys
+ * passed to adapterAuditEvent are spread over the result.
+ */
+export interface AdapterAuditEvent {
+  t: string;
+  type: "winkit";
+  event: AdapterAuditEventKind;
+  adapterId?: string;
+  version?: string;
+  surface?: AdapterSurface;
+  surfaceSource?: AdapterResolution["surfaceSource"];
+  tier?: number;
+  riskTier?: AdapterRiskTier;
+  authScope?: AdapterAuthScope;
+  sandbox?: {
+    declared: boolean;
+    egress?: AdapterSandboxEgress;
+    hosts: string[];
+    fsRead: number;
+    fsWrite: number;
+  };
+  approval?: AdapterApprovalGate;
+  provenance?: {
+    source: AdapterSource;
+    trust: "signed" | "unsigned";
+    hash: string;
+    file?: string;
+  };
+  reason?: string;
+  [key: string]: unknown;
+}
+
+/** Sink for audit events (resolveAdapter ctx.audit, daemon adapterAuditSink). */
+export type AdapterAuditSink = (event: AdapterAuditEvent) => void;
 
 export declare function canonicalManifestJson(value: unknown): string;
 export declare function adapterManifestHash(manifest: Record<string, unknown>): string;
@@ -58,6 +158,24 @@ export declare function validateAdapterManifest(
   manifest: unknown,
   opts?: { source?: AdapterSource },
 ): string | null;
+/** Validate a manifest's declared sandbox scope. Error string, or null when valid/absent. */
+export declare function validateAdapterSandbox(
+  manifest: { sandbox?: unknown; riskTier?: unknown },
+): string | null;
+export declare function normalizeAdapterSandbox(
+  manifest: { sandbox?: unknown } | null | undefined,
+): AdapterSandbox;
+export declare function adapterApprovalGate(adapter: {
+  riskTier: AdapterRiskTier;
+  authScope: AdapterAuthScope;
+  sandbox?: AdapterSandbox;
+  provenance?: Partial<AdapterProvenance>;
+}): AdapterApprovalGate;
+export declare function adapterAuditEvent(
+  kind: AdapterAuditEventKind,
+  subject?: AdapterAuditSubject,
+  extra?: Record<string, unknown>,
+): AdapterAuditEvent;
 export declare function adapterSurfaces(manifest: Record<string, unknown>): AdapterSurface[];
 export declare function normalizeAdapter(
   manifest: Record<string, unknown>,
@@ -85,12 +203,34 @@ export declare function parseAdapterPolicy(text: string): { policy: AdapterPolic
 export declare function adapterSurfaceStats(
   records: unknown[],
   adapterId: string,
-): Partial<Record<AdapterSurface, { successes: number; failures: number; comparable: number; conservative: number; mature: boolean }>>;
+): Partial<Record<AdapterSurface, {
+  successes: number; failures: number; outages: number; cancelled: number; unknown: number;
+  comparable: number; alpha: number; beta: number; mean: number; conservative: number;
+  mature: boolean; avgCostUsd: number | null; avgLatencyMs: number | null;
+}>>;
+
+export interface AdapterSurfaceContext {
+  surface?: AdapterSurface;
+  app?: string;
+  policy?: AdapterPolicy | null;
+  outcomes?: unknown[];
+}
+
+export interface AdapterResolveContext extends AdapterSurfaceContext {
+  domain?: string;
+  task?: string;
+  text?: string;
+  capability?: string;
+  pin?: string;
+  /** Receives the redacted adapter-resolved / adapter-unresolved audit event. */
+  audit?: AdapterAuditSink;
+}
+
 export declare function resolveAdapterSurface(
   adapter: AppAdapter,
-  ctx?: { surface?: AdapterSurface; app?: string; policy?: AdapterPolicy | null; outcomes?: unknown[] },
+  ctx?: AdapterSurfaceContext,
 ): { surface: AdapterSurface; source: "pin" | "policy" | "measured" | "default"; reason: string };
 export declare function resolveAdapter(
   registry: AdapterRegistry,
-  ctx?: { app?: string; domain?: string; task?: string; text?: string; capability?: string; pin?: string; surface?: AdapterSurface; policy?: AdapterPolicy | null; outcomes?: unknown[] },
+  ctx?: AdapterResolveContext,
 ): AdapterResolution | null;
