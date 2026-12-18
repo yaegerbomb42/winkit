@@ -25,6 +25,9 @@ const SHELL = [
   '/apps/loop/manifest.webmanifest',
   '/apps/loop/favicon.ico',
   '/apps/loop/icon-256.png',
+  '/apps/loop/party.js',
+  '/apps/loop/app.css',
+  '/apps/loop/app.js',
 ];
 
 self.addEventListener('install', (e) => {
