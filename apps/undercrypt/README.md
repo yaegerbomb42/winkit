@@ -22,8 +22,9 @@ identical dungeon.
 |---|---|
 | `WASD` / arrows / swipe / on-screen d-pad | Move; walk into an enemy to attack |
 | `Space` | Wait a turn |
-| `Q` / `E` / `R` | Quaff potion / blink scroll / flame scroll |
-| `F` (or tap the ⬇ chip) | Descend stairs |
+| `Q` / `E` / `R` (or tap the `!` / `?` / `*` top-bar chips) | Quaff potion / blink scroll / flame scroll (counts shown in the top bar) |
+| `F` (or tap ⬇ Descend, shown on stairs) | Descend stairs |
+| Tap/click adjacent tile | Move / attack (tap yourself on stairs to descend) |
 | `G` | Toggle HUD |
 | Click seed chip | Copy a `?seed=` share link |
 
@@ -40,7 +41,7 @@ identical dungeon.
 
 - Recursive-shadowcasting FOV with explored-memory fog.
 - 9 enemy types with speed/energy turns, elites, two bosses, one ghost (wraiths pass walls)
-  and one thrower (cultists), simple chase/wander AI.
+  and one thrower (cultists), BFS flow-field pursuit (alerted foes path around corners and remember you for a few turns after losing sight; cultists kite to bolt range), wander AI otherwise.
 - Items: potions, blink/flame scrolls, tiered weapons & armor, gold, chests, healing shrines.
 - XP/leveling, achievements (9, persisted), run autosave to `localStorage` (`undercrypt:save`),
   local run history, and a **co-op race mode** over the shared `WonderMP` layer
@@ -61,3 +62,10 @@ identical dungeon.
   is unaffected and the race UI falls back to offline mode.
 - Registered as a pod in the hub: primary entry in `assets/apps-registry.json`, mirrored
   in the `FALLBACK_APPS` list in the root `index.html` (category "originals").
+
+## Tests
+
+`node apps/undercrypt/test-core.mjs` — extracts the pure core between the
+`__CORE_START__`/`__CORE_END__` markers and asserts seeded determinism,
+stairs reachability on all 10 depths, corner-rounding pursuit, aggro decay,
+cultist kiting, shrine/stacked-loot/flawless-floor rules, and save round-trip.

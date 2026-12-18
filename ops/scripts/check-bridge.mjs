@@ -85,13 +85,23 @@ const KNOWN_EXCEPTIONS = [
 const BRIDGE_EXEMPT_SLUGS = new Set(["winkit"]);
 
 // Explicit per-app classification (title / role evidence in this repo).
-// MP (wonder-mp.js) is required for games only; non-games are N/A.
+// MP (wonder-mp.js) is required for games only; non-games are N/A. A game
+// explicitly designed single-player (mp: "single-player", per its README)
+// is N/A too — it must still be classified "game", not hidden as non-game.
 const APP_KIND = {
   "dweebs-orig":   { kind: "game", note: "DWEEBS brawl (own NetClient server in bundle; index has no wonder-mp)" },
   gamewithfam:     { kind: "game", note: "party-game hub (own server; wonder-gwf.js ?code= companion)" },
+  hexgrid:         { kind: "game", note: "HexGrid chain-reaction strategy (solo/hot-seat/daily + WonderMP online 2-4)" },
+  "orbit-drift":   { kind: "game", note: "Orbit Drift gravity-slingshot racing (solo/ghost + WonderMP online)" },
+  "pixel-duel":    { kind: "game", note: "Pixel Duel arena dash-duel (bots + WonderMP online 2-4)" },
+  "pixel-forge":   { kind: "non-game", note: "Pixel Forge pixel-art/sprite studio tool (optional WonderMP collab, not a game)" },
+  quickdraw:       { kind: "game", note: "QuickDraw drawing-and-guessing party game (WonderMP online 2-4 + solo modes)" },
+  soundlab:        { kind: "non-game", note: "SoundLab step-sequencer/drum-machine/synth tool (optional WonderMP jam, not a game)" },
   "stickshot-orig":{ kind: "game", note: "StickShot arena (own stickshot-mp server, instant join)" },
+  "tower-pulse":   { kind: "game", mp: "single-player", note: "Tower Pulse neon tower defense (single-player by design, fully offline; no MP)" },
   undercrypt:      { kind: "game", note: "UNDERCRYPT roguelike crawler (WonderMP co-op race, offline fallback)" },
   winkit:          { kind: "non-game", note: "winkit agent UI; bridge-exempt Next.js export" },
+  "word-blitz":    { kind: "game", note: "Word Blitz 4x4 word duel (solo/vs AI/daily + WonderMP online)" },
   world:           { kind: "non-game", note: "Infinite Worlds explorer plus local Dweeb survival (no room server)" },
 };
 const LEGACY_HOSTS = ["swarmconnect.site", "looper.icu", "yaeger.info", "famgame.app", "whatisbest.cloud"];
@@ -284,6 +294,7 @@ function auditApp(slug) {
   let mpStatus;
   if (!isGame) mpStatus = kindInfo.kind === "unclassified" ? "unclassified" : "n/a";
   else if (directWonderMp.length) mpStatus = "pass-wondermp";
+  else if (kindInfo.mp === "single-player") mpStatus = "n/a-single-player";
   else if (companions.some((c) => c.usesWonderMP)) mpStatus = "gap-companion-no-lib";
   else if (companions.some((c) => c.ownEntry)) mpStatus = "pass-own-server";
   else if (stickshotArena && /socket\.io/.test(html) && /["']join["']/.test(html)) mpStatus = "pass-own-server";
@@ -343,7 +354,7 @@ function buildReport() {
     "- **Bridge**: block between `<!-- YAEGER_API_BRIDGE -->` markers must be byte-identical to canonical. `winkit` is the only known bridge-exempt exception (loop is checked, incl. its `watch/` copy).",
     "- **sslip**: hosts in `index.html` must be `147-224-158-118.sslip.io` (or bare dotted IP / `<label>.147.224.158.118.sslip.io` per-game subdomain). Plain `http://…sslip.io` fails.",
     "- **localhost**: `http(s)://localhost…` / `127.0.0.1…` URLs *outside* the bridge block fail. The bridge-internal rewrite regex that maps localhost → VPS origin is masked and not flagged.",
-    "- **wonder-mp (games only)**: `<script src=\"…wonder-mp.js\">` or a loaded `wonder-*.js` companion using `WonderMP` = pass-wondermp; a loaded companion handling `?code=`/`?room=` auto-join = pass-own-server; a game with neither = MP gap (failure). Games: dweebs-orig, gamewithfam, stickshot-orig. Non-games (MP n/a): winkit, world (explore + local survival). Bundle contents are out of scope.",
+    "- **wonder-mp (games only)**: `<script src=\"…wonder-mp.js\">` or a loaded `wonder-*.js` companion using `WonderMP` = pass-wondermp; a loaded companion handling `?code=`/`?room=` auto-join = pass-own-server; a game with neither = MP gap (failure). Classification lives in APP_KIND; non-games and games explicitly designed single-player (mp: single-player) are MP n/a. Bundle contents are out of scope.",
     "- **legacy hosts outside the bridge** (e.g. an `og:url`): warning only.", "");
   lines.push("## Per-app verdicts", "",
     "| App | Kind | Bridge | MP (wonder-mp.js) | sslip | localhost (prod, outside bridge) | Verdict |",

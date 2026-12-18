@@ -99,3 +99,47 @@ test("emitRouteOutcome dedupes and bounds; gatewayOutcomeKind separates outage f
   assert.equal(daemon.gatewayOutcomeKind(404), "model-failure");
   assert.equal(daemon.gatewayOutcomeKind(200), "unknown");
 });
+
+test("adapter stamp: gateway outcomes carry adapterId/adapterSurface from run resolution (failover + terminal)", async () => {
+  const run = { runId: "run-adapter", adapterResolution: { adapterId: "acme-crm", surface: "dom", surfaceSource: "measured" } };
+  const { w } = await runGateway({
+    candidates: [cand("p1", "gpt-4o"), cand("p2", "deepseek-chat")], run,
+    handler: (n) => (n === 1 ? resp(429, { error: "rate" }) : resp(200)),
+  });
+  assert.equal(w.routeOutcomes.length, 2);
+  assert.ok(w.routeOutcomes.every((o) => o.adapterId === "acme-crm" && o.adapterSurface === "dom"),
+    "outage and success-evidence attempts both stamped");
+  // No resolution -> no stamp, never guessed.
+  const bare = await runGateway({ candidates: [cand("p1", "gpt-4o")], handler: () => resp(200) });
+  assert.equal(bare.w.routeOutcomes[0].adapterId, null);
+  assert.equal(bare.w.routeOutcomes[0].adapterSurface, null);
+  assert.deepEqual(daemon.adapterOutcomeStamp({ run: { adapterResolution: { adapterId: "x", surface: "telepathy" } } }), {});
+  assert.deepEqual(daemon.adapterOutcomeStamp(null), {});
+});
+
+test("resolveRunAdapter: workspace plugin + measured outcomes pick surface; no match -> null", () => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-adapter-"));
+  fs.mkdirSync(path.join(work, ".winkit", "plugins"), { recursive: true });
+  fs.writeFileSync(path.join(work, ".winkit", "plugins", "acme.json"), JSON.stringify({
+    id: "acme-crm", name: "Acme CRM", version: "1.2.0", surfaces: ["plugin", "dom", "gui"],
+    match: { apps: ["Acme CRM"], keywords: ["acme"] },
+    actions: { list: { type: "shell", argv: ["acme", "list"] } },
+  }));
+  const stamped = (surface, kind, i) => daemon.normalizeRouteOutcome({
+    attemptId: "att-" + surface + "-" + i, model: "m", adapterId: "acme-crm", adapterSurface: surface, outcome: kind, at: i,
+  });
+  const routeOutcomes = [
+    ...Array.from({ length: 12 }, (_, i) => stamped("dom", "verified-success", i)),
+    ...Array.from({ length: 12 }, (_, i) => stamped("plugin", "verified-failure", i)),
+  ];
+  const w = { work, routeOutcomes };
+  const r = daemon.resolveRunAdapter(w, { task: "export the acme records" });
+  assert.equal(r.adapterId, "acme-crm");
+  assert.equal(r.surface, "dom", "measured data (stamped outcomes) moves surface off plugin default");
+  assert.equal(r.surfaceSource, "measured");
+  assert.equal(daemon.resolveRunAdapter(w, { task: "unrelated chore" }), null);
+  assert.equal(daemon.resolveRunAdapter({ work: path.join(work, "missing") }, { task: "acme" }), null, "fail-soft");
+  assert.equal(daemon.resolveRunAdapter(null, { task: "acme" }), null);
+  // Explicit surface pin from run body hints beats measured.
+  assert.equal(daemon.resolveRunAdapter(w, { task: "acme", surface: "gui" }).surface, "gui");
+});
