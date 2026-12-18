@@ -587,7 +587,7 @@ export class TrajectoryProjector {
         add(0, { kind: "status", tag: "loop guard", text: oneLineP(String(ev.text ?? "Stuck loop detected — course-correction nudge sent to the agent.")) });
       } else if (name === "verify") {
         add(0, { kind: "status", tag: "verify", text: `Verify ${String(ev.status ?? "unknown")}${ev.command ? `: ${oneLineP(String(ev.command), 120)}` : ""}`, ...(ev.status === "failed" ? { err: true } : {}) });
-      } else if (name === "approval" || name === "approval:requested" || name === "approval:resolved") {
+      } else if (name === "approval" || name === "approval:requested" || name === "approval:pending" || name === "approval:flagged" || name === "approval:resolved") {
         add(0, { kind: "status", tag: "approval", text: oneLineP(String(ev.text ?? `${name} ${String(ev.tool ?? "")} ${String(ev.decision ?? ev.status ?? "")}`.trim())) });
       } else if (name === "exit") {
         const code = ev.code === null || ev.code === undefined ? null : Number(ev.code);

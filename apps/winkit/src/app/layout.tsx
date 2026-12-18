@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import "./globals.css";
+import { MobileInstallBanner } from "@/components/MobileInstallBanner";
 
 export const metadata: Metadata = {
   title: {
@@ -9,6 +10,7 @@ export const metadata: Metadata = {
   },
   description: "Agents with their own computer.",
   applicationName: "winkit",
+  manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     title: "winkit",
@@ -24,7 +26,10 @@ export const viewport: Viewport = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        {children}
+        <MobileInstallBanner />
+      </body>
     </html>
   );
 }

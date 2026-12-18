@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
 import type { SkillDef } from "./skills";
 import type { RunnerStatus } from "./runner";
+import type { AdapterPolicy, AdapterSource, AppAdapter } from "../../shared/app-adapters.mjs";
 
 export type DockerRuntimeStatus = {
   provider: "colima" | "docker-desktop" | "orbstack" | "systemd" | "unknown";
@@ -126,19 +127,31 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
 
 /**
  * Exchanges a one-time pairing code (from the daemon's /#pair= link) for a scoped session token.
- * Falls back to treating the value as a token when talking to a pre-Phase-A daemon.
+ * Falls back to treating the value as a token only when the daemon is reachable but
+ * predates /auth/pair (HTTP 404). An unreachable daemon is an error, never a silent
+ * "token = code" (which stored a pairing code as if it were a session token).
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
-  const r = await fetch(`${daemonUrl.replace(/\/+$/, "")}/auth/pair`, {
+  const value = typeof code === "string" ? code.trim() : "";
+  if (!value) throw new Error("pairing code is required");
+  const base = daemonUrl.replace(/\/+$/, "");
+  const r = await fetch(`${base}/auth/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     credentials: "include",
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code: value }),
   }).catch(() => null);
-  if (!r) return code;
-  if (r.status === 404) return code;
+  // An unreachable daemon is not a legacy daemon: never treat the pairing code
+  // as a token, or the UI reports "paired" and every later call fails as auth.
+  if (!r) throw new Error(`daemon unreachable at ${base} — check the URL and that winkit is running, then pair again`);
+  if (r.status === 404) return value;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
-  if (!r.ok || !j.token) throw new Error(j.error || `pairing failed (${r.status})`);
+  if (!r.ok || !j.token) {
+    if (r.ok) throw new Error("daemon returned no session token");
+    const retryAfter = r.headers?.get?.("retry-after");
+    const retry = r.status === 429 && retryAfter ? `; retry in ${retryAfter}s` : "";
+    throw new Error((j.error || `pairing failed (${r.status})`) + retry);
+  }
   return j.token;
 }
 
@@ -314,7 +327,11 @@ export async function requestLocalAutoPair(): Promise<LocalPairResult> {
   const r = await fetch("/api/daemon/local-pair", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(() => null);
   if (!r) return { available: false, reason: "app server unreachable" };
   const j = (await r.json().catch(() => ({}))) as LocalPairResult;
-  if (!r.ok || !j.available || !j.token) return { available: false, reason: j.reason, signInRequired: r.status === 401 || !!j.signInRequired };
+  if (!r.ok || !j.available || !j.token) {
+    const signInRequired = r.status === 401 || !!j.signInRequired;
+    const reason = j.reason || (signInRequired ? "sign in to pair with the local daemon" : `local auto-pair unavailable (${r.status})`);
+    return { available: false, reason, signInRequired };
+  }
   return { available: true, token: j.token };
 }
 
@@ -547,6 +564,29 @@ export const resumeAgent = (s: Settings, note = "") => daemonJson<HitlStatus & {
 export const resolveApproval = (s: Settings, id: string, decision: "approve" | "deny") => daemonJson<ApprovalRecord>(s, "/approvals/resolve", { method: "POST", body: { id, decision } });
 export const fetchContexts = (s: Settings) => daemonJson<ContextStats>(s, "/contexts");
 export const compactContexts = (s: Settings) => daemonJson<ContextStats>(s, "/contexts/compact", { method: "POST", body: {} });
+
+/* ── app adapters: registry provenance + surface policy (shared/app-adapters.mjs) ── */
+
+export type { AdapterPolicy, AppAdapter };
+
+/** GET /plugins payload: merged registry (pin > company > workspace > builtin), shadowed losers, fail-closed load errors, surface policy. */
+export type AdapterRegistryState = {
+  plugins: AppAdapter[];
+  shadowed: { id: string; source: AdapterSource; shadowedBy: AdapterSource }[];
+  errors: string[];
+  policy: AdapterPolicy | null;
+};
+
+/** Installed app adapters with provenance and the workspace surface policy. Older daemons may omit shadowed/policy. */
+export async function fetchAdapters(s: Settings): Promise<AdapterRegistryState> {
+  const j = await daemonJson<Partial<AdapterRegistryState>>(s, "/plugins");
+  return {
+    plugins: Array.isArray(j.plugins) ? j.plugins : [],
+    shadowed: Array.isArray(j.shadowed) ? j.shadowed : [],
+    errors: Array.isArray(j.errors) ? j.errors : [],
+    policy: j.policy ?? null,
+  };
+}
 
 /* ── context state: pin/prune the workspace contexts (shared/contexts.mjs contract) ── */
 

@@ -53,6 +53,7 @@ export type TierRole = "architect" | "worker" | "compactor";
 export type TierAssignments = Partial<Record<TierRole, ModelRef>>;
 
 export type RoutingConfig = {
+  learnedOptIn?: boolean;
   strategy: RoutingStrategy;
   /** Ordered preference list (priority ranking and the head of the fallback chain). */
   priority: ModelRef[];
@@ -291,7 +292,8 @@ export function recordRouteOutcome(
   const failures = (prev.failures ?? 0) + 1;
   const status = outcome.status ?? 0;
   let base = 0;
-  if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
+  if (status === 402) base = 300_000;
+  else if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
   else if (status >= 500) base = 5_000;
   else if (status === 401 || status === 403) base = 60_000;
   else if (!status) base = 5_000; // network error / timeout

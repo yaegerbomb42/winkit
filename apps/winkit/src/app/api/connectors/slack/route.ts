@@ -8,6 +8,7 @@ import {
   createSlackRunReporter,
   parseSlackCommand,
   parseSlackEvent,
+  redactConnectorSecretText,
   slackTextChunks,
   slackThreadKey,
   verifySlackRequest,
@@ -40,11 +41,11 @@ function fromVault(workspaceId: string, name: string): string {
   }
 }
 
-/** Env first (operator override), then the connector vault. Secrets stay in this function. */
+/** Vault first (the Connectors UI writes the encrypted host vault), env as operator fallback. Secrets stay in this function. */
 function slackCredentials(workspaceId: string): SlackCredentials {
   return {
-    botToken: process.env[SLACK_BOT_TOKEN_ENV] || fromVault(workspaceId, SLACK_BOT_TOKEN_ENV),
-    signingSecret: process.env[SLACK_SIGNING_SECRET_ENV] || fromVault(workspaceId, SLACK_SIGNING_SECRET_ENV),
+    botToken: (fromVault(workspaceId, SLACK_BOT_TOKEN_ENV) || process.env[SLACK_BOT_TOKEN_ENV] || "").trim(),
+    signingSecret: (fromVault(workspaceId, SLACK_SIGNING_SECRET_ENV) || process.env[SLACK_SIGNING_SECRET_ENV] || "").trim(),
   };
 }
 
@@ -87,9 +88,11 @@ async function postSlack(creds: SlackCredentials, channelId: string, threadTs: s
         headers: { authorization: "Bearer " + creds.botToken, "content-type": "application/json; charset=utf-8" },
         body: JSON.stringify({ channel: channelId, ...(thread ? { thread_ts: thread } : {}), text: chunk, unfurl_links: false, unfurl_media: false }),
         signal: AbortSignal.timeout(10_000),
+        redirect: "error",
       });
       const j = (await r.json().catch(() => ({}))) as { ok?: boolean };
-      delivered = delivered || !!j.ok;
+      delivered = delivered || (r.ok && j.ok === true);
+      if (r.status === 401 || r.status === 403) return delivered;
     } catch {
       return delivered;
     }
@@ -120,40 +123,50 @@ async function followRunAndPost(runId: string, creds: SlackCredentials, channelI
   const decoder = new TextDecoder();
   let buffer = "";
   let ended = false;
-  while (!ended) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let cut: number;
-    while ((cut = buffer.indexOf("\n\n")) >= 0) {
-      const block = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      if (/^event:\s*end\s*$/m.test(block)) {
-        ended = true;
-        break;
-      }
-      const data = block
-        .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trim())
-        .join("\n");
-      if (!data) continue;
-      let event: Record<string, unknown>;
-      try {
-        event = JSON.parse(data) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      for (const update of reporter.push(event)) {
-        // The "on it" ack was already posted by the dispatcher.
-        if (update.kind === "started") continue;
-        if (update.kind === "progress") await postSlack(creds, channelId, threadTs, update.text);
-        if (update.kind === "final") await postSlack(creds, channelId, threadTs, ":white_check_mark: " + update.text);
-        if (update.kind === "error") await postSlack(creds, channelId, threadTs, update.text);
+  let streamFailed = false;
+  try {
+    while (!ended) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      // An event block that never terminates must not buffer without bound.
+      if (buffer.length > 1_000_000 && buffer.indexOf("\n\n") < 0) buffer = "";
+      let cut: number;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        if (/^event:\s*end\s*$/m.test(block)) {
+          ended = true;
+          break;
+        }
+        const data = block
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trim())
+          .join("\n");
+        if (!data) continue;
+        let event: Record<string, unknown>;
+        try {
+          event = JSON.parse(data) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+        for (const update of reporter.push(event)) {
+          // The "on it" ack was already posted by the dispatcher.
+          if (update.kind === "started") continue;
+          if (update.kind === "progress") await postSlack(creds, channelId, threadTs, update.text);
+          if (update.kind === "final") await postSlack(creds, channelId, threadTs, ":white_check_mark: " + update.text);
+          if (update.kind === "error") await postSlack(creds, channelId, threadTs, update.text);
+        }
       }
     }
+  } catch {
+    streamFailed = !ended;
   }
   await reader.cancel().catch(() => {});
+  if (streamFailed) {
+    await postSlack(creds, channelId, threadTs, ":warning: Lost the connection to the Winkit daemon while following the run.");
+  }
 }
 
 /**
@@ -181,7 +194,7 @@ async function dispatchTask(task: SlackTask, workspaceId: string, creds: SlackCr
       creds,
       task.channelId,
       task.threadTs,
-      ":x: Could not start the run: " + (started.error ?? "unknown error") + "\nMake sure the Winkit daemon and workspace VM are running on this machine.",
+      ":x: Could not start the run: " + (redactConnectorSecretText(started.error ?? "unknown error") || "unknown error") + "\nMake sure the Winkit daemon and workspace VM are running on this machine.",
     );
     return;
   }
@@ -243,7 +256,9 @@ export async function POST(req: Request) {
 export async function GET(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const creds = slackCredentials("default");
+  const url = new URL(req.url);
+  const workspaceId = bridgeWorkspaceId(url.searchParams.get("workspace") || req.headers.get("x-winkit-workspace") || "default");
+  const creds = slackCredentials(workspaceId);
   return jsonResponse(200, {
     connector: "slack",
     eventEndpoint: "/api/connectors/slack",
