@@ -581,6 +581,22 @@ export async function fetchAdapters(s: Settings): Promise<AdapterRegistryState> 
   };
 }
 
+export type AdapterAuditEvent = {
+  t?: string; event?: string; adapterId?: string; action?: string; surface?: string;
+  surfaceSource?: string; riskTier?: string; outcome?: string; durationMs?: number;
+  scope?: { decision?: string; reasons?: string[] };
+  approval?: { tier?: string; action?: string; decidedBy?: string };
+  provenance?: { source?: string; trust?: string };
+  reason?: string;
+};
+/** GET /plugins/audit: tail of .winkit/adapter-audit.jsonl, newest first. Empty on older daemons. */
+export async function fetchAdapterAudit(s: Settings, limit = 50): Promise<AdapterAuditEvent[]> {
+  try {
+    const j = await daemonJson<{ events?: AdapterAuditEvent[] }>(s, `/plugins/audit?limit=${limit}`);
+    return Array.isArray(j.events) ? j.events : [];
+  } catch { return []; }
+}
+
 /* ── context state: pin/prune the workspace contexts (shared/contexts.mjs contract) ── */
 
 export type ContextState = "pinned" | "auto" | "pruned";
