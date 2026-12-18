@@ -3695,7 +3695,7 @@ function killEnemy(e, kd) {
   else if (e.elite) shake = Math.max(shake, 2);
   // WS-C overkill burst: killing hit >= 2.5x the enemy's remaining hp detonates the corpse
   if (_kdOk) {
-    for (let ob = 0; ob < 4; ob++) {
+    for (let ob = 0; ob < 6; ob++) {
       pushParticle({ type: 'shard', x: e.x, y: e.y, vx: rand(-300, 300), vy: rand(-300, 300), life: rand(0.18, 0.3), maxLife: 0.3, color: Math.random() < 0.4 ? '#fff' : col, size: rand(2, 3) });
     }
     pushShockwave({ x: e.x, y: e.y, r: 6, maxR: 70, speed: 700, damage: 0, cosmetic: true, color: col });
@@ -7048,6 +7048,12 @@ updateAccountUI();
 if ($('account-modal-btn')) $('account-modal-btn').onclick = () => { updateAccountUI(); $('account-modal').classList.remove('hidden'); };
 if ($('acc-close-btn')) $('acc-close-btn').onclick = () => { $('account-modal').classList.add('hidden'); };
 if ($('acc-submit-btn')) $('acc-submit-btn').onclick = handleAccountAuth;
+// Enter submits from either credential field (they're read by handleAccountAuth
+// on submit, so without this they'd have no listener of their own).
+['acc-username', 'acc-email'].forEach((id) => {
+  const el = $(id);
+  if (el && el.addEventListener) el.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAccountAuth(); });
+});
 
 updateContinueButton();
 if ($('continue-btn')) $('continue-btn').addEventListener('click', resumeRun);

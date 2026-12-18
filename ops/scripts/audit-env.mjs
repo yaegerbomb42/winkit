@@ -18,6 +18,7 @@
 //
 // Zero dependencies (Node >= 20 builtins). Read-only.
 
+import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,6 +82,19 @@ export function parseEnvExample(text) {
 
 function rel(p) { return relative(REPO_ROOT, p).split(sep).join("/"); }
 
+// Only files tracked by git can be committed, so the tripwire ignores local
+// untracked/ignored files (for example a developer's own selfhost/.env that
+// local-up.mjs copies from .env.example). Returns null outside a git checkout
+// so the scan falls back to every file on disk.
+function trackedFiles() {
+  try {
+    const out = execFileSync("git", ["ls-files", "-z"], { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    return new Set(out.split("\0").filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
 // Known false-positive classes for the tripwire: test fixtures carry
 // deliberately fake keys (e.g. "gsk_fakefakefake..."), and placeholder prose.
 const PLACEHOLDER_RE = /\b(fake|placeholder|dummy|example|xxxx|redacted|sample|test-key|your[_-]?key)\b|<[a-z_-]+>|…/i;
@@ -89,10 +103,12 @@ function isTestPath(r) { return /(^|\/)(tests?|__tests__|fixtures?|sprint-archiv
 function audit() {
   const report = { secrets: [], envFiles: [], services: [] };
 
-  // --- repo-wide secret tripwire ---
+  // --- repo-wide secret tripwire (tracked files only) ---
+  const tracked = trackedFiles();
   const repoFiles = walk(REPO_ROOT);
   for (const file of repoFiles) {
     const r = rel(file);
+    if (tracked && !tracked.has(r)) continue;
     if (/\.env$/.test(r) && !r.endsWith(".env.example")) {
       report.envFiles.push(r);
       report.secrets.push({ file: r, line: 0, label: 'tracked file named ".env" (never commit these)' });
