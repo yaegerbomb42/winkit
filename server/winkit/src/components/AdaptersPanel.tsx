@@ -2,7 +2,7 @@
 
 import { AlertTriangle, RefreshCw, ShieldCheck, ShieldOff } from "lucide-react";
 import { useEffect, useState } from "react";
-import { resolveAdapterSurface } from "../../shared/app-adapters.mjs";
+import { adapterProvenanceLabel, adapterRiskGate, resolveAdapterSurface } from "../../shared/app-adapters.mjs";
 import { fetchAdapters, type AdapterPolicy, type AdapterRegistryState, type AppAdapter } from "@/lib/daemon";
 import { adapterApprovalReadout, adapterSandboxReadout } from "@/lib/readout";
 import type { Settings } from "@/lib/settings";
@@ -81,7 +81,9 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
     ? "border-emerald-300/25 text-emerald-300/80"
     : p?.trust === "unsigned"
       ? "border-amber-300/25 text-amber-200/80"
-      : "border-white/[0.12] text-white/45";
+      : "border-white/[0.12] text-white/45";  const gate = adapterRiskGate(adapter);
+  const provenance = adapterProvenanceLabel({ adapterId: adapter.id, surface: resolved.surface, surfaceSource: resolved.source, reason: resolved.reason });
+  const sb = adapter.sandbox;
   return (
     <article className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
       <header className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -146,6 +148,29 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
           <dd>
             <span className={`font-mono ${approval.value.startsWith("Required") ? "text-amber-200/85" : "text-white/70"}`}>{approval.value}</span>
             <span className="text-white/40"> · {approval.detail}</span>
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Sandbox</dt>
+          <dd>
+            {sb.declared ? (
+              <span>
+                egress <span className="font-mono text-white/70">{sb.network.egress}</span>
+                {sb.network.hosts.length > 0 && <span className="font-mono text-white/45"> [{sb.network.hosts.join(", ")}]</span>}
+                <span className="text-white/40"> · fs read {sb.fs.read.length} · write {sb.fs.write.length} (deny by default)</span>
+              </span>
+            ) : (
+              <span className="text-amber-200/70">undeclared — concrete network/fs targets need explicit approval</span>
+            )}
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Gate</dt>
+          <dd>
+            <span className="font-mono text-white/80">{gate.tier}</span>
+            <span className="text-white/40"> · {gate.action === "auto" ? "runs automatically" : gate.action === "notify" ? "notifies, then runs" : gate.action === "approve" ? "explicit approval before execution" : "denied"}</span>
+            {gate.reasons.length > 0 && <span className="text-white/35"> ({gate.reasons.join("; ")})</span>}
+            <span className="text-white/30"> · provenance {provenance.label} — {provenance.why}</span>
           </dd>
         </div>
       </dl>
