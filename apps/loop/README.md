@@ -19,13 +19,13 @@ WonderMP `/mp` contract (host-authoritative playback snapshots in
 
 ## Notes
 
-- **Bridge exception:** Loop is a documented exception in
-  `ops/scripts/check-bridge.mjs` (self-contained app, no canonical
-  `YAEGER_API_BRIDGE`). `index.html` carries a small loop-local shim that
-  points `/api/` fetches at the VPS origin; the app also defaults its API
-  origin to `https://147-224-158-118.sslip.io` (`YAEGER_API_ORIGIN` /
-  `?api=` override). Do not paste the canonical bridge in here — the
-  checker verifies it stays bridge-free.
+- **Bridge:** Loop carries the canonical `YAEGER_API_BRIDGE` (byte-identical
+  to sibling pods, verified by `ops/scripts/check-bridge.mjs` and
+  `tests/loop.test.mjs`), including on the legacy `watch/` redirect page.
+  The app also defaults its API origin to
+  `https://147-224-158-118.sslip.io` (`YAEGER_API_ORIGIN` / `?api=` override).
+- **PWA:** `manifest.webmanifest` + `sw.js` (pod-scoped, network-first shell;
+  `app.js`/`app.css`/`party.js` are in the shell cache list).
 - **Offline:** if the video service is unreachable the app shows an error
   state and the rest of the UI (library, settings, lobby) keeps working.
 - **Adult content:** off by default behind an 18+ gate in Settings;

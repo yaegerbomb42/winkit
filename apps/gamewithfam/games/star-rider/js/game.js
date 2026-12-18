@@ -7024,9 +7024,12 @@ async function submitCloudScore(score, killCount) {
       kills: killCount || 0,
       meta: `kills:${killCount || 0}`
     };
+    const authHeaders = window.WonderAuth
+      ? await window.WonderAuth.headers({ userId: payload.userId, username: payload.username })
+      : {};
     const res = await fetch('/api/games/scores', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
       body: JSON.stringify(payload)
     });
     const data = await res.json();

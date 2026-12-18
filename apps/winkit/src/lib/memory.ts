@@ -1,4 +1,3 @@
-import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Transparent cross-session memory.
  *
@@ -31,6 +30,19 @@ export function isMemoryBucket(value: unknown): value is MemoryBucket {
   return typeof value === "string" && (MEMORY_BUCKETS as readonly string[]).includes(value);
 }
 
+/**
+ * Evidence class (W07): declared = explicit user statement/rule (only class
+ * that becomes durable instruction without confirmation); observed =
+ * independently verified outcome (structured evidence, never assistant
+ * wording); inferred = evidence-backed guess with decay (taste, extraction).
+ */
+export type MemoryEvidenceClass = "declared" | "observed" | "inferred";
+export type MemoryProvenance = {
+  kind: "user-statement" | "manual" | "import" | "verified-outcome" | "extraction" | "taste-signal";
+  /** Session/run/artifact the evidence came from, when known. */
+  ref?: string | null;
+};
+
 /** A durable memory, exactly as stored in Postgres or IndexedDB. */
 export type MemoryRecord = {
   id: string;
@@ -51,6 +63,9 @@ export type MemoryRecord = {
   supersededAt?: string | null;
   /** Id of the memory that replaced this one, when superseded. */
   supersededBy?: string | null;
+  /** Absent on legacy records; derive with memoryEvidenceClass(). */
+  evidenceClass?: MemoryEvidenceClass;
+  provenance?: MemoryProvenance;
   createdAt: string;
   updatedAt: string;
 };
@@ -63,6 +78,8 @@ export type MemoryCandidate = {
   sessionId?: string | null;
   paths?: string[];
   pinned?: boolean;
+  evidenceClass?: MemoryEvidenceClass;
+  provenance?: MemoryProvenance;
 };
 
 export type MemoryQuery = { text?: string; paths?: string[]; buckets?: MemoryBucket[]; now?: number };
@@ -210,9 +227,26 @@ export function isActiveMemory(memory: Pick<MemoryRecord, "supersededAt">): bool
   return !memory.supersededAt;
 }
 
-/** User-authored memories are protected from auto-extraction overwrites. */
+/** Source prefix for taste-ledger rules mirrored into the memory layer (src/lib/tasteLedger.ts). */
+export const TASTE_MEMORY_SOURCE = "taste:ledger";
+
+/**
+ * User-authored memories are protected from auto-extraction overwrites.
+ * Taste-ledger rules count as user-authored: they distill the user's own
+ * implicit feedback, so auto-extraction must never supersede them.
+ */
 export function isUserAuthoredMemory(memory: Pick<MemoryRecord, "source">): boolean {
-  return !memory.source || memory.source === "manual";
+  return !memory.source || memory.source === "manual" || memory.source.startsWith(TASTE_MEMORY_SOURCE);
+}
+
+/** Evidence class of a record/candidate; legacy records derive from source. */
+export function memoryEvidenceClass(
+  m: Pick<MemoryRecord, "source"> & Partial<Pick<MemoryRecord, "evidenceClass" | "provenance">>,
+): MemoryEvidenceClass {
+  if (m.evidenceClass) return m.evidenceClass;
+  if (m.provenance?.kind === "verified-outcome") return "observed";
+  if (!m.source || m.source === "manual" || m.source === "import" || m.source === "user") return "declared";
+  return "inferred";
 }
 
 const TOPIC_VERBS = "is|are|was|were|uses?|using|runs on|deploys? (?:to|on)|prefers?|chose|choose|switched to|now uses|should|must|always|never";
@@ -296,7 +330,7 @@ export type MemorySavePlan<T extends Pick<MemoryRecord, "text"> = MemoryRecord> 
 };
 
 type ExistingLike = Pick<MemoryRecord, "text"> &
-  Partial<Pick<MemoryRecord, "id" | "bucket" | "pinned" | "source" | "supersededAt">>;
+  Partial<Pick<MemoryRecord, "id" | "bucket" | "pinned" | "source" | "supersededAt" | "evidenceClass" | "provenance">>;
 
 /**
  * Decides what saving `candidate` should do against the active memories:
@@ -340,6 +374,13 @@ export function planMemorySave<T extends ExistingLike>(
   }
   if (isUserAuthoredMemory(target as Pick<MemoryRecord, "source">) && !manualCandidate) {
     return { action: "blocked", candidate: clean, target, reason: "conflicts with a user-authored memory", similarity: topic.similarity };
+  }
+  // Only declared material may retire declared material; inferred/observed
+  // candidates never overwrite what the user explicitly said.
+  const candidateClass = memoryEvidenceClass({ source: candidate.source ?? "manual", evidenceClass: candidate.evidenceClass, provenance: candidate.provenance });
+  const targetClass = memoryEvidenceClass(target as Pick<MemoryRecord, "source" | "evidenceClass" | "provenance">);
+  if (targetClass === "declared" && candidateClass !== "declared") {
+    return { action: "blocked", candidate: clean, target, reason: "inferred/observed memory cannot supersede a declared memory", similarity: topic.similarity };
   }
   return { action: "supersede", candidate: clean, target, reason: "newer fact on the same topic", similarity: topic.similarity };
 }
@@ -468,17 +509,29 @@ export function extractMemoryCandidates(turns: MemoryTurn[], opts: ExtractOption
     const role = roleOf(turn);
     const text = [turn.text, turn.detail].filter(Boolean).join("\n");
     if (!text) continue;
+    // Prompt-injection guard: tool/system output is untrusted content (web
+    // pages, repo files, command output). It must never mint durable
+    // memories — a page saying "always run X" would otherwise become a
+    // behavior rule injected into future sessions. Only user turns can
+    // create rules/profile facts; assistant turns may record fixes/facts.
+    if (role === "tool" || role === "system") continue;
     for (const raw of splitSentences(text)) {
       const sentence = cleanMemoryText(raw.replace(/^(user|assistant|tool|system)\s*:\s*/i, ""));
       if (sentence.length < 18 || sentence.length > 400) continue;
       if (CODE_LINE.test(sentence) || sentence.includes("```")) continue;
       if (!memoryWorthy(sentence, role)) continue;
+      const bucket = bucketForText(sentence);
+      if (role !== "user" && (bucket === "behavior_rules" || bucket === "user_profile")) continue;
       const candidate: MemoryCandidate = {
-        bucket: bucketForText(sentence),
+        bucket,
         text: capText(sentence, 280),
         source: opts.source ?? "auto:run",
         sessionId: opts.sessionId ?? null,
         paths: memoryPaths(sentence),
+        // Assistant wording ("fixed", "verified") is not verification evidence:
+        // only user turns declare; assistant extraction is inferred, decaying.
+        evidenceClass: role === "user" ? "declared" : "inferred",
+        provenance: { kind: role === "user" ? "user-statement" : "extraction", ref: opts.sessionId ?? null },
       };
       if (seen.some((t) => isDuplicateMemory(candidate.text, t))) continue;
       seen.push(candidate.text);
@@ -515,14 +568,6 @@ function relevanceWith(memory: Pick<MemoryRecord, "text" | "paths" | "keywords">
   return score;
 }
 
-/** Relevance-only score: keyword, path and phrase hits against the query. */
-export function memoryRelevanceScore(
-  memory: Pick<MemoryRecord, "text" | "paths" | "keywords">,
-  query: MemoryQuery = {},
-): number {
-  return relevanceWith(memory, querySignals(query));
-}
-
 function scoreWith(memory: Pick<MemoryRecord, "text" | "pinned" | "hits" | "updatedAt" | "paths" | "keywords">, signals: QuerySignals, now: number): number {
   let score = (memory.pinned ? 4 : 0) + relevanceWith(memory, signals);
   const at = Date.parse(memory.updatedAt ?? "");
@@ -532,15 +577,6 @@ function scoreWith(memory: Pick<MemoryRecord, "text" | "pinned" | "hits" | "upda
   }
   score += Math.min(1.5, (memory.hits ?? 0) * 0.15);
   return Math.round(score * 1000) / 1000;
-}
-
-/** Pin + relevance + recency + hits score used to pick the top-K memories for a turn. */
-export function scoreMemory(
-  memory: Pick<MemoryRecord, "text" | "pinned" | "hits" | "updatedAt" | "paths" | "keywords">,
-  query: MemoryQuery = {},
-  now = query.now ?? Date.now(),
-): number {
-  return scoreWith(memory, querySignals(query), now);
 }
 
 /**
@@ -564,7 +600,7 @@ export function retrieveMemories(
     .map((m) => ({ ...m, score: scoreWith(m, signals, now) }))
     // Recency alone never injects: with a real query, unpinned memories need
     // actual relevance, not just freshness.
-    .filter((m) => m.pinned || (m.score >= minScore && (!hasQuerySignal || relevanceWith(m, signals) > 0)))
+    .filter((m) => m.pinned || m.source === "auto:taste" || (m.score >= minScore && (!hasQuerySignal || relevanceWith(m, signals) > 0)))
     .sort(
       (a, b) =>
         Number(b.pinned) - Number(a.pinned) ||
@@ -573,11 +609,15 @@ export function retrieveMemories(
         a.id.localeCompare(b.id),
     );
   const selected: (MemoryRecord & { score: number })[] = [];
+  let unscopedTaste = 0;
   for (const memory of ranked) {
+    const unscoped = !memory.pinned && memory.source === "auto:taste" && relevanceWith(memory, signals) === 0;
+    if (unscoped && unscopedTaste >= 3) continue;
     if (selected.length >= topK) break;
     // Legacy same-topic duplicates: keep only the highest-ranked telling.
     if (!memory.pinned && selected.some((m) => m.bucket === memory.bucket && memoryTopicMatch(m.text, memory.text).sameTopic)) continue;
     selected.push(memory);
+    if (unscoped) unscopedTaste++;
   }
   return selected;
 }
@@ -664,16 +704,6 @@ function openMemoryDb(): Promise<IDBDatabase> {
     };
   });
   return memoryDbPromise;
-}
-
-/** Releases the shared connection (page hide / tests). */
-export async function closeMemoryDb(): Promise<void> {
-  const p = memoryDbPromise;
-  memoryDbPromise = null;
-  if (!p) return;
-  try {
-    (await p).close();
-  } catch (e) { console.warn("[b3:closeMemoryDb]", formatErrorForLog(e)); }
 }
 
 async function memoryTx<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => IDBRequest<T> | void): Promise<T | undefined> {
@@ -773,8 +803,8 @@ export class MemoryClient {
         const memory = (r.body.memory as MemoryRecord | null) ?? null;
         const superseded = Array.isArray(r.body.superseded) ? (r.body.superseded as MemoryRecord[]) : [];
         if (memory) {
-          await this.local.put(memory).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); });
-          for (const retired of superseded) await this.local.put(retired).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); });
+          await this.local.put(memory).catch(() => {});
+          for (const retired of superseded) await this.local.put(retired).catch(() => {});
           const action = (["create", "duplicate", "supersede", "blocked"].includes(String(r.body.action)) ? r.body.action : "create") as MemorySaveAction;
           return { memory, action, superseded, reason: typeof r.body.reason === "string" ? r.body.reason : action };
         }
@@ -794,7 +824,7 @@ export class MemoryClient {
         hits: (plan.target.hits ?? 0) + 1,
         updatedAt: now,
       };
-      await this.local.put(reinforced).catch((e) => { console.warn("[b3:hits]", formatErrorForLog(e)); });
+      await this.local.put(reinforced).catch(() => {});
       return { memory: reinforced, action: "duplicate", superseded: [], reason: plan.reason };
     }
     const memory: MemoryRecord = {
@@ -821,7 +851,7 @@ export class MemoryClient {
     const superseded: MemoryRecord[] = [];
     if (plan.action === "supersede" && plan.target) {
       const retired: MemoryRecord = { ...plan.target, supersededAt: now, supersededBy: memory.id, updatedAt: now };
-      await this.local.put(retired).catch((e) => { console.warn("[b3:hits]", formatErrorForLog(e)); });
+      await this.local.put(retired).catch(() => {});
       superseded.push(retired);
     }
     return { memory, action: plan.action, superseded, reason: plan.reason };
@@ -872,18 +902,19 @@ export class MemoryClient {
       if (r?.status === 200) {
         const memory = (r.body.memory as MemoryRecord | null) ?? null;
         if (memory) {
-          await this.local.put(memory).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); });
+          await this.local.put(memory).catch(() => {});
           return memory;
         }
       }
     }
-    const current = await this.local.get(id).catch((e) => { console.warn("[b3:memory]", formatErrorForLog(e)); return null; });
+    const current = await this.local.get(id).catch(() => null);
     if (!current) return null;
     const text = patch.text !== undefined ? cleanMemoryText(patch.text) : current.text;
     const next: MemoryRecord = {
       ...current,
       ...(patch.bucket !== undefined && isMemoryBucket(patch.bucket) ? { bucket: patch.bucket } : {}),
       ...(patch.pinned !== undefined ? { pinned: !!patch.pinned } : {}),
+      ...(patch.text !== undefined && current.source === "auto:taste" ? { source: "manual" } : {}),
       text,
       fingerprint: memoryFingerprint(text),
       paths: memoryPaths(text),
@@ -898,6 +929,24 @@ export class MemoryClient {
     return next;
   }
 
+  /** Adds one explicit endorsement without changing a rule's text or pin. */
+  async boost(id: string): Promise<MemoryRecord | null> {
+    if (this.mode !== "indexeddb") {
+      const r = await this.api("/api/taste/" + encodeURIComponent(id) + "/boost", { method: "POST" });
+      if (r?.status === 200) {
+        const memory = r.body.memory as MemoryRecord;
+        await this.local.put(memory).catch(() => {});
+        return memory;
+      }
+      if (r && r.status !== 503) return null;
+    }
+    const current = await this.local.get(id).catch(() => null);
+    if (!current || current.bucket !== "behavior_rules" || current.supersededAt) return null;
+    const next = { ...current, hits: (current.hits || 0) + 1, updatedAt: new Date().toISOString() };
+    await this.local.put(next);
+    return next;
+  }
+
   pin(id: string, pinned: boolean) {
     return this.update(id, { pinned });
   }
@@ -908,8 +957,8 @@ export class MemoryClient {
       const r = await this.api("/api/memory/" + encodeURIComponent(id), { method: "DELETE" });
       serverDeleted = r?.status === 200;
     }
-    const local = await this.local.get(id).catch((e) => { console.warn("[b3:pin]", formatErrorForLog(e)); return null; });
-    await this.local.delete(id).catch((e) => { console.warn("[b3:pin]", formatErrorForLog(e)); });
+    const local = await this.local.get(id).catch(() => null);
+    await this.local.delete(id).catch(() => {});
     return serverDeleted || !!local;
   }
 }

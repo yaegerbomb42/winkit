@@ -458,7 +458,11 @@ test("sendChat trims and rejects empty or oversized text", async () => {
 /* ---------- legacy watch redirect ---------- */
 
 function redirectTarget(search, hash) {
-  const script = watchHtml.match(/<script>([\s\S]*?)<\/script>/)[1];
+  // watch/index.html now also carries the canonical YAEGER_API_BRIDGE script;
+  // pick the redirect script (the one using location.replace), not the first.
+  const scripts = [...watchHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+  const script = scripts.find((s) => s.includes("location.replace"));
+  assert.ok(script, "redirect script present in watch/index.html");
   let replaced = null;
   const sandbox = {
     URL,
