@@ -1123,7 +1123,12 @@ export function getRouteOutcomes(): RouteOutcome[] { loadOutcomes(); return rout
 /** Exactly-once merge: one terminal outcome per attemptId. */
 export function recordRouteOutcomes(incoming: unknown[]): RouteOutcome[] {
   loadOutcomes();
-  routeOutcomes = mergeRouteOutcomes(routeOutcomes, incoming, OUTCOME_LEDGER_MAX);
+  const merged = mergeRouteOutcomes(routeOutcomes, incoming, OUTCOME_LEDGER_MAX);
+  // Replay/reconnect redelivery of already-merged attempts is a no-op:
+  // same attemptIds with same outcome/terminal evidence -> no persist/notify.
+  const sig = (rs: RouteOutcome[]) => rs.map((r) => r.attemptId + "\u0000" + r.outcome + "\u0000" + (r.terminalStream ?? "")).join("\n");
+  if (sig(merged) === sig(routeOutcomes)) return routeOutcomes;
+  routeOutcomes = merged;
   try { if (typeof window !== "undefined") window.localStorage.setItem(OUTCOME_KEY, JSON.stringify(routeOutcomes)); } catch {}
   outcomeListeners.forEach((l) => l());
   return routeOutcomes;
@@ -1131,4 +1136,48 @@ export function recordRouteOutcomes(incoming: unknown[]): RouteOutcome[] {
 export function subscribeRouteOutcomes(listener: () => void): () => void {
   outcomeListeners.add(listener);
   return () => { outcomeListeners.delete(listener); };
+}
+export function clearRouteOutcomes(): void {
+  loadOutcomes();
+  routeOutcomes = [];
+  try { if (typeof window !== "undefined") window.localStorage.setItem(OUTCOME_KEY, "[]"); } catch {}
+  outcomeListeners.forEach((l) => l());
+}
+
+/**
+ * The measured-routing producer: daemon gateway attempts are the only real
+ * routing outcomes (browser runWithFailover serves only the gauntlet), and
+ * the daemon journals each run-attributed attempt as
+ * `{type:"winkit", event:"route:outcome", outcome}` (emitRouteOutcome in
+ * public/winkit.mjs: success headers, provider-outage/model-failure on
+ * failover, cancelled, terminal stream evidence). Ingesting that journal
+ * event here is what feeds bucketPosteriors/shadowDecision in agent.ts;
+ * without it the ledger stays empty and learned routing is permanently
+ * immature. Exactly-once merge makes live + replay delivery safe.
+ *
+ * Only `attribution:"known"` records are ingested — the daemon journals
+ * nothing else, and unknown attribution is never guessed into a bucket.
+ * `ctx` is the run's classified taskKind/tier: daemon records carry the
+ * normalize defaults (edit/standard), not the classified values, so the
+ * caller's run context wins when present (absent on replay after reload,
+ * where defaults stand). Returns the ledger, or null when the event is
+ * not a route outcome / carries no ingestible record.
+ */
+export function ingestRouteOutcomeEvent(
+  ev: unknown,
+  ctx?: { taskKind?: TaskKind; tier?: RoutingTier },
+): RouteOutcome[] | null {
+  if (!ev || typeof ev !== "object") return null;
+  const e = ev as { type?: unknown; event?: unknown; outcome?: unknown };
+  if (e.type !== "winkit" || e.event !== "route:outcome") return null;
+  const raw = Array.isArray(e.outcome) ? e.outcome : [e.outcome];
+  const known = raw.filter(
+    (r): r is Record<string, unknown> =>
+      !!r && typeof r === "object" && (r as { attribution?: unknown }).attribution === "known",
+  );
+  if (!known.length) return null;
+  const stamped = ctx?.taskKind || ctx?.tier
+    ? known.map((r) => ({ ...r, ...(ctx.taskKind ? { taskKind: ctx.taskKind } : {}), ...(ctx.tier ? { tier: ctx.tier } : {}) }))
+    : known;
+  return recordRouteOutcomes(stamped);
 }

@@ -23,7 +23,7 @@ import {
   type TasteRule,
 } from "./tasteLedger";
 import { FocusWatchdog, loadGraveyard, recordDeadEnd, type GraveyardEntry, type WatchdogVerdict } from "./focusWatchdog";
-import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, recordUsageTurn, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
+import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, recordUsageTurn, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
 import type { McpServerCandidate, SkillCandidate } from "./skillRouter";
 import type { SkillDef } from "./skills";
 import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
@@ -756,7 +756,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   useEffect(() => { entriesRef.current = entries; }, [entries]);
   useEffect(() => { ctxRef.current = ctx; }, [ctx]);
   // Live-brain state for the in-flight run: router role, savings baseline, memory snapshot.
-  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; baselineModel: string | null; startSeq: number; memories: MemoryRecord[] } | null>(null);
+  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; startSeq: number; memories: MemoryRecord[] } | null>(null);
   const escalation = useRef<EscalationState | null>(null);
 
   const add = useCallback((e: Omit<Entry, "id">) => {
@@ -921,6 +921,13 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (ev.event === "rollback") add(rollbackEntry(ev));
         if (ev.event === "routing_health" && ev.health && typeof ev.health === "object") {
           try { recordHealth({ ...(getSettingsV2().health ?? {}), ...(ev.health as RoutingHealth) }); } catch {}
+        }
+        // Measured routing producer: daemon gateway attempts (success /
+        // failover failure / outage / cancelled) journaled as route:outcome
+        // feed the browser outcome ledger bucketPosteriors reads. Exactly-once
+        // by attemptId, so replay after reconnect cannot double-count.
+        if (ev.event === "route:outcome") {
+          try { ingestRouteOutcomeEvent(ev, { taskKind: brainRun.current?.taskKind, tier: brainRun.current?.tier }); } catch {}
         }
         const lifecycle = lifecycleEntry(ev);
         if (lifecycle) add(lifecycle);
@@ -1156,7 +1163,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         // Rotation cursors advance once per turn so round-robin/random actually move.
         const cursorPatch = poolCursorPatch(v2.routing, { main: brainRoute.pool?.cursor, sub: brainRoute.subAgent?.cursor });
         if (cursorPatch) updateRouting(cursorPatch);
-        brainRun.current = { role: brainRoute.role, tier: brainRoute.tier, baselineModel, startSeq, memories: prepared.memories };
+        brainRun.current = { role: brainRoute.role, tier: brainRoute.tier, taskKind: brainRoute.taskKind, baselineModel, startSeq, memories: prepared.memories };
         const route = brainRoute.primary
           ? { profileId: brainRoute.primary.profileId, model: brainRoute.primary.model ?? v2.profiles[brainRoute.primary.profileId]?.model ?? "" }
           : resolveProviderRoute(v2, { presetId: currentPresetId, tier: plan.tier.model });
