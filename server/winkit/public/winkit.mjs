@@ -5648,6 +5648,16 @@ async function startRun(w, req, res, body, opts = {}) {
     scoped.focusSupervisor.setForbidden(body.focusGraveyard);
     journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
     journals.set(runId, journal);
+    // App-adapter resolution for this run: prompt + explicit hints against
+    // workspace adapters/policy/measured outcomes. Stamped onto every
+    // gateway route outcome so measured surface resolution gets real data.
+    run.adapterResolution = resolveRunAdapter(w, {
+      task: body.prompt, app: body.app, domain: body.domain,
+      pin: body.adapterPin, surface: body.adapterSurface,
+    });
+    if (run.adapterResolution) {
+      journal.append({ type: "winkit", event: "adapter:resolved", runId, adapterId: run.adapterResolution.adapterId, surface: run.adapterResolution.surface, surfaceSource: run.adapterResolution.surfaceSource, reason: run.adapterResolution.reason, provenance: run.adapterResolution.provenance });
+    }
     if (mode === "runner") {
       // Headless: no Docker desktop. Only the runner transport is started —
       // never the VM secret proxy.
@@ -12439,6 +12449,36 @@ export function resolveWorkspaceAdapter(workDir, ctx = {}) {
   return { resolution, route: routeTier({ ...ctx, adapter: resolution || undefined }), errors: loaded.errors };
 }
 
+/**
+ * Resolve the app adapter serving a run (outcome producers): workspace
+ * plugins + policy-as-data + this workspace's measured route outcomes feed
+ * resolveAdapter, so pin > policy > measured > default picks the surface.
+ * Fail-soft: no plugins / no match / unreadable workspace -> null, and
+ * outcomes then carry no adapter stamp (never guessed attribution).
+ */
+export function resolveRunAdapter(w, ctx = {}) {
+  if (!w || !w.work) return null;
+  try {
+    const { plugins, policy } = loadWorkspacePlugins(w.work);
+    if (!plugins.length) return null;
+    const str = (v, max) => (typeof v === "string" && v ? v.slice(0, max) : undefined);
+    return resolveAdapter(createAdapterRegistry(plugins), {
+      task: str(ctx.task, 4000), app: str(ctx.app, 200), domain: str(ctx.domain, 200),
+      capability: str(ctx.capability, 120), pin: str(ctx.pin, 64), surface: str(ctx.surface, 16),
+      policy, outcomes: Array.isArray(w.routeOutcomes) ? w.routeOutcomes : [], audit: adapterAuditSink(w.work),
+    });
+  } catch { return null; }
+}
+
+/** Adapter stamp for route-outcome records, from the run's resolution. */
+export function adapterOutcomeStamp(w) {
+  const r = w && w.run && w.run.adapterResolution;
+  if (r && typeof r.adapterId === "string" && r.adapterId && ["plugin", "code", "dom", "gui"].includes(r.surface)) {
+    return { adapterId: r.adapterId, adapterSurface: r.surface };
+  }
+  return {};
+}
+
 /* ── HITL lock + approvals (files on the /run/winkit bind mount) ── */
 
 const hitlLockPath = (w) => path.join(w.runDir, "hitl.lock");
@@ -15228,6 +15268,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   }
 
   const gatewayRequestId = "gw_" + crypto.randomBytes(8).toString("hex");
+  const adapterStamp = adapterOutcomeStamp(w);
   let attemptSeq = 0;
   const attempt = async (baseReq) => {
     let r = null;
@@ -15270,8 +15311,8 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       } catch (e) {
         clearTimeout(headerTimer);
         ac.signal.removeEventListener("abort", onClientAbort);
-        if (ac.signal.aborted) { emitRouteOutcome(w, { attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "cancelled", terminalStream: "aborted", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null }); return { aborted: true, r: null, adapter, model, protocol, last }; }
-        emitRouteOutcome(w, { attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "provider-outage", status: 502, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
+        if (ac.signal.aborted) { emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "cancelled", terminalStream: "aborted", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null }); return { aborted: true, r: null, adapter, model, protocol, last }; }
+        emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "provider-outage", status: 502, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, latencyMs: Date.now() - t0 });
         last = { status: 502, text: String(e) };
         r = null;
@@ -15280,8 +15321,8 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       clearTimeout(headerTimer);
       ac.signal.removeEventListener("abort", onClientAbort);
       if (r.ok) {
-        emitRouteOutcome(w, { attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
-        if (w) w.lastGatewayAttempt = { attemptId, requestId: gatewayRequestId, profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", capabilityTier: capabilityTierOf(caps), t0 };
+        emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
+        if (w) w.lastGatewayAttempt = { ...adapterStamp, attemptId, requestId: gatewayRequestId, profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", capabilityTier: capabilityTierOf(caps), t0 };
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: true, latencyMs: Date.now() - t0 });
         model = canonical.model || cand.model;
         if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
@@ -15291,7 +15332,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const ra = Number(r.headers.get("retry-after"));
       if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status: r.status, retryAfterMs: ra > 0 ? ra * 1000 : undefined, latencyMs: Date.now() - t0 });
       last = { status: r.status, text };
-      emitRouteOutcome(w, { attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: gatewayOutcomeKind(r.status), status: r.status, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
+      emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: gatewayOutcomeKind(r.status), status: r.status, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
       r = null;
       // Credential, rate-limit and upstream failures fail over; real client errors surface immediately.
       // Model-id rejections (invalid/unknown model, 404) also fail over so one bad route cannot kill the turn.
