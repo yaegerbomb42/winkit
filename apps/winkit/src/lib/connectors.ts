@@ -82,6 +82,22 @@ export const BUILTIN_CONNECTORS: ConnectorDefinition[] = [
     keyless: false,
   },
   {
+    id: "conn:telegram",
+    name: "Telegram",
+    description: "Message Winkit from Telegram. The daemon long-polls (no public webhook). Unknown chats are denied.",
+    category: "Communication",
+    monogram: "TG",
+    color: "#38bdf8",
+    fields: [
+      { name: "TELEGRAM_BOT_TOKEN", label: "Bot token", placeholder: "123456:ABC…", help: "From BotFather. Stored only in the host vault; the daemon long-polls getUpdates and never puts the token in the agent environment.", secret: true },
+      { name: "TELEGRAM_ALLOWED_CHATS", label: "Allowed chat ids", placeholder: "123456789", help: "Comma-separated Telegram chat ids. Empty denies everyone. The first allowed chat becomes the owner until you revoke it.", secret: false },
+      { name: "TELEGRAM_OWNER_CHAT_ID", label: "Owner chat id (optional)", placeholder: "123456789", help: "Locks the bot to this private chat. Group chats are always denied. Leave blank to claim the first allowed private chat.", secret: false },
+      { name: "TELEGRAM_OWNER_USER_ID", label: "Owner user id (optional)", placeholder: "123456789", help: "Locks the bot to this Telegram user id on messages and Approve/Deny buttons. Claimed automatically with the owner chat.", secret: false },
+      { name: "TELEGRAM_REVOKED", label: "Revoke (1 to lock out)", placeholder: "1", help: "Set to 1 to revoke the owner. Clear it to restore the same owner.", secret: false },
+    ],
+    keyless: false,
+  },
+  {
     id: "conn:linear",
     name: "Linear",
     description: "Look up and update issues and projects.",
@@ -114,6 +130,85 @@ export const BUILTIN_CONNECTORS: ConnectorDefinition[] = [
     legacy: "browserUseKey",
     keyless: false,
   },
+
+  {
+    id: "conn:gmail",
+    name: "Gmail",
+    description: "Search and read mail, create drafts, and send with your approval. Scopes: gmail.readonly + gmail.compose + gmail.send (no permanent delete).",
+    category: "Communication",
+    monogram: "GM",
+    color: "#f87171",
+    fields: [
+      { name: "GOOGLE_REFRESH_TOKEN", label: "OAuth refresh token", placeholder: "1//0…", help: "From your own Google Cloud OAuth client (Desktop app). Stored only in the host vault; the daemon exchanges it for short-lived access tokens host-side.", secret: true },
+      { name: "GOOGLE_CLIENT_ID", label: "OAuth client ID", placeholder: "….apps.googleusercontent.com", help: "Your Google Cloud OAuth client ID.", secret: true },
+      { name: "GOOGLE_CLIENT_SECRET", label: "OAuth client secret", placeholder: "GOCSPX-…", help: "Your Google Cloud OAuth client secret.", secret: true },
+      { name: "GOOGLE_ACCESS_TOKEN", label: "Access token (optional, short-lived)", placeholder: "ya29.…", help: "Optional: a current access token instead of a refresh token. Expires within the hour.", secret: true },
+    ],
+    keyless: false,
+  },
+  {
+    id: "conn:gcal",
+    name: "Google Calendar",
+    description: "Read events and create events (guest notifications only when you ask). Scope: calendar.events. Shares the Google OAuth bundle with Gmail/Drive.",
+    category: "Productivity",
+    monogram: "GC",
+    color: "#60a5fa",
+    fields: [
+      { name: "GOOGLE_REFRESH_TOKEN", label: "OAuth refresh token", placeholder: "1//0…", help: "From your own Google Cloud OAuth client (Desktop app). Stored only in the host vault; the daemon exchanges it for short-lived access tokens host-side.", secret: true },
+      { name: "GOOGLE_CLIENT_ID", label: "OAuth client ID", placeholder: "….apps.googleusercontent.com", help: "Your Google Cloud OAuth client ID.", secret: true },
+      { name: "GOOGLE_CLIENT_SECRET", label: "OAuth client secret", placeholder: "GOCSPX-…", help: "Your Google Cloud OAuth client secret.", secret: true },
+      { name: "GOOGLE_ACCESS_TOKEN", label: "Access token (optional, short-lived)", placeholder: "ya29.…", help: "Optional: a current access token instead of a refresh token. Expires within the hour.", secret: true },
+    ],
+    keyless: false,
+  },
+  {
+    id: "conn:gdrive",
+    name: "Google Drive",
+    description: "Search, read and create files; deletes go to trash with your approval. Scope: drive.file (only files Winkit creates/opens) or drive.readonly.",
+    category: "Data & Web",
+    monogram: "GD",
+    color: "#fbbf24",
+    fields: [
+      { name: "GOOGLE_REFRESH_TOKEN", label: "OAuth refresh token", placeholder: "1//0…", help: "From your own Google Cloud OAuth client (Desktop app). Stored only in the host vault; the daemon exchanges it for short-lived access tokens host-side.", secret: true },
+      { name: "GOOGLE_CLIENT_ID", label: "OAuth client ID", placeholder: "….apps.googleusercontent.com", help: "Your Google Cloud OAuth client ID.", secret: true },
+      { name: "GOOGLE_CLIENT_SECRET", label: "OAuth client secret", placeholder: "GOCSPX-…", help: "Your Google Cloud OAuth client secret.", secret: true },
+      { name: "GOOGLE_ACCESS_TOKEN", label: "Access token (optional, short-lived)", placeholder: "ya29.…", help: "Optional: a current access token instead of a refresh token. Expires within the hour.", secret: true },
+    ],
+    keyless: false,
+  },
+  {
+    id: "conn:imap",
+    name: "Email (IMAP/SMTP)",
+    description: "Any non-Google mailbox: IMAP read/search + SMTP send with your approval. Credentials stay in the host vault; the daemon connects host-side.",
+    category: "Communication",
+    monogram: "EM",
+    color: "#a78bfa",
+    fields: [
+      { name: "IMAP_HOST", label: "IMAP host", placeholder: "imap.example.com", help: "TLS IMAP server (port 993 unless IMAP_PORT says otherwise).", secret: true },
+      { name: "IMAP_PORT", label: "IMAP port (optional)", placeholder: "993", secret: true },
+      { name: "IMAP_USER", label: "Username / email", placeholder: "you@example.com", secret: true },
+      { name: "IMAP_PASSWORD", label: "Password / app password", placeholder: "App password", help: "Use an app password where your provider supports one.", secret: true },
+      { name: "SMTP_HOST", label: "SMTP host", placeholder: "smtp.example.com", help: "TLS SMTP server (port 465 unless SMTP_PORT says otherwise).", secret: true },
+      { name: "SMTP_PORT", label: "SMTP port (optional)", placeholder: "465", secret: true },
+      { name: "SMTP_USER", label: "SMTP username (optional)", placeholder: "Defaults to IMAP username", secret: true },
+      { name: "SMTP_PASSWORD", label: "SMTP password (optional)", placeholder: "Defaults to IMAP password", secret: true },
+    ],
+    keyless: false,
+  },
+  {
+    id: "conn:caldav",
+    name: "Calendar (CalDAV)",
+    description: "Any CalDAV calendar (Fastmail, iCloud, Nextcloud…): read and create events host-side with vault credentials.",
+    category: "Productivity",
+    monogram: "CD",
+    color: "#34d399",
+    fields: [
+      { name: "CALDAV_URL", label: "CalDAV calendar URL", placeholder: "https://caldav.example.com/calendars/you/personal/", help: "The calendar collection URL from your provider.", secret: true },
+      { name: "CALDAV_USER", label: "Username", placeholder: "you@example.com", secret: true },
+      { name: "CALDAV_PASSWORD", label: "Password / app password", placeholder: "App password", secret: true },
+    ],
+    keyless: false,
+  },
   { id: "mcp:filesystem", name: "Filesystem", description: "Structured file operations inside /workspace.", category: "Developer", monogram: "FS", color: "#7dd3fc", fields: [], mcpId: "filesystem", keyless: true },
   { id: "mcp:memory", name: "Memory", description: "Knowledge-graph memory the agent can write and recall.", category: "Productivity", monogram: "ME", color: "#c4b5fd", fields: [], mcpId: "memory", keyless: true },
   { id: "mcp:sequential-thinking", name: "Sequential Thinking", description: "Step-by-step reasoning scratchpad for complex tasks.", category: "Productivity", monogram: "ST", color: "#fcd34d", fields: [], mcpId: "sequential-thinking", keyless: true },
@@ -137,10 +232,20 @@ export const SERVICE_CONNECTOR_IDS: Record<string, string> = {
   "conn:github": "github",
   "mcp:github": "github",
   "conn:slack": "slack",
+  "conn:telegram": "telegram",
   "conn:linear": "linear",
   "conn:notion": "notion",
   "conn:vercel": "vercel",
+  "conn:browser-use": "browseruse",
+  "conn:gmail": "gmail",
+  "conn:gcal": "gcal",
+  "conn:gdrive": "gdrive",
+  "conn:imap": "imap",
+  "conn:caldav": "caldav",
 };
+
+/** Google connectors share one OAuth bundle: a bundle saved under any of them serves all three. */
+export const GOOGLE_CONNECTOR_IDS = ["conn:gmail", "conn:gcal", "conn:gdrive"];
 
 export const serviceOfConnector = (id: string): string | null => SERVICE_CONNECTOR_IDS[id] ?? null;
 
@@ -207,6 +312,7 @@ export function connectorHasCredential(def: ConnectorDefinition, host: Connector
   // GitHub MCP shares the GitHub connector credential.
   if (def.id === "mcp:github" && host?.items["conn:github"]?.secrets.GH_TOKEN?.hasSecret) return true;
   if (def.id === "conn:github" && host?.items["mcp:github"]?.secrets.GH_TOKEN?.hasSecret) return true;
+  if (GOOGLE_CONNECTOR_IDS.includes(def.id) && GOOGLE_CONNECTOR_IDS.some((id) => host?.items[id]?.secrets.GOOGLE_REFRESH_TOKEN?.hasSecret || host?.items[id]?.secrets.GOOGLE_ACCESS_TOKEN?.hasSecret)) return true;
   return !!legacySecret(def, s);
 }
 

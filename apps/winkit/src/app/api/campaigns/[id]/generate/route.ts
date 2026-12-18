@@ -24,7 +24,6 @@ import {
 } from "@/lib/campaigns";
 import { callCampaignModel } from "../../_model";
 import { getCampaign, saveCampaign, withCampaignStore } from "../../_store";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -49,7 +48,7 @@ export async function POST(req: Request, ctx: Ctx) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
   const { id } = await ctx.params;
-  const body = await readJson(req, 64 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 64 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const mode = body.mode === "template" || body.mode === "provider" ? body.mode : "auto";
 

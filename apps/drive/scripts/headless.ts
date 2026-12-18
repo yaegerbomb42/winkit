@@ -29,7 +29,7 @@ if (!g.window) g.window = { devicePixelRatio: 1, addEventListener: noop, AudioCo
 if (!g.performance) g.performance = { now: () => Date.now() };
 
 import { World, clamp } from '../src/noise';
-import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL } from '../src/road';
+import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL, disposeRoadGroup } from '../src/road';
 import { TerrainStream } from '../src/terrain';
 import { CarMesh } from '../src/car';
 import { Vehicle } from '../src/vehicle';
@@ -92,6 +92,19 @@ for (const seed of SEEDS) {
   ok('road mesh geometry finite', badRoadMeshes === 0, `(${badRoadMeshes})`);
   ok('road mesh build under frame budget', buildMs < 260, `(${buildMs.toFixed(0)}ms)`);
   console.log(`  road meshes: ${rg.children.length} objects, ${buildMs.toFixed(0)}ms, terrain ${chunkMs.toFixed(0)}ms`);
+
+  // --- disposal: road meshes rebuild every ~900ms in game, so dropping a
+  // group must free every geometry or the GPU heap grows without bound ---
+  const uniqueGeoms = new Set<THREE.BufferGeometry>();
+  rg.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry) uniqueGeoms.add(m.geometry as THREE.BufferGeometry); });
+  const freedGeoms = new Set<THREE.BufferGeometry>();
+  for (const gg of uniqueGeoms) gg.addEventListener('dispose', () => freedGeoms.add(gg));
+  disposeRoadGroup(rg);
+  roads.dispose();
+  ok('road group dispose frees every geometry', freedGeoms.size === uniqueGeoms.size, `(${freedGeoms.size}/${uniqueGeoms.size})`);
+  const rg2 = roads.buildMeshes(mainSeg.x, mainSeg.z);
+  ok('road network rebuilds after dispose', rg2.children.length > 0, `(${rg2.children.length})`);
+  disposeRoadGroup(rg2);
 
   // --- car mesh ---
   const car = new CarMesh();
@@ -171,6 +184,18 @@ for (const seed of SEEDS) {
   for (const s of roads.segs) modes[s.mode]++;
   ok('has skyway + tunnel + surface', modes[0] > 100 && modes[1] > 20 && modes[2] > 0, `(surface ${modes[0]}, skyway ${modes[1]}, tunnel ${modes[2]})`);
   void MODE_SKYWAY; void MODE_TUNNEL;
+
+  // --- per-world disposal (makeWorld rebuilds everything on every seed) ---
+  const terrChildren = terrain.group.children.length;
+  terrain.dispose();
+  ok('terrain dispose empties its group', terrChildren > 0 && terrain.group.children.length === 0, `(${terrChildren} -> ${terrain.group.children.length})`);
+  const carGeoms = new Set<THREE.BufferGeometry>();
+  car.group.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry) carGeoms.add(m.geometry as THREE.BufferGeometry); });
+  const carFreed = new Set<THREE.BufferGeometry>();
+  for (const gg of carGeoms) gg.addEventListener('dispose', () => carFreed.add(gg));
+  car.dispose();
+  ok('car dispose frees every geometry', carFreed.size === carGeoms.size, `(${carFreed.size}/${carGeoms.size})`);
+  ok('car has real geometry to free', carGeoms.size > 20, `(${carGeoms.size})`);
 }
 
 console.log(`\n${checks - failures}/${checks} headless checks passed`);

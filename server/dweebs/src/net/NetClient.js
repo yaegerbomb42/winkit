@@ -159,7 +159,10 @@ export class NetClient {
       this.connected = true;
       this.setStatus('connected');
       this.send({ t: 'hello', client: 'dweebs-web', clientTime: Date.now(), protocol: PROTOCOL_VERSION });
-      this.join();
+      // Auto-join only when a room was asked for. The lobby app opens the socket first (for
+      // the live online count) and joins later; an empty-code join just earns a
+      // room_not_found error that surfaced as a bogus "Connection error" toast.
+      if (this.room || this.create) this.join();
       this.startPing();
     };
     sock.onclose = () => { this.connected = false; this.setStatus('disconnected'); this.stopTimers(); };
@@ -274,14 +277,16 @@ export class NetClient {
   handle(m) {
     switch (m.t) {
       case 'welcome':
-        this.slot = m.you;
-        clearTimeout(this._joinRetry);
-        if (m.you < 0 || !m.token) {
+        // The binary codec carries "no slot" as 0xFFFFFFFF, so test the token, not the sign.
+        if (m.you < 0 || m.you >= 0xFFFF || !m.token) {
           // The pre-handshake greeting: it carries the schema version and nothing
-          // else, and must never mark the client as joined (see the version gate).
+          // else, and must never mark the client as joined (see the version gate) —
+          // nor take a slot, or the join retry would think it had been answered.
           this.room = m.room || this.room;
           return;
         }
+        this.slot = m.you;
+        clearTimeout(this._joinRetry);
         this.room = m.room || this.room;
         this.token = m.token || this.token;
         if (this.token && typeof localStorage !== 'undefined') {

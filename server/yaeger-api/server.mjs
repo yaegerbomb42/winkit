@@ -1,14 +1,90 @@
 import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import nodePath from "node:path";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
+import { handleWonderId } from "./wonderid.mjs";
+import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
+import { createSessionAuth } from "./rest-auth.mjs";
+import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
+import { metrics, renderPrometheus } from "./metrics.mjs";
+import { logEvent } from "./log.mjs";
 
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
-const DATA_FILE = "/data/state.json";
+// Admin-token guard for /api/admin/* (except the public rooms listing).
+// Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
+// deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
+const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
+const DATA_FILE = process.env.YAEGER_STATE_FILE || process.env.DATA_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
+const sessionAuth = createSessionAuth();
+
+// Optional Redis-backed budgets shared by every API instance. Until the
+// connection is ready (or if Redis is down) requests use the local bucket.
+let sharedLimiter = null;
+let sharedLimiterSettled = false;
+const sharedLimiterReady = sharedRateLimiterFromEnv()
+  .then((limiter) => { sharedLimiter = limiter; return limiter; })
+  .catch(() => null)
+  .finally(() => { sharedLimiterSettled = true; });
+
+async function limitRest(key, policy) {
+  if (sharedLimiter) {
+    const shared = await sharedLimiter.allow(key, policy);
+    if (shared !== null) return shared;
+  }
+  return restGuard.allow(key, policy);
+}
+
+/** Gate a REST write. Returns the gate (with `sub`) or null after replying 401. */
+function writeAuth(req, res, scope) {
+  const gate = sessionAuth.gate(req);
+  if (sessionAuth.mode !== "off") res.setHeader("X-REST-Auth", gate.reason);
+  if (!gate.allowed) {
+    metrics.note("rest_auth_rejected_total", { scope, reason: gate.reason });
+    json(res, 401, {
+      error: "A session token is required for this write. POST /api/session first.",
+      code: "auth_required",
+      scope,
+    });
+    return null;
+  }
+  return gate;
+}
+
+// HMAC secret for bridge auth tokens (random per boot unless pinned via AUTH_SECRET).
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString("hex");
+
+// Bridge tokens were previously unsigned base64 (forgeable by anyone who could
+// guess a uid/email). Tokens are now HMAC-signed; verification is timing-safe.
+function signAuthToken(uid, email) {
+  const payload = Buffer.from(uid + ":" + email + ":" + Date.now()).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+  return "vps-jwt-" + payload + "." + sig;
+}
+
+function verifyAuthToken(token) {
+  try {
+    if (typeof token !== "string" || !token.startsWith("vps-jwt-")) return null;
+    const raw = token.slice("vps-jwt-".length);
+    const dot = raw.indexOf(".");
+    if (dot <= 0) return null;
+    const payload = raw.slice(0, dot);
+    const sig = raw.slice(dot + 1);
+    const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parts = Buffer.from(payload, "base64url").toString("utf8").split(":");
+    if (!parts[0] || !parts[1]) return null;
+    return { uid: parts[0], email: parts[1] };
+  } catch {
+    return null;
+  }
+}
 
 const ALLOWED_ORIGINS = new Set([
   "https://yaegerbomb42.github.io",
@@ -143,7 +219,7 @@ function loadState() {
 let state = loadState();
 function saveState() {
   try {
-    fs.mkdirSync("/data", { recursive: true });
+    fs.mkdirSync(nodePath.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
@@ -230,13 +306,16 @@ async function callLiteLLM({ taskType = "auto", messages, temperature = 0.6, max
 
     const raw = await res.text();
     if (!res.ok) {
-      throw Object.assign(new Error(`LiteLLM ${res.status}: ${raw.slice(0, 300)}`), { status: 502 });
+      // Sanitized on purpose: never leak upstream/internal error text to clients.
+      logEvent("warn", "llm.upstream_error", { status: res.status, detail: raw.slice(0, 300) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     let data;
     try {
       data = JSON.parse(raw);
     } catch {
-      throw Object.assign(new Error("LiteLLM returned non-JSON response"), { status: 502 });
+      logEvent("warn", "llm.upstream_non_json", { detail: raw.slice(0, 120) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     const content = data.choices?.[0]?.message?.content || "";
     return {
@@ -345,6 +424,30 @@ async function streamChatToClient(req, res, body) {
   }
 }
 
+// Per-IP HTTP rate limits (requests and AI-provider calls per minute).
+const RATE_GLOBAL_MAX = Math.max(1, Number(process.env.RATE_GLOBAL_MAX || 300));
+const RATE_LLM_MAX = Math.max(1, Number(process.env.RATE_LLM_MAX || 40));
+const RATE_WINDOW_MS = 60000;
+const LLM_PATH_RE = /^\/(api)?\/?(llm|chat|generate|topics)/;
+const httpRate = new Map(); // ip -> { windowStart, count, llmCount }
+function rateLimit(req, pathName) {
+  const ip = (req.socket && req.socket.remoteAddress) || "unknown";
+  const now = Date.now();
+  let e = httpRate.get(ip);
+  if (!e || now - e.windowStart >= RATE_WINDOW_MS) {
+    e = { windowStart: now, count: 0, llmCount: 0 };
+    if (httpRate.size > 10000) httpRate.clear(); // safety valve against memory growth
+    httpRate.set(ip, e);
+  }
+  e.count++;
+  const isLlm = LLM_PATH_RE.test(pathName);
+  if (isLlm) e.llmCount++;
+  const retryAfter = Math.max(1, Math.ceil((e.windowStart + RATE_WINDOW_MS - now) / 1000));
+  if (e.count > RATE_GLOBAL_MAX) return { ok: false, retryAfter };
+  if (isLlm && e.llmCount > RATE_LLM_MAX) return { ok: false, retryAfter };
+  return { ok: true };
+}
+
 function setCors(req, res) {
   const origin = req.headers.origin;
   if (origin && (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -354,13 +457,37 @@ function setCors(req, res) {
   }
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-admin-token,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
+  // Baseline security headers on every response (from sec-hardening).
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
 }
 
-function json(res, status, data) {
+function isAdminAuthorized(req) {
+  if (!ADMIN_TOKEN) return false;
+  // Node lowercases header names; duplicate x-admin-token values arrive joined
+  // (or as an array), so normalize to a single string before comparing.
+  const rawHeader = req.headers["x-admin-token"];
+  const headerToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  // RFC 7235: the auth scheme is case-insensitive ("Bearer" == "bearer").
+  const bearer = String(req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  const presented = String(headerToken || (bearer ? bearer[1] : "")).trim();
+  if (!presented) return false;
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(ADMIN_TOKEN, "utf8");
+  // timingSafeEqual throws on length mismatch; short-circuit first.
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function denyAdmin(res) {
+  return json(res, 403, { success: false, error: "admin authorization required" });
+}
+
+function json(res, status, data, headers = {}) {
   if (res.writableEnded) return;
-  res.writeHead(status, { "Content-Type": "application/json" });
+  res.writeHead(status, { "Content-Type": "application/json", ...headers });
   res.end(JSON.stringify(data));
 }
 
@@ -372,7 +499,9 @@ function readBody(req) {
     const fail = (err) => {
       if (settled) return;
       settled = true;
-      try { req.destroy(); } catch {}
+      // Drain instead of destroying the socket so the caller can still send a
+      // clean 413 response; destroying here surfaces as ECONNRESET on clients.
+      try { req.resume(); } catch {}
       reject(err);
     };
     req.on("data", (chunk) => {
@@ -621,10 +750,21 @@ function thumbType(buf, u) {
 const ouraiClients = new Set();
 
 const server = http.createServer(async (req, res) => {
+  metrics.note("http_requests_total", { method: req.method });
+  const requestId = String(req.headers["x-request-id"] || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64) || crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
   setCors(req, res);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     return res.end();
+  }
+  {
+    const pathName = String(req.url || "").split("?")[0];
+    const limited = rateLimit(req, pathName);
+    if (!limited.ok) {
+      res.setHeader("Retry-After", String(limited.retryAfter));
+      return json(res, 429, { error: "Too many requests. Slow down.", retryAfter: limited.retryAfter });
+    }
   }
 
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -632,14 +772,32 @@ const server = http.createServer(async (req, res) => {
   if (path.startsWith("/socket.io") || path.startsWith("/api/socket.io")) return;
 
   try {
+    // --- WonderID: shared identity / platform layer (see wonderid.mjs) ---
+    if (await handleWonderId({ req, res, path, state, saveState })) return;
+
     if (path === "/ping" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");
     }
+    if (path === "/healthz" && req.method === "GET") {
+      return json(res, 200, { ok: true, status: "live", uptime: Math.round(process.uptime()) });
+    }
+    if (path === "/readyz" && req.method === "GET") {
+      let stateCheck = "ok";
+      try { fs.accessSync(nodePath.dirname(DATA_FILE), fs.constants.W_OK); } catch { stateCheck = "read-only"; }
+      const redisCheck = !process.env.REDIS_URL
+        ? "off"
+        : sharedLimiter
+          ? (sharedLimiter.up() ? "up" : "down")
+          : (sharedLimiterSettled ? "down" : "connecting");
+      const checks = { state: stateCheck, redis: redisCheck };
+      const ready = redisCheck !== "down";
+      return json(res, ready ? 200 : 503, { ok: ready, status: ready ? "ready" : "degraded", checks });
+    }
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
       let litellmOk = false;
       try {
-        const r = await fetch(`${LITELLM_URL}/health/liveliness`);
+        const r = await fetch(`${LITELLM_URL}/health/liveliness`, { signal: AbortSignal.timeout(2000) });
         litellmOk = r.ok;
       } catch {}
       return json(res, 200, {
@@ -647,6 +805,9 @@ const server = http.createServer(async (req, res) => {
         status: "ok",
         service: "yaeger-api",
         litellm: litellmOk,
+        uptime_s: Math.round(process.uptime()),
+        memory_mb: Math.round(process.memoryUsage().rss / 1048576),
+        metrics: { requests: metrics.counterValue("http_requests_total"), stateWriteErrors: 0 },
         tiers: [...TIERS],
         providers: { groq: 15, mistral: 14, nvidia: 8 },
         rooms: rt ? rt.getRoomCount() : 0,
@@ -993,27 +1154,30 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
+    // Only rooms with at least one live player are advertised, and the list is
+    // capped so a busy server can't turn one GET into an unbounded response.
     if (path === "/api/mp/rooms" && req.method === "GET") {
-      // Public listing for the hub: only rooms somebody is actually sitting in
-      // (reconnect holds keep ghost rooms alive server-side — never list those),
-      // newest first, hard-capped. Players are names + host/ready flags only:
-      // tokens, ids and socket handles never leave this endpoint.
-      const rawGame = (url.searchParams.get("game") || "").toLowerCase();
-      const game = /^[a-z0-9_-]{1,32}$/.test(rawGame) ? rawGame : "";
+      const game = (url.searchParams.get("game") || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
       const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
-        .filter((r) => r.players.some((p) => p.connected) && (!game || r.game === game))
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-        .slice(0, 100)
+        .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
+        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) // newest first (PR #14)
+        .slice(0, limit)
         .map((r) => ({
           code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
           players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
           createdAt: r.createdAt,
         }));
-      if (!res.writableEnded) {
-        res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-        res.end(JSON.stringify({ rooms, count: rooms.length }));
+      return json(res, 200, { rooms, count: rooms.length }, { "Cache-Control": "no-store" });
+    }
+
+    // Anonymous/user session for REST writes (HMAC token, no database lookup).
+    if (path === "/api/session" && req.method === "POST") {
+      if (!await limitRest(`session:${clientIp(req)}`, { capacity: 30, refillPerSec: 0.2 })) {
+        return json(res, 429, { error: "Too many session requests. Slow down." });
       }
-      return;
+      const body = await readBody(req);
+      return json(res, 201, sessionAuth.issue({ userId: body.userId, username: body.username }));
     }
 
     // Games: Scores & AI Mission Director
@@ -1023,13 +1187,21 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scores: list.slice(0, 30) });
     }
     if (path === "/api/games/scores" && req.method === "POST") {
+      const gate = writeAuth(req, res, "scores");
+      if (!gate) return;
+      if (!await limitRest(`scores:${gate.sub || clientIp(req)}`, restGuard.limits.scoreBucket)) {
+        metrics.note("rest_rejected_total", { route: "scores", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many score submissions. Slow down." });
+      }
       const body = await readBody(req);
+      const parsed = restGuard.score(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "scores", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
       const entry = {
         id: crypto.randomUUID().slice(0, 8),
-        game: String(body.game || "stickshot"),
-        player: String(body.player || "anonymous").slice(0, 24),
-        score: Number(body.score || 0),
-        meta: String(body.meta || "").slice(0, 40),
+        ...parsed.entry,
         createdAt: new Date().toISOString(),
       };
       state.scores.push(entry);
@@ -1276,7 +1448,7 @@ const server = http.createServer(async (req, res) => {
       }
       const puckUser = getOrCreatePuckUser(state, { email, username: body.username || body.name });
       saveState();
-      const token = "vps-jwt-" + Buffer.from(`${puckUser.uid}:${email}`).toString("base64");
+      const token = signAuthToken(puckUser.uid, email);
       return json(res, path.includes("register") ? 201 : 200, {
         ok: true,
         success: true,
@@ -1297,9 +1469,28 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/progress/nodes" && req.method === "GET") return json(res, 200, Object.values(state.adaptiveProgress));
     if (path.startsWith("/api/progress/nodes/") && req.method === "PUT") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
       const nodeId = decodeURIComponent(path.split("/").pop());
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(nodeId)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid_id" });
+        return json(res, 400, { error: "Invalid node id" });
+      }
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many updates. Slow down." });
+      }
       const body = await readBody(req);
-      state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...body, nodeId, updatedAt: new Date().toISOString() };
+      const parsed = restGuard.node(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
+      if (!state.adaptiveProgress[nodeId] && Object.keys(state.adaptiveProgress).length >= 2_000) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "capacity" });
+        return json(res, 409, { error: "Progress store is full" });
+      }
+      state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...parsed.value, nodeId, updatedAt: new Date().toISOString() };
       saveState();
       return json(res, 200, state.adaptiveProgress[nodeId]);
     }
@@ -1308,22 +1499,50 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/progress/nodes/reset" && req.method === "POST") { state.adaptiveProgress = {}; saveState(); return json(res, 200, { ok: true }); }
     if (path === "/api/progress/sessions" && req.method === "GET") return json(res, 200, state.adaptiveSessions);
     if (path === "/api/progress/sessions" && req.method === "POST") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many updates. Slow down." });
+      }
       const body = await readBody(req);
-      const s = { id: "sess-" + Date.now(), ...body, createdAt: new Date().toISOString() };
+      const parsed = restGuard.session(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
+      const s = { id: "sess-" + Date.now(), ...parsed.value, createdAt: new Date().toISOString() };
       state.adaptiveSessions.unshift(s);
+      state.adaptiveSessions = state.adaptiveSessions.slice(0, restGuard.limits.maxSessions);
       saveState();
       return json(res, 201, s);
     }
     if (path === "/api/dashboard/stats") {
-      if (req.method === "PUT") { state.adaptiveStats = { ...state.adaptiveStats, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") {
+        const parsed = restGuard.node(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveStats = { ...state.adaptiveStats, ...parsed.value };
+        saveState();
+      }
       return json(res, 200, state.adaptiveStats);
     }
     if (path === "/api/dashboard/achievements") {
-      if (req.method === "POST") { state.adaptiveAchievements.unshift(await readBody(req)); saveState(); }
+      if (req.method === "POST") {
+        const parsed = restGuard.kv(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveAchievements.unshift(parsed.value);
+        state.adaptiveAchievements = state.adaptiveAchievements.slice(0, 500);
+        saveState();
+      }
       return json(res, 200, state.adaptiveAchievements);
     }
     if (path === "/api/dashboard/analytics") {
-      if (req.method === "PUT") { state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") {
+        const parsed = restGuard.node(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...parsed.value };
+        saveState();
+      }
       return json(res, 200, state.adaptiveAnalytics);
     }
     if (path === "/api/learner/context") return json(res, 200, { learningStyle: "visual", pace: "balanced", recentTopics: ["AI Systems", "TypeScript", "3D Graphics"] });
@@ -1514,6 +1733,29 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { configured: false, mode: "local", message: "Using local browser calendar persistence." });
     }
 
+    // --- Operational metrics (Prometheus text) ---
+    if ((path === "/api/system/metrics" || path === "/metrics") && req.method === "GET") {
+      const token = process.env.METRICS_TOKEN;
+      if (token) {
+        const header = String(req.headers.authorization || "");
+        const supplied = header.startsWith("Bearer ") ? header.slice(7) : url.searchParams.get("token") || "";
+        if (supplied !== token) return json(res, 401, { error: "unauthorized" });
+      }
+      res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(renderPrometheus({
+        mp_rooms: () => rt.mp.stats().rooms,
+        mp_players: () => rt.mp.stats().players,
+        mp_ghost_seats: () => rt.mp.stats().ghosts,
+        puck_rooms: () => rt.getPuckStats().rooms,
+        puck_players: () => rt.getPuckStats().players,
+        sockets_active: () => rt.getConnectionCount(),
+        rooms_total: () => rt.getRoomCount(),
+        state_scores: () => state.scores.length,
+        state_kv_namespaces: () => Object.keys(state.kv || {}).length,
+        redis_shared_limiter_up: () => (sharedLimiter ? (sharedLimiter.up() ? 1 : 0) : 0),
+      }));
+    }
+
     // --- Manifest Dashboard (/apps/dashboard) ---
     if (path === "/api/metrics" && req.method === "GET") {
       return json(res, 200, {
@@ -1526,6 +1768,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, state.manifestPosts);
     }
     if (path === "/api/admin/posts" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const body = await readBody(req);
       const post = { id: "post-" + crypto.randomUUID().slice(0, 6), title: body.title || "Note", category: body.category || "Thoughts", content: body.content || "", createdAt: new Date().toISOString() };
       state.manifestPosts.unshift(post);
@@ -1533,6 +1776,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { success: true, posts: state.manifestPosts });
     }
     if (path.startsWith("/api/admin/posts/") && req.method === "DELETE") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const id = decodeURIComponent(path.split("/").pop());
       state.manifestPosts = state.manifestPosts.filter((p) => p.id !== id);
       saveState();
@@ -1781,12 +2025,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { rooms: state.puckoffRooms || [], playersOnline: rt ? rt.getRoomCount() : 1, totalRooms: (state.puckoffRooms || []).length, totalTimePlayedSeconds: 3600 });
     }
     if (path === "/api/admin/users" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       return json(res, 200, { success: true, users: Object.values(state.puckoffUsers || {}).map((u) => ({ id: u.uid, email: u.email, username: u.username, icons: u.icons || [], freePacks: u.free_packs || 0 })) });
     }
     if (path === "/api/admin/revenue" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       return json(res, 200, { success: true, totalRevenue: "0.00", transactions: [] });
     }
     if (path === "/api/admin/simulate-purchase" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const body = await readBody(req).catch(() => ({}));
       const u = getOrCreatePuckUser(state, { email: body.email, uid: body.uid });
       u.free_packs = (u.free_packs || 0) + 1;
@@ -2324,16 +2571,46 @@ const server = http.createServer(async (req, res) => {
       const parts = path.slice("/api/kv/".length).split("/").filter(Boolean).map(decodeURIComponent);
       const ns = parts[0];
       const key = parts[1];
-      if (!ns) return json(res, 400, { error: "Namespace required" });
+      if (!ns || !isSlug(ns, 32)) {
+        metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_namespace" });
+        return json(res, 400, { error: "Namespace must be 1-32 lowercase letters, digits, _ or -" });
+      }
+      if (key && !isKvKey(key)) {
+        metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_key" });
+        return json(res, 400, { error: "Key must be 1-64 letters, digits, . _ : -" });
+      }
       if (!state.kv) state.kv = {};
       if (!state.kv[ns]) state.kv[ns] = {};
       if (req.method === "GET") {
         return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
       }
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
+        const gate = writeAuth(req, res, "kv");
+        if (!gate) return;
+        if (!await limitRest(`kv:${gate.sub || clientIp(req)}`, restGuard.limits.kvBucket)) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "rate_limited" });
+          return json(res, 429, { error: "Too many writes. Slow down." });
+        }
         const body = await readBody(req);
+        const parsed = restGuard.kv(body);
+        if (!parsed.ok) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "invalid" });
+          return json(res, 413, { error: parsed.error });
+        }
         const k = key || String(body.key || body.id || crypto.randomUUID().slice(0, 8));
-        state.kv[ns][k] = key ? body : (body.value !== undefined ? body.value : body);
+        if (!isKvKey(k)) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_key" });
+          return json(res, 400, { error: "Key must be 1-64 letters, digits, . _ : -" });
+        }
+        if (!state.kv[ns][k] && Object.keys(state.kv[ns]).length >= restGuard.limits.maxKvKeysPerNamespace) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "capacity" });
+          return json(res, 409, { error: "Namespace is full" });
+        }
+        if (Object.keys(state.kv).length >= restGuard.limits.maxKvNamespaces && !state.kv[ns]) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "capacity" });
+          return json(res, 409, { error: "KV store is full" });
+        }
+        state.kv[ns][k] = key ? parsed.value : (body.value !== undefined ? body.value : body);
         saveState();
         return json(res, 200, { ok: true, namespace: ns, key: k, value: state.kv[ns][k] });
       }
@@ -2347,7 +2624,12 @@ const server = http.createServer(async (req, res) => {
 
     return json(res, 404, { error: "Not found" });
   } catch (err) {
-    console.error(err);
+    logEvent("error", "http.unhandled", {
+      requestId,
+      method: req.method,
+      path: String(req.url || "").split("?")[0].slice(0, 120),
+      message: String(err?.message || err).slice(0, 200),
+    });
     const status = err.status || 500;
     return json(res, status, { error: err.message || "Internal server error" });
   }
@@ -2356,5 +2638,30 @@ const server = http.createServer(async (req, res) => {
 const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGINS });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
+  // Report the actual bound port (PORT may be 0 = ephemeral, e.g. in tests).
+  const boundPort = server.address()?.port ?? PORT;
+  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${boundPort}`);
+  logEvent("info", "server.started", { port: boundPort, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
 });
+
+process.on("unhandledRejection", (err) => {
+  metrics.note("process_unhandled_rejections_total");
+  logEvent("error", "process.unhandled_rejection", { message: String(err?.message || err).slice(0, 200) });
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent("info", "server.shutdown", { signal });
+  try { rt.io.close(); } catch {}
+  try { rt.mp.close(); } catch {}
+  try { sharedLimiter?.close?.(); } catch {}
+  try { saveState(); } catch {}
+  try { server.close(); } catch {}
+  // Deliberately referenced: a graceful stop must terminate even if a socket
+  // library leaves a handle open.
+  setTimeout(() => process.exit(0), 50);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

@@ -3,6 +3,11 @@
 // animated steering wheel + live CanvasTexture instrument cluster.
 import * as THREE from 'three';
 
+export interface CarMeshOptions {
+  simple?: boolean; // skip the cockpit interior + live gauge cluster (remote cars)
+  color?: number;   // body paint
+}
+
 export class CarMesh {
   group = new THREE.Group();
   wheels: THREE.Group[] = [];
@@ -15,10 +20,10 @@ export class CarMesh {
   gaugeTex!: THREE.CanvasTexture;
   private gaugeCtx!: CanvasRenderingContext2D;
 
-  constructor() { this.build(); }
+  constructor(opts: CarMeshOptions = {}) { this.build(opts); }
 
-  private build() {
-    const paint = new THREE.MeshStandardMaterial({ color: 0xe8491d, roughness: 0.32, metalness: 0.55 });
+  private build(opts: CarMeshOptions = {}) {
+    const paint = new THREE.MeshStandardMaterial({ color: opts.color ?? 0xe8491d, roughness: 0.32, metalness: 0.55 });
     const dark = new THREE.MeshStandardMaterial({ color: 0x14171b, roughness: 0.6, metalness: 0.3 });
     const glass = new THREE.MeshStandardMaterial({ color: 0x0d1622, roughness: 0.08, metalness: 0.9 });
     const chrome = new THREE.MeshStandardMaterial({ color: 0xd7dde3, roughness: 0.25, metalness: 0.85 });
@@ -119,7 +124,8 @@ export class CarMesh {
       this.wheels.push(steer); this.wheelSpin.push(spin);
     }
 
-    // --- Cockpit interior ---
+    // --- Cockpit interior (skipped for lightweight remote cars) ---
+    if (!opts.simple) {
     const interior = new THREE.Group();
     const dashMat = new THREE.MeshStandardMaterial({ color: 0x1b1e24, roughness: 0.85 });
     const trimMat = new THREE.MeshStandardMaterial({ color: 0x2c313a, roughness: 0.7 });
@@ -175,9 +181,25 @@ export class CarMesh {
       m.position.set(sx * 0.78, 1.02, 0.5); m.rotation.y = sx * 0.5; interior.add(m);
     }
     this.group.add(interior);
+    }
+  }
+
+  // Free every GPU resource this car owns (unique geometries + materials +
+  // the gauge CanvasTexture). Safe to call once — the group is dropped after.
+  dispose() {
+    const seen = new Set<THREE.BufferGeometry | THREE.Material>();
+    this.group.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.geometry && !seen.has(m.geometry)) { seen.add(m.geometry); m.geometry.dispose(); }
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mat of mats) if (mat && !seen.has(mat)) { seen.add(mat); mat.dispose(); }
+    });
+    this.gaugeTex.dispose();
   }
 
   updateGauges(speedKmh: number, rpm: number, gear: number, boost: number) {
+    if (!this.gaugeCtx) return;
     const g = this.gaugeCtx;
     g.fillStyle = '#05070a'; g.fillRect(0, 0, 512, 256);
     // speedo arc

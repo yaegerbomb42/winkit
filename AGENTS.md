@@ -10,7 +10,7 @@ This repo is two things in one tree:
 
 ## Hard rules
 
-1. **Never commit secrets.** No `.env`, keys, tokens, or `*.bak.*` files. Check `git status` / staged diff before every commit. Server `.env` files live only on the VPS (mode `600`).
+1. **Never commit secrets.** No `.env`, keys, tokens, or `*.bak.*` files. Check `git status` / staged diff before every commit. Server `.env` files live only on the VPS (mode `600`). `node ops/scripts/audit-env.mjs` runs a secret tripwire over the tree — run it before pushing if unsure.
 2. **Never recreate the sslip.io host in the Nginx Proxy Manager UI.** Its routing is a hand-written config (`55.conf`, see `ops/inventory.md`) — recreating it in the UI wipes the manual locations.
 3. **Winkit has two homes.** `apps/winkit/` on `main` is the Pages static export. The deployable daemon source is the `winkit-source` branch, mirrored at `server/winkit/`. Deploy via `ops/scripts/vps.mjs deploy winkit`.
 4. **Deploy only through `ops/scripts/vps.mjs`** (or `make deploy-*`), which rsyncs `server/` sources and runs compose on the VPS. Do not hand-copy files over SSH anymore.
@@ -25,7 +25,13 @@ make inventory         # read-only VPS inventory probe
 make deploy-api        # deploy yaeger-api from server/yaeger-api
 make deploy-winkit     # deploy winkit daemon (branch flow)
 make logs S=yaeger-api # last 100 log lines of a service
+make check             # offline repo checks (bridge, env+secrets, API-route drift, storage scan)
 ```
+
+Repo tooling (offline, no VPS needed): `node ops/scripts/wonderments.mjs help` —
+`list | check | api <filter> | storage`, plus passthrough to every `vps.mjs`
+command. Generated API contract: `ops/API-ROUTES.md` (+ `ops/api-routes.json`);
+persistence map: `ops/STORAGE-MAP.md`.
 
 First time on a new machine: add the SSH alias from `ops/ssh-config.snippet` to `~/.ssh/config`, then `ssh yaeger-vps` must work password-free.
 

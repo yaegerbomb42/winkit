@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { compareRuns } from "../lib";
+import { hostOperatorBlocked, readJson, resolveOwner } from "@/lib/server/http";
 
 const runIdRe = /^[0-9A-Za-z._:-]{1,120}$/;
 
@@ -8,12 +9,11 @@ const runIdRe = /^[0-9A-Za-z._:-]{1,120}$/;
  * Body: { a?: runId, b?: runId } (either may be omitted to default to baseline/current).
  */
 export async function POST(req: NextRequest) {
-  let body: { a?: string; b?: string } = {};
-  try {
-    body = (await req.json()) as { a?: string; b?: string };
-  } catch {
-    body = {};
-  }
+  const o = await resolveOwner(req);
+  if ("response" in o) return o.response;
+  const blocked = hostOperatorBlocked(o.user);
+  if (blocked) return blocked;
+  const body = (await readJson(req, 16 * 1024).catch(() => ({}))) as { a?: string; b?: string };
   if (body.a !== undefined && !runIdRe.test(body.a)) return NextResponse.json({ error: "invalid run id" }, { status: 400 });
   if (body.b !== undefined && !runIdRe.test(body.b)) return NextResponse.json({ error: "invalid run id" }, { status: 400 });
   const out = compareRuns(body.a ?? null, body.b ?? null);

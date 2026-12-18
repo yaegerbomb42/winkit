@@ -4,6 +4,7 @@
 // across 5 seeds. Run with: npm test
 import { World } from '../src/noise';
 import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL } from '../src/road';
+import { Vehicle } from '../src/vehicle';
 
 const SEEDS = ['alpine-7', 'canyon-42', 'skyway-909', 'granite-13', 'nightfall-256'];
 let failures = 0;
@@ -20,6 +21,16 @@ for (const seed of SEEDS) {
   const world = new World(seed);
   const roads = new RoadNetwork(world);
   ok('segments generated', roads.segs.length > 500, `(${roads.segs.length})`);
+
+  // 0. Determinism: the same seed must rebuild bit-identical road data (the
+  // shared-seed contract for online races depends on this).
+  const roads2 = new RoadNetwork(new World(seed));
+  let identical = roads.segs.length === roads2.segs.length;
+  for (let i = 0; identical && i < roads.segs.length; i += 7) {
+    const a = roads.segs[i], b = roads2.segs[i];
+    identical = a.x === b.x && a.y === b.y && a.z === b.z && a.s === b.s && a.mode === b.mode && a.tx === b.tx;
+  }
+  ok('road generation deterministic for seed', identical);
 
   // 1. NaN / bounds
   let nanCount = 0, maxGrade = 0, maxBank = 0, maxJump = 0;
@@ -128,6 +139,39 @@ for (const seed of SEEDS) {
   ok('has skyways', modes[MODE_SKYWAY] > 20, `(${modes[MODE_SKYWAY]})`);
   ok('has tunnels', modes[MODE_TUNNEL] > 0, `(${modes[MODE_TUNNEL]})`);
   console.log(`  modes: surface=${modes[0]} skyway=${modes[1]} tunnel=${modes[2]}`);
+}
+
+// 7. Impact events: every hard landing must register a discrete event —
+// including repeats at the same strength (regression: the old strength
+// threshold went permanently silent after the first big hit).
+{
+  const world = new World(SEEDS[0]);
+  const roads = new RoadNetwork(world);
+  const v = new Vehicle(world, roads);
+  v.spawnOnRoad(0);
+  const settle = () => { for (let i = 0; i < 240 * 3; i++) v.step(1 / 240); };
+  settle();
+  const c0 = v.impactCount;
+  v.pos.y += 5; v.vel = { x: 0, y: 0, z: 0 };
+  settle();
+  ok('hard landing registers an impact event', v.impactCount > c0, `(${c0} -> ${v.impactCount})`);
+  ok('impact strength captured for audio', v.lastImpact > 0.05 && v.lastImpact <= 1, `(${v.lastImpact.toFixed(2)})`);
+  const c1 = v.impactCount;
+  v.pos.y += 5; v.vel = { x: 0, y: 0, z: 0 };
+  settle();
+  ok('repeat landing at the same strength registers again', v.impactCount > c1, `(${c1} -> ${v.impactCount})`);
+  ok('impact events stay debounced (not per-substep)', v.impactCount - c1 <= 3, `(+${v.impactCount - c1})`);
+}
+
+// Cross-seed: different seeds must produce different roads.
+{
+  const a = new RoadNetwork(new World('alpine-7'));
+  const b = new RoadNetwork(new World('canyon-42'));
+  let differs = false;
+  for (let i = 0; i < Math.min(a.segs.length, b.segs.length); i += 11) {
+    if (a.segs[i].x !== b.segs[i].x || a.segs[i].z !== b.segs[i].z) { differs = true; break; }
+  }
+  ok('different seeds diverge', differs);
 }
 
 console.log(`\n${checks - failures}/${checks} checks passed`);

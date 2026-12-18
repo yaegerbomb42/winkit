@@ -130,10 +130,19 @@ export function branchPlan(
   bundle: Pick<SessionBundle, "session" | "runs" | "events" | "contexts" | "checkpoints">,
   opts: { newRunId: string; fromRunId?: string | null; fromSeq?: number | null },
 ): BranchPlan {
-  const runOrder = new Map(bundle.runs.map((r, i) => [r.id, i]));
-  const ordered = [...bundle.events].sort(
-    (a, b) => (runOrder.get(a.runId) ?? 0) - (runOrder.get(b.runId) ?? 0) || a.seq - b.seq,
+  const runsByTime = [...bundle.runs].sort(
+    (a, b) => String(a.startedAt ?? "").localeCompare(String(b.startedAt ?? "")) || a.id.localeCompare(b.id),
   );
+  const runOrder = new Map(runsByTime.map((r, i) => [r.id, i]));
+  const seenIdentity = new Set<string>();
+  const ordered = [...bundle.events]
+    .sort((a, b) => (runOrder.get(a.runId) ?? Number.MAX_SAFE_INTEGER) - (runOrder.get(b.runId) ?? Number.MAX_SAFE_INTEGER) || a.seq - b.seq)
+    .filter((e) => {
+      const key = e.runId + "\u0000" + e.seq;
+      if (seenIdentity.has(key)) return false;
+      seenIdentity.add(key);
+      return true;
+    });
   let cut = -1;
   if (opts.fromRunId) {
     const runEvents = ordered.filter((e) => e.runId === opts.fromRunId);
@@ -144,10 +153,22 @@ export function branchPlan(
   }
   const kept = cut >= 0 ? ordered.slice(0, cut + 1) : [];
   const keptRunIds = new Set(kept.map((e) => e.runId));
+  // Renumber monotonically into the synthetic run (per-run seqs would collide
+  // in the (runId, seq) store); original identity rides along as provenance.
+  const newSeqByOrigin = new Map(kept.map((e, i) => [e.runId + "\u0000" + e.seq, i + 1]));
   const cutRun = bundle.runs.find((r) => r.id === opts.fromRunId);
   const checkpoints: BranchPlan["checkpoints"] = bundle.checkpoints
-    .filter((c: StoredCheckpoint) => !c.runId || keptRunIds.has(c.runId))
-    .map((c) => ({ label: c.label, gitRef: c.gitRef, seq: null }));
+    .filter(
+      (c: StoredCheckpoint) =>
+        !c.runId ||
+        (keptRunIds.has(c.runId) &&
+          (typeof c.seq !== "number" || newSeqByOrigin.has(c.runId + "\u0000" + c.seq))),
+    )
+    .map((c) => ({
+      label: c.label,
+      gitRef: c.gitRef,
+      seq: c.runId && typeof c.seq === "number" ? (newSeqByOrigin.get(c.runId + "\u0000" + c.seq) ?? null) : null,
+    }));
   return {
     title: branchTitle(bundle.session.title),
     workspaceId: bundle.session.workspaceId,
@@ -156,7 +177,12 @@ export function branchPlan(
       id: opts.newRunId,
       prompt: "Branched from " + (bundle.session.title || SESSION_TITLE_DEFAULT) + (cutRun ? " · " + (cutRun.prompt || cutRun.id).slice(0, 80) : " · latest turn"),
     },
-    events: kept.map((e) => ({ ...e, runId: opts.newRunId })),
+    events: kept.map((e, i) => ({
+      ...e,
+      runId: opts.newRunId,
+      seq: i + 1,
+      origin: e.origin ?? { runId: e.runId, seq: e.seq },
+    })),
     contexts: bundle.contexts.map((c) => ({ kind: c.kind, label: c.label, source: c.source })),
     checkpoints,
     dropped: ordered.length - kept.length,

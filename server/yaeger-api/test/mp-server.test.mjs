@@ -52,7 +52,12 @@ function waitRoom(s, pred = () => true, timeoutMs = 3000) {
 
 before(async () => {
   server = spawn(process.execPath, [fileURLToPath(new URL("../server.mjs", import.meta.url))], {
-    env: { ...process.env, PORT: String(PORT), MP_RECONNECT_HOLD_MS: String(HOLD_MS), MP_SWEEP_MS: String(SWEEP_MS) },
+    env: {
+      ...process.env, PORT: String(PORT),
+      MP_RECONNECT_HOLD_MS: String(HOLD_MS), MP_SWEEP_MS: String(SWEEP_MS),
+      MP_MAX_CONNECTIONS_PER_IP: "500", // this suite opens many sockets
+      LITELLM_URL: "http://127.0.0.1:1", // health probe must fail fast, not hang
+    },
     stdio: ["ignore", "ignore", "pipe"],
   });
   server.stderr.on("data", (d) => process.stderr.write(`[srv] ${d}`));
@@ -92,7 +97,7 @@ test("create/join/quick-join with sanitization and code validation", async () =>
   const d = await connect();
   const bad = await emitAck(d, "mp:join", { game: "tcreate", name: "Dave", code: "!!" });
   assert.equal(bad.ok, false);
-  assert.equal(bad.error, "not_found", "malformed room code is rejected");
+  assert.equal(bad.error, "bad_code", "malformed room code is rejected (main contract; unknown codes are not_found)");
 
   for (const s of [a, b, c, d]) s.disconnect();
 });
@@ -108,8 +113,13 @@ test("msg/state relay, oversized payloads dropped, status allowlist", async () =
   b.on("mp:state", (m) => { got.state = m; });
 
   a.emit("mp:msg", { event: "move", data: { x: 1 } });
-  a.emit("mp:state", { state: { score: 42 } });
-  await wait(250);
+  // mp:state is a volatile latest-wins relay (both PR and main): a snapshot
+  // may drop while a peer's transport is busy, and the host republishes on
+  // its next tick. Mirror that instead of assuming one-shot delivery.
+  for (let i = 0; i < 10 && !got.state; i++) {
+    a.emit("mp:state", { state: { score: 42 } });
+    await wait(100);
+  }
   assert.equal(got.msg?.event, "move");
   assert.equal(got.state?.state.score, 42);
 
@@ -120,11 +130,11 @@ test("msg/state relay, oversized payloads dropped, status allowlist", async () =
   assert.equal(got.state, null, "oversized state never relayed");
   assert.equal(got.msg, null, "oversized msg never relayed");
 
-  let room = null;
+  let room = created.room; // invalid status is ignored: no broadcast, no change
   a.on("mp:room", (r) => { room = r; });
   a.emit("mp:status", { status: "hacked!!!" });
   await wait(250);
-  assert.equal(room?.status, "open", "invalid status coerced to open");
+  assert.equal(room?.status, "open", "invalid status ignored (allowlist), room stays open");
   a.emit("mp:status", { status: "playing" });
   await wait(250);
   assert.equal(room?.status, "playing");
@@ -158,12 +168,16 @@ test("explicit host leave migrates the crown; token rejoin reclaims the slot", a
   a.disconnect(); c.disconnect();
 });
 
-test("a host blip keeps the crown until the hold expires", async () => {
+test("a host blip promotes an interim host; reclaim inside the hold restores the crown", async () => {
+  // Reconciles PR #14 (held-host crown) with main's host/seat lifecycle fix
+  // (promote immediately so the room keeps a live authority, mp.test.mjs):
+  // the guest is interim host during the drop, and the returning host
+  // retakes the crown on token reclaim inside the grace window.
   const h = await connect();
   const created = await emitAck(h, "mp:create", { game: "tblip", name: "Host" });
   const hostId = created.playerId;
   const g = await connect();
-  await emitAck(g, "mp:join", { game: "tblip", name: "Guest", code: created.code });
+  const guest = await emitAck(g, "mp:join", { game: "tblip", name: "Guest", code: created.code });
 
   let hostLeft = null;
   let lastRoom = null;
@@ -172,10 +186,10 @@ test("a host blip keeps the crown until the hold expires", async () => {
 
   h.disconnect(); // transport drop (not an explicit leave)
   await wait(400);
-  assert.equal(hostLeft, null, "no mp:host-left during a short drop");
-  assert.equal(lastRoom?.hostId, hostId, "hostId unchanged while the slot is held");
-  const hostRow = lastRoom?.players?.find((p) => p.host);
-  assert.equal(hostRow?.connected, false, "host shows as dropped, not gone");
+  assert.equal(hostLeft?.newHostId, guest.playerId, "interim host promoted immediately (main contract)");
+  assert.equal(lastRoom?.hostId, guest.playerId, "room keeps a live authority during the hold");
+  const hostRow = lastRoom?.players?.find((p) => p.id === hostId);
+  assert.equal(hostRow?.connected, false, "dropped host slot is held, not gone");
 
   // Reclaim inside the hold: still the same player, still the host.
   const h2 = await connect();
@@ -186,7 +200,7 @@ test("a host blip keeps the crown until the hold expires", async () => {
   assert.equal(back.ok, true);
   assert.equal(back.playerId, hostId);
   await wait(300);
-  assert.equal(lastRoom?.hostId, hostId, "reclaimed host keeps the crown");
+  assert.equal(lastRoom?.hostId, hostId, "reclaimed host retakes the crown");
   const row = lastRoom?.players?.find((p) => p.host);
   assert.equal(row?.connected, true);
   h2.disconnect(); g.disconnect();
@@ -225,9 +239,9 @@ test("create bursts are rate-limited", async () => {
   let limited = 0;
   for (let i = 0; i < 8; i++) {
     const r = await emitAck(s, "mp:create", { game: "trate", name: "Spam" });
-    if (r?.error === "rate_limit") limited++;
+    if (r?.error === "rate_limited") limited++; // main error code (mp.test.mjs)
   }
-  assert.ok(limited > 0, `expected rate_limit within 8 creates, got ${limited}`);
+  assert.ok(limited > 0, `expected rate_limited within 8 creates, got ${limited}`);
   s.disconnect();
 });
 

@@ -44,13 +44,16 @@ export const sessions = pgTable(
     workspaceId: text("workspace_id").notNull().default("default"),
     claudeSessionId: text("claude_session_id"),
     providerProfileId: text("provider_profile_id"),
+    /** Fork lineage (CHRONOS): set when this session was forked from a parent's timeline step. */
+    parentSessionId: text("parent_session_id"),
+    forkedFromStep: integer("forked_from_step"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
     /** Pinned sessions sort first in the history drawer. */
     pinned: boolean("pinned").notNull().default(false),
   },
-  (t) => [index("sessions_owner_idx").on(t.ownerId, t.updatedAt)],
+  (t) => [index("sessions_owner_idx").on(t.ownerId, t.updatedAt), index("sessions_parent_idx").on(t.parentSessionId)],
 );
 
 export const runs = pgTable(

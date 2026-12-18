@@ -177,6 +177,7 @@ test("payload guards: send/setState size caps + setState 10Hz coalescing", async
   const client = new globalThis.WonderMP.client({ game: "t", name: "A" });
   client._socket = sock;
   client.online = true;
+  client.isHost = true; // main contract: setState is host-authoritative
 
   assert.equal(client.send("move", { x: 1 }), true);
   assert.equal(sock._count("mp:msg"), 1);

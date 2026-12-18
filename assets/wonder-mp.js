@@ -25,6 +25,8 @@
  * - Offline / VPS unreachable: resolves with mode "local" so the game ALWAYS
  *   runs single-player (bots/hot-seat are the game's job). mp.online === false.
  * - Name + reconnect token persist per game (localStorage/sessionStorage).
+ * - Transport drops auto-rejoin the same room/player for 30s (server grace);
+ *   mp.reconnecting is true while the socket is trying to come back.
  */
 (function (global) {
   "use strict";
@@ -37,26 +39,29 @@
   var ACK_TIMEOUT_MS = 7000;
   var CONNECT_TIMEOUT_MS = 6000;
   var SCRIPT_TIMEOUT_MS = 8000;
-  // Mirror the server caps so an oversized payload is dropped locally with a
-  // warning instead of round-tripping to be dropped (or worse, relayed).
-  var MSG_MAX_BYTES = 16384;
-  var STATE_MAX_BYTES = 32768;
+  var PILL_ID = "wondermp-pill";
+  // Mirror the server caps (mp.mjs MP_LIMITS) so an oversized payload is
+  // dropped locally instead of round-tripping to be dropped there.
+  var MSG_MAX_BYTES = 8 * 1024;
+  var STATE_MAX_BYTES = 32 * 1024;
   var STATE_MIN_INTERVAL_MS = 100; // setState coalesces to 10 Hz latest-wins
 
   function jsonBytes(v) {
     try {
-      var s = JSON.stringify(v);
-      return s == null ? 0 : s.length;
+      var text = JSON.stringify(v);
+      return text == null ? 0 : text.length;
     } catch (e) {
       return Infinity;
     }
   }
 
-  // Same sanitization as the server: no control chars, no HTML metachars.
-  function cleanName(v, fallback) {
-    var s = String(v == null ? fallback : v);
-    s = s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/[<>&"'`]/g, "").trim().replace(/\s+/g, " ").slice(0, 20);
-    return s || "Player";
+  function cleanName(value, fallback) {
+    var clean = String(value == null ? "" : value)
+      .replace(/[\u0000-\u001f\u007f<>&"'`]/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 20);
+    return clean || fallback || "Player";
   }
 
   function storedName() {
@@ -109,15 +114,35 @@
   function emitAck(socket, event, payload) {
     return ack(new Promise(function (resolve, reject) {
       socket.emit(event, payload, function (res) {
-        if (res && res.ok === false) reject(new Error(res.message || res.error || "join failed"));
-        else resolve(res);
+        if (res && res.ok === false) {
+          var err = new Error(res.message || res.error || "join failed");
+          err.code = res.error || "error";
+          reject(err);
+        } else resolve(res);
       });
     }));
   }
 
+  /* Initial join with graceful recovery:
+   * - stale reconnect token -> retry as a plain player in the same room
+   * - expired invite code -> retry a quick join so play never dead-ends
+   * - full/closed/busy -> surface the error (game falls back to local mode) */
+  function joinWithFallback(socket, payload) {
+    return emitAck(socket, "mp:join", payload).catch(function (err) {
+      var code = err && err.code;
+      if (code !== "not_found" && code !== "bad_code") throw err;
+      var retry = {};
+      for (var k in payload) if (Object.prototype.hasOwnProperty.call(payload, k)) retry[k] = payload[k];
+      delete retry.token;
+      delete retry.playerId;
+      if (code === "not_found") delete retry.code;
+      return emitAck(socket, "mp:join", retry);
+    });
+  }
+
   function WonderMPClient(opts) {
     this.game = String(opts.game || "game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32) || "game";
-    this.name = cleanName(opts.name || storedName() || "Player", "Player");
+    this.name = cleanName(opts.name || storedName(), "Player");
     this.maxPlayers = Math.min(8, Math.max(2, Number(opts.maxPlayers) || 4));
     this.meta = opts.meta || null;
     this.onRoom = opts.onRoom || function () {};
@@ -125,6 +150,7 @@
     this.onState = opts.onState || function () {};
     this.onStatus = opts.onStatus || function () {};
     this.online = false;
+    this.reconnecting = false;
     this.mode = "local"; // "online" | "local"
     this.code = null;
     this.playerId = null;
@@ -132,14 +158,24 @@
     this.players = [];
     this.room = null;
     this._socket = null;
+    this._token = "";
+    this._joined = false;
+    this._left = false; // intentional leave(): never auto-rejoin afterwards
+    this._rejoining = false;
     this._stateTimer = null;
     this._statePending = null;
     this._stateLastSent = 0;
-    this.token = null;         // rejoin credential (also mirrored to sessionStorage)
-    this._left = false;        // set by leave(): never auto-rejoin after an intentional exit
-    this._joined = false;      // initial join succeeded: reconnects must reclaim the slot
-    this._reconnecting = false;
-    this._rejoining = false;
+    this._connectPromise = null;
+    // PR #14 aliases: token/_reconnecting mirror _token/reconnecting.
+    var self = this;
+    Object.defineProperty(this, "token", {
+      get: function () { return self._token || null; },
+      set: function (v) { self._token = v || ""; },
+    });
+    Object.defineProperty(this, "_reconnecting", {
+      get: function () { return self.reconnecting; },
+      set: function (v) { self.reconnecting = Boolean(v); },
+    });
     saveName(this.name);
   }
 
@@ -155,7 +191,7 @@
     this.room = room;
     this.code = room.code;
     this.players = room.players || [];
-    this.isHost = this.playerId && room.hostId === this.playerId;
+    this.isHost = Boolean(this.playerId && room.hostId === this.playerId);
     try { this.onRoom(room); } catch (e) { console.error("[WonderMP] onRoom", e); }
   };
 
@@ -173,6 +209,7 @@
 
   WonderMPClient.prototype.setState = function (state) {
     if (!this.online || !this._socket) return false;
+    if (!this.isHost) return false; // server enforces host-authoritative state
     if (jsonBytes(state) > STATE_MAX_BYTES) {
       console.warn("[WonderMP] setState dropped: snapshot exceeds " + STATE_MAX_BYTES + " bytes");
       return false;
@@ -216,17 +253,25 @@
   };
 
   WonderMPClient.prototype.leave = function () {
-    this._left = true; // intentional exit: suppress any pending auto-rejoin
+    this._left = true;
     if (this._stateTimer) { clearTimeout(this._stateTimer); this._stateTimer = null; }
     this._statePending = null;
-    try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
+    this._joined = false;
     this.online = false;
-    this._reconnecting = false;
+    this.reconnecting = false;
+    try { if (this._socket) { this._socket.emit("mp:leave"); this._socket.disconnect(); } } catch (e) {}
     this._socket = null;
+    this.room = null;
+    this.code = null;
+    this.playerId = null;
+    this._token = "";
+    this.isHost = false;
+    this.players = [];
   };
 
   WonderMPClient.prototype._localFallback = function (reason) {
     this.online = false;
+    this.reconnecting = false;
     this.mode = "local";
     this._applyRoom({
       code: null, game: this.game, maxPlayers: this.maxPlayers, status: "local",
@@ -236,68 +281,149 @@
     return this;
   };
 
-  WonderMPClient.prototype.connect = function () {
+  WonderMPClient.prototype._rememberJoin = function (res) {
+    this.online = true;
+    this.reconnecting = false;
+    this._joined = true;
+    this.mode = "online";
+    this.code = res.code;
+    this.playerId = res.playerId;
+    this._token = res.token || "";
+    try {
+      sessionStorage.setItem(sessionKey(this.game, "token"), res.token || "");
+      sessionStorage.setItem(sessionKey(this.game, "playerId"), res.playerId || "");
+    } catch (e) {}
+    this._applyRoom(res.room || { code: res.code, hostId: null, players: [] });
+    if (res.state != null) { try { this.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
+    // Reflect the room code in the URL so refresh/share keeps the room.
+    try {
+      var u = new URL(location.href);
+      if (u.searchParams.get("room") !== this.code) {
+        u.searchParams.set("room", this.code);
+        history.replaceState(null, "", u.toString());
+      }
+    } catch (e) {}
+    return this;
+  };
+
+  WonderMPClient.prototype._joinPayload = function (code, includeSavedToken) {
+    var payload = { game: this.game, name: this.name, maxPlayers: this.maxPlayers, meta: this.meta };
+    if (code) payload.code = code;
+    var token = this._token;
+    var playerId = this.playerId;
+    if (includeSavedToken && code && (!token || !playerId)) {
+      try {
+        token = sessionStorage.getItem(sessionKey(this.game, "token")) || "";
+        playerId = sessionStorage.getItem(sessionKey(this.game, "playerId")) || "";
+      } catch (e) {}
+    }
+    if (token && playerId && code) {
+      payload.token = token;
+      payload.playerId = playerId;
+    }
+    return payload;
+  };
+
+  WonderMPClient.prototype._rejoin = function (socket) {
     var self = this;
-    this._left = false; // a fresh connect() clears any previous intentional leave
-    this._reconnecting = false;
+    if (!this._joined || this._left || this._rejoining || !this.code) return;
+    this._rejoining = true;
+    emitAck(socket, "mp:join", this._joinPayload(this.code, false))
+      .catch(function () {
+        // Room expired while the transport was down: fall back to a quick join.
+        return emitAck(socket, "mp:join", self._joinPayload(null, false));
+      })
+      .then(function (res) {
+        self._rejoining = false;
+        self._rememberJoin(res);
+        self.onStatus({ online: true, reconnected: true, rejoined: true, code: self.code });
+      })
+      .catch(function (err) {
+        self._rejoining = false;
+        self.online = false;
+        self.reconnecting = false;
+        self.onStatus({ online: false, reason: String((err && err.message) || "reconnect failed") });
+      });
+  };
+
+  WonderMPClient.prototype.connect = function () {
+    if (this._connectPromise) return this._connectPromise;
+    this._connectPromise = this._connect();
+    return this._connectPromise;
+  };
+
+  WonderMPClient.prototype._connect = function () {
+    var self = this;
+    this._left = false; // a fresh connect clears any previous intentional leave
     var urlCode = new URLSearchParams(location.search).get("room");
     var rawCode = (this._optsCode || urlCode || "").toUpperCase();
-    // Only a well-formed 4-char code is sent; anything else is ignored so a
-    // malformed ?room= link falls back to quick-join instead of a hard error.
-    var code = /^[A-Z0-9]{4}$/.test(rawCode) ? rawCode : undefined;
+    // Only a well-formed code is sent; a malformed ?room= link falls back to
+    // quick-join instead of a hard error. (Server codes are 4-8 chars.)
+    var code = /^[A-Z0-9]{4,8}$/.test(rawCode) ? rawCode : undefined;
 
     return loadSocketIo()
       .then(function (io) {
         return new Promise(function (resolve, reject) {
-          var timer = setTimeout(function () { reject(new Error("VPS connection timed out")); }, CONNECT_TIMEOUT_MS);
-          // Fast reconnect schedule: the server holds our slot for 20s, so the
-          // whole retry budget must fit inside that window with room to rejoin.
+          var settled = false;
+          var timer = setTimeout(function () {
+            if (!settled) { settled = true; reject(new Error("VPS connection timed out")); }
+          }, CONNECT_TIMEOUT_MS);
+          // Fast reconnect schedule: the server holds our slot for the
+          // reconnect grace (30s), so retries must fit inside that window.
           var socket = io(ORIGIN + "/mp", {
             transports: ["websocket", "polling"],
-            reconnectionAttempts: 5,
+            reconnectionAttempts: 8,
             reconnectionDelay: 400,
             reconnectionDelayMax: 2000,
             randomizationFactor: 0.4,
             timeout: CONNECT_TIMEOUT_MS,
           });
           self._socket = socket;
-          socket.on("connect", function () { clearTimeout(timer); resolve(socket); });
-          socket.on("connect_error", function (e) { clearTimeout(timer); reject(e); });
+          var firstConnect = true;
+          socket.on("connect", function () {
+            if (firstConnect) {
+              firstConnect = false;
+              settled = true;
+              clearTimeout(timer);
+              return resolve(socket);
+            }
+            self._rejoin(socket);
+          });
+          socket.on("disconnect", function (reason) {
+            if (!self._joined || self._left) return;
+            self.online = false;
+            if (reason === "io server disconnect") {
+              // Server-initiated kick: socket.io will NOT retry those, and we
+              // must not fight the server by reconnecting on our own.
+              self.reconnecting = false;
+              self._joined = false;
+              self.onStatus({ online: false, reconnecting: false, reason: "server_disconnect" });
+              return;
+            }
+            self.reconnecting = true;
+            self.onStatus({ online: false, reconnecting: true, reason: String(reason || "transport closed") });
+          });
+          socket.on("connect_error", function (e) {
+            if (firstConnect && !settled) {
+              settled = true;
+              clearTimeout(timer);
+              reject(e);
+            } else if (!firstConnect) {
+              self.online = false;
+              self.reconnecting = true;
+            }
+          });
+          if (socket.io && typeof socket.io.on === "function") {
+            socket.io.on("reconnect_failed", function () {
+              if (!self._joined) return;
+              self.online = false;
+              self.reconnecting = false;
+              self.onStatus({ online: false, reason: "reconnect_failed" });
+            });
+          }
         });
       })
       .then(function (socket) {
-        // ── disconnect / auto-rejoin ─────────────────────────────────────────
-        // The server holds our slot for the reconnect hold (20s) after a drop.
-        // socket.io restores the transport by itself, but the namespace
-        // membership is gone — without a token rejoin every later emit would
-        // silently no-op (the slot would show us offline until the sweep).
-        socket.on("disconnect", function (reason) {
-          if (self._left || !self._joined) return;
-          if (reason === "io server disconnect") {
-            // Server-initiated kick: socket.io will NOT retry those, and we
-            // must not fight the server by reconnecting on our own.
-            self._reconnecting = false;
-            self.online = false;
-            self.onStatus({ online: false, reconnecting: false, reason: "server_disconnect" });
-            return;
-          }
-          self.online = false;
-          self._reconnecting = true;
-          self.onStatus({ online: false, reconnecting: true, reason: String(reason || "transport close") });
-        });
-        socket.on("connect", function () {
-          // Fires on the FIRST connect too (that one resolves the promise above
-          // and has _joined === false) and on every automatic reconnect after.
-          if (!self._joined || self._left) return;
-          self._rejoin();
-        });
-        socket.io.on("reconnect_failed", function () {
-          if (self._left || !self._joined) return;
-          self._reconnecting = false;
-          self.online = false;
-          self.onStatus({ online: false, reconnecting: false, reason: "reconnect_failed" });
-        });
-
         socket.on("mp:room", function (room) { self._applyRoom(room); });
         socket.on("mp:state", function (m) { try { self.onState(m.state, m.from); } catch (e) { console.error("[WonderMP] onState", e); } });
         socket.on("mp:msg", function (m) { try { self.onMsg(m); } catch (e) { console.error("[WonderMP] onMsg", e); } });
@@ -308,57 +434,27 @@
             self.room.hostId = m.newHostId;
             self.isHost = self.playerId === m.newHostId;
           }
-          self.onStatus({ hostLeft: true, newHostId: m && m.newHostId });
+          try { self.onStatus({ hostLeft: true, newHostId: m && m.newHostId }); } catch (e) {}
         });
-        socket.on("mp:closed", function () { self.onStatus({ closed: true }); });
+        socket.on("mp:error", function (m) { try { self.onStatus({ error: (m && m.code) || "error" }); } catch (e) {} });
+        socket.on("mp:closed", function (m) {
+          self.online = false;
+          self.reconnecting = false;
+          self._joined = false;
+          self.isHost = false;
+          self.room = null;
+          try { self.onStatus({ closed: true, online: false, code: m && m.code }); } catch (e) {}
+        });
 
-        var saved = {};
-        try {
-          saved = {
-            token: sessionStorage.getItem(sessionKey(self.game, "token")) || undefined,
-            playerId: sessionStorage.getItem(sessionKey(self.game, "playerId")) || undefined,
-          };
-        } catch (e) {}
-
-        var payload = { game: self.game, name: self.name, maxPlayers: self.maxPlayers, meta: self.meta };
+        var payload = self._joinPayload(code, Boolean(code));
         var joinPromise;
-        if (code) payload.code = code;
-        if (saved.token && saved.playerId && code) {
-          payload.token = saved.token;
-          payload.playerId = saved.playerId;
-          joinPromise = emitAck(socket, "mp:join", payload).catch(function () {
-            // Stale token (room expired): fall back to a plain join/quick-join.
-            delete payload.token; delete payload.playerId;
-            return emitAck(socket, "mp:join", payload);
-          });
-        } else if (self._wantCreate) {
-          joinPromise = emitAck(socket, "mp:create", payload);
-        } else {
-          joinPromise = emitAck(socket, "mp:join", payload);
-        }
+        if (code) joinPromise = joinWithFallback(socket, payload);
+        else if (self._wantCreate) joinPromise = emitAck(socket, "mp:create", payload);
+        else joinPromise = emitAck(socket, "mp:join", payload);
 
         return joinPromise.then(function (res) {
-          self.online = true;
-          self.mode = "online";
-          self.code = res.code;
-          self.playerId = res.playerId;
-          self.token = res.token || null;
-          self._joined = true;
-          try {
-            sessionStorage.setItem(sessionKey(self.game, "token"), res.token || "");
-            sessionStorage.setItem(sessionKey(self.game, "playerId"), res.playerId || "");
-          } catch (e) {}
-          self._applyRoom(res.room);
-          if (res.state != null) { try { self.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
+          self._rememberJoin(res);
           self.onStatus({ online: true, code: self.code, playerId: self.playerId });
-          // Reflect the room code in the URL so refresh/share keeps the room.
-          try {
-            var u = new URL(location.href);
-            if (u.searchParams.get("room") !== self.code) {
-              u.searchParams.set("room", self.code);
-              history.replaceState(null, "", u.toString());
-            }
-          } catch (e) {}
           return self;
         });
       })
@@ -368,60 +464,17 @@
       });
   };
 
-  /**
-   * Reclaim our held slot after an automatic reconnect. The server keeps the
-   * slot for the reconnect hold (20s) keyed by token+playerId; if that window
-   * is gone we try a plain code join (fresh slot in the same room), and if the
-   * room itself is gone we report rejoin_failed and stay offline — the game
-   * decides what happens next (never a silent ghost).
-   */
-  WonderMPClient.prototype._rejoin = function () {
-    var self = this;
-    if (this._rejoining || this._left || !this._joined) return;
-    if (!this.code || !this.token || !this.playerId || !this._socket) return;
-    this._rejoining = true;
-    emitAck(this._socket, "mp:join", {
-      game: this.game, name: this.name, code: this.code,
-      token: this.token, playerId: this.playerId,
-    })
-      .catch(function () {
-        // Hold expired or slot reused: a plain code join puts us back in the
-        // room with a fresh slot as long as the room still exists.
-        return emitAck(self._socket, "mp:join", { game: self.game, name: self.name, code: self.code });
-      })
-      .then(function (res) {
-        self._rejoining = false;
-        if (!res || res.ok === false) throw new Error((res && (res.message || res.error)) || "rejoin failed");
-        self.online = true;
-        self._reconnecting = false;
-        self.code = res.code || self.code;
-        self.playerId = res.playerId || self.playerId;
-        self.token = res.token || self.token;
-        try {
-          sessionStorage.setItem(sessionKey(self.game, "token"), self.token || "");
-          sessionStorage.setItem(sessionKey(self.game, "playerId"), self.playerId || "");
-        } catch (e) {}
-        self._applyRoom(res.room);
-        if (res.state != null) { try { self.onState(res.state, res.room && res.room.hostId); } catch (e) {} }
-        self.onStatus({ online: true, rejoined: true, code: self.code, playerId: self.playerId });
-      })
-      .catch(function (err) {
-        self._rejoining = false;
-        self.online = false;
-        self._reconnecting = false;
-        console.warn("[WonderMP] rejoin failed:", err && err.message);
-        self.onStatus({ online: false, rejoined: false, reason: "rejoin_failed", error: String((err && err.message) || err) });
-      });
-  };
-
   /* Tiny always-on status pill: ● Online · Room ABCD · Copy invite · 👥 n
-   * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}). */
+   * Mount once per page: WonderMP.mountPill(mp, {label:"Dweebs"}).
+   * Re-mounting replaces the previous pill instead of stacking copies. */
   function mountPill(client, opts) {
     opts = opts || {};
-    var existing = document.getElementById("wondermp-pill");
-    if (existing) return existing; // never stack duplicate pills
+    var existing = document.getElementById(PILL_ID);
+    if (existing && existing._wonderClient === client) return existing; // never stack duplicates
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
     var pill = document.createElement("div");
-    pill.id = "wondermp-pill";
+    pill.id = PILL_ID;
+    pill._wonderClient = client;
     pill.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:99999;display:flex;gap:8px;align-items:center;" +
       "background:rgba(10,12,16,.88);color:#e8ecf3;border:1px solid rgba(255,255,255,.14);border-radius:999px;" +
       "padding:8px 12px;font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;backdrop-filter:blur(8px)";
@@ -435,8 +488,7 @@
       if (client.online) {
         dot.textContent = "🟢";
         label.textContent = (opts.label || client.game) + " · Room " + client.code + " · 👥 " + n + (client.isHost ? " · host" : "");
-      } else if (client._reconnecting) {
-        // Mid-recovery: the room is still ours, we just lost the transport.
+      } else if (client.reconnecting) {
         dot.textContent = "🟡";
         label.textContent = (opts.label || client.game) + " · Reconnecting…";
       } else {
