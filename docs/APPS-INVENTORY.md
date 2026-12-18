@@ -4,9 +4,12 @@ Snapshot 2026-12-16 on branch `bot/docs-inventory`, built from what is on disk
 (`apps/`, `index.html`, `assets/`, `server/`, `ops/services.json`, package
 manifests and READMEs). The hub is https://yaegerbomb42.github.io.
 
-**Count: 9 app directories under `apps/`** (the number is current on disk, not
-copied from older docs): `curaitor`, `drive`, `dweebs-orig`, `gamewithfam`,
-`loop`, `puckoff`, `stickshot-orig`, `winkit`, `world`.
+**Count: 9 app directories under `apps/` at snapshot time** (2026-12-16; the
+hub has since grown to 14 live apps — `hexgrid`, `orbit-drift`, `pixel-duel`,
+`pixel-forge`, `quickdraw`, `soundlab`, `tower-pulse`, `word-blitz`,
+`undercrypt` — and `curaitor`/`drive`/`loop`/`puckoff` were removed from the
+hub on 2026-12-18). The current registry is `assets/apps-registry.json`; keep
+it and `WONDER_APPS` in sync with `apps/`.
 
 ## Hub (`index.html` + `assets/`)
 
