@@ -129,3 +129,37 @@ test("imported WONDER_APPS matches registry on slug set, name, cat and tagline",
     assert.equal(serverApp.app, serverApp.slug, `${serverApp.slug}: server 'app' field must equal its slug`);
   }
 });
+
+test("every registry app is reachable via the WonderID server apps + cross-app search", async () => {
+  const { invokeWonder, nextIp } = await import("./lib/harness.mjs");
+  const mod = await import("../../server/yaeger-api/wonderid.mjs");
+  const { apps } = readJson("assets/apps-registry.json");
+  const state = {};
+  const reg = await invokeWonder(mod, {
+    method: "POST",
+    path: "/api/wonder/auth/register",
+    body: { email: `registry-${Date.now()}@example.com`, password: "correct-horse-1", name: "Registry" },
+    state,
+    ip: nextIp(),
+  });
+  assert.equal(reg.status, 201, `register failed: ${reg.text}`);
+  const token = reg.json.token;
+  const list = await invokeWonder(mod, { path: "/api/wonder/apps", state, ip: nextIp() });
+  assert.equal(list.status, 200);
+  for (const app of apps) {
+    const hit = list.json.apps.find((a) => a.slug === app.slug);
+    assert.ok(hit, `${app.slug} must be served by /api/wonder/apps`);
+    assert.equal(hit.tagline, app.tagline, `${app.slug} tagline must match the registry`);
+    assert.equal(hit.app, app.slug, `${app.slug} app field must equal its slug`);
+    // Cross-app search finds the app by its slug and deep-links correctly.
+    const res = await invokeWonder(mod, {
+      path: "/api/wonder/search",
+      url: "/api/wonder/search?q=" + encodeURIComponent(app.slug),
+      token,
+      state,
+      ip: nextIp(),
+    });
+    assert.equal(res.status, 200);
+    assert.ok(res.json.apps.some((x) => x.slug === app.slug), `search q=${app.slug} must find ${app.slug}`);
+  }
+});
