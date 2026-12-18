@@ -27,12 +27,14 @@
  */
 
 import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Server, type Socket } from 'socket.io';
 import { Arena } from './sim.ts';
 import {
   EV,
+  MAIN_ROOM,
   MAX_HUMANS_PER_ARENA,
   PROTOCOL_VERSION,
   SNAPSHOT_HZ,
@@ -41,6 +43,7 @@ import {
   WORLD,
   sanitizeArenaInput,
   sanitizeName,
+  sanitizeRoom,
   type JoinResult,
 } from '../shared/protocol.ts';
 
@@ -83,12 +86,29 @@ export function originAllowed(origin: string | undefined, allowed: string[]): bo
 type SocketData = {
   playerId?: string;
   arenaIdx?: number;
+  room?: string;
+  session?: string;
   input?: TokenBucket;
   joins?: TokenBucket;
   pings?: TokenBucket;
   ipKey?: string | null;
   joinTimer?: ReturnType<typeof setTimeout>;
 };
+
+/** Saved between disconnect and reconnect: room + score survive the drop. */
+type SessionRecord = {
+  room: string;
+  name: string;
+  kills: number;
+  deaths: number;
+  expires: ReturnType<typeof setTimeout> | null;
+};
+
+const SESSION_GRACE_MS = 60_000;
+
+function makeSessionToken(): string {
+  return randomBytes(16).toString('hex');
+}
 
 const IP_CHARS = /^[0-9a-fA-F:.]{3,45}$/;
 
@@ -146,7 +166,13 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const maxPerIp = Math.max(1, opts.maxConnectionsPerIp ?? 12);
   const trustProxy = opts.trustProxy ?? false;
   const joinTimeoutMs = opts.joinTimeoutMs ?? 30_000;
-  const arenas: Arena[] = [new Arena()];
+  const makeArena = (idx: number): Arena => new Arena(idx === 0 ? {} : { idPrefix: `a${idx}-` });
+  const arenas: Arena[] = [makeArena(0)];
+  let nextArenaSeq = 1; // monotonic so ids stay unique across reaped shards
+  /** Room code -> arena index. MAIN_ROOM is arena 0 (the open arena). */
+  const rooms = new Map<string, number>([[MAIN_ROOM, 0]]);
+  const arenaRoom = new Map<number, string>([[0, MAIN_ROOM]]);
+  const sessions = new Map<string, SessionRecord>(); // token -> reconnect record
   const sockets = new Map<string, Socket>(); // playerId -> live socket
   const perIp = new Map<string, number>(); // clientIpKey -> live sockets
 
@@ -165,6 +191,12 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         arenas: arenas.length,
         players: totalHumans(),
         bots: totalBots(),
+        /** Per-room live counts for the arena's visible player counter. */
+        rooms: [...rooms.entries()].map(([code, idx]) => ({
+          room: code,
+          humans: arenas[idx].humans,
+          bots: arenas[idx].bots,
+        })),
       }));
       return;
     }
@@ -204,19 +236,68 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     }
     if (best >= 0) return best;
     if (arenas.length < maxArenas) {
-      arenas.push(new Arena());
-      log(`overflow arena ${arenas.length - 1} opened`);
-      return arenas.length - 1;
+      const idx = arenas.length;
+      arenas.push(makeArena(nextArenaSeq++));
+      const code = makeRoomCode();
+      rooms.set(code, idx);
+      arenaRoom.set(idx, code);
+      log(`overflow arena ${idx} opened as room ${code}`);
+      return idx;
     }
     return -1;
+  };
+
+  const makeRoomCode = (): string => {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const code = randomBytes(3).toString('hex').toUpperCase(); // 6 chars
+      if (!rooms.has(code)) return code;
+    }
+    return `R${Date.now().toString(36).toUpperCase().slice(-7)}`;
+  };
+
+  /** Arena index for a requested room, creating a private room if needed. */
+  const resolveRoom = (requested: string): number => {
+    if (!requested || requested === MAIN_ROOM) return pickArena();
+    const existing = rooms.get(requested);
+    if (existing !== undefined) {
+      if (arenas[existing].humans >= maxHumans) return -1;
+      return existing;
+    }
+    if (arenas.length >= maxArenas) return -1;
+    const idx = arenas.length;
+    arenas.push(makeArena(nextArenaSeq++));
+    rooms.set(requested, idx);
+    arenaRoom.set(idx, requested);
+    log(`private room ${requested} opened (arena ${idx})`);
+    return idx;
   };
 
   const leaveCurrent = (socket: Socket) => {
     const data = socket.data as SocketData;
     if (!data.playerId || data.arenaIdx === undefined) return;
-    arenas[data.arenaIdx]?.removePlayer(data.playerId);
-    sockets.delete(data.playerId);
-    socket.leave(`arena:${data.arenaIdx}`);
+    const playerId = data.playerId;
+    const idx = data.arenaIdx;
+    const arena = arenas[idx];
+    const player = arena?.players.get(playerId);
+    if (player && !player.bot && data.session) {
+      // Remember room + score so a reconnect (new socket, same token)
+      // lands back in the same arena seamlessly.
+      const prev = sessions.get(data.session);
+      if (prev?.expires) clearTimeout(prev.expires);
+      const rec: SessionRecord = {
+        room: data.room ?? arenaRoom.get(idx) ?? MAIN_ROOM,
+        name: player.name,
+        kills: player.kills,
+        deaths: player.deaths,
+        expires: null,
+      };
+      rec.expires = setTimeout(() => sessions.delete(data.session!), SESSION_GRACE_MS);
+      rec.expires.unref();
+      sessions.set(data.session, rec);
+    }
+    arena?.removePlayer(playerId);
+    sockets.delete(playerId);
+    socket.leave(`arena:${idx}`);
     data.playerId = undefined;
     data.arenaIdx = undefined;
   };
@@ -268,23 +349,47 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       if (!data.joins!.take(Date.now())) {
         return reply({ ok: false, error: 'rate_limited', message: 'Too many attempts. Wait a few seconds.' });
       }
-      const r = (req ?? {}) as { v?: unknown; name?: unknown };
+      const r = (req ?? {}) as { v?: unknown; name?: unknown; room?: unknown; session?: unknown };
       if (r.v !== PROTOCOL_VERSION) {
         return reply({ ok: false, error: 'version', message: 'Your game is out of date. Refresh the page.' });
       }
       leaveCurrent(socket);
-      const arenaIdx = pickArena();
+      const requestedRoom = typeof r.room === 'string' ? sanitizeRoom(r.room) : '';
+      const incomingSession = typeof r.session === 'string' ? r.session.slice(0, 64) : '';
+      const saved = incomingSession ? sessions.get(incomingSession) : undefined;
+      // A reconnect token pins the room even if the client forgot to send it.
+      const roomCode = requestedRoom || (saved?.room ?? MAIN_ROOM);
+      const arenaIdx = resolveRoom(roomCode);
       if (arenaIdx < 0) {
-        return reply({ ok: false, error: 'server_full', message: 'The arena is full. Try again in a minute.' });
+        const err = roomCode && roomCode !== MAIN_ROOM && rooms.has(roomCode)
+          ? { ok: false as const, error: 'room_full' as const, message: 'That room is full. Try again in a minute.' }
+          : { ok: false as const, error: 'server_full' as const, message: 'The arena is full. Try again in a minute.' };
+        return reply(err);
       }
-      const name = sanitizeName(r.name, 'Player');
+      const targetRoom = arenaRoom.get(arenaIdx) ?? MAIN_ROOM;
+      // Only restore score when the saved session belongs to this room.
+      const resume = saved && saved.room === targetRoom ? saved : undefined;
+      const name = sanitizeName(r.name, resume?.name ?? saved?.name ?? 'Player');
       const player = arenas[arenaIdx].addHuman(name);
+      if (resume) {
+        // Seamless reconnect: keep the score from before the drop.
+        player.kills = resume.kills;
+        player.deaths = resume.deaths;
+        if (resume.expires) clearTimeout(resume.expires);
+        sessions.delete(incomingSession);
+      } else if (saved?.expires) {
+        clearTimeout(saved.expires);
+        sessions.delete(incomingSession);
+      }
+      const session = resume ? incomingSession : makeSessionToken();
       clearTimeout(data.joinTimer);
       data.playerId = player.id;
       data.arenaIdx = arenaIdx;
+      data.room = arenaRoom.get(arenaIdx) ?? (roomCode !== MAIN_ROOM ? roomCode : MAIN_ROOM);
+      data.session = session;
       sockets.set(player.id, socket);
       socket.join(`arena:${arenaIdx}`);
-      log(`${name} (${player.id}) joined arena ${arenaIdx} — ${arenas[arenaIdx].humans} humans, ${arenas[arenaIdx].bots} bots`);
+      log(`${name} (${player.id}) joined arena ${arenaIdx} room ${data.room}${resume ? ' (reconnected)' : ''} — ${arenas[arenaIdx].humans} humans, ${arenas[arenaIdx].bots} bots`);
       reply({
         ok: true,
         playerId: player.id,
@@ -292,9 +397,29 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         world: WORLD,
         tickHz: TICK_HZ,
         snapshotHz: SNAPSHOT_HZ,
+        session,
+        room: data.room,
+        name: player.name,
       });
       // Immediate snapshot so the client renders the world without waiting.
       socket.emit(EV.snap, arenas[arenaIdx].snapshot(arenaIdx, Date.now(), false));
+    });
+
+    socket.on(EV.rename, (req: unknown, ack: unknown) => {
+      // Mid-session rename: the client auto-generates a name on join and
+      // lets the player edit it later without disconnecting.
+      if (!data.playerId || data.arenaIdx === undefined) {
+        if (typeof ack === 'function') ack({ ok: false });
+        return;
+      }
+      const r = (req ?? {}) as { name?: unknown };
+      const name = sanitizeName(r.name, '');
+      if (!name) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'bad_name' });
+        return;
+      }
+      arenas[data.arenaIdx]?.renamePlayer(data.playerId, name);
+      if (typeof ack === 'function') ack({ ok: true, name });
     });
 
     socket.on(EV.input, (raw: unknown) => {
@@ -360,6 +485,16 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     for (let i = arenas.length - 1; i >= 1; i--) {
       if (arenas[i].humans !== 0) continue;
       arenas.splice(i, 1);
+      // Drop and re-index room mappings with the spliced arena list.
+      const deadRoom = arenaRoom.get(i);
+      if (deadRoom) rooms.delete(deadRoom);
+      arenaRoom.delete(i);
+      for (const [code, idx] of [...rooms.entries()]) {
+        if (idx > i) rooms.set(code, idx - 1);
+      }
+      for (const [idx, code] of [...arenaRoom.entries()]) {
+        if (idx > i) { arenaRoom.delete(idx); arenaRoom.set(idx - 1, code); }
+      }
       for (const sock of io.sockets.sockets.values()) {
         const d = sock.data as SocketData;
         if (d.arenaIdx === undefined) continue;
@@ -372,6 +507,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         }
         d.arenaIdx -= 1;
         sock.join(`arena:${d.arenaIdx}`);
+        d.room = arenaRoom.get(d.arenaIdx) ?? MAIN_ROOM;
       }
       log(`overflow arena ${i} closed (empty)`);
     }

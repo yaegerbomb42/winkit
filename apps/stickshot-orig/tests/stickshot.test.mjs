@@ -224,3 +224,49 @@ test('wiring: touch aim, live scoreboard, help suspends input', () => {
   assert.ok(!html.includes('touch.fire || touch.bomb || touch.attack) {\n      var snap'),
     'input no longer has its own divergent touch-aim branch');
 });
+
+test('one-click arena: autoName, roomFromUrl, joinPayload', () => {
+  const { autoName, roomFromUrl, joinPayload } = loadPure();
+  // autoName is deterministic for a given rand, non-empty, and never "Player"
+  const n1 = autoName(0);
+  assert.equal(n1, autoName(0));
+  assert.ok(/^[A-Za-z]+-\d{4}$/.test(n1), n1);
+  assert.notEqual(autoName(0.1), autoName(0.9));
+  assert.ok(/^[A-Za-z]+-\d{4}$/.test(autoName(NaN)), 'junk rand still yields a name');
+  // room code from ?room=, normalised upper-case A-Z0-9, capped at 8
+  assert.equal(roomFromUrl('?room=abc123'), 'ABC123');
+  assert.equal(roomFromUrl('?x=1&room=sq-99!'), 'SQ99');
+  assert.equal(roomFromUrl('?room='), '');
+  assert.equal(roomFromUrl(''), '');
+  assert.equal(roomFromUrl('?room=' + 'a'.repeat(40)).length, 8);
+  // join payload always carries protocol v2; room/session only when present
+  const p = joinPayload('  <b>Rex</b> ', '', '');
+  assert.equal(p.v, 2); assert.equal(p.name, 'bRex/b');
+  assert.equal('room' in p, false); assert.equal('session' in p, false);
+  const q = joinPayload('Nova', 'abc123', 'tok');
+  assert.equal(q.v, 2); assert.equal(q.name, 'Nova'); assert.equal(q.room, 'abc123'); assert.equal(q.session, 'tok');
+  assert.equal(joinPayload('', '', '').name, 'Player');
+});
+
+test('one-click arena: playerCountLabel', () => {
+  const { playerCountLabel } = loadPure();
+  assert.equal(playerCountLabel(0, 0), '');
+  assert.ok(playerCountLabel(1, 7).includes('8 fighting') && playerCountLabel(1, 7).includes('1 player'));
+  assert.ok(playerCountLabel(2, 6).includes('2 players') && playerCountLabel(2, 6).includes('6 bots'));
+  assert.ok(playerCountLabel(8, 0).includes('8 players') && !playerCountLabel(8, 0).includes('bot'));
+});
+
+test('one-click arena wiring: auto-join, session reconnect, rename, counts', () => {
+  for (const needle of [
+      // auto-join on load, no name prompt blocking play
+      'function autoJoin()', 'window.addEventListener("load"', 'autoJoinStarted',
+      'displayName()', 'autoName(Math.random())',
+      // protocol v2 join payload + invite room + session token
+      'joinPayload(myName, roomCode, sessionToken)', 'roomFromUrl(location.search)',
+      'sessionStorage.setItem("stickshot_session"', 'saveSession(ack.session)',
+      // mid-session rename
+      '"rename"', 'btn-rename', 'rename-bar', 'submitRename',
+      // visible player count + server-driven respawn overlay
+      'playerCountLabel(humans, bots)', 'snap.humans', 'me.respawnIn',
+  ]) assert.ok(html.includes(needle), 'missing ' + needle);
+});

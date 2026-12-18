@@ -64,7 +64,7 @@ export const TUNING = {
   bombDamage: 56,
   bigBombRadius: 235,
   bigBombDamage: 82,
-  respawnTime: 3,
+  respawnTime: 0.5, // near-instant respawn: death is a beat, not a wait
   spawnShieldTime: 2,
   itemRespawnMin: 13,
   itemRespawnMax: 22,
@@ -149,6 +149,8 @@ export type ArenaOptions = {
   maxBots?: number;
   /** Set false for tests that want a bot-free arena. */
   botFill?: boolean;
+  /** Prefix for combatant ids so ids are unique across arenas in one server. */
+  idPrefix?: string;
 };
 
 const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
@@ -182,6 +184,7 @@ export class Arena {
   private colorIdx = 0;
   private botNameIdx = 0;
   private fillCheckIn = 0;
+  private idPrefix: string;
 
   constructor(opts: ArenaOptions = {}) {
     this.world = opts.world ?? WORLD;
@@ -189,6 +192,7 @@ export class Arena {
     this.target = opts.targetCombatants ?? TARGET_COMBATANTS;
     this.maxBots = opts.maxBots ?? MAX_BOTS;
     this.botFill = opts.botFill ?? true;
+    this.idPrefix = opts.idPrefix ?? '';
     this.itemTimers = this.world.itemSpawns.map((_, i) => 1 + i * 0.7 + this.rng() * 3);
     this.adjustBots();
   }
@@ -218,6 +222,18 @@ export class Arena {
     if (!p.bot) this.events.push({ type: 'leave', id: p.id, name: p.name });
     this.adjustBots();
     return true;
+  }
+
+  /** Rename a seated human (in-place display name change). */
+  renamePlayer(id: string, name: string): boolean {
+    const p = this.players.get(id);
+    if (!p || p.bot || p.name === name) return !!p;
+    p.name = name;
+    return true;
+  }
+
+  hasPlayer(id: string): boolean {
+    return this.players.has(id);
   }
 
   setInput(id: string, input: ArenaInput): void {
@@ -267,7 +283,7 @@ export class Arena {
   }
 
   private spawnCombatant(name: string, bot: boolean): Combatant {
-    const id = `${bot ? 'b' : 'p'}${this.nextId++}`;
+    const id = `${this.idPrefix}${bot ? 'b' : 'p'}${this.nextId++}`;
     const spot = this.pickSpawn();
     const skill = 0.35 + this.rng() * 0.55;
     const p: Combatant = {

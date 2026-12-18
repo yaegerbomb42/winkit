@@ -314,6 +314,10 @@
     #hud-btns{position:fixed;top:12px;right:12px;z-index:15;display:flex;gap:8px}
     .hud-btn{width:44px;height:44px;border-radius:11px;background:rgba(10,14,30,.55);border:1px solid rgba(255,255,255,.16);color:#dbe6ff;font-size:1rem;font-weight:800;backdrop-filter:blur(6px)}
     .hud-btn:hover{background:rgba(255,255,255,.16)}
+    #rename-bar{position:fixed;top:64px;right:12px;z-index:17;display:flex;gap:6px;background:rgba(10,14,30,.85);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:8px;backdrop-filter:blur(8px)}
+    #rename-bar[hidden]{display:none}
+    #rename-input{width:150px;min-height:36px;padding:6px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;font:inherit;font-size:.9rem;font-weight:700}
+    #rename-save{min-height:36px;padding:6px 14px;border-radius:9px;font-weight:800;color:#06121f;background:linear-gradient(180deg,#7dffb2,#2ee66b)}
     #touch{position:fixed;inset:auto 0 0 0;z-index:14;display:none;justify-content:space-between;align-items:flex-end;padding:0 14px 18px;pointer-events:none}
     @media(pointer:coarse){#touch.on{display:flex}}
     #stick{width:124px;height:124px;border-radius:50%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.18);position:relative;pointer-events:auto;touch-action:none}
@@ -341,9 +345,15 @@
 <div id="conn-banner" role="status" aria-live="polite" hidden></div>
 
 <div id="hud-btns" hidden>
+  <button type="button" class="hud-btn" id="btn-rename" title="Change your name" aria-label="Change your name">✏️</button>
   <button type="button" class="hud-btn" id="btn-score" title="Scoreboard (Tab)" aria-label="Scoreboard (Tab)">🏆</button>
   <button type="button" class="hud-btn" id="btn-help" title="Help (H)" aria-label="Help (H)">?</button>
   <button type="button" class="hud-btn" id="btn-leave" title="Leave to menu" aria-label="Leave to menu">✕</button>
+</div>
+
+<div id="rename-bar" hidden>
+  <input id="rename-input" maxlength="20" placeholder="your name" autocomplete="off" aria-label="Your name" />
+  <button type="button" id="rename-save">Save</button>
 </div>
 
 <div id="touch">
@@ -393,7 +403,7 @@
 <div class="overlay" id="death" hidden aria-live="polite">
   <h2 id="death-title">KNOCKED OUT</h2>
   <p id="death-by"></p>
-  <p>Respawning in <span id="respawn-num">3</span></p>
+  <p>Respawning <span id="respawn-num">…</span></p>
 </div>
 
 <div class="overlay" id="score" hidden>
@@ -473,6 +483,45 @@ function cleanName(v) {
   var n = String(v == null ? "" : v).replace(/[<>\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 20);
   return n || "Player";
 }
+// Auto-generated fighter name for zero-click entry (editable later).
+// rand in [0,1); deterministic for tests.
+function autoName(rand) {
+  var r = (typeof rand === "number" && isFinite(rand)) ? clamp(rand, 0, 0.999999) : 0.5;
+  var words = ["Rookie", "Vex", "Pixel", "Dash", "Nova", "Echo", "Bolt", "Rogue",
+               "Flick", "Jinx", "Kite", "Tango", "Fizz", "Orbit", "Zap", "Comet"];
+  var n = Math.floor(r * 10000);
+  return words[Math.floor(r * words.length) % words.length] + "-" + (1000 + (n % 9000));
+}
+// Invite room code from the page query (?room=abc123) — uppercase A-Z0-9, max 8.
+// Hand-parsed (no URLSearchParams dependency) so it works in any sandbox.
+function roomFromUrl(search) {
+  var q = String(search || "").replace(/^\?/, "");
+  if (!q) return "";
+  var parts = q.split("&");
+  for (var i = 0; i < parts.length; i++) {
+    var kv = parts[i].split("=");
+    if (decodeURIComponent(kv[0] || "") !== "room") continue;
+    var v = "";
+    try { v = decodeURIComponent((kv[1] || "").replace(/\+/g, " ")); } catch (e) { v = kv[1] || ""; }
+    return v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  }
+  return "";
+}
+// Join payload for the arena server (protocol v2): always carries v, plus
+// room when joining an invite room and session token when rejoining.
+function joinPayload(name, room, session) {
+  var p = { v: 2, name: cleanName(name) };
+  if (room) p.room = String(room);
+  if (session) p.session = String(session);
+  return p;
+}
+// Visible player count: humans first, bots as supporting cast.
+function playerCountLabel(humans, bots) {
+  var h = Math.max(0, humans | 0), b = Math.max(0, bots | 0);
+  var total = h + b;
+  if (total <= 0) return "";
+  return "👥 " + total + " fighting · " + h + " player" + (h === 1 ? "" : "s") + (b > 0 ? " + " + b + " bot" + (b === 1 ? "" : "s") : "");
+}
 // Aim resolution shared by input + rendering. Mouse aim is the fallback;
 // touch has no cursor, so aim auto-targets the nearest living opponent
 // (same angle the shot uses — the gun must never render from a stale mouse
@@ -520,7 +569,9 @@ function reconnectDelay(attempt, rand) {
 var PURE = { clamp: clamp, lerp: lerp, flag: flag, isDead: isDead, interpEntity: interpEntity,
              shapeInput: shapeInput, cameraStep: cameraStep, cleanName: cleanName,
              reconnectDelay: reconnectDelay, pickAim: pickAim, gateInput: gateInput,
-             scoreRows: scoreRows, scoreSignature: scoreSignature };
+             scoreRows: scoreRows, scoreSignature: scoreSignature,
+             autoName: autoName, roomFromUrl: roomFromUrl, joinPayload: joinPayload,
+             playerCountLabel: playerCountLabel };
 if (typeof module !== "undefined" && module.exports) { module.exports = PURE; return PURE; }
 if (typeof document === "undefined") return PURE;
 // prefers-reduced-motion: freeze animated canvas visuals when the user asks.
@@ -573,6 +624,22 @@ var touchAim = false;
 var myName = "Player";
 try { myName = cleanName(localStorage.getItem("stickshot_name") || ""); if (myName === "Player") myName = ""; } catch (e) {}
 $("name").value = myName;
+// One-click arena: no name prompt blocks play. An empty name becomes a
+// generated fighter name; the player can edit it mid-fight (rename).
+var roomCode = roomFromUrl(location.search);
+var sessionToken = "";
+try { sessionToken = sessionStorage.getItem("stickshot_session") || ""; } catch (e) {}
+function saveSession(tok) {
+  sessionToken = tok || "";
+  try {
+    if (sessionToken) sessionStorage.setItem("stickshot_session", sessionToken);
+    else sessionStorage.removeItem("stickshot_session");
+  } catch (e) {}
+}
+function displayName() {
+  if (!myName) myName = autoName(Math.random());
+  return myName;
+}
 
 // ---------- socket.io loader ----------
 function loadScript(src) {
@@ -642,7 +709,10 @@ function closeSocket() {
 
 function startOnline() {
   if (mode === "connecting") return;
-  myName = cleanName($("name").value);
+  var typed = cleanName($("name").value);
+  // Never block on an empty name: generate one so one click is enough.
+  myName = (typed && typed !== "Player") ? typed : displayName();
+  $("name").value = myName;
   try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
   var gen = ++connectGen;
   cancelReconnect(); closeSocket(); clearHeldInput();
@@ -670,7 +740,7 @@ function joinSocket(s, gen, isReconnect) {
     if (isReconnect) { reconnecting = false; scheduleReconnect(gen); }
     else failOnline("Server didn't answer join — it may be updating. Try again, or practice offline.");
   }, 8000);
-  s.emit("join", { name: myName }, function (ack) {
+  s.emit("join", joinPayload(myName, roomCode, sessionToken), function (ack) {
     acked = true; clearTimeout(to);
     if (gen !== connectGen || socket !== s) return;
     if (!ack || ack.playerId == null || !ack.world) {
@@ -678,6 +748,14 @@ function joinSocket(s, gen, isReconnect) {
       return failOnline("Arena refused the join" + (ack && ack.error ? ": " + ack.error : "") + ". Practice offline meanwhile.");
     }
     myId = ack.playerId; world = normalizeWorld(ack.world);
+    if (ack.session) saveSession(ack.session);
+    if (ack.room) {
+      roomCode = ack.room;
+      if (roomCode && roomCode !== "MAIN" && roomFromUrl(location.search) !== roomCode) {
+        try { history.replaceState(null, "", location.pathname + "?room=" + encodeURIComponent(roomCode)); } catch (e) {}
+      }
+    }
+    if (ack.name && ack.name !== myName) { myName = ack.name; $("name").value = myName; }
     reconnecting = false; reconnectAttempt = 0; showConnBanner("");
     enterGame("online");
   });
@@ -979,7 +1057,7 @@ function makeLocalSim(name) {
     events.push({ type: "hit", targetId: victim.id, attackerId: attacker && attacker.id,
                   amount: amt, x: victim.x, y: victim.y });
     if (victim.hp <= 0) {
-      victim.flags.dead = true; victim.deaths++; victim.respawn = 3;
+      victim.flags.dead = true; victim.deaths++; victim.respawn = 0.5;
       if (attacker && attacker !== victim) attacker.kills++;
       events.push({ type: "kill", killerId: attacker && attacker.id, victimId: victim.id,
                     x: victim.x, y: victim.y });
@@ -1380,6 +1458,18 @@ function drawHUD(snap, me, now) {
   });
   ctx.globalAlpha = 1;
   if (!me) return;
+  // visible arena population + room (top center under the banner slot)
+  var humans = snap.humans != null ? snap.humans : (snap.players || []).filter(function (p) { return p && !p.bot; }).length;
+  var bots = snap.bots != null ? snap.bots : (snap.players || []).filter(function (p) { return p && p.bot; }).length;
+  var plabel = playerCountLabel(humans, bots);
+  if (mode === "online" && plabel) {
+    ctx.font = "800 13px system-ui"; ctx.textAlign = "center";
+    var pw = ctx.measureText(plabel).width + 24;
+    ctx.fillStyle = "rgba(6,9,22,.62)"; rr(VW / 2 - pw / 2, 12, pw, 26, 13); ctx.fill();
+    ctx.strokeStyle = "rgba(125,255,178,.35)"; ctx.lineWidth = 1; rr(VW / 2 - pw / 2, 12, pw, 26, 13); ctx.stroke();
+    ctx.fillStyle = "#dbe6ff";
+    ctx.fillText(plabel, VW / 2, 29);
+  }
   // bottom-left vitals
   var hp = clamp((me.hp == null ? 100 : me.hp) / 100, 0, 1);
   var bw = Math.min(300, VW * 0.42), bx = 16, by = VH - 46;
@@ -1387,6 +1477,8 @@ function drawHUD(snap, me, now) {
   ctx.font = "900 13px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#fff";
   ctx.fillText("❤️ " + Math.max(0, Math.round(me.hp == null ? 100 : me.hp)) +
     "   ⚔ " + (me.kills || 0) + "   💀 " + (me.deaths || 0) +
+    "   · " + (me.name || myName) +
+    (roomCode && roomCode !== "MAIN" ? "   · room " + roomCode : "") +
     (mode === "local" ? "   · OFFLINE PRACTICE" : ""), bx, by - 8);
   ctx.fillStyle = "rgba(255,255,255,.14)"; rr(bx, by, bw, 15, 7); ctx.fill();
   var hg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
@@ -1457,6 +1549,7 @@ function enterGame(m) {
 }
 function startLocal() {
   myName = cleanName($("name").value);
+  if (myName === "Player") myName = displayName();
   try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
   // Practice is an escape hatch even mid-connect/reconnect: invalidate any
   // in-flight online attempt so its late ack can't hijack the local game.
@@ -1469,11 +1562,25 @@ function startLocal() {
 function leaveGame() {
   connectGen++; cancelReconnect(); clearHeldInput();
   stopInput(); closeSocket();
+  saveSession("");
   localSim = null; mode = "menu"; $("start").disabled = false;
   $("menu").hidden = false; $("hud-btns").hidden = true;
   $("touch").classList.remove("on"); $("death").hidden = true;
   $("score").hidden = true; $("help").hidden = true;
+  $("rename-bar").hidden = true;
   refreshOnlineCount();
+}
+// Mid-session rename (the auto-generated name is always editable).
+function submitRename() {
+  var inp = $("rename-input");
+  var next = cleanName(inp.value);
+  $("rename-bar").hidden = true;
+  if (!myName) myName = next;
+  if (next === "Player" || next === myName) return;
+  myName = next;
+  $("name").value = myName;
+  try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
+  if (mode === "online" && socket) socket.emit("rename", { name: myName }, function () {});
 }
 var scoreSig = null, scoreRenderedAt = 0;
 function showScore(show) {
@@ -1522,6 +1629,27 @@ $("btn-leave").addEventListener("click", leaveGame);
 $("btn-help").addEventListener("click", toggleHelp);
 $("help-close").addEventListener("click", function () { setHelp(false); });
 $("btn-score").addEventListener("click", function () { showScore($("score").hidden); });
+$("btn-rename").addEventListener("click", function () {
+  var bar = $("rename-bar");
+  var open = bar.hidden;
+  bar.hidden = !open;
+  if (open) { $("rename-input").value = myName || ""; $("rename-input").focus(); $("rename-input").select(); clearHeldInput(); }
+});
+$("rename-save").addEventListener("click", submitRename);
+$("rename-input").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") { e.preventDefault(); submitRename(); }
+  if (e.key === "Escape") { $("rename-bar").hidden = true; }
+});
+// One-click arena: straight into a live fight on load. No menu, no lobby,
+// no name prompt — an empty name gets a generated one (editable via ✏️).
+// A failed join falls back to the menu with a one-click retry + practice.
+var autoJoinStarted = false;
+function autoJoin() {
+  if (autoJoinStarted || mode !== "menu") return;
+  autoJoinStarted = true;
+  startOnline();
+}
+window.addEventListener("load", function () { setTimeout(autoJoin, 0); });
 
 function refreshOnlineCount() {
   fetch(HEALTH_URL, { cache: "no-store" }).then(function (r) { return r.json(); })
@@ -1571,12 +1699,13 @@ function frame(now) {
     snap = (function () { var o = {}; for (var key in snap) o[key] = snap[key];
       o.players = snap.players.map(function (p) { return p.id === myId ? me : p; }); return o; })();
     cameraStep(cam, me.x, me.y - 40, me.vx, me.vy, VW, VH, world, dt);
-    // death / respawn overlay
+    // death / respawn overlay — server-driven, near-instant respawn
     if (isDead(me)) {
-      if (!deadSince) { deadSince = now; respawnAt = now + 3000; }
+      if (!deadSince) deadSince = now;
       $("death").hidden = false;
       $("death-by").textContent = killerName ? "Taken out by " + killerName : "";
-      $("respawn-num").textContent = Math.max(1, Math.ceil((respawnAt - now) / 1000));
+      var leftS = (me.respawnIn != null && isFinite(me.respawnIn)) ? me.respawnIn : 0.5;
+      $("respawn-num").textContent = leftS > 1 ? Math.ceil(leftS) + "s" : "now…";
     } else { deadSince = 0; killerName = ""; $("death").hidden = true; }
   }
   shake = Math.max(0, shake - dt * 46);

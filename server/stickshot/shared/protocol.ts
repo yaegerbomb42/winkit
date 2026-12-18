@@ -38,9 +38,13 @@ export const EV = {
   join: 'join',
   leave: 'leave',
   input: 'input',
+  rename: 'rename',
   snap: 'snap',
   ping: 'ping',
 } as const;
+
+/** Open-arena room alias: `?room=MAIN` means the default open arena. */
+export const MAIN_ROOM = 'MAIN';
 
 /* ------------------------------------------------------------------ */
 /* World geometry (shared data: server collides, client renders)       */
@@ -161,7 +165,14 @@ export const PLAYER_COLORS: readonly string[] = [
 /* Messages                                                            */
 /* ------------------------------------------------------------------ */
 
-export type JoinRequest = { v: number; name?: string };
+export type JoinRequest = {
+  v: number;
+  name?: string;
+  /** Private invite room code; absent or MAIN joins the open arena. */
+  room?: string;
+  /** Session token from a previous join — restores score in the same room. */
+  session?: string;
+};
 
 export type JoinOk = {
   ok: true;
@@ -171,8 +182,18 @@ export type JoinOk = {
   world: WorldDef;
   tickHz: number;
   snapshotHz: number;
+  /** Reconnect token: send it back on join to keep room + score. */
+  session: string;
+  /** Room code (MAIN for the open arena). */
+  room: string;
+  /** Server-sanitised display name. */
+  name: string;
 };
-export type JoinErr = { ok: false; error: 'version' | 'bad_request' | 'rate_limited' | 'server_full'; message: string };
+export type JoinErr = {
+  ok: false;
+  error: 'version' | 'bad_request' | 'rate_limited' | 'server_full' | 'room_full';
+  message: string;
+};
 export type JoinResult = JoinOk | JoinErr;
 
 /** One client's controls. Booleans are held-state; server edge-detects. */
@@ -263,6 +284,12 @@ export function sanitizeName(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
   const s = raw.replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
   return s || fallback;
+}
+
+/** Uppercase alphanumeric invite code, 1..8 chars, or '' when unusable. */
+export function sanitizeRoom(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
 }
 
 const bool = (v: unknown): boolean => v === true;
