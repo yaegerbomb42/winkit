@@ -597,6 +597,18 @@
       </div>
     </div>
 
+    <!-- Game Over Overlay -->
+    <div id="gameover" class="overlay">
+      <div class="panel" style="border-color: var(--neon-pink);">
+        <h2 style="color: var(--neon-pink);">Hull Failure</h2>
+        <p id="go_summary" style="color:#aaa; font-size:1.1rem;"></p>
+        <div style="display:flex; gap:12px; justify-content:center; margin-top:20px; flex-wrap:wrap;">
+          <button class="btn" onclick="restartGame()">Play Again</button>
+          <button class="btn btn-pink" onclick="recordScore()">Save Record</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Settings & Pause Overlay -->
     <div id="pauseMenu" class="overlay">
       <div class="panel">
@@ -736,6 +748,22 @@
     const WIDTH = CANVAS.width;
     const HEIGHT = CANVAS.height;
 
+    // Canvas 2D cannot resolve CSS custom properties (var(--x) is ignored as an
+    // invalid color), so use the literal values from :root when painting.
+    const NEON = { cyan: '#00f3ff', pink: '#ff007f', purple: '#bc13fe', yellow: '#ffea00', green: '#39ff14' };
+
+    // Storage can hold corrupt/foreign JSON (old builds, other sites) — never
+    // let one bad value take the whole boot down.
+    function safeReadJSON(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const v = JSON.parse(raw);
+        return v == null ? fallback : v;
+      } catch (e) { return fallback; }
+    }
+    const savedLeaderboard = safeReadJSON('void_leaderboard', []);
+
     const state = {
       running: true,
       paused: false,
@@ -771,7 +799,8 @@
         weather: 0
       },
       godMode: false,
-      leaderboard: JSON.parse(localStorage.getItem('void_leaderboard') || '[]')
+      touch: null, // { x, y } while a finger is held on the play field
+      leaderboard: Array.isArray(savedLeaderboard) ? savedLeaderboard : []
     };
 
     const keys = {};
@@ -886,7 +915,7 @@
       { name: "First Launch", desc: "Unlock space navigation", test: () => true },
       { name: "Elite Bounty Hunter", desc: "Collect 250 credits", test: () => state.credits >= 250 },
       { name: "Galactic Captain", desc: "Climb to Level 5", test: () => state.level >= 5 },
-      { name: "Weaponized", desc: "Spend credits in the Weapon Depot", test: () => state.ship && state.ship.dmg > 8 }
+      { name: "Weaponized", desc: "Spend credits in the Weapon Depot", test: () => state.ship && state.ship.dmg > 10 }
     ];
 
     function checkAchievements() {
@@ -912,8 +941,10 @@
 
     /* --- Local Leaderboards --- */
     function recordScore() {
+      if (state.running) return; // a restart raced the delayed game-over prompt
       const name = prompt("Enter pilot name for the records:", "Commander");
       if (!name) return;
+      if (!Array.isArray(state.leaderboard)) state.leaderboard = [];
       state.leaderboard.push({ name, score: state.score, date: new Date().toLocaleDateString() });
       state.leaderboard.sort((a, b) => b.score - a.score);
       state.leaderboard = state.leaderboard.slice(0, 5);
@@ -923,6 +954,7 @@
 
     /* --- UI Toggle Handlers --- */
     function togglePause() {
+      if (!state.running) return; // game over: use Play Again, not pause
       state.paused = !state.paused;
       document.getElementById('pauseMenu').classList.toggle('active', state.paused);
     }
@@ -1082,6 +1114,11 @@
         if (keys['s'] || keys['S']) dy += 1;
         if (keys['a'] || keys['A']) dx -= 1;
         if (keys['d'] || keys['D']) dx += 1;
+        if (state.touch) {
+          const tdx = state.touch.x - this.x, tdy = state.touch.y - this.y;
+          const td = Math.hypot(tdx, tdy);
+          if (td > 6) { dx = tdx / td; dy = tdy / td; }
+        }
         
         if (dx !== 0 || dy !== 0) {
           const angle = Math.atan2(dy, dx);
@@ -1099,7 +1136,7 @@
           this.vy *= 0.92;
         }
 
-        if (keys[' ']) this.shoot();
+        if (keys[' '] || state.touch) this.shoot();
       } else {
         // Player 2 controls (Arrow keys)
         let dx = 0, dy = 0;
@@ -1227,7 +1264,7 @@
             vy: Math.sin(angle) * 4.5,
             friendly: false,
             dmg: 12,
-            color: 'var(--neon-pink)'
+            color: NEON.pink
           });
           this.cool = 90 + Math.random() * 40;
         }
@@ -1239,7 +1276,7 @@
           this.x += this.vx * 6;
           this.y += this.vy * 6;
           if (state.frame % 3 === 0) {
-            spawnParticle(this.x, this.y, 'var(--neon-purple)', 2, 2, 1);
+            spawnParticle(this.x, this.y, NEON.purple, 2, 2, 1);
           }
         } else {
           // Slow trace path
@@ -1561,8 +1598,11 @@
 
     /* --- Primary Game Loop --- */
 
+    let loopScheduled = false;
     function draw() {
-      if (state.paused || !state.running) return;
+      loopScheduled = false;
+      if (state.paused) { loopScheduled = true; requestAnimationFrame(draw); return; }
+      if (!state.running) return;
 
       state.frame++;
       
@@ -1702,13 +1742,14 @@
             }
           }
         } else {
-          // Enemy hits on players
-          [state.ship, state.shipP2].forEach(player => {
+          // Enemy hits on players (one bullet can only hit one ship)
+          for (const player of [state.ship, state.shipP2]) {
             if (player && dist(b, player) < 18) {
               player.hit(b.dmg);
               state.bullets.splice(i, 1);
+              break;
             }
-          });
+          }
         }
       }
 
@@ -1722,7 +1763,7 @@
         ctx.rotate(e.r);
         
         if (e.type === 0) { // Drone
-          ctx.strokeStyle = 'var(--neon-green)';
+          ctx.strokeStyle = NEON.green;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(0, 0, e.size, 0, Math.PI * 2);
@@ -1733,7 +1774,7 @@
           ctx.stroke();
         } 
         else if (e.type === 1) { // Shooter
-          ctx.strokeStyle = 'var(--neon-yellow)';
+          ctx.strokeStyle = NEON.yellow;
           ctx.lineWidth = 2.5;
           ctx.beginPath();
           ctx.strokeRect(-e.size, -e.size, e.size*2, e.size*2);
@@ -1742,11 +1783,11 @@
           ctx.stroke();
         }
         else if (e.type === 2) { // Dasher
-          ctx.strokeStyle = 'var(--neon-purple)';
+          ctx.strokeStyle = NEON.purple;
           ctx.lineWidth = 3;
           if (e.dashTimer > 0) {
             ctx.strokeStyle = '#fff';
-            ctx.shadowColor = 'var(--neon-purple)';
+            ctx.shadowColor = NEON.purple;
             ctx.shadowBlur = 15;
           }
           ctx.beginPath();
@@ -1820,7 +1861,7 @@
         ctx.rotate(b.r);
         
         ctx.strokeStyle = '#fff';
-        ctx.shadowColor = 'var(--neon-pink)';
+        ctx.shadowColor = NEON.pink;
         ctx.shadowBlur = 20;
         ctx.lineWidth = 4;
         
@@ -1829,7 +1870,7 @@
         ctx.arc(0, 0, b.size, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.strokeStyle = 'var(--neon-pink)';
+        ctx.strokeStyle = NEON.pink;
         ctx.beginPath();
         ctx.arc(0, 0, b.size - 14, 0, Math.PI * 2);
         ctx.stroke();
@@ -1846,11 +1887,11 @@
         // HP bar overlay for Boss
         ctx.fillStyle = 'rgba(0,0,0,0.6)';
         ctx.fillRect(b.x - 60, b.y - b.size - 25, 120, 10);
-        ctx.fillStyle = 'var(--neon-pink)';
+        ctx.fillStyle = NEON.pink;
         ctx.fillRect(b.x - 60, b.y - b.size - 25, 120 * (b.hp/b.maxHp), 10);
 
         if (b.hp <= 0) {
-          spawnParticle(b.x, b.y, 'var(--neon-pink)', 8, 40, 5);
+          spawnParticle(b.x, b.y, NEON.pink, 8, 40, 5);
           state.score += 250;
           state.credits += 150;
           logToConsole("CRITICAL: Enemy flag carrier neutralized! Sector cleared.");
@@ -1896,13 +1937,14 @@
         ctx.restore();
 
         // Collect
-        [state.ship, state.shipP2].forEach(player => {
+        for (const player of [state.ship, state.shipP2]) {
           if (player && dist(p, player) < p.r + 14) {
             p.type.onGet(player);
             logToConsole(`Powerup Loaded: ${p.type.name}`);
             state.powerups.splice(i, 1);
+            break;
           }
-        });
+        }
 
         // OOB check
         if (p.y > HEIGHT + 20) {
@@ -1926,6 +1968,10 @@
         state.running = false;
         synthSFX('hit');
         logToConsole("WARNER: Critical failures on all hulls. Game Over.");
+        const goPanel = document.getElementById('gameover');
+        const goSummary = document.getElementById('go_summary');
+        if (goSummary) goSummary.innerHTML = `Sector <b>${state.level}</b> · Score <b>${state.score}</b> · Credits <b>${state.credits}</b>`;
+        if (goPanel) goPanel.classList.add('active');
         setTimeout(() => { recordScore(); }, 1500);
       }
 
@@ -1971,6 +2017,7 @@
       }
 
       ctx.restore();
+      loopScheduled = true;
       requestAnimationFrame(draw);
     }
 
@@ -2002,7 +2049,7 @@
 
       // Draw target zone
       cx.fillStyle = 'rgba(57, 255, 20, 0.2)';
-      cx.strokeStyle = 'var(--neon-green)';
+      cx.strokeStyle = NEON.green;
       cx.lineWidth = 2;
       cx.fillRect(minigameState.targetLeft, 80, minigameState.targetWidth, 40);
       cx.strokeRect(minigameState.targetLeft, 80, minigameState.targetWidth, 40);
@@ -2108,6 +2155,11 @@
 
     /* --- Controls Handler --- */
     window.addEventListener('keydown', e => {
+      // Typing in the console (or any form field) must not steer the ship,
+      // toggle cheats or start the minigame.
+      const tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+      if (audioCtx.state === 'suspended') audioCtx.resume();
       keys[e.key] = true;
       
       // Toggle Console (~ or `)
@@ -2139,6 +2191,38 @@
     window.addEventListener('keyup', e => {
       keys[e.key] = false;
     });
+    window.addEventListener('blur', () => {
+      for (const k in keys) keys[k] = false;
+      state.touch = null;
+    });
+
+    // Browsers keep a freshly-created AudioContext suspended until a real
+    // gesture; resume it on the first interaction so SFX actually play.
+    ['pointerdown', 'touchstart'].forEach(ev => window.addEventListener(ev, () => {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+    }, { passive: true }));
+
+    // Touch controls: drag on the play field to steer (auto-fire while held).
+    function canvasPoint(t) {
+      const rect = CANVAS.getBoundingClientRect();
+      return {
+        x: (t.clientX - rect.left) * (WIDTH / (rect.width || WIDTH)),
+        y: (t.clientY - rect.top) * (HEIGHT / (rect.height || HEIGHT))
+      };
+    }
+    CANVAS.addEventListener('touchstart', e => {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      if (t) state.touch = canvasPoint(t);
+    }, { passive: false });
+    CANVAS.addEventListener('touchmove', e => {
+      e.preventDefault();
+      const t = e.changedTouches[0];
+      if (t) state.touch = canvasPoint(t);
+    }, { passive: false });
+    const endTouch = () => { state.touch = null; };
+    CANVAS.addEventListener('touchend', endTouch);
+    CANVAS.addEventListener('touchcancel', endTouch);
 
     // Console Input Commands Parser
     document.getElementById('console_input').addEventListener('keydown', e => {
@@ -2190,19 +2274,54 @@
     });
 
     /* --- Start / Setup Game --- */
-    function init() {
+    function init(skipLoad) {
       initStars();
       state.ship = new Ship(false);
-      
+
       // Spawn initial enemies
       for(let i=0; i<4; i++) {
         state.enemies.push(new Enemy(rand(80, WIDTH - 80), rand(50, 200), Math.floor(Math.random() * 4)));
       }
 
-      loadGame();
+      if (!skipLoad) loadGame();
       logToConsole("Grid telemetry calibrated. Void Warden online.");
-      draw();
+      if (!loopScheduled) draw();
     }
+
+    // Fresh run from the game-over screen (or the pause menu). Keeps permanent
+    // progression (achievements, leaderboard, settings); run stats start over
+    // (the checkpoint save is left untouched for a later page reload).
+    function restartGame() {
+      state.running = true;
+      state.paused = false;
+      ['pauseMenu', 'gameover', 'shop', 'achievements', 'leaderboard', 'cutscene'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.classList.remove('active');
+      });
+      state.enemies = []; state.bullets = []; state.powerups = [];
+      state.bosses = []; state.particles = []; state.hazards = [];
+      state.score = 0; state.credits = 0; state.level = 1; state.frame = 0;
+      state.mission = null;
+      state.p2Active = false; state.shipP2 = null;
+      state.settings.weather = 0; state.settings.shake = 0;
+      const p2Hud = document.getElementById('hud_p2_health');
+      if (p2Hud) p2Hud.style.display = 'none';
+      const p2Btn = document.getElementById('btn-p2-toggle');
+      if (p2Btn) { p2Btn.innerText = 'Activate Player 2'; p2Btn.style.borderColor = ''; }
+      stars.length = 0; nebulaClouds.length = 0;
+      init(true);
+    }
+
+    // Fit the fixed 960×600 cabinet into small screens (visual scale only; the
+    // canvas coordinate space and touch mapping below stay untouched).
+    function fitContainer() {
+      const el = document.getElementById('gameContainer');
+      if (!el) return;
+      const s = Math.min(1, window.innerWidth / 960, window.innerHeight / 600);
+      el.style.transform = 'scale(' + s + ')';
+    }
+    window.addEventListener('resize', fitContainer);
+    fitContainer();
 
     init();
   </script>
