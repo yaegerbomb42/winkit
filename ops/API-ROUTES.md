@@ -5,217 +5,221 @@
 > CI fails on drift (`.github/workflows/repo-checks.yml`). Quick lookup: `node ops/scripts/wonderments.mjs api <filter>`.
 
 The API dispatches manually (`path === ...` / `path.startsWith(...)`) inside `server.mjs`,
-so this map is parsed from source. `189` API routes (+ 12 non-`/api` legacy/health aliases),
-with parsed method hints on 143 of them.
+so this map is parsed from source. `191` API routes (+ 14 non-`/api` legacy/health aliases),
+with parsed method hints on 147 of them.
 
 ## API routes
 
 | Pattern | Match | Methods | server.mjs line(s) |
 |---|---|---|---|
-| `/api/3d/generate` | exact | POST | 972 |
-| `/api/adaptive/analyze` | exact | POST | 1327 |
-| `/api/adaptive/recommendations` | exact | n/a | 1326 |
-| `/api/adaptive/session-complete` | exact | POST | 1331 |
-| `/api/admin/posts` | exact | POST | 1517 |
-| `/api/admin/posts/` | prefix | DELETE | 1524 |
-| `/api/admin/revenue` | exact | GET | 1775 |
-| `/api/admin/rooms` | exact | GET | 1769 |
-| `/api/admin/simulate-purchase` | exact | POST | 1778 |
-| `/api/admin/users` | exact | GET | 1772 |
-| `/api/ai` | exact | POST | 1133 |
-| `/api/ai/settings` | exact | n/a | 1320 |
-| `/api/ai/status` | exact | n/a | 1321 |
-| `/api/alexa` | exact | POST | 1627 |
-| `/api/alexa/metrics` | exact | GET | 1603 |
-| `/api/alexa/simulate` | exact | POST | 1606 |
-| `/api/apps` | exact | GET | 2303 |
-| `/api/auth/_log` | exact | POST | 808, 1921 |
-| `/api/auth/api-keys` | exact | POST, DELETE | 1729 |
-| `/api/auth/api-keys/` | prefix | POST, DELETE | 1729 |
-| `/api/auth/gate` | exact | n/a | 1749 |
-| `/api/auth/login` | exact | POST | 1260 |
-| `/api/auth/me` | exact | GET | 1276 |
-| `/api/auth/profile` | exact | PATCH | 1283 |
-| `/api/auth/register` | exact | POST | 1260 |
-| `/api/auth/session` | exact | n/a | 1918 |
-| `/api/auth/signup` | exact | POST | 1260 |
-| `/api/azure-balance` | exact | n/a | 1752 |
-| `/api/barcode/` | prefix | GET | 1049 |
-| `/api/board-agent/chat` | exact | POST | 1591 |
-| `/api/bucket` | exact | GET, POST | 1055, 1056 |
-| `/api/bucket/` | prefix | DELETE, PATCH | 1064 |
-| `/api/categories` | exact | n/a | 2222 |
-| `/api/challenges/` | prefix | GET | 1171 |
-| `/api/chat` | exact | POST | 1532 |
-| `/api/chat/completions` | exact | POST | 675 |
-| `/api/checkout` | exact | POST | 820 |
-| `/api/claim-packs` | exact | POST | 1791 |
-| `/api/clipper/process` | exact | POST | 1188 |
-| `/api/comparison/` | prefix | n/a | 2193 |
-| `/api/comparison/random` | exact | n/a | 2187 |
-| `/api/complete` | exact | POST | 1176 |
-| `/api/computers` | exact | GET | 1583 |
-| `/api/curriculum/lessons/` | prefix | n/a | 1322 |
-| `/api/dashboard/achievements` | exact | POST | 1310 |
-| `/api/dashboard/analytics` | exact | PUT | 1314 |
-| `/api/dashboard/stats` | exact | PUT | 1306 |
-| `/api/debug/accelerate` | exact | POST | 1960 |
-| `/api/dev-unlock` | exact | POST | 820 |
-| `/api/entitlement` | exact | n/a | 823 |
-| `/api/entries` | exact | POST, DELETE | 2127 |
-| `/api/entries/` | prefix | POST, DELETE | 2127 |
-| `/api/estimate` | exact | POST | 2144 |
-| `/api/explore` | exact | GET, POST | 1436 |
-| `/api/feedback` | exact | POST | 2173 |
-| `/api/files` | exact | GET, POST | 1120, 1124 |
-| `/api/funnel` | exact | GET | 2287 |
-| `/api/games/mission` | exact | POST | 1030 |
-| `/api/games/scores` | exact | GET, POST | 1009, 1014 |
-| `/api/generate` | exact | POST | 683 |
-| `/api/generate-narration` | exact | POST | 843 |
-| `/api/googleOAuth` | exact | n/a | 1502 |
-| `/api/health` | exact | GET | 639 |
-| `/api/healthcheck` | exact | GET | 1080 |
-| `/api/i18n/` | prefix | n/a | 1869 |
-| `/api/i18n/locales` | exact | n/a | 1870 |
-| `/api/inventory/` | prefix | GET | 1786 |
-| `/api/keys` | exact | GET, POST | 1360, 1365 |
-| `/api/kv/` | prefix | GET, POST, PUT, PATCH, DELETE | 2312 |
-| `/api/leaderboard` | exact | n/a | 2162, 2213 |
-| `/api/leaderboard/chart` | exact | n/a | 2170 |
-| `/api/learner/context` | exact | n/a | 1318 |
-| `/api/learner/style` | exact | n/a | 1319 |
-| `/api/light` | exact | POST | 1853 |
-| `/api/light/state` | exact | GET | 1852 |
-| `/api/limit-status` | exact | GET | 811 |
-| `/api/llm/chat` | exact | POST | 668 |
-| `/api/login` | exact | POST | 2120 |
-| `/api/logout` | exact | POST | 2125 |
-| `/api/mcp/swarm-board` | exact | n/a | 1910, 1914 |
-| `/api/me` | exact | n/a | 1876 |
-| `/api/metrics` | exact | GET | 1507 |
-| `/api/metrics/adjust` | exact | POST | 2182 |
-| `/api/models` | exact | GET | 1372 |
-| `/api/monk/notes` | exact | GET, POST | 1213, 1217 |
-| `/api/monk/notes/` | prefix | DELETE | 1227 |
-| `/api/monk/reflect` | exact | POST | 1233 |
-| `/api/mp/rooms` | exact | GET | 996 |
-| `/api/mynow/insight` | exact | POST | 959 |
-| `/api/mynow/tally` | exact | GET, POST | 945, 948 |
-| `/api/needs-you` | exact | GET | 1340 |
-| `/api/notes` | exact | GET, POST | 1083, 1087 |
-| `/api/notes/` | prefix | DELETE, PATCH | 1101 |
-| `/api/nutrition/` | prefix | n/a | 1849 |
-| `/api/nutrition/estimate` | exact | POST | 1831 |
-| `/api/nutrition/parse` | exact | POST | 1831 |
-| `/api/objects` | exact | POST | 1924 |
-| `/api/pack/` | prefix | n/a | 823 |
-| `/api/pack/generate` | exact | POST | 820 |
-| `/api/packs` | exact | n/a | 823 |
-| `/api/player/` | prefix | n/a | 2183 |
-| `/api/posts` | exact | GET | 1514 |
-| `/api/presence/heartbeat` | exact | n/a | 2126 |
-| `/api/probe` | exact | POST | 1984 |
-| `/api/progress/nodes` | exact | GET | 1287 |
-| `/api/progress/nodes/` | prefix | PUT | 1288 |
-| `/api/progress/nodes/has-catalog` | exact | n/a | 1295 |
-| `/api/progress/nodes/reset` | exact | POST | 1297 |
-| `/api/progress/nodes/seed-catalog` | exact | POST | 1296 |
-| `/api/progress/sessions` | exact | GET, POST | 1298, 1299 |
-| `/api/projects` | exact | GET | 1342 |
-| `/api/projects/` | prefix | n/a | 1355, 1356, 1357, 1358, 1359 |
-| `/api/prompts` | exact | GET | 814 |
-| `/api/providers` | exact | n/a | 1896 |
-| `/api/report` | exact | POST | 1574 |
-| `/api/request` | exact | POST | 2232 |
-| `/api/requests` | exact | GET | 2242 |
-| `/api/roadmap-analysis` | exact | POST | 1149 |
-| `/api/roles` | exact | GET, POST | 1382, 1383 |
-| `/api/roles/auto-pick` | exact | POST | 1391 |
-| `/api/round-robin/` | prefix | n/a | 2248 |
-| `/api/router/aliases` | exact | POST | 1396 |
-| `/api/router/sessions` | exact | POST | 1392 |
-| `/api/rpc` | exact | POST | 2042 |
-| `/api/runtime/` | prefix | n/a | 1910 |
-| `/api/runtime/compute` | exact | n/a | 1911 |
-| `/api/runtime/runs` | exact | n/a | 1912 |
-| `/api/runtime/threads` | exact | n/a | 1913 |
-| `/api/scrape` | exact | GET, POST | 1436, 1444 |
-| `/api/send-sms` | exact | POST | 1495 |
-| `/api/seo-stats` | exact | GET | 2245 |
-| `/api/socket.io` | prefix | n/a | 632 |
-| `/api/sphere/content` | exact | GET, POST | 1247, 1250 |
-| `/api/state` | exact | POST | 1963 |
-| `/api/stats` | exact | GET | 1541 |
-| `/api/status` | exact | GET | 656 |
-| `/api/storage` | exact | GET | 1115 |
-| `/api/stream` | exact | GET | 1936 |
-| `/api/stream/audio-command` | exact | n/a | 2261 |
-| `/api/stream/clip-it` | exact | POST | 2252 |
-| `/api/stream/feed` | exact | GET | 1862 |
-| `/api/stream/health` | exact | n/a | 1859 |
-| `/api/stream/latest-audio` | exact | n/a | 2261 |
-| `/api/stream/list-clips` | exact | n/a | 2251 |
-| `/api/stream/save-clip` | exact | POST | 2258 |
-| `/api/stream/save-photo` | exact | POST | 2258 |
-| `/api/stream/send-audio` | exact | POST | 2265 |
-| `/api/stream/status` | exact | n/a | 1859 |
-| `/api/stream/upload` | exact | POST | 2258 |
-| `/api/stream/upload-audio` | exact | POST | 2258 |
-| `/api/studio/chat` | exact | POST | 828 |
-| `/api/subscribe` | exact | POST | 2290 |
-| `/api/swarm/board` | exact | GET, POST | 871, 874 |
-| `/api/swarm/board/` | prefix | PATCH, DELETE | 891, 900 |
-| `/api/swarm/decompose` | exact | POST | 906 |
-| `/api/telemetry/comparison` | exact | n/a | 1873 |
-| `/api/telemetry/sessions` | exact | GET | 1341 |
-| `/api/thumb` | exact | GET | 1402 |
-| `/api/topics` | exact | POST | 683, 798 |
-| `/api/track` | exact | POST | 1486 |
-| `/api/track-visit` | exact | POST | 2274 |
-| `/api/tts` | exact | n/a | 1757 |
-| `/api/usage` | exact | n/a | 1752 |
-| `/api/user` | exact | GET | 817 |
-| `/api/user/` | prefix | n/a | 1828 |
-| `/api/user/friends` | exact | POST | 1816 |
-| `/api/user/notifications/` | prefix | n/a | 1825 |
-| `/api/user/profile/` | prefix | GET | 1798 |
-| `/api/user/pucks/update` | exact | n/a | 1803 |
-| `/api/user/resetInventory` | exact | n/a | 1803 |
-| `/api/user/saveInventory` | exact | n/a | 1803 |
-| `/api/user/search` | exact | GET | 1820 |
-| `/api/v1/azure-credits` | exact | n/a | 1752 |
-| `/api/v1/chat/completions` | exact | POST | 1673 |
-| `/api/v1/gemini` | prefix | POST | 1700 |
-| `/api/v1/intelligent` | exact | POST | 1673 |
-| `/api/v1/memory` | exact | POST | 1719 |
-| `/api/v1/messages` | exact | POST | 1680 |
-| `/api/v1/models` | exact | GET | 1662 |
-| `/api/v1/pricing` | exact | n/a | 1752 |
-| `/api/v1/quota` | exact | n/a | 1752 |
-| `/api/v1/responses` | exact | POST | 1673 |
-| `/api/v1/status` | exact | GET | 1656 |
-| `/api/virality` | exact | GET | 1483 |
-| `/api/vision/detect` | exact | POST | 859 |
-| `/api/vm/status` | exact | n/a | 1910, 1915 |
-| `/api/vote` | exact | POST | 2199 |
-| `/api/weeks/` | prefix | n/a | 2172 |
-| `/api/weeks/list` | exact | n/a | 2171 |
+| `/api/3d/generate` | exact | POST | 1133 |
+| `/api/adaptive/analyze` | exact | POST | 1556 |
+| `/api/adaptive/recommendations` | exact | n/a | 1555 |
+| `/api/adaptive/session-complete` | exact | POST | 1560 |
+| `/api/admin/posts` | exact | POST | 1769 |
+| `/api/admin/posts/` | prefix | DELETE | 1777 |
+| `/api/admin/revenue` | exact | GET | 2030 |
+| `/api/admin/rooms` | exact | GET | 2023 |
+| `/api/admin/simulate-purchase` | exact | POST | 2034 |
+| `/api/admin/users` | exact | GET | 2026 |
+| `/api/ai` | exact | POST | 1315 |
+| `/api/ai/settings` | exact | n/a | 1549 |
+| `/api/ai/status` | exact | n/a | 1550 |
+| `/api/alexa` | exact | POST | 1881 |
+| `/api/alexa/metrics` | exact | GET | 1857 |
+| `/api/alexa/simulate` | exact | POST | 1860 |
+| `/api/apps` | exact | GET | 2560 |
+| `/api/auth/_log` | exact | POST | 969, 2178 |
+| `/api/auth/api-keys` | exact | POST, DELETE | 1983 |
+| `/api/auth/api-keys/` | prefix | POST, DELETE | 1983 |
+| `/api/auth/gate` | exact | n/a | 2003 |
+| `/api/auth/login` | exact | POST | 1442 |
+| `/api/auth/me` | exact | GET | 1458 |
+| `/api/auth/profile` | exact | PATCH | 1465 |
+| `/api/auth/register` | exact | POST | 1442 |
+| `/api/auth/session` | exact | n/a | 2175 |
+| `/api/auth/signup` | exact | POST | 1442 |
+| `/api/azure-balance` | exact | n/a | 2006 |
+| `/api/barcode/` | prefix | GET | 1231 |
+| `/api/board-agent/chat` | exact | POST | 1845 |
+| `/api/bucket` | exact | GET, POST | 1237, 1238 |
+| `/api/bucket/` | prefix | DELETE, PATCH | 1246 |
+| `/api/categories` | exact | n/a | 2479 |
+| `/api/challenges/` | prefix | GET | 1353 |
+| `/api/chat` | exact | POST | 1786 |
+| `/api/chat/completions` | exact | POST | 836 |
+| `/api/checkout` | exact | POST | 981 |
+| `/api/claim-packs` | exact | POST | 2048 |
+| `/api/clipper/process` | exact | POST | 1370 |
+| `/api/comparison/` | prefix | n/a | 2450 |
+| `/api/comparison/random` | exact | n/a | 2444 |
+| `/api/complete` | exact | POST | 1358 |
+| `/api/computers` | exact | GET | 1837 |
+| `/api/curriculum/lessons/` | prefix | n/a | 1551 |
+| `/api/dashboard/achievements` | exact | POST | 1528 |
+| `/api/dashboard/analytics` | exact | PUT | 1538 |
+| `/api/dashboard/stats` | exact | PUT | 1519 |
+| `/api/debug/accelerate` | exact | POST | 2217 |
+| `/api/dev-unlock` | exact | POST | 981 |
+| `/api/entitlement` | exact | n/a | 984 |
+| `/api/entries` | exact | POST, DELETE | 2384 |
+| `/api/entries/` | prefix | POST, DELETE | 2384 |
+| `/api/estimate` | exact | POST | 2401 |
+| `/api/explore` | exact | GET, POST | 1665 |
+| `/api/feedback` | exact | POST | 2430 |
+| `/api/files` | exact | GET, POST | 1302, 1306 |
+| `/api/funnel` | exact | GET | 2544 |
+| `/api/games/mission` | exact | POST | 1212 |
+| `/api/games/scores` | exact | GET, POST | 1183, 1188 |
+| `/api/generate` | exact | POST | 844 |
+| `/api/generate-narration` | exact | POST | 1004 |
+| `/api/googleOAuth` | exact | n/a | 1731 |
+| `/api/health` | exact | GET | 797 |
+| `/api/healthcheck` | exact | GET | 1262 |
+| `/api/i18n/` | prefix | n/a | 2126 |
+| `/api/i18n/locales` | exact | n/a | 2127 |
+| `/api/inventory/` | prefix | GET | 2043 |
+| `/api/keys` | exact | GET, POST | 1589, 1594 |
+| `/api/kv/` | prefix | GET, POST, PUT, PATCH, DELETE | 2569 |
+| `/api/leaderboard` | exact | n/a | 2419, 2470 |
+| `/api/leaderboard/chart` | exact | n/a | 2427 |
+| `/api/learner/context` | exact | n/a | 1547 |
+| `/api/learner/style` | exact | n/a | 1548 |
+| `/api/light` | exact | POST | 2110 |
+| `/api/light/state` | exact | GET | 2109 |
+| `/api/limit-status` | exact | GET | 972 |
+| `/api/llm/chat` | exact | POST | 829 |
+| `/api/login` | exact | POST | 2377 |
+| `/api/logout` | exact | POST | 2382 |
+| `/api/mcp/swarm-board` | exact | n/a | 2167, 2171 |
+| `/api/me` | exact | n/a | 2133 |
+| `/api/metrics` | exact | GET | 1759 |
+| `/api/metrics/adjust` | exact | POST | 2439 |
+| `/api/models` | exact | GET | 1601 |
+| `/api/monk/notes` | exact | GET, POST | 1395, 1399 |
+| `/api/monk/notes/` | prefix | DELETE | 1409 |
+| `/api/monk/reflect` | exact | POST | 1415 |
+| `/api/mp/rooms` | exact | GET | 1159 |
+| `/api/mynow/insight` | exact | POST | 1120 |
+| `/api/mynow/tally` | exact | GET, POST | 1106, 1109 |
+| `/api/needs-you` | exact | GET | 1569 |
+| `/api/notes` | exact | GET, POST | 1265, 1269 |
+| `/api/notes/` | prefix | DELETE, PATCH | 1283 |
+| `/api/nutrition/` | prefix | n/a | 2106 |
+| `/api/nutrition/estimate` | exact | POST | 2088 |
+| `/api/nutrition/parse` | exact | POST | 2088 |
+| `/api/objects` | exact | POST | 2181 |
+| `/api/pack/` | prefix | n/a | 984 |
+| `/api/pack/generate` | exact | POST | 981 |
+| `/api/packs` | exact | n/a | 984 |
+| `/api/player/` | prefix | n/a | 2440 |
+| `/api/posts` | exact | GET | 1766 |
+| `/api/presence/heartbeat` | exact | n/a | 2383 |
+| `/api/probe` | exact | POST | 2241 |
+| `/api/progress/nodes` | exact | GET | 1469 |
+| `/api/progress/nodes/` | prefix | PUT | 1470 |
+| `/api/progress/nodes/has-catalog` | exact | n/a | 1496 |
+| `/api/progress/nodes/reset` | exact | POST | 1498 |
+| `/api/progress/nodes/seed-catalog` | exact | POST | 1497 |
+| `/api/progress/sessions` | exact | GET, POST | 1499, 1500 |
+| `/api/projects` | exact | GET | 1571 |
+| `/api/projects/` | prefix | n/a | 1584, 1585, 1586, 1587, 1588 |
+| `/api/prompts` | exact | GET | 975 |
+| `/api/providers` | exact | n/a | 2153 |
+| `/api/report` | exact | POST | 1828 |
+| `/api/request` | exact | POST | 2489 |
+| `/api/requests` | exact | GET | 2499 |
+| `/api/roadmap-analysis` | exact | POST | 1331 |
+| `/api/roles` | exact | GET, POST | 1611, 1612 |
+| `/api/roles/auto-pick` | exact | POST | 1620 |
+| `/api/round-robin/` | prefix | n/a | 2505 |
+| `/api/router/aliases` | exact | POST | 1625 |
+| `/api/router/sessions` | exact | POST | 1621 |
+| `/api/rpc` | exact | POST | 2299 |
+| `/api/runtime/` | prefix | n/a | 2167 |
+| `/api/runtime/compute` | exact | n/a | 2168 |
+| `/api/runtime/runs` | exact | n/a | 2169 |
+| `/api/runtime/threads` | exact | n/a | 2170 |
+| `/api/scrape` | exact | GET, POST | 1665, 1673 |
+| `/api/send-sms` | exact | POST | 1724 |
+| `/api/seo-stats` | exact | GET | 2502 |
+| `/api/session` | exact | POST | 1174 |
+| `/api/socket.io` | prefix | n/a | 772 |
+| `/api/sphere/content` | exact | GET, POST | 1429, 1432 |
+| `/api/state` | exact | POST | 2220 |
+| `/api/stats` | exact | GET | 1795 |
+| `/api/status` | exact | GET | 817 |
+| `/api/storage` | exact | GET | 1297 |
+| `/api/stream` | exact | GET | 2193 |
+| `/api/stream/audio-command` | exact | n/a | 2518 |
+| `/api/stream/clip-it` | exact | POST | 2509 |
+| `/api/stream/feed` | exact | GET | 2119 |
+| `/api/stream/health` | exact | n/a | 2116 |
+| `/api/stream/latest-audio` | exact | n/a | 2518 |
+| `/api/stream/list-clips` | exact | n/a | 2508 |
+| `/api/stream/save-clip` | exact | POST | 2515 |
+| `/api/stream/save-photo` | exact | POST | 2515 |
+| `/api/stream/send-audio` | exact | POST | 2522 |
+| `/api/stream/status` | exact | n/a | 2116 |
+| `/api/stream/upload` | exact | POST | 2515 |
+| `/api/stream/upload-audio` | exact | POST | 2515 |
+| `/api/studio/chat` | exact | POST | 989 |
+| `/api/subscribe` | exact | POST | 2547 |
+| `/api/swarm/board` | exact | GET, POST | 1032, 1035 |
+| `/api/swarm/board/` | prefix | PATCH, DELETE | 1052, 1061 |
+| `/api/swarm/decompose` | exact | POST | 1067 |
+| `/api/system/metrics` | exact | GET | 1736 |
+| `/api/telemetry/comparison` | exact | n/a | 2130 |
+| `/api/telemetry/sessions` | exact | GET | 1570 |
+| `/api/thumb` | exact | GET | 1631 |
+| `/api/topics` | exact | POST | 844, 959 |
+| `/api/track` | exact | POST | 1715 |
+| `/api/track-visit` | exact | POST | 2531 |
+| `/api/tts` | exact | n/a | 2011 |
+| `/api/usage` | exact | n/a | 2006 |
+| `/api/user` | exact | GET | 978 |
+| `/api/user/` | prefix | n/a | 2085 |
+| `/api/user/friends` | exact | POST | 2073 |
+| `/api/user/notifications/` | prefix | n/a | 2082 |
+| `/api/user/profile/` | prefix | GET | 2055 |
+| `/api/user/pucks/update` | exact | n/a | 2060 |
+| `/api/user/resetInventory` | exact | n/a | 2060 |
+| `/api/user/saveInventory` | exact | n/a | 2060 |
+| `/api/user/search` | exact | GET | 2077 |
+| `/api/v1/azure-credits` | exact | n/a | 2006 |
+| `/api/v1/chat/completions` | exact | POST | 1927 |
+| `/api/v1/gemini` | prefix | POST | 1954 |
+| `/api/v1/intelligent` | exact | POST | 1927 |
+| `/api/v1/memory` | exact | POST | 1973 |
+| `/api/v1/messages` | exact | POST | 1934 |
+| `/api/v1/models` | exact | GET | 1916 |
+| `/api/v1/pricing` | exact | n/a | 2006 |
+| `/api/v1/quota` | exact | n/a | 2006 |
+| `/api/v1/responses` | exact | POST | 1927 |
+| `/api/v1/status` | exact | GET | 1910 |
+| `/api/virality` | exact | GET | 1712 |
+| `/api/vision/detect` | exact | POST | 1020 |
+| `/api/vm/status` | exact | n/a | 2167, 2172 |
+| `/api/vote` | exact | POST | 2456 |
+| `/api/weeks/` | prefix | n/a | 2429 |
+| `/api/weeks/list` | exact | n/a | 2428 |
 
 ## Non-/api routes (legacy aliases, health, realtime)
 
 | Pattern | Match | Methods | server.mjs line(s) |
 |---|---|---|---|
-| `/categories` | exact | n/a | 2222 |
-| `/comparison/` | prefix | n/a | 2193 |
-| `/comparison/random` | exact | n/a | 2187 |
-| `/generate` | exact | POST | 683 |
-| `/health` | exact | GET | 639 |
-| `/healthz` | exact | GET | 639 |
-| `/leaderboard` | exact | n/a | 2213 |
-| `/ping` | exact | GET | 635 |
-| `/process` | exact | POST | 1188 |
-| `/request` | exact | POST | 2232 |
-| `/socket.io` | prefix | n/a | 632 |
-| `/vote` | exact | POST | 2199 |
+| `/categories` | exact | n/a | 2479 |
+| `/comparison/` | prefix | n/a | 2450 |
+| `/comparison/random` | exact | n/a | 2444 |
+| `/generate` | exact | POST | 844 |
+| `/health` | exact | GET | 797 |
+| `/healthz` | exact | GET | 782, 797 |
+| `/leaderboard` | exact | n/a | 2470 |
+| `/metrics` | exact | GET | 1736 |
+| `/ping` | exact | GET | 778 |
+| `/process` | exact | POST | 1370 |
+| `/readyz` | exact | GET | 785 |
+| `/request` | exact | POST | 2489 |
+| `/socket.io` | prefix | n/a | 772 |
+| `/vote` | exact | POST | 2456 |
 

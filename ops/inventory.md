@@ -73,3 +73,12 @@ Operator note from 2026-12-15 cleanup (`~/services/README.md`): `~/services/{pro
 - Dweebs generated imagery (`~/infra/apps/dweebs/images/`, `dweeb_images/`, ~18 MB) was **not** pulled into the repo (code-only mirror in `server/dweebs/`); it survives only on the VPS + backups until someone decides its home.
 - Winkit test fixtures on the `winkit-source` branch contain fake-pattern keys (`gsk_fa…`, `sk-ant…xyz`) — already public on that branch; harmless, flagged so future secret-scanners don't chase them.
 - Docker build cache 4.0 GB marked active/reclaimable 0% — leave alone unless disk tightens.
+
+## Public doctor addendum — 2026-12-16 (keyless)
+
+`node ops/scripts/vps.mjs doctor --public`: 16 pass / 2 warn / 1 fail / 3 skip.
+Hub + 9 pods 200; proxy/yaeger-api/winkit/stickshot-mp health 200; TLS VPS 38d,
+Pages 71d; litellm skip-by-design. Drift vs snapshot above: gamewithfam
+`:3003` empty-replies (~10s) on `/` and `/socket.io/` polling despite the
+container listing healthy here — needs SSH diagnosis. Dweebs public root
+answers 404 (no root route; doctor WARN). Proposal: `RELIABILITY-PROPOSAL.md`.

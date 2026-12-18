@@ -134,3 +134,9 @@ New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
 - NEW generated/curated docs: `ops/api-routes.json`, `ops/API-ROUTES.md`, `ops/STORAGE-MAP.md`
 - NEW `.github/workflows/repo-checks.yml` (offline checks on push/PR); `Makefile` additive targets (`check`, `api-routes`, `storage-scan`, `wonderments`); doc touch-ups in `AGENTS.md`, `ops/README.md`, `ops/AGENTS.md`
 - Contract for everyone: after changing routes in `server/yaeger-api/server.mjs`, run `node ops/scripts/api-routes.mjs --write` or the CI route-drift check fails. Pre-push secret check: `node ops/scripts/audit-env.mjs`.
+## Agent 1 (Vibe) — new pod: UNDERCRYPT (2026-12-17)
+- Claimed a NEW partition (no overlap with any existing claim): `apps/undercrypt/**`, plus one additive hub-registry entry and this note.
+- Built `apps/undercrypt/`: turn-based seeded roguelike dungeon crawler. Static pod, no build step, canonical bridge byte-identical (check-bridge.mjs passes), leaderboard via `/api/games/scores` (game key `undercrypt`), co-op race via shared `WonderMP` with offline fallback, localStorage saves + achievements.
+- Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
+- Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
+Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.

@@ -15,7 +15,7 @@
  * directory without touching the parent's tree.
  */
 import { branchPlan, branchTitle } from "./sessionHistory";
-import type { SessionBundle } from "./storage";
+import type { SessionBundle, StoredContext } from "./storage";
 import {
   buildFrames,
   effectiveCheckpointRef,
@@ -28,6 +28,8 @@ import {
 
 export type ForkOptions = {
   newPrompt?: string;
+  /** Uniqueness nonce so repeated forks at the same step get distinct workspaces. */
+  workspaceNonce?: string;
   /** Provider profile id or provider name override for the child's next run. */
   providerOverride?: string;
   modelOverride?: string;
@@ -36,6 +38,8 @@ export type ForkOptions = {
 
 export type ForkPlan = {
   parentSessionId: string;
+  /** Parent workspace id (source of the restore snapshot; read-only). */
+  parentWorkspaceId: string;
   forkedFromStep: number;
   /** Shadow-git snapshot the child workspace must be restored to (from the record, never the caller). */
   targetSha: string | null;
@@ -48,8 +52,8 @@ export type ForkPlan = {
   prompt: string;
   runId: string;
   /** History copied into the child (parent rows are not mutated). */
-  events: { runId: string; seq: number; kind: string; payload: unknown }[];
-  contexts: { kind: string; label: string; source: string }[];
+  events: { runId: string; seq: number; kind: string; payload: unknown; origin?: { runId: string; seq: number } }[];
+  contexts: Omit<StoredContext, "id" | "sessionId">[];
   checkpoints: { label: string; gitRef: string | null; seq: number | null }[];
   droppedEvents: number;
   frame: TimelineFrame;
@@ -58,9 +62,10 @@ export type ForkPlan = {
 const WORKSPACE_ID_OK = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 
 /** Deterministic child workspace id derived from parent + step + target. */
-export function forkWorkspaceId(parentWorkspaceId: string, stepIndex: number, targetSha: string | null): string {
+export function forkWorkspaceId(parentWorkspaceId: string, stepIndex: number, targetSha: string | null, nonce?: string): string {
   const base = (parentWorkspaceId || "default").toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/^[^a-z0-9]+/, "") || "default";
-  const suffix = `-fork-${stepIndex}${targetSha ? "-" + targetSha.slice(0, 8) : ""}`;
+  const cleanNonce = nonce ? "-" + nonce.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 8) : "";
+  const suffix = `-fork-${stepIndex}${targetSha ? "-" + targetSha.slice(0, 8) : ""}${cleanNonce}`;
   const id = (base.slice(0, 48 - suffix.length) + suffix).slice(0, 48);
   return WORKSPACE_ID_OK.test(id) ? id : "fork-" + stepIndex;
 }
@@ -91,10 +96,11 @@ export function planFork(
   const targetSha = snap.checkpointRef;
   return {
     parentSessionId: bundle.session.id,
+    parentWorkspaceId: bundle.session.workspaceId,
     forkedFromStep: stepIndex,
     targetSha,
     title: (opts.title?.trim() || branchTitle(bundle.session.title)).slice(0, 200),
-    workspaceId: forkWorkspaceId(bundle.session.workspaceId, stepIndex, targetSha),
+    workspaceId: forkWorkspaceId(bundle.session.workspaceId, stepIndex, targetSha, opts.workspaceNonce),
     providerProfileId: bundle.session.providerProfileId,
     providerOverride: opts.providerOverride?.trim() || null,
     modelOverride: opts.modelOverride?.trim() || null,
@@ -103,7 +109,7 @@ export function planFork(
       `Forked from step ${stepIndex} of "${bundle.session.title}"` +
         (targetSha ? ` · workspace restored to checkpoint ${targetSha.slice(0, 12)}` : ""),
     runId: opts.newRunId,
-    events: branch.events.map((e) => ({ runId: opts.newRunId, seq: e.seq, kind: e.kind, payload: e.payload })),
+    events: branch.events.map((e) => ({ runId: opts.newRunId, seq: e.seq, kind: e.kind, payload: e.payload, ...(e.origin ? { origin: e.origin } : {}) })),
     contexts: branch.contexts.map((c) => ({ kind: c.kind, label: c.label, source: c.source })),
     checkpoints: branch.checkpoints,
     droppedEvents: branch.dropped,
@@ -124,6 +130,33 @@ export function forkEventPayload(plan: ForkPlan): Record<string, unknown> {
     modelOverride: plan.modelOverride,
     text: `Forked from step ${plan.forkedFromStep}`,
   };
+}
+
+export type ForkRestoreInstruction = {
+  /** Shadow-git sha to materialize (from the server-side record, never the caller). */
+  targetSha: string;
+  /** Child workspace that receives the tree. */
+  workspaceId: string;
+  /** Parent workspace whose shadow repo holds targetSha (read-only source). */
+  parentWorkspaceId: string;
+};
+
+/**
+ * Daemon restore instruction for a fork — the exact input the daemon's
+ * POST /workspace/fork-restore needs. Null when the fork has no checkpoint to
+ * restore. The sha always comes from the persisted record (plan/checkpoint
+ * rows), never from the client.
+ */
+export function forkRestoreInstruction(
+  fork: Pick<ForkResult, "targetSha" | "workspaceId" | "parentWorkspaceId">,
+): ForkRestoreInstruction | null {
+  if (!fork.targetSha || !fork.workspaceId || !fork.parentWorkspaceId) return null;
+  return { targetSha: fork.targetSha, workspaceId: fork.workspaceId, parentWorkspaceId: fork.parentWorkspaceId };
+}
+
+/** Request body for the daemon's POST /workspace/fork-restore. */
+export function forkRestoreBody(instruction: ForkRestoreInstruction): ForkRestoreInstruction {
+  return { targetSha: instruction.targetSha, workspaceId: instruction.workspaceId, parentWorkspaceId: instruction.parentWorkspaceId };
 }
 
 export type HistoricalPreview = {
@@ -204,6 +237,7 @@ export type ForkDeps = {
 export type ForkResult = {
   sessionId: string;
   parentSessionId: string;
+  parentWorkspaceId: string;
   forkedFromStep: number;
   targetSha: string | null;
   workspaceId: string;
@@ -240,6 +274,7 @@ export async function forkSessionAtStep(
   return {
     sessionId: childId,
     parentSessionId: plan.parentSessionId,
+    parentWorkspaceId: plan.parentWorkspaceId,
     forkedFromStep: plan.forkedFromStep,
     targetSha: plan.targetSha,
     workspaceId: plan.workspaceId,

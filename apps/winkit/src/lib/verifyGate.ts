@@ -1,4 +1,3 @@
-import { formatErrorForLog } from "@/lib/errorInfo";
 /**
  * Spec-Lock & Self-Healing Verification Gate.
  *
@@ -30,8 +29,12 @@ export type VerifyFailure = {
   trace: string;
 };
 
+export type VerifyGateStatus = "passed" | "blocked" | "failed" | "no-checks" | "unavailable" | "disabled";
+
 export type VerifyGateResult = {
-  status: "passed" | "blocked" | "no-checks";
+  status: VerifyGateStatus;
+  /** True only for passed; no-checks/disabled complete unverified. */
+  verified?: boolean;
   attempts: number;
   maxRetries: number;
   checks: VerifyCheckResult[];
@@ -81,7 +84,7 @@ export function detectVerifyCommands(input: {
     try {
       const parsed = JSON.parse(input.packageJson) as unknown;
       if (parsed && typeof parsed === "object") pkg = parsed as Record<string, unknown>;
-    } catch (e) { console.warn("[b3:push]", formatErrorForLog(e)); }
+    } catch {}
   } else if (input.packageJson && typeof input.packageJson === "object") {
     pkg = input.packageJson;
   }
@@ -133,11 +136,19 @@ export const verifyCommandLine = (cmd: VerifyCommand): string =>
 
 /** Normalizes a repo-relative path or glob: forward slashes, no leading ./, no trailing /. */
 export function normalizeScopePath(value: string): string {
-  return String(value || "")
-    .replace(/\\/g, "/")
-    .replace(/^\.\//, "")
-    .replace(/\/+$/, "")
-    .trim();
+  const raw = String(value || "").replace(/\\/g, "/").trim();
+  // Resolve "." and ".." segments so "src/../etc/passwd" cannot masquerade
+  // as inside "src/**". A leading ".." that escapes the repo root is kept,
+  // so pathInScope rejects it against every repo-relative scope.
+  const out: string[] = [];
+  for (const part of raw.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (out.length && out[out.length - 1] !== "..") out.pop();
+      else out.push("..");
+    } else out.push(part);
+  }
+  return (raw.startsWith("/") ? "/" : "") + out.join("/");
 }
 
 const globToRegExp = (pattern: string): RegExp => {
@@ -171,7 +182,7 @@ const globToRegExp = (pattern: string): RegExp => {
 export function pathInScope(file: string, scope: string): boolean {
   const f = normalizeScopePath(file);
   const s = normalizeScopePath(scope);
-  if (!f || !s) return false;
+  if (!f || !s || f === ".." || f.startsWith("../")) return false;
   if (!/[*?]/.test(s)) return f === s || f.startsWith(s + "/");
   return globToRegExp(s).test(f);
 }
@@ -336,12 +347,15 @@ export async function runVerificationGate(input: {
  */
 export function gateCompletionDecision(result: Pick<VerifyGateResult, "status"> | null | undefined): {
   canComplete: boolean;
+  verified: boolean;
   reason: string;
 } {
-  if (!result) return { canComplete: false, reason: "verification gate has not run" };
-  if (result.status === "passed") return { canComplete: true, reason: "verification gate passed" };
-  if (result.status === "no-checks") return { canComplete: true, reason: "no verification commands detected in this repo" };
-  return { canComplete: false, reason: "verification gate blocked completion" };
+  if (!result) return { canComplete: false, verified: false, reason: "verification gate has not run" };
+  if (result.status === "passed") return { canComplete: true, verified: true, reason: "verification gate passed" };
+  if (result.status === "no-checks") return { canComplete: true, verified: false, reason: "complete unverified: no verification commands detected in this repo" };
+  if (result.status === "disabled") return { canComplete: true, verified: false, reason: "complete unverified: verification gate disabled" };
+  if (result.status === "unavailable") return { canComplete: false, verified: false, reason: "verification unavailable: required checks could not run" };
+  return { canComplete: false, verified: false, reason: "verification gate blocked completion" };
 }
 
 /* ───────────────────────── invariant checks ───────────────────────── */

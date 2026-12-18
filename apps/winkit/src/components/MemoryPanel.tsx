@@ -15,8 +15,10 @@ import {
   type MemoryCategoryFilter,
   type MemoryRecord,
 } from "@/lib/memory";
-import { turnsFromEntries, type AgentEntryLike } from "@/lib/contextEngine";
-import { formatErrorForLog } from "@/lib/errorInfo";
+import { freshSlateHandoff, turnsFromEntries, type AgentEntryLike } from "@/lib/contextEngine";
+import { loadGraveyard } from "@/lib/focusWatchdog";
+import { isSteeringTasteRule, rankTasteRules } from "@/lib/tasteLedger";
+import { useCompassSnapshot } from "./TastePanel";
 
 /** Broadcast after any memory mutation so every panel reloads from one source of truth. */
 export const MEMORY_CHANGED_EVENT = "winkit-memory-changed";
@@ -48,7 +50,7 @@ export function useMemories(opts: { includeSuperseded?: boolean } = {}) {
           setMemories(sortMemories(list));
           setMode(memoryClient().mode);
         })
-        .catch((e) => { console.warn("[b3:memoryClient]", formatErrorForLog(e)); });
+        .catch(() => {});
     void load();
     const onChange = () => void load();
     window.addEventListener(MEMORY_CHANGED_EVENT, onChange);
@@ -125,6 +127,7 @@ export function MemoryPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [handoff, setHandoff] = useState("");
   const [lastScan, setLastScan] = useState<{ added: number; skipped: number; superseded: number } | null>(null);
 
   const active = useMemo(() => memories.filter(isActiveMemory), [memories]);
@@ -136,6 +139,26 @@ export function MemoryPanel({
     [bucket, query, retired, showRetired],
   );
   const alwaysOn = active.filter((m) => m.pinned).length;
+  const latestPrompt = [...entries].reverse().find((e) => e.kind === "user")?.text ?? "";
+  const makeHandoff = async () => {
+    const deadEnds = sessionId ? await loadGraveyard(sessionId) : [];
+    const payload = {
+      goal: latestPrompt,
+      paths: turnsFromEntries(entries).flatMap((turn) => turn.filePath ? [turn.filePath] : []),
+      tasteRules: [...new Set([...(compass?.rules ?? []).filter(isSteeringTasteRule).map((r) => r.text), ...rankTasteRules(active).map((m) => m.text)])],
+      graveyard: deadEnds.map((e) => `${e.approach}: ${e.reason ?? e.whyKilled ?? "drift"}; ${e.alternative ?? "try a different approach"}`),
+    };
+    try {
+      const response = await fetch("/api/taste/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...payload, ...(sessionId && mode === "postgres" ? { sessionId } : {}) }) });
+      if (!response.ok) throw new Error("Handoff could not include the saved graveyard.");
+      const result = await response.json() as { handoff: string };
+      setHandoff(result.handoff);
+    } catch {
+      setHandoff(freshSlateHandoff(payload));
+      setNotice("Offline handoff: saved graveyard unavailable.");
+    }
+  };
+
 
   const run = useCallback(
     async (fn: () => Promise<void>) => {
@@ -228,6 +251,9 @@ export function MemoryPanel({
     });
   };
 
+  const { snapshot: compass } = useCompassSnapshot();
+  const steeringTaste = (compass?.rules ?? []).filter(isSteeringTasteRule).length;
+  const latestAlert = (compass?.alerts ?? []).slice().sort((a, b) => b.at.localeCompare(a.at))[0];
   const modeLabel = mode === "postgres" ? "Postgres" : mode === "indexeddb" ? "on-device" : "local";
   const emptyLabel = query.trim()
     ? `No memories match “${query.trim()}”.`
@@ -386,6 +412,15 @@ export function MemoryPanel({
           <span className="font-mono text-[10px] tabular-nums text-white/35">
             {active.length} saved{alwaysOn ? ` · ${alwaysOn} always on` : ""} · {modeLabel}
           </span>
+          {(steeringTaste > 0 || (latestAlert && latestAlert.verdict !== "CONTINUE")) && (
+            <span
+              className="rounded-full border border-violet-300/20 bg-violet-300/[0.06] px-1.5 py-px text-[9.5px] text-violet-200/80"
+              title="Implicit taste rules steering sessions; see the Taste tab for rules, watchdog alerts and graveyard"
+            >
+              taste {steeringTaste}
+              {latestAlert && latestAlert.verdict !== "CONTINUE" ? ` · watchdog ${latestAlert.verdict.replace(/_/g, " ")}` : ""}
+            </span>
+          )}
           <IconBtn
             title={running ? "Scanning after this run" : "Scan this session for facts and rules"}
             disabled={busy || !entries.length}
@@ -396,6 +431,10 @@ export function MemoryPanel({
         </span>
       </div>
 
+      <div className="mb-2 text-[11px] text-white/50">
+        <button type="button" onClick={() => void makeHandoff()} disabled={!latestPrompt} className="rounded border border-white/10 px-2 py-1 disabled:opacity-30">Create fresh-slate handoff</button>
+        {handoff && <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap rounded bg-white/5 p-2 text-white/70">{handoff}</pre>}
+      </div>
       <div className="relative">
         <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-white/30" />
         <input
