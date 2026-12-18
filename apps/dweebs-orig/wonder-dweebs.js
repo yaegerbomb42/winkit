@@ -116,6 +116,7 @@
       '<button type="button" class="wd-btn" data-wd-join>Quick join</button>',
       '<button type="button" class="wd-btn" data-wd-ready hidden>Ready</button>',
       '<button type="button" class="wd-btn wd-ghost" data-wd-leave hidden>Leave</button>',
+      '<a class="wd-btn" style="text-decoration:none" href="./world/">\uD83C\uDF0D Dweebs World builder</a>',
       "</div>",
       '<div class="wd-chat"><div class="wd-log" data-wd-log></div>',
       '<form class="wd-form" data-wd-form><input data-wd-msg maxlength="120" placeholder="Say hi\u2026" />',
