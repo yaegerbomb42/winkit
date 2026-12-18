@@ -18,7 +18,14 @@ Socket namespace `/mp` reaches the same service via `/socket.io/` (already proxi
 Rollback: previous `server.mjs` is kept on the VPS as `server.mjs.bak.*` (see
 `ops/AGENTS.md`).
 
-## 2. GameWithFam TLS route for the party server (one-time, NEW host)
+## 2. GameWithFam TLS route for the party server (DONE 2026-12-16)
+
+Executed with owner approval: `58.conf` (fam host → `172.17.0.1:3003`), cert
+`sslip-58` added to the nightly renew cron, compose publish rebound to
+`172.17.0.1:3003:3003`, `ops/services.json` updated (health = `/healthz`).
+Verified: HTTPS handshake + socket.io room create + `/bro-vs-bro` connect
+over the fam host; direct `:3003` connection times out. Rollback: restore
+`0.0.0.0:3003:3003` from `~/infra/docker-compose.yml.bak-pre-fam58`.
 
 Goal: `https://fam.147.224.158.118.sslip.io` → `172.17.0.1:3003`, so the HTTPS
 Pages bundle can reach its own server (today it's plain HTTP on a public port).

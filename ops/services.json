@@ -89,25 +89,25 @@
       "compose": "~/infra/docker-compose.yml",
       "composeService": "gamewithfam-server",
       "container": "gamewithfam-server",
-      "bind": "172.17.0.1:3003",
-      "publicPath": "none (bridge-only; fam TLS route queued DEPLOY-VNEXT.md \u00a72)",
-      "healthUrl": null,
-      "deploy": "rsync",
-      "notes": "2026-12-16 evening: container restarted by another lane, healthy, :3003 rebound to 172.17.0.1 only (public exposure closed, verified via SSH + bridge curl 200). No public healthUrl until fam TLS route lands; doctor SSH section covers it."
+      "bind": "172.17.0.1:3003 (bridge only)",
+      "publicPath": "https://fam.147.224.158.118.sslip.io/ (TLS via hand-written NPM host 58.conf)",
+      "healthUrl": "https://fam.147.224.158.118.sslip.io/healthz",
+      "notes": "Cutover 2026-12-16 (owner-approved): was 0.0.0.0:3003 public HTTP. Cert sslip-58 (in nightly renew cron). Upstream 172.17.0.1:3003. Rollback: restore \"3003:3003\" publish in ~/infra/docker-compose.yml (backup docker-compose.yml.bak-pre-fam58) and compose up gamewithfam-server.",
+      "deploy": "rsync"
     },
     {
       "id": "litellm",
-      "name": "LiteLLM gateway (defined, NOT running)",
+      "name": "LiteLLM gateway (internal LLM pool for /api/llm/chat)",
       "repoPath": "server/yaeger-api/litellm_config.yaml",
       "vpsDir": "~/yaeger-api",
       "compose": "docker-compose.yml",
       "composeService": "litellm",
       "container": "yaeger-litellm",
-      "bind": "internal :4000 (when run)",
-      "publicPath": "none (/api/health reports litellm:false)",
-      "healthUrl": null,
+      "bind": "internal :4000 (expose only; yaeger-api reaches it at http://litellm:4000)",
+      "publicPath": "none (internal only; /api/health reports litellm:true when up)",
+      "healthUrl": "https://147-224-158-118.sslip.io/api/health",
       "deploy": "manual",
-      "notes": "Do not start as side effect of yaeger-api deploy. Direct provider pools serve traffic today."
+      "notes": "Running since 2026-12-16 (was crash-looping: the ./litellm_config.yaml bind mount was 660 ubuntu:ubuntu while the container runs as uid 65532). Fixed with chmod 644 (file holds only os.environ/ key refs, no literal secrets). Do not start/stop as a side effect of yaeger-api deploys."
     }
   ]
 }

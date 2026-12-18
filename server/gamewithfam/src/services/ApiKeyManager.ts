@@ -1,7 +1,11 @@
 import Database from 'better-sqlite3';
+import fs from 'fs';
 import path from 'path';
 
 const DB_PATH = path.join(__dirname, '../../data/api_keys.db');
+// better-sqlite3 throws if the parent directory does not exist (fresh clone /
+// container without the Dockerfile's `mkdir -p dist/data` having run).
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 interface UserApiKey {
     userId: string;
