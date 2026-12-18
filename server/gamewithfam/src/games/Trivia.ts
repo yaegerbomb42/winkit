@@ -17,6 +17,19 @@ export interface TriviaQuestion {
  *   - Speed bonus: up to +50 pts for fastest correct answer in a round
  *   - Wrong / no answer: 0 pts
  */
+const FALLBACK_QUESTIONS: TriviaQuestion[] = [
+    { question: 'How many sides does a hexagon have?', answer: '6', options: ['5', '6', '7', '8'] },
+    { question: 'What planet is known as the Red Planet?', answer: 'Mars', options: ['Venus', 'Mars', 'Jupiter', 'Mercury'] },
+    { question: 'How many minutes are in three hours?', answer: '180', options: ['120', '160', '180', '210'] },
+    { question: 'What is the largest ocean on Earth?', answer: 'Pacific', options: ['Atlantic', 'Indian', 'Arctic', 'Pacific'] },
+    { question: 'How many legs does a spider have?', answer: '8', options: ['6', '8', '10', '12'] },
+    { question: 'What gas do plants absorb from the air?', answer: 'Carbon dioxide', options: ['Oxygen', 'Nitrogen', 'Carbon dioxide', 'Helium'] },
+    { question: 'In which year did humans first land on the Moon?', answer: '1969', options: ['1959', '1969', '1975', '1981'] },
+    { question: 'What is the fastest land animal?', answer: 'Cheetah', options: ['Lion', 'Horse', 'Cheetah', 'Gazelle'] },
+    { question: 'How many continents are there?', answer: '7', options: ['5', '6', '7', '8'] },
+    { question: 'What force keeps us on the ground?', answer: 'Gravity', options: ['Magnetism', 'Gravity', 'Friction', 'Inertia'] },
+];
+
 export class TriviaGame extends BaseGame {
     id = 'TRIVIA' as const;
     name = 'Trivia Night';
@@ -28,8 +41,12 @@ export class TriviaGame extends BaseGame {
     private correctThisRound: string[] = []; // pids who got it right
 
     protected async initGameData(gameState: GameState): Promise<void> {
-        const questions: TriviaQuestion[] = gameState.gameData?.triviaQuestions || [];
-        const total = questions.length > 0 ? questions.length : 10;
+        const pushed: TriviaQuestion[] = Array.isArray(gameState.gameData?.triviaQuestions)
+            ? gameState.gameData.triviaQuestions.filter((q: any) => q && q.question && q.answer)
+            : [];
+        // Host AI generation can fail or be skipped; never run blank rounds.
+        const questions: TriviaQuestion[] = pushed.length > 0 ? pushed : FALLBACK_QUESTIONS;
+        const total = questions.length;
         this.maxRounds = total;
 
         gameState.gameData = {
@@ -53,8 +70,9 @@ export class TriviaGame extends BaseGame {
         if (this.phase !== 'PLAYING' || gd.subPhase !== 'QUESTION') return;
         if (gd.submissions[playerId] !== undefined) return; // already answered
 
-        const q: TriviaQuestion = gd.questions[gd.currentIndex];
-        const playerAnswer = String(data.answer || '').trim().toLowerCase();
+        const q: TriviaQuestion | undefined = gd.questions[gd.currentIndex];
+        if (!q) return;
+        const playerAnswer = String(data?.answer ?? '').trim().toLowerCase();
 
         gd.submissions[playerId] = playerAnswer;
 

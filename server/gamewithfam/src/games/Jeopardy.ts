@@ -148,6 +148,15 @@ export class JeopardyGame extends BaseGame {
         };
     }
 
+    async onPlayerLeave(gameState: GameState, playerId: string, broadcast: () => void): Promise<void> {
+        const gd = gameState.gameData;
+        if (gd.subPhase === 'GRID' && gd.selectorId === playerId) {
+            const remaining = this.getNonHostPlayerIds(gameState).filter((id) => id !== playerId);
+            if (remaining.length > 0) gd.selectorId = remaining[0];
+        }
+        await super.onPlayerLeave(gameState, playerId, broadcast);
+    }
+
     protected handlePlayerInput(
         gameState: GameState,
         playerId: string,
@@ -282,7 +291,7 @@ export class JeopardyGame extends BaseGame {
         const subPhase = gd.subPhase;
 
         if (this.phase === 'INTRO') {
-            this.transitionTo(gameState, 'PLAYING', 0);
+            this.transitionTo(gameState, 'PLAYING', 60);
             gd.subPhase = 'GRID';
             broadcast();
             return;
@@ -310,20 +319,12 @@ export class JeopardyGame extends BaseGame {
             if (fjClue) {
                 const nonHostPlayers = this.getNonHostPlayerIds(gameState);
                 nonHostPlayers.forEach((pid: string) => {
-                    if (!gd.finalJeopardyAnswers[pid]) {
-                        const ans = gd.finalJeopardyAnswers[pid] || '';
-                        const isCorrect = fjClue.answer.toLowerCase() === ans.toLowerCase() ||
-                            fjClue.alternatives.some((a: string) => a.toLowerCase() === ans.toLowerCase());
-                        if (isCorrect) {
-                            const wager = gd.finalJeopardyWagers[pid] || 0;
-                            this.awardPoints(gameState, pid, wager);
-                        } else {
-                            const wager = gd.finalJeopardyWagers[pid] || 0;
-                            this.awardPoints(gameState, pid, -wager);
-                        }
-                    }
+                    const ans = (gd.finalJeopardyAnswers[pid] || '').trim();
+                    const isCorrect = ans.length > 0 && (fjClue.answer.toLowerCase() === ans.toLowerCase() ||
+                        fjClue.alternatives.some((a: string) => a.toLowerCase() === ans.toLowerCase()));
+                    const wager = gd.finalJeopardyWagers[pid] || 0;
+                    this.awardPoints(gameState, pid, isCorrect ? wager : -wager);
                 });
-                this.awardPoints(gameState, 'host', 0);
             }
             gd.subPhase = 'FINAL_REVEAL';
             this.transitionTo(gameState, 'PLAYING', 10);
@@ -415,7 +416,7 @@ export class JeopardyGame extends BaseGame {
             } else {
                 gd.subPhase = 'GRID';
                 gd.currentClue = null;
-                this.transitionTo(gameState, 'PLAYING', 0);
+                this.transitionTo(gameState, 'PLAYING', 60);
             }
             broadcast();
             return;

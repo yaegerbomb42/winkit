@@ -47,9 +47,27 @@ export class SocketManager {
         return code;
     }
 
+    /** Remove a socket from its current room (if any), closing the room if
+     *  the host leaves — remaining players get 'roomClosed' (the client
+     *  listens for it) instead of being stranded in a host-less room. */
+    private async leaveCurrentRoom(socketId: string) {
+        const code = this.socketToRoom.get(socketId);
+        if (!code) return;
+        this.socketToRoom.delete(socketId);
+        const room = this.rooms.get(code);
+        if (!room) return;
+        const wasHost = room.state.hostId === socketId;
+        await room.handleDisconnect(socketId);
+        if (wasHost || Object.keys(room.state.players).length === 0) {
+            this.destroyRoom(code, wasHost);
+        }
+    }
+
     private handleSocketEvents(socket: Socket) {
         // Room Events
-        socket.on('createRoom', ({ name, isPublic, roomName }: { name: string, isPublic?: boolean, roomName?: string }) => {
+        socket.on('createRoom', async (payload: { name: string, isPublic?: boolean, roomName?: string } | null) => {
+            const { name, isPublic, roomName } = payload || ({} as any);
+            await this.leaveCurrentRoom(socket.id);
             const code = this.generateRoomCode();
             const room = new RoomManager(this.io, code, !!isPublic, roomName);
             room.setHost(socket, name);
@@ -61,8 +79,9 @@ export class SocketManager {
             socket.emit('gameState', room.state);
         });
 
-        socket.on('joinRoom', ({ name, code, avatar, color }: { name: string, code: string, avatar?: string, color?: string }) => {
-            const roomCode = (code || '').toUpperCase();
+        socket.on('joinRoom', async (payload: { name: string, code: string, avatar?: string, color?: string } | null) => {
+            const { name, code, avatar, color } = payload || ({} as any);
+            const roomCode = String(code || '').toUpperCase();
             const room = this.rooms.get(roomCode);
             
             if (!room) {
@@ -70,6 +89,11 @@ export class SocketManager {
                 return;
             }
 
+            if (this.socketToRoom.get(socket.id) === roomCode && room.state.players[socket.id]) {
+                socket.emit('gameState', room.state); // already in — don't reset score/host flag
+                return;
+            }
+            await this.leaveCurrentRoom(socket.id);
             const nonHostCount = Object.values(room.state.players).filter((p) => !p.isHost).length;
             if (nonHostCount >= 20) {
                 socket.emit('error', { message: 'Room is full (20 players max)' });
@@ -83,19 +107,8 @@ export class SocketManager {
             socket.emit('gameState', room.state);
         });
 
-        socket.on('disconnect', () => {
-            const code = this.socketToRoom.get(socket.id);
-            if (code) {
-                const room = this.rooms.get(code);
-                if (room) {
-                    room.handleDisconnect(socket.id);
-                    // Check if room is now empty
-                    if (Object.keys(room.state.players).length === 0) {
-                        this.destroyRoom(code);
-                    }
-                }
-                this.socketToRoom.delete(socket.id);
-            }
+        socket.on('disconnect', async () => {
+            await this.leaveCurrentRoom(socket.id);
             console.log('Client disconnected:', socket.id);
         });
 
@@ -122,10 +135,10 @@ export class SocketManager {
             });
         };
 
-        routeToRoom('startGame', (room) => room.startGameSelect());
+        routeToRoom('startGame', (room) => { if (socket.id === room.state.hostId) room.startGameSelect(); });
         routeToRoom('openGameSelect', (room) => room.handleOpenGameSelect(socket.id));
         routeToRoom('voteGame', (room, gameId) => room.handleVote(socket.id, gameId));
-        routeToRoom('selectGame', (room, gameId) => room.selectGame(gameId));
+        routeToRoom('selectGame', (room, gameId) => { if (socket.id === room.state.hostId) room.selectGame(gameId); });
         routeToRoom('gameInput', (room, data) => room.handleInput(socket.id, data));
         routeToRoom('backToLobby', (room) => room.hostBackToGameMenu(socket.id));
 
@@ -167,7 +180,8 @@ export class SocketManager {
         routeToRoom('submitRoast', (room, data) => room.handleInput(socket.id, data));
 
         routeToRoom('setContinuousMode', (room, isContinuous: boolean) => {
-            room.state.continuousMode = isContinuous;
+            if (socket.id !== room.state.hostId) return;
+            room.state.continuousMode = !!isContinuous;
             room.broadcastState();
         });
 
@@ -177,7 +191,8 @@ export class SocketManager {
         });
 
         // Host Account Events
-        socket.on('host_login', ({ username, password, geminiKey }: any) => {
+        socket.on('host_login', (payload: any) => {
+            const { username, password, geminiKey } = payload || {};
             const host = HostManager.registerOrLogin(username, password, geminiKey);
             if (host) {
                 socket.emit('host_login_success', host);
@@ -186,7 +201,8 @@ export class SocketManager {
             }
         });
 
-        socket.on('get_host_key', ({ username, password }: any) => {
+        socket.on('get_host_key', (payload: any) => {
+            const { username, password } = payload || {};
             const host = HostManager.registerOrLogin(username, password);
             if (host) {
                 socket.emit('host_key_data', { geminiKey: host.geminiKey });
@@ -198,7 +214,8 @@ export class SocketManager {
             socket.emit('ai_providers', getAvailableProviders());
         });
 
-        socket.on('generate_ai_game', async ({ provider, prompt, apiKey, model }: any) => {
+        socket.on('generate_ai_game', async (payload: any) => {
+            const { provider, prompt, apiKey, model } = payload || {};
             try {
                 const gameData = await generateAIGame(provider, prompt, apiKey, model);
                 socket.emit('ai_game_generated', gameData);
@@ -208,7 +225,8 @@ export class SocketManager {
         });
 
         // API Key Management
-        socket.on('save_api_key', ({ userId, provider, apiKey, model }: any) => {
+        socket.on('save_api_key', (payload: any) => {
+            const { userId, provider, apiKey, model } = payload || {};
             try {
                 apiKeyManager.saveApiKey(userId, provider, apiKey, model);
                 socket.emit('api_key_saved', { provider });
@@ -217,7 +235,8 @@ export class SocketManager {
             }
         });
 
-        socket.on('get_api_keys', ({ userId }: any) => {
+        socket.on('get_api_keys', (payload: any) => {
+            const { userId } = payload || {};
             try {
                 const keys = apiKeyManager.getAllApiKeys(userId);
                 // Don't send full API keys back, just masked versions
@@ -233,7 +252,8 @@ export class SocketManager {
             }
         });
 
-        socket.on('delete_api_key', ({ userId, provider }: any) => {
+        socket.on('delete_api_key', (payload: any) => {
+            const { userId, provider } = payload || {};
             try {
                 apiKeyManager.deleteApiKey(userId, provider);
                 socket.emit('api_key_deleted', { provider });
@@ -242,7 +262,8 @@ export class SocketManager {
             }
         });
 
-        socket.on('validate_api_key', async ({ provider, apiKey, model }: any) => {
+        socket.on('validate_api_key', async (payload: any) => {
+            const { provider, apiKey, model } = payload || {};
             try {
                 // Test the API key with a simple request
                 const testPrompt = 'test';
@@ -254,7 +275,8 @@ export class SocketManager {
         });
 
         // Admin Analytics
-        socket.on('admin_login', ({ password }: any) => {
+        socket.on('admin_login', (payload: any) => {
+            const { password } = payload || {};
             const adminPassword = process.env.ADMIN_PASSWORD;
             if (!adminPassword) {
                 socket.emit('admin_login_error', { message: 'Admin access not configured on server' });
@@ -267,7 +289,8 @@ export class SocketManager {
             }
         });
 
-        socket.on('request_analytics', ({ password }: any) => {
+        socket.on('request_analytics', (payload: any) => {
+            const { password } = payload || {};
             const adminPassword = process.env.ADMIN_PASSWORD;
             if (!adminPassword || password !== adminPassword) return;
 
@@ -296,9 +319,15 @@ export class SocketManager {
         socket.emit('room_viewer_data', roomData);
     }
 
-    private destroyRoom(code: string) {
+    private destroyRoom(code: string, notifyPlayers: boolean = true) {
         const room = this.rooms.get(code);
         if (room) {
+            if (notifyPlayers && Object.keys(room.state.players).length > 0) {
+                this.io.to(code).emit('roomClosed');
+            }
+            for (const pid of Object.keys(room.state.players)) {
+                if (this.socketToRoom.get(pid) === code) this.socketToRoom.delete(pid);
+            }
             room.cleanup();
             this.rooms.delete(code);
             console.log(`Room destroyed: ${code}`);
