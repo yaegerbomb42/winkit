@@ -40,6 +40,7 @@ export const EV = {
   join: 'join',
   leave: 'leave',
   input: 'input',
+  rename: 'rename',
   snap: 'snap',
   ping: 'ping',
 } as const;
@@ -163,7 +164,13 @@ export const PLAYER_COLORS: readonly string[] = [
 /* Messages                                                            */
 /* ------------------------------------------------------------------ */
 
-export type JoinRequest = { v: number; name?: string; room?: string };
+export type JoinRequest = {
+  v: number;
+  name?: string;
+  room?: string;
+  /** Reconnect token from a previous join — restores room + score. */
+  session?: string;
+};
 
 export type JoinOk = {
   ok: true;
@@ -175,6 +182,10 @@ export type JoinOk = {
   world: WorldDef;
   tickHz: number;
   snapshotHz: number;
+  /** Reconnect token: send it back on join to keep room + score. */
+  session: string;
+  /** Server-sanitised display name. */
+  name: string;
 };
 export type JoinErr = { ok: false; error: 'version' | 'bad_request' | 'rate_limited' | 'server_full'; message: string };
 export type JoinResult = JoinOk | JoinErr;
