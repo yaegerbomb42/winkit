@@ -3,7 +3,7 @@
 import { AlertTriangle, RefreshCw, ShieldCheck, ShieldOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { adapterProvenanceLabel, adapterRiskGate, resolveAdapterSurface } from "../../shared/app-adapters.mjs";
-import { fetchAdapters, type AdapterPolicy, type AdapterRegistryState, type AppAdapter } from "@/lib/daemon";
+import { fetchAdapterAudit, fetchAdapters, type AdapterAuditEvent, type AdapterPolicy, type AdapterRegistryState, type AppAdapter } from "@/lib/daemon";
 import { adapterApprovalReadout, adapterSandboxReadout } from "@/lib/readout";
 import type { Settings } from "@/lib/settings";
 
@@ -81,7 +81,8 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
     ? "border-emerald-300/25 text-emerald-300/80"
     : p?.trust === "unsigned"
       ? "border-amber-300/25 text-amber-200/80"
-      : "border-white/[0.12] text-white/45";  const gate = adapterRiskGate(adapter);
+      : "border-white/[0.12] text-white/45";
+  const gate = adapterRiskGate(adapter);
   const provenance = adapterProvenanceLabel({ adapterId: adapter.id, surface: resolved.surface, surfaceSource: resolved.source, reason: resolved.reason });
   const sb = adapter.sandbox;
   return (
@@ -186,6 +187,43 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
  * and policy as .winkit/adapter-policy.json; this panel only reports what
  * GET /plugins returns.
  */
+function AdapterAuditLog({ s }: { s: Settings }) {
+  const [events, setEvents] = useState<AdapterAuditEvent[]>([]);
+  useEffect(() => {
+    let alive = true;
+    const load = () => fetchAdapterAudit(s, 50).then((e) => { if (alive) setEvents(e); });
+    load();
+    const id = setInterval(load, 5000);
+    return () => { alive = false; clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.daemonUrl, s.daemonToken, s.workspaceId]);
+  return (
+    <section className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
+      <h4 className="pb-1 text-[12px] font-medium text-white/75">Adapter action log</h4>
+      {events.length === 0 ? (
+        <p className="text-[11.5px] text-white/40">No adapter invocations recorded yet (.winkit/adapter-audit.jsonl).</p>
+      ) : (
+        <ul className="max-h-64 space-y-1.5 overflow-y-auto">
+          {events.map((e, i) => (
+            <li key={i} className="text-[11px] leading-relaxed text-white/50">
+              <span className="font-mono text-white/35">{e.t ? new Date(e.t).toLocaleTimeString() : ""}</span>{" "}
+              <span className="font-mono text-white/70">{e.adapterId ?? "adapter"}</span>
+              {e.action ? <span className="font-mono">:{e.action}</span> : null}{" "}
+              <span className={chip + (e.scope?.decision === "deny" ? " border-red-300/30 text-red-200/85" : " border-emerald-300/25 text-emerald-300/80")}>
+                {e.scope?.decision ?? e.event ?? "event"}
+              </span>{" "}
+              {e.surface ? <span>{e.surface}{e.surfaceSource ? ` (${e.surfaceSource})` : ""}</span> : null}
+              {e.approval?.tier ? <span> · {e.approval.tier}/{e.approval.action}</span> : null}
+              {e.outcome ? <span> · {e.outcome}</span> : null}
+              {e.scope?.reasons?.length ? <span className="text-white/35"> — {e.scope.reasons.join("; ")}</span> : e.reason ? <span className="text-white/35"> — {e.reason}</span> : null}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function AdaptersPanel({ s }: { s: Settings }) {
   const [state, setState] = useState<AdapterRegistryState | null>(null);
   const [error, setError] = useState("");
@@ -262,6 +300,8 @@ export function AdaptersPanel({ s }: { s: Settings }) {
               ))}
             </section>
           )}
+
+          <AdapterAuditLog s={s} />
 
           {state.errors.length > 0 && (
             <section className="rounded-xl border border-amber-300/20 bg-amber-300/[0.04] px-3 py-2.5">
