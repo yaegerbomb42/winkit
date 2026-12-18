@@ -29,6 +29,7 @@
  */
 
 import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Server, type Socket } from 'socket.io';
@@ -93,6 +94,8 @@ type SocketData = {
   arenaIdx?: number;
   /** Private room code (undefined while in the global arena space). */
   roomCode?: string;
+  /** Reconnect token issued at join (see SessionRecord). */
+  session?: string;
   input?: TokenBucket;
   joins?: TokenBucket;
   pings?: TokenBucket;
@@ -102,6 +105,23 @@ type SocketData = {
 
 /** A private invite-code arena. `lastHumanAt` drives idle reaping. */
 type NamedRoom = { arena: Arena; lastHumanAt: number };
+
+/**
+ * Saved between disconnect and reconnect: the room and score survive a
+ * brief drop (default 60 s grace) so a returning socket resumes seamlessly.
+ */
+type SessionRecord = {
+  /** '' for the global open arena, else the private room code. */
+  room: string;
+  name: string;
+  kills: number;
+  deaths: number;
+  expires: ReturnType<typeof setTimeout> | null;
+};
+
+function makeSessionToken(): string {
+  return randomBytes(16).toString('hex');
+}
 
 const IP_CHARS = /^[0-9a-fA-F:.]{3,45}$/;
 
@@ -161,10 +181,15 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const maxPerIp = Math.max(1, opts.maxConnectionsPerIp ?? 12);
   const trustProxy = opts.trustProxy ?? false;
   const joinTimeoutMs = opts.joinTimeoutMs ?? 30_000;
-  const arenas: Arena[] = [new Arena()];
+  // Monotonic arena sequence feeds id prefixes so combatant ids stay unique
+  // across the open world, overflow shards and private rooms alike.
+  let arenaSeq = 0;
+  const makeArena = (): Arena => new Arena({ idPrefix: arenaSeq++ === 0 ? '' : `a${arenaSeq}-` });
+  const arenas: Arena[] = [makeArena()];
   // Private invite rooms live outside the arenas[] index space so overflow
   // shard reaping/splicing never has to retarget them.
   const namedRooms = new Map<string, NamedRoom>();
+  const sessions = new Map<string, SessionRecord>(); // token -> reconnect record
   const sockets = new Map<string, Socket>(); // playerId -> live socket
   const perIp = new Map<string, number>(); // clientIpKey -> live sockets
 
@@ -188,6 +213,12 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         rooms: namedRooms.size,
         players: totalHumans(),
         bots: totalBots(),
+        /** Live counts for the open world (client player-count HUD source). */
+        open: { humans: arenas[0].humans, bots: arenas[0].bots },
+        /** Per-room live counts (humans + bots) for named invite rooms. */
+        roomCounts: [...namedRooms.entries()].map(([code, r]) => ({
+          room: code, humans: r.arena.humans, bots: r.arena.bots,
+        })),
       }));
       return;
     }
@@ -227,7 +258,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     }
     if (best >= 0) return best;
     if (arenas.length < maxArenas) {
-      arenas.push(new Arena());
+      arenas.push(makeArena());
       log(`overflow arena ${arenas.length - 1} opened`);
       return arenas.length - 1;
     }
@@ -238,12 +269,33 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     const data = socket.data as SocketData;
     const playerId = data.playerId;
     if (!playerId) return;
-    if (data.roomCode !== undefined) {
-      const room = namedRooms.get(data.roomCode);
+    const roomCode = data.roomCode;
+    const current = roomCode !== undefined
+      ? namedRooms.get(roomCode)?.arena
+      : data.arenaIdx !== undefined ? arenas[data.arenaIdx] : undefined;
+    const player = current?.players.get(playerId);
+    if (player && !player.bot && data.session) {
+      // Remember room + score so a reconnect (new socket, same token)
+      // lands back in the same arena seamlessly.
+      const prev = sessions.get(data.session);
+      if (prev?.expires) clearTimeout(prev.expires);
+      const rec: SessionRecord = {
+        room: roomCode ?? '',
+        name: player.name,
+        kills: player.kills,
+        deaths: player.deaths,
+        expires: null,
+      };
+      rec.expires = setTimeout(() => sessions.delete(data.session!), roomIdleMs);
+      rec.expires.unref();
+      sessions.set(data.session, rec);
+    }
+    if (roomCode !== undefined) {
+      const room = namedRooms.get(roomCode);
       room?.arena.removePlayer(playerId);
       // Idle grace for reconnects starts when the last human leaves.
       if (room && room.arena.humans === 0) room.lastHumanAt = Date.now();
-      socket.leave(`room:${data.roomCode}`);
+      socket.leave(`room:${roomCode}`);
       data.roomCode = undefined;
     } else if (data.arenaIdx !== undefined) {
       arenas[data.arenaIdx]?.removePlayer(playerId);
@@ -252,6 +304,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     }
     sockets.delete(playerId);
     data.playerId = undefined;
+    data.session = undefined;
   };
 
   io.on('connection', (socket) => {
@@ -301,14 +354,19 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       if (!data.joins!.take(Date.now())) {
         return reply({ ok: false, error: 'rate_limited', message: 'Too many attempts. Wait a few seconds.' });
       }
-      const r = (req ?? {}) as { v?: unknown; name?: unknown; room?: unknown };
+      const r = (req ?? {}) as { v?: unknown; name?: unknown; room?: unknown; session?: unknown };
       if (r.v !== PROTOCOL_VERSION) {
         return reply({ ok: false, error: 'version', message: 'Your game is out of date. Refresh the page.' });
       }
       leaveCurrent(socket);
+      // Reconnect: a known session token pins the room even when the client
+      // omitted ?room=, and its saved score is restored below.
+      const incomingSession = typeof r.session === 'string' ? r.session.slice(0, 64) : '';
+      const saved = incomingSession ? sessions.get(incomingSession) : undefined;
+      const requestedRoom = sanitizeRoomCode(r.room) ?? (saved?.room ? sanitizeRoomCode(saved.room) : null);
       // A valid invite code joins/creates its own arena; anything else
       // falls back to the global open world (pickArena).
-      const roomCode = sanitizeRoomCode(r.room);
+      const roomCode = requestedRoom;
       let arenaIdx = -1;
       let arena: Arena;
       if (roomCode) {
@@ -317,7 +375,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
           if (namedRooms.size >= maxNamedRooms) {
             return reply({ ok: false, error: 'server_full', message: 'No room slots left. Try again in a minute.' });
           }
-          room = { arena: new Arena(), lastHumanAt: Date.now() };
+          room = { arena: makeArena(), lastHumanAt: Date.now() };
           namedRooms.set(roomCode, room);
           log(`private room ${roomCode} opened`);
         }
@@ -333,17 +391,30 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         }
         arena = arenas[arenaIdx];
       }
-      const name = sanitizeName(r.name, 'Player');
+      // Restore the score only when the saved session belongs to this room.
+      const resume = saved && saved.room === (roomCode ?? '') ? saved : undefined;
+      const name = sanitizeName(r.name, resume?.name ?? saved?.name ?? 'Player');
       const player = arena.addHuman(name);
+      if (resume) {
+        player.kills = resume.kills;
+        player.deaths = resume.deaths;
+        if (resume.expires) clearTimeout(resume.expires);
+        sessions.delete(incomingSession);
+      } else if (saved?.expires) {
+        clearTimeout(saved.expires);
+        sessions.delete(incomingSession);
+      }
+      const session = resume ? incomingSession : makeSessionToken();
       clearTimeout(data.joinTimer);
       data.playerId = player.id;
       data.arenaIdx = roomCode ? undefined : arenaIdx;
       data.roomCode = roomCode ?? undefined;
+      data.session = session;
       sockets.set(player.id, socket);
       socket.join(roomCode ? `room:${roomCode}` : `arena:${arenaIdx}`);
       log(roomCode
-        ? `${name} (${player.id}) joined room ${roomCode} — ${arena.humans} humans, ${arena.bots} bots`
-        : `${name} (${player.id}) joined arena ${arenaIdx} — ${arena.humans} humans, ${arena.bots} bots`);
+        ? `${name} (${player.id}) joined room ${roomCode}${resume ? ' (reconnected)' : ''} — ${arena.humans} humans, ${arena.bots} bots`
+        : `${name} (${player.id}) joined arena ${arenaIdx}${resume ? ' (reconnected)' : ''} — ${arena.humans} humans, ${arena.bots} bots`);
       reply({
         ok: true,
         playerId: player.id,
@@ -352,9 +423,31 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
         world: WORLD,
         tickHz: TICK_HZ,
         snapshotHz: SNAPSHOT_HZ,
+        session,
+        name: player.name,
       });
       // Immediate snapshot so the client renders the world without waiting.
       socket.emit(EV.snap, arena.snapshot(arenaIdx, Date.now(), false));
+    });
+
+    socket.on(EV.rename, (req: unknown, ack: unknown) => {
+      // Mid-session rename: the client auto-generates a name on join and
+      // lets the player edit it later without disconnecting.
+      if (!data.playerId) {
+        if (typeof ack === 'function') ack({ ok: false });
+        return;
+      }
+      const arena = data.roomCode !== undefined
+        ? namedRooms.get(data.roomCode)?.arena
+        : data.arenaIdx !== undefined ? arenas[data.arenaIdx] : undefined;
+      const r = (req ?? {}) as { name?: unknown };
+      const name = sanitizeName(r.name, '');
+      if (!arena || !name) {
+        if (typeof ack === 'function') ack({ ok: false, error: 'bad_name' });
+        return;
+      }
+      arena.renamePlayer(data.playerId, name);
+      if (typeof ack === 'function') ack({ ok: true, name });
     });
 
     socket.on(EV.input, (raw: unknown) => {

@@ -1,6 +1,6 @@
 /**
  * Smart multi-model router: tier roles, circuit-broken failover and the
- * "$ saved vs a single frontier model" meter.
+ * frozen active-profile savings meter.
  *
  * Built on the pure routing primitives in `providers/router.ts`: the tier
  * assignments head the existing priority/fallback chain, `RoutingHealth`
@@ -111,9 +111,14 @@ export function tierRoute(settings: Pick<SettingsV2, "profiles"> & { routing?: R
   let active = mainPool.length ? mainPool : activeModelRefs(settings);
   if (!active.length) return null;
   if (role === "compactor" && !mainPool.length) {
+    // Cheapest *known* price first: free-local = $0; a model with no known
+    // list price sorts behind every known price, never at an invented default.
+    const sortPrice = (r: ModelRef): ModelPrice =>
+      isFreeModel(r, settings.profiles[r.profileId]) ? { input: 0, output: 0 }
+      : listPriceForModel(r.model ?? "") ?? { input: Infinity, output: Infinity };
     active = [...active].sort((a, b) => {
-      const pa = priceForModel(a.model ?? "");
-      const pb = priceForModel(b.model ?? "");
+      const pa = sortPrice(a);
+      const pb = sortPrice(b);
       return pa.output - pb.output || pa.input - pb.input || routeKey(a).localeCompare(routeKey(b));
     });
   }
@@ -252,7 +257,13 @@ export function orderModelPool(pool: ModelRef[], style: RotationStyle, opts: Poo
       break;
     }
     case "cost-first": {
-      const price = opts.price ?? ((ref: ModelRef) => priceForModel(ref.model ?? ""));
+      // Unknown list price ranks last (Infinity), never at the invented
+      // DEFAULT_MODEL_PRICE (which would pose as cheap); name-free = $0.
+      const price = opts.price ?? ((ref: ModelRef) => {
+        const m = String(ref.model ?? "");
+        if (/:free$/i.test(m) || m.includes("-free")) return { input: 0, output: 0 };
+        return listPriceForModel(m) ?? { input: Infinity, output: Infinity };
+      });
       order = clean
         .map((ref, index) => ({ ref, index, price: price(ref) }))
         .sort((a, b) => a.price.output - b.price.output || a.price.input - b.price.input || a.index - b.index)
@@ -323,7 +334,7 @@ export type FailoverResult<T> =
 export function retryableStatus(status: number | undefined): boolean {
   // 0/undefined = timeout or network error.
   if (!status) return true;
-  return status === 401 || status === 403 || status === 408 || status === 425 || status === 429 || status >= 500;
+  return status === 401 || status === 402 || status === 403 || status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
 export function circuitOpen(health: RoutingHealth | undefined, key: string, now = Date.now()): boolean {
@@ -372,16 +383,19 @@ export async function runWithFailover<T>(candidates: ModelRef[], attempt: (ref: 
   if (!unique.length) return { ok: false, health, attempts, error: "no candidate models" };
   const t = now();
   const ready = unique.filter((r) => !circuitOpen(health, routeKey(r), t));
-  const pool = ready.length ? ready : [...unique].sort((a, b) => cooldownRemainingMs(health, routeKey(a), t) - cooldownRemainingMs(health, routeKey(b), t));
+  const pool = ready.length ? ready : unique.filter(r => ![402, 429].includes(health[routeKey(r)]?.lastStatus ?? 0)).sort((a, b) => cooldownRemainingMs(health, routeKey(a), t) - cooldownRemainingMs(health, routeKey(b), t));
+  if (!pool.length) return { ok: false, health, attempts, error: "Provider quota exhausted", status: 429 };
   const maxAttempts = Math.max(1, Math.min(opts.maxAttempts ?? pool.length, pool.length, 5));
   let last: FailoverAttempt | null = null;
-  for (let i = 0; i < maxAttempts; i++) {
+  const exhausted = new Set<string>();
+  for (const ref of pool) {
+    if (attempts.length >= maxAttempts) break;
+    if (exhausted.has(ref.profileId)) continue;
     if (opts.isAborted?.()) return { ok: false, health, attempts, error: "aborted" };
-    const ref = pool[i];
     const key = routeKey(ref);
     const t0 = now();
     try {
-      const value = await attempt(ref, i);
+      const value = await attempt(ref, attempts.length);
       const latencyMs = now() - t0;
       health = recordRouteOutcome(health, key, { ok: true, latencyMs, now: now() });
       const info: FailoverAttempt = { ref, key, status: 200, ok: true, latencyMs };
@@ -393,10 +407,11 @@ export async function runWithFailover<T>(candidates: ModelRef[], attempt: (ref: 
       const status = typeof err?.status === "number" ? err.status : 0;
       const latencyMs = now() - t0;
       health = recordRouteOutcome(health, key, { ok: false, status, retryAfterMs: err?.retryAfterMs, latencyMs, now: now() });
-      const info: FailoverAttempt = { ref, key, status, ok: false, error: String(err?.message ?? e ?? "attempt failed"), latencyMs };
+      const info: FailoverAttempt = { ref, key, status, ok: false, error: `Provider request failed (${status})`, latencyMs };
       attempts.push(info);
       opts.onAttempt?.(info);
       last = info;
+      if (status === 402 || status === 429) exhausted.add(ref.profileId);
       if (!retryableStatus(status)) break;
     }
   }
@@ -435,29 +450,25 @@ export const DEFAULT_MODEL_PRICE: ModelPrice = { input: 1, output: 4 };
 /** The single frontier model the savings meter compares against. */
 export const BASELINE_FRONTIER_MODEL = "claude-opus-4-1";
 
-// Model-string → price/capability memos: routing decisions rescore the same
-// catalog every run; the regex table scan is pure, so cache it (bounded).
-const priceMemo = new Map<string, ModelPrice | null>();
-function memoPrice(model: string): ModelPrice | null {
-  const m = String(model ?? "");
-  if (!m) return null;
-  let hit = priceMemo.get(m);
-  if (hit === undefined) {
-    hit = null;
-    for (const [re, price] of PRICE_TABLE) if (re.test(m)) { hit = price; break; }
-    if (priceMemo.size >= 512) priceMemo.clear();
-    priceMemo.set(m, hit);
-  }
-  return hit;
-}
-
 export function priceForModel(model: string): ModelPrice {
-  return memoPrice(model) ?? DEFAULT_MODEL_PRICE;
+  const m = String(model ?? "");
+  if (!m) return DEFAULT_MODEL_PRICE;
+  for (const [re, price] of PRICE_TABLE) if (re.test(m)) return price;
+  return DEFAULT_MODEL_PRICE;
 }
 
 /** List price only when the family is actually known; null = unknown, never $0/default. */
+const listPriceMemo = new Map<string, ModelPrice | null>();
 export function listPriceForModel(model: string): ModelPrice | null {
-  return memoPrice(model);
+  const m = String(model ?? "");
+  if (!m) return null;
+  const hit = listPriceMemo.get(m);
+  if (hit !== undefined) return hit;
+  let price: ModelPrice | null = null;
+  for (const [re, p] of PRICE_TABLE) if (re.test(m)) { price = p; break; }
+  if (listPriceMemo.size >= 512) listPriceMemo.clear();
+  listPriceMemo.set(m, price);
+  return price;
 }
 
 /** Price with provenance: reported > free-local > known list > unknown. */
@@ -503,35 +514,46 @@ export function costForTokens(usage: TokenUsage, price: ModelPrice = DEFAULT_MOD
   return (uncached * price.input + cacheRead * price.input * CACHE_READ_FACTOR + cacheWrite * price.input * CACHE_WRITE_FACTOR + output * price.output) / 1_000_000;
 }
 
-export function turnCost(turn: UsageTurn, price: ModelPrice = priceForModel(turn.model)): number {
-  return costForTokens(turn, price);
-}
-
-export type TurnSavings = { actual: number; baseline: number; saved: number; actualKnown: boolean; baselineKnown: boolean };
+/** A recorded USD amount is usable only when finite and non-negative; else unknown (null). */
+const validUsd = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 
 /**
- * What this turn cost vs. running the same tokens on the baseline model.
- * Honesty rules (SAVINGS_METHODOLOGY): an unknown price on either side makes
- * `saved` 0 and flags that side unknown — never $0 actual (which would claim
- * the whole baseline as saved) and never a fabricated default price.
- * Legacy turns without a frozen snapshot price only from the known list
- * table; unknown families are excluded from cost math, not defaulted.
+ * Known USD cost of one turn, or null when the price is unknown.
+ * Snapshot costUsd wins verbatim (null stays unknown, 0 = free-local);
+ * pre-snapshot turns fall back to a *known* list price or an explicit
+ * free-local source — never to DEFAULT_MODEL_PRICE.
  */
+export function turnCost(turn: UsageTurn, price?: ModelPrice): number | null {
+  if (price) return costForTokens(turn, price);
+  if (turn.costUsd !== undefined) return validUsd(turn.costUsd);
+  if (turn.priceSource === "free-local") return 0;
+  const list = listPriceForModel(turn.model);
+  return list ? costForTokens(turn, list) : null;
+}
+
+export type TurnSavings = {
+  actual: number | null; baseline: number | null; saved: number | null;
+  /** False when the actual price is unknown; actual is null and excluded, never $0 evidence. */
+  actualKnown: boolean;
+  /** False when the baseline price is unknown; baseline/saved are null and excluded. */
+  baselineKnown: boolean;
+};
+
+/** What this turn cost vs. running the same tokens on the baseline frontier model. */
 export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE_FRONTIER_MODEL): TurnSavings {
   // Frozen decision-time snapshot wins; later price/baseline revisions never
-  // rewrite history.
+  // rewrite history. An unknown side (null/invalid snapshot cost, or no known
+  // list price for actual/baseline model) stays null — never $0, never
+  // "baseline = actual" — and saved is null unless both sides are known.
   if (turn.costUsd !== undefined || turn.baselineCostUsd !== undefined) {
-    const actualKnown = typeof turn.costUsd === "number";
-    const baselineKnown = typeof turn.baselineCostUsd === "number";
-    const actual = actualKnown ? (turn.costUsd as number) : 0;
-    const baseline = baselineKnown ? (turn.baselineCostUsd as number) : 0;
-    return { actual, baseline, saved: actualKnown && baselineKnown ? baseline - actual : 0, actualKnown, baselineKnown };
+    const actual = validUsd(turn.costUsd);
+    const baseline = validUsd(turn.baselineCostUsd);
+    return { actual, baseline, saved: actual != null && baseline != null ? baseline - actual : null, actualKnown: actual != null, baselineKnown: baseline != null };
   }
-  const actualPrice = listPriceForModel(turn.model);
-  const baselinePrice = listPriceForModel(baselineModel);
-  const actual = actualPrice ? costForTokens(turn, actualPrice) : 0;
-  const baseline = baselinePrice ? costForTokens(turn, baselinePrice) : 0;
-  return { actual, baseline, saved: actualPrice && baselinePrice ? baseline - actual : 0, actualKnown: !!actualPrice, baselineKnown: !!baselinePrice };
+  const actual = turnCost(turn);
+  const list = listPriceForModel(baselineModel);
+  const baseline = list ? costForTokens(turn, list) : null;
+  return { actual, baseline, saved: actual != null && baseline != null ? baseline - actual : null, actualKnown: actual != null, baselineKnown: baseline != null };
 }
 
 /**
@@ -540,17 +562,12 @@ export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE
  * replaced by an unrelated frontier model; pass null when none is known.
  */
 export function snapshotTurnEconomics(turn: UsageTurn, baselineModel: string | null, opts: { freeLocal?: boolean; baselineFreeLocal?: boolean } = {}): UsageTurn {
-  // UsageTurn.inputTokens is the TOTAL input (uncached + cache read + cache
-  // write) — the convention costForTokens and the agent recorder use.
-  // savingsSnapshot's anthropic semantics expect input EXCLUDING cache, so
-  // convert here or cache tokens are billed twice (once full-price inside
-  // input, once at the cache factor), inflating cost and claimed savings.
-  const cacheTokens = Math.min(nonNeg(turn.inputTokens), nonNeg(turn.cacheReadTokens) + nonNeg(turn.cacheWriteTokens));
   const snap = savingsSnapshot(
-    { ...turn, inputTokens: nonNeg(turn.inputTokens) - cacheTokens },
-    priceInfoForModel(turn.model, { freeLocal: opts.freeLocal }),
+    // UsageTurn.inputTokens includes cached tokens; Anthropic snapshots don't.
+    { ...turn, inputTokens: Math.max(0, turn.inputTokens - nonNeg(turn.cacheReadTokens) - nonNeg(turn.cacheWriteTokens)) },
+    priceInfoForModel(turn.model, { freeLocal: opts.freeLocal ?? isFreeModel({ model: turn.model, profileId: "" }) }),
     baselineModel,
-    baselineModel ? priceInfoForModel(baselineModel, { freeLocal: opts.baselineFreeLocal }) : resolvePrice({}),
+    baselineModel ? priceInfoForModel(baselineModel, { freeLocal: opts.baselineFreeLocal ?? isFreeModel({ model: baselineModel, profileId: "" }) }) : resolvePrice({}),
   );
   return { ...turn, costUsd: snap.costUsd, priceSource: snap.priceSource, baselineModel: snap.baselineModel, baselineCostUsd: snap.baselineCostUsd };
 }
@@ -560,12 +577,26 @@ const round = (n: number, digits = 6) => {
   return Math.round(n * f) / f;
 };
 
-export type SavingsBucket = { turns: number; inputTokens: number; outputTokens: number; actualCost: number; baselineCost: number; saved: number };
+export type SavingsBucket = {
+  turns: number; inputTokens: number; outputTokens: number;
+  /** Spend over turns with a known actual price. */
+  actualCost: number;
+  /** Baseline/saved over paired turns (both prices known) only. */
+  baselineCost: number; saved: number;
+  /** Actual spend over the paired subset, so baselineCost − pairedActualCost = saved. */
+  pairedActualCost: number;
+  /** Turns whose actual price is unknown — excluded from every $ total, never $0. */
+  unknownCostTurns: number;
+  /** Turns with both prices known (the population `saved` is computed over). */
+  baselineKnownTurns: number;
+  knownCostTurns: number;
+  knownBaselineTurns: number;
+  unknownBaselineTurns: number;
+  knownSavingsTurns: number;
+};
 
 export type SavingsSummary = {
   turns: number;
-  /** Turns excluded from cost math because a price was unknown (never $0). */
-  unknownCostTurns: number;
   inputTokens: number;
   outputTokens: number;
   actualCost: number;
@@ -573,51 +604,87 @@ export type SavingsSummary = {
   saved: number;
   savedPct: number;
   baselineModel: string;
+  excluded: number;
+  unknownCostTurns: number;
+  knownCostTurns: number;
+  baselineKnownTurns: number;
+  pairedActualCost: number;
+  unknownBaselineTurns: number;
+  knownSavingsTurns: number;
+  byPriceSource: Record<string, number>;
   byRole: Record<string, SavingsBucket>;
   byModel: Record<string, SavingsBucket>;
 };
 
-const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0 });
+const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0, knownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0 });
 
 function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
   b.turns++;
   b.inputTokens += nonNeg(turn.inputTokens);
   b.outputTokens += nonNeg(turn.outputTokens);
-  // Each side counts only when its price is known; baseline/saved only when
-  // BOTH are known, so an unknown actual can never inflate claimed savings
-  // and a known spend is never hidden by an unknown baseline.
-  if (s.actualKnown) b.actualCost += s.actual;
-  if (s.actualKnown && s.baselineKnown) {
+  if (s.actual == null) b.unknownCostTurns++;
+  else { b.knownCostTurns++; b.actualCost += s.actual; }
+  if (s.baseline == null) b.unknownBaselineTurns++;
+  else b.knownBaselineTurns++;
+  // Baseline and savings count only paired turns (both prices known):
+  // an unknown actual price must never pose as $0 actual / 100% saved.
+  if (s.actual != null && s.baseline != null && s.saved != null) {
+    b.baselineKnownTurns++;
+    b.knownSavingsTurns++;
+    b.pairedActualCost += s.actual;
     b.baselineCost += s.baseline;
     b.saved += s.saved;
   }
 }
 
-/** Aggregates recorded turns into the live meter (actual spend, frontier-only spend, savings). */
+/**
+ * Aggregates recorded turns into the live meter (actual spend, frontier-only spend, savings).
+ * Unknown-priced turns count in `turns`/tokens and in `unknownCostTurns`, but
+ * contribute to no $ total. `baselineModel` in the result is the frozen
+ * per-turn baseline when turns carry snapshots (one shared value, or
+ * "mixed (frozen per turn)"), otherwise the caller's baseline argument.
+ */
 export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BASELINE_FRONTIER_MODEL): SavingsSummary {
   const total = emptyBucket();
-  const byRole: Record<string, SavingsBucket> = {};
-  const byModel: Record<string, SavingsBucket> = {};
-  let unknownCostTurns = 0;
+  const byRole: Record<string, SavingsBucket> = Object.create(null);
+  const byModel: Record<string, SavingsBucket> = Object.create(null);
+  const seen = new Set<string>();
+  const frozen = new Set<string | null>();
+  const byPriceSource: Record<string, number> = {};
+  let excluded = 0;
   for (const turn of turns ?? []) {
     if (!turn || typeof turn.model !== "string" || !turn.model) continue;
+    if (turn.id && seen.has(turn.id)) continue;
+    if (turn.id) seen.add(turn.id);
+    if (turn.costUsd === null || turn.baselineCostUsd === null ||
+        ((turn.costUsd === undefined) !== (turn.baselineCostUsd === undefined))) excluded++;
     const s = savingsForTurn(turn, baselineModel);
-    if (!s.actualKnown || !s.baselineKnown) unknownCostTurns++;
     addToBucket(total, turn, s);
+    if (turn.baselineModel !== undefined) frozen.add(turn.baselineModel);
+    const source = turn.priceSource ?? (s.actualKnown ? "list" : "unknown");
+    byPriceSource[source] = (byPriceSource[source] ?? 0) + 1;
     const role = turn.role ?? "unassigned";
     addToBucket((byRole[role] ??= emptyBucket()), turn, s);
     addToBucket((byModel[turn.model] ??= emptyBucket()), turn, s);
   }
+  const reportedBaseline = frozen.size === 1 ? ([...frozen][0] ?? "none recorded") : frozen.size > 1 ? "mixed (frozen per turn)" : baselineModel;
   return {
     turns: total.turns,
-    unknownCostTurns,
     inputTokens: total.inputTokens,
     outputTokens: total.outputTokens,
     actualCost: round(total.actualCost),
     baselineCost: round(total.baselineCost),
     saved: round(total.saved),
     savedPct: total.baselineCost > 0 ? round((total.saved / total.baselineCost) * 100, 1) : 0,
-    baselineModel,
+    baselineModel: reportedBaseline,
+    excluded,
+    unknownCostTurns: total.unknownCostTurns,
+    knownCostTurns: total.turns - total.unknownCostTurns,
+    baselineKnownTurns: total.baselineKnownTurns,
+    pairedActualCost: round(total.pairedActualCost),
+    unknownBaselineTurns: total.unknownBaselineTurns,
+    knownSavingsTurns: total.knownSavingsTurns,
+    byPriceSource,
     byRole,
     byModel,
   };
@@ -653,11 +720,13 @@ export const EMPTY_USAGE: UsageTurn[] = [];
 
 let usageTurns: UsageTurn[] = EMPTY_USAGE;
 let usageLoaded = false;
+const recordedIds = new Set<string>();
+let storageDirty = false;
 const usageListeners = new Set<() => void>();
 
 function normalizeUsageTurn(turn: UsageTurn): UsageTurn {
   return {
-    id: turn.id ? String(turn.id).slice(0, 200) : undefined,
+    id: turn.id ? String(turn.id) : undefined,
     tier: turn.tier,
     model: String(turn.model ?? "").slice(0, 200),
     profileId: turn.profileId ? String(turn.profileId).slice(0, 120) : undefined,
@@ -680,17 +749,25 @@ function loadUsage(): void {
   try {
     const raw = window.localStorage.getItem(USAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as unknown) : null;
-    if (Array.isArray(parsed)) usageTurns = parsed.filter((t): t is UsageTurn => !!t && typeof (t as UsageTurn).model === "string").map(normalizeUsageTurn).slice(-USAGE_LEDGER_MAX);
+    const data = parsed as { turns?: unknown; ids?: unknown } | null;
+    const rows = Array.isArray(parsed) ? parsed : data?.turns; // migrate v1 arrays
+    if (Array.isArray(data?.ids)) for (const id of data.ids) if (typeof id === "string") recordedIds.add(id);
+    if (Array.isArray(rows)) {
+      usageTurns = rows.filter((t): t is UsageTurn => !!t && typeof t.model === "string").map(normalizeUsageTurn).slice(-USAGE_LEDGER_MAX);
+      for (const t of usageTurns) if (t.id) recordedIds.add(t.id);
+    }
   } catch {
-    usageTurns = EMPTY_USAGE;
+    // Keep in-memory rows: a transient corrupt/partial read must not wipe
+    // the visible ledger on the next persist.
   }
 }
 
 function persistUsage(): void {
   try {
-    if (typeof window !== "undefined") window.localStorage.setItem(USAGE_KEY, JSON.stringify(usageTurns));
+    if (typeof window !== "undefined") window.localStorage.setItem(USAGE_KEY, JSON.stringify({ turns: usageTurns, ids: [...recordedIds] }));
+    storageDirty = false;
   } catch {
-    /* storage full or unavailable: the in-memory meter still works */
+    storageDirty = true; // preserve this tab’s uncommitted IDs when storage is unavailable
   }
   usageListeners.forEach((l) => l());
 }
@@ -705,10 +782,9 @@ export function recordUsageTurn(turn: UsageTurn): UsageTurn[];
 export function recordUsageTurn(turns: UsageTurn[]): UsageTurn[];
 export function recordUsageTurn(input: UsageTurn | UsageTurn[]): UsageTurn[] {
   loadUsage();
-  const seen = new Set(usageTurns.map((t) => t.id).filter(Boolean));
-  const next = (Array.isArray(input) ? input : [input]).map(normalizeUsageTurn).filter((t) => {
-    if (!t.model || (t.id && seen.has(t.id))) return false;
-    if (t.id) seen.add(t.id); // dedupe within the batch too, not just vs history
+  const next = (Array.isArray(input) ? input : [input]).map(normalizeUsageTurn).filter(t => {
+    if (!t.model || (t.id && recordedIds.has(t.id))) return false;
+    if (t.id) recordedIds.add(t.id); // reserve immediately, including within a batch
     return true;
   });
   if (!next.length) return usageTurns;
@@ -717,8 +793,23 @@ export function recordUsageTurn(input: UsageTurn | UsageTurn[]): UsageTurn[] {
   return usageTurns;
 }
 
+/** Only the tab that commits an identified message may increment session stats.
+ * The snapshot and tombstones share a single atomic localStorage write. */
+export async function commitUsage(turn: UsageTurn): Promise<boolean> {
+  const commit = () => {
+    if (!storageDirty && typeof window !== "undefined") usageLoaded = false;
+    loadUsage();
+    if (!turn.id || !turn.model || recordedIds.has(turn.id)) return false;
+    recordUsageTurn(turn);
+    return true;
+  };
+  return typeof navigator !== "undefined" && navigator.locks
+    ? navigator.locks.request(USAGE_KEY, commit) : commit();
+}
+
 export function clearUsageTurns(): void {
   loadUsage();
+  recordedIds.clear();
   usageTurns = EMPTY_USAGE;
   persistUsage();
 }
@@ -785,10 +876,10 @@ export type TaskClassification = {
 
 export const UNCERTAIN_CONFIDENCE = 0.55;
 
-const PRO_SIGNALS: [RegExp, number, string][] = [
+const PRO_SIGNALS: [RegExp, number, string, boolean?][] = [
   [/\b(architect|design|redesign|migration|migrate|rewrite|overhaul)\b/i, 30, "architecture/migration scope"],
-  [/\b(root cause|race condition|deadlock|memory leak|intermittent|flaky|heisenbug)\b/i, 30, "hard debugging"],
-  [/\b(security|auth|payment|billing|production|prod|data loss|delete|drop table|irreversible)\b/i, 25, "high-risk change"],
+  [/\b(root cause|race condition|deadlock|memory leak|intermittent|flaky|heisenbug)\b/i, 30, "hard debugging", true],
+  [/\b(security|auth|payment|billing|production|prod|data loss|delete|drop table|irreversible|password reset|privilege escalation)\b/i, 30, "high-risk change", true],
   [/\b(why does|why is|explain why|trade-?offs?|compare .* (vs|versus|or))\b/i, 18, "reasoning depth"],
   [/\b(across|throughout|everywhere|all (the )?(files|modules|services)|codebase|system-?wide)\b/i, 18, "wide scope"],
   [/\b(optimi[sz]e|performance|latency|throughput|scal(e|ing)|concurren\w+)\b/i, 16, "performance reasoning"],
@@ -796,12 +887,10 @@ const PRO_SIGNALS: [RegExp, number, string][] = [
   [/\b(review|audit|critique)\b/i, 12, "review judgment"],
 ];
 const GRUNT_SIGNALS: [RegExp, number, string][] = [
-  [/\b(typo|rename|format|lint|prettier|whitespace|indent|comment|docstring)\b/i, 30, "mechanical edit"],
+  [/\b(typo|rename|format|lint|prettier|whitespace|indent(?:ation)?|comment|docstring)\b/i, 30, "mechanical edit"],
   [/\b(bump|update (the )?version|changelog|readme|badge)\b/i, 22, "mechanical update"],
   [/\b(run|execute) (the )?(tests?|lint|build|script|command)\b/i, 24, "command execution"],
-  // Lookup verbs only in imperative position — "sessions list endpoint" is
-  // implementation work, not a lookup, and must not route to grunt.
-  [/^\s*(list|show|print|count|grep|search for|find (all )?(the )?files?)\b/i, 18, "lookup"],
+  [/\b(list|show|print|count|find (all )?(the )?files?|grep|search for)\b/i, 18, "lookup"],
   [/\b(copy|move|duplicate|boilerplate|scaffold|stub)\b/i, 16, "boilerplate"],
 ];
 const COMPACTOR_SIGNALS: [RegExp, number, string][] = [
@@ -818,14 +907,19 @@ const AMBIGUITY = /\b(somehow|maybe|whatever|make it (better|nice|good)|improve|
  * human-readable reasons. Pure and synchronous — the cheap-model refinement
  * (classifyWithModel) only runs when `uncertain`.
  */
-export function classifyTaskDetailed(prompt: string, signals: TaskSignals = {}): TaskClassification {
+export function extractTaskFeatures(prompt: string, signals: TaskSignals = {}) {
   const p = String(prompt ?? "");
-  const kind = classifyTask(p);
+  const implementing = /^(?:please\s+)?(?:implement|add|build|support|create|develop)\b/i.test(p.trim());
+  const leak = /\bmemory leak\b/i.test(p);
+  const kind = leak ? "debug" : implementing ? "edit" : classifyTask(p);
   const reasons: string[] = [];
   let pro = 0, grunt = 0, compactor = 0;
-  for (const [re, w, why] of PRO_SIGNALS) if (re.test(p)) { pro += w; reasons.push(why); }
+  let risky = false;
+  for (const [re, w, why, critical] of PRO_SIGNALS) if (re.test(p)) { pro += w; reasons.push(why); risky ||= !!critical; }
   for (const [re, w, why] of GRUNT_SIGNALS) if (re.test(p)) { grunt += w; reasons.push(why); }
-  for (const [re, w, why] of COMPACTOR_SIGNALS) if (re.test(p)) { compactor += w; reasons.push(why); }
+  if (!implementing && !leak) {
+    for (const [re, w, why] of COMPACTOR_SIGNALS) if (re.test(p)) { compactor += w; reasons.push(why); }
+  }
   const words = p.split(/\s+/).filter(Boolean).length;
   if (words > 220) { pro += 16; reasons.push("long, detailed brief"); }
   else if (words > 90) { pro += 8; reasons.push("substantial brief"); }
@@ -843,11 +937,18 @@ export function classifyTaskDetailed(prompt: string, signals: TaskSignals = {}):
   else if ((signals.priorFailures ?? 0) === 1) { pro += 8; reasons.push("one prior failure"); }
   if (signals.hasImages) reasons.push("image input (vision model required)");
 
+  // Technical nouns are not instructions to compress. Risk beats cheap hints.
+  return { p, kind, words, files, codeBlocks, pro, grunt, compactor, risky, reasons };
+}
+
+export function classifyTaskDetailed(prompt: string, signals: TaskSignals = {}): TaskClassification {
+  const { p, kind, pro, grunt, compactor, risky, reasons } = extractTaskFeatures(prompt, signals);
   const complexity = Math.max(0, Math.min(100, 30 + pro - grunt - Math.floor(compactor / 2)));
   let tier: RoutingTier;
-  if (compactor >= 26 && compactor >= pro) tier = "compactor";
+  if (risky || (signals.priorFailures ?? 0) >= 2) tier = "pro";
+  else if (compactor >= 26 && (compactor >= pro || /^(summarize|recap|condense)\b/i.test(p))) tier = "compactor";
   else if (pro >= 28 || complexity >= 68) tier = "pro";
-  else if (grunt >= 18 && pro < 14) tier = "grunt";
+  else if (grunt >= 18 && pro < 14 && !/^(support|implement|build)\b/i.test(p)) tier = "grunt";
   else tier = "standard";
   const top = Math.max(pro, grunt, compactor);
   const second = [pro, grunt, compactor].sort((a, b) => b - a)[1] ?? 0;
@@ -906,16 +1007,17 @@ export async function classifyWithModel(
 /** True for models that cost the user nothing (local, :free variants, free tiers). */
 export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; baseUrl?: string }): boolean {
   const model = String(ref.model ?? "").toLowerCase();
-  if (model.endsWith(":free") || model.includes("-free")) return true;
+  if (model.endsWith(":free") || model === "openrouter/free") return true;
   const pid = String(profile?.providerId ?? "").toLowerCase();
   if (pid === "ollama" || pid === "lmstudio" || pid === "local") return true;
   const base = String(profile?.baseUrl ?? "");
-  return /localhost|127\.0\.0\.1/.test(base);
+  if (!base) return false;
+  try { return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
 }
 
+/** Capability heuristic 0-100 from family/price/context — ordering only, never billed. */
 const capabilityMemo = new Map<string, number>();
 
-/** Capability heuristic 0-100 from family/price/context — ordering only, never billed. */
 export function capabilityScore(ref: ModelRef): number {
   const m = String(ref.model ?? "").toLowerCase();
   const hit = capabilityMemo.get(m);
@@ -928,7 +1030,9 @@ export function capabilityScore(ref: ModelRef): number {
 
 function capabilityScoreUncached(m: string): number {
   let s = 40;
-  if (/opus|gpt-5|o3|gemini-2\.5-pro|grok-4/.test(m)) s = 95;
+  if (/mini|nano|8b\b|7b\b|3b\b|1b\b/.test(m)) s = /mini/.test(m) ? 62 : 35;
+  else if (m === "openrouter/free" || m === "gpt-oss-120b") s = 62;
+  else if (/opus|gpt-5|o3|gemini-2\.5-pro|grok-4/.test(m)) s = 95;
   else if (/sonnet|gpt-4\.1|gpt-4o|deepseek-r1|qwen.*(max|235b)|llama-4/.test(m)) s = 82;
   else if (/haiku|flash|mini|mercury|codestral|devstral|deepseek|qwen|mistral|llama-3\.3/.test(m)) s = 62;
   else if (/8b|7b|3b|1b|small|nano|tiny/.test(m)) s = 35;
@@ -938,19 +1042,32 @@ function capabilityScoreUncached(m: string): number {
   return Math.min(100, s);
 }
 
+/** Capability floors (0-100 heuristic) per tier: a model below its tier's floor
+ * is demoted behind adequate ones, so junk never wins a tier it cannot serve.
+ * Never dead-ends: when every candidate is below the floor, the best available
+ * still wins. */
+export const TIER_MIN_CAPABILITY: Record<RoutingTier, number> = { pro: 0, standard: 62, grunt: 45, compactor: 30 };
+
 export type TierModelChoice = { ref: ModelRef; tier: RoutingTier; reasons: string[] };
 
-/**
- * Picks the model for a tier from the user's active models: user tier pin
- * wins; pro = most capable; grunt/compactor = cheapest adequate (free first);
- * standard = best capability-per-dollar in the middle. Context-window aware:
- * models whose known window can't hold the turn are demoted. Vision required
- * filters text-only models out entirely.
- */
+const FLOOR: Record<RoutingTier, number> = { pro: 90, standard: 75, grunt: 45, compactor: 30 };
+export function routeEstimate(ref: ModelRef, profile: { providerId?: string; baseUrl?: string }, tier: RoutingTier,
+  opts: { contextTokens?: number; outputTokens?: number; confidence?: number; success?: number } = {}) {
+  const price = listPriceForModel(ref.model ?? "");
+  const usage = { inputTokens: opts.contextTokens ?? 2048, outputTokens: opts.outputTokens ?? ({ pro: 2048, standard: 1024, grunt: 256, compactor: 512 })[tier] };
+  const cost = isFreeModel(ref, profile) ? 0 : price ? costForTokens(usage, price) : null;
+  const score = capabilityScore(ref);
+  // Explicit cold-start prior, not a benchmark. Conservative measured success
+  // replaces this in opt-in mode. Independent retry model: E[cost] = c / p.
+  const prior = 0.8 + (score - FLOOR[tier]) / 200 - (1 - (opts.confidence ?? 1)) * 0.2;
+  const success = Math.max(0.01, Math.min(0.99, opts.success ?? prior));
+  return { cost, success, score, adequate: score >= FLOOR[tier], expected: cost === null ? Infinity : cost / success };
+}
+
 export function selectTierModel(
   settings: Pick<SettingsV2, "profiles"> & { routing?: RoutingConfig; health?: RoutingHealth },
   tier: RoutingTier,
-  opts: { hasImages?: boolean; contextTokens?: number; now?: number; baselineModel?: string | null } = {},
+  opts: { hasImages?: boolean; contextTokens?: number; outputTokens?: number; confidence?: number; now?: number; baselineModel?: string | null } = {},
 ): TierModelChoice | null {
   const role = tierRole(tier);
   const pinned = settings.routing?.tiers?.[role] ? materializeRef(settings, settings.routing.tiers[role] as ModelRef) : null;
@@ -964,58 +1081,31 @@ export function selectTierModel(
     return { ref: pinned, tier, reasons: ["user pin for " + role + " wins"] };
   }
   const now = opts.now ?? Date.now();
-  // Decorate-sort-undecorate: capability/price/fit/cooling are regex scans;
-  // computing them inside the comparator made selection O(n log n) scans
-  // (~5ms at 120 models). Each candidate is scored exactly once here.
-  // Unknown list price sorts as most-expensive for cheap tiers — an
-  // unpriced model must never win "cheapest adequate" on a fabricated
-  // default price.
-  const UNKNOWN_PRICE = 1e9;
-  const decorated = active.map((ref) => {
-    const win = contextWindowForModel(ref.model ?? "");
-    const list = listPriceForModel(ref.model ?? "");
-    const free = isFreeModel(ref, settings.profiles[ref.profileId]);
-    return {
-      ref,
-      capability: capabilityScore(ref),
-      price: free ? 0 : list ? list.input + list.output : UNKNOWN_PRICE,
-      fits: !win || !opts.contextTokens || win >= opts.contextTokens,
-      cooling: (settings.health?.[routeKey(ref)]?.cooldownUntil ?? 0) > now,
-    };
-  });
+  const cooling = (r: ModelRef) => (settings.health?.[routeKey(r)]?.cooldownUntil ?? 0) > now;
+  const fits = (r: ModelRef) => {
+    const win = contextWindowForModel(r.model ?? "");
+    return !win || !opts.contextTokens || win >= opts.contextTokens;
+  };
+  const ranked = active.map(ref => ({ ref, fits: fits(ref), cooling: cooling(ref), key: routeKey(ref), ...routeEstimate(ref, settings.profiles[ref.profileId], tier, opts) }));
   // Pro escalation must not silently outspend the user's configured model:
-  // when a baseline is known, candidates more capable (pricier class) than
-  // the baseline demote below at-or-under-baseline ones. A user pin still
-  // wins above; with no baseline known, pro = most capable as before.
+  // candidates more capable than the baseline demote below at-or-under ones.
   const baselineCap = tier === "pro" && opts.baselineModel ? capabilityScore({ profileId: "", model: opts.baselineModel }) : null;
-  const overBaseline = (d: (typeof decorated)[number]) => baselineCap != null && d.capability > baselineCap;
-  decorated.sort((a, b) => {
-    const cool = Number(a.cooling) - Number(b.cooling);
-    if (cool) return cool;
-    const fit = Number(b.fits) - Number(a.fits);
-    if (fit) return fit;
-    if (tier === "pro") {
-      const over = Number(overBaseline(a)) - Number(overBaseline(b));
-      if (over) return over;
-      return b.capability - a.capability || Math.min(b.price, 1e6) - Math.min(a.price, 1e6);
-    }
-    if (tier === "grunt" || tier === "compactor") {
-      const floor = tier === "grunt" ? 45 : 30;
-      const ad = Number(b.capability >= floor) - Number(a.capability >= floor);
-      if (ad) return ad;
-      return a.price - b.price || b.capability - a.capability;
-    }
-    // standard: capability per dollar, capability floor so junk never wins
-    return b.capability / (1 + b.price) - a.capability / (1 + a.price);
-  });
-  const top = decorated[0];
-  const ref = top.ref;
-  const reasons = [
-    tier === "pro" ? "most capable available model" : tier === "standard" ? "best capability-per-dollar" : "cheapest adequate model" + (top.price === 0 ? " (free path)" : ""),
-  ];
-  if (baselineCap != null && !overBaseline(top)) reasons.push("capped at baseline model capability (no silent escalation spend)");
-  if (!top.fits) reasons.push("warning: known context window may be tight");
-  if (top.cooling) reasons.push("all candidates cooling; soonest-ready chosen");
+  const overBaseline = (r: (typeof ranked)[number]) => baselineCap != null && r.score > baselineCap;
+  ranked.sort((a, b) => Number(a.cooling) - Number(b.cooling) ||
+    Number(b.fits) - Number(a.fits) ||
+    Number(overBaseline(a)) - Number(overBaseline(b)) ||
+    // Unknown price never ranks as cheap: a priced candidate beats an unpriced
+    // one even when the unpriced model is more capable (no invented price).
+    Number(Number.isFinite(b.expected)) - Number(Number.isFinite(a.expected)) ||
+    Number(b.adequate) - Number(a.adequate) ||
+    (!a.adequate ? b.score - a.score : 0) || a.expected - b.expected || b.score - a.score ||
+    a.key.localeCompare(b.key));
+  const { ref, expected, adequate, success } = ranked[0];
+  const reasons = [adequate ? "minimum estimated cost within tier floor" : "no adequate lane; best available capability",
+    Number.isFinite(expected) ? `estimated $${expected.toFixed(6)} per success (prior ${Math.round(success * 100)}%)` : "price unknown"];
+  if (baselineCap != null && !overBaseline(ranked[0])) reasons.push("capped at baseline model capability (no silent escalation spend)");
+  if (!ranked[0].fits) reasons.push("warning: known context window may be tight");
+  if (ranked[0].cooling) reasons.push("all candidates cooling; gateway admission required");
   return { ref, tier, reasons };
 }
 
@@ -1053,19 +1143,13 @@ export function applyBudget(tier: RoutingTier, budget: RoutingBudget, state: Bud
 }
 
 /**
- * Spend in the ledger for today / a run window (for budget state). Uses the
- * frozen decision-time cost when present so budget accounting matches the
- * savings ledger exactly; unknown-cost turns are excluded (never charged a
- * fabricated default price, never $0-claimed as known). Legacy turns price
- * only from the known list table.
+ * Spend in the ledger for today / a run window (for budget state).
+ * Uses each turn's frozen snapshot cost when present (free-local snapshots
+ * count $0, unknown-price snapshots are excluded) — never reprices a snapshotted
+ * turn at today's list/default price.
  */
 export function spendSince(turns: UsageTurn[], sinceMs: number): number {
-  return round((turns ?? []).filter((t) => (t.at ?? 0) >= sinceMs).reduce((s, t) => {
-    if (typeof t.costUsd === "number") return s + t.costUsd;
-    if (t.costUsd === null) return s;
-    const price = listPriceForModel(t.model);
-    return price ? s + costForTokens(t, price) : s;
-  }, 0));
+  return round((turns ?? []).filter((t) => (t.at ?? 0) >= sinceMs).reduce((s, t) => s + (turnCost(t) ?? 0), 0));
 }
 
 /* ── escalation / de-escalation with hysteresis ── */
@@ -1093,7 +1177,7 @@ const DOWN: Partial<Record<RoutingTier, RoutingTier>> = { pro: "standard", stand
  * needs 3 routine successes at pro/standard. Reversing direction needs double
  * evidence. Pure — the caller logs the returned reason to the trajectory.
  */
-export function escalationStep(state: EscalationState, signal: EscalationSignal): { state: EscalationState; moved: boolean; reason: string } {
+export function escalationStep(state: EscalationState, signal: EscalationSignal, confidence = 1): { state: EscalationState; moved: boolean; reason: string } {
   const s = { ...state };
   if (signal === "success-routine" || signal === "success-hard") {
     s.failures = 0;
@@ -1110,7 +1194,7 @@ export function escalationStep(state: EscalationState, signal: EscalationSignal)
     return { state: s, moved: false, reason: "success recorded" };
   }
   s.routineSuccesses = 0;
-  s.failures += signal === "watchdog-drift" ? 2 : 1;
+  s.failures += signal === "watchdog-drift" || (signal === "test-fail" && confidence < UNCERTAIN_CONFIDENCE) ? 2 : 1;
   const need = s.lastMove === "down" ? 4 : 2;
   if (s.failures >= need && UP[s.tier] && s.escalations < MAX_ESCALATIONS) {
     const from = s.tier;
@@ -1118,7 +1202,7 @@ export function escalationStep(state: EscalationState, signal: EscalationSignal)
     s.failures = 0;
     s.escalations++;
     s.lastMove = "up";
-    return { state: s, moved: true, reason: signal + " ×" + need + " — escalated " + from + "→" + s.tier + " with context handoff" };
+    return { state: s, moved: true, reason: signal + (confidence < UNCERTAIN_CONFIDENCE ? " (low confidence)" : "") + " — escalated " + from + "→" + s.tier + " with context handoff" };
   }
   if (s.failures >= need && s.escalations >= MAX_ESCALATIONS)
     return { state: s, moved: false, reason: "escalation cap reached — staying on " + s.tier + ", surface to user" };
@@ -1174,7 +1258,7 @@ export const routingDecisionLine = (d: Pick<RoutingDecision, "tier" | "model" | 
 export const SAVINGS_METHODOLOGY =
   "Actual cost uses provider-reported prices when available, else approximate public list prices per known model family; " +
   "unknown prices are excluded, never counted as $0. Cache reads priced at 10% and cache writes at 125% of input rate. " +
-  "Baseline = the same tokens on the model that would have served without routing, frozen at decision time; negative savings are shown. " +
+  "Baseline = identical tokens on the active profile at run start (legacy estimates use Opus 4.1); negative savings are shown. " +
   "Free/local models count as $0 API fees (hardware excluded). Each assistant message is recorded exactly once (deduped by message id). " +
   "Learned routing runs in shadow mode unless explicitly opted in.";
 
@@ -1192,7 +1276,8 @@ export const learnedFromRouting = (routing: RoutingConfig | undefined | null): R
 
 const OUTCOME_KEY = "winkit.route-outcomes.v1";
 export const OUTCOME_LEDGER_MAX = 2000;
-let routeOutcomes: RouteOutcome[] = [];
+export const EMPTY_OUTCOMES: RouteOutcome[] = [];
+let routeOutcomes: RouteOutcome[] = EMPTY_OUTCOMES;
 let outcomesLoaded = false;
 const outcomeListeners = new Set<() => void>();
 
@@ -1217,6 +1302,12 @@ export function recordRouteOutcomes(incoming: unknown[]): RouteOutcome[] {
   try { if (typeof window !== "undefined") window.localStorage.setItem(OUTCOME_KEY, JSON.stringify(routeOutcomes)); } catch {}
   outcomeListeners.forEach((l) => l());
   return routeOutcomes;
+}
+export function rateCompletedAttempt(attemptId: string, passed: boolean): boolean {
+  const row = getRouteOutcomes().find(r => r.attemptId === attemptId);
+  if (!row?.runId || row.attribution !== "known" || row.terminalStream !== "completed" || row.outcome !== "unknown") return false;
+  recordRouteOutcomes([{ ...row, verificationSource: "user", outcome: passed ? "verified-success" : "verified-failure" }]);
+  return true;
 }
 export function subscribeRouteOutcomes(listener: () => void): () => void {
   outcomeListeners.add(listener);

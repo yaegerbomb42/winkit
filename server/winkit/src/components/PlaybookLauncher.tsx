@@ -17,8 +17,12 @@ import {
   Terminal,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { PlaybookLaunchOutcome } from "@/lib/playbookLaunch";
+import { useMemo, useRef, useState } from "react";
+import {
+  normalizeLaunchOutcome,
+  preparePlaybookLaunch,
+  type PlaybookLaunchOutcome,
+} from "@/lib/playbookLaunch";
 import {
   PLAYBOOK_AUTHORITY_META,
   PLAYBOOK_CATEGORIES,
@@ -27,7 +31,6 @@ import {
   defaultPlaybookValues,
   findPlaybook,
   listPlaybooks,
-  resolvePlaybookValues,
   validatePlaybookValues,
   type Playbook,
   type PlaybookAuthority,
@@ -241,6 +244,8 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
   const [launchError, setLaunchError] = useState("");
   const [launching, setLaunching] = useState(false);
   const [launchNotice, setLaunchNotice] = useState<PlaybookLaunchOutcome | null>(null);
+  // Synchronous in-flight guard: `launching` state lags a double click by one render.
+  const launchInFlight = useRef(false);
 
   const selected = useMemo<Playbook | null>(() => (selectedId ? findPlaybook(selectedId) : null), [selectedId]);
   const visible = useMemo(() => listPlaybooks({ category, query }), [category, query]);
@@ -287,24 +292,23 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
   };
 
   const launch = async () => {
-    if (!selected || launching) return;
+    if (!selected || launchInFlight.current) return;
     setAttempted(true);
     if (Object.keys(validatePlaybookValues(selected.id, values)).length) return;
     let request: PlaybookLaunch;
     try {
-      const resolved = resolvePlaybookValues(selected.id, values);
-      const prompt = compilePlaybookPrompt(selected.id, resolved);
-      request = { playbookId: selected.id, values: resolved, prompt, authority: selected.recommendedAuthority };
+      request = preparePlaybookLaunch(selected.id, values);
     } catch (cause) {
       setLaunchError(cause instanceof Error ? cause.message : String(cause));
       return;
     }
     setLaunchError("");
     setLaunchNotice(null);
+    launchInFlight.current = true;
     setLaunching(true);
     try {
       if (onLaunch) {
-        setLaunchNotice(await onLaunch(request));
+        setLaunchNotice(normalizeLaunchOutcome(await onLaunch(request)));
       } else {
         // No host session wiring: the brief still lands somewhere usable.
         try {
@@ -317,6 +321,7 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
     } catch (cause) {
       setLaunchNotice({ status: "failed", reason: cause instanceof Error ? cause.message : String(cause) });
     } finally {
+      launchInFlight.current = false;
       setLaunching(false);
     }
   };

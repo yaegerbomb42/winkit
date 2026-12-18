@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { freePort } from "./helpers.mjs";
 import { tmp } from "./helpers.mjs";
 
 const daemon = await import("../public/winkit.mjs");
@@ -74,6 +75,8 @@ test("one-off schedule disables after enqueue; history recorded on finish", () =
   assert.equal(item.trigger, "schedule");
   assert.equal(schedule.enabled, false);
   assert.equal(schedule.nextRunAt, null);
+  assert.throws(() => finishQueueItem(store, item.id), /illegal lifecycle transition queued -> done/);
+  assert.equal(claimNextQueueItem(store, "default", now + 1500).id, item.id);
   finishQueueItem(store, item.id, { status: "done", runId: "run-9", tokensUsed: 120, costUsd: 0.01 }, now + 2000);
   assert.equal(schedule.history.length, 1);
   assert.equal(schedule.history[0].runId, "run-9");
@@ -227,7 +230,7 @@ test("proactive CRUD persists (watcher, settings, brief ack)", () => {
 
 test("proactive HTTP API: auth, watchers, settings, brief", async (t) => {
   const home = tmp("winkit-proactive-http-");
-  const port = 18_900 + Math.floor(Math.random() * 500);
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let code = "";
   const child = spawn(process.execPath, ["public/winkit.mjs", "http://localhost:3000", "--no-open"], {

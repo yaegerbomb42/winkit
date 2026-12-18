@@ -59,12 +59,28 @@ export async function verifySlackRequest(input: SlackVerifyInput): Promise<Slack
   const timestamp = String(input.timestamp ?? "").trim();
   const signature = String(input.signature ?? "").trim();
   if (!timestamp || !signature) return { ok: false, reason: "missing-headers" };
+  if (!/^\d{1,20}$/.test(timestamp)) return { ok: false, reason: "missing-headers" };
   const ts = Number(timestamp);
   if (!Number.isFinite(ts)) return { ok: false, reason: "missing-headers" };
   const now = input.now ?? Math.floor(Date.now() / 1000);
   if (Math.abs(now - ts) > (input.toleranceS ?? SLACK_TIMESTAMP_TOLERANCE_S)) return { ok: false, reason: "stale" };
+  if (!/^v0=[0-9a-f]{64}$/i.test(signature)) return { ok: false, reason: "mismatch" };
   const expected = await slackSignature(secret, timestamp, input.body);
-  return constantTimeEqual(expected, signature) ? { ok: true } : { ok: false, reason: "mismatch" };
+  return constantTimeEqual(expected.toLowerCase(), signature.toLowerCase()) ? { ok: true } : { ok: false, reason: "mismatch" };
+}
+
+/**
+ * Strips credential-shaped values from text before it is posted to Slack or
+ * returned in an error. Error details from daemons/providers must never carry
+ * vault secrets into a channel; collapse whitespace and cap the length.
+ */
+export function redactConnectorSecretText(value: unknown, maxChars = 300): string {
+  let text = String(value ?? "")
+    .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+\/=-]{8,}/gi, "$1 [redacted]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_-]+|1\/\/[A-Za-z0-9_-]{8,}|GOCSPX-[A-Za-z0-9_-]+)\b/g, "[redacted]");
+  text = text.replace(/\s+/g, " ").trim();
+  const max = Math.max(20, Math.floor(maxChars) || 300);
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
 }
 
 /* ───────────── payload normalization ───────────── */
@@ -136,6 +152,18 @@ export function parseSlackEvent(payload: unknown): SlackPayload {
   };
 }
 
+/** Only genuine Slack response URLs are kept; anything else is dropped, never fetched. */
+function slackResponseUrl(raw: unknown): string {
+  const s = str(raw).trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    return u.protocol === "https:" && u.hostname.toLowerCase() === "hooks.slack.com" && !u.username && !u.password ? s : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Slash command form body (application/x-www-form-urlencoded). */
 export function parseSlackCommand(form: Record<string, string>): SlackPayload {
   const f = form ?? {};
@@ -144,6 +172,7 @@ export function parseSlackCommand(form: Record<string, string>): SlackPayload {
   // Slash commands have no thread: the channel itself is the continuity key.
   const threadTs = str(f.thread_ts) || str(f.ts) || "channel:" + channelId;
   if (!channelId) return { type: "ignored", reason: "missing channel" };
+  if (!text) return { type: "ignored", reason: "empty message" };
   return {
     type: "task",
     task: {
@@ -156,7 +185,7 @@ export function parseSlackCommand(form: Record<string, string>): SlackPayload {
       messageTs: str(f.ts),
       eventId: "cmd:" + channelId + ":" + str(f.trigger_id || f.ts || Date.now()),
       command: str(f.command),
-      responseUrl: str(f.response_url),
+      responseUrl: slackResponseUrl(f.response_url),
     },
   };
 }
@@ -303,7 +332,7 @@ export function createSlackRunReporter(opts: { minProgressMs?: number; now?: () 
           lastProgressAt = now();
           out.push({ kind: "started", text: ":hourglass_flowing_sand: Winkit is on it…" });
         } else if (name === "error") {
-          out.push({ kind: "error", text: ":x: " + (str(event.text) || str(event.message) || "run failed") });
+          out.push({ kind: "error", text: ":x: " + (redactConnectorSecretText(str(event.text) || str(event.message) || "run failed") || "run failed") });
         }
         return out;
       }
@@ -327,7 +356,7 @@ export function createSlackRunReporter(opts: { minProgressMs?: number; now?: () 
       if (type === "result") {
         finished = true;
         const result = str(event.result).trim();
-        if (event.is_error === true) out.push({ kind: "error", text: ":x: " + (result || "the run ended with an error") });
+        if (event.is_error === true) out.push({ kind: "error", text: ":x: " + (redactConnectorSecretText(result) || "the run ended with an error") });
         else out.push({ kind: "final", text: result || text || "Done." });
       }
       return out;
