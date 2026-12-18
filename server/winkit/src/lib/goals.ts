@@ -272,7 +272,15 @@ export function nextReminderAt(recurrence: Recurrence, from: number): number | n
   const d = new Date(from);
   if (recurrence.every === "day") d.setDate(d.getDate() + recurrence.interval);
   else if (recurrence.every === "week") d.setDate(d.getDate() + 7 * recurrence.interval);
-  else d.setMonth(d.getMonth() + recurrence.interval);
+  else {
+    // Clamp to the target month's last day: Jan 31 + 1 month is Feb 28,
+    // not Mar 3 (plain setMonth overflows and silently skips February).
+    const day = d.getDate();
+    d.setDate(1);
+    d.setMonth(d.getMonth() + recurrence.interval);
+    const lastDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+    d.setDate(Math.min(day, lastDay));
+  }
   return d.getTime();
 }
 

@@ -7,7 +7,7 @@ import { daemon, tmp } from "./helpers.mjs";
 const {
   compactionConfig, contextWindowForModel, estimateCanonicalTokens, compactCanonicalRequest,
   isContextLengthError, sessionFacts, buildSessionStateSummary, writeSessionState,
-  collectWorkspaceContexts, gatewayMessages,
+  collectWorkspaceContexts, gatewayMessages, normalizeMaxContextTokens, estimateTokens,
 } = daemon;
 const router = await import("../src/lib/providers/router.ts");
 
@@ -194,4 +194,181 @@ test("gateway: retry failure surfaces the upstream error; non-context 400 does n
     },
   );
   assert.equal(res2.status, 400);
+});
+
+/* ── winkit-speed: copy-on-write compaction equivalence ── */
+
+// Frozen copy of the pre-winkit-speed implementation (JSON deep clone + the
+// same elision rules). This is the equivalence oracle: the shipped compactor
+// must produce byte-identical requests against it on every fixture.
+function referenceCompact(req, { budget = 200000, threshold = 0.8, keepRecent = 8, aggressive = false } = {}) {
+  const before = estimateCanonicalTokens(req);
+  const cap = normalizeMaxContextTokens(budget) ?? 200000;
+  const target = aggressive ? Math.min(Math.floor(cap * 0.5), Math.floor(before * 0.6)) : Math.floor(cap * threshold);
+  const elided = { images: 0, toolResults: 0, texts: 0, toolInputs: 0, chars: 0 };
+  if (!req || !Array.isArray(req.messages) || before <= target) {
+    return { req, compacted: false, before, after: before, target, budget: cap, elided };
+  }
+  const messages = JSON.parse(JSON.stringify(req.messages));
+  const keep = Math.max(2, Math.round(keepRecent) || 8);
+  const cutoff = Math.max(0, messages.length - keep);
+  const candidates = [];
+  for (let i = 0; i < cutoff; i++) {
+    const content = messages[i].content || [];
+    content.forEach((block, j) => {
+      if (block.type === "image") candidates.push({ cls: 0, i, j });
+      else if (block.type === "tool_result" && Array.isArray(block.images) && block.images.length) candidates.push({ cls: 0, i, j, images: true });
+      if (block.type === "tool_result" && String(block.text || "").length > 1200) candidates.push({ cls: 1, i, j });
+      else if (block.type === "text" && String(block.text || "").length > 3000) candidates.push({ cls: 2, i, j });
+      else if (block.type === "tool_use" && JSON.stringify(block.input ?? {}).length > 3000) candidates.push({ cls: 3, i, j });
+    });
+  }
+  candidates.sort((a, b) => a.cls - b.cls || a.i - b.i || a.j - b.j);
+  const digestOf = (text, keepChars) => {
+    const t = String(text || "");
+    const head = t.slice(0, keepChars).trimEnd();
+    return head + "\n[compacted: " + t.length + " chars elided to fit the context budget; working state is in .winkit/contexts/session-state.md]";
+  };
+  const blockTokens = (block) => {
+    if (!block || typeof block !== "object") return 0;
+    if (block.type === "text") return estimateTokens(block.text || "");
+    if (block.type === "image") return 1600;
+    if (block.type === "tool_use") return estimateTokens(block.name || "") + estimateTokens(JSON.stringify(block.input ?? {}));
+    if (block.type === "tool_result") return estimateTokens(block.text || "") + (Array.isArray(block.images) ? block.images.length : 0) * 1600;
+    return estimateTokens(JSON.stringify(block));
+  };
+  const shrink = (value, stats) => {
+    if (typeof value === "string") {
+      if (value.length <= 800) return value;
+      stats.chars += value.length;
+      return "[compacted: " + value.length + "-char value elided]";
+    }
+    if (Array.isArray(value)) return value.map((v) => shrink(v, stats));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shrink(v, stats)]));
+    return value;
+  };
+  let after = before;
+  let applied = 0;
+  for (const c of candidates) {
+    if (after <= target) break;
+    const block = messages[c.i].content[c.j];
+    const blockBefore = blockTokens(block);
+    if (c.cls === 0 && c.images) {
+      elided.images += block.images.length;
+      block.text = (block.text ? block.text + "\n" : "") + "[compacted: " + block.images.length + " screenshot(s) elided]";
+      block.images = [];
+    } else if (c.cls === 0) {
+      elided.images += 1;
+      messages[c.i].content[c.j] = { type: "text", text: "[compacted: screenshot elided to fit the context budget]" };
+    } else if (c.cls === 1) {
+      elided.toolResults += 1;
+      elided.chars += String(block.text || "").length;
+      block.text = digestOf(block.text, 240);
+    } else if (c.cls === 2) {
+      elided.texts += 1;
+      elided.chars += String(block.text || "").length;
+      block.text = digestOf(block.text, 600);
+    } else {
+      elided.toolInputs += 1;
+      block.input = shrink(block.input ?? {}, elided);
+    }
+    after -= blockBefore - blockTokens(messages[c.i].content[c.j]);
+    applied++;
+  }
+  return { req: applied ? { ...req, messages } : req, compacted: applied > 0, before, after, target, budget: cap, elided };
+}
+
+const toolInputHeavy = () => ({
+  model: "claude-x",
+  system: "You are Winkit.",
+  tools: [],
+  messages: [
+    { role: "user", content: [{ type: "text", text: "first ask" }] },
+    ...Array.from({ length: 6 }, (_, i) => ({
+      role: "assistant",
+      content: [{ type: "tool_use", id: "tu" + i, name: "Write", input: { file_path: "/workspace/big" + i + ".ts", content: "line " + i + " " + "body ".repeat(900) } }],
+    })),
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "tu5", text: "ok" }] },
+    { role: "assistant", content: [{ type: "text", text: "still working on it" }] },
+  ],
+});
+
+const textHeavy = () => ({
+  model: "claude-x",
+  system: "You are Winkit.",
+  tools: [],
+  messages: [
+    { role: "user", content: [{ type: "text", text: "summarize this " + "paragraph ".repeat(900) }] },
+    { role: "assistant", content: [{ type: "text", text: "notes " + "detail ".repeat(900) }] },
+    { role: "user", content: [{ type: "text", text: "latest ask" }] },
+  ],
+});
+
+const assertCompactionEquivalent = (req, opts, label) => {
+  const inputBefore = JSON.stringify(req);
+  const ref = referenceCompact(req, opts);
+  const out = compactCanonicalRequest(req, opts);
+  assert.equal(JSON.stringify(req), inputBefore, label + ": input never mutated");
+  assert.deepEqual(JSON.parse(JSON.stringify(out.req)), JSON.parse(JSON.stringify(ref.req)), label + ": identical compacted request");
+  assert.equal(out.compacted, ref.compacted, label + ": compacted flag");
+  assert.equal(out.before, ref.before, label + ": before");
+  assert.equal(out.after, ref.after, label + ": after");
+  assert.equal(out.target, ref.target, label + ": target");
+  assert.equal(out.budget, ref.budget, label + ": budget");
+  assert.deepEqual(out.elided, ref.elided, label + ": elision counters");
+  // Contract the gateway's context-pressure bookkeeping now relies on:
+  // `after` is exactly the token estimate of the returned request.
+  assert.equal(out.after, estimateCanonicalTokens(out.req), label + ": after === estimateCanonicalTokens(result.req)");
+  return out;
+};
+
+test("copy-on-write compaction is byte-identical to the deep-clone reference on every fixture", () => {
+  assertCompactionEquivalent(longHistory(), { budget: 1000000 }, "under threshold");
+  assertCompactionEquivalent(longHistory(), { budget: 40000, threshold: 0.8, keepRecent: 4 }, "images + tool results");
+  assertCompactionEquivalent(longHistory(), { budget: 1000000, aggressive: true, keepRecent: 4 }, "aggressive");
+  assertCompactionEquivalent(toolInputHeavy(), { budget: 40000, threshold: 0.8, keepRecent: 2 }, "tool inputs shrunk");
+  assertCompactionEquivalent(textHeavy(), { budget: 40000, threshold: 0.8, keepRecent: 2 }, "long texts digested");
+  const mixed = longHistory();
+  mixed.messages.push(...toolInputHeavy().messages.slice(1, 7));
+  assertCompactionEquivalent(mixed, { budget: 60000, threshold: 0.8, keepRecent: 4 }, "mixed classes");
+});
+
+test("over-budget compaction does no whole-history JSON round-trip (copy-on-write)", () => {
+  const req = longHistory();
+  const inputBefore = JSON.stringify(req);
+  const origParse = JSON.parse;
+  let parses = 0;
+  JSON.parse = function (...args) { parses++; return origParse.apply(this, args); };
+  let out;
+  try {
+    out = compactCanonicalRequest(req, { budget: 40000, threshold: 0.8, keepRecent: 4 });
+  } finally {
+    JSON.parse = origParse;
+  }
+  assert.equal(out.compacted, true, "fixture is over budget");
+  assert.equal(parses, 0, "no JSON.parse deep clone — only elided blocks are copied");
+  assert.equal(JSON.stringify(req), inputBefore, "input untouched");
+  assert.equal(out.after, estimateCanonicalTokens(out.req), "after still exact without the clone");
+});
+
+test("copy-on-write compaction beats the deep-clone reference on a long session", () => {
+  const messages = [{ role: "user", content: [{ type: "text", text: "Build the dashboard feature" }] }];
+  for (let i = 0; i < 300; i++) {
+    messages.push({ role: "assistant", content: [{ type: "tool_use", id: "t" + i, name: "Bash", input: { command: "grep -rn pattern src | head -50 " + i } }] });
+    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "t" + i, text: "output line\n".repeat(120) }] });
+  }
+  messages.push({ role: "assistant", content: [{ type: "text", text: "Recent progress note" }] });
+  const req = { model: "gpt-4o", system: "You are Winkit.", messages, tools: [], stream: false, maxTokens: 1000 };
+  const opts = { budget: 60000, threshold: 0.8, keepRecent: 4 };
+
+  referenceCompact(req, opts); // warm
+  compactCanonicalRequest(req, opts);
+  const t0 = performance.now();
+  for (let i = 0; i < 3; i++) referenceCompact(req, opts);
+  const refMs = (performance.now() - t0) / 3;
+  const t1 = performance.now();
+  for (let i = 0; i < 3; i++) compactCanonicalRequest(req, opts);
+  const newMs = (performance.now() - t1) / 3;
+  assert.ok(newMs < refMs, `copy-on-write ${newMs.toFixed(2)}ms < deep-clone reference ${refMs.toFixed(2)}ms`);
+  assertCompactionEquivalent(req, opts, "long session");
 });

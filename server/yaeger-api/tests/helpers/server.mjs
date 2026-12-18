@@ -49,7 +49,7 @@ export function getFreePort() {
   });
 }
 
-function childEnv(port) {
+function childEnv(port, overrides = {}) {
   const env = { ...process.env };
   // Empty every provider-key shaped var present on the host, plus the
   // canonical names from .env.example even when unset locally.
@@ -64,6 +64,11 @@ function childEnv(port) {
   env.LITELLM_URL = "http://127.0.0.1:9";
   env.LITELLM_MASTER_KEY = "";
   env.ARIA_SESSION_TOKEN = "";
+  // Optional per-suite overrides (e.g. YAEGER_ADMIN_TOKEN, REST_AUTH_MODE).
+  for (const [k, v] of Object.entries(overrides || {})) {
+    if (v === undefined) delete env[k];
+    else env[k] = String(v);
+  }
   return env;
 }
 
@@ -165,14 +170,14 @@ export function rawRequest(base, path, { method = "GET", headers = {}, body = nu
  * Retries a couple of times with a fresh port in case the probed port was
  * taken between the probe closing and the child binding.
  */
-export async function startServer() {
+export async function startServer({ env: envOverrides = {} } = {}) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     const port = await getFreePort();
     const base = `http://127.0.0.1:${port}`;
     const child = spawn(process.execPath, [SERVER_ENTRY], {
       cwd: SERVER_DIR,
-      env: childEnv(port),
+      env: childEnv(port, envOverrides),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let log = "";

@@ -3,8 +3,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { startServer } from "./helpers/server.mjs";
 
+// /api/admin/posts write/delete are fail-closed behind YAEGER_ADMIN_TOKEN.
+const ADMIN_TOKEN = "yaeger-api-test-admin-token";
+const admin = { "x-admin-token": ADMIN_TOKEN };
 let srv;
-before(async () => { srv = await startServer(); });
+before(async () => { srv = await startServer({ env: { YAEGER_ADMIN_TOKEN: ADMIN_TOKEN } }); });
 after(async () => { await srv.stop(); });
 
 // --- Swarm board -------------------------------------------------------------
@@ -189,8 +192,13 @@ test("posts: GET is a bare array; POST /api/admin/posts adds (201); DELETE remov
   assert.ok(Array.isArray(seed.json));
   assert.equal(seed.json[0].id, "post-1");
 
+  const unauth = await srv.req("/api/admin/posts", { method: "POST", body: { title: "nope" } });
+  assert.equal(unauth.status, 403);
+  assert.equal(unauth.json.error, "admin authorization required");
+
   const created = await srv.req("/api/admin/posts", {
     method: "POST",
+    headers: admin,
     body: { title: "Hello", category: "News", content: "body" },
   });
   assert.equal(created.status, 201);
@@ -199,12 +207,12 @@ test("posts: GET is a bare array; POST /api/admin/posts adds (201); DELETE remov
   assert.match(created.json.posts[0].id, /^post-/);
 
   const id = created.json.posts[0].id;
-  const del = await srv.req(`/api/admin/posts/${id}`, { method: "DELETE" });
+  const del = await srv.req(`/api/admin/posts/${id}`, { method: "DELETE", headers: admin });
   assert.equal(del.status, 200);
   assert.equal(del.json.success, true);
   assert.ok(!del.json.posts.some((p) => p.id === id));
 
-  const defaults = await srv.req("/api/admin/posts", { method: "POST", body: {} });
+  const defaults = await srv.req("/api/admin/posts", { method: "POST", headers: admin, body: {} });
   assert.equal(defaults.json.posts[0].title, "Note");
   assert.equal(defaults.json.posts[0].category, "Thoughts");
 });

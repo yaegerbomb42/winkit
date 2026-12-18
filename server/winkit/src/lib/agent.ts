@@ -1434,7 +1434,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       } catch {}
       await hydrate(id, ac.signal);
     },
-    [clearView, hydrate],
+    [clearView, hydrate, flush],
   );
 
 
