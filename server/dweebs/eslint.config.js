@@ -19,7 +19,7 @@ export default [
         // NET: src/net/** uses the WebSocket API and the TextEncoder/TextDecoder
         // binary helpers, plus URLSearchParams for ?lag=120&loss=2 parsing.
         WebSocket: 'readonly', TextEncoder: 'readonly', TextDecoder: 'readonly',
-        URLSearchParams: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly',
+        URLSearchParams: 'readonly', URL: 'readonly',
       },
     },
     rules: {
