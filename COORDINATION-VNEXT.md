@@ -162,3 +162,9 @@ Winkit focus plan (local Ollama recommended-by-hardware OR BYO key; no cloud quo
 Claimed lanes in Winkit source worktrees (branches focus/*): helper installer, landing→first-task UX,
 Ollama catalog/reliability, BYO-key two-click, leave-and-return continuity, saved-work/replay UX.
 Mirror sync via PR after source merges; snapshot refresh after. First coordinator keeps #107→#108-110 merge order.
+
+## Muse focus-plan fleet 2 — Persistent Mode add (owner 2026-12-18 16:59)
+Toggleable Persistent Mode: time/deadline budget (10m/1h/6h/24h/until-done) + optional token/cost ceiling,
+plan→execute→inspect→backtrack→verify loops, chained trajectories, governor (budget/stall/approval gates/
+kill switch/scope guard), honesty UI (burn warning). Lanes focus/persist-engine, focus/persist-governor,
+focus/persist-ui in Winkit source. Local Ollama + BYO-key only.
