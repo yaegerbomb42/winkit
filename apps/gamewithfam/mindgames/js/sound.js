@@ -1,5 +1,7 @@
 let ac = null;
-export const sound = { muted: localStorage.getItem('mindgames.muted') === '1' };
+let muted = false;
+try { muted = localStorage.getItem('mindgames.muted') === '1'; } catch { /* storage unavailable */ }
+export const sound = { muted };
 
 function tone(freq, dur = 0.12, type = 'sine', vol = 0.07, delay = 0) {
   if (sound.muted) return;
@@ -26,5 +28,5 @@ export const sfx = {
   click: () => tone(540, 0.05, 'triangle', 0.035),
   count: (final) => tone(final ? 880 : 440, final ? 0.25 : 0.12, 'triangle', 0.07),
   fanfare: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.18, 'triangle', 0.07, i * 0.09)),
-  toggle() { sound.muted = !sound.muted; localStorage.setItem('mindgames.muted', sound.muted ? '1' : '0'); },
+  toggle() { sound.muted = !sound.muted; try { localStorage.setItem('mindgames.muted', sound.muted ? '1' : '0'); } catch { /* storage unavailable */ } },
 };
