@@ -486,15 +486,15 @@ test("search: apps (hub href + direct), users by handle, own achievements; empty
 
   const appSearch = await invokeWonder(mod, {
     path: "/api/wonder/search",
-    url: "/api/wonder/search?q=drive",
+    url: "/api/wonder/search?q=stickshot",
     token: a.token,
     state,
   });
   assert.equal(appSearch.status, 200);
-  const driveHit = appSearch.json.apps.find((x) => x.slug === "drive");
-  assert.ok(driveHit, "search q=drive must find the drive app");
-  assert.equal(driveHit.href, "/?app=drive");
-  assert.equal(driveHit.direct, "/apps/drive/index.html");
+  const driveHit = appSearch.json.apps.find((x) => x.slug === "stickshot-orig");
+  assert.ok(driveHit, "search q=stickshot must find the stickshot app");
+  assert.equal(driveHit.href, "/?app=stickshot-orig");
+  assert.equal(driveHit.direct, "/apps/stickshot-orig/index.html");
 
   const userSearch = await invokeWonder(mod, {
     path: "/api/wonder/search",

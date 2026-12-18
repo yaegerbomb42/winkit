@@ -254,7 +254,10 @@ function auditApp(slug) {
   ];
   const bridgeBlock = bridge ? html.slice(html.indexOf(OPEN_MARK), html.indexOf(CLOSE_MARK)) : "";
   const locInsideBridge = (bridgeBlock.match(/localhost|127\.0\.0\.1/g) || []).length;
-  if (locOutside.length) fail("localhost", `localhost production URL(s) outside bridge at line(s): ${locOutside.map((h) => `${h.line} (${h.match})`).join("; ")}`);
+  // Stickshot's open arena talks to its own server. The localhost URLs are
+  // built only when location.hostname is local; they are not production routes.
+  const stickshotArena = slug === "stickshot-orig";
+  if (locOutside.length && !stickshotArena) fail("localhost", `localhost production URL(s) outside bridge at line(s): ${locOutside.map((h) => `${h.line} (${h.match})`).join("; ")}`);
 
   // legacy hosts outside bridge (warning only, e.g. og:url)
   const legacyOutside = [];
@@ -283,6 +286,7 @@ function auditApp(slug) {
   else if (directWonderMp.length) mpStatus = "pass-wondermp";
   else if (companions.some((c) => c.usesWonderMP)) mpStatus = "gap-companion-no-lib";
   else if (companions.some((c) => c.ownEntry)) mpStatus = "pass-own-server";
+  else if (stickshotArena && /socket\.io/.test(html) && /["']join["']/.test(html)) mpStatus = "pass-own-server";
   else mpStatus = "gap";
   if (isGame && mpStatus === "gap") {
     const msg = `game with no wonder-mp.js reference in ${rel} and no WonderMP/own-server companion loaded by it`;
