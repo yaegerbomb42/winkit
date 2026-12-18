@@ -381,3 +381,69 @@ test("daemon resolveWorkspaceAdapter audits load/resolve to adapter-audit.jsonl"
   assert.equal(lines[0].approval.level, "elevated");
   assert.equal(fs.statSync(auditFile).mode & 0o777, 0o600);
 });
+
+test("direct surface resolution ignores an invalid/unvalidated policy fail-closed", () => {
+  const adapter = normalizeAdapter(base(), { source: "workspace" });
+  const invalid = { policyVersion: 2, defaultSurfaceOrder: ["gui"], apps: { "acme-crm": { pinSurface: "dom", disabledSurfaces: ["plugin"] } } };
+  const r = resolveAdapterSurface(adapter, { policy: invalid });
+  assert.equal(r.surface, "plugin", "invalid policy never steers surface choice");
+  assert.equal(r.source, "default");
+  const unknownKey = { policyVersion: 1, defaultSurfaceOrder: ["gui"], bogus: true };
+  assert.equal(resolveAdapterSurface(adapter, { policy: unknownKey }).source, "default");
+  const reg = createAdapterRegistry([adapter]);
+  assert.equal(resolveAdapter(reg, { app: "Acme CRM", policy: invalid }).surface, "plugin");
+});
+
+test("manifest/policy parse errors never echo raw JSON content into errors or audit", () => {
+  const secret = "sk-live-SUPERSECRET1234567890";
+  const realParse = JSON.parse;
+  JSON.parse = () => {
+    throw new Error('Unexpected token, "' + secret + '" is not valid JSON');
+  };
+  try {
+    const parsed = parseAdapterManifest('{"id":"acme"}', { source: "workspace", file: "acme.json" });
+    assert.equal(parsed.adapter, null);
+    assert.match(parsed.error, /invalid JSON/);
+    assert.ok(!parsed.error.includes(secret), "manifest parse error must not contain the raw payload");
+    const policy = parseAdapterPolicy("{}");
+    assert.equal(policy.policy, null);
+    assert.match(policy.error, /invalid JSON/);
+    assert.ok(!policy.error.includes(secret), "policy parse error must not contain the raw payload");
+  } finally {
+    JSON.parse = realParse;
+  }
+});
+
+test("loader refuses symlinks, non-regular files and oversized manifests fail-closed", () => {
+  const work = tmp("winkit-adapter-files-");
+  const dir = path.join(work, ".winkit", "plugins");
+  fs.mkdirSync(dir, { recursive: true });
+  const outside = path.join(work, "outside.json");
+  fs.writeFileSync(outside, JSON.stringify(base({ id: "outside" })));
+  fs.symlinkSync(outside, path.join(dir, "link.json"));
+  fs.mkdirSync(path.join(dir, "folder.json"));
+  fs.writeFileSync(path.join(dir, "huge.json"), " ".repeat(daemon.MAX_ADAPTER_FILE_BYTES + 1));
+  fs.writeFileSync(path.join(dir, "ok.json"), JSON.stringify(base({ id: "ok" })));
+
+  const events = [];
+  const loaded = daemon.loadWorkspacePlugins(work, { audit: (e) => events.push(e) });
+  assert.deepEqual(loaded.plugins.map((p) => p.id), ["ok"], "only the regular manifest loads");
+  assert.ok(!loaded.plugins.some((p) => p.id === "outside"), "symlinked manifest never loads");
+  assert.ok(loaded.errors.some((e) => e.includes("link.json") && /symlink/.test(e)));
+  assert.ok(loaded.errors.some((e) => e.includes("folder.json") && /not a regular file/.test(e)));
+  assert.ok(loaded.errors.some((e) => e.includes("huge.json") && /exceeds/.test(e)));
+  const rejected = events.filter((e) => e.event === "adapter-rejected");
+  assert.equal(rejected.length, 3);
+  assert.ok(rejected.every((e) => e.file && e.reason), "rejections carry redacted context");
+});
+
+test("loader reports symlinked adapter policy instead of following it", () => {
+  const work = tmp("winkit-adapter-policy-link-");
+  fs.mkdirSync(path.join(work, ".winkit"), { recursive: true });
+  const real = path.join(work, "policy.json");
+  fs.writeFileSync(real, JSON.stringify({ policyVersion: 1, defaultSurfaceOrder: ["gui"] }));
+  fs.symlinkSync(real, path.join(work, ".winkit", "adapter-policy.json"));
+  const loaded = daemon.loadWorkspacePlugins(work);
+  assert.equal(loaded.policy, null);
+  assert.ok(loaded.errors.some((e) => e.includes("adapter-policy.json") && /symlink/.test(e)));
+});

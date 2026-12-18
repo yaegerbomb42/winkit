@@ -13,9 +13,9 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (546 names after adapter sandbox+audit)", () => {
+test("export surface characterized (547 names after adapter file-size guard)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 546);
+  assert.equal(names.length, 547);
   for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages"])
     assert.ok(k in daemon, k);
 });

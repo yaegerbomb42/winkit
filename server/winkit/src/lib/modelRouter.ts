@@ -497,21 +497,51 @@ export function turnCost(turn: UsageTurn, price: ModelPrice = priceForModel(turn
   return costForTokens(turn, price);
 }
 
-export type TurnSavings = { actual: number; baseline: number; saved: number };
+export type TurnSavings = {
+  actual: number;
+  baseline: number;
+  saved: number;
+  /** False when the actual price is unknown; actual is then 0 and excluded, never $0 evidence. */
+  actualKnown: boolean;
+  /** False when the baseline price is unknown; baseline/saved are then excluded. */
+  baselineKnown: boolean;
+};
 
 /** What this turn cost vs. running the same tokens on the baseline frontier model. */
 export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE_FRONTIER_MODEL): TurnSavings {
   // Frozen decision-time snapshot wins; later price/baseline revisions never
-  // rewrite history. Unknown snapshot cost stays unknown (NaN-free: excluded
-  // by summarizeSavings via costUsd === null checks there).
-  if (turn.costUsd !== undefined || turn.baselineCostUsd !== undefined) {
-    const actual = turn.costUsd ?? 0;
-    const baseline = turn.baselineCostUsd ?? actual;
-    return { actual, baseline, saved: baseline - actual };
+  // rewrite history. Unknown snapshot prices stay unknown (0 placeholders are
+  // flagged so summarizeSavings excludes them instead of counting $0).
+  const hasSnapshot = turn.costUsd !== undefined || turn.baselineCostUsd !== undefined;
+  if (hasSnapshot) {
+    const costKnown = typeof turn.costUsd === "number" && Number.isFinite(turn.costUsd);
+    const baseKnown = typeof turn.baselineCostUsd === "number" && Number.isFinite(turn.baselineCostUsd);
+    const actual = costKnown ? (turn.costUsd as number) : 0;
+    const baseline = baseKnown ? (turn.baselineCostUsd as number) : actual;
+    // Legacy snapshots that only recorded costUsd keep their zero-savings
+    // semantics instead of flagging a baseline that was never recorded.
+    const baselineKnown = turn.baselineCostUsd !== undefined ? baseKnown : costKnown;
+    return {
+      actual,
+      baseline,
+      saved: costKnown && baselineKnown ? baseline - actual : 0,
+      actualKnown: costKnown,
+      baselineKnown,
+    };
   }
-  const actual = turnCost(turn);
-  const baseline = costForTokens(turn, priceForModel(baselineModel));
-  return { actual, baseline, saved: baseline - actual };
+  const actualPrice = listPriceForModel(turn.model);
+  const baselinePrice = listPriceForModel(baselineModel);
+  const actualKnown = actualPrice !== null;
+  const baselineKnown = baselinePrice !== null;
+  const actual = actualPrice ? costForTokens(turn, actualPrice) : 0;
+  const baseline = baselinePrice ? costForTokens(turn, baselinePrice) : 0;
+  return {
+    actual,
+    baseline,
+    saved: actualKnown && baselineKnown ? baseline - actual : 0,
+    actualKnown,
+    baselineKnown,
+  };
 }
 
 /**
@@ -534,7 +564,19 @@ const round = (n: number, digits = 6) => {
   return Math.round(n * f) / f;
 };
 
-export type SavingsBucket = { turns: number; inputTokens: number; outputTokens: number; actualCost: number; baselineCost: number; saved: number };
+export type SavingsBucket = {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  actualCost: number;
+  baselineCost: number;
+  saved: number;
+  knownCostTurns: number;
+  unknownCostTurns: number;
+  knownBaselineTurns: number;
+  unknownBaselineTurns: number;
+  knownSavingsTurns: number;
+};
 
 export type SavingsSummary = {
   turns: number;
@@ -545,19 +587,41 @@ export type SavingsSummary = {
   saved: number;
   savedPct: number;
   baselineModel: string;
+  knownCostTurns: number;
+  unknownCostTurns: number;
+  unknownBaselineTurns: number;
+  knownSavingsTurns: number;
+  byPriceSource: Record<string, number>;
   byRole: Record<string, SavingsBucket>;
   byModel: Record<string, SavingsBucket>;
 };
 
-const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0 });
+const emptyBucket = (): SavingsBucket => ({
+  turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0,
+  knownCostTurns: 0, unknownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0,
+});
 
 function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
   b.turns++;
   b.inputTokens += nonNeg(turn.inputTokens);
   b.outputTokens += nonNeg(turn.outputTokens);
-  b.actualCost += s.actual;
-  b.baselineCost += s.baseline;
-  b.saved += s.saved;
+  if (s.actualKnown) {
+    b.knownCostTurns++;
+    b.actualCost += s.actual;
+    if (s.baselineKnown) {
+      b.knownBaselineTurns++;
+      b.knownSavingsTurns++;
+      b.baselineCost += s.baseline;
+      b.saved += s.saved;
+    } else {
+      b.unknownBaselineTurns++;
+    }
+  } else {
+    // Unknown actual price excludes the whole turn from cost/savings totals;
+    // its baseline (even if priced) is never reported as savings.
+    b.unknownCostTurns++;
+    if (!s.baselineKnown) b.unknownBaselineTurns++;
+  }
 }
 
 /** Aggregates recorded turns into the live meter (actual spend, frontier-only spend, savings). */
@@ -565,10 +629,13 @@ export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BAS
   const total = emptyBucket();
   const byRole: Record<string, SavingsBucket> = {};
   const byModel: Record<string, SavingsBucket> = {};
+  const byPriceSource: Record<string, number> = {};
   for (const turn of turns ?? []) {
     if (!turn || typeof turn.model !== "string" || !turn.model) continue;
     const s = savingsForTurn(turn, baselineModel);
     addToBucket(total, turn, s);
+    const source = turn.priceSource ?? (s.actualKnown ? "list" : "unknown");
+    byPriceSource[source] = (byPriceSource[source] ?? 0) + 1;
     const role = turn.role ?? "unassigned";
     addToBucket((byRole[role] ??= emptyBucket()), turn, s);
     addToBucket((byModel[turn.model] ??= emptyBucket()), turn, s);
@@ -582,6 +649,11 @@ export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BAS
     saved: round(total.saved),
     savedPct: total.baselineCost > 0 ? round((total.saved / total.baselineCost) * 100, 1) : 0,
     baselineModel,
+    knownCostTurns: total.knownCostTurns,
+    unknownCostTurns: total.unknownCostTurns,
+    unknownBaselineTurns: total.unknownBaselineTurns,
+    knownSavingsTurns: total.knownSavingsTurns,
+    byPriceSource,
     byRole,
     byModel,
   };

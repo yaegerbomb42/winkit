@@ -12368,6 +12368,33 @@ export function validatePluginManifest(m) {
   return validateAdapterManifest(m, { source: "workspace" });
 }
 
+/** Manifest/policy files above this size are rejected instead of read into memory. */
+export const MAX_ADAPTER_FILE_BYTES = 256 * 1024;
+
+/**
+ * Read one adapter/policy file fail-closed. Symlinks and non-regular files are
+ * refused so a workspace cannot point the loader at a file outside its own
+ * .winkit tree. Missing files are reported separately (policy is optional).
+ */
+function readAdapterFile(dir, name) {
+  const full = path.join(dir, name);
+  let st;
+  try { st = fs.lstatSync(full); } catch (e) {
+    if (e && e.code === "ENOENT") return { missing: true, text: null, error: null };
+    return { missing: false, text: null, error: "unreadable (" + ((e && e.code) || "error") + ")" };
+  }
+  if (st.isSymbolicLink()) return { missing: false, text: null, error: "symlinked files are not loaded" };
+  if (!st.isFile()) return { missing: false, text: null, error: "not a regular file" };
+  if (st.size > MAX_ADAPTER_FILE_BYTES) {
+    return { missing: false, text: null, error: "file exceeds " + MAX_ADAPTER_FILE_BYTES + " bytes" };
+  }
+  try {
+    return { missing: false, text: fs.readFileSync(full, "utf8"), error: null };
+  } catch (e) {
+    return { missing: false, text: null, error: "unreadable (" + ((e && e.code) || "error") + ")" };
+  }
+}
+
 /**
  * Load app adapters for a workspace: user/workspace plugins from
  * .winkit/plugins plus signed company adapters from .winkit/adapters/company
@@ -12392,7 +12419,14 @@ export function loadWorkspacePlugins(workDir, opts = {}) {
     let files = [];
     try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort(); } catch { continue; }
     for (const f of files) {
-      const { adapter, error } = parseAdapterManifest(fs.readFileSync(path.join(dir, f), "utf8"), { source, file: f });
+      const read = readAdapterFile(dir, f);
+      if (read.error) {
+        errors.push(f + ": " + read.error);
+        emitAudit("adapter-rejected", { reason: read.error }, { file: f, source });
+        continue;
+      }
+      if (read.missing) continue;
+      const { adapter, error } = parseAdapterManifest(read.text, { source, file: f });
       if (error) {
         errors.push(f + ": " + error);
         emitAudit("adapter-rejected", { reason: error }, { file: f, source });
@@ -12406,11 +12440,17 @@ export function loadWorkspacePlugins(workDir, opts = {}) {
   // Surface policy as data (.winkit/adapter-policy.json): fail-closed — an
   // invalid policy is reported and ignored, resolution keeps defaults.
   let policy = null;
-  try {
-    const parsed = parseAdapterPolicy(fs.readFileSync(path.join(workDir, ".winkit", "adapter-policy.json"), "utf8"));
-    if (parsed.error) errors.push("adapter-policy.json: " + parsed.error);
-    else policy = parsed.policy;
-  } catch { /* no policy file: defaults */ }
+  const policyRead = readAdapterFile(path.join(workDir, ".winkit"), "adapter-policy.json");
+  if (policyRead.error) {
+    errors.push("adapter-policy.json: " + policyRead.error);
+    emitAudit("adapter-rejected", { reason: policyRead.error }, { file: "adapter-policy.json", source: "workspace" });
+  } else if (!policyRead.missing) {
+    const parsed = parseAdapterPolicy(policyRead.text);
+    if (parsed.error) {
+      errors.push("adapter-policy.json: " + parsed.error);
+      emitAudit("adapter-rejected", { reason: parsed.error }, { file: "adapter-policy.json", source: "workspace" });
+    } else policy = parsed.policy;
+  }
   for (const s of registry.shadowed) {
     emitAudit("adapter-shadowed", { id: s.id, reason: s.source + " shadowed by " + s.shadowedBy });
   }
