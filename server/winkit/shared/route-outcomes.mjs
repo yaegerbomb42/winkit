@@ -123,7 +123,11 @@ export function mergeRouteOutcomes(existing, incoming, max = 2000) {
     const prev = byId.get(r.attemptId);
     if (!prev) { byId.set(r.attemptId, r); continue; }
     const terminal = (x) => x.terminalStream === "completed" || x.terminalStream === "error" || x.terminalStream === "aborted";
-    if ((prev.outcome === "unknown" && r.outcome !== "unknown") || (terminal(r) && !terminal(prev))) {
+    const verified = (x) => x.outcome === "verified-success" || x.outcome === "verified-failure";
+    // A verified outcome is never overwritten — not even by a later record
+    // carrying terminal-stream evidence (that evidence may update metadata
+    // only via merge when the previous outcome was not verified).
+    if (!verified(prev) && ((prev.outcome === "unknown" && r.outcome !== "unknown") || (terminal(r) && !terminal(prev)))) {
       byId.set(r.attemptId, { ...prev, ...r, outcome: r.outcome !== "unknown" ? r.outcome : prev.outcome });
     }
   }
@@ -193,6 +197,7 @@ export function eligibility(candidate, req = {}) {
   if (candidate.enabled === false) reasons.push("profile/model disabled");
   if (candidate.capabilityOk === false) reasons.push("capability incompatible");
   if (req.contextTokens && candidate.contextWindow && candidate.contextWindow < req.contextTokens) reasons.push("context window too small");
+  if (candidate.estimatedCostUsd != null && !(typeof candidate.estimatedCostUsd === "number" && Number.isFinite(candidate.estimatedCostUsd) && candidate.estimatedCostUsd >= 0)) reasons.push("estimated cost invalid (unknown, never negative/$0-ranked)");
   if (req.budgetUsd != null && candidate.estimatedCostUsd != null && candidate.estimatedCostUsd > req.budgetUsd) reasons.push("over budget");
   if (candidate.cooling) reasons.push("cooling down");
   return { eligible: reasons.length === 0, reasons };
@@ -225,7 +230,8 @@ export function selectMeasured(candidates, posteriors, req = {}) {
   const reliable = mature.filter((s) => s.posterior.conservative >= floor);
   const pool = reliable.length ? reliable : mature;
   const expected = (s) => {
-    const cost = s.candidate.estimatedCostUsd ?? s.posterior.avgCostUsd;
+    const raw = s.candidate.estimatedCostUsd ?? s.posterior.avgCostUsd;
+    const cost = typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : null;
     return cost == null ? null : cost / s.posterior.conservative;
   };
   const ranked = [...pool].sort((a, b) => {
@@ -365,21 +371,35 @@ export function savingsSnapshot(usage, actualResolved, baselineModel, baselineRe
   };
 }
 
-/** Aggregates snapshots; unknown-cost turns counted separately, never as $0. */
+const validCost = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+
+/**
+ * Aggregates snapshots; unknown-cost turns counted separately, never as $0.
+ * Savings (baseline/saved/pairedActual) are computed only over paired turns
+ * whose outcome is verified-success — or which carry no outcome field at all
+ * (bare savingsSnapshot records). Failed, errored, cancelled and unverified
+ * attempts still count toward actual spend, but never claim savings.
+ * `pairedActualCostUsd` is the actual spend of exactly the paired subset, so
+ * baselineCostUsd − pairedActualCostUsd = savedUsd always holds.
+ */
 export function summarizeEconomics(records) {
-  let known = 0, unknown = 0, actual = 0, baseline = 0, saved = 0, baselineKnown = 0;
+  let known = 0, unknown = 0, actual = 0, baseline = 0, saved = 0, pairedActual = 0, baselineKnown = 0;
   const bySource = {};
   for (const r of records || []) {
     const src = r.priceSource || "unknown";
     bySource[src] = (bySource[src] || 0) + 1;
-    if (r.costUsd == null) { unknown++; continue; }
+    const cost = validCost(r.costUsd);
+    if (cost == null) { unknown++; continue; }
     known++;
-    actual += r.costUsd;
-    if (r.baselineCostUsd != null) { baseline += r.baselineCostUsd; saved += r.baselineCostUsd - r.costUsd; baselineKnown++; }
+    actual += cost;
+    const base = validCost(r.baselineCostUsd);
+    const outcomeOk = r.outcome === undefined || r.outcome === "verified-success";
+    if (base != null && outcomeOk) { baseline += base; saved += base - cost; pairedActual += cost; baselineKnown++; }
   }
   return {
     turns: (records || []).length, knownCostTurns: known, unknownCostTurns: unknown,
     actualCostUsd: actual, baselineCostUsd: baselineKnown ? baseline : null,
+    pairedActualCostUsd: baselineKnown ? pairedActual : null, baselineKnownTurns: baselineKnown,
     savedUsd: baselineKnown ? saved : null, byPriceSource: bySource,
   };
 }
