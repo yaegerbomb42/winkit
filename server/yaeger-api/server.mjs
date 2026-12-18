@@ -1,19 +1,90 @@
 import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
-import path from "node:path";
+import nodePath from "node:path";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 import { handleWonderId } from "./wonderid.mjs";
 import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
+import { createSessionAuth } from "./rest-auth.mjs";
+import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
 import { metrics, renderPrometheus } from "./metrics.mjs";
 import { logEvent } from "./log.mjs";
 
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
-const DATA_FILE = process.env.YAEGER_STATE_FILE || "/data/state.json";
+// Admin-token guard for /api/admin/* (except the public rooms listing).
+// Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
+// deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
+const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
+const DATA_FILE = process.env.YAEGER_STATE_FILE || process.env.DATA_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
+const sessionAuth = createSessionAuth();
+
+// Optional Redis-backed budgets shared by every API instance. Until the
+// connection is ready (or if Redis is down) requests use the local bucket.
+let sharedLimiter = null;
+let sharedLimiterSettled = false;
+const sharedLimiterReady = sharedRateLimiterFromEnv()
+  .then((limiter) => { sharedLimiter = limiter; return limiter; })
+  .catch(() => null)
+  .finally(() => { sharedLimiterSettled = true; });
+
+async function limitRest(key, policy) {
+  if (sharedLimiter) {
+    const shared = await sharedLimiter.allow(key, policy);
+    if (shared !== null) return shared;
+  }
+  return restGuard.allow(key, policy);
+}
+
+/** Gate a REST write. Returns the gate (with `sub`) or null after replying 401. */
+function writeAuth(req, res, scope) {
+  const gate = sessionAuth.gate(req);
+  if (sessionAuth.mode !== "off") res.setHeader("X-REST-Auth", gate.reason);
+  if (!gate.allowed) {
+    metrics.note("rest_auth_rejected_total", { scope, reason: gate.reason });
+    json(res, 401, {
+      error: "A session token is required for this write. POST /api/session first.",
+      code: "auth_required",
+      scope,
+    });
+    return null;
+  }
+  return gate;
+}
+
+// HMAC secret for bridge auth tokens (random per boot unless pinned via AUTH_SECRET).
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString("hex");
+
+// Bridge tokens were previously unsigned base64 (forgeable by anyone who could
+// guess a uid/email). Tokens are now HMAC-signed; verification is timing-safe.
+function signAuthToken(uid, email) {
+  const payload = Buffer.from(uid + ":" + email + ":" + Date.now()).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+  return "vps-jwt-" + payload + "." + sig;
+}
+
+function verifyAuthToken(token) {
+  try {
+    if (typeof token !== "string" || !token.startsWith("vps-jwt-")) return null;
+    const raw = token.slice("vps-jwt-".length);
+    const dot = raw.indexOf(".");
+    if (dot <= 0) return null;
+    const payload = raw.slice(0, dot);
+    const sig = raw.slice(dot + 1);
+    const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parts = Buffer.from(payload, "base64url").toString("utf8").split(":");
+    if (!parts[0] || !parts[1]) return null;
+    return { uid: parts[0], email: parts[1] };
+  } catch {
+    return null;
+  }
+}
 
 const ALLOWED_ORIGINS = new Set([
   "https://yaegerbomb42.github.io",
@@ -148,7 +219,7 @@ function loadState() {
 let state = loadState();
 function saveState() {
   try {
-    fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    fs.mkdirSync(nodePath.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
@@ -235,13 +306,16 @@ async function callLiteLLM({ taskType = "auto", messages, temperature = 0.6, max
 
     const raw = await res.text();
     if (!res.ok) {
-      throw Object.assign(new Error(`LiteLLM ${res.status}: ${raw.slice(0, 300)}`), { status: 502 });
+      // Sanitized on purpose: never leak upstream/internal error text to clients.
+      logEvent("warn", "llm.upstream_error", { status: res.status, detail: raw.slice(0, 300) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     let data;
     try {
       data = JSON.parse(raw);
     } catch {
-      throw Object.assign(new Error("LiteLLM returned non-JSON response"), { status: 502 });
+      logEvent("warn", "llm.upstream_non_json", { detail: raw.slice(0, 120) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     const content = data.choices?.[0]?.message?.content || "";
     return {
@@ -350,6 +424,30 @@ async function streamChatToClient(req, res, body) {
   }
 }
 
+// Per-IP HTTP rate limits (requests and AI-provider calls per minute).
+const RATE_GLOBAL_MAX = Math.max(1, Number(process.env.RATE_GLOBAL_MAX || 300));
+const RATE_LLM_MAX = Math.max(1, Number(process.env.RATE_LLM_MAX || 40));
+const RATE_WINDOW_MS = 60000;
+const LLM_PATH_RE = /^\/(api)?\/?(llm|chat|generate|topics)/;
+const httpRate = new Map(); // ip -> { windowStart, count, llmCount }
+function rateLimit(req, pathName) {
+  const ip = (req.socket && req.socket.remoteAddress) || "unknown";
+  const now = Date.now();
+  let e = httpRate.get(ip);
+  if (!e || now - e.windowStart >= RATE_WINDOW_MS) {
+    e = { windowStart: now, count: 0, llmCount: 0 };
+    if (httpRate.size > 10000) httpRate.clear(); // safety valve against memory growth
+    httpRate.set(ip, e);
+  }
+  e.count++;
+  const isLlm = LLM_PATH_RE.test(pathName);
+  if (isLlm) e.llmCount++;
+  const retryAfter = Math.max(1, Math.ceil((e.windowStart + RATE_WINDOW_MS - now) / 1000));
+  if (e.count > RATE_GLOBAL_MAX) return { ok: false, retryAfter };
+  if (isLlm && e.llmCount > RATE_LLM_MAX) return { ok: false, retryAfter };
+  return { ok: true };
+}
+
 function setCors(req, res) {
   const origin = req.headers.origin;
   if (origin && (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -359,8 +457,32 @@ function setCors(req, res) {
   }
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-admin-token,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
+  // Baseline security headers on every response (from sec-hardening).
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+}
+
+function isAdminAuthorized(req) {
+  if (!ADMIN_TOKEN) return false;
+  // Node lowercases header names; duplicate x-admin-token values arrive joined
+  // (or as an array), so normalize to a single string before comparing.
+  const rawHeader = req.headers["x-admin-token"];
+  const headerToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  // RFC 7235: the auth scheme is case-insensitive ("Bearer" == "bearer").
+  const bearer = String(req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  const presented = String(headerToken || (bearer ? bearer[1] : "")).trim();
+  if (!presented) return false;
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(ADMIN_TOKEN, "utf8");
+  // timingSafeEqual throws on length mismatch; short-circuit first.
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function denyAdmin(res) {
+  return json(res, 403, { success: false, error: "admin authorization required" });
 }
 
 function json(res, status, data) {
@@ -377,7 +499,9 @@ function readBody(req) {
     const fail = (err) => {
       if (settled) return;
       settled = true;
-      try { req.destroy(); } catch {}
+      // Drain instead of destroying the socket so the caller can still send a
+      // clean 413 response; destroying here surfaces as ECONNRESET on clients.
+      try { req.resume(); } catch {}
       reject(err);
     };
     req.on("data", (chunk) => {
@@ -627,10 +751,20 @@ const ouraiClients = new Set();
 
 const server = http.createServer(async (req, res) => {
   metrics.note("http_requests_total", { method: req.method });
+  const requestId = String(req.headers["x-request-id"] || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64) || crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
   setCors(req, res);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     return res.end();
+  }
+  {
+    const pathName = String(req.url || "").split("?")[0];
+    const limited = rateLimit(req, pathName);
+    if (!limited.ok) {
+      res.setHeader("Retry-After", String(limited.retryAfter));
+      return json(res, 429, { error: "Too many requests. Slow down.", retryAfter: limited.retryAfter });
+    }
   }
 
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -645,6 +779,21 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");
     }
+    if (path === "/healthz" && req.method === "GET") {
+      return json(res, 200, { ok: true, status: "live", uptime: Math.round(process.uptime()) });
+    }
+    if (path === "/readyz" && req.method === "GET") {
+      let stateCheck = "ok";
+      try { fs.accessSync(nodePath.dirname(DATA_FILE), fs.constants.W_OK); } catch { stateCheck = "read-only"; }
+      const redisCheck = !process.env.REDIS_URL
+        ? "off"
+        : sharedLimiter
+          ? (sharedLimiter.up() ? "up" : "down")
+          : (sharedLimiterSettled ? "down" : "connecting");
+      const checks = { state: stateCheck, redis: redisCheck };
+      const ready = redisCheck !== "down";
+      return json(res, ready ? 200 : 503, { ok: ready, status: ready ? "ready" : "degraded", checks });
+    }
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
       let litellmOk = false;
       try {
@@ -656,6 +805,9 @@ const server = http.createServer(async (req, res) => {
         status: "ok",
         service: "yaeger-api",
         litellm: litellmOk,
+        uptime_s: Math.round(process.uptime()),
+        memory_mb: Math.round(process.memoryUsage().rss / 1048576),
+        metrics: { requests: metrics.counterValue("http_requests_total"), stateWriteErrors: 0 },
         tiers: [...TIERS],
         providers: { groq: 15, mistral: 14, nvidia: 8 },
         rooms: rt ? rt.getRoomCount() : 0,
@@ -1018,6 +1170,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { rooms, count: rooms.length });
     }
 
+    // Anonymous/user session for REST writes (HMAC token, no database lookup).
+    if (path === "/api/session" && req.method === "POST") {
+      if (!await limitRest(`session:${clientIp(req)}`, { capacity: 30, refillPerSec: 0.2 })) {
+        return json(res, 429, { error: "Too many session requests. Slow down." });
+      }
+      const body = await readBody(req);
+      return json(res, 201, sessionAuth.issue({ userId: body.userId, username: body.username }));
+    }
+
     // Games: Scores & AI Mission Director
     if (path === "/api/games/scores" && req.method === "GET") {
       const game = url.searchParams.get("game");
@@ -1025,7 +1186,9 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scores: list.slice(0, 30) });
     }
     if (path === "/api/games/scores" && req.method === "POST") {
-      if (!restGuard.allow(`scores:${clientIp(req)}`, restGuard.limits.scoreBucket)) {
+      const gate = writeAuth(req, res, "scores");
+      if (!gate) return;
+      if (!await limitRest(`scores:${gate.sub || clientIp(req)}`, restGuard.limits.scoreBucket)) {
         metrics.note("rest_rejected_total", { route: "scores", reason: "rate_limited" });
         return json(res, 429, { error: "Too many score submissions. Slow down." });
       }
@@ -1284,7 +1447,7 @@ const server = http.createServer(async (req, res) => {
       }
       const puckUser = getOrCreatePuckUser(state, { email, username: body.username || body.name });
       saveState();
-      const token = "vps-jwt-" + Buffer.from(`${puckUser.uid}:${email}`).toString("base64");
+      const token = signAuthToken(puckUser.uid, email);
       return json(res, path.includes("register") ? 201 : 200, {
         ok: true,
         success: true,
@@ -1305,12 +1468,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/progress/nodes" && req.method === "GET") return json(res, 200, Object.values(state.adaptiveProgress));
     if (path.startsWith("/api/progress/nodes/") && req.method === "PUT") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
       const nodeId = decodeURIComponent(path.split("/").pop());
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(nodeId)) {
         metrics.note("rest_rejected_total", { route: "progress", reason: "invalid_id" });
         return json(res, 400, { error: "Invalid node id" });
       }
-      if (!restGuard.allow(`progress:${clientIp(req)}`, restGuard.limits.progressBucket)) {
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
         metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
         return json(res, 429, { error: "Too many updates. Slow down." });
       }
@@ -1333,7 +1498,9 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/progress/nodes/reset" && req.method === "POST") { state.adaptiveProgress = {}; saveState(); return json(res, 200, { ok: true }); }
     if (path === "/api/progress/sessions" && req.method === "GET") return json(res, 200, state.adaptiveSessions);
     if (path === "/api/progress/sessions" && req.method === "POST") {
-      if (!restGuard.allow(`progress:${clientIp(req)}`, restGuard.limits.progressBucket)) {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
         metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
         return json(res, 429, { error: "Too many updates. Slow down." });
       }
@@ -1584,6 +1751,7 @@ const server = http.createServer(async (req, res) => {
         rooms_total: () => rt.getRoomCount(),
         state_scores: () => state.scores.length,
         state_kv_namespaces: () => Object.keys(state.kv || {}).length,
+        redis_shared_limiter_up: () => (sharedLimiter ? (sharedLimiter.up() ? 1 : 0) : 0),
       }));
     }
 
@@ -1599,6 +1767,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, state.manifestPosts);
     }
     if (path === "/api/admin/posts" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const body = await readBody(req);
       const post = { id: "post-" + crypto.randomUUID().slice(0, 6), title: body.title || "Note", category: body.category || "Thoughts", content: body.content || "", createdAt: new Date().toISOString() };
       state.manifestPosts.unshift(post);
@@ -1606,6 +1775,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { success: true, posts: state.manifestPosts });
     }
     if (path.startsWith("/api/admin/posts/") && req.method === "DELETE") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const id = decodeURIComponent(path.split("/").pop());
       state.manifestPosts = state.manifestPosts.filter((p) => p.id !== id);
       saveState();
@@ -1854,12 +2024,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { rooms: state.puckoffRooms || [], playersOnline: rt ? rt.getRoomCount() : 1, totalRooms: (state.puckoffRooms || []).length, totalTimePlayedSeconds: 3600 });
     }
     if (path === "/api/admin/users" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       return json(res, 200, { success: true, users: Object.values(state.puckoffUsers || {}).map((u) => ({ id: u.uid, email: u.email, username: u.username, icons: u.icons || [], freePacks: u.free_packs || 0 })) });
     }
     if (path === "/api/admin/revenue" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       return json(res, 200, { success: true, totalRevenue: "0.00", transactions: [] });
     }
     if (path === "/api/admin/simulate-purchase" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
       const body = await readBody(req).catch(() => ({}));
       const u = getOrCreatePuckUser(state, { email: body.email, uid: body.uid });
       u.free_packs = (u.free_packs || 0) + 1;
@@ -2411,7 +2584,9 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
       }
       if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
-        if (!restGuard.allow(`kv:${clientIp(req)}`, restGuard.limits.kvBucket)) {
+        const gate = writeAuth(req, res, "kv");
+        if (!gate) return;
+        if (!await limitRest(`kv:${gate.sub || clientIp(req)}`, restGuard.limits.kvBucket)) {
           metrics.note("rest_rejected_total", { route: "kv", reason: "rate_limited" });
           return json(res, 429, { error: "Too many writes. Slow down." });
         }
@@ -2449,6 +2624,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { error: "Not found" });
   } catch (err) {
     logEvent("error", "http.unhandled", {
+      requestId,
       method: req.method,
       path: String(req.url || "").split("?")[0].slice(0, 120),
       message: String(err?.message || err).slice(0, 200),
@@ -2461,5 +2637,30 @@ const server = http.createServer(async (req, res) => {
 const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGINS });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
+  // Report the actual bound port (PORT may be 0 = ephemeral, e.g. in tests).
+  const boundPort = server.address()?.port ?? PORT;
+  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${boundPort}`);
+  logEvent("info", "server.started", { port: boundPort, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
 });
+
+process.on("unhandledRejection", (err) => {
+  metrics.note("process_unhandled_rejections_total");
+  logEvent("error", "process.unhandled_rejection", { message: String(err?.message || err).slice(0, 200) });
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent("info", "server.shutdown", { signal });
+  try { rt.io.close(); } catch {}
+  try { rt.mp.close(); } catch {}
+  try { sharedLimiter?.close?.(); } catch {}
+  try { saveState(); } catch {}
+  try { server.close(); } catch {}
+  // Deliberately referenced: a graceful stop must terminate even if a socket
+  // library leaves a handle open.
+  setTimeout(() => process.exit(0), 50);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

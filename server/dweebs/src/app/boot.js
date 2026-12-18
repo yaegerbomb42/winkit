@@ -356,7 +356,9 @@ function wireNetEvents(ctx) {
   net.on?.('room', refresh);
   net.on?.('ping', () => updatePing(nodes.lobby, net.rttMs));
   net.on?.('reconnecting', d => toast.warn('Reconnecting to the server…', { key: 'net' }));
-  net.on?.('disconnected', d => toast.error('Disconnected from the server.', { key: 'net' }));
+  // A deliberate client-side close (leaving, swapping the offline mock for the real client)
+  // is not a lost connection; only a network drop earns the error toast.
+  net.on?.('disconnected', d => { if (d?.reason !== 'client-leave') toast.error('Disconnected from the server.', { key: 'net' }); });
   net.on?.('connected', d => {
     if (d?.reconnected) toast.info('Back online.', { key: 'net' });
     refresh();

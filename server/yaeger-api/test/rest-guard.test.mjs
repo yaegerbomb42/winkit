@@ -34,6 +34,9 @@ describe("rest guard units", () => {
     assert.equal(ok.entry.score, 12);
     assert.equal(ok.entry.game, "puckoff");
     assert.equal(ok.entry.meta.length, 40);
+    assert.equal(validateScore({ player: "A", score: 6_000_000, game: "Star Rider" }).ok, false);
+    assert.equal(validateScore({ player: "A", score: 4_000_000, game: "star-rider" }).ok, true);
+    assert.equal(validateScore({ player: "A", score: 4_000_000, game: "unknown-game" }).ok, true);
   });
 
   it("caps KV values, namespaces and keys", () => {

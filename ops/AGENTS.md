@@ -36,6 +36,18 @@ node ops/scripts/vps.mjs shell                  # interactive ssh (adds --agent 
 node ops/scripts/vps.mjs backup                 # list ~/backups/weekly
 ```
 
+Offline repo tooling (no VPS needed):
+
+```bash
+node ops/scripts/wonderments.mjs check        # bridge integrity + env/secret audit + API-route drift + storage scan
+node ops/scripts/wonderments.mjs api mp       # yaeger-api route lookup (generated map: ops/API-ROUTES.md)
+node ops/scripts/wonderments.mjs list         # service registry (ops/services.json)
+node ops/scripts/audit-env.mjs --strict       # env parity as a hard gate (default: warnings only)
+```
+
+After changing routes in `server/yaeger-api/server.mjs`: `node ops/scripts/api-routes.mjs --write`
+(regenerates `ops/api-routes.json` + `ops/API-ROUTES.md`; CI fails on drift).
+
 `--dry-run` prints commands without running them. Env overrides: `VPS_SSH_TARGET` (default alias `yaeger-vps`), `VPS_SSH_KEY` (CI).
 
 ## Deploy map (source → VPS → public)
@@ -55,7 +67,7 @@ Registry of truth: `services.json`. Summary:
 
 - **Read-only first.** `status`/`inventory`/`doctor` before changing anything. State what you will change before running a deploy.
 - **Never edit NPM's sslip host in the UI** and never overwrite `npm-data/.../55.conf` from this repo without reading `inventory.md` §Proxy first. To reload proxy after a manual edit: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`.
-- **Never commit** `.env`, `*.pem`, keys, `server.mjs.bak.*`, `node_modules`, `dist`. The deploy rsync excludes `.env` on purpose — VPS `.env` is the only copy of provider keys.
+- **Never commit** `.env`, `*.pem`, keys, `server.mjs.bak.*`, `node_modules`, `dist`. The deploy rsync excludes `.env` on purpose — VPS `.env` is the only copy of provider keys. `node ops/scripts/audit-env.mjs` runs a secret tripwire over the tree if you want a pre-push check.
 - **litellm is defined but NOT running** (`yaeger-api` compose, health shows `litellm:false`). Do not start it as a side effect; `deploy yaeger-api` only recreates the `yaeger-api` service.
 - **winkit:** `deploy winkit` (default) does the proven branch flow on the VPS: `git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && docker compose up -d --build` in `deploy/runner`. `--mode repo` rsyncs `server/winkit/` instead (the from-`main` path). `apps/winkit` on `main` is only the Pages export — never deploy the daemon from an export build.
 - Rollback yaeger-api: previous `server.mjs` kept as `~/yaeger-api/server.mjs.bak.*` (newest 3) + archives in `~/backups/`; copy back and `docker compose up -d yaeger-api`. Rollback others: re-run deploy at the previous git state / previous image tag (`stickshot-mp` publishes `ghcr.io/yaegerbomb42/stickshot-mp:latest`).

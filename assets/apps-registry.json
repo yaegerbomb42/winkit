@@ -91,6 +91,16 @@
       "colors": ["#cf4df3", "#9516a1"],
       "href": "/?app=curaitor",
       "direct": "/apps/curaitor/index.html"
+    },
+    {
+      "slug": "undercrypt",
+      "name": "Undercrypt",
+      "cat": "originals",
+      "tagline": "Seed-based roguelike dungeon crawler",
+      "emoji": "🕯️",
+      "colors": ["#7c5cff", "#2a1a4d"],
+      "href": "/?app=undercrypt",
+      "direct": "/apps/undercrypt/index.html"
     }
   ]
 }

@@ -53,8 +53,6 @@ export class SkyRig {
   ambient: THREE.AmbientLight;
   fog: THREE.FogExp2;
   todIndex = 1;
-  private blend: { top: THREE.Color; horizon: THREE.Color; ground: THREE.Color; sun: THREE.Color; sunDir: THREE.Vector3; stars: number; night: number };
-  private target = { ...({} as any) };
   sunDir = new THREE.Vector3(0.4, 0.6, 0.3);
 
   constructor(scene: THREE.Scene) {
@@ -83,13 +81,12 @@ export class SkyRig {
     this.ambient = new THREE.AmbientLight(0x334455, 0.45);
     scene.add(this.ambient);
     scene.fog = this.fog = new THREE.FogExp2(0xbcd6ea, 0.00034);
-    this.blend = { top: new THREE.Color(), horizon: new THREE.Color(), ground: new THREE.Color(0x22252a), sun: new THREE.Color(), sunDir: new THREE.Vector3(), stars: 0, night: 0 };
-    this.apply(this.todIndex, true);
+    this.apply(this.todIndex);
   }
 
   cycle() { this.todIndex = (this.todIndex + 1) % TIMES.length; return TIMES[this.todIndex].name; }
 
-  apply(i: number, instant = false) {
+  apply(i: number) {
     const t = TIMES[i];
     const isNight = t.name.includes('NIGHT');
     const isBlue = t.name.includes('BLUE');
@@ -120,11 +117,8 @@ export class SkyRig {
     this.ambient.color.set(t.ambient);
     this.ambient.intensity = isNight ? 0.7 : 0.5;
     this.sunDir.copy(sunDir);
-    this.blend.top.copy(top); this.blend.horizon.copy(horizon); this.blend.sun.copy(sunCol);
-    void instant;
   }
 
-  get isNight() { return TIMES[this.todIndex].name.includes('NIGHT') || TIMES[this.todIndex].name.includes('BLUE'); }
   get nightFactor() { const n = TIMES[this.todIndex].name; return n.includes('NIGHT') ? 1 : n.includes('BLUE') ? 0.6 : 0; }
 
   update(px: number, py: number, pz: number) {
@@ -132,7 +126,5 @@ export class SkyRig {
     this.sun.position.set(px + this.sunDir.x * 260, py + this.sunDir.y * 260, pz + this.sunDir.z * 260);
     this.sun.target.position.set(px, py, pz);
     this.sun.target.updateMatrixWorld();
-    const c = this.sun.shadow.camera as THREE.OrthographicCamera;
-    void c;
   }
 }

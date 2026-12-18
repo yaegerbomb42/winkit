@@ -28,6 +28,8 @@ const VM_FILES = [
   "scene.cjs",
   "verified.cjs",
   "authority.cjs",
+  "browser-fast.cjs",
+  "fast-tools.cjs",
 ];
 
 export function buildEmbeddedMap(vmDir = VM_DIR) {
