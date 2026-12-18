@@ -97,10 +97,10 @@ test("daemon URL normalization and machine input validation", () => {
 test("setup command per OS uses the real one-command flow", () => {
   for (const os of ["macos", "linux"]) {
     const cmd = setupCommand(os);
-    assert.match(cmd, /git clone https:\/\/github\.com\/yaegerbomb42\/winkit/);
-    assert.match(cmd, /npm ci && npm run dev$/);
+    assert.match(cmd, /scripts\/install\.sh/);
+    assert.doesNotMatch(cmd, /npm run dev|git clone|npm ci/);
   }
-  assert.match(setupCommand("vps"), /npm run dev:daemon$/);
+  assert.match(setupCommand("vps"), /--runner/);
   assert.equal(extractPairCode("http://localhost:3000/#pair=abc123"), "abc123");
   assert.equal(extractPairCode("  bare-code  "), "bare-code");
 });

@@ -34,6 +34,76 @@ test("disk-only journal (no meta) replays; gaps reported", () => {
   assert.equal(journalFor("run-absent", dir), null);
 });
 
+test("recoverLastSeq tail-seek equals the full scan on torn, corrupt, blank, empty and missing files", () => {
+  const dir = tmp("winkit-journal-");
+  const cases = [
+    ["run-a", '{"type":"x","seq":1,"t":1}\n{"type":"x","seq":2,"t":2}\n', 2],
+    ["run-b", '{"type":"x","seq":1,"t":1}\n{"type":"x","seq":2,"t":2}', 2],
+    ["run-c", '{"type":"x","seq":1,"t":1}\n{"type":"x","seq":4', 1], // torn tail (crash mid-append)
+    ["run-d", '{"type":"x","seq":1,"t":1}\nGARBAGE\n{"type":"x","seq":3,"t":3}\n', 3],
+    ["run-e", '{"type":"x","seq":1,"t":1}\n\n\n', 1],
+    ["run-f", "", 0],
+    ["run-g", "not json at all\n", 0],
+    ["run-h", '{"type":"x","seq":7,"t":1}', 7],
+    ["run-i", '[1,2,3]\n{"type":"x","seq":5,"t":1}\n', 5],
+    ["run-j", '{"type":"x","seq":1,"t":1}\n{"no":"seq key"}\n', 1],
+  ];
+  for (const [id, content, expected] of cases) {
+    fs.writeFileSync(path.join(dir, id + ".ndjson"), content);
+    const raw = Object.assign(Object.create(RunJournal.prototype), { runId: id, dir });
+    const fullScan = raw.readDiskDetailed(Number.MAX_SAFE_INTEGER).lastSeq;
+    assert.equal(fullScan, expected, `${id}: fixture expectation`);
+    const recovered = journalFor(id, dir);
+    const got = recovered ? recovered.recoverLastSeq() : raw.recoverLastSeq();
+    assert.equal(got, expected, id);
+    assert.equal(got, fullScan, id + ": tail seek equals full scan");
+  }
+  assert.equal(journalFor("run-missing", dir), null, "no meta and no frames stays not-found");
+});
+
+test("recoverLastSeq tail-seek reads a bounded tail of a large journal, not the whole file", () => {
+  const dir = tmp("winkit-journal-");
+  const lines = [];
+  for (let seq = 1; seq <= 3000; seq++) {
+    if (seq === 1500 || seq === 1501) continue; // gap, like a failed append
+    lines.push(JSON.stringify({ type: "x", event: "e", text: "y".repeat(1600), seq, t: 1700000000000 + seq }));
+    if (seq === 2000) lines.push(""); // blank line
+    if (seq === 2500) lines.push("{corrupt but newline-terminated");
+  }
+  fs.writeFileSync(path.join(dir, "run-big.ndjson"), lines.join("\n") + "\n" + '{"type":"d","seq":9');
+  const size = fs.statSync(path.join(dir, "run-big.ndjson")).size;
+  assert.ok(size > 4 * 1024 * 1024, "fixture is big enough that a full scan dominates: " + size);
+
+  const raw = Object.assign(Object.create(RunJournal.prototype), { runId: "run-big", dir });
+  assert.equal(raw.recoverLastSeq(), 3000, "torn tail skipped, gap and corrupt line irrelevant to last seq");
+  assert.equal(raw.recoverLastSeq(), raw.readDiskDetailed(Number.MAX_SAFE_INTEGER).lastSeq, "equals full scan");
+
+  // Quantitative: bytes read by the tail seek stay bounded by the tail window,
+  // while the full scan must read (and parse) the entire journal.
+  const origReadSync = fs.readSync;
+  let tailBytes = 0;
+  fs.readSync = function (fd, buf, offset, length, position) { tailBytes += length; return origReadSync.call(this, fd, buf, offset, length, position); };
+  let scanBytes = 0;
+  try {
+    raw.recoverLastSeq();
+    fs.readSync = function (fd, buf, offset, length, position) { scanBytes += length; return origReadSync.call(this, fd, buf, offset, length, position); };
+    raw.readDiskDetailed(Number.MAX_SAFE_INTEGER);
+  } finally {
+    fs.readSync = origReadSync;
+  }
+  assert.ok(tailBytes <= 256 * 1024, `tail seek read ${tailBytes} bytes of ${size}`);
+  assert.ok(scanBytes >= size, `full scan reads the file (${scanBytes} >= ${size})`);
+
+  // Latency: same process, same file — tail seek must beat the scan it replaced.
+  const t0 = performance.now();
+  for (let i = 0; i < 5; i++) raw.recoverLastSeq();
+  const tailMs = (performance.now() - t0) / 5;
+  const t1 = performance.now();
+  for (let i = 0; i < 5; i++) raw.readDiskDetailed(Number.MAX_SAFE_INTEGER);
+  const scanMs = (performance.now() - t1) / 5;
+  assert.ok(tailMs * 3 < scanMs, `tail ${tailMs.toFixed(2)}ms vs scan ${scanMs.toFixed(2)}ms`);
+});
+
 test("write failure surfaces recordingDegraded, append still returns frame", () => {
   const dir = tmp("winkit-journal-");
   const j = new RunJournal("run-degraded", { dir });

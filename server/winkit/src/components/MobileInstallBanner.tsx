@@ -10,7 +10,7 @@
  * standalone. All browser access happens in effects, so SSR markup is stable.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Download, Plus, Share, X } from "lucide-react";
 import {
   createInstallPromptTracker,
@@ -31,30 +31,31 @@ export interface MobileInstallBannerProps {
   className?: string;
 }
 
+// Platform + dismissal snapshot, read once on the client. Cached so
+// useSyncExternalStore sees a stable reference; null on the server and when
+// already standalone, so SSR markup stays empty and hydration matches.
+let clientSnapshot: { info: PlatformInfo; dismissed: boolean } | null | undefined;
+function readClientSnapshot() {
+  if (clientSnapshot === undefined) {
+    const signals = readStandaloneSignals();
+    clientSnapshot = isStandalone(signals)
+      ? null
+      : { info: detectPlatform(signals.navigator ?? null), dismissed: isInstallBannerDismissed() };
+  }
+  return clientSnapshot;
+}
+const subscribeNever = () => () => {};
+const serverSnapshot = () => null;
+
 export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileInstallBannerProps) {
-  const [info, setInfo] = useState<PlatformInfo | null>(null);
+  const snapshot = useSyncExternalStore(subscribeNever, readClientSnapshot, serverSnapshot);
+  const info = snapshot?.info ?? null;
   const [prompt, setPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [dismissed, setDismissed] = useState(true);
+  const [dismissedLocal, setDismissedLocal] = useState(false);
+  const dismissed = (snapshot?.dismissed ?? true) || dismissedLocal;
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const trackerRef = useRef<InstallPromptTracker | null>(null);
-  const initRef = useRef(false);
-
-  // Platform + dismissal state, once, after hydration. Updates are applied in
-  // a microtask (external browser signal read) so they never run synchronously
-  // inside the effect body (react-hooks/set-state-in-effect).
-  useEffect(() => {
-    if (initRef.current) return;
-    initRef.current = true;
-    const signals = readStandaloneSignals();
-    if (isStandalone(signals)) return;
-    const nextInfo = detectPlatform(signals.navigator ?? null);
-    const nextDismissed = isInstallBannerDismissed();
-    queueMicrotask(() => {
-      setInfo(nextInfo);
-      setDismissed(nextDismissed);
-    });
-  }, []);
 
   // Native install prompt (Android/desktop Chromium) and appinstalled cleanup.
   useEffect(() => {
@@ -89,18 +90,17 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
 
   const eligible = !!info && !dismissed && (info.iosSafari || prompt !== null);
 
+  // Slide in after the delay once eligible. Hiding is derived at render
+  // (!eligible renders null), so no synchronous setState in the effect.
   useEffect(() => {
-    if (!eligible) {
-      const reset = window.setTimeout(() => setVisible(false), 0);
-      return () => window.clearTimeout(reset);
-    }
+    if (!eligible) return;
     const timer = window.setTimeout(() => setVisible(true), delayMs);
     return () => window.clearTimeout(timer);
   }, [eligible, delayMs]);
 
   const dismiss = () => {
     dismissInstallBanner();
-    setDismissed(true);
+    setDismissedLocal(true);
     setVisible(false);
   };
 
@@ -116,7 +116,7 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
     }
   };
 
-  if (!visible || !info) return null;
+  if (!visible || !eligible || !info) return null;
   const ios = info.iosSafari;
 
   return (

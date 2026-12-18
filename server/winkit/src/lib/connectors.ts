@@ -132,6 +132,17 @@ export const BUILTIN_CONNECTORS: ConnectorDefinition[] = [
   },
 
   {
+    id: "conn:web",
+    name: "Web",
+    description: "Fetch public web pages as readable text and search the web. Fetches are SSRF-filtered host-side (private/loopback/metadata hosts refused, redirects re-validated); search needs an optional Brave Search API key and is live-unverified until used.",
+    category: "Data & Web",
+    monogram: "WB",
+    color: "#22d3ee",
+    fields: [{ name: "BRAVE_SEARCH_API_KEY", label: "Brave Search API key (optional)", placeholder: "Brave Search subscription token", help: "Only needed for web.search; web.fetch works without it. Create one in the Brave Search API dashboard. Stored in the host vault and never exposed to the agent.", secret: true }],
+    keyless: true,
+  },
+
+  {
     id: "conn:gmail",
     name: "Gmail",
     description: "Search and read mail, create drafts, and send with your approval. Scopes: gmail.readonly + gmail.compose + gmail.send (no permanent delete).",
@@ -237,6 +248,7 @@ export const SERVICE_CONNECTOR_IDS: Record<string, string> = {
   "conn:notion": "notion",
   "conn:vercel": "vercel",
   "conn:browser-use": "browseruse",
+  "conn:web": "web",
   "conn:gmail": "gmail",
   "conn:gcal": "gcal",
   "conn:gdrive": "gdrive",

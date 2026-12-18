@@ -31,10 +31,19 @@ test("planSwarmGoal partitions 2–4 lanes with disjoint scopes and a dependent 
 });
 
 test("normalizeLanePlans sanitizes scopes, dedupes ids, and rejects cycles/unsafe scopes", () => {
+  // Astra W11: self/unknown dependencies are rejected explicitly, not filtered.
+  assert.throws(
+    () => swarm.normalizeLanePlans([{ id: "Core!", title: "Core", scope: ["src/lib/**"], dependsOn: ["core"] }, { id: "other", title: "Other", scope: ["tests/**"] }], { implementation: impl, review }),
+    /self|depend/i,
+  );
+  assert.throws(
+    () => swarm.normalizeLanePlans([{ id: "core", title: "Core", scope: ["tests/**"], dependsOn: ["missing"] }, { id: "other", title: "Other", scope: ["src/**"] }], { implementation: impl, review }),
+    /unknown|missing|depend/i,
+  );
   const lanes = swarm.normalizeLanePlans(
     [
-      { id: "Core!", title: "Core", scope: ["src/lib/**", "../escape", "/abs", ".git/config", ".winkit/swarm/x"], dependsOn: ["core"] },
-      { id: "core", title: "Core again", scope: ["tests/**"], dependsOn: ["missing"] },
+      { id: "Core!", title: "Core", scope: ["src/lib/**", "../escape", "/abs", ".git/config", ".winkit/swarm/x"] },
+      { id: "core", title: "Core again", scope: ["tests/**"] },
     ],
     { implementation: impl, review },
   );
@@ -420,6 +429,9 @@ test("provisioning falls back to a bounded install when cloning fails", async ()
 
   const calls = [];
   const coordinator = new swarm.SwarmCoordinator(root, {
+    // The Node-native private-copy fallback (see provisionLaneModules) must fail
+    // too, so this test keeps exercising the bounded-install fallback.
+    copyModules: async () => false,
     exec: async (command, args, cwd) => {
       calls.push([command, ...args].join(" "));
       if (command === "cp") return { exitCode: 1, stdout: "", stderr: "clone unsupported" };
