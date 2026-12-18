@@ -16,6 +16,14 @@
  *                     any http://localhost:* / 127.0.0.1:* always allowed)
  *   MAX_ARENAS        overflow shard cap (default 8; MAX_ROOMS honoured
  *                     as a legacy alias from the relay era)
+ *   MAX_CONNECTIONS   global socket cap (default 512)
+ *   MAX_CONNECTIONS_PER_IP  per-client-IP socket cap (default 12)
+ *   TRUST_PROXY       "1" when only a reverse proxy can reach this port:
+ *                     per-IP caps then key on the last X-Forwarded-For
+ *                     entry (the one the proxy appended, unspoofable by
+ *                     the client). Without it the socket address is used
+ *                     and private/loopback addresses are exempt, so a
+ *                     proxy that forgets XFF can't lock everyone out.
  */
 
 import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
@@ -44,6 +52,14 @@ export type ServerOptions = {
   allowedOrigins?: string[];
   maxArenas?: number;
   maxHumansPerArena?: number;
+  /** Global live-socket cap (default 512). */
+  maxConnections?: number;
+  /** Live sockets per client IP (default 12); see clientIpKey. */
+  maxConnectionsPerIp?: number;
+  /** Key per-IP caps on X-Forwarded-For (only behind a trusted proxy). */
+  trustProxy?: boolean;
+  /** Disconnect sockets that never join within this long (default 30 s; 0 = off). */
+  joinTimeoutMs?: number;
   log?: (msg: string) => void;
 };
 
@@ -69,21 +85,78 @@ type SocketData = {
   arenaIdx?: number;
   input?: TokenBucket;
   joins?: TokenBucket;
+  pings?: TokenBucket;
+  ipKey?: string | null;
+  joinTimer?: ReturnType<typeof setTimeout>;
 };
+
+const IP_CHARS = /^[0-9a-fA-F:.]{3,45}$/;
+
+function normalizeIp(raw: string): string {
+  const ip = raw.trim().toLowerCase();
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+
+function isPrivateIp(ip: string): boolean {
+  if (ip === '::1' || ip.startsWith('fe8') || ip.startsWith('fe9') ||
+      ip.startsWith('fea') || ip.startsWith('feb')) return true; // loopback/link-local v6
+  if (/^f[cd][0-9a-f]{2}:/.test(ip)) return true; // unique-local v6
+  const m = /^(\d{1,3})\.(\d{1,3})\./.exec(ip);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return a === 127 || a === 10 || (a === 192 && b === 168) ||
+    (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254) || a === 0;
+}
+
+/**
+ * Rate-limit identity for a socket, or null when exempt. Behind a trusted
+ * proxy the LAST X-Forwarded-For entry is the client the proxy saw — any
+ * earlier entries are client-supplied and spoofable. Direct private/
+ * loopback peers are exempt: in production that address is the proxy
+ * itself (every player would share one bucket), and locally it's dev.
+ * The global connection cap still bounds those cases.
+ */
+export function clientIpKey(
+  remote: string | undefined,
+  forwardedFor: string | string[] | undefined,
+  trustProxy: boolean,
+): string | null {
+  if (trustProxy && forwardedFor) {
+    const last = (Array.isArray(forwardedFor) ? forwardedFor.join(',') : forwardedFor)
+      .split(',').pop() ?? '';
+    const ip = normalizeIp(last);
+    if (IP_CHARS.test(ip) && (ip.includes('.') || ip.includes(':'))) {
+      return isPrivateIp(ip) ? null : ip;
+    }
+    // Malformed XFF: fall through to the socket address.
+  }
+  if (!remote) return null;
+  const ip = normalizeIp(remote);
+  if (!IP_CHARS.test(ip) || isPrivateIp(ip)) return null;
+  return ip;
+}
 
 export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const allowed = opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS;
   const log = opts.log ?? ((m: string) => console.log(`[stickshot-arena] ${m}`));
   const maxArenas = Math.max(1, opts.maxArenas ?? 8);
   const maxHumans = Math.max(1, opts.maxHumansPerArena ?? MAX_HUMANS_PER_ARENA);
+  const maxConnections = Math.max(1, opts.maxConnections ?? 512);
+  const maxPerIp = Math.max(1, opts.maxConnectionsPerIp ?? 12);
+  const trustProxy = opts.trustProxy ?? false;
+  const joinTimeoutMs = opts.joinTimeoutMs ?? 30_000;
   const arenas: Arena[] = [new Arena()];
   const sockets = new Map<string, Socket>(); // playerId -> live socket
+  const perIp = new Map<string, number>(); // clientIpKey -> live sockets
 
   const totalHumans = () => arenas.reduce((n, a) => n + a.humans, 0);
   const totalBots = () => arenas.reduce((n, a) => n + a.bots, 0);
 
   const http = createServer((req, res) => {
-    if (req.url === '/healthz' || req.url === '/') {
+    let pathname = req.url ?? '';
+    try { pathname = new URL(pathname, 'http://localhost').pathname; } catch { /* keep raw */ }
+    if (pathname === '/healthz' || pathname === '/') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify({
         ok: true,
@@ -151,8 +224,42 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   io.on('connection', (socket) => {
     const now = Date.now();
     const data = socket.data as SocketData;
+    // Connection caps: per-socket buckets can't stop one host opening
+    // enough sockets to fill every arena seat (or exhaust file handles).
+    if (io.sockets.sockets.size > maxConnections) {
+      log(`connection refused: global cap ${maxConnections}`);
+      socket.disconnect(true);
+      return;
+    }
+    data.ipKey = clientIpKey(
+      socket.handshake.address,
+      socket.handshake.headers['x-forwarded-for'],
+      trustProxy,
+    );
+    if (data.ipKey) {
+      const n = (perIp.get(data.ipKey) ?? 0) + 1;
+      if (n > maxPerIp) {
+        log(`connection refused: per-IP cap ${maxPerIp} for ${data.ipKey}`);
+        socket.disconnect(true);
+        return;
+      }
+      perIp.set(data.ipKey, n);
+    }
     data.input = new TokenBucket(90, 60, now); // ~30 Hz legit, burst headroom
     data.joins = new TokenBucket(5, 0.5, now);
+    data.pings = new TokenBucket(10, 5, now);
+
+    // Sockets that never join (port scans, stuck tabs, seat squatters
+    // pre-join) don't get to hold a connection forever.
+    const armJoinTimer = () => {
+      if (joinTimeoutMs <= 0) return;
+      clearTimeout(data.joinTimer);
+      data.joinTimer = setTimeout(() => {
+        if (!data.playerId) socket.disconnect(true);
+      }, joinTimeoutMs);
+      data.joinTimer.unref();
+    };
+    armJoinTimer();
 
     socket.on(EV.join, (req: unknown, ack: unknown) => {
       const reply = (res: JoinResult) => {
@@ -172,6 +279,7 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       }
       const name = sanitizeName(r.name, 'Player');
       const player = arenas[arenaIdx].addHuman(name);
+      clearTimeout(data.joinTimer);
       data.playerId = player.id;
       data.arenaIdx = arenaIdx;
       sockets.set(player.id, socket);
@@ -199,14 +307,25 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
 
     socket.on(EV.leave, (ack?: unknown) => {
       leaveCurrent(socket);
+      armJoinTimer(); // back to lobby: same never-join deadline applies
       if (typeof ack === 'function') ack();
     });
 
     socket.on(EV.ping, (_t: unknown, ack: unknown) => {
+      if (!data.pings!.take(Date.now())) return;
       if (typeof ack === 'function') ack(Date.now());
     });
 
-    socket.on('disconnect', () => leaveCurrent(socket));
+    socket.on('disconnect', () => {
+      clearTimeout(data.joinTimer);
+      if (data.ipKey) {
+        const n = (perIp.get(data.ipKey) ?? 1) - 1;
+        if (n <= 0) perIp.delete(data.ipKey);
+        else perIp.set(data.ipKey, n);
+        data.ipKey = null;
+      }
+      leaveCurrent(socket);
+    });
   });
 
   // Fixed-timestep sim + snapshot broadcast. Accumulator keeps the tick
@@ -227,6 +346,9 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       for (let i = 0; i < arenas.length; i++) {
         const arena = arenas[i];
         arena.step(1 / TICK_HZ);
+        // No humans => no snapshot drain; drop bot-vs-bot events instead
+        // of handing the next joiner a backlog of stale kill-feed entries.
+        if (arena.humans === 0) arena.drainEvents();
         if (sendSnap && arena.humans > 0) {
           io.to(`arena:${i}`).volatile.emit(EV.snap, arena.snapshot(i, now));
         }
@@ -297,6 +419,9 @@ if (isMain) {
     host: process.env.HOST || '0.0.0.0',
     allowedOrigins: origins.length ? origins : DEFAULT_ALLOWED_ORIGINS,
     maxArenas: Number(process.env.MAX_ARENAS) || Number(process.env.MAX_ROOMS) || 8,
+    maxConnections: Number(process.env.MAX_CONNECTIONS) || 512,
+    maxConnectionsPerIp: Number(process.env.MAX_CONNECTIONS_PER_IP) || 12,
+    trustProxy: process.env.TRUST_PROXY === '1',
   });
   const stop = () => {
     srv.close().then(() => process.exit(0));
