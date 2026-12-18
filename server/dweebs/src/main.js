@@ -405,7 +405,7 @@ function setHubCrowdVisible(visible) {
 
 function updateHubCrowd(rawDt) {
   if (!hubCrowd.length) return;
-  const time = clock.getElapsedTime();
+  const time = clock.getElapsed();
   for (let i = 0; i < hubCrowd.length; i++) {
     const d = hubCrowd[i];
     const hop = Math.max(0, Math.sin(time * 2.8 + i * 1.3)) * 0.55;
@@ -416,7 +416,7 @@ function updateHubCrowd(rawDt) {
     }
     d.rig.rotation.y = d._baseAngle + sway;
     d.wobblePhase = time * 3 + i;
-    d.syncVisual(rawDt, time);
+    d.postStep(rawDt, time);   // Dweeb draws itself in postStep (there is no syncVisual)
   }
 }
 

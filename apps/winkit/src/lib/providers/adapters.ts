@@ -232,8 +232,7 @@ function toolNames(req: CanonicalRequest): Map<string, string> {
 /* ───────────── request hardening (ported from claude-cc-bridge) ───────────── */
 
 /**
- * Recursively strips JSON-schema keys strict upstream validators reject ($schema, and
- * additionalProperties which Gemini's OpenAPI-subset schema does not accept) while leaving
+ * Recursively strips JSON-schema keys strict upstream validators reject ($schema) while leaving
  * every other keyword, including nested properties/definitions/$defs, intact.
  */
 export function cleanJsonSchema(schema: unknown): unknown {
@@ -241,43 +240,11 @@ export function cleanJsonSchema(schema: unknown): unknown {
   if (!schema || typeof schema !== "object") return schema;
   const out: AnyRec = {};
   for (const [k, v] of Object.entries(schema as AnyRec)) {
-    if (k === "$schema" || k === "additionalProperties") continue;
+    if (k === "$schema") continue;
     out[k] =
       (k === "properties" || k === "definitions" || k === "$defs") && v && typeof v === "object"
         ? Object.fromEntries(Object.entries(v as AnyRec).map(([pk, pv]) => [pk, cleanJsonSchema(pv)]))
         : cleanJsonSchema(v);
-  }
-  return out;
-}
-
-/**
- * Gemini's FunctionDeclaration parameters use an OpenAPI-subset Schema proto that rejects
- * JSON-schema keywords it does not define (live 400s: additionalProperties, exclusiveMinimum,
- * propertyNames, const...). Drop the unsupported keywords, fold const into enum, and map
- * oneOf/allOf onto the supported anyOf. Applied only on the gemini-native wire.
- */
-const GEMINI_SCHEMA_DROP = new Set([
-  "additionalProperties", "exclusiveMinimum", "exclusiveMaximum", "propertyNames", "patternProperties",
-  "contains", "minContains", "maxContains", "dependencies", "dependentRequired", "dependentSchemas",
-  "if", "then", "else", "not", "unevaluatedProperties", "unevaluatedItems",
-  "contentEncoding", "contentMediaType", "contentSchema",
-]);
-export function cleanGeminiSchema(schema: unknown): unknown {
-  if (Array.isArray(schema)) return schema.map(cleanGeminiSchema);
-  if (!schema || typeof schema !== "object") return schema;
-  const out: AnyRec = {};
-  for (const [k, v] of Object.entries(schema as AnyRec)) {
-    if (GEMINI_SCHEMA_DROP.has(k)) continue;
-    if (k === "const") {
-      if (!("enum" in (schema as AnyRec))) out.enum = [v];
-      continue;
-    }
-    if (k === "oneOf" || k === "allOf") {
-      const branches = Array.isArray(v) ? v.map(cleanGeminiSchema) : [];
-      out.anyOf = [...(Array.isArray(out.anyOf) ? out.anyOf : []), ...branches];
-      continue;
-    }
-    out[k] = cleanGeminiSchema(v);
   }
   return out;
 }
@@ -726,7 +693,7 @@ export const geminiNativeAdapter: ProviderAdapter = {
     const body: AnyRec = { contents, generationConfig: gen };
     if (req.system) body.systemInstruction = { parts: [{ text: req.system }] };
     if (req.tools.length) {
-      body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description ?? "", parameters: cleanGeminiSchema(normalizeToolSchema(t.inputSchema)) })) }];
+      body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description ?? "", parameters: normalizeToolSchema(t.inputSchema) })) }];
       if (req.toolChoice) {
         const fcc: AnyRec = { mode: req.toolChoice === "none" ? "NONE" : req.toolChoice === "any" ? "ANY" : "AUTO" };
         if (typeof req.toolChoice === "object") fcc.allowedFunctionNames = [req.toolChoice.name];

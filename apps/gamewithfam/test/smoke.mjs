@@ -89,7 +89,12 @@ try {
       if (/^(https?:|data:|#|mailto:)/.test(u) || u === '' || u.startsWith('//')) continue;
       const clean = u.split(/[?#]/)[0];
       if (!clean) continue;
-      const target = resolve(APP_DIR, dirname(page), clean);
+      // Site-root absolute refs (e.g. /assets/wonder-auth.js, added on main
+      // after this test was written) resolve against the repo/site root,
+      // not the app dir — that is how GitHub Pages serves them.
+      const target = clean.startsWith('/')
+        ? resolve(APP_DIR, '..', '..', '.' + clean)
+        : resolve(APP_DIR, dirname(page), clean);
       if (!existsSync(target)) missing.push(`${page} -> ${u}`);
     }
   }

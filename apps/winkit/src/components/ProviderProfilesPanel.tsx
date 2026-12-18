@@ -2,23 +2,25 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Check, Pencil, Plus, Search, Trash2, X } from "lucide-react";
-import { fetchState } from "@/lib/daemon";
 import {
   BASELINE_FRONTIER_MODEL,
+  EMPTY_DECISIONS,
   EMPTY_USAGE,
+  SAVINGS_METHODOLOGY,
   TIER_ROLES,
+  budgetFromRouting,
+  getRoutingDecisions,
+  subscribeRoutingDecisions,
   averageTurnTokens,
   clearUsageTurns,
   cooldownRemainingMs,
   formatUsd,
   getUsageTurns,
-  recordUsageTurn,
   subscribeUsage,
   summarizeSavings,
   tierRoute,
   withTierAssignment,
 } from "@/lib/modelRouter";
-import { getSettings } from "@/lib/settings";
 import {
   catalogSavePayload,
   preParseProviderInput,
@@ -29,6 +31,7 @@ import {
   type BuiltInProviderId,
 } from "@/lib/providers/detect";
 import { ROUTING_STRATEGIES, activeModelRefs, routeKey, sameModelRef } from "@/lib/providers/router";
+import { emptyStateFor, explainProviderError, isFreePath } from "@/lib/ignition";
 import {
   activateProfile,
   extractProviderWithLlm,
@@ -51,7 +54,6 @@ import {
   type ProbeResponse,
   type SavedProbeResult,
 } from "@/lib/settingsV2";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 const PRESET_IDS = ["balanced", "architect", "spark", "agentic", "precision", "flash", "stream", "lean"];
 
@@ -82,6 +84,7 @@ export function ProviderProfilesPanel() {
   const [entryModel, setEntryModel] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const usageTurns = useSyncExternalStore(subscribeUsage, getUsageTurns, () => EMPTY_USAGE);
+  const decisions = useSyncExternalStore(subscribeRoutingDecisions, getRoutingDecisions, () => EMPTY_DECISIONS);
 
   // Keeps circuit-breaker countdowns alive without re-rendering the whole app.
   useEffect(() => {
@@ -89,38 +92,13 @@ export function ProviderProfilesPanel() {
     return () => clearInterval(t);
   }, []);
 
-  // Per-turn token usage: the daemon tracks the last gateway request's usage in its state.
-  // Each new turn is folded into the local ledger that drives the savings meter.
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let lastTurns: number | null = null;
-    const poll = async () => {
-      try {
-        const { state } = await fetchState(getSettings());
-        const ctx = (state as unknown as { context?: { turns?: number; model?: string; lastInputTokens?: number; lastOutputTokens?: number } }).context;
-        if (ctx && typeof ctx.turns === "number") {
-          if (lastTurns !== null && ctx.turns > lastTurns && ctx.model) {
-            recordUsageTurn({ model: ctx.model, inputTokens: ctx.lastInputTokens ?? 0, outputTokens: ctx.lastOutputTokens ?? 0 });
-          }
-          lastTurns = ctx.turns;
-        }
-      } catch {
-        /* daemon offline: keep the last meter value */
-      }
-      if (!stopped) timer = setTimeout(poll, 8000);
-    };
-    void poll();
-    return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, []);
+  // Usage ledger: agent.ts is the single recorder (exactly-once by message id).
+  // This panel only reads it — polling daemon state here double-counted turns.
 
   useEffect(() => {
     void (async () => {
       await migrateLegacySecrets().catch(() => ({ migrated: 0 }));
-      const current = await refreshProfiles().catch((e) => { console.warn("[b3:ctx]", formatErrorForLog(e)); return null; });
+      const current = await refreshProfiles().catch(() => null);
       if (!current || !Object.keys(current.profiles).length) return;
       // Auto-probe configured provider keys once per browser session so the selector opens with
       // live status + latency instead of "unknown".
@@ -130,7 +108,7 @@ export function ProviderProfilesPanel() {
       } catch {
         return;
       }
-      await probeSavedProfiles(undefined, { maxModels: 4 }).catch((e) => { console.warn("[b3:ctx]", formatErrorForLog(e)); });
+      await probeSavedProfiles(undefined, { maxModels: 4 }).catch(() => undefined);
     })();
   }, []);
 
@@ -147,7 +125,7 @@ export function ProviderProfilesPanel() {
       let d = (res.stageA?.draft ?? local.draft) as Draft;
       if ((res.stageA?.confidence ?? local.confidence) !== "high") {
         setStatus("Asking the active model to interpret the redacted paste…");
-        const extracted = await extractProviderWithLlm(local.redactedInput).catch((e) => { console.warn("[b3:d]", formatErrorForLog(e)); return null; });
+        const extracted = await extractProviderWithLlm(local.redactedInput).catch(() => null);
         if (extracted) d = { ...d, ...(extracted as Partial<Draft>) };
       }
       const key = d.secretRef && local.secretMap[d.secretRef] ? local.secretMap[d.secretRef] : rehydrateSecrets({ secretRef: d.secretRef }, local.secretMap).apiKey || Object.values(local.secretMap)[0] || "";
@@ -215,16 +193,16 @@ export function ProviderProfilesPanel() {
           authScheme: d.authScheme,
           model: entryModel.trim() || d.model,
           apiKey: keyInput.trim(),
-        }).catch((e) => { console.warn("[b3:saveCatalog]", formatErrorForLog(e)); return null; });
+        }).catch(() => null);
         if (probed?.probe?.ok) models = probed.probe.models;
-        else if (probed?.probe && !editingId) setStatus(probed.probe.error || "Could not verify — saving anyway.");
+        else if (probed?.probe && !editingId) { const info = explainProviderError(probed.probe.error, d.label); setStatus(`${info.verdict}: ${info.title} ${info.action} Saving anyway.`); }
       }
       const payload = catalogSavePayload(picked, entry, models);
       const r = await saveProfile(editingId ? { ...payload, id: editingId } : payload);
       if (r.error) return setStatus(r.error);
       // Refresh the model list immediately so Attributes pickers see the new provider.
       if (r.profile) await probeSavedProfiles([r.profile.id], { listOnly: true }).catch(() => ({}));
-      await refreshProfiles().catch((e) => { console.warn("[b3:saveCatalog]", formatErrorForLog(e)); return null; });
+      await refreshProfiles().catch(() => null);
       setStatus(`${d.label} saved${models.length ? ` · ${models.length} models` : ""}`);
       closeEntry();
     } finally {
@@ -263,7 +241,7 @@ export function ProviderProfilesPanel() {
           />
         </div>
         <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {searchProviders(query).map((p) => {
+          {[...searchProviders(query)].sort((a, b) => (profiles.length ? 0 : Number(isFreePath(b.id)) - Number(isFreePath(a.id)))).map((p) => {
             const saved = profiles.some((x) => x.providerId === p.id);
             return (
               <button
@@ -280,6 +258,7 @@ export function ProviderProfilesPanel() {
               >
                 {saved && <Check size={11} className="text-emerald-300" />}
                 {p.label}
+                {isFreePath(p.id) && <span className="font-mono text-[9px] uppercase tracking-wide text-teal-200/60">free</span>}
               </button>
             );
           })}
@@ -323,14 +302,14 @@ export function ProviderProfilesPanel() {
         )}
       </div>
 
-      <details className="rounded-2xl border border-white/[0.06] bg-black/20 px-3.5 py-2.5">
-        <summary className="cursor-pointer text-[12px] text-white/50">Paste a key or curl example instead</summary>
+      <details open={profiles.length === 0} className="rounded-2xl border border-white/[0.06] bg-black/20 px-3.5 py-2.5">
+        <summary className="cursor-pointer text-[12px] text-white/50">Paste a key, a whole .env, or a curl example — provider auto-detected</summary>
         <div className="mt-2.5">
           <textarea
             rows={3}
             spellCheck={false}
             className="field scroll !h-auto resize-none py-2 font-mono text-[11.5px]"
-            placeholder="Paste an API key, curl example, or provider docs…"
+            placeholder="Paste an API key, .env lines (GROQ_API_KEY=…), a curl example, or provider docs…"
             value={paste}
             onChange={(e) => setPaste(e.target.value)}
           />
@@ -398,7 +377,12 @@ export function ProviderProfilesPanel() {
             </button>
           )}
         </div>
-        {profiles.length === 0 && <div className="text-[12px] text-white/35">No profiles yet.</div>}
+        {profiles.length === 0 && (
+          <div className="rounded-xl border border-white/[0.05] bg-white/[0.02] px-3 py-2.5 text-[12px] leading-relaxed text-white/40">
+            <span className="text-white/65">{emptyStateFor("profiles").title}.</span> {emptyStateFor("profiles").hint}{" "}
+            <span className="text-teal-100/70">{emptyStateFor("profiles").action}.</span>
+          </div>
+        )}
         <div className="space-y-1.5">
           {profiles.map((p) => {
             const models = p.models.length ? p.models : p.model ? [p.model] : [];
@@ -585,6 +569,47 @@ export function ProviderProfilesPanel() {
                     {role} {formatUsd(b.saved)}
                   </span>
                 ))}
+              </div>
+            )}
+            {Object.entries(savings.byModel).length > 0 && (
+              <div className="mt-1.5 space-y-0.5 font-mono text-[10px] text-white/30">
+                {Object.entries(savings.byModel).sort((a, b) => b[1].turns - a[1].turns).slice(0, 6).map(([model, b]) => (
+                  <div key={model} className="flex justify-between gap-2">
+                    <span className="min-w-0 truncate">{model}</span>
+                    <span className="flex-none">{b.turns} turns · {formatUsd(b.actualCost)} · saved {formatUsd(b.saved)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="mt-1.5 text-[10px] leading-relaxed text-white/25">{SAVINGS_METHODOLOGY}</p>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {(["perRunUsd", "perDayUsd"] as const).map((k) => (
+                <label key={k} className="text-[10.5px] text-white/40">
+                  {k === "perRunUsd" ? "Budget / run ($)" : "Budget / day ($)"}
+                  <input
+                    className="field !h-7 mt-0.5 font-mono text-[11px]"
+                    inputMode="decimal"
+                    placeholder="no cap"
+                    defaultValue={budgetFromRouting(routing)[k] ?? ""}
+                    onBlur={(e) => {
+                      const v = Number(e.target.value);
+                      updateRouting({ budget: { ...budgetFromRouting(routing), [k]: Number.isFinite(v) && v > 0 ? v : undefined } } as never);
+                    }}
+                    aria-label={k === "perRunUsd" ? "Per-run budget in dollars" : "Per-day budget in dollars"}
+                  />
+                </label>
+              ))}
+            </div>
+            {decisions.length > 0 && (
+              <div className="mt-2">
+                <div className="label mb-1">Recent routing decisions</div>
+                <div className="space-y-0.5 font-mono text-[10px] text-white/30">
+                  {[...decisions].slice(-5).reverse().map((d, i) => (
+                    <div key={d.at + "-" + i} className="truncate" title={d.reasons.join("; ")}>
+                      {d.tier} · {d.model || "—"} · c{d.complexity} · {d.reasons[0] ?? d.source}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
             <div className="mt-1 flex items-center justify-between">

@@ -4,6 +4,30 @@ Live: https://yaegerbomb42.github.io/apps/gamewithfam/ · Hub pod: `gamewithfam`
 ("Host Party" on the TV/tablet, phones join with a 4-letter room code —
 `?code=ABCD` deep links auto-join via `wonder-gwf.js`.)
 
+## How to play
+
+- Open the pod, pick a game, host a room and share the code/link;
+  family joins from their own devices — no installs, no accounts.
+- AI prompts/content come from the yaeger-api backend via the bridge.
+- Multiplayer is an **own-server** pod (`pass-own-server` in
+  `BRIDGE-REPORT.md`): the client talks to `gamewithfam-server` on the
+  Oracle VPS over the fam TLS host (see the truth table + cutover record
+  below).
+
+## Architecture notes
+
+- Staged static export (~8.3 MB): `index.html` + hashed `assets/`, game
+  sub-pods under `games/` and `mindgames/`, `wonder-gwf.js` room layer.
+  Treat bundles as read-only except for the surgical patches documented
+  under "Source recovery status".
+- `index.html` starts with the injected `YAEGER_API_BRIDGE` (identical
+  bytes across pods — do not fork): rewrites `/api/*` to
+  `https://147-224-158-118.sslip.io/api`, wraps fetch/XHR/WebSocket,
+  localStorage fallbacks offline. The fam host's dotted-ip label is
+  deliberately not rewritten (see truth table).
+- Room play requires the VPS server; offline is menu/browsing only
+  (plus the solo sub-games).
+
 ## Layout
 
 | Path | What it is |

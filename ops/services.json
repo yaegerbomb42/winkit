@@ -9,6 +9,10 @@
     "publicBase": "https://147-224-158-118.sslip.io",
     "keyHint": "~/.ssh/infra_vps_key (never commit private keys)"
   },
+  "site": {
+    "publicBase": "https://yaegerbomb42.github.io",
+    "notes": "GitHub Pages hub + apps/<slug>/ pods; doctor derives pod list from apps/ dirs and requires HTTP 200 for hub + each pod."
+  },
   "services": [
     {
       "id": "proxy",
@@ -74,7 +78,8 @@
       "bind": "internal :8787 (docker network)",
       "publicPath": "/ (default upstream in 55.conf)",
       "healthUrl": "https://147-224-158-118.sslip.io/",
-      "deploy": "rsync"
+      "deploy": "rsync",
+      "notes": "Public root / is the dweebs upstream default route; it answers 404 (no root route) \u2014 doctor reports WARN reachable/unexpected, not PASS. Real liveness = container healthcheck (SSH) + WS welcome."
     },
     {
       "id": "gamewithfam-server",
