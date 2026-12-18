@@ -92,16 +92,6 @@ export type SculptStatus = {
   cycles: number;
 };
 
-export type SculptProgressEntry = {
-  cycle: number;
-  score: number | null;
-  level: number | null;
-  flawFixed: string | null;
-  kept: boolean;
-  reason?: string;
-  checkpoint?: string | null;
-  at?: string;
-};
 
 /* ── display helpers ── */
 
@@ -113,18 +103,6 @@ export function depthBadge(sculpt: Pick<SculptStatus, "level" | "targetDepth">):
 
 export function scoreLabel(current: number | null | undefined, target: number): string {
   return `${current === null || current === undefined || !Number.isFinite(Number(current)) ? "–" : Math.round(Number(current))} / ${target}`;
-}
-
-export function summarizeSculptProgress(entries: SculptProgressEntry[]): { kept: number; reverted: number; best: number } {
-  let kept = 0;
-  let reverted = 0;
-  let best = 0;
-  for (const e of entries) {
-    if (e.kept) kept++;
-    else reverted++;
-    best = Math.max(best, Number(e.score) || 0);
-  }
-  return { kept, reverted, best };
 }
 
 /* ── gating rules (mirrors public/winkit.mjs) ── */

@@ -17,7 +17,6 @@ import { getSettingsV2 } from "./settingsV2";
 import { normalizeDepthLevel, type DepthLevel, type SculptStatus } from "./sculptor";
 import { gateCompletionDecision, normalizeMaxRetries, type VerifyGateResult } from "./verifyGate";
 import type { GradientStatus } from "./gradient";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type AutonomousStatusKind = "idle" | "running" | "cooldown" | "backoff" | "paused" | "complete" | "stopped";
 export type AutonomousPauseReason = "stuck" | "daily-cap" | "error" | "needs-input" | null;
@@ -105,8 +104,8 @@ export function normalizeAutonomousVerifyGate(input: Partial<AutonomousVerifyGat
 export function autonomousCompletionDecision(
   status: AutonomousStatus | null | undefined,
   gate?: Pick<VerifyGateResult, "status"> | null,
-): { canComplete: boolean; reason: string } {
-  if (!status || status.status !== "complete") return { canComplete: false, reason: "autonomous run has not reported completion" };
+): { canComplete: boolean; verified: boolean; reason: string } {
+  if (!status || status.status !== "complete") return { canComplete: false, verified: false, reason: "autonomous run has not reported completion" };
   return gateCompletionDecision(gate ?? status.verification ?? null);
 }
 
@@ -159,9 +158,11 @@ export function autonomousStatusLabel(s: AutonomousStatus | null | undefined): s
             : `24/7 paused · ${cycle}`;
     case "complete": {
       const decision = autonomousCompletionDecision(s);
-      return decision.canComplete
+      return decision.verified
         ? `24/7 complete · verified · ${s.cycle} cycles`
-        : `24/7 verification pending · ${s.cycle} cycles`;
+        : decision.canComplete
+          ? `24/7 complete · unverified · ${s.cycle} cycles`
+          : `24/7 verification pending · ${s.cycle} cycles`;
     }
     case "stopped":
       return `24/7 stopped · ${s.cycle} cycles`;
@@ -186,7 +187,7 @@ export function loadAutonomousPrefs(workspaceId: string): AutonomousPrefs {
         verifyGate: normalizeAutonomousVerifyGate(parsed.verifyGate),
       };
     }
-  } catch (e) { console.warn("[b3:loadAutonomousPrefs]", formatErrorForLog(e)); }
+  } catch {}
   return { enabled: false, config: { ...AUTONOMOUS_DEFAULTS }, verifyGate: { ...AUTONOMOUS_VERIFY_GATE_DEFAULTS } };
 }
 
@@ -201,7 +202,7 @@ export function saveAutonomousPrefs(workspaceId: string, prefs: AutonomousPrefs)
         verifyGate: normalizeAutonomousVerifyGate(prefs.verifyGate),
       }),
     );
-  } catch (e) { console.warn("[b3:saveAutonomousPrefs]", formatErrorForLog(e)); }
+  } catch {}
 }
 
 /** Polls the daemon's sculpting status; adaptive interval while a session is active. */
@@ -285,23 +286,6 @@ export async function buildAutonomousRunBody(s: Settings): Promise<Record<string
     env: hints.env,
     mcp: mcpServers({ ...s, mcpCustom: hints.mcpCustom }),
   };
-}
-
-/** Runs the Spec-Lock gate against the workspace root via the swarm coordinator API. */
-export async function requestAutonomousVerification(s: Settings, objective: string): Promise<VerifyGateResult | null> {
-  try {
-    const r = await fetch("/api/swarm", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action: "verify-workspace", workspaceId: s.workspaceId || "default", goal: objective }),
-    });
-    if (!r.ok) return null;
-    const j = (await r.json()) as { gate?: VerifyGateResult };
-    return j.gate ?? null;
-  } catch {
-    return null;
-  }
 }
 
 export async function startAutonomous(

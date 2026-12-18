@@ -9,6 +9,10 @@
     "publicBase": "https://147-224-158-118.sslip.io",
     "keyHint": "~/.ssh/infra_vps_key (never commit private keys)"
   },
+  "site": {
+    "publicBase": "https://yaegerbomb42.github.io",
+    "notes": "GitHub Pages hub + apps/<slug>/ pods; doctor derives pod list from apps/ dirs and requires HTTP 200 for hub + each pod."
+  },
   "services": [
     {
       "id": "proxy",
@@ -74,7 +78,8 @@
       "bind": "internal :8787 (docker network)",
       "publicPath": "/ (default upstream in 55.conf)",
       "healthUrl": "https://147-224-158-118.sslip.io/",
-      "deploy": "rsync"
+      "deploy": "rsync",
+      "notes": "Public root / is the dweebs upstream default route; it answers 404 (no root route) \u2014 doctor reports WARN reachable/unexpected, not PASS. Real liveness = container healthcheck (SSH) + WS welcome."
     },
     {
       "id": "gamewithfam-server",
@@ -84,10 +89,11 @@
       "compose": "~/infra/docker-compose.yml",
       "composeService": "gamewithfam-server",
       "container": "gamewithfam-server",
-      "bind": "0.0.0.0:3003 (PUBLIC — flagged, bypasses proxy)",
-      "publicPath": "http://147.224.158.118:3003/ (direct)",
-      "healthUrl": "http://147.224.158.118:3003/",
-      "deploy": "rsync"
+      "bind": "172.17.0.1:3003",
+      "publicPath": "none (bridge-only; fam TLS route queued DEPLOY-VNEXT.md \u00a72)",
+      "healthUrl": null,
+      "deploy": "rsync",
+      "notes": "2026-12-16 evening: container restarted by another lane, healthy, :3003 rebound to 172.17.0.1 only (public exposure closed, verified via SSH + bridge curl 200). No public healthUrl until fam TLS route lands; doctor SSH section covers it."
     },
     {
       "id": "litellm",

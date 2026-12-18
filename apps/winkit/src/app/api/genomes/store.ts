@@ -3,7 +3,6 @@ import path from "node:path";
 import { workspaceMountDir } from "@/lib/catalog-security";
 import { createArchive, deserializeArchive, serializeArchive, type EvolutionArchive } from "@/lib/evolutionArchive";
 import type { GenomeRuntimePlan } from "@/lib/agentConfigCompiler";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Local persistence for the genome archive: <workspace>/.winkit/genomes/archive.json plus
@@ -56,8 +55,8 @@ const tails = new Map<string, Promise<unknown>>();
 export function withWorkspaceLock<T>(lockKey: string, fn: () => Promise<T> | T): Promise<T> {
   const key = String(lockKey);
   const previous = tails.get(key) ?? Promise.resolve();
-  const run = previous.catch((e) => { console.warn("[b3:saveArchive]", formatErrorForLog(e)); }).then(fn);
-  const tail = run.catch((e) => { console.warn("[b3:saveArchive]", formatErrorForLog(e)); });
+  const run = previous.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
   tails.set(key, tail);
   tail.finally(() => {
     if (tails.get(key) === tail) tails.delete(key);

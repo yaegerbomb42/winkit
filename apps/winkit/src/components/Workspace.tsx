@@ -1,11 +1,10 @@
 "use client";
 
-import { CornerDownLeft, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
+import { Compass, CornerDownLeft, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, useAgent, useRuntimePlan, type Attachment, type CtxItem, type Entry, type TurnBadge } from "@/lib/agent";
 import { useAutoCompute } from "@/lib/autoCompute";
 import { pairDaemon, post, startVm, useDaemon, type DaemonState, type Link } from "@/lib/daemon";
-import { useHitlStatus, usePreviewPorts } from "@/lib/statusPolls";
 import { getSettings, updateSettings, useSettings } from "@/lib/settings";
 import { migrateLegacyConnectorSecrets, refreshConnectors } from "@/lib/connectorsClient";
 import { classifyError, linkErrorInfo } from "@/lib/errorInfo";
@@ -34,56 +33,46 @@ import { ErrorBanner } from "./ErrorBanner";
 import { InputBar } from "./InputBar";
 import { LoadingScreen } from "./LoadingScreen";
 import { MemoryPanel } from "./MemoryPanel";
+import { TastePanel } from "./TastePanel";
+import { SwarmPanel } from "./SwarmPanel";
+import { RunnerPanel } from "./RunnerPanel";
+import { ProactivePanel } from "./ProactivePanel";
+import { GoalsPanel } from "./GoalsPanel";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
 import { TopBar, type SettingsTab } from "./TopBar";
-import { RunPill } from "./RunPill";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
+import { Onboarding } from "./Onboarding";
+import { STARTER_OBJECTIVES, type StarterObjective } from "@/lib/ignition";
+import { AUTONOMOUS_DEFAULTS, loadAutonomousPrefs, startAutonomous } from "@/lib/autonomous";
+import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
 
 /* ── inspector sheet: secondary panels live behind one calm segmented tab bar ── */
 
 const INSPECTOR_KEY = "winkit.inspector.tab.v1";
-type InspectorTab = "context" | "attributes" | "memory";
+type InspectorTab = "context" | "attributes" | "memory" | "taste" | "swarm" | "runner" | "proactive" | "goals";
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string; title: string; icon: ReactNode }[] = [
   { id: "context", label: "Context", title: "Prompt context, memory and loaded items", icon: <FileText size={12} /> },
   { id: "attributes", label: "Attributes", title: "Model pools, rotation and autonomy attributes", icon: <Cpu size={12} /> },
   { id: "memory", label: "Memory", title: "Cross-session memory brain", icon: <Database size={12} /> },
+  { id: "taste", label: "Taste", title: "Implicit taste ledger + focus watchdog", icon: <Compass size={12} /> },
+  { id: "swarm", label: "Swarm", title: "Parallel worktree lanes, gate-passed merge", icon: <Layers size={12} /> },
+  { id: "runner", label: "Runner", title: "Headless 24/7 job queue, caps and kill switch", icon: <Gauge size={12} /> },
+  { id: "proactive", label: "Proactive", title: "Briefs, watchers, quiet hours, follow-through", icon: <Compass size={12} /> },
+  { id: "goals", label: "Goals", title: "Durable goals, tracked commitments and reminders", icon: <Compass size={12} /> },
 ];
 
-const STARTERS: Starter[] = [
-  {
-    label: "Build & preview a web app",
-    hint: "Scaffold it, run it, watch the live preview",
-    prompt:
-      "Build a small web app, run it in the VM, and open it in the live preview. Ask me what to build if the request is too vague, then keep iterating until it looks right.",
-    icon: <Globe size={13} />,
-  },
-  {
-    label: "Audit & fix a repo",
-    hint: "Read the code, run the tests, patch the gaps",
-    prompt:
-      "Audit this repository: read the code, run the test suite, and fix what is broken. Keep the diff focused and explain each fix.",
-    icon: <GitBranch size={13} />,
-  },
-  {
-    label: "Automate a browser task",
-    hint: "Drive the browser and verify the result",
-    prompt:
-      "Automate a browser task: open the site I describe, complete the flow, and report what changed. Ask for the URL if I did not share it.",
-    icon: <Monitor size={13} />,
-  },
-  {
-    label: "Explain this codebase",
-    hint: "Map the architecture and the key flows",
-    prompt:
-      "Explain this codebase: map the architecture, the main entry points, and the key data flows. Keep it concise and point to the files that matter.",
-    icon: <FileText size={13} />,
-  },
-];
+const STARTER_ICONS = [<Globe key="g" size={13} />, <Monitor key="m" size={13} />, <GitBranch key="b" size={13} />, <FileText key="f" size={13} />];
+const STARTERS: Starter[] = STARTER_OBJECTIVES.map((s, i) => ({
+  label: s.label,
+  hint: s.expectedOutcome,
+  prompt: s.prompt,
+  icon: STARTER_ICONS[i % STARTER_ICONS.length],
+}));
 
 function Inspector({
   tab,
@@ -132,6 +121,11 @@ function Inspector({
         {tab === "context" && <ContextPanel embedded ctx={ctx} entries={entries} running={running} sessionId={sessionId} state={state} />}
         {tab === "attributes" && <AttributeStudio v2={v2} open={open} lastTurn={lastTurn} />}
         {tab === "memory" && <MemoryPanel standalone entries={entries} running={running} sessionId={sessionId} />}
+        {tab === "taste" && <TastePanel entries={entries} running={running} />}
+        {tab === "swarm" && <SwarmPanel state={state} />}
+        {tab === "runner" && <RunnerPanel state={state} />}
+        {tab === "proactive" && <ProactivePanel />}
+        {tab === "goals" && <GoalsPanel />}
       </div>
     </section>
   );
@@ -280,15 +274,8 @@ function AttributeStudio({ v2, open, lastTurn }: { v2: SettingsV2; open: (t: Set
 
 export default function Workspace() {
   const s = useSettings();
-  const { state, link, hist, rate, refresh, lastSeenMs } = useDaemon(s);
+  const { state, link, hist, rate, refresh } = useDaemon(s);
   const agent = useAgent(undefined, { onVmReset: refresh });
-  // Lifted polls (BUILDER-66 Patch A): ONE HITL poll + ONE ports poll for the
-  // whole shell — VmScreen/PreviewPane consume these props instead of polling
-  // again, and TopBar/RunPill finally see approvals + preview signals.
-  const vmLive = link === "online" && state?.vm === "running";
-  const hitlPoll = useHitlStatus(vmLive, agent.running);
-  const approvalsPending = hitlPoll.hitl ? hitlPoll.hitl.approvals.filter((a) => a.status === "pending").length : null;
-  const previewPoll = usePreviewPorts(state?.vm === "running", s.workspaceId || "default");
   const v2 = useSettingsV2();
   const [accountOpen, setAccountOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -299,7 +286,25 @@ export default function Workspace() {
   const [dismissedLink, setDismissedLink] = useState("");
   const [inspector, setInspector] = useState<InspectorTab>("context");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // One workspace-owned cursor (sessionId, runId, seq, blockIndex, mode):
+  // log, work surface and inspector all read the same selection identity.
+  const [cursor, setCursor] = useState<WorkspaceCursor>(() => liveCursor(null));
+  const [mobileSurface, setMobileSurface] = useState<MobileSurface>("work");
+  // Runner job IDs open their trajectory: select the run's first entry in replay.
+  useEffect(() => {
+    const onOpen = (ev: Event) => {
+      const runId = (ev as CustomEvent<{ runId?: string }>).detail?.runId;
+      if (!runId) return;
+      const entry = agent.entries.find((e) => (e as { runId?: string }).runId === runId);
+      if (entry) setCursor((c) => ({ ...selectEntry(c, agent.sessionId, entry as never), mode: "replay" as const }));
+      setMobileSurface("conversation");
+    };
+    window.addEventListener("winkit:open-trajectory", onOpen);
+    return () => window.removeEventListener("winkit:open-trajectory", onOpen);
+  }, [agent.entries, agent.sessionId]);
 
   /* ── resizable columns (src/lib/panes.ts) ── */
   const [layout, setLayout] = useState<PaneLayout>(DEFAULT_LAYOUT);
@@ -380,6 +385,7 @@ export default function Workspace() {
     };
   }, [applyLayout]);
 
+  if (cursor.sessionId !== agent.sessionId) setCursor((c) => switchSession(c, agent.sessionId));
   const auto = useAutoCompute({
     link,
     state,
@@ -442,16 +448,54 @@ export default function Workspace() {
     async (prompt: string, atts: Attachment[]) => {
       const cur = getSettings();
       const hasProfile = !!v2.activeProfileId && !!v2.profiles[v2.activeProfileId];
-      if (!hasProfile && cur.provider !== "custom" && !cur.apiKey) return setTab("model");
-      if (link !== "online") return setTab("compute");
-      if (state?.vm !== "running" && !(await bootVm())) return;
+      if (!hasProfile && cur.provider !== "custom" && !cur.apiKey) {
+        // First-run dead end, fixed: keep the typed prompt AND attachments and
+        // let onboarding offer them back verbatim once a model is connected.
+        setPendingPrompt(prompt);
+        setPendingAttachments(atts);
+        let dismissed = false;
+        try {
+          dismissed = JSON.parse(localStorage.getItem("winkit.ignition.v1") || "{}").status === "dismissed";
+        } catch {}
+        if (dismissed) setTab("model");
+        return;
+      }
+      if (link !== "online") {
+        setPendingPrompt(prompt);
+        setPendingAttachments(atts);
+        return setTab("compute");
+      }
+      // Runner-first daemon executes headlessly: never boot Docker/VM for a
+      // send when the runner is enabled. Legacy VM daemons keep boot-on-send.
+      const runnerReady = !!state?.runner?.runnerEnabled;
+      if (!runnerReady && state?.vm !== "running" && !(await bootVm())) {
+        setPendingPrompt(prompt);
+        setPendingAttachments(atts);
+        return;
+      }
       agent.send(prompt, atts);
     },
-    [agent, bootVm, link, state?.vm, v2],
+    [agent, bootVm, link, state?.vm, state?.runner?.runnerEnabled, v2],
   );
 
   const open = useCallback((t: SettingsTab) => setTab(t), []);
   const simple = s.uiMode === "simple";
+
+  const hasProvider = (!!v2.activeProfileId && !!v2.profiles[v2.activeProfileId]) || !!s.apiKey;
+  const onStarterObjective = useCallback(
+    async (starter: StarterObjective) => {
+      if (starter.mode === "autonomous") {
+        if (link !== "online") return setTab("compute");
+        if (!state?.runner?.runnerEnabled && state?.vm !== "running" && !(await bootVm())) return;
+        const prefs = loadAutonomousPrefs(getSettings().workspaceId || "default");
+        await startAutonomous(getSettings(), starter.prompt, prefs.config ?? AUTONOMOUS_DEFAULTS, prefs.targetDepth, prefs.verifyGate);
+        refresh();
+        return;
+      }
+      await onSend(starter.prompt, []);
+    },
+    [bootVm, link, onSend, refresh, state?.vm, state?.runner?.runnerEnabled],
+  );
 
   /* ── command palette (⌘K): every workspace action behind one search field ── */
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
@@ -560,23 +604,11 @@ export default function Workspace() {
   const linkKey = `${link}:${state?.dockerError ?? ""}`;
   const errorInfo = error ? classifyError(error, "vm-boot") : null;
   // The link banner already explains daemon/auth failures; don't stack a duplicate.
-  const showError =
-    !!errorInfo &&
-    !(linkInfo && (errorInfo.kind === "daemon-unreachable" || errorInfo.kind === "auth-expired" || errorInfo.kind === "auth-required"));
-  // Run signal for the canonical status pill (TopBar) / run pill (RunPill):
-  // runState is derived from the newest log entry (thinking vs running).
-  const lastEntry = [...agent.entries].reverse().find((e) => e.tag || e.text);
-  const runSignal = {
-    running: agent.running,
-    runState: agent.running ? (lastEntry?.kind === "thinking" ? "thinking" : "running") : "idle",
-    lastTool: lastEntry?.tag,
-  };
+  const showError = !!errorInfo && !(linkInfo && (errorInfo.kind === "daemon-unreachable" || errorInfo.kind === "auth"));
   const bannerAction = (info: NonNullable<typeof linkInfo>) => () => {
-    const primary = [...info.actions].reverse().find((a) => a.kind === "primary") ?? info.actions[0];
-    if (primary?.id === "re-pair") setTab("compute");
-    else if (primary?.id === "open-settings") setTab(info.kind === "validation" ? "model" : "compute");
-    else if (primary?.id === "retry" && (info.kind === "daemon-unreachable" || info.kind === "daemon-stale")) refresh();
-    else if (primary?.id === "retry" || primary?.id === "start-vm") void bootVm();
+    if (info.action === "open-compute") setTab("compute");
+    else if (info.action === "open-model") setTab("model");
+    else if (info.action === "retry") void bootVm();
     else refresh();
   };
 
@@ -584,8 +616,7 @@ export default function Workspace() {
     <>
       <LoadingScreen />
       <div className="flex h-dvh flex-col gap-3 p-4 pt-3 max-lg:h-auto max-lg:min-h-dvh">
-        <TopBar s={s} link={link} state={state} lastSeenMs={lastSeenMs} run={runSignal} approvalsPending={approvalsPending} previewPort={previewPoll.port} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
-        <RunPill link={link} vmState={state?.vm ?? null} running={agent.running} runState={runSignal.runState} lastTool={runSignal.lastTool ?? null} approvalsPending={approvalsPending} lastSeenMs={lastSeenMs} />
+        <TopBar s={s} link={link} state={state} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
         {linkInfo && dismissedLink !== linkKey && (
           <ErrorBanner info={linkInfo} onAction={bannerAction(linkInfo)} onDismiss={() => setDismissedLink(linkKey)} />
         )}
@@ -593,10 +624,16 @@ export default function Workspace() {
           <ErrorBanner info={errorInfo} onAction={bannerAction(errorInfo)} onDismiss={() => setError("")} />
         )}
         {/* Large screens: conversation log | VM stage | inspector sheet. */}
+        <nav className="flex gap-1 lg:hidden" role="tablist" aria-label="Workspace surface">
+          {MOBILE_SURFACES.map((m) => (
+            <button key={m.id} role="tab" aria-selected={mobileSurface === m.id} data-on={mobileSurface === m.id}
+              className="seg flex-1 !h-8 text-[12px]" onClick={() => setMobileSurface(m.id)}>{m.label}</button>
+          ))}
+        </nav>
         <div ref={rowRef} className="flex min-h-0 flex-1 max-lg:flex-col">
           {!logCollapsed && (
             <aside
-              className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden max-lg:order-2 max-lg:h-[min(420px,60dvh)] max-lg:flex-none lg:flex-none"
+              className={`flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden max-lg:order-2 max-lg:h-[420px] max-lg:flex-none lg:flex-none ${mobileSurface !== "conversation" ? "max-lg:hidden" : ""}`}
               style={wide ? { width: layout.sidebar } : undefined}
               aria-label="Agent conversation log"
             >
@@ -610,6 +647,10 @@ export default function Workspace() {
                   onRestored={agent.noteRollback}
                   onCollapse={wide ? toggleLog : undefined}
                   onSessions={() => setHistoryOpen(true)}
+                  watchdogVerdict={agent.watchdogVerdict}
+                  cursor={cursor}
+                  onCursor={setCursor}
+                  sessionId={agent.sessionId}
                   starters={STARTERS}
                   onStarter={(prompt) => void onSend(prompt, [])}
                 />
@@ -637,19 +678,18 @@ export default function Workspace() {
               <PanelLeftOpen size={13} />
             </button>
           )}
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:order-1">
+          <main className={`flex min-h-0 min-w-0 flex-1 flex-col max-lg:order-1 ${mobileSurface === "conversation" ? "max-lg:hidden" : ""}`}>
             {/* Compact one-line telemetry strip above the VM screen. */}
-            {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} lastSeenMs={lastSeenMs} />}
+            {!simple && <Telemetry state={state} link={link} hist={hist} rate={rate} persistence={s.vmPersistence} />}
             <div className="mt-2 flex min-h-0 flex-1 max-lg:flex-col">
               {/* The VM/Preview stage fills the height of its column. */}
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-lg:aspect-[16/10] max-lg:max-h-[340px] max-lg:flex-none">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-lg:h-[60vw] max-lg:min-h-80 max-lg:flex-none">
                 <PreviewPane
                   sessionId={agent.sessionId}
                   onOpenSession={(id) => void agent.switchSession(id)}
                   vmRunning={state?.vm === "running"}
-                  previewPoll={previewPoll}
                   onSendError={(prompt) => void onSend(prompt, [])}
-                  screen={<VmScreen state={state} link={link} agent={agent.running} busy={busy} buildLine={buildLine} error={error} autoStatus={autoStatus} hitl={hitlPoll.hitl} hitlStale={hitlPoll.hitlStale} refreshHitl={hitlPoll.refreshHitl} lastSeenMs={lastSeenMs} onStart={bootVm} onStop={stopVm} onSetup={() => setTab("compute")} />}
+                  screen={<VmScreen state={state} link={link} agent={agent.running} busy={busy} buildLine={buildLine} error={error} autoStatus={autoStatus} onStart={bootVm} onStop={stopVm} onSetup={() => setTab("compute")} cursor={cursor} onCursor={setCursor} entries={agent.entries} />}
                 />
               </div>
               {wide && !simple && (
@@ -664,7 +704,7 @@ export default function Workspace() {
               )}
               {!simple && (
                 <div
-                  className="relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[min(420px,60dvh)] max-lg:flex-none lg:flex-none"
+                  className={`relative min-h-0 min-w-0 overflow-hidden max-lg:mt-3 max-lg:h-[420px] max-lg:flex-none lg:flex-none ${mobileSurface !== "context" ? "max-lg:hidden" : ""}`}
                   style={wide ? { width: layout.grid } : undefined}
                 >
                   <Inspector
@@ -683,15 +723,7 @@ export default function Workspace() {
               )}
             </div>
             <div className="h-3 flex-none" />
-            {/* Sticky composer (mobile flow fix, Patch B): pinned to the
-                viewport bottom while the stacked page scrolls, so the
-                prompt is thumb-reachable without scrolling past the stage
-                + inspector. CSS-only — DOM/tab order is unchanged (visual
-                order on desktop and the flex column are unaffected; sticky
-                is inert at lg+ where the column fills the viewport). */}
-            <div className="sticky bottom-0 z-30 max-lg:pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-              <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
-            </div>
+            <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
           </main>
         </div>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
@@ -701,6 +733,24 @@ export default function Workspace() {
           currentSessionId={agent.sessionId}
           onClose={() => setHistoryOpen(false)}
           onOpenSession={(id) => void agent.switchSession(id)}
+        />
+        <Onboarding
+          signals={{ hasProvider, linkOnline: link === "online", vmRunning: state?.vm === "running", runnerReady: !!state?.runner?.runnerEnabled, hasRun: agent.entries.length > 0 }}
+          link={link}
+          vm={state?.vm ?? "off"}
+          buildLine={buildLine}
+          vmBusy={busy}
+          pendingPrompt={pendingPrompt}
+          onStartVm={() => void bootVm()}
+          onStarter={(starter) => void onStarterObjective(starter)}
+          onRunPending={() => {
+            const prompt = pendingPrompt;
+            const atts = pendingAttachments;
+            setPendingPrompt("");
+            setPendingAttachments([]);
+            if (prompt) void onSend(prompt, atts);
+          }}
+          onOpenCompute={() => setTab("compute")}
         />
         {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} />}
       </div>
