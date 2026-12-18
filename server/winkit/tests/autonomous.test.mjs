@@ -247,7 +247,7 @@ test("config normalization and error classification (daemon + client agree)", ()
   assert.equal(classifyAutonomousError("overloaded_error"), "rate-limit");
   assert.equal(classifyAutonomousError("502 Bad Gateway"), "server");
   assert.equal(classifyAutonomousError("vm is not running"), "vm");
-  assert.equal(classifyAutonomousError("invalid api key"), "error");
+  assert.equal(classifyAutonomousError("invalid api key"), "auth"); // terminal: engines pause, never retry-loop
 
   assert.equal(autonomousBackoffMs(0, { backoffBaseMs: 1000 }, () => 0.5), 1000);
   assert.equal(autonomousBackoffMs(3, { backoffBaseMs: 1000 }, () => 0.5), 8000);
@@ -439,7 +439,7 @@ test("a failed cycle cannot complete the run on stale COMPLETE state", async () 
   const { sup, prompts } = harness({
     config: { cooldownMs: 0 },
     results: [
-      { status: "error", errorText: "invalid api key", filesChanged: 0 },
+      { status: "error", errorText: "tool exploded", filesChanged: 0 }, // generic error; auth errors now pause (reliability-errors.test)
       { status: "completed", text: "really done", filesChanged: 1, stateMd: stateWith("COMPLETE", "none") },
     ],
   });

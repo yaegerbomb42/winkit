@@ -33,3 +33,7 @@ __pycache__/
 
 # winkit gauntlet scoreboards
 .winkit/
+
+# local UI captures (archived outside repo)
+/winkit ui.jpg
+/winkit main ui.zip

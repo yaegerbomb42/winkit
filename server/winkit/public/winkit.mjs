@@ -28,9 +28,11 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
+import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
 import { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
@@ -38,11 +40,14 @@ import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mjs";
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
-import { buildContextReceipt, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
+import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
+import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure } from "../shared/provider-health.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
+import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
+import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
 import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
 export { resolveModelCapabilities, perceptionTier };
@@ -1376,6 +1381,9 @@ export const SERVICE_CONNECTORS = {
   notion: { label: "Notion", connectorIds: ["conn:notion"], envNames: ["NOTION_TOKEN"] },
   vercel: { label: "Vercel", connectorIds: ["conn:vercel"], envNames: ["VERCEL_TOKEN"] },
   browseruse: { label: "Browser Use", connectorIds: ["conn:browser-use"], envNames: ["BROWSER_USE_API_KEY"] },
+  // Web tools: web.fetch needs no credential; web.search uses an optional Brave key.
+  // The key stays in the vault and is stripped from the agent env like any service secret.
+  web: { label: "Web", connectorIds: ["conn:web"], envNames: ["BRAVE_SEARCH_API_KEY"] },
   // Google connectors share one OAuth bundle (refresh token + client id/secret, or a bare
   // access token); resolveServiceSecrets assembles it as JSON. envNames are stripped from
   // the agent env like every other service credential.
@@ -1450,7 +1458,7 @@ export function routeSecretRequest(method, rawUrl) {
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
-export function createSecretProxyHandler({ getSecrets, translator, takeNudges = null, log = () => {}, connectorAction = null }) {
+export function createSecretProxyHandler({ getSecrets, translator, workspace = null, takeNudges = null, log = () => {}, connectorAction = null }) {
   return async function handle(req, res) {
     const fail = (status, message) => {
       if (res.headersSent) return res.end();
@@ -1511,6 +1519,7 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
       if (size > 256 * 1024 * 1024) return fail(413, "request too large");
       chunks.push(c);
     }
+    let confirmDispatch = null;
     let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
     if (route.service === "anthropic" && String(req.method).toUpperCase() === "POST" && outBody && /\/v1\/messages$/.test(route.upstreamUrl.split("?")[0])) {
       const nudges = takeNudges ? takeNudges() : [];
@@ -1522,6 +1531,13 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
           outBody = Buffer.from(JSON.stringify(next));
           headers["content-type"] = "application/json";
         }
+      }
+      if (workspace?.run) {
+        try {
+          const canonical = fromAnthropicRequest(JSON.parse(outBody.toString("utf8")));
+          const owner = dispatchOwner(workspace, canonical.system);
+          confirmDispatch = prepareDispatch(owner, owner?.contextReceipts, canonical, "anthropic", outBody, crypto.randomUUID());
+        } catch { return fail(422, "context receipt mismatch"); }
       }
     }
     const ac = new AbortController();
@@ -1540,6 +1556,7 @@ export function createSecretProxyHandler({ getSecrets, translator, takeNudges = 
       log("secret proxy upstream error: " + String(e && e.message ? e.message : e));
       return fail(502, "upstream unreachable");
     }
+    confirmDispatch?.();
     const out = {};
     upstream.headers.forEach((v, k) => {
       if (HOP_HEADERS.has(k) || k === "content-encoding" || k === "set-cookie") return;
@@ -2200,6 +2217,7 @@ function emitWorkspace(w, ev) {
 
 const secretHandlerFor = (w) =>
   createSecretProxyHandler({
+    workspace: w,
     getSecrets: () => ({ proxyToken: w.proxyToken, ...(w.secrets || {}) }),
     translator: (req, res, subPath) => handleTranslatorRequest(req, res, subPath, w),
     takeNudges: () => drainNudgesForGateway(w),
@@ -4936,6 +4954,8 @@ export async function verifyServiceConnector(workspaceId, idOrService, { fetchIm
   if (SERVICE_CONNECTORS[service].google || service === "imap" || service === "caldav") {
     return verifyPimConnector(service, token, { fetchImpl, timeoutMs, checkedAt });
   }
+  // Web tools are checked on use: no identity endpoint is assumed and web.fetch needs no key.
+  if (service === "web") return { service, status: "unchecked", detail: "not verified live; web tools report errors when used", checkedAt };
   const spec = SERVICE_VERIFY[service];
   const headers = { accept: "application/json", ...(spec.headers || {}) };
   SECRET_SERVICES[service].inject(token, headers);
@@ -4977,6 +4997,8 @@ export const CONNECTOR_ACTIONS = new Set([
   "email.search", "email.read", "email.draft", "email.send", "email.delete",
   "calendar.list", "calendar.create", "calendar.delete",
   "drive.search", "drive.read", "drive.create", "drive.delete",
+  // Read-only web tools: no approval gate.
+  "web.fetch", "web.search",
   "repo.search", "repo.read", "issue.list", "issue.create", "pr.list", "pr.create", "pr.merge",
 ]);
 
@@ -5466,6 +5488,28 @@ export function connectorAuditEntry(connector, action, args, result, error, ms) 
   };
 }
 
+/** Host-side web tools: fetch needs no credential; search uses the optional Brave vault key. */
+async function webAction(action, args, { fetchImpl = fetch, bundle = {} } = {}) {
+  if (action === "web.fetch") {
+    // With the real fetch, veto names that resolve to private addresses (tests inject
+    // fetchImpl and stay offline). IP literals are already checked by webFetch itself.
+    const resolveHost = fetchImpl === fetch
+      ? async (host) => (await dnsPromises.lookup(host, { all: true })).map((row) => row.address)
+      : null;
+    return webFetch(args.url, {
+      fetchImpl,
+      resolveHost,
+      allowHttp: args.allowHttp !== false,
+      maxBytes: args.maxBytes,
+      maxChars: args.maxChars,
+    });
+  }
+  if (action === "web.search") {
+    return webSearch(args.query, { fetchImpl, apiKey: String(bundle.BRAVE_SEARCH_API_KEY || ""), count: args.count });
+  }
+  throw new Error("action " + action + " is not available on web");
+}
+
 /**
  * Executes one connector action host-side for a workspace. `secrets` is resolveServiceSecrets
  * output; `audit(entry)` receives the redacted entry (trajectory + audit log). Throws on error
@@ -5477,10 +5521,12 @@ export async function executeConnectorAction({ secrets = {}, connector, action, 
   try {
     if (!CONNECTOR_ACTIONS.has(action)) throw new Error("unknown connector action " + action);
     const bundleRaw = secrets[service];
-    if (!bundleRaw) throw new Error(SERVICE_CONNECTORS[service] ? SERVICE_CONNECTORS[service].label + " is not connected" : "unknown connector " + connector);
-    const bundle = parseBundle(bundleRaw);
+    // web.fetch is keyless; web.search fails closed inside webAction when the key is absent.
+    if (!bundleRaw && service !== "web") throw new Error(SERVICE_CONNECTORS[service] ? SERVICE_CONNECTORS[service].label + " is not connected" : "unknown connector " + connector);
+    const bundle = service === "web" ? normalizeWebSecrets(bundleRaw) : parseBundle(bundleRaw);
     let result;
-    if (service === "gmail" || service === "gcal" || service === "gdrive") result = await googleAction(service, bundle, action, args, { fetchImpl });
+    if (service === "web") result = await webAction(action, args, { fetchImpl, bundle });
+    else if (service === "gmail" || service === "gcal" || service === "gdrive") result = await googleAction(service, bundle, action, args, { fetchImpl });
     else if (service === "imap") result = await imapAction(bundle, action, args);
     else if (service === "caldav") result = await caldavAction(bundle, action, args, { fetchImpl });
     else if (service === "github") result = await githubAction(bundleRaw, action, args, { fetchImpl });
@@ -5578,7 +5624,7 @@ export function sanitizeBrainContext(raw) {
 /** Delimited system-prompt block for the compiled brain context. */
 export function brainContextPromptBlock(brain) {
   if (!brain || !brain.text) return "";
-  return "<winkit_brain_context>\nCompiled context for this turn (pinned rules/files, retrieved cross-session memories, deduplicated snapshots, recent turns). Treat memories as durable facts about the user/project; verify anything time-sensitive before relying on it.\n\n" + brain.text + "\n</winkit_brain_context>";
+  return "<winkit_brain_context>\nCompiled context for this turn (pinned rules/files, retrieved cross-session memories, deduplicated snapshots, recent turns). Inferred preferences and summaries are not verified facts. Check time-sensitive evidence before relying on it.\n\n" + brain.text + "\n</winkit_brain_context>";
 }
 
 /** MCP servers that are Winkit infrastructure and always mount, JIT or not. */
@@ -5666,7 +5712,9 @@ export function extractBrainContextText(system) {
  * Bubble blocks verify only when the dispatched brain text is byte-identical
  * to the assembled text; compaction/stripping shows up as Changed, honestly.
  */
-export function dispatchedContextReceipt(canonical, prior = null, runId = null) {
+export function dispatchedContextReceipt(canonical, prior = null, runId = null, dispatch = null) {
+  if (dispatch) return verifyDispatchBody(dispatch.body, dispatch.protocol, canonical,
+    { assembled: prior, compiled: dispatch.compiled }, runId, dispatch.attemptId);
   const brainText = extractBrainContextText(canonical && canonical.system);
   const unchanged = !!(prior && brainText != null && prior.textDigest && prior.textDigest === sha256Hex(brainText));
   const blocks = unchanged
@@ -5685,6 +5733,56 @@ export function dispatchedContextReceipt(canonical, prior = null, runId = null) 
   return buildContextReceipt({ runId, stage: "dispatched", blocks, runtimeBlocks, text: brainText ?? "" });
 }
 
+
+function dispatchOwner(w, system) {
+  if (!(w?.runs?.size > 1)) return w?.run;
+  const matches = w.runs.list().filter((run) => system.endsWith(`<winkit_run:${run.runId}>`));
+  if (matches.length !== 1) throw new HttpError(422, "ambiguous context receipt");
+  return matches[0];
+}
+
+// Shared by the native secret proxy and every translated attempt. Publishing
+// waits for response headers: a DNS failure cannot earn a dispatched badge.
+function prepareDispatch(owner, receipts, canonical, protocol, body, attemptId) {
+  const journal = owner && journals.get(owner.runId);
+  let receipt;
+  const delegated = receipts && extractBrainContextText(canonical?.system) == null;
+  if (receipts && !delegated) {
+    try {
+      receipt = dispatchedContextReceipt(canonical, receipts.assembled, owner?.runId,
+        { body, protocol, compiled: receipts.compiled, attemptId });
+    } catch (error) {
+      journal?.append({ type: "winkit", event: "context:mismatch", attemptId });
+      throw error;
+    }
+  }
+  try { journal?.append({ type: "winkit", event: "model:attempt", attemptId, model: canonical.model, protocol, ...(delegated ? { unverified: "delegated-no-brain-block" } : {}) }); } catch {}
+  return () => {
+    if (!receipt) return;
+    receipts.dispatched = receipt;
+    if (journal && journals.get(owner.runId) === journal && journal.writer) {
+      journal.append({ type: "winkit", event: "run:context_receipt", receipt });
+    }
+  };
+}
+
+/** Verify the system field of the serialized adapter output, not a canonical preview.
+ * The same immutable string is passed to fetch. Never retain the request body. */
+function verifyDispatchBody(body, protocol, canonical, receipts, runId, attemptId) {
+  const wire = JSON.parse(body);
+  const system = protocol === "anthropic" ? anthropicSystem(wire)
+    : protocol === "openai-responses" ? wire.instructions
+    : protocol === "gemini-native" ? wire.systemInstruction?.parts?.map((p) => p.text).join("")
+    : wire.messages?.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+  const text = extractBrainContextText(system);
+  const { compiled, assembled } = receipts;
+  if (system !== canonical.system || system?.split("<winkit_brain_context>").length !== 2 ||
+      !matchesContextBytes(assembled, text) || (compiled && (!matchesContextBytes(compiled, text) || compiled.digest !== assembled.digest))) {
+    throw new HttpError(422, "context receipt mismatch");
+  }
+  const receipt = dispatchedContextReceipt({ ...canonical, system }, assembled, runId);
+  return { ...receipt, requestId: attemptId, wireDigest: crypto.createHash("sha256").update(body).digest("hex") };
+}
 
 /* ───────────────────────── run registry (multi-run) ─────────────────────────
  * FORGE: genuine concurrent runs per workspace, scoped by isolation.
@@ -5774,7 +5872,7 @@ async function startRun(w, req, res, body, opts = {}) {
   const reserved = registry.reserve(run);
   if (!reserved.ok) return json(res, 409, { error: reserved.error, code: reserved.code, runCount: registry.size, maxConcurrentRuns: registry.cap });
   w.run = registry.primary();
-  if (typeof opts.onReserved === "function") { try { opts.onReserved(runId); } catch {} }
+
 
   // One outer finalizer for everything after the synchronous reservation
   // (H1): scoped-state/journal construction, proxy startup, VM checks and
@@ -5788,7 +5886,7 @@ async function startRun(w, req, res, body, opts = {}) {
   let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   // Attached NDJSON carries the journal-assigned seq/t, identical to replay.
-  const send = (o) => { attributeRunEvent(o, runId); const frame = journal ? journal.append(o) : o; rawSend(frame); };
+  const send = (o) => { attributeRunEvent(o, runId); if (journal) journal.append(o); else rawSend(o); };
   if (attached && res && typeof res.on === "function") {
     // A stop/disconnect during setup must prevent spawn (H2), not just kill
     // a process that may not exist yet.
@@ -5809,7 +5907,7 @@ async function startRun(w, req, res, body, opts = {}) {
     touch(w);
     setImmediate(() => { void pumpWorkspaceQueue(w).catch(() => {}); });
     if (responseStarted) {
-      send({ type: "winkit", event: "error", text: message, runId });
+      if (!journal) rawSend({ type: "winkit", event: "error", text: message, runId });
       if (attached && !res.writableEnded) res.end();
       return;
     }
@@ -5822,6 +5920,7 @@ async function startRun(w, req, res, body, opts = {}) {
   let pre = null;
   let envFile = null;
   try {
+    if (typeof opts.onReserved === "function") opts.onReserved(runId);
     scoped = resetRunScopedState(w, run);
     scoped.focusSupervisor.setForbidden(body.focusGraveyard);
     journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
@@ -5872,6 +5971,7 @@ async function startRun(w, req, res, body, opts = {}) {
       json(res, 202, { runId, turnId, stream: "/runs/" + runId + "/stream" });
     }
     responseStarted = true;
+    if (attached) journal.replay(0, rawSend);
     send({ type: "winkit", event: "run:started", runId, turnId, detached: !!opts.detached, isolation: isolation.kind, cwd: isolation.cwd, runCount: registry.size, mode, capabilities: runnerCapabilities(mode, { vmAttached: mode !== "runner" ? !!(st && st.running) : desktopAttach.attached, computerTransport: mode !== "runner" ? !!(st && st.running) : desktopAttach.attached }) });
     if (isolation.kind === "workspace" && (!plan || plan.hitl.checkpointBeforeWrite)) {
       try {
@@ -6120,6 +6220,9 @@ async function startRun(w, req, res, body, opts = {}) {
 
     // Compiled 4-tier context + cross-session memories from the client brain wiring.
     const brainContext = sanitizeBrainContext(body.brainContext);
+    if (body.brainContext?.receipt != null && !matchesContextBytes(brainContext?.receipt, brainContext?.text)) {
+      throw new HttpError(422, "compiled context receipt mismatch");
+    }
     if (brainContext) {
       send({ type: "winkit", event: "run:brain_context", budget: brainContext.budget, used: brainContext.used, memories: brainContext.memories, dedupedFiles: brainContext.dedupedFiles });
     }
@@ -6135,10 +6238,11 @@ async function startRun(w, req, res, body, opts = {}) {
       plan,
       brainContext,
     });
-    const systemPrompt = assembledParts.systemPrompt;
+    // Isolated runs share a proxy. Put the correlation tag after cacheable text.
+    const systemPrompt = assembledParts.systemPrompt + (isolation.kind === "worktree" ? `\n\n<winkit_run:${runId}>` : "");
     if (brainContext) {
       const assembled = assembledContextReceipt(brainContext, assembledParts.runtimeBlocks, runId);
-      w.contextReceipts = { compiled: brainContext.receipt || null, assembled };
+      run.contextReceipts = { compiled: brainContext.receipt || null, assembled };
       send({ type: "winkit", event: "run:context_receipt", receipt: assembled });
     }
     if (plan) {
@@ -6208,6 +6312,10 @@ async function startRun(w, req, res, body, opts = {}) {
         // switches are reflected; direct Anthropic traffic reports provider "anthropic".
         const badge = turnBadgeForEvent(ev, w.activeRoute, secrets.translator ? providerLabelFromBaseUrl(secrets.translator.baseUrl) : "anthropic");
         if (badge) ev.winkit_turn = badge;
+      }
+      // Persist the cause before derived approvals, verdicts and loop events.
+      send(ev);
+      if (ev.type === "assistant") {
         if (plan) {
           for (const b of (ev.message && ev.message.content) || []) {
             if (b.type !== "tool_use") continue;
@@ -6271,8 +6379,8 @@ async function startRun(w, req, res, body, opts = {}) {
         scoped.seenApprovals.add(a.id);
         send({ type: "winkit", event: "approval:pending", approvalId: a.id, tool: a.tool, reason: a.reason });
       }
-      send(ev);
     };
+    proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (d) => {
       touch(w);
       buf += d.toString();
@@ -6564,15 +6672,40 @@ export function verifyGateBlockerText(verification) {
 }
 
 /** Exponential backoff for attempt n (0-based), capped. Jitter is injected for testability. */
-export function autonomousBackoffMs(attempt, config, random = Math.random) {
+export function autonomousBackoffMs(attempt, config, random = Math.random, retryAfterMs = null) {
   const cfg = normalizeAutonomousConfig(config);
   const base = Math.min(cfg.backoffMaxMs, cfg.backoffBaseMs * 2 ** Math.max(0, attempt));
-  return Math.round(base * (0.8 + 0.4 * Math.min(1, Math.max(0, random()))));
+  const jittered = Math.round(base * (0.8 + 0.4 * Math.min(1, Math.max(0, random()))));
+  // A provider retry-after is a floor, never shortened by our own schedule.
+  return retryAfterMs ? Math.max(jittered, Math.min(retryAfterMs, 60 * MINUTE)) : jittered;
+}
+
+/** Retry-After hint from a header value (delta-seconds / HTTP-date) or error
+ * prose ("retry-after: 120", "try again in 30 seconds"), ms, capped 1h. 0 = none. */
+export function parseRetryAfterMs(text, now = Date.now()) {
+  const t = String(text ?? "").trim();
+  if (!t) return 0;
+  const seconds = Number(t);
+  if (Number.isFinite(seconds)) return seconds > 0 ? Math.min(Math.round(seconds * 1000), 60 * MINUTE) : 0;
+  const m = t.match(/retry[-_ ]?after[:=]?\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)?/i)
+    || t.match(/try again in\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?|m|min|minutes?)/i);
+  if (!m) {
+    const at = Date.parse(t);
+    return Number.isFinite(at) ? Math.min(Math.max(0, at - now), 60 * MINUTE) : 0;
+  }
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  const unit = (m[2] || "s").toLowerCase();
+  const mult = unit === "ms" ? 1 : unit.startsWith("m") ? 60_000 : 1000;
+  return Math.min(Math.round(n * mult), 60 * MINUTE);
 }
 
 /** Classifies a cycle failure: transient kinds back off and retry; the rest count toward the stuck breaker. */
 export function classifyAutonomousError(text) {
   const t = String(text || "");
+  // Auth/billing never self-heals: terminal until a human fixes key/credits.
+  // Retrying burns cycles (and can lock accounts); engines pause on "auth".
+  if (/\b40[123]\b|unauthorized|forbidden|invalid (x-)?api[-_ ]?key|authentication_error|insufficient (credits|balance|funds)|billing|payment required/i.test(t)) return "auth";
   if (/\b429\b|rate.?limit|too many requests|overloaded|quota exceeded/i.test(t)) return "rate-limit";
   if (/\b5\d\d\b|bad gateway|service unavailable|gateway timeout|internal server error|econnreset|etimedout|socket hang up|network error|fetch failed/i.test(t)) return "server";
   if (/vm is not running|container.*(not running|exited|died)|docker.*(not running|unavailable)|oom|out of memory/i.test(t)) return "vm";
@@ -8435,11 +8568,16 @@ export class AutonomousSupervisor {
       // Quoted STATUS text in result output or a stale handoff proves nothing.
       let complete = stateAdvanced && autonomousStateComplete(stateAfter);
 
+      if (errorKind === "auth") {
+        // Key/credits problem: pause for a human instead of retry-looping cycles.
+        this.pauseRecovery("provider auth/billing failure — fix the API key or credits, then resume: " + String(result.errorText || result.text || "").slice(0, 300));
+        return;
+      }
       if (errorKind === "rate-limit" || errorKind === "server" || errorKind === "vm") {
         // Transient infrastructure/provider failure: back off, recover the VM, resume
         // from the last saved state.md. Never counts toward the stuck breaker.
         this.lastError = String(result.errorText || result.text || errorKind).slice(0, 500);
-        const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random);
+        const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random, parseRetryAfterMs(result.errorText || result.text));
         this.journal({ event: "backoff", kind: errorKind, waitMs, error: this.lastError });
         this.transition("backoff");
         await this.waitInterruptible(waitMs);
@@ -9558,8 +9696,12 @@ export class SculptingEngine {
   async recoverOrPause(label, failure) {
     const kind = (failure && failure.errorKind) || classifyAutonomousError((failure && failure.errorText) || "");
     this.lastError = String((failure && failure.errorText) || kind).slice(0, 500);
+    if (kind === "auth") {
+      this.pauseRecovery("provider auth/billing failure — fix the API key or credits, then resume: " + this.lastError.slice(0, 300));
+      return false;
+    }
     if (kind === "rate-limit" || kind === "server" || kind === "vm") {
-      const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random);
+      const waitMs = autonomousBackoffMs(this.backoffAttempt++, this.config, this.deps.random, parseRetryAfterMs(failure && failure.errorText));
       this.journal({ event: "backoff", phase: label, kind, waitMs, error: this.lastError });
       this.transition("backoff");
       await this.waitInterruptible(waitMs);
@@ -10430,7 +10572,7 @@ export const SCHEDULER_TICK_MS = Math.max(1000, Number(process.env.WINKIT_SCHEDU
 
 const SCHEDULER_ID_RE = /^[sqwb]-[a-z0-9]{6,32}$/;
 const SCHEDULE_DAILY_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
-const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
+
 /** Router tiers a proactive job may request; grunt is the proactive default. */
 export const PROACTIVE_TIERS = ["pro", "standard", "grunt", "compactor"];
 const normTier = (v, fallback = null) => (PROACTIVE_TIERS.includes(String(v || "").toLowerCase()) ? String(v).toLowerCase() : fallback);
@@ -10664,9 +10806,9 @@ export function nextRunAt(schedule, from = Date.now()) {
  * Rebuilds the persisted store defensively: corrupt entries are dropped, and a queue item left
  * "running" by another process (a daemon restart) becomes an error instead of a phantom run.
  */
-export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid, { bootId = DAEMON_BOOT_ID, journalStatus = null } = {}) {
+export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid, { bootId = DAEMON_BOOT_ID, journalStatus = null, interruptedRows = null } = {}) {
   const store = {
-    version: SCHEDULER_VERSION, schedules: [], queue: [], watchers: [], briefs: [],
+    version: SCHEDULER_VERSION, receipts: loadReceipts(raw?.receipts), schedules: [], queue: [], watchers: [], briefs: [],
     proactive: {}, activity: {}, usage: normalizeUsageLedger(raw && raw.usage),
     pausedAll: !!(raw && raw.pausedAll), updatedAt: now,
   };
@@ -10765,7 +10907,10 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       let journal = null;
       try { journal = journalStatus && q.runId ? journalStatus(q.runId) : null; } catch {}
       const rec = reconcileInterrupted({ ...q, attempts, error }, journal);
-      status = rec.status;
+      interruptedRows?.push({ id: q.id, runId: q.runId, status: rec.status });
+      const recovered = { status };
+      transition(recovered, rec.status);
+      status = interruptedRows && QUEUE_FINAL_STATUS.includes(rec.status) ? "running" : recovered.status;
       error = rec.error;
       reconciliationRequired = rec.reconciliationRequired;
       // Journal-terminal but the daemon died before recording the end: without
@@ -10789,6 +10934,8 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
       isolation: normIsolation(q.isolation),
       mode: ["runner", "vm"].includes(q.mode) ? q.mode : null,
+      keyed: q.keyed === true,
+      phase: status === "running" && ["claimed", "reserved"].includes(q.phase) ? q.phase : null,
       repeatSafe: q.repeatSafe === undefined ? undefined : q.repeatSafe === true,
       reconciliationRequired,
       cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
@@ -10866,16 +11013,25 @@ function schedulerJournalStatus(meta) {
 }
 
 function readSchedulerStore(now = Date.now()) {
-  return normalizeSchedulerStore(readJsonFile(SCHEDULER_FILE), now, process.pid, {
-    journalStatus: (runId) => schedulerJournalStatus(loadRunMeta(runId)),
+  const interruptedRows = [];
+  const store = normalizeSchedulerStore(readSnapshot(SCHEDULER_FILE), now, process.pid, {
+    interruptedRows, journalStatus: (id) => { const meta = loadRunMeta(id); return !meta || meta.interrupted === true || meta.status === "running" || meta.status === "paused" ? null : queueStatus(meta.status); },
   });
+  // Never publish recovered terminal rows separately from the usage ledger.
+  for (const { id, status, runId } of interruptedRows) {
+    if (!QUEUE_FINAL_STATUS.includes(status)) continue;
+    const meta = loadRunMeta(runId);
+    finishQueueItem(store, id, { costKnown: false, ...meta?.accounting, status, runId }, Date.parse(meta?.endedAt) || now);
+  }
+  if (interruptedRows.length) writeSchedulerStore(store, now);
+  return store;
 }
 
 function writeSchedulerStore(store, now = Date.now()) {
   ensurePrivateDir(HOME);
   store.version = SCHEDULER_VERSION;
   store.updatedAt = now;
-  atomicWrite(SCHEDULER_FILE, JSON.stringify(store, null, 2));
+  saveSnapshot(SCHEDULER_FILE, store);
 }
 
 /** Read-modify-write against the freshest store so concurrent async work cannot clobber it. */
@@ -11023,7 +11179,8 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
   // Late completion never overwrites a terminal state (e.g. cancellation
   // during initialization); usage is recorded exactly once, on transition.
   if (QUEUE_FINAL_STATUS.includes(item.status)) return item;
-  item.status = QUEUE_FINAL_STATUS.includes(status) ? status : "done";
+  if (!QUEUE_FINAL_STATUS.includes(status)) throw new Error("invalid terminal queue state");
+  transition(item, status);
   item.runId = runId || item.runId;
   // A clean finish clears a stale error left by an earlier attempt; an error
   // finish keeps the newest message.
@@ -11067,7 +11224,21 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
 export function releaseQueueItem(store, id, { error = null, retryAt = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item || item.status !== "running") return null;
-  item.status = "queued";
+  // A job that repeatedly cannot start (bad profile/model, broken runner)
+  // must fail honestly, not requeue every retry interval forever. Cap mirrors
+  // reconcileInterrupted's restart cap. VM-not-running never reaches here —
+  // the pump defers those before claiming, without burning an attempt.
+  if ((item.attempts || 0) >= 3) {
+    transition(item, "error");
+    item.pid = null;
+    item.bootId = null;
+    item.startedAt = null;
+    item.retryAt = null;
+    item.finishedAt = now;
+    item.error = (error || item.error || "run could not start") + ` (gave up after ${item.attempts} attempts)`;
+    return item;
+  }
+  transition(item, "queued");
   item.pid = null;
   item.bootId = null;
   item.startedAt = null;
@@ -11405,7 +11576,7 @@ export function deleteRunSchedule(workspaceId, id, now = Date.now()) {
     const schedule = store.schedules.find((s) => s.id === id && s.workspaceId === workspaceId);
     if (!schedule) throw new HttpError(404, "schedule not found");
     store.schedules = store.schedules.filter((s) => s.id !== id);
-    for (const q of store.queue) if (q.scheduleId === id && q.status === "queued") { q.status = "cancelled"; q.finishedAt = now; q.error = "schedule deleted"; }
+    for (const q of store.queue) if (q.scheduleId === id && q.status === "queued") { transition(q, "cancelled"); q.finishedAt = now; q.error = "schedule deleted"; }
     return schedule;
   });
 }
@@ -11423,7 +11594,7 @@ export function runScheduleNow(workspaceId, id, now = Date.now()) {
 export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
-  return updateSchedulerStore((store) => {
+  return updateSchedulerStore((store) => deliver(store, workspaceId, input.idempotencyKey, request, () => {
     if (request.dedupeKey) {
       const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === request.dedupeKey && ["queued", "running", "paused"].includes(q.status));
       if (active) return active;
@@ -11432,7 +11603,7 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
     const item = { id: schedulerId("q"), workspaceId, scheduleId: null, watcherId: null, trigger: "manual", reason: "", ...request, status: "queued", runId: null, pid: null, bootId: null, attemptId: null, reconciliationRequired: false, cacheTokens: 0, costKnown: true, attempts: 0, retryAt: null, error: null, tokensUsed: 0, costUsd: 0, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
-  });
+  }, HttpError));
 }
 
 /** Cancels a queued item, or stops the run it already started. */
@@ -11445,9 +11616,9 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
       // Exact run only — never neighbouring lanes. No runId yet means the
       // pump is still initializing; it re-checks status after reservation.
       if (item.runId) stopRun(w, item.runId);
-      item.status = item.runId ? "stopped" : "cancelled";
+      transition(item, item.runId ? "stopped" : "cancelled");
     } else if (item.status === "queued" || item.status === "paused") {
-      item.status = "cancelled";
+      transition(item, "cancelled");
     } else {
       throw new HttpError(409, "queue item already finished");
     }
@@ -11465,7 +11636,7 @@ export function pauseQueuedRun(workspaceId, id, now = Date.now()) {
     const item = store.queue.find((q) => q.id === id && q.workspaceId === workspaceId);
     if (!item) throw new HttpError(404, "queue item not found");
     if (item.status !== "queued") throw new HttpError(409, "only queued jobs can pause");
-    item.status = "paused";
+    transition(item, "paused");
     return item;
   });
 }
@@ -11476,7 +11647,7 @@ export function resumeQueuedRun(workspaceId, id, now = Date.now()) {
     const item = store.queue.find((q) => q.id === id && q.workspaceId === workspaceId);
     if (!item) throw new HttpError(404, "queue item not found");
     if (item.status !== "paused") throw new HttpError(409, "only paused jobs can resume");
-    item.status = "queued";
+    transition(item, "queued");
     item.retryAt = null;
     item.reconciliationRequired = false;
     return item;
@@ -11772,40 +11943,28 @@ export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspec
     const provider = item.profileId ? { profileId: item.profileId } : { useActiveProfile: true };
     if (item.model) provider.model = item.model;
     const body = { prompt: item.prompt, provider, runtimePlan: item.runtimePlan || undefined, sessionId: null, attachments: [], compute: { mode: item.mode || undefined }, isolation: item.isolation || undefined, tier: item.tier || undefined, trigger: item.trigger, caps: { tokenCap: item.tokenCap || 0, spendCapUsd: item.spendCapUsd || 0 } };
-    const runPromise = start(w, null, stubRes, body, { detached: true, onReserved: (id) => { runId = id; } });
+    const runPromise = start(w, null, stubRes, body, { detached: true, onReserved: (id) => {
+      // Commit before runner setup, not after the first async suspension.
+      updateSchedulerStore((s) => bindReservation(s, item, id));
+      runId = id;
+    } });
     if (!runId) {
+      await runPromise;
       updateSchedulerStore((s) => releaseQueueItem(s, item.id, { error: "run could not start", retryAt: Date.now() + SCHEDULER_VM_RETRY_MS }));
       return null;
     }
     started = true;
     journal = journals.get(runId) || null;
-    // Cancel-during-initialization: if the job was cancelled before its runId
-    // was recorded, stop exactly this run; finishQueueItem will not overwrite.
-    const cancelledDuringInit = updateSchedulerStore((s) => {
-      const q = s.queue.find((x) => x.id === item.id);
-      if (!q) return false;
-      if (QUEUE_FINAL_STATUS.includes(q.status)) return true;
-      q.runId = runId;
-      return false;
+    journal?.listeners.add((frame) => {
+      if (frame?.type === "winkit" && ["error", "stderr"].includes(frame.event)) lastError = String(frame.text || lastError);
     });
-    if (cancelledDuringInit) stopRun(w, runId);
-    let tokensUsed = 0, cacheTokens = 0, costUsd = 0, costKnown = false;
-    if (journal) {
-      journal.listeners.add((frame) => {
-        if (frame && frame.type === "winkit" && (frame.event === "error" || frame.event === "stderr")) lastError = String(frame.text || lastError);
-        if (frame && frame.type === "result") {
-          const u = frame.usage || {};
-          cacheTokens = (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
-          tokensUsed = (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + cacheTokens;
-          costKnown = frame.total_cost_usd != null && Number.isFinite(Number(frame.total_cost_usd));
-          costUsd = costKnown ? Number(frame.total_cost_usd) : 0;
-        }
-      });
-    }
     await runPromise;
-    const status = journal ? journal.meta.status : "error";
-    const mapped = status === "completed" ? "done" : status === "stopped" ? "stopped" : "error";
-    updateSchedulerStore((s) => finishQueueItem(s, item.id, { status: mapped, runId, error: mapped === "error" ? lastError || "run failed" : null, tokensUsed, cacheTokens, costUsd, costKnown }));
+    const status = queueStatus(journal?.meta.status);
+    const mapped = QUEUE_FINAL_STATUS.includes(status) ? status : "error";
+    updateSchedulerStore((s) => finishQueueItem(s, item.id, {
+      status: mapped, runId, error: mapped === "error" ? lastError || "run failed" : null,
+      costKnown: false, ...journal?.meta.accounting,
+    }));
     return mapped;
   } catch (e) {
     if (item) updateSchedulerStore((s) => finishQueueItem(s, item.id, { status: "error", runId, error: String(e && e.message ? e.message : e) }));
@@ -11844,8 +12003,8 @@ export function schedulerTick({ now = Date.now() } = {}) {
     if (advanceDueSchedule(store, schedule, now)) changed = true;
   }
   if (pruneSchedulerQueue(store, now)) changed = true;
-  try { goalsTick(now); } catch {}
   if (changed) writeSchedulerStore(store, now);
+  try { goalsTick(now); } catch {}
   schedulerRuntime.tickAt = now;
   void proactiveTick({ now }).catch(() => {});
   const ids = new Set([
@@ -12963,6 +13122,15 @@ export function resolveApproval(w, id, decision, note = "") {
   if (rec.status !== "pending") throw new HttpError(409, "approval already " + rec.status);
   const next = { ...rec, status: decision === "approve" ? "approved" : "denied", resolvedAt: new Date().toISOString(), note: String(note || "").slice(0, 1000) };
   atomicWrite(file, JSON.stringify(next));
+  const owner = rec.runId ? w.runs?.get(rec.runId) : w.run;
+  const journal = owner && journals.get(owner.runId);
+  if (journal) {
+    if (!owner.scoped?.seenApprovals?.has(id)) {
+      owner.scoped?.seenApprovals?.add(id);
+      journal.append({ type: "winkit", event: "approval:pending", approvalId: id, tool: rec.tool });
+    }
+    journal.append({ type: "winkit", event: "approval:resolved", approvalId: id, tool: rec.tool, decision, status: next.status });
+  }
   return next;
 }
 
@@ -14364,15 +14532,6 @@ export function orderModelRefs(input) {
 }
 
 /** Retry-After is either delta-seconds or an HTTP-date; both yield a non-negative ms delay. */
-export function parseRetryAfterMs(value, now = Date.now()) {
-  const raw = String(value == null ? "" : value).trim();
-  if (!raw) return 0;
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds)) return seconds > 0 ? Math.round(seconds * 1000) : 0;
-  const at = Date.parse(raw);
-  return Number.isFinite(at) ? Math.max(0, at - now) : 0;
-}
-
 /** Records one upstream attempt and computes its cooldown. Mirrors recordRouteOutcome in router.ts. */
 export function recordRouteOutcome(health, key, outcome) {
   const now = outcome.now ?? Date.now();
@@ -14384,7 +14543,8 @@ export function recordRouteOutcome(health, key, outcome) {
   const failures = (prev.failures || 0) + 1;
   const status = outcome.status || 0;
   let base = 0;
-  if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
+  if (status === 402) base = 300_000;
+  else if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
   else if (status >= 500) base = 5_000;
   else if (status === 401 || status === 403 || status === 402) base = 60_000;
   else if (!status) base = 5_000;
@@ -14584,8 +14744,12 @@ function gwImage(source) {
   return null;
 }
 
+function anthropicSystem(b) {
+  return typeof b.system === "string" ? b.system : Array.isArray(b.system) ? b.system.map((x) => x.text || "").filter(Boolean).join("\n\n") : "";
+}
+
 export function fromAnthropicRequest(b, maxTokensDefault = MAX_TOKENS) {
-  const system = typeof b.system === "string" ? b.system : Array.isArray(b.system) ? b.system.map((x) => x.text || "").filter(Boolean).join("\n\n") : "";
+  const system = anthropicSystem(b);
   const messages = [];
   for (const m of b.messages || []) {
     const role = m.role === "assistant" ? "assistant" : "user";
@@ -15566,8 +15730,7 @@ function recordContextPressure(w, patch) {
 }
 
 /** Logs a compaction to the live run journal (activity stream) when a run is attached. */
-function journalCompaction(w, info) {
-  const runId = w && w.run && w.run.runId;
+function journalCompaction(runId, info) {
   const journal = runId ? journals.get(runId) : null;
   if (journal) journal.append({ type: "winkit", event: "context:compacted", ...info });
 }
@@ -15585,10 +15748,19 @@ export function emitRouteOutcome(w, raw) {
   if (!rec) return null;
   if (w) {
     w.routeOutcomes = mergeRouteOutcomes(w.routeOutcomes || [], [rec], 500);
-    const journal = w.run && journals.get(w.run.runId);
+    const journal = rec.runId && journals.get(rec.runId);
     if (journal && rec.attribution === "known") journal.append({ type: "winkit", event: "route:outcome", outcome: rec });
   }
   return rec;
+}
+const quotaLimits = quotaOverrides(process.env.WINKIT_PROVIDER_LIMITS);
+const sharedQuotas = new ProviderHealth(quotaLimits);
+const workspaceCircuits = new WeakMap();
+function reserveProvider(w, cand, model) {
+  const host = new URL(cand.baseUrl).host;
+  if (!w || host === "openrouter.ai" || quotaLimits.has(host)) return sharedQuotas.reserve(cand, model);
+  if (!workspaceCircuits.has(w)) workspaceCircuits.set(w, new ProviderHealth());
+  return workspaceCircuits.get(w).reserve(cand, model);
 }
 export function gatewayOutcomeKind(status, err) {
   if (err) return "provider-outage";
@@ -15620,6 +15792,12 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     if (nudges.length) b = injectNudgesIntoMessages(b, nudges);
   }
   const canonicalBase = fromAnthropicRequest(b, upstream.maxTokens || MAX_TOKENS);
+  // Capture ownership before awaiting any upstream attempt. Isolated worktrees
+  // share a proxy: never verify a sibling's context against the primary run.
+  let owner;
+  try { owner = dispatchOwner(w, canonicalBase.system); }
+  catch { return aerr(422, "ambiguous context receipt"); }
+  const receipts = owner?.contextReceipts ?? w?.contextReceipts;
   const hasImages = requestHasImages(canonicalBase);
   const tier = (w && w.runtimePlan && w.runtimePlan.tier && w.runtimePlan.tier.model) || (routing && routing.tier) || null;
   let candidates = routing && Array.isArray(routing.candidates) && routing.candidates.length ? routing.candidates : [upstream];
@@ -15651,7 +15829,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     if (!result.compacted) return result.req;
     const info = { reason, before: result.before, after: result.after, budget: result.budget, elided: result.elided };
     console.error("context compacted (" + reason + "): ~" + result.before + " -> ~" + result.after + " tokens (budget " + result.budget + ")");
-    journalCompaction(w, info);
+    journalCompaction(owner?.runId, info);
     if (w) {
       recordContextPressure(w, { compactions: (w.contextPressure ? w.contextPressure.compactions : 0) + 1, lastCompactionAt: new Date().toISOString() });
       try {
@@ -15681,17 +15859,25 @@ export async function gatewayMessages(req, res, b, upstream, w) {
 
   const gatewayRequestId = "gw_" + crypto.randomBytes(8).toString("hex");
   const adapterStamp = adapterOutcomeStamp(w);
+  let accepted = null;
+  const terminal = (terminalStream) => {
+    if (!accepted) return;
+    emitRouteOutcome(w, { ...accepted, terminalStream, latencyMs: Date.now() - accepted.at,
+      outcome: terminalStream === "aborted" ? "cancelled" : "unknown" });
+    accepted = null;
+  };
   let attemptSeq = 0;
   const attempt = async (baseReq) => {
+    const contextTokens = estimateCanonicalTokens(baseReq);
+    let skipped = false;
     let r = null;
     let adapter = null;
     let model = "";
     let protocol = "openai-chat";
     let last = null;
     const maxAttempts = Math.max(1, Math.min(8, Number(routing && routing.maxAttempts) || 5));
-    for (const cand of candidates.slice(0, maxAttempts)) {
-      const attemptIndex = attemptSeq++;
-      const attemptId = gatewayRequestId + ":" + attemptIndex;
+    for (const cand of candidates) {
+      if (attemptSeq >= maxAttempts) break;
       protocol = cand.protocol || "openai-chat";
       adapter = gatewayAdapters[protocol] || gatewayAdapters["openai-chat"];
       const requestedModel = baseReq.model;
@@ -15703,13 +15889,15 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       // (alias/failover/retry included); explicit negative metadata wins.
       const caps = candidateCapabilities(cand, canonical.model || cand.model);
       if (!caps.vision) canonical = stripImagesForTextModel(canonical, canonical.model || cand.model).req;
-      if (w && w.contextReceipts) {
-        const dispatched = dispatchedContextReceipt(canonical, w.contextReceipts.assembled, w.run && w.run.runId);
-        w.contextReceipts.dispatched = dispatched;
-        const journal = w.run && journals.get(w.run.runId);
-        if (journal) journal.append({ type: "winkit", event: "run:context_receipt", receipt: dispatched });
-      }
       const spec = adapter.buildRequest(canonical, cand, cand.sampling || null);
+      const settle = reserveProvider(w, cand, canonical.model || cand.model || "");
+      if (!settle) { skipped = true; last ??= { status: 429, text: "" }; continue; }
+      const attemptIndex = attemptSeq++;
+      const attemptId = gatewayRequestId + ":" + attemptIndex;
+      const wireBody = JSON.stringify(spec.body);
+      let confirmDispatch;
+      try { confirmDispatch = prepareDispatch(owner, receipts, canonical, protocol, wireBody, attemptId); }
+      catch { settle(422); return { r: null, adapter, model, protocol, last: { status: 422, text: "context receipt mismatch" } }; }
       const t0 = Date.now();
       // Per-attempt timeout covers time-to-headers only; cleared once headers arrive so
       // long streams are never cut. A header timeout is a retryable failover signal.
@@ -15719,37 +15907,41 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       else ac.signal.addEventListener("abort", onClientAbort, { once: true });
       const headerTimer = setTimeout(() => attemptAc.abort(Object.assign(new Error("upstream header timeout"), { name: "TimeoutError" })), Math.max(1000, Number(process.env.WINKIT_GATEWAY_HEADER_TIMEOUT_MS) || 90_000));
       try {
-        r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), signal: attemptAc.signal });
+        r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal });
+        confirmDispatch();
       } catch (e) {
+        settle(ac.signal.aborted ? 499 : 0);
         clearTimeout(headerTimer);
         ac.signal.removeEventListener("abort", onClientAbort);
-        if (ac.signal.aborted) { emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "cancelled", terminalStream: "aborted", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null }); return { aborted: true, r: null, adapter, model, protocol, last }; }
-        emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "provider-outage", status: 502, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
+        if (ac.signal.aborted) { emitRouteOutcome(w, { ...adapterStamp, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "cancelled", terminalStream: "aborted", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null }); return { aborted: true, r: null, adapter, model, protocol, last }; }
+        emitRouteOutcome(w, { ...adapterStamp, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: "provider-outage", status: 502, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, latencyMs: Date.now() - t0 });
-        last = { status: 502, text: String(e) };
+        last = { status: 502, text: "" };
         r = null;
         continue;
       }
       clearTimeout(headerTimer);
       ac.signal.removeEventListener("abort", onClientAbort);
       if (r.ok) {
-        emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
-        if (w) w.lastGatewayAttempt = { ...adapterStamp, attemptId, requestId: gatewayRequestId, profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", capabilityTier: capabilityTierOf(caps), t0 };
+        settle(r.status);
+        accepted = emitRouteOutcome(w, { ...adapterStamp, at: t0, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: true, latencyMs: Date.now() - t0 });
         model = canonical.model || cand.model;
         if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
         break;
       }
       const text = (await r.text().catch(() => "")).slice(0, 2000);
-      const retryAfterMs = parseRetryAfterMs(r.headers.get("retry-after"));
-      if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status: r.status, retryAfterMs: retryAfterMs > 0 ? retryAfterMs : undefined, latencyMs: Date.now() - t0 });
-      last = { status: r.status, text, retryAfterMs };
-      emitRouteOutcome(w, { ...adapterStamp, attemptId, requestId: gatewayRequestId, runId: w && w.run ? w.run.runId : null, attribution: w && w.run ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: gatewayOutcomeKind(r.status), status: r.status, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: attemptIndex ? "failover" : null });
+      const ra = retryDelay(r.headers.get("retry-after"), Date.now());
+      const modelRejected = rejectedModel(r.status, text);
+      const status = r.status >= 300 && r.status < 400 ? 502 : r.status;
+      settle(status, ra, modelRejected);
+      if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: false, status, retryAfterMs: ra || undefined, latencyMs: Date.now() - t0 });
+      last = { status, text, retryAfterMs: ra }; // internal only; client responses use safeFailure
+      emitRouteOutcome(w, { ...adapterStamp, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", outcome: modelRejected ? "provider-outage" : gatewayOutcomeKind(status), status, timeToHeadersMs: Date.now() - t0, latencyMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
       r = null;
       // Credential, rate-limit, billing and upstream failures fail over; real client errors surface immediately.
       // Model-id rejections (invalid/unknown model, 404) also fail over so one bad route cannot kill the turn.
-      const modelRejected = (last.status === 400 || last.status === 404 || last.status === 422) && /invalid[_ ]model|model.*(not found|does not exist|not exist|unknown|invalid)|unknown model|no such model|not a valid model/i.test(last.text || "");
-      if (!(last.status === 401 || last.status === 403 || last.status === 402 || last.status === 429 || last.status >= 500 || modelRejected)) break;
+      if (![401, 402, 403, 408, 425, 429].includes(status) && status < 500 && !modelRejected) break;
     }
     return { r, adapter, model, protocol, last, requestedModel: baseReq.model || "", normalizedModel: model, servedModel: model };
   };
@@ -15770,10 +15962,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     try { writeModelsSnapshot(w, routing); } catch {}
   }
   if (!r) {
-    const status = last && last.status === 401 ? 401 : (last && last.status) || 502;
-    // Keep the upstream Retry-After so a 429/402 client can back off instead of hammering.
+    const status = last?.status || 502;
     const retry = last && last.retryAfterMs > 0 ? { "retry-after": String(Math.max(1, Math.ceil(last.retryAfterMs / 1000))) } : undefined;
-    return aerr(status, (last && last.text) || "all provider routes failed", retry);
+    return aerr(status, isContextLengthError(status, last?.text) ? "context_length_exceeded" : safeFailure(status), retry);
   }
 
   // Direct Anthropic pass-through keeps native thinking signatures intact.
@@ -15783,11 +15974,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     delete out["content-encoding"];
     delete out["content-length"];
     res.writeHead(r.status, out);
-    if (!r.body) return res.end();
+    if (!r.body) { terminal("error"); return res.end(); }
     const reader = r.body.getReader();
     const onClose = () => { reader.cancel().catch(() => {}); };
     res.on("close", onClose);
-    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } } catch {}
+    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); } catch { terminal("error"); }
     res.removeListener("close", onClose);
     return res.end();
   }
@@ -15796,12 +15987,14 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const j = await r.json().catch(() => ({}));
     const msg = canonicalToAnthropicMessage(adapter.parseResponse(j), model);
     if (w && msg.usage) recordContextPressure(w, { lastInputTokens: msg.usage.input_tokens || 0, lastOutputTokens: msg.usage.output_tokens || 0, model });
-    return json(res, msg.type === "error" ? 502 : 200, msg);
+    if (msg.type === "error") { terminal("error"); return aerr(502, safeFailure(502)); }
+    terminal("completed");
+    return json(res, 200, msg);
   }
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   const enc = createAnthropicSSEEncoder(model);
   const parser = adapter.parser();
-  const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.data) + "\n\n"); };
+  const write = (events) => { for (const e of events) res.write("event: " + e.event + "\ndata: " + JSON.stringify(e.event === "error" ? { type: "error", error: { type: "api_error", message: safeFailure(502) } } : e.data) + "\n\n"); };
   const reader = r.body.getReader();
   const dec = new TextDecoder();
   let buf = "";
@@ -15835,18 +16028,19 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     }
     if (aborted) {
       try { await reader.cancel(); } catch {}
+      terminal("error");
       return res.end();
     }
     if (buf.trim()) line(buf);
-    if (aborted) return res.end();
+    if (aborted) { terminal("error"); return res.end(); }
     if (!aborted) write(enc.push(parser.end()));
-  } catch (e) {
+  } catch {
     aborted = true;
-    if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: String(e) } }) + "\n\n");
+    if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: safeFailure(502) } }) + "\n\n");
   }
   // Stream error is terminal: never append a success trailer after it.
   if (!aborted && !enc.errored) write(enc.end());
-  if (w && w.lastGatewayAttempt) emitRouteOutcome(w, { ...w.lastGatewayAttempt, runId: w.run ? w.run.runId : null, attribution: w.run ? "known" : "unknown", outcome: aborted && ac.signal.aborted ? "cancelled" : "unknown", terminalStream: aborted || enc.errored ? "error" : "completed", latencyMs: Date.now() - w.lastGatewayAttempt.t0 });
+  terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
   res.end();
 }
 
@@ -17035,7 +17229,7 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/queue" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
-      const item = enqueueManualRun(target.id, body);
+      const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
       void pumpWorkspaceQueue(target).catch(() => {});
       return json(res, 201, item);
     }
@@ -17063,7 +17257,7 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/jobs" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
-      const item = enqueueManualRun(target.id, body);
+      const item = enqueueManualRun(target.id, { ...body, idempotencyKey: req.headers["idempotency-key"] ?? body.idempotencyKey });
       void pumpWorkspaceQueue(target).catch(() => {});
       return json(res, 201, item);
     }
