@@ -125,6 +125,11 @@ function classify(tool, input) {
   const m = mode();
   if (m === "never") return { decision: "allow" };
   if (CONNECTOR_APPROVAL.test(tool) || CONNECTOR_APPROVAL.test(text)) return { decision: "ask", reason: "connector send/delete needs approval" };
+  // A calendar create that emails guests is an outbound send, unlike a plain event write.
+  // The serialized input escapes quotes (Bash curl payloads), so match on unescaped text too.
+  const plainText = text.replace(/\\"/g, '"');
+  const notifiesGuests = Boolean(input && input.notifyGuests === true) || /"notifyGuests"\s*:\s*true/i.test(plainText);
+  if (notifiesGuests && /(calendar_create|calendar\.create|connectors\/action)/i.test(tool + " " + plainText)) return { decision: "ask", reason: "connector calendar invite emails guests and needs approval" };
   if (HIGH_STAKES.test(text) || HIGH_STAKES.test(tool)) return { decision: "ask", reason: "high-stakes action" };
   if (m === "all_writes" && /^(Write|Edit|MultiEdit|Bash)$/i.test(tool)) return { decision: "ask", reason: "write action" };
   return { decision: "allow" };

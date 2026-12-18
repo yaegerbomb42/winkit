@@ -405,3 +405,47 @@ test("ingestRouteOutcomeEvent stamps run taskKind/tier and rejects non-outcomes 
   assert.equal(buckets.get(key)?.posterior.failures, 1, "model-failure is competence evidence in the looked-up bucket");
   mr.clearRouteOutcomes();
 });
+
+test("unknown prices are excluded from savings totals, never counted as $0", () => {
+  const unknownTurn = mr.snapshotTurnEconomics({ id: "u1", model: "totally-unknown-9000", inputTokens: 1_000, outputTokens: 100 }, "claude-opus-4-1");
+  const knownTurn = mr.snapshotTurnEconomics({ id: "k1", model: "claude-haiku-4", inputTokens: 1_000_000, outputTokens: 0 }, "claude-opus-4-1");
+  assert.equal(unknownTurn.costUsd, null);
+
+  const s = mr.summarizeSavings([unknownTurn, knownTurn]);
+  assert.equal(s.turns, 2);
+  assert.equal(s.knownCostTurns, 1);
+  assert.equal(s.unknownCostTurns, 1);
+  assert.equal(s.knownSavingsTurns, 1);
+  assert.equal(s.byPriceSource.unknown, 1);
+  assert.equal(s.byPriceSource.list, 1);
+  assert.ok(Math.abs(s.actualCost - knownTurn.costUsd) < 1e-12, "unknown actual cost is excluded, not added as 0");
+  assert.ok(Math.abs(s.saved - (knownTurn.baselineCostUsd - knownTurn.costUsd)) < 1e-12, "unknown turn cannot contribute savings");
+  assert.equal(s.byModel["totally-unknown-9000"].unknownCostTurns, 1);
+
+  // All-unknown ledger reports unknown pricing, not $0 spent/saved.
+  const onlyUnknown = mr.summarizeSavings([unknownTurn]);
+  assert.equal(onlyUnknown.knownCostTurns, 0);
+  assert.equal(onlyUnknown.unknownCostTurns, 1);
+  assert.equal(onlyUnknown.actualCost, 0);
+  assert.equal(onlyUnknown.saved, 0);
+  assert.equal(mr.savingsForTurn(unknownTurn, "claude-opus-4-1").actualKnown, false);
+
+  // Unsapped/legacy turns with an unknown model family are unknown too.
+  const legacyUnknown = mr.savingsForTurn({ model: "totally-unknown-9000", inputTokens: 1_000, outputTokens: 100 });
+  assert.equal(legacyUnknown.actualKnown, false);
+  assert.equal(legacyUnknown.saved, null);
+
+  // Unknown baseline excludes baseline/savings while keeping known actual spend.
+  const baselineUnknown = mr.snapshotTurnEconomics({ id: "k2", model: "claude-haiku-4", inputTokens: 1_000, outputTokens: 100 }, "totally-unknown-baseline");
+  const bu = mr.savingsForTurn(baselineUnknown, "totally-unknown-baseline");
+  assert.equal(bu.actualKnown, true);
+  assert.equal(bu.baselineKnown, false);
+  assert.equal(bu.saved, null);
+  const mixed = mr.summarizeSavings([baselineUnknown]);
+  assert.equal(mixed.knownCostTurns, 1);
+  assert.equal(mixed.unknownBaselineTurns, 1);
+  assert.equal(mixed.knownSavingsTurns, 0);
+  assert.ok(mixed.actualCost > 0);
+  assert.equal(mixed.baselineCost, 0);
+  assert.equal(mixed.saved, 0);
+});
