@@ -5,7 +5,7 @@
  * and ignored); only complete 200s stashed; activate drops only stickshot-*.
  * Bump CACHE_VERSION when the shell changes.
  */
-const CACHE_VERSION = 'stickshot-v3';
+const CACHE_VERSION = 'stickshot-v4';
 const SHELL = [
   '/apps/stickshot-orig/',
   '/apps/stickshot-orig/index.html',
