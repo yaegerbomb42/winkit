@@ -43,6 +43,22 @@ export type MemoryProvenance = {
   ref?: string | null;
 };
 
+const MEMORY_EVIDENCE_CLASSES: readonly MemoryEvidenceClass[] = ["declared", "observed", "inferred"];
+
+export function isMemoryEvidenceClass(value: unknown): value is MemoryEvidenceClass {
+  return typeof value === "string" && (MEMORY_EVIDENCE_CLASSES as readonly string[]).includes(value);
+}
+
+const PROVENANCE_KINDS: readonly MemoryProvenance["kind"][] = ["user-statement", "manual", "import", "verified-outcome", "extraction", "taste-signal"];
+
+/** Validates an untrusted provenance payload; null when it is not a known provenance. */
+export function normalizeMemoryProvenance(raw: unknown): MemoryProvenance | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.kind !== "string" || !(PROVENANCE_KINDS as readonly string[]).includes(r.kind)) return null;
+  return { kind: r.kind as MemoryProvenance["kind"], ref: typeof r.ref === "string" ? r.ref.slice(0, 120) : null };
+}
+
 /** A durable memory, exactly as stored in Postgres or IndexedDB. */
 export type MemoryRecord = {
   id: string;
@@ -545,12 +561,28 @@ export function extractMemoryCandidates(turns: MemoryTurn[], opts: ExtractOption
 /* ───────────── retrieval scoring ───────────── */
 
 /** Query-derived signals, computed once per retrieval instead of once per memory. */
-type QuerySignals = { qKeywords: Set<string>; qPaths: Set<string>; qNorm: string };
+type QuerySignals = { qStems: Set<string>; qPaths: Set<string>; qNorm: string };
+
+const STEM_SUFFIXES = ["ing", "ed", "es", "s"] as const;
+
+/**
+ * The word plus its morphological variants ("deploys" → "deploy", "fixing" →
+ * "fix"). Retrieval matches on variants so a query word and a memory keyword
+ * meet even when inflected differently; storage, fingerprints and dedupe keep
+ * using the exact keywords.
+ */
+function stemVariants(word: string): string[] {
+  const out = [word];
+  for (const suffix of STEM_SUFFIXES) {
+    if (word.length > suffix.length + 2 && word.endsWith(suffix)) out.push(word.slice(0, -suffix.length));
+  }
+  return out;
+}
 
 function querySignals(query: MemoryQuery): QuerySignals {
   const qText = String(query.text ?? "").trim();
   return {
-    qKeywords: new Set(memoryKeywords(qText)),
+    qStems: new Set(memoryKeywords(qText).flatMap(stemVariants)),
     qPaths: new Set([...(query.paths ?? []), ...memoryPaths(qText)].map(normalizePath)),
     qNorm: normalizeMemoryText(qText),
   };
@@ -559,7 +591,7 @@ function querySignals(query: MemoryQuery): QuerySignals {
 function relevanceWith(memory: Pick<MemoryRecord, "text" | "paths" | "keywords">, signals: QuerySignals): number {
   let score = 0;
   let keywordHits = 0;
-  for (const k of memory.keywords ?? memoryKeywords(memory.text)) if (signals.qKeywords.has(k)) keywordHits++;
+  for (const k of memory.keywords ?? memoryKeywords(memory.text)) if (stemVariants(k).some((v) => signals.qStems.has(v))) keywordHits++;
   score += Math.min(6, keywordHits * 2);
   let pathHits = 0;
   if (signals.qPaths.size) for (const p of memory.paths ?? memoryPaths(memory.text)) if (signals.qPaths.has(normalizePath(p))) pathHits++;
@@ -827,6 +859,11 @@ export class MemoryClient {
       await this.local.put(reinforced).catch(() => {});
       return { memory: reinforced, action: "duplicate", superseded: [], reason: plan.reason };
     }
+    // Evidence class + provenance survive the save: without them a
+    // user-declared fact extracted as "auto:run" would be re-derived as
+    // "inferred" and could later be superseded by a mere guess.
+    const evidenceClass = input.evidenceClass && isMemoryEvidenceClass(input.evidenceClass) ? input.evidenceClass : undefined;
+    const provenance = input.provenance ? normalizeMemoryProvenance(input.provenance) : null;
     const memory: MemoryRecord = {
       id: rid(),
       bucket: input.bucket,
@@ -840,6 +877,8 @@ export class MemoryClient {
       hits: 0,
       supersededAt: null,
       supersededBy: null,
+      ...(evidenceClass ? { evidenceClass } : {}),
+      ...(provenance ? { provenance } : {}),
       createdAt: now,
       updatedAt: now,
     };
