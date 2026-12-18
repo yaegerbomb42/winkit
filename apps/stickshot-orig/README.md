@@ -1,22 +1,44 @@
 # StickShot Arena
 
 Pod at https://yaegerbomb42.github.io/apps/stickshot-orig/ — open 2D
-stick-figure arena. **One click Start → instantly fighting** online
-players, with bots filling the arena when few humans are on. No rooms,
-codes, or lobby.
+stick-figure arena. **Zero clicks: opening the page joins and fights**
+online players immediately, with bots filling the arena when few humans
+are on. Optional `?room=CODE` invite links group friends in one arena.
+
+## Join flow
+
+- **Landing joins automatically** (connecting overlay, then fighting).
+  No name prompt: a saved name is reused, otherwise a `Stick-XXXX`
+  handle is generated and saved to `localStorage` (`stickshot_name`).
+- `?menu=1` shows the menu/settings screen instead of auto-joining.
+  There the name is editable (saved on start), along with
+  **START FIGHTING**, **Practice vs bots (offline)** and
+  **🔒 Private room with friends** (generates a code and rewrites the
+  URL to `?room=CODE`).
+- `?practice=1` or `?offline=1` goes straight into the offline bot sim.
+- `?room=CODE` (uppercase `A-Z0-9-`, 3-12 chars) joins that named room;
+  invalid or absent codes join the global open arena. The 🔗 HUD button
+  copies the current invite link (room code included when in a room,
+  plain URL in the global arena).
+- Leaving with ✕ returns to the menu and does **not** auto-rejoin;
+  START rejoins (the URL's room if still present).
+- If the first online join fails (routes down, refused, timeout), the
+  game starts offline practice immediately with a banner instead of
+  stranding the player on a menu.
 
 ## How to play
 
-- Enter a name (persisted), hit **START FIGHTING**.
 - Move `A`/`D`, jump/double-jump `W`/`Space`, aim with mouse,
   fire left-click/`J`, melee `Q`/`F`, bomb `E`/middle-click,
   shield right-click/`L`, dodge roll `Shift`/`S`, scoreboard `Tab`,
   help `H`. Touch: left joystick + buttons (auto-aim at nearest enemy).
 - Items (heal/shield/rapid/bombs/speed), bounce pads, lava hazard,
-  cover platforms. Death → 3s respawn. Most kills tops the scoreboard.
+  cover platforms. Death → ~1s respawn (server `respawnIn` when
+  present; the local sim also respawns in 1s). Most kills tops the
+  scoreboard.
 - **Practice vs bots (offline)** runs a local simulation (7 bots) with
-  the same renderer — also the fallback offered if the server is down.
-  It never pretends to be online.
+  the same renderer — also the automatic fallback if the first online
+  join fails. It never pretends to be online.
 - Transient disconnects (network switch, tab sleep, server restart)
   auto-reconnect with exponential backoff (0.8s→8s cap, ±25% jitter,
   6 attempts) and rejoin under the same name behind an in-game banner;
@@ -35,10 +57,13 @@ codes, or lobby.
 - Server-authoritative contract with `stickshot-mp`
   (source `server/stickshot/`, bind `172.17.0.1:3790`, health
   https://147-224-158-118.sslip.io/stickshot-healthz):
-  `join {name}` → ack `{playerId, world}`; `input {seq,left,right,
+  `join {v:2, name, room?}` → ack `{ok, playerId, arena, room,
+  world, tickHz, snapshotHz}` (the protocol version is required by
+  the v2 server; `room` is `string|null`); `input {seq,left,right,
   jump,dodge,shield,attack,fire,bomb,aimAngle}` ~30Hz;
-  `snap` 20Hz `{tick,players,projectiles,bombs,items,events}`.
-  Client tolerates missing fields and both array/object flag shapes.
+  `snap` 20Hz `{tick,players,projectiles,bombs,items,events}` (players
+  may carry `respawnIn` seconds). Client tolerates missing fields and
+  both array/object flag shapes.
 - Route: socket.io to `https://147-224-158-118.sslip.io` first
   (same origin as wonder-mp; the legacy `stickshot.swarmagents.codes`
   host did not answer when checked 2026-12-16), legacy host as
@@ -58,8 +83,9 @@ codes, or lobby.
 
 ## Tests
 
-`node --test apps/stickshot-orig/tests/stickshot.test.mjs` — pure
-logic (interpolation, input shaping, camera, flags, name cleaning)
+`node --test "apps/stickshot-orig/tests/*.test.mjs"` — pure logic (interpolation,
+input shaping, camera, flags, name cleaning, room parsing, name/room
+generation, v2 join payload, boot mode, respawn seconds, invite URLs)
 extracted from the page, bridge byte-parity vs sibling pod,
 manifest/SW scope, inline-script syntax.
 
