@@ -5,6 +5,8 @@
  * unknown/not-connected label, never a fabricated value.
  */
 
+import type { AdapterApprovalGate, AdapterSandbox } from "../../shared/app-adapters.mjs";
+
 /** Tabular duration: `m:ss` under an hour, `h:mm:ss` beyond. Negative/NaN clamp to 0:00. */
 export function fmtDuration(ms: number): string {
   const total = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
@@ -117,4 +119,69 @@ export function servicesReadout(connectedServices: number | null, mcpEnabled: nu
     value: `${connectedServices} connected`,
     detail: `${mcpEnabled} MCP enabled`,
   };
+}
+
+/* ── adapter provenance readouts (AdaptersPanel) ── */
+
+/** Declared sandbox scope; never call an undeclared/unreported manifest "sandboxed". */
+export function adapterSandboxReadout(sandbox: AdapterSandbox | null | undefined): { value: string; detail: string } {
+  if (!sandbox) return { value: "Unknown", detail: "daemon did not report sandbox scope" };
+  if (!sandbox.declared) return { value: "Undeclared", detail: "legacy manifest — no sandbox scope promised" };
+  const egress = sandbox.network?.egress ?? "none";
+  const hosts = sandbox.network?.hosts ?? [];
+  const network = egress === "open"
+    ? "egress open"
+    : egress === "allowlist"
+      ? `egress allowlist (${hosts.length} host${hosts.length === 1 ? "" : "s"})`
+      : egress === "none"
+        ? "no egress"
+        : `egress ${egress}`;
+  const read = sandbox.fs?.read?.length ?? 0;
+  const write = sandbox.fs?.write?.length ?? 0;
+  return { value: "Declared", detail: `${network} · fs read ${read} / write ${write}` };
+}
+
+/** Approval gate recorded for an adapter; unknown when an older daemon omits it. */
+export function adapterApprovalReadout(approval: AdapterApprovalGate | null | undefined): { value: string; detail: string } {
+  if (!approval) return { value: "Unknown", detail: "daemon did not report an approval gate" };
+  if (!approval.required) return { value: "Not required", detail: "no gate for this risk, auth, trust and scope" };
+  const reasons = Array.isArray(approval.reasons) ? approval.reasons.filter(Boolean) : [];
+  return {
+    value: approval.level === "elevated" ? "Required · elevated" : "Required",
+    detail: reasons.length ? reasons.join("; ") : "human approval required",
+  };
+}
+
+/* ── savings provenance (ProviderProfilesPanel) ── */
+
+export type SavingsProvenanceInput = {
+  turns: number;
+  knownCostTurns?: number;
+  unknownCostTurns?: number;
+  unknownBaselineTurns?: number;
+  byPriceSource?: Record<string, number>;
+};
+
+/**
+ * Describes how complete the savings meter is. Unknown-price turns are
+ * excluded from totals, never counted as $0; this says so instead of letting
+ * the panel imply every turn was priced.
+ */
+export function savingsProvenance(input: SavingsProvenanceInput): { incomplete: boolean; label: string; detail: string } {
+  const turns = Math.max(0, Math.round(input.turns || 0));
+  const unknownCost = Math.max(0, Math.round(input.unknownCostTurns || 0));
+  const unknownBaseline = Math.max(0, Math.round(input.unknownBaselineTurns || 0));
+  const known = Math.max(0, Math.round(input.knownCostTurns ?? (turns - unknownCost)));
+  const sources = Object.entries(input.byPriceSource ?? {})
+    .filter(([, n]) => Number.isFinite(n) && n > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([source, n]) => `${source} ${n}`);
+  const sourceDetail = sources.length ? "prices: " + sources.join(", ") : "";
+  if (!turns) return { incomplete: false, label: "no turns recorded", detail: sourceDetail };
+  if (!unknownCost && !unknownBaseline) return { incomplete: false, label: `${known}/${turns} turns priced`, detail: sourceDetail };
+  const parts = [`${known}/${turns} turns priced`];
+  if (unknownCost) parts.push(`${unknownCost} unknown actual price${unknownCost === 1 ? "" : "s"} excluded`);
+  if (unknownBaseline) parts.push(`${unknownBaseline} unknown baseline price${unknownBaseline === 1 ? "" : "s"} excluded`);
+  if (sourceDetail) parts.push(sourceDetail);
+  return { incomplete: true, label: "pricing incomplete", detail: parts.join(" · ") };
 }
