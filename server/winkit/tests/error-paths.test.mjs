@@ -44,7 +44,7 @@ test("route health: 429 honours Retry-After, 402 gets an account-level cooldown"
   assert.equal(health["p1::m"].cooldownUntil, now + 7_000);
   assert.equal(health["p1::m"].lastStatus, 429);
   health = daemon.recordRouteOutcome({}, "p2::m", { ok: false, status: 402, now });
-  assert.equal(health["p2::m"].cooldownUntil, now + 60_000);
+  assert.equal(health["p2::m"].cooldownUntil, now + 300_000); // Astra provider-health: 402 account cooldown 5m
   assert.equal(health["p2::m"].lastStatus, 402);
 });
 
