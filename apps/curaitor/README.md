@@ -73,3 +73,49 @@ node ops/scripts/check-bridge.mjs            # bridge canonical-hash check
 Browser QA (agent-browser): onboarding → pick 3 domains → feed renders 12
 picks → AI briefing button shows the graceful unavailable message while
 litellm is down → no console errors.
+
+## Pulse Plus layer (`plus/`)
+
+| File | What it is |
+|---|---|
+| `plus/core.js` | Pure, DOM-free logic: fuzzy scoring, presets, saved-item store, JSON/Markdown export & import parsing, share-hash encode/decode, route/asset path helpers. |
+| `plus/main.js` | DOM wiring only. Observes the React-rendered feed with a `MutationObserver`, injects controls, and is wrapped so it can never throw into the host app. All styling is scoped under `.pulse-plus-`. |
+
+Features:
+
+- **Instant search / command palette** — press `/` or `Ctrl/Cmd+K`. Fuzzy
+  matches (substring + subsequence, every word must match) filter the visible
+  cards live, highlight matches, and scroll to the first hit. `↑`/`↓` +
+  `Enter` jump to a result; `Esc` closes.
+- **Curated presets** — chips for All, Tech & AI, Games, Film & TV, Food,
+  Style, and Music & Art filter cards by domain + keyword sets.
+- **Saved items** — a Save button on every card, persisted in
+  `localStorage` (`pulse-plus-saved-v1`), with a Saved drawer offering:
+  export to JSON, export to Markdown, import from a JSON file, two-step
+  *Clear all*, and a copyable **share link** (`#pulse=<base64url>` state that
+  restores the preset and saved items on load).
+- **Keyboard shortcuts** — `?` opens the help overlay, `j`/`k` move between
+  cards, `s` saves/unsaves the focused card.
+- **Mobile** — under 640 px the palette/drawer/help become bottom sheets and
+  the control deck stays thumb-reachable at the bottom of the screen.
+
+Accessibility: real `<button>`s everywhere, labelled dialogs
+(`role="dialog"`, `aria-modal`), `aria-pressed` toggle state, visible
+`:focus-visible` rings, and an `aria-live` status line.
+
+### Pulse Plus tests
+
+```bash
+cd apps/curaitor
+node --check plus/core.js
+node --check plus/main.js
+npm test            # node --test "tests/**/*.test.js"
+```
+
+`tests/core.test.js` covers fuzzy scoring, preset filtering, the saved-item
+store (in-memory storage shim, including a throwing-storage fallback),
+export/import, and share-hash round trips. `tests/static.test.js` checks on
+the real files that `index.html` carries the canonical `YAEGER_API_BRIDGE`
+exactly once (byte-identical to `apps/drive/index.html`), has no
+`lovable.dev` leftovers, references only files that exist, and that the plus
+script loads after the bundle.
