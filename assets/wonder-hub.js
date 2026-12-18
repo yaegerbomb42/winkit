@@ -22,6 +22,7 @@
   var d = global.document;
 
   var LS_FAVS = "wonder:favs";
+  var LS_PAUSED = "wonder:pauseRecents";
   var LS_RECENTS = "wonder:recents";
   var LS_LAST_SEEN = "wonder:lastSeenActivity";
 
@@ -34,7 +35,7 @@
     } catch (e) { return fallback; }
   }
   function lsSet(k, v) {
-    try { global.localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
+    try { global.localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; }
   }
 
   var REGISTRY = null;
@@ -102,12 +103,37 @@
     }).catch(function () { return getFavs(); });
   }
 
-  function getRecents() { return lsGet(LS_RECENTS, []); }
+  function readHistory() {
+    var saved = lsGet(LS_RECENTS, []);
+    var entries = new Map();
+    if (Array.isArray(saved)) {
+      for (var item of saved) {
+        // Legacy records were bare slugs. Keep their order without inventing dates.
+        var slug = typeof item === "string" ? item : item?.slug;
+        if (typeof slug !== "string" || !/^[a-z0-9-]{1,32}$/.test(slug) || entries.has(slug)) continue;
+        var at = item.at;
+        entries.set(slug, Number.isSafeInteger(at) && at > 0 && at <= Date.now() ? at : null);
+        if (entries.size === 8) break;
+      }
+    }
+    return entries;
+  }
+  function getRecents() { return Array.from(readHistory().keys()); }
   function pushRecent(slug) {
-    if (!slug) return;
-    var rec = getRecents().filter(function (s) { return s !== slug; });
-    rec.unshift(slug);
-    lsSet(LS_RECENTS, rec.slice(0, 8));
+    if (!slug || lsGet(LS_PAUSED, false)) return;
+    var entries = readHistory();
+    entries.delete(slug);
+    var next = [{ slug: slug, at: Date.now() }];
+    entries.forEach(function (at, key) { next.push({ slug: key, at: at }); });
+    lsSet(LS_RECENTS, next.slice(0, 8));
+  }
+  function lastOpened(at) {
+    if (!at) return "recent";
+    var minutes = Math.floor((Date.now() - at) / 60000);
+    if (minutes < 1) return "just now";
+    if (minutes < 60) return minutes + " min ago";
+    if (minutes < 1440) return Math.floor(minutes / 60) + " hr ago";
+    return new Date(at).toLocaleDateString();
   }
 
   /* ---------------------------- pod open detection ------------------------- */
@@ -117,7 +143,7 @@
   function observePods() {
     var check = function () {
       var frame = d.querySelector('iframe[src*="/apps/"], iframe[src*="./apps/"]');
-      if (!frame) return;
+      if (!frame) { currentPodSlug = null; return; }
       var m = (frame.getAttribute("src") || "").match(/apps\/([a-z0-9-]+)\//i);
       if (m && m[1] !== currentPodSlug) {
         currentPodSlug = m[1];
@@ -129,48 +155,54 @@
       }
     };
     if (global.MutationObserver) {
-      new global.MutationObserver(check).observe(d.body, { childList: true, subtree: true });
+      new global.MutationObserver(check).observe(d.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
     }
-    global.setInterval(check, 1500);
+    check();
   }
 
+  var launchId = 0;
   function activatePod(slug) {
-    // Try to click the matching pod card inside the React hub; verify an iframe
-    // actually appears, else navigate to the standalone app URL.
-    return new Promise(function (resolve) {
-      var app = null;
-      for (var i = 0; i < (REGISTRY || []).length; i++) {
-        if (REGISTRY[i].slug === slug) { app = REGISTRY[i]; break; }
+    var id = ++launchId;
+    return loadRegistry().then(function (apps) {
+      if (!apps.some(function (app) { return app.slug === slug; }) || !/^[a-z0-9-]+$/.test(slug)) {
+        toast("!", "App unavailable. Choose another from search.");
+        return "unavailable";
       }
-      var direct = app ? app.direct : "/apps/" + slug + "/index.html";
-      if (!app) { global.location.href = direct; return resolve("direct"); }
-
+      var path = "./apps/" + slug + "/";
       var clicked = false;
-      var tryClick = function () {
-        if (clicked) return;
-        var candidates = d.querySelectorAll("button, a, [role='button'], div");
-        for (var i = 0; i < candidates.length; i++) {
-          var el = candidates[i];
-          var text = (el.textContent || "").trim();
-          if (text === app.name || text === app.name.toUpperCase()) {
-            el.click();
+      var deadline = Date.now() + 3500;
+      return new Promise(function (resolve) {
+        function attempt() {
+          if (id !== launchId) return resolve("cancelled");
+          if (d.querySelector('iframe[src*="apps/' + slug + '/"]')) return resolve("in-hub");
+          // The React card groups Play and the standalone link by slug, not display name.
+          var link = d.querySelector('a[href="' + path + '"]');
+          var play = link && link.parentElement.querySelector('button[aria-label^="Play "]');
+          if (!clicked && play) {
             clicked = true;
-            break;
+            play.click();
+          } else if (Date.now() >= deadline) {
+            pushRecent(slug);
+            global.location.assign(path);
+            return resolve("direct");
           }
+          global.setTimeout(attempt, 100);
         }
-      };
-      tryClick();
-      var attempts = 0;
-      var iv = global.setInterval(function () {
-        attempts++;
-        var opened = d.querySelector('iframe[src*="apps/' + slug + '/"]');
-        if (opened) { clearInterval(iv); resolve("in-hub"); return; }
-        if (attempts < 10) { tryClick(); return; }
-        global.clearInterval(iv);
-        global.location.href = direct;
-        resolve("direct");
-      }, 350);
+        attempt();
+      });
     });
+  }
+
+  async function sharePod(slug) {
+    // Share only the selected app, never session parameters or the current hash.
+    var link = new URL(global.location.pathname, global.location.origin);
+    link.searchParams.set("app", slug);
+    try {
+      await global.navigator.clipboard.writeText(link.href);
+      toast("✓", "App link copied");
+    } catch (_) {
+      global.prompt("Copy this app link", link.href);
+    }
   }
 
   /* ------------------------------- search UI ------------------------------- */
@@ -199,9 +231,14 @@
       "#wonderhub-palette .wh-row.sel{background:rgba(255,255,255,.09)}" +
       "#wonderhub-palette .wh-row .wh-emoji{font-size:18px;width:26px;text-align:center}" +
       "#wonderhub-palette .wh-row .wh-meta{color:#94a3b8;font-size:12px}" +
-      "#wonderhub-palette .wh-row .wh-star{margin-left:auto;background:none;border:0;color:#facc15;cursor:pointer;font-size:14px}" +
+      "#wonderhub-palette .wh-row button{flex:none;display:grid;place-items:center;width:36px;height:38px;background:none;border:0;color:#facc15;cursor:pointer;font-size:18px}#wonderhub-palette .wh-row .wh-share{margin-left:auto;color:#bfdbfe}#wonderhub-palette .wh-row button:hover{background:#293448;border-radius:10px}" +
       "#wonderhub-palette .wh-row .wh-go{margin-left:auto;background:#fff;color:#000;border:0;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:700}" +
+      "#wonderhub-palette .wh-room{width:100%;justify-content:space-between;text-align:left;color:inherit;background:none;border:0;font:inherit;overflow-wrap:anywhere}" +
+      "#wonderhub-palette .wh-room strong{color:#bfdbfe;white-space:nowrap}" +
       "#wonderhub-palette .wh-empty{padding:16px;color:#94a3b8;font-size:13px}" +
+      "#wonderhub-palette .wh-history:not([hidden]){display:flex;align-items:center;gap:8px;padding:4px 12px 10px;color:#94a3b8;font-size:12px}" +
+      "#wonderhub-palette .wh-history button{background:#202734;color:#bfdbfe;border:0;border-radius:8px;padding:8px;cursor:pointer}" +
+      "#wonderhub-palette .wh-history span{margin-right:auto}" +
       "#wonderhub-palette .wh-foot{padding:8px 14px;color:#64748b;font-size:11px;display:flex;justify-content:space-between}";
     d.head.appendChild(css);
 
@@ -212,6 +249,8 @@
       '<div class="wh-box">' +
       '<input id="wh-input" aria-label="Search Wonderments" type="text" placeholder="Search apps, players, achievements…  (Esc to close)"/>' +
       '<div class="wh-filters" role="group" aria-label="Filter apps"></div>' +
+      '<div class="wh-history" hidden><span>On this device</span><button data-pause></button><button data-clear>Clear all</button></div>' +
+      '<div class="wh-history" data-rooms hidden><span>StickShot co-op · opens in this tab</span><button data-refresh>Refresh</button></div>' +
       '<div class="wh-list" id="wh-list"></div>' +
       '<div class="wh-foot"><span>↵ open · ★ favorite</span><span>Wonderments search</span></div>' +
       "</div>";
@@ -219,7 +258,25 @@
     paletteInput = palette.querySelector("#wh-input");
     paletteList = palette.querySelector("#wh-list");
 
+    palette.querySelector("[data-refresh]").addEventListener("click", refreshRooms);
+    palette.querySelector("[data-pause]").addEventListener("click", function () {
+      if (!lsSet(LS_PAUSED, !lsGet(LS_PAUSED, false))) toast("!", "Device storage unavailable");
+      renderRows(paletteInput.value);
+    });
+    palette.querySelector("[data-clear]").addEventListener("click", function () {
+      if (!global.confirm("Clear all recently opened apps on this device? Favorites and account activity will stay unchanged.")) return;
+      if (!lsSet(LS_RECENTS, [])) toast("!", "Could not clear history");
+      renderRows(paletteInput.value);
+      paletteInput.focus();
+    });
+    global.addEventListener("storage", function (ev) {
+      if (palette.style.display === "flex" && [null, LS_RECENTS, LS_PAUSED, LS_FAVS].includes(ev.key)) {
+        renderRows(paletteInput.value);
+      }
+    });
     paletteList.addEventListener("click", function (ev) {
+      var share = ev.target.closest("[data-share]");
+      if (share) return sharePod(share.dataset.share);
       var star = ev.target.closest("[data-star]");
       if (star) {
         toggleFav(star.dataset.star);
@@ -236,7 +293,9 @@
     palette.querySelector(".wh-filters").addEventListener("click", function (ev) {
       if (!ev.target.dataset.filter) return;
       filter = ev.target.dataset.filter;
-      renderRows(paletteInput.value);
+      stopRoomRequest();
+      if (filter === "rooms") refreshRooms();
+      else renderRows(paletteInput.value);
       paletteInput.focus();
     });
     paletteInput.addEventListener("input", function () { renderRows(paletteInput.value); });
@@ -255,6 +314,64 @@
     return q.split(/\s+/).every(function (word) { return hay.includes(word); });
   }
 
+  // Only StickShot currently accepts a shared /mp code in its standalone URL.
+  var roomRequest = null;
+  var openRooms = [];
+  var roomMessage = "";
+
+  function stopRoomRequest() {
+    if (roomRequest) roomRequest.abort();
+    roomRequest = null;
+  }
+
+  async function refreshRooms() {
+    stopRoomRequest();
+    var request = roomRequest = new AbortController();
+    var timeout = global.setTimeout(function () { request.abort(); }, 6000);
+    openRooms = [];
+    roomMessage = "Looking for StickShot partners…";
+    renderRows(paletteInput.value);
+    try {
+      var origin = global.WONDER_MP_ORIGIN || global.WonderID.ORIGIN;
+      var response = await global.fetch(origin + "/api/mp/rooms?game=stickshot&limit=100", {
+        signal: request.signal, cache: "no-store", credentials: "omit"
+      });
+      if (!response.ok) throw new Error("Room list unavailable");
+      var data = await response.json();
+      if (roomRequest !== request) return;
+      if (!Array.isArray(data.rooms)) throw new Error("Invalid room list");
+      openRooms = data.rooms.slice(0, 100).filter(function (room) {
+        return room?.game === "stickshot" && room.status === "open" &&
+          typeof room.code === "string" && /^[A-Z0-9]{4,8}$/.test(room.code) &&
+          room.maxPlayers === 2 && Array.isArray(room.players) && room.players.length === 1;
+      });
+      roomMessage = openRooms.length ? "" : "No open StickShot rooms. Open StickShot to create one.";
+    } catch (_) {
+      if (roomRequest !== request) return;
+      roomMessage = "Can’t load rooms. Refresh to try again or browse apps offline.";
+    } finally {
+      global.clearTimeout(timeout);
+      if (roomRequest === request) {
+        roomRequest = null;
+        renderRows(paletteInput.value);
+      }
+    }
+  }
+
+  function renderRooms(q) {
+    var html = "";
+    openRooms.forEach(function (room) {
+      var host = String(room.players[0]?.name || "Player").slice(0, 32);
+      if (!("stickshot " + room.code + " " + host).toLowerCase().includes(q)) return;
+      var idx = rows.push({ kind: "room", code: room.code }) - 1;
+      html += '<button class="wh-row wh-room" data-idx="' + idx + '"><span>StickShot · ' + esc(room.code) +
+        '<br><span class="wh-meta">' + esc(host) + ' · 1/2 players</span></span><strong>Join ↗</strong></button>';
+    });
+    paletteList.innerHTML = html || '<div class="wh-empty" role="status">' + esc(roomMessage || "No matching rooms") + '</div>';
+    selIndex = 0;
+    paintSel();
+  }
+
   function renderRows(q) {
     q = String(q || "").trim().toLowerCase();
     var favs = getFavs();
@@ -268,6 +385,8 @@
         '<span class="wh-emoji">' + esc(app.emoji || "🎮") + "</span>" +
         '<span><div>' + esc(app.name) + (label ? ' <span class="wh-meta">· ' + esc(label) + "</span>" : "") + "</div>" +
         '<div class="wh-meta">' + esc(app.tagline || app.cat) + "</div></span>" +
+        '<button class="wh-share" data-share="' + esc(app.slug) + '" title="Copy app link" aria-label="Copy link to ' + esc(app.name) + '">' +
+        '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-4 4a5 5 0 0 0 7 7l2-2"/></svg></button>' +
         '<button class="wh-star" data-star="' + esc(app.slug) + '" aria-pressed="' + isFav + '" aria-label="Favorite ' + esc(app.name) + '">' + (isFav ? "★" : "☆") + "</button>" +
         "</div>";
     }
@@ -275,7 +394,7 @@
     var registry = REGISTRY || [];
     var filters = palette.querySelector(".wh-filters");
     var categories = new Set(registry.map(function (app) { return app.cat; }).filter(Boolean));
-    if (filters.childElementCount !== categories.size + 2) {
+    if (filters.childElementCount !== categories.size + 4) {
       filters.textContent = "";
       function addFilter(key, label) {
         var button = d.createElement("button");
@@ -284,29 +403,43 @@
         filters.appendChild(button);
       }
       addFilter("all", "All");
+      addFilter("rooms", "Rooms");
+      addFilter("recent", "Recent");
       addFilter("favorites", "★ Favorites");
       categories.forEach(function (cat) { addFilter(cat, cat.toUpperCase()); });
     }
     filters.querySelectorAll("button").forEach(function (btn) {
       btn.setAttribute("aria-pressed", btn.dataset.filter === filter);
     });
-    var recent = getRecents();
+    var seq = ++serverSearchSeq;
+    global.clearTimeout(searchTimer);
+    palette.querySelector("[data-rooms]").hidden = filter !== "rooms";
+    palette.querySelector("[data-refresh]").disabled = Boolean(roomRequest);
+    paletteInput.placeholder = filter === "rooms" ? "Search by room code or host…" : "Search apps, players, achievements…";
+    palette.querySelector(".wh-history").hidden = filter !== "recent";
+    if (filter === "rooms") return renderRooms(q);
+    var recent = readHistory();
+    var paused = lsGet(LS_PAUSED, false);
+    palette.querySelector("[data-pause]").textContent = paused ? "Resume history" : "Pause history";
+    palette.querySelector("[data-clear]").disabled = !recent.size;
     var pending = new Map(registry.map(function (app) { return [app.slug, app]; }));
     function show(slug, label) {
       var app = pending.get(slug);
       if (!app || !matchApp(app, q)) return;
-      if (filter === "favorites" ? !favs.includes(slug) : filter !== "all" && app.cat !== filter) return;
+      if (filter === "favorites" && !favs.includes(slug)) return;
+      if (!["all", "recent", "favorites"].includes(filter) && app.cat !== filter) return;
       html += appRow(app, label || app.cat);
       pending.delete(slug);
     }
-    if (!q) {
-      recent.forEach(function (slug) { show(slug, "recent"); });
+    if (!q || filter === "recent") {
+      recent.forEach(function (at, slug) { show(slug, lastOpened(at)); });
+    }
+    if (!q && filter !== "recent") {
       favs.forEach(function (slug) { show(slug, "favorite"); });
     }
-    registry.forEach(function (app) { show(app.slug); });
+    if (filter !== "recent") registry.forEach(function (app) { show(app.slug); });
 
-    var seq = ++serverSearchSeq;
-    global.clearTimeout(searchTimer);
+
     var wid = global.WonderID;
     if (filter === "all" && q && wid && wid.isLoggedIn()) {
       searchTimer = global.setTimeout(function () {
@@ -343,6 +476,9 @@
 
     if (!rows.length) {
       html = '<div class="wh-empty">No matches' + (q ? ' for “' + esc(q) + "”" : "") + "</div>";
+      if (filter === "recent" && !recent.size) {
+        html = '<div class="wh-empty">' + (paused ? "Local history is paused." : "Open an app to see it here. Your last eight apps appear on this device.") + "</div>";
+      }
       rows = [];
     }
     paletteList.innerHTML = html;
@@ -355,7 +491,7 @@
     var rowEls = paletteList.querySelectorAll(".wh-row");
     for (var i = 0; i < rowEls.length; i++) {
       var idx = parseInt(rowEls[i].getAttribute("data-idx"), 10);
-      rowEls[i].className = "wh-row" + (idx === selIndex ? " sel" : "");
+      rowEls[i].classList.toggle("sel", idx === selIndex);
     }
   }
 
@@ -370,7 +506,10 @@
   function pickRow(row) {
     if (!row) return;
     closePalette();
-    if (row.kind === "app") {
+    if (row.kind === "room") {
+      pushRecent("stickshot-orig");
+      global.location.assign("./apps/stickshot-orig/index.html?room=" + encodeURIComponent(row.code));
+    } else if (row.kind === "app") {
       activatePod(row.slug);
     } else if (row.kind === "user") {
       // Player discovery: for now, show their name in a toast; profiles get a
@@ -382,6 +521,7 @@
   }
 
   function openPalette() {
+    stopRoomRequest();
     buildPalette();
     palette.style.display = "flex";
     filter = "all";
@@ -390,6 +530,7 @@
     global.setTimeout(function () { paletteInput.focus(); }, 0);
   }
   function closePalette() {
+    stopRoomRequest();
     ++serverSearchSeq;
     global.clearTimeout(searchTimer);
     if (palette) palette.style.display = "none";
@@ -484,7 +625,7 @@
       var params = new global.URLSearchParams(global.location.search);
       var appParam = params.get("app");
       if (appParam && /^[a-z0-9-]{1,32}$/.test(appParam)) {
-        global.setTimeout(function () { activatePod(appParam); }, 1200); // let React mount
+        activatePod(appParam);
       }
     });
     buildPill();

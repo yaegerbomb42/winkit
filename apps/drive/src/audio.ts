@@ -34,7 +34,7 @@ export class AudioEngine {
     this.ctx = new Ctx();
     const ctx = this.ctx;
     if (ctx.state === 'suspended') { ctx.resume().catch(() => {}); }
-    this.master = ctx.createGain(); this.master.gain.value = 0.62;
+    this.master = ctx.createGain(); this.master.gain.value = this.muted ? 0 : 0.62;
     this.master.connect(ctx.destination);
 
     this.dry = ctx.createGain(); this.dry.gain.value = 0.85;
@@ -180,8 +180,31 @@ export class AudioEngine {
   }
 
   toggleMute() {
-    this.muted = !this.muted;
-    if (this.master) this.master.gain.value = this.muted ? 0 : 0.62;
+    this.setMuted(!this.muted);
     return this.muted;
   }
+
+  setMuted(m: boolean) {
+    this.muted = m;
+    if (this.master) this.master.gain.value = m ? 0 : 0.62;
+  }
+
+  /** Short UI/race blip. Countdown uses beep(3|2|1). */
+  private blip(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0.16, delay = 0) {
+    if (!this.ready || !this.ctx) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime + Math.max(0, delay);
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(this.master);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+
+  beep(n: number) { this.blip(n <= 1 ? 880 : n === 2 ? 700 : 560, 0.14, 'square', 0.1); }
+  go() { this.blip(1040, 0.4, 'sawtooth', 0.13); this.blip(1560, 0.28, 'square', 0.06, 0.02); }
+  checkpoint() { this.blip(880, 0.1, 'sine', 0.16); this.blip(1320, 0.16, 'sine', 0.14, 0.09); }
+  finish() { [660, 880, 1100, 1320].forEach((f, i) => this.blip(f, 0.22, 'triangle', 0.15, i * 0.11)); }
 }

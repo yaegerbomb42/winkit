@@ -12,13 +12,24 @@ adorable" characters shove each other off the arena.
 
 ## Multiplayer
 
-**Server exists, pod join not yet wired.** `dweebs-server` runs on the
-Oracle VPS (source `server/dweebs/`, internal `:8787`, also the default
-upstream for the sslip.io root) and the bundle ships a `NetClientApp`
-chunk, but `BRIDGE-REPORT.md` flags the pod as an MP gap: no
-wonder-mp/room-code join in `index.html` yet. Planned path: WonderMP
-one-click room code/link over the shared `/mp` core, keeping the
-authoritative dweebs server for gameplay. Solo/local play works today.
+`dweebs-server` runs on the Oracle VPS (source `server/dweebs/`, internal
+`:8787`, also the default upstream for the sslip.io root) and the bundle
+ships its own `NetClientApp` chunk + app-shell lobby. On top of that,
+`wonder-dweebs.js` adds an **additive WonderMP join layer** over the shared
+`/mp` core (`assets/wonder-mp.js`, protocol in `COORDINATION-VNEXT.md`):
+
+- `?room=CODE` auto-joins that room (invite links are shareable).
+- No room param: the small **Multiplayer** pill quick-joins on click.
+- Lobby/presence: room code, player list (host / ready / you / offline),
+  ready toggle, copy-invite, leave, and a tiny chat relay.
+- State relay surface for future game code (opt-in, no bundle edits):
+  incoming `dweebs:mp-state` / `dweebs:mp-msg` events, outgoing
+  `dweebs:mp-state-out` / `dweebs:mp-send`, plus `window.DweebsMP`.
+- Offline or VPS-down: the layer reports **Solo** and does nothing else;
+  single-player always works.
+
+The bundle itself is not patched, so the in-match view cutover
+(`NetClient.update`/`setInput`) remains a re-export task.
 
 ## Architecture
 
@@ -37,6 +48,7 @@ authoritative dweebs server for gameplay. Solo/local play works today.
 - **Rapier `.wasm` default file missing** in this copy (QA-LINKS second
   pass) — physics may fall back or fail depending on load path; needs
   re-export with the wasm asset included.
-- No room-code join in the pod yet (above).
+- WonderMP lobby/presence is wired, but the actual brawl still runs on the
+  bundle's own netcode/simulation until the in-match cutover is re-exported.
 - Bump the service-worker cache version on re-export or installed users
   keep the stale shell.
