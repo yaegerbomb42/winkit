@@ -1,0 +1,23 @@
+{
+  "name": "HexGrid — Hex Territory Chain Reactions",
+  "short_name": "HexGrid",
+  "description": "HexGrid: chain-reaction strategy on a hex board. Capture territory, trigger cascades, and outlast your rivals — solo vs AI, hot-seat, daily puzzle, or online.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0f16",
+  "theme_color": "#0b0f16",
+  "categories": [
+    "games"
+  ],
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpolygon points='50,4 90,27 90,73 50,96 10,73 10,27' fill='%23f43f5e'/%3E%3Ccircle cx='50' cy='50' r='14' fill='white'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

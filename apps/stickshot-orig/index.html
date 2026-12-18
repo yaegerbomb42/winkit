@@ -309,6 +309,8 @@
     #death h2{font-size:clamp(2rem,7vw,3.4rem);font-weight:900;color:#ff5d6c;text-shadow:0 4px 30px rgba(255,45,70,.5)}
     #death p{color:#e8ecff;font-weight:700}
     #respawn-num{font-size:2.2rem;font-weight:900;color:#fff}
+    #conn-banner{position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:16;max-width:min(92vw,520px);padding:10px 18px;border-radius:999px;background:rgba(60,38,4,.88);border:1px solid rgba(255,209,102,.55);color:#ffe9b0;font-size:.9rem;font-weight:800;text-align:center;backdrop-filter:blur(6px)}
+    #conn-banner[hidden]{display:none}
     #hud-btns{position:fixed;top:12px;right:12px;z-index:15;display:flex;gap:8px}
     .hud-btn{width:40px;height:40px;border-radius:11px;background:rgba(10,14,30,.55);border:1px solid rgba(255,255,255,.16);color:#dbe6ff;font-size:1rem;font-weight:800;backdrop-filter:blur(6px)}
     .hud-btn:hover{background:rgba(255,255,255,.16)}
@@ -324,10 +326,12 @@
 <body>
 <canvas id="game"></canvas>
 
+<div id="conn-banner" role="status" aria-live="polite" hidden></div>
+
 <div id="hud-btns" hidden>
-  <button class="hud-btn" id="btn-score" title="Scoreboard (Tab)">🏆</button>
-  <button class="hud-btn" id="btn-help" title="Help (H)">?</button>
-  <button class="hud-btn" id="btn-leave" title="Leave to menu">✕</button>
+  <button class="hud-btn" id="btn-score" title="Scoreboard (Tab)" aria-label="Scoreboard">🏆</button>
+  <button class="hud-btn" id="btn-help" title="Help (H)" aria-label="Help">?</button>
+  <button class="hud-btn" id="btn-leave" title="Leave to menu" aria-label="Leave to menu">✕</button>
 </div>
 
 <div id="touch">
@@ -450,8 +454,15 @@ function cleanName(v) {
   var n = String(v == null ? "" : v).replace(/[<>\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 20);
   return n || "Player";
 }
+// Reconnect backoff: 0.8s doubling to an 8s cap, ±25% jitter (rand in [0,1]).
+function reconnectDelay(attempt, rand) {
+  var a = Math.max(0, Math.min(10, attempt | 0));
+  var r = (typeof rand === "number" && isFinite(rand)) ? clamp(rand, 0, 1) : 0.5;
+  return Math.round(Math.min(800 * Math.pow(2, a), 8000) * (0.75 + 0.5 * r));
+}
 var PURE = { clamp: clamp, lerp: lerp, flag: flag, isDead: isDead, interpEntity: interpEntity,
-             shapeInput: shapeInput, cameraStep: cameraStep, cleanName: cleanName };
+             shapeInput: shapeInput, cameraStep: cameraStep, cleanName: cleanName,
+             reconnectDelay: reconnectDelay };
 if (typeof module !== "undefined" && module.exports) { module.exports = PURE; return PURE; }
 if (typeof document === "undefined") return PURE;
 
@@ -484,6 +495,10 @@ window.addEventListener("resize", resize); resize();
 // ---------- state ----------
 var mode = "menu";           // menu | connecting | online | local
 var socket = null, myId = null, world = null;
+// connectGen invalidates in-flight connect/join work whenever the user
+// changes their mind (practice, leave) or a newer attempt supersedes it.
+var connectGen = 0, reconnectAttempt = 0, reconnectTimer = null, reconnecting = false;
+var MAX_RECONNECT = 6;
 var snaps = [];              // {at, data}
 var inputSeq = 0, inputTimer = null;
 var cam = { x: 0, y: 0 }, shake = 0;
@@ -534,40 +549,115 @@ function tryConnect(routeIdx) {
   });
 }
 function setStatus(t) { $("menu-status").textContent = t || ""; }
+function showConnBanner(t) {
+  var b = $("conn-banner");
+  b.textContent = t || ""; b.hidden = !t;
+}
+// Drop every held control so alt-tab / blur / disconnect can't leave the
+// fighter running or firing on its own.
+function clearHeldInput() {
+  keys = {}; mouse.down = mouse.right = mouse.mid = false;
+  for (var k in touch) touch[k] = false;
+}
+function cancelReconnect() {
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  reconnecting = false; reconnectAttempt = 0; showConnBanner("");
+}
+function closeSocket() {
+  var s = socket; socket = null;
+  if (s) { try { s.close(); } catch (e) {} }
+}
 
 function startOnline() {
   if (mode === "connecting") return;
   myName = cleanName($("name").value);
   try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
+  var gen = ++connectGen;
+  cancelReconnect(); closeSocket(); clearHeldInput();
   mode = "connecting";
   $("start").disabled = true; setStatus("Connecting to the arena…");
-  loadSocketIo().then(function () { return tryConnect(0); }).then(function (s) {
-    socket = s;
-    var acked = false;
-    var to = setTimeout(function () {
-      if (!acked) failOnline("Server didn't answer join — it may be updating. Try again, or practice offline.");
-    }, 8000);
-    socket.emit("join", { name: myName }, function (ack) {
-      acked = true; clearTimeout(to);
-      if (!ack || ack.playerId == null || !ack.world) {
-        return failOnline("Arena refused the join" + (ack && ack.error ? ": " + ack.error : "") + ". Practice offline meanwhile.");
-      }
-      myId = ack.playerId; world = normalizeWorld(ack.world);
-      enterGame("online");
-    });
-    socket.on("snap", onSnap);
-    socket.on("disconnect", function () {
-      if (mode === "online") failOnline("Connection lost. Rejoin in one click, or practice offline.");
-    });
-    socket.on("connect_error", function () {
-      if (mode === "online") failOnline("Connection error. Rejoin in one click, or practice offline.");
-    });
+  loadSocketIo().then(function () {
+    if (gen !== connectGen) return null;
+    return tryConnect(0);
+  }).then(function (s) {
+    if (!s) return;
+    if (gen !== connectGen) { try { s.close(); } catch (e) {} return; }
+    joinSocket(s, gen, false);
   }).catch(function () {
+    if (gen !== connectGen) return;
     failOnline("Couldn't reach the arena server. Check your connection, retry, or practice vs bots offline.");
   });
 }
+// Join on an already-connected socket. isReconnect: failures retry with
+// backoff instead of dropping to the menu.
+function joinSocket(s, gen, isReconnect) {
+  socket = s;
+  var acked = false;
+  var to = setTimeout(function () {
+    if (acked || gen !== connectGen || socket !== s) return;
+    if (isReconnect) { reconnecting = false; scheduleReconnect(gen); }
+    else failOnline("Server didn't answer join — it may be updating. Try again, or practice offline.");
+  }, 8000);
+  s.emit("join", { name: myName }, function (ack) {
+    acked = true; clearTimeout(to);
+    if (gen !== connectGen || socket !== s) return;
+    if (!ack || ack.playerId == null || !ack.world) {
+      if (isReconnect) { reconnecting = false; scheduleReconnect(gen); return; }
+      return failOnline("Arena refused the join" + (ack && ack.error ? ": " + ack.error : "") + ". Practice offline meanwhile.");
+    }
+    myId = ack.playerId; world = normalizeWorld(ack.world);
+    reconnecting = false; reconnectAttempt = 0; showConnBanner("");
+    enterGame("online");
+  });
+  s.on("snap", function (data) { if (socket === s) onSnap(data); });
+  function dropped() {
+    // Only the live socket in a live online session may trigger reconnect;
+    // our own closeSocket() (leave / practice / supersede) nulls `socket`
+    // first, so intentional closes never reach here.
+    if (socket !== s || gen !== connectGen) return;
+    if (!acked) { // dropped mid-join: don't wait out the ack timeout
+      acked = true; clearTimeout(to);
+      if (isReconnect) { reconnecting = false; scheduleReconnect(gen); }
+      else failOnline("Connection dropped while joining. Retry, or practice vs bots offline.");
+      return;
+    }
+    if (mode !== "online") return;
+    scheduleReconnect(gen);
+  }
+  s.on("disconnect", dropped);
+  s.on("connect_error", dropped);
+}
+// Transient drops (network switch, tab sleep, server restart) rejoin with
+// the same name instead of kicking to the menu. The server issues a fresh
+// player, so score may reset — the banner says so. Gives up to the menu
+// after MAX_RECONNECT attempts; Leave / Practice cancel immediately.
+function scheduleReconnect(gen) {
+  if (gen !== connectGen || reconnecting) return;
+  if (reconnectAttempt >= MAX_RECONNECT) {
+    failOnline("Connection lost and reconnecting didn't work. Rejoin in one click, or practice offline.");
+    return;
+  }
+  reconnecting = true;
+  stopInput(); clearHeldInput(); closeSocket();
+  $("death").hidden = true; deadSince = 0;
+  reconnectAttempt++;
+  showConnBanner("⚠️ Connection lost — reconnecting (attempt " + reconnectAttempt +
+    "/" + MAX_RECONNECT + ")… score may reset. ✕ leaves.");
+  reconnectTimer = setTimeout(function () {
+    reconnectTimer = null;
+    if (gen !== connectGen) return;
+    tryConnect(0).then(function (s) {
+      if (gen !== connectGen) { try { s.close(); } catch (e) {} return; }
+      joinSocket(s, gen, true);
+    }).catch(function () {
+      if (gen !== connectGen) return;
+      reconnecting = false; scheduleReconnect(gen);
+    });
+  }, reconnectDelay(reconnectAttempt - 1, Math.random()));
+}
 function failOnline(msg) {
-  stopInput(); if (socket) { try { socket.close(); } catch (e) {} socket = null; }
+  connectGen++; cancelReconnect(); clearHeldInput();
+  stopInput(); closeSocket();
   mode = "menu"; $("start").disabled = false;
   $("menu").hidden = false; $("hud-btns").hidden = true; $("touch").classList.remove("on");
   $("death").hidden = true; setStatus(msg);
@@ -665,6 +755,12 @@ window.addEventListener("keydown", function (e) {
 window.addEventListener("keyup", function (e) {
   keys[e.code] = false;
   if (e.code === "Tab") $("score").hidden = true;
+});
+// Keyup/mouseup missed while unfocused would stick controls on; the input
+// loop keeps sending neutral input, so the fighter stops instead.
+window.addEventListener("blur", clearHeldInput);
+document.addEventListener("visibilitychange", function () {
+  if (document.hidden) clearHeldInput();
 });
 canvas.addEventListener("mousemove", function (e) { mouse.x = e.clientX; mouse.y = e.clientY; });
 canvas.addEventListener("mousedown", function (e) {
@@ -1278,14 +1374,18 @@ function enterGame(m) {
 function startLocal() {
   myName = cleanName($("name").value);
   try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
+  // Practice is an escape hatch even mid-connect/reconnect: invalidate any
+  // in-flight online attempt so its late ack can't hijack the local game.
+  connectGen++; cancelReconnect(); closeSocket(); clearHeldInput();
+  $("start").disabled = false;
   localSim = makeLocalSim(myName);
   myId = localSim.meId; world = localSim.world;
   enterGame("local");
 }
 function leaveGame() {
-  stopInput();
-  if (socket) { try { socket.close(); } catch (e) {} socket = null; }
-  localSim = null; mode = "menu";
+  connectGen++; cancelReconnect(); clearHeldInput();
+  stopInput(); closeSocket();
+  localSim = null; mode = "menu"; $("start").disabled = false;
   $("menu").hidden = false; $("hud-btns").hidden = true;
   $("touch").classList.remove("on"); $("death").hidden = true;
   $("score").hidden = true; $("help").hidden = true;
