@@ -2,7 +2,7 @@
 
 import { AlertTriangle, RefreshCw, ShieldCheck, ShieldOff } from "lucide-react";
 import { useEffect, useState } from "react";
-import { resolveAdapterSurface } from "../../shared/app-adapters.mjs";
+import { adapterProvenanceLabel, adapterRiskGate, resolveAdapterSurface } from "../../shared/app-adapters.mjs";
 import { fetchAdapters, type AdapterPolicy, type AdapterRegistryState, type AppAdapter } from "@/lib/daemon";
 import type { Settings } from "@/lib/settings";
 
@@ -69,6 +69,9 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
   // own policy. No explicit pin or measured outcomes exist in this view, so
   // surfaceSource here is policy or default — never dressed up as more.
   const resolved = resolveAdapterSurface(adapter, { policy });
+  const gate = adapterRiskGate(adapter);
+  const provenance = adapterProvenanceLabel({ adapterId: adapter.id, surface: resolved.surface, surfaceSource: resolved.source, reason: resolved.reason });
+  const sb = adapter.sandbox;
   const p = adapter.provenance;
   return (
     <article className="rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3">
@@ -114,6 +117,29 @@ function AdapterCard({ adapter, policy }: { adapter: AppAdapter; policy: Adapter
             <span className="font-mono text-white/70">{adapter.authScope}</span>
             {adapter.actions.length > 0 && <span className="text-white/35"> · {adapter.actions.length} action(s): {adapter.actions.join(", ")}</span>}
             {adapter.capabilities.length > 0 && <span className="text-white/35"> · {adapter.capabilities.join(", ")}</span>}
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Sandbox</dt>
+          <dd>
+            {sb.declared ? (
+              <span>
+                egress <span className="font-mono text-white/70">{sb.network.egress}</span>
+                {sb.network.hosts.length > 0 && <span className="font-mono text-white/45"> [{sb.network.hosts.join(", ")}]</span>}
+                <span className="text-white/40"> · fs read {sb.fs.read.length} · write {sb.fs.write.length} (deny by default)</span>
+              </span>
+            ) : (
+              <span className="text-amber-200/70">undeclared — concrete network/fs targets need explicit approval</span>
+            )}
+          </dd>
+        </div>
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <dt className="w-20 shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/30">Gate</dt>
+          <dd>
+            <span className="font-mono text-white/80">{gate.tier}</span>
+            <span className="text-white/40"> · {gate.action === "auto" ? "runs automatically" : gate.action === "notify" ? "notifies, then runs" : gate.action === "approve" ? "explicit approval before execution" : "denied"}</span>
+            {gate.reasons.length > 0 && <span className="text-white/35"> ({gate.reasons.join("; ")})</span>}
+            <span className="text-white/30"> · provenance {provenance.label} — {provenance.why}</span>
           </dd>
         </div>
       </dl>
