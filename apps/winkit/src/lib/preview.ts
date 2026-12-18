@@ -20,6 +20,12 @@
  * - Previewed/artifact HTML runs in an opaque-origin sandboxed iframe
  *   (allow-scripts, never allow-same-origin), so agent-generated code cannot
  *   reach the app origin, its cookies, or its storage.
+ * - The same opaque origin also means no Web Storage: browsers throw on
+ *   localStorage/sessionStorage/indexedDB access from an opaque origin.
+ *   Previewed apps must not rely on client-side storage (use the dev
+ *   server's own backend instead). This is inherent to keeping the sandbox
+ *   (adding allow-same-origin would expose the app origin), so it is
+ *   documented here rather than worked around.
  */
 
 /** Ports that are VM infrastructure, never a user dev server. */

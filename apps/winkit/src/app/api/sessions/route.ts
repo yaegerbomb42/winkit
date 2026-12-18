@@ -30,6 +30,10 @@ export async function POST(req: Request) {
       title: typeof body.title === "string" ? body.title : undefined,
       workspaceId: typeof body.workspaceId === "string" ? body.workspaceId : undefined,
       providerProfileId: typeof body.providerProfileId === "string" ? body.providerProfileId : null,
+      // Fork lineage: only persisted when the named parent belongs to this owner
+      // (validated server-side); anything else is dropped.
+      parentSessionId: typeof body.parentSessionId === "string" && body.parentSessionId ? body.parentSessionId : undefined,
+      forkedFromStep: typeof body.forkedFromStep === "number" && Number.isInteger(body.forkedFromStep) && body.forkedFromStep >= 0 ? body.forkedFromStep : undefined,
     });
     if (!session) return jsonResponse(409, { error: "session id belongs to another owner" });
     return jsonResponse(201, { session });

@@ -3,8 +3,12 @@
  * TimeTravelBar, kept out of the component so it is unit-testable
  * (tests/time-travel.test.mjs). Talks to /api/timeline/* per contract;
  * every field is tolerated missing/null — older sessions and partial
- * frames render quietly instead of breaking the bar.
+ * frames render quietly instead of breaking the bar. When the API is
+ * unavailable (IndexedDB local mode), TimeTravelBar instead maps a locally
+ * built SessionTimeline through timelineFromSessionTimeline.
  */
+
+import type { SessionTimeline, TimelineFrame as SessionFrame } from "./timeline";
 
 export type TimelineFrame = {
   stepIndex: number;
@@ -90,6 +94,42 @@ export function shapeTimeline(raw: unknown): Timeline {
   };
 }
 
+/**
+ * Maps a locally built SessionTimeline (src/lib/timeline.ts, fed from the
+ * IndexedDB store) onto the bar's Timeline shape, so the local mode renders
+ * through exactly the same code path as the API payload. Fields the local
+ * store never recorded (event timestamps, latency, token counts) stay null.
+ */
+export function timelineFromSessionTimeline(st: SessionTimeline): Timeline {
+  const parent = st.lineage.ancestors.length ? st.lineage.ancestors[st.lineage.ancestors.length - 1] : null;
+  return {
+    frames: st.frames.map((f: SessionFrame) => ({
+      stepIndex: f.stepIndex,
+      timestamp: f.at,
+      actionType: f.action,
+      provider: f.provider,
+      model: f.model,
+      latencyMs: f.latencyMs,
+      inputTokens: f.inputTokens,
+      outputTokens: f.outputTokens,
+      checkpointRef: f.checkpointRef,
+      filesTouched: f.filesTouched,
+      status: f.status,
+    })),
+    stats: {
+      totalInputTokens: st.stats.inputTokens,
+      totalOutputTokens: st.stats.outputTokens,
+      totalLatencyMs: st.stats.latencyMs ?? 0,
+      stepCount: st.stats.steps,
+    },
+    lineage: {
+      parentSessionId: parent ? parent.parentSessionId : null,
+      forkedFromStep: parent ? parent.forkedFromStep : null,
+      children: st.lineage.tree.children.map((c) => ({ sessionId: c.sessionId, forkedFromStep: c.forkedFromStep })),
+    },
+  };
+}
+
 /** Clamp a scrubber position into [0, frameCount-1]; empty timeline → 0. */
 export function clampStep(step: number, frameCount: number): number {
   if (frameCount <= 0 || !Number.isFinite(step)) return 0;
@@ -153,9 +193,17 @@ export function forkedSessionId(raw: unknown): string | null {
 }
 
 export type DiffFile = { path: string; status: string; insertions: number | null; deletions: number | null };
-export type StepDiff = { files: DiffFile[]; unified: string };
+export type DiffSummary = {
+  filesChanged: number;
+  added: number | null;
+  modified: number | null;
+  deleted: number | null;
+  insertions: number;
+  deletions: number;
+};
+export type StepDiff = { files: DiffFile[]; unified: string; summary: DiffSummary | null };
 
-/** Normalize a /diff payload (structured files and/or unified text). */
+/** Normalize a /diff payload (structured files and/or unified text, plus an optional recorded summary). */
 export function shapeDiff(raw: unknown): StepDiff {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const files = (Array.isArray(r.files) ? r.files : [])
@@ -167,7 +215,21 @@ export function shapeDiff(raw: unknown): StepDiff {
         : null;
     })
     .filter((f): f is DiffFile => f !== null);
-  return { files, unified: str(r.unified) ?? str(r.diff) ?? str(r.patch) ?? "" };
+  // Recorded checkpoint summary (local mode has no shadow repo to diff against;
+  // this is exactly what the daemon recorded — nothing more is invented).
+  const sm = (r.summary && typeof r.summary === "object" ? r.summary : {}) as Record<string, unknown>;
+  const summary: DiffSummary | null =
+    sm.filesChanged === undefined
+      ? null
+      : {
+          filesChanged: num(sm.filesChanged) ?? 0,
+          added: num(sm.added),
+          modified: num(sm.modified),
+          deleted: num(sm.deleted),
+          insertions: num(sm.insertions) ?? 0,
+          deletions: num(sm.deletions) ?? 0,
+        };
+  return { files, unified: str(r.unified) ?? str(r.diff) ?? str(r.patch) ?? "", summary };
 }
 
 /** Compact fork badge for SessionHistory; null when the session is not a fork. */

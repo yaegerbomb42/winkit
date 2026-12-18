@@ -6,7 +6,7 @@
  */
 
 /** Paths the browser may reach on the hosted daemon through the proxy. */
-export const ALLOWED = /^\/(ping|state|telemetry|compute\/capabilities|vm\/(start|stop|reset|resources)|run|run\/stop|runs(\/[A-Za-z0-9-]{1,80}(\/(stream|stop|status))?)?|workspace\/(diff|rollback|checkpoint|files(\/download)?)|mcp\/(install|lock|tools)|hitl(\/(takeover|resume|mode))?|approvals(\/resolve)?|contexts(\/compact)?|connectors(\/test)?|plugins|events|workspaces\/[a-z0-9][a-z0-9_-]{1,47}(\/.*)?)$/;
+export const ALLOWED = /^\/(ping|state|telemetry|compute\/capabilities|vm\/(start|stop|reset|resources)|run|run\/stop|runs(\/[A-Za-z0-9-]{1,80}(\/(stream|stop|status))?)?|workspace\/(diff|rollback|checkpoint|fork-restore|files(\/download)?)|mcp\/(install|lock|tools)|hitl(\/(takeover|resume|mode))?|approvals(\/resolve)?|contexts(\/compact)?|connectors(\/test)?|channels\/telegram\/(start|stop|status|identity)|plugins|events|workspaces\/[a-z0-9][a-z0-9_-]{1,47}(\/.*)?)$/;
 
 export const WORKSPACE_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 

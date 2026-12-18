@@ -17,6 +17,9 @@
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
+import http from "node:http";
+import { runWithFailover } from "./modelRouter";
+import { tierOutcomeReport, mergeRouteOutcomes } from "../../shared/route-outcomes.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,7 +59,6 @@ import {
   normalizeUpstreamModelId,
   resolveUpstreamModel,
 } from "../../public/winkit.mjs";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /* ───────────── core types ───────────── */
 
@@ -225,8 +227,7 @@ async function waitForPing(url: string, timeoutMs = 15_000): Promise<number> {
         const body = (await r.json()) as { winkit?: boolean; version?: string };
         if (body.winkit) return Date.now() - t0;
       }
-    } catch (e) {
-      console.warn("[b3:body]", formatErrorForLog(e));
+    } catch {
       /* not up yet */
     }
     await sleep(80);
@@ -281,8 +282,7 @@ async function runColdBoot(ctx: GauntletTaskContext): Promise<TaskResult> {
     if (handle) {
       try {
         await handle.stop();
-      } catch (e) {
-        console.warn("[b3:body]", formatErrorForLog(e));
+      } catch {
         /* ignore */
       }
     }
@@ -364,8 +364,7 @@ async function runRunawayProcess(ctx: GauntletTaskContext): Promise<TaskResult> 
     spawned.forEach((c) => {
       try {
         if (c.pid) c.kill("SIGKILL");
-      } catch (e) {
-        console.warn("[b3:site364]", formatErrorForLog(e));
+      } catch {
         /* ignore */
       }
     });
@@ -885,9 +884,44 @@ async function runProviderFailover(ctx: GauntletTaskContext): Promise<TaskResult
   const resolved = resolveProviderRoute(settings, { routing: settings.routing, health: hotPrimary, now });
   checks.push({ name: "resolveProviderRoute honours fallback", passed: resolved?.profileId === "p2" });
 
-  // 429 resilience must not hang: the router itself returns instantly; bound the whole task.
-  await withTimeout(Promise.resolve(), 100, "noop");
-  checks.push({ name: "failover decision completes without hanging", passed: true });
+  // Loopback mock upstreams through the production failover path (W12):
+  // primary 429s, fallback succeeds; measure real fallback latency and
+  // terminal outcomes. Completion is not verification — outcomes stay
+  // provider-outage/unknown, never verified-success.
+  const upstream = (status: number, body: string) => new Promise<{ url: string; close: () => Promise<void> }>((resolve) => {
+    const srv = http.createServer((_req, res) => { res.writeHead(status, { "content-type": "application/json", ...(status === 429 ? { "retry-after": "1" } : {}) }); res.end(body); });
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address() as { port: number };
+      resolve({ url: `http://127.0.0.1:${addr.port}`, close: () => new Promise<void>((r) => srv.close(() => r())) });
+    });
+  });
+  const primary = await upstream(429, JSON.stringify({ error: "rate limited" }));
+  const fallback = await upstream(200, JSON.stringify({ ok: true, model: "deepseek-chat" }));
+  try {
+    const urls: Record<string, string> = { p1: primary.url, p2: fallback.url };
+    const tFail = Date.now();
+    const outcome = await withTimeout(runWithFailover(
+      [{ profileId: "p1", model: "mercury-3" }, { profileId: "p2", model: "deepseek-chat" }],
+      async (ref) => {
+        const r = await fetch(urls[ref.profileId] + "/v1/messages", { method: "POST", body: "{}" });
+        if (!r.ok) throw Object.assign(new Error("upstream " + r.status), { status: r.status });
+        return r.json();
+      },
+      {},
+    ), 5000, "loopback failover");
+    const fallbackMs = Date.now() - tFail;
+    checks.push({ name: "loopback 429 fails over to fallback success", passed: outcome.ok === true && outcome.ref?.profileId === "p2" });
+    checks.push({ name: "fallback latency measured (not synthetic)", passed: fallbackMs >= 0 && fallbackMs < 5000 });
+    const records = mergeRouteOutcomes([], [
+      { attemptId: "g:0", model: "mercury-3", tier: "standard", outcome: "provider-outage", status: 429, latencyMs: fallbackMs },
+      { attemptId: "g:1", model: "deepseek-chat", tier: "standard", outcome: "unknown", status: 200, terminalStream: "completed", latencyMs: fallbackMs },
+    ]);
+    const report = tierOutcomeReport(records) as { tier: string; verifiedSuccess: number; outages: number }[];
+    checks.push({ name: "HTTP 200 completion is not verified success", passed: report[0]?.verifiedSuccess === 0 && report[0]?.outages === 1 });
+    transcript.push(`loopback failover 429→200 in ${fallbackMs}ms; per-tier report ${JSON.stringify(report)}`);
+  } finally {
+    await primary.close(); await fallback.close();
+  }
 
   transcript.push("cooldown/fallback math verified under a mock 429 provider");
   return result({
@@ -1075,8 +1109,7 @@ export async function runGauntlet(ctx: GauntletTaskContext, onlyIds?: string[]):
     const tmp = path.join(dir, run.runId + ".json.tmp");
     fs.writeFileSync(tmp, JSON.stringify(run, null, 2));
     fs.renameSync(tmp, path.join(dir, run.runId + ".json"));
-  } catch (e) {
-    console.warn("[b3:runGauntlet]", formatErrorForLog(e));
+  } catch {
     /* non-fatal: scoreboard persistence must never break a run */
   }
   return run;
@@ -1101,8 +1134,7 @@ export function listSavedRuns(home: string): GauntletRun[] {
     try {
       const run = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")) as GauntletRun;
       if (run && run.runId) runs.push(run);
-    } catch (e) {
-      console.warn("[b3:listSavedRuns]", formatErrorForLog(e));
+    } catch {
       /* skip corrupt scoreboard */
     }
   }

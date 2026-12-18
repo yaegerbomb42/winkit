@@ -4,7 +4,6 @@
  */
 import crypto from "node:crypto";
 import { isDatabaseConfigured, pool } from "@/db";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 export { isDatabaseConfigured };
 
@@ -34,6 +33,13 @@ export async function ensurePersistenceTables() {
         pinned boolean not null default false)`);
       // Existing databases predate pinning; keep the DDL idempotent.
       await p.query("alter table sessions add column if not exists pinned boolean not null default false");
+      // Fork lineage columns (CHRONOS): sessions predates forking; keep the DDL idempotent.
+      await p.query("alter table sessions add column if not exists parent_session_id text");
+      await p.query("alter table sessions add column if not exists forked_from_step integer");
+      await p.query("create index if not exists sessions_parent_idx on sessions (parent_session_id)");
+      // Legacy fork markers are backfilled by backfillSessionForkLineage() on the
+      // timeline read path (once per process), not here: table-ensure runs on
+      // every persistence touch and must stay to pure DDL.
       await p.query(`create table if not exists runs (
         id text primary key, session_id text not null references sessions(id) on delete cascade,
         status text not null default 'running', prompt text not null default '', config_snapshot jsonb, stats jsonb,
@@ -63,12 +69,42 @@ export async function ensurePersistenceTables() {
 const newId = (prefix: string) => prefix + "_" + crypto.randomBytes(9).toString("hex");
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
 
+let forkLineageBackfilled = false;
+/**
+ * One-time migration (CHRONOS): backfills the fork lineage columns from the
+ * legacy fork marker events (a child's seq-0 winkit "fork" event naming its
+ * parent). Only markers whose parent session exists under the same owner are
+ * trusted, so a forged marker cannot point at (or leak) another owner's
+ * session. Runs once per process from the timeline read path; a failure is
+ * non-fatal because loadTimelineBundle merges legacy markers at read time.
+ */
+export async function backfillSessionForkLineage(): Promise<void> {
+  if (forkLineageBackfilled || !activePool) return;
+  forkLineageBackfilled = true;
+  try {
+    await q(`update sessions s set parent_session_id = f.parent_session_id, forked_from_step = f.forked_from_step
+      from (
+        select r.session_id as session_id, e.raw_payload->>'parentSessionId' as parent_session_id,
+          case when e.raw_payload->>'forkedFromStep' ~ '^[0-9]+$' then (e.raw_payload->>'forkedFromStep')::int else null end as forked_from_step
+        from run_events e join runs r on r.id = e.run_id
+        where e.raw_payload->>'event' = 'fork' and e.raw_payload->>'parentSessionId' is not null
+      ) f
+      where s.id = f.session_id and s.parent_session_id is null
+        and exists (select 1 from sessions ps where ps.id = f.parent_session_id and ps.owner_id = s.owner_id)`);
+  } catch {
+    // Read-side marker merge keeps legacy forks resolving; never break a load.
+  }
+}
+
 export type SessionRow = {
   id: string;
   title: string;
   workspaceId: string;
   claudeSessionId: string | null;
   providerProfileId: string | null;
+  /** Fork lineage: parent session and the timeline step this session forked from. */
+  parentSessionId: string | null;
+  forkedFromStep: number | null;
   createdAt: string | null;
   updatedAt: string | null;
   archivedAt: string | null;
@@ -83,6 +119,8 @@ const mapSession = (r: Record<string, unknown>): SessionRow => ({
   workspaceId: String(r.workspace_id ?? "default"),
   claudeSessionId: (r.claude_session_id as string | null) ?? null,
   providerProfileId: (r.provider_profile_id as string | null) ?? null,
+  parentSessionId: (r.parent_session_id as string | null) ?? null,
+  forkedFromStep: typeof r.forked_from_step === "number" ? r.forked_from_step : null,
   createdAt: iso(r.created_at),
   updatedAt: iso(r.updated_at),
   archivedAt: iso(r.archived_at),
@@ -132,12 +170,29 @@ export async function searchSessions(owner: string, query: string, limit = 100) 
   return r.rows.map((row: Record<string, unknown>) => ({ ...mapSession(row), matchSnippet: String(row.match_snippet ?? "") }));
 }
 
-export async function createSession(owner: string, input: { id?: string; title?: string; workspaceId?: string; providerProfileId?: string | null }) {
+export async function createSession(
+  owner: string,
+  input: { id?: string; title?: string; workspaceId?: string; providerProfileId?: string | null; parentSessionId?: string | null; forkedFromStep?: number | null },
+) {
   const id = input.id && /^[\w-]{1,80}$/.test(input.id) ? input.id : newId("sess");
+  // Fork lineage is only recorded when the parent session exists under the same
+  // owner; anything else is dropped so one owner cannot claim another's sessions.
+  let parentSessionId: string | null = null;
+  let forkedFromStep: number | null = null;
+  if (input.parentSessionId) {
+    const p = await q("select id from sessions where id = $1 and owner_id = $2", [input.parentSessionId, owner]);
+    if (p.rows[0]) {
+      parentSessionId = input.parentSessionId;
+      forkedFromStep =
+        typeof input.forkedFromStep === "number" && Number.isInteger(input.forkedFromStep) && input.forkedFromStep >= 0
+          ? input.forkedFromStep
+          : null;
+    }
+  }
   const r = await q(
-    `insert into sessions (id, owner_id, title, workspace_id, provider_profile_id) values ($1, $2, $3, $4, $5)
+    `insert into sessions (id, owner_id, title, workspace_id, provider_profile_id, parent_session_id, forked_from_step) values ($1, $2, $3, $4, $5, $6, $7)
      on conflict (id) do update set updated_at = now() where sessions.owner_id = $2 returning *`,
-    [id, owner, (input.title || "New session").slice(0, 200), input.workspaceId || "default", input.providerProfileId ?? null],
+    [id, owner, (input.title || "New session").slice(0, 200), input.workspaceId || "default", input.providerProfileId ?? null, parentSessionId, forkedFromStep],
   );
   return r.rows[0] ? mapSession(r.rows[0]) : null;
 }
@@ -146,7 +201,7 @@ export async function getSession(owner: string, id: string) {
   const s = await q("select * from sessions where id = $1 and owner_id = $2", [id, owner]);
   if (!s.rows[0]) return null;
   const [runs, contexts, checkpoints] = await Promise.all([
-    q("select * from runs where session_id = $1 order by started_at asc", [id]),
+    q("select * from runs where session_id = $1 order by started_at asc, id asc", [id]),
     q("select * from contexts where session_id = $1 and removed_at is null order by label asc", [id]),
     q("select * from checkpoints where session_id = $1 order by created_at asc", [id]),
   ]);
@@ -161,13 +216,30 @@ export async function getSession(owner: string, id: string) {
     endedAt: iso(r.ended_at),
   }));
   const runIds = runRows.map((r) => r.id);
-  const events = runIds.length ? await q("select run_id, seq, kind, raw_payload, created_at from run_events where run_id = any($1) order by run_id, seq", [runIds]) : { rows: [] };
+  const events = runIds.length
+    ? await q(
+        `select e.run_id, e.seq, e.kind, e.raw_payload, e.created_at from run_events e join runs r on r.id = e.run_id
+         where e.run_id = any($1) order by r.started_at asc, r.id asc, e.seq asc`,
+        [runIds],
+      )
+    : { rows: [] };
   const activeRun = [...runRows].reverse().find((r) => r.status === "running" || r.status === "paused") ?? null;
   return {
     session: mapSession(s.rows[0]),
     runs: runRows,
     activeRun,
-    events: events.rows.map((e: Record<string, unknown>) => ({ runId: String(e.run_id), seq: Number(e.seq), kind: String(e.kind), payload: e.raw_payload ?? null })),
+    events: events.rows.map((e: Record<string, unknown>) => {
+      const payload = (e.raw_payload ?? null) as Record<string, unknown> | null;
+      const origin = payload && typeof payload === "object" ? (payload._origin as { runId: string; seq: number } | undefined) : undefined;
+      return {
+        runId: String(e.run_id),
+        seq: Number(e.seq),
+        kind: String(e.kind),
+        payload,
+        createdAt: iso(e.created_at),
+        ...(origin && typeof origin.runId === "string" && typeof origin.seq === "number" ? { origin } : {}),
+      };
+    }),
     contexts: contexts.rows.map((c: Record<string, unknown>) => ({ id: String(c.id), kind: String(c.kind), label: String(c.label), source: String(c.source), uri: c.uri ?? null, pinned: !!c.pinned })),
     checkpoints: checkpoints.rows.map((c: Record<string, unknown>) => ({ id: String(c.id), runId: c.run_id ?? null, seq: c.seq ?? null, label: c.label, gitRef: c.git_ref ?? null, createdAt: iso(c.created_at) })),
   };
@@ -246,7 +318,7 @@ export async function ingestEvents(owner: string, sessionId: string, input: Inge
     let maxSeq = 0;
     for (const ev of input.events) {
       const seq = Number(ev.seq);
-      if (!Number.isInteger(seq) || seq < 1 || seq > MAX_EVENT_SEQ) continue;
+      if (!Number.isInteger(seq) || seq < 0 || seq > MAX_EVENT_SEQ) continue;
       maxSeq = Math.max(maxSeq, seq);
       const r = await client.query(
         `insert into run_events (id, run_id, seq, kind, tag, text, detail, err, raw_payload) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -282,7 +354,7 @@ export async function ingestEvents(owner: string, sessionId: string, input: Inge
     await client.query("commit");
     return { inserted, lastSeq: Number(upd.rows[0]?.last_seq ?? maxSeq) };
   } catch (e) {
-    await client.query("rollback").catch((e) => { console.warn("[b3:label]", formatErrorForLog(e)); });
+    await client.query("rollback").catch(() => {});
     throw e;
   } finally {
     client.release();

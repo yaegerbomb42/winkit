@@ -1,0 +1,19 @@
+{
+  "name": "DRIVE — Procedural Mountain Skyway Racer",
+  "short_name": "DRIVE",
+  "description": "Drive an endless, procedurally generated mountain skyway in the browser: terrain, road, sky and vehicle physics generated from a shareable seed.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#06080d",
+  "theme_color": "#06080d",
+  "icons": [
+    {
+      "src": "../../apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

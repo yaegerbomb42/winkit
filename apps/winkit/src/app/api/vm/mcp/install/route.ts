@@ -4,7 +4,6 @@ import { InstallRequestSchema, isExactVersion, materializeMcpServerConfig } from
 import { buildInVmInstall, checkRemoteUrl, entryInstallable, redactConfigSecrets, resolvePackageDigest, unsupportedInstallRegistry, validateStdioCommand } from "@/lib/catalog-security";
 import { crossSiteBlocked, jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { getVault } from "@/lib/server/vault";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 
 /**
@@ -22,7 +21,7 @@ export async function POST(req: Request) {
   const owner = await resolveOwner(req);
   if ("response" in owner) return owner.response;
   if (crossSiteBlocked(req)) return jsonResponse(403, { error: "cross-site request blocked" });
-  const raw = await readJson(req, 64 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const raw = await readJson(req, 64 * 1024).catch(() => null);
   const parsed = InstallRequestSchema.safeParse(raw ?? {});
   if (!parsed.success) return jsonResponse(400, { error: "invalid install request", issues: parsed.error.issues.map((i) => i.path.join(".") + ": " + i.message) });
   const body = parsed.data;
