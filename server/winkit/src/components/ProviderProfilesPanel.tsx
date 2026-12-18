@@ -562,6 +562,11 @@ export function ProviderProfilesPanel() {
               <span>in {savings.inputTokens.toLocaleString("en-US")} tok</span>
               <span>out {savings.outputTokens.toLocaleString("en-US")} tok</span>
             </div>
+            {savings.unknownCostTurns > 0 && (
+              <div className="mt-1 font-mono text-[10px] text-white/30">
+                {savings.unknownCostTurns} turn{savings.unknownCostTurns === 1 ? "" : "s"} excluded from cost math (unknown price — never counted as $0)
+              </div>
+            )}
             {Object.entries(savings.byRole).length > 1 && (
               <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-white/30">
                 {Object.entries(savings.byRole).map(([role, b]) => (

@@ -732,7 +732,15 @@ export function recordUsageTurn(turns: UsageTurn[]): UsageTurn[];
 export function recordUsageTurn(input: UsageTurn | UsageTurn[]): UsageTurn[] {
   loadUsage();
   const seen = new Set(usageTurns.map((t) => t.id).filter(Boolean));
-  const next = (Array.isArray(input) ? input : [input]).map(normalizeUsageTurn).filter((t) => t.model && !(t.id && seen.has(t.id)));
+  const next: UsageTurn[] = [];
+  for (const t of (Array.isArray(input) ? input : [input]).map(normalizeUsageTurn)) {
+    if (!t.model) continue;
+    if (t.id) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+    }
+    next.push(t);
+  }
   if (!next.length) return usageTurns;
   usageTurns = [...usageTurns, ...next].slice(-USAGE_LEDGER_MAX);
   persistUsage();
@@ -947,6 +955,12 @@ export function capabilityScore(ref: ModelRef): number {
   return Math.min(100, s);
 }
 
+/** Capability floors (0-100 heuristic) per tier: a model below its tier's floor
+ * is demoted behind adequate ones, so junk never wins a tier it cannot serve.
+ * Never dead-ends: when every candidate is below the floor, the best available
+ * still wins. */
+export const TIER_MIN_CAPABILITY: Record<RoutingTier, number> = { pro: 0, standard: 62, grunt: 45, compactor: 30 };
+
 export type TierModelChoice = { ref: ModelRef; tier: RoutingTier; reasons: string[] };
 
 /**
@@ -991,13 +1005,11 @@ export function selectTierModel(
     const fit = Number(fits(b)) - Number(fits(a));
     if (fit) return fit;
     if (tier === "pro") return capabilityScore(b) - capabilityScore(a) || price(b) - price(a);
-    if (tier === "grunt" || tier === "compactor") {
-      const adequate = (r: ModelRef) => capabilityScore(r) >= (tier === "grunt" ? 45 : 30);
-      const ad = Number(adequate(b)) - Number(adequate(a));
-      if (ad) return ad;
-      return price(a) - price(b) || capabilityScore(b) - capabilityScore(a);
-    }
-    // standard: capability per dollar, capability floor so junk never wins
+    const adequate = (r: ModelRef) => capabilityScore(r) >= TIER_MIN_CAPABILITY[tier];
+    const ad = Number(adequate(b)) - Number(adequate(a));
+    if (ad) return ad;
+    if (tier === "grunt" || tier === "compactor") return price(a) - price(b) || capabilityScore(b) - capabilityScore(a);
+    // standard: capability per dollar above the floor, so junk never wins
     const value = (r: ModelRef) => capabilityScore(r) / (1 + price(r));
     return value(b) - value(a);
   });
