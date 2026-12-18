@@ -5,7 +5,7 @@
  * these in; proactive scheduling builds on the same queue.
  */
 
-export const QUEUE_FINAL_STATUS = ["done", "error", "stopped", "cancelled"];
+export const QUEUE_FINAL_STATUS = Object.freeze(["done", "error", "stopped", "cancelled"]);
 export const QUEUE_ACTIVE_STATUS = ["queued", "running", "paused"];
 export const MAX_PENDING_QUEUE = 500;
 export const MAX_TERMINAL_QUEUE = 1000;
@@ -52,13 +52,25 @@ export function claimQueueItemById(store, id, now, { pid = null, bootId = null, 
   if (store.pausedAll) return null;
   const item = (store.queue || []).find((q) => q.id === id);
   if (!item || !isDue(item, now)) return null;
-  item.status = "running";
+  transition(item, "running");
+  item.phase = "claimed";
+  item.runId = null;
   item.pid = pid;
   item.bootId = bootId;
   item.attemptId = attemptId;
   item.startedAt = now;
   item.retryAt = null;
+  // A new attempt starts clean: it must not inherit the previous run's id,
+  // recovery note or reconciliation flag, so cancel-during-initialization
+  // stops the new run and a successful retry does not keep stale errors.
+  item.runId = null;
+  item.error = null;
   item.reconciliationRequired = false;
+  // A requeued item may carry the previous attempt's identity: clear it so
+  // cancel/status/trajectory target THIS run, never the dead one.
+  item.runId = null;
+  item.error = null;
+  item.finishedAt = null;
   item.attempts = (item.attempts || 0) + 1;
   return item;
 }
@@ -70,7 +82,20 @@ export const QUEUE_TRANSITIONS = {
   running: ["queued", "paused", "stopped", "done", "error", "cancelled"],
   done: [], error: [], stopped: [], cancelled: [],
 };
-export const canTransition = (from, to) => (QUEUE_TRANSITIONS[from] || []).includes(to);
+for (const edges of Object.values(QUEUE_TRANSITIONS)) Object.freeze(edges);
+Object.freeze(QUEUE_TRANSITIONS);
+export const canTransition = (from, to) => Object.hasOwn(QUEUE_TRANSITIONS, from) && QUEUE_TRANSITIONS[from].includes(to);
+
+export function transition(item, to) {
+  if (!canTransition(item.status, to)) throw new Error(`illegal lifecycle transition ${item.status} -> ${to}`);
+  item.status = to;
+  if (to !== "running") item.phase = null;
+}
+
+// Keep legacy HTTP and journal spellings at their respective boundaries.
+export const queueStatus = status => status === "completed" ? "done" : status === "failed" ? "error" : status;
+export const lifecycleState = status => status === "error" ? "failed" : status === "stopped" ? "cancelled" : queueStatus(status);
+
 
 /**
  * Daemon-wide concurrency gate. Synchronous acquire (no await between check
@@ -172,6 +197,12 @@ export function normalizeUsageLedger(raw) {
 export function reconcileInterrupted(item, journalStatus = null) {
   if (journalStatus && QUEUE_FINAL_STATUS.includes(journalStatus)) {
     return { status: journalStatus, error: item.error || null, reconciliationRequired: false, reconciled: true };
+  }
+  if (item.phase === "claimed" && !item.runId) {
+    return { status: "queued", error: "interrupted before reservation", reconciliationRequired: false };
+  }
+  if (item.keyed) {
+    return { status: "paused", error: "reserved delivery needs reconciliation", reconciliationRequired: true };
   }
   if ((item.attempts || 0) >= 3) {
     return { status: "error", error: item.error || "interrupted by daemon restart", reconciliationRequired: false };

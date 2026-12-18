@@ -15,13 +15,89 @@ export const OLLAMA_DEFAULT_HOST = "http://127.0.0.1:11434";
 export const OLLAMA_PROVIDER_ID = "ollama";
 export const OLLAMA_PROFILE_LABEL = "Ollama (Local)";
 
-/** Canonical native host: http(s), no trailing slash, no /v1 or /api suffix. */
+/** Canonical native host: the URL origin only. Userinfo, path, query and fragment never survive normalization. */
 export function normalizeOllamaHost(raw?: string): string {
-  let host = String(raw ?? "").trim();
-  if (!host) host = OLLAMA_DEFAULT_HOST;
-  if (!/^https?:\/\//i.test(host)) host = "http://" + host;
-  host = host.replace(/\/+$/, "").replace(/\/(v1|api)$/i, "");
-  return host;
+  const host = String(raw ?? "").trim();
+  if (!host) return OLLAMA_DEFAULT_HOST;
+  const withScheme = /^https?:\/\//i.test(host) ? host : "http://" + host;
+  try {
+    return new URL(withScheme).origin;
+  } catch {
+    return OLLAMA_DEFAULT_HOST;
+  }
+}
+
+const OLLAMA_METADATA_HOSTS = new Set(["169.254.169.254", "metadata.google.internal", "metadata", "100.100.100.200", "fd00:ec2::254"]);
+
+export type OllamaHostCheck = { ok: true; host: string } | { ok: false; reason: string };
+
+function ollamaIpv4(hostname: string): number[] | null {
+  const m = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return null;
+  const o = m.slice(1).map(Number);
+  return o.some((n) => !Number.isInteger(n) || n < 0 || n > 255) ? null : o;
+}
+
+function ollamaIpv4Blocked(o: number[]): boolean {
+  if ((o[0] === 169 && o[1] === 254) || o[0] === 0 || o[0] >= 224) return true;
+  if (o[0] === 192 && o[1] === 0 && o[2] === 0) return true;
+  return false;
+}
+
+function ollamaIpv4Local(o: number[]): boolean {
+  return (
+    o[0] === 127 ||
+    o[0] === 10 ||
+    (o[0] === 172 && o[1] >= 16 && o[1] <= 31) ||
+    (o[0] === 192 && o[1] === 168) ||
+    (o[0] === 100 && o[1] >= 64 && o[1] <= 127) ||
+    (o[0] === 198 && (o[1] === 18 || o[1] === 19))
+  );
+}
+
+/**
+ * Pure syntactic SSRF policy for an Ollama host (no DNS — the route additionally
+ * runs the resolving check in providers/probe). Metadata/link-local/reserved
+ * literals are blocked and plaintext HTTP is only allowed to local targets.
+ * The raw input is never echoed in the reason (it may carry credentials).
+ */
+export function checkOllamaHost(raw?: string): OllamaHostCheck {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return { ok: true, host: OLLAMA_DEFAULT_HOST };
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : "http://" + trimmed;
+  let url: URL;
+  try {
+    url = new URL(withScheme);
+  } catch {
+    return { ok: false, reason: "invalid Ollama host URL" };
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return { ok: false, reason: "only http(s) Ollama hosts are allowed" };
+  if (url.username || url.password) return { ok: false, reason: "credentials in Ollama host URLs are not allowed" };
+  if (url.search || url.hash) return { ok: false, reason: "Ollama host URLs must not carry a query or fragment" };
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path !== "" && path !== "/v1" && path !== "/api") return { ok: false, reason: "Ollama host must be an origin (optional /v1 or /api suffix)" };
+  const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+  if (!hostname) return { ok: false, reason: "invalid Ollama host URL" };
+  if (OLLAMA_METADATA_HOSTS.has(hostname)) return { ok: false, reason: "cloud metadata endpoints are blocked" };
+  if (/^(fe8|fe9|fea|feb)/i.test(hostname) || /^ff/i.test(hostname) || hostname === "::") return { ok: false, reason: "link-local and reserved addresses are blocked" };
+  const v4 = ollamaIpv4(hostname);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(hostname) && !v4) return { ok: false, reason: "invalid Ollama host URL" };
+  if (v4 && ollamaIpv4Blocked(v4)) return { ok: false, reason: "link-local and reserved addresses are blocked" };
+  const mapped = hostname.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16);
+    const lo = parseInt(mapped[2], 16);
+    const embedded = ollamaIpv4([hi >> 8, hi & 255, lo >> 8, lo & 255].join("."));
+    if (embedded && ollamaIpv4Blocked(embedded)) return { ok: false, reason: "link-local and reserved addresses are blocked" };
+  }
+  const local =
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost") ||
+    hostname === "host.docker.internal" ||
+    hostname === "::1" ||
+    (v4 !== null && ollamaIpv4Local(v4));
+  if (url.protocol === "http:" && !local) return { ok: false, reason: "HTTPS is required for public Ollama hosts" };
+  return { ok: true, host: url.origin };
 }
 
 /** OpenAI-compatible base URL used by the openai-chat adapter. */
@@ -35,7 +111,14 @@ export function ollamaNativeHost(baseUrl: string): string {
 }
 
 export function isOllamaBaseUrl(url: string): boolean {
-  return /(^|\/\/)(localhost|127\.0\.0\.1|\[::1\]|host\.docker\.internal):11434(\/|$)/i.test(String(url ?? ""));
+  try {
+    const u = new URL(String(url ?? ""));
+    const hostname = u.hostname.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "");
+    const local = hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "host.docker.internal";
+    return local && u.port === "11434";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -211,10 +294,25 @@ export type DiscoverOllamaOptions = {
   now?: () => number;
 };
 
-async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown }> {
-  const r = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+/** Bodies larger than this are treated as malformed; discovery never buffers unbounded output. */
+const MAX_OLLAMA_BODY_CHARS = 2_000_000;
+
+async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown; malformed?: boolean }> {
+  // Redirects are never followed: a hostile or misconfigured Ollama endpoint must
+  // not be able to bounce discovery onto metadata or other internal targets.
+  const r = await fetchImpl(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+  if (typeof (r as Response).text === "function") {
+    const text = await r.text().catch(() => "");
+    if (text.length > MAX_OLLAMA_BODY_CHARS) return { ok: false, status: r.status, body: null, malformed: true };
+    if (!text) return { ok: r.ok, status: r.status, body: null, malformed: r.ok };
+    try {
+      return { ok: r.ok, status: r.status, body: JSON.parse(text) as unknown };
+    } catch {
+      return { ok: r.ok, status: r.status, body: null, malformed: true };
+    }
+  }
   const body = await r.json().catch(() => null);
-  return { ok: r.ok, status: r.status, body };
+  return { ok: r.ok, status: r.status, body, malformed: r.ok && body === null };
 }
 
 /**
@@ -222,18 +320,21 @@ async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: Requ
  * Never throws: an unreachable host yields `{ online: false, models: [] }`.
  */
 export async function discoverOllama(opts: DiscoverOllamaOptions = {}): Promise<OllamaDiscovery> {
-  const host = normalizeOllamaHost(opts.host);
   const fetchImpl = opts.fetchImpl ?? fetch;
-  const timeoutMs = Math.max(500, opts.timeoutMs ?? 4000);
+  const timeoutMs = Number.isFinite(opts.timeoutMs) ? Math.min(30_000, Math.max(500, opts.timeoutMs as number)) : 4000;
   const now = opts.now ?? Date.now;
   const t0 = now();
   const checkedAt = new Date(t0).toISOString();
+  const checked = checkOllamaHost(opts.host);
+  const host = checked.ok ? checked.host : normalizeOllamaHost(opts.host);
   const offline = (error: string): OllamaDiscovery => ({ host, online: false, models: [], error, latencyMs: Math.max(0, now() - t0), checkedAt });
+  if (!checked.ok) return offline("Invalid Ollama host: " + checked.reason);
 
   let tags: OllamaTagEntry[];
   try {
     const r = await readJsonResponse(fetchImpl, host + "/api/tags", { method: "GET" }, timeoutMs);
-    if (!r.ok) return offline(r.status === 404 ? "Ollama is running but /api/tags is unavailable" : "Ollama returned HTTP " + r.status);
+    if (!r.ok) return offline(r.malformed && r.status < 300 && r.status >= 200 ? "Ollama returned a malformed response" : r.status === 404 ? "Ollama is running but /api/tags is unavailable" : "Ollama returned HTTP " + r.status);
+    if (r.malformed || !isRecord(r.body) || !Array.isArray(r.body.models)) return offline("Ollama returned a malformed response");
     tags = parseOllamaTags(r.body);
   } catch {
     return offline("Ollama is not running at " + host);
@@ -250,7 +351,7 @@ export async function discoverOllama(opts: DiscoverOllamaOptions = {}): Promise<
         const id = queue[i];
         try {
           const r = await readJsonResponse(fetchImpl, host + "/api/show", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: id }) }, timeoutMs);
-          if (r.ok) caps.set(id, parseOllamaShow(r.body));
+          if (r.ok && !r.malformed) caps.set(id, parseOllamaShow(r.body));
         } catch {
           /* one model's metadata failing must not fail discovery */
         }

@@ -43,6 +43,7 @@ export type RunSchedule = {
   dailyAt: string | null;
   cron: string | null;
   runAt: number | null;
+  timeZone?: string | null;
   history: ScheduleHistoryEntry[];
   enabled: boolean;
   createdAt: number;
@@ -110,6 +111,7 @@ export type ScheduleInput = {
   dailyAt?: string;
   cron?: string;
   runAt?: number;
+  timeZone?: string;
   enabled?: boolean;
   runtimePlan?: unknown;
 };

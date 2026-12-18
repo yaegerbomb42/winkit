@@ -16,7 +16,7 @@ test("GET /ping returns plain-text pong", async () => {
   assert.equal(r.text, "pong");
 });
 
-for (const path of ["/api/health", "/health", "/healthz"]) {
+for (const path of ["/api/health", "/health"]) {
   test(`GET ${path} reports ok/service/tiers/rooms with litellm:false (dead upstream)`, async () => {
     const r = await srv.req(path);
     assert.equal(r.status, 200);
@@ -33,6 +33,24 @@ for (const path of ["/api/health", "/health", "/healthz"]) {
     assert.ok(!Number.isNaN(Date.parse(r.json.timestamp)));
   });
 }
+
+test("GET /healthz is the liveness-only endpoint", async () => {
+  const r = await srv.req("/healthz");
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-type") ?? "", /application\/json/);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.status, "live");
+  assert.equal(typeof r.json.uptime, "number");
+});
+
+test("GET /readyz reports state/redis readiness", async () => {
+  const r = await srv.req("/readyz");
+  assert.equal(r.status, 200);
+  assert.equal(r.json.ok, true);
+  assert.equal(r.json.status, "ready");
+  assert.ok(["ok", "read-only"].includes(r.json.checks.state), `state check: ${r.json.checks.state}`);
+  assert.equal(r.json.checks.redis, "off", "no REDIS_URL in tests -> redis off");
+});
 
 test("GET /api/status reports online unified service", async () => {
   const r = await srv.req("/api/status");

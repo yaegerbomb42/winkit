@@ -92,7 +92,9 @@ export type AdapterAuditEventKind =
   | "adapter-rejected"
   | "adapter-shadowed"
   | "adapter-resolved"
-  | "adapter-unresolved";
+  | "adapter-unresolved"
+  | "adapter-egress-denied"
+  | "adapter-fs-denied";
 
 /**
  * What adapterAuditEvent reads from its subject: a normalized adapter, a
@@ -151,6 +153,22 @@ export interface AdapterAuditEvent {
 /** Sink for audit events (resolveAdapter ctx.audit, daemon adapterAuditSink). */
 export type AdapterAuditSink = (event: AdapterAuditEvent) => void;
 
+/** opts for the enforcement decision functions: receive redacted denial events. */
+export interface AdapterEnforcementOpts {
+  /** Audit sink; denial events go through the existing adapterAuditEvent shape. */
+  audit?: AdapterAuditSink;
+}
+
+/** checkAdapterEgress / checkAdapterFsAccess decision: reason is null when allowed. */
+export interface AdapterEgressDecisionResult {
+  allowed: boolean;
+  reason: string | null;
+}
+export interface AdapterFsAccessDecisionResult {
+  allowed: boolean;
+  reason: string | null;
+}
+
 export declare function canonicalManifestJson(value: unknown): string;
 export declare function adapterManifestHash(manifest: Record<string, unknown>): string;
 export declare function signAdapterManifest(manifest: Record<string, unknown>): string;
@@ -176,6 +194,35 @@ export declare function adapterAuditEvent(
   subject?: AdapterAuditSubject,
   extra?: Record<string, unknown>,
 ): AdapterAuditEvent;
+/**
+ * Egress/sandbox enforcement decision for one adapter + url.
+ * Honors the adapter's declared sandbox scope only: "undeclared" (legacy,
+ * not sandboxed) is never treated as sandboxed; egress none/allowlist/open;
+ * `*.domain` allowlist entries match exactly one extra label; private/loopback
+ * hosts are always denied; the url must be http(s) with a valid port.
+ * Every denial emits a redacted "adapter-egress-denied" audit event via
+ * opts.audit (if provided).
+ */
+export declare function checkAdapterEgress(
+  adapter: unknown,
+  url: string,
+  opts?: AdapterEnforcementOpts,
+): AdapterEgressDecisionResult;
+/**
+ * Filesystem enforcement decision for one adapter + path + mode
+ * ("read" | "write"): the path must be a relative workspace path with no
+ * `..` segments (absolute, `~`, NUL/backslash rejected) and must live
+ * under a declared read root (mode "read") or write root (mode "write");
+ * write does not imply read.
+ * Every denial emits a redacted "adapter-fs-denied" audit event via
+ * opts.audit (if provided).
+ */
+export declare function checkAdapterFsAccess(
+  adapter: unknown,
+  path: string,
+  mode: "read" | "write",
+  opts?: AdapterEnforcementOpts,
+): AdapterFsAccessDecisionResult;
 export declare function adapterSurfaces(manifest: Record<string, unknown>): AdapterSurface[];
 export declare function normalizeAdapter(
   manifest: Record<string, unknown>,

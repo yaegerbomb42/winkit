@@ -296,6 +296,55 @@ test("resolveRoutingPlan reads host profiles, honours switches and ranks the pri
   assert.equal(plan.candidates.length, 2);
 });
 
+test("resolveRoutingPlan resolves every candidate from one profiles+vault snapshot (I/O budget + per-call equivalence)", () => {
+  // Hot path (winkit-speed): one plan used to re-read providers.json and fully
+  // re-decrypt the vault once per ordered candidate — 49 reads for 8 profiles.
+  const ids = ["sp1", "sp2", "sp3", "sp4"];
+  const profiles = {};
+  for (const id of ids) profiles[id] = profile(id, [id + "-a", id + "-b"]);
+  writeProfiles(profiles);
+  for (const id of ids) daemon.vaultSet("local", "profile:" + id, "sk-" + id + "-secret");
+
+  const orig = fs.readFileSync;
+  const reads = [];
+  fs.readFileSync = function (file, ...rest) { reads.push(String(file)); return orig.call(this, file, ...rest); };
+  let plan;
+  try {
+    plan = daemon.resolveRoutingPlan({ strategy: "priority", priority: [], fallback: [] });
+  } finally {
+    fs.readFileSync = orig;
+  }
+  assert.equal(plan.candidates.length, ids.length * 2, "two active models per profile");
+  assert.equal(reads.filter((f) => f.endsWith("providers.json")).length, 1, "providers.json read exactly once per plan");
+  assert.equal(reads.filter((f) => f.endsWith("vault.enc")).length, 1, "vault decrypted exactly once per plan");
+
+  // Equivalence with the unchanged per-call resolver: snapshot resolution may not
+  // alter any descriptor field (model override aside — that comes from ordering).
+  const strip = ({ model, ...rest }) => rest;
+  for (const c of plan.candidates) {
+    const naive = daemon.resolveProfileUpstream(c.profileId);
+    assert.deepEqual(strip(c), strip(naive), "snapshot candidate equals per-call resolution for " + c.profileId);
+    assert.equal(c.apiKey, "sk-" + c.profileId + "-secret", "vaulted key came from the single read");
+  }
+  assert.deepEqual(plan.candidates.map((c) => c.model), ids.flatMap((id) => [id + "-a", id + "-b"]), "ordering unchanged");
+
+  // Latency: the snapshot plan beats the per-candidate resolution it replaced
+  // (same process, same fixture — reads + AES decrypts are the difference).
+  const t0 = performance.now();
+  for (let i = 0; i < 10; i++) daemon.resolveRoutingPlan({ strategy: "priority", priority: [], fallback: [] });
+  const planMs = performance.now() - t0;
+  const t1 = performance.now();
+  for (let i = 0; i < 10; i++) for (const id of ids) { daemon.resolveProfileUpstream(id); daemon.resolveProfileUpstream(id); }
+  const naiveMs = performance.now() - t1;
+  assert.ok(planMs < naiveMs, `snapshot plan ${planMs.toFixed(2)}ms < per-candidate resolution ${naiveMs.toFixed(2)}ms`);
+
+  // No cross-call caching: a key rotated between plans is visible to the next
+  // plan (the gateway's mid-run model-command refresh depends on this).
+  daemon.vaultSet("local", "profile:sp1", "sk-sp1-rotated");
+  const next = daemon.resolveRoutingPlan({ strategy: "priority", priority: [], fallback: [] });
+  assert.equal(next.candidates.find((c) => c.profileId === "sp1").apiKey, "sk-sp1-rotated");
+});
+
 test("the models snapshot is secret-free and the MCP command queue switches models and stores keys", () => {
   writeProfiles({ p1: profile("p1", ["m1", "m2"]) });
   const w = {

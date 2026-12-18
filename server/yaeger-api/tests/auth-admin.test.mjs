@@ -3,8 +3,11 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { startServer } from "./helpers/server.mjs";
 
+// Admin routes are fail-closed behind YAEGER_ADMIN_TOKEN (x-admin-token header).
+const ADMIN_TOKEN = "yaeger-api-test-admin-token";
+const admin = { "x-admin-token": ADMIN_TOKEN };
 let srv;
-before(async () => { srv = await startServer(); });
+before(async () => { srv = await startServer({ env: { YAEGER_ADMIN_TOKEN: ADMIN_TOKEN } }); });
 after(async () => { await srv.stop(); });
 
 // --- Auth --------------------------------------------------------------------
@@ -272,7 +275,7 @@ test("puckoff admin: rooms/users/revenue and inventory endpoints", async () => {
   assert.equal(rooms.json.rooms[0].id, "arena-1");
   assert.equal(rooms.json.totalRooms, 1);
 
-  const revenue = await srv.req("/api/admin/revenue");
+  const revenue = await srv.req("/api/admin/revenue", { headers: admin });
   assert.deepEqual(revenue.json, { success: true, totalRevenue: "0.00", transactions: [] });
 
   // Inventory GET lazily creates the puck user for that email.
@@ -282,7 +285,7 @@ test("puckoff admin: rooms/users/revenue and inventory endpoints", async () => {
   assert.equal(inv.json.zoins, 1500);
   assert.equal(inv.json.icons[0].name, "Standard Striker");
 
-  const users = await srv.req("/api/admin/users");
+  const users = await srv.req("/api/admin/users", { headers: admin });
   assert.equal(users.status, 200);
   assert.ok(users.json.users.some((u) => u.email === "tester@example.com"));
 
@@ -315,7 +318,7 @@ test("puckoff packs: claim-packs decrements, simulate-purchase increments", asyn
   // Math.max(0, (free_packs || 1) - count) — new users start at 3.
   assert.equal(claimed.json.remainingPacks, 2);
 
-  const bought = await srv.req("/api/admin/simulate-purchase", { method: "POST", body: { email } });
+  const bought = await srv.req("/api/admin/simulate-purchase", { method: "POST", headers: admin, body: { email } });
   assert.equal(bought.status, 200);
   assert.equal(bought.json.success, true);
   assert.equal(bought.json.user.free_packs, 3);

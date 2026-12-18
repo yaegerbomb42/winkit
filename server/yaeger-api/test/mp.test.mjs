@@ -186,7 +186,11 @@ describe("mp authority and payload limits", () => {
     const c = await connect();
     const late = await emitAck(c, "mp:join", { game: room.game, code: room.code, name: "C" });
     assert.deepEqual(late.state, snapshot);
-    assert.equal(c.lastRoom.stateAt != null, true);
+    // The join ack carries the room snapshot (stateAt set); the mp:room
+    // broadcast is asynchronous, so wait for it instead of racing the ack.
+    assert.ok(late.room && late.room.stateAt != null, "join ack room carries stateAt");
+    await waitFor(() => c.lastRoom && c.lastRoom.stateAt != null, "late joiner room broadcast carries stateAt");
+    assert.equal(c.lastRoom.stateAt, late.room.stateAt);
   });
 
   it("rejects oversized state and keeps the previous snapshot", async () => {

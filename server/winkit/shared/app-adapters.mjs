@@ -27,6 +27,14 @@
  *   no fs access) for anything omitted. A legacy manifest without one is
  *   normalized as egress:"undeclared" — never dressed up as sandboxed — and
  *   the approval gate treats undeclared scope as needing a human look.
+ * - Enforcement decisions are pure functions over the declared scope:
+ *   checkAdapterEgress(adapter, url) and checkAdapterFsAccess(adapter,
+ *   path, mode) decide url egress (none/allowlist/open, wildcard
+ *   `*.domain` = exactly one label, private/loopback always denied,
+ *   http(s) scheme + valid port) and fs access (declared read/write
+ *   roots, traversal/absolute rejection, write does not imply read).
+ *   Undeclared scope is never treated as sandboxed; every denial emits
+ *   a redacted adapterAuditEvent (opts.audit).
  * - Every normalized adapter and every resolution carries approval-gate
  *   data (adapterApprovalGate) derived from risk tier, auth scope, trust
  *   and declared sandbox, plus a redacted audit event (adapterAuditEvent)
@@ -82,6 +90,17 @@ export function canonicalManifestJson(value) {
     return "{" + Object.keys(value).sort().map((k) => JSON.stringify(k) + ":" + canonicalManifestJson(value[k])).join(",") + "}";
   }
   return JSON.stringify(value) ?? "null";
+}
+
+/**
+ * JSON parse errors must never echo manifest content into errors[] or the
+ * audit log: Node's JSON.parse message can quote a snippet of the input
+ * (which may contain a credential). Keep the failure, drop the payload.
+ */
+function jsonParseError(e) {
+  const message = String(e?.message || "");
+  const location = message.match(/line \d+ column \d+/i)?.[0] || message.match(/position \d+/i)?.[0];
+  return "invalid JSON" + (location ? " (" + location + ")" : "");
 }
 
 /** Content hash of a manifest with any signature field removed. */
@@ -385,7 +404,7 @@ export function parseAdapterManifest(text, provenance = {}) {
   try {
     m = JSON.parse(String(text ?? ""));
   } catch (e) {
-    return { adapter: null, error: "invalid JSON: " + e.message };
+    return { adapter: null, error: jsonParseError(e) };
   }
   const problem = validateAdapterManifest(m, { source: provenance.source });
   if (problem) return { adapter: null, error: problem };
@@ -558,7 +577,7 @@ export function validateAdapterPolicy(p) {
 /** Parse a policy document fail-closed: { policy: null, error } on any problem. */
 export function parseAdapterPolicy(text) {
   let p;
-  try { p = JSON.parse(String(text ?? "")); } catch (e) { return { policy: null, error: "invalid JSON: " + e.message }; }
+  try { p = JSON.parse(String(text ?? "")); } catch (e) { return { policy: null, error: jsonParseError(e) }; }
   const problem = validateAdapterPolicy(p);
   if (problem) return { policy: null, error: problem };
   return { policy: p, error: null };
@@ -594,10 +613,33 @@ function appPolicyFor(policy, adapter, ctx) {
  * Pick the surface for a resolved adapter.
  * ctx: { surface? (explicit pin), app?, policy?, outcomes? (route records) }
  * Returns { surface, source: "pin"|"policy"|"measured"|"default", reason }.
+ *
+ * Honesty: a pin the adapter does not declare, and a policy that disables every
+ * declared surface, are reported in the reason — never silently skipped.
  */
 export function resolveAdapterSurface(adapter, ctx = {}) {
-  const declared = adapter.surfaces;
-  const appPolicy = appPolicyFor(ctx.policy, adapter, ctx);
+  // Fail closed on an unvalidated policy: a malformed document must never
+  // steer surface choice. Callers normally pass a parsed policy, but this
+  // contract is also used directly by the browser and tests.
+  const policy = ctx.policy && validateAdapterPolicy(ctx.policy) === null ? ctx.policy : null;
+  const picked = pickAdapterSurface(adapter, { ...ctx, policy });
+  const declared = Array.isArray(adapter.surfaces) ? adapter.surfaces : [];
+  const notes = [];
+  if (ctx.surface && !declared.includes(ctx.surface)) {
+    notes.push("pin '" + ctx.surface + "' not declared by adapter — ignored");
+  }
+  const appPolicy = appPolicyFor(policy, adapter, ctx);
+  const disabled = new Set(appPolicy?.disabledSurfaces || []);
+  if (picked.source !== "pin" && declared.length && declared.every((s) => disabled.has(s))) {
+    notes.push("all declared surfaces policy-disabled — declared order used as fail-safe");
+  }
+  return notes.length ? { ...picked, reason: picked.reason + "; " + notes.join("; ") } : picked;
+}
+
+function pickAdapterSurface(adapter, ctx = {}) {
+  const declared = Array.isArray(adapter.surfaces) && adapter.surfaces.length ? adapter.surfaces : ["plugin"];
+  const policy = ctx.policy ?? null;
+  const appPolicy = appPolicyFor(policy, adapter, ctx);
   const disabled = new Set(appPolicy?.disabledSurfaces || []);
   const usable = declared.filter((s) => !disabled.has(s));
   // 1. Explicit pin wins over everything, even a policy-disabled surface:
@@ -610,14 +652,14 @@ export function resolveAdapterSurface(adapter, ctx = {}) {
   if (appPolicy?.pinSurface && pool.includes(appPolicy.pinSurface)) {
     return { surface: appPolicy.pinSurface, source: "policy", reason: "policy pinSurface" };
   }
-  for (const order of [appPolicy?.surfaceOrder, ctx.policy?.defaultSurfaceOrder]) {
+  for (const order of [appPolicy?.surfaceOrder, policy?.defaultSurfaceOrder]) {
     if (!order) continue;
     const hit = order.find((s) => pool.includes(s));
     if (hit) return { surface: hit, source: "policy", reason: "policy surfaceOrder" };
   }
   // 3. Measured success: mature buckets only, conservative posterior,
   //    ties break by default surface order (deterministic).
-  const measured = ctx.policy?.measured;
+  const measured = policy?.measured;
   if (measured?.enabled !== false && Array.isArray(ctx.outcomes) && ctx.outcomes.length) {
     const min = measured?.minOutcomes ?? MIN_MATURE_OUTCOMES;
     const stats = adapterSurfaceStats(ctx.outcomes, adapter.id);
@@ -872,4 +914,170 @@ export function adapterProvenanceLabel(subject = {}) {
     why,
     label: id + " · " + surface + " (" + source + ")",
   };
+}
+
+/* ── Sandbox enforcement decisions (docs/notes/12: adapter sandbox/audit) ──
+ * Pure, side-effect-free decision functions over the *declared* sandbox
+ * scope of an adapter. The adapter may be a normalized registry entry, a
+ * raw manifest, or nothing at all.
+ *
+ * Documented semantics:
+ * - A legacy adapter with no declared sandbox scope is NOT sandboxed:
+ *   every egress and every fs access is denied with an honest reason
+ *   ("not sandboxed"), never "allowed by sandbox".
+ * - Egress modes: "none" allows no url; "allowlist" allows only urls
+ *   whose host matches a declared allowlist entry (exact host, or
+ *   `*.domain` matching exactly one extra label: `foo.acme.example`
+ *   matches `*.acme.example`, but the bare `acme.example` and deeper
+ *   `a.b.acme.example` do not); "open" allows any public host.
+ * - Private/loopback hosts are always denied, even if allowlisted.
+ * - A url must be an absolute http/https URL with a bare DNS host and a
+ *   valid TCP port (1..65535) when a port is present. Any port is
+ *   allowed once valid.
+ * - fs: mode "read" requires the path to live under a declared read
+ *   root; mode "write" requires a declared write root. Write does not
+ *   imply read: a write-only path is not readable. Paths must be
+ *   relative workspace paths with no `..` segments, no absolute
+ *   paths, no `~`, no NUL or backslash.
+ * - Every denial emits a redacted adapterAuditEvent (opts.audit), the
+ *   same shape as load/resolve events: ids, tiers, declared scope and
+ *   provenance only — never the url or the path.
+ */
+
+const DNS_LABEL_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+const IPV4_RE = /^(\d+\.){3}\d+$/;
+
+function isDnsHostName(host) {
+  if (typeof host !== "string" || !host || host.includes(":")) return false;
+  return host.split(".").every((label) => DNS_LABEL_RE.test(label));
+}
+
+function isIpHostName(host) {
+  return typeof host === "string" && (IPV4_RE.test(host) || host.includes(":"));
+}
+
+function isPrivateHostName(host) {
+  return typeof host === "string" && PRIVATE_HOST_RE.test(host);
+}
+
+const URL_PREFIX_RE = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\//;
+
+/** Parse a url into { ok, scheme, host }; port validity is checked too. */
+function parseRequestUrl(u) {
+  if (typeof u !== "string" || u.length === 0) return { ok: false, reason: "url must be a string" };
+  const m = URL_PREFIX_RE.exec(u);
+  if (!m) return { ok: false, reason: "url must be an absolute URL with an http(s) scheme" };
+  const scheme = m[1].toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return { ok: false, reason: "url scheme must be http or https" };
+  const rest = u.slice(m[0].length);
+  const cut = rest.search(/[\/?#]/);
+  let authority = cut === -1 ? rest : rest.slice(0, cut);
+  if (!authority) return { ok: false, reason: "url has no host" };
+  if (authority.startsWith("[")) {
+    const close = authority.indexOf("]");
+    if (close === -1) return { ok: false, reason: "invalid url host" };
+    const tail = authority.slice(close + 1);
+    if (tail && !/^:\d+$/.test(tail)) return { ok: false, reason: "invalid url port" };
+  } else {
+    const ci = authority.indexOf(":");
+    if (ci !== -1) {
+      const portStr = authority.slice(ci + 1);
+      if (!/^\d+$/.test(portStr) || Number(portStr) < 1 || Number(portStr) > 65535) {
+        return { ok: false, reason: "invalid url port" };
+      }
+      authority = authority.slice(0, ci);
+    }
+  }
+  if (!authority) return { ok: false, reason: "url has no host" };
+  return { ok: true, scheme, host: authority.toLowerCase() };
+}
+
+/** Does a declared sandbox host entry match this url host? */
+function hostMatchesHost(host, pattern) {
+  if (typeof pattern !== "string") return false;
+  if (pattern.startsWith("*.")) {
+    const base = pattern.slice(2);
+    if (host === base) return false; // the wildcard does not cover the bare domain
+    if (!host.endsWith("." + base)) return false;
+    const label = host.slice(0, host.length - base.length - 1);
+    return !!label && !label.includes(".");
+  }
+  return host === pattern;
+}
+
+/** The sandbox scope of an adapter: normalized entry, raw manifest, or none. */
+function sandboxScopeOf(adapter) {
+  if (!isObj(adapter)) return normalizeAdapterSandbox(null);
+  const sb = adapter.sandbox;
+  if (isObj(sb) && typeof sb.declared === "boolean") return sb;
+  if (sb !== undefined) return normalizeAdapterSandbox(adapter);
+  return normalizeAdapterSandbox(null);
+}
+
+/** Redacted audit subject for an enforcement decision: identity + declared scope. */
+function adapterEnforcementSubject(adapter, sandbox) {
+  const a = isObj(adapter) ? adapter : {};
+  return {
+    adapterId: typeof a.id === "string" ? a.id : undefined,
+    version: typeof a.version === "string" ? a.version : undefined,
+    riskTier: ADAPTER_RISK_TIERS.includes(a.riskTier) ? a.riskTier : undefined,
+    authScope: ADAPTER_AUTH_SCOPES.includes(a.authScope) ? a.authScope : undefined,
+    sandbox,
+  };
+}
+
+/** Emit one redacted audit event for a denial. Sink failures never break the decision. */
+function emitEnforcementAudit(opts, kind, subject, reason) {
+  if (typeof opts?.audit !== "function") return;
+  try {
+    opts.audit(adapterAuditEvent(kind, { ...subject, reason }));
+  } catch { /* audit sink must not break the decision */ }
+}
+
+export function checkAdapterEgress(adapter, url, opts = {}) {
+  const sandbox = sandboxScopeOf(adapter);
+  const subject = adapterEnforcementSubject(adapter, sandbox);
+  const deny = (reason) => {
+    emitEnforcementAudit(opts, "adapter-egress-denied", subject, reason);
+    return { allowed: false, reason };
+  };
+  if (!sandbox.declared) return deny("adapter is not sandboxed: sandbox scope is undeclared");
+  const egress = sandbox.network?.egress;
+  if (egress === "undeclared") return deny("adapter is not sandboxed: sandbox scope is undeclared");
+  if (egress === "none") return deny("sandbox declares no network egress (egress: none)");
+  const parsed = parseRequestUrl(url);
+  if (!parsed.ok) return deny(parsed.reason);
+  if (isPrivateHostName(parsed.host)) return deny("url host is private/loopback and always denied");
+  if (isIpHostName(parsed.host) || !isDnsHostName(parsed.host)) return deny("url host must be a bare DNS name");
+  if (egress === "allowlist") {
+    const hosts = Array.isArray(sandbox.network?.hosts) ? sandbox.network.hosts : [];
+    if (!hosts.some((h) => hostMatchesHost(parsed.host, h))) return deny("url host is not in the sandbox allowlist");
+  }
+  return { allowed: true, reason: null };
+}
+
+export function checkAdapterFsAccess(adapter, path, mode, opts = {}) {
+  const sandbox = sandboxScopeOf(adapter);
+  const subject = adapterEnforcementSubject(adapter, sandbox);
+  const deny = (reason) => {
+    emitEnforcementAudit(opts, "adapter-fs-denied", subject, reason);
+    return { allowed: false, reason };
+  };
+  if (mode !== "read" && mode !== "write") return deny("mode must be read or write");
+  if (!sandbox.declared) return deny("adapter is not sandboxed: sandbox scope is undeclared");
+  if (typeof path !== "string" || !path) return deny("path must be a non-empty string");
+  if (path.includes("\0") || path.includes("\\")) return deny("path must not contain NUL or backslash");
+  if (path === "~" || path.startsWith("~/")) return deny("path must not use ~");
+  if (path.startsWith("/")) return deny("path must be relative (absolute paths are rejected)");
+  if (path.split("/").includes("..")) return deny("path must not contain '..' segments");
+  const roots = mode === "read" ? (sandbox.fs?.read || []) : (sandbox.fs?.write || []);
+  if (!roots.length) return deny(mode === "read" ? "no fs read access declared" : "no fs write access declared");
+  const contained = roots.some((r) => {
+    if (typeof r !== "string") return false;
+    const rel = r.startsWith("/workspace/") ? r.slice("/workspace/".length) : r;
+    if (!rel || rel.startsWith("/") || rel === "~" || rel.split("/").includes("..")) return false;
+    return path === rel || path.startsWith(rel + "/");
+  });
+  if (!contained) return deny(mode === "read" ? "path is not under any declared fs read root" : "path is not under any declared fs write root");
+  return { allowed: true, reason: null };
 }

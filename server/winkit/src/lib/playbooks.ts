@@ -735,7 +735,9 @@ export const PLAYBOOKS: readonly Playbook[] = [
     description: "Read primary sources broadly and synthesize a cited, conflict-aware dossier on any topic.",
     category: "research",
     estimatedMinutes: 30,
-    recommendedAuthority: "safe-read",
+    // It reads sources, but it fetches them over the network and writes the
+    // dossier into the workspace: safe-read denies both.
+    recommendedAuthority: "workspace-auto",
     fields: [
       {
         key: "topic",

@@ -168,10 +168,10 @@ test("slack: mentions and thread replies map to one thread session", () => {
   assert.equal(bot.type, "ignored");
   assert.deepEqual(slack.parseSlackEvent({ type: "url_verification", challenge: "abc" }), { type: "url_verification", challenge: "abc" });
 
-  const command = slack.parseSlackCommand({ team_id: "T1", channel_id: "C1", user_id: "U1", text: "ship it", command: "/winkit", trigger_id: "tr1", response_url: "https://hooks.slack.test/1" });
+  const command = slack.parseSlackCommand({ team_id: "T1", channel_id: "C1", user_id: "U1", text: "ship it", command: "/winkit", trigger_id: "tr1", response_url: "https://hooks.slack.com/services/T1/B1/xyz" });
   assert.equal(command.task.kind, "command");
   assert.equal(command.task.command, "/winkit");
-  assert.equal(command.task.responseUrl, "https://hooks.slack.test/1");
+  assert.equal(command.task.responseUrl, "https://hooks.slack.com/services/T1/B1/xyz");
 });
 
 test("slack: thread sessions are deterministic and round-trip through JSON", () => {

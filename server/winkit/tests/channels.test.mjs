@@ -291,6 +291,61 @@ test("group chats and non-owner users are denied on messages and callbacks", () 
   assert.equal(goodCb.actions.some((a) => a.type === "approval"), true);
 });
 
+test("authz fixtures: unknown chat, group, revoked owner and non-owner approve are denied", () => {
+  const id = "ef".repeat(8);
+  const callback = ({ userId = 42, chatId = 42, chatType = "private", data = "wk:approve:" + id } = {}) => ({
+    update_id: 11,
+    callback_query: { id: "cb-" + userId + "-" + chatId, from: { id: userId }, data, message: { message_id: 6, chat: { id: chatId, type: chatType } } },
+  });
+  const run = (update, config) => ingest(update, config ? { config } : {});
+
+  // Unknown chat: messages and approve buttons are silently denied by the allowlist.
+  const unknownMsg = run(messageUpdate("hi", { chatId: 99, userId: 99, messageId: 31 }), ownerConfig);
+  assert.equal(unknownMsg.actions.length, 0);
+  assert.equal(unknownMsg.audit[0].reason, "allowlist");
+  const unknownCb = run(callback({ userId: 99, chatId: 99 }), ownerConfig);
+  assert.equal(unknownCb.actions.length, 0);
+  assert.equal(unknownCb.audit[0].reason, "allowlist");
+
+  // Group chats: even the owner user cannot approve from a group.
+  const groupCfg = { allowlist: ["-100"], ownerChatId: "-100", ownerUserId: "42", revoked: false };
+  const groupCb = run(callback({ chatId: -100, chatType: "supergroup" }), groupCfg);
+  assert.equal(groupCb.actions.some((a) => a.type === "approval"), false);
+  assert.equal(groupCb.audit[0].reason, "not-private");
+
+  // Revoked owner: approve/deny buttons and /stop are denied.
+  const revokedCfg = { allowlist: ["42"], ownerChatId: "42", ownerUserId: "42", revoked: true };
+  const revokedCb = run(callback({}), revokedCfg);
+  assert.equal(revokedCb.actions.some((a) => a.type === "approval"), false);
+  assert.equal(revokedCb.audit[0].reason, "revoked");
+  const revokedStop = run(messageUpdate("/stop", { messageId: 32 }), revokedCfg);
+  assert.equal(revokedStop.actions.some((a) => a.type === "stop"), false);
+
+  // A non-owner user in the owner's private chat cannot approve.
+  const strangerCb = run(callback({ userId: 99 }), ownerConfig);
+  assert.equal(strangerCb.actions.some((a) => a.type === "approval"), false);
+  assert.equal(strangerCb.audit[0].reason, "not-owner-user");
+
+  // Owner chat mismatch: an allowlisted chat that is not the owner chat is denied.
+  const mismatch = run(messageUpdate("hi", { chatId: 99, userId: 99, messageId: 33 }), { allowlist: ["42", "99"], ownerChatId: "42", ownerUserId: "42", revoked: false });
+  assert.equal(mismatch.actions.length, 0);
+  assert.equal(mismatch.audit[0].reason, "not-owner");
+
+  // Legacy owner-chat-only config: a different sender in that chat is denied.
+  const legacyMismatch = run(messageUpdate("hi", { chatId: 42, userId: 99, messageId: 34 }), { allowlist: ["42"], ownerChatId: "42", revoked: false });
+  assert.equal(legacyMismatch.actions.length, 0);
+  assert.equal(legacyMismatch.audit[0].reason, "not-owner-user");
+
+  // No owner configured: claiming needs chat.id === user.id, so a forged sender cannot claim.
+  const forgedClaim = run(messageUpdate("hi", { chatId: 42, userId: 99, messageId: 35 }), { allowlist: ["42"], revoked: false });
+  assert.equal(forgedClaim.actions.some((a) => a.type === "claim-owner"), false);
+  assert.equal(forgedClaim.audit[0].reason, "not-owner-user");
+
+  // The real owner still can approve.
+  const ownerCb = run(callback({}), ownerConfig);
+  assert.equal(ownerCb.actions.some((a) => a.type === "approval"), true);
+});
+
 test("stale backlog messages are rejected; priming drops pending updates", async () => {
   const stale = ingest(messageUpdate("old command", { messageId: 21, date: NOW_S - 3600 }));
   assert.equal(stale.actions.length, 0);
