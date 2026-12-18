@@ -15,6 +15,8 @@ export type TimelineEntry = {
   at?: number;
   checkpoint?: { preSha: string | null; postSha: string | null; filesChanged: number; insertions: number; deletions: number };
   rollback?: { targetSha: string; backupSha: string | null; filesRestored: number; filesDeleted: number };
+  /** Served-model badge (provider/model/tokens) — exported, never dropped. */
+  turn?: { provider: string | null; model: string; tokens: number; inputTokens?: number; outputTokens?: number };
 };
 
 export type TimelineStats = { tools: number; tokens: number; cost: number; turns: number; elapsedMs: number };
@@ -39,6 +41,7 @@ export type Timeline = {
     err?: boolean;
     checkpoint?: TimelineEntry["checkpoint"];
     rollback?: TimelineEntry["rollback"];
+    turn?: TimelineEntry["turn"];
   }>;
 };
 
@@ -65,6 +68,7 @@ export function buildTimeline(entries: TimelineEntry[], opts: { exportedAt: numb
       ...(e.err ? { err: true } : {}),
       ...(e.checkpoint ? { checkpoint: e.checkpoint } : {}),
       ...(e.rollback ? { rollback: e.rollback } : {}),
+      ...(e.turn ? { turn: e.turn } : {}),
     })),
   };
 }
@@ -107,6 +111,7 @@ export function timelineMarkdown(entries: TimelineEntry[], opts: { exportedAt: n
         "",
       );
     }
+    if (e.turn) lines.push(`> Model: ${[e.turn.provider, e.turn.model].filter(Boolean).join("/")} · ${e.turn.tokens} tok`, "");
     if (e.rollback) {
       const r = e.rollback;
       lines.push(`> Rollback to ${r.targetSha.slice(0, 8)}: ${r.filesRestored} restored, ${r.filesDeleted} removed`, "");
@@ -195,6 +200,10 @@ export type TimelineCumulative = {
   totalTokens: number;
   /** Sum of recorded/derived frame latencies; null when no frame has timing. */
   latencyMs: number | null;
+  /** Elapsed wall time first→last timestamped frame; null when unrecorded. */
+  wallMs: number | null;
+  /** Sum of tool_use→tool_result latencies only. */
+  toolLatencyMs: number | null;
   costUsd: number;
   filesTouched: string[];
   startedAt: string | null;
@@ -245,11 +254,19 @@ function toolText(name: string, input: Record<string, unknown>): string {
  */
 export function buildFrames(runs: readonly TimelineRunLike[], events: readonly TimelineEventLike[]): TimelineFrame[] {
   const runOrder = new Map(runs.map((r, i) => [r.id, i]));
-  const ordered = [...events].sort(
-    (a, b) => (runOrder.get(a.runId) ?? 0) - (runOrder.get(b.runId) ?? 0) || a.seq - b.seq,
-  );
+  const seenIdentity = new Set<string>();
+  const ordered = [...events]
+    .sort((a, b) => (runOrder.get(a.runId) ?? Number.MAX_SAFE_INTEGER) - (runOrder.get(b.runId) ?? Number.MAX_SAFE_INTEGER) || a.seq - b.seq)
+    .filter((e) => {
+      const key = e.runId + "\u0000" + e.seq;
+      if (seenIdentity.has(key)) return false;
+      seenIdentity.add(key);
+      return true;
+    });
   const frames: TimelineFrame[] = [];
   const pendingTools = new Map<string, TimelineFrame>();
+  /** runId+message id → the single frame holding that message's usage (replays replace, per reduceTrajectory). */
+  const chargedMessages = new Map<string, TimelineFrame>();
   const blank = (runId: string, seq: number | null, at: string | null): TimelineFrame => ({
     stepIndex: -1, runId, seq, at, kind: "status", action: "status", text: "", detail: null,
     provider: null, model: null, latencyMs: null, inputTokens: null, outputTokens: null,
@@ -274,7 +291,8 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
   for (const ev of ordered) {
     pushPrompt(ev.runId);
     const p = rec(ev.payload);
-    const at = ev.createdAt ?? null;
+    const daemonT = numOrNull(p.t);
+    const at = daemonT !== null && daemonT > 0 ? new Date(daemonT).toISOString() : ev.createdAt ?? null;
     if (p.type === "assistant") {
       const msg = rec(p.message);
       const turn = rec(p.winkit_turn);
@@ -287,13 +305,20 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
           ? (numOrNull(usage.input_tokens) ?? 0) + (numOrNull(usage.cache_read_input_tokens) ?? 0) + (numOrNull(usage.cache_creation_input_tokens) ?? 0)
           : null);
       const outputTokens = numOrNull(turn.outputTokens) ?? numOrNull(usage.output_tokens);
+      const msgKey = msg.id ? ev.runId + "\u0000" + String(msg.id) : null;
+      const alreadyCharged = msgKey ? chargedMessages.get(msgKey) : undefined;
       let tokensPending = inputTokens !== null || outputTokens !== null;
       const blocks = Array.isArray(msg.content) ? msg.content : [];
       for (const raw of blocks) {
         const b = rec(raw);
         const f = blank(ev.runId, ev.seq, at);
         f.provider = provider; f.model = model;
-        if (tokensPending) { f.inputTokens = inputTokens; f.outputTokens = outputTokens; tokensPending = false; }
+        if (tokensPending) {
+          // A replay of the same message replaces its usage; it is not a second charge.
+          if (alreadyCharged) { alreadyCharged.inputTokens = inputTokens; alreadyCharged.outputTokens = outputTokens; }
+          else { f.inputTokens = inputTokens; f.outputTokens = outputTokens; if (msgKey) chargedMessages.set(msgKey, f); }
+          tokensPending = false;
+        }
         if (b.type === "text" && str(b.text)) {
           f.kind = "assistant"; f.action = "assistant"; f.text = clip(String(b.text).trim(), 2000);
         } else if (b.type === "thinking" && str(b.thinking)) {
@@ -304,7 +329,7 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
           f.kind = "tool"; f.action = name; f.text = toolText(name, input);
           f.filesTouched = toolFilesTouched(name, input);
           f.status = "pending";
-          if (str(b.id)) pendingTools.set(String(b.id), f);
+          if (str(b.id)) pendingTools.set(ev.runId + "\u0000" + String(b.id), f);
         } else continue;
         frames.push(f);
       }
@@ -314,9 +339,9 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
       for (const raw of content) {
         const b = rec(raw);
         if (b.type !== "tool_result") continue;
-        const tool = str(b.tool_use_id) ? pendingTools.get(String(b.tool_use_id)) : undefined;
+        const tool = str(b.tool_use_id) ? pendingTools.get(ev.runId + "\u0000" + String(b.tool_use_id)) : undefined;
         if (!tool) continue;
-        pendingTools.delete(String(b.tool_use_id));
+        pendingTools.delete(ev.runId + "\u0000" + String(b.tool_use_id));
         tool.status = b.is_error ? "error" : "ok";
         let text = "";
         if (typeof b.content === "string") text = b.content;
@@ -333,9 +358,8 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
       f.text = clip(String(p.result ?? p.subtype ?? (isError ? "failed" : "completed")), 500);
       f.costUsd = numOrNull(p.total_cost_usd);
       f.latencyMs = numOrNull(p.duration_ms);
-      const usage = rec(p.usage);
-      f.inputTokens = numOrNull(usage.input_tokens);
-      f.outputTokens = numOrNull(usage.output_tokens);
+      // Terminal cumulative usage duplicates assistant usage; tokens live on
+      // assistant frames only (reduceTrajectory semantics), cost stays here.
       frames.push(f);
     } else if (p.type === "winkit") {
       const event = str(p.event) ?? "winkit";
@@ -361,6 +385,11 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
       } else if (event === "stderr" || event === "checkpoint-error" || event === "run_start_failed") {
         f.kind = "error"; f.status = "error";
         f.text = clip(String(p.text ?? p.message ?? event), 500);
+      } else if (event.startsWith("computer:") || event === "hitl:acquired" || event === "hitl:resumed") {
+        f.kind = "status";
+        f.text = clip(String(p.text ?? p.summary ?? event), 500);
+        f.status = event === "computer:blocked" ? "error" : "ok";
+        if (typeof p.evidence === "string") f.detail = clip(p.evidence, 500);
       } else if (event === "fork") {
         f.kind = "status"; f.text = clip(String(p.text ?? "Forked session"), 500);
         f.checkpointRef = sha(p.targetSha);
@@ -384,12 +413,19 @@ export function buildFrames(runs: readonly TimelineRunLike[], events: readonly T
 export function cumulativeStats(frames: readonly TimelineFrame[]): TimelineCumulative {
   const files = new Set<string>();
   let latency: number | null = null;
+  let toolLatency: number | null = null;
   for (const f of frames) {
     for (const file of f.filesTouched) files.add(file);
     if (f.latencyMs !== null) latency = (latency ?? 0) + f.latencyMs;
+    if (f.kind === "tool" && f.latencyMs !== null) toolLatency = (toolLatency ?? 0) + f.latencyMs;
   }
   const input = frames.reduce((n, f) => n + (f.inputTokens ?? 0), 0);
   const output = frames.reduce((n, f) => n + (f.outputTokens ?? 0), 0);
+  // total_cost_usd on a result frame is cumulative for its run: per run take
+  // the max, never the sum (reduceTrajectory semantics).
+  const costByRun = new Map<string, number>();
+  for (const f of frames) if (f.costUsd !== null) costByRun.set(f.runId, Math.max(costByRun.get(f.runId) ?? 0, f.costUsd));
+  const cost = [...costByRun.values()].reduce((n, c) => n + c, 0);
   const times = frames.map((f) => f.at).filter((t): t is string => !!t).sort();
   return {
     steps: frames.length,
@@ -400,7 +436,9 @@ export function cumulativeStats(frames: readonly TimelineFrame[]): TimelineCumul
     outputTokens: output,
     totalTokens: input + output,
     latencyMs: latency,
-    costUsd: frames.reduce((n, f) => n + (f.costUsd ?? 0), 0),
+    wallMs: times.length > 1 ? Date.parse(times[times.length - 1]) - Date.parse(times[0]) : null,
+    toolLatencyMs: toolLatency,
+    costUsd: cost,
     filesTouched: [...files].sort(),
     startedAt: times[0] ?? null,
     endedAt: times[times.length - 1] ?? null,
@@ -450,6 +488,12 @@ const SECRET_PATTERNS: RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /((?:api[_-]?key|access[_-]?token|secret|password|passwd|authorization)\s*[:=]\s*)[^\s"',}]+/gi,
+  // Header form (x-api-key: …) and bare token= assignments.
+  /((?:x-api-key|api-key|token)\s*[:=]\s*)[^\s"',}]+/gi,
+  // URL userinfo credentials: https://user:pass@host
+  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:"']+:[^\s/@"]+(?=@)/gi,
+  // Query-string secrets (Gemini-style ?key=…, signed ?access_token=…).
+  /([?&](?:key|api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s"',}]+/gi,
 ];
 
 export const REDACTED = "[redacted]";
@@ -573,6 +617,37 @@ export function buildLineage(records: readonly ForkRecord[], sessionId: string):
   return { ancestors, tree: node(sessionId, new Set()) };
 }
 
+/**
+ * Timeline step a run-based branch forks from: the last frame inside the cut
+ * (every frame of earlier runs, plus the cut run's frames up to fromSeq —
+ * prompt frames included). Null when the run is unknown or nothing is kept, so
+ * lineage surfacing can omit the step instead of guessing one.
+ */
+export function forkStepForRun(
+  runs: readonly TimelineRunLike[],
+  events: readonly TimelineEventLike[],
+  fromRunId?: string | null,
+  fromSeq?: number | null,
+): number | null {
+  const runOrder = new Map(runs.map((r, i) => [r.id, i]));
+  const frames = buildFrames(runs, events);
+  const cut = fromRunId ? runOrder.get(fromRunId) : undefined;
+  let step: number | null = null;
+  for (const f of frames) {
+    if (fromRunId == null) {
+      step = f.stepIndex;
+      continue;
+    }
+    if (cut === undefined) break;
+    const ro = runOrder.get(f.runId);
+    const inCutRun =
+      f.runId === fromRunId &&
+      (f.seq === null || f.seq <= (typeof fromSeq === "number" ? fromSeq : Number.MAX_SAFE_INTEGER));
+    if ((ro !== undefined && ro < cut) || inCutRun) step = f.stepIndex;
+  }
+  return step;
+}
+
 /* ── step diff ── */
 
 export type StepDiffFile = {
@@ -670,20 +745,32 @@ export type SessionTimeline = {
   workspaceId: string | null;
   frames: TimelineFrame[];
   stats: TimelineCumulative;
-  lineage: { ancestors: ForkRecord[]; tree: LineageNode };
+  lineage: {
+    ancestors: ForkRecord[];
+    tree: LineageNode;
+    /** Direct parent of this session (null when not a fork). */
+    parentSessionId: string | null;
+    forkedFromStep: number | null;
+  };
 };
 
 export async function getSessionTimeline(sessionId: string, source: TimelineSource): Promise<SessionTimeline | null> {
   const bundle = await source.load(sessionId);
   if (!bundle) return null;
   const frames = buildFrames(bundle.runs, bundle.events);
+  const lineage = buildLineage(bundle.forks ?? [], sessionId);
+  const parent = lineage.ancestors.length ? lineage.ancestors[lineage.ancestors.length - 1] : null;
   return {
     sessionId,
     title: bundle.session.title ?? null,
     workspaceId: bundle.session.workspaceId ?? null,
     frames,
     stats: cumulativeStats(frames),
-    lineage: buildLineage(bundle.forks ?? [], sessionId),
+    lineage: {
+      ...lineage,
+      parentSessionId: parent ? parent.parentSessionId : null,
+      forkedFromStep: parent ? parent.forkedFromStep : null,
+    },
   };
 }
 

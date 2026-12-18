@@ -1,0 +1,11 @@
+/* TEAM */
+  Owner: yaegerbomb42
+  Contact: https://github.com/yaegerbomb42
+  GitHub: https://github.com/yaegerbomb42/yaegerbomb42.github.io
+
+/* SITE */
+  Site: Wonderments
+  URL: https://yaegerbomb42.github.io
+  Language: English
+  Standards: HTML5, CSS3, JavaScript
+  Security contact: /.well-known/security.txt

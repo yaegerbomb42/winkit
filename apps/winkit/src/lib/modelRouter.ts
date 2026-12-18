@@ -18,6 +18,7 @@ import {
   roleForModelTier,
   routeKey,
   isVisionModel,
+  contextWindowForModel,
   type ModelRef,
   type RoutingConfig,
   type RoutingHealth,
@@ -25,8 +26,15 @@ import {
   type TierAssignments,
   type TierRole,
 } from "./providers/router";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
+import {
+  bucketPosteriors, contextBand, mergeRouteOutcomes, outcomeBucketKey, resolvePrice,
+  savingsSnapshot, selectMeasured, shadowDecision, summarizeEconomics, tierOutcomeReport,
+  type PriceSource, type RouteOutcome,
+} from "../../shared/route-outcomes.mjs";
+
+export { bucketPosteriors, contextBand, mergeRouteOutcomes, outcomeBucketKey, selectMeasured, shadowDecision, summarizeEconomics, tierOutcomeReport };
+export type { PriceSource, RouteOutcome };
 export { roleForModelTier };
 export type { TierRole, TierAssignments };
 
@@ -40,7 +48,6 @@ export const TIER_ROLES: TierRoleInfo[] = [
   { id: "compactor", label: "Compactor / Cheap", short: "compactor", description: "Summaries, memory extraction and cheap or free models." },
 ];
 
-export const tierRoleInfo = (role: TierRole): TierRoleInfo => TIER_ROLES.find((r) => r.id === role) ?? TIER_ROLES[1];
 
 /** Task kinds the router can classify a turn into. */
 export type TaskKind = "plan" | "debug" | "review" | "edit" | "test" | "format" | "summarize" | "memory" | "extract";
@@ -149,7 +156,6 @@ export const ROTATION_STYLE_INFO: RotationStyleInfo[] = [
   { id: "cost-first", label: "Cost-First", description: "Prefer the cheapest model in the pool, then fail over by price." },
 ];
 
-export const rotationStyleInfo = (style: RotationStyle): RotationStyleInfo => ROTATION_STYLE_INFO.find((r) => r.id === style) ?? ROTATION_STYLE_INFO[0];
 
 /**
  * Browser-persisted routing extras (stored on RoutingConfig without widening the
@@ -436,6 +442,19 @@ export function priceForModel(model: string): ModelPrice {
   return DEFAULT_MODEL_PRICE;
 }
 
+/** List price only when the family is actually known; null = unknown, never $0/default. */
+export function listPriceForModel(model: string): ModelPrice | null {
+  const m = String(model ?? "");
+  if (!m) return null;
+  for (const [re, price] of PRICE_TABLE) if (re.test(m)) return price;
+  return null;
+}
+
+/** Price with provenance: reported > free-local > known list > unknown. */
+export function priceInfoForModel(model: string, opts: { freeLocal?: boolean; reportedPrice?: ModelPrice | null } = {}): { price: ModelPrice | null; source: PriceSource } {
+  return resolvePrice({ reportedPrice: opts.reportedPrice ?? null, listPrice: listPriceForModel(model), freeLocal: !!opts.freeLocal });
+}
+
 /** Fraction of the input price charged for cache reads / writes. */
 const CACHE_READ_FACTOR = 0.1;
 const CACHE_WRITE_FACTOR = 1.25;
@@ -448,10 +467,18 @@ export type TokenUsage = {
 };
 
 export type UsageTurn = TokenUsage & {
+  /** Assistant message id — the dedupe key that makes recording exactly-once. */
+  id?: string;
+  tier?: RoutingTier;
   model: string;
   profileId?: string;
   role?: TierRole;
   at?: number;
+  /** Decision-time economics snapshot (Worker 12): frozen, never rewritten. */
+  costUsd?: number | null;
+  priceSource?: PriceSource;
+  baselineModel?: string | null;
+  baselineCostUsd?: number | null;
 };
 
 const nonNeg = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
@@ -474,9 +501,32 @@ export type TurnSavings = { actual: number; baseline: number; saved: number };
 
 /** What this turn cost vs. running the same tokens on the baseline frontier model. */
 export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE_FRONTIER_MODEL): TurnSavings {
+  // Frozen decision-time snapshot wins; later price/baseline revisions never
+  // rewrite history. Unknown snapshot cost stays unknown (NaN-free: excluded
+  // by summarizeSavings via costUsd === null checks there).
+  if (turn.costUsd !== undefined || turn.baselineCostUsd !== undefined) {
+    const actual = turn.costUsd ?? 0;
+    const baseline = turn.baselineCostUsd ?? actual;
+    return { actual, baseline, saved: baseline - actual };
+  }
   const actual = turnCost(turn);
   const baseline = costForTokens(turn, priceForModel(baselineModel));
   return { actual, baseline, saved: baseline - actual };
+}
+
+/**
+ * Builds the frozen economics snapshot for a turn at decision time.
+ * Baseline is the user's actual would-have-served model — never silently
+ * replaced by an unrelated frontier model; pass null when none is known.
+ */
+export function snapshotTurnEconomics(turn: UsageTurn, baselineModel: string | null, opts: { freeLocal?: boolean; baselineFreeLocal?: boolean } = {}): UsageTurn {
+  const snap = savingsSnapshot(
+    turn,
+    priceInfoForModel(turn.model, { freeLocal: opts.freeLocal }),
+    baselineModel,
+    baselineModel ? priceInfoForModel(baselineModel, { freeLocal: opts.baselineFreeLocal }) : resolvePrice({}),
+  );
+  return { ...turn, costUsd: snap.costUsd, priceSource: snap.priceSource, baselineModel: snap.baselineModel, baselineCostUsd: snap.baselineCostUsd };
 }
 
 const round = (n: number, digits = 6) => {
@@ -571,6 +621,8 @@ const usageListeners = new Set<() => void>();
 
 function normalizeUsageTurn(turn: UsageTurn): UsageTurn {
   return {
+    id: turn.id ? String(turn.id).slice(0, 200) : undefined,
+    tier: turn.tier,
     model: String(turn.model ?? "").slice(0, 200),
     profileId: turn.profileId ? String(turn.profileId).slice(0, 120) : undefined,
     role: turn.role,
@@ -579,6 +631,10 @@ function normalizeUsageTurn(turn: UsageTurn): UsageTurn {
     cacheReadTokens: turn.cacheReadTokens ? Math.round(nonNeg(turn.cacheReadTokens)) : undefined,
     cacheWriteTokens: turn.cacheWriteTokens ? Math.round(nonNeg(turn.cacheWriteTokens)) : undefined,
     at: typeof turn.at === "number" && Number.isFinite(turn.at) ? turn.at : Date.now(),
+    costUsd: turn.costUsd === null ? null : typeof turn.costUsd === "number" && Number.isFinite(turn.costUsd) ? turn.costUsd : undefined,
+    priceSource: turn.priceSource,
+    baselineModel: turn.baselineModel ? String(turn.baselineModel).slice(0, 200) : turn.baselineModel === null ? null : undefined,
+    baselineCostUsd: turn.baselineCostUsd === null ? null : typeof turn.baselineCostUsd === "number" && Number.isFinite(turn.baselineCostUsd) ? turn.baselineCostUsd : undefined,
   };
 }
 
@@ -597,8 +653,7 @@ function loadUsage(): void {
 function persistUsage(): void {
   try {
     if (typeof window !== "undefined") window.localStorage.setItem(USAGE_KEY, JSON.stringify(usageTurns));
-  } catch (e) {
-    console.warn("[b3:persistUsage]", formatErrorForLog(e));
+  } catch {
     /* storage full or unavailable: the in-memory meter still works */
   }
   usageListeners.forEach((l) => l());
@@ -614,7 +669,8 @@ export function recordUsageTurn(turn: UsageTurn): UsageTurn[];
 export function recordUsageTurn(turns: UsageTurn[]): UsageTurn[];
 export function recordUsageTurn(input: UsageTurn | UsageTurn[]): UsageTurn[] {
   loadUsage();
-  const next = (Array.isArray(input) ? input : [input]).map(normalizeUsageTurn).filter((t) => t.model);
+  const seen = new Set(usageTurns.map((t) => t.id).filter(Boolean));
+  const next = (Array.isArray(input) ? input : [input]).map(normalizeUsageTurn).filter((t) => t.model && !(t.id && seen.has(t.id)));
   if (!next.length) return usageTurns;
   usageTurns = [...usageTurns, ...next].slice(-USAGE_LEDGER_MAX);
   persistUsage();
@@ -640,4 +696,439 @@ export function averageTurnTokens(turns: UsageTurn[]): { inputTokens: number; ou
   if (!valid.length) return null;
   const sum = valid.reduce((acc, t) => ({ inputTokens: acc.inputTokens + nonNeg(t.inputTokens), outputTokens: acc.outputTokens + nonNeg(t.outputTokens) }), { inputTokens: 0, outputTokens: 0 });
   return { inputTokens: Math.round(sum.inputTokens / valid.length), outputTokens: Math.round(sum.outputTokens / valid.length) };
+}
+
+/* ───────────── router v2: classify → tier → escalate → ledger ─────────────
+ * Super-intelligent routing: pro models only when the task earns them.
+ * Deterministic-first classification with logged reasons; optional cheap-model
+ * classification only when the deterministic pass is uncertain. Tier policy
+ * maps pro/standard/grunt/compactor onto the user's available models
+ * (free paths first, context-window aware); user pins always win; budget caps
+ * downgrade gracefully; failure escalates with hysteresis so tiers never
+ * oscillate. Every decision is recorded for the trajectory. */
+
+
+export type RoutingTier = "pro" | "standard" | "grunt" | "compactor";
+
+export const ROUTING_TIERS: { id: RoutingTier; label: string; role: TierRole; description: string }[] = [
+  { id: "pro", label: "Pro", role: "architect", description: "Frontier reasoning: architecture, hard debugging, risky changes." },
+  { id: "standard", label: "Standard", role: "worker", description: "Everyday implementation with a capable mid-tier model." },
+  { id: "grunt", label: "Grunt", role: "worker", description: "Mechanical work on the cheapest adequate model." },
+  { id: "compactor", label: "Compactor", role: "compactor", description: "Summaries, extraction, classification on free/cheap models." },
+];
+
+export const tierRole = (tier: RoutingTier): TierRole => ROUTING_TIERS.find((t) => t.id === tier)?.role ?? "worker";
+const TIER_RANK: Record<RoutingTier, number> = { compactor: 0, grunt: 1, standard: 2, pro: 3 };
+export const tierRank = (t: RoutingTier): number => TIER_RANK[t];
+
+export type TaskSignals = {
+  /** Files the user attached / referenced. */
+  fileCount?: number;
+  /** Estimated context tokens the turn will carry. */
+  contextTokens?: number;
+  hasImages?: boolean;
+  /** Prior failures on this task (retries, test fails). */
+  priorFailures?: number;
+};
+
+export type TaskClassification = {
+  kind: TaskKind;
+  tier: RoutingTier;
+  role: TierRole;
+  /** 0-100 deterministic complexity score. */
+  complexity: number;
+  /** 0-1; below UNCERTAIN_CONFIDENCE a cheap-model classifier may refine. */
+  confidence: number;
+  uncertain: boolean;
+  reasons: string[];
+};
+
+export const UNCERTAIN_CONFIDENCE = 0.55;
+
+const PRO_SIGNALS: [RegExp, number, string][] = [
+  [/\b(architect|design|redesign|migration|migrate|rewrite|overhaul)\b/i, 30, "architecture/migration scope"],
+  [/\b(root cause|race condition|deadlock|memory leak|intermittent|flaky|heisenbug)\b/i, 30, "hard debugging"],
+  [/\b(security|auth|payment|billing|production|prod|data loss|delete|drop table|irreversible)\b/i, 25, "high-risk change"],
+  [/\b(why does|why is|explain why|trade-?offs?|compare .* (vs|versus|or))\b/i, 18, "reasoning depth"],
+  [/\b(across|throughout|everywhere|all (the )?(files|modules|services)|codebase|system-?wide)\b/i, 18, "wide scope"],
+  [/\b(optimi[sz]e|performance|latency|throughput|scal(e|ing)|concurren\w+)\b/i, 16, "performance reasoning"],
+  [/\b(plan|strategy|roadmap|approach|break down|spec)\b/i, 14, "planning"],
+  [/\b(review|audit|critique)\b/i, 12, "review judgment"],
+];
+const GRUNT_SIGNALS: [RegExp, number, string][] = [
+  [/\b(typo|rename|format|lint|prettier|whitespace|indent|comment|docstring)\b/i, 30, "mechanical edit"],
+  [/\b(bump|update (the )?version|changelog|readme|badge)\b/i, 22, "mechanical update"],
+  [/\b(run|execute) (the )?(tests?|lint|build|script|command)\b/i, 24, "command execution"],
+  [/\b(list|show|print|count|find (all )?(the )?files?|grep|search for)\b/i, 18, "lookup"],
+  [/\b(copy|move|duplicate|boilerplate|scaffold|stub)\b/i, 16, "boilerplate"],
+];
+const COMPACTOR_SIGNALS: [RegExp, number, string][] = [
+  [/\b(summar\w+|tl;?dr|recap|condense|digest)\b/i, 40, "summarization"],
+  [/\b(extract|parse|classify|categori[sz]e|label|tag)\b/i, 34, "extraction/classification"],
+  [/\b(remember|memory|note that|compact)\b/i, 30, "memory work"],
+  [/\b(translate|transcribe)\b/i, 26, "translation/transcription"],
+];
+const AMBIGUITY = /\b(somehow|maybe|whatever|make it (better|nice|good)|improve|fix it|broken|not working|help)\b/i;
+
+/**
+ * Deterministic task classification. Scores complexity from scope, ambiguity,
+ * risk, reasoning depth and mechanical-ness; maps to a routing tier with
+ * human-readable reasons. Pure and synchronous — the cheap-model refinement
+ * (classifyWithModel) only runs when `uncertain`.
+ */
+export function classifyTaskDetailed(prompt: string, signals: TaskSignals = {}): TaskClassification {
+  const p = String(prompt ?? "");
+  const kind = classifyTask(p);
+  const reasons: string[] = [];
+  let pro = 0, grunt = 0, compactor = 0;
+  for (const [re, w, why] of PRO_SIGNALS) if (re.test(p)) { pro += w; reasons.push(why); }
+  for (const [re, w, why] of GRUNT_SIGNALS) if (re.test(p)) { grunt += w; reasons.push(why); }
+  for (const [re, w, why] of COMPACTOR_SIGNALS) if (re.test(p)) { compactor += w; reasons.push(why); }
+  const words = p.split(/\s+/).filter(Boolean).length;
+  if (words > 220) { pro += 16; reasons.push("long, detailed brief"); }
+  else if (words > 90) { pro += 8; reasons.push("substantial brief"); }
+  else if (words <= 12 && !pro) { grunt += 10; reasons.push("short request"); }
+  const codeBlocks = (p.match(/```/g) ?? []).length / 2;
+  if (codeBlocks >= 2) { pro += 10; reasons.push("multiple code blocks"); }
+  const paths = new Set(p.match(/[\w./-]+\.(ts|tsx|js|jsx|mjs|py|rs|go|java|c|cpp|css|html|json|md)\b/g) ?? []).size;
+  const files = Math.max(paths, signals.fileCount ?? 0);
+  if (files >= 6) { pro += 18; reasons.push(files + " files in scope"); }
+  else if (files >= 3) { pro += 10; reasons.push(files + " files in scope"); }
+  else if (files === 1 && !pro) { grunt += 6; reasons.push("single file"); }
+  if (AMBIGUITY.test(p) && words < 40) { pro += 12; reasons.push("ambiguous ask needs judgment"); }
+  if ((signals.contextTokens ?? 0) > 120_000) { pro += 12; reasons.push("very large context"); }
+  if ((signals.priorFailures ?? 0) >= 2) { pro += 30; reasons.push(signals.priorFailures + " prior failures"); }
+  else if ((signals.priorFailures ?? 0) === 1) { pro += 8; reasons.push("one prior failure"); }
+  if (signals.hasImages) reasons.push("image input (vision model required)");
+
+  const complexity = Math.max(0, Math.min(100, 30 + pro - grunt - Math.floor(compactor / 2)));
+  let tier: RoutingTier;
+  if (compactor >= 26 && compactor >= pro) tier = "compactor";
+  else if (pro >= 28 || complexity >= 68) tier = "pro";
+  else if (grunt >= 18 && pro < 14) tier = "grunt";
+  else tier = "standard";
+  const top = Math.max(pro, grunt, compactor);
+  const second = [pro, grunt, compactor].sort((a, b) => b - a)[1] ?? 0;
+  let confidence = top === 0 ? 0.4 : Math.min(0.97, 0.55 + (top - second) / 90 + top / 220);
+  if (top <= 10 || (AMBIGUITY.test(p) && top < 26)) confidence = Math.min(confidence, 0.45); // vague/no-signal asks are uncertain by definition
+  if (!reasons.length) reasons.push("no strong signals — standard tier default");
+  return { kind, tier, role: tierRole(tier), complexity, confidence: Math.round(confidence * 100) / 100, uncertain: confidence < UNCERTAIN_CONFIDENCE, reasons: [...new Set(reasons)].slice(0, 6) };
+}
+
+/** Prompt for the optional cheap-model classifier (compactor-tier call). */
+export function classifierPrompt(prompt: string): string {
+  return [
+    "Classify this coding-agent task into exactly one tier. Reply with JSON only:",
+    '{"tier":"pro|standard|grunt|compactor","why":"<=8 words"}',
+    "pro = architecture, hard debugging, risky/ambiguous. standard = everyday implementation.",
+    "grunt = mechanical edits, renames, formatting, running commands. compactor = summarize/extract/classify.",
+    "Task: " + String(prompt ?? "").slice(0, 1200),
+  ].join("\n");
+}
+
+/** Parses a cheap-model classifier reply; null on anything unusable (deterministic tier stands). */
+export function parseClassifierReply(text: string): { tier: RoutingTier; why: string } | null {
+  const m = String(text ?? "").match(/\{[^{}]*\}/);
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[0]) as { tier?: unknown; why?: unknown };
+    if (j.tier !== "pro" && j.tier !== "standard" && j.tier !== "grunt" && j.tier !== "compactor") return null;
+    return { tier: j.tier, why: typeof j.why === "string" ? j.why.slice(0, 80) : "" };
+  } catch { return null; }
+}
+
+/**
+ * Optional cheap-model refinement: only when deterministic confidence is low.
+ * `callModel` is injected (compactor-tier completion); any failure or garbage
+ * reply keeps the deterministic classification. Never escalates to pro on a
+ * weak signal alone — the model may move one rank at most.
+ */
+export async function classifyWithModel(
+  prompt: string,
+  base: TaskClassification,
+  callModel: (prompt: string) => Promise<string>,
+): Promise<TaskClassification> {
+  if (!base.uncertain) return base;
+  try {
+    const parsed = parseClassifierReply(await callModel(classifierPrompt(prompt)));
+    if (!parsed) return base;
+    const delta = tierRank(parsed.tier) - tierRank(base.tier);
+    if (Math.abs(delta) > 1) return { ...base, reasons: [...base.reasons, "cheap classifier suggested " + parsed.tier + " (ignored: >1 rank jump)"] };
+    if (delta === 0) return { ...base, confidence: Math.max(base.confidence, 0.75), uncertain: false, reasons: [...base.reasons, "cheap classifier agrees: " + parsed.why] };
+    return { ...base, tier: parsed.tier, role: tierRole(parsed.tier), confidence: 0.7, uncertain: false, reasons: [...base.reasons, "cheap classifier: " + parsed.why] };
+  } catch { return base; }
+}
+
+/* ── tier → model mapping over the user's available models ── */
+
+/** True for models that cost the user nothing (local, :free variants, free tiers). */
+export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; baseUrl?: string }): boolean {
+  const model = String(ref.model ?? "").toLowerCase();
+  if (model.endsWith(":free") || model.includes("-free")) return true;
+  const pid = String(profile?.providerId ?? "").toLowerCase();
+  if (pid === "ollama" || pid === "lmstudio" || pid === "local") return true;
+  const base = String(profile?.baseUrl ?? "");
+  return /localhost|127\.0\.0\.1/.test(base);
+}
+
+/** Capability heuristic 0-100 from family/price/context — ordering only, never billed. */
+export function capabilityScore(ref: ModelRef): number {
+  const m = String(ref.model ?? "").toLowerCase();
+  let s = 40;
+  if (/opus|gpt-5|o3|gemini-2\.5-pro|grok-4/.test(m)) s = 95;
+  else if (/sonnet|gpt-4\.1|gpt-4o|deepseek-r1|qwen.*(max|235b)|llama-4/.test(m)) s = 82;
+  else if (/haiku|flash|mini|mercury|codestral|devstral|deepseek|qwen|mistral|llama-3\.3/.test(m)) s = 62;
+  else if (/8b|7b|3b|1b|small|nano|tiny/.test(m)) s = 35;
+  const win = contextWindowForModel(m);
+  if (win && win >= 400_000) s += 4;
+  else if (win && win >= 200_000) s += 2;
+  return Math.min(100, s);
+}
+
+export type TierModelChoice = { ref: ModelRef; tier: RoutingTier; reasons: string[] };
+
+/**
+ * Picks the model for a tier from the user's active models: user tier pin
+ * wins; pro = most capable; grunt/compactor = cheapest adequate (free first);
+ * standard = best capability-per-dollar in the middle. Context-window aware:
+ * models whose known window can't hold the turn are demoted. Vision required
+ * filters text-only models out entirely.
+ */
+export function selectTierModel(
+  settings: Pick<SettingsV2, "profiles"> & { routing?: RoutingConfig; health?: RoutingHealth },
+  tier: RoutingTier,
+  opts: { hasImages?: boolean; contextTokens?: number; now?: number } = {},
+): TierModelChoice | null {
+  const role = tierRole(tier);
+  const pinned = settings.routing?.tiers?.[role] ? materializeRef(settings, settings.routing.tiers[role] as ModelRef) : null;
+  let active = activeModelRefs(settings);
+  if (!active.length) return null;
+  if (opts.hasImages) {
+    const vision = active.filter((r) => isVisionModel(r.model ?? ""));
+    if (vision.length) active = vision;
+  }
+  if (pinned && active.some((r) => routeKey(r) === routeKey(pinned))) {
+    return { ref: pinned, tier, reasons: ["user pin for " + role + " wins"] };
+  }
+  const now = opts.now ?? Date.now();
+  const cooling = (r: ModelRef) => (settings.health?.[routeKey(r)]?.cooldownUntil ?? 0) > now;
+  const fits = (r: ModelRef) => {
+    const win = contextWindowForModel(r.model ?? "");
+    return !win || !opts.contextTokens || win >= opts.contextTokens;
+  };
+  const price = (r: ModelRef) => {
+    const p = priceForModel(r.model ?? "");
+    return isFreeModel(r, settings.profiles[r.profileId]) ? 0 : p.input + p.output;
+  };
+  const sorted = [...active].sort((a, b) => {
+    const cool = Number(cooling(a)) - Number(cooling(b));
+    if (cool) return cool;
+    const fit = Number(fits(b)) - Number(fits(a));
+    if (fit) return fit;
+    if (tier === "pro") return capabilityScore(b) - capabilityScore(a) || price(b) - price(a);
+    if (tier === "grunt" || tier === "compactor") {
+      const adequate = (r: ModelRef) => capabilityScore(r) >= (tier === "grunt" ? 45 : 30);
+      const ad = Number(adequate(b)) - Number(adequate(a));
+      if (ad) return ad;
+      return price(a) - price(b) || capabilityScore(b) - capabilityScore(a);
+    }
+    // standard: capability per dollar, capability floor so junk never wins
+    const value = (r: ModelRef) => capabilityScore(r) / (1 + price(r));
+    return value(b) - value(a);
+  });
+  const ref = sorted[0];
+  const reasons = [
+    tier === "pro" ? "most capable available model" : tier === "standard" ? "best capability-per-dollar" : "cheapest adequate model" + (price(ref) === 0 ? " (free path)" : ""),
+  ];
+  if (!fits(ref)) reasons.push("warning: known context window may be tight");
+  if (cooling(ref)) reasons.push("all candidates cooling; soonest-ready chosen");
+  return { ref, tier, reasons };
+}
+
+/* ── budget caps with graceful downgrade ── */
+
+export type RoutingBudget = { perRunUsd?: number; perDayUsd?: number };
+export type BudgetState = { spentRunUsd: number; spentDayUsd: number };
+
+export function normalizeRoutingBudget(input: unknown): RoutingBudget {
+  const b = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const cap = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(v, 100_000) : undefined);
+  return { perRunUsd: cap(b.perRunUsd), perDayUsd: cap(b.perDayUsd) };
+}
+
+/** Routing extras persisted on RoutingConfig (budget caps), like modelPools. */
+export type BudgetedRouting = RoutingConfig & { budget?: RoutingBudget };
+export const budgetFromRouting = (routing: RoutingConfig | undefined | null): RoutingBudget =>
+  normalizeRoutingBudget((routing as BudgetedRouting | undefined | null)?.budget);
+
+/**
+ * Downgrades the tier as budget is consumed: ≥70% of a cap drops one rank,
+ * ≥100% drops to grunt (compactor tasks stay compactor). User pins are the
+ * caller's responsibility — apply budget before pin resolution or skip when
+ * pinned; this helper only computes the effective tier + reason.
+ */
+export function applyBudget(tier: RoutingTier, budget: RoutingBudget, state: BudgetState): { tier: RoutingTier; reasons: string[] } {
+  const frac = Math.max(
+    budget.perRunUsd ? state.spentRunUsd / budget.perRunUsd : 0,
+    budget.perDayUsd ? state.spentDayUsd / budget.perDayUsd : 0,
+  );
+  if (frac < 0.7 || tier === "compactor" || tier === "grunt") return { tier, reasons: [] };
+  if (frac >= 1) return { tier: "grunt", reasons: ["budget cap reached (" + Math.round(frac * 100) + "%) — downgraded to grunt"] };
+  const down: RoutingTier = tier === "pro" ? "standard" : "grunt";
+  return { tier: down, reasons: ["budget " + Math.round(frac * 100) + "% consumed — downgraded " + tier + "→" + down] };
+}
+
+/** Spend in the ledger for today / a run window (for budget state). */
+export function spendSince(turns: UsageTurn[], sinceMs: number): number {
+  return round((turns ?? []).filter((t) => (t.at ?? 0) >= sinceMs).reduce((s, t) => s + turnCost(t), 0));
+}
+
+/* ── escalation / de-escalation with hysteresis ── */
+
+export type EscalationSignal = "test-fail" | "watchdog-drift" | "retry" | "low-confidence" | "success-routine" | "success-hard";
+export type EscalationState = {
+  tier: RoutingTier;
+  failures: number;
+  routineSuccesses: number;
+  escalations: number;
+  deescalations: number;
+  /** Direction of last move; opposite moves need double evidence (no oscillation). */
+  lastMove: "up" | "down" | null;
+};
+export const MAX_ESCALATIONS = 2;
+export const newEscalationState = (tier: RoutingTier): EscalationState =>
+  ({ tier, failures: 0, routineSuccesses: 0, escalations: 0, deescalations: 0, lastMove: null });
+
+const UP: Partial<Record<RoutingTier, RoutingTier>> = { compactor: "grunt", grunt: "standard", standard: "pro" };
+const DOWN: Partial<Record<RoutingTier, RoutingTier>> = { pro: "standard", standard: "grunt", grunt: "compactor" };
+
+/**
+ * One signal → next state. Escalation needs 2 failures (1 if watchdog drift,
+ * the strongest signal) and caps at MAX_ESCALATIONS per run; de-escalation
+ * needs 3 routine successes at pro/standard. Reversing direction needs double
+ * evidence. Pure — the caller logs the returned reason to the trajectory.
+ */
+export function escalationStep(state: EscalationState, signal: EscalationSignal): { state: EscalationState; moved: boolean; reason: string } {
+  const s = { ...state };
+  if (signal === "success-routine" || signal === "success-hard") {
+    s.failures = 0;
+    if (signal === "success-routine") s.routineSuccesses++;
+    const need = s.lastMove === "up" ? 6 : 3;
+    if (s.routineSuccesses >= need && DOWN[s.tier] && s.tier !== "grunt") {
+      const from = s.tier;
+      s.tier = DOWN[s.tier] as RoutingTier;
+      s.routineSuccesses = 0;
+      s.deescalations++;
+      s.lastMove = "down";
+      return { state: s, moved: true, reason: "routine successes — de-escalated " + from + "→" + s.tier + " to save cost" };
+    }
+    return { state: s, moved: false, reason: "success recorded" };
+  }
+  s.routineSuccesses = 0;
+  s.failures += signal === "watchdog-drift" ? 2 : 1;
+  const need = s.lastMove === "down" ? 4 : 2;
+  if (s.failures >= need && UP[s.tier] && s.escalations < MAX_ESCALATIONS) {
+    const from = s.tier;
+    s.tier = UP[s.tier] as RoutingTier;
+    s.failures = 0;
+    s.escalations++;
+    s.lastMove = "up";
+    return { state: s, moved: true, reason: signal + " ×" + need + " — escalated " + from + "→" + s.tier + " with context handoff" };
+  }
+  if (s.failures >= need && s.escalations >= MAX_ESCALATIONS)
+    return { state: s, moved: false, reason: "escalation cap reached — staying on " + s.tier + ", surface to user" };
+  return { state: s, moved: false, reason: signal + " recorded (" + s.failures + "/" + need + " toward escalation)" };
+}
+
+/* ── decision log (trajectory-visible) ── */
+
+export type RoutingDecision = {
+  at: number;
+  promptPreview: string;
+  kind: TaskKind;
+  tier: RoutingTier;
+  model: string;
+  source: string;
+  complexity: number;
+  confidence: number;
+  reasons: string[];
+};
+const DECISION_KEY = "winkit.routing-decisions.v1";
+export const DECISION_LOG_MAX = 100;
+let decisions: RoutingDecision[] = [];
+let decisionsLoaded = false;
+const decisionListeners = new Set<() => void>();
+
+function loadDecisions(): void {
+  if (decisionsLoaded || typeof window === "undefined") return;
+  decisionsLoaded = true;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(DECISION_KEY) ?? "[]") as unknown;
+    if (Array.isArray(parsed)) decisions = parsed.filter((d): d is RoutingDecision => !!d && typeof (d as RoutingDecision).tier === "string").slice(-DECISION_LOG_MAX);
+  } catch { decisions = []; }
+}
+export function getRoutingDecisions(): RoutingDecision[] { loadDecisions(); return decisions; }
+export function recordRoutingDecision(d: RoutingDecision): RoutingDecision[] {
+  loadDecisions();
+  decisions = [...decisions, { ...d, promptPreview: d.promptPreview.slice(0, 120), reasons: d.reasons.slice(0, 6) }].slice(-DECISION_LOG_MAX);
+  try { if (typeof window !== "undefined") window.localStorage.setItem(DECISION_KEY, JSON.stringify(decisions)); } catch {}
+  decisionListeners.forEach((l) => l());
+  return decisions;
+}
+export function subscribeRoutingDecisions(listener: () => void): () => void {
+  decisionListeners.add(listener);
+  return () => { decisionListeners.delete(listener); };
+}
+export const EMPTY_DECISIONS: RoutingDecision[] = [];
+
+/** One-line trajectory label for a routing decision. */
+export const routingDecisionLine = (d: Pick<RoutingDecision, "tier" | "model" | "reasons">): string =>
+  "router: " + d.tier + " tier" + (d.model ? " · " + d.model : "") + (d.reasons.length ? " — " + d.reasons.join("; ") : "");
+
+/** Honest savings methodology, shown wherever the ledger is. */
+export const SAVINGS_METHODOLOGY =
+  "Actual cost uses provider-reported prices when available, else approximate public list prices per known model family; " +
+  "unknown prices are excluded, never counted as $0. Cache reads priced at 10% and cache writes at 125% of input rate. " +
+  "Baseline = the same tokens on the model that would have served without routing, frozen at decision time; negative savings are shown. " +
+  "Free/local models count as $0 API fees (hardware excluded). Each assistant message is recorded exactly once (deduped by message id). " +
+  "Learned routing runs in shadow mode unless explicitly opted in.";
+
+/* ───────────── measured routing: outcome ledger + shadow mode (W12) ───────────── */
+
+/** Learned-routing config persisted on RoutingConfig. Shadow is the default. */
+export type LearnedRoutingConfig = { learnedOptIn?: boolean; reliabilityFloor?: number };
+export const learnedFromRouting = (routing: RoutingConfig | undefined | null): Required<LearnedRoutingConfig> => {
+  const r = (routing ?? {}) as RoutingConfig & LearnedRoutingConfig;
+  return {
+    learnedOptIn: r.learnedOptIn === true,
+    reliabilityFloor: typeof r.reliabilityFloor === "number" && r.reliabilityFloor > 0 && r.reliabilityFloor < 1 ? r.reliabilityFloor : 0.5,
+  };
+};
+
+const OUTCOME_KEY = "winkit.route-outcomes.v1";
+export const OUTCOME_LEDGER_MAX = 2000;
+let routeOutcomes: RouteOutcome[] = [];
+let outcomesLoaded = false;
+const outcomeListeners = new Set<() => void>();
+
+function loadOutcomes(): void {
+  if (outcomesLoaded || typeof window === "undefined") return;
+  outcomesLoaded = true;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(OUTCOME_KEY) ?? "[]") as unknown;
+    if (Array.isArray(parsed)) routeOutcomes = mergeRouteOutcomes([], parsed, OUTCOME_LEDGER_MAX);
+  } catch { routeOutcomes = []; }
+}
+export function getRouteOutcomes(): RouteOutcome[] { loadOutcomes(); return routeOutcomes; }
+/** Exactly-once merge: one terminal outcome per attemptId. */
+export function recordRouteOutcomes(incoming: unknown[]): RouteOutcome[] {
+  loadOutcomes();
+  routeOutcomes = mergeRouteOutcomes(routeOutcomes, incoming, OUTCOME_LEDGER_MAX);
+  try { if (typeof window !== "undefined") window.localStorage.setItem(OUTCOME_KEY, JSON.stringify(routeOutcomes)); } catch {}
+  outcomeListeners.forEach((l) => l());
+  return routeOutcomes;
+}
+export function subscribeRouteOutcomes(listener: () => void): () => void {
+  outcomeListeners.add(listener);
+  return () => { outcomeListeners.delete(listener); };
 }

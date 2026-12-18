@@ -8,7 +8,6 @@
  *                   kept for a possible future paid tier)
  */
 import { canUseVps, type ComputeMode, type UserRecord } from "./auth";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type VpsConfig = { url: string; token: string; configured: boolean; displayHost: string };
 
@@ -18,7 +17,7 @@ export function vpsConfig(): VpsConfig {
   let displayHost = url;
   try {
     displayHost = new URL(url).host;
-  } catch (e) { console.warn("[b3:url]", formatErrorForLog(e)); }
+  } catch {}
   return { url, token, configured: !!token && !!url, displayHost };
 }
 

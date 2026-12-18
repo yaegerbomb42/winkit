@@ -262,22 +262,83 @@
 <!-- /YAEGER_API_BRIDGE -->
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- TODO: Set the document title to the name of your application -->
+    <script>
+      // The prebuilt bundle assumes it is served from the origin root
+      // (BrowserRouter path "/"). Under /apps/curaitor/ it would render its
+      // 404 route. Strip the mount prefix before the bundle boots, pin
+      // relative URLs with <base>, and remember the real path so
+      // plus/main.js can restore it once the router has matched.
+      (function () {
+        try {
+          var marker = "/apps/curaitor";
+          var p = location.pathname;
+          var i = p.indexOf(marker);
+          if (i === -1) return;
+          var rest = p.slice(i + marker.length);
+          if (rest === "") rest = "/";
+          if (rest.charAt(0) !== "/") rest = "/" + rest;
+          var base = document.createElement("base");
+          base.href = p.slice(0, i + marker.length + 1);
+          document.head.appendChild(base);
+          window.__pulseOrigPath = p;
+          history.replaceState(null, "", rest + location.search + location.hash);
+        } catch (e) {}
+        // Registered before the bundle (and therefore before the router's
+        // own history listener): on back/forward navigation the address
+        // bar may hold the prefixed path again, so strip it synchronously
+        // here and let plus/main.js restore it after the router re-reads.
+        try {
+          window.addEventListener("popstate", function () {
+            try {
+              var p2 = location.pathname;
+              var j = p2.indexOf("/apps/curaitor");
+              if (j === -1) return;
+              var rest2 = p2.slice(j + "/apps/curaitor".length);
+              if (rest2 === "") rest2 = "/";
+              if (rest2.charAt(0) !== "/") rest2 = "/" + rest2;
+              window.__pulseRestoreTo = p2;
+              history.replaceState(null, "", rest2 + location.search + location.hash);
+            } catch (e2) {}
+          });
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="icon" href="./favicon.ico" />
     <title>Pulse — Your Personal Feed Curator</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
     <meta name="description" content="Pulse is your AI taste engine. Curated content from every domain you care about, surfaced with context and insight." />
-    <meta name="author" content="Lovable" />
+    <meta name="author" content="YAEGER // STUDIO" />
+    <meta name="theme-color" content="#0c0e13" />
+    <link rel="canonical" href="https://yaegerbomb42.github.io/apps/curaitor/" />
 
-    <!-- TODO: Update og:title to match your application name -->
-    <meta property="og:title" content="Lovable App" />
-    <meta property="og:description" content="Lovable Generated Project" />
+    <!-- Open Graph / social cards -->
     <meta property="og:type" content="website" />
-    <meta property="og:image" content="https://lovable.dev/opengraph-image-p98pqg.png" />
+    <meta property="og:site_name" content="YAEGER // STUDIO" />
+    <meta property="og:title" content="Pulse — Your Personal Feed Curator" />
+    <meta property="og:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
+    <meta property="og:url" content="https://yaegerbomb42.github.io/apps/curaitor/" />
+    <meta property="og:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <meta property="og:image:alt" content="Pulse feed curator hero image" />
 
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:site" content="@Lovable" />
-    <meta name="twitter:image" content="https://lovable.dev/opengraph-image-p98pqg.png" />
+    <meta name="twitter:title" content="Pulse — Your Personal Feed Curator" />
+    <meta name="twitter:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
+    <meta name="twitter:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <!-- Additive enhancement layer: AI status pill + optional /api/llm/chat
+         briefing + a11y labels. Never modifies the app bundle. -->
+    <script defer src="./pulse-enhance.js"></script>
+    <!-- Normalize /apps/curaitor/index.html → /apps/curaitor/ BEFORE the
+         bundle boots: its router has a single "/" route, so the index.html
+         path (hub iframe form) rendered the 404 page. Runs during parse,
+         ahead of the deferred module; relative ./assets stay correct. -->
+    <script>
+      if (/\/index\.html$/.test(location.pathname)) {
+        history.replaceState(null, "", location.pathname.replace(/\/index\.html$/, "/") + location.search + location.hash);
+      }
+    </script>
     <script type="module" crossorigin src="./assets/index-jgoX-sza.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-i9e5gDez.css">
+    <script type="module" src="./plus/main.js"></script>
   </head>
 
   <body>

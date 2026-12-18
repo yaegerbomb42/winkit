@@ -3,20 +3,31 @@
 // over /run/winkit/vm.sock. Keeps the legacy "computer" tool so existing prompts keep working.
 "use strict";
 const net = require("net");
+const crypto = require("crypto");
+const { spawn } = require("child_process");
+const fsp = require("fs/promises");
 
 // SceneV1 perception (Astra Worker 03). Both siblings ship in vm/; if a packaged
 // install lacks them, scene requests degrade to legacy observe instead of failing.
 let sceneLib = null;
 let domSceneFn = null;
 let verifiedLib = null;
+let fastToolsLib = null;
 try { sceneLib = require("./scene.cjs"); } catch (e) { /* legacy only */ }
 try { verifiedLib = require("./verified.cjs"); } catch (e) { /* legacy only */ }
 try { domSceneFn = require("./browser-mcp.cjs").domScene; } catch (e) { /* no DOM source */ }
+try { fastToolsLib = require("./fast-tools.cjs"); } catch (e) { /* fast tools unavailable */ }
 let previousScene = null;
 
 const SOCKET_PATH = process.env.WINKIT_VM_SOCK || "/run/winkit/vm.sock";
 
 const COORD = "Normalized 0..1000 coordinate (resolution independent).";
+const REGION_SCHEMA = {
+  type: "object",
+  description: "Region in normalized 0..1000 coordinates; omit for the full screen.",
+  properties: { x: { type: "number" }, y: { type: "number" }, w: { type: "number" }, h: { type: "number" } },
+  required: ["w", "h"],
+};
 const ACTION_SCHEMA = {
   type: "object",
   properties: {
@@ -77,6 +88,98 @@ const TOOLS = [
     description: "Legacy single desktop action. Coordinates are 0..1000 normalized. Prefer computer_act for sequences.",
     inputSchema: ACTION_SCHEMA,
   },
+  {
+    name: "batch_actions",
+    description: "Run an ordered desktop sequence in one turn: click, double_click, right_click, middle_click, move, drag, type, paste, key, scroll, sleep_ms, capture_end. Consecutive display actions are coalesced into one daemon batch (one settle); sleep_ms/wait are bounded (10s total) and capture_end returns a final frame hash. abort_on_error (default true) stops at the first failed step; false runs each action independently and reports every outcome. Returns per-step results plus per-batch timings.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        actions: {
+          type: "array",
+          minItems: 1,
+          maxItems: 32,
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["click", "double_click", "right_click", "middle_click", "move", "drag", "type", "paste", "key", "scroll", "sleep_ms", "capture_end"] },
+              x: { type: "number", description: COORD },
+              y: { type: "number", description: COORD },
+              to_x: { type: "number", description: COORD },
+              to_y: { type: "number", description: COORD },
+              text: { type: "string", description: "Text to type, or key combo such as ctrl+l." },
+              direction: { type: "string", enum: ["up", "down", "left", "right"] },
+              amount: { type: "number" },
+              ms: { type: "number", description: "sleep_ms duration." },
+              region: REGION_SCHEMA,
+              include_image: { type: "boolean" },
+            },
+            required: ["action"],
+          },
+        },
+        abort_on_error: { type: "boolean", description: "Stop the batch at the first failed step (default true)." },
+      },
+      required: ["actions"],
+    },
+  },
+  {
+    name: "screenshot_region",
+    description: "Capture one region (normalized 0..1000) instead of the whole desktop. Returns the image plus a hash usable as baseline_hash for wait_for_change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        region: REGION_SCHEMA,
+        quality: { type: "number" },
+        include_image: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "wait_for_change",
+    description: "Poll a region or the full screen until its hash changes or timeout_ms elapses, then return changed, elapsed_ms and polls. Replaces blind sleep-and-retry turns. min_distance compares perceptual dhashes (Hamming) so tiny noise does not count as a change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        region: REGION_SCHEMA,
+        timeout_ms: { type: "number" },
+        interval_ms: { type: "number" },
+        min_distance: { type: "integer" },
+        baseline_hash: { type: "string" },
+        quality: { type: "number" },
+      },
+    },
+  },
+  {
+    name: "run_fast_shell",
+    description: "Run one bounded command (argv, no shell interpretation) and return the exit code, timeout flag and stdout/stderr truncated to max_output_bytes with the original byte counts. Use command:\"bash\", args:[\"-lc\", \"...\"] when you need shell features.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string" },
+        args: { type: "array", items: { type: "string" } },
+        cwd: { type: "string" },
+        timeout_ms: { type: "number" },
+        max_output_bytes: { type: "number" },
+        stdin: { type: "string" },
+        env: { type: "object" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    name: "patch_file_fast",
+    description: "Atomic exact search/replace in one file: verifies the occurrence count, writes a temp file and renames it over the original. Defaults to exactly one match; all:true replaces every match; count:n requires exactly n. Use this instead of click-driven editors.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        search: { type: "string" },
+        replace: { type: "string" },
+        all: { type: "boolean" },
+        count: { type: "integer" },
+      },
+      required: ["path", "search"],
+    },
+  },
 ];
 
 let seq = 0;
@@ -103,6 +206,83 @@ function callDaemon(method, params) {
     });
     sock.on("error", (e) => { clearTimeout(timer); reject(new Error("VM control daemon unavailable: " + e.message)); });
   });
+}
+
+// ── Fast VM tools: live dependencies for fast-tools.cjs ──
+const FAST_CLOCK = {
+  now: () => (typeof performance !== "undefined" && performance.now ? performance.now() : Date.now()),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+// One frame of the desktop. Region captures are hashed from the encoded crop
+// because the daemon's dhash covers the full frame; full-screen polls reuse the
+// daemon hash so waiting stays cheap (no image bytes on the wire).
+async function fastCapture({ region = null, quality = 50, includeImage = false } = {}) {
+  const params = { include_image: includeImage || !!region, quality };
+  if (region) params.roi = region;
+  const res = await callDaemon("observe", params);
+  const image = res.image || null;
+  const hash = region
+    ? "roi-" + crypto.createHash("sha1").update(image ? image.data : String(res.dhash || "")).digest("hex")
+    : String(res.dhash || "");
+  return { hash, dhash: res.dhash || "", width: res.width, height: res.height, image: includeImage ? image : null };
+}
+
+function fastAct(actions) {
+  return callDaemon("act", { actions, include_image: false, verify: false });
+}
+
+// Bounded child process: argv only (no shell), 2 MiB safety cap per stream, and
+// SIGKILL on timeout so a hung command cannot hold the MCP turn open.
+const MAX_EXEC_BUFFER = 2 * 1024 * 1024;
+function fastExec({ command, args = [], cwd, timeout_ms = 10000, stdin, env } = {}) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(command, args, {
+        cwd: cwd || undefined,
+        env: env ? { ...process.env, ...env } : process.env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (e) {
+      resolve({ code: null, signal: null, stdout: "", stderr: String(e.message || e), timed_out: false });
+      return;
+    }
+    const out = [];
+    const errChunks = [];
+    let outLen = 0;
+    let errLen = 0;
+    let timedOut = false;
+    let settled = false;
+    let timer = null;
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(payload);
+    };
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill("SIGKILL"); } catch (e) { /* already gone */ }
+    }, Math.max(1, timeout_ms));
+    child.stdout.on("data", (d) => { if (outLen < MAX_EXEC_BUFFER) { out.push(d); outLen += d.length; } });
+    child.stderr.on("data", (d) => { if (errLen < MAX_EXEC_BUFFER) { errChunks.push(d); errLen += d.length; } });
+    child.on("error", (e) => finish({ code: null, signal: null, stdout: Buffer.concat(out).toString("utf8"), stderr: String(e.message || e), timed_out: timedOut }));
+    child.on("close", (code, signal) => finish({ code, signal, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(errChunks).toString("utf8"), timed_out: timedOut }));
+    if (child.stdin) {
+      // A command may exit before reading stdin; EPIPE must not crash the shim.
+      child.stdin.on("error", () => {});
+      if (stdin != null) child.stdin.write(String(stdin));
+      child.stdin.end();
+    }
+  });
+}
+
+let fastTools = null;
+function getFast() {
+  if (!fastToolsLib) throw new Error("fast-tools.cjs unavailable in this install");
+  if (!fastTools) fastTools = fastToolsLib.createFastTools({ capture: fastCapture, act: fastAct, exec: fastExec, fs: fsp, clock: FAST_CLOCK });
+  return fastTools;
 }
 
 function toContent(result) {
@@ -229,6 +409,11 @@ async function callTool(name, args) {
     if (args.action === "screenshot" || !args.action) return toContent(await callDaemon("observe", {}));
     return toContent(await callDaemon("act", { actions: [args] }));
   }
+  if (name === "batch_actions") return toContent(await getFast().batchActions(args));
+  if (name === "screenshot_region") return toContent(await getFast().screenshotRegion(args));
+  if (name === "wait_for_change") return toContent(await getFast().waitForChange(args));
+  if (name === "run_fast_shell") return toContent(await getFast().runFastShell(args));
+  if (name === "patch_file_fast") return toContent(await getFast().patchFileFast(args));
   throw new Error("unknown tool " + name);
 }
 

@@ -2,7 +2,6 @@
 
 import { useSyncExternalStore } from "react";
 import { VM_PERSISTENCE_DEFAULT, type VmPersistence } from "./vmPersistence";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 export type ProviderId = "anthropic" | "openai" | "openrouter" | "gemini" | "xai" | "custom";
 
@@ -113,7 +112,7 @@ function load() {
   try {
     const raw = window.localStorage.getItem(KEY);
     if (raw) cache = { ...DEFAULTS, ...JSON.parse(raw) };
-  } catch (e) { console.warn("[b3:load]", formatErrorForLog(e)); }
+  } catch {}
 }
 
 export function getSettings(): Settings {
@@ -134,7 +133,7 @@ export function updateSettings(patch: Partial<Settings>) {
   cache = { ...cache, ...patch };
   try {
     window.localStorage.setItem(KEY, JSON.stringify(stripLegacySecrets(cache)));
-  } catch (e) { console.warn("[b3:updateSettings]", formatErrorForLog(e)); }
+  } catch {}
   listeners.forEach((l) => l());
 }
 

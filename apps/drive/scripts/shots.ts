@@ -90,7 +90,7 @@ function syncCar() {
 function shoot(name: string, camMode: 0 | 1 | 2 | 3, tod: number, headlight = false) {
   rig.mode = camMode;
   (rig as any).init = false;
-  sky.apply(tod, true);
+  sky.apply(tod);
   const sunDir = sky.sunDir.clone();
   // warm up the rig so spring cameras settle like in game
   for (let i = 0; i < 40; i++) {
@@ -147,7 +147,7 @@ placeAt(0); syncCar();
   const eye = new THREE.Vector3(vehicle.pos.x + Math.sin(vehicle.yaw + 2.4) * 6.5, vehicle.pos.y + 1.9, vehicle.pos.z + Math.cos(vehicle.yaw + 2.4) * 6.5);
   camera.position.copy(eye);
   camera.lookAt(vehicle.pos.x, vehicle.pos.y + 0.5, vehicle.pos.z);
-  sky.apply(1, true);
+  sky.apply(1);
   const r = new SoftRaster(W, H, sky.fog.color.getHex());
   r.render(scene, camera, sky.sunDir.clone(), sky.sun.color, 0.6);
   const png = new PNG({ width: W, height: H }); png.data = Buffer.from(r.toRGBA());

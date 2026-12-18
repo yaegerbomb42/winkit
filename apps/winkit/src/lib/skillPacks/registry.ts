@@ -14,6 +14,7 @@
 
 import { describeSkillPack, runSkillPack, type PackRunOptions, type PackRunResult, type SkillPackDefinition, type SkillPackDescriptor } from "./sdk";
 import { vacationPlannerPack } from "./vacationPlanner";
+import { teachWinkitProcedurePack } from "./procedurePack";
 
 /** A pack with its input/output generics erased for homogeneous storage. */
 export type RegisteredSkillPack = SkillPackDefinition<object, unknown>;
@@ -97,6 +98,7 @@ export function skillPackCandidates(): Array<{
 /* ── the built-in vertical packs ── */
 
 registerSkillPack(vacationPlannerPack);
+registerSkillPack(teachWinkitProcedurePack);
 
 export { runSkillPack };
 
