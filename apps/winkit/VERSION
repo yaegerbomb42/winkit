@@ -1,5 +1,5 @@
 version: 0.2.0
-source: ~/workspace/winkit main 059ac0e
-snapshot: winkit-source d6b7146
-export-built: 2026-12-16
+source: ~/workspace/winkit main 3c795cc
+snapshot: winkit-source (refresh after this PR merges)
+export-built: 2026-12-18
 basePath: /apps/winkit
