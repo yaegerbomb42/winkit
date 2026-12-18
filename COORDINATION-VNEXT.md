@@ -196,3 +196,8 @@ only for credentials/profile access (vault-first approval card), read-only prove
   snapshot/export refresh only if drifted and not duplicating landing lead (#116).
 - NOT touching: engine/governor/UI, landing/Ollama/BYO files, Track D, Persistent Mode.
   Fixes (if any) union-style, stronger semantics win, disclosed; PR-branch merges only.
+## P0 Lead 2 — Winkit landing→first-task + Ollama + BYO-key (claimed 2026-12-18)
+- Owner: Muse P0 lane lead 2. Branch `muse/wk-landing-ollama` (based on origin/main 723c82e; PR #107 sync in flight — will rebase/union if it lands first, files barely overlap).
+- Territory: `server/winkit/src/components/Onboarding.tsx`, minimal props wiring in `server/winkit/src/components/Workspace.tsx`, NEW `server/winkit/src/lib/firstTask.ts`, NEW `server/winkit/tests/first-task.test.mjs`, Pages export `apps/winkit/**` after gates. Same files mirrored back to Winkit source `~/workspace/winkit`.
+- NOT touching: helper installer (other lead — only consuming its detect-output contract, manual fallback), daemon invariants, cloud quota/paid/ads (owner pivot: forgotten), `src/lib/connectors/ollama.ts` (diverged mirror vs source — union is #107's job).
+- Build: landing one-input + 3 examples, "Power it with your machine" (Ollama) vs BYO-key two-click, hardware-aware VM size picker, Ollama catalog by RAM/VRAM + measured tool-calling reliability harness + fallback ladder, timed mocked flow test <2min.
