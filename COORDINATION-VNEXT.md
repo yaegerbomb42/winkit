@@ -168,3 +168,8 @@ Toggleable Persistent Mode: time/deadline budget (10m/1h/6h/24h/until-done) + op
 plan→execute→inspect→backtrack→verify loops, chained trajectories, governor (budget/stall/approval gates/
 kill switch/scope guard), honesty UI (burn warning). Lanes focus/persist-engine, focus/persist-governor,
 focus/persist-ui in Winkit source. Local Ollama + BYO-key only.
+
+## Muse focus-plan fleet 2 — Capability Store add (owner 2026-12-18 17:00)
+Integrate ~/workspace/astra/capability-marketplace (audited: only secret-scan regex matches, no secrets)
+as Winkit Capability Store: catalog browse, one-click install MCP/skills/workflows into context
+(signed+versioned, adapter sandbox/risk gates), publish flow with secret-scan. Lane focus/capability-store.
