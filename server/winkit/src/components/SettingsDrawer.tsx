@@ -20,6 +20,7 @@ import { CampaignStudio } from "./CampaignStudio";
 import { SkillPackRunner } from "./SkillPackRunner";
 import { PlaybookLauncher } from "./PlaybookLauncher";
 import { ProceduresPanel } from "./ProceduresPanel";
+import { AdaptersPanel } from "./AdaptersPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
@@ -28,11 +29,12 @@ const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
 ];
 
-type ToolsSection = "catalog" | "connectors" | "integrations" | "skills" | "campaigns" | "skillpacks" | "procedures" | "playbooks";
+type ToolsSection = "catalog" | "connectors" | "integrations" | "adapters" | "skills" | "campaigns" | "skillpacks" | "procedures" | "playbooks";
 const TOOLS_SECTIONS: { id: ToolsSection; label: string }[] = [
   { id: "catalog", label: "MCP Catalog" },
   { id: "connectors", label: "Service Connectors" },
   { id: "integrations", label: "Integrations" },
+  { id: "adapters", label: "App Adapters" },
   { id: "skills", label: "Skills" },
   { id: "campaigns", label: "Campaigns" },
   { id: "skillpacks", label: "Skill Packs" },
@@ -280,6 +282,11 @@ function ToolsTab({
         {section === "integrations" && (
           <div className="scroll min-h-0 flex-1 overflow-y-auto">
             <ConnectorsPanel s={s} />
+          </div>
+        )}
+        {section === "adapters" && (
+          <div className="scroll min-h-0 flex-1 overflow-y-auto">
+            <AdaptersPanel s={s} />
           </div>
         )}
         {section === "skills" && <SkillsContent />}

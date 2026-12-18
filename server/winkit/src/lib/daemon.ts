@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
 import type { SkillDef } from "./skills";
 import type { RunnerStatus } from "./runner";
+import type { AdapterPolicy, AdapterSource, AppAdapter } from "../../shared/app-adapters.mjs";
 
 export type DockerRuntimeStatus = {
   provider: "colima" | "docker-desktop" | "orbstack" | "systemd" | "unknown";
@@ -547,6 +548,29 @@ export const resumeAgent = (s: Settings, note = "") => daemonJson<HitlStatus & {
 export const resolveApproval = (s: Settings, id: string, decision: "approve" | "deny") => daemonJson<ApprovalRecord>(s, "/approvals/resolve", { method: "POST", body: { id, decision } });
 export const fetchContexts = (s: Settings) => daemonJson<ContextStats>(s, "/contexts");
 export const compactContexts = (s: Settings) => daemonJson<ContextStats>(s, "/contexts/compact", { method: "POST", body: {} });
+
+/* ── app adapters: registry provenance + surface policy (shared/app-adapters.mjs) ── */
+
+export type { AdapterPolicy, AppAdapter };
+
+/** GET /plugins payload: merged registry (pin > company > workspace > builtin), shadowed losers, fail-closed load errors, surface policy. */
+export type AdapterRegistryState = {
+  plugins: AppAdapter[];
+  shadowed: { id: string; source: AdapterSource; shadowedBy: AdapterSource }[];
+  errors: string[];
+  policy: AdapterPolicy | null;
+};
+
+/** Installed app adapters with provenance and the workspace surface policy. Older daemons may omit shadowed/policy. */
+export async function fetchAdapters(s: Settings): Promise<AdapterRegistryState> {
+  const j = await daemonJson<Partial<AdapterRegistryState>>(s, "/plugins");
+  return {
+    plugins: Array.isArray(j.plugins) ? j.plugins : [],
+    shadowed: Array.isArray(j.shadowed) ? j.shadowed : [],
+    errors: Array.isArray(j.errors) ? j.errors : [],
+    policy: j.policy ?? null,
+  };
+}
 
 /* ── context state: pin/prune the workspace contexts (shared/contexts.mjs contract) ── */
 
