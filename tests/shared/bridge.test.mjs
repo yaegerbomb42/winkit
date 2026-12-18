@@ -1,6 +1,6 @@
 // Tests for the canonical YAEGER_API_BRIDGE block injected at the top of the
-// published app HTML. The block is extracted from apps/drive/index.html
-// (falling back to apps/puckoff/index.html) and executed in node:vm with fake
+// published app HTML. The block is extracted from apps/world/index.html
+// and executed in node:vm with fake
 // window/fetch/XHR/WebSocket globals, so no browser or network is involved.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -14,14 +14,14 @@ const VPS_ORIGIN = "https://147-224-158-118.sslip.io";
 const VPS_API = VPS_ORIGIN + "/api";
 
 function bridgeSource() {
-  for (const rel of ["apps/drive/index.html", "apps/puckoff/index.html"]) {
+  for (const rel of ["apps/world/index.html", "apps/stickshot-orig/index.html"]) {
     const file = join(ROOT, rel);
     if (!existsSync(file)) continue;
     const html = readFileSync(file, "utf8");
     const m = html.match(/<!-- YAEGER_API_BRIDGE -->\s*<script>([\s\S]*?)<\/script>/);
     if (m) return { source: m[1], rel };
   }
-  throw new Error("no YAEGER_API_BRIDGE block found in apps/drive or apps/puckoff");
+  throw new Error("no YAEGER_API_BRIDGE block found in apps/world or apps/stickshot-orig");
 }
 
 function makeStorage() {

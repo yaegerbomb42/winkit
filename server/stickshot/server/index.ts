@@ -114,11 +114,22 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
     connectionStateRecovery: undefined,
   });
 
-  /** First arena with room for a human; opens a shard if allowed. */
+  /**
+   * Join the busiest arena that still has a seat so a new player lands in
+   * the match already running, not an empty shard. Opens a shard only when
+   * every live arena is full.
+   */
   const pickArena = (): number => {
+    let best = -1;
+    let bestHumans = -1;
     for (let i = 0; i < arenas.length; i++) {
-      if (arenas[i].humans < maxHumans) return i;
+      const n = arenas[i].humans;
+      if (n < maxHumans && n > bestHumans) {
+        best = i;
+        bestHumans = n;
+      }
     }
+    if (best >= 0) return best;
     if (arenas.length < maxArenas) {
       arenas.push(new Arena());
       log(`overflow arena ${arenas.length - 1} opened`);
@@ -222,11 +233,25 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       }
     }
     // Reap empty overflow shards (arena 0 is the persistent world).
+    // Splicing shifts later indexes — retarget sockets or their inputs and
+    // snapshots land in the wrong match (or none) while a game is running.
     for (let i = arenas.length - 1; i >= 1; i--) {
-      if (arenas[i].humans === 0) {
-        arenas.splice(i, 1);
-        log(`overflow arena ${i} closed (empty)`);
+      if (arenas[i].humans !== 0) continue;
+      arenas.splice(i, 1);
+      for (const sock of io.sockets.sockets.values()) {
+        const d = sock.data as SocketData;
+        if (d.arenaIdx === undefined) continue;
+        if (d.arenaIdx < i) continue;
+        sock.leave(`arena:${d.arenaIdx}`);
+        if (d.arenaIdx === i) {
+          d.arenaIdx = undefined;
+          d.playerId = undefined;
+          continue;
+        }
+        d.arenaIdx -= 1;
+        sock.join(`arena:${d.arenaIdx}`);
       }
+      log(`overflow arena ${i} closed (empty)`);
     }
   }, Math.max(4, Math.floor(tickMs / 2)));
   loop.unref();

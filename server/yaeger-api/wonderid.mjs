@@ -47,15 +47,12 @@ const MAX_Q_CHARS = 64;
 // App registry — MUST mirror assets/apps-registry.json on the Pages side.
 // Used by /api/wonder/apps and cross-app search. Keep slugs in sync with apps/ dirs.
 const WONDER_APPS = [
-  { slug: "drive", name: "Drive", cat: "3d", tagline: "Infinite procedural mountains, skyways & tunnels", app: "drive" },
-  { slug: "puckoff", name: "Puckoff", cat: "arcade", tagline: "Neon air-hockey arena with multiplayer puck battles", app: "puckoff" },
-  { slug: "stickshot-orig", name: "Stickshot", cat: "arcade", tagline: "Stick-figure arena shooter with online rooms", app: "stickshot-orig" },
+  { slug: "stickshot-orig", name: "Stickshot", cat: "arcade", tagline: "Stick-figure arena shooter with live PvP", app: "stickshot-orig" },
   { slug: "gamewithfam", name: "GameWithFam", cat: "arcade", tagline: "Party games to play with family and friends", app: "gamewithfam" },
   { slug: "dweebs-orig", name: "Dweebs", cat: "3d", tagline: "Blob brawls and warfare, solo or online", app: "dweebs-orig" },
-  { slug: "world", name: "World", cat: "3d", tagline: "Shared 3D worlds and scene attributions", app: "world" },
+  { slug: "world", name: "World", cat: "3d", tagline: "Procedural worlds plus Dweeb survival", app: "world" },
   { slug: "winkit", name: "Winkit", cat: "ai", tagline: "Agents with their own computer", app: "winkit" },
-  { slug: "loop", name: "Looper", cat: "ai", tagline: "Loop, mix and share AI-generated music tracks", app: "loop" },
-  { slug: "curaitor", name: "Curaitor", cat: "originals", tagline: "AI-curated collections and learning paths", app: "curaitor" },
+  { slug: "undercrypt", name: "Undercrypt", cat: "originals", tagline: "Seed-based roguelike dungeon crawler", app: "undercrypt" },
 ];
 
 /* ------------------------------ tiny helpers ------------------------------ */

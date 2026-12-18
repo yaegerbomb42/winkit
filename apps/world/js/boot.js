@@ -45,6 +45,7 @@
       dockBtn("tab", { key: "together", icon: "users", title: "Explore together (T)" }, "Together", '<i class="iw-live-dot" data-mpdot hidden></i>') +
       dockBtn("act", { key: "ping", icon: "ping", title: "Ping ahead (Q)" }, "Ping") +
       dockBtn("act", { key: "photo", icon: "camera", title: "Photo mode (P)" }, "Photo") +
+      dockBtn("act", { key: "survive", icon: "gamepad", title: "Dweeb survival (K)" }, "Survive") +
       dockBtn("tab", { key: "menu", icon: "menu", title: "Settings & help (?)" }, "Menu") +
       "</div>" +
       '<aside id="iw-panel" class="iw-panel" aria-label="World panel" hidden>' +
@@ -78,6 +79,7 @@
       if (actBtn) {
         var act = actBtn.getAttribute("data-iw-act");
         if (act === "ping") IW.mp.placePing();
+        else if (act === "survive" && IW.survival) IW.survival.toggle();
         else if (act === "photo") IW.photo.toggle();
         return;
       }
@@ -202,6 +204,7 @@
 
   function onKey(e) {
     if (!e.isTrusted) return; // ignore synthetic presses (photo mode drives G itself)
+    if (IW.survival && IW.survival.active && IW.survival.onKey(e)) return;
     if (e.key === "Escape") {
       if (IW.photo.isActive()) {
         IW.photo.exit();
@@ -233,6 +236,7 @@
     else if (code === "KeyT") { toggleTab("together"); e.preventDefault(); }
     else if (code === "KeyP") { IW.photo.toggle(); e.preventDefault(); }
     else if (code === "KeyQ") { IW.mp.placePing(); e.preventDefault(); }
+    else if (code === "KeyK" && IW.survival) { IW.survival.toggle(); e.preventDefault(); }
     else if (e.key === "?" || (code === "Slash" && e.shiftKey)) { toggleTab("menu"); e.preventDefault(); }
   }
 
@@ -266,6 +270,7 @@
     if (!engine) return;
     IW.gamepad.tick(now);
     IW.mp.tick(now);
+    if (IW.survival) IW.survival.tick(now);
     IW.journal.scan();
     if (now - lastSeedCheck > 1000) {
       lastSeedCheck = now;
