@@ -42,7 +42,7 @@ connectors. The live VM — computer-use with the trajectory in the action
 log — is an optional tool a runner attaches locally, not the unit of
 hosting. Hosted/VPS deployments run runners only and power no VMs.
 
-## Install (macOS / Linux, Node 22+)
+## Install (macOS / Linux, Node 20+, 22 LTS recommended)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
@@ -128,3 +128,10 @@ npm run typecheck
 npm run lint
 npm run build
 ```
+
+## Docs
+
+- [`docs/PLATFORMS.md`](docs/PLATFORMS.md) — supported hosts (macOS, Windows/WSL2, Linux, iPhone/Android PWA) and health checks.
+- [`docs/self-hosting.md`](docs/self-hosting.md) — every deployment shape, doctor, troubleshooting.
+- [`docs/workspace-bundles.md`](docs/workspace-bundles.md) — portable export/import and its secret-exclusion layers.
+- [`docs/notes/`](docs/notes/) — implementation notes: 01 compute VM, 02 live catalog, 03 provider onboarding, 04 VM control, 05 persistence/replay, 06 attribute compiler, 07 daemon security, 08 shadow checkpoints, 09 agent-system plan, 10 Astra strategy, 11 desktop gauntlet, 12 app adapters, 13 authority profiles, 14 playbooks, 15 runner queue.

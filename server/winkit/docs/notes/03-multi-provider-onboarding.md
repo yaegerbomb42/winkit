@@ -5,7 +5,7 @@
 ## Core Architectural Shift
 1. **Decouple identity from wire protocol**: `BuiltInProviderId` (`anthropic | openai | gemini | openrouter | groq | xai | ollama | lmstudio | custom`) handles branding/defaults, while `WireProtocol` (`anthropic | openai-chat | openai-responses | gemini-native`) and `AuthScheme` (`bearer | header | query | none`) drive runtime transport.
 2. **Canonical Streaming Contract**: Normalize all inbound/outbound calls through `CanonicalRequest` -> `ProviderAdapter` (`buildRequest`, `parseStream`, `listModels`) -> `CanonicalStreamEvent` -> `encodeAnthropicSSE` inside `public/winkit.mjs`.
-3. **Host-Side Secret Vault**: Move API keys out of browser `localStorage` into OS keychain (`keytar`) or AES-256-GCM encrypted `~/.winkit/vault.enc` (`0600`), sending only `profileId` + `credentialMeta.fingerprint` to the browser.
+3. **Host-Side Secret Vault**: Move API keys out of browser `localStorage` into the host-side AES-256-GCM encrypted `~/.winkit/vault.enc` (`0600`), sending only `profileId` + `credentialMeta.fingerprint` to the browser.
 
 ---
 
