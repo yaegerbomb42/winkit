@@ -40,14 +40,20 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
   const trackerRef = useRef<InstallPromptTracker | null>(null);
   const initRef = useRef(false);
 
-  // Platform + dismissal state, once, after hydration.
+  // Platform + dismissal state, once, after hydration. Updates are applied in
+  // a microtask (external browser signal read) so they never run synchronously
+  // inside the effect body (react-hooks/set-state-in-effect).
   useEffect(() => {
     if (initRef.current) return;
     initRef.current = true;
     const signals = readStandaloneSignals();
     if (isStandalone(signals)) return;
-    setInfo(detectPlatform(signals.navigator ?? null));
-    setDismissed(isInstallBannerDismissed());
+    const nextInfo = detectPlatform(signals.navigator ?? null);
+    const nextDismissed = isInstallBannerDismissed();
+    queueMicrotask(() => {
+      setInfo(nextInfo);
+      setDismissed(nextDismissed);
+    });
   }, []);
 
   // Native install prompt (Android/desktop Chromium) and appinstalled cleanup.
@@ -85,8 +91,8 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
 
   useEffect(() => {
     if (!eligible) {
-      setVisible(false);
-      return;
+      const reset = window.setTimeout(() => setVisible(false), 0);
+      return () => window.clearTimeout(reset);
     }
     const timer = window.setTimeout(() => setVisible(true), delayMs);
     return () => window.clearTimeout(timer);

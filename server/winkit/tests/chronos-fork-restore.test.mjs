@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
-import { daemon, tmp } from "./helpers.mjs";
+import { daemon, tmp, freePort } from "./helpers.mjs";
 
 const { ShadowCheckpointEngine } = daemon;
 const fork = await import("../src/lib/checkpointFork.ts");
@@ -152,7 +152,7 @@ test("vps proxy: fork-restore path allowed, traversal still refused", async () =
 
 /* HTTP end-to-end against a spawned daemon */
 
-const PORT = 19400 + Math.floor(Math.random() * 500);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const HOME = tmp("winkit-forkrestore-home-");
 let daemonProc = null;
