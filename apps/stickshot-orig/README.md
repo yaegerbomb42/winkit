@@ -17,6 +17,12 @@ codes, or lobby.
 - **Practice vs bots (offline)** runs a local simulation (7 bots) with
   the same renderer — also the fallback offered if the server is down.
   It never pretends to be online.
+- Transient disconnects (network switch, tab sleep, server restart)
+  auto-reconnect with exponential backoff (0.8s→8s cap, ±25% jitter,
+  6 attempts) and rejoin under the same name behind an in-game banner;
+  the server issues a fresh player, so score may reset. Leave/Practice
+  cancel a pending reconnect immediately, and held keys/mouse/touch are
+  cleared on blur/hide/disconnect so controls never stick on.
 
 ## Architecture
 

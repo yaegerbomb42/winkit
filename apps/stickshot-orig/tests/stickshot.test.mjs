@@ -114,10 +114,28 @@ test('manifest + SW scoped to pod; old bundle/companion removed', () => {
   assert.equal(existsSync(join(pod, 'assets')), false);
 });
 
+test('reconnectDelay backs off exponentially, caps, jitters, tolerates junk', () => {
+  const { reconnectDelay } = loadPure();
+  assert.equal(reconnectDelay(0, 0.5), 800);
+  assert.equal(reconnectDelay(1, 0.5), 1600);
+  assert.equal(reconnectDelay(2, 0.5), 3200);
+  assert.equal(reconnectDelay(3, 0.5), 6400);
+  assert.equal(reconnectDelay(4, 0.5), 8000); // capped
+  assert.equal(reconnectDelay(99, 0.5), 8000);
+  assert.equal(reconnectDelay(0, 0), 600); // -25% jitter floor
+  assert.equal(reconnectDelay(0, 1), 1000); // +25% jitter ceiling
+  assert.equal(reconnectDelay(-3, NaN), 800); // junk inputs -> first retry
+  assert.equal(reconnectDelay(0, 42), 1000); // rand clamped to [0,1]
+});
+
 test('contract wiring present: join/input/snap, routes, controls', () => {
   for (const needle of ['"join"', '"input"', '"snap"',
       '147-224-158-118.sslip.io', 'stickshot.swarmagents.codes', 'localhost:3790',
-      'START FIGHTING', 'Practice vs bots']) {
+      'START FIGHTING', 'Practice vs bots',
+      // reconnect resilience: banner, backoff scheduler, generation guard,
+      // stuck-input clearing on blur/hide
+      'conn-banner', 'scheduleReconnect', 'connectGen', 'clearHeldInput',
+      'visibilitychange', 'MAX_RECONNECT']) {
     assert.ok(html.includes(needle), 'missing ' + needle);
   }
 });
