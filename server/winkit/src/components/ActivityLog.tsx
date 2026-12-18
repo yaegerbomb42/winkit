@@ -1,7 +1,7 @@
 "use client";
 
 import { BookmarkPlus, ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Terminal } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
 import { fetchWorkspaceDiff, rollbackWorkspace, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
@@ -892,8 +892,14 @@ export function ActivityLog({
   const [query, setQuery] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [localCursor, setLocalCursor] = useState<WorkspaceCursor | null>(null);
-  const cur: WorkspaceCursor = cursor ?? localCursor ?? { sessionId, runId: null, seq: null, blockIndex: 0, mode: "live" };
-  const setCursor = (c: WorkspaceCursor) => { if (onCursor) onCursor(c); else setLocalCursor(c); };
+  const cur: WorkspaceCursor = useMemo(
+    () => cursor ?? localCursor ?? { sessionId, runId: null, seq: null, blockIndex: 0, mode: "live" },
+    [cursor, localCursor, sessionId],
+  );
+  const setCursor = useCallback(
+    (c: WorkspaceCursor) => { if (onCursor) onCursor(c); else setLocalCursor(c); },
+    [onCursor],
+  );
   const replaying = cur.mode === "replay";
   const audit = useMemo(() => auditActionLog(entries), [entries]);
   const filtered = useMemo(() => filterActionLog(entries, { query, errorsOnly }), [entries, query, errorsOnly]);
@@ -912,7 +918,7 @@ export function ActivityLog({
     };
     window.addEventListener("winkit:vm-focus", onVmFocus);
     return () => window.removeEventListener("winkit:vm-focus", onVmFocus);
-  }, [entries]);
+  }, [entries, cur, sessionId, setCursor]);
   const restored = onRestored ?? (() => undefined);
 
   useEffect(() => {

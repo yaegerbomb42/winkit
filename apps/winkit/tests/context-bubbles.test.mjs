@@ -102,16 +102,19 @@ test("stale duplicate file reads are pruned from the workspace diff bubble", () 
   assert.deepEqual(compiled.dedupedFiles, ["src/lib/x.ts"]);
 });
 
-test("a pinned file is not re-sent as a compressed workspace snapshot", () => {
+test("filename-only pin does not suppress file content; pin with content is not re-sent", () => {
   const turns = [
     { id: "r1", role: "tool", text: "SNAPSHOT_CONTENT", filePath: "src/lib/x.ts" },
     { id: "r2", role: "tool", text: "OTHER_CONTENT", filePath: "src/lib/y.ts" },
   ];
-  const compiled = engine.compilePromptContext({ budget: 2000, pinnedFiles: ["src/lib/x.ts"], turns });
-  const diff = bucket(compiled, "workspaceDiff");
+  // Astra W07: a filename-only reference must not suppress actual content.
+  const nameOnly = engine.compilePromptContext({ budget: 2000, pinnedFiles: ["src/lib/x.ts"], turns });
+  assert.match(nameOnly.promptText, /SNAPSHOT_CONTENT/);
+  const withContent = engine.compilePromptContext({ budget: 2000, pinnedFiles: [{ path: "src/lib/x.ts", content: "PINNED_BODY" }], turns });
+  const diff = bucket(withContent, "workspaceDiff");
   assert.deepEqual(diff.items.map((i) => i.ref), ["src/lib/y.ts"]);
-  assert.match(compiled.promptText, /Pinned file: src\/lib\/x.ts/);
-  assert.doesNotMatch(compiled.promptText, /File src\/lib\/x\.ts \(latest\)/);
+  assert.match(withContent.promptText, /PINNED_BODY/);
+  assert.doesNotMatch(withContent.promptText, /File src\/lib\/x\.ts \(latest\)/);
 });
 
 test("bubble tokens never exceed the budget for any budget", () => {
@@ -169,7 +172,7 @@ test("active window carries the task and live turns with turn refs", () => {
 test("bubbles stay stable when the compiled context is empty", () => {
   const compiled = engine.compilePromptContext({ budget: 0 });
   const buckets = engine.contextBuckets(compiled);
-  assert.equal(buckets.length, 6);
+  assert.equal(buckets.length, engine.CONTEXT_BUCKET_IDS.length); // incl. Goals bubble
   assert.ok(buckets.every((b) => b.count === 0 && b.tokens === 0 && b.items.length === 0));
 });
 

@@ -7,7 +7,7 @@
 // `dd\s+if=\S*` keeps the trailing \b satisfiable: a bare `dd\s+if=` ends in a
 // non-word char, so `dd if=/dev/sda` never matched (only `dd if=word` did).
 export const DESTRUCTIVE_COMMAND =
-  /\b(rm\s+-[a-z]*r[a-z]*f?|rm\s+-[a-z]*f[a-z]*r|mkfs(\.\w+)?|dd\s+if=\S*|shutdown|reboot|git\s+push\s+[^\n]*(--force|-f)\b|git\s+reset\s+--hard|drop\s+(table|database)|truncate\s+table)\b|curl[^\n|]*\|\s*(ba)?sh\b/i;
+  /\b(rm\s+-[a-z]*r[a-z]*f?|rm\s+-[a-z]*f[a-z]*r|rm\s+--[^\n|;&]*recursive|mkfs(\.\w+)?|dd\s+if=\S*|shutdown|reboot|git\s+push\s+[^\n]*(--force|-f)\b|git\s+reset\s+--hard|git\s+clean\b[^\n|;&]*\s-[a-z]*f|find\s+[^\n|;&]*\s-delete|shred|wipefs|drop\s+(table|database)|truncate\s+table)\b|curl[^\n|]*\|\s*(ba)?sh\b/i;
 
 // "checkout" is only high-stakes in a payment context: a bare `checkout` (or
 // `git checkout`) is routine developer work, while pay/purchase/buy/place order
@@ -30,6 +30,13 @@ export function classifyToolRisk(name, input = {}) {
   if (/^Bash$/i.test(n) || /shell|terminal|exec/i.test(n)) return "execute";
   // Match whole words, not substrings: `postgres_query` must not read as `post`.
   const words = n.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/);
+  // Read-only connector verbs are reads even on side-effect nouns: email_read,
+  // email_search and email_draft (a draft is explicitly NOT sent) must not be
+  // approval-gated as external actions. A strong verb (send/delete/publish/…)
+  // anywhere in the name still wins over the safe verb.
+  const SAFE_VERBS = new Set(["draft", "read", "search", "list", "get", "fetch"]);
+  const STRONG_VERBS = new Set(["send", "publish", "post", "deploy", "delete", "remove", "trash"]);
+  if (words.some((w) => SAFE_VERBS.has(w)) && !words.some((w) => STRONG_VERBS.has(w))) return "read";
   if (words.some((w) => EXTERNAL_SIDE_EFFECT_WORDS.has(w))) return "destructive_or_external";
   return "read";
 }

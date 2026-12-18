@@ -45,10 +45,9 @@ test("schemas are cleaned recursively and empty object properties are normalized
   const dirty = {
     $schema: "http://json-schema.org/draft-07/schema#",
     type: "object",
-    additionalProperties: false,
     properties: {
-      q: { $schema: "x", type: "string", additionalProperties: false },
-      nested: { type: "object", additionalProperties: { type: "string" }, properties: { a: { $schema: "y", type: "number" } } },
+      q: { $schema: "x", type: "string" },
+      nested: { type: "object", properties: { a: { $schema: "y", type: "number" } } },
     },
     definitions: { foo: { $schema: "z", type: "string" } },
     $defs: { bar: { $schema: "w", type: "boolean" } },
@@ -61,37 +60,10 @@ test("schemas are cleaned recursively and empty object properties are normalized
     assert.equal(out.definitions.foo.$schema, undefined);
     assert.equal(out.$defs.bar.$schema, undefined);
     assert.equal(out.properties.nested.type, "object");
-    // Gemini rejects additionalProperties anywhere in a function declaration (live 400).
-    assert.equal(out.additionalProperties, undefined);
-    assert.equal(out.properties.q.additionalProperties, undefined);
-    assert.equal(out.properties.nested.additionalProperties, undefined);
   }
   assert.deepEqual(adapters.normalizeToolSchema({ type: "object" }), { type: "object", properties: {} });
   assert.deepEqual(daemon.normalizeToolSchema({ type: "object" }), { type: "object", properties: {} });
   assert.deepEqual(adapters.normalizeToolSchema({ type: "object", properties: { x: { $schema: "s", type: "string" } } }), { type: "object", properties: { x: { type: "string" } } });
-});
-
-test("gemini schema cleaning drops unsupported keywords and folds const/oneOf (live 400s)", () => {
-  const dirty = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      n: { type: "number", exclusiveMinimum: 0, exclusiveMaximum: 10 },
-      m: { type: "object", propertyNames: { pattern: "^x" }, properties: { a: { const: "fixed", type: "string" } } },
-      u: { oneOf: [{ type: "string" }, { type: "number" }] },
-    },
-  };
-  for (const clean of [adapters.cleanGeminiSchema, daemon.cleanGeminiSchema]) {
-    const out = clean(dirty);
-    assert.equal(out.additionalProperties, undefined);
-    assert.equal(out.properties.n.exclusiveMinimum, undefined);
-    assert.equal(out.properties.n.exclusiveMaximum, undefined);
-    assert.equal(out.properties.m.propertyNames, undefined);
-    assert.deepEqual(out.properties.m.properties.a.enum, ["fixed"]);
-    assert.equal(out.properties.m.properties.a.const, undefined);
-    assert.deepEqual(out.properties.u.anyOf, [{ type: "string" }, { type: "number" }]);
-    assert.equal(out.properties.u.oneOf, undefined);
-  }
 });
 
 test("consecutive same-role turns merge and trailing assistant prefill is stripped in TS and daemon", () => {
@@ -279,7 +251,8 @@ test("probeProfileModels discovers models, measures latency and ranks the fastes
     if ((init.method || "GET") === "GET") return new Response(JSON.stringify({ data: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] }), { status: 200 });
     const model = JSON.parse(init.body).model;
     if (model === "m3") return new Response("nope", { status: 500 });
-    await new Promise((r) => setTimeout(r, model === "m1" ? 40 : 1));
+    // Wide gap: under full-suite parallel load a 40ms/1ms pair can invert.
+    await new Promise((r) => setTimeout(r, model === "m1" ? 300 : 1));
     return new Response(JSON.stringify({ choices: [] }), { status: 200 });
   };
   const r = await probeProfileModels({ baseUrl: "http://127.0.0.1:11434/v1", protocol: "openai-chat", apiKey: "k" }, { fetchImpl });

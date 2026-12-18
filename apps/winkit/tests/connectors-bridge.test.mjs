@@ -253,7 +253,7 @@ test("slack route: signature is enforced and url_verification is answered", asyn
     assert.equal(ack.response_type, "ephemeral");
     assert.match(ack.text, /on it/);
 
-    const status = await (await slackRoute.GET()).json();
+    const status = await (await slackRoute.GET(new Request("http://localhost/api/connectors/slack"))).json();
     assert.equal(status.connector, "slack");
     assert.equal(status.bidirectional, true);
   } finally {
