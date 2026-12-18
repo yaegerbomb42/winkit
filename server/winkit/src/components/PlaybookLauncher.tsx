@@ -18,6 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import type { PlaybookLaunchOutcome } from "@/lib/playbookLaunch";
 import {
   PLAYBOOK_AUTHORITY_META,
   PLAYBOOK_CATEGORIES,
@@ -41,10 +42,12 @@ import {
  * Playbook launcher: browse the catalog, bind parameters with inline
  * validation, and hand a compiled mission brief to the host.
  *
- * The component is intentionally host-agnostic: it never starts a VM or a run
- * itself. `onLaunch` receives everything the host needs to open a session
- * ({ playbookId, values, prompt, authority }) and the host decides where it
- * goes. All catalog and validation logic lives in @/lib/playbooks.
+ * The host's `onLaunch` starts a fresh session/run with the brief through
+ * the normal send path and resolves a PlaybookLaunchOutcome (see
+ * @/lib/playbookLaunch): started, or copied to the clipboard as a fallback
+ * when the daemon is unreachable or the send is gated. With no host handler
+ * the brief is copied directly. All catalog and validation logic lives in
+ * @/lib/playbooks.
  */
 
 export type PlaybookLaunch = {
@@ -57,7 +60,8 @@ export type PlaybookLaunch = {
 };
 
 export type PlaybookLauncherProps = {
-  onLaunch?: (launch: PlaybookLaunch) => void;
+  /** Starts the run host-side; resolves the outcome shown to the user. */
+  onLaunch?: (launch: PlaybookLaunch) => Promise<PlaybookLaunchOutcome> | PlaybookLaunchOutcome;
   initialPlaybookId?: string;
   className?: string;
 };
@@ -235,6 +239,8 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
   const [attempted, setAttempted] = useState(false);
   const [showPrompt, setShowPrompt] = useState(false);
   const [launchError, setLaunchError] = useState("");
+  const [launching, setLaunching] = useState(false);
+  const [launchNotice, setLaunchNotice] = useState<PlaybookLaunchOutcome | null>(null);
 
   const selected = useMemo<Playbook | null>(() => (selectedId ? findPlaybook(selectedId) : null), [selectedId]);
   const visible = useMemo(() => listPlaybooks({ category, query }), [category, query]);
@@ -259,6 +265,7 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
     setAttempted(false);
     setShowPrompt(false);
     setLaunchError("");
+    setLaunchNotice(null);
   };
 
   const reset = () => {
@@ -268,6 +275,7 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
     setAttempted(false);
     setShowPrompt(false);
     setLaunchError("");
+    setLaunchNotice(null);
   };
 
   const setValue = (key: string, value: PlaybookValue) => {
@@ -278,17 +286,38 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
     setTouched((current) => (current[key] ? current : { ...current, [key]: true }));
   };
 
-  const launch = () => {
-    if (!selected) return;
+  const launch = async () => {
+    if (!selected || launching) return;
     setAttempted(true);
     if (Object.keys(validatePlaybookValues(selected.id, values)).length) return;
+    let request: PlaybookLaunch;
     try {
       const resolved = resolvePlaybookValues(selected.id, values);
       const prompt = compilePlaybookPrompt(selected.id, resolved);
-      setLaunchError("");
-      onLaunch?.({ playbookId: selected.id, values: resolved, prompt, authority: selected.recommendedAuthority });
+      request = { playbookId: selected.id, values: resolved, prompt, authority: selected.recommendedAuthority };
     } catch (cause) {
       setLaunchError(cause instanceof Error ? cause.message : String(cause));
+      return;
+    }
+    setLaunchError("");
+    setLaunchNotice(null);
+    setLaunching(true);
+    try {
+      if (onLaunch) {
+        setLaunchNotice(await onLaunch(request));
+      } else {
+        // No host session wiring: the brief still lands somewhere usable.
+        try {
+          await navigator.clipboard.writeText(request.prompt);
+          setLaunchNotice({ status: "copied", reason: "Mission brief copied — paste it into a session to run it." });
+        } catch {
+          setLaunchNotice({ status: "failed", reason: "Clipboard is unavailable — use Preview brief to copy it manually." });
+        }
+      }
+    } catch (cause) {
+      setLaunchNotice({ status: "failed", reason: cause instanceof Error ? cause.message : String(cause) });
+    } finally {
+      setLaunching(false);
     }
   };
 
@@ -411,11 +440,12 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={launch}
-                  className="neo-btn h-8 gap-1.5 px-3 text-[11.5px] font-medium"
+                  onClick={() => void launch()}
+                  disabled={launching}
+                  className="neo-btn h-8 gap-1.5 px-3 text-[11.5px] font-medium disabled:opacity-50"
                   data-on={preview ? "true" : undefined}
                 >
-                  <Play size={12} /> Launch playbook
+                  <Play size={12} /> {launching ? "Starting session…" : "Launch playbook"}
                 </button>
                 <button type="button" onClick={reset} className="neo-btn h-8 gap-1.5 px-2.5 text-[11px]">
                   <RotateCcw size={11} /> Reset
@@ -444,6 +474,22 @@ export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }
               {launchError && (
                 <div role="alert" className="mt-3 flex items-start gap-2 rounded-xl border border-amber-300/25 bg-amber-300/[0.05] px-3 py-2 text-[11.5px] text-amber-200/80">
                   <CircleAlert size={13} className="mt-0.5 flex-none" /> {launchError}
+                </div>
+              )}
+              {launchNotice && (
+                <div
+                  role="status"
+                  className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-[11.5px] ${
+                    launchNotice.status === "started"
+                      ? "border-emerald-300/25 bg-emerald-300/[0.05] text-emerald-200/85"
+                      : "border-amber-300/25 bg-amber-300/[0.05] text-amber-200/80"
+                  }`}
+                >
+                  {launchNotice.status === "started" ? (
+                    <><Check size={13} className="mt-0.5 flex-none" /> Session started — the playbook is running in the workspace.</>
+                  ) : (
+                    <><CircleAlert size={13} className="mt-0.5 flex-none" /> {launchNotice.reason}</>
+                  )}
                 </div>
               )}
 

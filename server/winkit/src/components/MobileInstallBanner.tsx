@@ -38,9 +38,12 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const trackerRef = useRef<InstallPromptTracker | null>(null);
+  const initRef = useRef(false);
 
   // Platform + dismissal state, once, after hydration.
   useEffect(() => {
+    if (initRef.current) return;
+    initRef.current = true;
     const signals = readStandaloneSignals();
     if (isStandalone(signals)) return;
     setInfo(detectPlatform(signals.navigator ?? null));
@@ -52,7 +55,9 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
     if (isStandalone(readStandaloneSignals())) return;
     const tracker = createInstallPromptTracker();
     trackerRef.current = tracker;
-    const unsubscribe = tracker.subscribe(setPrompt);
+    const unsubscribe = tracker.subscribe((event: BeforeInstallPromptEvent | null) => {
+      setPrompt(event);
+    });
     const onBeforeInstall = (event: Event) => {
       tracker.capture(event);
     };

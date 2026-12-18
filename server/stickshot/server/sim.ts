@@ -133,6 +133,8 @@ export type Combatant = {
   lastAttacker: string | null;
   input: ArenaInput;
   prevInput: ArenaInput;
+  /** Highest accepted client input seq (0 = none yet); stale inputs drop. */
+  lastInputSeq: number;
   brain: BotBrain | null;
 };
 
@@ -220,7 +222,23 @@ export class Arena {
 
   setInput(id: string, input: ArenaInput): void {
     const p = this.players.get(id);
-    if (p && !p.bot) p.input = input;
+    if (!p || p.bot) return;
+    // Drop stale/reordered inputs so an old packet can't overwrite a newer
+    // one. seq 0 is the neutral/unsequenced input and always applies; a seq
+    // far behind the last one is a client restart/wrap, not a reorder.
+    if (
+      input.seq > 0 &&
+      p.lastInputSeq > 0 &&
+      input.seq <= p.lastInputSeq &&
+      p.lastInputSeq - input.seq < 1_000_000
+    ) return;
+    if (input.seq > 0) p.lastInputSeq = input.seq;
+    p.input = input;
+  }
+
+  /** Discard pending events (nobody human is watching this arena). */
+  drainEvents(): void {
+    this.events = [];
   }
 
   /** Desired bot count: fill to target, never above maxBots, 0 once humans >= target. */
@@ -262,7 +280,7 @@ export class Arena {
       shielding: false, spawnShield: TUNING.spawnShieldTime,
       meleeCd: 0, gunCd: 0, ammo: TUNING.magazine, reloadIn: 0, bombCd: 0,
       effects: [], kills: 0, deaths: 0, lastAttacker: null,
-      input: { ...NEUTRAL_INPUT }, prevInput: { ...NEUTRAL_INPUT },
+      input: { ...NEUTRAL_INPUT }, prevInput: { ...NEUTRAL_INPUT }, lastInputSeq: 0,
       brain: bot ? {
         skill,
         reaction: 0.42 - skill * 0.26,

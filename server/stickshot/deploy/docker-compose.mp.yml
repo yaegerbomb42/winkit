@@ -23,6 +23,9 @@ services:
       PORT: "3790"
       ALLOWED_ORIGINS: "https://yaegerbomb42.github.io"
       MAX_ARENAS: "8"
+      # Only NPM can reach this port (bridge-published), so X-Forwarded-For
+      # is trustworthy for per-IP connection caps.
+      TRUST_PROXY: "1"
     mem_limit: 256m
     cpus: 0.5
     pids_limit: 128
