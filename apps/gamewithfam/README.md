@@ -14,6 +14,22 @@ Live: https://yaegerbomb42.github.io/apps/gamewithfam/ · Hub pod: `gamewithfam`
   Oracle VPS over the fam TLS host (see the truth table + cutover record
   below).
 
+## Multiplayer
+
+**Own server** (`pass-own-server` in `BRIDGE-REPORT.md`): the pod talks to
+`gamewithfam-server` on the Oracle VPS (source `server/gamewithfam/` in
+this repo, deployed via `ops/scripts/vps.mjs`). `wonder-gwf.js` in this
+directory handles room create/join (`?code=` / `?room=` auto-join, 4-char
+codes) and adds a Copy-invite control once the code field has 4 characters.
+Client calls that need the party server use
+`https://fam.147.224.158.118.sslip.io` (TLS) — that host is not live until
+the owner applies the proxy change below. The shared Wonderments API stays
+on `https://147-224-158-118.sslip.io`.
+Known wart: the server still publishes `:3003` publicly, bypassing the
+TLS proxy — flagged in `ops/inventory.md`; clients should use the
+sslip.io origin.
+
+## Architecture
 ## Architecture notes
 
 - Staged static export (~8.3 MB): `index.html` + hashed `assets/`, game
@@ -30,6 +46,36 @@ Live: https://yaegerbomb42.github.io/apps/gamewithfam/ · Hub pod: `gamewithfam`
 
 ## Layout
 
+- The embedded `games/dweebs` copy is missing its `NetClientApp` chunk
+  (found by QA-LINKS second pass) — that sub-game's netcode may fail to
+  load until re-exported.
+- Shell fixes need the original project + re-export.
+- Room play requires the VPS server; offline is menu/browsing only.
+
+## Server (do not deploy without the owner)
+
+```bash
+cd server/gamewithfam
+npm install
+npm test
+npm run build
+```
+
+`GET /health` returns `{ ok, service, rooms, uptime }`.
+
+Rooms already reap on a 5-minute sweep (`SocketManager`): empty after 60s idle, any room after 60 minutes. The rule is `src/roomPolicy.ts`.
+
+### Proposed VPS change (not applied)
+
+Today `gamewithfam-server` publishes `0.0.0.0:3003`. To put it behind TLS:
+
+1. Add a new NPM site file (not `55.conf`) for `fam.147.224.158.118.sslip.io` → `172.17.0.1:3003`, with WebSocket headers. Issue a cert for that name.
+2. Change the compose publish to `172.17.0.1:3003:3003`.
+3. Set `HOST=172.17.0.1` only if the process should refuse non-docker interfaces; the container can keep `HOST=0.0.0.0` while Docker publishes just the bridge IP.
+4. `node ops/scripts/vps.mjs deploy` for this service only after the owner says yes.
+5. Point `ops/services.json` `healthUrl` at `https://fam.147.224.158.118.sslip.io/health`.
+
+`PORT` defaults to 3000 in code and is overridden in compose (live port 3003).
 | Path | What it is |
 |---|---|
 | `index.html` + `assets/index-*.js` (892K) | Main lobby bundle ("FamGame \| The Ultimate Party Game Engine"). **No source in this repo** — see "Source recovery" below. |

@@ -294,6 +294,15 @@ const io = new Server(httpServer, {
 const socketManager = new SocketManager(io);
 socketManager.initialize();
 
+app.get('/health', (_req, res) => {
+    res.json({
+        ok: true,
+        service: 'gamewithfam',
+        rooms: socketManager.roomCount(),
+        uptime: process.uptime(),
+    });
+});
+
 const broSocket = new BroVsBroSocket(io);
 broSocket.initialize();
 
