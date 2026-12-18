@@ -446,19 +446,29 @@ export const DEFAULT_MODEL_PRICE: ModelPrice = { input: 1, output: 4 };
 /** The single frontier model the savings meter compares against. */
 export const BASELINE_FRONTIER_MODEL = "claude-opus-4-1";
 
-export function priceForModel(model: string): ModelPrice {
+// Model-string → price/capability memos: routing decisions rescore the same
+// catalog every run; the regex table scan is pure, so cache it (bounded).
+const priceMemo = new Map<string, ModelPrice | null>();
+function memoPrice(model: string): ModelPrice | null {
   const m = String(model ?? "");
-  if (!m) return DEFAULT_MODEL_PRICE;
-  for (const [re, price] of PRICE_TABLE) if (re.test(m)) return price;
-  return DEFAULT_MODEL_PRICE;
+  if (!m) return null;
+  let hit = priceMemo.get(m);
+  if (hit === undefined) {
+    hit = null;
+    for (const [re, price] of PRICE_TABLE) if (re.test(m)) { hit = price; break; }
+    if (priceMemo.size >= 512) priceMemo.clear();
+    priceMemo.set(m, hit);
+  }
+  return hit;
+}
+
+export function priceForModel(model: string): ModelPrice {
+  return memoPrice(model) ?? DEFAULT_MODEL_PRICE;
 }
 
 /** List price only when the family is actually known; null = unknown, never $0/default. */
 export function listPriceForModel(model: string): ModelPrice | null {
-  const m = String(model ?? "");
-  if (!m) return null;
-  for (const [re, price] of PRICE_TABLE) if (re.test(m)) return price;
-  return null;
+  return memoPrice(model);
 }
 
 /** Price with provenance: reported > free-local > known list > unknown. */
@@ -529,7 +539,14 @@ export type TurnSavings = {
   baselineKnown: boolean;
 };
 
-/** What this turn cost vs. running the same tokens on the baseline frontier model. */
+/**
+ * What this turn cost vs. running the same tokens on the baseline model.
+ * Honesty rules (SAVINGS_METHODOLOGY): an unknown price on either side makes
+ * `saved` 0 and flags that side unknown — never $0 actual (which would claim
+ * the whole baseline as saved) and never a fabricated default price.
+ * Legacy turns without a frozen snapshot price only from the known list
+ * table; unknown families are excluded from cost math, not defaulted.
+ */
 export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE_FRONTIER_MODEL): TurnSavings {
   // Frozen decision-time snapshot wins; later price/baseline revisions never
   // rewrite history. An unknown side (null/invalid snapshot cost, or no known
@@ -552,8 +569,14 @@ export function savingsForTurn(turn: UsageTurn, baselineModel: string = BASELINE
  * replaced by an unrelated frontier model; pass null when none is known.
  */
 export function snapshotTurnEconomics(turn: UsageTurn, baselineModel: string | null, opts: { freeLocal?: boolean; baselineFreeLocal?: boolean } = {}): UsageTurn {
+  // UsageTurn.inputTokens is the TOTAL input (uncached + cache read + cache
+  // write) — the convention costForTokens and the agent recorder use.
+  // savingsSnapshot's anthropic semantics expect input EXCLUDING cache, so
+  // convert here or cache tokens are billed twice (once full-price inside
+  // input, once at the cache factor), inflating cost and claimed savings.
+  const cacheTokens = Math.min(nonNeg(turn.inputTokens), nonNeg(turn.cacheReadTokens) + nonNeg(turn.cacheWriteTokens));
   const snap = savingsSnapshot(
-    turn,
+    { ...turn, inputTokens: nonNeg(turn.inputTokens) - cacheTokens },
     priceInfoForModel(turn.model, { freeLocal: opts.freeLocal }),
     baselineModel,
     baselineModel ? priceInfoForModel(baselineModel, { freeLocal: opts.baselineFreeLocal }) : resolvePrice({}),
@@ -586,6 +609,8 @@ export type SavingsBucket = {
 
 export type SavingsSummary = {
   turns: number;
+  /** Turns excluded from cost math because a price was unknown (never $0). */
+  unknownCostTurns: number;
   inputTokens: number;
   outputTokens: number;
   actualCost: number;
@@ -593,7 +618,6 @@ export type SavingsSummary = {
   saved: number;
   savedPct: number;
   baselineModel: string;
-  unknownCostTurns: number;
   knownCostTurns: number;
   baselineKnownTurns: number;
   pairedActualCost: number;
@@ -851,7 +875,9 @@ const GRUNT_SIGNALS: [RegExp, number, string][] = [
   [/\b(typo|rename|format|lint|prettier|whitespace|indent|comment|docstring)\b/i, 30, "mechanical edit"],
   [/\b(bump|update (the )?version|changelog|readme|badge)\b/i, 22, "mechanical update"],
   [/\b(run|execute) (the )?(tests?|lint|build|script|command)\b/i, 24, "command execution"],
-  [/\b(list|show|print|count|find (all )?(the )?files?|grep|search for)\b/i, 18, "lookup"],
+  // Lookup verbs only in imperative position — "sessions list endpoint" is
+  // implementation work, not a lookup, and must not route to grunt.
+  [/^\s*(list|show|print|count|grep|search for|find (all )?(the )?files?)\b/i, 18, "lookup"],
   [/\b(copy|move|duplicate|boilerplate|scaffold|stub)\b/i, 16, "boilerplate"],
 ];
 const COMPACTOR_SIGNALS: [RegExp, number, string][] = [
@@ -963,9 +989,20 @@ export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; base
   return /localhost|127\.0\.0\.1/.test(base);
 }
 
+const capabilityMemo = new Map<string, number>();
+
 /** Capability heuristic 0-100 from family/price/context — ordering only, never billed. */
 export function capabilityScore(ref: ModelRef): number {
   const m = String(ref.model ?? "").toLowerCase();
+  const hit = capabilityMemo.get(m);
+  if (hit !== undefined) return hit;
+  const score = capabilityScoreUncached(m);
+  if (capabilityMemo.size >= 512) capabilityMemo.clear();
+  capabilityMemo.set(m, score);
+  return score;
+}
+
+function capabilityScoreUncached(m: string): number {
   let s = 40;
   if (/opus|gpt-5|o3|gemini-2\.5-pro|grok-4/.test(m)) s = 95;
   else if (/sonnet|gpt-4\.1|gpt-4o|deepseek-r1|qwen.*(max|235b)|llama-4/.test(m)) s = 82;
@@ -995,7 +1032,7 @@ export type TierModelChoice = { ref: ModelRef; tier: RoutingTier; reasons: strin
 export function selectTierModel(
   settings: Pick<SettingsV2, "profiles"> & { routing?: RoutingConfig; health?: RoutingHealth },
   tier: RoutingTier,
-  opts: { hasImages?: boolean; contextTokens?: number; now?: number } = {},
+  opts: { hasImages?: boolean; contextTokens?: number; now?: number; baselineModel?: string | null } = {},
 ): TierModelChoice | null {
   const role = tierRole(tier);
   const pinned = settings.routing?.tiers?.[role] ? materializeRef(settings, settings.routing.tiers[role] as ModelRef) : null;
@@ -1009,38 +1046,56 @@ export function selectTierModel(
     return { ref: pinned, tier, reasons: ["user pin for " + role + " wins"] };
   }
   const now = opts.now ?? Date.now();
-  const cooling = (r: ModelRef) => (settings.health?.[routeKey(r)]?.cooldownUntil ?? 0) > now;
-  const fits = (r: ModelRef) => {
-    const win = contextWindowForModel(r.model ?? "");
-    return !win || !opts.contextTokens || win >= opts.contextTokens;
-  };
-  const price = (r: ModelRef) => {
-    // Free-local = 0; known list price as-is; unknown price = Infinity so an
-    // unpriced model never poses as cheap in grunt/standard value ranking.
-    if (isFreeModel(r, settings.profiles[r.profileId])) return 0;
-    const p = listPriceForModel(r.model ?? "");
-    return p ? p.input + p.output : Infinity;
-  };
-  const sorted = [...active].sort((a, b) => {
-    const cool = Number(cooling(a)) - Number(cooling(b));
-    if (cool) return cool;
-    const fit = Number(fits(b)) - Number(fits(a));
-    if (fit) return fit;
-    if (tier === "pro") return capabilityScore(b) - capabilityScore(a) || price(b) - price(a);
-    const adequate = (r: ModelRef) => capabilityScore(r) >= TIER_MIN_CAPABILITY[tier];
-    const ad = Number(adequate(b)) - Number(adequate(a));
-    if (ad) return ad;
-    if (tier === "grunt" || tier === "compactor") return price(a) - price(b) || capabilityScore(b) - capabilityScore(a);
-    // standard: capability per dollar above the floor, so junk never wins
-    const value = (r: ModelRef) => capabilityScore(r) / (1 + price(r));
-    return value(b) - value(a);
+  // Decorate-sort-undecorate: capability/price/fit/cooling are regex scans;
+  // computing them inside the comparator made selection O(n log n) scans
+  // (~5ms at 120 models). Each candidate is scored exactly once here.
+  // Unknown list price sorts as most-expensive for cheap tiers — an
+  // unpriced model must never win "cheapest adequate" on a fabricated
+  // default price.
+  const UNKNOWN_PRICE = 1e9;
+  const decorated = active.map((ref) => {
+    const win = contextWindowForModel(ref.model ?? "");
+    const list = listPriceForModel(ref.model ?? "");
+    const free = isFreeModel(ref, settings.profiles[ref.profileId]);
+    return {
+      ref,
+      capability: capabilityScore(ref),
+      price: free ? 0 : list ? list.input + list.output : UNKNOWN_PRICE,
+      fits: !win || !opts.contextTokens || win >= opts.contextTokens,
+      cooling: (settings.health?.[routeKey(ref)]?.cooldownUntil ?? 0) > now,
+    };
   });
-  const ref = sorted[0];
+  // Pro escalation must not silently outspend the user's configured model:
+  // when a baseline is known, candidates more capable (pricier class) than
+  // the baseline demote below at-or-under-baseline ones. A user pin still
+  // wins above; with no baseline known, pro = most capable as before.
+  const baselineCap = tier === "pro" && opts.baselineModel ? capabilityScore({ profileId: "", model: opts.baselineModel }) : null;
+  const overBaseline = (d: (typeof decorated)[number]) => baselineCap != null && d.capability > baselineCap;
+  decorated.sort((a, b) => {
+    const cool = Number(a.cooling) - Number(b.cooling);
+    if (cool) return cool;
+    const fit = Number(b.fits) - Number(a.fits);
+    if (fit) return fit;
+    if (tier === "pro") {
+      const over = Number(overBaseline(a)) - Number(overBaseline(b));
+      if (over) return over;
+      return b.capability - a.capability || Math.min(b.price, 1e6) - Math.min(a.price, 1e6);
+    }
+    const floor = TIER_MIN_CAPABILITY[tier];
+    const ad = Number(b.capability >= floor) - Number(a.capability >= floor);
+    if (ad) return ad;
+    if (tier === "grunt" || tier === "compactor") return a.price - b.price || b.capability - a.capability;
+    // standard: capability per dollar above the floor, so junk never wins
+    return b.capability / (1 + b.price) - a.capability / (1 + a.price);
+  });
+  const top = decorated[0];
+  const ref = top.ref;
   const reasons = [
-    tier === "pro" ? "most capable available model" : tier === "standard" ? "best capability-per-dollar" : "cheapest adequate model" + (price(ref) === 0 ? " (free path)" : ""),
+    tier === "pro" ? "most capable available model" : tier === "standard" ? "best capability-per-dollar" : "cheapest adequate model" + (top.price === 0 ? " (free path)" : ""),
   ];
-  if (!fits(ref)) reasons.push("warning: known context window may be tight");
-  if (cooling(ref)) reasons.push("all candidates cooling; soonest-ready chosen");
+  if (baselineCap != null && !overBaseline(top)) reasons.push("capped at baseline model capability (no silent escalation spend)");
+  if (!top.fits) reasons.push("warning: known context window may be tight");
+  if (top.cooling) reasons.push("all candidates cooling; soonest-ready chosen");
   return { ref, tier, reasons };
 }
 
