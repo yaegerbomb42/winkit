@@ -314,6 +314,10 @@
     #hud-btns{position:fixed;top:12px;right:12px;z-index:15;display:flex;gap:8px}
     .hud-btn{width:44px;height:44px;border-radius:11px;background:rgba(10,14,30,.55);border:1px solid rgba(255,255,255,.16);color:#dbe6ff;font-size:1rem;font-weight:800;backdrop-filter:blur(6px)}
     .hud-btn:hover{background:rgba(255,255,255,.16)}
+    #rename-bar{position:fixed;top:64px;right:12px;z-index:17;display:flex;gap:6px;background:rgba(10,14,30,.85);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:8px;backdrop-filter:blur(8px)}
+    #rename-bar[hidden]{display:none}
+    #rename-input{width:150px;min-height:36px;padding:6px 10px;border-radius:9px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;font:inherit;font-size:.9rem;font-weight:700}
+    #rename-save{min-height:36px;padding:6px 14px;border-radius:9px;font-weight:800;color:#06121f;background:linear-gradient(180deg,#7dffb2,#2ee66b)}
     #touch{position:fixed;inset:auto 0 0 0;z-index:14;display:none;justify-content:space-between;align-items:flex-end;padding:0 14px 18px;pointer-events:none}
     @media(pointer:coarse){#touch.on{display:flex}}
     #stick{width:124px;height:124px;border-radius:50%;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.18);position:relative;pointer-events:auto;touch-action:none}
@@ -341,10 +345,16 @@
 <div id="conn-banner" role="status" aria-live="polite" hidden></div>
 
 <div id="hud-btns" hidden>
+  <button type="button" class="hud-btn" id="btn-rename" title="Change your name" aria-label="Change your name">✏️</button>
   <button type="button" class="hud-btn" id="btn-invite" title="Copy invite link" aria-label="Copy invite link">🔗</button>
   <button type="button" class="hud-btn" id="btn-score" title="Scoreboard (Tab)" aria-label="Scoreboard (Tab)">🏆</button>
   <button type="button" class="hud-btn" id="btn-help" title="Help (H)" aria-label="Help (H)">?</button>
   <button type="button" class="hud-btn" id="btn-leave" title="Leave to menu" aria-label="Leave to menu">✕</button>
+</div>
+
+<div id="rename-bar" hidden>
+  <input id="rename-input" maxlength="20" placeholder="your name" autocomplete="off" aria-label="Your name" />
+  <button type="button" id="rename-save">Save</button>
 </div>
 
 <div id="touch">
@@ -555,9 +565,11 @@ function genRoomCode(rnd) {
   return s;
 }
 // The v2 join frame: the protocol version is REQUIRED by the server.
-function buildJoinPayload(name, room) {
+function buildJoinPayload(name, room, session) {
   var code = String(room == null ? "" : room).trim().toUpperCase();
-  return { v: 2, name: cleanName(name), room: ROOM_RE.test(code) ? code : undefined };
+  var p = { v: 2, name: cleanName(name), room: ROOM_RE.test(code) ? code : undefined };
+  if (session) p.session = String(session);
+  return p;
 }
 // Landing behavior: default is zero-click into the arena; query flags opt out.
 function bootMode(search) {
@@ -571,6 +583,13 @@ function respawnSeconds(respawnIn, msLeft) {
   if (typeof respawnIn === "number" && isFinite(respawnIn)) return Math.max(1, Math.ceil(respawnIn));
   if (typeof msLeft === "number" && isFinite(msLeft)) return Math.max(1, Math.ceil(msLeft / 1000));
   return 1;
+}
+// Visible player count: humans first, bots as supporting cast.
+function playerCountLabel(humans, bots) {
+  var h = Math.max(0, humans | 0), b = Math.max(0, bots | 0);
+  var total = h + b;
+  if (total <= 0) return "";
+  return "👥 " + total + " fighting · " + h + " player" + (h === 1 ? "" : "s") + (b > 0 ? " + " + b + " bot" + (b === 1 ? "" : "s") : "");
 }
 // Invite link: keep the current URL, drop stale room/mode flags (an invite
 // should always auto-join), add the live room code.
@@ -592,7 +611,8 @@ var PURE = { clamp: clamp, lerp: lerp, flag: flag, isDead: isDead, interpEntity:
              scoreRows: scoreRows, scoreSignature: scoreSignature,
              parseRoomCode: parseRoomCode, genName: genName, genRoomCode: genRoomCode,
              buildJoinPayload: buildJoinPayload, bootMode: bootMode,
-             respawnSeconds: respawnSeconds, inviteUrl: inviteUrl };
+             respawnSeconds: respawnSeconds, inviteUrl: inviteUrl,
+             playerCountLabel: playerCountLabel };
 if (typeof module !== "undefined" && module.exports) { module.exports = PURE; return PURE; }
 if (typeof document === "undefined") return PURE;
 // prefers-reduced-motion: freeze animated canvas visuals when the user asks.
@@ -653,6 +673,18 @@ if (!myName) {
 }
 myName = cleanName(myName);
 $("name").value = myName;
+// Seamless reconnect: the server issues a session token at join; sending it
+// back restores the same room and score after a drop. sessionStorage keeps
+// it per-tab (a fresh tab is a fresh fighter).
+var sessionToken = "";
+try { sessionToken = sessionStorage.getItem("stickshot_session") || ""; } catch (e) {}
+function saveSession(tok) {
+  sessionToken = tok || "";
+  try {
+    if (sessionToken) sessionStorage.setItem("stickshot_session", sessionToken);
+    else sessionStorage.removeItem("stickshot_session");
+  } catch (e) {}
+}
 
 // ---------- socket.io loader ----------
 function loadScript(src) {
@@ -777,7 +809,7 @@ function joinSocket(s, gen, isReconnect) {
     else goOfflineFallback();
   }, 8000);
   // v2 protocol: join carries the version, name and optional room code.
-  s.emit("join", buildJoinPayload(myName, roomCode), function (ack) {
+  s.emit("join", buildJoinPayload(myName, roomCode, sessionToken), function (ack) {
     acked = true; clearTimeout(to);
     if (gen !== connectGen || socket !== s) return;
     if (!ack || ack.playerId == null || !ack.world) {
@@ -785,6 +817,8 @@ function joinSocket(s, gen, isReconnect) {
       return goOfflineFallback();
     }
     myId = ack.playerId; world = normalizeWorld(ack.world);
+    if (ack.session) saveSession(ack.session);
+    if (ack.name && ack.name !== myName) { myName = ack.name; $("name").value = myName; }
     // Remember where the server actually put us (named room or global).
     roomCode = ack.room ? String(ack.room).toUpperCase() : "";
     reconnecting = false; reconnectAttempt = 0; showConnBanner("");
@@ -1498,6 +1532,18 @@ function drawHUD(snap, me, now) {
   });
   ctx.globalAlpha = 1;
   if (!me) return;
+  // visible arena population (online only): humans + bots fighting now
+  var humans = snap.humans != null ? snap.humans : (snap.players || []).filter(function (p) { return p && !p.bot; }).length;
+  var bots = snap.bots != null ? snap.bots : (snap.players || []).filter(function (p) { return p && p.bot; }).length;
+  var plabel = playerCountLabel(humans, bots);
+  if (mode === "online" && plabel) {
+    ctx.font = "800 13px system-ui"; ctx.textAlign = "center";
+    var pw = ctx.measureText(plabel).width + 24;
+    ctx.fillStyle = "rgba(6,9,22,.62)"; rr(VW / 2 - pw / 2, 12, pw, 26, 13); ctx.fill();
+    ctx.strokeStyle = "rgba(125,255,178,.35)"; ctx.lineWidth = 1; rr(VW / 2 - pw / 2, 12, pw, 26, 13); ctx.stroke();
+    ctx.fillStyle = "#dbe6ff";
+    ctx.fillText(plabel, VW / 2, 29);
+  }
   // bottom-left vitals
   var hp = clamp((me.hp == null ? 100 : me.hp) / 100, 0, 1);
   var bw = Math.min(300, VW * 0.42), bx = 16, by = VH - 46;
@@ -1505,6 +1551,8 @@ function drawHUD(snap, me, now) {
   ctx.font = "900 13px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#fff";
   ctx.fillText("❤️ " + Math.max(0, Math.round(me.hp == null ? 100 : me.hp)) +
     "   ⚔ " + (me.kills || 0) + "   💀 " + (me.deaths || 0) +
+    "   · " + (me.name || myName) +
+    (roomCode ? "   · room " + roomCode : "") +
     (mode === "local" ? "   · OFFLINE PRACTICE" : ""), bx, by - 8);
   ctx.fillStyle = "rgba(255,255,255,.14)"; rr(bx, by, bw, 15, 7); ctx.fill();
   var hg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
@@ -1590,11 +1638,23 @@ function leaveGame() {
   // Back to settings: keep the room only if the URL still asks for it, so
   // START never silently re-enters a room the player has navigated away from.
   roomCode = parseRoomCode(location.search);
+  saveSession("");
   localSim = null; mode = "menu"; $("start").disabled = false;
   $("menu").hidden = false; $("hud-btns").hidden = true;
   $("touch").classList.remove("on"); $("death").hidden = true;
   $("score").hidden = true; $("help").hidden = true;
+  $("rename-bar").hidden = true;
   refreshOnlineCount();
+}
+// Mid-session rename: the auto-generated name is always editable in-fight.
+function submitRename() {
+  var next = cleanName($("rename-input").value);
+  $("rename-bar").hidden = true;
+  if (next === "Player" || next === myName) return;
+  myName = next;
+  $("name").value = myName;
+  try { localStorage.setItem("stickshot_name", myName); } catch (e) {}
+  if (mode === "online" && socket) socket.emit("rename", { name: myName }, function () {});
 }
 var scoreSig = null, scoreRenderedAt = 0;
 function showScore(show) {
@@ -1645,6 +1705,17 @@ $("private-room").addEventListener("click", function () {
   roomCode = code;
   try { history.replaceState(null, "", location.pathname + "?room=" + encodeURIComponent(code) + location.hash); } catch (e) {}
   startOnline();
+});
+$("btn-rename").addEventListener("click", function () {
+  var bar = $("rename-bar");
+  var open = bar.hidden;
+  bar.hidden = !open;
+  if (open) { $("rename-input").value = myName || ""; $("rename-input").focus(); $("rename-input").select(); clearHeldInput(); }
+});
+$("rename-save").addEventListener("click", submitRename);
+$("rename-input").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") { e.preventDefault(); submitRename(); }
+  if (e.key === "Escape") { $("rename-bar").hidden = true; }
 });
 $("btn-invite").addEventListener("click", copyInvite);
 $("btn-leave").addEventListener("click", leaveGame);
