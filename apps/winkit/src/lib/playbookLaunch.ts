@@ -30,10 +30,12 @@
 import {
   compilePlaybookPrompt,
   getPlaybook,
+  registerCapturedPlaybooks,
   resolvePlaybookValues,
   type PlaybookAuthority,
   type PlaybookValues,
 } from "./playbooks";
+import { procedureToPlaybook, type CapturedProcedure } from "./procedureCapture";
 
 /** The launcher's prepared request: everything the host needs to dispatch one mission. */
 export type PlaybookLaunchRequest = {
@@ -80,6 +82,21 @@ export function preparePlaybookLaunch(id: string, values?: Record<string, unknow
   const resolved = resolvePlaybookValues(id, values);
   const prompt = compilePlaybookPrompt(id, resolved);
   return { playbookId: playbook.id, values: resolved, prompt, authority: playbook.recommendedAuthority };
+}
+
+/**
+ * One-click replay of a captured procedure: registers it, then prepares
+ * through the identical validation/compile path as catalog playbooks.
+ * Replay dispatches a fresh run via launchPlaybook — the recorded steps
+ * are the brief's plan, never executed directly, so normal approval
+ * gates apply.
+ */
+export function prepareProcedureLaunch(
+  procedure: CapturedProcedure,
+  values?: Record<string, unknown>,
+): PlaybookLaunchRequest {
+  registerCapturedPlaybooks([procedureToPlaybook(procedure)]);
+  return preparePlaybookLaunch(procedure.id, values);
 }
 
 const DEFAULT_FAILED_REASON = "The launch returned no result. Check the workspace log before retrying.";

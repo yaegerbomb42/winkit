@@ -458,11 +458,17 @@ export function priceForModel(model: string): ModelPrice {
 }
 
 /** List price only when the family is actually known; null = unknown, never $0/default. */
+const listPriceMemo = new Map<string, ModelPrice | null>();
 export function listPriceForModel(model: string): ModelPrice | null {
   const m = String(model ?? "");
   if (!m) return null;
-  for (const [re, price] of PRICE_TABLE) if (re.test(m)) return price;
-  return null;
+  const hit = listPriceMemo.get(m);
+  if (hit !== undefined) return hit;
+  let price: ModelPrice | null = null;
+  for (const [re, p] of PRICE_TABLE) if (re.test(m)) { price = p; break; }
+  if (listPriceMemo.size >= 512) listPriceMemo.clear();
+  listPriceMemo.set(m, price);
+  return price;
 }
 
 /** Price with provenance: reported > free-local > known list > unknown. */
@@ -587,6 +593,8 @@ export type SavingsBucket = {
   knownBaselineTurns: number;
   unknownBaselineTurns: number;
   knownSavingsTurns: number;
+  /** Turns served free/local (priceSource free-local): $0 actual, savings only vs a known baseline. */
+  freeLocalTurns: number;
 };
 
 export type SavingsSummary = {
@@ -606,14 +614,19 @@ export type SavingsSummary = {
   unknownBaselineTurns: number;
   knownSavingsTurns: number;
   byPriceSource: Record<string, number>;
+  /** Free/local turns in the summary ($0 actual API fees; hardware excluded). */
+  freeLocalTurns: number;
+  /** Turns evicted by the USAGE_LEDGER_MAX cap — surfaced, never silent. */
+  droppedTurns: number;
   byRole: Record<string, SavingsBucket>;
   byModel: Record<string, SavingsBucket>;
 };
 
-const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0, knownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0 });
+const emptyBucket = (): SavingsBucket => ({ turns: 0, inputTokens: 0, outputTokens: 0, actualCost: 0, baselineCost: 0, saved: 0, pairedActualCost: 0, unknownCostTurns: 0, baselineKnownTurns: 0, knownCostTurns: 0, knownBaselineTurns: 0, unknownBaselineTurns: 0, knownSavingsTurns: 0, freeLocalTurns: 0 });
 
 function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
   b.turns++;
+  if (turn.priceSource === "free-local") b.freeLocalTurns++;
   b.inputTokens += nonNeg(turn.inputTokens);
   b.outputTokens += nonNeg(turn.outputTokens);
   if (s.actual == null) b.unknownCostTurns++;
@@ -638,7 +651,7 @@ function addToBucket(b: SavingsBucket, turn: UsageTurn, s: TurnSavings) {
  * per-turn baseline when turns carry snapshots (one shared value, or
  * "mixed (frozen per turn)"), otherwise the caller's baseline argument.
  */
-export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BASELINE_FRONTIER_MODEL): SavingsSummary {
+export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BASELINE_FRONTIER_MODEL, opts: { droppedTurns?: number } = {}): SavingsSummary {
   const total = emptyBucket();
   const byRole: Record<string, SavingsBucket> = Object.create(null);
   const byModel: Record<string, SavingsBucket> = Object.create(null);
@@ -679,6 +692,8 @@ export function summarizeSavings(turns: UsageTurn[], baselineModel: string = BAS
     unknownBaselineTurns: total.unknownBaselineTurns,
     knownSavingsTurns: total.knownSavingsTurns,
     byPriceSource,
+    freeLocalTurns: total.freeLocalTurns,
+    droppedTurns: Math.max(0, Math.floor(opts.droppedTurns ?? (turns === usageTurns ? usageDroppedTurns : 0))),
     byRole,
     byModel,
   };
@@ -714,6 +729,9 @@ export const EMPTY_USAGE: UsageTurn[] = [];
 
 let usageTurns: UsageTurn[] = EMPTY_USAGE;
 let usageLoaded = false;
+/** Turns evicted by the ledger cap (persisted sidecar so the meter never silently drops history). */
+let usageDroppedTurns = 0;
+const USAGE_DROPPED_KEY = "winkit.usage.dropped.v1";
 const recordedIds = new Set<string>();
 let storageDirty = false;
 const usageListeners = new Set<() => void>();
@@ -747,9 +765,13 @@ function loadUsage(): void {
     const rows = Array.isArray(parsed) ? parsed : data?.turns; // migrate v1 arrays
     if (Array.isArray(data?.ids)) for (const id of data.ids) if (typeof id === "string") recordedIds.add(id);
     if (Array.isArray(rows)) {
-      usageTurns = rows.filter((t): t is UsageTurn => !!t && typeof t.model === "string").map(normalizeUsageTurn).slice(-USAGE_LEDGER_MAX);
+      const all = rows.filter((t): t is UsageTurn => !!t && typeof t.model === "string").map(normalizeUsageTurn);
+      usageDroppedTurns += Math.max(0, all.length - USAGE_LEDGER_MAX);
+      usageTurns = all.slice(-USAGE_LEDGER_MAX);
       for (const t of usageTurns) if (t.id) recordedIds.add(t.id);
     }
+    const dropped = Number(window.localStorage.getItem(USAGE_DROPPED_KEY));
+    if (Number.isFinite(dropped) && dropped > 0) usageDroppedTurns += Math.floor(dropped);
   } catch {
     // Keep in-memory rows: a transient corrupt/partial read must not wipe
     // the visible ledger on the next persist.
@@ -758,7 +780,7 @@ function loadUsage(): void {
 
 function persistUsage(): void {
   try {
-    if (typeof window !== "undefined") window.localStorage.setItem(USAGE_KEY, JSON.stringify({ turns: usageTurns, ids: [...recordedIds] }));
+    if (typeof window !== "undefined") { window.localStorage.setItem(USAGE_KEY, JSON.stringify({ turns: usageTurns, ids: [...recordedIds] })); window.localStorage.setItem(USAGE_DROPPED_KEY, String(usageDroppedTurns)); }
     storageDirty = false;
   } catch {
     storageDirty = true; // preserve this tab’s uncommitted IDs when storage is unavailable
@@ -782,7 +804,9 @@ export function recordUsageTurn(input: UsageTurn | UsageTurn[]): UsageTurn[] {
     return true;
   });
   if (!next.length) return usageTurns;
-  usageTurns = [...usageTurns, ...next].slice(-USAGE_LEDGER_MAX);
+  const merged = [...usageTurns, ...next];
+  usageDroppedTurns += Math.max(0, merged.length - USAGE_LEDGER_MAX);
+  usageTurns = merged.slice(-USAGE_LEDGER_MAX);
   persistUsage();
   return usageTurns;
 }
@@ -801,10 +825,16 @@ export async function commitUsage(turn: UsageTurn): Promise<boolean> {
     ? navigator.locks.request(USAGE_KEY, commit) : commit();
 }
 
+export function getUsageDroppedTurns(): number {
+  loadUsage();
+  return usageDroppedTurns;
+}
+
 export function clearUsageTurns(): void {
   loadUsage();
   recordedIds.clear();
   usageTurns = EMPTY_USAGE;
+  usageDroppedTurns = 0;
   persistUsage();
 }
 
@@ -1005,12 +1035,24 @@ export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; base
   const pid = String(profile?.providerId ?? "").toLowerCase();
   if (pid === "ollama" || pid === "lmstudio" || pid === "local") return true;
   const base = String(profile?.baseUrl ?? "");
+  if (!base) return false;
   try { return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
 }
 
 /** Capability heuristic 0-100 from family/price/context — ordering only, never billed. */
+const capabilityMemo = new Map<string, number>();
+
 export function capabilityScore(ref: ModelRef): number {
   const m = String(ref.model ?? "").toLowerCase();
+  const hit = capabilityMemo.get(m);
+  if (hit !== undefined) return hit;
+  const score = capabilityScoreUncached(m);
+  if (capabilityMemo.size >= 512) capabilityMemo.clear();
+  capabilityMemo.set(m, score);
+  return score;
+}
+
+function capabilityScoreUncached(m: string): number {
   let s = 40;
   if (/mini|nano|8b\b|7b\b|3b\b|1b\b/.test(m)) s = /mini/.test(m) ? 62 : 35;
   else if (m === "openrouter/free" || m === "gpt-oss-120b") s = 62;
@@ -1049,7 +1091,7 @@ export function routeEstimate(ref: ModelRef, profile: { providerId?: string; bas
 export function selectTierModel(
   settings: Pick<SettingsV2, "profiles"> & { routing?: RoutingConfig; health?: RoutingHealth },
   tier: RoutingTier,
-  opts: { hasImages?: boolean; contextTokens?: number; outputTokens?: number; confidence?: number; now?: number } = {},
+  opts: { hasImages?: boolean; contextTokens?: number; outputTokens?: number; confidence?: number; now?: number; baselineModel?: string | null } = {},
 ): TierModelChoice | null {
   const role = tierRole(tier);
   const pinned = settings.routing?.tiers?.[role] ? materializeRef(settings, settings.routing.tiers[role] as ModelRef) : null;
@@ -1068,20 +1110,26 @@ export function selectTierModel(
     const win = contextWindowForModel(r.model ?? "");
     return !win || !opts.contextTokens || win >= opts.contextTokens;
   };
-  const ranked = active.map(ref => ({ ref, ...routeEstimate(ref, settings.profiles[ref.profileId], tier, opts) }));
-  ranked.sort((a, b) => Number(cooling(a.ref)) - Number(cooling(b.ref)) ||
-    Number(fits(b.ref)) - Number(fits(a.ref)) ||
+  const ranked = active.map(ref => ({ ref, fits: fits(ref), cooling: cooling(ref), key: routeKey(ref), ...routeEstimate(ref, settings.profiles[ref.profileId], tier, opts) }));
+  // Pro escalation must not silently outspend the user's configured model:
+  // candidates more capable than the baseline demote below at-or-under ones.
+  const baselineCap = tier === "pro" && opts.baselineModel ? capabilityScore({ profileId: "", model: opts.baselineModel }) : null;
+  const overBaseline = (r: (typeof ranked)[number]) => baselineCap != null && r.score > baselineCap;
+  ranked.sort((a, b) => Number(a.cooling) - Number(b.cooling) ||
+    Number(b.fits) - Number(a.fits) ||
+    Number(overBaseline(a)) - Number(overBaseline(b)) ||
     // Unknown price never ranks as cheap: a priced candidate beats an unpriced
     // one even when the unpriced model is more capable (no invented price).
     Number(Number.isFinite(b.expected)) - Number(Number.isFinite(a.expected)) ||
     Number(b.adequate) - Number(a.adequate) ||
     (!a.adequate ? b.score - a.score : 0) || a.expected - b.expected || b.score - a.score ||
-    routeKey(a.ref).localeCompare(routeKey(b.ref)));
+    a.key.localeCompare(b.key));
   const { ref, expected, adequate, success } = ranked[0];
   const reasons = [adequate ? "minimum estimated cost within tier floor" : "no adequate lane; best available capability",
     Number.isFinite(expected) ? `estimated $${expected.toFixed(6)} per success (prior ${Math.round(success * 100)}%)` : "price unknown"];
-  if (!fits(ref)) reasons.push("warning: known context window may be tight");
-  if (cooling(ref)) reasons.push("all candidates cooling; gateway admission required");
+  if (baselineCap != null && !overBaseline(ranked[0])) reasons.push("capped at baseline model capability (no silent escalation spend)");
+  if (!ranked[0].fits) reasons.push("warning: known context window may be tight");
+  if (ranked[0].cooling) reasons.push("all candidates cooling; gateway admission required");
   return { ref, tier, reasons };
 }
 

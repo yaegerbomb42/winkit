@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 6b48d636
+source: server/winkit main 36fa75f1
 export-built: 2026-12-18
 basePath: /apps/winkit
