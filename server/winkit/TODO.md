@@ -57,18 +57,18 @@
 - **Design Note**: [04-universal-vm-control.md](file:///Users/yaeger/Desktop/winkit/docs/notes/04-universal-vm-control.md)
 - **Goal**: Enable *any* LLM — via Claude Code, `browser-use`, custom code, or company/user plugins — to natively control the entire VM and interact with any application using click, cursor, typing (via vision, DOM parsing, or direct code/API).
 - **Tasks**:
-  - [ ] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates.
-  - [ ] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably.
-  - [ ] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code.
-  - [ ] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution.
+  - [x] Build a model-agnostic **Computer-Use Action Server** inside the VM (`screenshot`, `move`, `click`, `drag`, `type`, `key`, `scroll`) with `0..1000` normalized coordinates. (`vm/winkit_daemon.py` + `vm/computer-mcp.cjs`, tested in `tests/phase-d.test.mjs`, `tests/fast-vm-tools.test.mjs`, `tests/computer-execution.test.mjs`)
+  - [x] Add optional **Set-of-Marks (SoM)** / accessibility-tree (`AT-SPI`) element overlays so non-native-computer-use vision models can click reliably. (`som_walk`/`som_manifest`/`som_overlay` in `vm/winkit_daemon.py`; `element_id` routing in `computer_act`)
+  - [x] Integrate **Claude Code** + **`browser-use`** inside the VM with shared MCP access to desktop control, browser DOM, and workspace code. (`vm/browser-mcp.cjs` + `vm/computer-mcp.cjs` + `vm/plugins-mcp.cjs` mounted by the daemon; `browseruse` connector in the host secret proxy)
+  - [x] Support pluggable user/company app adapters so any LLM can seamlessly switch between GUI vision, browser DOM, and native code execution. (`shared/app-adapters.mjs`: `parseAdapterManifest`/`createAdapterRegistry`/`resolveAdapter`; `tests/app-adapters.test.mjs`)
 
 ## 5. Multi-Context Management (Claude Code Contexts)
 - **Difficulty**: Easy–Medium
 - **Design Note**: [04-universal-vm-control.md](file:///Users/yaeger/Desktop/winkit/docs/notes/04-universal-vm-control.md#L48-L62)
 - **Goal**: Evolve the `Contexts` panel into a live multi-context manager for short-term memory, long-term memory, conversation history, tool-use history, and active workspace/file/image contexts.
 - **Tasks**:
-  - [ ] Define structured context store types in `src/lib/agent.ts` (`shortMemory`, `longMemory`, `conversationHistory`, `toolHistory`, plus `repos`/`files`/`images`).
-  - [ ] Allow inspecting, pinning, pruning, and routing individual context stores from `ContextPanels.tsx`.
+  - [x] Define structured context store types in `src/lib/agent.ts` (`shortMemory`, `longMemory`, `conversationHistory`, `toolHistory`, plus `repos`/`files`/`images`). Implemented as the typed 4-tier/bucket model in `src/lib/contextEngine.ts` (`ContextTier`, `ContextBucketId`: pinnedFiles/rules/goals/memories/workspaceDiff/sessionSummary/activeWindow) wired through `compileBrainContext()` in `src/lib/agent.ts`; these replace the literal `shortMemory`/`longMemory`/`conversationHistory`/`toolHistory` field names.
+  - [x] Allow inspecting, pinning, pruning, and routing individual context stores from `ContextPanels.tsx`. (`Context State` sheet + per-bucket controls; `shared/contexts.mjs` pinned/auto/pruned state persisted at `.winkit/contexts/state.json`; `/contexts/state` route; `tests/context-state.test.mjs`)
 
 ## 6. Persistence, Session Replay & Disconnect Recovery
 - **Difficulty**: Medium

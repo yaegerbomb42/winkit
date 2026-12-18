@@ -5,9 +5,9 @@ import net from "node:net";
 import http from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { tmp } from "./helpers.mjs";
+import { tmp, freePort } from "./helpers.mjs";
 
-const PORT = 17800 + Math.floor(Math.random() * 500);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const HOME = tmp("winkit-http-home-");
 let child;

@@ -127,7 +127,9 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
 
 /**
  * Exchanges a one-time pairing code (from the daemon's /#pair= link) for a scoped session token.
- * Falls back to treating the value as a token when talking to a pre-Phase-A daemon.
+ * Falls back to treating the value as a token only when the daemon is reachable but
+ * predates /auth/pair (HTTP 404). An unreachable daemon is an error, never a silent
+ * "token = code" (which stored a pairing code as if it were a session token).
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
   const r = await fetch(`${daemonUrl.replace(/\/+$/, "")}/auth/pair`, {
@@ -136,7 +138,7 @@ export async function pairDaemon(daemonUrl: string, code: string): Promise<strin
     credentials: "include",
     body: JSON.stringify({ code }),
   }).catch(() => null);
-  if (!r) return code;
+  if (!r) throw new Error("daemon unreachable — check the daemon URL and that it is running");
   if (r.status === 404) return code;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
   if (!r.ok || !j.token) throw new Error(j.error || `pairing failed (${r.status})`);
