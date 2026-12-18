@@ -367,9 +367,11 @@ const defaultExec: SwarmExec = (command, args, cwd, timeoutMs = 120_000) =>
   new Promise((resolve) => {
     // Verification commands run repo code: strip credential-shaped env vars so
     // a check script can never read host tokens out of the app server process.
+    // GIT_CONFIG_KEY_<n> matches the credential pattern, so its VALUE_<n> pair
+    // (and COUNT) must go too — git fatals on a VALUE without its KEY.
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key)) delete env[key];
+      if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key) || /^GIT_CONFIG_(COUNT|VALUE_\d+)$/.test(key)) delete env[key];
     }
     execFile(command, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       const code = err && typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : err ? null : 0;
