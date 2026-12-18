@@ -1,0 +1,52 @@
+name: CI
+
+# Automates ../.swarm/gate-check.sh: typecheck, lint, tests and build on Node 22.
+# No secrets are needed; nothing here deploys or publishes.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # macOS keeps /var a symlink to /private/var; the swarm worktree tests
+      # compare resolved roots. Normalize TMPDIR exactly like gate-check.sh.
+      - name: Normalize TMPDIR (macOS)
+        if: runner.os == 'macOS'
+        run: echo "TMPDIR=/private$(node -e 'console.log(require("os").tmpdir())')" >> "$GITHUB_ENV"
+
+      - name: Typecheck
+        run: npm run --silent typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: 1

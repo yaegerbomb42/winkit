@@ -1,0 +1,70 @@
+name: winkit-desktop image
+
+# Builds the multi-arch desktop VM image and publishes it to GHCR so first launch pulls a
+# prebuilt image instead of running `docker build` on the user's machine.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "vm/**"
+      - "public/winkit.mjs"
+      - "scripts/export-vm-context.mjs"
+      - ".github/workflows/winkit-desktop-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: winkit-desktop-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Materialize VM build context
+        id: ctx
+        env:
+          WINKIT_HOME: ${{ runner.temp }}/winkit-home
+        run: |
+          mkdir -p "$WINKIT_HOME"
+          IMAGE=$(node scripts/export-vm-context.mjs "$RUNNER_TEMP/vm-context")
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "tag=${IMAGE#winkit-vm:}" >> "$GITHUB_OUTPUT"
+          echo "Built context for $IMAGE"
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push winkit-desktop (linux/arm64 + linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ runner.temp }}/vm-context
+          platforms: linux/arm64,linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/winkit-desktop:latest
+            ghcr.io/${{ github.repository_owner }}/winkit-desktop:${{ steps.ctx.outputs.tag }}
+          labels: |
+            org.opencontainers.image.title=winkit-desktop
+            org.opencontainers.image.description=Winkit desktop VM (XFCE, Chromium CDP, VNC) for linux/arm64 and linux/amd64
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
