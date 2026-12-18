@@ -547,7 +547,7 @@ export function ProviderProfilesPanel() {
 
           <div className="rounded-xl border border-white/[0.06] bg-black/20 p-3">
             <div className="flex items-baseline justify-between">
-              <div className="label">$ Saved vs single frontier model</div>
+              <div className="label">$ Saved vs baseline model</div>
               <span className="font-mono text-[9.5px] text-white/30">vs {savings.baselineModel || BASELINE_FRONTIER_MODEL}</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
@@ -580,6 +580,11 @@ export function ProviderProfilesPanel() {
                   </div>
                 ))}
               </div>
+            )}
+            {savings.unknownCostTurns > 0 && (
+              <p className="mt-1 font-mono text-[10px] text-white/35">
+                {savings.unknownCostTurns} unknown-priced turn{savings.unknownCostTurns === 1 ? "" : "s"} excluded from $ totals (never counted as $0)
+              </p>
             )}
             <p className="mt-1.5 text-[10px] leading-relaxed text-white/25">{SAVINGS_METHODOLOGY}</p>
             <div className="mt-2 grid grid-cols-2 gap-2">
