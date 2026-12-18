@@ -529,7 +529,7 @@ export function resolveBrainRoute(
     decision.model = primary.model ?? ""; decision.source = "pool";
     return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
   }
-  const tierPick = selectTierModel(v2, tier, { hasImages: opts.hasImages, contextTokens: opts.contextTokens });
+  const tierPick = selectTierModel(v2, tier, { hasImages: opts.hasImages, contextTokens: opts.contextTokens, baselineModel });
   const tierRouteResult = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
   if (!tierRouteResult) { decision.source = "none"; return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
   const key0 = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
@@ -850,8 +850,11 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           const baseline = brainRun.current?.baselineModel ?? null;
           const snapped = snapshotTurnEconomics(turn, baseline);
           const { saved } = savingsForTurn(snapped, baseline ?? undefined);
+          // Ledger dedupes by message id; the live stat must too, or a
+          // replayed/remounted event stream double-counts claimed savings.
+          const alreadyRecorded = getUsageTurns().some((t) => t.id === msg.id);
           recordUsageTurn(snapped);
-          if (saved) setStats((x) => ({ ...x, savedUsd: x.savedUsd + saved }));
+          if (saved && !alreadyRecorded) setStats((x) => ({ ...x, savedUsd: x.savedUsd + saved }));
         }
         let badgePending = !!badge;
         const turn = () => {
