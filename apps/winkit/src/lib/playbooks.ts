@@ -1143,8 +1143,30 @@ const PLAYBOOK_INDEX: ReadonlyMap<string, Playbook> = new Map(PLAYBOOKS.map((pla
 
 export const PLAYBOOK_COUNT = PLAYBOOKS.length;
 
+/**
+ * Captured procedures (distilled from successful runs, see
+ * procedureCapture.ts) register here at runtime so they list, validate,
+ * compile and launch through exactly the same path as catalog playbooks.
+ * Catalog ids always win: a captured procedure can never shadow a built-in.
+ */
+const capturedPlaybooks = new Map<string, Playbook>();
+
+export function registerCapturedPlaybooks(playbooks: readonly Playbook[]): number {
+  let added = 0;
+  for (const playbook of playbooks) {
+    if (!playbook?.id || PLAYBOOK_INDEX.has(playbook.id)) continue;
+    if (!capturedPlaybooks.has(playbook.id)) added++;
+    capturedPlaybooks.set(playbook.id, playbook);
+  }
+  return added;
+}
+
+export function listCapturedPlaybooks(): Playbook[] {
+  return [...capturedPlaybooks.values()];
+}
+
 export function findPlaybook(id: string): Playbook | null {
-  return PLAYBOOK_INDEX.get(id) ?? null;
+  return PLAYBOOK_INDEX.get(id) ?? capturedPlaybooks.get(id) ?? null;
 }
 
 /** Throws on an unknown id: a typo in code is a programming error, not input. */
@@ -1176,7 +1198,9 @@ export function matchesPlaybookQuery(playbook: Playbook, query: string): boolean
 export function listPlaybooks(filter: { category?: PlaybookCategory | "all"; query?: string } = {}): Playbook[] {
   const category = filter.category ?? "all";
   const query = filter.query ?? "";
-  return PLAYBOOKS.filter((playbook) => (category === "all" || playbook.category === category) && matchesPlaybookQuery(playbook, query));
+  return [...PLAYBOOKS, ...capturedPlaybooks.values()].filter(
+    (playbook) => (category === "all" || playbook.category === category) && matchesPlaybookQuery(playbook, query),
+  );
 }
 
 /** Default form values: every field default, ready to bind. */
