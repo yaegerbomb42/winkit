@@ -20,12 +20,31 @@ export type ErrorInfo = {
 
 const has = (s: string, ...needles: string[]) => needles.some((n) => s.includes(n));
 
+/** Key-shaped strings never reach the banner, even inside raw provider bodies. */
+const SECRET_PATTERNS: RegExp[] = [
+  /\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-)[A-Za-z0-9_-]{8,}/g,
+  /\bAIza[A-Za-z0-9_-]{10,}/g,
+  /\b(?:gsk_|xai-|nvapi-|fw_|vck_|csk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{8,}/g,
+  /\bAKIA[A-Z0-9]{16}\b/g,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
+  /((?:api[_-]?key|access[_-]?token|secret|password|authorization)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
+];
+
+export function redactErrorDetail(message: string): string {
+  let out = String(message ?? "");
+  for (const re of SECRET_PATTERNS) {
+    out = out.replace(re, (m, prefix) => (typeof prefix === "string" && prefix ? prefix + "[redacted]" : "[redacted]"));
+  }
+  return out.slice(0, 500);
+}
+
 /**
  * Classify a raw error message. `context` names where it surfaced
  * ("vm-boot" | "run" | "viewer" | …) and breaks ties for generic messages.
  */
 export function classifyError(message: string, context?: string): ErrorInfo {
-  const detail = (message || "").trim();
+  const detail = redactErrorDetail((message || "").trim());
   const s = detail.toLowerCase();
 
   if (has(s, "daemon unreachable", "hosted vps unreachable", "econnrefused", "connection refused", "failed to fetch", "networkerror", "load failed")) {
@@ -58,11 +77,31 @@ export function classifyError(message: string, context?: string): ErrorInfo {
       detail,
     };
   }
-  if (has(s, "api key", "api_key", "invalid x-api-key", "authentication_error", "rate limit", "rate_limit", "429", "overloaded", "model not found", "provider")) {
+  if (has(s, "402", "insufficient credits", "insufficient balance", "insufficient funds", "billing", "payment required")) {
+    return {
+      kind: "provider",
+      title: "Provider billing problem",
+      cause: "The provider account is out of credits or hit its billing limit. Top up or switch provider, then retry — retrying alone won't fix this.",
+      action: "open-model",
+      actionLabel: "Open model settings",
+      detail,
+    };
+  }
+  if (has(s, "429", "rate limit", "rate_limit", "too many requests", "overloaded", "quota exceeded")) {
+    return {
+      kind: "provider",
+      title: "Provider rate limit",
+      cause: "The provider is rate limiting requests. Wait for the limit window to reset (or switch model/provider), then retry.",
+      action: "retry",
+      actionLabel: "Retry",
+      detail,
+    };
+  }
+  if (has(s, "api key", "api_key", "invalid x-api-key", "authentication_error", "model not found", "provider")) {
     return {
       kind: "provider",
       title: "Model provider error",
-      cause: "The provider rejected the request — check the API key, model name, and rate limits.",
+      cause: "The provider rejected the request — check the API key and model name.",
       action: "open-model",
       actionLabel: "Open model settings",
       detail,

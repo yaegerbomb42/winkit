@@ -14,6 +14,30 @@ Pages cannot run Winkit by itself: the web app is a server and the daemon is a
 long-running process. The iPhone and Android sections below are about the PWA
 client, not about running a daemon on the phone.
 
+## Helper installer (first run, all platforms)
+
+One command from landing to a working local agent — no API keys:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+# preview first (read-only):  ... | bash -s -- --helper --dry-run
+```
+
+The helper (`scripts/helper.mjs`) detects CPU/GPU/RAM/disk, recommends an
+Ollama model and VM size from `shared/ollama-catalog.mjs` (the same catalog
+data the web app imports, so installer and UI cannot disagree), installs
+Ollama if missing (official script on Linux, Homebrew on macOS, winget on
+Windows — otherwise it stops and links the official download), starts it,
+pulls the model, installs/starts Winkit via the existing installer,
+creates/starts the VM through the daemon, and opens the web app at a
+one-time `/#pair=` deep link. Every step is idempotent; a failure names the
+step and re-running resumes. `--model <id>`, `--no-vm`, `--no-open` adjust
+it; `node scripts/helper.mjs --uninstall` removes the install keeping your
+data (`--purge` deletes the prefix; Ollama/models are shared software and
+are left alone). Catalog sizes/RAM floors are planning numbers, not measured
+tool-calling reliability. Real Ollama installs and VM boots happen on your
+hardware — `--dry-run` shows the exact plan before anything changes.
+
 ## macOS
 
 macOS is a first-class host for both the daemon and the web app.
@@ -58,7 +82,10 @@ process. Docker Desktop is optional and only needed for the computer-use VM.
    ```
 
    `install.ps1` only reads the environment and prints instructions. It never
-   installs software or changes Windows settings.
+   installs software or changes Windows settings. The one exception is
+   `-Helper`, which you opt into explicitly: it detects hardware, installs
+   Ollama via winget, pulls the RAM-matched model, and prints the WSL2
+   command that finishes Winkit + VM + auto-pair (`-Helper -DryRun` previews).
 2. Install WSL2 with a Linux distro (once, then reboot if asked):
 
    ```powershell

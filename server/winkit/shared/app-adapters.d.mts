@@ -281,3 +281,52 @@ export declare function resolveAdapter(
   registry: AdapterRegistry,
   ctx?: AdapterResolveContext,
 ): AdapterResolution | null;
+
+export interface AdapterScopeRequest {
+  urls?: string[];
+  paths?: { path: string; access?: "read" | "write" }[];
+}
+export interface AdapterScopeCheck {
+  kind: "network" | "fs";
+  target: string;
+  access?: "read" | "write";
+  allowed: boolean;
+  hard: boolean;
+  reason: string;
+}
+export interface AdapterScopeDecision {
+  allowed: boolean;
+  hardDeny: boolean;
+  approvable: boolean;
+  checks: AdapterScopeCheck[];
+  reasons: string[];
+}
+export type AdapterGateTier = "low" | "medium" | "high";
+export interface AdapterRiskGate {
+  tier: AdapterGateTier;
+  action: "auto" | "notify" | "approve" | "deny";
+  scope: AdapterScopeDecision;
+  reasons: string[];
+}
+export declare function adapterScopeDecision(
+  adapter: { sandbox?: AdapterSandbox } | null | undefined,
+  request?: AdapterScopeRequest,
+): AdapterScopeDecision;
+export declare function adapterScopeRequestFromArgs(
+  args: unknown,
+  access?: "read" | "write",
+): Required<AdapterScopeRequest>;
+export declare function adapterRiskGate(
+  adapter: {
+    riskTier?: AdapterRiskTier;
+    authScope?: AdapterAuthScope;
+    sandbox?: AdapterSandbox;
+    approval?: AdapterApprovalGate;
+    provenance?: Partial<AdapterProvenance>;
+  } | null | undefined,
+  request?: AdapterScopeRequest,
+): AdapterRiskGate;
+export declare function adapterInvocationAudit(subject?: Record<string, unknown>): Record<string, unknown>;
+export declare function adapterProvenanceLabel(subject?: {
+  adapterId?: string; id?: string; surface?: string; surfaceSource?: string; reason?: string;
+}): { adapterId: string; surface: string; surfaceSource: string; why: string; label: string };

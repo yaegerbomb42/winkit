@@ -44,14 +44,32 @@ hosting. Hosted/VPS deployments run runners only and power no VMs.
 
 ## Install (macOS / Linux, Node 20+, 22 LTS recommended)
 
+**First run, powered by your machine (recommended):**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+```
+
+The helper detects your CPU/GPU/RAM/disk, recommends an Ollama model that
+fits (16GB → 7B-class, 32GB+ → 32B-class), installs/starts Ollama and pulls
+the model if needed, installs Winkit under `~/.winkit`, creates/starts a
+hardware-matched VM, and opens the web app already paired — no API keys, no
+manual codes. It is idempotent (re-run to resume/repair) and
+`--helper --dry-run` prints the exact plan changing nothing. Remove with
+`node scripts/helper.mjs --uninstall` (keeps your data; `--purge` deletes
+it). On Windows: `.\scripts\install.ps1 -Helper` does hardware + Ollama +
+model natively and hands off to WSL2 for the daemon/VM/pairing.
+
+Daemon + web only (no Ollama/VM setup):
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
 ```
 
-One command: checks Node, installs under `~/.winkit`, builds and starts the
-daemon + web app, and pairs this browser. Docker is optional (only the
-computer-use VM needs it). From a checkout: `./scripts/install.sh --dry-run`
-first, or `npm run install:local`.
+Checks Node, installs under `~/.winkit`, builds and starts the daemon + web
+app, and pairs this browser. Docker is optional (only the computer-use VM
+needs it). From a checkout: `./scripts/install.sh --dry-run` first, or
+`npm run install:local`.
 
 ```bash
 ~/.winkit/bin/winkit status     # health of daemon + web
