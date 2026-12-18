@@ -194,7 +194,7 @@ test("hook approval: connector send/delete tools and proxy bypass ask; reads all
 
 test("connectors MCP maps tools to actions and strips provider", async () => {
   const mcp = require("../vm/connectors-mcp.cjs");
-  assert.equal(mcp.TOOLS.length, 12);
+  assert.equal(mcp.TOOLS.length, 19, "12 email/calendar/drive tools + 7 GitHub tools");
   let sent = null;
   const fetchImpl = async (url, opts) => { sent = { url, body: JSON.parse(opts.body) }; return { ok: true, status: 200, json: async () => ({ ok: true, result: { messages: [] } }) }; };
   await mcp.callTool("email_search", { query: "hi", provider: "imap" }, fetchImpl);

@@ -214,6 +214,25 @@ test("surface precedence: pin > policy > measured > default", () => {
   assert.equal(resolveAdapterSurface(adapter, { policy: disabled, surface: "plugin" }).surface, "plugin");
 });
 
+test("surface resolution: undeclared pins and fully-disabled policies are reported, never silently skipped", () => {
+  const adapter = normalizeAdapter(base(), { source: "workspace" }); // surfaces: plugin, dom, gui
+  // A pin to a surface the adapter does not declare is ignored — and says so.
+  const undeclared = resolveAdapterSurface(adapter, { surface: "code" });
+  assert.equal(undeclared.source, "default");
+  assert.equal(undeclared.surface, "plugin");
+  assert.match(undeclared.reason, /pin 'code' not declared by adapter — ignored/);
+  // A policy disabling every declared surface fails safe (never dead-ends) — and says so.
+  const allDisabled = { policyVersion: 1, apps: { "acme-crm": { disabledSurfaces: ["plugin", "dom", "gui"] } } };
+  assert.equal(validateAdapterPolicy(allDisabled), null, "disabling every surface is valid policy");
+  const fallback = resolveAdapterSurface(adapter, { policy: allDisabled });
+  assert.equal(fallback.surface, "plugin", "fail-safe: declared order, never a dead end");
+  assert.match(fallback.reason, /all declared surfaces policy-disabled — declared order used as fail-safe/);
+  // A declared pin still wins over everything, notes included nowhere.
+  const pinned = resolveAdapterSurface(adapter, { policy: allDisabled, surface: "dom" });
+  assert.equal(pinned.source, "pin");
+  assert.equal(pinned.surface, "dom");
+});
+
 test("measured: immature buckets and non-competence outcomes never move resolution", () => {
   const adapter = normalizeAdapter(base(), { source: "workspace" });
   const few = [...many("dom", "verified-success", 3), ...many("plugin", "verified-failure", 3)];

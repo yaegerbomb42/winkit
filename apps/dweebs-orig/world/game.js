@@ -194,6 +194,52 @@
   }
   function saveSoon() { clearTimeout(saveTimer); saveTimer = setTimeout(save, 600); }
 
+  // ---------- export / import JSON (beyond localStorage) ----------
+  function exportWorld() {
+    var payload = world.serialize({
+      mode: mode, inventory: inventory,
+      player: { x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: player.yaw, pitch: player.pitch },
+    });
+    var blob = new Blob([payload], { type: "application/json" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = "dweebs-world-" + world.seed + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    toast("Exported world JSON · seed " + world.seed);
+  }
+  function importFromText(text) {
+    var o = W.parseSave(text);
+    if (!o) { toast("Invalid world file — not loaded"); return; }
+    seed = o.seed;
+    world = W.createWorld(seed, o.size || 64);
+    world.applyEdits(o.edits || {});
+    if (o.mode) setMode(o.mode, true);
+    if (o.inventory) HOTBAR.forEach(function (t) { inventory[t] = o.inventory[t] | 0; });
+    rebuildMesh(); makeDweebs(); spawn();
+    renderHotbar(); updateStatus();
+    if (o.player) {
+      player.pos.set(o.player.x, o.player.y, o.player.z);
+      player.yaw = o.player.yaw || 0; player.pitch = o.player.pitch || 0;
+      if (collides(player.pos)) spawn();
+    }
+    var url = new URL(location.href); url.searchParams.set("seed", seed);
+    history.replaceState(null, "", url);
+    save(); toast("Imported world · seed " + seed);
+  }
+  $("exportBtn").onclick = exportWorld;
+  $("importBtn").onclick = function () { $("importFile").click(); };
+  $("importFile").onchange = function () {
+    var f = $("importFile").files && $("importFile").files[0];
+    if (!f) return;
+    var rd = new FileReader();
+    rd.onload = function () { importFromText(String(rd.result || "")); };
+    rd.onerror = function () { toast("Could not read file"); };
+    rd.readAsText(f);
+    $("importFile").value = "";
+  };
+
   function loadWorld(newSeed, editsOverride) {
     seed = newSeed;
     world = W.createWorld(seed, 64);

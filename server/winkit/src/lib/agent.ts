@@ -23,7 +23,7 @@ import {
   type TasteRule,
 } from "./tasteLedger";
 import { FocusWatchdog, loadGraveyard, recordDeadEnd, type GraveyardEntry, type WatchdogVerdict } from "./focusWatchdog";
-import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, recordUsageTurn, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
+import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, isFreeModel, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, recordUsageTurn, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, ingestRouteOutcomeEvent, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
 import type { McpServerCandidate, SkillCandidate } from "./skillRouter";
 import type { SkillDef } from "./skills";
 import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
@@ -756,7 +756,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   useEffect(() => { entriesRef.current = entries; }, [entries]);
   useEffect(() => { ctxRef.current = ctx; }, [ctx]);
   // Live-brain state for the in-flight run: router role, savings baseline, memory snapshot.
-  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; startSeq: number; memories: MemoryRecord[] } | null>(null);
+  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; taskKind?: TaskKind; baselineModel: string | null; startSeq: number; memories: MemoryRecord[]; freeLocal?: boolean; baselineFreeLocal?: boolean } | null>(null);
   const escalation = useRef<EscalationState | null>(null);
 
   const add = useCallback((e: Omit<Entry, "id">) => {
@@ -848,7 +848,12 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
             cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
           };
           const baseline = brainRun.current?.baselineModel ?? null;
-          const snapped = snapshotTurnEconomics(turn, baseline);
+          // Free/local models are $0 API fees (hardware excluded): snapshot that
+          // provenance at decision time so the ledger never bills them list price.
+          const snapped = snapshotTurnEconomics(turn, baseline, {
+            freeLocal: brainRun.current?.freeLocal === true,
+            baselineFreeLocal: brainRun.current?.baselineFreeLocal === true,
+          });
           const { saved } = savingsForTurn(snapped, baseline ?? undefined);
           recordUsageTurn(snapped);
           if (saved) setStats((x) => ({ ...x, savedUsd: x.savedUsd + saved }));
@@ -1163,7 +1168,12 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         // Rotation cursors advance once per turn so round-robin/random actually move.
         const cursorPatch = poolCursorPatch(v2.routing, { main: brainRoute.pool?.cursor, sub: brainRoute.subAgent?.cursor });
         if (cursorPatch) updateRouting(cursorPatch);
-        brainRun.current = { role: brainRoute.role, tier: brainRoute.tier, taskKind: brainRoute.taskKind, baselineModel, startSeq, memories: prepared.memories };
+        const servedProfile = brainRoute.primary ? v2.profiles[brainRoute.primary.profileId] : null;
+        brainRun.current = {
+          role: brainRoute.role, tier: brainRoute.tier, taskKind: brainRoute.taskKind, baselineModel, startSeq, memories: prepared.memories,
+          freeLocal: brainRoute.primary ? isFreeModel(brainRoute.primary, servedProfile ?? undefined) : false,
+          baselineFreeLocal: baselineModel && activeProfile ? isFreeModel({ profileId: activeProfile.id, model: baselineModel }, activeProfile) : false,
+        };
         const route = brainRoute.primary
           ? { profileId: brainRoute.primary.profileId, model: brainRoute.primary.model ?? v2.profiles[brainRoute.primary.profileId]?.model ?? "" }
           : resolveProviderRoute(v2, { presetId: currentPresetId, tier: plan.tier.model });

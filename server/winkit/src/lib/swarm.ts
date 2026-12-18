@@ -367,11 +367,16 @@ const defaultExec: SwarmExec = (command, args, cwd, timeoutMs = 120_000) =>
   new Promise((resolve) => {
     // Verification commands run repo code: strip credential-shaped env vars so
     // a check script can never read host tokens out of the app server process.
-    // GIT_CONFIG_KEY_<n> matches the credential pattern, so its VALUE_<n> pair
-    // (and COUNT) must go too — git fatals on a VALUE without its KEY.
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const key of Object.keys(env)) {
-      if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key) || /^GIT_CONFIG_(COUNT|VALUE_\d+)$/.test(key)) delete env[key];
+      if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key)) delete env[key];
+    }
+    // GIT_CONFIG_KEY_n matches the credential pattern above. Removing only the
+    // key while GIT_CONFIG_COUNT/GIT_CONFIG_VALUE_n survive makes git abort
+    // every command ("missing config key GIT_CONFIG_KEY_0"), so drop the whole
+    // git config env tuple together.
+    for (const key of Object.keys(env)) {
+      if (/^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/.test(key)) delete env[key];
     }
     execFile(command, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       const code = err && typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : err ? null : 0;
@@ -746,8 +751,8 @@ export class SwarmCoordinator {
   /** The lane's package-manager lockfile, if it declares one. */
   private laneLockfile(dir: string): string | null {
     for (const name of ["pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock", "package-lock.json"]) {
-      const file = path.join(dir, name);
-      if (fs.existsSync(file)) return file;
+      const file = path.join(/*turbopackIgnore: true*/ dir, name);
+      if (fs.existsSync(/*turbopackIgnore: true*/ file)) return file;
     }
     return null;
   }
@@ -781,7 +786,7 @@ export class SwarmCoordinator {
       }
     };
     const lockfiles = ["pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock", "package-lock.json"].filter((f) =>
-      fs.existsSync(path.join(dir, f)),
+      fs.existsSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, f)),
     );
     return detectVerifyCommands({
       packageJson: read("package.json"),
@@ -821,7 +826,7 @@ export class SwarmCoordinator {
       // exclude dirs that exist and are NOT ignored (ignored ones are skipped).
       const excludes: string[] = [];
       for (const name of ["node_modules", ".next"]) {
-        const exists = fs.existsSync(path.join(dir, name));
+        const exists = fs.existsSync(/*turbopackIgnore: true*/ path.join(/*turbopackIgnore: true*/ dir, name));
         const ignored = exists && (await this.git(["check-ignore", "-q", name], dir)).exitCode === 0;
         if (!ignored) excludes.push(`:!${name}`);
       }

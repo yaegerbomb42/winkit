@@ -129,6 +129,74 @@ test("economics: provenance, unknown≠$0, free-local=0, cache semantics, negati
   assert.equal(summary.unknownCostTurns, 1); assert.equal(summary.knownCostTurns, 1);
 });
 
+test("merge: a verified outcome is never overwritten, even by terminal evidence", () => {
+  const a = ro.mergeRouteOutcomes([rec(1, "verified-success")], [rec(1, "verified-failure", { terminalStream: "completed", latencyMs: 9 })]);
+  assert.equal(a[0].outcome, "verified-success", "later verified-failure + completed terminal must not flip a verified success");
+  const b = ro.mergeRouteOutcomes([rec(2, "verified-failure")], [rec(2, "verified-success", { terminalStream: "completed" })]);
+  assert.equal(b[0].outcome, "verified-failure", "first verified outcome stands in either arrival order");
+  // Non-verified records still accept late terminal evidence (headers -> completed).
+  const c = ro.mergeRouteOutcomes([rec(3, "unknown", { terminalStream: "headers" })], [rec(3, "unknown", { terminalStream: "completed", latencyMs: 42 })]);
+  assert.equal(c[0].terminalStream, "completed"); assert.equal(c[0].latencyMs, 42);
+});
+
+test("summarizeEconomics: paired subset is internally consistent; failed/unverified never claim savings", () => {
+  const paired = { costUsd: 20, baselineCostUsd: 1, priceSource: "list" }; // no outcome field: bare snapshot counts
+  const unpaired = { costUsd: 5, baselineCostUsd: null, priceSource: "list" };
+  const outage = { costUsd: 2, baselineCostUsd: 10, priceSource: "list", outcome: "provider-outage" };
+  const unverified = { costUsd: 3, baselineCostUsd: 10, priceSource: "list", outcome: "unknown" };
+  const negative = { costUsd: -4, baselineCostUsd: 10, priceSource: "list" };
+  const s = ro.summarizeEconomics([paired, unpaired, outage, unverified, negative]);
+  assert.equal(s.knownCostTurns, 4); assert.equal(s.unknownCostTurns, 1, "negative cost is unknown, not spend");
+  assert.equal(s.actualCostUsd, 30, "all known spend counts toward actual, incl. failed attempts");
+  assert.equal(s.baselineKnownTurns, 1, "only the bare paired snapshot counts toward savings");
+  assert.equal(s.pairedActualCostUsd, 20);
+  assert.equal(s.baselineCostUsd, 1);
+  assert.equal(s.savedUsd, -19);
+  assert.equal(s.baselineCostUsd - s.pairedActualCostUsd, s.savedUsd, "paired identity holds");
+  const none = ro.summarizeEconomics([outage]);
+  assert.equal(none.savedUsd, null); assert.equal(none.baselineCostUsd, null); assert.equal(none.pairedActualCostUsd, null);
+});
+
+test("eligibility: negative/NaN estimated cost can never rank as cheapest", () => {
+  for (const bad of [-1, Number.NaN, "free"]) {
+    const e = ro.eligibility({ profileId: "p1", model: "m", estimatedCostUsd: bad }, {});
+    assert.equal(e.eligible, false, String(bad));
+    assert.ok(e.reasons.join(" ").includes("estimated cost invalid"));
+  }
+  assert.equal(ro.eligibility({ profileId: "p1", model: "m", estimatedCostUsd: 0 }, {}).eligible, true, "genuine $0 (free) stays eligible");
+});
+
+test("modelRouter savings honesty: unknown sides stay null, summarizeSavings never fabricates", () => {
+  const unknownSnap = mr.snapshotTurnEconomics({ id: "u1", model: "totally-unknown-9000", inputTokens: 1_000_000, outputTokens: 0 }, "claude-opus-4-1");
+  const sv = mr.savingsForTurn(unknownSnap);
+  assert.equal(sv.actual, null); assert.ok(sv.baseline > 0); assert.equal(sv.saved, null, "unknown actual must not pose as $0 / 100% saved");
+  const noBaseline = mr.snapshotTurnEconomics({ id: "u2", model: "claude-haiku-4", inputTokens: 1_000_000, outputTokens: 0 }, null);
+  const sv2 = mr.savingsForTurn(noBaseline);
+  assert.ok(sv2.actual > 0); assert.equal(sv2.baseline, null); assert.equal(sv2.saved, null, "unknown baseline must not pose as baseline = actual");
+  // Legacy (pre-snapshot) turns: unknown list price is unknown, not DEFAULT_MODEL_PRICE.
+  const legacyUnknown = mr.savingsForTurn({ model: "totally-unknown-9000", inputTokens: 1_000_000, outputTokens: 0 });
+  assert.equal(legacyUnknown.actual, null); assert.equal(legacyUnknown.saved, null); assert.ok(legacyUnknown.baseline > 0);
+  const legacyUnknownBase = mr.savingsForTurn({ model: "claude-haiku-4", inputTokens: 1_000_000, outputTokens: 0 }, "totally-unknown-9000");
+  assert.ok(legacyUnknownBase.actual > 0); assert.equal(legacyUnknownBase.baseline, null); assert.equal(legacyUnknownBase.saved, null);
+  // Free-local snapshot is a genuine $0 with real savings vs a known baseline.
+  const freeSnap = mr.snapshotTurnEconomics({ id: "u3", model: "my-local-model", inputTokens: 1_000_000, outputTokens: 0 }, "claude-opus-4-1", { freeLocal: true });
+  const sv3 = mr.savingsForTurn(freeSnap);
+  assert.equal(sv3.actual, 0); assert.ok(sv3.saved > 0);
+  // Summary: unknown turns are counted separately and excluded from $ totals.
+  const knownSnap = mr.snapshotTurnEconomics({ id: "u4", model: "claude-haiku-4", inputTokens: 1_000_000, outputTokens: 0 }, "claude-opus-4-1");
+  const summary = mr.summarizeSavings([unknownSnap, knownSnap]);
+  assert.equal(summary.turns, 2); assert.equal(summary.unknownCostTurns, 1); assert.equal(summary.knownCostTurns, 1);
+  assert.equal(summary.baselineKnownTurns, 1);
+  assert.ok(Math.abs(summary.saved - (knownSnap.baselineCostUsd - knownSnap.costUsd)) < 1e-9, "saved comes only from the known paired turn");
+  assert.ok(Math.abs(summary.pairedActualCost - knownSnap.costUsd) < 1e-9);
+  assert.equal(summary.byModel["totally-unknown-9000"].unknownCostTurns, 1);
+  assert.equal(summary.byModel["totally-unknown-9000"].saved, 0);
+  assert.equal(summary.baselineModel, "claude-opus-4-1", "frozen snapshot baseline is reported, not the caller's default");
+  const onlyUnknown = mr.summarizeSavings([unknownSnap]);
+  assert.equal(onlyUnknown.saved, 0); assert.equal(onlyUnknown.baselineCost, 0); assert.equal(onlyUnknown.savedPct, 0);
+  assert.equal(onlyUnknown.baselineKnownTurns, 0);
+});
+
 test("modelRouter snapshot: unknown model excluded, baseline frozen, savings use snapshot", () => {
   const turn = { id: "m1", model: "totally-unknown-9000", inputTokens: 1000, outputTokens: 100 };
   const snapped = mr.snapshotTurnEconomics(turn, "claude-opus-4-1");
