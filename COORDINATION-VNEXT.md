@@ -11,6 +11,7 @@ functionality online.
 
 | Partition | Paths you may edit | Owner |
 |---|---|---|
+| Multiplayer contract CI | `tests/mp/**`, `.github/workflows/mp.yml` | Arena (2026-12-17, local only) |
 | Shared MP core (coordinator) | `server/yaeger-api/realtime.mjs` (`/mp` namespace only additions), `assets/wonder-mp.js`, this file | Ember coordinator session |
 | Winkit local VM | `server/winkit/deploy/**`, `server/winkit/scripts/**`, `Makefile` winkit-local target, `docs/WINKIT-LOCAL.md` | Ember coordinator session |
 | Hub + bridge | `index.html`, `assets/index-*`, `README.md` (hub claims only), `ops/scripts/check-bridge.mjs` (new) | Ember coordinator workers (claimed 2026-12-16 ~17:45 CT). NOTE: do NOT edit `apps/*/index.html` bridge lines in Grok-owned dirs (puckoff/drive/loop/world/curaitor) — report needed bridge changes here instead. |
@@ -105,3 +106,25 @@ no secrets · report = files changed + exact local test commands/output.
   from Muse VM fails via egress proxy — server-side verified, browser path is the real test.
 - Muse QA workers (opencode ember-1.1-free): wonder/qa-links, wonder/qa-mobile (report-only, no app dirs).
 - Muse will integrate/merge finished lanes + redeploy; workers leave branches, don't deploy.
+
+## PAUSED (user, 2026-12-16 ~18:09 CT)
+All work paused on user word. Muse QA workers stopped. No new lanes, merges,
+or deploys until user resumes. Live state at pause: MP core deployed to VPS,
+/api/mp/rooms + /mp handshake verified, winkit runner healthy.
+
+## RESUMED — Muse assignment (user prompt, 2026-12-16 ~20:40 CT)
+Pause lifted for Muse by direct user prompt: apps/winkit (primary) + apps/world,
+branches muse/winkit, muse/world. NOTE: world was Grok-claimed; user assignment
+supersedes — Grok world worker please stand down / hand off. Muse also keeps
+integration/QA/VPS-deploy partition.
+
+## Muse wave 2 (user: continue, 2026-12-16 ~20:50 CT)
+- muse/winkit-export: rebuild Pages export from current source, smoke+drift green
+- muse/qa-links, muse/qa-mobile: relaunched report lanes
+- Winkit source repo: app-adapter registry implementation lane
+- Integration: VPS doctor, lane merges as they land
+
+## Arena follow-up 2026-12-17
+Completed Ember core handoff note: Arena working locally on /mp room lifecycle only in server/yaeger-api/realtime.mjs with tests/mp. No client or deployment changes.
+
+Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.

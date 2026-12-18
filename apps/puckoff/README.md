@@ -1,5 +1,3 @@
-# puckOFF — Ultimate Arena Combat
-
 Live: <https://yaegerbomb42.github.io/apps/puckoff/> (hub at repo root).
 
 A 3D arena game (React + three.js / react-three-fiber + cannon physics):
@@ -134,3 +132,14 @@ true PNGs, JPEG re-encodes for JPEG-content files, and a real multi-size
   `:focus-visible` + `prefers-reduced-motion` CSS and a Canvas `aria-label`).
 * Root `/ads.txt` for AdSense domain verification (hub partition).
 * Replace duplicate puck placeholder images (11 identical files).
+
+## Multiplayer companion (`wonder-puckoff.js`)
+
+Main also ships an additive WonderMP lobby companion
+(`wonder-puckoff.js`, loaded by `index.html`, tests in
+`tests/wonder-puckoff.test.mjs`): create/quick-play/join-by-code rooms,
+`?room=CODE` deep links, live presence from `mp:room`, copy-invite,
+in-room message relay and a host state relay (`window.WonderPuckoffMP`).
+It never edits the shipped bundle; offline it mounts nothing and the
+arena keeps running solo. This complements the bundle's own legacy
+socket.io namespace (see audit above).

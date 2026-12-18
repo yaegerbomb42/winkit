@@ -7,9 +7,8 @@ import {
   type EvolutionArchive,
 } from "@/lib/evolutionArchive";
 import { parseGenome, type AgentGenome } from "@/lib/genome";
-import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
+import { jsonResponse, readJson, resolveOwner, workspaceNamespaceBlocked } from "@/lib/server/http";
 import { loadArchive, safeWorkspaceId, updateArchive } from "./store";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * Genome archive API.
@@ -22,6 +21,8 @@ export async function GET(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
   const workspaceId = safeWorkspaceId(new URL(req.url).searchParams.get("workspaceId"));
+  const blocked = workspaceNamespaceBlocked(o.user, workspaceId);
+  if (blocked) return blocked;
   const archive = loadArchive(workspaceId);
   return jsonResponse(200, { workspaceId, archive: archiveSummary(archive) });
 }
@@ -29,9 +30,11 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 512 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 512 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const workspaceId = safeWorkspaceId(body.workspaceId);
+  const blocked = workspaceNamespaceBlocked(o.user, workspaceId);
+  if (blocked) return blocked;
   const now = new Date().toISOString();
 
   if (body.action === "seed") {

@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fingerprintSecret, getVault, winkitHome, writePrivateFile } from "./vault";
+import { normalizeCapabilityMeta, type CapabilityMeta } from "../../../shared/model-capabilities.mjs";
 
 export type ProfileProtocol = "anthropic" | "openai-chat" | "openai-responses" | "gemini-native";
 export type ProfileAuth = "bearer" | "header" | "query" | "none";
@@ -22,6 +23,12 @@ export type StoredProfile = {
   models: string[];
   /** Non-secret tier hints used by TopographicField preset routing. */
   tierModels?: Partial<Record<"fast" | "balanced" | "frontier", string>>;
+  /** Provider-reported capability metadata (e.g. Ollama /api/show), preserved verbatim. */
+  capabilities?: CapabilityMeta;
+  /** Per-model reported capabilities keyed by model id. */
+  modelCapabilities?: Record<string, CapabilityMeta>;
+  /** User-verified capabilities; highest precedence, explicit false wins. */
+  verifiedCapabilities?: CapabilityMeta;
   /** Provider-level routing switch. */
   enabled: boolean;
   /** Per-model routing switches; a missing model is active. */
@@ -107,6 +114,9 @@ export type ProfileInput = {
   model?: string;
   models?: unknown;
   tierModels?: unknown;
+  capabilities?: unknown;
+  modelCapabilities?: unknown;
+  verifiedCapabilities?: unknown;
   enabled?: unknown;
   modelStates?: unknown;
   apiKey?: string;
@@ -123,12 +133,26 @@ export function upsertProfile(owner: string, input: ProfileInput): PublicProfile
   const authScheme = AUTHS.includes(input.authScheme as ProfileAuth) ? (input.authScheme as ProfileAuth) : existing?.authScheme ?? "bearer";
   const baseUrl = clean(input.baseUrl, 500) || existing?.baseUrl || "";
   if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) throw new Error("baseUrl must be an http(s) URL");
+  // baseUrl is echoed back in PublicProfile; credentials embedded in it would
+  // leak to the client and bypass the vault. Keys belong in the vault only.
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.username || parsed.password) throw new Error("baseUrl must not contain credentials; save the key separately");
+  } catch (e) {
+    if (e instanceof Error && e.message.includes("credentials")) throw e;
+    throw new Error("baseUrl must be a valid http(s) URL");
+  }
   const id = existing?.id ?? "prof_" + crypto.randomBytes(8).toString("hex");
   const models = Array.isArray(input.models) ? input.models.filter((m): m is string => typeof m === "string").slice(0, 500) : existing?.models ?? [];
   const tierModels =
     input.tierModels && typeof input.tierModels === "object"
       ? (Object.fromEntries(Object.entries(input.tierModels as Record<string, unknown>).filter(([k, v]) => ["fast", "balanced", "frontier"].includes(k) && typeof v === "string")) as StoredProfile["tierModels"])
       : existing?.tierModels;
+  const cleanCaps = (v: unknown, fallback: CapabilityMeta | undefined) => normalizeCapabilityMeta(v) ?? fallback;
+  const modelCapabilities =
+    input.modelCapabilities && typeof input.modelCapabilities === "object"
+      ? (Object.fromEntries(Object.entries(input.modelCapabilities as Record<string, unknown>).map(([k, v]) => [k.slice(0, 200), normalizeCapabilityMeta(v)]).filter(([, v]) => v).slice(0, 500)) as Record<string, CapabilityMeta>)
+      : existing?.modelCapabilities;
   const modelStates =
     input.modelStates && typeof input.modelStates === "object"
       ? (Object.fromEntries(Object.entries(input.modelStates as Record<string, unknown>).filter(([k, v]) => k.length <= 200 && typeof v === "boolean").slice(0, 500)) as Record<string, boolean>)
@@ -144,6 +168,9 @@ export function upsertProfile(owner: string, input: ProfileInput): PublicProfile
     model: clean(input.model, 200) || existing?.model || "",
     models,
     tierModels,
+    capabilities: cleanCaps(input.capabilities, existing?.capabilities),
+    modelCapabilities,
+    verifiedCapabilities: cleanCaps(input.verifiedCapabilities, existing?.verifiedCapabilities),
     enabled: typeof input.enabled === "boolean" ? input.enabled : existing?.enabled ?? true,
     modelStates,
     createdAt: existing?.createdAt ?? now,

@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isExactVersion, mcpInstallDir, mcpInstallSlug, pypiScriptName, MCP_INSTALL_ROOT, type CatalogEntry, type CatalogPackage } from "./catalog-schema";
+import { ipKind } from "./providers/probe";
 
 /**
  * Commands a locked catalog MCP config may invoke inside the VM. There is no
@@ -49,13 +50,7 @@ export function detectToolSchemaDrift(previousHash: string | undefined, tools: u
 /* ───────────── remote URL hygiene ───────────── */
 
 const LOOPBACK = /^(localhost|127(?:\.\d+){3}|\[::1\]|::1)$/i;
-
-function isPrivateIpv4(host: string): boolean {
-  const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  return a === 10 || a === 0 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-}
+const METADATA = new Set(["169.254.169.254", "metadata.google.internal", "metadata", "100.100.100.200", "fd00:ec2::254"]);
 
 export function checkRemoteUrl(raw: string): { ok: true; url: URL } | { ok: false; reason: string } {
   let url: URL;
@@ -64,12 +59,18 @@ export function checkRemoteUrl(raw: string): { ok: true; url: URL } | { ok: fals
   } catch {
     return { ok: false, reason: "invalid URL" };
   }
-  const host = url.hostname.toLowerCase();
+  // Strip brackets + trailing root dot so "[::ffff:7f00:1]" (the URL-normalized
+  // form of ::ffff:127.0.0.1) and "metadata.google.internal." cannot slip past.
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (url.username || url.password) return { ok: false, reason: "credentials in URL are not allowed" };
-  if (host === "169.254.169.254" || host === "metadata.google.internal") return { ok: false, reason: "metadata endpoint blocked" };
-  const loopback = LOOPBACK.test(host);
+  if (METADATA.has(host)) return { ok: false, reason: "metadata endpoint blocked" };
+  const loopback = LOOPBACK.test(host) || host.endsWith(".localhost");
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) return { ok: false, reason: "remote MCP URLs must use HTTPS" };
-  if (!loopback && (isPrivateIpv4(host) || /^\[?(fc|fd|fe80)/i.test(host))) return { ok: false, reason: "private or link-local address blocked" };
+  // ipKind classifies IPv4-mapped/NAT64 IPv6 by its embedded IPv4 target and
+  // covers fe80::/10, fc00::/7, CGNAT and reserved ranges uniformly.
+  const kind = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":") ? ipKind(host) : null;
+  if (kind === "blocked" || kind === "linklocal") return { ok: false, reason: "private or link-local address blocked" };
+  if (!loopback && (kind === "private" || kind === "loopback")) return { ok: false, reason: "private or link-local address blocked" };
   return { ok: true, url };
 }
 

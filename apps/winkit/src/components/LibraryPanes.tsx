@@ -10,7 +10,6 @@ import { ConnectorsManager } from "./ConnectorsManager";
 import { SkillEditorModal, type SkillEditorMode } from "./SkillEditorModal";
 import { Panel, TINT } from "./ui";
 import type { CatalogEntry } from "@/lib/catalog-schema";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 type LibraryItem = { id: string; kind: "tool" | "connector" | "mcp" | "skill"; name: string; description?: string; server?: string };
 type LibraryState = { generatedAt: string | null; items: LibraryItem[]; pinned: string[]; activeForTask: string[] };
@@ -66,8 +65,7 @@ function useCatalogEntries() {
       const { snapshot } = await loadCatalog();
       setEntries(snapshot.entries.filter((e) => e.trust !== "blocked"));
       setGeneratedAt(snapshot.generatedAt);
-    } catch (e) {
-      console.warn("[b3:useCatalogEntries]", formatErrorForLog(e));
+    } catch {
       /* catalog unavailable: built-ins still show */
     }
   }, []);
@@ -84,7 +82,7 @@ function useCatalogEntries() {
     setBusy(true);
     try {
       await refreshCatalog();
-    } catch (e) { console.warn("[b3:refresh]", formatErrorForLog(e)); }
+    } catch {}
     await load();
     setBusy(false);
   };
@@ -206,15 +204,6 @@ export function ToolsConnectorsContent({ used }: { used: Set<string> }) {
   );
 }
 
-export function ToolsConnectorsPane({ used }: { used: Set<string> }) {
-  return (
-    <Panel title="Tools & Connectors" tint={TINT.connectors} className="min-h-0">
-      <div className="flex min-h-0 flex-1 flex-col px-3 pb-3">
-        <ToolsConnectorsContent used={used} />
-      </div>
-    </Panel>
-  );
-}
 
 /** Skills content: starter library, custom Skills Studio skills, and daemon-discovered skills. */
 export function SkillsContent() {
@@ -235,8 +224,7 @@ export function SkillsContent() {
       if (!r.ok) return;
       const j = (await r.json()) as { custom?: SkillDef[] };
       setCustom(Array.isArray(j.custom) ? j.custom : []);
-    } catch (e) {
-      console.warn("[b3:j]", formatErrorForLog(e));
+    } catch {
       /* custom skills unavailable: starters and daemon skills still show */
     }
   }, []);
@@ -427,12 +415,3 @@ export function SkillsContent() {
   );
 }
 
-export function SkillsPane() {
-  return (
-    <Panel title="Skills" tint={TINT.tools} className="min-h-0">
-      <div className="flex min-h-0 flex-1 flex-col px-3 pb-3">
-        <SkillsContent />
-      </div>
-    </Panel>
-  );
-}

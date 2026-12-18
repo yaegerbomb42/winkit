@@ -1,30 +1,36 @@
 /**
- * StickShot multiplayer relay server (Socket.IO).
+ * StickShot arena server (Socket.IO) — server-authoritative.
  *
- * Owns rooms/slots/reconnects (server/rooms.ts) and relays traffic:
- *   guest  --mp:input-->  server  --mp:input {slot, inp}-->  host
- *   host   --mp:snap--->  server  --mp:snap (volatile)--->   guests
- * It never runs the game. Env:
+ * One persistent open world (server/sim.ts); an overflow shard opens only
+ * when the main arena passes MAX_HUMANS_PER_ARENA humans. Join is instant:
+ *   join {v, name} -> ack {ok, playerId, arena, world, tickHz, snapshotHz}
+ *   input {seq, ...} ~30 Hz (latest wins, rate-limited, sanitised)
+ *   snap (volatile, 20 Hz) -> everyone in the arena
+ * Bots fill each arena to TARGET_COMBATANTS and leave as humans arrive.
+ *
+ * Env:
  *   PORT              listen port (default 3790)
- *   HOST              bind address (default 0.0.0.0; the container is
- *                     published on 127.0.0.1 only, see deploy/)
- *   ALLOWED_ORIGINS   comma list of browser origins (default github.io +
- *                     localhost dev). Any http://localhost:* / 127.0.0.1:*
- *                     origin is always allowed for local play.
- *   MAX_ROOMS         default 500
+ *   HOST              bind address (default 0.0.0.0; container published
+ *                     on 172.17.0.1 only, see deploy/)
+ *   ALLOWED_ORIGINS   comma list of browser origins (default github.io;
+ *                     any http://localhost:* / 127.0.0.1:* always allowed)
+ *   MAX_ARENAS        overflow shard cap (default 8; MAX_ROOMS honoured
+ *                     as a legacy alias from the relay era)
  */
 
 import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
 import { Server, type Socket } from 'socket.io';
-import { RoomManager, type Room } from './rooms.ts';
+import { Arena } from './sim.ts';
 import {
-  ERROR_MESSAGES,
   EV,
+  MAX_HUMANS_PER_ARENA,
   PROTOCOL_VERSION,
+  SNAPSHOT_HZ,
+  TICK_HZ,
   TokenBucket,
-  sanitizeInput,
-  type ClosedReason,
+  WORLD,
+  sanitizeArenaInput,
+  sanitizeName,
   type JoinResult,
 } from '../shared/protocol.ts';
 
@@ -34,16 +40,15 @@ export type ServerOptions = {
   port?: number;
   host?: string;
   allowedOrigins?: string[];
-  maxRooms?: number;
-  graceMs?: number;
-  sweepMs?: number;
+  maxArenas?: number;
+  maxHumansPerArena?: number;
   log?: (msg: string) => void;
 };
 
 export type RunningServer = {
   io: Server;
   http: HttpServer;
-  rooms: RoomManager;
+  arenas: Arena[];
   port: number;
   close: () => Promise<void>;
 };
@@ -57,22 +62,35 @@ export function originAllowed(origin: string | undefined, allowed: string[]): bo
   return allowed.includes(origin) || LOCAL_ORIGIN.test(origin);
 }
 
-type SocketData = { playerId?: string; input?: TokenBucket; snap?: TokenBucket; joins?: TokenBucket };
+type SocketData = {
+  playerId?: string;
+  arenaIdx?: number;
+  input?: TokenBucket;
+  joins?: TokenBucket;
+};
 
 export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
   const allowed = opts.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS;
-  const log = opts.log ?? ((m: string) => console.log(`[stickshot-mp] ${m}`));
-  const rooms = new RoomManager({
-    maxRooms: opts.maxRooms,
-    graceMs: opts.graceMs,
-    secret: () => randomBytes(18).toString('base64url'),
-  });
+  const log = opts.log ?? ((m: string) => console.log(`[stickshot-arena] ${m}`));
+  const maxArenas = Math.max(1, opts.maxArenas ?? 8);
+  const maxHumans = Math.max(1, opts.maxHumansPerArena ?? MAX_HUMANS_PER_ARENA);
+  const arenas: Arena[] = [new Arena()];
   const sockets = new Map<string, Socket>(); // playerId -> live socket
+
+  const totalHumans = () => arenas.reduce((n, a) => n + a.humans, 0);
+  const totalBots = () => arenas.reduce((n, a) => n + a.bots, 0);
 
   const http = createServer((req, res) => {
     if (req.url === '/healthz' || req.url === '/') {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ok: true, service: 'stickshot-mp', protocol: PROTOCOL_VERSION, rooms: rooms.roomCount, players: rooms.playerCount }));
+      res.end(JSON.stringify({
+        ok: true,
+        service: 'stickshot-mp',
+        protocol: PROTOCOL_VERSION,
+        arenas: arenas.length,
+        players: totalHumans(),
+        bots: totalBots(),
+      }));
       return;
     }
     // Socket.IO handles /socket.io/*; anything else is a 404.
@@ -88,154 +106,128 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       methods: ['GET', 'POST'],
     },
     allowRequest: (req: IncomingMessage, cb) => cb(null, originAllowed(req.headers.origin, allowed)),
-    maxHttpBufferSize: 256 * 1024,
+    maxHttpBufferSize: 64 * 1024,
     pingInterval: 10_000,
     pingTimeout: 8_000,
     connectionStateRecovery: undefined,
   });
 
-  const broadcastState = (room: Room) => {
-    io.to(room.code).emit(EV.state, rooms.state(room));
-  };
-
-  const closeRoom = (room: Room, reason: ClosedReason) => {
-    io.to(room.code).emit(EV.closed, { reason });
-    for (const p of room.players) {
-      const s = sockets.get(p.id);
-      if (s) {
-        s.leave(room.code);
-        (s.data as SocketData).playerId = undefined;
-      }
-      sockets.delete(p.id);
+  /** First arena with room for a human; opens a shard if allowed. */
+  const pickArena = (): number => {
+    for (let i = 0; i < arenas.length; i++) {
+      if (arenas[i].humans < maxHumans) return i;
     }
-    log(`room ${room.code} closed (${reason})`);
-  };
-
-  const bindPlayer = (socket: Socket, room: Room, playerId: string) => {
-    const prev = sockets.get(playerId);
-    if (prev && prev.id !== socket.id) {
-      // Same player reconnected from a new socket: retire the old one.
-      (prev.data as SocketData).playerId = undefined;
-      prev.leave(room.code);
-      prev.disconnect(true);
+    if (arenas.length < maxArenas) {
+      arenas.push(new Arena());
+      log(`overflow arena ${arenas.length - 1} opened`);
+      return arenas.length - 1;
     }
-    sockets.set(playerId, socket);
-    (socket.data as SocketData).playerId = playerId;
-    socket.join(room.code);
+    return -1;
   };
 
   const leaveCurrent = (socket: Socket) => {
-    const pid = (socket.data as SocketData).playerId;
-    if (!pid) return;
-    const r = rooms.leave(pid);
-    (socket.data as SocketData).playerId = undefined;
-    sockets.delete(pid);
-    socket.leave(r?.room.code ?? '');
-    if (!r) return;
-    if (r.closed) closeRoom(r.room, 'host_left');
-    else broadcastState(r.room);
+    const data = socket.data as SocketData;
+    if (!data.playerId || data.arenaIdx === undefined) return;
+    arenas[data.arenaIdx]?.removePlayer(data.playerId);
+    sockets.delete(data.playerId);
+    socket.leave(`arena:${data.arenaIdx}`);
+    data.playerId = undefined;
+    data.arenaIdx = undefined;
   };
 
   io.on('connection', (socket) => {
     const now = Date.now();
     const data = socket.data as SocketData;
-    data.input = new TokenBucket(90, 60, now);
-    data.snap = new TokenBucket(60, 40, now);
+    data.input = new TokenBucket(90, 60, now); // ~30 Hz legit, burst headroom
     data.joins = new TokenBucket(5, 0.5, now);
 
-    const reply = (ack: unknown, res: JoinResult) => {
-      if (typeof ack === 'function') ack(res);
-    };
-    const bad = (ack: unknown, code: 'bad_request' | 'version' | 'rate_limited') =>
-      reply(ack, { ok: false, error: code, message: ERROR_MESSAGES[code] });
-
-    socket.on(EV.create, (req: unknown, ack: unknown) => {
-      const r = (req ?? {}) as { v?: unknown; name?: unknown };
-      if (!data.joins!.take(Date.now())) return bad(ack, 'rate_limited');
-      if (r.v !== PROTOCOL_VERSION) return bad(ack, 'version');
-      leaveCurrent(socket);
-      const res = rooms.create(r.name);
-      if (!res.ok) return reply(ack, res);
-      bindPlayer(socket, res.room, res.player.id);
-      log(`room ${res.room.code} created`);
-      reply(ack, { ok: true, code: res.room.code, playerId: res.player.id, token: res.player.token, slot: res.player.slot, rejoined: false, state: rooms.state(res.room) });
-      broadcastState(res.room);
-    });
-
-    socket.on(EV.autoJoin, (req: unknown, ack: unknown) => {
-      const r = (req ?? {}) as { v?: unknown; name?: unknown; code?: unknown };
-      if (!data.joins!.take(Date.now())) return bad(ack, 'rate_limited');
-      if (r.v !== PROTOCOL_VERSION) return bad(ack, 'version');
-      leaveCurrent(socket);
-      const res = rooms.autoJoin(r.name, r.code);
-      if (!res.ok) return reply(ack, res);
-      bindPlayer(socket, res.room, res.player.id);
-      log(`room ${res.room.code}: slot ${res.player.slot} auto-joined (${res.room.players.length} players)`);
-      reply(ack, { ok: true, code: res.room.code, playerId: res.player.id, token: res.player.token, slot: res.player.slot, rejoined: res.rejoined, state: rooms.state(res.room) });
-      broadcastState(res.room);
-    });
-
     socket.on(EV.join, (req: unknown, ack: unknown) => {
-      const r = (req ?? {}) as { v?: unknown; code?: unknown; name?: unknown; token?: unknown };
-      if (!data.joins!.take(Date.now())) return bad(ack, 'rate_limited');
-      if (r.v !== PROTOCOL_VERSION) return bad(ack, 'version');
-      const current = data.playerId ? rooms.roomOf(data.playerId) : undefined;
-      if (current && current.code !== String(r.code ?? '').toUpperCase()) leaveCurrent(socket);
-      const res = rooms.join(r.code, r.name, r.token);
-      if (!res.ok) return reply(ack, res);
-      bindPlayer(socket, res.room, res.player.id);
-      log(`room ${res.room.code}: slot ${res.player.slot} ${res.rejoined ? 'rejoined' : 'joined'} (${res.room.players.length} players)`);
-      reply(ack, { ok: true, code: res.room.code, playerId: res.player.id, token: res.player.token, slot: res.player.slot, rejoined: res.rejoined, state: rooms.state(res.room) });
-      broadcastState(res.room);
+      const reply = (res: JoinResult) => {
+        if (typeof ack === 'function') ack(res);
+      };
+      if (!data.joins!.take(Date.now())) {
+        return reply({ ok: false, error: 'rate_limited', message: 'Too many attempts. Wait a few seconds.' });
+      }
+      const r = (req ?? {}) as { v?: unknown; name?: unknown };
+      if (r.v !== PROTOCOL_VERSION) {
+        return reply({ ok: false, error: 'version', message: 'Your game is out of date. Refresh the page.' });
+      }
+      leaveCurrent(socket);
+      const arenaIdx = pickArena();
+      if (arenaIdx < 0) {
+        return reply({ ok: false, error: 'server_full', message: 'The arena is full. Try again in a minute.' });
+      }
+      const name = sanitizeName(r.name, 'Player');
+      const player = arenas[arenaIdx].addHuman(name);
+      data.playerId = player.id;
+      data.arenaIdx = arenaIdx;
+      sockets.set(player.id, socket);
+      socket.join(`arena:${arenaIdx}`);
+      log(`${name} (${player.id}) joined arena ${arenaIdx} — ${arenas[arenaIdx].humans} humans, ${arenas[arenaIdx].bots} bots`);
+      reply({
+        ok: true,
+        playerId: player.id,
+        arena: arenaIdx,
+        world: WORLD,
+        tickHz: TICK_HZ,
+        snapshotHz: SNAPSHOT_HZ,
+      });
+      // Immediate snapshot so the client renders the world without waiting.
+      socket.emit(EV.snap, arenas[arenaIdx].snapshot(arenaIdx, Date.now(), false));
+    });
+
+    socket.on(EV.input, (raw: unknown) => {
+      if (!data.playerId || data.arenaIdx === undefined) return;
+      if (!data.input!.take(Date.now())) return;
+      const inp = sanitizeArenaInput(raw);
+      if (!inp) return;
+      arenas[data.arenaIdx]?.setInput(data.playerId, inp);
     });
 
     socket.on(EV.leave, (ack?: unknown) => {
       leaveCurrent(socket);
-      // Ack lets the browser close its socket only after the server has
-      // actually removed the player, instead of leaving a ghost slot.
       if (typeof ack === 'function') ack();
-    });
-
-    socket.on(EV.input, (raw: unknown) => {
-      const pid = data.playerId;
-      if (!pid || !data.input!.take(Date.now())) return;
-      const room = rooms.roomOf(pid);
-      const me = rooms.playerById(pid);
-      if (!room || !me || room.hostId === pid) return;
-      const inp = sanitizeInput(raw);
-      if (!inp) return;
-      const host = sockets.get(room.hostId);
-      host?.emit(EV.input, { slot: me.slot, inp });
-    });
-
-    socket.on(EV.snap, (snap: unknown) => {
-      const pid = data.playerId;
-      if (!pid || !snap || typeof snap !== 'object' || !data.snap!.take(Date.now())) return;
-      const room = rooms.roomOf(pid);
-      if (!room || room.hostId !== pid) return;
-      socket.to(room.code).volatile.emit(EV.snap, snap);
     });
 
     socket.on(EV.ping, (_t: unknown, ack: unknown) => {
       if (typeof ack === 'function') ack(Date.now());
     });
 
-    socket.on('disconnect', () => {
-      const pid = data.playerId;
-      if (!pid || sockets.get(pid) !== socket) return;
-      sockets.delete(pid);
-      const room = rooms.disconnect(pid);
-      if (room) broadcastState(room);
-    });
+    socket.on('disconnect', () => leaveCurrent(socket));
   });
 
-  const sweepTimer = setInterval(() => {
-    for (const r of rooms.sweep()) {
-      if (r.closed) closeRoom(r.room, 'host_left');
-      else broadcastState(r.room);
+  // Fixed-timestep sim + snapshot broadcast. Accumulator keeps the tick
+  // rate honest under timer jitter; capped so a stall can't spiral.
+  const tickMs = 1000 / TICK_HZ;
+  let snapCredit = 0; // fractional accumulator: exact SNAPSHOT_HZ over time
+  let last = Date.now();
+  let acc = 0;
+  const loop = setInterval(() => {
+    const now = Date.now();
+    acc = Math.min(acc + (now - last), tickMs * 5);
+    last = now;
+    while (acc >= tickMs) {
+      acc -= tickMs;
+      snapCredit += SNAPSHOT_HZ / TICK_HZ;
+      const sendSnap = snapCredit >= 1;
+      if (sendSnap) snapCredit -= 1;
+      for (let i = 0; i < arenas.length; i++) {
+        const arena = arenas[i];
+        arena.step(1 / TICK_HZ);
+        if (sendSnap && arena.humans > 0) {
+          io.to(`arena:${i}`).volatile.emit(EV.snap, arena.snapshot(i, now));
+        }
+      }
     }
-  }, opts.sweepMs ?? 2_000);
-  sweepTimer.unref();
+    // Reap empty overflow shards (arena 0 is the persistent world).
+    for (let i = arenas.length - 1; i >= 1; i--) {
+      if (arenas[i].humans === 0) {
+        arenas.splice(i, 1);
+        log(`overflow arena ${i} closed (empty)`);
+      }
+    }
+  }, Math.max(4, Math.floor(tickMs / 2)));
+  loop.unref();
 
   return new Promise((resolve) => {
     http.listen(opts.port ?? 3790, opts.host ?? '0.0.0.0', () => {
@@ -245,11 +237,11 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
       resolve({
         io,
         http,
-        rooms,
+        arenas,
         port,
         close: () =>
           new Promise<void>((done) => {
-            clearInterval(sweepTimer);
+            clearInterval(loop);
             io.close(() => done());
           }),
       });
@@ -271,7 +263,7 @@ if (isMain) {
     port: Number(process.env.PORT) || 3790,
     host: process.env.HOST || '0.0.0.0',
     allowedOrigins: origins.length ? origins : DEFAULT_ALLOWED_ORIGINS,
-    maxRooms: Number(process.env.MAX_ROOMS) || 500,
+    maxArenas: Number(process.env.MAX_ARENAS) || Number(process.env.MAX_ROOMS) || 8,
   });
   const stop = () => {
     srv.close().then(() => process.exit(0));

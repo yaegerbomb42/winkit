@@ -8,16 +8,28 @@ import { shouldResetAfterRun, vmResetRequest } from "./vmPersistence";
 import { compileAgentConfig, type CompiledRuntimePlan, type ModelRotationConfig } from "./agentConfigCompiler";
 import { getSettingsV2, recordHealth, updateRouting } from "./settingsV2";
 import { resolveProviderRoute, routingIsConfigured, type ModelRef, type RoutingHealth, type SettingsV2, type TierRole } from "./providers/router";
-import { compilePromptContext, estimateTokens, summarizeTurns, turnsFromEntries, type CompiledContext } from "./contextEngine";
-import { emptyTrajectory, reduceTrajectory, trajectoryDelta } from "./trajectory";
-import { extractMemoryCandidates, MemoryClient, retrieveMemories, type MemoryRecord } from "./memory";
-import { classifyTask, materializePool, poolCursorPatch, poolCursorsFromRouting, recordUsageTurn, roleForPrompt, rotationFromRouting, savingsForTurn, selectPoolModel, subAgentEnv, tierRoute, type RotationStyle, type TaskKind } from "./modelRouter";
+import { compilePromptContext, effectiveContextControls, loadIdentityDocs, receiptForCompiled, summarizeTurns, turnsFromEntries, type CompiledContext, type ContextControls, type ContextReceipt } from "./contextEngine";
+import { emptyTrajectory, projectEvents, reconcileTerminal, reduceTrajectory, SeqGate, trajectoryDelta, TrajectoryProjector } from "./trajectory";
+import { extractMemoryCandidates, MemoryClient, memorySimilarity, retrieveMemories, type MemoryRecord } from "./memory";
+import {
+  distillTaste,
+  literalLatentPrePass,
+  recordTasteSignal as recordCompassSignal,
+  renderTastePrePass,
+  tasteClient,
+  tasteTopic,
+  topTasteRules,
+  type LegacyTasteSignal,
+  type TasteRule,
+} from "./tasteLedger";
+import { FocusWatchdog, loadGraveyard, recordDeadEnd, type GraveyardEntry, type WatchdogVerdict } from "./focusWatchdog";
+import { applyBudget, budgetFromRouting, classifyTaskDetailed, escalationStep, getUsageTurns, materializePool, newEscalationState, poolCursorPatch, poolCursorsFromRouting, recordRoutingDecision, recordUsageTurn, snapshotTurnEconomics, bucketPosteriors, getRouteOutcomes, learnedFromRouting, outcomeBucketKey, shadowDecision, contextBand, rotationFromRouting, routingDecisionLine, savingsForTurn, selectPoolModel, selectTierModel, spendSince, subAgentEnv, tierRank, tierRole, tierRoute, type EscalationState, type RotationStyle, type RoutingDecision, type RoutingTier, type TaskKind } from "./modelRouter";
 import type { McpServerCandidate, SkillCandidate } from "./skillRouter";
 import type { SkillDef } from "./skills";
-import { WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
+import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
 import { autoTitle, SESSION_TITLE_DEFAULT } from "./sessionHistory";
 import { getSettings, providerConfig } from "./settings";
-import { formatErrorForLog } from "@/lib/errorInfo";
+import { cachedGoalContext } from "./goals";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
 
@@ -49,6 +61,10 @@ export type Entry = {
   rollback?: RollbackMeta;
   /** Served-model badge for the turn that produced this entry; absent when unknown (older entries). */
   turn?: TurnBadge;
+  /** Daemon identity (runId, seq, blockIndex); id above is presentation-only. */
+  runId?: string;
+  seq?: number;
+  blockIndex?: number;
 };
 
 /**
@@ -97,281 +113,6 @@ const oneLine = (s: string, n = 160) => {
 };
 
 const short = (sha: unknown) => (typeof sha === "string" ? sha.slice(0, 8) : "");
-
-/* ───────────── structured multi-context stores (docs/notes/04 §contexts) ─────────────
- * The Contexts panel is a live manager over every context store the agent can
- * receive: short-term memory, long-term memory, conversation history, tool-use
- * history, plus the workspace repos/files/images. Each store is inspectable
- * (what would be sent), routable to one of the daemon's five planes, and can be
- * pinned (forced into the prompt) or pruned (kept readable but never sent).
- * The board is pure and isomorphic so the UI and tests share one interpretation
- * of state, routing and budgets.
- */
-
-export type ContextStoreId = "shortMemory" | "longMemory" | "conversationHistory" | "toolHistory" | "repos" | "files" | "images";
-export type ContextPlaneId = "system" | "ltm" | "stm" | "history" | "visual";
-export type ContextStoreState = "auto" | "pinned" | "pruned";
-
-export const CONTEXT_STORE_IDS: ContextStoreId[] = ["shortMemory", "longMemory", "conversationHistory", "toolHistory", "repos", "files", "images"];
-export const CONTEXT_PLANE_IDS: ContextPlaneId[] = ["system", "ltm", "stm", "history", "visual"];
-/** Must mirror CONTEXT_PLANES in public/winkit.mjs (docs/notes/04). */
-export const CONTEXT_PLANE_SHARES: Record<ContextPlaneId, number> = { system: 0.08, ltm: 0.1, stm: 0.12, history: 0.45, visual: 0.25 };
-
-export const CONTEXT_STORE_META: Record<ContextStoreId, { label: string; hint: string; color: string; plane: ContextPlaneId; kind?: CtxItem["kind"] }> = {
-  shortMemory: { label: "Short-Term Memory", hint: "The rolling working set for the current task", color: "94 234 212", plane: "stm" },
-  longMemory: { label: "Long-Term Memory", hint: "Durable cross-session memories retrieved for this turn", color: "167 139 250", plane: "ltm" },
-  conversationHistory: { label: "Conversation History", hint: "User and assistant turns kept in the live window", color: "147 197 253", plane: "history" },
-  toolHistory: { label: "Tool Use History", hint: "Tool, shell, file, browser and computer results", color: "125 211 252", plane: "history" },
-  repos: { label: "Repositories", hint: "Attached repos available to the agent", color: "251 191 36", plane: "system", kind: "repo" },
-  files: { label: "Files", hint: "Attached and agent-touched workspace files", color: "125 180 255", plane: "system", kind: "file" },
-  images: { label: "Images", hint: "Screenshots and image attachments in the visual ring", color: "253 224 71", plane: "visual", kind: "image" },
-};
-
-export type ContextStoreItem = {
-  id: string;
-  label: string;
-  text: string;
-  tokens: number;
-  pinned?: boolean;
-  at?: number;
-  /** Backing memory id / workspace path, for inspection and edits. */
-  ref?: string;
-};
-
-/** Minimal log-entry shape the store board reads (compatible with AgentEntryLike). */
-export type ContextStoreEntry = { id: number | string; kind: string; text: string; tag?: string; detail?: string; at?: number };
-
-export type ContextStore = {
-  id: ContextStoreId;
-  label: string;
-  hint: string;
-  color: string;
-  /** Plane this store is routed to (user override or its default). */
-  plane: ContextPlaneId;
-  defaultPlane: ContextPlaneId;
-  state: ContextStoreState;
-  items: ContextStoreItem[];
-  count: number;
-  tokens: number;
-  /** Budget granted by the routed plane (share of the per-turn budget). */
-  budget: number;
-};
-
-export type ContextStoresView = {
-  budget: number;
-  stores: ContextStore[];
-  totalTokens: number;
-  pinned: number;
-  pruned: number;
-};
-
-/** Persisted per-user store routing/pin choices (localStorage). */
-export type ContextStorePrefs = {
-  states: Partial<Record<ContextStoreId, ContextStoreState>>;
-  planes: Partial<Record<ContextStoreId, ContextPlaneId>>;
-};
-
-const isStoreId = (v: unknown): v is ContextStoreId => typeof v === "string" && (CONTEXT_STORE_IDS as readonly string[]).includes(v);
-const isPlaneId = (v: unknown): v is ContextPlaneId => typeof v === "string" && (CONTEXT_PLANE_IDS as readonly string[]).includes(v);
-const isStoreState = (v: unknown): v is ContextStoreState => v === "auto" || v === "pinned" || v === "pruned";
-
-const safeObject = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
-
-/**
- * Defensive read of persisted prefs: unknown store ids, planes and states are
- * dropped so a corrupt localStorage entry can never panic the panel. "auto"
- * and the default plane are represented by absence.
- */
-export function normalizeContextStorePrefs(raw: unknown): ContextStorePrefs {
-  const src = safeObject(raw);
-  const states: ContextStorePrefs["states"] = {};
-  const planes: ContextStorePrefs["planes"] = {};
-  for (const [id, value] of Object.entries(safeObject(src.states))) {
-    if (isStoreId(id) && (value === "pinned" || value === "pruned")) states[id] = value;
-  }
-  for (const [id, value] of Object.entries(safeObject(src.planes))) {
-    if (isStoreId(id) && isPlaneId(value) && value !== CONTEXT_STORE_META[id].plane) planes[id] = value;
-  }
-  return { states, planes };
-}
-
-/** Applies a pin/prune and/or plane change to a pref object (pure). */
-export function applyContextStorePref(prefs: ContextStorePrefs, id: ContextStoreId, patch: { state?: ContextStoreState; plane?: ContextPlaneId }): ContextStorePrefs {
-  const next = normalizeContextStorePrefs(prefs);
-  if (patch.state !== undefined) {
-    if (!isStoreState(patch.state)) throw new Error("state must be auto, pinned or pruned");
-    if (patch.state === "auto") delete next.states[id];
-    else next.states[id] = patch.state;
-  }
-  if (patch.plane !== undefined) {
-    if (!isPlaneId(patch.plane)) throw new Error("unknown context plane");
-    if (patch.plane === CONTEXT_STORE_META[id].plane) delete next.planes[id];
-    else next.planes[id] = patch.plane;
-  }
-  return next;
-}
-
-const PREFS_KEY = "winkit.contextStores.v1";
-
-/** Reads persisted prefs from localStorage; safe on the server / in tests. */
-export function readContextStorePrefs(): ContextStorePrefs {
-  if (typeof window === "undefined") return { states: {}, planes: {} };
-  try {
-    return normalizeContextStorePrefs(JSON.parse(window.localStorage.getItem(PREFS_KEY) || "null"));
-  } catch {
-    return { states: {}, planes: {} };
-  }
-}
-
-/** Persists prefs; a storage failure (private mode, quota) is never fatal. */
-export function writeContextStorePrefs(prefs: ContextStorePrefs): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(PREFS_KEY, JSON.stringify(normalizeContextStorePrefs(prefs)));
-  } catch (e) { console.warn("[b3:writeContextStorePrefs]", formatErrorForLog(e)); }
-}
-
-const CLIP_ITEM_TEXT = 2000;
-const clipItem = (text: string) => (text.length > CLIP_ITEM_TEXT ? text.slice(0, CLIP_ITEM_TEXT) + "…" : text);
-
-const isConversationKind = (kind: string) => kind === "user" || kind === "assistant" || kind === "thought" || kind === "thinking";
-const isToolKind = (kind: string) => kind === "tool" || kind === "bash" || kind === "file" || kind === "computer" || kind === "browser";
-
-/** The rolling working set: the newest 12 conversational + tool entries. */
-const SHORT_TERM_SLICE = 12;
-const shortTermSlice = <T extends ContextStoreEntry>(entries: ReadonlyArray<T>): T[] =>
-  entries.filter((e) => isConversationKind(e.kind) || isToolKind(e.kind)).slice(-SHORT_TERM_SLICE);
-
-function entryItem(e: ContextStoreEntry, prefix: string): ContextStoreItem | null {
-  const text = [e.text, e.detail].filter(Boolean).join("\n").trim();
-  if (!text) return null;
-  return { id: `${prefix}:${e.id}`, label: e.tag || e.kind, text: clipItem(text), tokens: estimateTokens(text), at: e.at };
-}
-
-/**
- * Builds the seven stores from the live inputs. Every item records the tokens it
- * would spend on the routed plane; the store budget mirrors the daemon's 5-plane
- * split so the panel shows the same ceilings the run is compacted against.
- */
-export function buildContextStores(input: {
-  entries?: ReadonlyArray<ContextStoreEntry>;
-  ctx?: ReadonlyArray<CtxItem>;
-  memories?: ReadonlyArray<MemoryRecord>;
-  budget?: number;
-  prefs?: ContextStorePrefs;
-}): ContextStoresView {
-  const budget = Math.max(1000, Math.round(Number(input.budget) || 0) || 200_000);
-  const prefs = normalizeContextStorePrefs(input.prefs);
-  const entries = input.entries ?? [];
-  const ctx = input.ctx ?? [];
-  const memories = input.memories ?? [];
-
-  // Short-term memory is the newest slice of the working conversation + tools;
-  // the full stores below keep everything so nothing is hidden from inspection.
-  const shortItems = shortTermSlice(entries)
-    .map((e) => entryItem(e, "stm"))
-    .filter((i): i is ContextStoreItem => !!i);
-  const conversationItems = entries
-    .filter((e) => isConversationKind(e.kind))
-    .map((e) => entryItem(e, "conv"))
-    .filter((i): i is ContextStoreItem => !!i);
-  const toolItems = entries
-    .filter((e) => isToolKind(e.kind))
-    .map((e) => entryItem(e, "tool"))
-    .filter((i): i is ContextStoreItem => !!i);
-  const memoryItems: ContextStoreItem[] = memories
-    .filter((m) => !m.supersededAt)
-    .map((m) => ({ id: `mem:${m.id}`, label: m.bucket, text: clipItem(m.text), tokens: estimateTokens(m.text), pinned: m.pinned, ref: m.id }));
-  const ctxItems = (kind: CtxItem["kind"]) =>
-    ctx
-      .filter((c) => c.kind === kind)
-      .map((c) => ({ id: `ctx:${kind}:${c.id}`, label: c.label, text: `Attached ${kind}: ${c.label}`, tokens: estimateTokens(c.label), at: undefined, ref: c.label }));
-
-  const itemsFor: Record<ContextStoreId, ContextStoreItem[]> = {
-    shortMemory: shortItems,
-    longMemory: memoryItems,
-    conversationHistory: conversationItems,
-    toolHistory: toolItems,
-    repos: ctxItems("repo"),
-    files: ctxItems("file"),
-    images: ctxItems("image"),
-  };
-
-  const stores = CONTEXT_STORE_IDS.map((id) => {
-    const meta = CONTEXT_STORE_META[id];
-    const plane = prefs.planes[id] ?? meta.plane;
-    const items = itemsFor[id];
-    return {
-      id,
-      label: meta.label,
-      hint: meta.hint,
-      color: meta.color,
-      plane,
-      defaultPlane: meta.plane,
-      state: prefs.states[id] ?? "auto",
-      items,
-      count: items.length,
-      tokens: items.reduce((n, item) => n + item.tokens, 0),
-      budget: Math.max(0, Math.floor(budget * CONTEXT_PLANE_SHARES[plane])),
-    } satisfies ContextStore;
-  });
-  return {
-    budget,
-    stores,
-    totalTokens: stores.reduce((n, s) => n + s.tokens, 0),
-    pinned: stores.filter((s) => s.state === "pinned").length,
-    pruned: stores.filter((s) => s.state === "pruned").length,
-  };
-}
-
-/**
- * Applies the store board to the compiler inputs: pruned stores are hard-
- * excluded, pinned ctx stores become protected pinned files, and a pinned
- * long-term store promotes its newest memories to protected rules. Pruning the
- * short-term store drops only the rolling working set, leaving older history
- * that the conversation/tool stores still own. Returns the exact inputs the
- * send path would compile.
- */
-export function routeContextStoreInputs<T extends ContextStoreEntry = ContextStoreEntry>(
-  input: { entries?: ReadonlyArray<T>; ctx?: ReadonlyArray<CtxItem>; memories?: ReadonlyArray<MemoryRecord> },
-  view: ContextStoresView,
-): { entries: T[]; ctx: CtxItem[]; memories: MemoryRecord[]; pinnedFiles: string[]; pinnedRules: string[]; excluded: ContextStoreId[] } {
-  const state = new Map(view.stores.map((s) => [s.id, s.state]));
-  const ctxState = (kind: CtxItem["kind"]) => {
-    const id = CONTEXT_STORE_IDS.find((sid) => CONTEXT_STORE_META[sid].kind === kind);
-    return id ? state.get(id) ?? "auto" : "auto";
-  };
-  const prunedKinds = new Set<CtxItem["kind"]>((["repo", "file", "image"] as const).filter((kind) => ctxState(kind) === "pruned"));
-  const prunedConv = state.get("conversationHistory") === "pruned";
-  const prunedTool = state.get("toolHistory") === "pruned";
-  const prunedMemory = state.get("longMemory") === "pruned";
-  const prunedShort = state.get("shortMemory") === "pruned";
-  const shortIds = prunedShort ? new Set(shortTermSlice(input.entries ?? []).map((e) => e.id)) : null;
-
-  const entries = (input.entries ?? []).filter(
-    (e) =>
-      !(prunedConv && isConversationKind(e.kind)) &&
-      !(prunedTool && isToolKind(e.kind)) &&
-      !(shortIds?.has(e.id) ?? false),
-  );
-  const ctx = (input.ctx ?? []).filter((c) => !prunedKinds.has(c.kind));
-  const memories = prunedMemory ? [] : (input.memories ?? []).filter((m) => !m.supersededAt);
-
-  const pinnedFiles = [...new Set(ctx.filter((c) => ctxState(c.kind) === "pinned").map((c) => c.label))];
-  const pinnedRules = state.get("longMemory") === "pinned" ? memories.slice(0, 8).map((m) => m.text) : [];
-  const excluded = view.stores.filter((s) => s.state === "pruned").map((s) => s.id);
-  return { entries: [...entries], ctx: [...ctx], memories: [...memories], pinnedFiles, pinnedRules, excluded };
-}
-
-/** Per-plane token load of the store board, for the 5-plane readout. */
-export function contextStorePlaneLoad(view: ContextStoresView): Record<ContextPlaneId, { tokens: number; budget: number; stores: ContextStoreId[] }> {
-  const out = Object.fromEntries(CONTEXT_PLANE_IDS.map((p) => [p, { tokens: 0, budget: Math.floor(view.budget * CONTEXT_PLANE_SHARES[p]), stores: [] as ContextStoreId[] }])) as Record<ContextPlaneId, { tokens: number; budget: number; stores: ContextStoreId[] }>;
-  for (const store of view.stores) {
-    out[store.plane].tokens += store.tokens;
-    out[store.plane].stores.push(store.id);
-  }
-  return out;
-}
 
 function rollbackEntry(ev: Record<string, unknown>): Omit<Entry, "id"> {
   const rb: RollbackMeta = {
@@ -534,42 +275,10 @@ export function mapDaemonStatus(status: string | null | undefined): RunStatus {
 
 export const isTerminalRunStatus = (s: RunStatus): boolean => s === "completed" || s === "error" || s === "stopped";
 
-/** Minimal replay rendering used when hydrating persisted daemon frames. */
-function collectHydrated(ev: Record<string, unknown> | null, out: Omit<Entry, "id">[]) {
-  if (!ev || typeof ev !== "object") return;
-  if (ev.type === "assistant") {
-    const msg = (ev.message ?? {}) as { content?: { type: string; text?: string; thinking?: string; id?: string; name?: string }[] };
-    const badge = turnBadgeFromEvent(ev);
-    let badgePending = !!badge;
-    const turn = () => {
-      if (!badgePending || !badge) return undefined;
-      badgePending = false;
-      return badge;
-    };
-    for (const b of msg.content ?? []) {
-      const mapped = assistantBlockEntry(b);
-      if (mapped) out.push({ ...mapped, turn: turn() });
-      else if (b.type === "tool_use") {
-        const c = classify(b.name ?? "", ((b as { input?: Record<string, unknown> }).input ?? {}) as Record<string, unknown>);
-        out.push({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn() });
-      }
-    }
-  } else if (ev.type === "result" && ev.is_error) {
-    out.push({ kind: "error", tag: "error", text: oneLine(String(ev.result ?? ev.subtype ?? "failed"), 300), err: true });
-  } else if (ev.type === "winkit") {
-    if (ev.event === "stderr" && ev.text) out.push({ kind: "error", tag: "error", text: oneLine(String(ev.text), 300), err: true });
-    if (ev.event === "loop_nudge") out.push({ kind: "status", tag: "loop guard", text: oneLine(String(ev.text ?? "Stuck loop detected — course-correction nudge sent to the agent."), 300) });
-    if (ev.event === "checkpoint") {
-      const cp = checkpointEntry(ev);
-      if (cp) out.push(cp);
-    }
-  }
-}
-
 function client_beacon(sid: string, runId: string, events: StoredEvent[]) {
   try {
     navigator.sendBeacon?.("/api/sessions/" + encodeURIComponent(sid) + "/events", new Blob([JSON.stringify({ runId, events: events.map((e) => ({ seq: e.seq, kind: e.kind, payload: e.payload })) })], { type: "application/json" }));
-  } catch (e) { console.warn("[b3:client_beacon]", formatErrorForLog(e)); }
+  } catch {}
 }
 
 /* ───────────── live brain wiring: context + memory + router + JIT ─────────────
@@ -592,13 +301,54 @@ export type BrainContextPayload = {
   used: number;
   memories: number;
   dedupedFiles: string[];
+  /** Compiled-stage context receipt (metadata only); daemon/gateway answer with theirs. */
+  receipt?: ContextReceipt;
 };
+
+/** Immutable record of one actual send: compiled receipt + daemon receipts as they arrive. */
+export type SendSnapshot = {
+  at: number;
+  compiled: ContextReceipt;
+  assembled: ContextReceipt | null;
+  dispatched: ContextReceipt | null;
+};
+
+let lastSendSnapshot: SendSnapshot | null = null;
+let prevSendSnapshot: SendSnapshot | null = null;
+export const SEND_SNAPSHOT_EVENT = "winkit-send-snapshot";
+export function getSendSnapshots(): { last: SendSnapshot | null; prev: SendSnapshot | null } {
+  return { last: lastSendSnapshot, prev: prevSendSnapshot };
+}
+function recordSendSnapshot(compiled: ContextReceipt): void {
+  prevSendSnapshot = lastSendSnapshot;
+  lastSendSnapshot = Object.freeze({ at: Date.now(), compiled, assembled: null, dispatched: null });
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SEND_SNAPSHOT_EVENT));
+}
+/** Daemon receipt events (run:context_receipt) attach to the current send snapshot. */
+export function recordDaemonReceipt(receipt: ContextReceipt): void {
+  if (!lastSendSnapshot || (receipt.stage !== "assembled" && receipt.stage !== "dispatched")) return;
+  lastSendSnapshot = Object.freeze({ ...lastSendSnapshot, [receipt.stage]: receipt });
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SEND_SNAPSHOT_EVENT));
+}
 
 export type BrainMemoryStore = Pick<MemoryClient, "list" | "saveMany">;
 
 let sharedMemoryClient: MemoryClient | null = null;
 export function brainMemoryClient(): MemoryClient {
   return (sharedMemoryClient ??= new MemoryClient());
+}
+
+/**
+ * Legacy adapter (thin-ledger era): saves one legacy signal as a
+ * behavior_rules memory through an injectable store. Internal callers use
+ * the core ledger (recordCompassSignal); this stays for compatibility.
+ */
+export async function recordTasteSignal(signal: LegacyTasteSignal, store: Pick<MemoryClient, "saveDetailed"> = brainMemoryClient()): Promise<void> {
+  const candidate = distillTaste([signal])[0];
+  if (!candidate) return;
+  const result = await store.saveDetailed(candidate);
+  if (!result.memory || result.action === "blocked") throw new Error("Could not save taste feedback");
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("winkit-memory-changed"));
 }
 
 /**
@@ -614,33 +364,60 @@ export function compileBrainContext(input: {
   ctx: CtxItem[];
   attachmentNames?: string[];
   memories: MemoryRecord[];
+  /** Steering taste rules (implicit-feedback ledger); empty = pre-Compass behavior. */
+  tasteRules?: TasteRule[];
+  /** Watchdog graveyard constraints (core entries and/or legacy strings). */
+  graveyard?: Array<GraveyardEntry | string>;
   budget: number;
   now?: number;
-  /** Extra protected rules/files promoted by pinned context stores. */
-  pinnedRules?: string[];
-  pinnedFiles?: string[];
-}): { payload: BrainContextPayload | null; compiled: CompiledContext; retrieved: MemoryRecord[] } {
+  /** User context controls/profile; defaults to the saved effective controls. */
+  controls?: ContextControls;
+  topK?: number;
+}): { payload: BrainContextPayload | null; compiled: CompiledContext; retrieved: MemoryRecord[]; receipt: ContextReceipt } {
   const budget = Math.max(1000, Math.min(Math.round(input.budget) || BRAIN_CONTEXT_BUDGET_CAP, BRAIN_CONTEXT_BUDGET_CAP));
   const pinned = input.memories.filter((m) => m.pinned);
-  const paths = [...input.ctx.map((c) => c.label), ...(input.attachmentNames ?? []), ...(input.pinnedFiles ?? [])];
-  const retrieved = retrieveMemories(input.memories.filter((m) => !m.pinned), { text: input.prompt, paths }, { topK: 8, minScore: 1 });
-  const turns = [...turnsFromEntries(input.entries.slice(-160)), { id: "current", role: "user" as const, text: input.prompt }];
+  const paths = [...input.ctx.map((c) => c.label), ...(input.attachmentNames ?? [])];
+  const retrieved = retrieveMemories(input.memories.filter((m) => !m.pinned), { text: input.prompt, paths, now: input.now }, { topK: input.topK ?? effectiveContextControls().profile.topK, minScore: 1 });
+  // The task block carries the current prompt exactly once: never also inject
+  // it as a synthetic live-history turn (preview entries may already end with it).
+  const entryTurns = turnsFromEntries(input.entries.slice(-160));
+  const turns = entryTurns.length && entryTurns[entryTurns.length - 1].role === "user" && entryTurns[entryTurns.length - 1].text.trim() === input.prompt.trim()
+    ? entryTurns.slice(0, -1)
+    : entryTurns;
   const older = turns.length > 28 ? turns.slice(0, turns.length - 24) : [];
+  // Compass: literal/latent pre-pass + top taste rules + graveyard constraints
+  // ride the protected tier. No rules and no graveyard = exactly the old prompt.
+  const taste = topTasteRules(input.tasteRules ?? [], input.prompt, { now: input.now });
+  const prePass = taste.length ? literalLatentPrePass(input.prompt, taste, { now: input.now }) : null;
+  const graveEntries = (input.graveyard ?? []).filter((g): g is GraveyardEntry => typeof g !== "string");
+  const graveStrings = (input.graveyard ?? []).filter((g): g is string => typeof g === "string");
+  const compassRules = [
+    ...(prePass ? [renderTastePrePass(prePass, taste)] : []),
+    ...graveEntries
+      .slice(0, 5)
+      .map((g) => `Do not repeat this dead end: ${g.approach} — killed because ${g.whyKilled ?? g.reason ?? "drift"}`),
+  ].filter(Boolean);
   const compiled = compilePromptContext({
     budget,
     task: input.prompt,
-    pinnedRules: [...pinned.map((m) => m.text), ...(input.pinnedRules ?? [])],
+    graveyard: graveStrings,
+    pinnedRules: [...compassRules, ...pinned.map((m) => ({ id: m.id, text: m.text }))],
     pinnedFiles: [...new Set(paths)].slice(0, 24),
+    goals: cachedGoalContext(getSettings().workspaceId || "default", input.now),
     memories: retrieved,
+    preRetrieved: true,
+    identityDocs: loadIdentityDocs(),
     turns: older.length ? turns.slice(older.length) : turns,
     summaries: older.length ? [summarizeTurns(older)] : [],
-    topK: 8,
+    topK: input.topK ?? 8,
     now: input.now,
+    controls: input.controls ?? effectiveContextControls().controls,
   });
+  const receipt = receiptForCompiled(compiled);
   const payload = compiled.promptText.trim()
-    ? { text: compiled.promptText, budget: compiled.budget, used: compiled.used, memories: retrieved.length + pinned.length, dedupedFiles: compiled.dedupedFiles }
+    ? { text: compiled.promptText, budget: compiled.budget, used: compiled.used, memories: retrieved.length + pinned.length, dedupedFiles: compiled.dedupedFiles, receipt }
     : null;
-  return { payload, compiled, retrieved };
+  return { payload, compiled, retrieved, receipt };
 }
 
 /**
@@ -684,6 +461,9 @@ export type BrainRoute = {
   pool?: { ref: ModelRef; order: ModelRef[]; cursor: number } | null;
   /** Sub-agent pool selection for this turn, propagated to Claude Code as CLAUDE_CODE_SUBAGENT_MODEL. */
   subAgent?: { ref: ModelRef; order: ModelRef[]; cursor: number } | null;
+  /** Router v2 decision (tier, complexity, reasons) — trajectory-visible. */
+  decision?: RoutingDecision;
+  tier?: RoutingTier;
 };
 
 const ROLE_TIER = { architect: "frontier", worker: "balanced", compactor: "fast" } as const;
@@ -698,10 +478,29 @@ const ROLE_TIER = { architect: "frontier", worker: "balanced", compactor: "fast"
  */
 export function resolveBrainRoute(
   v2: SettingsV2,
-  opts: { prompt: string; presetId?: string; hasImages?: boolean; explicit?: ModelRef | null; baselineModel?: string | null },
+  opts: { prompt: string; presetId?: string; hasImages?: boolean; explicit?: ModelRef | null; baselineModel?: string | null; escalationTier?: RoutingTier | null; fileCount?: number; contextTokens?: number },
 ): BrainRoute {
-  const taskKind = classifyTask(opts.prompt);
-  const role = roleForPrompt(opts.prompt);
+  const cls = classifyTaskDetailed(opts.prompt, { hasImages: opts.hasImages, fileCount: opts.fileCount, contextTokens: opts.contextTokens });
+  const taskKind = cls.kind;
+  // Escalation floor from prior failures; budget caps downgrade (pins resolved later still win).
+  let tier = cls.tier;
+  const reasons = [...cls.reasons];
+  if (opts.escalationTier && tierRank(opts.escalationTier) > tierRank(tier)) {
+    reasons.push("escalated floor from prior failures: " + opts.escalationTier);
+    tier = opts.escalationTier;
+  }
+  const budget = budgetFromRouting(v2.routing);
+  if ((budget.perRunUsd || budget.perDayUsd) && !v2.routing?.tiers?.[tierRole(tier)]) {
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    const applied = applyBudget(tier, budget, { spentRunUsd: 0, spentDayUsd: spendSince(getUsageTurns(), dayStart.getTime()) });
+    tier = applied.tier;
+    reasons.push(...applied.reasons);
+  }
+  const role = tierRole(tier);
+  const decision: RoutingDecision = {
+    at: Date.now(), promptPreview: opts.prompt, kind: taskKind, tier, model: "", source: "",
+    complexity: cls.complexity, confidence: cls.confidence, reasons,
+  };
   const baselineModel = opts.baselineModel ?? null;
   const rotation = rotationFromRouting(v2.routing);
   const cursors = poolCursorsFromRouting(v2.routing);
@@ -710,7 +509,9 @@ export function resolveBrainRoute(
   const subPick = subPool.length ? selectPoolModel(subPool, rotation.style, { cursor: cursors.sub, health: v2.health }) : null;
   const subAgent = subPick?.ref ? { ref: subPick.ref, order: subPick.order, cursor: subPick.cursor } : null;
   if (opts.explicit?.profileId) {
-    return { role, taskKind, primary: opts.explicit, candidates: [opts.explicit], source: "override", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent };
+    decision.model = opts.explicit.model ?? ""; decision.source = "override";
+    decision.reasons = ["explicit user override wins", ...decision.reasons];
+    return { role, taskKind, primary: opts.explicit, candidates: [opts.explicit], source: "override", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
   }
   const mainPick = mainPool.length ? selectPoolModel(mainPool, rotation.style, { cursor: cursors.main, health: v2.health }) : null;
   if (mainPick?.ref) {
@@ -725,12 +526,15 @@ export function resolveBrainRoute(
       health: v2.health ?? {},
       maxAttempts: 5,
     };
-    return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent };
+    decision.model = primary.model ?? ""; decision.source = "pool";
+    return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
   }
-  const tier = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
-  if (!tier) return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent };
+  const tierPick = selectTierModel(v2, tier, { hasImages: opts.hasImages, contextTokens: opts.contextTokens });
+  const tierRouteResult = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
+  if (!tierRouteResult) { decision.source = "none"; return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
+  const key0 = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
   const assigned = !!v2.routing?.tiers?.[role];
-  let primary: ModelRef = tier.primary;
+  let primary: ModelRef = tierPick?.ref ?? tierRouteResult.primary;
   let source: BrainRoute["source"] = assigned ? "tier" : "routing";
   if (!assigned) {
     // No tier assignment: the configured strategy / preset / active profile picks
@@ -741,12 +545,37 @@ export function resolveBrainRoute(
       source = routingIsConfigured(v2.routing) ? "routing" : route.source === "preset" ? "preset" : route.source === "fallback" ? "fallback" : "active";
     }
   }
+  // Reasons must describe the model actually selected (W12 precedence fix):
+  // tier-pick reasons only when the tier pick serves; otherwise say what did.
+  if (tierPick && key0(primary) === key0(tierPick.ref)) decision.reasons.push(...tierPick.reasons);
+  else if (tierPick) decision.reasons.push("tier pick " + (tierPick.ref.model ?? tierPick.ref.profileId) + " superseded by " + source + " precedence");
   const key = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
-  const candidates = [primary, ...tier.candidates.filter((c) => key(c) !== key(primary))];
+  let candidates = [primary, ...tierRouteResult.candidates.filter((c) => key(c) !== key(primary))];
   const routing = routingIsConfigured(v2.routing)
     ? { ...(v2.routing as unknown as Record<string, unknown>), role, health: v2.health ?? {}, maxAttempts: 5 }
     : { strategy: "fallback", priority: [primary], fallback: candidates.slice(1), agentOverride: null, tiers: {}, role, health: v2.health ?? {}, maxAttempts: 5 };
-  return { role, taskKind, primary, candidates, source, routing, baselineModel, rotation: rotation.style, pool: null, subAgent };
+  decision.model = primary.model ?? ""; decision.source = source;
+  // Measured routing shadow (W12): record what learned routing would pick;
+  // selection changes only on explicit opt-in with mature evidence.
+  try {
+    const learned = learnedFromRouting(v2.routing);
+    const buckets = bucketPosteriors(getRouteOutcomes());
+    const posteriors = new Map([...buckets.values()].map((b) => [b.key, b.posterior]));
+    const measuredCandidates = candidates.map((c) => ({
+      profileId: c.profileId, model: c.model,
+      bucketKey: outcomeBucketKey({ profileId: c.profileId, normalizedModel: c.model ?? "", model: c.model ?? "", taskKind, capabilityTier: opts.hasImages ? "vision-general" : "text-only", contextBand: contextBand(opts.contextTokens ?? 0), policyRevision: "measured-v1", modelVersion: null } as never),
+      cooling: (v2.health?.[c.profileId + "::" + (c.model ?? "")]?.cooldownUntil ?? 0) > Date.now(),
+    }));
+    const shadow = shadowDecision(primary, measuredCandidates, posteriors, { contextTokens: opts.contextTokens, reliabilityFloor: learned.reliabilityFloor }, { learnedOptIn: learned.learnedOptIn && !assigned });
+    decision.reasons.push(...shadow.reasons);
+    if (shadow.applied && shadow.selected) {
+      primary = { profileId: shadow.selected.profileId, model: shadow.selected.model };
+      candidates = [primary, ...candidates.filter((c) => key(c) !== key(primary))];
+      decision.model = primary.model ?? ""; decision.source = "learned";
+      source = "routing";
+    }
+  } catch { /* shadow must never break routing */ }
+  return { role, taskKind, primary, candidates, source, routing, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
 }
 
 /** Installed-skill JIT candidates: custom skills (with bodies) + daemon library skills. */
@@ -779,6 +608,7 @@ const MCP_META: Record<string, { description: string; tags: string[] }> = {
   "browser-local": { description: "Fallback browser DOM tools for the VM Chromium web page", tags: ["browser", "dom", "web", "page"] },
   "winkit-plugins": { description: "Discover and invoke installed app plugins", tags: ["plugins", "apps", "invoke"] },
   "browser-cloud": { description: "Cloud browser automation for web pages when local browser is blocked", tags: ["browser", "web", "cloud", "page"] },
+  "winkit-connectors": { description: "Email calendar files tools: Gmail Google Calendar Drive IMAP SMTP CalDAV search read draft send events", tags: ["email", "gmail", "calendar", "drive", "files", "imap", "caldav", "inbox", "event"] },
 };
 
 /** Daemon-builtin MCP servers that are JIT-filterable (core servers always mount). */
@@ -839,22 +669,28 @@ export async function prepareBrainRun(input: {
   browserCloud?: boolean;
   /** Main/sub-agent model pools + rotation style compiled into the runtime plan. */
   rotation?: ModelRotationConfig | null;
-  /** Context-store pin/prune/route prefs; defaults to the persisted board. */
-  storePrefs?: ContextStorePrefs;
   loadMemories: () => Promise<MemoryRecord[]>;
   loadSkills: () => Promise<SkillDef[]>;
   loadLibrary: () => Promise<LibraryState | null>;
+  /** Legacy session-graveyard strings (daemon focus verdicts). */
+  graveyard?: string[];
+  /** Compass taste rules + watchdog graveyard; defaults to the taste client in the browser. */
+  loadCompass?: () => Promise<{ tasteRules: TasteRule[]; graveyard: GraveyardEntry[] }>;
 }): Promise<PreparedBrainRun> {
-  const [memories, customSkills, library] = await Promise.all([
+  const loadCompass =
+    input.loadCompass ??
+    (async () => {
+      if (typeof window === "undefined") return { tasteRules: [] as TasteRule[], graveyard: [] as GraveyardEntry[] };
+      const snap = await tasteClient().snapshot();
+      return { tasteRules: snap.rules, graveyard: snap.graveyard };
+    });
+  const [memories, customSkills, library, compass] = await Promise.all([
     input.loadMemories().catch(() => [] as MemoryRecord[]),
     input.loadSkills().catch(() => [] as SkillDef[]),
-    input.loadLibrary().catch((e) => { console.warn("[b3:loadLibrary]", formatErrorForLog(e)); return null; }),
+    input.loadLibrary().catch(() => null),
+    loadCompass().catch(() => ({ tasteRules: [] as TasteRule[], graveyard: [] as GraveyardEntry[] })),
   ]);
-  // Apply the user's context-store board (pin/prune/plane prefs) so the prompt
-  // the run receives matches the Contexts panel exactly.
-  const board = buildContextStores({ entries: input.entries, ctx: input.ctx, memories, budget: input.budget, prefs: input.storePrefs ?? readContextStorePrefs() });
-  const routed = routeContextStoreInputs({ entries: input.entries, ctx: input.ctx, memories }, board);
-  const touchedFiles = [...new Set([...routed.ctx.map((c) => c.label), ...(input.attachmentNames ?? []), ...routed.pinnedFiles])];
+  const touchedFiles = [...new Set([...input.ctx.map((c) => c.label), ...(input.attachmentNames ?? [])])];
   const plan = compileAgentConfig(input.attributes, {
     presetId: input.presetId,
     maxContextTokens: input.maxContextTokens,
@@ -865,16 +701,17 @@ export async function prepareBrainRun(input: {
     jit: { maxMcpServers: 4 },
     rotation: input.rotation,
   });
-  const { payload } = compileBrainContext({
+  const { payload, receipt } = compileBrainContext({
     prompt: input.prompt,
-    entries: routed.entries,
-    ctx: routed.ctx,
+    entries: input.entries,
+    ctx: input.ctx,
     attachmentNames: input.attachmentNames,
-    memories: routed.memories,
+    memories,
+    tasteRules: compass.tasteRules,
+    graveyard: [...compass.graveyard, ...(input.graveyard ?? [])],
     budget: Math.min(input.budget, plan.memory.maxContextPerTurn),
-    pinnedRules: routed.pinnedRules,
-    pinnedFiles: routed.pinnedFiles,
   });
+  if (payload) recordSendSnapshot(receipt);
   return { plan, brainContext: payload, memories, mcp: filterClientMcp(input.mcpServers, plan.context) };
 }
 
@@ -888,12 +725,20 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   const [mcpStatus, setMcpStatus] = useState<{ name: string; status: string }[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState(SESSION_TITLE_DEFAULT);
+  const [watchdogVerdict, setWatchdogVerdict] = useState<WatchdogVerdict | null>(null);
 
   const session = useRef<string | null>(null);
   const abort = useRef<AbortController | null>(null);
   const seq = useRef(0);
-  const pending = useRef(new Map<string, { entry: number; ids: string[]; kind: EntryKind }>());
+  const pending = useRef(new Map<string, { entry: number; ids: string[]; kind: EntryKind; tool?: string; argsText?: string }>());
   const ledger = useRef(emptyTrajectory());
+  // Compass: real-time Focus Watchdog over the tool-call stream + taste signal context.
+  const watchdog = useRef<FocusWatchdog | null>(null);
+  const runGoal = useRef("");
+  const lastPrompt = useRef<{ text: string; at: number; status: RunStatus | null }>({ text: "", at: 0, status: null });
+  const runFilesChanged = useRef(0);
+  const lastUsageTokens = useRef(0);
+  const usage = useRef(new Map<string, { i: number; o: number }>());
   const persistence = useRef<WinkitPersistenceClient | null>(null);
   const persistSession = useRef<string | null>(null);
   const titleRef = useRef(SESSION_TITLE_DEFAULT);
@@ -901,7 +746,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   const switchAc = useRef<AbortController | null>(null);
   const activeRun = useRef<string | null>(null);
   const runSeq = useRef(0);
-  const outbox = useRef<StoredEvent[]>([]);
+  const gate = useRef(new SeqGate(0));
+  const projector = useRef(new TrajectoryProjector());
+  const outbox = useRef<EventOutbox | null>(null);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleRef = useRef<(ev: Record<string, unknown>) => void>(() => {});
   const entriesRef = useRef<Entry[]>([]);
@@ -909,7 +756,8 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   useEffect(() => { entriesRef.current = entries; }, [entries]);
   useEffect(() => { ctxRef.current = ctx; }, [ctx]);
   // Live-brain state for the in-flight run: router role, savings baseline, memory snapshot.
-  const brainRun = useRef<{ role: TierRole; baselineModel: string | null; startSeq: number; memories: MemoryRecord[] } | null>(null);
+  const brainRun = useRef<{ role: TierRole; tier?: RoutingTier; baselineModel: string | null; startSeq: number; memories: MemoryRecord[] } | null>(null);
+  const escalation = useRef<EscalationState | null>(null);
 
   const add = useCallback((e: Omit<Entry, "id">) => {
     const id = ++seq.current;
@@ -944,6 +792,32 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     return next;
   }, []);
 
+  /** Feeds one resolved tool call to the Focus Watchdog; surfaces PIVOT/ESCALATE verdicts. */
+  const observeToolCall = useCallback(
+    (tool: string, argsText: string, outcome: "ok" | "error") => {
+      const dog = watchdog.current;
+      if (!dog) return;
+      let tot = 0;
+      usage.current.forEach((v) => (tot += v.i + v.o));
+      const tokens = Math.max(0, tot - lastUsageTokens.current);
+      lastUsageTokens.current = tot;
+      const { interrupt, graveyard } = dog.observe({ tool, argsText, outcome, tokens });
+      if (!interrupt || interrupt.kind === "CONTINUE") return;
+      setWatchdogVerdict(interrupt);
+      const esc = escalationStep(escalation.current ?? newEscalationState(brainRun.current?.tier ?? "standard"), "watchdog-drift");
+      escalation.current = esc.state;
+      if (esc.moved) add({ kind: "status", tag: "router", text: esc.reason + " (applies next run)" });
+      add({
+        kind: "status",
+        tag: "focus watchdog",
+        text: `${interrupt.kind.replace(/_/g, " ")}: ${interrupt.reason}${interrupt.alternative ? " — " + interrupt.alternative : ""}`,
+      });
+      void tasteClient().recordAlert(dog.alertFor(interrupt)).catch(() => {});
+      if (graveyard) void tasteClient().recordGraveyard(graveyard).catch(() => {});
+    },
+    [add],
+  );
+
   const handle = useCallback(
     (ev: any) => {
       const isNewMessage = ev?.type === "assistant" && !!ev.message?.id && !ledger.current.messages.has(ev.message.id);
@@ -964,16 +838,19 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (badge && msg.id && msg.usage && isNewMessage) {
           const u = msg.usage;
           const turn = {
+            id: msg.id,
             model: badge.model,
             role: brainRun.current?.role,
+            tier: brainRun.current?.tier,
             inputTokens: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
             outputTokens: u.output_tokens ?? 0,
             cacheReadTokens: u.cache_read_input_tokens ?? 0,
             cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
           };
-          const baseline = brainRun.current?.baselineModel;
-          const { saved } = baseline ? savingsForTurn(turn, baseline) : savingsForTurn(turn);
-          recordUsageTurn(turn);
+          const baseline = brainRun.current?.baselineModel ?? null;
+          const snapped = snapshotTurnEconomics(turn, baseline);
+          const { saved } = savingsForTurn(snapped, baseline ?? undefined);
+          recordUsageTurn(snapped);
           if (saved) setStats((x) => ({ ...x, savedUsd: x.savedUsd + saved }));
         }
         let badgePending = !!badge;
@@ -988,7 +865,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           else if (b.type === "tool_use") {
             const c = classify(b.name, b.input ?? {});
             const entry = add({ kind: c.kind === "tool" ? "tool" : c.kind, tag: c.tag, text: c.text, turn: turn() });
-            pending.current.set(b.id, { entry, ids: c.ids, kind: c.kind });
+            pending.current.set(b.id, { entry, ids: c.ids, kind: c.kind, tool: String(b.name ?? c.tag), argsText: c.text });
             syncLive();
             markUsed(c.ids);
             if (c.files.length)
@@ -1017,6 +894,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           }
           const detail = p.kind === "computer" && !b.is_error ? undefined : text.trim() ? oneLine(text) : img ? "image" : undefined;
           setEntries((l) => l.map((e) => (e.id === p.entry ? { ...e, detail, err: !!b.is_error } : e)));
+          if (p.tool) observeToolCall(p.tool, p.argsText ?? "", b.is_error ? "error" : "ok");
         }
         return;
       }
@@ -1029,19 +907,26 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (ev.event === "stderr" && ev.text) add({ kind: "error", tag: "error", text: oneLine(String(ev.text), 300), err: true });
         if (ev.event === "checkpoint") {
           const cp = checkpointEntry(ev);
-          if (cp) add(cp);
+          if (cp) {
+            add(cp);
+            const changed = cp.checkpoint?.filesChanged ?? 0;
+            runFilesChanged.current += changed;
+            watchdog.current?.noteFilesChanged(changed);
+          }
         }
         if (ev.event === "checkpoint-error" && ev.message) add({ kind: "error", tag: "checkpoint", text: oneLine(String(ev.message), 300), err: true });
+        if (ev.event === "focus:verdict" && ev.verdict !== "CONTINUE") add({ kind: "status", tag: "focus", text: `Focus ${String(ev.verdict)}: ${Array.isArray(ev.reasons) ? ev.reasons.join(", ") : "supervisor interrupt"}` });
+        if (ev.event === "run:context_receipt" && ev.receipt) recordDaemonReceipt(ev.receipt as ContextReceipt);
         if (ev.event === "loop_nudge") add({ kind: "status", tag: "loop guard", text: oneLine(String(ev.text ?? "Stuck loop detected — course-correction nudge sent to the agent."), 300) });
         if (ev.event === "rollback") add(rollbackEntry(ev));
         if (ev.event === "routing_health" && ev.health && typeof ev.health === "object") {
-          try { recordHealth({ ...(getSettingsV2().health ?? {}), ...(ev.health as RoutingHealth) }); } catch (e) { console.warn("[b3:site1037]", formatErrorForLog(e)); }
+          try { recordHealth({ ...(getSettingsV2().health ?? {}), ...(ev.health as RoutingHealth) }); } catch {}
         }
         const lifecycle = lifecycleEntry(ev);
         if (lifecycle) add(lifecycle);
       }
     },
-    [add, addCtx, markUsed, consume],
+    [add, addCtx, markUsed, consume, observeToolCall],
   );
 
 
@@ -1074,31 +959,53 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     return pendingCreate.current;
   }, [applySession]);
 
+  const getOutbox = useCallback((): EventOutbox => {
+    if (!outbox.current) {
+      outbox.current = new EventOutbox((sid, runId, events) =>
+        store().appendEvents(sid, runId, events, { claudeSessionId: session.current }),
+      );
+    }
+    return outbox.current;
+  }, []);
+
   const flush = useCallback(async () => {
     if (flushTimer.current) {
       clearTimeout(flushTimer.current);
       flushTimer.current = null;
     }
-    const sid = persistSession.current;
+    const acked = await getOutbox().flush();
     const runId = activeRun.current;
-    if (!sid || !runId || !outbox.current.length) return;
-    const batch = outbox.current.splice(0);
-    await store().appendEvents(sid, runId, batch, { claudeSessionId: session.current });
-  }, []);
+    if (runId && acked.has(runId)) gate.current.markAcked(acked.get(runId)!);
+  }, [getOutbox]);
 
   const scheduleFlush = useCallback(() => {
     if (!flushTimer.current) flushTimer.current = setTimeout(() => void flush(), FLUSH_MS);
   }, [flush]);
 
-  /** Journals a daemon frame (which carries a monotonic seq) for persistence. */
+  /**
+   * Journals a daemon frame for persistence. Returns false for duplicates —
+   * dedupe happens here, before UI/memory/taste/accounting in handle().
+   * A gap (1,3,2) keeps contiguous at 1 so reconnect replays from there.
+   */
   const record = useCallback(
-    (ev: Record<string, unknown>) => {
+    (ev: Record<string, unknown>): boolean => {
       const seq = typeof ev.seq === "number" ? ev.seq : ++runSeq.current;
-      runSeq.current = Math.max(runSeq.current, seq);
-      outbox.current.push({ runId: activeRun.current ?? "", seq, kind: String(ev.type ?? "event"), payload: ev });
+      const verdict = gate.current.accept(seq);
+      if (verdict.duplicate) return false;
+      runSeq.current = gate.current.contiguous;
+      const sid = persistSession.current;
+      const runId = activeRun.current ?? "";
+      if (sid && runId) {
+        getOutbox().enqueue(sid, runId, [{ runId, seq, kind: String(ev.type ?? "event"), payload: ev }]);
+      }
+      if (ev.type === "winkit" && ev.event === "focus:verdict" && (ev.verdict === "PIVOT" || ev.verdict === "ESCALATE_TO_USER")) {
+        const sid = persistSession.current;
+        if (sid && ev.bury === true && typeof ev.approach === "string") void recordDeadEnd(sid, { approach: ev.approach, reason: Array.isArray(ev.reasons) ? ev.reasons.filter((r): r is string => typeof r === "string").join("; ") : "drift", alternative: typeof ev.alternative === "string" ? ev.alternative : "Try a different approach", at: new Date().toISOString() });
+      }
       scheduleFlush();
+      return true;
     },
-    [scheduleFlush],
+    [scheduleFlush, getOutbox],
   );
 
   const onVmReset = useRef(options.onVmReset);
@@ -1128,7 +1035,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       activeRun.current = null;
       try {
         localStorage.removeItem(ACTIVE_SESSION_KEY);
-      } catch (e) { console.warn("[b3:site1130]", formatErrorForLog(e)); }
+      } catch {}
     },
     [flush],
   );
@@ -1139,10 +1046,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       let attempt = 0;
       for (;;) {
         try {
-          for await (const ev of followRun(getSettings(), runId, runSeq.current, signal)) {
+          for await (const ev of followRun(getSettings(), runId, gate.current.contiguous, signal)) {
             attempt = 0;
-            record(ev);
-            handleRef.current(ev);
+            if (record(ev)) handleRef.current(ev);
           }
           return;
         } catch (e) {
@@ -1183,6 +1089,21 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       );
       const ac = new AbortController();
       abort.current = ac;
+      // Compass: fresh watchdog per run (graveyard loaded async), retry = implicit taste signal.
+      runGoal.current = prompt;
+      runFilesChanged.current = 0;
+      lastUsageTokens.current = 0;
+      setWatchdogVerdict(null);
+      watchdog.current = new FocusWatchdog({ goal: prompt, sessionId: persistSession.current });
+      void tasteClient()
+        .snapshot()
+        .then((snap) => snap.graveyard.forEach((g) => watchdog.current?.addGraveyard(g)))
+        .catch(() => {});
+      const prev = lastPrompt.current;
+      if (prev.text && Date.now() - prev.at < 10 * 60_000 && (prev.status === "stopped" || prev.status === "error")) {
+        if (memorySimilarity(prev.text, prompt) >= 0.5)
+          recordCompassSignal({ kind: "repeated-retry", topic: tasteTopic(prompt), sessionId: persistSession.current });
+      }
       setRunning(true);
       setStats((x) => ({ ...x, runStartedAt: Date.now() }));
       const t0 = Date.now();
@@ -1192,10 +1113,14 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         const hints = await connectorRunHints(s);
         const v2 = getSettingsV2();
         const rotation = rotationFromRouting(v2.routing);
+        const sid = await ensureSession();
+        const deadEnds = await loadGraveyard(sid);
+        deadEnds.forEach((g) => watchdog.current?.addGraveyard(g));
         // Live brain: 4-tier context + retrieved memories + JIT skill/MCP plan.
         // The user's max-context-per-turn setting bounds the compiled plan/context.
         const prepared = await prepareBrainRun({
           prompt,
+          graveyard: deadEnds.map((e) => `${e.approach}: ${e.reason ?? e.whyKilled ?? "drift"}; ${e.alternative ?? "try a different approach"}`),
           entries: priorEntries,
           ctx: priorCtx,
           attachmentNames: atts.map((a) => a.name),
@@ -1204,7 +1129,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           maxContextTokens: s.maxContextTokens ?? undefined,
           budget: s.maxContextTokens ?? currentPlan.memory.maxContextPerTurn,
           mcpServers: mcpServers({ ...s, mcpCustom: hints.mcpCustom }),
-          browserCloud: !!hints.browserUseKey,
+          browserCloud: hints.browserCloud,
           rotation,
           loadMemories: () => brainMemoryClient().list({}),
           loadSkills: () => fetchCustomSkills(s),
@@ -1219,11 +1144,19 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           presetId: currentPresetId,
           hasImages: atts.some((a) => a.kind === "image"),
           baselineModel,
+          escalationTier: escalation.current?.tier ?? null,
+          fileCount: atts.length,
+          // Real compiled context size (brain payload used + prompt), not a guess.
+          contextTokens: (prepared.brainContext?.used ?? 0) + Math.ceil(prompt.length / 4),
         });
+        if (brainRoute.decision) {
+          recordRoutingDecision(brainRoute.decision);
+          add({ kind: "status", tag: "router", text: routingDecisionLine(brainRoute.decision) });
+        }
         // Rotation cursors advance once per turn so round-robin/random actually move.
         const cursorPatch = poolCursorPatch(v2.routing, { main: brainRoute.pool?.cursor, sub: brainRoute.subAgent?.cursor });
         if (cursorPatch) updateRouting(cursorPatch);
-        brainRun.current = { role: brainRoute.role, baselineModel, startSeq, memories: prepared.memories };
+        brainRun.current = { role: brainRoute.role, tier: brainRoute.tier, baselineModel, startSeq, memories: prepared.memories };
         const route = brainRoute.primary
           ? { profileId: brainRoute.primary.profileId, model: brainRoute.primary.model ?? v2.profiles[brainRoute.primary.profileId]?.model ?? "" }
           : resolveProviderRoute(v2, { presetId: currentPresetId, tier: plan.tier.model });
@@ -1246,6 +1179,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           provider: providerBody,
           runtimePlan: plan,
           brainContext: prepared.brainContext,
+          focusGraveyard: deadEnds.map((entry) => entry.approach).filter((value) => /^[^:\s]{1,80}:[a-f0-9]{16}$/.test(value)).slice(-100),
           brain: { role: brainRoute.role, taskKind: brainRoute.taskKind, source: brainRoute.source },
           maxContextTokens: plan.memory.maxContextPerTurn,
           browserUseKey: hints.browserUseKey,
@@ -1254,17 +1188,18 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           attachments: await Promise.all(files.map(async (a) => ({ name: a.name, data: await b64(a.file as File) }))),
           repos: atts.filter((a) => a.kind === "repo").map((a) => a.url),
         };
-        const sid = await ensureSession();
         // Auto-title from the first prompt while the session still has its default name.
         if (titleRef.current === SESSION_TITLE_DEFAULT) {
           const title = autoTitle(prompt);
           if (title !== SESSION_TITLE_DEFAULT) {
             titleRef.current = title;
             setSessionTitle(title);
-            void store().updateSession(sid, { title }).catch((e) => { console.warn("[b3:site1263]", formatErrorForLog(e)); });
+            void store().updateSession(sid, { title }).catch(() => {});
           }
         }
         runSeq.current = 0;
+        gate.current = new SeqGate(0);
+        projector.current = new TrajectoryProjector();
         const detached = await startDetachedRun(s, body, ac.signal);
         if (detached.status === 404 || detached.status === 405) {
           // Pre-Phase-B daemon: fall back to the attached NDJSON stream.
@@ -1289,7 +1224,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           await store().startRun(sid, { id: detached.runId, prompt, configSnapshot: { fingerprint: plan.fingerprint, presetId: currentPresetId, route } });
           try {
             localStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify({ sessionId: sid, runId: detached.runId }));
-          } catch (e) { console.warn("[b3:site1291]", formatErrorForLog(e)); }
+          } catch {}
         }
         await follow(detached.runId, ac.signal);
         // Reconnect exhaustion or an abort never implies success: finalize only terminal daemon states.
@@ -1309,11 +1244,14 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         if (endStatus === "completed" && brainRun.current) {
           await sleep(0);
           const runEntries = entriesRef.current.filter((e) => e.id > brainRun.current!.startSeq);
-          await extractAndPersistMemories(runEntries, brainMemoryClient(), persistSession.current, brainRun.current.memories).catch((e) => { console.warn("[b3:site1311]", formatErrorForLog(e)); });
+          await extractAndPersistMemories(runEntries, brainMemoryClient(), persistSession.current, brainRun.current.memories).catch(() => {});
         }
+        // diff-accepted is explicit endorsement only (ActivityLog button);
+        // a completed run is never treated as acceptance.
+        lastPrompt.current = { text: prompt, at: Date.now(), status: endStatus };
         brainRun.current = null;
         // Ephemeral mode: discard the VM before unlocking the input so the next task starts clean.
-        await resetVmAfterTask(endStatus).catch((e) => { console.warn("[b3:site1315]", formatErrorForLog(e)); });
+        await resetVmAfterTask(endStatus).catch(() => {});
         pending.current.clear();
         setLive([]);
         setRunning(false);
@@ -1325,14 +1263,21 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   );
 
   const stop = useCallback(() => {
+    if (runGoal.current) recordCompassSignal({ kind: "run-canceled", topic: tasteTopic(runGoal.current), sessionId: persistSession.current });
     abort.current?.abort();
+    // Stop only the selected run — never a workspace-wide stop that kills lanes.
     if (activeRun.current) void post(getSettings(), "/runs/" + activeRun.current + "/stop");
-    post(getSettings(), "/run/stop");
   }, []);
 
   /** Records a rollback performed from the UI so it shows in the log with its undo target. */
   const noteRollback = useCallback((rb: RollbackMeta) => {
     add(rollbackEntry(rb as unknown as Record<string, unknown>));
+    recordCompassSignal({
+      kind: "checkpoint-reverted",
+      topic: tasteTopic(runGoal.current) || "workspace changes",
+      detail: `${rb.filesRestored} restored, ${rb.filesDeleted} removed`,
+      sessionId: persistSession.current,
+    });
   }, [add]);
 
   /** Clears the local conversation view (kept as a helper for switching/reset). */
@@ -1351,8 +1296,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
 
   /** Starts a fresh session; the previous one stays in the history drawer (never orphaned). */
   const reset = useCallback(() => {
+    // Detach from any detached run; it keeps running and stays resumable.
     abort.current?.abort();
-    post(getSettings(), "/run/stop");
+    void flush().catch(() => {});
     switchAc.current?.abort();
     clearView();
     persistSession.current = null;
@@ -1361,9 +1307,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     setSessionTitle(SESSION_TITLE_DEFAULT);
     try {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
-    } catch (e) { console.warn("[b3:site1363]", formatErrorForLog(e)); }
-    void ensureSession().catch((e) => { console.warn("[b3:site1364]", formatErrorForLog(e)); });
-  }, [clearView, ensureSession]);
+    } catch {}
+    void ensureSession().catch(() => {});
+  }, [clearView, ensureSession, flush]);
 
   /** Loads a session into the log (and reattaches to a live run), abortable via signal. */
   const hydrate = useCallback(
@@ -1378,31 +1324,67 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         titleRef.current = bundle.session.title || SESSION_TITLE_DEFAULT;
         setSessionTitle(titleRef.current);
         if (bundle.session.claudeSessionId) session.current = bundle.session.claudeSessionId;
-        const hydrated: Omit<Entry, "id">[] = [];
-        for (const e of bundle.events) collectHydrated(e.payload as Record<string, unknown>, hydrated);
-        if (hydrated.length) {
-          setEntries(hydrated.map((h, i) => ({ ...h, id: i + 1 })));
-          seq.current = hydrated.length;
+        // Same pure projection as live streaming: identity, daemon timestamps,
+        // tool resolution, checkpoints, approvals, computer evidence. No
+        // learning side effects run during hydration.
+        const projected = projectEvents(bundle.runs, bundle.events, {
+          classifyTool: (name, input) => classify(name, input),
+        });
+        projector.current = projected;
+        if (projected.entries.length) {
+          setEntries(
+            projected.entries.map((e, i) => ({
+              id: i + 1,
+              kind: e.kind as EntryKind,
+              tag: e.tag,
+              text: e.text,
+              detail: e.detail,
+              err: e.err,
+              at: e.at,
+              checkpoint: e.checkpoint,
+              rollback: e.rollback,
+              turn: e.turn,
+              runId: e.identity.runId,
+              seq: e.identity.seq,
+              blockIndex: e.identity.blockIndex,
+            })),
+          );
+          seq.current = projected.entries.length;
         }
+        const usage = projected.usage();
+        setStats((x) => ({ ...x, tools: usage.tools, tokens: usage.inputTokens + usage.outputTokens, cost: usage.cost, turns: usage.turns }));
       }
       const run = bundle?.activeRun ?? null;
       if (!run && !resumeRun) return;
       const runId = run?.id ?? resumeRun!;
+      // Seed cursors from persisted seqs: contiguous, not max (gaps replay).
+      gate.current = new SeqGate(0);
+      for (const e of (bundle?.events ?? []).filter((x) => x.runId === runId).sort((a, b) => a.seq - b.seq)) {
+        gate.current.accept(e.seq);
+      }
+      gate.current.markAcked((bundle?.events ?? []).filter((x) => x.runId === runId).map((x) => x.seq));
+      runSeq.current = gate.current.contiguous;
+      activeRun.current = runId;
       const status = await daemonRunStatus(getSettings(), runId);
       if (signal.aborted) return;
-      const mapped = mapDaemonStatus(status?.status);
+      const reconciled = reconcileTerminal(run?.status, status?.status);
+      const mapped = mapDaemonStatus(reconciled.status);
       if (mapped !== "running") {
-        // Paused runs hydrate as paused; unknown/unreachable runs are errors, never completed.
+        // Missing terminal tail (finished while browser closed): replay the
+        // gap once before finalizing, so history converges with the daemon.
+        if (reconciled.missingTerminalFrame && status) {
+          await follow(runId, signal).catch(() => {});
+          await flush().catch(() => {});
+        }
         await client.setRunStatus(sid, runId, mapped);
         if (isTerminalRunStatus(mapped)) {
+          activeRun.current = null;
           try {
             localStorage.removeItem(ACTIVE_SESSION_KEY);
-          } catch (e) { console.warn("[b3:site1399]", formatErrorForLog(e)); }
+          } catch {}
         }
         return;
       }
-      activeRun.current = runId;
-      runSeq.current = (bundle?.events ?? []).filter((e) => e.runId === runId).reduce((m, e) => Math.max(m, e.seq), 0);
       setRunning(true);
       try {
         await follow(runId, signal);
@@ -1412,26 +1394,27 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           const finalStatus = await daemonRunStatus(getSettings(), runId);
           const mappedFinal = mapDaemonStatus(finalStatus?.status);
           await finishRun(mappedFinal, runId);
-          await resetVmAfterTask(mappedFinal).catch((e) => { console.warn("[b3:site1414]", formatErrorForLog(e)); });
+          await resetVmAfterTask(mappedFinal).catch(() => {});
         }
       }
     },
-    [follow, finishRun, resetVmAfterTask],
+    [follow, finishRun, resetVmAfterTask, flush],
   );
 
   /** Opens another persisted session, keeping the current one in history. */
   const switchSession = useCallback(
     async (id: string) => {
       if (id === persistSession.current) return;
+      // Switching sessions detaches; it does not stop another execution.
       abort.current?.abort();
-      post(getSettings(), "/run/stop");
+      void flush().catch(() => {});
       switchAc.current?.abort();
       const ac = new AbortController();
       switchAc.current = ac;
       clearView();
       try {
         localStorage.removeItem(ACTIVE_SESSION_KEY);
-      } catch (e) { console.warn("[b3:site1433]", formatErrorForLog(e)); }
+      } catch {}
       await hydrate(id, ac.signal);
     },
     [clearView, hydrate],
@@ -1453,14 +1436,17 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         const saved = JSON.parse(localStorage.getItem(ACTIVE_SESSION_KEY) || "null") as { sessionId: string; runId: string } | null;
         if (!sid && saved) sid = saved.sessionId;
         if (saved && saved.sessionId === sid) resumeRun = saved.runId;
-      } catch (e) { console.warn("[b3:site1455]", formatErrorForLog(e)); }
+      } catch {}
       if (!sid) sid = await ensureSession();
       if (cancelled || ac.signal.aborted) return;
       await hydrate(sid, ac.signal, resumeRun);
-    })().catch((e) => { console.warn("[b3:site1459]", formatErrorForLog(e)); });
+    })().catch(() => {});
     const onHide = () => {
       const sid = persistSession.current;
-      if (sid && activeRun.current && outbox.current.length) client_beacon(sid, activeRun.current, outbox.current.splice(0));
+      if (sid && activeRun.current) {
+        const pending = getOutbox().pendingFor(sid, activeRun.current);
+        if (pending.length) client_beacon(sid, activeRun.current, pending);
+      }
     };
     window.addEventListener("pagehide", onHide);
     return () => {
@@ -1474,5 +1460,5 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
   const usedSet = useMemo(() => new Set(used), [used]);
   const liveSet = useMemo(() => new Set(live), [live]);
 
-  return { entries, running, stats, sessionId, sessionTitle, used: usedSet, live: liveSet, ctx, mcpStatus, send, stop, reset, switchSession, noteRollback };
+  return { entries, running, stats, sessionId, sessionTitle, used: usedSet, live: liveSet, ctx, mcpStatus, watchdogVerdict, send, stop, reset, switchSession, noteRollback };
 }
