@@ -5,12 +5,15 @@
  * and ignored); only complete 200s stashed; activate drops only stickshot-*.
  * Bump CACHE_VERSION when the shell changes.
  */
-const CACHE_VERSION = 'stickshot-v1';
+const CACHE_VERSION = 'stickshot-v3';
 const SHELL = [
   '/apps/stickshot-orig/',
   '/apps/stickshot-orig/index.html',
   '/apps/stickshot-orig/manifest.webmanifest',
+  '/apps/stickshot-orig/icon-192.png',
   '/apps/stickshot-orig/icon-256.png',
+  '/apps/stickshot-orig/icon-512.png',
+  '/apps/stickshot-orig/icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (e) => {

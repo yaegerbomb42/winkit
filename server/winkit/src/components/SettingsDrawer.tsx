@@ -18,8 +18,10 @@ import { SchedulerPanel } from "./SchedulerPanel";
 import { GenomePanel } from "./GenomePanel";
 import { CampaignStudio } from "./CampaignStudio";
 import { SkillPackRunner } from "./SkillPackRunner";
-import { PlaybookLauncher } from "./PlaybookLauncher";
+import { PlaybookLauncher, type PlaybookLaunch } from "./PlaybookLauncher";
+import type { PlaybookLaunchOutcome } from "@/lib/playbookLaunch";
 import { ProceduresPanel } from "./ProceduresPanel";
+import { AdaptersPanel } from "./AdaptersPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
@@ -28,11 +30,12 @@ const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "account", label: "Account", icon: CircleUserRound },
 ];
 
-type ToolsSection = "catalog" | "connectors" | "integrations" | "skills" | "campaigns" | "skillpacks" | "procedures" | "playbooks";
+type ToolsSection = "catalog" | "connectors" | "integrations" | "adapters" | "skills" | "campaigns" | "skillpacks" | "procedures" | "playbooks";
 const TOOLS_SECTIONS: { id: ToolsSection; label: string }[] = [
   { id: "catalog", label: "MCP Catalog" },
   { id: "connectors", label: "Service Connectors" },
   { id: "integrations", label: "Integrations" },
+  { id: "adapters", label: "App Adapters" },
   { id: "skills", label: "Skills" },
   { id: "campaigns", label: "Campaigns" },
   { id: "skillpacks", label: "Skill Packs" },
@@ -231,6 +234,7 @@ function ToolsTab({
   onFullPage,
   section,
   setSection,
+  onPlaybookLaunch,
 }: {
   s: Settings;
   used: Set<string>;
@@ -238,6 +242,8 @@ function ToolsTab({
   onFullPage: (v: boolean) => void;
   section: ToolsSection;
   setSection: (v: ToolsSection) => void;
+  /** Host session wiring: starts a fresh run with the compiled brief. */
+  onPlaybookLaunch?: (launch: PlaybookLaunch) => Promise<PlaybookLaunchOutcome>;
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -282,6 +288,11 @@ function ToolsTab({
             <ConnectorsPanel s={s} />
           </div>
         )}
+        {section === "adapters" && (
+          <div className="scroll min-h-0 flex-1 overflow-y-auto">
+            <AdaptersPanel s={s} />
+          </div>
+        )}
         {section === "skills" && <SkillsContent />}
         {section === "campaigns" && (
           <div className="scroll min-h-0 flex-1 overflow-y-auto">
@@ -295,13 +306,7 @@ function ToolsTab({
         )}
         {section === "playbooks" && (
           <div className="scroll min-h-0 flex-1 overflow-y-auto">
-            {/* Host session wiring pending: launch copies the compiled
-                mission brief so it can be pasted into a session. */}
-            <PlaybookLauncher
-              onLaunch={(launch) => {
-                void navigator.clipboard?.writeText(launch.prompt).catch(() => {});
-              }}
-            />
+            <PlaybookLauncher onLaunch={onPlaybookLaunch} />
           </div>
         )}
         {section === "procedures" && (
@@ -323,6 +328,7 @@ export function SettingsDrawer({
   state,
   refresh,
   used,
+  onPlaybookLaunch,
 }: {
   s: Settings;
   tab: SettingsTab;
@@ -333,6 +339,8 @@ export function SettingsDrawer({
   refresh: () => void;
   /** Tool/connector ids used this session (library active dots). */
   used?: Set<string>;
+  /** Host session wiring: starts a fresh run with the compiled brief. */
+  onPlaybookLaunch?: (launch: PlaybookLaunch) => Promise<PlaybookLaunchOutcome>;
 }) {
   const [fullPage, setFullPage] = useState(false);
   const [toolsSection, setToolsSection] = useState<ToolsSection>("catalog");
@@ -394,7 +402,7 @@ export function SettingsDrawer({
           </button>
         </header>
         <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col px-5 pb-6">
-          <ToolsTab s={s} used={used ?? new Set()} fullPage onFullPage={setFullPage} section={toolsSection} setSection={setToolsSection} />
+          <ToolsTab s={s} used={used ?? new Set()} fullPage onFullPage={setFullPage} section={toolsSection} setSection={setToolsSection} onPlaybookLaunch={onPlaybookLaunch} />
         </div>
       </div>
     );
@@ -437,7 +445,7 @@ export function SettingsDrawer({
         <div className="flex min-w-0 flex-1 flex-col">
           {tab === "tools" ? (
             <div className="flex min-h-0 flex-1 flex-col px-6 pb-6 pt-5">
-              <ToolsTab s={s} used={used ?? new Set()} fullPage={false} onFullPage={setFullPage} section={toolsSection} setSection={setToolsSection} />
+              <ToolsTab s={s} used={used ?? new Set()} fullPage={false} onFullPage={setFullPage} section={toolsSection} setSection={setToolsSection} onPlaybookLaunch={onPlaybookLaunch} />
             </div>
           ) : (
             <div className="scroll min-h-0 flex-1 overflow-y-auto px-6 pb-8 pt-5">
