@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 312761c1 + muse/night-savings-ledger
+source: server/winkit main 62925845 + muse/night-savings-ledger
 export-built: 2026-12-18
 basePath: /apps/winkit
