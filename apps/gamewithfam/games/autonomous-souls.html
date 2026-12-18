@@ -1035,15 +1035,35 @@
             roomBadge.style.display = 'block';
         });
 
+        // Party-room server (same origin logic as bro-vs-bro): bare io() /
+        // '/socket.io/socket.io.js' resolves against the Pages origin, where
+        // no game server lives — multiplayer could never connect from the
+        // deployed site. Local dev (any port) keeps talking to page origin,
+        // which is the Vite/dev server proxying the local game server.
+        const GWF_SERVER_ORIGIN = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+            ? window.location.origin
+            : 'https://fam.147.224.158.118.sslip.io';
         const ensureSocketConnected = (onConnect) => {
+            const mpOrigin = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+                ? location.origin
+                : 'https://fam.147.224.158.118.sslip.io';
             if (typeof io !== 'undefined') {
-                socket = io();
+                socket = io(mpOrigin);
                 onConnect();
             } else {
                 const script = document.createElement('script');
-                script.src = '/socket.io/socket.io.js';
+                script.src = mpOrigin + '/socket.io/socket.io.js';
                 script.onload = () => {
-                    socket = io();
+                    socket = io(mpOrigin);
+                socket = io(GWF_SERVER_ORIGIN, { transports: ['websocket', 'polling'] });
+                onConnect();
+            } else {
+                const script = document.createElement('script');
+                script.src = (GWF_SERVER_ORIGIN === window.location.origin)
+                    ? '/socket.io/socket.io.js'
+                    : 'https://cdn.socket.io/4.7.5/socket.io.min.js';
+                script.onload = () => {
+                    socket = io(GWF_SERVER_ORIGIN, { transports: ['websocket', 'polling'] });
                     onConnect();
                 };
                 document.head.appendChild(script);
