@@ -191,7 +191,6 @@ export class PasswordGame extends BaseGame {
 
         gd.turnType = 'CLUE';
         gd.currentClue = '';
-        gd.failedAttempts = 0;
         this.transitionTo(gameState, 'PLAYING', 15);
     }
 
@@ -260,11 +259,12 @@ export class PasswordGame extends BaseGame {
             } else {
                 gd.failedAttempts = (gd.failedAttempts || 0) + 1;
                 // 4-3-2-1 scoring: first miss drops to 300, second to 200, third to 100, fourth = steal
-                if (gd.failedAttempts >= 5) {
+                if (gd.failedAttempts >= 5 || (gd.failedAttempts >= 4 && gd.stealUsed)) {
                     // Move to next word
                     this.advanceWord(gameState, broadcast, roast);
                 } else if (gd.failedAttempts >= 4) {
                     // Steal opportunity — other team can answer for remaining points
+                    gd.stealUsed = true;
                     gd.activeTeam = gd.activeTeam === 'RED' ? 'BLUE' : 'RED';
                     this.setupTurn(gameState);
                     broadcast();
@@ -294,6 +294,7 @@ export class PasswordGame extends BaseGame {
             gd.clueHistory = [];
             gd.currentClue = '';
             gd.failedAttempts = 0;
+            gd.stealUsed = false;
             this.setupTurn(gameState);
         }
     }
@@ -319,7 +320,10 @@ export class PasswordGame extends BaseGame {
         if (gd.turnType === 'CLUE') {
             // Clue-giver timed out — drop points and pass to other team
             gd.failedAttempts = (gd.failedAttempts || 0) + 2;
-            if (gd.failedAttempts >= 4) {
+            if (gd.failedAttempts >= 6 || (gd.failedAttempts >= 4 && gd.stealUsed)) {
+                this.advanceWord(gameState, broadcast, roast);
+            } else if (gd.failedAttempts >= 4) {
+                gd.stealUsed = true;
                 gd.activeTeam = gd.activeTeam === 'RED' ? 'BLUE' : 'RED';
                 this.setupTurn(gameState);
             } else {
@@ -334,7 +338,10 @@ export class PasswordGame extends BaseGame {
                 isCorrect: false,
             });
             gd.failedAttempts = (gd.failedAttempts || 0) + 1;
-            if (gd.failedAttempts >= 4) {
+            if (gd.failedAttempts >= 5 || (gd.failedAttempts >= 4 && gd.stealUsed)) {
+                this.advanceWord(gameState, broadcast, roast);
+            } else if (gd.failedAttempts >= 4) {
+                gd.stealUsed = true;
                 gd.activeTeam = gd.activeTeam === 'RED' ? 'BLUE' : 'RED';
                 this.setupTurn(gameState);
             } else {

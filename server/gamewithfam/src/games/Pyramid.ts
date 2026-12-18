@@ -155,7 +155,7 @@ export class PyramidGame extends BaseGame {
 
         if (this.phase === 'INTRO') {
             gd.subPhase = 'SELECT_CATEGORY';
-            this.transitionTo(gameState, 'PLAYING', 0);
+            this.transitionTo(gameState, 'PLAYING', 45);
             broadcast();
             return;
         }
@@ -178,14 +178,26 @@ export class PyramidGame extends BaseGame {
                 gd.guesserId = playerIds[(nextRound + 1) % playerIds.length] || playerIds[0];
                 gd.subPhase = 'SELECT_CATEGORY';
                 gd.chosenCategoryIndex = -1;
-                this.transitionTo(gameState, 'PLAYING', 0);
+                this.transitionTo(gameState, 'PLAYING', 45);
             }
             broadcast();
             return;
         }
 
         if (gd.subPhase === 'SELECT_CATEGORY') {
-            this.transitionTo(gameState, 'PLAYING', 0);
+            // Clue-giver idled: auto-pick the first available category.
+            const idx = (gd.availableCategories || [])[0];
+            if (idx === undefined) {
+                this.onEnd(gameState, broadcast, roast);
+            } else {
+                gd.chosenCategoryIndex = idx;
+                gd.solvedCategories.push(idx);
+                gd.availableCategories = gd.availableCategories.filter((i: number) => i !== idx);
+                gd.subPhase = 'GAMEPLAY';
+                gd.solvedItems = [];
+                gd.currentItemIndex = 0;
+                this.transitionTo(gameState, 'PLAYING', 45);
+            }
             broadcast();
         }
     }

@@ -125,3 +125,72 @@ Local server for development: `cd server/dweebs && npm run net` (ws://localhost:
 
 - Online brawl matches use the lobby/room flow, but the in-match brawl view is not yet driven by the network client (`NetClient.update/setInput` + `syncViewFromState`). Dweeb Warfare online works end to end.
 - Opening a lobby (`?room=` invite or after creating a room) logs a Rapier "recursive use of an object" error every frame in headless Chrome. It was already present in the previous export; the lobby still renders and joins.
+
+## Dweebs World (merged builder)
+
+Playable path: **`/apps/dweebs-orig/world/`**
+(`https://yaegerbomb42.github.io/apps/dweebs-orig/world/`). This is a voxel
+world builder merged with the Infinite Worlds terrain, living alongside the
+legacy brawler at `/apps/dweebs-orig/` (the brawler is unchanged).
+
+### What came from Infinite Worlds vs what was reimplemented
+
+Absorbed from Infinite Worlds (`apps/world/`):
+
+- Seeded procedural terrain generation, biomes and climate bands.
+- The day cycle.
+- Seed share links (`?seed=`).
+- `localStorage` persistence.
+- WonderMP presence.
+
+Reimplemented from scratch:
+
+- Voxel block place/remove.
+- Hotbar and inventory.
+- Creative and survival modes.
+- Dweeb blob NPCs.
+
+Reason: `apps/world/` ships as a minified bundle with no source project and
+no build step in this repo, so there was nothing to import or compile. The
+world generation ideas were reimplemented (terrain/biomes/climate bands,
+day cycle, seed links, persistence, presence) and building was written new
+on top.
+
+### Controls
+
+| Input | Action |
+|---|---|
+| Click canvas | Capture mouse (pointer lock) |
+| `W` `A` `S` `D` | Move |
+| `Space` | Jump / fly up |
+| `Shift` | Sprint / fly down (in creative fly) |
+| `F` | Toggle fly |
+| Left mouse button | Mine / remove block |
+| Right mouse button | Place block |
+| `1`–`9` / mouse wheel | Select hotbar slot |
+| `M` | Toggle creative / survival |
+| `N` | New world |
+| Touch | On-screen joystick and buttons |
+
+### Modes
+
+- **Creative** (default): free building, fly (`F`), unlimited blocks.
+- **Survival**: gather blocks/resources before building them.
+- `M` switches modes at any time.
+
+### Saves
+
+Worlds persist in `localStorage`, so a reload keeps your build. Seed share
+links (`?seed=`) reproduce a generated world from its seed.
+
+### Multiplayer
+
+WonderMP provides presence and build sync, so players in a room see each
+other and each other's blocks. Offline or with no room you play solo; the
+builder works without a server.
+
+### Related
+
+- Legacy brawler: `/apps/dweebs-orig/` (unchanged link and behavior).
+- Infinite Worlds: `apps/world/` is **not retired**; it stays live pending an
+  owner decision.

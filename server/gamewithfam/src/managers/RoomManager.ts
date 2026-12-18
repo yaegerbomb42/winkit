@@ -12,6 +12,7 @@ export class RoomManager {
     private activeGame: IGameLogic | null = null;
     private updateInterval: any = null;
     private autoNextGameTimer: NodeJS.Timeout | null = null;
+    private introInterval: NodeJS.Timeout | null = null;
     private isTicking: boolean = false;
     public lastActivity: number;
 
@@ -163,6 +164,17 @@ export class RoomManager {
             type = gameId as GameType;
         }
 
+        if (!customGame && !GAME_REGISTRY[type]) {
+            // Unknown game id: refuse instead of INTRO -> PLAYING with no
+            // active game and no tick (room stuck until host bails).
+            this.state.status = 'GAME_SELECT';
+            this.state.currentGame = undefined;
+            this.state.gameData = { pickWarning: 'That game is not available. Pick another.' };
+            this.lastActivity = Date.now();
+            this.broadcastState();
+            return;
+        }
+
         const nonHostCount = Object.values(this.state.players).filter((p) => !p.isHost).length;
         const gameEntry = customGame 
             ? { id: type, name: customGame.name, minPlayers: customGame.minPlayers || 1 }
@@ -218,9 +230,11 @@ export class RoomManager {
             this.autoNextGameTimer = null;
         }
 
-        const introInterval = setInterval(() => {
+        if (this.introInterval) clearInterval(this.introInterval);
+        this.introInterval = setInterval(() => {
             if (this.state.status !== 'INTRO' || this.state.currentGame !== type) {
-                clearInterval(introInterval);
+                if (this.introInterval) clearInterval(this.introInterval);
+                this.introInterval = null;
                 return;
             }
 
@@ -228,7 +242,8 @@ export class RoomManager {
                 this.state.gameData.introCountdown--;
                 this.broadcastState();
             } else {
-                clearInterval(introInterval);
+                if (this.introInterval) clearInterval(this.introInterval);
+                this.introInterval = null;
                 this.actuallyStartGame(type);
             }
         }, 1000);
@@ -292,8 +307,7 @@ export class RoomManager {
                 this.lastActivity = Date.now();
 
                 if (this.state.gameData?.phase === 'RESULTS') {
-                    this.activeGame.onEnd(this.state, () => this.broadcastState(), (c, t) => this.narratorRoast(c, t));
-                    this.endCurrentGame();
+                    this.endCurrentGame(); // endCurrentGame runs onEnd once
                 } else {
                     this.broadcastState();
                 }
@@ -381,6 +395,10 @@ export class RoomManager {
             clearInterval(this.updateInterval);
             this.updateInterval = null;
         }
+        if (this.introInterval) {
+            clearInterval(this.introInterval);
+            this.introInterval = null;
+        }
         this.activeGame = null;
     }
 
@@ -463,6 +481,10 @@ export class RoomManager {
 
     public cleanup() {
         if (this.updateInterval) clearInterval(this.updateInterval);
+        if (this.introInterval) {
+            clearInterval(this.introInterval);
+            this.introInterval = null;
+        }
         if (this.autoNextGameTimer) {
             clearInterval(this.autoNextGameTimer);
             this.autoNextGameTimer = null;

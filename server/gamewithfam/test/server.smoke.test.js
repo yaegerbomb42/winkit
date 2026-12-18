@@ -118,3 +118,60 @@ test('stickshot matchmaking pairs two clients', async () => {
     p1.disconnect(); p2.disconnect();
   }
 });
+
+test('host disconnect closes room: guest gets roomClosed', async () => {
+  const host = await connect();
+  const guest = await connect();
+  try {
+    const created = once(host, 'gameState');
+    host.emit('createRoom', { name: 'Host' });
+    const state = await created;
+    const joined = once(guest, 'gameState');
+    guest.emit('joinRoom', { name: 'Guest', code: state.roomCode });
+    await joined;
+    const closed = once(guest, 'roomClosed', 5000);
+    host.disconnect();
+    await closed;
+    // Room is gone: rejoining the same code errors.
+    const err = once(guest, 'error');
+    guest.emit('joinRoom', { name: 'Guest', code: state.roomCode });
+    assert.match(String((await err).message || ''), /not found/i);
+  } finally {
+    host.disconnect(); guest.disconnect();
+  }
+});
+
+test('stickshot double find_match does not pair a socket with itself', async () => {
+  const p1 = await connect();
+  const p2 = await connect();
+  try {
+    let selfMatched = false;
+    p1.on('stickshot:match_found', () => { selfMatched = true; });
+    p1.emit('stickshot:find_match');
+    p1.emit('stickshot:find_match');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(selfMatched, false, 'no self-pair from double find_match');
+    const m1 = once(p1, 'stickshot:match_found');
+    const m2 = once(p2, 'stickshot:match_found');
+    p2.emit('stickshot:find_match');
+    const [a, b] = await Promise.all([m1, m2]);
+    assert.equal(a.sessionId, b.sessionId);
+    assert.notEqual(a.role, b.role);
+  } finally {
+    p1.disconnect(); p2.disconnect();
+  }
+});
+
+test('null payloads do not crash the server', async () => {
+  const s = await connect();
+  try {
+    s.emit('createRoom', null);
+    s.emit('joinRoom', null);
+    s.emit('stickshot:input', null);
+    s.emit('stickshot:snapshot', null);
+    s.emit('host_login', null);
+    await new Promise((r) => setTimeout(r, 300));
+    const health = await (await fetch(`${BASE}/healthz`)).json();
+    assert.equal(health.ok, true);
+  } finally { s.disconnect(); }
+});

@@ -943,6 +943,7 @@ window.addEventListener('mousedown', e => {
 
 // --- UI / CONNECTING ---
 let hasJoined = false;
+let joinedName = null;
 
 function launchSkirmishMode(name) {
     if (hasJoined) return;
@@ -1223,6 +1224,20 @@ animate();
 // --- SOCKET EVENTS ---
 if (socket) {
     socket.on('init', (data) => {
+        // Offline skirmish already owns the session; ignore a late server init.
+        if (hasJoined) return;
+        joinedName = data.name;
+
+        // Reconnect / duplicate join: the server issues a fresh socket id, so
+        // drop any stale ship (old id, or a previous init for this same id).
+        [myId, data.id].forEach((id) => {
+            if (id && players[id]) {
+                scene.remove(players[id].mesh);
+                players[id].label.remove();
+                delete players[id];
+            }
+        });
+
         myId = data.id;
         document.getElementById('screens').classList.add('hidden');
         document.getElementById('ui-layer').classList.remove('hidden');
@@ -1235,7 +1250,14 @@ if (socket) {
         gameActive = true;
     });
 
+    socket.on('connect', () => {
+        // Socket.io reconnects as a brand-new server-side socket; re-join so
+        // the player is put back into a lobby.
+        if (joinedName && !hasJoined) socket.emit('join', { name: joinedName });
+    });
+
     socket.on('lobbyState', (state) => {
+        if (hasJoined) return;
         // 1. Sync or create other players
         for (let id in state.players) {
             const serverP = state.players[id];

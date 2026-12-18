@@ -477,6 +477,7 @@ export class FamilyFeudGame extends BaseGame {
         gd.faceoffBluePlayer = gd.teamBlue[round % gd.teamBlue.length] || '';
         
         gd.subPhase = 'FACEOFF_BUZZ';
+        gd.faceoffMisses = 0;
         gd.buzzInPlayerId = null;
         gd.strikes = 0;
         gd.roundPoints = 0;
@@ -495,9 +496,31 @@ export class FamilyFeudGame extends BaseGame {
 
     private checkAnswer(gd: any, prompt: FeudPrompt, answer: string): number {
         const lowerAnswer = answer.toLowerCase().trim().slice(0, 50);
-        return prompt.answers.findIndex(ans => 
-            ans.synonyms.some(syn => lowerAnswer.includes(syn) || syn.includes(lowerAnswer))
+        if (!lowerAnswer) return -1;
+        return prompt.answers.findIndex(ans =>
+            ans.synonyms.some(syn =>
+                syn === lowerAnswer ||
+                // Substring matching needs a real word: "e" used to match
+                // almost every board answer.
+                (lowerAnswer.length >= 3 && (lowerAnswer.includes(syn) || syn.includes(lowerAnswer)))
+            )
         );
+    }
+
+    /** Both faceoff reps missed/timed out: stop ping-ponging and play the board. */
+    private faceoffMissed(gameState: GameState): void {
+        const gd = gameState.gameData;
+        gd.faceoffMisses = (gd.faceoffMisses || 0) + 1;
+        if (gd.faceoffMisses >= 2) {
+            gd.controllingTeam = gd.teamRed.includes(gd.buzzInPlayerId) ? 'BLUE' : 'RED';
+            gd.subPhase = 'PLAY_BOARD';
+            this.setupBoardTurn(gameState);
+        } else {
+            const otherPlayer = gd.buzzInPlayerId === gd.faceoffRedPlayer ? gd.faceoffBluePlayer : gd.faceoffRedPlayer;
+            gd.buzzInPlayerId = otherPlayer;
+            gd.subPhase = 'FACEOFF_ANSWER';
+            this.transitionTo(gameState, 'PLAYING', 15);
+        }
     }
 
     protected handlePlayerInput(
@@ -578,9 +601,7 @@ export class FamilyFeudGame extends BaseGame {
             const answer = String(data.answer || '').trim().slice(0, 50);
             if (!answer) return;
 
-            const matchedIdx = prompt.answers.findIndex(ans => 
-                ans.synonyms.some(syn => answer.includes(syn) || syn.includes(answer))
-            );
+            const matchedIdx = this.checkAnswer(gd, prompt, answer);
 
             if (matchedIdx !== -1 && !gd.revealedAnswers.includes(matchedIdx)) {
                 gd.revealedAnswers.push(matchedIdx);
@@ -591,10 +612,7 @@ export class FamilyFeudGame extends BaseGame {
                 gd.subPhase = 'PLAY_OR_PASS';
                 this.transitionTo(gameState, 'PLAYING', 15);
             } else {
-                const otherPlayer = playerId === gd.faceoffRedPlayer ? gd.faceoffBluePlayer : gd.faceoffRedPlayer;
-                gd.buzzInPlayerId = otherPlayer;
-                gd.subPhase = 'FACEOFF_ANSWER';
-                this.transitionTo(gameState, 'PLAYING', 15);
+                this.faceoffMissed(gameState);
             }
             return;
         }
@@ -788,10 +806,7 @@ export class FamilyFeudGame extends BaseGame {
             gd.controllingTeam = 'RED';
             this.setupBoardTurn(gameState);
         } else if (gd.subPhase === 'FACEOFF_ANSWER') {
-            const nextRep = gd.buzzInPlayerId === gd.faceoffRedPlayer ? gd.faceoffBluePlayer : gd.faceoffRedPlayer;
-            gd.buzzInPlayerId = nextRep;
-            gd.subPhase = 'FACEOFF_ANSWER';
-            this.transitionTo(gameState, 'PLAYING', 15);
+            this.faceoffMissed(gameState);
         } else if (gd.subPhase === 'PLAY_OR_PASS') {
             gd.subPhase = 'PLAY_BOARD';
             this.setupBoardTurn(gameState);

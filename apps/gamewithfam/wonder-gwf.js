@@ -41,11 +41,25 @@
     btn.style.cssText = "margin-left:8px;padding:10px 12px;border-radius:10px;border:1px solid #fff3;background:#24143d;color:#fff;font:inherit;";
     btn.addEventListener("click", function () {
       var codeNow = (input.value || "").trim().toUpperCase();
-      if (!/^[A-Z0-9]{4}$/.test(codeNow)) return;
+      if (!/^[A-Z0-9]{4}$/.test(codeNow)) {
+        btn.textContent = "Enter code first";
+        setTimeout(function () { btn.textContent = "Copy invite"; }, 1600);
+        return;
+      }
       var u = new URL(location.href);
       u.searchParams.set("room", codeNow);
-      if (navigator.clipboard) navigator.clipboard.writeText(u.toString());
-      btn.textContent = "Copied";
+      var done = function (label) {
+        btn.textContent = label;
+        setTimeout(function () { btn.textContent = "Copy invite"; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(u.toString()).then(
+          function () { done("Copied"); },
+          function () { done("Copy failed"); }
+        );
+      } else {
+        done("Copy failed");
+      }
     });
     input.insertAdjacentElement("afterend", btn);
   }

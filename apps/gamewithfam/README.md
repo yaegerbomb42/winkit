@@ -29,7 +29,6 @@ Known wart: the server still publishes `:3003` publicly, bypassing the
 TLS proxy — flagged in `ops/inventory.md`; clients should use the
 sslip.io origin.
 
-## Architecture
 ## Architecture notes
 
 - Staged static export (~8.3 MB): `index.html` + hashed `assets/`, game
@@ -46,9 +45,8 @@ sslip.io origin.
 
 ## Layout
 
-- The embedded `games/dweebs` copy is missing its `NetClientApp` chunk
-  (found by QA-LINKS second pass) — that sub-game's netcode may fail to
-  load until re-exported.
+- The embedded `games/dweebs` copy was restaged 2026-12-16 with its
+  `NetClientApp` chunk; `test/smoke.mjs` verifies dynamic-import chunks.
 - Shell fixes need the original project + re-export.
 - Room play requires the VPS server; offline is menu/browsing only.
 
@@ -149,10 +147,10 @@ times out, `make doctor` green on the new health URL. Rollback = restore
 ## Tests
 
 ```bash
-node apps/gamewithfam/test/smoke.mjs          # static-serve every page + wiring invariants (2 tracked XFAILs)
+node apps/gamewithfam/test/smoke.mjs          # static-serve every page + wiring invariants (1 tracked XFAIL)
 node apps/gamewithfam/mindgames/js/test.mjs   # cognitive generators
 node apps/gamewithfam/games/star-rider/test/run.js   # star-rider harness (known flaky failures, see table)
-cd server/gamewithfam && npm ci && npm test   # build + 7 integration tests (rooms, namespaces, stickshot pairing, catalog)
+cd server/gamewithfam && npm ci && npm test   # build + 33 tests (rooms, namespaces, stickshot, catalog, all-17-games playthrough sim)
 node ops/scripts/check-bridge.mjs             # YAEGER_API_BRIDGE canonical-hash check (all apps)
 ```
 
