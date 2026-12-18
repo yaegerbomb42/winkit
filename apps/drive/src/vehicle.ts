@@ -67,7 +67,9 @@ export class Vehicle {
   wheels: Wheel[] = [];
   airborne = false;
   airTime = 0;
-  lastImpact = 0;
+  lastImpact = 0;       // strength of the most recent impact event (0..1)
+  impactCount = 0;      // total impact events — listeners diff this to trigger audio
+  private impactCooldown = 0;
   onRoad = true;
   surfaceKind = 'asphalt';
   surfaceName = 'HIGHWAY';
@@ -120,8 +122,20 @@ export class Vehicle {
 
   private surfaceAt(x: number, z: number): SurfaceInfo { return terrainSurface(this.world, this.roads, x, z); }
 
+  // Register one discrete impact event (landing, guardrail strike). Debounced
+  // by cooldown so a single scrape never fires hundreds of events, and counted
+  // so listeners can detect *new* impacts regardless of strength — repeat
+  // landings at the same strength must keep registering.
+  private registerImpact(strength: number) {
+    if (strength <= 0.03 || this.impactCooldown > 0) return;
+    this.lastImpact = Math.min(1, strength);
+    this.impactCount++;
+    this.impactCooldown = 0.12;
+  }
+
   // one physics sub-step
   step(dt: number) {
+    if (this.impactCooldown > 0) this.impactCooldown -= dt;
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     // forward = (sin, cos) so yaw 0 drives +Z
     this.forward.x = sin; this.forward.z = cos;
@@ -254,10 +268,8 @@ export class Vehicle {
       const centerFloor = this.surfaceAt(this.pos.x, this.pos.z).h + WHEEL_R * 0.72;
       const floor = Math.max(minFloor, centerFloor);
       if (this.pos.y < floor) { this.pos.y = floor; if (this.vel.y < 0) this.vel.y = 0; }
-      if (this.vel.y < -1) {
-        // landing thud intensity
-        if (this.vel.y < -7) this.lastImpact = Math.min(1, -this.vel.y / 22);
-      }
+      // hard landing thud (debounced into discrete events by registerImpact)
+      if (this.vel.y < -7) this.registerImpact(-this.vel.y / 22);
       this.chassisN = { x: gn.x * invN, y: nY, z: gn.z * invN };
       // slope gravity (drive feel on hills)
       const slopeF = -this.chassisN.x * sin - this.chassisN.z * cos;
@@ -322,6 +334,25 @@ export class Vehicle {
     for (const w of this.wheels) w.spin += (vLong / WHEEL_R) * dt;
   }
 
+  // Push the chassis back inside a structure limit, bleeding off the normal
+  // component of velocity. Shared by tunnel walls, skyway guardrails and the
+  // soft surface-road rails — each only differs in limits/bounciness.
+  private pushOut(q: RoadHit, o: { limit: number; restitution: number; push?: number; yawDamp?: number; impactScale?: number }) {
+    const lat = Math.abs(q.lateral);
+    if (lat <= o.limit) return;
+    const sign = Math.sign(q.lateral) || 1;
+    const over = (lat - o.limit) * (o.push ?? 1);
+    this.pos.x -= q.nx * sign * over;
+    this.pos.z -= q.nz * sign * over;
+    const vn = this.vel.x * q.nx + this.vel.z * q.nz;
+    if (vn * sign > 0) {
+      this.vel.x -= q.nx * vn * o.restitution;
+      this.vel.z -= q.nz * vn * o.restitution;
+      if (o.impactScale) this.registerImpact(Math.abs(vn) / o.impactScale);
+      this.yawRate *= o.yawDamp ?? 1;
+    }
+  }
+
   private collideStructures() {
     const q = this.roads.query(this.pos.x, this.pos.z, this.roads.mainHalfW + 8);
     if (!q) return;
@@ -334,43 +365,14 @@ export class Vehicle {
 
     if (inTunnel) {
       // solid tunnel walls
-      const limit = q.halfW - 0.6;
-      if (Math.abs(q.lateral) > limit) {
-        const sign = Math.sign(q.lateral) || 1;
-        const over = Math.abs(q.lateral) - limit;
-        this.pos.x -= q.nx * sign * over;
-        this.pos.z -= q.nz * sign * over;
-        const vn = this.vel.x * q.nx + this.vel.z * q.nz;
-        if (vn * sign > 0) {
-          this.vel.x -= q.nx * vn * 1.1;
-          this.vel.z -= q.nz * vn * 1.1;
-          this.lastImpact = Math.max(this.lastImpact, Math.min(1, Math.abs(vn) / 20));
-          this.yawRate *= 0.72;
-        }
-      }
+      this.pushOut(q, { limit: q.halfW - 0.6, restitution: 1.1, yawDamp: 0.72, impactScale: 20 });
       return;
     }
 
     if (onSkyway) {
-      // guardrails with real gaps (match mesh)
+      // guardrails with real gaps (match mesh) — in a gap: let the car fly off
       const gap = (Math.floor(q.s / 60) % 9 === 4);
-      if (!gap) {
-        const limit = q.halfW - 0.35;
-        if (Math.abs(q.lateral) > limit) {
-          const sign = Math.sign(q.lateral) || 1;
-          const over = Math.abs(q.lateral) - limit;
-          this.pos.x -= q.nx * sign * over;
-          this.pos.z -= q.nz * sign * over;
-          const vn = this.vel.x * q.nx + this.vel.z * q.nz;
-          if (vn * sign > 0) {
-            this.vel.x -= q.nx * vn * 0.85;
-            this.vel.z -= q.nz * vn * 0.85;
-            this.lastImpact = Math.max(this.lastImpact, Math.min(1, Math.abs(vn) / 22));
-            this.yawRate *= 0.6;
-          }
-        }
-      }
-      // in a gap: let the car fly off
+      if (!gap) this.pushOut(q, { limit: q.halfW - 0.35, restitution: 0.85, yawDamp: 0.6, impactScale: 22 });
       return;
     }
 
@@ -378,15 +380,7 @@ export class Vehicle {
     if (q.mode === MODE_SURFACE) {
       const gap = (Math.floor(q.s / 60) % 5 !== 3);
       if (gap && Math.abs(q.lateral) > q.halfW + 0.15 && Math.abs(q.lateral) < q.halfW + 2.2) {
-        const sign = Math.sign(q.lateral) || 1;
-        const over = Math.abs(q.lateral) - (q.halfW + 0.15);
-        this.pos.x -= q.nx * sign * over * 0.45;
-        this.pos.z -= q.nz * sign * over * 0.45;
-        const vn = this.vel.x * q.nx + this.vel.z * q.nz;
-        if (vn * sign > 0) {
-          this.vel.x -= q.nx * vn * 0.35;
-          this.vel.z -= q.nz * vn * 0.35;
-        }
+        this.pushOut(q, { limit: q.halfW + 0.15, restitution: 0.35, push: 0.45 });
       }
     }
   }

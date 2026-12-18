@@ -30,6 +30,9 @@ services:
       - ./rest-guard.mjs:/app/rest-guard.mjs:ro
       - ./metrics.mjs:/app/metrics.mjs:ro
       - ./log.mjs:/app/log.mjs:ro
+      - ./rest-auth.mjs:/app/rest-auth.mjs:ro
+      - ./redis-client.mjs:/app/redis-client.mjs:ro
+      - ./redis-rate-limit.mjs:/app/redis-rate-limit.mjs:ro
       - ./package.json:/app/package.json:ro
       - ./node_modules:/app/node_modules:ro
       - yaeger_data:/data

@@ -8,6 +8,21 @@
  */
 import { note } from "./metrics.mjs";
 
+/** Plausible per-run ceilings for known games; unknown games use maxScore. */
+export const SCORE_CEILINGS = Object.freeze({
+  "star-rider": 5_000_000,
+  stickshot: 1_000_000,
+  puckoff: 100_000,
+  "pixel-duel": 250_000,
+  hexgrid: 250_000,
+});
+
+const SCORE_ALIASES = Object.freeze({
+  starrider: "star-rider",
+  pixelduel: "pixel-duel",
+  puckoff: "puckoff",
+});
+
 export const REST_LIMITS = Object.freeze({
   maxGameLength: 32,
   maxPlayerLength: 24,
@@ -71,7 +86,10 @@ export function validateScore(body, limits = REST_LIMITS) {
   if (!Number.isFinite(raw) || raw < 0 || raw > limits.maxScore) {
     return { ok: false, error: `score must be a number between 0 and ${limits.maxScore}` };
   }
-  const game = sanitizeSlug(body.game || "stickshot", limits.maxGameLength) || "stickshot";
+  const rawGame = sanitizeSlug(body.game || "stickshot", limits.maxGameLength) || "stickshot";
+  const game = SCORE_ALIASES[rawGame] || rawGame;
+  const ceiling = SCORE_CEILINGS[game] ?? limits.maxScore;
+  if (raw > ceiling) return { ok: false, error: `score exceeds the plausible ceiling for ${game} (${ceiling})` };
   const player = safeText(body.player, limits.maxPlayerLength);
   if (!player) return { ok: false, error: "player is required" };
   const entry = {
