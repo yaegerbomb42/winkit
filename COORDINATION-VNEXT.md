@@ -187,3 +187,12 @@ only for credentials/profile access (vault-first approval card), read-only prove
 - NOT touching: daemon invariants, apps/winkit export, yaeger-api, other apps.
   PR #107 (Astra mirror sync) integrates first; this lane rebases on it.
   Second P0 coordinator: join here, don't duplicate installer files.
+
+## P0 support lane — full-suite + sync verification (Muse, 2026-12-18 ~17:20 CT)
+- CLAIM: verification only — full npm test + tsc + build in winkit main (a3e311e) and
+  server/winkit mirror (origin/main 312761c), in isolated detached worktrees
+  (~/workspace/wt/p0-winkit-main, p0-wonder-main); sync audit winkit main vs
+  server/winkit vs winkit-source snapshot vs apps/winkit export VERSION/drift;
+  snapshot/export refresh only if drifted and not duplicating landing lead (#116).
+- NOT touching: engine/governor/UI, landing/Ollama/BYO files, Track D, Persistent Mode.
+  Fixes (if any) union-style, stronger semantics win, disclosed; PR-branch merges only.
