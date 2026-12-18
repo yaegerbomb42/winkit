@@ -48,13 +48,17 @@ export class RoadNetwork {
     this.buildRoad(1, this.genBranchMin, this.genBranchMax);
   }
 
-  // Back-compat: rebuild whole network over a z-centered range (used by old callers).
-  buildRange(sMin: number, sMax: number) {
-    this.genMainMin = Math.min(this.genMainMin, sMin);
-    this.genMainMax = Math.max(this.genMainMax, sMax);
-    this.genBranchMin = Math.min(this.genBranchMin, sMin);
-    this.genBranchMax = Math.max(this.genBranchMax, sMax);
-    this.rebuild();
+  // Free GPU resources owned by this network (cached textures + materials).
+  // Geometry lives in groups returned by buildMeshes — release those with
+  // disposeRoadGroup() when the group is dropped.
+  dispose() {
+    this.deckTex?.dispose(); this.deckTex = null;
+    for (const t of this.signTexCache.values()) t.dispose();
+    this.signTexCache.clear();
+    for (const m of this.signMats.values()) m.dispose();
+    this.signMats.clear();
+    for (const m of [this.deckMat, this.underMat, this.railMat, this.concMat, this.tunnelMat, this.lightMat]) m?.dispose();
+    this.deckMat = this.underMat = this.railMat = this.concMat = this.tunnelMat = this.lightMat = null;
   }
 
   private buildRoad(road: number, sMin: number, sMax: number) {
@@ -183,31 +187,25 @@ export class RoadNetwork {
   }
 
   query(x: number, z: number, maxDist = 14): RoadHit | null {
-    const cix = Math.floor(x / this.cell), ciz = Math.floor(z / this.cell);
-    let best: RoadHit | null = null; let bestD = maxDist * maxDist;
-    for (let ix = cix - 2; ix <= cix + 2; ix++) for (let iz = ciz - 2; iz <= ciz + 2; iz++) {
-      const arr = this.grid.get(`${ix},${iz}`);
-      if (!arr) continue;
-      for (const i of arr) {
-        const s = this.segs[i];
-        const dx = x - s.x, dz = z - s.z;
-        const along = dx * s.tx + dz * s.tz;
-        const lat = dx * s.nx + dz * s.nz;
-        const d2 = lat * lat + (Math.abs(along) > STEP ? (Math.abs(along) - STEP) * (Math.abs(along) - STEP) : 0);
-        if (d2 < bestD && Math.abs(lat) < s.halfW + 7) {
-          bestD = d2;
-          best = { y: s.y + lat * Math.tan(s.bank), lateral: lat, along, mode: s.mode, bank: s.bank, tx: s.tx, tz: s.tz, nx: s.nx, nz: s.nz, road: s.road, s: s.s, halfW: s.halfW, px: s.x, pz: s.z, d2 };
-        }
-      }
-    }
+    const out = this.collect(x, z, maxDist, this.scratch);
+    let best: RoadHit | null = null;
+    for (const h of out) if (!best || h.d2 < best.d2) best = h;
+    out.length = 0;
     return best;
   }
 
   // All nearby road hits (used where tunnels and surface roads overlap so the
   // tunnel bore always wins inside its corridor).
   queryAll(x: number, z: number, maxDist = 26): RoadHit[] {
+    return this.collect(x, z, maxDist, []);
+  }
+
+  // Shared neighbour-cell scan for query/queryAll: appends every hit within
+  // maxDist (laterally inside the road corridor) to out.
+  private scratch: RoadHit[] = [];
+  private collect(x: number, z: number, maxDist: number, out: RoadHit[]): RoadHit[] {
     const cix = Math.floor(x / this.cell), ciz = Math.floor(z / this.cell);
-    const out: RoadHit[] = [];
+    const maxD2 = maxDist * maxDist;
     for (let ix = cix - 2; ix <= cix + 2; ix++) for (let iz = ciz - 2; iz <= ciz + 2; iz++) {
       const arr = this.grid.get(`${ix},${iz}`);
       if (!arr) continue;
@@ -216,8 +214,9 @@ export class RoadNetwork {
         const dx = x - s.x, dz = z - s.z;
         const along = dx * s.tx + dz * s.tz;
         const lat = dx * s.nx + dz * s.nz;
-        const d2 = lat * lat + (Math.abs(along) > STEP ? (Math.abs(along) - STEP) ** 2 : 0);
-        if (d2 < maxDist * maxDist && Math.abs(lat) < s.halfW + 7) {
+        const a = Math.abs(along);
+        const d2 = lat * lat + (a > STEP ? (a - STEP) * (a - STEP) : 0);
+        if (d2 < maxD2 && Math.abs(lat) < s.halfW + 7) {
           out.push({ y: s.y + lat * Math.tan(s.bank), lateral: lat, along, mode: s.mode, bank: s.bank, tx: s.tx, tz: s.tz, nx: s.nx, nz: s.nz, road: s.road, s: s.s, halfW: s.halfW, px: s.x, pz: s.z, d2 });
         }
       }
@@ -285,6 +284,43 @@ export class RoadNetwork {
   // ---- Meshes ----
   private deckTex: THREE.Texture | null = null;
   private signTexCache = new Map<string, THREE.Texture>();
+  // Materials are cached for the network's lifetime: buildMeshes() runs every
+  // ~900ms while driving, so re-creating them each time would churn GPU state.
+  private deckMat: THREE.MeshStandardMaterial | null = null;
+  private underMat: THREE.MeshStandardMaterial | null = null;
+  private railMat: THREE.MeshStandardMaterial | null = null;
+  private concMat: THREE.MeshStandardMaterial | null = null;
+  private tunnelMat: THREE.MeshStandardMaterial | null = null;
+  private lightMat: THREE.MeshStandardMaterial | null = null;
+  private signMats = new Map<string, THREE.MeshStandardMaterial>();
+
+  private getDeckMat(): THREE.MeshStandardMaterial {
+    return this.deckMat ?? (this.deckMat = new THREE.MeshStandardMaterial({ map: this.getDeckTex(), roughness: 0.92, metalness: 0.02 }));
+  }
+  private getUnderMat(): THREE.MeshStandardMaterial {
+    return this.underMat ?? (this.underMat = new THREE.MeshStandardMaterial({ color: 0x4a4f55, roughness: 0.85 }));
+  }
+  private getRailMat(): THREE.MeshStandardMaterial {
+    return this.railMat ?? (this.railMat = new THREE.MeshStandardMaterial({ color: 0xb9c0c8, roughness: 0.35, metalness: 0.75 }));
+  }
+  private getConcMat(): THREE.MeshStandardMaterial {
+    return this.concMat ?? (this.concMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 }));
+  }
+  private getTunnelMat(): THREE.MeshStandardMaterial {
+    return this.tunnelMat ?? (this.tunnelMat = new THREE.MeshStandardMaterial({ color: 0x8d9299, roughness: 0.95, side: THREE.DoubleSide }));
+  }
+  private getLightMat(): THREE.MeshStandardMaterial {
+    return this.lightMat ?? (this.lightMat = new THREE.MeshStandardMaterial({ color: 0x221a10, emissive: 0xffd9a0, emissiveIntensity: 3.0, side: THREE.DoubleSide }));
+  }
+  private getSignMat(text: string, sub: string): THREE.MeshStandardMaterial {
+    const key = text + sub;
+    let m = this.signMats.get(key);
+    if (!m) {
+      m = new THREE.MeshStandardMaterial({ map: this.getSignTex(text, sub), side: THREE.DoubleSide });
+      this.signMats.set(key, m);
+    }
+    return m;
+  }
 
   private getDeckTex(): THREE.Texture {
     if (this.deckTex) return this.deckTex;
@@ -336,12 +372,12 @@ export class RoadNetwork {
       }
     }
 
-    const deckMat = new THREE.MeshStandardMaterial({ map: this.getDeckTex(), roughness: 0.92, metalness: 0.02 });
-    const underMat = new THREE.MeshStandardMaterial({ color: 0x4a4f55, roughness: 0.85 });
-    const railMat = new THREE.MeshStandardMaterial({ color: 0xb9c0c8, roughness: 0.35, metalness: 0.75 });
-    const concMat = new THREE.MeshStandardMaterial({ color: 0x9aa0a6, roughness: 0.9 });
-    const tunnelMat = new THREE.MeshStandardMaterial({ color: 0x8d9299, roughness: 0.95, side: THREE.DoubleSide });
-    const lightMat = new THREE.MeshStandardMaterial({ color: 0x221a10, emissive: 0xffd9a0, emissiveIntensity: 3.0, side: THREE.DoubleSide });
+    const deckMat = this.getDeckMat();
+    const underMat = this.getUnderMat();
+    const railMat = this.getRailMat();
+    const concMat = this.getConcMat();
+    const tunnelMat = this.getTunnelMat();
+    const lightMat = this.getLightMat();
 
     // Shared buffers per visual type (all roads combined)
     const deckPos: number[] = [], deckUV: number[] = [], deckIdx: number[] = [];
@@ -486,7 +522,7 @@ export class RoadNetwork {
         beam.lookAt(c.clone().add(new THREE.Vector3(s.tx, 0, s.tz)));
         group.add(beam);
         const label = s.mode === MODE_SKYWAY ? ['SKYWAY', '▲ 85m'] : s.road === 0 ? ['DRIVE HWY', '→ CANYON'] : ['CANYON RD', '↺ SWITCHBACKS'];
-        const sign = new THREE.Mesh(new THREE.PlaneGeometry(7, 2.2), new THREE.MeshStandardMaterial({ map: this.getSignTex(label[0], label[1]), side: THREE.DoubleSide }));
+        const sign = new THREE.Mesh(new THREE.PlaneGeometry(7, 2.2), this.getSignMat(label[0], label[1]));
         sign.position.copy(c); sign.position.y += 5.1;
         sign.lookAt(c.clone().add(new THREE.Vector3(s.tx, 0, s.tz)));
         group.add(sign);
@@ -494,4 +530,14 @@ export class RoadNetwork {
     }
     return group;
   }
+}
+
+// Release the GPU buffers of a group returned by buildMeshes(). Materials and
+// textures belong to the RoadNetwork cache (see RoadNetwork.dispose()), so
+// only geometries are freed here — safe to call on every rebuild.
+export function disposeRoadGroup(group: THREE.Object3D) {
+  group.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && m.geometry) m.geometry.dispose();
+  });
 }

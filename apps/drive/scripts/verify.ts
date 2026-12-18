@@ -4,6 +4,7 @@
 // across 5 seeds. Run with: npm test
 import { World } from '../src/noise';
 import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL } from '../src/road';
+import { Vehicle } from '../src/vehicle';
 
 const SEEDS = ['alpine-7', 'canyon-42', 'skyway-909', 'granite-13', 'nightfall-256'];
 let failures = 0;
@@ -138,6 +139,28 @@ for (const seed of SEEDS) {
   ok('has skyways', modes[MODE_SKYWAY] > 20, `(${modes[MODE_SKYWAY]})`);
   ok('has tunnels', modes[MODE_TUNNEL] > 0, `(${modes[MODE_TUNNEL]})`);
   console.log(`  modes: surface=${modes[0]} skyway=${modes[1]} tunnel=${modes[2]}`);
+}
+
+// 7. Impact events: every hard landing must register a discrete event —
+// including repeats at the same strength (regression: the old strength
+// threshold went permanently silent after the first big hit).
+{
+  const world = new World(SEEDS[0]);
+  const roads = new RoadNetwork(world);
+  const v = new Vehicle(world, roads);
+  v.spawnOnRoad(0);
+  const settle = () => { for (let i = 0; i < 240 * 3; i++) v.step(1 / 240); };
+  settle();
+  const c0 = v.impactCount;
+  v.pos.y += 5; v.vel = { x: 0, y: 0, z: 0 };
+  settle();
+  ok('hard landing registers an impact event', v.impactCount > c0, `(${c0} -> ${v.impactCount})`);
+  ok('impact strength captured for audio', v.lastImpact > 0.05 && v.lastImpact <= 1, `(${v.lastImpact.toFixed(2)})`);
+  const c1 = v.impactCount;
+  v.pos.y += 5; v.vel = { x: 0, y: 0, z: 0 };
+  settle();
+  ok('repeat landing at the same strength registers again', v.impactCount > c1, `(${c1} -> ${v.impactCount})`);
+  ok('impact events stay debounced (not per-substep)', v.impactCount - c1 <= 3, `(+${v.impactCount - c1})`);
 }
 
 // Cross-seed: different seeds must produce different roads.

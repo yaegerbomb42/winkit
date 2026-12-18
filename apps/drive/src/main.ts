@@ -3,7 +3,7 @@
 // (checkpoints/timer/best/ghost) and online races over the shared WonderMP /mp.
 import * as THREE from 'three';
 import { World, clamp, lerp } from './noise';
-import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL } from './road';
+import { RoadNetwork, MODE_SKYWAY, MODE_TUNNEL, disposeRoadGroup } from './road';
 import { TerrainStream } from './terrain';
 import { CarMesh } from './car';
 import { Vehicle } from './vehicle';
@@ -103,8 +103,10 @@ let quality: QualityManager;
 
 function makeWorld(seed: string) {
   if (terrain) { root.remove(terrain.group); terrain.dispose(); }
-  if (roadGroup) root.remove(roadGroup);
-  if (car) root.remove(car.group);
+  // free the previous world's GPU resources before rebuilding
+  if (roadGroup) { root.remove(roadGroup); disposeRoadGroup(roadGroup); }
+  if (car) { root.remove(car.group); car.dispose(); }
+  if (roads) roads.dispose();
   disposeRaceVisuals();
   race = null; course = null; bestRecord = null; ghostFrames = []; recorder = null;
   world = new World(seed);
@@ -147,7 +149,7 @@ function rebuildRoadMeshes(force = false) {
   lastRoadBuild = now;
   lastRoadX = vehicle.pos.x; lastRoadZ = vehicle.pos.z;
   roads.ensureRange(vehicle.pos.x, vehicle.pos.z);
-  if (roadGroup) root.remove(roadGroup);
+  if (roadGroup) { root.remove(roadGroup); disposeRoadGroup(roadGroup); }
   roadGroup = roads.buildMeshes(vehicle.pos.x, vehicle.pos.z);
   root.add(roadGroup);
 }

@@ -124,6 +124,17 @@ integration/QA/VPS-deploy partition.
 - Winkit source repo: app-adapter registry implementation lane
 - Integration: VPS doctor, lane merges as they land
 
+<<<<<<< HEAD
+## Arena session (user: "work on the apps, then PR", 2026-12-17)
+- Claimed `apps/drive/**` for this session (branch `arena/972f9509-yaegerbomb42-github-io`,
+  PR to main). Grok drive lane: please rebase on top / ping before editing `apps/drive`.
+- Work shipped: GPU-leak fixes (road-group/terrain/car disposal + cached road
+  materials), impact-event audio fix (repeat landings were silent), input
+  robustness (window-blur / pointercancel release), trip + top-speed HUD with
+  localStorage record, frame()/collideStructures()/query() refactors, dead-code
+  removal (sky/road/terrain). Tests: verify 80→84, headless 85→110, smoke covers
+  stats HUD + blur; bridge check 19 ok / 0 drift; visual spot-check green.
+=======
 ## Arena follow-up 2026-12-17
 Completed Ember core handoff note: Arena working locally on /mp room lifecycle only in server/yaeger-api/realtime.mjs with tests/mp. No client or deployment changes.
 
@@ -140,3 +151,4 @@ New partition, additive only; no app dirs, no `server/yaeger-api` code changes:
 - Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
 - Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
 Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.
+>>>>>>> origin/main
