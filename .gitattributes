@@ -1,0 +1,3 @@
+apps/drive/assets/* linguist-vendored
+apps/drive/index.html linguist-vendored
+apps/world/index.html linguist-vendored
