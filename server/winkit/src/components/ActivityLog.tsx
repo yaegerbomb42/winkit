@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Terminal } from "lucide-react";
+import { BookmarkPlus, ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Terminal } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
@@ -16,6 +16,7 @@ import { cursorIndex, enterReplay, replayPrefix, returnToLive, selectEntry as cu
 import { FilesDrawer } from "./FilesDrawer";
 import { Panel } from "./ui";
 import { legacyTasteSignalToCore, recordTasteSignal, signalForEditedOutput, tasteClient } from "@/lib/tasteLedger";
+import { distillProcedure, saveCapturedProcedure } from "@/lib/procedureCapture";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -931,6 +932,16 @@ export function ActivityLog({
 
   const tok = stats.tokens >= 1000 ? `${(stats.tokens / 1000).toFixed(1)}k` : String(stats.tokens);
   const has = entries.length > 0;
+  const [captureNotice, setCaptureNotice] = useState("");
+  // Capture affordance: only for a finished run with real tool work.
+  // Saving registers a replayable playbook; nothing executes.
+  const capturable = !running && has && distillProcedure(entries) !== null;
+  const captureProcedure = () => {
+    const procedure = distillProcedure(entries, { sourceRunId: entries.find((e) => e.runId)?.runId ?? null });
+    if (!procedure) return;
+    saveCapturedProcedure(procedure);
+    setCaptureNotice(`Saved procedure “${procedure.title}” — replay it from Playbooks.`);
+  };
   return (
     <Panel
       title="Agent"
@@ -961,6 +972,17 @@ export function ActivityLog({
               <PanelLeftClose size={13} />
             </button>
           )}
+          {capturable && (
+            <button
+              onClick={captureProcedure}
+              className="neo-btn flex h-6 items-center gap-1 rounded-lg px-1.5 font-mono text-[10px] uppercase"
+              aria-label="Save this run as a replayable procedure"
+              title="Save this run as a replayable procedure (Playbooks)"
+            >
+              <BookmarkPlus size={10} />
+              Procedure
+            </button>
+          )}
           {(["md", "json"] as const).map((ext) => (
             <button
               key={ext}
@@ -980,6 +1002,11 @@ export function ActivityLog({
         </span>
       }
     >
+      {captureNotice && (
+        <div className="border-b border-white/[0.05] px-3 py-1.5 font-mono text-[10px] text-teal-200/80" role="status">
+          {captureNotice}
+        </div>
+      )}
       {has && (
         <div className="flex items-center gap-1.5 border-b border-white/[0.05] px-3 py-1.5">
           <Search size={11} className="shrink-0 text-white/25" />
