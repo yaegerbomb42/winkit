@@ -40,6 +40,7 @@ import {
   type PlaybookValue,
   type PlaybookValues,
 } from "@/lib/playbooks";
+import { registerStoredProcedures } from "@/lib/procedureCapture";
 
 /**
  * Playbook launcher: browse the catalog, bind parameters with inline
@@ -232,6 +233,7 @@ function FieldEditor({ field, value, error, onChange, onBlur }: FieldEditorProps
 
 export function PlaybookLauncher({ onLaunch, initialPlaybookId, className = "" }: PlaybookLauncherProps) {
   const [selectedId, setSelectedId] = useState<string>(() => {
+    registerStoredProcedures();
     const all = listPlaybooks();
     return all.find((playbook) => playbook.id === initialPlaybookId)?.id ?? all[0]?.id ?? "";
   });

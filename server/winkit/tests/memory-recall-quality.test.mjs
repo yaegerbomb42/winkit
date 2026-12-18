@@ -331,7 +331,7 @@ test("recall: stemmed query finds inflected memory; stale inferred ranks below d
   assert.ok(top[0].scoreParts.evidence > 1 && top[0].scoreParts.relevance > 0, "score breakdown exposed");
 });
 
-test("recall quality fixture: precision@4 and recall@4 stay above measured floor", () => {
+test("recall quality fixture: precision@4 and recall@4 stay above measured floor", (t) => {
   // Labeled fixture (25 memories, 12 queries). Pre-upgrade baseline measured
   // 2026-12-18: precision@4=0.389, recall@4=0.750. Post-upgrade: 0.444/0.875.
   // Floors sit below post-upgrade numbers so the test guards regressions,
@@ -377,6 +377,12 @@ test("recall quality fixture: precision@4 and recall@4 stay above measured floor
     { q: "which model providers are supported", rel: ["providers", "routing"] },
     { q: "vm cpu ram disk presets", rel: ["vm-presets"] },
     { q: "preview hmr dev server port", rel: ["preview"] },
+    // Synonym-gap queries: no shared keyword with the relevant memory —
+    // only concept expansion can recall these.
+    { q: "ship it to production", rel: ["deploy-declared", "deploy-pipeline"] },
+    { q: "restore an earlier snapshot", rel: ["checkpoints", "fork"] },
+    { q: "sign in credentials expired", rel: ["auth"] },
+    { q: "spending less on models", rel: ["routing"] },
   ];
   let pSum = 0;
   let rSum = 0;
@@ -388,6 +394,37 @@ test("recall quality fixture: precision@4 and recall@4 stay above measured floor
   }
   const precision = pSum / queries.length;
   const recall = rSum / queries.length;
-  assert.ok(precision >= 0.42, `precision@4 ${precision.toFixed(3)} >= 0.42 (baseline 0.389)`);
-  assert.ok(recall >= 0.85, `recall@4 ${recall.toFixed(3)} >= 0.85 (baseline 0.750)`);
+  t.diagnostic(`fixture (${queries.length} queries incl. 4 synonym-gap): precision@4=${precision.toFixed(3)} recall@4=${recall.toFixed(3)}`);
+  assert.ok(precision >= 0.43, `precision@4 ${precision.toFixed(3)} >= 0.43 (pre-semantic 0.431 on 12 queries)`);
+  assert.ok(recall >= 0.9, `recall@4 ${recall.toFixed(3)} >= 0.90 (pre-semantic 0.875 on 12 queries)`);
+});
+
+test("semantic recall: synonym-only query recalls via concept expansion, exact still outranks", () => {
+  const memories = [
+    M("Deploy target is the Oracle VPS via ops/scripts/vps.mjs only", { id: "deploy", evidenceClass: "declared", source: "manual" }),
+    M("Ship notes are written every Friday", { id: "shipnotes", evidenceClass: "observed" }),
+    M("The color palette uses teal accents", { id: "noise" }),
+  ];
+  const top = memory.retrieveMemories(memories, { text: "ship it to production", now: NOW91 }, { topK: 4, minScore: 1 });
+  assert.ok(top.some((m) => m.id === "deploy"), "synonym query recalls deploy memory");
+  assert.ok(top.some((m) => m.id === "shipnotes"), "exact keyword hit also recalled");
+  const deploy = top.find((m) => m.id === "deploy");
+  assert.ok(deploy.scoreParts.semantic > 0, "semantic portion exposed in scoreParts");
+  assert.ok(!top.some((m) => m.id === "noise"), "unrelated memory stays out");
+});
+
+test("semantic recall: single weak synonym does not inject noise", () => {
+  const memories = [
+    M("Sessions are stored in the route handler", { id: "sessions" }),
+    M("Fixed the login bug: expired cookie", { id: "login", bucket: "past_fixes" }),
+  ];
+  const top = memory.retrieveMemories(memories, { text: "where are sessions stored", now: NOW91 }, { topK: 4, minScore: 1 });
+  assert.deepEqual(top.map((m) => m.id), ["sessions"], "one synonym of one term is not relevance");
+});
+
+test("concept synonyms are one-hop and trigram cosine catches near-miss spelling", () => {
+  assert.ok(memory.memoryConceptSynonyms("ship").has("deploy"));
+  assert.equal(memory.memoryConceptSynonyms("teal").size, 0);
+  assert.ok(memory.memoryTrigramCosine("deploymnet pipeline", "deployment pipeline runs") > 0.32);
+  assert.ok(memory.memoryTrigramCosine("weather today", "deployment pipeline runs") < 0.32);
 });
