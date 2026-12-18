@@ -60,7 +60,7 @@ export function recommendModel(input = {}) {
   if (!pick) {
     const smallest = [...OLLAMA_CATALOG].sort((a, b) => a.paramsB - b.paramsB)[0];
     if (diskFreeGb && !fitsDisk(smallest)) warnings.push(`only ${diskFreeGb.toFixed(0)}GB disk free; even ${smallest.id} (${smallest.downloadGb}GB) may not fit`);
-    if (ramGb && ramGb < smallest.minRamGb) warnings.push(`${ramGb.toFixed(0)}GB RAM is below the ${smallest.minRamGb}GB floor for ${smallest.id}; expect slow or failing runs — the free cloud quota lane fits this machine better`);
+    if (ramGb && ramGb < smallest.minRamGb) warnings.push(`${ramGb.toFixed(0)}GB RAM is below the ${smallest.minRamGb}GB floor for ${smallest.id}; expect slow or failing runs — bring your own key instead — this machine is below the local-model floor`);
     return { model: smallest, fits: false, alternates: [], budgetGb, onGpu, warnings, reason: "no catalog model fits this hardware; smallest model shown, not recommended" };
   }
   const alternates = fitting.filter((m) => m.id !== pick.id && m.paramsB < pick.paramsB).slice(0, 2);
