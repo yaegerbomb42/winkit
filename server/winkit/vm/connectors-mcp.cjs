@@ -6,7 +6,46 @@
 // Sends and deletes are approval-gated by the PreToolUse hook (tool-name classification).
 "use strict";
 
-const BASE = (process.env.WINKIT_PROXY_BASE || "http://127.0.0.1:8787").replace(/\/$/, "");
+const DEFAULT_PROXY_BASE = "http://127.0.0.1:8787";
+
+/**
+ * The proxy bridge is loopback-only by construction. A non-loopback, credentialed
+ * or malformed WINKIT_PROXY_BASE falls back to the default loopback bridge rather
+ * than sending connector arguments (queries, drafts) to an arbitrary host.
+ */
+function resolveProxyBase(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return DEFAULT_PROXY_BASE;
+  try {
+    const u = new URL(value);
+    const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const loopback = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    if (u.protocol !== "http:" || !loopback || u.username || u.password) return DEFAULT_PROXY_BASE;
+    return u.origin;
+  } catch {
+    return DEFAULT_PROXY_BASE;
+  }
+}
+
+const BASE = resolveProxyBase(process.env.WINKIT_PROXY_BASE);
+
+/** Strips credential-shaped values from error text bound for the agent; caps length. */
+function redactErrorText(value, maxChars = 300) {
+  let text = String(value ?? "")
+    .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 [redacted]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_-]+|1\/\/[A-Za-z0-9_-]{8,}|GOCSPX-[A-Za-z0-9_-]+)\b/g, "[redacted]");
+  text = text.replace(/\s+/g, " ").trim();
+  const max = Math.max(20, Math.floor(maxChars) || 300);
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
+}
+
+const ALLOWED_PROVIDERS = new Set(["gmail", "gcal", "gdrive", "imap", "caldav"]);
+/** Tool prefix -> connectors allowed to serve it (fail closed on mismatched pairs). */
+const PROVIDERS_BY_PREFIX = {
+  email: ["gmail", "imap"],
+  calendar: ["gcal", "caldav"],
+  drive: ["gdrive"],
+};
 
 /** tool name -> [connector, action]. Connector may be overridden per call (provider arg). */
 const TOOL_MAP = {
@@ -48,14 +87,25 @@ const TOOLS = [
 ];
 
 async function callAction(connector, action, args, fetchImpl = fetch) {
-  const res = await fetchImpl(BASE + "/connectors/action", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ connector, action, args }),
-    signal: AbortSignal.timeout(60_000),
-  });
+  if (typeof connector !== "string" || !connector || typeof action !== "string" || !action) throw new Error("connector and action are required");
+  let res;
+  try {
+    res = await fetchImpl(BASE + "/connectors/action", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ connector, action, args: args ?? {} }),
+      signal: AbortSignal.timeout(60_000),
+      redirect: "error",
+    });
+  } catch (e) {
+    if (e && e.name === "TimeoutError") throw new Error("connector request timed out after 60s");
+    throw new Error("connector proxy unreachable");
+  }
   const j = await res.json().catch(() => null);
-  if (!res.ok || !j || j.ok !== true) throw new Error((j && j.error) || "connector action failed (HTTP " + res.status + ")");
+  if (!res.ok || !j || j.ok !== true) {
+    const detail = j && typeof j.error === "string" ? redactErrorText(j.error) : "";
+    throw new Error(detail || "connector action failed (HTTP " + res.status + ")");
+  }
   return j.result;
 }
 
@@ -64,7 +114,16 @@ async function callTool(name, args = {}, fetchImpl = fetch) {
   if (!mapped) throw new Error("unknown tool " + name);
   const [defaultConnector, action] = mapped;
   const connector = typeof args.provider === "string" && args.provider ? args.provider : defaultConnector;
+  if (!ALLOWED_PROVIDERS.has(connector)) throw new Error("unsupported connector provider for this tool");
+  const prefix = String(name).split("_")[0];
+  const compatible = PROVIDERS_BY_PREFIX[prefix] || [];
+  if (!compatible.includes(connector)) throw new Error("provider cannot be used for this tool");
   const { provider, ...rest } = args;
+  const defn = TOOLS.find((t) => t.name === name);
+  for (const key of (defn && defn.inputSchema && defn.inputSchema.required) || []) {
+    const v = rest[key];
+    if (v === undefined || v === null || (typeof v === "string" && !v.trim())) throw new Error(name + " needs " + key);
+  }
   return callAction(connector, action, rest, fetchImpl);
 }
 
@@ -87,7 +146,8 @@ async function handle(msg) {
       const r = await callTool(p.name, a);
       return out({ id, result: { content: [{ type: "text", text: JSON.stringify(r) }] } });
     } catch (e) {
-      return out({ id, result: { isError: true, content: [{ type: "text", text: String((e && e.message) || e) }] } });
+      const text = redactErrorText((e && e.message) || e) || "connector action failed";
+      return out({ id, result: { isError: true, content: [{ type: "text", text }] } });
     }
   }
   out({ id, error: { code: -32601, message: "method not found" } });
@@ -103,9 +163,11 @@ if (require.main === module) process.stdin.on("data", (d) => {
     if (line) {
       try {
         Promise.resolve(handle(JSON.parse(line))).catch(() => {});
-      } catch (e) {}
+      } catch (e) {
+        out({ id: null, error: { code: -32700, message: "parse error" } });
+      }
     }
   }
 });
 
-module.exports = { TOOLS, TOOL_MAP, callTool, callAction, negotiateProtocolVersion };
+module.exports = { TOOLS, TOOL_MAP, callTool, callAction, negotiateProtocolVersion, resolveProxyBase, redactErrorText, BASE };
