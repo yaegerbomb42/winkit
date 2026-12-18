@@ -43,6 +43,22 @@ export type MemoryProvenance = {
   ref?: string | null;
 };
 
+const MEMORY_EVIDENCE_CLASSES: readonly MemoryEvidenceClass[] = ["declared", "observed", "inferred"];
+
+export function isMemoryEvidenceClass(value: unknown): value is MemoryEvidenceClass {
+  return typeof value === "string" && (MEMORY_EVIDENCE_CLASSES as readonly string[]).includes(value);
+}
+
+const PROVENANCE_KINDS: readonly MemoryProvenance["kind"][] = ["user-statement", "manual", "import", "verified-outcome", "extraction", "taste-signal"];
+
+/** Validates an untrusted provenance payload; null when it is not a known provenance. */
+export function normalizeMemoryProvenance(raw: unknown): MemoryProvenance | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.kind !== "string" || !(PROVENANCE_KINDS as readonly string[]).includes(r.kind)) return null;
+  return { kind: r.kind as MemoryProvenance["kind"], ref: typeof r.ref === "string" ? r.ref.slice(0, 120) : null };
+}
+
 /** A durable memory, exactly as stored in Postgres or IndexedDB. */
 export type MemoryRecord = {
   id: string;
@@ -931,6 +947,11 @@ export class MemoryClient {
       await this.local.put(reinforced).catch(() => {});
       return { memory: reinforced, action: "duplicate", superseded: [], reason: plan.reason };
     }
+    // Evidence class + provenance survive the save: without them a
+    // user-declared fact extracted as "auto:run" would be re-derived as
+    // "inferred" and could later be superseded by a mere guess.
+    const evidenceClass = input.evidenceClass && isMemoryEvidenceClass(input.evidenceClass) ? input.evidenceClass : undefined;
+    const provenance = input.provenance ? normalizeMemoryProvenance(input.provenance) : null;
     const memory: MemoryRecord = {
       id: rid(),
       bucket: input.bucket,
@@ -944,6 +965,8 @@ export class MemoryClient {
       hits: 0,
       supersededAt: null,
       supersededBy: null,
+      ...(evidenceClass ? { evidenceClass } : {}),
+      ...(provenance ? { provenance } : {}),
       createdAt: now,
       updatedAt: now,
     };

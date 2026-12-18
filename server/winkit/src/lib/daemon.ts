@@ -127,29 +127,30 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
 
 /**
  * Exchanges a one-time pairing code (from the daemon's /#pair= link) for a scoped session token.
- * Falls back to treating the value as a token when talking to a pre-Phase-A daemon.
+ * Falls back to treating the value as a token only when the daemon is reachable but
+ * predates /auth/pair (HTTP 404). An unreachable daemon is an error, never a silent
+ * "token = code" (which stored a pairing code as if it were a session token).
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
   const value = typeof code === "string" ? code.trim() : "";
   if (!value) throw new Error("pairing code is required");
-  const r = await fetch(`${daemonUrl.replace(/\/+$/, "")}/auth/pair`, {
+  const base = daemonUrl.replace(/\/+$/, "");
+  const r = await fetch(`${base}/auth/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ code: value }),
   }).catch(() => null);
-  // Unreachable is not a legacy token: fail clearly instead of storing the code as a token.
-  if (!r) throw new Error("daemon unreachable - check that it is running, then pair again");
-  // Only a reachable pre-Phase-A daemon (no /auth/pair route) falls back to treating the value as a token.
+  // An unreachable daemon is not a legacy daemon: never treat the pairing code
+  // as a token, or the UI reports "paired" and every later call fails as auth.
+  if (!r) throw new Error(`daemon unreachable at ${base} — check the URL and that winkit is running, then pair again`);
   if (r.status === 404) return value;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
   if (!r.ok || !j.token) {
-    const base = j.error || (r.ok ? "daemon returned no session token" : `pairing failed (${r.status})`);
-    const retryAfter = Number(r.headers?.get?.("retry-after"));
-    if (r.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
-      throw new Error(`${base}; retry in ${Math.ceil(retryAfter)}s`);
-    }
-    throw new Error(base);
+    if (r.ok) throw new Error("daemon returned no session token");
+    const retryAfter = r.headers?.get?.("retry-after");
+    const retry = r.status === 429 && retryAfter ? `; retry in ${retryAfter}s` : "";
+    throw new Error((j.error || `pairing failed (${r.status})`) + retry);
   }
   return j.token;
 }

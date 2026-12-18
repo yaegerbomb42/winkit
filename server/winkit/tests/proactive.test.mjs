@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { freePort } from "./helpers.mjs";
 import { tmp } from "./helpers.mjs";
 
 const daemon = await import("../public/winkit.mjs");
@@ -229,7 +230,7 @@ test("proactive CRUD persists (watcher, settings, brief ack)", () => {
 
 test("proactive HTTP API: auth, watchers, settings, brief", async (t) => {
   const home = tmp("winkit-proactive-http-");
-  const port = 18_900 + Math.floor(Math.random() * 500);
+  const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let code = "";
   const child = spawn(process.execPath, ["public/winkit.mjs", "http://localhost:3000", "--no-open"], {

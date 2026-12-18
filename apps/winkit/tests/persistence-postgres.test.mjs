@@ -86,9 +86,11 @@ test("ingestEvents caps seq to the Postgres integer range and drops invalid valu
     runId: "run-1",
     events: [{ seq: 1 }, { seq: 2 }, { seq: 0 }, { seq: -3 }, { seq: 1.5 }, { seq: "x" }, { seq: persistence.MAX_EVENT_SEQ + 1 }],
   });
-  assert.equal(r.inserted, 2);
+  // seq 0 is the fork marker and persists (IndexedDB parity, Worker 06);
+  // negative/fractional/non-numeric/overflow seqs are still dropped.
+  assert.equal(r.inserted, 3);
   assert.equal(r.lastSeq, 2);
-  assert.equal(fake.state.events.size, 2);
+  assert.equal(fake.state.events.size, 3);
 });
 
 test("retried ingestion is idempotent for events and checkpoints", async () => {

@@ -159,7 +159,7 @@ test("task 1 research->doc: connector search + read -> real playbook brief -> dr
   for (const section of ["# Playbook: Deep Research Dossier", "## Objective", "## Execution plan", "## Verification", "## Deliverables"]) {
     assert.ok(brief.includes(section), "compiled brief has " + section);
   }
-  assert.ok(brief.includes("Authority: safe-read"), "research playbook compiles at safe-read authority");
+  assert.ok(brief.includes("Authority: workspace-auto"), "research playbook compiles at workspace-auto authority (network fetch + workspace write)");
   assert.ok(brief.includes("at least 3 independent sources"), "brief binds minSources=3");
   assert.ok(brief.includes("What runs on a phone?"), "brief binds the user questions");
 

@@ -145,8 +145,8 @@ test('single recorder: duplicates in a batch, concurrent commits, eviction, unkn
   const unknown = mr.snapshotTurnEconomics({ ...usage, model: 'unknown', id: 'unknown' }, models.pro);
   const report = mr.summarizeSavings([unknown, snap, snap]);
   assert.equal(report.excluded, 1);
-  assert.equal(report.turns, 1);
-  assert.equal(mr.savingsForTurn(unknown).saved, 0);
+  assert.equal(report.turns, 2); // unknown turns count as turns, excluded from $ totals
+  assert.equal(mr.savingsForTurn(unknown).saved, null);
   mr.recordUsageTurn(Array.from({ length: mr.USAGE_LEDGER_MAX }, (_, i) => ({ ...snap, id: `new-${i}` })));
   assert.equal(await mr.commitUsage(snap), false);
   assert.equal(mr.getUsageTurns().some(t => t.id === 'same'), false);

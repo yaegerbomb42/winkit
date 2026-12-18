@@ -51,8 +51,16 @@ test("POST truncates player to 24 chars and meta to 40 chars, coerces numeric st
   assert.equal(typeof r.json.entry.score, "number");
 });
 
-test("POST defaults: game=stickshot, player=anonymous, score=0, meta=''", async () => {
-  const r = await srv.req("/api/games/scores", { method: "POST", body: {} });
+test("POST defaults: game=stickshot, meta=''; a write without a player or score is a 400", async () => {
+  // REST write guards require an explicit player and a numeric score >= 0.
+  const empty = await srv.req("/api/games/scores", { method: "POST", body: {} });
+  assert.equal(empty.status, 400);
+  assert.equal(empty.json.error, "score must be a number between 0 and 1000000000");
+  const noPlayer = await srv.req("/api/games/scores", { method: "POST", body: { score: 0 } });
+  assert.equal(noPlayer.status, 400);
+  assert.equal(noPlayer.json.error, "player is required");
+
+  const r = await srv.req("/api/games/scores", { method: "POST", body: { player: "anonymous", score: 0 } });
   assert.equal(r.status, 201);
   assert.equal(r.json.entry.game, "stickshot");
   assert.equal(r.json.entry.player, "anonymous");

@@ -48,9 +48,18 @@ export function rpcError(id: JsonRpcId, code: number, message: string, data?: un
 /** Extracts a Bearer token from an Authorization header (case-insensitive scheme). */
 export function parseBearerToken(header: string | null | undefined): string | null {
   const value = String(header ?? "").trim();
-  const m = value.match(/^Bearer\s+(.+)$/i);
-  const token = m ? m[1].trim() : "";
-  return token || null;
+  const m = value.match(/^Bearer\s+(\S+)$/i);
+  return m ? m[1] : null;
+}
+
+/** Strips credential-shaped values from error text bound for an MCP client; caps length. */
+export function redactSecretText(value: unknown, maxChars = 500): string {
+  let text = String(value ?? "")
+    .replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+\/=-]{8,}/gi, "$1 [redacted]")
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|ya29\.[A-Za-z0-9_-]+|1\/\/[A-Za-z0-9_-]{8,}|GOCSPX-[A-Za-z0-9_-]+)\b/g, "[redacted]");
+  text = text.replace(/\s+/g, " ").trim();
+  const max = Math.max(20, Math.floor(maxChars) || 500);
+  return text.length > max ? text.slice(0, max - 1).trimEnd() + "…" : text;
 }
 
 /** Constant-time-ish comparison for bearer tokens (no early exit on prefix). */
@@ -191,6 +200,54 @@ export const BRIDGE_TOOL_NAMES = BRIDGE_TOOL_DEFS.map((t) => t.name);
 const rec = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
+/**
+ * Structural validation of tool arguments against the advertised input schema:
+ * required fields, additionalProperties, primitive types, numeric bounds,
+ * string lengths and enums. Returns an error string, or null when valid.
+ * Format patterns (e.g. workspace ids) are deliberately left to the handlers,
+ * which own their fallback semantics.
+ */
+export function validateToolArgs(definition: McpToolDefinition, args: Record<string, unknown>): string | null {
+  const schema = rec(definition.inputSchema);
+  const properties = rec(schema.properties);
+  const required = Array.isArray(schema.required) ? schema.required.map((r) => String(r)) : [];
+  for (const key of required) {
+    if (args[key] === undefined || args[key] === null) return "missing required argument: " + key;
+  }
+  if (Object.keys(properties).length && schema.additionalProperties === false) {
+    for (const key of Object.keys(args)) {
+      if (!(key in properties)) return "unexpected argument: " + key;
+    }
+  }
+  for (const [key, raw] of Object.entries(properties)) {
+    const spec = rec(raw);
+    const value = args[key];
+    if (value === undefined || value === null) continue;
+    const type = str(spec.type);
+    if (type === "string") {
+      if (typeof value !== "string") return "argument " + key + " must be a string";
+      const minLength = typeof spec.minLength === "number" ? spec.minLength : 0;
+      const maxLength = typeof spec.maxLength === "number" ? spec.maxLength : null;
+      if (value.length < minLength) return "argument " + key + " is too short";
+      if (maxLength !== null && value.length > maxLength) return "argument " + key + " is too long (max " + maxLength + " chars)";
+    } else if (type === "integer") {
+      if (typeof value !== "number" || !Number.isInteger(value)) return "argument " + key + " must be an integer";
+      if (typeof spec.minimum === "number" && value < spec.minimum) return "argument " + key + " is below the minimum of " + spec.minimum;
+      if (typeof spec.maximum === "number" && value > spec.maximum) return "argument " + key + " exceeds the maximum of " + spec.maximum;
+    } else if (type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) return "argument " + key + " must be a number";
+      if (typeof spec.minimum === "number" && value < spec.minimum) return "argument " + key + " is below the minimum of " + spec.minimum;
+      if (typeof spec.maximum === "number" && value > spec.maximum) return "argument " + key + " exceeds the maximum of " + spec.maximum;
+    } else if (type === "boolean") {
+      if (typeof value !== "boolean") return "argument " + key + " must be a boolean";
+    } else if (type === "array") {
+      if (!Array.isArray(value)) return "argument " + key + " must be an array";
+    }
+    if (Array.isArray(spec.enum) && !spec.enum.includes(value)) return "argument " + key + " is not an allowed value";
+  }
+  return null;
+}
+
 export type McpBridgeOptions = { name?: string; version?: string; instructions?: string };
 
 /**
@@ -248,10 +305,12 @@ export class McpBridge {
       const args = rec(params.arguments);
       const tool = this.tool(name);
       if (!tool) return rpcError(id, JSONRPC_ERRORS.invalidParams, "unknown tool: " + (name || "(missing)"));
+      const invalid = validateToolArgs(tool.definition, args);
+      if (invalid) return rpcError(id, JSONRPC_ERRORS.invalidParams, invalid);
       try {
         return rpcResult(id, await tool.handler(args));
       } catch (e) {
-        const text = e instanceof Error ? e.message : String(e);
+        const text = redactSecretText(e instanceof Error ? e.message : String(e)) || "tool failed";
         return rpcResult(id, { content: [{ type: "text", text: "Error: " + text }], isError: true });
       }
     }

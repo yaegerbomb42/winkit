@@ -92,6 +92,17 @@ export function canonicalManifestJson(value) {
   return JSON.stringify(value) ?? "null";
 }
 
+/**
+ * JSON parse errors must never echo manifest content into errors[] or the
+ * audit log: Node's JSON.parse message can quote a snippet of the input
+ * (which may contain a credential). Keep the failure, drop the payload.
+ */
+function jsonParseError(e) {
+  const message = String(e?.message || "");
+  const location = message.match(/line \d+ column \d+/i)?.[0] || message.match(/position \d+/i)?.[0];
+  return "invalid JSON" + (location ? " (" + location + ")" : "");
+}
+
 /** Content hash of a manifest with any signature field removed. */
 export function adapterManifestHash(manifest) {
   if (!isObj(manifest)) return "";
@@ -393,7 +404,7 @@ export function parseAdapterManifest(text, provenance = {}) {
   try {
     m = JSON.parse(String(text ?? ""));
   } catch (e) {
-    return { adapter: null, error: "invalid JSON: " + e.message };
+    return { adapter: null, error: jsonParseError(e) };
   }
   const problem = validateAdapterManifest(m, { source: provenance.source });
   if (problem) return { adapter: null, error: problem };
@@ -566,7 +577,7 @@ export function validateAdapterPolicy(p) {
 /** Parse a policy document fail-closed: { policy: null, error } on any problem. */
 export function parseAdapterPolicy(text) {
   let p;
-  try { p = JSON.parse(String(text ?? "")); } catch (e) { return { policy: null, error: "invalid JSON: " + e.message }; }
+  try { p = JSON.parse(String(text ?? "")); } catch (e) { return { policy: null, error: jsonParseError(e) }; }
   const problem = validateAdapterPolicy(p);
   if (problem) return { policy: null, error: problem };
   return { policy: p, error: null };
@@ -602,10 +613,33 @@ function appPolicyFor(policy, adapter, ctx) {
  * Pick the surface for a resolved adapter.
  * ctx: { surface? (explicit pin), app?, policy?, outcomes? (route records) }
  * Returns { surface, source: "pin"|"policy"|"measured"|"default", reason }.
+ *
+ * Honesty: a pin the adapter does not declare, and a policy that disables every
+ * declared surface, are reported in the reason — never silently skipped.
  */
 export function resolveAdapterSurface(adapter, ctx = {}) {
-  const declared = adapter.surfaces;
-  const appPolicy = appPolicyFor(ctx.policy, adapter, ctx);
+  // Fail closed on an unvalidated policy: a malformed document must never
+  // steer surface choice. Callers normally pass a parsed policy, but this
+  // contract is also used directly by the browser and tests.
+  const policy = ctx.policy && validateAdapterPolicy(ctx.policy) === null ? ctx.policy : null;
+  const picked = pickAdapterSurface(adapter, { ...ctx, policy });
+  const declared = Array.isArray(adapter.surfaces) ? adapter.surfaces : [];
+  const notes = [];
+  if (ctx.surface && !declared.includes(ctx.surface)) {
+    notes.push("pin '" + ctx.surface + "' not declared by adapter — ignored");
+  }
+  const appPolicy = appPolicyFor(policy, adapter, ctx);
+  const disabled = new Set(appPolicy?.disabledSurfaces || []);
+  if (picked.source !== "pin" && declared.length && declared.every((s) => disabled.has(s))) {
+    notes.push("all declared surfaces policy-disabled — declared order used as fail-safe");
+  }
+  return notes.length ? { ...picked, reason: picked.reason + "; " + notes.join("; ") } : picked;
+}
+
+function pickAdapterSurface(adapter, ctx = {}) {
+  const declared = Array.isArray(adapter.surfaces) && adapter.surfaces.length ? adapter.surfaces : ["plugin"];
+  const policy = ctx.policy ?? null;
+  const appPolicy = appPolicyFor(policy, adapter, ctx);
   const disabled = new Set(appPolicy?.disabledSurfaces || []);
   const usable = declared.filter((s) => !disabled.has(s));
   // 1. Explicit pin wins over everything, even a policy-disabled surface:
@@ -618,14 +652,14 @@ export function resolveAdapterSurface(adapter, ctx = {}) {
   if (appPolicy?.pinSurface && pool.includes(appPolicy.pinSurface)) {
     return { surface: appPolicy.pinSurface, source: "policy", reason: "policy pinSurface" };
   }
-  for (const order of [appPolicy?.surfaceOrder, ctx.policy?.defaultSurfaceOrder]) {
+  for (const order of [appPolicy?.surfaceOrder, policy?.defaultSurfaceOrder]) {
     if (!order) continue;
     const hit = order.find((s) => pool.includes(s));
     if (hit) return { surface: hit, source: "policy", reason: "policy surfaceOrder" };
   }
   // 3. Measured success: mature buckets only, conservative posterior,
   //    ties break by default surface order (deterministic).
-  const measured = ctx.policy?.measured;
+  const measured = policy?.measured;
   if (measured?.enabled !== false && Array.isArray(ctx.outcomes) && ctx.outcomes.length) {
     const min = measured?.minOutcomes ?? MIN_MATURE_OUTCOMES;
     const stats = adapterSurfaceStats(ctx.outcomes, adapter.id);
