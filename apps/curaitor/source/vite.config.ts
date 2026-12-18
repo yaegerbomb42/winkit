@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 const bridge = readFileSync(resolve(__dirname, "bridge.html"), "utf8");
 
 export default defineConfig({
-  base: "/apps/curaitor/",
+  base: "./",
   build: {
     outDir: resolve(__dirname, "dist"),
     emptyOutDir: true,

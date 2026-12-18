@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { pickComputeSettings, type AppliedCompute, type ComputeCapabilities, type RecommendedCompute, type Settings } from "./settings";
 import type { SkillDef } from "./skills";
-import { formatErrorForLog } from "@/lib/errorInfo";
+import type { RunnerStatus } from "./runner";
 
 export type DockerRuntimeStatus = {
   provider: "colima" | "docker-desktop" | "orbstack" | "systemd" | "unknown";
@@ -23,6 +23,11 @@ export type DaemonState = {
   vm: "off" | "building" | "starting" | "running" | "paused";
   build: string;
   running: boolean;
+  /** Multi-run registry (absent on older daemons): primary run + full list. */
+  activeRunId?: string | null;
+  runCount?: number;
+  runs?: ActiveRunInfo[];
+  maxConcurrentRuns?: number;
   screen?: string | null;
   vnc?: { proxy: string; ticketEndpoint: string };
   host: { platform: string; arch: string; model: string; cores: number; cpu: number; memUsed: number; memTotal: number };
@@ -36,6 +41,8 @@ export type DaemonState = {
   hosted?: HostedSlotStatus;
   /** Long-session context pressure from the compaction engine (null before the first turn). */
   context?: ContextPressure | null;
+  /** Runner-first compute status (absent on older daemons). */
+  runner?: RunnerStatus;
 };
 
 export type ContextPressure = {
@@ -106,14 +113,14 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
       if (line) {
         try {
           yield JSON.parse(line);
-        } catch (e) { console.warn("[b3:base]", formatErrorForLog(e)); }
+        } catch {}
       }
     }
   }
   if (buf.trim()) {
     try {
       yield JSON.parse(buf.trim());
-    } catch (e) { console.warn("[b3:base]", formatErrorForLog(e)); }
+    } catch {}
   }
 }
 
@@ -127,7 +134,7 @@ export async function pairDaemon(daemonUrl: string, code: string): Promise<strin
     headers: { "content-type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ code }),
-  }).catch((e) => { console.warn("[b3:pairDaemon]", formatErrorForLog(e)); return null; });
+  }).catch(() => null);
   if (!r) return code;
   if (r.status === 404) return code;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
@@ -314,7 +321,7 @@ export async function requestLocalAutoPair(): Promise<LocalPairResult> {
 export type ComputeModeInfo = { mode: "local" | "vps"; preferred: "local" | "vps"; adminOnly?: boolean; vpsAllowed: boolean; vpsConfigured: boolean; vpsHost: string; reason?: string; hostedSlots?: HostedSlotStatus };
 
 export async function fetchComputeMode(): Promise<ComputeModeInfo | null> {
-  const r = await fetch("/api/compute/mode", { credentials: "same-origin", cache: "no-store" }).catch((e) => { console.warn("[b3:fetchComputeMode]", formatErrorForLog(e)); return null; });
+  const r = await fetch("/api/compute/mode", { credentials: "same-origin", cache: "no-store" }).catch(() => null);
   if (!r || !r.ok) return null;
   return (await r.json()) as ComputeModeInfo;
 }
@@ -329,23 +336,95 @@ export async function chooseComputeMode(mode: "local" | "vps", workspaceId?: str
 
 /* ───────────── detached runs & replay (docs/notes/05) ───────────── */
 
-export async function startDetachedRun(s: Settings, body: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; runId?: string; error?: string }> {
+export async function startDetachedRun(s: Settings, body: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; runId?: string; error?: string; code?: string }> {
   try {
     const r = await fetch(daemonBase(s) + "/runs", { method: "POST", headers: headers(s), credentials: "include", body: JSON.stringify(body), signal });
-    const j = (await r.json().catch(() => ({}))) as { runId?: string; error?: string };
-    return { ok: r.ok, status: r.status, runId: j.runId, error: j.error };
+    const j = (await r.json().catch(() => ({}))) as { runId?: string; error?: string; code?: string };
+    return { ok: r.ok, status: r.status, runId: j.runId, error: j.error, code: j.code };
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     return { ok: false, status: 0, error: "daemon unreachable" };
   }
 }
 
-export type RunStatusInfo = { runId: string; status: "running" | "paused" | "completed" | "error" | "stopped"; lastSeq: number };
+export type RunStatusInfo = { runId: string; status: "running" | "paused" | "completed" | "error" | "stopped"; lastSeq: number; isolation?: "workspace" | "worktree"; cwd?: string };
+
+export type ActiveRunInfo = {
+  runId: string;
+  turnId: string;
+  startedAt: string;
+  detached: boolean;
+  stopRequested: boolean;
+  isolation: "workspace" | "worktree";
+  cwd: string;
+  label: string;
+  sessionId: string | null;
+};
+
+/**
+ * Isolation scope for a run request. Workspace runs (default) are exclusive;
+ * worktree runs (swarm lanes) may run concurrently in distinct cwds under
+ * /workspace, sharing one provider/model config per workspace.
+ */
+export type RunIsolation = { kind: "workspace" } | { kind: "worktree"; cwd: string; label?: string };
+export const worktreeIsolation = (cwd: string, label?: string): RunIsolation => ({ kind: "worktree", cwd, label });
+
+/** "2 runs" badge text when several runs are active; null for 0/1 (legacy UI). */
+export function concurrentRunsLabel(state: Pick<DaemonState, "runCount" | "runs"> | null | undefined): string | null {
+  const n = state?.runCount ?? state?.runs?.length ?? 0;
+  return n > 1 ? `${n} runs` : null;
+}
 
 export async function daemonRunStatus(s: Settings, runId: string): Promise<RunStatusInfo | null> {
   const r = await fetch(daemonBase(s) + "/runs/" + encodeURIComponent(runId) + "/status", { headers: headers(s), credentials: "include", cache: "no-store" }).catch(() => null);
   if (!r || !r.ok) return null;
   return (await r.json()) as RunStatusInfo;
+}
+
+export type SseFrame = { event: string; data: string };
+
+/**
+ * Incremental SSE parser: tolerates CRLF, chunk boundaries anywhere
+ * (including inside a line or between CR and LF), comments/heartbeats and
+ * multi-line data. Feed chunks; complete frames come back. `flush()` emits a
+ * trailing frame when the stream ends without a blank line.
+ */
+export class SseParser {
+  private buf = "";
+  push(chunk: string): SseFrame[] {
+    this.buf += chunk;
+    const frames: SseFrame[] = [];
+    for (;;) {
+      const m = this.buf.match(/\r\n\r\n|\n\n|\r\r/);
+      if (!m || m.index === undefined) break;
+      const block = this.buf.slice(0, m.index);
+      this.buf = this.buf.slice(m.index + m[0].length);
+      const frame = SseParser.parseBlock(block);
+      if (frame) frames.push(frame);
+    }
+    return frames;
+  }
+  flush(): SseFrame[] {
+    const block = this.buf;
+    this.buf = "";
+    const frame = block.trim() ? SseParser.parseBlock(block) : null;
+    return frame ? [frame] : [];
+  }
+  private static parseBlock(block: string): SseFrame | null {
+    let event = "message";
+    const data: string[] = [];
+    for (const rawLine of block.split(/\r\n|\n|\r/)) {
+      if (!rawLine || rawLine.startsWith(":")) continue; // heartbeat/comment
+      const colon = rawLine.indexOf(":");
+      const field = colon >= 0 ? rawLine.slice(0, colon) : rawLine;
+      let value = colon >= 0 ? rawLine.slice(colon + 1) : "";
+      if (value.startsWith(" ")) value = value.slice(1);
+      if (field === "event") event = value.trim() || "message";
+      else if (field === "data") data.push(value);
+    }
+    if (!data.length && event === "message") return null;
+    return { event, data: data.join("\n") };
+  }
 }
 
 /** Streams a run from the given seq via SSE replay-to-tail. Resolves when the run ends; throws on transport errors. */
@@ -355,32 +434,22 @@ export async function* followRun(s: Settings, runId: string, after: number, sign
   if (!r.ok || !r.body) throw new Error("stream failed (" + r.status + ")");
   const reader = r.body.getReader();
   const dec = new TextDecoder();
-  let buf = "";
+  const parser = new SseParser();
   let ended = false;
+  const emit = function* (frames: SseFrame[]): Generator<Record<string, unknown>> {
+    for (const f of frames) {
+      if (f.event === "end") { ended = true; continue; }
+      if (!f.data) continue;
+      try { yield JSON.parse(f.data) as Record<string, unknown>; } catch {}
+    }
+  };
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let i: number;
-    while ((i = buf.indexOf("\n\n")) >= 0) {
-      const block = buf.slice(0, i);
-      buf = buf.slice(i + 2);
-      let event = "message";
-      const data: string[] = [];
-      for (const line of block.split("\n")) {
-        if (line.startsWith("event:")) event = line.slice(6).trim();
-        else if (line.startsWith("data:")) data.push(line.slice(5).trim());
-      }
-      if (event === "end") {
-        ended = true;
-        continue;
-      }
-      if (!data.length) continue;
-      try {
-        yield JSON.parse(data.join("\n")) as Record<string, unknown>;
-      } catch (e) { console.warn("[b3:daemonRunStatus]", formatErrorForLog(e)); }
-    }
+    yield* emit(parser.push(dec.decode(value, { stream: true })));
   }
+  yield* emit(parser.push(dec.decode()));
+  yield* emit(parser.flush());
   if (!ended) throw new Error("stream closed before end");
 }
 
@@ -396,15 +465,6 @@ export function useDaemon(s: Settings) {
     sRef.current = s;
   }, [s]);
   const [nonce, setNonce] = useState(0);
-  // Age of the last successful poll (P0-2): on poll failure the last-known
-  // DaemonState is KEPT (not nulled) and consumers read stale vs offline
-  // from this age via statusView (src/lib/statusView.ts).
-  const [lastGoodAt, setLastGoodAt] = useState<number | null>(null);
-  const [nowTick, setNowTick] = useState<number | null>(null);
-  useEffect(() => {
-    const id = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
   const refresh = useCallback(() => setNonce((n) => n + 1), []);
   const route = useComputeRoute();
 
@@ -418,9 +478,6 @@ export function useDaemon(s: Settings) {
         const { state: st, rtt } = await fetchState(sRef.current);
         if (!alive) return;
         setState(st);
-        const polledAt = Date.now();
-        setLastGoodAt(polledAt);
-        setNowTick(polledAt);
         setLink("online");
         const v = st.vmStats;
         const now = performance.now();
@@ -448,8 +505,7 @@ export function useDaemon(s: Settings) {
         }));
       } catch (e) {
         if (!alive) return;
-        // Keep the last-known state: statusView caps its nodes to
-        // unknown/"Last known · …" while stale instead of flashing offline.
+        setState(null);
         setLink((e as Error).message === "auth" ? "auth" : "offline");
       }
       if (alive) timer = setTimeout(poll, 1800);
@@ -462,16 +518,7 @@ export function useDaemon(s: Settings) {
   }, [s.daemonToken, s.daemonUrl, nonce, route]);
 
   const paired = route === "vps" || !!s.daemonToken;
-  return {
-    state: paired ? polledState : null,
-    link: paired ? polledLink : "unpaired",
-    hist,
-    rate,
-    refresh,
-    route,
-    /** ms since the last successful poll (null = never); feed statusView. */
-    lastSeenMs: paired && lastGoodAt !== null && nowTick !== null ? Math.max(0, nowTick - lastGoodAt) : null,
-  };
+  return { state: paired ? polledState : null, link: paired ? polledLink : "unpaired", hist, rate, refresh, route };
 }
 
 /* ───────────── Phase D: HITL takeover, approvals, contexts, plugins ───────────── */

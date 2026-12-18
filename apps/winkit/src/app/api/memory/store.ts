@@ -229,6 +229,7 @@ export async function updateMemory(
   const r = await persistenceQuery(
     `update memories set
        text = coalesce($3, text),
+       source = case when $3::text is not null and source = 'auto:taste' then 'manual' else source end,
        bucket = coalesce($4, bucket),
        fingerprint = coalesce($5, fingerprint),
        paths = coalesce($6::jsonb, paths),

@@ -262,13 +262,37 @@
 <!-- /YAEGER_API_BRIDGE -->
 
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Pulse — Your Personal Feed Curator</title>
-    <meta name="description" content="Pulse ranks public stories to your interests. No account required." />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="./favicon.ico" />
-    <script src="/assets/wonder-mp.js"></script>
-    <script type="module" crossorigin src="/apps/curaitor/assets/index-DJz2UR8G.js"></script>
-    <link rel="stylesheet" crossorigin href="/apps/curaitor/assets/index-B1tlBk-K.css">
+    <title>Pulse — Your Personal Feed Curator</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="description" content="Pulse ranks public stories to your interests. No account required — your taste engine, curated with context and insight." />
+    <meta name="author" content="YAEGER // STUDIO" />
+    <meta name="theme-color" content="#0c0e13" />
+    <link rel="canonical" href="https://yaegerbomb42.github.io/apps/curaitor/" />
+
+    <!-- Open Graph / social cards -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="YAEGER // STUDIO" />
+    <meta property="og:title" content="Pulse — Your Personal Feed Curator" />
+    <meta property="og:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
+    <meta property="og:url" content="https://yaegerbomb42.github.io/apps/curaitor/" />
+    <meta property="og:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <meta property="og:image:alt" content="Pulse feed curator hero image" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Pulse — Your Personal Feed Curator" />
+    <meta name="twitter:description" content="Your AI taste engine: curated picks from every domain you care about, surfaced with context and insight." />
+    <meta name="twitter:image" content="https://yaegerbomb42.github.io/apps/curaitor/assets/movies-hero-DJcKT5-k.jpg" />
+    <!-- Shared-room client (WonderMP): board/room sync for the rebuilt
+         Pulse; solo feed works when the VPS is unreachable. -->
+    <script src="../../assets/wonder-mp.js"></script>
+    <script type="module" crossorigin src="./assets/index-DJz2UR8G.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-B1tlBk-K.css">
+      <!-- Additive enhancement layer: AI status pill + optional /api/llm/chat
+         briefing + a11y labels. Never modifies the app bundle. -->
+    <script defer src="./pulse-enhance.js"></script>
+    <script type="module" src="./plus/main.js"></script>
   </head>
   <body>
     <div id="app"></div>

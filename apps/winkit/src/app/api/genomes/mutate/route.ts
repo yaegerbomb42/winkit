@@ -1,8 +1,7 @@
 import { archiveSummary, findArchiveEntry, recordEvaluation, type ArchiveEntry } from "@/lib/evolutionArchive";
 import { crossoverGenomes, diffGenomes, mutateGenome, parseGenome, validateGenome, type AgentGenome, type GenomeAllele } from "@/lib/genome";
-import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
+import { jsonResponse, readJson, resolveOwner, workspaceNamespaceBlocked } from "@/lib/server/http";
 import { loadArchive, safeWorkspaceId, updateArchive } from "../store";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 /**
  * POST /api/genomes/mutate
@@ -20,9 +19,11 @@ function resolveGenome(archive: ReturnType<typeof loadArchive>, id: unknown, raw
 export async function POST(req: Request) {
   const o = await resolveOwner(req);
   if ("response" in o) return o.response;
-  const body = await readJson(req, 512 * 1024).catch((e) => { console.warn("[b3:POST]", formatErrorForLog(e)); return null; });
+  const body = await readJson(req, 512 * 1024).catch(() => null);
   if (!body) return jsonResponse(400, { error: "invalid JSON body" });
   const workspaceId = safeWorkspaceId(body.workspaceId);
+  const blocked = workspaceNamespaceBlocked(o.user, workspaceId);
+  if (blocked) return blocked;
   const archive = loadArchive(workspaceId);
   const parent = resolveGenome(archive, body.genomeId, body.genome);
   if (!parent) return jsonResponse(404, { error: "parent genome not found (pass genomeId or a valid genome)" });

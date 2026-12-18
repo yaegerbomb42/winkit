@@ -5,7 +5,6 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { matchesQuery, sortCatalogEntries, type CatalogEntry, type CatalogSnapshot, type TrustTier } from "@/lib/catalog-schema";
 import { getSettings, updateSettings, type Settings } from "@/lib/settings";
 import { daemonBase } from "@/lib/daemon";
-import { formatErrorForLog } from "@/lib/errorInfo";
 
 const DB = "winkit_catalog_v1";
 const TRUST_FILTERS: (TrustTier | "all")[] = ["all", "builtin", "official", "verified", "community"];
@@ -131,7 +130,7 @@ export function CatalogBrowser({ s, compact = false }: { s: Settings; compact?: 
       .then((j: { servers?: Record<string, InstalledMcp> }) => {
         if (alive && j.servers) setInstalled(j.servers);
       })
-      .catch((e) => { console.warn("[b3:CatalogBrowser]", formatErrorForLog(e)); });
+      .catch(() => {});
     return () => {
       alive = false;
     };

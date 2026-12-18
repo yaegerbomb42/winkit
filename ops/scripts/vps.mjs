@@ -2,7 +2,11 @@
 // Wonderments VPS CLI — the ONE way agents/humans operate the Oracle VPS.
 // Zero dependencies (Node >= 20 builtins). Registry: ../services.json.
 //
-//   node ops/scripts/vps.mjs doctor [--json]
+//   node ops/scripts/vps.mjs doctor [--json] [--public] [--require-ssh]
+//     Public checks (no SSH): every services.json healthUrl, hub + pods,
+//     TLS days-left (WARN <21d), public-exposure flags. SSH checks are
+//     skipped-with-note when the alias is unreachable (WARN, or FAIL with
+//     --require-ssh; --public skips SSH entirely). Exit 1 on any FAIL.
 //   node ops/scripts/vps.mjs status | inventory | backup
 //   node ops/scripts/vps.mjs logs <service> [lines]
 //   node ops/scripts/vps.mjs restart <service>
@@ -13,7 +17,7 @@
 // Overrides: VPS_SSH_TARGET=user@host (CI), VPS_SSH_KEY=/path/to/key.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tls from "node:tls";
@@ -52,16 +56,53 @@ function print(cmdline, r) {
 }
 const dry = (argv) => argv.includes("--dry-run");
 
-async function healthCheck(svc, timeoutMs = 8000) {
-  if (!svc.healthUrl) return { id: svc.id, ok: null, detail: "no health URL (manual)" };
+// Doctor result states: pass | warn | fail | skip. Exit nonzero only on fail.
+const check = (id, state, detail, extra = {}) => ({ id, state, ok: state === "pass" ? true : state === "fail" ? false : null, detail, ...extra });
+
+async function fetchCheck(id, url, { strict200 = false, timeoutMs = 10000 } = {}) {
   const t0 = Date.now();
   try {
-    const r = await fetch(svc.healthUrl, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow" });
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow", headers: { "user-agent": "wonderments-doctor" } });
     await r.arrayBuffer().catch(() => {});
-    return { id: svc.id, ok: r.status < 500, status: r.status, ms: Date.now() - t0, url: svc.healthUrl };
+    const ms = Date.now() - t0;
+    const base = `${r.status} ${ms}ms ${url}`;
+    if (r.status === 200) return check(id, ms > 4000 ? "warn" : "pass", ms > 4000 ? `${base} (slow)` : base, { status: r.status, ms, url });
+    if (strict200) return check(id, "fail", `${base} (expected 200)`, { status: r.status, ms, url });
+    if (r.status < 500) return check(id, "warn", `${base} (reachable, unexpected status)`, { status: r.status, ms, url });
+    return check(id, "fail", base, { status: r.status, ms, url });
   } catch (e) {
-    return { id: svc.id, ok: false, error: String(e.cause?.code || e.message), ms: Date.now() - t0, url: svc.healthUrl };
+    return check(id, "fail", `${String(e.cause?.code || e.message)} ${Date.now() - t0}ms ${url}`, { ms: Date.now() - t0, url });
   }
+}
+
+async function healthCheck(svc, timeoutMs = 10000) {
+  if (!svc.healthUrl) {
+    const byDesign = /not running/i.test(`${svc.name} ${svc.notes || ""}`);
+    return check(svc.id, "skip", byDesign ? "not running by design (no health URL)" : "no health URL (manual)");
+  }
+  return fetchCheck(svc.id, svc.healthUrl, { timeoutMs });
+}
+
+// Ports that are public on purpose (proxy/TLS + NPM admin). Any other
+// 0.0.0.0 bind in the registry is flagged WARN — it bypasses the proxy.
+const PUBLIC_OK_PORTS = new Set([80, 81, 443]);
+function exposureChecks() {
+  const out = [];
+  for (const svc of REG.services) {
+    const m = /^0\.0\.0\.0:([0-9,]+)/.exec(svc.bind || "");
+    if (!m) continue;
+    const bad = m[1].split(",").map(Number).filter((p) => !PUBLIC_OK_PORTS.has(p));
+    if (bad.length) out.push(check(`exposure:${svc.id}`, "warn", `bind ${svc.bind} — public port(s) ${bad.join(",")} bypass proxy/TLS (see RELIABILITY-PROPOSAL.md)`));
+  }
+  return out;
+}
+
+function siteChecks() {
+  const base = (REG.site?.publicBase || "https://yaegerbomb42.github.io").replace(/\/$/, "");
+  let pods = [];
+  try { pods = readdirSync(join(REPO_ROOT, "apps"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { /* doctor run outside repo tree */ }
+  const targets = [{ id: "site:hub", url: `${base}/` }, ...pods.map((slug) => ({ id: `site:${slug}`, url: `${base}/apps/${slug}/` }))];
+  return Promise.all(targets.map((t) => fetchCheck(t.id, t.url, { strict200: true })));
 }
 
 function tlsDays(hostname) {
@@ -77,28 +118,60 @@ function tlsDays(hostname) {
   });
 }
 
-async function cmdDoctor(json) {
-  const checks = [];
-  for (const svc of REG.services) checks.push(await healthCheck(svc));
+async function cmdDoctor(argv) {
+  const json = argv.includes("--json");
+  const publicOnly = argv.includes("--public");
+  const requireSsh = argv.includes("--require-ssh");
   const pubHost = new URL(REG.vps.publicBase).hostname;
-  const certDays = await tlsDays(pubHost);
-  checks.push({ id: "tls-cert", ok: certDays !== null && certDays >= 14, detail: certDays === null ? "unreachable" : `${certDays}d left` });
-  const ps = ssh(`docker ps --format "{{.Names}}|{{.Status}}"`);
-  const containers = ps.status === 0 ? ps.stdout.trim().split("\n").filter(Boolean) : [];
-  checks.push({ id: "ssh+docker", ok: ps.status === 0, detail: ps.status === 0 ? `${containers.length} containers up` : "ssh failed — install ops/ssh-config.snippet alias" });
-  const df = ssh(`df -h / | tail -1`);
-  const diskOk = /\s(9[0-9]|100)%\s/.test(df.stdout) === false;
-  checks.push({ id: "disk", ok: df.status === 0 && diskOk, detail: (df.stdout || "").trim() });
-  if (json) { console.log(JSON.stringify({ checks, containers }, null, 2)); }
-  else {
-    for (const c of checks) console.log(`${c.ok === null ? "?" : c.ok ? "OK " : "FAIL"} ${c.id.padEnd(18)} ${c.detail || (c.url ? `${c.status} ${c.ms}ms ${c.url}` : c.error || "")}`);
-    if (containers.length) { console.log("\ncontainers:"); for (const l of containers) console.log("  " + l.split("|").join("  ")); }
+  const siteHost = new URL(REG.site?.publicBase || "https://yaegerbomb42.github.io").hostname;
+
+  const [svcChecks, site, vpsCertDays, siteCertDays] = await Promise.all([
+    Promise.all(REG.services.map((svc) => healthCheck(svc))),
+    siteChecks(),
+    tlsDays(pubHost),
+    tlsDays(siteHost),
+  ]);
+  const tlsCheck = (id, host, days) => days === null
+    ? check(id, "fail", `${host} TLS unreachable`)
+    : check(id, days < 0 ? "fail" : days < 21 ? "warn" : "pass", `${host} cert ${days}d left${days < 21 ? " (renew soon)" : ""}`, { daysLeft: days });
+  const checks = [...svcChecks, ...exposureChecks(), ...site, tlsCheck("tls:vps", pubHost, vpsCertDays), tlsCheck("tls:site", siteHost, siteCertDays)];
+
+  let containers = [];
+  if (publicOnly) {
+    checks.push(check("ssh+docker", "skip", "skipped (--public); container/disk checks need SSH"));
+    checks.push(check("disk", "skip", "skipped (--public)"));
+  } else {
+    const ps = ssh(`docker ps --format "{{.Names}}|{{.Status}}"`);
+    if (ps.status === 0) {
+      containers = ps.stdout.trim().split("\n").filter(Boolean);
+      checks.push(check("ssh+docker", "pass", `${containers.length} containers up`));
+      const df = ssh(`df -h / | tail -1`);
+      const pct = Number(/(\d+)%/.exec(df.stdout)?.[1]);
+      checks.push(df.status === 0 && Number.isFinite(pct)
+        ? check("disk", pct >= 90 ? "fail" : pct >= 80 ? "warn" : "pass", df.stdout.trim())
+        : check("disk", "warn", "df probe failed over SSH"));
+    } else {
+      const note = `SSH alias ${SSH_TARGET} unreachable — container/disk checks skipped (install ops/ssh-config.snippet + key, or pass --public)`;
+      checks.push(check("ssh+docker", requireSsh ? "fail" : "warn", note));
+      checks.push(check("disk", "skip", "skipped (no SSH)"));
+    }
   }
-  const failed = checks.filter((c) => c.ok === false);
-  if (failed.length) { console.error(`\ndoctor: ${failed.length} failing check(s)`); process.exit(1); }
+
+  const summary = { pass: 0, warn: 0, fail: 0, skip: 0 };
+  for (const c of checks) summary[c.state]++;
+  if (json) {
+    console.log(JSON.stringify({ checks, containers, summary }, null, 2));
+  } else {
+    const label = { pass: "PASS", warn: "WARN", fail: "FAIL", skip: "SKIP" };
+    for (const c of checks) console.log(`${label[c.state]} ${c.id.padEnd(22)} ${c.detail}`);
+    if (containers.length) { console.log("\ncontainers:"); for (const l of containers) console.log("  " + l.split("|").join("  ")); }
+    console.log(`\ndoctor: ${summary.pass} pass, ${summary.warn} warn, ${summary.fail} fail, ${summary.skip} skip`);
+  }
+  if (summary.fail) process.exit(1);
 }
 async function cmdHealth() {
-  for (const svc of REG.services) { const c = await healthCheck(svc); console.log(`${c.ok === null ? "?" : c.ok ? "OK " : "FAIL"} ${c.id.padEnd(18)} ${c.status ?? c.error ?? c.detail ?? ""} ${c.ms ? c.ms + "ms" : ""}`); }
+  const label = { pass: "PASS", warn: "WARN", fail: "FAIL", skip: "SKIP" };
+  for (const c of await Promise.all(REG.services.map((svc) => healthCheck(svc)))) console.log(`${label[c.state]} ${c.id.padEnd(22)} ${c.detail}`);
 }
 function cmdStatus() { print("ssh docker compose ls + ps", ssh("docker compose ls; echo ---; docker ps --format '{{.Names}}\\t{{.Status}}\\t{{.Ports}}'")); }
 function cmdInventory() {
@@ -157,7 +230,7 @@ async function main(argv) {
   const [cmd, arg, arg2] = argv;
   const opts = { dry: dry(argv), mode: argv.find((a) => a.startsWith("--mode="))?.split("=")[1] || (argv.includes("--mode") ? argv[argv.indexOf("--mode") + 1] : undefined) };
   switch (cmd) {
-    case "doctor": return cmdDoctor(argv.includes("--json"));
+    case "doctor": return cmdDoctor(argv);
     case "health": return cmdHealth();
     case "status": return cmdStatus();
     case "inventory": return cmdInventory();
