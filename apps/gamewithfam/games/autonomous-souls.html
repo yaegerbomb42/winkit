@@ -840,17 +840,22 @@
             const now = ctx.currentTime;
             let time = now;
             for (const t of tones) {
+                // Callers pass either seconds or note-style durations ("16n");
+                // non-numeric values would poison `time` into a string and throw
+                // inside WebAudio, so fall back to a short beep.
+                const dur = typeof t.duration === 'number' ? t.duration : 0.1;
+                const delay = typeof t.delay === 'number' ? t.delay : 0.05;
                 const osc = ctx.createOscillator();
                 const gain = ctx.createGain();
                 osc.type = t.type || 'sine';
                 osc.frequency.setValueAtTime(t.freq || 440, time);
                 gain.gain.setValueAtTime(t.gain !== undefined ? t.gain : 0.15, time);
-                gain.gain.exponentialRampToValueAtTime(0.001, time + (t.duration || 0.1));
+                gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
                 osc.connect(gain);
                 gain.connect(ctx.destination);
                 osc.start(time);
-                osc.stop(time + (t.duration || 0.1));
-                time += (t.duration || 0.1) + (t.delay || 0.05);
+                osc.stop(time + dur);
+                time += dur + delay;
             }
             await new Promise(r => setTimeout(r, (time - now) * 1000));
         }
@@ -1044,24 +1049,14 @@
             ? window.location.origin
             : 'https://fam.147.224.158.118.sslip.io';
         const ensureSocketConnected = (onConnect) => {
-            const mpOrigin = (location.hostname === 'localhost' || location.hostname === '127.0.0.1')
-                ? location.origin
-                : 'https://fam.147.224.158.118.sslip.io';
+            // Always target the fam host, and load the socket.io client from
+            // the CDN (never the game-server origin, which may be TLS-broken).
             if (typeof io !== 'undefined') {
-                socket = io(mpOrigin);
-                onConnect();
-            } else {
-                const script = document.createElement('script');
-                script.src = mpOrigin + '/socket.io/socket.io.js';
-                script.onload = () => {
-                    socket = io(mpOrigin);
                 socket = io(GWF_SERVER_ORIGIN, { transports: ['websocket', 'polling'] });
                 onConnect();
             } else {
                 const script = document.createElement('script');
-                script.src = (GWF_SERVER_ORIGIN === window.location.origin)
-                    ? '/socket.io/socket.io.js'
-                    : 'https://cdn.socket.io/4.7.5/socket.io.min.js';
+                script.src = 'https://cdn.socket.io/4.7.5/socket.io.min.js';
                 script.onload = () => {
                     socket = io(GWF_SERVER_ORIGIN, { transports: ['websocket', 'polling'] });
                     onConnect();
@@ -1073,8 +1068,8 @@
         const setupSocketListeners = () => {
             socket.on('gameState', (state) => {
                 console.log("Multiplayer game state update:", state);
-                if (state.code && state.code !== roomCode) {
-                    roomCode = state.code;
+                if (state && state.roomCode && state.roomCode !== roomCode) {
+                    roomCode = state.roomCode;
                     roomBadge.innerText = `ROOM: ${roomCode}`;
                     roomBadge.style.display = 'block';
                 }
