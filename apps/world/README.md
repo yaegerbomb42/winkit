@@ -131,7 +131,7 @@ dependencies). They never edit the inline bundle; they build their own DOM
 | `js/util.js` | `window.IW` helpers: DOM, storage, escape, toasts, icons, engine discovery (the bundle keeps its engine in a React ref; util walks the fiber tree to find it) |
 | `js/settings.js` | settings panel bindings |
 | `js/journal.js` | world journal |
-| `js/multiplayer.js` | presence + together play over `/assets/wonder-mp.js` |
+| `js/multiplayer.js` | presence + together play over `/assets/wonder-mp.js`; chat (Together panel) and emotes (keys `1`–`3`: wave/sit/jump) relayed as toasts |
 | `js/photo.js` | photo mode |
 | `js/gamepad.js` | gamepad input |
 | `js/boot.js` | builds the UI shell (panel/welcome/toasts) and boots the rest |

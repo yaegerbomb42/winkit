@@ -61,14 +61,14 @@ Registry of truth: `services.json`. Summary:
 | winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `/winkit/` |
 | stickshot-mp | `server/stickshot` | `~/stickshot` | `stickshot-mp` (:3790) | health: `/stickshot-healthz`; game host `stickshot.swarmagents.codes` via NPM |
 | dweebs-server | `server/dweebs` | `~/infra/apps/dweebs` (compose `~/infra`) | `dweebs-server` (:8787 internal) | `/` (default upstream in `55.conf`) |
-| gamewithfam-server | `server/gamewithfam` | `~/infra/apps/gamewithfam/server` | `gamewithfam-server` | direct `:3003` (published on all interfaces — flagged, see inventory) |
+| gamewithfam-server | `server/gamewithfam` | `~/infra/apps/gamewithfam/server` | `gamewithfam-server` | `https://fam.147.224.158.118.sslip.io/` (hand-written `58.conf`, cert `sslip-58`; container binds `172.17.0.1:3003` only since 2026-12-16 cutover) |
 
 ## Guardrails
 
 - **Read-only first.** `status`/`inventory`/`doctor` before changing anything. State what you will change before running a deploy.
 - **Never edit NPM's sslip host in the UI** and never overwrite `npm-data/.../55.conf` from this repo without reading `inventory.md` §Proxy first. To reload proxy after a manual edit: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`.
 - **Never commit** `.env`, `*.pem`, keys, `server.mjs.bak.*`, `node_modules`, `dist`. The deploy rsync excludes `.env` on purpose — VPS `.env` is the only copy of provider keys. `node ops/scripts/audit-env.mjs` runs a secret tripwire over the tree if you want a pre-push check.
-- **litellm is defined but NOT running** (`yaeger-api` compose, health shows `litellm:false`). Do not start it as a side effect; `deploy yaeger-api` only recreates the `yaeger-api` service.
+- **litellm** (`yaeger-litellm`) runs internally on :4000 and backs `/api/llm/chat`; `/api/health` reports `litellm:true/false`. It crash-looped until 2026-12-16 because its `litellm_config.yaml` bind mount was unreadable to the container's uid 65532 (`chmod 644` fixed it; the file has only `os.environ/` key refs). `deploy yaeger-api` only recreates the `yaeger-api` service — never start/stop litellm as a side effect.
 - **winkit:** `deploy winkit` (default) does the proven branch flow on the VPS: `git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && docker compose up -d --build` in `deploy/runner`. `--mode repo` rsyncs `server/winkit/` instead (the from-`main` path). `apps/winkit` on `main` is only the Pages export — never deploy the daemon from an export build.
 - Rollback yaeger-api: previous `server.mjs` kept as `~/yaeger-api/server.mjs.bak.*` (newest 3) + archives in `~/backups/`; copy back and `docker compose up -d yaeger-api`. Rollback others: re-run deploy at the previous git state / previous image tag (`stickshot-mp` publishes `ghcr.io/yaegerbomb42/stickshot-mp:latest`).
 - Backups already scheduled: weekly Sun 04:17 `~/services/backup.sh` → `~/backups/weekly`; cert renewal nightly 03:17. Don't add competing cron jobs without reading `inventory.md` §Cron.

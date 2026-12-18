@@ -4,8 +4,9 @@
     "main": "dist/src/index.js",
     "scripts": {
         "build": "tsc",
-        "start": "node dist/index.js",
-        "dev": "ts-node src/index.ts"
+        "start": "node dist/src/index.js",
+        "dev": "ts-node src/index.ts",
+        "test": "npm run build && node --experimental-strip-types --test \"test/*.test.js\" \"test/*.test.mjs\""
     },
     "dependencies": {
         "@aws-sdk/client-polly": "^3.1052.0",

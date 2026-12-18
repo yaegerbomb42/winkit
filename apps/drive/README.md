@@ -22,6 +22,8 @@ WonderMP `/mp` contract), and **Free Drive**.
 | gamepad | triggers + left stick (auto-detected) |
 | on-screen buttons (`AUTO` in Settings) | touch steering / throttle / brake / drift |
 
+Steering feel: sharper low-speed lock (max steer 0.70→0.062 rad across the speed range) with a faster yaw response, from grok47/drive-world.
+
 ## Run locally
 
 ```bash

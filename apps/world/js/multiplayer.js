@@ -203,6 +203,16 @@
           addPing({ x: data.x, z: data.z, from: m.from, fromName: m.fromName, at: performance.now() });
         }
         break;
+      case "chat":
+        if (data && typeof data.text === "string" && data.text.trim()) {
+          IW.toast(String(m.fromName || "Explorer").slice(0, 20) + ": " + data.text.trim().slice(0, 140), { icon: "users" });
+        }
+        break;
+      case "emote":
+        if (data && EMOTES[data.emote]) {
+          IW.toast(String(m.fromName || "Explorer").slice(0, 20) + " " + EMOTES[data.emote], { icon: "spark" });
+        }
+        break;
       case "bye":
         removeRemote(m.from);
         break;
@@ -294,6 +304,27 @@
         refresh();
       }
     });
+  }
+
+  /* ================= chat + emotes (additive) =================
+   * Ported from the grok47/drive-world shared-hills pod: keys 1-3 emote
+   * (wave / sit / jump), chat from the Together panel. Relayed as mp:msg
+   * events and shown as toasts; solo/offline simply does not send. */
+  var EMOTES = { wave: "waves", sit: "sits down", jump: "jumps" };
+
+  function sendChat(text) {
+    var clean = String(text || "").trim().slice(0, 140);
+    if (!clean) return false;
+    if (client && client.online) client.send("chat", { text: clean });
+    IW.toast(explorerName() + ": " + clean, { icon: "users" });
+    return true;
+  }
+
+  function sendEmote(emote) {
+    if (!EMOTES[emote]) return false;
+    if (client && client.online) client.send("emote", { emote: emote });
+    IW.toast(explorerName() + " " + EMOTES[emote], { icon: "spark" });
+    return true;
   }
 
   /* ================= presence ================= */
@@ -583,7 +614,11 @@
         (me && me.ready ? IW.icon("check") + " Ready" : "I'm ready") + "</button>" +
         '<button type="button" class="iw-btn iw-danger" data-mp="leave">Leave</button>' +
         "</div>" +
-        '<p class="iw-note">Tip: press <kbd>Q</kbd> anywhere to drop a ping for everyone.</p>';
+        '<div class="iw-row">' +
+        '<input type="text" data-mp="chat" maxlength="140" placeholder="Say something…" autocomplete="off" />' +
+        '<button type="button" class="iw-btn" data-mp="send-chat">Send</button>' +
+        "</div>" +
+        '<p class="iw-note">Tip: press <kbd>Q</kbd> anywhere to drop a ping for everyone. Keys <kbd>1</kbd>–<kbd>3</kbd> emote (wave / sit / jump).</p>';
     } else if (state === "connecting") {
       html += '<div class="iw-empty"><span class="iw-spinner"></span><p>Reaching the Oracle VPS…</p><p class="iw-sub">If it cannot be reached you keep exploring solo.</p></div>';
     } else {
@@ -619,6 +654,13 @@
         return;
       }
       if (act === "code") return;
+      if (act === "chat") {
+        el.addEventListener("keydown", function (e) {
+          if (e.key === "Enter" && sendChat(el.value)) el.value = "";
+          e.stopPropagation();
+        });
+        return;
+      }
       el.addEventListener("click", function () {
         if (act === "create") {
           join({ create: true });
@@ -638,6 +680,9 @@
         } else if (act === "ready" && client) {
           var mine = ((room && room.players) || []).filter(function (p) { return p.id === client.playerId; })[0];
           client.setReady(!(mine && mine.ready));
+        } else if (act === "send-chat") {
+          var chatInput = container.querySelector('[data-mp="chat"]');
+          if (chatInput && sendChat(chatInput.value)) chatInput.value = "";
         } else if (act === "ping") {
           placePing();
         } else if (act === "leave") {
@@ -658,6 +703,11 @@
     init: function (eng) {
       engine = eng;
       ensurePresenceRoot();
+      document.addEventListener("keydown", function (e) {
+        if (IW.isTyping && IW.isTyping(e.target)) return;
+        var emote = { Digit1: "wave", Digit2: "sit", Digit3: "jump" }[e.code];
+        if (emote) sendEmote(emote);
+      });
     },
     tick: tick,
     render: render,
@@ -665,6 +715,8 @@
     leave: leave,
     maybeAutoJoin: maybeAutoJoin,
     placePing: placePing,
+    sendChat: sendChat,
+    sendEmote: sendEmote,
     shareDiscovery: function (entry) {
       if (client && client.online && entry) {
         client.send("discover", { key: entry.key, kind: entry.kind, name: entry.name, x: Math.round(entry.x), z: Math.round(entry.z), seed: entry.seed || seed() });

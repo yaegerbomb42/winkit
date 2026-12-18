@@ -221,7 +221,7 @@ test("exportVmContext materializes the VM image context with a stable content ha
   const image = exportVmContext(dir);
   assert.match(image, /^winkit-vm:[0-9a-f]{10}$/);
   assert.deepEqual(fs.readdirSync(dir).sort(), [
-    "Dockerfile", "browser-mcp.cjs", "computer-mcp.cjs", "connectors-mcp.cjs", "contexts-mcp.cjs", "entrypoint.sh",
+    "Dockerfile", "authority.cjs", "browser-fast.cjs", "browser-mcp.cjs", "computer-mcp.cjs", "connectors-mcp.cjs", "contexts-mcp.cjs", "entrypoint.sh",
     "fast-tools.cjs", "library-mcp.cjs", "models-mcp.cjs", "plugins-mcp.cjs", "pretool-hook.cjs", "scene.cjs", "secret-bridge.cjs", "verified.cjs", "winkit_daemon.py",
   ]);
   assert.match(fs.readFileSync(path.join(dir, "Dockerfile"), "utf8"), /^FROM debian:bookworm-slim/);

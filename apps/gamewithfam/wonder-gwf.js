@@ -7,8 +7,7 @@
   var params;
   try { params = new URLSearchParams(location.search); } catch (e) { return; }
   var code = (params.get("code") || params.get("room") || "").trim().toUpperCase().slice(0, 4);
-  if (!/^[A-Z0-9]{4}$/.test(code)) return;
-  if (params.get("bot") === "true") return; // the app's own bot deep link
+  var auto = /^[A-Z0-9]{4}$/.test(code) && params.get("bot") !== "true";
 
   var clicked = false;
 
@@ -32,10 +31,32 @@
     return true;
   }
 
+  function ensureInvite() {
+    var input = document.querySelector('input[placeholder="----"]');
+    if (!input || document.getElementById("gwf-invite")) return;
+    var btn = document.createElement("button");
+    btn.id = "gwf-invite";
+    btn.type = "button";
+    btn.textContent = "Copy invite";
+    btn.style.cssText = "margin-left:8px;padding:10px 12px;border-radius:10px;border:1px solid #fff3;background:#24143d;color:#fff;font:inherit;";
+    btn.addEventListener("click", function () {
+      var codeNow = (input.value || "").trim().toUpperCase();
+      if (!/^[A-Z0-9]{4}$/.test(codeNow)) return;
+      var u = new URL(location.href);
+      u.searchParams.set("room", codeNow);
+      if (navigator.clipboard) navigator.clipboard.writeText(u.toString());
+      btn.textContent = "Copied";
+    });
+    input.insertAdjacentElement("afterend", btn);
+  }
+
   var deadline = Date.now() + 20000;
   var timer = setInterval(function () {
-    var done = false;
-    try { done = tryJoin(); } catch (e) { done = true; }
-    if (done || Date.now() > deadline) clearInterval(timer);
+    var done = !auto;
+    if (auto) { try { done = tryJoin(); } catch (e) { done = true; } }
+    try { ensureInvite(); } catch (e) {}
+    if (done && document.getElementById("gwf-invite")) clearInterval(timer);
+    else if (Date.now() > deadline && document.getElementById("gwf-invite")) clearInterval(timer);
+    else if (Date.now() > deadline + 40000) clearInterval(timer);
   }, 400);
 })();
