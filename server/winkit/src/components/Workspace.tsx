@@ -48,8 +48,7 @@ import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
-import { STARTER_OBJECTIVES, type StarterObjective } from "@/lib/ignition";
-import { AUTONOMOUS_DEFAULTS, loadAutonomousPrefs, startAutonomous } from "@/lib/autonomous";
+import { STARTER_OBJECTIVES } from "@/lib/ignition";
 import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
 
 /* ── inspector sheet: secondary panels live behind one calm segmented tab bar ── */
@@ -525,21 +524,6 @@ export default function Workspace() {
   const simple = s.uiMode === "simple";
 
   const hasProvider = (!!v2.activeProfileId && !!v2.profiles[v2.activeProfileId]) || !!s.apiKey;
-  const onStarterObjective = useCallback(
-    async (starter: StarterObjective) => {
-      if (starter.mode === "autonomous") {
-        if (link !== "online") return setTab("compute");
-        if (!state?.runner?.runnerEnabled && state?.vm !== "running" && !(await bootVm())) return;
-        const prefs = loadAutonomousPrefs(getSettings().workspaceId || "default");
-        await startAutonomous(getSettings(), starter.prompt, prefs.config ?? AUTONOMOUS_DEFAULTS, prefs.targetDepth, prefs.verifyGate);
-        refresh();
-        return;
-      }
-      await onSend(starter.prompt, []);
-    },
-    [bootVm, link, onSend, refresh, state?.vm, state?.runner?.runnerEnabled],
-  );
-
   /* ── command palette (⌘K): every workspace action behind one search field ── */
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const settings: { id: SettingsTab; label: string; hint: string; icon: ReactNode }[] = [
@@ -781,18 +765,20 @@ export default function Workspace() {
           signals={{ hasProvider, linkOnline: link === "online", vmRunning: state?.vm === "running", runnerReady: !!state?.runner?.runnerEnabled, hasRun: agent.entries.length > 0 }}
           link={link}
           vm={state?.vm ?? "off"}
-          buildLine={buildLine}
           vmBusy={busy}
           pendingPrompt={pendingPrompt}
+          host={state?.host ?? null}
           onStartVm={() => void bootVm()}
-          onStarter={(starter) => void onStarterObjective(starter)}
-          onRunPending={() => {
-            const prompt = pendingPrompt;
+          onRunTask={async (prompt) => {
             const atts = pendingAttachments;
-            setPendingPrompt("");
-            setPendingAttachments([]);
-            if (prompt) void onSend(prompt, atts);
+            const sent = await onSend(prompt, atts);
+            if (sent) {
+              setPendingPrompt("");
+              setPendingAttachments([]);
+            }
+            return sent;
           }}
+          onApplyVmSize={(patch) => updateSettings(patch)}
           onOpenCompute={() => setTab("compute")}
         />
         {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} onPlaybookLaunch={onPlaybookLaunch} />}

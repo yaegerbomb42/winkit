@@ -187,3 +187,18 @@ only for credentials/profile access (vault-first approval card), read-only prove
 - NOT touching: daemon invariants, apps/winkit export, yaeger-api, other apps.
   PR #107 (Astra mirror sync) integrates first; this lane rebases on it.
   Second P0 coordinator: join here, don't duplicate installer files.
+
+## P0 support lane — full-suite + sync verification (Muse, 2026-12-18 ~17:20 CT)
+- CLAIM: verification only — full npm test + tsc + build in winkit main (a3e311e) and
+  server/winkit mirror (origin/main 312761c), in isolated detached worktrees
+  (~/workspace/wt/p0-winkit-main, p0-wonder-main); sync audit winkit main vs
+  server/winkit vs winkit-source snapshot vs apps/winkit export VERSION/drift;
+  snapshot/export refresh only if drifted and not duplicating landing lead (#116).
+- NOT touching: engine/governor/UI, landing/Ollama/BYO files, Track D, Persistent Mode.
+  Fixes (if any) union-style, stronger semantics win, disclosed; PR-branch merges only.
+## P0 Lead 2 — Winkit landing→first-task + Ollama + BYO-key (claimed 2026-12-18)
+- Owner: Muse P0 lane lead 2. Branch `muse/wk-landing-ollama` (based on origin/main 723c82e; PR #107 sync in flight — will rebase/union if it lands first, files barely overlap).
+- Territory: `server/winkit/src/components/Onboarding.tsx`, minimal props wiring in `server/winkit/src/components/Workspace.tsx`, NEW `server/winkit/src/lib/firstTask.ts`, NEW `server/winkit/tests/first-task.test.mjs`, Pages export `apps/winkit/**` after gates. Same files mirrored back to Winkit source `~/workspace/winkit`.
+- NOT touching: helper installer (other lead — only consuming its detect-output contract, manual fallback), daemon invariants, cloud quota/paid/ads (owner pivot: forgotten), `src/lib/connectors/ollama.ts` (diverged mirror vs source — union is #107's job).
+- Build: landing one-input + 3 examples, "Power it with your machine" (Ollama) vs BYO-key two-click, hardware-aware VM size picker, Ollama catalog by RAM/VRAM + measured tool-calling reliability harness + fallback ladder, timed mocked flow test <2min.
+- P0 Lead 2 addenda: (a) helper-detect contract consumed by landing = localStorage `winkit.helper.detect.v1` JSON {ramGb,cpuCores,gpu:{name,vramGb},diskFreeGb,ollama:{online,models[]}} (snake_case/bytes also parsed; see server/winkit/docs/notes/16-landing-first-task.md). Helper lead: write that shape or tell me yours. (b) Persistent Mode (second coordinator owns engine/governor/UI): landing leaves `persistentControls` slot + `persistentBudgetMinutes` progress-copy seam in Onboarding; no engine/governor/kill-switch code in this lane. Journal checkpoints surface via existing CheckpointTimeline.

@@ -27,6 +27,14 @@
  *   no fs access) for anything omitted. A legacy manifest without one is
  *   normalized as egress:"undeclared" — never dressed up as sandboxed — and
  *   the approval gate treats undeclared scope as needing a human look.
+ * - Enforcement decisions are pure functions over the declared scope:
+ *   checkAdapterEgress(adapter, url) and checkAdapterFsAccess(adapter,
+ *   path, mode) decide url egress (none/allowlist/open, wildcard
+ *   `*.domain` = exactly one label, private/loopback always denied,
+ *   http(s) scheme + valid port) and fs access (declared read/write
+ *   roots, traversal/absolute rejection, write does not imply read).
+ *   Undeclared scope is never treated as sandboxed; every denial emits
+ *   a redacted adapterAuditEvent (opts.audit).
  * - Every normalized adapter and every resolution carries approval-gate
  *   data (adapterApprovalGate) derived from risk tier, auth scope, trust
  *   and declared sandbox, plus a redacted audit event (adapterAuditEvent)
@@ -671,4 +679,405 @@ function pickAdapterSurface(adapter, ctx = {}) {
   }
   // 4. Default Plugin > Code > DOM > Vision (declared is already in that order).
   return { surface: pool[0], source: "default", reason: "default surface order" };
+}
+
+/* ── Sandbox scope enforcement + risk-tier gates + invocation audit ──────
+ * Declaration (above) is not enforcement. This section decides, per
+ * invocation, whether the concrete network/filesystem targets an adapter
+ * action is about to touch are inside its declared scope — deny by
+ * default — and what human gate applies. Pure and shared: the VM executor
+ * (vm/plugins-mcp.cjs) mirrors these rules in CJS because shared/ is not
+ * shipped into the VM; tests assert both agree on the escape shapes.
+ *
+ * Scope semantics:
+ * - Declared sandbox: allowlist is exhaustive. A target outside it is a
+ *   HARD deny — approval cannot override a scope escape; the manifest must
+ *   be re-declared (and re-signed) to widen scope.
+ * - Undeclared (legacy) sandbox: any concrete network/fs target is denied
+ *   by default but approvable — a human may authorize that one invocation
+ *   at the high gate. No target at all = nothing to enforce.
+ * - Network: https only, no URL credentials, no IP literals, no
+ *   private/loopback hosts, exact host or *.domain (subdomains only).
+ *   Redirect chains are checked hop by hop; one bad hop denies the chain.
+ * - Filesystem: workspace-relative only. Absolute paths must be under
+ *   /workspace/, `..`/`~`/backslash/NUL reject, write needs a write entry
+ *   (read may use read or write entries). Lexical here; the executor adds
+ *   a realpath symlink check for paths that exist.
+ */
+
+function hostMatchesAllowlist(host, hosts) {
+  return hosts.some((h) => h.startsWith("*.") ? host.endsWith(h.slice(1)) && host !== h.slice(2) : host === h);
+}
+
+function checkNetworkTarget(sandbox, rawUrl) {
+  const target = String(rawUrl ?? "");
+  let u;
+  try { u = new URL(target); } catch { return { kind: "network", target: target.slice(0, 200), allowed: false, hard: true, reason: "unparseable URL" }; }
+  const host = u.hostname.toLowerCase().replace(/\.$/, "");
+  const shown = u.protocol + "//" + host + (u.port ? ":" + u.port : "");
+  const deny = (reason, hard = true) => ({ kind: "network", target: shown, allowed: false, hard, reason });
+  if (u.protocol !== "https:") return deny("only https egress is allowed (" + u.protocol + ")");
+  if (u.username || u.password) return deny("URL credentials are not allowed (host-spoofing shape)");
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return deny("IP-literal hosts are not allowed");
+  if (PRIVATE_HOST_RE.test(host) || host === "localhost") return deny("private/loopback host");
+  if (!sandbox.declared) return deny("no declared sandbox scope (deny by default)", false);
+  if (sandbox.network.egress === "none") return deny("sandbox declares no network egress");
+  if (sandbox.network.egress === "open") return { kind: "network", target: shown, allowed: true, hard: false, reason: "open egress declared" };
+  if (hostMatchesAllowlist(host, sandbox.network.hosts)) {
+    return { kind: "network", target: shown, allowed: true, hard: false, reason: "host on allowlist" };
+  }
+  return deny("host " + host + " not on allowlist");
+}
+
+function normalizeScopePath(raw) {
+  const p = String(raw ?? "");
+  if (!p || p.length > 500 || p.includes("\0") || p.includes("\\")) return null;
+  if (p === "~" || p.startsWith("~/")) return null;
+  let rel = p;
+  if (rel === "/workspace") rel = ".";
+  else if (rel.startsWith("/workspace/")) rel = rel.slice("/workspace/".length);
+  else if (rel.startsWith("/")) return null;
+  const parts = [];
+  for (const seg of rel.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") return null;
+    parts.push(seg);
+  }
+  return parts.join("/") || ".";
+}
+
+function checkFsTarget(sandbox, rawPath, access) {
+  const shown = String(rawPath ?? "").slice(0, 200);
+  const rel = normalizeScopePath(rawPath);
+  const deny = (reason, hard = true) => ({ kind: "fs", target: shown, access, allowed: false, hard, reason });
+  if (rel === null) {
+    // Declared scope: escape is a hard deny. Undeclared legacy: a human may
+    // approve that one invocation at the high gate.
+    return deny("path escapes the workspace or is malformed", sandbox.declared);
+  }
+  if (!sandbox.declared) {
+    // Legacy adapter, workspace-internal target: allowed (audited, gate
+    // notifies); external reach is what needs declaration or approval.
+    return { kind: "fs", target: rel, access, allowed: true, hard: false, reason: "workspace-internal path, undeclared sandbox" };
+  }
+  const lists = access === "write" ? [sandbox.fs.write] : [sandbox.fs.read, sandbox.fs.write];
+  const ok = lists.some((list) => list.some((entry) => {
+    const e = normalizeScopePath(entry);
+    return e !== null && (e === "." || rel === e || rel.startsWith(e + "/"));
+  }));
+  return ok
+    ? { kind: "fs", target: rel, access, allowed: true, hard: false, reason: access + " path on allowlist" }
+    : deny(access + " path " + rel + " not on allowlist");
+}
+
+/**
+ * Scope decision for one invocation.
+ * adapter: normalized adapter or resolution (needs .sandbox).
+ * request: { urls?: string[] (include every redirect hop), paths?: [{path, access}] }
+ * Returns { allowed, hardDeny, approvable, checks[], reasons[] }.
+ * allowed=false + hardDeny=true  -> scope escape, never execute.
+ * allowed=false + approvable     -> execute only with explicit human approval.
+ */
+export function adapterScopeDecision(adapter, request = {}) {
+  const sandbox = adapter?.sandbox || normalizeAdapterSandbox(null);
+  const checks = [];
+  for (const url of Array.isArray(request.urls) ? request.urls.slice(0, 32) : []) {
+    checks.push(checkNetworkTarget(sandbox, url));
+  }
+  for (const entry of Array.isArray(request.paths) ? request.paths.slice(0, 64) : []) {
+    checks.push(checkFsTarget(sandbox, entry?.path, entry?.access === "write" ? "write" : "read"));
+  }
+  const denied = checks.filter((c) => !c.allowed);
+  return {
+    allowed: denied.length === 0,
+    hardDeny: denied.some((c) => c.hard),
+    approvable: denied.length > 0 && denied.every((c) => !c.hard),
+    checks,
+    reasons: denied.map((c) => c.reason),
+  };
+}
+
+/**
+ * Extract concrete network/fs targets from invocation args (string leaves).
+ * URLs anywhere in a string count; path-like strings (absolute, ~/, ../,
+ * or containing a slash) count as fs targets at the adapter's risk access.
+ * Deliberately conservative: a missed target is a scope hole, a false
+ * positive is an approval prompt.
+ */
+export function adapterScopeRequestFromArgs(args, access = "read") {
+  const urls = [];
+  const paths = [];
+  const seen = new Set();
+  const visit = (v, depth) => {
+    if (depth > 6 || urls.length + paths.length > 96) return;
+    if (typeof v === "string") {
+      for (const m of v.matchAll(/https?:\/\/[^\s"'<>\\)]+/gi)) {
+        if (!seen.has(m[0])) { seen.add(m[0]); urls.push(m[0]); }
+      }
+      const s = v.trim();
+      if (!/https?:\/\//i.test(s) && (s.startsWith("/") || s.startsWith("~/") || s.startsWith("../") || /^[\w.-]+(\/[\w.-]+)+$/.test(s))) {
+        if (!seen.has(s)) { seen.add(s); paths.push({ path: s, access }); }
+      }
+      return;
+    }
+    if (Array.isArray(v)) return v.forEach((x) => visit(x, depth + 1));
+    if (isObj(v)) return Object.values(v).forEach((x) => visit(x, depth + 1));
+  };
+  visit(args, 0);
+  return { urls, paths };
+}
+
+/**
+ * Risk-tier approval gate for one invocation:
+ *   low    -> auto    (read tier, declared scope, in scope, no gate reasons)
+ *   medium -> notify  (write/execute, or standard approval-gate reasons)
+ *   high   -> approve (destructive_or_external, elevated gate reasons, or
+ *                      approvable scope denial needing a human decision)
+ * A hard scope deny is reported as tier "high" + action "deny": no gate
+ * level authorizes a scope escape.
+ */
+export function adapterRiskGate(adapter, request = {}) {
+  const scope = adapterScopeDecision(adapter, request);
+  const gate = adapter?.approval || adapterApprovalGate(adapter || {});
+  const reasons = [...gate.reasons];
+  if (scope.hardDeny) {
+    return { tier: "high", action: "deny", scope, reasons: [...scope.reasons, ...reasons] };
+  }
+  if (scope.approvable) {
+    return { tier: "high", action: "approve", scope, reasons: [...scope.reasons, ...reasons] };
+  }
+  if (adapter?.riskTier === "destructive_or_external" || gate.level === "elevated") {
+    return { tier: "high", action: "approve", scope, reasons };
+  }
+  if (adapter?.riskTier === "write" || adapter?.riskTier === "execute" || gate.level === "standard") {
+    return { tier: "medium", action: "notify", scope, reasons };
+  }
+  return { tier: "low", action: "auto", scope, reasons };
+}
+
+/**
+ * Trajectory audit event for EVERY adapter invocation, whatever the
+ * outcome. Completeness contract: adapterId, action, surface,
+ * surfaceSource, scope decision (allow/deny + reasons), approval tier +
+ * action taken, outcome. Redacted: hosts and workspace-relative paths
+ * only, never query strings, argv, expressions, or credentials.
+ */
+export function adapterInvocationAudit(subject = {}) {
+  const scope = subject.scope || { allowed: false, hardDeny: false, checks: [], reasons: [] };
+  return {
+    t: new Date().toISOString(),
+    type: "winkit",
+    event: "adapter-invoked",
+    adapterId: subject.adapterId || subject.id || undefined,
+    version: subject.version || undefined,
+    action: subject.action ? String(subject.action).slice(0, 64) : undefined,
+    surface: subject.surface || undefined,
+    surfaceSource: subject.surfaceSource || undefined,
+    riskTier: subject.riskTier || undefined,
+    scope: {
+      decision: scope.allowed ? "allow" : "deny",
+      hardDeny: !!scope.hardDeny,
+      reasons: (scope.reasons || []).slice(0, 8).map((r) => String(r).slice(0, 200)),
+      targets: (scope.checks || []).slice(0, 16).map((c) => ({
+        kind: c.kind, target: String(c.target).slice(0, 200), allowed: !!c.allowed,
+      })),
+    },
+    approval: {
+      tier: subject.gate?.tier || undefined,
+      action: subject.gate?.action || undefined,
+      decidedBy: subject.decidedBy || undefined,
+    },
+    outcome: subject.outcome || undefined,
+    durationMs: typeof subject.durationMs === "number" ? Math.round(subject.durationMs) : undefined,
+    provenance: subject.provenance ? {
+      source: subject.provenance.source,
+      trust: subject.provenance.trust,
+      hash: subject.provenance.hash,
+    } : undefined,
+  };
+}
+
+/**
+ * UI provenance for one resolution/invocation: which adapter acted, on
+ * which surface, chosen why (surfaceSource + reason). Displayable as-is
+ * in the action log; never claims more than the resolver recorded.
+ */
+export function adapterProvenanceLabel(subject = {}) {
+  const id = subject.adapterId || subject.id || "unknown adapter";
+  const surface = subject.surface || "plugin";
+  const source = subject.surfaceSource || "default";
+  const why = subject.reason ? String(subject.reason).slice(0, 200) : "surface via " + source;
+  return {
+    adapterId: id,
+    surface,
+    surfaceSource: source,
+    why,
+    label: id + " · " + surface + " (" + source + ")",
+  };
+}
+
+/* ── Sandbox enforcement decisions (docs/notes/12: adapter sandbox/audit) ──
+ * Pure, side-effect-free decision functions over the *declared* sandbox
+ * scope of an adapter. The adapter may be a normalized registry entry, a
+ * raw manifest, or nothing at all.
+ *
+ * Documented semantics:
+ * - A legacy adapter with no declared sandbox scope is NOT sandboxed:
+ *   every egress and every fs access is denied with an honest reason
+ *   ("not sandboxed"), never "allowed by sandbox".
+ * - Egress modes: "none" allows no url; "allowlist" allows only urls
+ *   whose host matches a declared allowlist entry (exact host, or
+ *   `*.domain` matching exactly one extra label: `foo.acme.example`
+ *   matches `*.acme.example`, but the bare `acme.example` and deeper
+ *   `a.b.acme.example` do not); "open" allows any public host.
+ * - Private/loopback hosts are always denied, even if allowlisted.
+ * - A url must be an absolute http/https URL with a bare DNS host and a
+ *   valid TCP port (1..65535) when a port is present. Any port is
+ *   allowed once valid.
+ * - fs: mode "read" requires the path to live under a declared read
+ *   root; mode "write" requires a declared write root. Write does not
+ *   imply read: a write-only path is not readable. Paths must be
+ *   relative workspace paths with no `..` segments, no absolute
+ *   paths, no `~`, no NUL or backslash.
+ * - Every denial emits a redacted adapterAuditEvent (opts.audit), the
+ *   same shape as load/resolve events: ids, tiers, declared scope and
+ *   provenance only — never the url or the path.
+ */
+
+const DNS_LABEL_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+const IPV4_RE = /^(\d+\.){3}\d+$/;
+
+function isDnsHostName(host) {
+  if (typeof host !== "string" || !host || host.includes(":")) return false;
+  return host.split(".").every((label) => DNS_LABEL_RE.test(label));
+}
+
+function isIpHostName(host) {
+  return typeof host === "string" && (IPV4_RE.test(host) || host.includes(":"));
+}
+
+function isPrivateHostName(host) {
+  return typeof host === "string" && PRIVATE_HOST_RE.test(host);
+}
+
+const URL_PREFIX_RE = /^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\//;
+
+/** Parse a url into { ok, scheme, host }; port validity is checked too. */
+function parseRequestUrl(u) {
+  if (typeof u !== "string" || u.length === 0) return { ok: false, reason: "url must be a string" };
+  const m = URL_PREFIX_RE.exec(u);
+  if (!m) return { ok: false, reason: "url must be an absolute URL with an http(s) scheme" };
+  const scheme = m[1].toLowerCase();
+  if (scheme !== "http" && scheme !== "https") return { ok: false, reason: "url scheme must be http or https" };
+  const rest = u.slice(m[0].length);
+  const cut = rest.search(/[\/?#]/);
+  let authority = cut === -1 ? rest : rest.slice(0, cut);
+  if (!authority) return { ok: false, reason: "url has no host" };
+  if (authority.startsWith("[")) {
+    const close = authority.indexOf("]");
+    if (close === -1) return { ok: false, reason: "invalid url host" };
+    const tail = authority.slice(close + 1);
+    if (tail && !/^:\d+$/.test(tail)) return { ok: false, reason: "invalid url port" };
+  } else {
+    const ci = authority.indexOf(":");
+    if (ci !== -1) {
+      const portStr = authority.slice(ci + 1);
+      if (!/^\d+$/.test(portStr) || Number(portStr) < 1 || Number(portStr) > 65535) {
+        return { ok: false, reason: "invalid url port" };
+      }
+      authority = authority.slice(0, ci);
+    }
+  }
+  if (!authority) return { ok: false, reason: "url has no host" };
+  return { ok: true, scheme, host: authority.toLowerCase() };
+}
+
+/** Does a declared sandbox host entry match this url host? */
+function hostMatchesHost(host, pattern) {
+  if (typeof pattern !== "string") return false;
+  if (pattern.startsWith("*.")) {
+    const base = pattern.slice(2);
+    if (host === base) return false; // the wildcard does not cover the bare domain
+    if (!host.endsWith("." + base)) return false;
+    const label = host.slice(0, host.length - base.length - 1);
+    return !!label && !label.includes(".");
+  }
+  return host === pattern;
+}
+
+/** The sandbox scope of an adapter: normalized entry, raw manifest, or none. */
+function sandboxScopeOf(adapter) {
+  if (!isObj(adapter)) return normalizeAdapterSandbox(null);
+  const sb = adapter.sandbox;
+  if (isObj(sb) && typeof sb.declared === "boolean") return sb;
+  if (sb !== undefined) return normalizeAdapterSandbox(adapter);
+  return normalizeAdapterSandbox(null);
+}
+
+/** Redacted audit subject for an enforcement decision: identity + declared scope. */
+function adapterEnforcementSubject(adapter, sandbox) {
+  const a = isObj(adapter) ? adapter : {};
+  return {
+    adapterId: typeof a.id === "string" ? a.id : undefined,
+    version: typeof a.version === "string" ? a.version : undefined,
+    riskTier: ADAPTER_RISK_TIERS.includes(a.riskTier) ? a.riskTier : undefined,
+    authScope: ADAPTER_AUTH_SCOPES.includes(a.authScope) ? a.authScope : undefined,
+    sandbox,
+  };
+}
+
+/** Emit one redacted audit event for a denial. Sink failures never break the decision. */
+function emitEnforcementAudit(opts, kind, subject, reason) {
+  if (typeof opts?.audit !== "function") return;
+  try {
+    opts.audit(adapterAuditEvent(kind, { ...subject, reason }));
+  } catch { /* audit sink must not break the decision */ }
+}
+
+export function checkAdapterEgress(adapter, url, opts = {}) {
+  const sandbox = sandboxScopeOf(adapter);
+  const subject = adapterEnforcementSubject(adapter, sandbox);
+  const deny = (reason) => {
+    emitEnforcementAudit(opts, "adapter-egress-denied", subject, reason);
+    return { allowed: false, reason };
+  };
+  if (!sandbox.declared) return deny("adapter is not sandboxed: sandbox scope is undeclared");
+  const egress = sandbox.network?.egress;
+  if (egress === "undeclared") return deny("adapter is not sandboxed: sandbox scope is undeclared");
+  if (egress === "none") return deny("sandbox declares no network egress (egress: none)");
+  const parsed = parseRequestUrl(url);
+  if (!parsed.ok) return deny(parsed.reason);
+  if (isPrivateHostName(parsed.host)) return deny("url host is private/loopback and always denied");
+  if (isIpHostName(parsed.host) || !isDnsHostName(parsed.host)) return deny("url host must be a bare DNS name");
+  if (egress === "allowlist") {
+    const hosts = Array.isArray(sandbox.network?.hosts) ? sandbox.network.hosts : [];
+    if (!hosts.some((h) => hostMatchesHost(parsed.host, h))) return deny("url host is not in the sandbox allowlist");
+  }
+  return { allowed: true, reason: null };
+}
+
+export function checkAdapterFsAccess(adapter, path, mode, opts = {}) {
+  const sandbox = sandboxScopeOf(adapter);
+  const subject = adapterEnforcementSubject(adapter, sandbox);
+  const deny = (reason) => {
+    emitEnforcementAudit(opts, "adapter-fs-denied", subject, reason);
+    return { allowed: false, reason };
+  };
+  if (mode !== "read" && mode !== "write") return deny("mode must be read or write");
+  if (!sandbox.declared) return deny("adapter is not sandboxed: sandbox scope is undeclared");
+  if (typeof path !== "string" || !path) return deny("path must be a non-empty string");
+  if (path.includes("\0") || path.includes("\\")) return deny("path must not contain NUL or backslash");
+  if (path === "~" || path.startsWith("~/")) return deny("path must not use ~");
+  if (path.startsWith("/")) return deny("path must be relative (absolute paths are rejected)");
+  if (path.split("/").includes("..")) return deny("path must not contain '..' segments");
+  const roots = mode === "read" ? (sandbox.fs?.read || []) : (sandbox.fs?.write || []);
+  if (!roots.length) return deny(mode === "read" ? "no fs read access declared" : "no fs write access declared");
+  const contained = roots.some((r) => {
+    if (typeof r !== "string") return false;
+    const rel = r.startsWith("/workspace/") ? r.slice("/workspace/".length) : r;
+    if (!rel || rel.startsWith("/") || rel === "~" || rel.split("/").includes("..")) return false;
+    return path === rel || path.startsWith(rel + "/");
+  });
+  if (!contained) return deny(mode === "read" ? "path is not under any declared fs read root" : "path is not under any declared fs write root");
+  return { allowed: true, reason: null };
 }
