@@ -11,6 +11,7 @@ import {
   forkedSessionId,
   shapeDiff,
   shapeTimeline,
+  timelineFromSessionTimeline,
 } from "../src/lib/timeTravel.ts";
 
 const source = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
@@ -94,10 +95,40 @@ test("shapeDiff and forkBadge tolerate missing fields", () => {
   const d = shapeDiff({ files: [{ path: "a.ts", status: "A", insertions: 3 }, { status: "M" }], unified: "@@ x" });
   assert.deepEqual(d.files, [{ path: "a.ts", status: "A", insertions: 3, deletions: null }]);
   assert.equal(d.unified, "@@ x");
-  assert.deepEqual(shapeDiff(null), { files: [], unified: "" });
+  assert.equal(d.summary, null);
+  assert.deepEqual(shapeDiff(null), { files: [], unified: "", summary: null });
+  const summarized = shapeDiff({ files: [], summary: { filesChanged: 2, added: null, modified: 2, deleted: null, insertions: 4, deletions: 1 } });
+  assert.deepEqual(summarized.summary, { filesChanged: 2, added: null, modified: 2, deleted: null, insertions: 4, deletions: 1 });
   assert.equal(forkBadge({}), null);
   assert.equal(forkBadge({ parentSessionId: "s0", forkedFromStep: 4 }), "forked · step 4");
   assert.equal(forkBadge({ parentSessionId: "s0" }), "forked");
+});
+
+test("timelineFromSessionTimeline maps local frames, stats and lineage (children included)", () => {
+  const at = (s) => `2026-12-13T10:00:${String(s).padStart(2, "0")}.000Z`;
+  const local = {
+    sessionId: "sess-child",
+    title: "↳ Parent",
+    workspaceId: "default-fork-2",
+    frames: [
+      { stepIndex: 0, runId: "r1", seq: null, at: at(0), kind: "user", action: "prompt", text: "fix it", detail: null, provider: null, model: null, latencyMs: null, inputTokens: null, outputTokens: null, checkpointRef: null, preSha: null, postSha: null, filesTouched: [], filesChanged: null, insertions: null, deletions: null, status: "ok", exitCode: null, costUsd: null },
+      { stepIndex: 1, runId: "r1", seq: 1, at: null, kind: "checkpoint", action: "checkpoint", text: "Turn checkpoint", detail: null, provider: null, model: null, latencyMs: null, inputTokens: null, outputTokens: null, checkpointRef: "ab12cd34ef56", preSha: "ab12cd34ef56", postSha: "ab12cd34ef56", filesTouched: [], filesChanged: 2, insertions: 3, deletions: 1, status: "ok", exitCode: null, costUsd: null },
+    ],
+    stats: { steps: 2, tools: 0, errors: 0, checkpoints: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0, latencyMs: null, costUsd: 0, filesTouched: [], startedAt: at(0), endedAt: at(0) },
+    lineage: {
+      ancestors: [{ sessionId: "sess-child", parentSessionId: "sess-parent", forkedFromStep: 2, targetSha: null, createdAt: at(0) }],
+      tree: { sessionId: "sess-child", forkedFromStep: 2, targetSha: null, children: [{ sessionId: "sess-grandchild", forkedFromStep: 1, targetSha: null, children: [] }] },
+    },
+  };
+  const t = timelineFromSessionTimeline(local);
+  assert.deepEqual(t.frames.map((f) => ({ stepIndex: f.stepIndex, actionType: f.actionType, timestamp: f.timestamp, checkpointRef: f.checkpointRef })), [
+    { stepIndex: 0, actionType: "prompt", timestamp: at(0), checkpointRef: null },
+    { stepIndex: 1, actionType: "checkpoint", timestamp: null, checkpointRef: "ab12cd34ef56" },
+  ]);
+  assert.deepEqual(t.stats, { totalInputTokens: 0, totalOutputTokens: 0, totalLatencyMs: 0, stepCount: 2 });
+  assert.equal(t.lineage.parentSessionId, "sess-parent");
+  assert.equal(t.lineage.forkedFromStep, 2);
+  assert.deepEqual(t.lineage.children, [{ sessionId: "sess-grandchild", forkedFromStep: 1 }]);
 });
 
 test("bar is wired into PreviewPane and lineage into SessionHistory", () => {

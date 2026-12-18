@@ -67,9 +67,10 @@ test("control options map onto the attributes they promise", () => {
 
 /* ───────────── pane wiring ───────────── */
 
-test("Workspace mounts the minimal studio and no longer has a Swarm tab", () => {
+test("Workspace mounts the minimal studio and a wired Swarm tab", () => {
   const src = fs.readFileSync(new URL("../src/components/Workspace.tsx", import.meta.url), "utf8");
-  assert.ok(!/id: "swarm"/.test(src), "Swarm tab removed");
+  assert.match(src, /id: "swarm"/, "Swarm tab present");
+  assert.match(src, /<SwarmPanel /, "Swarm tab mounts the dispatch panel");
   assert.match(src, /type InspectorTab = "context" \| "attributes" \| "memory"/);
   assert.match(src, /<AttributeStudio /);
   assert.match(src, /ATTRIBUTE_CONTROLS/);
