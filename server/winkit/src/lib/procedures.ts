@@ -1562,6 +1562,44 @@ export function moveProcedureStep(
   return editResult(next);
 }
 
+/**
+ * Inserts a blank, review-flagged step (after `afterStepId`, else at the end)
+ * for hand-authoring during review/edit. The blank step deliberately fails
+ * validation (empty intention/target/postcondition) until the user fills it
+ * in, so it can never be saved ready by accident. Step ids never collide
+ * with existing ones, even after deletions left gaps in the numbering.
+ */
+export function addProcedureStep(
+  proc: Procedure,
+  afterStepId?: string,
+  now: () => string = () => new Date().toISOString(),
+): ProcedureEditResult {
+  if (proc.steps.length >= MAX_PROCEDURE_STEPS) {
+    return { procedure: proc, issues: [issue("steps", "too-many-steps", `procedure already has ${MAX_PROCEDURE_STEPS} steps (cap)`)] };
+  }
+  const next = structuredClone(proc);
+  const taken = new Set(next.steps.map((s) => s.id));
+  let n = next.steps.length + 1;
+  while (taken.has(`step-${n}`)) n += 1;
+  const step: ProcedureStep = {
+    id: `step-${n}`,
+    intention: "",
+    action: "generic",
+    targetDescription: "",
+    postcondition: { description: "", evidenceKind: "any" },
+    approvalBoundary: "none",
+    humanOnly: false,
+    capabilities: [],
+    evidence: { sourceEntryId: null, sourceKind: "manual" },
+    needsReview: true,
+  };
+  const at = afterStepId ? next.steps.findIndex((s) => s.id === afterStepId) : -1;
+  if (at >= 0) next.steps.splice(at + 1, 0, step);
+  else next.steps.push(step);
+  next.updatedAt = now();
+  return editResult(next);
+}
+
 export function updateProcedureMeta(
   proc: Procedure,
   meta: { title?: string; description?: string },

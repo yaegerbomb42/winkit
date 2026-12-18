@@ -475,6 +475,40 @@ test("the local library upserts, removes, orders, and persists through injected 
   assert.equal(proc.getProcedure(removed, a.id), null);
 });
 
+test("addProcedureStep inserts a blank review-flagged step that cannot save ready until filled", () => {
+  const base = makeProc({ status: "candidate", steps: [makeStep("step-1"), makeStep("step-3")] });
+  const appended = proc.addProcedureStep(base, undefined, () => "2026-12-18T01:00:00.000Z");
+  assert.equal(appended.procedure.steps.length, 3);
+  const blank = appended.procedure.steps[2];
+  assert.equal(blank.id, "step-4", "id skips the gap left by a deleted step-2, never collides");
+  assert.equal(blank.needsReview, true);
+  assert.equal(blank.evidence.sourceKind, "manual");
+  assert.equal(appended.procedure.updatedAt, "2026-12-18T01:00:00.000Z");
+  const codes = appended.issues.map((i) => i.code);
+  assert.ok(codes.includes("empty-intention") && codes.includes("empty-target") && codes.includes("empty-postcondition"),
+    "blank step fails validation until the user fills it in");
+  const refused = proc.markProcedureReady(appended.procedure);
+  assert.equal(refused.procedure.status, "candidate", "markProcedureReady refuses the blank step, status unchanged");
+  assert.ok(refused.issues.some((i) => i.severity === "error"));
+
+  const inserted = proc.addProcedureStep(base, "step-1");
+  assert.deepEqual(inserted.procedure.steps.map((s) => s.id), ["step-1", "step-4", "step-3"], "inserts after the named step");
+
+  let filled = proc.updateProcedureStep(appended.procedure, "step-4", {
+    intention: "Verify the file landed",
+    targetDescription: "the downloads folder",
+    postcondition: { description: "the report file is present", evidenceKind: "file" },
+  }).procedure;
+  filled = proc.markProcedureReady(filled).procedure;
+  assert.equal(filled.status, "ready");
+  assert.equal(filled.steps[2].needsReview, undefined, "review flag clears once saved ready");
+
+  const full = makeProc({ steps: Array.from({ length: proc.MAX_PROCEDURE_STEPS }, (_, i) => makeStep(`step-${i + 1}`)) });
+  const capped = proc.addProcedureStep(full);
+  assert.equal(capped.procedure.steps.length, proc.MAX_PROCEDURE_STEPS, "cap refuses, never truncates");
+  assert.ok(capped.issues.some((i) => i.code === "too-many-steps"));
+});
+
 /* ───────────────────────── skill pack ───────────────────────── */
 
 test("the teach-winkit pack verifies a saved procedure and builds its replay plan", async () => {

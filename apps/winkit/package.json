@@ -26,7 +26,8 @@
     "import:keys": "node scripts/import-provider-keys.mjs",
     "gauntlet": "node --import ./tests/register-ts-loader.mjs scripts/gauntlet.mjs",
     "gauntlet:desktop": "node --import ./tests/register-ts-loader.mjs scripts/desktop-gauntlet.mjs",
-    "export:pages": "node scripts/export-pages.mjs"
+    "export:pages": "node scripts/export-pages.mjs",
+    "p0:gate": "node scripts/p0-gate.mjs"
   },
   "dependencies": {
     "dotenv": "17.3.1",
