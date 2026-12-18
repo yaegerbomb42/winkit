@@ -13726,21 +13726,31 @@ export function listDaemonProfiles() {
   });
 }
 
-/** Resolves a stored profile into an upstream descriptor for the gateway. */
-export function resolveProfileUpstream(profileId, { owner } = {}) {
-  const data = readProfilesFile();
-  let p = profileId ? data.profiles[profileId] : null;
+/**
+ * Resolves a stored profile into an upstream descriptor for the gateway.
+ * `data`/`secrets` are optional in-memory snapshots for callers that resolve many
+ * profiles in one synchronous pass (resolveRoutingPlan): the event loop cannot
+ * interleave inside that pass, so one read is byte-equivalent to re-reading per
+ * candidate while cutting providers.json + vault decrypts from N+1/N to 1/1.
+ */
+export function resolveProfileUpstream(profileId, { owner, data = null, secrets } = {}) {
+  const snap = data || readProfilesFile();
+  let p = profileId ? snap.profiles[profileId] : null;
   if (!p && !profileId) {
-    const owners = owner ? [owner, "local"] : ["local", ...Object.keys(data.active)];
+    const owners = owner ? [owner, "local"] : ["local", ...Object.keys(snap.active)];
     for (const o of owners) {
-      const id = data.active[o];
-      const cand = id ? data.profiles[id] : Object.values(data.profiles).find((x) => x.owner === o);
+      const id = snap.active[o];
+      const cand = id ? snap.profiles[id] : Object.values(snap.profiles).find((x) => x.owner === o);
       if (cand) { p = cand; break; }
     }
   }
   if (!p) return null;
   let apiKey = "";
-  try { apiKey = vaultGet(p.owner, "profile:" + p.id) || ""; } catch { apiKey = ""; }
+  try {
+    apiKey = (secrets !== undefined
+      ? (secrets[p.owner + ":profile:" + p.id]?.value ?? null)
+      : vaultGet(p.owner, "profile:" + p.id)) || "";
+  } catch { apiKey = ""; }
   return { profileId: p.id, label: p.label || null, providerId: p.providerId || null, protocol: p.protocol || "openai-chat", authScheme: p.authScheme || "bearer", baseUrl: String(p.baseUrl || "").replace(/\/+$/, ""), apiKey, model: p.model || "", tierModels: p.tierModels || {}, capabilities: p.capabilities || null, modelCapabilities: p.modelCapabilities || null, verifiedCapabilities: p.verifiedCapabilities || null };
 }
 
@@ -14038,9 +14048,13 @@ export function resolveRoutingPlan(routing, opts = {}) {
     hasImages: !!opts.hasImages,
     vision: (r) => isVisionModel(r.model),
   });
+  // One synchronous snapshot for the whole plan: profiles + vault are read once
+  // (was: providers.json once + a full vault decrypt per ordered candidate).
+  let secrets;
+  try { secrets = readVault().secrets; } catch { secrets = {}; }
   const candidates = [];
   for (const ref of order) {
-    const up = resolveProfileUpstream(ref.profileId);
+    const up = resolveProfileUpstream(ref.profileId, { data, secrets });
     if (up) candidates.push({ ...up, model: ref.model || up.model });
   }
   return {
@@ -15003,7 +15017,18 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
   if (!req || !Array.isArray(req.messages) || before <= target) {
     return { req, compacted: false, before, after: before, target, budget: cap, elided };
   }
-  const messages = JSON.parse(JSON.stringify(req.messages));
+  // Copy-on-write: the old implementation deep-cloned the entire history with a
+  // JSON round-trip before knowing how many blocks would actually elide (multi-ms
+  // on long sessions, every over-budget turn). Untouched messages stay shared
+  // with the input; a message/block is cloned only at the moment it is mutated,
+  // so the caller's request is never written to (same contract as the clone).
+  const messages = req.messages.slice();
+  const mutableBlock = (i, j) => {
+    if (messages[i] === req.messages[i]) messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
+    const original = req.messages[i].content[j];
+    if (messages[i].content[j] === original) messages[i].content[j] = { ...original };
+    return messages[i].content[j];
+  };
   const keep = Math.max(2, Math.round(keepRecent) || COMPACT_DEFAULT_KEEP_RECENT);
   const cutoff = Math.max(0, messages.length - keep);
   // Candidate elisions in priority order (class, then oldest first), each with its token saving.
@@ -15029,24 +15054,28 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
   let applied = 0;
   for (const c of candidates) {
     if (after <= target) break;
-    const block = messages[c.i].content[c.j];
-    const blockBefore = canonicalBlockTokens(block);
+    const blockBefore = canonicalBlockTokens(messages[c.i].content[c.j]);
     if (c.cls === 0 && c.images) {
+      const block = mutableBlock(c.i, c.j);
       elided.images += block.images.length;
       block.text = (block.text ? block.text + "\n" : "") + "[compacted: " + block.images.length + " screenshot(s) elided]";
       block.images = [];
     } else if (c.cls === 0) {
       elided.images += 1;
+      mutableBlock(c.i, c.j); // materialize the copy so the replace below never writes the input
       messages[c.i].content[c.j] = { type: "text", text: "[compacted: screenshot elided to fit the context budget]" };
     } else if (c.cls === 1) {
+      const block = mutableBlock(c.i, c.j);
       elided.toolResults += 1;
       elided.chars += String(block.text || "").length;
       block.text = compactDigest(block.text, 240);
     } else if (c.cls === 2) {
+      const block = mutableBlock(c.i, c.j);
       elided.texts += 1;
       elided.chars += String(block.text || "").length;
       block.text = compactDigest(block.text, 600);
     } else {
+      const block = mutableBlock(c.i, c.j);
       elided.toolInputs += 1;
       block.input = shrinkToolInput(block.input ?? {}, elided);
     }
@@ -15252,16 +15281,19 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     return result.req;
   };
   let canonicalReq = canonicalBase;
+  let pressureTokens = null;
   if (compactCfg.enabled) {
-    canonicalReq = applyCompaction(
-      compactCanonicalRequest(canonicalBase, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent }),
-      "threshold",
-    );
+    const result = compactCanonicalRequest(canonicalBase, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent });
+    canonicalReq = applyCompaction(result, "threshold");
+    // `result.after` is exactly estimateCanonicalTokens(result.req) (property-tested
+    // in compaction.test.mjs) — the reactive-recovery path below already trusts it.
+    // Re-walking the whole history here duplicated that estimate every turn.
+    pressureTokens = result.after;
   }
   if (w) {
     recordContextPressure(w, {
       budget,
-      estimatedTokens: estimateCanonicalTokens(canonicalReq),
+      estimatedTokens: pressureTokens ?? estimateCanonicalTokens(canonicalReq),
       turns: (w.contextPressure ? w.contextPressure.turns : 0) + 1,
       model: (candidates[0] && candidates[0].model) || canonicalBase.model || "",
     });
