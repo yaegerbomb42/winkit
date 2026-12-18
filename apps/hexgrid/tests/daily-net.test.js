@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { generateDaily, dailySeed, localDateString, updateStreak, dailyScore, fnv1a } from "../src/daily.js";
+import { generateDaily, dailySeed, localDateString, updateStreak, dailyScore, dailyOutcome, fnv1a } from "../src/daily.js";
 import { createState } from "../src/game.js";
 import { buildSnapshot, parseSnapshot, validateIncomingMove, parseRoomCode, slotForPlayerId, playerDefsFromRoom } from "../src/net.js";
 
@@ -66,6 +66,16 @@ test("daily score rewards remaining moves on a win", () => {
   const slow = dailyScore({ won: true, movesUsed: 11, moveLimit: 12, myCells: 40, oppCells: 0, myOrbs: 50, oppOrbs: 0 });
   assert.ok(fast > slow);
   assert.ok(fast >= 100);
+});
+
+test("daily outcome: territory lead at the limit wins, tie loses, elimination decides immediately", () => {
+  // Move limit reached, game not finished: more hexes wins.
+  assert.equal(dailyOutcome({ status: "playing", winner: null, myCells: 20, oppCells: 17 }), true);
+  assert.equal(dailyOutcome({ status: "playing", winner: null, myCells: 17, oppCells: 20 }), false);
+  assert.equal(dailyOutcome({ status: "playing", winner: null, myCells: 18, oppCells: 18 }), false);
+  // Elimination before the limit overrides territory.
+  assert.equal(dailyOutcome({ status: "finished", winner: 0, myCells: 5, oppCells: 0 }), true);
+  assert.equal(dailyOutcome({ status: "finished", winner: 1, myCells: 0, oppCells: 5 }), false);
 });
 
 test("net snapshot round trip", () => {

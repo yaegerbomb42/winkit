@@ -165,6 +165,19 @@ export function updateStreak(prev, today, won) {
   return base;
 }
 
+/**
+ * Daily win check. Elimination wins immediately, but it cannot be the only
+ * path: on the radius-4 board a full elimination takes ~65+ player moves
+ * (measured in AI self-play), so the original "eliminate within 11-14 moves"
+ * daily was unwinnable — even Hard-as-player won 0/14. The daily is a
+ * territory race instead: when the move limit runs out, holding more hexes
+ * than the Daily AI wins (a tie does not).
+ */
+export function dailyOutcome({ status, winner, myCells = 0, oppCells = 0 }) {
+  if (status === "finished") return winner === 0;
+  return myCells > oppCells;
+}
+
 export function dailyScore({ won, movesUsed, moveLimit, myCells = 0, oppCells = 0, myOrbs = 0, oppOrbs = 0 }) {
   if (!won) {
     return Math.max(0, myCells * 10 + myOrbs * 2 - 20);

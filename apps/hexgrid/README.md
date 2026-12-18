@@ -14,13 +14,19 @@ white with a `!` marker.
 
 - **Solo vs AI** — 1–3 AI opponents. Easy plays random-legal moves with a
   slight bias (and usually takes an immediate win); Medium is greedy 1-ply
-  with a cheap opponent-reply guard; Hard is 2-ply alpha-beta minimax with a
-  heuristic over material (cells + orbs), critical/near-critical cells, and
-  vulnerable neighbours.
+  discounted by the opponent's best exploding reply (the only replies that
+  can flip your cells or win outright); Hard is 2-ply alpha-beta minimax
+  with a heuristic over material (cells + orbs), critical/near-critical
+  cells, and vulnerable neighbours. AI search simulates without animation
+  snapshots (`applyMove(..., {recordSteps:false})`) — Medium went from
+  ~0.9–1.2s per turn to single-digit ms.
 - **Hot-seat** — 2–4 local players sharing one device, with editable names.
 - **Daily Puzzle** — a prefilled board seeded deterministically from the local
-  date (`YYYY-MM-DD`, FNV-1a + mulberry32). Eliminate the Daily AI (Medium)
-  within the day's move limit. Your first result each day updates your streak
+  date (`YYYY-MM-DD`, FNV-1a + mulberry32). A territory race vs the Daily AI
+  (Medium): hold more hexes than it when the day's move limit (11–14) runs
+  out, or eliminate it sooner. (Elimination alone takes ~65+ moves on this
+  board, so an eliminate-by-the-limit daily was unwinnable.) Your first
+  result each day updates your streak
   (persisted in `localStorage`) and posts a score
   (`moves-remaining × 100 + capture bonus`) to the `hexgrid` leaderboard, with
   a localStorage fallback when the API is unreachable.

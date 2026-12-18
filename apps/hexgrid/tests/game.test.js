@@ -78,6 +78,28 @@ test("multi cascade: chain flips a line of critical opponent cells", () => {
   assert.equal(r.steps.length, r.explosions.length + 1);
 });
 
+test("recordSteps:false yields identical final state and explosions, with no step snapshots", () => {
+  const initial = { "0,0": { owner: 0, orbs: 5 } };
+  const center = createState({ playerDefs: twoPlayers() });
+  for (const nk of center.cells["0,0"].neighbors) {
+    initial[nk] = { owner: 1, orbs: center.cells[nk].capacity - 1 };
+  }
+  const s = createState({ playerDefs: twoPlayers(), initial });
+  const recorded = applyMove(s, "0,0");
+  const fast = applyMove(s, "0,0", { recordSteps: false });
+  assert.equal(fast.ok, true);
+  assert.deepEqual(fast.steps, []);
+  assert.deepEqual(fast.explosions, recorded.explosions);
+  assert.deepEqual(
+    Object.values(fast.state.cells).map((c) => [c.key, c.owner, c.orbs]),
+    Object.values(recorded.state.cells).map((c) => [c.key, c.owner, c.orbs]),
+  );
+  assert.equal(fast.state.current, recorded.state.current);
+  assert.equal(fast.state.status, recorded.state.status);
+  // Input state is not mutated by either path.
+  assert.equal(s.cells["0,0"].orbs, 5);
+});
+
 test("elimination/win: after everyone moved, player with no cells loses", () => {
   // B has a single corner cell one orb from flipping; A explodes center chain over it eventually.
   // Direct construction: everyone moved, B has cells, A move flips B's last cell.
