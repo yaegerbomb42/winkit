@@ -540,7 +540,7 @@ export function resolveBrainRoute(
     decision.model = primary.model ?? ""; decision.source = "pool";
     return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
   }
-  const tierPick = selectTierModel(v2, tier, { confidence: cls.confidence, hasImages: opts.hasImages, contextTokens: opts.contextTokens });
+  const tierPick = selectTierModel(v2, tier, { confidence: cls.confidence, hasImages: opts.hasImages, contextTokens: opts.contextTokens, baselineModel });
   const tierRouteResult = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
   if (!tierRouteResult) { decision.source = "none"; return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
   const key0 = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
