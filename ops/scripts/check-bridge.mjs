@@ -81,6 +81,10 @@ const CANONICAL_API = `${CANONICAL_ORIGIN}/api`;
 // Directories whose HTML files are known to have no bridge (not VPS-bridge pods).
 const KNOWN_EXCEPTIONS = [
   { prefix: "apps/winkit" + sep, reason: "winkit is a Next.js export (daemon-served)" },
+  // Recovered Vite source tree, not a staged pod: its index.html is the dev
+  // entry. The canonical bridge is injected at publish-staging time by
+  // apps/puckoff/source/scripts/publish.mjs (see apps/puckoff/README.md).
+  { prefix: "apps/puckoff/source" + sep, reason: "puckoff recovered Vite source (dev entry; bridge injected at publish staging)" },
 ];
 const BRIDGE_EXEMPT_SLUGS = new Set(["winkit"]);
 
