@@ -66,6 +66,20 @@ test("evaluate favours a finished win and material advantage", () => {
   assert.ok(evaluate(won, 1) < -50000);
 });
 
+test("medium AI turn is fast (regression: reply guard used to simulate ~2000 moves, ~1s/turn)", () => {
+  // Generous bound: the old guard took ~900ms for ONE medium move on an
+  // empty board; 20 moves must now finish well inside 3s even on slow CI.
+  const rng = seededRng(2026);
+  const start = performance.now();
+  for (let i = 0; i < 20; i++) {
+    const s = createState({ playerDefs: twoP() });
+    const pick = chooseMove(s, "medium", rng);
+    assert.ok(isLegalMove(s, pick));
+  }
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 3000, `20 medium moves took ${Math.round(elapsed)}ms`);
+});
+
 test("easy AI returns a legal move and is seeded-reproducible-ish (always legal over trials)", () => {
   const rng = seededRng(123);
   for (let trial = 0; trial < 10; trial++) {

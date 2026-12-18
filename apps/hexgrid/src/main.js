@@ -6,7 +6,7 @@ import {
 } from "./game.js";
 import { chooseMove } from "./ai.js";
 import { axialToPixel, hexCorners, hexBoard, keyOf } from "./hex.js";
-import { generateDaily, localDateString, updateStreak, dailyScore } from "./daily.js";
+import { generateDaily, localDateString, updateStreak, dailyScore, dailyOutcome } from "./daily.js";
 import {
   buildSnapshot, parseSnapshot, validateIncomingMove, parseRoomCode,
   slotForPlayerId, playerDefsFromRoom, GAME_SLUG,
@@ -35,7 +35,7 @@ let undoStack = [];
 let dailyMovesUsed = 0;
 let dailyDate = localDateString();
 let dailyRecorded = false;
-let dailyPendingFail = false;
+let dailyLimitReached = false;
 let startedOnline = false;
 let myReady = false;
 let mp = null;
@@ -356,7 +356,7 @@ async function performLocalMove(key, { byAI = false } = {}) {
   recordFrame();
   if (mode === "daily" && mover === 0 && !byAI) {
     dailyMovesUsed += 1;
-    if (!finished && dailyMovesUsed >= (state.moveLimit || 999)) dailyPendingFail = true;
+    if (!finished && dailyMovesUsed >= (state.moveLimit || 999)) dailyLimitReached = true;
   }
   renderAll();
   return true;
@@ -378,8 +378,8 @@ async function maybeAiTurns() {
   }
   if (sess !== session || !state) return;
   if (state.status === "finished") { await finishLocalGame(); return; }
-  if (mode === "daily" && dailyPendingFail) {
-    await finishLocalGame(false);
+  if (mode === "daily" && dailyLimitReached) {
+    await finishLocalGame();
     return;
   }
   renderAll();
@@ -407,7 +407,7 @@ async function handleCellPlay(key) {
   await maybeAiTurns();
 }
 
-async function finishLocalGame(forceWon = undefined) {
+async function finishLocalGame() {
   renderAll();
   if (state.status === "finished") {
     const won = state.winner === 0;
@@ -415,9 +415,16 @@ async function finishLocalGame(forceWon = undefined) {
     else if (mode === "hotseat") setMsg(`${playerName(state.winner)} wins! Use Replay to relive the chain reactions.`);
     else if (mode === "daily") await recordDailyResult(state.winner === 0);
     if (won || mode !== "solo") sfxWin(); else sfxLose();
-  } else if (mode === "daily" && dailyPendingFail) {
-    await recordDailyResult(false);
-    sfxLose();
+  } else if (mode === "daily" && dailyLimitReached) {
+    // Move limit reached without an elimination: territory decides.
+    const won = dailyOutcome({
+      status: state.status, winner: state.winner,
+      myCells: cellCount(state, 0), oppCells: cellCount(state, 1),
+    });
+    if (!dailyRecorded) {
+      await recordDailyResult(won);
+      if (won) sfxWin(); else sfxLose();
+    }
   }
   renderAll();
   renderDailyInfo();
@@ -440,7 +447,7 @@ function renderDailyInfo() {
   const streak = loadDailyStreak();
   const recorded = (() => { try { return localStorage.getItem(dailyResultKey(dailyDate)); } catch { return null; } })();
   if (info) {
-    info.textContent = `Puzzle ${dailyDate} · win in ${state && mode === "daily" ? state.moveLimit : generateDaily(dailyDate).moveLimit} of your moves vs the Daily AI. Chain flips near-critical (pulsing white) hexes to engulf it.`;
+    info.textContent = `Puzzle ${dailyDate} · ${state && mode === "daily" ? state.moveLimit : generateDaily(dailyDate).moveLimit} of your moves vs the Daily AI — hold more hexes than it when moves run out (or eliminate it sooner). Chain flips near-critical (pulsing white) hexes to engulf it.`;
   }
   const stEl = $("dailyStreak");
   if (stEl) stEl.textContent = `Streak: ${streak.streak} day${streak.streak === 1 ? "" : "s"} · Best: ${streak.best}${recorded ? " · Result recorded today ✓" : ""}`;
@@ -449,7 +456,6 @@ function renderDailyInfo() {
 async function recordDailyResult(won) {
   if (dailyRecorded) return;
   dailyRecorded = true;
-  const already = (() => { try { return localStorage.getItem(dailyResultKey(dailyDate)); } catch { return null; } })();
   const myCells = cellCount(state, 0);
   const oppCells = cellCount(state, 1);
   const score = dailyScore({
@@ -460,9 +466,14 @@ async function recordDailyResult(won) {
   const next = updateStreak(prev, dailyDate, won);
   saveDailyStreak(next);
   try { localStorage.setItem(dailyResultKey(dailyDate), JSON.stringify({ won, score, movesUsed: dailyMovesUsed })); } catch { /* noop */ }
+  const eliminated = state.status === "finished";
   setMsg(won
-    ? `Daily puzzle solved in ${dailyMovesUsed} moves! Score ${score}. Streak ${next.streak} 🔥`
-    : `Out of moves — the Daily AI holds the board. Score ${score}. Try tomorrow's puzzle.`);
+    ? (eliminated
+      ? `Daily puzzle solved — Daily AI eliminated in ${dailyMovesUsed} moves! Score ${score}. Streak ${next.streak} 🔥`
+      : `Daily won on territory ${myCells}–${oppCells} hexes! Score ${score}. Streak ${next.streak} 🔥`)
+    : (eliminated
+      ? `The Daily AI eliminated you. Score ${score}. Try tomorrow's puzzle.`
+      : `Out of moves — Daily AI holds more territory ${oppCells}–${myCells}. Score ${score}. Try tomorrow's puzzle.`));
   await postScore(score, `Daily ${dailyDate}`, won);
   renderLocalLeaderboard();
 }
@@ -578,7 +589,7 @@ function freshLocalState(playerDefs, opts = {}) {
   animating = false;
   startedOnline = false;
   dailyMovesUsed = 0;
-  dailyPendingFail = false;
+  dailyLimitReached = false;
   dailyRecorded = false;
   renderAll();
 }
@@ -623,7 +634,7 @@ function startDaily() {
   renderDailyInfo();
   setMsg(dailyRecorded
     ? "Daily puzzle restarted for practice — today's recorded result stands."
-    : `Daily puzzle ${dailyDate}: eliminate the Daily AI within ${puzzle.moveLimit} of your moves.`);
+    : `Daily puzzle ${dailyDate}: hold more hexes than the Daily AI after ${puzzle.moveLimit} of your moves — or eliminate it sooner.`);
 }
 
 function renderHotNameInputs() {

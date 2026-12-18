@@ -152,8 +152,12 @@ function checkElimination(state) {
  * Apply a move for state.current. Returns a NEW state plus animation steps.
  * steps[i] = {type:'place'|'explode', key, owner, wave, cells:{...snapshot}}
  * explosions: [{key, owner, wave}]
+ * opts.recordSteps=false skips the per-step cell snapshots (steps=[]).
+ * AI search simulates thousands of moves and only needs the final state;
+ * snapshotting all 61 cells per explosion made Medium take ~1s per turn.
  */
-export function applyMove(inputState, key) {
+export function applyMove(inputState, key, opts = {}) {
+  const recordSteps = !opts || opts.recordSteps !== false;
   const state = cloneState(inputState);
   const steps = [];
   const explosions = [];
@@ -167,7 +171,7 @@ export function applyMove(inputState, key) {
   state.players[mover].moves += 1;
   state.players[mover].moved = true;
   state.totalMoves += 1;
-  steps.push({ type: "place", key, owner: mover, wave: 0, cells: snapshotCells(state) });
+  if (recordSteps) steps.push({ type: "place", key, owner: mover, wave: 0, cells: snapshotCells(state) });
 
   const queue = [key];
   const queued = new Set([key]);
@@ -199,13 +203,15 @@ export function applyMove(inputState, key) {
           queued.add(nk);
         }
       }
-      steps.push({
-        type: "explode",
-        key: curKey,
-        owner: exploder,
-        wave: explosionCount,
-        cells: snapshotCells(state),
-      });
+      if (recordSteps) {
+        steps.push({
+          type: "explode",
+          key: curKey,
+          owner: exploder,
+          wave: explosionCount,
+          cells: snapshotCells(state),
+        });
+      }
       // If neighbours refilled this cell (same explosion batch via cycle),
       // loop continues while still over capacity.
       if (guardHit) break;
