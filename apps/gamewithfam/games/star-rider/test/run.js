@@ -3,6 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const { buildEnv, ok, results } = require('./harness');
 
+// Elite aura taxonomy (game.js pick([...])): aura radius depends on type.
+const AURA_TYPES = ['fortify', 'swift', 'rage', 'molten', 'vortex', 'reflective', 'chrono'];
+const auraRadius = (t) => (t === 'vortex' ? 140 : t === 'chrono' ? 120 : 160);
+
 console.log('== Static: SFX coverage ==');
 {
   const gameSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'game.js'), 'utf8');
@@ -195,7 +199,7 @@ try {
   const eliteNow = g.enemies.find(e => e.elite && !e.boss);
   if (eliteNow) {
     ok(!!eliteNow.auraType, 'elite has auraType: ' + eliteNow.auraType);
-    ok(['fortify','swift','rage'].includes(eliteNow.auraType), 'auraType valid: ' + eliteNow.auraType);
+    ok(AURA_TYPES.includes(eliteNow.auraType), 'auraType valid: ' + eliteNow.auraType);
     ok(eliteNow.auraR > 0, 'auraR positive: ' + eliteNow.auraR);
   } else {
     ok(true, 'no elite alive after soak — aura presence not directly observable, skipping detailed check');
@@ -349,8 +353,8 @@ try {
   const elites = g2.enemies.filter(e => e.elite);
   if (elites.length > 0) {
     const e0 = elites[0];
-    ok(['fortify','swift','rage'].includes(e0.auraType), 'elite carries auraType post-spawn: ' + e0.auraType);
-    ok(e0.auraR === 160, 'elite auraR set: ' + e0.auraR);
+    ok(AURA_TYPES.includes(e0.auraType), 'elite carries auraType post-spawn: ' + e0.auraType);
+    ok(e0.auraR === auraRadius(e0.auraType), 'elite auraR set: ' + e0.auraR + ' (' + e0.auraType + ')');
   } else {
     ok(true, 'no elites alive at freeze — auraType not observable here');
   }
@@ -1093,12 +1097,20 @@ try {
   gP.enemies.length = 0;
   gP.spawnEnemy('phantom', gP.player.x + 400, gP.player.y);
   const ph = gP.enemies[gP.enemies.length - 1];
+  ph.hp = ph.maxHp = 1e9; // isolate blink movement from auto-weapon kills
   ok(ph.type === 'phantom' && !ph.phasing, 'phantom spawned, not phasing: blinkT=' + (ph.blinkT || 0).toFixed(2));
   const dBefore = Math.hypot(ph.x - gP.player.x, ph.y - gP.player.y);
-  envP.step(60 * 5 * 20); // 5s at 60fps → forces a blink cycle
+  // Advance frame-by-frame until one blink cycle completes; measuring after a
+  // fixed soak is wrong because the flank AI keeps moving the phantom after
+  // reappearance (it circles at ~250px), which made this assertion flaky.
+  let guard = 0;
+  while (!(ph.phasing > 0) && guard++ < 60 * 8) envP.step(1);
+  while (ph.phasing > 0 && guard++ < 60 * 8) envP.step(1);
+  ok(guard < 60 * 8, 'phantom completed a blink cycle');
   ok(ph.blinkT !== undefined && (ph.x !== gP.player.x + 400), 'phantom blinked from spawn position');
   const dAfter = Math.hypot(ph.x - gP.player.x, ph.y - gP.player.y);
-  ok(dAfter < dBefore, 'blink moved phantom closer to player (' + dBefore.toFixed(0) + ' → ' + dAfter.toFixed(0) + ')');
+  // Reappearance is at most ~228px from the player (along 140-220 + flank 20-60).
+  ok(dAfter < 260, 'blink reappears near player (' + dBefore.toFixed(0) + ' → ' + dAfter.toFixed(0) + ')');
   // untargetable skip respected by nearestEnemy mid-phase
   ph.phasing = 0.2;
   gP.enemies.length = 0; gP.enemies.push(ph);

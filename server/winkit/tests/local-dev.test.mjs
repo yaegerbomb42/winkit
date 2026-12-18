@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { tmp } from "./helpers.mjs";
+import { tmp, freePort } from "./helpers.mjs";
 
 const auth = await import("../src/lib/server/auth.ts");
 const localPair = await import("../src/lib/server/local-pair.ts");
@@ -12,7 +12,7 @@ const route = await import("../src/app/api/daemon/local-pair/route.ts");
 const clientDaemon = await import("../src/lib/daemon.ts");
 const auto = await import("../src/lib/autoCompute.ts");
 
-const PORT = 18600 + Math.floor(Math.random() * 300);
+const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const HOME = tmp("winkit-localpair-home-");
 let child;

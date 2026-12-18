@@ -41,10 +41,18 @@ are on. Optional `?room=CODE` invite links group friends in one arena.
   join fails. It never pretends to be online.
 - Transient disconnects (network switch, tab sleep, server restart)
   auto-reconnect with exponential backoff (0.8s→8s cap, ±25% jitter,
-  6 attempts) and rejoin under the same name behind an in-game banner;
-  the server issues a fresh player, so score may reset. Leave/Practice
-  cancel a pending reconnect immediately, and held keys/mouse/touch are
-  cleared on blur/hide/disconnect so controls never stick on.
+  6 attempts) behind an in-game banner. The join ack issues a session
+  token (kept in `sessionStorage`); sending it back rejoins the same
+  room and restores kills/deaths within the server's 60s grace window.
+  Leave/Practice cancel a pending reconnect immediately, and held
+  keys/mouse/touch are cleared on blur/hide/disconnect so controls
+  never stick on.
+- The generated name is editable mid-fight: the ✏️ HUD button opens a
+  rename bar; the server updates the display name live (`rename`
+  event) without a reconnect.
+- A visible count pill at the top centre shows how many fighters are in
+  the arena now (humans + bots). The bottom-left HUD also shows your
+  name and, in a private room, the room code.
 
 ## Architecture
 
@@ -57,7 +65,7 @@ are on. Optional `?room=CODE` invite links group friends in one arena.
 - Server-authoritative contract with `stickshot-mp`
   (source `server/stickshot/`, bind `172.17.0.1:3790`, health
   https://147-224-158-118.sslip.io/stickshot-healthz):
-  `join {v:2, name, room?}` → ack `{ok, playerId, arena, room,
+  `join {v:2, name, room?, session?}` → ack `{ok, playerId, arena, room,
   world, tickHz, snapshotHz}` (the protocol version is required by
   the v2 server; `room` is `string|null`); `input {seq,left,right,
   jump,dodge,shield,attack,fire,bomb,aimAngle}` ~30Hz;

@@ -116,7 +116,7 @@ test("worker task 2: seeded bug fix produces a patch that applies and passes on 
   ctx.git(repo, "-c", "user.email=w@w", "-c", "user.name=w", "commit", "-qm", "seeded buggy discount");
   const runTests = (cwd) => {
     const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-    try { return { ok: true, out: execFileSync(process.execPath, ["--test", "tests/"], { cwd, encoding: "utf8", env }) }; }
+    try { return { ok: true, out: execFileSync(process.execPath, ["--test", "tests/calc.test.mjs"], { cwd, encoding: "utf8", env }) }; }
     catch (e) { return { ok: false, out: String(e.stdout || "") + String(e.stderr || "") }; }
   };
   assert.equal(runTests(repo).ok, false, "seeded bug must fail its test before the fix");
@@ -131,14 +131,14 @@ test("worker task 2: seeded bug fix produces a patch that applies and passes on 
         { name: "Edit", description: "Edit a file", input_schema: { type: "object", properties: { file_path: { type: "string" }, search: { type: "string" }, replace: { type: "string" } }, required: ["file_path", "search", "replace"] } },
       ],
       script: [
-        { tool: "Bash", input: { command: "node --test tests/" } },
+        { tool: "Bash", input: { command: "node --test tests/calc.test.mjs" } },
         { tool: "Edit", input: { file_path: "lib/calc.mjs", search: "Math.floor((subtotal * pct) / 100)", replace: "Math.round((subtotal * pct) / 100)" } },
-        { tool: "Bash", input: { command: "node --test tests/" } },
+        { tool: "Bash", input: { command: "node --test tests/calc.test.mjs" } },
         { text: "Fixed floor->round in discountTotal; tests pass." },
       ],
       executeTool: async (name, input) => {
         if (name === "Bash") {
-          assert.equal(input.command, "node --test tests/");
+          assert.equal(input.command, "node --test tests/calc.test.mjs");
           const r = runTests(repo);
           return r.ok ? "all tests passed" : `tests failed:\n${r.out.slice(-1500)}`;
         }

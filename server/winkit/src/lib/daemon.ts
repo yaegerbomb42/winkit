@@ -127,19 +127,28 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
 
 /**
  * Exchanges a one-time pairing code (from the daemon's /#pair= link) for a scoped session token.
- * Falls back to treating the value as a token when talking to a pre-Phase-A daemon.
+ * Falls back to treating the value as a token only when the daemon is reachable but
+ * predates /auth/pair (HTTP 404). An unreachable daemon is an error, never a silent
+ * "token = code" (which stored a pairing code as if it were a session token).
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
-  const r = await fetch(`${daemonUrl.replace(/\/+$/, "")}/auth/pair`, {
+  const base = daemonUrl.replace(/\/+$/, "");
+  const r = await fetch(`${base}/auth/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     credentials: "include",
     body: JSON.stringify({ code }),
   }).catch(() => null);
-  if (!r) return code;
+  // An unreachable daemon is not a legacy daemon: never treat the pairing code
+  // as a token, or the UI reports "paired" and every later call fails as auth.
+  if (!r) throw new Error(`Daemon unreachable at ${base} — check the URL and that winkit is running.`);
   if (r.status === 404) return code;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
-  if (!r.ok || !j.token) throw new Error(j.error || `pairing failed (${r.status})`);
+  if (!r.ok || !j.token) {
+    const retryAfter = r.headers?.get?.("retry-after");
+    const retry = r.status === 429 ? ` (retry in ${retryAfter || "a minute"})` : "";
+    throw new Error((j.error || `pairing failed (${r.status})`) + retry);
+  }
   return j.token;
 }
 
