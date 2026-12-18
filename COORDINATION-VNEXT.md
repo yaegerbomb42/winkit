@@ -132,3 +132,4 @@ Completed Ember core handoff note: Arena working locally on /mp room lifecycle o
 - Built `apps/undercrypt/`: turn-based seeded roguelike dungeon crawler. Static pod, no build step, canonical bridge byte-identical (check-bridge.mjs passes), leaderboard via `/api/games/scores` (game key `undercrypt`), co-op race via shared `WonderMP` with offline fallback, localStorage saves + achievements.
 - Hub: inserted pod #10 (`orig-undercrypt`, cat "originals") into the `gt` registry array in `assets/index-oN6gLQ6r.js`. Additive-only; iframe URL contract `/apps/undercrypt/index.html` unchanged. Hub+bridge owners: nothing else touched.
 - Delivered on branch `lane/undercrypt-agent1` as a PR to `main` — NOT pushed to main, nothing deployed, per deploy rules. Merge = ship.
+Arena 2026-12-17: WonderID discovery follow-up: assets/wonder-hub.js and tests/hub only.
