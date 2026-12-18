@@ -98,6 +98,7 @@ const APP_KIND = {
   loop:            { kind: "non-game", note: "Loop video discovery; canonical bridge since 2026-12-16 (incl. watch/ copy)" },
   puckoff:         { kind: "game", note: "puckOFF 3D arena combat" },
   "stickshot-orig":{ kind: "game", note: "StickShot co-op (wonder-stickshot.js WonderMP companion)" },
+  undercrypt:      { kind: "game", note: "UNDERCRYPT roguelike crawler (WonderMP co-op race, offline fallback)" },
   winkit:          { kind: "non-game", note: "winkit agent UI; bridge-exempt Next.js export" },
   world:           { kind: "non-game", note: "Infinite Worlds procedural explorable (no opponent/room gameplay)" },
 };
