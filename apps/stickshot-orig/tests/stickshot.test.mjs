@@ -104,8 +104,8 @@ test('cleanName strips markup/control, caps length, defaults', () => {
 
 test('manifest + SW scoped to pod; old bundle/companion removed', () => {
   const man = JSON.parse(readFileSync(join(pod, 'manifest.webmanifest'), 'utf8'));
-  assert.equal(man.scope, '/apps/stickshot-orig/');
-  assert.equal(man.start_url, '/apps/stickshot-orig/');
+  assert.equal(man.scope, './'); // relative since the PWA manifest pass
+  assert.equal(man.start_url, './');
   assert.ok(existsSync(join(pod, 'icon-256.png')));
   const sw = readFileSync(join(pod, 'sw.js'), 'utf8');
   assert.ok(sw.includes("startsWith('/apps/stickshot-orig/')"));
