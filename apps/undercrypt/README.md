@@ -1,6 +1,6 @@
 # Undercrypt — `apps/undercrypt/`
 
-Live (once merged to `main`): https://yaegerbomb42.github.io/apps/undercrypt/
+Live: https://yaegerbomb42.github.io/apps/undercrypt/
 
 A turn-based roguelike dungeon crawler with **fully seeded procedural generation**.
 Same seed, same crypt: every floor's layout, enemies, loot and decorations are a pure
@@ -10,7 +10,8 @@ identical dungeon.
 ## The run
 
 - 10 floors down through five biomes (Mossy Crypt → Fungal Warrens → Drowned Halls →
-  Ember Forge → Void Sanctum), each with its own generation style and palette.
+  Ember Forge → Void Sanctum), each with its own palette; generation styles alternate
+  rooms / caves / mixed as described below.
 - Take the **Amulet of the Deep** on depth 10 to win. Dying is expected; your score is
   what matters.
 - Score = gold + 100 × (depth − 1) + 10 × kills (+5000 for winning).
@@ -49,7 +50,14 @@ identical dungeon.
 
 ## Integration notes
 
-- Self-contained static pod: no build step, relative paths, standard canonical bridge block.
+- Self-contained static pod: no build step, standard canonical bridge block. Pod-local
+  assets (`icon.svg`, `manifest.webmanifest`) use relative paths; the shared multiplayer
+  client loads from site-root `/assets/wonder-mp.js`.
+- Head metadata: canonical URL, Open Graph + Twitter card tags (image = the site
+  `apple-touch-icon.png`, shared with the other pods), `theme-color` `#06080d`, and a
+  PWA `manifest.webmanifest` (standalone, icon `./icon.svg`). Install metadata only —
+  there is **no service worker**, so nothing is cached for offline play.
 - Loads the shared multiplayer client from `/assets/wonder-mp.js`; if unavailable, single-player
   is unaffected and the race UI falls back to offline mode.
-- Registered as a pod in the hub (`assets/index-*.js` pod registry, category "originals").
+- Registered as a pod in the hub: primary entry in `assets/apps-registry.json`, mirrored
+  in the `FALLBACK_APPS` list in the root `index.html` (category "originals").
