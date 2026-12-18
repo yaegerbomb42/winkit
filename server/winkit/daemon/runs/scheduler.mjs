@@ -59,6 +59,11 @@ export function claimQueueItemById(store, id, now, { pid = null, bootId = null, 
   item.startedAt = now;
   item.retryAt = null;
   item.reconciliationRequired = false;
+  // A requeued item may carry the previous attempt's identity: clear it so
+  // cancel/status/trajectory target THIS run, never the dead one.
+  item.runId = null;
+  item.error = null;
+  item.finishedAt = null;
   item.attempts = (item.attempts || 0) + 1;
   return item;
 }

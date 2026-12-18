@@ -560,39 +560,76 @@ export function extractMemoryCandidates(turns: MemoryTurn[], opts: ExtractOption
 
 /* ───────────── retrieval scoring ───────────── */
 
-/** Query-derived signals, computed once per retrieval instead of once per memory. */
-type QuerySignals = { qStems: Set<string>; qPaths: Set<string>; qNorm: string };
-
-const STEM_SUFFIXES = ["ing", "ed", "es", "s"] as const;
-
 /**
- * The word plus its morphological variants ("deploys" → "deploy", "fixing" →
- * "fix"). Retrieval matches on variants so a query word and a memory keyword
- * meet even when inflected differently; storage, fingerprints and dedupe keep
- * using the exact keywords.
+ * Light suffix stemmer for recall matching: "deploying"/"deployed"/"deploys"
+ * and "providers"/"provider" must find each other. Deliberately conservative
+ * (no Porter) so distinct terms stay distinct; exact hits still outrank
+ * stem-only hits.
  */
-function stemVariants(word: string): string[] {
-  const out = [word];
-  for (const suffix of STEM_SUFFIXES) {
-    if (word.length > suffix.length + 2 && word.endsWith(suffix)) out.push(word.slice(0, -suffix.length));
-  }
-  return out;
+export function memoryStem(word: string): string {
+  let w = String(word ?? "").toLowerCase();
+  if (w.length > 4 && w.endsWith("ies")) w = w.slice(0, -3) + "y";
+  else if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3).replace(/(.)\1$/, "$1");
+  else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2).replace(/(.)\1$/, "$1");
+  else if (w.length > 4 && w.endsWith("es")) w = w.slice(0, -2);
+  else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
+  if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
+  return w;
 }
 
-function querySignals(query: MemoryQuery): QuerySignals {
+/** Query-derived signals, computed once per retrieval instead of once per memory. */
+type QuerySignals = {
+  qKeywords: Set<string>;
+  qStems: Set<string>;
+  qPaths: Set<string>;
+  qNorm: string;
+  /** Stem → rarity weight in [0.6, 1.6]; common terms count for less. */
+  rarity: Map<string, number>;
+};
+
+function querySignals(query: MemoryQuery, corpus: readonly Pick<MemoryRecord, "text" | "keywords">[] = []): QuerySignals {
   const qText = String(query.text ?? "").trim();
+  const qKeywords = new Set(memoryKeywords(qText));
+  const qStems = new Set([...qKeywords].map(memoryStem));
+  // Document frequency over the active corpus: a keyword shared by half the
+  // store ("server", "user") is weak evidence; a rare one is strong.
+  const rarity = new Map<string, number>();
+  if (corpus.length >= 8 && qStems.size) {
+    const df = new Map<string, number>();
+    for (const m of corpus) {
+      const stems = new Set((m.keywords ?? memoryKeywords(m.text)).map(memoryStem));
+      for (const s of stems) if (qStems.has(s)) df.set(s, (df.get(s) ?? 0) + 1);
+    }
+    for (const s of qStems) {
+      const share = (df.get(s) ?? 0) / corpus.length;
+      rarity.set(s, Math.round((1.6 - Math.min(1, share * 2)) * 100) / 100);
+    }
+  }
   return {
-    qStems: new Set(memoryKeywords(qText).flatMap(stemVariants)),
+    qKeywords,
+    qStems,
     qPaths: new Set([...(query.paths ?? []), ...memoryPaths(qText)].map(normalizePath)),
     qNorm: normalizeMemoryText(qText),
+    rarity,
   };
 }
 
 function relevanceWith(memory: Pick<MemoryRecord, "text" | "paths" | "keywords">, signals: QuerySignals): number {
   let score = 0;
-  let keywordHits = 0;
-  for (const k of memory.keywords ?? memoryKeywords(memory.text)) if (stemVariants(k).some((v) => signals.qStems.has(v))) keywordHits++;
-  score += Math.min(6, keywordHits * 2);
+  let keywordScore = 0;
+  const counted = new Set<string>();
+  for (const k of memory.keywords ?? memoryKeywords(memory.text)) {
+    const s = memoryStem(k);
+    if (counted.has(s)) continue;
+    const exact = signals.qKeywords.has(k);
+    if (!exact && !signals.qStems.has(s)) continue;
+    counted.add(s);
+    keywordScore += (exact ? 2 : 1.4) * (signals.rarity.get(s) ?? 1);
+  }
+  // Coverage: matching 1 of 5 query terms is far weaker than matching 4 of 5,
+  // even when that one term is exact. Single-term queries are unaffected.
+  const coverage = signals.qStems.size > 1 ? 0.6 + 0.4 * (counted.size / signals.qStems.size) : 1;
+  score += Math.min(6, keywordScore * coverage);
   let pathHits = 0;
   if (signals.qPaths.size) for (const p of memory.paths ?? memoryPaths(memory.text)) if (signals.qPaths.has(normalizePath(p))) pathHits++;
   score += Math.min(6, pathHits * 3);
@@ -600,15 +637,56 @@ function relevanceWith(memory: Pick<MemoryRecord, "text" | "paths" | "keywords">
   return score;
 }
 
-function scoreWith(memory: Pick<MemoryRecord, "text" | "pinned" | "hits" | "updatedAt" | "paths" | "keywords">, signals: QuerySignals, now: number): number {
-  let score = (memory.pinned ? 4 : 0) + relevanceWith(memory, signals);
+export type MemoryScoreParts = {
+  relevance: number;
+  /** Evidence-class multiplier actually applied (declared > observed > inferred, inferred decays with age). */
+  evidence: number;
+  recency: number;
+  hits: number;
+};
+
+/**
+ * Evidence weight for recall: what the user declared outranks what was
+ * observed, which outranks what was inferred — and inferred memories decay
+ * (half-life ~45 days past a 30-day grace, floor 0.4) so a stale guess never
+ * outranks a fresh fact on the same topic. Pinned memories keep full weight:
+ * the user pinned them deliberately.
+ */
+export function memoryEvidenceWeight(
+  memory: Pick<MemoryRecord, "source" | "updatedAt"> & Partial<Pick<MemoryRecord, "evidenceClass" | "provenance" | "pinned">>,
+  now: number,
+): number {
+  if (memory.pinned) return 1;
+  const cls = memoryEvidenceClass(memory);
+  if (cls === "declared") return 1.15;
+  if (cls === "observed") return 1.1;
   const at = Date.parse(memory.updatedAt ?? "");
-  if (Number.isFinite(at)) {
-    const ageDays = Math.max(0, (now - at) / 86_400_000);
-    score += 2 * Math.exp(-ageDays / 30);
-  }
-  score += Math.min(1.5, (memory.hits ?? 0) * 0.15);
-  return Math.round(score * 1000) / 1000;
+  const ageDays = Number.isFinite(at) ? Math.max(0, (now - at) / 86_400_000) : 0;
+  const decay = ageDays <= 30 ? 1 : Math.max(0.4, Math.pow(0.5, (ageDays - 30) / 45));
+  return Math.round(0.85 * decay * 1000) / 1000;
+}
+
+function scorePartsWith(
+  memory: Pick<MemoryRecord, "text" | "pinned" | "hits" | "updatedAt" | "paths" | "keywords" | "source"> &
+    Partial<Pick<MemoryRecord, "evidenceClass" | "provenance">>,
+  signals: QuerySignals,
+  now: number,
+): { score: number; parts: MemoryScoreParts } {
+  const relevance = relevanceWith(memory, signals);
+  const evidence = memoryEvidenceWeight(memory, now);
+  const at = Date.parse(memory.updatedAt ?? "");
+  const recency = Number.isFinite(at) ? 2 * Math.exp(-Math.max(0, (now - at) / 86_400_000) / 30) : 0;
+  const hits = Math.min(1.5, (memory.hits ?? 0) * 0.15);
+  const score = (memory.pinned ? 4 : 0) + relevance * evidence + recency + hits;
+  return {
+    score: Math.round(score * 1000) / 1000,
+    parts: {
+      relevance: Math.round(relevance * 1000) / 1000,
+      evidence,
+      recency: Math.round(recency * 1000) / 1000,
+      hits: Math.round(hits * 1000) / 1000,
+    },
+  };
 }
 
 /**
@@ -621,18 +699,28 @@ export function retrieveMemories(
   memories: MemoryRecord[],
   query: MemoryQuery = {},
   opts: { topK?: number; minScore?: number } = {},
-): (MemoryRecord & { score: number })[] {
+): (MemoryRecord & { score: number; scoreParts: MemoryScoreParts })[] {
   const now = query.now ?? Date.now();
   const topK = Math.max(0, opts.topK ?? 8);
   const minScore = opts.minScore ?? 0;
-  const signals = querySignals(query);
+  const active = memories.filter((m) => isActiveMemory(m) && (!query.buckets?.length || query.buckets.includes(m.bucket)));
+  const signals = querySignals(query, active);
   const hasQuerySignal = memoryKeywords(String(query.text ?? "")).length > 0 || (query.paths?.length ?? 0) > 0;
-  const ranked = memories
-    .filter((m) => isActiveMemory(m) && (!query.buckets?.length || query.buckets.includes(m.bucket)))
-    .map((m) => ({ ...m, score: scoreWith(m, signals, now) }))
+  const ranked = active
+    .map((m) => {
+      const { score, parts } = scorePartsWith(m, signals, now);
+      return { ...m, score, scoreParts: parts };
+    })
     // Recency alone never injects: with a real query, unpinned memories need
     // actual relevance, not just freshness.
-    .filter((m) => m.pinned || m.source === "auto:taste" || (m.score >= minScore && (!hasQuerySignal || relevanceWith(m, signals) > 0)))
+    .filter(
+      (m) =>
+        m.pinned ||
+        m.source === "auto:taste" ||
+        // With a real query, one weak stem-only hit on a common term is not
+        // relevance: require at least ~one solid keyword/path signal.
+        (m.score >= minScore && (!hasQuerySignal || m.scoreParts.relevance >= 0.9)),
+    )
     .sort(
       (a, b) =>
         Number(b.pinned) - Number(a.pinned) ||
@@ -640,7 +728,7 @@ export function retrieveMemories(
         b.updatedAt.localeCompare(a.updatedAt) ||
         a.id.localeCompare(b.id),
     );
-  const selected: (MemoryRecord & { score: number })[] = [];
+  const selected: (MemoryRecord & { score: number; scoreParts: MemoryScoreParts })[] = [];
   let unscopedTaste = 0;
   for (const memory of ranked) {
     const unscoped = !memory.pinned && memory.source === "auto:taste" && relevanceWith(memory, signals) === 0;

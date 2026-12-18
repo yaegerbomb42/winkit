@@ -32,6 +32,7 @@ import {
 } from "@/lib/providers/detect";
 import { ROUTING_STRATEGIES, activeModelRefs, routeKey, sameModelRef } from "@/lib/providers/router";
 import { emptyStateFor, explainProviderError, isFreePath } from "@/lib/ignition";
+import { savingsProvenance } from "@/lib/readout";
 import {
   activateProfile,
   extractProviderWithLlm,
@@ -225,6 +226,14 @@ export function ProviderProfilesPanel() {
   const activeRefs = activeModelRefs(v2);
   const strategy = ROUTING_STRATEGIES.find((x) => x.id === (routing?.strategy ?? "priority")) ?? ROUTING_STRATEGIES[0];
   const savings = summarizeSavings(usageTurns);
+  const savingsProv = savingsProvenance({
+    turns: savings.turns,
+    knownCostTurns: savings.knownCostTurns,
+    unknownCostTurns: savings.unknownCostTurns,
+    unknownBaselineTurns: savings.unknownBaselineTurns,
+    byPriceSource: savings.byPriceSource,
+  });
+  const savingsKnown = savings.turns > 0 && savings.knownSavingsTurns > 0;
   const avgTurn = averageTurnTokens(usageTurns);
 
   return (
@@ -547,26 +556,36 @@ export function ProviderProfilesPanel() {
 
           <div className="rounded-xl border border-white/[0.06] bg-black/20 p-3">
             <div className="flex items-baseline justify-between">
-              <div className="label">$ Saved vs single frontier model</div>
+              <div className="label">$ Saved vs baseline model</div>
               <span className="font-mono text-[9.5px] text-white/30">vs {savings.baselineModel || BASELINE_FRONTIER_MODEL}</span>
             </div>
             <div className="mt-1 flex items-baseline gap-2">
-              <span className={`font-mono text-[20px] ${savings.saved >= 0 ? "text-emerald-300" : "text-red-300"}`}>{formatUsd(savings.saved)}</span>
+              <span className={`font-mono text-[20px] ${!savingsKnown ? "text-white/45" : savings.saved >= 0 ? "text-emerald-300" : "text-red-300"}`}>
+                {savingsKnown ? formatUsd(savings.saved) : savings.turns > 0 ? "unknown" : formatUsd(0)}
+              </span>
               <span className="text-[11px] text-white/40">
-                {savings.savedPct}% saved · {savings.turns} turn{savings.turns === 1 ? "" : "s"}
+                {savings.baselineCost > 0 ? `${savings.savedPct}% saved` : savingsKnown ? "no priced baseline" : "pricing unknown"} · {savings.turns} turn{savings.turns === 1 ? "" : "s"}
               </span>
             </div>
             <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 font-mono text-[10.5px] text-white/35">
-              <span>actual {formatUsd(savings.actualCost)}</span>
-              <span>frontier-only {formatUsd(savings.baselineCost)}</span>
+              <span>actual {savingsKnown ? formatUsd(savings.actualCost) : "unknown"}{savings.unknownCostTurns > 0 && savingsKnown ? ` (+${savings.unknownCostTurns} unpriced)` : ""}</span>
+              <span>frontier-only {savings.baselineCost > 0 ? formatUsd(savings.baselineCost) : "unknown"}</span>
               <span>in {savings.inputTokens.toLocaleString("en-US")} tok</span>
               <span>out {savings.outputTokens.toLocaleString("en-US")} tok</span>
             </div>
+            <p className={`mt-1.5 text-[10px] leading-relaxed ${savingsProv.incomplete ? "text-amber-200/65" : "text-white/25"}`}>
+              {savingsProv.label}{savingsProv.detail ? ` · ${savingsProv.detail}` : ""}
+            </p>
+            {savings.unknownCostTurns > 0 && (
+              <div className="mt-1 font-mono text-[10px] text-white/30">
+                {savings.unknownCostTurns} turn{savings.unknownCostTurns === 1 ? "" : "s"} excluded from cost math (unknown price — never counted as $0)
+              </div>
+            )}
             {Object.entries(savings.byRole).length > 1 && (
               <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10px] text-white/30">
                 {Object.entries(savings.byRole).map(([role, b]) => (
                   <span key={role}>
-                    {role} {formatUsd(b.saved)}
+                    {role} {b.knownSavingsTurns > 0 ? formatUsd(b.saved) : b.unknownCostTurns || b.unknownBaselineTurns ? "unknown" : formatUsd(b.saved)}
                   </span>
                 ))}
               </div>
@@ -576,10 +595,18 @@ export function ProviderProfilesPanel() {
                 {Object.entries(savings.byModel).sort((a, b) => b[1].turns - a[1].turns).slice(0, 6).map(([model, b]) => (
                   <div key={model} className="flex justify-between gap-2">
                     <span className="min-w-0 truncate">{model}</span>
-                    <span className="flex-none">{b.turns} turns · {formatUsd(b.actualCost)} · saved {formatUsd(b.saved)}</span>
+                    <span className="flex-none">
+                      {b.turns} turns · {b.knownCostTurns === 0 && b.unknownCostTurns > 0 ? "cost unknown" : formatUsd(b.actualCost)} ·{" "}
+                      {b.knownSavingsTurns > 0 ? `saved ${formatUsd(b.saved)}` : b.unknownCostTurns || b.unknownBaselineTurns ? "savings unknown" : `saved ${formatUsd(b.saved)}`}
+                    </span>
                   </div>
                 ))}
               </div>
+            )}
+            {savings.unknownCostTurns > 0 && (
+              <p className="mt-1 font-mono text-[10px] text-white/35">
+                {savings.unknownCostTurns} unknown-priced turn{savings.unknownCostTurns === 1 ? "" : "s"} excluded from $ totals (never counted as $0)
+              </p>
             )}
             <p className="mt-1.5 text-[10px] leading-relaxed text-white/25">{SAVINGS_METHODOLOGY}</p>
             <div className="mt-2 grid grid-cols-2 gap-2">
