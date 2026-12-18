@@ -13,7 +13,7 @@ import { REPO_ROOT, listAppHtmlFiles, readText, toRelPosix } from "./lib/repo.mj
 import { BRIDGE_CLOSE_MARK, BRIDGE_OPEN_MARK, countOccurrences } from "./lib/html.mjs";
 
 const CHECKER = join(REPO_ROOT, "ops", "scripts", "check-bridge.mjs");
-const CANONICAL = join(REPO_ROOT, "apps", "drive", "index.html");
+const CANONICAL = join(REPO_ROOT, "apps", "world", "index.html");
 
 test("ops/scripts/check-bridge.mjs --bridge-only exists and prints PASS with exit code 0", () => {
   assert.ok(existsSync(CHECKER), `bridge checker not found at ${toRelPosix(CHECKER)}`);
@@ -56,9 +56,9 @@ test("each bridged HTML file has exactly one open and one close bridge marker", 
   assert.ok(bridged > 0, "no bridged HTML files found under apps/ — canonical bridge missing everywhere?");
 });
 
-test("canonical bridge file apps/drive/index.html carries exactly one bridge block", () => {
-  assert.ok(existsSync(CANONICAL), "canonical bridge file apps/drive/index.html is missing");
+test("canonical bridge file apps/world/index.html carries exactly one bridge block", () => {
+  assert.ok(existsSync(CANONICAL), "canonical bridge file apps/world/index.html is missing");
   const html = readText(CANONICAL);
-  assert.equal(countOccurrences(html, BRIDGE_OPEN_MARK), 1, "apps/drive/index.html open bridge markers != 1");
-  assert.equal(countOccurrences(html, BRIDGE_CLOSE_MARK), 1, "apps/drive/index.html close bridge markers != 1");
+  assert.equal(countOccurrences(html, BRIDGE_OPEN_MARK), 1, "apps/world/index.html open bridge markers != 1");
+  assert.equal(countOccurrences(html, BRIDGE_CLOSE_MARK), 1, "apps/world/index.html close bridge markers != 1");
 });

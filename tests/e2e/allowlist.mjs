@@ -12,14 +12,7 @@
 // Entries below were audited against the tree on 2026-12-16.
 
 /** Broken local refs that are pre-existing serving quirks, not breakage. */
-export const BROKEN_REF_ALLOWLIST = [
-  {
-    file: "apps/drive/index.src.html",
-    ref: "/src/main.ts",
-    reason:
-      "Vite dev-server entry template for apps/drive: under `vite dev` the web root is apps/drive/, so /src/main.ts resolves to apps/drive/src/main.ts (exists). The deployed apps/drive/index.html is the Vite build output and does not reference it. Pre-existing, tracked.",
-  },
-];
+export const BROKEN_REF_ALLOWLIST = [];
 
 /** Secret-pattern hits that are obvious non-secrets (labelled test fixtures). */
 export const SECRET_ALLOWLIST = [

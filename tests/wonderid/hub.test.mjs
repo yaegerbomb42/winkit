@@ -184,26 +184,26 @@ test("deep link ?app=<unknown> toasts 'unavailable'; malformed param is ignored;
   await tick(10);
   assert.equal(findByText(malformed.body, "App unavailable").length, 0, "malformed ?app must be ignored entirely");
 
-  const good = loadWonderHub({ locationSearch: "?app=drive", frameSrc: "/apps/drive/index.html" });
+  const good = loadWonderHub({ locationSearch: "?app=stickshot-orig", frameSrc: "/apps/stickshot-orig/index.html" });
   await tick(10);
   assert.equal(findByText(good.body, "App unavailable").length, 0, "in-hub deep link must not toast");
   assert.deepEqual(good.assigned, [], "in-hub deep link must not navigate away");
 });
 
 test("activatePod: unknown slug resolves 'unavailable', an already-open pod resolves 'in-hub'", async () => {
-  const { WonderHub } = loadWonderHub({ frameSrc: "/apps/drive/index.html" });
+  const { WonderHub } = loadWonderHub({ frameSrc: "/apps/stickshot-orig/index.html" });
   await tick();
   assert.equal(await WonderHub.activatePod("ghost"), "unavailable");
   assert.equal(await WonderHub.activatePod("Bad Slug"), "unavailable", "malformed slug must be unavailable");
-  assert.equal(await WonderHub.activatePod("drive"), "in-hub");
+  assert.equal(await WonderHub.activatePod("stickshot-orig"), "in-hub");
 });
 
 test("activatePod: a superseded launch resolves 'cancelled'", async () => {
   const { WonderHub, flushTimers } = loadWonderHub({ frameSrc: null });
   await tick();
-  const first = WonderHub.activatePod("drive");
+  const first = WonderHub.activatePod("stickshot-orig");
   await tick();
-  const second = WonderHub.activatePod("drive");
+  const second = WonderHub.activatePod("world");
   await tick();
   flushTimers((t) => t.ms === 100);
   assert.equal(await first, "cancelled", "first launch must resolve cancelled once superseded");
@@ -214,8 +214,8 @@ test("activatePod: a superseded launch resolves 'cancelled'", async () => {
 test("palette renders recents first, then favorites, then the rest of the registry (deduped)", async () => {
   const { WonderHub, paletteParts } = loadWonderHub({
     storageSeed: {
-      "wonder:recents": JSON.stringify(["puckoff", "drive"]),
-      "wonder:favs": JSON.stringify(["loop"]),
+      "wonder:recents": JSON.stringify(["world", "stickshot-orig"]),
+      "wonder:favs": JSON.stringify(["winkit"]),
     },
   });
   await tick();
@@ -223,14 +223,14 @@ test("palette renders recents first, then favorites, then the rest of the regist
   const { palette, list } = paletteParts();
   assert.equal(palette.style.display, "flex", "openPalette must show the palette");
   const html = list.innerHTML;
-  const order = ["puckoff", "drive", "loop", "stickshot-orig"];
+  const order = ["world", "stickshot-orig", "winkit", "gamewithfam"];
   for (let i = 1; i < order.length; i++) {
     assert.ok(
       starIdx(html, order[i - 1]) !== -1 && starIdx(html, order[i - 1]) < starIdx(html, order[i]),
       `expected ${order[i - 1]} before ${order[i]} in palette order.\nhtml: ${html.slice(0, 400)}`
     );
   }
-  for (const slug of ["puckoff", "drive", "loop", "stickshot-orig", "gamewithfam", "dweebs-orig", "world", "winkit", "curaitor"]) {
+  for (const slug of ["stickshot-orig", "gamewithfam", "dweebs-orig", "world", "winkit", "undercrypt"]) {
     assert.equal(html.split(`data-star="${slug}"`).length - 1, 1, `${slug} must appear exactly once in the palette`);
   }
   assert.match(html, /recent/, "recent rows must be labeled");
@@ -243,15 +243,15 @@ test("palette search: multi-word queries must match every word (name/slug/cat/ta
   WonderHub.openPalette();
   const { input, list } = paletteParts();
 
-  input.value = "neon air";
+  input.value = "live pvp";
   input.dispatch("input", {});
-  assert.ok(starIdx(list.innerHTML, "puckoff") !== -1, "'neon air' must match Puckoff's tagline");
-  assert.equal(starIdx(list.innerHTML, "drive"), -1, "'neon air' must not match Drive");
+  assert.ok(starIdx(list.innerHTML, "stickshot-orig") !== -1, "'live pvp' must match Stickshot's tagline");
+  assert.equal(starIdx(list.innerHTML, "world"), -1, "'live pvp' must not match World");
 
-  input.value = "drive mountains";
+  input.value = "dweeb survival";
   input.dispatch("input", {});
-  assert.ok(starIdx(list.innerHTML, "drive") !== -1, "'drive mountains' must match Drive");
-  assert.equal(starIdx(list.innerHTML, "puckoff"), -1);
+  assert.ok(starIdx(list.innerHTML, "world") !== -1, "'dweeb survival' must match World");
+  assert.equal(starIdx(list.innerHTML, "stickshot-orig"), -1);
 
   input.value = "zzz-no-match";
   input.dispatch("input", {});
@@ -260,7 +260,7 @@ test("palette search: multi-word queries must match every word (name/slug/cat/ta
 
 test("palette category + favorites filters restrict the rendered rows", async () => {
   const { WonderHub, paletteParts } = loadWonderHub({
-    storageSeed: { "wonder:favs": JSON.stringify(["loop"]) },
+    storageSeed: { "wonder:favs": JSON.stringify(["winkit"]) },
   });
   await tick();
   WonderHub.openPalette();
@@ -272,15 +272,15 @@ test("palette category + favorites filters restrict the rendered rows", async ()
   };
 
   clickFilter("ai");
-  assert.ok(starIdx(list.innerHTML, "winkit") !== -1 && starIdx(list.innerHTML, "loop") !== -1, "ai filter must show Winkit + Looper");
-  assert.equal(starIdx(list.innerHTML, "drive"), -1, "ai filter must hide Drive");
+  assert.ok(starIdx(list.innerHTML, "winkit") !== -1, "ai filter must show Winkit");
+  assert.equal(starIdx(list.innerHTML, "world"), -1, "ai filter must hide World");
 
   clickFilter("favorites");
-  assert.ok(starIdx(list.innerHTML, "loop") !== -1, "favorites filter must show the favorite");
-  assert.equal(starIdx(list.innerHTML, "winkit"), -1, "favorites filter must hide non-favorites");
+  assert.ok(starIdx(list.innerHTML, "winkit") !== -1, "favorites filter must show the favorite");
+  assert.equal(starIdx(list.innerHTML, "world"), -1, "favorites filter must hide non-favorites");
 
   clickFilter("all");
-  assert.ok(starIdx(list.innerHTML, "drive") !== -1, "all filter must restore the full registry");
+  assert.ok(starIdx(list.innerHTML, "stickshot-orig") !== -1, "all filter must restore the full registry");
 });
 
 test("Ctrl/Cmd+K opens the palette and Escape closes it", async () => {
@@ -307,8 +307,8 @@ test("palette with a signed-in user merges server search results (users, achieve
         users: [{ handle: "noah", name: "Noah", avatar: { emoji: "🙂" } }],
         achievements: [{ id: "summit", title: "Mountain Hero", appId: "drive" }],
         apps: [
-          { slug: "drive", name: "Drive", tagline: "server-duplicate-tagline" },
-          { slug: "world", name: "World", tagline: "Shared 3D worlds" },
+          { slug: "stickshot-orig", name: "Stickshot", tagline: "server-duplicate-tagline" },
+          { slug: "pulse-feed", name: "Pulse Feed", tagline: "not local" },
         ],
       };
     },
@@ -318,16 +318,16 @@ test("palette with a signed-in user merges server search results (users, achieve
   WonderHub.openPalette();
   const { input, list } = paletteParts();
 
-  input.value = "drive";
+  input.value = "pvp";
   input.dispatch("input", {});
   assert.deepEqual(searchCalls, [], "server search must be debounced (200ms), not immediate");
 
   flushTimers((t) => t.ms === 200);
   await tick(10);
-  assert.deepEqual(searchCalls, ["drive"]);
+  assert.deepEqual(searchCalls, ["pvp"]);
   assert.ok(list.insertedHtml.includes("Noah") && list.insertedHtml.includes("@noah"), "server user rows must be appended");
   assert.ok(list.insertedHtml.includes("Mountain Hero"), "server achievement rows must be appended");
-  assert.ok(list.insertedHtml.includes("World"), "server-only app rows must be appended");
+  assert.ok(list.insertedHtml.includes("Pulse Feed"), "server-only app rows must be appended");
   assert.ok(
     !list.insertedHtml.includes("server-duplicate-tagline"),
     "an app already shown from the local registry must not be appended again"
