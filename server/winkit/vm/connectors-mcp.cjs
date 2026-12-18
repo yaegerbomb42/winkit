@@ -22,9 +22,16 @@ const TOOL_MAP = {
   drive_read: ["gdrive", "drive.read"],
   drive_create: ["gdrive", "drive.create"],
   drive_delete: ["gdrive", "drive.delete"],
+  repo_search: ["github", "repo.search"],
+  repo_read: ["github", "repo.read"],
+  issue_list: ["github", "issue.list"],
+  issue_create: ["github", "issue.create"],
+  pr_list: ["github", "pr.list"],
+  pr_create: ["github", "pr.create"],
+  pr_merge: ["github", "pr.merge"],
 };
 
-const providerProp = { type: "string", enum: ["gmail", "gcal", "gdrive", "imap", "caldav"], description: "Which connected account to use (default: the Google one for this tool; use imap/caldav for non-Google)." };
+const providerProp = { type: "string", enum: ["gmail", "gcal", "gdrive", "imap", "caldav", "github"], description: "Which connected account to use (default: the Google one for this tool; use imap/caldav for non-Google, github for GitHub)." };
 const str = (description) => ({ type: "string", description });
 const tool = (name, description, properties, required = []) => ({
   name,
@@ -45,6 +52,13 @@ const TOOLS = [
   tool("drive_read", "Read a Drive file's metadata and (for text files) content.", { id: str("File id") }, ["id"]),
   tool("drive_create", "Create a Drive file, optionally with text content.", { name: str("File name"), content: str("Text content"), mimeType: str("MIME type (default text/plain)") }, ["name"]),
   tool("drive_delete", "Trash a Drive file by id. APPROVAL REQUIRED. Never permanent.", { id: str("File id") }, ["id"]),
+  tool("repo_search", "Search GitHub repositories by query. Returns full_name, name, owner, description, html_url.", { query: str("Search query"), limit: { type: "integer", minimum: 1, maximum: 50 } }),
+  tool("repo_read", "Read one GitHub repository by owner and repo name.", { owner: str("Repository owner"), repo: str("Repository name") }, ["owner", "repo"]),
+  tool("issue_list", "List issues in a GitHub repository (default: open).", { owner: str("Repository owner"), repo: str("Repository name"), state: { type: "string", enum: ["open", "closed", "all"], description: "Issue state (default open)" }, labels: str("Comma-separated label filter"), limit: { type: "integer", minimum: 1, maximum: 50 } }, ["owner", "repo"]),
+  tool("issue_create", "Create a GitHub issue. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), title: str("Issue title"), body: str("Issue body") }, ["owner", "repo", "title"]),
+  tool("pr_list", "List pull requests in a GitHub repository (default: open).", { owner: str("Repository owner"), repo: str("Repository name"), state: { type: "string", enum: ["open", "closed", "all"], description: "PR state (default open)" }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["owner", "repo"]),
+  tool("pr_create", "Create a GitHub pull request. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), title: str("PR title"), body: str("PR body"), head: str("Source branch"), base: str("Target branch") }, ["owner", "repo", "title", "head", "base"]),
+  tool("pr_merge", "Merge a GitHub pull request. APPROVAL REQUIRED.", { owner: str("Repository owner"), repo: str("Repository name"), pr: { type: "integer", description: "Pull request number" }, commit_title: str("Merge commit title") }, ["owner", "repo", "pr"]),
 ];
 
 async function callAction(connector, action, args, fetchImpl = fetch) {
