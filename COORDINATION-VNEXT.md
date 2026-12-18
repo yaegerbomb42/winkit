@@ -173,3 +173,5 @@ focus/persist-ui in Winkit source. Local Ollama + BYO-key only.
 Integrate ~/workspace/astra/capability-marketplace (audited: only secret-scan regex matches, no secrets)
 as Winkit Capability Store: catalog browse, one-click install MCP/skills/workflows into context
 (signed+versioned, adapter sandbox/risk gates), publish flow with secret-scan. Lane focus/capability-store.
+Correction (owner 17:01): Capability Store is AGENT-managed — auto-install on task need, user prompted
+only for credentials/profile access (vault-first approval card), read-only provenance view, installs journaled with reason.
