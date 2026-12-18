@@ -580,6 +580,13 @@ const AudioEngine = {
 const canvas = document.getElementById('ctxCanvas');
 const ctx = canvas.getContext('2d');
 
+// Canvas 2D does not resolve CSS custom properties (var(--x) is an invalid
+// color there and gets ignored), so paint with the literals from :root.
+const PALETTE = {
+    mana: '#00f3ff', vortex: '#bc13fe', fire: '#ff6200',
+    phantom: '#ff2a2a', stasis: '#00ff88', bolt: '#ffff00'
+};
+
 let width, height, gameActive = false, score = 0, currentLevel = 1;
 let drawPoints = [];
 let entities = { phantoms: [], spells: [], particles: [] };
@@ -599,6 +606,36 @@ resize();
 window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
 window.addEventListener('mousedown', () => { if (gameActive) { mouse.isDown = true; drawPoints = []; } });
 window.addEventListener('mouseup', () => { if (mouse.isDown) { mouse.isDown = false; analyzeSpell(); } });
+
+// Touch: map a single finger drag onto the same mouse/drawPoints pipeline so
+// the gesture engine works unchanged on phones/tablets.
+let touchId = null;
+const touchPoint = (e) => [...e.changedTouches].find(t => t.identifier === touchId);
+window.addEventListener('touchstart', e => {
+    if (!gameActive || touchId !== null) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    e.preventDefault();
+    touchId = t.identifier;
+    mouse.x = t.clientX; mouse.y = t.clientY;
+    mouse.isDown = true; drawPoints = [];
+}, { passive: false });
+window.addEventListener('touchmove', e => {
+    if (!mouse.isDown) return;
+    const t = touchPoint(e);
+    if (!t) return;
+    e.preventDefault();
+    mouse.x = t.clientX; mouse.y = t.clientY;
+}, { passive: false });
+window.addEventListener('touchend', e => {
+    if (!mouse.isDown || !touchPoint(e)) return;
+    e.preventDefault();
+    touchId = null; mouse.isDown = false; analyzeSpell();
+}, { passive: false });
+window.addEventListener('touchcancel', () => {
+    if (!mouse.isDown) return;
+    touchId = null; mouse.isDown = false; analyzeSpell();
+});
 
 // --- SPATIAL SEGMENTATION GESTURE ENGINE ---
 function analyzeSpell() {
@@ -690,11 +727,11 @@ function triggerCast(spell) {
     const toast = document.getElementById('cast-toast');
     toast.innerText = spell.type;
     
-    let color = 'var(--mana-cyan)';
-    if(spell.type === 'VORTEX') color = 'var(--vortex-purple)';
-    if(spell.type === 'EMBERS') color = 'var(--fire-orange)';
-    if(spell.type === 'STASIS') color = 'var(--stasis-blue)';
-    if(spell.type === 'TRI-BOLT') color = 'var(--bolt-yellow)';
+    let color = PALETTE.mana;
+    if(spell.type === 'VORTEX') color = PALETTE.vortex;
+    if(spell.type === 'EMBERS') color = PALETTE.fire;
+    if(spell.type === 'STASIS') color = PALETTE.stasis;
+    if(spell.type === 'TRI-BOLT') color = PALETTE.bolt;
 
     toast.style.color = color;
     toast.style.opacity = 1;
@@ -787,10 +824,10 @@ class Phantom {
         ctx.save();
         ctx.shadowBlur = 10;
         let strokeStyle = 'rgba(255, 42, 42, 0.85)';
-        ctx.shadowColor = 'var(--phantom-red)';
-        if (this.frozen > 0) { ctx.shadowColor = 'var(--stasis-blue)'; strokeStyle = 'var(--stasis-blue)'; }
-        else if (this.behavior === 'DRIFTER') { ctx.shadowColor = 'var(--fire-orange)'; strokeStyle = 'var(--fire-orange)'; }
-        else if (this.behavior === 'SCOUT') { ctx.shadowColor = 'var(--vortex-purple)'; strokeStyle = 'var(--vortex-purple)'; }
+        ctx.shadowColor = PALETTE.phantom;
+        if (this.frozen > 0) { ctx.shadowColor = PALETTE.stasis; strokeStyle = PALETTE.stasis; }
+        else if (this.behavior === 'DRIFTER') { ctx.shadowColor = PALETTE.fire; strokeStyle = PALETTE.fire; }
+        else if (this.behavior === 'SCOUT') { ctx.shadowColor = PALETTE.vortex; strokeStyle = PALETTE.vortex; }
 
         ctx.strokeStyle = strokeStyle;
         ctx.fillStyle = 'rgba(10, 4, 6, 0.8)';
@@ -832,7 +869,7 @@ class Spell {
                 let dx = target.x - this.x, dy = target.y - this.y;
                 let d = Math.hypot(dx, dy);
                 let accel = this.type === 'BOLT' ? 0.85 : 0.55;
-                this.vx += (dx / d) * accel; this.vy += (dy / d) * accel;
+                if (d > 0.001) { this.vx += (dx / d) * accel; this.vy += (dy / d) * accel; }
             }
             this.x += this.vx; this.y += this.vy;
             let drag = this.type === 'BOLT' ? 0.94 : 0.91;
@@ -853,23 +890,23 @@ class Spell {
         ctx.globalAlpha = Math.min(1, this.life * 2);
         ctx.shadowBlur = 15;
         if (this.type === 'VORTEX') {
-            ctx.shadowColor = 'var(--vortex-purple)'; ctx.strokeStyle = '#e0aaff'; ctx.lineWidth = 3;
+            ctx.shadowColor = PALETTE.vortex; ctx.strokeStyle = '#e0aaff'; ctx.lineWidth = 3;
             ctx.beginPath(); ctx.arc(this.x, this.y, this.size * (1.3 - this.life), 0, Math.PI * 2); ctx.stroke();
         } else if (this.type === 'BLADE') {
-            ctx.shadowColor = 'var(--mana-cyan)'; ctx.strokeStyle = 'var(--mana-cyan)'; ctx.lineWidth = 4;
+            ctx.shadowColor = PALETTE.mana; ctx.strokeStyle = PALETTE.mana; ctx.lineWidth = 4;
             ctx.fillStyle = 'rgba(0, 243, 255, 0.1)';
             let angle = Math.atan2(this.vy, this.vx);
             ctx.save(); ctx.translate(this.x, this.y); ctx.rotate(angle);
             ctx.beginPath(); ctx.arc(0, 0, this.size / 2, -Math.PI/2, Math.PI/2); ctx.lineTo(-6, 0); ctx.closePath();
             ctx.stroke(); ctx.fill(); ctx.restore();
         } else if (this.type === 'EMBER') {
-            ctx.shadowColor = 'var(--fire-orange)'; ctx.fillStyle = 'var(--fire-orange)';
+            ctx.shadowColor = PALETTE.fire; ctx.fillStyle = PALETTE.fire;
             ctx.beginPath(); ctx.arc(this.x, this.y, 5, 0, Math.PI * 2); ctx.fill();
         } else if (this.type === 'BOLT') {
-            ctx.shadowColor = 'var(--bolt-yellow)'; ctx.fillStyle = '#fff'; ctx.strokeStyle = 'var(--bolt-yellow)'; ctx.lineWidth = 2;
+            ctx.shadowColor = PALETTE.bolt; ctx.fillStyle = '#fff'; ctx.strokeStyle = PALETTE.bolt; ctx.lineWidth = 2;
             ctx.beginPath(); ctx.arc(this.x, this.y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         } else if (this.type === 'STASIS') {
-            ctx.shadowColor = 'var(--stasis-blue)'; ctx.strokeStyle = 'rgba(0, 255, 136, 0.4)'; ctx.lineWidth = 2;
+            ctx.shadowColor = PALETTE.stasis; ctx.strokeStyle = 'rgba(0, 255, 136, 0.4)'; ctx.lineWidth = 2;
             ctx.fillStyle = 'rgba(0, 255, 136, 0.03)';
             ctx.fillRect(this.x - this.w / 2, this.y - this.h / 2, this.w, this.h);
             ctx.strokeRect(this.x - this.w / 2, this.y - this.h / 2, this.w, this.h);
@@ -900,7 +937,7 @@ function evaluateLevelEvolution() {
         currentLevel = targetLevel;
         document.getElementById('level-display').innerText = `LEVEL ${currentLevel}`;
         AudioEngine.playLevelUp();
-        for (let i = 0; i < 40; i++) entities.particles.push(new Particle(width / 2, height / 2, 'var(--stasis-blue)', 8, 40));
+        for (let i = 0; i < 40; i++) entities.particles.push(new Particle(width / 2, height / 2, PALETTE.stasis, 8, 40));
     }
 }
 
@@ -930,7 +967,7 @@ function runCollisions() {
                     document.getElementById('scoreValue').innerText = score;
                     evaluateLevelEvolution();
                     AudioEngine.playExplosion();
-                    for(let i=0; i<6; i++) entities.particles.push(new Particle(p.x, p.y, 'var(--phantom-red)', 3, 12));
+                    for(let i=0; i<6; i++) entities.particles.push(new Particle(p.x, p.y, PALETTE.phantom, 3, 12));
                     entities.phantoms.splice(pIdx, 1);
                 }
                 if (!s.active) break;
@@ -981,7 +1018,7 @@ function mainLoop() {
     ctx.fillRect(0, 0, width, height);
 
     if (player.mana < 100) {
-        player.mana += 0.30 + (currentLevel * 0.05);
+        player.mana = Math.min(100, player.mana + 0.30 + (currentLevel * 0.05));
         document.getElementById('mana-bar').style.width = `${player.mana}%`;
     }
 
@@ -990,7 +1027,7 @@ function mainLoop() {
         if (drawPoints.length > 70) drawPoints.shift();
 
         ctx.save();
-        ctx.shadowBlur = 15; ctx.shadowColor = 'var(--mana-cyan)';
+        ctx.shadowBlur = 15; ctx.shadowColor = PALETTE.mana;
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
         ctx.beginPath();
         for (let i = 0; i < drawPoints.length; i++) {
@@ -1001,7 +1038,7 @@ function mainLoop() {
     }
 
     ctx.save();
-    ctx.shadowBlur = 12; ctx.shadowColor = mouse.isDown ? 'var(--vortex-purple)' : 'var(--mana-cyan)';
+    ctx.shadowBlur = 12; ctx.shadowColor = mouse.isDown ? PALETTE.vortex : PALETTE.mana;
     ctx.strokeStyle = ctx.shadowColor; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(mouse.x, mouse.y, player.radius, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
 
@@ -1014,7 +1051,11 @@ function mainLoop() {
 
     entities.spells.forEach(s => { s.update(); s.draw(); });
     entities.phantoms.forEach(p => { p.update(); p.draw(); });
-    entities.particles.forEach((p, idx) => { p.update(); p.draw(); if (p.life <= 0) entities.particles.splice(idx, 1); });
+    for (let i = entities.particles.length - 1; i >= 0; i--) {
+        const p = entities.particles[i];
+        p.update(); p.draw();
+        if (p.life <= 0) entities.particles.splice(i, 1);
+    }
 
     runCollisions();
     requestAnimationFrame(mainLoop);
