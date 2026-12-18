@@ -1,0 +1,44 @@
+name: stickshot-ci
+# StickShot game + relay (server/stickshot) and its staged pod (apps/stickshot-orig).
+# SHA-pinned actions, same pins as winkit-ci.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/stickshot/**"
+      - "apps/stickshot-orig/**"
+      - ".github/workflows/stickshot-ci.yml"
+  pull_request:
+    paths:
+      - "server/stickshot/**"
+      - "apps/stickshot-orig/**"
+      - ".github/workflows/stickshot-ci.yml"
+concurrency:
+  group: stickshot-ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server/stickshot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/stickshot/package-lock.json
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Typecheck (client + relay)
+        run: npm run typecheck
+      - name: Test suite (engine, protocol, real relay + clients, relay selection, pod export)
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Bridge drift check
+        run: node ../../ops/scripts/check-bridge.mjs

@@ -64,3 +64,13 @@ manifest/SW scope, inline-script syntax.
   play will feel the round trip on movement.
 - Single arena instance on one VPS; capacity bounded by it.
 - PWA icon is 256px only (install prompts may vary by platform).
+
+## Recovered original client source (PR #9)
+
+The original StickShot client source recovered in PR #9 lives in
+`server/stickshot/src/` (protocol v1, host-authoritative rooms; see
+`server/stickshot/shared/protocol-v1.ts`). It is preserved and tested
+but NOT staged into this pod: the hand-built arena client above
+superseded the staged bundle on 2026-12-17. Do not run
+`npm run pod` in `server/stickshot/` without an explicit decision to
+replace the arena pod — it overwrites `index.html` and `assets/`.
