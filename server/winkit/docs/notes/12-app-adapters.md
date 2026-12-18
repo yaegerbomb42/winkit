@@ -130,6 +130,34 @@ pin, surface, policy, outcomes }`:
   the default surface order. Provider outages, cancellations and unknown
   outcomes carry no competence evidence.
 
+## Sandbox enforcement decisions
+
+`checkAdapterEgress(adapter, url)` and `checkAdapterFsAccess(adapter, path, mode)`
+are pure decision functions over the adapter's *declared* sandbox scope (a
+normalized entry, a raw manifest, or nothing). They decide one url / one path
+for one adapter and never grant access that was not declared:
+
+- **Undeclared scope is not sandboxed.** A legacy adapter (no declared
+  `sandbox`) gets `allowed: false` for every egress and every fs access,
+  with an honest reason — it is never reported as allowed "by sandbox".
+- **Egress** honors the mode: `none` allows no url; `allowlist` allows only
+  urls whose host matches a declared entry (exact host, or `*.domain`
+  matching exactly one extra label — `foo.acme.example` matches
+  `*.acme.example`, but the bare `acme.example` and deeper
+  `a.b.acme.example` do not); `open` allows any public host.
+  A url must be an absolute http/https URL with a bare DNS host and a
+  valid TCP port (1..65535) when a port is present.
+- **Private/loopback hosts are always denied**, even if allowlisted.
+- **fs**: mode `read` requires the path to live under a declared read
+  root; mode `write` requires a declared write root. Write does not imply
+  read. Paths must be relative workspace paths with no `..` segments,
+  no absolute paths, no `~`, no NUL or backslash.
+- **Every denial emits one redacted `adapterAuditEvent`** (kind
+  `adapter-egress-denied` / `adapter-fs-denied`) through the existing
+  audit shape: ids, tiers, declared scope and provenance only — the url
+  and path never appear. Pass `{ audit }` as the third/fourth argument to
+  receive the events; the sink is optional and must not break the decision.
+
 ## Current wiring
 
 Registry + policy loading and `GET /workspace/plugins` exist in the daemon;

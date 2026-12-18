@@ -223,12 +223,13 @@ export function selectMeasured(candidates, posteriors, req = {}) {
     return { selected: eligible[0].candidate, scored, mode: "cold-start", reasons: ["fewer than " + MIN_MATURE_OUTCOMES + " comparable outcomes — deterministic selection"] };
   }
   const reliable = mature.filter((s) => s.posterior.conservative >= floor);
-  const pool = reliable.length ? reliable : mature;
+  if (!reliable.length) return { selected: eligible[0].candidate, scored, mode: "cold-start",
+    reasons: ["no candidate met reliability floor — keeping deterministic selection"] };
   const expected = (s) => {
     const cost = s.candidate.estimatedCostUsd ?? s.posterior.avgCostUsd;
     return cost == null ? null : cost / s.posterior.conservative;
   };
-  const ranked = [...pool].sort((a, b) => {
+  const ranked = [...reliable].sort((a, b) => {
     const ea = expected(a), eb = expected(b);
     if (ea == null && eb != null) return 1;
     if (eb == null && ea != null) return -1;
@@ -243,7 +244,7 @@ export function selectMeasured(candidates, posteriors, req = {}) {
     selected: best.candidate, scored, mode: "measured",
     reasons: [
       "expected cost per verified success minimized (conservative posterior " + best.posterior.conservative.toFixed(2) + ", " + best.posterior.comparable + " comparable outcomes)",
-      ...(reliable.length ? ["reliability floor " + floor + " applied"] : ["no candidate met reliability floor — best available chosen"]),
+      "reliability floor " + floor + " applied",
     ],
   };
 }

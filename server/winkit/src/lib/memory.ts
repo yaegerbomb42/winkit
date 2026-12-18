@@ -709,8 +709,8 @@ export function retrieveMemories(
       (a, b) =>
         Number(b.pinned) - Number(a.pinned) ||
         b.score - a.score ||
-        b.updatedAt.localeCompare(a.updatedAt) ||
-        a.id.localeCompare(b.id),
+        (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     );
   const selected: (MemoryRecord & { score: number; scoreParts: MemoryScoreParts })[] = [];
   let unscopedTaste = 0;
