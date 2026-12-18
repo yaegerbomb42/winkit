@@ -172,3 +172,104 @@ test("job pause/resume/pause-all persist through the store", () => {
   assert.equal(setQueuePausedAll(false).pausedAll, false);
   assert.ok(SCHEDULER_FILE.endsWith("scheduler.json"));
 });
+
+/* ── pairing polish: client exchange contract, error clarity, legacy + local auto-pair ── */
+
+const pairClient = await import("../src/lib/daemon.ts");
+
+const withFetch = async (mock, fn) => {
+  const original = globalThis.fetch;
+  globalThis.fetch = mock;
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
+};
+
+const jsonRes = (status, payload, headers = {}) =>
+  new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json", ...headers } });
+
+test("pairDaemon exchanges a one-time code for a scoped token with one request", async () => {
+  const calls = [];
+  const code = "fixture-one-time-code-0123456789";
+  const token = await withFetch(async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return jsonRes(200, { token: "sess-fixture-token", scope: "workspace", expiresAt: 1, method: "code" });
+  }, () => pairClient.pairDaemon("http://127.0.0.1:7777///", `  ${code}  `));
+  assert.equal(token, "sess-fixture-token");
+  assert.equal(calls.length, 1, "no hidden retry that burns rate limit");
+  assert.equal(calls[0].url, "http://127.0.0.1:7777/auth/pair");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.credentials, "include");
+  assert.deepEqual(JSON.parse(calls[0].init.body), { code });
+});
+
+test("pairDaemon surfaces expiry, reuse, revocation, rate limit and malformed responses clearly", async () => {
+  const code = "fixture-one-time-code-0123456789";
+  const cases = [
+    [jsonRes(401, { error: "pairing code expired" }), /pairing code expired/],
+    [jsonRes(401, { error: "no active pairing code" }), /no active pairing code/],
+    [jsonRes(401, { error: "invalid pairing code" }), /invalid pairing code/],
+    [jsonRes(401, { error: "pairing code revoked after too many failures", revoked: true }), /revoked after too many failures/],
+    [jsonRes(429, { error: "too many pairing attempts" }, { "retry-after": "12" }), /too many pairing attempts; retry in 12s/],
+    [jsonRes(429, { error: "too many pairing attempts" }), /too many pairing attempts$/],
+    [jsonRes(200, { scope: "workspace" }), /daemon returned no session token/],
+    [new Response("<html>bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } }), /pairing failed \(502\)/],
+  ];
+  for (const [res, expected] of cases) {
+    await withFetch(async () => res.clone(), async () => {
+      await assert.rejects(() => pairClient.pairDaemon("http://127.0.0.1:7777", code), expected);
+    });
+  }
+});
+
+test("pairDaemon requires a code, falls back only on 404, and never stores a code when unreachable", async () => {
+  let called = 0;
+  await withFetch(async () => { called++; return jsonRes(200, { token: "x" }); }, async () => {
+    for (const bad of ["", "   ", undefined, null]) {
+      await assert.rejects(() => pairClient.pairDaemon("http://127.0.0.1:7777", bad), /pairing code is required/);
+    }
+  });
+  assert.equal(called, 0, "blank codes are rejected before spending a pairing attempt");
+
+  // Pre-Phase-A daemon has no /auth/pair route: the pasted value is the operator token.
+  const legacy = await withFetch(async () => new Response("not found", { status: 404 }), () =>
+    pairClient.pairDaemon("http://127.0.0.1:7777", "  fixture-legacy-operator-token  "));
+  assert.equal(legacy, "fixture-legacy-operator-token");
+
+  // Unreachable is an error, not a silent legacy fallback that saves the code as a token.
+  await withFetch(async () => { throw new TypeError("fetch failed"); }, async () => {
+    await assert.rejects(() => pairClient.pairDaemon("http://127.0.0.1:7777", "fixture-unreachable-code-0123"), /daemon unreachable/);
+  });
+});
+
+test("requestLocalAutoPair returns clear availability/reason on success, sign-in, errors and unreachable server", async () => {
+  const run = (mock) => withFetch(mock, () => pairClient.requestLocalAutoPair());
+  const calls = [];
+  const ok = await run(async (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return jsonRes(200, { available: true, token: "local-fixture-token" });
+  });
+  assert.deepEqual(ok, { available: true, token: "local-fixture-token" });
+  assert.equal(calls[0].url, "/api/daemon/local-pair");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.credentials, "same-origin");
+
+  const signIn = await run(async () => jsonRes(401, { available: false, signInRequired: true, reason: "sign in to pair with the local daemon" }));
+  assert.equal(signIn.available, false);
+  assert.equal(signIn.signInRequired, true);
+  assert.match(signIn.reason, /sign in to pair/);
+
+  const serverErr = await run(async () => new Response("boom", { status: 500 }));
+  assert.equal(serverErr.available, false);
+  assert.match(serverErr.reason, /unavailable \(500\)/);
+
+  const noToken = await run(async () => jsonRes(200, { available: true }));
+  assert.equal(noToken.available, false);
+  assert.match(noToken.reason, /unavailable \(200\)/);
+
+  const offline = await run(async () => { throw new TypeError("fetch failed"); });
+  assert.equal(offline.available, false);
+  assert.equal(offline.reason, "app server unreachable");
+});

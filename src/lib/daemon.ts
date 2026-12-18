@@ -130,16 +130,27 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
  * Falls back to treating the value as a token when talking to a pre-Phase-A daemon.
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
+  const value = typeof code === "string" ? code.trim() : "";
+  if (!value) throw new Error("pairing code is required");
   const r = await fetch(`${daemonUrl.replace(/\/+$/, "")}/auth/pair`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     credentials: "include",
-    body: JSON.stringify({ code }),
+    body: JSON.stringify({ code: value }),
   }).catch(() => null);
-  if (!r) return code;
-  if (r.status === 404) return code;
+  // Unreachable is not a legacy token: fail clearly instead of storing the code as a token.
+  if (!r) throw new Error("daemon unreachable - check that it is running, then pair again");
+  // Only a reachable pre-Phase-A daemon (no /auth/pair route) falls back to treating the value as a token.
+  if (r.status === 404) return value;
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
-  if (!r.ok || !j.token) throw new Error(j.error || `pairing failed (${r.status})`);
+  if (!r.ok || !j.token) {
+    const base = j.error || (r.ok ? "daemon returned no session token" : `pairing failed (${r.status})`);
+    const retryAfter = Number(r.headers?.get?.("retry-after"));
+    if (r.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
+      throw new Error(`${base}; retry in ${Math.ceil(retryAfter)}s`);
+    }
+    throw new Error(base);
+  }
   return j.token;
 }
 
@@ -315,7 +326,11 @@ export async function requestLocalAutoPair(): Promise<LocalPairResult> {
   const r = await fetch("/api/daemon/local-pair", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(() => null);
   if (!r) return { available: false, reason: "app server unreachable" };
   const j = (await r.json().catch(() => ({}))) as LocalPairResult;
-  if (!r.ok || !j.available || !j.token) return { available: false, reason: j.reason, signInRequired: r.status === 401 || !!j.signInRequired };
+  if (!r.ok || !j.available || !j.token) {
+    const signInRequired = r.status === 401 || !!j.signInRequired;
+    const reason = j.reason || (signInRequired ? "sign in to pair with the local daemon" : `local auto-pair unavailable (${r.status})`);
+    return { available: false, reason, signInRequired };
+  }
   return { available: true, token: j.token };
 }
 
