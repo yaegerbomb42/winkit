@@ -171,6 +171,8 @@ on top.
 | `M` | Toggle creative / survival |
 | `N` | New world |
 | Touch | On-screen joystick and buttons |
+| **📤 Export** button | Download the current world as a JSON save file |
+| **📥 Import** button | Load a world from a JSON save file (file picker) |
 
 ### Modes
 
@@ -181,7 +183,23 @@ on top.
 ### Saves
 
 Worlds persist in `localStorage`, so a reload keeps your build. Seed share
-links (`?seed=`) reproduce a generated world from its seed.
+links (`?seed=`) reproduce a generated world from its seed. For a portable
+copy, **📤 Export** downloads the current world as a JSON file (seed + edits
++ mode/inventory/player), and **📥 Import** reloads one from disk.
+
+### Gates (headless verification)
+
+```bash
+# deterministic-seed + save/load round-trip + block place/remove tests
+node --test apps/dweebs-orig/tests/world-merge.test.mjs
+
+# smoke: pod loads + block place/remove programmatically + perf note
+node apps/dweebs-orig/world/smoke/smoke.mjs   # --dump to skip the interactive phase
+```
+
+The world model (`worldgen.js`) is pure logic with no DOM, so it runs headless
+in Node; the smoke test drives the real pod in headless Chrome (SwiftShader)
+and reports a perf note (worldgen ms, avg/p95 frame ms under software WebGL).
 
 ### Multiplayer
 
