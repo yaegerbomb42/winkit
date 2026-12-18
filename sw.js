@@ -19,7 +19,7 @@
  *     worker script itself.
  */
 
-const VERSION = 'hub-v1';
+const VERSION = 'hub-v2026-12-18-wheel';
 const OWN_PREFIX = 'wonder-hub-';
 const SHELL_CACHE = `${OWN_PREFIX}shell-${VERSION}`;
 const RUNTIME_CACHE = `${OWN_PREFIX}runtime-${VERSION}`;
