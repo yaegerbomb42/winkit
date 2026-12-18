@@ -454,6 +454,44 @@ function cleanName(v) {
   var n = String(v == null ? "" : v).replace(/[<>\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 20);
   return n || "Player";
 }
+// Aim resolution shared by input + rendering. Mouse aim is the fallback;
+// touch has no cursor, so aim auto-targets the nearest living opponent
+// (same angle the shot uses — the gun must never render from a stale mouse
+// position), falling back to facing when nobody is alive to target.
+function pickAim(me, players, myId, fallbackAngle, useTouch) {
+  var fb = (typeof fallbackAngle === "number" && isFinite(fallbackAngle)) ? fallbackAngle : 0;
+  if (!useTouch || !me) return fb;
+  var best = null, bd = 1e18;
+  (players || []).forEach(function (q) {
+    if (!q || q.id === myId || isDead(q)) return;
+    var d = dist2(me.x || 0, me.y || 0, q.x || 0, q.y || 0);
+    if (d < bd) { bd = d; best = q; }
+  });
+  if (best) return Math.atan2(((best.y || 0) - 26) - ((me.y || 0) - 26), (best.x || 0) - (me.x || 0));
+  return (me.vx < 0 ? Math.PI : 0);
+}
+// While a modal overlay (help) is open, input is suspended: every action
+// drops, only the aim angle is preserved so the gun doesn't snap.
+function gateInput(raw, suspended, seq) {
+  raw = raw || {};
+  return shapeInput(suspended ? { aimAngle: raw.aimAngle } : raw, seq);
+}
+// Scoreboard ordering + a cheap signature so an open scoreboard can
+// live-refresh only when a row actually changed.
+function scoreRows(players) {
+  return (players || []).slice().sort(function (a, b) {
+    return ((b && b.kills) || 0) - ((a && a.kills) || 0) ||
+           ((a && a.deaths) || 0) - ((b && b.deaths) || 0);
+  });
+}
+function scoreSignature(rows, myId) {
+  return (rows || []).map(function (q) {
+    q = q || {};
+    return [q.id, q.name || "", q.kills || 0, q.deaths || 0,
+            isDead(q) ? 1 : 0, q.bot ? 1 : 0, q.color || "",
+            q.id === myId ? 1 : 0].join(":");
+  }).join("|");
+}
 // Reconnect backoff: 0.8s doubling to an 8s cap, ±25% jitter (rand in [0,1]).
 function reconnectDelay(attempt, rand) {
   var a = Math.max(0, Math.min(10, attempt | 0));
@@ -462,7 +500,8 @@ function reconnectDelay(attempt, rand) {
 }
 var PURE = { clamp: clamp, lerp: lerp, flag: flag, isDead: isDead, interpEntity: interpEntity,
              shapeInput: shapeInput, cameraStep: cameraStep, cleanName: cleanName,
-             reconnectDelay: reconnectDelay };
+             reconnectDelay: reconnectDelay, pickAim: pickAim, gateInput: gateInput,
+             scoreRows: scoreRows, scoreSignature: scoreSignature };
 if (typeof module !== "undefined" && module.exports) { module.exports = PURE; return PURE; }
 if (typeof document === "undefined") return PURE;
 
@@ -507,6 +546,9 @@ var localSim = null;
 var deadSince = 0, respawnAt = 0, killerName = "";
 var keys = {}, mouse = { x: VW / 2, y: VH / 2, down: false, right: false, mid: false };
 var touch = { left: false, right: false, jump: false, dodge: false, shield: false, attack: false, fire: false, bomb: false };
+// True once the player drives with touch controls (until the mouse moves
+// again): aim then auto-targets instead of reading a stale mouse position.
+var touchAim = false;
 var myName = "Player";
 try { myName = cleanName(localStorage.getItem("stickshot_name") || ""); if (myName === "Player") myName = ""; } catch (e) {}
 $("name").value = myName;
@@ -660,7 +702,7 @@ function failOnline(msg) {
   stopInput(); closeSocket();
   mode = "menu"; $("start").disabled = false;
   $("menu").hidden = false; $("hud-btns").hidden = true; $("touch").classList.remove("on");
-  $("death").hidden = true; setStatus(msg);
+  $("death").hidden = true; $("score").hidden = true; setHelp(false); setStatus(msg);
 }
 function normalizeWorld(w) {
   w = w || {};
@@ -705,22 +747,8 @@ function viewSnap(now) {
 
 // ---------- input ----------
 function currentInput(me) {
-  var aim = 0;
-  if (me) {
-    var sx = me.x - cam.x + VW / 2, sy = (me.y - 26) - cam.y + VH / 2;
-    aim = Math.atan2(mouse.y - sy, mouse.x - sx);
-    if (touch.fire || touch.bomb || touch.attack) {
-      var snap = latestSnap() || (localSim && localSim.snap);
-      var best = null, bd = 1e18;
-      if (snap) (snap.players || []).forEach(function (p) {
-        if (p.id === myId || isDead(p)) return;
-        var d = dist2(me.x, me.y, p.x, p.y); if (d < bd) { bd = d; best = p; }
-      });
-      if (best) aim = Math.atan2((best.y - 26) - (me.y - 26), best.x - me.x);
-      else aim = (me.vx < 0 ? Math.PI : 0);
-    }
-  }
-  return shapeInput({
+  var aim = me ? currentAim(me) : 0;
+  return gateInput({
     left: keys.KeyA || keys.ArrowLeft || touch.left,
     right: keys.KeyD || keys.ArrowRight || touch.right,
     jump: keys.KeyW || keys.ArrowUp || keys.Space || touch.jump,
@@ -730,7 +758,7 @@ function currentInput(me) {
     fire: keys.KeyJ || mouse.down || touch.fire,
     bomb: keys.KeyE || mouse.mid || touch.bomb,
     aimAngle: aim
-  }, ++inputSeq);
+  }, helpOpen(), ++inputSeq);
 }
 function startInput() {
   stopInput();
@@ -745,9 +773,16 @@ function startInput() {
 function stopInput() { if (inputTimer) { clearInterval(inputTimer); inputTimer = null; } }
 
 window.addEventListener("keydown", function (e) {
+  if (helpOpen()) {
+    // Help suspends game input: only the keys that close it get through,
+    // and repeats of a held move/fire key must not re-arm `keys`.
+    if (e.code === "KeyH" || e.code === "Escape") setHelp(false);
+    if (e.code === "Tab" || e.code === "Space") e.preventDefault();
+    return;
+  }
   if (e.code === "Tab") { e.preventDefault(); if (mode === "online" || mode === "local") showScore(true); }
   if (e.code === "KeyH" && mode !== "menu") toggleHelp();
-  if (e.code === "Escape") { $("help").hidden = true; $("score").hidden = true; }
+  if (e.code === "Escape") { setHelp(false); $("score").hidden = true; }
   if (e.code === "Enter" && mode === "menu" && document.activeElement === $("name")) startOnline();
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].indexOf(e.code) >= 0 && mode !== "menu") e.preventDefault();
   keys[e.code] = true;
@@ -762,8 +797,13 @@ window.addEventListener("blur", clearHeldInput);
 document.addEventListener("visibilitychange", function () {
   if (document.hidden) clearHeldInput();
 });
-canvas.addEventListener("mousemove", function (e) { mouse.x = e.clientX; mouse.y = e.clientY; });
+canvas.addEventListener("mousemove", function (e) {
+  if (helpOpen()) return;
+  mouse.x = e.clientX; mouse.y = e.clientY; touchAim = false;
+});
 canvas.addEventListener("mousedown", function (e) {
+  if (helpOpen()) return;
+  mouse.x = e.clientX; mouse.y = e.clientY; touchAim = false;
   if (e.button === 0) mouse.down = true;
   if (e.button === 1) { mouse.mid = true; e.preventDefault(); }
   if (e.button === 2) mouse.right = true;
@@ -779,8 +819,13 @@ canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 (function () {
   var stick = $("stick"), knob = $("stick-knob"), sid = null;
   function setKnob(dx, dy) { knob.style.transform = "translate(calc(-50% + " + dx + "px),calc(-50% + " + dy + "px))"; }
-  stick.addEventListener("touchstart", function (e) { sid = e.changedTouches[0].identifier; e.preventDefault(); }, { passive: false });
+  stick.addEventListener("touchstart", function (e) {
+    if (helpOpen()) return;
+    touchAim = true; sid = e.changedTouches[0].identifier; e.preventDefault();
+  }, { passive: false });
   stick.addEventListener("touchmove", function (e) {
+    if (helpOpen()) { touch.left = touch.right = touch.jump = false; setKnob(0, 0); return; }
+    touchAim = true;
     for (var i = 0; i < e.changedTouches.length; i++) {
       var t = e.changedTouches[i]; if (t.identifier !== sid) continue;
       var r = stick.getBoundingClientRect();
@@ -798,7 +843,10 @@ canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   stick.addEventListener("touchend", end); stick.addEventListener("touchcancel", end);
   Array.prototype.forEach.call(document.querySelectorAll(".tbtn"), function (b) {
     var k = b.getAttribute("data-k");
-    b.addEventListener("touchstart", function (e) { touch[k] = true; e.preventDefault(); }, { passive: false });
+    b.addEventListener("touchstart", function (e) {
+      if (helpOpen()) return;
+      touchAim = true; touch[k] = true; e.preventDefault();
+    }, { passive: false });
     b.addEventListener("touchend", function (e) { touch[k] = false; e.preventDefault(); }, { passive: false });
     b.addEventListener("touchcancel", function () { touch[k] = false; });
   });
@@ -1156,7 +1204,8 @@ function drawPlayer(p, now) {
   var vx = p.vx || 0, vy = p.vy || 0;
   var speed = Math.abs(vx), grounded = flag(p, "grounded") || (Math.abs(vy) < 30 && speed >= 0);
   var face = vx < -24 ? -1 : vx > 24 ? 1 : (Math.cos(p.aim || 0) < 0 ? -1 : 1);
-  if (p.id === myId && (mouse.down || keys.KeyJ)) face = Math.cos(currentAim(p)) < 0 ? -1 : 1;
+  if (p.id === myId && (mouse.down || keys.KeyJ || touch.fire || touch.attack || touch.bomb))
+    face = Math.cos(currentAim(p)) < 0 ? -1 : 1;
   var runPh = now / 68 + (p.id * 1.7 % 6);
   var bob = grounded && speed > 40 ? Math.abs(Math.sin(runPh)) * 3.4 : 0;
   var hipY = feet - 30 - bob, chestY = hipY - 21, headY = chestY - 15;
@@ -1238,8 +1287,11 @@ function drawPlayer(p, now) {
   }
 }
 function currentAim(me) {
-  var sx = me.x - cam.x + VW / 2, sy = (me.y - 30) - cam.y + VH / 2;
-  return Math.atan2(mouse.y - sy, mouse.x - sx);
+  var sx = me.x - cam.x + VW / 2, sy = (me.y - 26) - cam.y + VH / 2;
+  var mouseAim = Math.atan2(mouse.y - sy, mouse.x - sx);
+  if (!touchAim) return mouseAim;
+  var snap = latestSnap() || (localSim && localSim.snap);
+  return pickAim(me, snap ? snap.players : [], myId, mouseAim, true);
 }
 function drawProjectiles(snap) {
   var ox = VW / 2 - cam.x, oy = VH / 2 - cam.y;
@@ -1350,7 +1402,7 @@ function drawHUD(snap, me, now) {
     ctx.restore(); ctx.globalAlpha = 1;
   });
   // crosshair
-  if (!("ontouchstart" in window) || mouse.down) {
+  if (!touchAim && !helpOpen() && (!("ontouchstart" in window) || mouse.down)) {
     ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 1.8;
     ctx.beginPath(); ctx.arc(mouse.x, mouse.y, 10, 0, 6.29); ctx.stroke();
     ctx.beginPath();
@@ -1391,13 +1443,22 @@ function leaveGame() {
   $("score").hidden = true; $("help").hidden = true;
   refreshOnlineCount();
 }
+var scoreSig = null, scoreRenderedAt = 0;
 function showScore(show) {
   if (!show) { $("score").hidden = true; return; }
+  scoreSig = null; // force a fresh render on open
+  if (renderScore()) $("score").hidden = false;
+}
+// Rebuild the table from the freshest snap; returns false with no snap.
+// Called on open and, while the board stays open, from the frame loop so
+// kills/deaths/joins update live instead of freezing at open time.
+function renderScore() {
   var snap = latestSnap() || (localSim && localSim.snap);
-  if (!snap) return;
-  var rows = (snap.players || []).slice().sort(function (a, b) {
-    return (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0);
-  });
+  if (!snap) return false;
+  var rows = scoreRows(snap.players);
+  var sig = scoreSignature(rows, myId);
+  if (sig === scoreSig) return true;
+  scoreSig = sig;
   var html = "<tr><th>#</th><th>Player</th><th>Kills</th><th>Deaths</th></tr>";
   rows.forEach(function (p, i) {
     html += "<tr" + (p.id === myId ? " class='me'" : "") + "><td>" + (i + 1) + "</td><td>" +
@@ -1406,20 +1467,28 @@ function showScore(show) {
       "</td><td>" + (p.kills || 0) + "</td><td>" + (p.deaths || 0) + "</td></tr>";
   });
   $("score-table").innerHTML = html;
-  $("score").hidden = false;
+  return true;
 }
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, function (c) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
   });
 }
-function toggleHelp() { $("help").hidden = !$("help").hidden; }
+function helpOpen() { return !$("help").hidden; }
+// Opening help suspends input: drop anything held right now (gateInput +
+// the event guards keep it suspended until close; a still-held mouse does
+// not re-fire on close because no fresh press event arrives).
+function setHelp(open) {
+  $("help").hidden = !open;
+  if (open) clearHeldInput();
+}
+function toggleHelp() { setHelp(!helpOpen()); }
 
 $("start").addEventListener("click", startOnline);
 $("practice").addEventListener("click", startLocal);
 $("btn-leave").addEventListener("click", leaveGame);
 $("btn-help").addEventListener("click", toggleHelp);
-$("help-close").addEventListener("click", function () { $("help").hidden = true; });
+$("help-close").addEventListener("click", function () { setHelp(false); });
 $("btn-score").addEventListener("click", function () { showScore($("score").hidden); });
 
 function refreshOnlineCount() {
@@ -1488,6 +1557,9 @@ function frame(now) {
   drawFx(dt, now);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   drawHUD(snap, me, now);
+  if (!$("score").hidden && now - scoreRenderedAt > 250) {
+    scoreRenderedAt = now; renderScore();
+  }
 }
 requestAnimationFrame(frame);
 

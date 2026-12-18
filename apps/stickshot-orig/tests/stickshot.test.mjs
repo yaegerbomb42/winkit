@@ -139,3 +139,88 @@ test('contract wiring present: join/input/snap, routes, controls', () => {
     assert.ok(html.includes(needle), 'missing ' + needle);
   }
 });
+
+test('pickAim: touch auto-targets nearest living foe, never stale mouse', () => {
+  const { pickAim } = loadPure();
+  const me = { id: 1, x: 100, y: 100, vx: 50 };
+  const players = [me,
+    { id: 2, x: 400, y: 100, hp: 80 },          // far right
+    { id: 3, x: 100, y: 0, hp: 80 },            // nearer, above
+    { id: 4, x: 110, y: 100, hp: 0 }];          // dead: ignored despite closest
+  // mouse fallback points left (stale); touch aim must point up at id 3
+  assert.equal(pickAim(me, players, 1, Math.PI, true), -Math.PI / 2);
+  // mouse mode keeps the mouse angle untouched
+  assert.equal(pickAim(me, players, 1, 0.7, false), 0.7);
+  // nobody alive to target: face movement direction, not the mouse
+  assert.equal(pickAim(me, [me], 1, Math.PI, true), 0);
+  assert.equal(pickAim({ ...me, vx: -5 }, [], 1, 0, true), Math.PI);
+  assert.equal(pickAim(null, players, 1, NaN, true), 0);
+  assert.equal(pickAim(me, null, 1, 1.2, true), 0); // vx>0 facing
+});
+
+test('gateInput: suspended (help open) drops every action, keeps aim', () => {
+  const { gateInput } = loadPure();
+  const raw = { left: true, jump: true, fire: true, bomb: true,
+                shield: true, attack: true, dodge: true, right: true, aimAngle: -0.5 };
+  const gated = gateInput(raw, true, 9);
+  for (const k of ['left', 'right', 'jump', 'dodge', 'shield', 'attack', 'fire', 'bomb'])
+    assert.equal(gated[k], false, k + ' suspended');
+  assert.equal(gated.aimAngle, -0.5); assert.equal(gated.seq, 9);
+  const live = gateInput(raw, false, 10);
+  assert.equal(live.left, true); assert.equal(live.fire, true); assert.equal(live.seq, 10);
+  assert.equal(gateInput(null, true, 0).aimAngle, 0);
+});
+
+test('scoreRows/scoreSignature: ordering, change detection for live refresh', () => {
+  const { scoreRows, scoreSignature } = loadPure();
+  const players = [
+    { id: 1, name: 'Me', kills: 2, deaths: 1 },
+    { id: 2, name: 'Ace', kills: 5, deaths: 3 },
+    { id: 3, name: 'Bot', kills: 5, deaths: 0, bot: true },
+  ];
+  const rows = scoreRows(players);
+  assert.deepEqual(rows.map((p) => p.id), [3, 2, 1]); // kills desc, deaths asc
+  assert.deepEqual(players.map((p) => p.id), [1, 2, 3]); // input not mutated
+  const sig = scoreSignature(rows, 1);
+  assert.equal(scoreSignature(scoreRows(players), 1), sig); // stable when unchanged
+  const afterKill = players.map((p) => p.id === 1 ? { ...p, kills: 3 } : p);
+  assert.notEqual(scoreSignature(scoreRows(afterKill), 1), sig); // kill -> re-render
+  const afterDeath = players.map((p) => p.id === 2 ? { ...p, hp: 0 } : p);
+  assert.notEqual(scoreSignature(scoreRows(afterDeath), 1), sig); // 💀 marker -> re-render
+  assert.equal(scoreSignature([], 1), '');
+  assert.equal(scoreRows(null).length, 0); // vm-realm array: no deepEqual
+});
+
+test('manifest icons: 192/512 any + 512 maskable, files match declared sizes', () => {
+  const man = JSON.parse(readFileSync(join(pod, 'manifest.webmanifest'), 'utf8'));
+  const byPurpose = (pur) => man.icons.filter((i) => (i.purpose || 'any').split(' ').includes(pur));
+  assert.ok(byPurpose('any').some((i) => i.sizes === '192x192'), '192 any icon');
+  assert.ok(byPurpose('any').some((i) => i.sizes === '512x512'), '512 any icon');
+  assert.ok(byPurpose('maskable').some((i) => i.sizes === '512x512'), '512 maskable icon');
+  for (const icon of man.icons) {
+    const buf = readFileSync(join(pod, icon.src.replace('./', '')));
+    assert.equal(buf.toString('ascii', 1, 4), 'PNG', icon.src);
+    const [w, h] = icon.sizes.split('x').map(Number);
+    assert.equal(buf.readUInt32BE(16), w, icon.src + ' width');
+    assert.equal(buf.readUInt32BE(20), h, icon.src + ' height');
+  }
+  const sw = readFileSync(join(pod, 'sw.js'), 'utf8');
+  for (const icon of man.icons)
+    assert.ok(sw.includes('/apps/stickshot-orig/' + icon.src.replace('./', '')),
+      'SW shell caches ' + icon.src);
+});
+
+test('wiring: touch aim, live scoreboard, help suspends input', () => {
+  for (const needle of [
+      // touch aim: state claimed by touch, reclaimed by mouse, one aim path
+      'touchAim = true', 'touchAim = false', 'pickAim(me, snap ? snap.players : []',
+      'var aim = me ? currentAim(me) : 0',
+      // scoreboard: frame-loop refresh while open, signature-gated render
+      'renderScore()', 'scoreRenderedAt', 'scoreSignature(rows, myId)',
+      // help: gate + held-input clear + event guards
+      'gateInput({', 'helpOpen()', 'setHelp(false)', 'if (open) clearHeldInput()',
+  ]) assert.ok(html.includes(needle), 'missing ' + needle);
+  // the old stale-mouse render path and one-shot scoreboard are gone
+  assert.ok(!html.includes('touch.fire || touch.bomb || touch.attack) {\n      var snap'),
+    'input no longer has its own divergent touch-aim branch');
+});
