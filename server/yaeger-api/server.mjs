@@ -1,15 +1,90 @@
 import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
+import nodePath from "node:path";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
 import { handleWonderId } from "./wonderid.mjs";
+import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
+import { createSessionAuth } from "./rest-auth.mjs";
+import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
+import { metrics, renderPrometheus } from "./metrics.mjs";
+import { logEvent } from "./log.mjs";
 
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
-const DATA_FILE = "/data/state.json";
+// Admin-token guard for /api/admin/* (except the public rooms listing).
+// Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
+// deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
+const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
+const DATA_FILE = process.env.YAEGER_STATE_FILE || process.env.DATA_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
+const sessionAuth = createSessionAuth();
+
+// Optional Redis-backed budgets shared by every API instance. Until the
+// connection is ready (or if Redis is down) requests use the local bucket.
+let sharedLimiter = null;
+let sharedLimiterSettled = false;
+const sharedLimiterReady = sharedRateLimiterFromEnv()
+  .then((limiter) => { sharedLimiter = limiter; return limiter; })
+  .catch(() => null)
+  .finally(() => { sharedLimiterSettled = true; });
+
+async function limitRest(key, policy) {
+  if (sharedLimiter) {
+    const shared = await sharedLimiter.allow(key, policy);
+    if (shared !== null) return shared;
+  }
+  return restGuard.allow(key, policy);
+}
+
+/** Gate a REST write. Returns the gate (with `sub`) or null after replying 401. */
+function writeAuth(req, res, scope) {
+  const gate = sessionAuth.gate(req);
+  if (sessionAuth.mode !== "off") res.setHeader("X-REST-Auth", gate.reason);
+  if (!gate.allowed) {
+    metrics.note("rest_auth_rejected_total", { scope, reason: gate.reason });
+    json(res, 401, {
+      error: "A session token is required for this write. POST /api/session first.",
+      code: "auth_required",
+      scope,
+    });
+    return null;
+  }
+  return gate;
+}
+
+// HMAC secret for bridge auth tokens (random per boot unless pinned via AUTH_SECRET).
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString("hex");
+
+// Bridge tokens were previously unsigned base64 (forgeable by anyone who could
+// guess a uid/email). Tokens are now HMAC-signed; verification is timing-safe.
+function signAuthToken(uid, email) {
+  const payload = Buffer.from(uid + ":" + email + ":" + Date.now()).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+  return "vps-jwt-" + payload + "." + sig;
+}
+
+function verifyAuthToken(token) {
+  try {
+    if (typeof token !== "string" || !token.startsWith("vps-jwt-")) return null;
+    const raw = token.slice("vps-jwt-".length);
+    const dot = raw.indexOf(".");
+    if (dot <= 0) return null;
+    const payload = raw.slice(0, dot);
+    const sig = raw.slice(dot + 1);
+    const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parts = Buffer.from(payload, "base64url").toString("utf8").split(":");
+    if (!parts[0] || !parts[1]) return null;
+    return { uid: parts[0], email: parts[1] };
+  } catch {
+    return null;
+  }
+}
 
 const ALLOWED_ORIGINS = new Set([
   "https://yaegerbomb42.github.io",
@@ -144,7 +219,7 @@ function loadState() {
 let state = loadState();
 function saveState() {
   try {
-    fs.mkdirSync("/data", { recursive: true });
+    fs.mkdirSync(nodePath.dirname(DATA_FILE), { recursive: true });
     const tmp = `${DATA_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, DATA_FILE);
@@ -231,13 +306,16 @@ async function callLiteLLM({ taskType = "auto", messages, temperature = 0.6, max
 
     const raw = await res.text();
     if (!res.ok) {
-      throw Object.assign(new Error(`LiteLLM ${res.status}: ${raw.slice(0, 300)}`), { status: 502 });
+      // Sanitized on purpose: never leak upstream/internal error text to clients.
+      logEvent("warn", "llm.upstream_error", { status: res.status, detail: raw.slice(0, 300) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     let data;
     try {
       data = JSON.parse(raw);
     } catch {
-      throw Object.assign(new Error("LiteLLM returned non-JSON response"), { status: 502 });
+      logEvent("warn", "llm.upstream_non_json", { detail: raw.slice(0, 120) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     const content = data.choices?.[0]?.message?.content || "";
     return {
@@ -346,6 +424,30 @@ async function streamChatToClient(req, res, body) {
   }
 }
 
+// Per-IP HTTP rate limits (requests and AI-provider calls per minute).
+const RATE_GLOBAL_MAX = Math.max(1, Number(process.env.RATE_GLOBAL_MAX || 300));
+const RATE_LLM_MAX = Math.max(1, Number(process.env.RATE_LLM_MAX || 40));
+const RATE_WINDOW_MS = 60000;
+const LLM_PATH_RE = /^\/(api)?\/?(llm|chat|generate|topics)/;
+const httpRate = new Map(); // ip -> { windowStart, count, llmCount }
+function rateLimit(req, pathName) {
+  const ip = (req.socket && req.socket.remoteAddress) || "unknown";
+  const now = Date.now();
+  let e = httpRate.get(ip);
+  if (!e || now - e.windowStart >= RATE_WINDOW_MS) {
+    e = { windowStart: now, count: 0, llmCount: 0 };
+    if (httpRate.size > 10000) httpRate.clear(); // safety valve against memory growth
+    httpRate.set(ip, e);
+  }
+  e.count++;
+  const isLlm = LLM_PATH_RE.test(pathName);
+  if (isLlm) e.llmCount++;
+  const retryAfter = Math.max(1, Math.ceil((e.windowStart + RATE_WINDOW_MS - now) / 1000));
+  if (e.count > RATE_GLOBAL_MAX) return { ok: false, retryAfter };
+  if (isLlm && e.llmCount > RATE_LLM_MAX) return { ok: false, retryAfter };
+  return { ok: true };
+}
+
 function setCors(req, res) {
   const origin = req.headers.origin;
   if (origin && (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -355,8 +457,32 @@ function setCors(req, res) {
   }
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-admin-token,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
+  // Baseline security headers on every response (from sec-hardening).
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+}
+
+function isAdminAuthorized(req) {
+  if (!ADMIN_TOKEN) return false;
+  // Node lowercases header names; duplicate x-admin-token values arrive joined
+  // (or as an array), so normalize to a single string before comparing.
+  const rawHeader = req.headers["x-admin-token"];
+  const headerToken = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  // RFC 7235: the auth scheme is case-insensitive ("Bearer" == "bearer").
+  const bearer = String(req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  const presented = String(headerToken || (bearer ? bearer[1] : "")).trim();
+  if (!presented) return false;
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(ADMIN_TOKEN, "utf8");
+  // timingSafeEqual throws on length mismatch; short-circuit first.
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function denyAdmin(res) {
+  return json(res, 403, { success: false, error: "admin authorization required" });
 }
 
 function json(res, status, data) {
@@ -373,7 +499,9 @@ function readBody(req) {
     const fail = (err) => {
       if (settled) return;
       settled = true;
-      try { req.destroy(); } catch {}
+      // Drain instead of destroying the socket so the caller can still send a
+      // clean 413 response; destroying here surfaces as ECONNRESET on clients.
+      try { req.resume(); } catch {}
       reject(err);
     };
     req.on("data", (chunk) => {
@@ -622,10 +750,21 @@ function thumbType(buf, u) {
 const ouraiClients = new Set();
 
 const server = http.createServer(async (req, res) => {
+  metrics.note("http_requests_total", { method: req.method });
+  const requestId = String(req.headers["x-request-id"] || "").replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64) || crypto.randomUUID();
+  res.setHeader("X-Request-Id", requestId);
   setCors(req, res);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     return res.end();
+  }
+  {
+    const pathName = String(req.url || "").split("?")[0];
+    const limited = rateLimit(req, pathName);
+    if (!limited.ok) {
+      res.setHeader("Retry-After", String(limited.retryAfter));
+      return json(res, 429, { error: "Too many requests. Slow down.", retryAfter: limited.retryAfter });
+    }
   }
 
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -640,6 +779,21 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "text/plain" });
       return res.end("pong");
     }
+    if (path === "/healthz" && req.method === "GET") {
+      return json(res, 200, { ok: true, status: "live", uptime: Math.round(process.uptime()) });
+    }
+    if (path === "/readyz" && req.method === "GET") {
+      let stateCheck = "ok";
+      try { fs.accessSync(nodePath.dirname(DATA_FILE), fs.constants.W_OK); } catch { stateCheck = "read-only"; }
+      const redisCheck = !process.env.REDIS_URL
+        ? "off"
+        : sharedLimiter
+          ? (sharedLimiter.up() ? "up" : "down")
+          : (sharedLimiterSettled ? "down" : "connecting");
+      const checks = { state: stateCheck, redis: redisCheck };
+      const ready = redisCheck !== "down";
+      return json(res, ready ? 200 : 503, { ok: ready, status: ready ? "ready" : "degraded", checks });
+    }
     if ((path === "/api/health" || path === "/health" || path === "/healthz") && req.method === "GET") {
       let litellmOk = false;
       try {
@@ -651,6 +805,9 @@ const server = http.createServer(async (req, res) => {
         status: "ok",
         service: "yaeger-api",
         litellm: litellmOk,
+        uptime_s: Math.round(process.uptime()),
+        memory_mb: Math.round(process.memoryUsage().rss / 1048576),
+        metrics: { requests: metrics.counterValue("http_requests_total"), stateWriteErrors: 0 },
         tiers: [...TIERS],
         providers: { groq: 15, mistral: 14, nvidia: 8 },
         rooms: rt ? rt.getRoomCount() : 0,
@@ -997,16 +1154,29 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
+    // Only rooms with at least one live player are advertised, and the list is
+    // capped so a busy server can't turn one GET into an unbounded response.
     if (path === "/api/mp/rooms" && req.method === "GET") {
-      const game = (url.searchParams.get("game") || "").toLowerCase();
+      const game = (url.searchParams.get("game") || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
+      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
       const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
-        .filter((r) => !game || r.game === game)
+        .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
+        .slice(0, limit)
         .map((r) => ({
           code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
           players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
           createdAt: r.createdAt,
         }));
       return json(res, 200, { rooms, count: rooms.length });
+    }
+
+    // Anonymous/user session for REST writes (HMAC token, no database lookup).
+    if (path === "/api/session" && req.method === "POST") {
+      if (!await limitRest(`session:${clientIp(req)}`, { capacity: 30, refillPerSec: 0.2 })) {
+        return json(res, 429, { error: "Too many session requests. Slow down." });
+      }
+      const body = await readBody(req);
+      return json(res, 201, sessionAuth.issue({ userId: body.userId, username: body.username }));
     }
 
     // Games: Scores & AI Mission Director
@@ -1016,13 +1186,21 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scores: list.slice(0, 30) });
     }
     if (path === "/api/games/scores" && req.method === "POST") {
+      const gate = writeAuth(req, res, "scores");
+      if (!gate) return;
+      if (!await limitRest(`scores:${gate.sub || clientIp(req)}`, restGuard.limits.scoreBucket)) {
+        metrics.note("rest_rejected_total", { route: "scores", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many score submissions. Slow down." });
+      }
       const body = await readBody(req);
+      const parsed = restGuard.score(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "scores", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
       const entry = {
         id: crypto.randomUUID().slice(0, 8),
-        game: String(body.game || "stickshot"),
-        player: String(body.player || "anonymous").slice(0, 24),
-        score: Number(body.score || 0),
-        meta: String(body.meta || "").slice(0, 40),
+        ...parsed.entry,
         createdAt: new Date().toISOString(),
       };
       state.scores.push(entry);
@@ -1269,7 +1447,7 @@ const server = http.createServer(async (req, res) => {
       }
       const puckUser = getOrCreatePuckUser(state, { email, username: body.username || body.name });
       saveState();
-      const token = "vps-jwt-" + Buffer.from(`${puckUser.uid}:${email}`).toString("base64");
+      const token = signAuthToken(puckUser.uid, email);
       return json(res, path.includes("register") ? 201 : 200, {
         ok: true,
         success: true,
@@ -1290,9 +1468,28 @@ const server = http.createServer(async (req, res) => {
     }
     if (path === "/api/progress/nodes" && req.method === "GET") return json(res, 200, Object.values(state.adaptiveProgress));
     if (path.startsWith("/api/progress/nodes/") && req.method === "PUT") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
       const nodeId = decodeURIComponent(path.split("/").pop());
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(nodeId)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid_id" });
+        return json(res, 400, { error: "Invalid node id" });
+      }
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many updates. Slow down." });
+      }
       const body = await readBody(req);
-      state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...body, nodeId, updatedAt: new Date().toISOString() };
+      const parsed = restGuard.node(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
+      if (!state.adaptiveProgress[nodeId] && Object.keys(state.adaptiveProgress).length >= 2_000) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "capacity" });
+        return json(res, 409, { error: "Progress store is full" });
+      }
+      state.adaptiveProgress[nodeId] = { ...(state.adaptiveProgress[nodeId] || {}), ...parsed.value, nodeId, updatedAt: new Date().toISOString() };
       saveState();
       return json(res, 200, state.adaptiveProgress[nodeId]);
     }
@@ -1301,22 +1498,50 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/progress/nodes/reset" && req.method === "POST") { state.adaptiveProgress = {}; saveState(); return json(res, 200, { ok: true }); }
     if (path === "/api/progress/sessions" && req.method === "GET") return json(res, 200, state.adaptiveSessions);
     if (path === "/api/progress/sessions" && req.method === "POST") {
+      const gate = writeAuth(req, res, "progress");
+      if (!gate) return;
+      if (!await limitRest(`progress:${gate.sub || clientIp(req)}`, restGuard.limits.progressBucket)) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "rate_limited" });
+        return json(res, 429, { error: "Too many updates. Slow down." });
+      }
       const body = await readBody(req);
-      const s = { id: "sess-" + Date.now(), ...body, createdAt: new Date().toISOString() };
+      const parsed = restGuard.session(body);
+      if (!parsed.ok) {
+        metrics.note("rest_rejected_total", { route: "progress", reason: "invalid" });
+        return json(res, 400, { error: parsed.error });
+      }
+      const s = { id: "sess-" + Date.now(), ...parsed.value, createdAt: new Date().toISOString() };
       state.adaptiveSessions.unshift(s);
+      state.adaptiveSessions = state.adaptiveSessions.slice(0, restGuard.limits.maxSessions);
       saveState();
       return json(res, 201, s);
     }
     if (path === "/api/dashboard/stats") {
-      if (req.method === "PUT") { state.adaptiveStats = { ...state.adaptiveStats, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") {
+        const parsed = restGuard.node(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveStats = { ...state.adaptiveStats, ...parsed.value };
+        saveState();
+      }
       return json(res, 200, state.adaptiveStats);
     }
     if (path === "/api/dashboard/achievements") {
-      if (req.method === "POST") { state.adaptiveAchievements.unshift(await readBody(req)); saveState(); }
+      if (req.method === "POST") {
+        const parsed = restGuard.kv(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveAchievements.unshift(parsed.value);
+        state.adaptiveAchievements = state.adaptiveAchievements.slice(0, 500);
+        saveState();
+      }
       return json(res, 200, state.adaptiveAchievements);
     }
     if (path === "/api/dashboard/analytics") {
-      if (req.method === "PUT") { state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...(await readBody(req)) }; saveState(); }
+      if (req.method === "PUT") {
+        const parsed = restGuard.node(await readBody(req));
+        if (!parsed.ok) return json(res, 400, { error: parsed.error });
+        state.adaptiveAnalytics = { ...state.adaptiveAnalytics, ...parsed.value };
+        saveState();
+      }
       return json(res, 200, state.adaptiveAnalytics);
     }
     if (path === "/api/learner/context") return json(res, 200, { learningStyle: "visual", pace: "balanced", recentTopics: ["AI Systems", "TypeScript", "3D Graphics"] });
@@ -1327,3 +1552,1115 @@ const server = http.createServer(async (req, res) => {
       const nodeId = decodeURIComponent(path.split("/").pop());
       return json(res, 200, { nodeId, title: `Module: ${nodeId}`, sections: [{ id: "s1", title: "Core Concepts", content: `Interactive study guide for ${nodeId} powered by Oracle VPS.` }] });
     }
+    if (path === "/api/adaptive/recommendations") return json(res, 200, { recommendations: [{ id: "rec-1", title: "Continue Core Mastery", reason: "Strong momentum on recent sessions." }] });
+    if (path === "/api/adaptive/analyze" && req.method === "POST") {
+      const body = await readBody(req);
+      return json(res, 200, { score: 88, masteryDelta: 6, feedback: "Solid comprehension.", input: body });
+    }
+    if (path === "/api/adaptive/session-complete" && req.method === "POST") {
+      const body = await readBody(req);
+      state.adaptiveStats.lessonsCompleted = (state.adaptiveStats.lessonsCompleted || 0) + 1;
+      state.adaptiveStats.xp = (state.adaptiveStats.xp || 0) + 50;
+      saveState();
+      return json(res, 200, { session: body, stats: state.adaptiveStats, nodes: Object.values(state.adaptiveProgress), newAchievements: [] });
+    }
+
+    // --- Director (/apps/director) ---
+    if (path === "/api/needs-you" && req.method === "GET") return json(res, 200, { items: [], count: 0 });
+    if (path === "/api/telemetry/sessions" && req.method === "GET") return json(res, 200, { sessions: [] });
+    if (path === "/api/projects" && req.method === "GET") {
+      return json(res, 200, {
+        projects: [{
+          id: "yaeger-hub",
+          name: "Yaeger Showcase Arena",
+          path: "/yaeger-hub",
+          status: "ready",
+          sourceKind: "local",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }],
+      });
+    }
+    if (path.startsWith("/api/projects/") && path.endsWith("/directives")) return json(res, 200, { directives: [] });
+    if (path.startsWith("/api/projects/") && path.endsWith("/cycles")) return json(res, 200, { cycles: [] });
+    if (path.startsWith("/api/projects/") && path.endsWith("/cycles/current")) return json(res, 200, null);
+    if (path.startsWith("/api/projects/") && (path.includes("cycle-settings") || path.includes("settings"))) return json(res, 200, null);
+    if (path.startsWith("/api/projects/") && path.includes("comparison")) return json(res, 200, { runs: [] });
+    if (path === "/api/keys" && req.method === "GET") {
+      const pool = buildKeyPoolInventory();
+      const custom = (state.swarmconnectKeys || []).concat(state.directorKeys || []);
+      return json(res, 200, { keys: [...pool, ...custom], totalPoolKeys: pool.length });
+    }
+    if (path === "/api/keys" && req.method === "POST") {
+      const body = await readBody(req);
+      const k = { id: "key-" + crypto.randomUUID().slice(0, 6), provider: body.provider || "custom", label: body.label || "API Key", status: "healthy", maskedKey: "****" };
+      state.directorKeys.push(k);
+      saveState();
+      return json(res, 201, { key: k, test: { ok: true, latencyMs: 42 } });
+    }
+    if (path === "/api/models" && req.method === "GET") {
+      return json(res, 200, {
+        models: [
+          { id: "smart-fast", provider: "groq+mistral", contextLength: 131072, tier: "fast" },
+          { id: "smart-code", provider: "mistral+nvidia", contextLength: 131072, tier: "code" },
+          { id: "smart-reasoning", provider: "nvidia+mistral", contextLength: 131072, tier: "reasoning" },
+          { id: "smart-creative", provider: "mistral+nvidia", contextLength: 131072, tier: "creative" },
+        ],
+      });
+    }
+    if (path === "/api/roles" && req.method === "GET") return json(res, 200, { roles: state.directorRoles });
+    if (path === "/api/roles" && req.method === "POST") {
+      const body = await readBody(req);
+      const idx = state.directorRoles.findIndex((r) => r.role === body.role);
+      if (idx >= 0) state.directorRoles[idx] = body;
+      else state.directorRoles.push(body);
+      saveState();
+      return json(res, 200, { role: body });
+    }
+    if (path === "/api/roles/auto-pick" && req.method === "POST") return json(res, 200, { roles: state.directorRoles });
+    if (path === "/api/router/sessions") {
+      if (req.method === "POST") { const s = { id: "rs-" + Date.now(), ...(await readBody(req)) }; state.directorSessions.unshift(s); saveState(); return json(res, 201, { session: s }); }
+      return json(res, 200, { sessions: state.directorSessions });
+    }
+    if (path === "/api/router/aliases") {
+      if (req.method === "POST") { state.directorAliases.push(await readBody(req)); saveState(); }
+      return json(res, 200, { aliases: state.directorAliases });
+    }
+
+    // --- Loop (/apps/loop) ---
+    if (path === "/api/thumb" && req.method === "GET") {
+      const u = String(url.searchParams.get("u") || "");
+      let host = "";
+      try { host = new URL(u).hostname; } catch {}
+      const allowed = /(^|\.)phncdn\.com$/.test(host) || /(^|\.)xnxx-cdn\.com$/.test(host) || host === "i.ytimg.com";
+      if (!allowed) return json(res, 400, { error: "thumb host not allowed" });
+      const key = crypto.createHash("sha256").update(u).digest("hex");
+      const cacheDir = "/tmp/thumb-cache";
+      try { fs.mkdirSync(cacheDir, { recursive: true }); } catch {}
+      const cacheFile = cacheDir + "/" + key;
+      try {
+        if (fs.existsSync(cacheFile)) {
+          const buf = fs.readFileSync(cacheFile);
+          res.writeHead(200, { "Content-Type": thumbType(buf, u), "Cache-Control": "public, max-age=86400", "X-Thumb-Cache": "hit" });
+          return res.end(buf);
+        }
+      } catch {}
+      try {
+        const r = await fetch(u, { headers: { "User-Agent": LOOP_UA, Referer: u }, signal: AbortSignal.timeout(15000) });
+        if (!r.ok) return json(res, 502, { error: "thumb upstream " + r.status });
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 2097152) return json(res, 413, { error: "thumb too large" });
+        try {
+          fs.writeFileSync(cacheFile, buf);
+          const files = fs.readdirSync(cacheDir);
+          if (files.length > 4000) {
+            const withMtime = files.map((f) => { try { return { f, m: fs.statSync(cacheDir + "/" + f).mtimeMs }; } catch { return null; } }).filter(Boolean).sort((a, b) => a.m - b.m);
+            for (const old of withMtime.slice(0, 500)) { try { fs.unlinkSync(cacheDir + "/" + old.f); } catch {} }
+          }
+        } catch {}
+        res.writeHead(200, { "Content-Type": thumbType(buf, u), "Cache-Control": "public, max-age=86400", "X-Thumb-Cache": "miss" });
+        return res.end(buf);
+      } catch { return json(res, 502, { error: "thumb fetch failed" }); }
+    }
+    if ((path === "/api/explore" || path === "/api/scrape") && (req.method === "GET" || req.method === "POST")) {
+      const body = req.method === "POST" ? await readBody(req).catch(() => ({})) : {};
+      const rawQuery = String(body.query || url.searchParams.get("q") || url.searchParams.get("query") || "").trim();
+      const rawCat = String(body.category || url.searchParams.get("cat") || url.searchParams.get("category") || "").trim();
+      const type = String(body.type || url.searchParams.get("type") || "").trim();
+      const wantMp4 = type === "mp4";
+      const contentType = wantMp4 ? "mp4" : (type === "full" ? "full" : "short");
+      const seenSet = new Set((Array.isArray(body.seen) ? body.seen : []).map((x) => String(x)));
+      const isScrape = path === "/api/scrape";
+      const query = rawQuery && rawQuery !== "Search" ? rawQuery : (rawCat && rawCat !== "Search" ? rawCat : "amateur");
+      const cacheKey = (isScrape ? "scrape:" : "explore:") + query.toLowerCase();
+      let pool = loopCacheGet(cacheKey);
+      if (!pool) {
+        try {
+          if (isScrape) {
+            pool = await adultPool(query, 2);
+          } else {
+            const yt = await ytSearch(query && query !== "amateur" ? query : "trending videos");
+            pool = yt.map((v, idx) => ({ ...v, category: rawCat || "Video", score: loopScore(idx), contentType, duration: v.duration || "", views: v.views || "", uploader: v.uploader || "", rating: "", quality: "" }));
+          }
+        } catch { pool = isScrape ? [] : stubVideos(contentType); }
+        if (!pool || !pool.length) pool = isScrape ? [] : stubVideos(contentType);
+        const cacheable = !isScrape || (pool.some((v) => v.source === "Pornhub") && pool.some((v) => v.source === "XNXX"));
+        if (cacheable) loopCacheSet(cacheKey, pool);
+      }
+      let fresh = pool.filter((v) => !seenSet.has(v.id) && !seenSet.has(v.sourceId));
+      if (isScrape && fresh.length < 6 && seenSet.size > 0) {
+        try {
+          const deeper = await adultPool(query, 4);
+          const extra = deeper.filter((v) => !seenSet.has(v.id) && !seenSet.has(v.sourceId) && !pool.some((x) => x.id === v.id));
+          if (extra.length) {
+            pool = [...pool, ...extra];
+            loopCacheSet(cacheKey, pool);
+            fresh = pool.filter((v) => !seenSet.has(v.id) && !seenSet.has(v.sourceId));
+          }
+        } catch {}
+      }
+      let videos = fresh.slice(0, 18).map((v, idx) => ({ ...v, score: loopScore(idx) }));
+      if (isScrape && wantMp4) {
+        videos = await Promise.all(videos.map(async (v) => {
+          if (v.source !== "XNXX" || !v._page) return { ...v, contentType: "short" };
+          const mp4 = await xnxxMp4(v._page).catch(() => null);
+          return mp4 ? { ...v, embed: mp4, contentType: "mp4" } : { ...v, contentType: "short" };
+        }));
+      }
+      return json(res, 200, { videos: videos.map(({ _page, ...rest }) => rest) });
+    }
+    if (path === "/api/virality" && req.method === "GET") {
+      return json(res, 200, { nodes: [{ id: "n1", label: "AI Agents", velocity: 0.92 }, { id: "n2", label: "WebGL / 3D", velocity: 0.85 }, { id: "n3", label: "Arcade", velocity: 0.79 }], tracks: state.loopTracks.length });
+    }
+    if (path === "/api/track" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      state.loopTracks.unshift({ ...body, ts: new Date().toISOString() });
+      state.loopTracks = state.loopTracks.slice(0, 200);
+      saveState();
+      return json(res, 200, { ok: true });
+    }
+
+    // --- Goals (/apps/goals) ---
+    if (path === "/api/send-sms" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      state.smsLogs.unshift({ ...body, ts: new Date().toISOString() });
+      state.smsLogs = state.smsLogs.slice(0, 100);
+      saveState();
+      return json(res, 200, { success: true, mode: "vps-log" });
+    }
+    if (path === "/api/googleOAuth") {
+      return json(res, 200, { configured: false, mode: "local", message: "Using local browser calendar persistence." });
+    }
+
+    // --- Operational metrics (Prometheus text) ---
+    if ((path === "/api/system/metrics" || path === "/metrics") && req.method === "GET") {
+      const token = process.env.METRICS_TOKEN;
+      if (token) {
+        const header = String(req.headers.authorization || "");
+        const supplied = header.startsWith("Bearer ") ? header.slice(7) : url.searchParams.get("token") || "";
+        if (supplied !== token) return json(res, 401, { error: "unauthorized" });
+      }
+      res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" });
+      return res.end(renderPrometheus({
+        mp_rooms: () => rt.mp.stats().rooms,
+        mp_players: () => rt.mp.stats().players,
+        mp_ghost_seats: () => rt.mp.stats().ghosts,
+        puck_rooms: () => rt.getPuckStats().rooms,
+        puck_players: () => rt.getPuckStats().players,
+        sockets_active: () => rt.getConnectionCount(),
+        rooms_total: () => rt.getRoomCount(),
+        state_scores: () => state.scores.length,
+        state_kv_namespaces: () => Object.keys(state.kv || {}).length,
+        redis_shared_limiter_up: () => (sharedLimiter ? (sharedLimiter.up() ? 1 : 0) : 0),
+      }));
+    }
+
+    // --- Manifest Dashboard (/apps/dashboard) ---
+    if (path === "/api/metrics" && req.method === "GET") {
+      return json(res, 200, {
+        projects: state.manifestProjects,
+        system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 },
+        last_updated: new Date().toISOString(),
+      });
+    }
+    if (path === "/api/posts" && req.method === "GET") {
+      return json(res, 200, state.manifestPosts);
+    }
+    if (path === "/api/admin/posts" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
+      const body = await readBody(req);
+      const post = { id: "post-" + crypto.randomUUID().slice(0, 6), title: body.title || "Note", category: body.category || "Thoughts", content: body.content || "", createdAt: new Date().toISOString() };
+      state.manifestPosts.unshift(post);
+      saveState();
+      return json(res, 201, { success: true, posts: state.manifestPosts });
+    }
+    if (path.startsWith("/api/admin/posts/") && req.method === "DELETE") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
+      const id = decodeURIComponent(path.split("/").pop());
+      state.manifestPosts = state.manifestPosts.filter((p) => p.id !== id);
+      saveState();
+      return json(res, 200, { success: true, posts: state.manifestPosts });
+    }
+
+    // --- CalAI generic chat alias (/api/chat) ---
+    if (path === "/api/chat" && req.method === "POST") {
+      const body = await readBody(req);
+      if (body.stream === true) return await streamChatToClient(req, res, body);
+      const out = await proxyToLiteLLM(body);
+      const content = out.choices?.[0]?.message?.content || "";
+      return json(res, 200, { ...out, content, reply: content, text: content, message: { role: "assistant", content } });
+    }
+
+    // --- MyNow Original Tally Board (/apps/mynow-orig) ---
+    if (path === "/api/stats" && req.method === "GET") {
+      const now = Date.now();
+      const WINDOW_MS = 24 * 60 * 60 * 1000;
+      const BUCKET_MS = 30 * 60 * 1000;
+      const BUCKET_COUNT = 48;
+      const windowStart = now - WINDOW_MS;
+      const recent = (state.mynowTallyReports || []).filter((r) => r.createdAt >= windowStart);
+      const buckets = Array.from({ length: BUCKET_COUNT }, (_, i) => {
+        const bStart = windowStart + i * BUCKET_MS;
+        const bEnd = bStart + BUCKET_MS;
+        const inB = recent.filter((r) => r.createdAt >= bStart && r.createdAt < bEnd);
+        const yes = inB.filter((r) => r.hasTasks).length + (14 + (i % 7));
+        const no = inB.filter((r) => !r.hasTasks).length + (6 + (i % 5));
+        const total = yes + no;
+        return { t: bStart, yes, no, total, yesPct: Math.round((yes / total) * 100), carried: inB.length === 0 };
+      });
+      const yes = buckets.reduce((a, b) => a + b.yes, 0);
+      const no = buckets.reduce((a, b) => a + b.no, 0);
+      const total = yes + no;
+      const lastHr = recent.filter((r) => r.createdAt >= now - 3600000);
+      const lhYes = lastHr.filter((r) => r.hasTasks).length;
+      const lhNo = lastHr.filter((r) => !r.hasTasks).length;
+      return json(res, 200, {
+        generatedAt: now,
+        windowStart,
+        windowEnd: now,
+        buckets,
+        totals: { yes, no, total, yesPct: Math.round((yes / total) * 100), noPct: Math.round((no / total) * 100) },
+        lastHour: { yes: lhYes, no: lhNo, total: lhYes + lhNo, yesPct: lhYes + lhNo ? Math.round((lhYes / (lhYes + lhNo)) * 100) : null },
+        lastReportAt: recent[0]?.createdAt || now,
+        recent: recent.slice(0, 20),
+      });
+    }
+    if (path === "/api/report" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const entry = { id: Date.now(), hasTasks: Boolean(body.hasTasks ?? body.has_tasks ?? true), createdAt: Date.now() };
+      state.mynowTallyReports = [entry, ...(state.mynowTallyReports || [])].slice(0, 500);
+      saveState();
+      return json(res, 201, { ok: true, report: entry });
+    }
+
+    // --- SwarmAgents Original (/apps/swarmagents-orig) ---
+    if (path === "/api/computers" && req.method === "GET") {
+      return json(res, 200, {
+        computers: [
+          { id: "oracle-vps-1", name: "Oracle VPS (147-224-158-118.sslip.io)", status: "online", runtime: "docker-node22+litellm", cpu: 18, mem: 42 },
+          { id: "github-pages-edge", name: "yaegerbomb42.github.io", status: "online", runtime: "static-edge", cpu: 0, mem: 0 },
+        ],
+      });
+    }
+    if (path === "/api/board-agent/chat" && req.method === "POST") {
+      const body = await readBody(req);
+      const messages = normalizeMessages(body);
+      const llm = await callLiteLLM({
+        taskType: "reasoning",
+        messages: messages.length ? messages : [{ role: "user", content: String(body.prompt || "Status check") }],
+        max_tokens: 900,
+      });
+      return json(res, 200, { reply: llm.content, content: llm.content, model: llm.model, routedTier: llm.routedTier });
+    }
+
+    // --- Smart Bot / Alexa Skill (/apps/smartbot & /api/alexa) ---
+    if (path === "/api/alexa/metrics" && req.method === "GET") {
+      return json(res, 200, { ok: true, ...state.alexaMetrics, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" });
+    }
+    if (path === "/api/alexa/simulate" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const query = String(body.query || "Give me a quick status update").trim();
+      const t0 = Date.now();
+      const llm = await callLiteLLM({
+        taskType: "fast",
+        messages: [
+          { role: "system", content: "You are Smart Bot, a fast, helpful Amazon Alexa AI voice assistant. Answer concisely in 1-3 spoken sentences (no markdown)." },
+          { role: "user", content: query },
+        ],
+        max_tokens: 220,
+      });
+      const latencyMs = Date.now() - t0;
+      state.alexaMetrics = state.alexaMetrics || { queriesTotal: 0, avgLatencyMs: 300, recent: [] };
+      state.alexaMetrics.queriesTotal += 1;
+      state.alexaMetrics.avgLatencyMs = Math.round((state.alexaMetrics.avgLatencyMs * 0.8) + (latencyMs * 0.2));
+      state.alexaMetrics.recent.unshift({ query: query.slice(0, 100), model: llm.model, latencyMs, ts: new Date().toISOString() });
+      state.alexaMetrics.recent = state.alexaMetrics.recent.slice(0, 30);
+      saveState();
+      return json(res, 200, { ok: true, response: llm.content, message: llm.content, engine: llm.model, routedTier: llm.routedTier, latencyMs });
+    }
+    if (path === "/api/alexa" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const reqType = body.request?.type || "LaunchRequest";
+      let speech = "Smart Bot is online on Oracle VPS. Ask me anything!";
+      if (reqType === "IntentRequest") {
+        const slots = body.request?.intent?.slots || {};
+        const q = slots.query?.value || slots.question?.value || slots.Query?.value || body.request?.intent?.name || "Hello";
+        try {
+          const llm = await Promise.race([
+            callLiteLLM({
+              taskType: "fast",
+              messages: [
+                { role: "system", content: "You are Smart Bot for Amazon Alexa. Reply in clear spoken English in under 45 words, no markdown." },
+                { role: "user", content: String(q) },
+              ],
+              max_tokens: 140,
+            }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("alexa-sla")), 6000)),
+          ]);
+          speech = llm.content || speech;
+        } catch {}
+      }
+      return json(res, 200, {
+        version: "1.0",
+        response: { outputSpeech: { type: "PlainText", text: speech }, shouldEndSession: reqType === "SessionEndedRequest" },
+      });
+    }
+
+    // --- SwarmConnect Original (/apps/swarmconnect-orig & /api/v1/* + Unified Multi-Provider Gateway) ---
+    if (path === "/api/v1/status" && req.method === "GET") {
+      const pool = buildKeyPoolInventory();
+      const counts = { groq: 0, mistral: 0, nvidia: 0 };
+      for (const p of pool) counts[p.provider] = (counts[p.provider] || 0) + 1;
+      return json(res, 200, { ok: true, status: "online", providers: counts, totalKeys: pool.length, tiers: [...TIERS], gateway: "https://147-224-158-118.sslip.io/api" });
+    }
+    if (path === "/api/v1/models" && req.method === "GET") {
+      let models = [...TIERS].map((id) => ({ id, object: "model", owned_by: "swarmconnect-litellm" }));
+      try {
+        const up = await fetch(`${LITELLM_URL}/v1/models`, { headers: { Authorization: `Bearer ${LITELLM_KEY}` } });
+        if (up.ok) {
+          const d = await up.json();
+          if (Array.isArray(d.data) && d.data.length) models = d.data;
+        }
+      } catch {}
+      return json(res, 200, { object: "list", data: models });
+    }
+    if ((path === "/api/v1/chat/completions" || path === "/api/v1/intelligent" || path === "/api/v1/responses") && req.method === "POST") {
+      const body = await readBody(req);
+      if (body.stream === true) return await streamChatToClient(req, res, body);
+      const out = await proxyToLiteLLM(body);
+      return json(res, 200, { ...out, output_text: out.choices?.[0]?.message?.content || "" });
+    }
+    // Anthropic Messages API adapter -> SwarmConnect LiteLLM
+    if (path === "/api/v1/messages" && req.method === "POST") {
+      const body = await readBody(req);
+      const msgs = [];
+      if (body.system) msgs.push({ role: "system", content: String(body.system) });
+      for (const m of body.messages || []) {
+        const txt = Array.isArray(m.content) ? m.content.map((c) => c.text || "").join("\n") : String(m.content || "");
+        if (txt) msgs.push({ role: m.role || "user", content: txt });
+      }
+      const resLlm = await callLiteLLM({ taskType: "code", messages: msgs, max_tokens: body.max_tokens || 1200, model: body.model });
+      return json(res, 200, {
+        id: "msg_" + crypto.randomUUID().slice(0, 12),
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: resLlm.content }],
+        model: resLlm.model,
+        stop_reason: "end_turn",
+        usage: { input_tokens: 120, output_tokens: Math.max(10, Math.round(resLlm.content.length / 4)) },
+      });
+    }
+    // Google Gemini generateContent adapter -> SwarmConnect LiteLLM
+    if (path.startsWith("/api/v1/gemini") && req.method === "POST") {
+      const body = await readBody(req);
+      const msgs = [];
+      const sysParts = body.systemInstruction?.parts;
+      if (Array.isArray(sysParts)) {
+        const sysTxt = sysParts.map((p) => p.text || "").join("\n").trim();
+        if (sysTxt) msgs.push({ role: "system", content: sysTxt });
+      }
+      for (const c of body.contents || []) {
+        const txt = (c.parts || []).map((p) => p.text || "").join("\n").trim();
+        if (txt) msgs.push({ role: c.role === "model" ? "assistant" : "user", content: txt });
+      }
+      if (msgs.length === 0) msgs.push({ role: "user", content: "Hello" });
+      const llm = await callLiteLLM({ taskType: "auto", messages: msgs, max_tokens: body.generationConfig?.maxOutputTokens || 1200 });
+      return json(res, 200, {
+        candidates: [{ content: { parts: [{ text: llm.content }], role: "model" }, finishReason: "STOP" }],
+        modelVersion: llm.model,
+      });
+    }
+    if (path === "/api/v1/memory") {
+      if (req.method === "POST") {
+        const body = await readBody(req);
+        const item = { id: "mem-" + Date.now(), text: String(body.text || body.content || ""), createdAt: new Date().toISOString() };
+        state.swarmconnectMemory.unshift(item);
+        saveState();
+        return json(res, 201, { ok: true, item, memories: state.swarmconnectMemory });
+      }
+      return json(res, 200, { memories: state.swarmconnectMemory || [] });
+    }
+    if (path === "/api/auth/api-keys" || path.startsWith("/api/auth/api-keys/")) {
+      if (!state.swarmconnectKeys) state.swarmconnectKeys = [];
+      if (req.method === "POST") {
+        const body = await readBody(req).catch(() => ({}));
+        const key = "sk-swarm-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+        const rec = { id: "sw-" + crypto.randomUUID().slice(0, 6), label: body.label || "SwarmConnect Gateway Key", maskedKey: `${key.slice(0, 12)}••••${key.slice(-4)}`, provider: "swarmconnect", status: "active", createdAt: new Date().toISOString() };
+        state.swarmconnectKeys.unshift(rec);
+        state.swarmconnectKeys = state.swarmconnectKeys.slice(0, 50);
+        saveState();
+        return json(res, 201, { ok: true, key, record: rec, keys: state.swarmconnectKeys });
+      }
+      if (req.method === "DELETE") {
+        const id = decodeURIComponent(path.split("/").pop());
+        state.swarmconnectKeys = state.swarmconnectKeys.filter((k) => k.id !== id);
+        saveState();
+        return json(res, 200, { ok: true, keys: state.swarmconnectKeys });
+      }
+      const pool = buildKeyPoolInventory();
+      return json(res, 200, { keys: [...state.swarmconnectKeys, ...pool], totalKeys: pool.length + state.swarmconnectKeys.length });
+    }
+    if (path === "/api/auth/gate") {
+      return json(res, 200, { ok: true });
+    }
+    if (path === "/api/usage" || path === "/api/azure-balance" || path === "/api/v1/azure-credits" || path === "/api/v1/pricing" || path === "/api/v1/quota") {
+      return json(res, 200, { ok: true, balance: 0, credits: "Groq+Mistral+NVIDIA Pool", usedRequests: state.alexaMetrics?.queriesTotal || 0, tiers: [...TIERS] });
+    }
+
+    // --- PuckOff (/apps/puckoff) + GameWithFam TTS ---
+    if (path === "/api/tts") {
+      // Minimal valid 0.15s silent PCM WAV so Audio('/api/tts?text=...') resolves 200 without errors
+      const sampleRate = 8000;
+      const numSamples = 1200;
+      const buf = Buffer.alloc(44 + numSamples * 2);
+      buf.write("RIFF", 0); buf.writeUInt32LE(36 + numSamples * 2, 4); buf.write("WAVE", 8);
+      buf.write("fmt ", 12); buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(1, 22);
+      buf.writeUInt32LE(sampleRate, 24); buf.writeUInt32LE(sampleRate * 2, 28); buf.writeUInt16LE(2, 32); buf.writeUInt16LE(16, 34);
+      buf.write("data", 36); buf.writeUInt32LE(numSamples * 2, 40);
+      res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
+      return res.end(buf);
+    }
+    if (path === "/api/admin/rooms" && req.method === "GET") {
+      return json(res, 200, { rooms: state.puckoffRooms || [], playersOnline: rt ? rt.getRoomCount() : 1, totalRooms: (state.puckoffRooms || []).length, totalTimePlayedSeconds: 3600 });
+    }
+    if (path === "/api/admin/users" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
+      return json(res, 200, { success: true, users: Object.values(state.puckoffUsers || {}).map((u) => ({ id: u.uid, email: u.email, username: u.username, icons: u.icons || [], freePacks: u.free_packs || 0 })) });
+    }
+    if (path === "/api/admin/revenue" && req.method === "GET") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
+      return json(res, 200, { success: true, totalRevenue: "0.00", transactions: [] });
+    }
+    if (path === "/api/admin/simulate-purchase" && req.method === "POST") {
+      if (!isAdminAuthorized(req)) return denyAdmin(res);
+      const body = await readBody(req).catch(() => ({}));
+      const u = getOrCreatePuckUser(state, { email: body.email, uid: body.uid });
+      u.free_packs = (u.free_packs || 0) + 1;
+      u.zoins = (u.zoins || 0) + 500;
+      saveState();
+      return json(res, 200, { success: true, user: u });
+    }
+    if (path.startsWith("/api/inventory/") && req.method === "GET") {
+      const email = decodeURIComponent(path.split("/").pop());
+      const u = getOrCreatePuckUser(state, { email });
+      return json(res, 200, { icons: u.icons || [], freePacks: u.free_packs || 0, zoins: u.zoins || 0 });
+    }
+    if (path === "/api/claim-packs" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const u = getOrCreatePuckUser(state, { email: body.email });
+      u.free_packs = Math.max(0, (u.free_packs || 1) - Number(body.count || 1));
+      saveState();
+      return json(res, 200, { success: true, remainingPacks: u.free_packs });
+    }
+    if (path.startsWith("/api/user/profile/") && req.method === "GET") {
+      const uid = decodeURIComponent(path.split("/").pop());
+      const u = getOrCreatePuckUser(state, { uid });
+      return json(res, 200, { success: true, profile: u, ...u });
+    }
+    if (path === "/api/user/saveInventory" || path === "/api/user/pucks/update" || path === "/api/user/resetInventory") {
+      const body = await readBody(req).catch(() => ({}));
+      const u = getOrCreatePuckUser(state, { uid: body.uid, email: body.email });
+      if (path.endsWith("resetInventory")) {
+        u.zoins = 0; u.xp = 0; u.icons = [];
+      } else if (body.updates && typeof body.updates === "object") {
+        Object.assign(u, body.updates);
+      } else {
+        Object.assign(u, body);
+      }
+      saveState();
+      return json(res, 200, { ok: true, success: true, user: u });
+    }
+    if (path === "/api/user/friends" && req.method === "POST") {
+      const users = Object.values(state.puckoffUsers || {}).slice(0, 10).map((u) => ({ uid: u.uid, username: u.username, email: u.email, onlineStatus: u.online_status || "online" }));
+      return json(res, 200, { success: true, friends: users });
+    }
+    if (path === "/api/user/search" && req.method === "GET") {
+      const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
+      const results = Object.values(state.puckoffUsers || {}).filter((u) => !q || (u.username || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q)).slice(0, 8);
+      return json(res, 200, { success: true, results });
+    }
+    if (path.startsWith("/api/user/notifications/")) {
+      return json(res, 200, { ok: true, success: true, notifications: [] });
+    }
+    if (path.startsWith("/api/user/")) return json(res, 200, { ok: true, success: true, users: Object.values(state.puckoffUsers || {}), notifications: [] });
+
+    // --- AllInOne Nutrition (/apps/allinone) ---
+    if ((path === "/api/nutrition/parse" || path === "/api/nutrition/estimate") && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const query = String(body.query || body.text || body.food || "banana").trim();
+      const llm = await callLiteLLM({
+        taskType: "fast",
+        messages: [
+          { role: "system", content: "Estimate nutrition for the meal as ONLY valid JSON: {\"name\":\"...\",\"calories\":250,\"protein\":12,\"carbs\":30,\"fat\":8,\"sugar\":6}" },
+          { role: "user", content: query },
+        ],
+        max_tokens: 180,
+      }).catch(() => ({ content: "" }));
+      let nutrition = { name: query, calories: 220, protein: 10, carbs: 26, fat: 7, sugar: 5 };
+      try {
+        const m = llm.content.match(/\{[\s\S]*\}/);
+        nutrition = { ...nutrition, ...JSON.parse(m ? m[0] : llm.content) };
+      } catch {}
+      return json(res, 200, { ok: true, items: [nutrition], ...nutrition });
+    }
+    if (path.startsWith("/api/nutrition/")) return json(res, 200, { items: [], results: [] });
+
+    // --- Guinea Pig Cam & Soundboard (/apps/guinea) ---
+    if (path === "/api/light/state" && req.method === "GET") return json(res, 200, state.guineaLight || { on: true, color: "#ffd166", brightness: 80 });
+    if (path === "/api/light" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      state.guineaLight = { ...(state.guineaLight || {}), ...body };
+      saveState();
+      return json(res, 200, { ok: true, state: state.guineaLight });
+    }
+    if (path === "/api/stream/status" || path === "/api/stream/health") {
+      return json(res, 200, { ok: true, status: "online", activity: "Bits & Bytes resting calmly", motion: "STATIONARY", light: state.guineaLight });
+    }
+    if (path === "/api/stream/feed" && req.method === "GET") {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#09111f"/><circle cx="320" cy="180" r="90" fill="none" stroke="#22d3ee" stroke-width="2" stroke-opacity="0.4"/><text x="320" y="175" text-anchor="middle" fill="#67e8f9" font-family="monospace" font-size="18">ORACLE VPS STREAM READY</text><text x="320" y="205" text-anchor="middle" fill="#94a3b8" font-family="monospace" font-size="12">Live Hardware Camera Offline · Telemetry Active</text></svg>`;
+      res.writeHead(200, { "Content-Type": "image/svg+xml", "Cache-Control": "no-store" });
+      return res.end(svg);
+    }
+
+    // --- Missing App Route Bridges (AdaptiveLearn, Director, Aria, Loop, OurAI, WhatIsBest, SwarmAgents) ---
+    if (path.startsWith("/api/i18n/")) {
+      if (path === "/api/i18n/locales") return json(res, 200, { locales: ["en", "es", "fr"] });
+      return json(res, 200, {});
+    }
+    if (path === "/api/telemetry/comparison") {
+      return json(res, 200, { runs: [], models: [...TIERS], updatedAt: new Date().toISOString() });
+    }
+    if (path === "/api/me") {
+      const auth = String(req.headers.authorization || "");
+      const entries = state.sugarEntries || [];
+      const sum = (k) => entries.reduce((a, e) => a + (Number(e[k]) || 0), 0);
+      const sugarFields = {
+        today_added_total: sum("sugar_grams"),
+        today_total: sum("sugar_grams"),
+        today_carbs: sum("carbs_grams"),
+        today_protein: sum("protein_grams"),
+        today_caffeine: sum("caffeine_mg"),
+        today_ounces: sum("ounces"),
+        today_calories: sum("calories"),
+        targets: { added: 36, carbs: 250, protein: 140, caffeine: 300, ounces: 64, calories: 2200 },
+      };
+      if (auth.includes("sugar-vps-")) {
+        const uname = auth.split("sugar-vps-")[1] || "alex";
+        return json(res, 200, { user: uname, ...sugarFields });
+      }
+      return json(res, 200, { user: { id: "u-yaeger", email: "yaeger@local", name: "Yaeger", role: "admin" }, ...sugarFields });
+    }
+    if (path === "/api/providers") {
+      const pool = buildKeyPoolInventory();
+      const counts = { groq: 0, mistral: 0, nvidia: 0 };
+      for (const p of pool) counts[p.provider] = (counts[p.provider] || 0) + 1;
+      return json(res, 200, {
+        providers: [
+          { id: "groq", name: "Groq LPU Pool", keys: counts.groq, status: "healthy" },
+          { id: "mistral", name: "Mistral Pool", keys: counts.mistral, status: "healthy" },
+          { id: "nvidia", name: "NVIDIA NIM Pool", keys: counts.nvidia, status: "healthy" },
+        ],
+        totalKeys: pool.length,
+        pool,
+      });
+    }
+    if (path.startsWith("/api/runtime/") || path === "/api/mcp/swarm-board" || path === "/api/vm/status") {
+      if (path === "/api/runtime/compute") return json(res, 200, { active: 1, capacity: 4, host: "147-224-158-118.sslip.io" });
+      if (path === "/api/runtime/runs") return json(res, 200, { runs: [] });
+      if (path === "/api/runtime/threads") return json(res, 200, { threads: [] });
+      if (path === "/api/mcp/swarm-board") return json(res, 200, { tasks: state.swarmTasks || [], messages: [] });
+      if (path === "/api/vm/status") return json(res, 200, { ok: true, status: "ready", mode: "oracle-vps" });
+      return json(res, 200, { ok: true });
+    }
+    if (path === "/api/auth/session") {
+      return json(res, 200, { user: { name: "Yaeger", email: "yaeger@local" }, expires: "2099-01-01T00:00:00.000Z" });
+    }
+    if (path === "/api/auth/_log") {
+      return json(res, 200, { ok: true });
+    }
+    if (path === "/api/objects") {
+      if (!state.calObjects) state.calObjects = [];
+      if (req.method === "POST") {
+        const body = await readBody(req).catch(() => ({}));
+        const item = { id: "obj-" + crypto.randomUUID().slice(0, 8), ...body, updatedAt: new Date().toISOString() };
+        state.calObjects.unshift(item);
+        saveState();
+        return json(res, 201, { ok: true, object: item, objects: state.calObjects });
+      }
+      return json(res, 200, { objects: state.calObjects });
+    }
+    // --- OurAI 1000-Step Riddle Protocol + Live SSE (/apps/ourai) ---
+    if (path === "/api/stream" && req.method === "GET") {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        "Connection": "keep-alive",
+      });
+      const cur = state.ourai || { current_step: 1, ledger: [], step_attempts: 0, total_attempts: 0, active_users: 1, step_initialized_at: new Date().toISOString() };
+      const initPayload = {
+        type: "init",
+        current_step: cur.current_step,
+        step_initialized_at: cur.step_initialized_at,
+        hint_level: 1,
+        seconds_active: 12,
+        time_to_next_hint: 48,
+        ledger: cur.ledger || [],
+        step_attempts: cur.step_attempts || 0,
+        total_attempts: cur.total_attempts || 0,
+        active_users: ouraiClients.size + 1,
+      };
+      res.write(`data: ${JSON.stringify(initPayload)}\n\n`);
+      ouraiClients.add(res);
+      req.on("close", () => ouraiClients.delete(res));
+      return;
+    }
+    if (path === "/api/debug/accelerate" && req.method === "POST") {
+      return json(res, 200, { ok: true, accelerated: true, hint_level: 2 });
+    }
+    if (path === "/api/state") {
+      if (!state.ourai) {
+        state.ourai = {
+          current_step: 1,
+          riddle: "I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?",
+          answer: "echo",
+          lore: "ACT I // THE SIGNAL IN THE SAND — Solve the collective riddle to advance the Ledger.",
+          ledger: [],
+          step_initialized_at: new Date().toISOString(),
+          step_attempts: 0,
+          total_attempts: 0,
+          active_users: 1,
+        };
+      }
+      if (req.method === "POST") {
+        const body = await readBody(req).catch(() => ({}));
+        state.ourai = { ...state.ourai, ...body };
+        saveState();
+      }
+      return json(res, 200, state.ourai);
+    }
+    if (path === "/api/probe" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const guess = String(body.prompt || "").trim().toLowerCase();
+      if (!state.ourai) state.ourai = { current_step: 1, riddle: "I speak without a mouth and hear without ears. What am I?", answer: "echo", lore: "ACT I", ledger: [], step_initialized_at: new Date().toISOString(), step_attempts: 0, total_attempts: 0, active_users: 1 };
+      state.ourai.step_attempts = (state.ourai.step_attempts || 0) + 1;
+      state.ourai.total_attempts = (state.ourai.total_attempts || 0) + 1;
+      const solved = guess.includes(String(state.ourai.answer || "echo").toLowerCase());
+      let feedback = "Keep listening to the acoustics of the canyon...";
+      let proximity = solved ? 100 : Math.min(85, Math.max(12, guess.length * 4));
+      let nextStep = state.ourai.current_step;
+      let nextRiddle = state.ourai.riddle;
+      if (solved) {
+        state.ourai.ledger.unshift({
+          step_id: state.ourai.current_step,
+          user_identifier: String(body.customUserId || "traveler").slice(0, 30),
+          prompt_submitted: body.prompt,
+          output_received: "Solved!",
+          timestamp: new Date().toISOString(),
+        });
+        state.ourai.current_step += 1;
+        state.ourai.riddle = "The more of me you take, the more you leave behind. What am I?";
+        state.ourai.answer = "footsteps";
+        state.ourai.step_attempts = 0;
+        state.ourai.step_initialized_at = new Date().toISOString();
+        nextStep = state.ourai.current_step;
+        nextRiddle = state.ourai.riddle;
+        feedback = "STEP UNLOCKED! Moving to the next riddle.";
+      } else {
+        try {
+          const llm = await callLiteLLM({
+            taskType: "fast",
+            messages: [
+              { role: "system", content: `You judge a riddle guess. Secret answer is "${state.ourai.answer}". Reply with ONLY JSON: {"proximity": 0-95, "hint": "short 1-sentence poetic clue"}` },
+              { role: "user", content: `Riddle: ${state.ourai.riddle}\nGuess: ${guess}` },
+            ],
+            max_tokens: 120,
+          });
+          const m = llm.content.match(/\{[\s\S]*\}/);
+          if (m) {
+            const parsed = JSON.parse(m[0]);
+            if (typeof parsed.proximity === "number") proximity = parsed.proximity;
+            if (parsed.hint) feedback = parsed.hint;
+          }
+        } catch {}
+      }
+      saveState();
+      return json(res, 200, {
+        proximity,
+        hint_level: proximity > 70 ? 2 : 1,
+        step_attempts: state.ourai.step_attempts,
+        total_attempts: state.ourai.total_attempts,
+        stepAdvanced: solved,
+        nextStep,
+        nextRiddle,
+        response: feedback,
+      });
+    }
+    // --- Aria Flow OS RPC (/apps/aria) ---
+    if (path === "/api/rpc" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const fn = String(body.fn || "");
+      const args = Array.isArray(body.args) ? body.args : [];
+      if (!state.ariaTasks) state.ariaTasks = [
+        { id: "aria-1", title: "Review SwarmConnect 37-key router", completed: false, priority: "high", durationMin: 15, difficulty: 2, order: 0 },
+        { id: "aria-2", title: "Explore Aria Flow OS task curation", completed: false, priority: "medium", durationMin: 10, difficulty: 1, order: 1 },
+      ];
+      if (!state.ariaUser) state.ariaUser = { id: "u-aria", passphrase: "demo", handle: "yaeger", multiplier: 1.5, settings: { theme: "obsidian" } };
+
+      if (fn === "getCurrentUser") return json(res, 200, { result: state.ariaUser });
+      if (fn === "loginUser" || fn === "signupUser") {
+        const name = String(args[0]?.passphrase || args[0] || "yaeger");
+        state.ariaUser = { ...state.ariaUser, passphrase: name, handle: name };
+        saveState();
+        return json(res, 200, { result: state.ariaUser, token: process.env.ARIA_SESSION_TOKEN || ("aria-" + crypto.randomUUID()) });
+      }
+      if (fn === "logoutUser") return json(res, 200, { result: true, cleared: true });
+      if (fn === "fetchUserTasks") return json(res, 200, { result: state.ariaTasks });
+      if (fn === "fetchArchivedTasks") return json(res, 200, { result: state.ariaArchived || [] });
+      if (fn === "createUserTasks") {
+        const incoming = Array.isArray(args[0]) ? args[0] : [args[0] || {}];
+        const created = incoming.map((t, i) => ({
+          id: "aria-" + crypto.randomUUID().slice(0, 6),
+          title: String(t.title || t || "Flow Task"),
+          completed: false,
+          priority: t.priority || "medium",
+          durationMin: t.durationMin || 20,
+          difficulty: t.difficulty || 2,
+          order: state.ariaTasks.length + i,
+        }));
+        state.ariaTasks.push(...created);
+        saveState();
+        return json(res, 200, { result: created });
+      }
+      if (fn === "toggleUserTask") {
+        const tid = String(args[0] || "");
+        state.ariaTasks = state.ariaTasks.map((t) => (t.id === tid ? { ...t, completed: !t.completed } : t));
+        saveState();
+        return json(res, 200, { result: state.ariaTasks });
+      }
+      if (fn === "decreaseMultiplier") {
+        state.ariaUser.multiplier = Math.max(1, Number(((state.ariaUser.multiplier || 1) - 0.1).toFixed(2)));
+        saveState();
+        return json(res, 200, { result: state.ariaUser });
+      }
+      if (fn === "clearAllUserTasks") {
+        state.ariaArchived = [...(state.ariaArchived || []), ...state.ariaTasks];
+        state.ariaTasks = [];
+        saveState();
+        return json(res, 200, { result: [] });
+      }
+      if (fn === "updateTaskOrder" || fn === "updateUserSettings") {
+        return json(res, 200, { result: true });
+      }
+      if (fn.startsWith("curateTasksWith")) {
+        const input = String(args[0] || body.prompt || "Plan a productive hour");
+        let curated = [{ title: "Break down core goal into 15-min sprint", priority: "high", durationMin: 15, difficulty: 2 }];
+        try {
+          const llm = await callLiteLLM({
+            taskType: "fast",
+            messages: [
+              { role: "system", content: "Return ONLY a valid JSON array of 3 concise tasks: [{\"title\":\"...\",\"priority\":\"high|medium|low\",\"durationMin\":15,\"difficulty\":1}]" },
+              { role: "user", content: input },
+            ],
+            max_tokens: 350,
+          });
+          const m = llm.content.match(/\[[\s\S]*\]/);
+          if (m) {
+            const arr = JSON.parse(m[0]);
+            if (Array.isArray(arr) && arr.length) curated = arr;
+          }
+        } catch {}
+        return json(res, 200, { result: curated });
+      }
+      return json(res, 200, { result: [] });
+    }
+    // --- Sugar Tracker (/apps/sugar) ---
+    if (path === "/api/login" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const name = String(body.name || "Alex").trim().toLowerCase();
+      return json(res, 200, { user: name, token: "sugar-vps-" + name });
+    }
+    if (path === "/api/logout" && req.method === "POST") return json(res, 200, { ok: true });
+    if (path === "/api/presence/heartbeat") return json(res, 200, { ok: true, user: "alex", online_users: ["alex"] });
+    if (path === "/api/entries" || path.startsWith("/api/entries/")) {
+      if (!state.sugarEntries) state.sugarEntries = [];
+      if (req.method === "POST") {
+        const body = await readBody(req).catch(() => ({}));
+        const item = { id: Date.now(), food_item: body.food_item || "Snack", sugar_grams: Number(body.sugar_grams ?? 6), carbs_grams: Number(body.carbs_grams ?? 18), protein_grams: Number(body.protein_grams ?? 4), calories: Number(body.calories ?? 140), created_at: new Date().toISOString() };
+        state.sugarEntries.unshift(item);
+        saveState();
+        return json(res, 201, { entry: item });
+      }
+      if (req.method === "DELETE") {
+        const id = Number(path.split("/").pop());
+        state.sugarEntries = state.sugarEntries.filter((e) => e.id !== id);
+        saveState();
+        return json(res, 200, { deleted: id });
+      }
+      return json(res, 200, { entries: state.sugarEntries });
+    }
+    if (path === "/api/estimate" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const q = String(body.query || "apple").trim();
+      let est = { food_item: q, sugar_grams: 12, carbs_grams: 22, protein_grams: 2, caffeine_mg: 0, calories: 95 };
+      try {
+        const llm = await callLiteLLM({
+          taskType: "fast",
+          messages: [
+            { role: "system", content: "Return ONLY JSON: {\"food_item\":\"...\",\"sugar_grams\":10,\"carbs_grams\":20,\"protein_grams\":5,\"caffeine_mg\":0,\"calories\":140}" },
+            { role: "user", content: q },
+          ],
+          max_tokens: 150,
+        });
+        const m = llm.content.match(/\{[\s\S]*\}/);
+        if (m) est = { ...est, ...JSON.parse(m[0]) };
+      } catch {}
+      return json(res, 200, est);
+    }
+    if (path === "/api/leaderboard") {
+      return json(res, 200, {
+        active: [{ user: "alex", total: (state.sugarEntries || []).reduce((a, e) => a + (Number(e.sugar_grams) || 0), 0), streak: 3 }],
+        inactive: [],
+        me: "alex",
+        online_users: ["alex"],
+      });
+    }
+    if (path === "/api/leaderboard/chart") return json(res, 200, { series: [], users: ["alex"] });
+    if (path === "/api/weeks/list") return json(res, 200, { weeks: [new Date().toISOString().slice(0, 10)] });
+    if (path.startsWith("/api/weeks/")) return json(res, 200, { entries: state.sugarEntries || [], days: [] });
+    if (path === "/api/feedback") {
+      if (!state.sugarFeedback) state.sugarFeedback = [];
+      if (req.method === "POST") {
+        const b = await readBody(req).catch(() => ({}));
+        state.sugarFeedback.unshift({ id: Date.now(), user: "alex", kind: b.kind || "note", body: b.body || "", created_at: new Date().toISOString() });
+        saveState();
+      }
+      return json(res, 200, { items: state.sugarFeedback });
+    }
+    if (path === "/api/metrics/adjust" && req.method === "POST") return json(res, 200, { ok: true });
+    if (path.startsWith("/api/player/")) {
+      return json(res, 200, { id: path.split("/").pop(), name: "Challenger", elo: 1200, wins: 3, votes: 14 });
+    }
+    // --- WhatIsBest Comparisons & Voting ---
+    if (path === "/api/comparison/random" || path === "/comparison/random") {
+      const list = state.whatisbestComparisons || [];
+      const row = list[Math.floor(Math.random() * Math.max(1, list.length))] || { id: "wib-1", left_text: "Groq LPU", right_text: "Mistral Large", left_votes: 10, right_votes: 8, total_votes: 18, category: "AI" };
+      const tot = Math.max(1, row.total_votes || 1);
+      return json(res, 200, { ...row, left_pct: Math.round((row.left_votes / tot) * 100), right_pct: Math.round((row.right_votes / tot) * 100) });
+    }
+    if (path.startsWith("/api/comparison/") || path.startsWith("/comparison/")) {
+      const id = decodeURIComponent(path.split("/").pop());
+      const row = (state.whatisbestComparisons || []).find((c) => c.id === id) || state.whatisbestComparisons?.[0] || { id, left_text: "Groq LPU Inference", right_text: "Mistral Large Reasoning", left_votes: 18, right_votes: 15, total_votes: 33, category: "AI" };
+      const tot = Math.max(1, row.total_votes || 1);
+      return json(res, 200, { ...row, pair: [{ id: "c1", name: row.left_text }, { id: "c2", name: row.right_text }], left_pct: Math.round((row.left_votes / tot) * 100), right_pct: Math.round((row.right_votes / tot) * 100) });
+    }
+    if ((path === "/api/vote" || path === "/vote") && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const side = body.side === "right" ? "right" : "left";
+      const list = state.whatisbestComparisons || [];
+      const row = list.find((c) => c.id === body.comparison_id) || list[0];
+      if (row) {
+        if (side === "left") row.left_votes += 1;
+        else row.right_votes += 1;
+        row.total_votes = row.left_votes + row.right_votes;
+        saveState();
+      }
+      const tot = Math.max(1, row?.total_votes || 1);
+      return json(res, 200, { success: true, comparison: row ? { ...row, left_pct: Math.round((row.left_votes / tot) * 100), right_pct: Math.round((row.right_votes / tot) * 100) } : null, player: { xp: 40, level: 2, streak: 2 } });
+    }
+    if (path === "/api/leaderboard" || path === "/leaderboard") {
+      if (url.searchParams.has("category") || url.searchParams.has("limit")) {
+        const list = (state.whatisbestComparisons || []).map((r) => {
+          const tot = Math.max(1, r.total_votes || 1);
+          return { ...r, left_pct: Math.round((r.left_votes / tot) * 100), right_pct: Math.round((r.right_votes / tot) * 100), winner: r.left_votes >= r.right_votes ? "left" : "right" };
+        });
+        return json(res, 200, { leaderboard: list, pagination: { total: list.length, limit: 100, offset: 0, hasMore: false } });
+      }
+    }
+    if (path === "/api/categories" || path === "/categories") {
+      const byCat = {};
+      for (const c of state.whatisbestComparisons || []) {
+        const cat = c.category || "General";
+        if (!byCat[cat]) byCat[cat] = { category: cat, count: 0, total_votes: 0 };
+        byCat[cat].count += 1;
+        byCat[cat].total_votes += c.total_votes || 0;
+      }
+      return json(res, 200, Object.values(byCat));
+    }
+    if ((path === "/api/request" || path === "/request") && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const cls = String(body.classification || "Tech").slice(0, 80);
+      const item = { id: "wib-" + crypto.randomUUID().slice(0, 8), left_text: `${cls} Champion`, right_text: `${cls} Challenger`, left_image: "", right_image: "", left_votes: 1, right_votes: 1, total_votes: 2, category: cls, is_active: 1 };
+      state.whatisbestComparisons.unshift(item);
+      if (!state.whatisbestRequests) state.whatisbestRequests = [];
+      state.whatisbestRequests.unshift({ id: item.id, classification: cls, description: body.description || "", status: "completed", created_at: new Date().toISOString() });
+      saveState();
+      return json(res, 200, { success: true, comparisons: [item], category: cls });
+    }
+    if (path === "/api/requests" && req.method === "GET") {
+      return json(res, 200, { requests: state.whatisbestRequests || [] });
+    }
+    if (path === "/api/seo-stats" && req.method === "GET") {
+      return json(res, 200, { totalComparisons: (state.whatisbestComparisons || []).length, categories: 3, totalVotes: 117 });
+    }
+    if (path.startsWith("/api/round-robin/")) {
+      return json(res, 200, { items: state.whatisbestComparisons || [] });
+    }
+    if (path === "/api/stream/list-clips") return json(res, 200, { clips: state.guineaClips || [] });
+    if (path === "/api/stream/clip-it" && req.method === "POST") {
+      const clip = { id: "clip-" + Date.now(), name: "Piggy Highlight", createdAt: new Date().toISOString() };
+      state.guineaClips.unshift(clip);
+      saveState();
+      return json(res, 201, { ok: true, clip });
+    }
+    if ((path === "/api/stream/save-photo" || path === "/api/stream/save-clip" || path === "/api/stream/upload" || path === "/api/stream/upload-audio") && req.method === "POST") {
+      return json(res, 200, { ok: true, saved: true, ts: new Date().toISOString() });
+    }
+    if (path === "/api/stream/audio-command" || path === "/api/stream/latest-audio") {
+      const latest = state.guineaAudioQueue?.[0] || null;
+      return json(res, 200, { ok: true, command: latest, queue: state.guineaAudioQueue || [] });
+    }
+    if (path === "/api/stream/send-audio" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      state.guineaAudioQueue.unshift({ ...body, ts: new Date().toISOString() });
+      state.guineaAudioQueue = state.guineaAudioQueue.slice(0, 20);
+      saveState();
+      return json(res, 200, { ok: true, queued: body });
+    }
+
+    // --- Marketing Funnel & Attribution (/api/track-visit, /api/funnel, /api/subscribe) ---
+    if (path === "/api/track-visit" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const source = String(body.utm_source || body.source || "direct").slice(0, 60);
+      const appSlug = String(body.app || "arena").slice(0, 60);
+      if (!state.funnel) state.funnel = { totalVisits: 0, bySource: {}, byApp: {}, recent: [] };
+      state.funnel.totalVisits += 1;
+      state.funnel.bySource[source] = (state.funnel.bySource[source] || 0) + 1;
+      state.funnel.byApp[appSlug] = (state.funnel.byApp[appSlug] || 0) + 1;
+      state.funnel.recent.unshift({ source, app: appSlug, campaign: body.utm_campaign || "", ts: new Date().toISOString() });
+      state.funnel.recent = state.funnel.recent.slice(0, 50);
+      saveState();
+      return json(res, 200, { ok: true, totalVisits: state.funnel.totalVisits });
+    }
+    if (path === "/api/funnel" && req.method === "GET") {
+      return json(res, 200, { ...(state.funnel || {}), subscribersCount: (state.subscribers || []).length });
+    }
+    if (path === "/api/subscribe" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const email = String(body.email || "").trim().slice(0, 120);
+      if (!email || !email.includes("@")) return json(res, 400, { error: "Valid email required" });
+      if (!state.subscribers) state.subscribers = [];
+      if (!state.subscribers.some((s) => s.email === email)) {
+        state.subscribers.unshift({ email, source: body.source || "arena", ts: new Date().toISOString() });
+        saveState();
+      }
+      return json(res, 201, { ok: true, count: state.subscribers.length });
+    }
+
+    // --- Permanent Universal KV / Collection Store for Future Apps (/api/kv/:ns) ---
+    if (path === "/api/apps" && req.method === "GET") {
+      return json(res, 200, {
+        ok: true,
+        host: "https://147-224-158-118.sslip.io/api",
+        origin: "https://yaegerbomb42.github.io",
+        namespaces: Object.keys(state.kv || {}),
+        tiers: [...TIERS],
+      });
+    }
+    if (path.startsWith("/api/kv/")) {
+      const parts = path.slice("/api/kv/".length).split("/").filter(Boolean).map(decodeURIComponent);
+      const ns = parts[0];
+      const key = parts[1];
+      if (!ns || !isSlug(ns, 32)) {
+        metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_namespace" });
+        return json(res, 400, { error: "Namespace must be 1-32 lowercase letters, digits, _ or -" });
+      }
+      if (key && !isKvKey(key)) {
+        metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_key" });
+        return json(res, 400, { error: "Key must be 1-64 letters, digits, . _ : -" });
+      }
+      if (!state.kv) state.kv = {};
+      if (!state.kv[ns]) state.kv[ns] = {};
+      if (req.method === "GET") {
+        return json(res, 200, key ? { key, value: state.kv[ns][key] ?? null } : { namespace: ns, items: state.kv[ns] });
+      }
+      if (req.method === "POST" || req.method === "PUT" || req.method === "PATCH") {
+        const gate = writeAuth(req, res, "kv");
+        if (!gate) return;
+        if (!await limitRest(`kv:${gate.sub || clientIp(req)}`, restGuard.limits.kvBucket)) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "rate_limited" });
+          return json(res, 429, { error: "Too many writes. Slow down." });
+        }
+        const body = await readBody(req);
+        const parsed = restGuard.kv(body);
+        if (!parsed.ok) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "invalid" });
+          return json(res, 413, { error: parsed.error });
+        }
+        const k = key || String(body.key || body.id || crypto.randomUUID().slice(0, 8));
+        if (!isKvKey(k)) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "invalid_key" });
+          return json(res, 400, { error: "Key must be 1-64 letters, digits, . _ : -" });
+        }
+        if (!state.kv[ns][k] && Object.keys(state.kv[ns]).length >= restGuard.limits.maxKvKeysPerNamespace) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "capacity" });
+          return json(res, 409, { error: "Namespace is full" });
+        }
+        if (Object.keys(state.kv).length >= restGuard.limits.maxKvNamespaces && !state.kv[ns]) {
+          metrics.note("rest_rejected_total", { route: "kv", reason: "capacity" });
+          return json(res, 409, { error: "KV store is full" });
+        }
+        state.kv[ns][k] = key ? parsed.value : (body.value !== undefined ? body.value : body);
+        saveState();
+        return json(res, 200, { ok: true, namespace: ns, key: k, value: state.kv[ns][k] });
+      }
+      if (req.method === "DELETE") {
+        if (key) delete state.kv[ns][key];
+        else delete state.kv[ns];
+        saveState();
+        return json(res, 200, { ok: true });
+      }
+    }
+
+    return json(res, 404, { error: "Not found" });
+  } catch (err) {
+    logEvent("error", "http.unhandled", {
+      requestId,
+      method: req.method,
+      path: String(req.url || "").split("?")[0].slice(0, 120),
+      message: String(err?.message || err).slice(0, 200),
+    });
+    const status = err.status || 500;
+    return json(res, status, { error: err.message || "Internal server error" });
+  }
+});
+
+const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGINS });
+
+server.listen(PORT, "0.0.0.0", () => {
+  // Report the actual bound port (PORT may be 0 = ephemeral, e.g. in tests).
+  const boundPort = server.address()?.port ?? PORT;
+  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${boundPort}`);
+  logEvent("info", "server.started", { port: boundPort, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
+});
+
+process.on("unhandledRejection", (err) => {
+  metrics.note("process_unhandled_rejections_total");
+  logEvent("error", "process.unhandled_rejection", { message: String(err?.message || err).slice(0, 200) });
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logEvent("info", "server.shutdown", { signal });
+  try { rt.io.close(); } catch {}
+  try { rt.mp.close(); } catch {}
+  try { sharedLimiter?.close?.(); } catch {}
+  try { saveState(); } catch {}
+  try { server.close(); } catch {}
+  // Deliberately referenced: a graceful stop must terminate even if a socket
+  // library leaves a handle open.
+  setTimeout(() => process.exit(0), 50);
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

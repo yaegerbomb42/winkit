@@ -1,26 +1,78 @@
-# Pulse — Your Personal Feed Curator (`apps/curaitor`)
+# Curaitor — Pulse
 
-A prebuilt Lovable/Vite React export: `index.html` loads a minified bundle
-(`assets/index-*.js`, ~460 KB) and stylesheet. There is no React source in
-this repo and the bundle/CSS must not be hand-edited. Everything new lives in
-the **Pulse Plus** progressive-enhancement layer under `plus/`, which works
-on top of the DOM the bundle renders.
+Live: https://yaegerbomb42.github.io/apps/curaitor/ · Hub pod: `curaitor`
 
-**The app:** an onboarding screen asks you to pick at least 3 interest
-domains ("Start my feed"), then renders a feed of curated cards (15 built-in
-items across AI, film, food, gaming, style, music…). Each card (`<article>`)
-shows a title, summary, source/domain, confidence tag, tags and a
-"why you" line; clicking a card opens a detail modal.
+"Your taste engine": pick domains on the onboarding screen and the feed
+curates content per domain with context, confidence and a rabbit hole.
+12 bundled picks across film/food/tech/games/events/etc.
 
-**Deployment quirk:** the bundle's `BrowserRouter` only has a `/` route and
-its images use root-absolute `/assets/…` paths, so under `/apps/curaitor/`
-it would render its 404 page. `index.html` therefore contains a small inline
-script (before the bundle) that strips the mount prefix, pins relative URLs
-with a `<base>` element, and lets `plus/main.js` restore the real URL after
-the router has matched (a `popstate` guard in the same inline script keeps
-back/forward navigation from flashing the 404 route). Plus also rewrites
-`/assets/…` image srcs to the correct mount. This produces no console
-errors and never touches the bundle.
+## Layout
+
+| Path | What it is |
+|---|---|
+| `index.html` | Shell: YAEGER_API_BRIDGE + Pulse meta + pre-boot path normalization |
+| `assets/index-jgoX-sza.js` (452K) | The app bundle (React + router + feed). **No source in this repo** — it is a Lovable-generated Vite export; see below. |
+| `assets/index-i9e5gDez.css` | Tailwind build |
+| `assets/*.jpg` | Hero images used by bundle items and the og:image |
+| `pulse-enhance.js` | Additive enhancement layer (below) — never touches the bundle internals |
+| `test/smoke.mjs` | Static + unit smoke (no browser): run `node apps/curaitor/test/smoke.mjs` |
+
+## Source recovery
+
+This is a minified Lovable export (`og:title` was literally "Lovable App").
+There is no source in the repo, and a decompile is not recommended. What we
+did instead:
+
+- Cleaned all Lovable artifacts from the shell (og/twitter/author meta, dead
+  `placeholder.svg`) and pointed og:image at a real hero asset.
+- Fixed real defects surgically, each with a unique exact-string match and a
+  smoke-test guard:
+  - **Subpath 404**: the router only had a `/` route, so `/apps/curaitor/`
+    (and the hub iframe's `index.html`) rendered "404 Page not found".
+    The router now gets `basename` derived from `location.pathname`, the
+    404 page's "Return to Home" link respects the subpath, and
+    `/index.html` normalizes to `/` before the bundle boots.
+- Recovering the actual React source from the owner remains the long-term
+  fix; everything added here is designed to survive a rebuild (delete
+  `pulse-enhance.js` + its `<script>` tag when the real source lands).
+
+## AI curation: `pulse-enhance.js`
+
+Exposes `window.PulseAPI = { health(), enhance(interests), buildPrompt(), apiBase }`:
+
+- `health()` probes `https://147-224-158-118.sslip.io/api/health` (read-only).
+  The bridge's own **offline fallback answers `/api/health` with
+  `service:"offline-fallback"`** when the net/API is down, and the health
+  payload reports `litellm:false` when the LLM backend is down even if the
+  API is up. The pill is honest about both: `AI live` only when
+  `litellm:true`, otherwise `AI backend unavailable` / `offline`.
+- `enhance(interests)` POSTs `{messages:[...]}` to `/api/llm/chat` (the
+  gateway route used by other pods) and reads `{content}`. It is triggered
+  only by the optional "✨ AI briefing" button (interests are read
+  best-effort from the selected onboarding chips). Hard timeout (20s),
+  and the bridge's fabricated "Offline fallback active…" reply is treated
+  as unavailable, never shown as a briefing.
+- The bundled feed itself is fully offline and is **never** modified by
+  this layer.
+- Accessibility: aria labels on icon-only controls, alt="" on decorative
+  images, focus-visible outlines, reduced-motion support.
+
+Dependency note: `/api/llm/chat` was 500ing (`fetch failed`) while the
+`yaeger-litellm` container crash-looped on the VPS (unreadable
+`/app/config.yaml` bind mount). Fixed 2026-12-16 in the ops lane
+(`chmod 644`; see `ops/services.json`) — verified 200 `{content}` after.
+Pulse still degrades gracefully whenever the backend is down.
+
+## Tests
+
+```bash
+node apps/curaitor/test/smoke.mjs            # 22 checks: branding, refs, router patch, PulseAPI behavior
+node ops/scripts/check-bridge.mjs            # bridge canonical-hash check
+```
+
+Browser QA (agent-browser): onboarding → pick 3 domains → feed renders 12
+picks → AI briefing button shows the graceful unavailable message while
+litellm is down → no console errors.
 
 ## Pulse Plus layer (`plus/`)
 
@@ -51,29 +103,19 @@ Accessibility: real `<button>`s everywhere, labelled dialogs
 (`role="dialog"`, `aria-modal`), `aria-pressed` toggle state, visible
 `:focus-visible` rings, and an `aria-live` status line.
 
-## Run locally
-
-From the repo root:
-
-```bash
-python3 -m http.server 8000
-# open http://127.0.0.1:8000/apps/curaitor/
-```
-
-## Test
+### Pulse Plus tests
 
 ```bash
 cd apps/curaitor
 node --check plus/core.js
 node --check plus/main.js
-npm test            # node --test "tests/**/*.test.js" (glob form: Node 22's
-                    # test runner no longer accepts a bare directory path)
+npm test            # node --test "tests/**/*.test.js"
 ```
 
 `tests/core.test.js` covers fuzzy scoring, preset filtering, the saved-item
 store (in-memory storage shim, including a throwing-storage fallback),
-export/import, and share-hash round trips. `tests/static.test.js` checks
-based on the real files that `index.html` carries the canonical
-`YAEGER_API_BRIDGE` exactly once (byte-identical to `apps/drive/index.html`),
-has no `lovable.dev` leftovers, references only files that exist, and that
-the plus script loads after the bundle.
+export/import, and share-hash round trips. `tests/static.test.js` checks on
+the real files that `index.html` carries the canonical `YAEGER_API_BRIDGE`
+exactly once (byte-identical to `apps/drive/index.html`), has no
+`lovable.dev` leftovers, references only files that exist, and that the plus
+script loads after the bundle.

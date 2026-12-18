@@ -21,11 +21,11 @@
  * Old caches are dropped in activate.
  */
 
-const CACHE_VERSION = 'dweebs-mall-v2';
+const CACHE_VERSION = 'dweebs-mall-v3';
 // The build appends its id here (vite.config.js → precacheManifest) so every deploy gets a fresh cache.
 const BUILD_ID = 'mxqsk0ky';
 const CACHE_NAME = `${CACHE_VERSION}-${BUILD_ID}`;
-const SHELL = ['./', './index.html', './favicon.svg', './manifest.webmanifest'];
+const SHELL = ['./', './index.html', './favicon.svg', './manifest.webmanifest', './wonder-dweebs.js'];
 // Every hashed build asset (JS bundle with Warfare + Rapier, CSS, fonts), injected at build time so the
 // FIRST online visit already makes the whole Mall, Dweeb Warfare included, playable offline. Before this
 // the assets were only cached when re-fetched under the worker, so a first visit was not offline-ready.

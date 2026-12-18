@@ -89,11 +89,11 @@
       "compose": "~/infra/docker-compose.yml",
       "composeService": "gamewithfam-server",
       "container": "gamewithfam-server",
-      "bind": "0.0.0.0:3003 (PUBLIC \u2014 flagged, bypasses proxy)",
-      "publicPath": "http://147.224.158.118:3003/ (direct)",
-      "healthUrl": "http://147.224.158.118:3003/",
+      "bind": "172.17.0.1:3003",
+      "publicPath": "none (bridge-only; fam TLS route queued DEPLOY-VNEXT.md \u00a72)",
+      "healthUrl": null,
       "deploy": "rsync",
-      "notes": "2026-12-16 public doctor probe: http://147.224.158.118:3003/ empty-reply after ~10s (also /socket.io/ polling) despite inventory snapshot listing container healthy \u2014 verify container/logs via SSH; TLS fam-host route + bind tightening queued in DEPLOY-VNEXT.md \u00a72 / RELIABILITY-PROPOSAL.md."
+      "notes": "2026-12-16 evening: container restarted by another lane, healthy, :3003 rebound to 172.17.0.1 only (public exposure closed, verified via SSH + bridge curl 200). No public healthUrl until fam TLS route lands; doctor SSH section covers it."
     },
     {
       "id": "litellm",

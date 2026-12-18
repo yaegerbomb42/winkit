@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- YAEGER_API_BRIDGE -->
+<script>
+(function(){
+  var API = "https://147-224-158-118.sslip.io/api";
+  var API_ORIGIN = "https://147-224-158-118.sslip.io";
+  window.YAEGER_API = API;
+
+  function rewriteUrl(u) {
+    if (typeof u !== "string") return u;
+    var cleanU = u;
+    cleanU = cleanU.replace(/https?:\/\/[^/]*(swarmconnect\.site|looper\.icu|yaeger\.info|famgame\.app|whatisbest\.cloud)/g, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/[a-z0-9-]+\.147-224-158-118\.sslip\.io/gi, API_ORIGIN);
+    cleanU = cleanU.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?/g, API_ORIGIN);
+
+    // Route ALL external AI provider SDK/fetch calls transparently through SwarmConnect Oracle VPS gateway
+    if (cleanU.indexOf("generativelanguage.googleapis.com") !== -1) return API + "/v1/gemini";
+    if (cleanU.indexOf("api.anthropic.com") !== -1) return API + "/v1/messages";
+    if (/https?:\/\/[^/]*(openai\.azure\.com|api\.openai\.com|api\.groq\.com|api\.mistral\.ai|api\.cerebras\.ai|integrate\.api\.nvidia\.com|openrouter\.ai)/i.test(cleanU)) {
+      if (cleanU.indexOf("/models") !== -1 && cleanU.indexOf("chat") === -1) return API + "/v1/models";
+      return API + "/v1/chat/completions";
+    }
+
+    var relPrefixes = [
+      "/challenges/", "/player/", "/comparison/", "/telemetry/", "/i18n/",
+      "/runtime/", "/mcp/", "/vm/", "/auth/", "/stream/"
+    ];
+    for (var i = 0; i < relPrefixes.length; i++) {
+      if (cleanU.indexOf(relPrefixes[i]) === 0) return API + cleanU;
+      var absP = API_ORIGIN + relPrefixes[i];
+      if (cleanU.indexOf(absP) === 0) return API + cleanU.slice(API_ORIGIN.length);
+    }
+    if (cleanU.indexOf("/dandd/stats") !== -1 || cleanU === "/stats") return API + "/stats";
+    if (cleanU.indexOf("/pixelworld/status") !== -1 || cleanU === "/status") return API + "/v1/status";
+    if (cleanU.indexOf("/spider-connect/video") !== -1 || cleanU === "/video") return API + "/stream/feed";
+    if (cleanU.indexOf("/stream/feed") !== -1) return API + "/stream/feed";
+    if (cleanU.indexOf("/api/") === 0) return API + cleanU.slice(4);
+    return cleanU;
+  }
+
+  function offlineFallback(urlStr, init) {
+    var method = (init && init.method ? String(init.method) : "GET").toUpperCase();
+    var p = String(urlStr || "");
+    try { p = new URL(p, location.href).pathname; } catch (e) {}
+    var storeKey = "yaeger_offline_store:" + p.split("/").slice(0, 4).join("/");
+    var read = function(def) { try { var r = localStorage.getItem(storeKey); return r ? JSON.parse(r) : def; } catch(e) { return def; } };
+    var write = function(v) { try { localStorage.setItem(storeKey, JSON.stringify(v)); } catch(e) {} };
+    var payload = null;
+
+    if (p.indexOf("/api/notes") === 0) {
+      var list = read([]);
+      if (method === "POST") {
+        var b = {}; try { b = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var item = { id: "local-" + Date.now(), content: b.content || "", workspace: b.workspace || "regular", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+        list.unshift(item); write(list); payload = item;
+      } else { payload = list; }
+    } else if (p.indexOf("/api/monk/notes") === 0) {
+      var mlist = read([{ id: "intro-1", text: "Silence is the sanctuary where thoughts dissolve into presence.", created_at: "Offline" }]);
+      if (method === "POST") {
+        var mb = {}; try { mb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        var mi = { id: "note-" + Date.now(), text: mb.text || "", created_at: "Just now" };
+        mlist.unshift(mi); write(mlist); payload = { status: "ok", note: mi };
+      } else { payload = { notes: mlist, unified_stream: mlist.map(function(x){return x.text;}).join(" • "), count: mlist.length }; }
+    } else if (p.indexOf("/api/monk/reflect") === 0) {
+      payload = { reflection: "Breathe gently; let every thought pass like a cloud across still water." };
+    } else if (p.indexOf("/api/sphere/content") === 0) {
+      var slist = read([{ id: "1", title: "Showcase Arena Core", description: "Offline spatial node", content_type: "project" }]);
+      if (method === "POST") {
+        var sb = {}; try { sb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        slist.unshift({ id: String(Date.now()), title: sb.title || "Node", description: sb.description || "", content_type: sb.content_type || "project" });
+        write(slist);
+      }
+      payload = { items: slist };
+    } else if (p.indexOf("/api/clipper/process") === 0) {
+      payload = { status: "success", result_id: "offline", source_type: "youtube", clips: [
+        { index: 0, display_title: "Opening Hook (Offline)", reason: "Key intro moment.", start_seconds: 10, end_seconds: 38, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } },
+        { index: 1, display_title: "Main Highlight (Offline)", reason: "Core insight segment.", start_seconds: 85, end_seconds: 122, quality: { resolution: "1080p", fps: 60, vcodec: "h264" } }
+      ]};
+    } else if (p.indexOf("/api/bucket") === 0) {
+      payload = { items: read([]) };
+    } else if (p.indexOf("/api/entries") === 0) {
+      payload = { entries: read([]) };
+    } else if (p.indexOf("/api/challenges/") === 0) {
+      payload = { challenge: { id: "offline-1", challenge_text: "Take 4 slow box breaths (4s in, 4s hold, 4s out, 4s hold).", duration_minutes: 10, completion_count: 1 } };
+    } else if (p.indexOf("/api/metrics") === 0) {
+      payload = { projects: [{ id: "yaeger-info", name: "Yaeger Hub", summary: "Offline Showcase Arena", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 }], system: { name: "YAEGER INFRA", loc: 66038, hours: 1209, progress: 88 }, last_updated: new Date().toISOString() };
+    } else if (p.indexOf("/api/posts") === 0) {
+      payload = [];
+    } else if (p === "/api/health") {
+      payload = { ok: true, status: "ok", service: "offline-fallback" };
+    } else if (p === "/api/projects") {
+      payload = { projects: [{ id: "yaeger-hub", name: "Yaeger Showcase Arena", path: "/yaeger-hub", status: "ready", sourceKind: "local", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-11) === "/directives") {
+      payload = { directives: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-7) === "/cycles") {
+      payload = { cycles: [] };
+    } else if (p.indexOf("/api/projects/") === 0 && p.slice(-15) === "/cycles/current") {
+      payload = null;
+    } else if (p.indexOf("/api/projects/") === 0 && (p.indexOf("cycle-settings") !== -1 || p.indexOf("comparison") !== -1)) {
+      payload = p.indexOf("comparison") !== -1 ? { runs: [] } : null;
+    } else if (p === "/api/telemetry/sessions") {
+      payload = { sessions: [] };
+    } else if (p === "/api/needs-you") {
+      payload = { items: [], count: 0 };
+    } else if (p === "/api/keys") {
+      payload = { keys: [{ id: "offline", provider: "litellm", label: "VPS LiteLLM Pool", status: "healthy" }] };
+    } else if (p === "/api/models") {
+      payload = { models: [{ id: "smart-fast", provider: "groq+mistral" }, { id: "smart-code", provider: "mistral+nvidia" }] };
+    } else if (p === "/api/roles") {
+      payload = { roles: [] };
+    } else if (p.indexOf("/api/router/") === 0) {
+      payload = { sessions: [], aliases: [] };
+    } else if (p === "/api/stats") {
+      var now = Date.now();
+      payload = { generatedAt: now, windowStart: now - 86400000, windowEnd: now, buckets: [], totals: { yes: 70, no: 30, total: 100, yesPct: 70, noPct: 30 }, lastHour: { yes: 7, no: 3, total: 10, yesPct: 70 }, lastReportAt: now, recent: [] };
+    } else if (p === "/api/report") {
+      payload = { ok: true };
+    } else if (p === "/api/computers") {
+      payload = { computers: [{ id: "local", name: "Offline Browser Mode", status: "online" }] };
+    } else if (p === "/api/auth/me") {
+      payload = { user: { id: "u-demo", email: "yaeger@local", name: "Yaeger", role: "admin" } };
+    } else if (p === "/api/auth/api-keys") {
+      payload = { key: "sk-yaeger-local-" + Date.now(), keys: [] };
+    } else if (p === "/api/usage" || p === "/api/azure-balance" || p.indexOf("/api/v1/azure-credits") === 0) {
+      payload = { ok: true, balance: 0, usedRequests: 14, totalRequests: 14, totalTokens: 4200, cost: 0 };
+    } else if (p === "/api/alexa/metrics") {
+      payload = { ok: true, queriesTotal: 14, avgLatencyMs: 280, activeModel: "groq/openai/gpt-oss-120b + mistral-small-latest" };
+    } else if (p === "/api/alexa/simulate") {
+      payload = { ok: true, response: "Smart Bot offline fallback ready. Connect Oracle VPS for live Groq + Mistral inference.", engine: "local-fallback", latencyMs: 12 };
+    } else if (p === "/api/v1/status") {
+      payload = { ok: true, status: "online", tiers: ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"] };
+    } else if (p === "/api/v1/models") {
+      payload = { object: "list", data: [{ id: "smart-fast", object: "model" }, { id: "smart-code", object: "model" }] };
+    } else if (p === "/api/v1/memory") {
+      payload = { memories: [] };
+    } else if (p.indexOf("/api/nutrition/") === 0) {
+      payload = { ok: true, items: [{ name: "Sample Meal", calories: 250, protein: 12, carbs: 30, fat: 8 }] };
+    } else if (p === "/api/light/state") {
+      payload = { on: true, color: "#ffd166", brightness: 80 };
+    } else if (p.indexOf("/api/stream/") === 0) {
+      payload = { ok: true, status: "online", activity: "Offline cam preview", clips: [] };
+    } else if (p === "/api/admin/rooms") {
+      payload = { rooms: [{ id: "local-1", name: "Offline Puck Arena", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }] };
+    } else if (p.indexOf("/api/user/") === 0) {
+      payload = { ok: true, uid: "guest", username: "Player", coins: 1500, wins: 0, pucks: ["classic"], inventory: [] };
+    } else if (p.indexOf("/api/kv/") === 0) {
+      var kvKey = "yaeger_kv:" + p;
+      if (method === "POST" || method === "PUT" || method === "PATCH") {
+        var kb = {}; try { kb = JSON.parse((init && init.body) || "{}"); } catch(e){}
+        try { localStorage.setItem(kvKey, JSON.stringify(kb)); } catch(e){}
+        payload = { ok: true, value: kb };
+      } else {
+        var kr = null; try { kr = JSON.parse(localStorage.getItem(kvKey) || "null"); } catch(e){}
+        payload = { value: kr, items: kr || {} };
+      }
+    } else if (p.indexOf("/api/roadmap-analysis") === 0) {
+      payload = { results: [], provider: "offline-fallback" };
+    } else if (p.indexOf("/api/ai") === 0 || p.indexOf("/api/generate") === 0 || p.indexOf("/api/chat") === 0 || p.indexOf("/api/studio/chat") === 0 || p.indexOf("/api/board-agent/chat") === 0 || p.indexOf("/api/v1/chat") === 0 || p.indexOf("/api/v1/intelligent") === 0 || p.indexOf("/api/v1/responses") === 0) {
+      var txt = "Offline fallback active — connect Oracle VPS (" + API_ORIGIN + ") for live LiteLLM inference.";
+      payload = { text: txt, output: txt, content: txt, narration: txt, choices: [{ index: 0, message: { role: "assistant", content: txt }, finish_reason: "stop" }] };
+    } else {
+      payload = { ok: true, offline: true };
+    }
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  }
+
+  var origFetch = window.fetch;
+  if (typeof origFetch === "function") {
+    window.fetch = function(input, init) {
+      var _origRewrite = typeof rewriteUrl === "function" ? rewriteUrl : function(u) { return u; };
+      var extraHostRe = new RegExp("^https?://[^/]*(puckoff\.tech|turbotoolbox\.me|gamewithfam\.com|swarmagents\.azure-api\.net|turbotoolbox-default-rtdb\.firebaseio\.com|[a-z0-9-]+\.147-224-158-118\.sslip\.io)(?=[/?#]|$)", "i");
+      rewriteUrl = function(u) {
+        if (!u || typeof u !== "string") return u;
+        if (u.indexOf("data:") === 0 || u.indexOf("blob:") === 0) return u;
+        var appApiMatch = u.match(/^\/apps\/[^/]+\/(api\/.*)$/);
+        if (appApiMatch) return "https://147-224-158-118.sslip.io/" + appApiMatch[1];
+        if (extraHostRe.test(u)) return u.replace(extraHostRe, "https://147-224-158-118.sslip.io");
+        if (u.indexOf("/socket.io") === 0 || u.indexOf("socket.io/") === 0 || u.indexOf("/ws") === 0) {
+          return "https://147-224-158-118.sslip.io" + (u.charAt(0) === "/" ? "" : "/") + u;
+        }
+        return _origRewrite(u);
+      };
+      try {
+        if (window.EventSource && !window.__yaegerEsWrapped) {
+          var OrigES = window.EventSource;
+          window.EventSource = function(u, cfg) {
+            return new OrigES(rewriteUrl(String(u)), cfg);
+          };
+          window.EventSource.prototype = OrigES.prototype;
+          window.__yaegerEsWrapped = true;
+        }
+        if (window.WebSocket && !window.__yaegerWsWrapped) {
+          var OrigWS = window.WebSocket;
+          var wsHostRe = new RegExp("^wss?://[^/]*(dweebs|gamewithfam\.com|puckoff\.tech|swarmconnect\.site|[a-z0-9-]+\.147-224-158-118\.sslip\.io|yaegerbomb42\.github\.io)(?=/|$)", "i");
+          window.WebSocket = function(u, protos) {
+            var rewritten = String(u).replace(wsHostRe, "wss://147-224-158-118.sslip.io");
+            if (rewritten.indexOf("/") === 0) rewritten = "wss://147-224-158-118.sslip.io" + rewritten;
+            return protos ? new OrigWS(rewritten, protos) : new OrigWS(rewritten);
+          };
+          window.WebSocket.prototype = OrigWS.prototype;
+          window.__yaegerWsWrapped = true;
+        }
+      } catch (_e) {}
+      var rawCheck = typeof input === "string" ? input : (input && input.url ? input.url : "");
+      if (rawCheck) {
+        var nextUrl = rewriteUrl(rawCheck);
+        if (typeof input === "string") input = nextUrl;
+        else if (input && input.url && nextUrl !== rawCheck) input = new Request(nextUrl, input);
+      }
+      var targetUrl = "";
+      try {
+        if (typeof input === "string") {
+          input = rewriteUrl(input);
+          targetUrl = input;
+        } else if (typeof URL !== "undefined" && input instanceof URL) {
+          input = rewriteUrl(input.href);
+          targetUrl = input;
+        } else if (typeof Request !== "undefined" && input instanceof Request) {
+          var nextUrl = rewriteUrl(input.url);
+          targetUrl = nextUrl;
+          if (nextUrl !== input.url) {
+            var opts = {
+              method: input.method, headers: input.headers, mode: input.mode,
+              credentials: input.credentials, cache: input.cache, redirect: input.redirect,
+              referrer: input.referrer, integrity: input.integrity
+            };
+            if (input.method === "GET" || input.method === "HEAD") {
+              input = new Request(nextUrl, opts);
+            } else {
+              var self = this;
+              return input.clone().blob().then(function(body) {
+                opts.body = body;
+                return origFetch.call(self, new Request(nextUrl, opts), init).catch(function() { return offlineFallback(nextUrl, opts); });
+              });
+            }
+          }
+        }
+      } catch (e) {}
+      var p = origFetch.call(this, input, init);
+      if (targetUrl.indexOf(API_ORIGIN) === 0) {
+        return p.catch(function() { return offlineFallback(targetUrl, init); });
+      }
+      return p;
+    };
+  }
+
+  if (window.XMLHttpRequest && XMLHttpRequest.prototype && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url) {
+      var args = Array.prototype.slice.call(arguments);
+      try {
+        var uStr = String(url);
+        args[1] = rewriteUrl(uStr);
+      } catch (e) {}
+      return origOpen.apply(this, args);
+    };
+  }
+})();
+</script>
+<!-- /YAEGER_API_BRIDGE -->
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word Blitz — 4×4 word duel</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="Word Blitz: a fast 4x4 word-grid duel. Trace adjacent letters, beat the clock, the AI, or friends online.">
+<style>
+:root{--bg:#0d1020;--panel:#171b31;--panel2:#1e243f;--line:#2c3357;--txt:#f2f4ff;--mut:#aab2d5;--acc:#ffb020;--acc2:#7c5cff;--good:#2fd67a;--bad:#ff5d73;--radius:16px}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(900px 600px at 20% -10%,#2a2158 0%,rgba(13,16,32,0) 60%),radial-gradient(800px 500px at 110% 10%,#5a3410 0%,rgba(13,16,32,0) 55%),var(--bg);color:var(--txt);min-height:100vh}
+button{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:.55rem .9rem;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,select{font:inherit;color:var(--txt);background:#10152a;border:1px solid var(--line);border-radius:12px;padding:.55rem .7rem;min-width:0}
+label{font-size:.85rem;color:var(--mut)}
+.wrap{max-width:980px;margin:0 auto;padding:1rem 1rem 3rem}
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem 1rem;justify-content:space-between}
+h1{margin:.2rem 0;font-size:clamp(1.7rem,6vw,2.6rem);letter-spacing:.02em}
+h1 .bolt{color:var(--acc)}
+.tag{color:var(--mut);margin:.1rem 0 0;max-width:56ch}
+.card{background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(255,255,255,.015)),var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:1rem;margin-top:1rem}
+.controls{display:flex;flex-wrap:wrap;gap:.55rem;align-items:end}
+.controls .field{display:flex;flex-direction:column;gap:.25rem}
+.seg{display:flex;gap:.35rem;flex-wrap:wrap}
+.mode-btn[aria-pressed="true"]{background:linear-gradient(135deg,var(--acc2),#4a37c9);border-color:#9d8cff;color:#fff;font-weight:700}
+.primary{background:linear-gradient(135deg,var(--acc),#ff8a3d);border-color:#ffd08a;color:#231300;font-weight:800}
+.check{display:flex;align-items:center;gap:.45rem;color:var(--txt);font-size:.9rem}
+.check input{width:1.1rem;height:1.1rem;accent-color:var(--acc)}
+.layout{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:1rem;align-items:start}
+@media(max-width:760px){.layout{grid-template-columns:1fr}}
+.hud{display:flex;flex-wrap:wrap;gap:.5rem 1.2rem;align-items:center;justify-content:space-between;margin-bottom:.6rem}
+.hud .big{font-size:1.35rem;font-weight:800}
+.timerbar{height:10px;background:#10152a;border:1px solid var(--line);border-radius:99px;overflow:hidden;margin-bottom:.8rem}
+#timerBar{height:100%;width:100%;background:linear-gradient(90deg,var(--good),var(--acc));transition:width .25s linear}
+#timerBar.low{background:linear-gradient(90deg,var(--bad),var(--acc))}
+.board{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;width:min(430px,94vw);margin:0 auto;touch-action:none;user-select:none;-webkit-user-select:none}
+.tile{position:relative;aspect-ratio:1;border-radius:16px;border:2px solid var(--line);background:linear-gradient(180deg,#262e52,#1a2038);color:var(--txt);font-size:clamp(1.4rem,7vw,2.1rem);font-weight:800;text-transform:uppercase;display:flex;align-items:center;justify-content:center;padding:0;touch-action:none}
+.tile.inpath{background:linear-gradient(180deg,#ffd76e,#ff9d2e);color:#2a1600;border-color:#ffe3a1;transform:scale(1.05)}
+.tile.flash{box-shadow:0 0 0 4px var(--good)}
+.tile .step{position:absolute;top:4px;right:7px;font-size:.7rem;font-weight:800;opacity:.75}
+.current{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;justify-content:space-between;margin-top:.8rem;min-height:2.4rem}
+#currentWord{font-size:1.25rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:var(--acc)}
+#feedback{font-weight:700;min-height:1.4rem;margin-top:.4rem}
+#feedback.good{color:var(--good)} #feedback.bad{color:var(--bad)} #feedback.info{color:var(--mut)}
+#comboText{color:var(--acc);font-weight:800}
+#comboText.pop{animation:pop .35s ease}
+@keyframes pop{40%{transform:scale(1.35)}}
+.type-row{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+.type-row input{flex:1 1 160px;text-transform:lowercase}
+ul.words{list-style:none;margin:.5rem 0 0;padding:0;display:flex;flex-wrap:wrap;gap:.4rem}
+ul.words li{background:#10152a;border:1px solid var(--line);border-radius:99px;padding:.3rem .65rem;font-weight:700}
+ul.words li .pts{color:var(--acc);font-weight:800}
+.scores{display:flex;flex-direction:column;gap:.4rem;margin-top:.5rem}
+.scores .row{display:flex;justify-content:space-between;gap:1rem;background:#10152a;border:1px solid var(--line);border-radius:12px;padding:.5rem .75rem}
+.hidden{display:none!important}
+.small{font-size:.88rem;color:var(--mut)}
+.badge{display:inline-block;border-radius:99px;padding:.05rem .5rem;font-size:.72rem;font-weight:800;background:var(--acc2);color:#fff}
+.badge.you{background:var(--good);color:#04240f}.badge.shared{background:var(--bad)}
+.badge.missed{background:#39406b;color:var(--mut)}.badge.ai{background:#38b6ff;color:#04222e}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:18px;z-index:60;background:#232a4d;border:1px solid var(--acc);color:var(--txt);border-radius:12px;padding:.65rem 1rem;font-weight:700;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.overlay{position:fixed;inset:0;background:rgba(5,6,16,.78);z-index:50;display:flex;align-items:flex-start;justify-content:center;overflow:auto;padding:1rem}
+.sheet{background:var(--panel);border:1px solid var(--acc);border-radius:20px;max-width:640px;width:100%;padding:1.2rem;margin:auto}
+.sheet h2{margin-top:0}
+ol.lb{margin:.5rem 0 0;padding-left:1.4rem}
+ol.lb li{margin:.25rem 0}
+.helpgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.8rem}
+.helpgrid h3{margin:.2rem 0 .4rem}
+kbd{background:#10152a;border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:0 .35rem;font-family:inherit}
+.rowbtns{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1><span class="bolt" aria-hidden="true">⚡</span> Word Blitz</h1>
+      <p class="tag">A 4×4 word-grid duel. Trace paths of adjacent letters (diagonals count, each tile once per word, minimum 3 letters — the <strong>Qu</strong> tile counts as two letters). Longest word wins the glory.</p>
+    </div>
+    <button id="muteBtn" type="button" aria-pressed="false" aria-label="Toggle sound (M)">🔊 Sound on</button>
+  </header>
+
+  <section class="card" aria-label="Game setup">
+    <div class="controls">
+      <div class="field"><label for="playerName">Player name</label>
+        <input id="playerName" maxlength="24" autocomplete="nickname" placeholder="Player">
+      </div>
+      <div class="field"><span id="modeLabel" aria-hidden="true"><label>Mode</label></span>
+        <div class="seg" role="group" aria-labelledby="modeLabel">
+          <button type="button" class="mode-btn" data-mode="solo" aria-pressed="true">Solo blitz</button>
+          <button type="button" class="mode-btn" data-mode="ai" aria-pressed="false">vs AI</button>
+          <button type="button" class="mode-btn" data-mode="daily" aria-pressed="false">Daily board</button>
+          <button type="button" class="mode-btn" data-mode="online" aria-pressed="false">Play online</button>
+        </div>
+      </div>
+      <div class="field" id="diffField"><label for="difficultySel">AI difficulty</label>
+        <select id="difficultySel">
+          <option value="easy">Easy</option>
+          <option value="normal" selected>Normal</option>
+          <option value="hard">Hard</option>
+        </select>
+      </div>
+      <label class="check" id="cancelWrap"><input type="checkbox" id="cancelShared" checked> Shared words cancel (duel rule)</label>
+      <button type="button" id="startBtn" class="primary">▶ Start round · 90s</button>
+    </div>
+    <p class="small" id="seedLabel">No round yet — press Start.</p>
+    <p class="small" id="dailyBest"></p>
+    <div id="onlinePanel" class="hidden" aria-label="Online room">
+      <p><strong>Online room:</strong> <span id="mpStatus">Not connected.</span></p>
+      <div class="rowbtns">
+        <button type="button" id="copyInviteBtn">Copy invite link</button>
+        <button type="button" id="mpStartBtn" class="primary" disabled>Host: start for everyone</button>
+        <button type="button" id="mpLeaveBtn">Leave room</button>
+      </div>
+      <div class="scores" id="mpPlayers" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <div class="layout">
+    <main class="card" aria-label="Board">
+      <div class="hud">
+        <div><div class="small">Time</div><div class="big" id="timerText">1:30</div></div>
+        <div><div class="small">Your score</div><div class="big" id="scoreText">0</div></div>
+        <div id="aiHud" class="hidden"><div class="small">AI score</div><div class="big" id="aiScoreText">0</div></div>
+      </div>
+      <div class="timerbar" aria-hidden="true"><div id="timerBar"></div></div>
+      <div class="board" id="board" role="group" aria-label="4 by 4 letter grid. Drag, tap tiles in sequence, or type a word below."></div>
+      <div class="current">
+        <div>Word: <span id="currentWord">—</span> <span id="comboText" aria-live="polite"></span></div>
+        <div class="rowbtns" style="margin-top:0">
+          <button type="button" id="clearBtn">Clear</button>
+          <button type="button" id="submitBtn" class="primary">✓ Submit path</button>
+        </div>
+      </div>
+      <p id="feedback" class="info" role="status" aria-live="polite">Drag across tiles, tap a sequence, or type a word and press Enter.</p>
+      <form class="type-row" id="wordForm">
+        <label class="hidden" for="wordInput">Type a word</label>
+        <input id="wordInput" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="12" placeholder="Type a word, press Enter…">
+        <button type="submit" aria-label="Submit typed word">Submit word</button>
+      </form>
+    </main>
+
+    <aside>
+      <section class="card hidden" id="aiPanel" aria-label="AI opponent">
+        <h2 style="margin:.1rem 0">🤖 AI opponent</h2>
+        <p class="small" id="aiMeta">Starts hunting when the round begins.</p>
+        <ul class="words" id="aiWords"></ul>
+      </section>
+      <section class="card" aria-label="Your words">
+        <h2 style="margin:.1rem 0">Your words <span class="small" id="foundCount"></span></h2>
+        <ul class="words" id="foundList"></ul>
+        <p class="small" id="noWords">None yet — find a 3-letter starter!</p>
+      </section>
+      <section class="card" aria-label="Leaderboard">
+        <h2 style="margin:.1rem 0">🏆 Leaderboard <span class="small">(Word Blitz, top 10)</span></h2>
+        <ol class="lb" id="leaderboardList"></ol>
+        <p class="small">Scores save when the server is reachable; otherwise they are kept on this device.</p>
+      </section>
+    </aside>
+  </div>
+
+  <section class="card helpgrid" aria-label="How to play">
+    <div><h3>🎮 Controls</h3><p class="small"><strong>Drag</strong> across tiles (drag back to undo a tile). <strong>Tap</strong> tiles in sequence, then ✓ Submit. Or <strong>type</strong> a word + <kbd>Enter</kbd>. <kbd>Esc</kbd> clears, <kbd>M</kbd> toggles sound (when not typing), <kbd>Backspace</kbd> edits.</p></div>
+    <div><h3>⭐ Scoring</h3><p class="small">3–4 letters = 1 · 5 = 2 · 6 = 3 · 7 = 5 · 8+ = 11. Streaks of valid finds build your combo flair (cosmetic — points stay classic).</p></div>
+    <div><h3>⚔️ Duels &amp; online</h3><p class="small">In vs-AI and online rounds the “shared words cancel” duel rule can zero words both sides found. Online: host shares the invite link, presses start, everyone races on the same seeded board for 90s.</p></div>
+    <div><h3>📅 Daily</h3><p class="small">One board per UTC day for everyone. Your best daily score is remembered on this device.</p></div>
+  </section>
+</div>
+
+<div id="revealWrap" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="revealTitle">
+  <div class="sheet">
+    <h2 id="revealTitle">⏰ Time!</h2>
+    <p id="revealSummary"></p>
+    <p class="small"><span class="badge you">You</span> <span class="badge ai">AI / rival</span> <span class="badge shared">shared · cancelled</span> <span class="badge missed">missed</span></p>
+    <ul class="words" id="allWordsList"></ul>
+    <div class="rowbtns">
+      <button type="button" id="againBtn" class="primary">↻ Play again</button>
+      <button type="button" id="closeRevealBtn">Close</button>
+    </div>
+  </div>
+</div>
+<div id="toast" class="hidden" role="status" aria-live="polite"></div>
+<script src="../../assets/wonder-mp.js"></script>
+<script src="../../assets/wonder-id.js"></script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
