@@ -34,7 +34,7 @@ const HIGH_STAKES = /\b(pay|payment|purchase|buy now|checkout|place order|delete
 const INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;
 // Email/calendar/files sends + deletes always ask (unless HITL mode is "never"): the
 // winkit-connectors tools by name, and direct proxy/action-API calls that would bypass them.
-const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)/i;
+const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)/i;
 
 
 const HITL_STALE_MS = 10 * 60 * 1000;
