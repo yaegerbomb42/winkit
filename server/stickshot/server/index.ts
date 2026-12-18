@@ -19,6 +19,8 @@
  */
 
 import { createServer, type IncomingMessage, type Server as HttpServer } from 'node:http';
+import { realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { Server, type Socket } from 'socket.io';
 import { Arena } from './sim.ts';
 import {
@@ -251,7 +253,13 @@ export function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
 
 const isMain = (() => {
   try {
-    return import.meta.url === new URL(`file://${process.argv[1]}`).href;
+    if (!process.argv[1]) return false;
+    // Symlink-safe: compare real paths (macOS /var -> /private/var, /tmp -> /private/tmp).
+    try {
+      return realpathSync(process.argv[1]) === realpathSync(new URL(import.meta.url));
+    } catch {
+      return import.meta.url === pathToFileURL(process.argv[1]).href;
+    }
   } catch {
     return false;
   }

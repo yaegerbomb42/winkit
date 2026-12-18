@@ -505,6 +505,18 @@ async function main() {
   process.exitCode = r.code;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Symlink-safe self-invocation check: Node loads the module through the
+// resolved path (/var -> /private/var on macOS) while argv[1] keeps the
+// symlinked one, so compare real paths and fall back to resolve().
+function invokedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (invokedDirectly()) {
   await main();
 }
