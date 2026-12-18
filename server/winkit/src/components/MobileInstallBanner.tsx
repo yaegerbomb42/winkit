@@ -7,7 +7,9 @@
  * the tracker in lib/pwa; iOS Safari gets Share → Add to Home Screen
  * instructions instead (iOS has no prompt event). Dismissal is remembered in
  * localStorage, and the banner never renders when the app is already running
- * standalone. All browser access happens in effects, so SSR markup is stable.
+ * standalone. Platform/dismissal are read in lazy state initializers (the
+ * helpers are SSR-safe); the first render is always hidden — visibility is
+ * derived from a timer-set episode — so SSR markup stays stable.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -32,23 +34,23 @@ export interface MobileInstallBannerProps {
 }
 
 export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileInstallBannerProps) {
-  const [info, setInfo] = useState<PlatformInfo | null>(null);
-  const [prompt, setPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [dismissed, setDismissed] = useState(true);
-  const [visible, setVisible] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const trackerRef = useRef<InstallPromptTracker | null>(null);
-  const initRef = useRef(false);
-
-  // Platform + dismissal state, once, after hydration.
-  useEffect(() => {
-    if (initRef.current) return;
-    initRef.current = true;
+  // Platform + dismissal, read once. The helpers return empty/unknown signals
+  // during SSR, and the banner is hidden until the delay timer fires, so the
+  // server and first client render both produce no markup.
+  const [info] = useState<PlatformInfo | null>(() => {
     const signals = readStandaloneSignals();
-    if (isStandalone(signals)) return;
-    setInfo(detectPlatform(signals.navigator ?? null));
-    setDismissed(isInstallBannerDismissed());
-  }, []);
+    return isStandalone(signals) ? null : detectPlatform(signals.navigator ?? null);
+  });
+  const [prompt, setPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [dismissed, setDismissed] = useState<boolean>(() => {
+    const signals = readStandaloneSignals();
+    return isStandalone(signals) ? true : isInstallBannerDismissed();
+  });
+  const [busy, setBusy] = useState(false);
+  // Eligibility episode the delay timer has fired for (-1 = never). Visibility
+  // is derived from this below, so no effect sets state synchronously.
+  const [visibleEpisode, setVisibleEpisode] = useState(-1);
+  const trackerRef = useRef<InstallPromptTracker | null>(null);
 
   // Native install prompt (Android/desktop Chromium) and appinstalled cleanup.
   useEffect(() => {
@@ -63,7 +65,7 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
     };
     const onInstalled = () => {
       tracker.clear();
-      setVisible(false);
+      setVisibleEpisode(-1);
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
     window.addEventListener("appinstalled", onInstalled);
@@ -83,19 +85,27 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
 
   const eligible = !!info && !dismissed && (info.iosSafari || prompt !== null);
 
+  // Each false→true eligibility transition opens a new episode (the React
+  // "adjust state during render" pattern); the old episode's fired timer can
+  // never make a later episode visible early.
+  const [prevEligible, setPrevEligible] = useState(false);
+  const [episode, setEpisode] = useState(0);
+  if (eligible !== prevEligible) {
+    setPrevEligible(eligible);
+    if (eligible) setEpisode(episode + 1);
+  }
+  const visible = eligible && visibleEpisode === episode;
+
   useEffect(() => {
-    if (!eligible) {
-      setVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setVisible(true), delayMs);
+    if (!eligible) return;
+    const timer = window.setTimeout(() => setVisibleEpisode(episode), delayMs);
     return () => window.clearTimeout(timer);
-  }, [eligible, delayMs]);
+  }, [eligible, delayMs, episode]);
 
   const dismiss = () => {
     dismissInstallBanner();
     setDismissed(true);
-    setVisible(false);
+    setVisibleEpisode(-1);
   };
 
   const install = async () => {
@@ -104,7 +114,7 @@ export function MobileInstallBanner({ delayMs = 1500, className = "" }: MobileIn
     setBusy(true);
     try {
       const outcome = await tracker.prompt();
-      if (outcome !== "unavailable") setVisible(false);
+      if (outcome !== "unavailable") setVisibleEpisode(-1);
     } finally {
       setBusy(false);
     }
