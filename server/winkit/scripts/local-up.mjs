@@ -195,7 +195,15 @@ async function runHostMode() {
   child.on("exit", (code) => process.exit(code ?? 0));
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+// Symlink-safe self-invocation (see install.mjs invokedDirectly).
+const isMain = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
 if (isMain) {
   console.log("Winkit local" + (useVm ? " + VM" : "") + (useDockerMode ? " (container mode)" : " (host mode)") + "\n");
   (useDockerMode ? runDockerMode() : runHostMode()).catch((e) => { console.error(e); process.exit(1); });

@@ -277,6 +277,12 @@ app.get('/', (req, res) => {
     res.send('FamGame Server 2.0 is Running! 🚀');
 });
 
+// Machine-readable health probe (proxy/doctor). `/` stays for the legacy
+// Docker HEALTHCHECK, which expects a 200 text response.
+app.get('/healthz', (req, res) => {
+    res.json({ ok: true, service: 'gamewithfam-server', uptime_s: Math.round(process.uptime()) });
+});
+
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
     cors: {
