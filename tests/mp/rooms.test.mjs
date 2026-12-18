@@ -55,12 +55,20 @@ for (const transport of ['websocket', 'polling']) {
     await send(host, "ping", Date.now());
     const migration = once(guest, 'mp:host-left');
     host.disconnect();
+    // A transport drop promotes a live interim host immediately so the room
+    // keeps an authority while the dropped host's slot is held for reconnect.
     assert.equal((await migration)[0].newHostId, peer.playerId);
+    // Returning inside the reconnect grace window restores the crown to the
+    // original host (held-host contract, server/yaeger-api/test/mp-server.test.mjs
+    // "a host blip promotes an interim host; reclaim inside the hold restores the crown").
+    const restored = once(guest, 'mp:host-left');
     const resumed = await send(returning, 'join', { game, code, token, playerId });
     assert.equal(resumed.playerId, playerId);
     assert.equal(resumed.slot, slot);
-    assert.equal(resumed.room.hostId, peer.playerId);
+    assert.equal(resumed.room.hostId, playerId, 'returning host reclaims the crown inside the hold window');
     assert.deepEqual(resumed.state, { turn: 7 });
+    assert.equal((await restored)[0].reason, 'host-returned');
+    assert.equal((await restored)[0].newHostId, playerId);
     await send(returning, 'leave');
     await send(guest, 'leave');
     assert.equal((await send(guest, 'join', { game, code })).error, 'not_found');
