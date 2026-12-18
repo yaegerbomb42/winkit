@@ -40,7 +40,11 @@ jobs:
       - name: Syntax check
         run: node --check server.mjs && node --check realtime.mjs && node --check mp.mjs && node --check legacy-guard.mjs && node --check puck-authority.mjs && node --check rest-guard.mjs && node --check metrics.mjs && node --check log.mjs && node --check rest-auth.mjs && node --check redis-client.mjs && node --check redis-rate-limit.mjs && node --check ../../ops/scripts/check-api.mjs && node --check ../../assets/wonder-auth.js
       - name: Test (MP protocol, limits, reconnect, origin policy)
-        run: timeout --kill-after=10 300 npm test
+        run: |
+          set -o pipefail
+          timeout --kill-after=10 300 npm test 2>&1 | tee /tmp/test-output.log | awk '/^not ok|^ +(error|code|message|failureType|stack)|^# (fail|tests)|^# pass/{print "::error::" substr($0, 1, 200)}'
+          # Reverse so the newest (most fatal) lines land in the annotation cap.
+          tail -n 30 /tmp/test-output.log | tac | while IFS= read -r line; do echo "::warning::$line"; done
       - name: Deploy smoke gate (health, readiness, sessions, writes)
         env:
           YAEGER_STATE_FILE: ${{ runner.temp }}/yaeger-state.json

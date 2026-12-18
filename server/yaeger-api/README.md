@@ -687,3 +687,18 @@ Known games have per-run ceilings (`star-rider` 5M, `stickshot` 1M, `puckoff`
 reach the leaderboard; unknown games still use the global 1e9 cap.
 
 See `PROTOCOL.md` for the full event/endpoint contract.
+
+## Testing & CI
+
+`.github/workflows/yaeger-api-ci.yml` runs on every PR/push touching `server/yaeger-api/**`:
+
+1. `npm ci` (lockfile-pinned), syntax checks on all server modules.
+2. `node --test test/*.test.mjs`:
+   - `test/mp.test.mjs`, `test/legacy.test.mjs`, `test/client.test.mjs` — /mp protocol, legacy namespace guards, browser client contract.
+   - `test/server.test.mjs` — HTTP integration: boots the real `server.mjs` against a stub LiteLLM upstream and verifies health/status truthfulness, security headers, HMAC-signed bridge tokens (tamper rejection), KV round-trips, 400/404/413 handling, per-IP AI rate limits (429 + `Retry-After`), 5xx sanitization, WS ping/pong, socket.io chat relay, per-socket LLM throttling, and graceful SIGTERM shutdown (exit 0).
+
+Failed runs surface the failing assertions plus the last 30 log lines as check annotations.
+
+### New environment variables
+
+See `.env.example`: `AUTH_SECRET` (HMAC secret for bridge tokens), `RATE_GLOBAL_MAX`, `RATE_LLM_MAX` (per-IP per-minute budgets), `DATA_FILE` (state path).

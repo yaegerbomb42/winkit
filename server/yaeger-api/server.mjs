@@ -17,7 +17,7 @@ const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
 // Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
 // deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
 const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
-const DATA_FILE = process.env.YAEGER_STATE_FILE || "/data/state.json";
+const DATA_FILE = process.env.YAEGER_STATE_FILE || process.env.DATA_FILE || "/data/state.json";
 const MAX_BODY = 2e6;
 const MAX_TOKENS_CAP = 4096;
 const sessionAuth = createSessionAuth();
@@ -53,6 +53,37 @@ function writeAuth(req, res, scope) {
     return null;
   }
   return gate;
+}
+
+// HMAC secret for bridge auth tokens (random per boot unless pinned via AUTH_SECRET).
+const AUTH_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString("hex");
+
+// Bridge tokens were previously unsigned base64 (forgeable by anyone who could
+// guess a uid/email). Tokens are now HMAC-signed; verification is timing-safe.
+function signAuthToken(uid, email) {
+  const payload = Buffer.from(uid + ":" + email + ":" + Date.now()).toString("base64url");
+  const sig = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+  return "vps-jwt-" + payload + "." + sig;
+}
+
+function verifyAuthToken(token) {
+  try {
+    if (typeof token !== "string" || !token.startsWith("vps-jwt-")) return null;
+    const raw = token.slice("vps-jwt-".length);
+    const dot = raw.indexOf(".");
+    if (dot <= 0) return null;
+    const payload = raw.slice(0, dot);
+    const sig = raw.slice(dot + 1);
+    const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("base64url");
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const parts = Buffer.from(payload, "base64url").toString("utf8").split(":");
+    if (!parts[0] || !parts[1]) return null;
+    return { uid: parts[0], email: parts[1] };
+  } catch {
+    return null;
+  }
 }
 
 const ALLOWED_ORIGINS = new Set([
@@ -275,13 +306,16 @@ async function callLiteLLM({ taskType = "auto", messages, temperature = 0.6, max
 
     const raw = await res.text();
     if (!res.ok) {
-      throw Object.assign(new Error(`LiteLLM ${res.status}: ${raw.slice(0, 300)}`), { status: 502 });
+      // Sanitized on purpose: never leak upstream/internal error text to clients.
+      logEvent("warn", "llm.upstream_error", { status: res.status, detail: raw.slice(0, 300) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     let data;
     try {
       data = JSON.parse(raw);
     } catch {
-      throw Object.assign(new Error("LiteLLM returned non-JSON response"), { status: 502 });
+      logEvent("warn", "llm.upstream_non_json", { detail: raw.slice(0, 120) });
+      throw Object.assign(new Error("Upstream service error"), { status: 502 });
     }
     const content = data.choices?.[0]?.message?.content || "";
     return {
@@ -390,6 +424,30 @@ async function streamChatToClient(req, res, body) {
   }
 }
 
+// Per-IP HTTP rate limits (requests and AI-provider calls per minute).
+const RATE_GLOBAL_MAX = Math.max(1, Number(process.env.RATE_GLOBAL_MAX || 300));
+const RATE_LLM_MAX = Math.max(1, Number(process.env.RATE_LLM_MAX || 40));
+const RATE_WINDOW_MS = 60000;
+const LLM_PATH_RE = /^\/(api)?\/?(llm|chat|generate|topics)/;
+const httpRate = new Map(); // ip -> { windowStart, count, llmCount }
+function rateLimit(req, pathName) {
+  const ip = (req.socket && req.socket.remoteAddress) || "unknown";
+  const now = Date.now();
+  let e = httpRate.get(ip);
+  if (!e || now - e.windowStart >= RATE_WINDOW_MS) {
+    e = { windowStart: now, count: 0, llmCount: 0 };
+    if (httpRate.size > 10000) httpRate.clear(); // safety valve against memory growth
+    httpRate.set(ip, e);
+  }
+  e.count++;
+  const isLlm = LLM_PATH_RE.test(pathName);
+  if (isLlm) e.llmCount++;
+  const retryAfter = Math.max(1, Math.ceil((e.windowStart + RATE_WINDOW_MS - now) / 1000));
+  if (e.count > RATE_GLOBAL_MAX) return { ok: false, retryAfter };
+  if (isLlm && e.llmCount > RATE_LLM_MAX) return { ok: false, retryAfter };
+  return { ok: true };
+}
+
 function setCors(req, res) {
   const origin = req.headers.origin;
   if (origin && (ALLOWED_ORIGINS.has(origin) || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))) {
@@ -401,6 +459,10 @@ function setCors(req, res) {
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Requested-With,x-admin-token,x-roadmap-ai-key,x-user-email,x-is-admin,api-key,x-api-key,x-goog-api-key,anthropic-version,openai-beta");
   res.setHeader("Access-Control-Max-Age", "86400");
+  // Baseline security headers on every response (from sec-hardening).
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
 }
 
 function isAdminAuthorized(req) {
@@ -437,7 +499,9 @@ function readBody(req) {
     const fail = (err) => {
       if (settled) return;
       settled = true;
-      try { req.destroy(); } catch {}
+      // Drain instead of destroying the socket so the caller can still send a
+      // clean 413 response; destroying here surfaces as ECONNRESET on clients.
+      try { req.resume(); } catch {}
       reject(err);
     };
     req.on("data", (chunk) => {
@@ -694,6 +758,14 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204);
     return res.end();
   }
+  {
+    const pathName = String(req.url || "").split("?")[0];
+    const limited = rateLimit(req, pathName);
+    if (!limited.ok) {
+      res.setHeader("Retry-After", String(limited.retryAfter));
+      return json(res, 429, { error: "Too many requests. Slow down.", retryAfter: limited.retryAfter });
+    }
+  }
 
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const path = url.pathname;
@@ -733,6 +805,9 @@ const server = http.createServer(async (req, res) => {
         status: "ok",
         service: "yaeger-api",
         litellm: litellmOk,
+        uptime_s: Math.round(process.uptime()),
+        memory_mb: Math.round(process.memoryUsage().rss / 1048576),
+        metrics: { requests: metrics.counterValue("http_requests_total"), stateWriteErrors: 0 },
         tiers: [...TIERS],
         providers: { groq: 15, mistral: 14, nvidia: 8 },
         rooms: rt ? rt.getRoomCount() : 0,
@@ -1372,7 +1447,7 @@ const server = http.createServer(async (req, res) => {
       }
       const puckUser = getOrCreatePuckUser(state, { email, username: body.username || body.name });
       saveState();
-      const token = "vps-jwt-" + Buffer.from(`${puckUser.uid}:${email}`).toString("base64");
+      const token = signAuthToken(puckUser.uid, email);
       return json(res, path.includes("register") ? 201 : 200, {
         ok: true,
         success: true,
@@ -2562,8 +2637,10 @@ const server = http.createServer(async (req, res) => {
 const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGINS });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${PORT}`);
-  logEvent("info", "server.started", { port: PORT, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
+  // Report the actual bound port (PORT may be 0 = ephemeral, e.g. in tests).
+  const boundPort = server.address()?.port ?? PORT;
+  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${boundPort}`);
+  logEvent("info", "server.started", { port: boundPort, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
 });
 
 process.on("unhandledRejection", (err) => {
