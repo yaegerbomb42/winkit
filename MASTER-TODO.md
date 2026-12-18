@@ -1,3 +1,13 @@
+# **"spark"**
+
+> If all I've built for the past 2 years has failed, it's not cause I'm not trying. I'm failing cause I'm designing from a broken place. True novel creation like I dream of comes from within. What I've been missing is that spark.
+>
+> — James, 2026-12-17
+
+Everything below serves this. No phase, no fleet, no one-shot substitutes for it. The work starts from the spark or it doesn't start.
+
+---
+
 # Gameplan — Winkit + One Game
 
 **Decision (2026-12-17):** The wheel resolves down to two things.
