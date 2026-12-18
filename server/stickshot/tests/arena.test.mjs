@@ -4,6 +4,7 @@ import { Arena, TUNING, mulberry32 } from '../server/sim.ts';
 import {
   NEUTRAL_INPUT,
   PROTOCOL_VERSION,
+  RESPAWN_SECONDS,
   WORLD,
   sanitizeArenaInput,
   sanitizeName,
@@ -41,6 +42,8 @@ test('protocol validation sanitises hostile input', () => {
   assert.equal(sanitizeName('<script>x</script>  A very long name here', 'P'), 'scriptx/script A');
   assert.equal(sanitizeName(42, 'Fallback'), 'Fallback');
   assert.equal(PROTOCOL_VERSION, 2);
+  assert.equal(RESPAWN_SECONDS, 1);
+  assert.equal(TUNING.respawnTime, RESPAWN_SECONDS);
 });
 
 test('world geometry is sane', () => {
@@ -131,15 +134,20 @@ test('gun: ammo, reload, kill, respawn with spawn shield', () => {
   const { arena, a, b } = duel();
   b.hp = 20;
   arena.setInput(a.id, input({ fire: true, aimAngle: 0 }));
-  steps(arena, 90);
+  let killSteps = 0;
+  while (!b.dead && killSteps < 90) { arena.step(DT); killSteps++; }
   assert.equal(b.dead, true);
   assert.equal(b.deaths, 1);
   assert.equal(a.kills, 1);
+  assert.ok(b.respawnIn > 0 && b.respawnIn <= TUNING.respawnTime, `respawn timer ${b.respawnIn}`);
   const snap = arena.snapshot(0, Date.now());
   assert.ok(snap.events.some((e) => e.type === 'kill' && e.victim === b.id));
-  // Respawn after ~3s, full hp, spawn shield
-  for (let i = 0; i < 140 && b.dead; i++) arena.step(DT);
+  // Respawn after ~1s (RESPAWN_SECONDS), full hp, spawn shield
+  let respawnSteps = 0;
+  while (b.dead && respawnSteps < 90) { arena.step(DT); respawnSteps++; }
   assert.equal(b.dead, false);
+  assert.ok(respawnSteps <= Math.ceil(TUNING.respawnTime * 30) + 1,
+    `respawned after ~1s (${respawnSteps} ticks)`);
   assert.equal(b.hp, TUNING.maxHp);
   assert.ok(b.spawnShield > 0);
   // Magazine empties and reloads
