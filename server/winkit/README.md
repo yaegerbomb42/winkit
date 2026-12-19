@@ -1,36 +1,89 @@
-# SWINK
+# Winkit
 
-This will be the ultimate project.
+**Open the website, pick a model your machine can run, type a task — an
+agent works on it in a private VM on your own computer, with the live VM,
+full trajectory, saved work, and replays in view. Two clicks to first task.
+No API key, no account, no config files.**
 
-Grounded. Engineered. Success bound. Market based. Integrated into all avenues. Single focused. Pruned from my 70 apps, condensed into the most novel creative app that actually took off.
+Try it: <https://yaegerbomb42.github.io/apps/winkit/> — or install the
+helper below and it opens the app already paired.
 
-Forged December 10, 2026, 10:14 PM. Authorless.
+## Two clicks to your first task
 
-What it will become is unknown. It will not compete. It will breathe its own air, free of competition.
+**1. Power it with your machine (recommended, free, no key).** One command
+detects your CPU/GPU/RAM/disk, recommends an Ollama model that fits,
+installs/starts Ollama and pulls the model if needed, installs Winkit
+under `~/.winkit`, creates a hardware-matched VM, and opens the web app
+already paired:
 
-## Why Swink
+```bash
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+```
 
-The name is built on purpose:
+Prefer to see the plan first? Add `--dry-run` — it prints exactly what
+would happen and changes nothing. The installer is idempotent: re-run it
+to resume or repair. On Windows, `.\scripts\install.ps1 -Helper` (from a
+checkout) does hardware + Ollama + model natively and hands off to WSL2
+for the daemon/VM/pairing.
 
-- **Win** — the word is in there, in its psychology.
-- **Wink** — instantly memorable, easy to recall.
-- **Sink** — rhyming, so it's easy to learn as a new term.
-- It sounds like **swim + sink combined** — the sink-or-swim test, replacing fight-or-flight.
+**2. Type a task.** "Organize these files", "build me a landing page",
+"research X and write a brief" — the agent runs in the VM while you watch
+the trajectory; multiple contexts run as tabs, and every run is saved for
+replay.
 
-Swink is the ultimate test of years of coding and vibe-coding experience. The largest project ever taken on. Engineered so precisely there will be no bugs on day-0 launch. Built on the backs of giants. And it will outperform frontier in all categories, in whatever it becomes.
+**Or bring your own key.** Already have a provider key? Skip the local
+model: paste the key (or a whole `.env`) into the landing page's
+"Bring your own key" lane — the provider is detected automatically, the
+key is validated, then saved to the host vault, never inside the VM. You
+pay your provider directly; Winkit adds nothing.
 
-## Etymology
+## What fits your machine
 
-Swink is an archaic English word, dating back to Old English (*swincan*). As a verb it means "to toil or work hard"; as a noun, "labor / drudgery." It still survives in Scottish dialect and British school slang.
+The helper and the web app share one catalog
+([`shared/ollama-catalog.mjs`](shared/ollama-catalog.mjs)) — these are the
+actual recommendation floors, not marketing numbers. Download is the
+one-time model pull; budget disk for the download plus ~5 GB working room.
 
-## The name is taken
+| Your RAM | Recommended model | Download | VM size it pairs with |
+| --- | --- | --- | --- |
+| 8 GB | Qwen2.5 Coder 3B | 1.9 GB | Small — 2 CPU / 4 GB / 20 GB disk |
+| 16 GB | Qwen2.5 Coder 7B | 4.7 GB | Medium — 4 CPU / 8 GB / 40 GB disk |
+| 24 GB | Qwen2.5 Coder 14B | 9.0 GB | Medium–Large |
+| 32 GB+ | Qwen2.5 Coder 32B | 19.0 GB | Large — 6 CPU / 12 GB / 60 GB disk |
+| 64 GB+ | Llama 3.3 70B | 43.0 GB | Large |
 
-Swink is taken. The process is documented. So Swink becomes... **Winkit**.
+A discrete GPU changes the math: the model runs from VRAM (6 GB VRAM fits
+the 7B, 22 GB fits the 32B). VM presets are capped at half your CPUs and
+half your RAM so the host stays usable. Below ~6 GB RAM no catalog model
+truly fits — the helper says so plainly and points you at bring-your-own-key
+instead of pretending.
 
-### Visual identity
+## Honest requirements and limits
 
-- A **winking icon**, minimalist.
-- The **loading screen is a wink** — a simple ASCII character change, an ASCII-art shader-style animation.
+- **Node.js 20+** (22 LTS recommended) and **git** to bootstrap; the
+  installer checks and tells you what's missing. macOS and Linux natively;
+  Windows via WSL2.
+- **Docker is optional** — only the computer-use VM needs it. Without it
+  the agent still runs headless with shell/file tools.
+- **First-run downloads are real:** the model pull above plus the Winkit
+  install. On a fast connection that's minutes; the <2-minute goal is
+  landing→agent-working once the model is present, and first pull time
+  depends on your bandwidth and the model size your hardware earns.
+- **Local model quality varies.** Tool-calling ratings in the catalog are
+  estimates from each model family's function-calling support, not yet
+  measured per-model reliability. Bigger model = better agent; that's the
+  trade the table makes explicit.
+- **Not yet live-verified on a clean stranger machine:** real Ollama
+  install/pull and VM boot end-to-end. The dry-run plan, catalog, pairing,
+  and landing flow are tested; the
+  [5-person stranger test](docs/stranger-test-p0.md) is how we prove the
+  rest. If you hit a wall, that's exactly the bug report we want.
+- The local supervisor is not a system service: it does not survive a
+  reboot. Run `~/.winkit/bin/winkit start` after rebooting.
+
+Remove everything with `node ~/.winkit/app/scripts/helper.mjs --uninstall`
+(keeps your data; `--purge` deletes it). From a checkout, the same command
+is `node scripts/helper.mjs --uninstall`.
 
 ## Runner-first compute
 
@@ -42,23 +95,7 @@ connectors. The live VM — computer-use with the trajectory in the action
 log — is an optional tool a runner attaches locally, not the unit of
 hosting. Hosted/VPS deployments run runners only and power no VMs.
 
-## Install (macOS / Linux, Node 20+, 22 LTS recommended)
-
-**First run, powered by your machine (recommended):**
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
-```
-
-The helper detects your CPU/GPU/RAM/disk, recommends an Ollama model that
-fits (16GB → 7B-class, 32GB+ → 32B-class), installs/starts Ollama and pulls
-the model if needed, installs Winkit under `~/.winkit`, creates/starts a
-hardware-matched VM, and opens the web app already paired — no API keys, no
-manual codes. It is idempotent (re-run to resume/repair) and
-`--helper --dry-run` prints the exact plan changing nothing. Remove with
-`node scripts/helper.mjs --uninstall` (keeps your data; `--purge` deletes
-it). On Windows: `.\scripts\install.ps1 -Helper` does hardware + Ollama +
-model natively and hands off to WSL2 for the daemon/VM/pairing.
+## Install options in detail (macOS / Linux, Node 20+, 22 LTS recommended)
 
 Daemon + web only (no Ollama/VM setup):
 
@@ -120,9 +157,10 @@ for every deployment shape.
 
 Runner-only VPS deployment: [`deploy/runner/README.md`](deploy/runner/README.md).
 
-> A static host (including GitHub Pages) cannot run Winkit: the web app is a
-> Next.js server and the daemon is a long-running process. There is no
-> "static Pages" deployment of the full app.
+> The GitHub Pages site is a static shell of the web app: it cannot run
+> the daemon, so on its own it can only connect to a daemon you (or the
+> helper) already started. The full app is a Next.js server plus the
+> long-running daemon — that's what the installer sets up locally.
 
 ## Workspace portability
 
@@ -149,7 +187,15 @@ npm run build
 
 ## Docs
 
+- [`docs/stranger-test-p0.md`](docs/stranger-test-p0.md) — the 5-person P0 test: timed landing→first-task script, pass/fail criteria.
 - [`docs/PLATFORMS.md`](docs/PLATFORMS.md) — supported hosts (macOS, Windows/WSL2, Linux, iPhone/Android PWA) and health checks.
 - [`docs/self-hosting.md`](docs/self-hosting.md) — every deployment shape, doctor, troubleshooting.
 - [`docs/workspace-bundles.md`](docs/workspace-bundles.md) — portable export/import and its secret-exclusion layers.
-- [`docs/notes/`](docs/notes/) — implementation notes: 01 compute VM, 02 live catalog, 03 provider onboarding, 04 VM control, 05 persistence/replay, 06 attribute compiler, 07 daemon security, 08 shadow checkpoints, 09 agent-system plan, 10 Astra strategy, 11 desktop gauntlet, 12 app adapters, 13 authority profiles, 14 playbooks, 15 runner queue.
+- [`docs/notes/`](docs/notes/) — implementation notes: 01 compute VM, 02 live catalog, 03 provider onboarding, 04 VM control, 05 persistence/replay, 06 attribute compiler, 07 daemon security, 08 shadow checkpoints, 09 agent-system plan, 10 Astra strategy, 11 desktop gauntlet, 12 app adapters, 13 authority profiles, 14 playbooks, 15 runner queue, 16 landing/first-task.
+
+## Origin of the name
+
+Winkit started as "Swink" — **Win** + **Wink**, rhyming with sink
+(swim + sink, the sink-or-swim test); *swink* is also an archaic English
+word for toil. The name was taken, so Swink became Winkit: a winking icon,
+and a loading screen that is itself a wink. Forged December 10, 2026.

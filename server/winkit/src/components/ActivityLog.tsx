@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkPlus, ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Terminal } from "lucide-react";
+import { BookmarkPlus, ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Square, Terminal, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
@@ -17,6 +17,7 @@ import { FilesDrawer } from "./FilesDrawer";
 import { Panel } from "./ui";
 import { legacyTasteSignalToCore, recordTasteSignal, signalForEditedOutput, tasteClient } from "@/lib/tasteLedger";
 import { distillProcedure, saveCapturedProcedure } from "@/lib/procedureCapture";
+import { cancelSpeech, sanitizeForSpeech, speakText, speechSupported } from "@/lib/voice";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -446,6 +447,18 @@ function TurnCaption({ turn, align = "left" }: { turn: TurnBadge; align?: "left"
 /** A real assistant reply: full-contrast prose with markdown, model caption kept separate. */
 function AssistantRow({ e }: { e: Entry }) {
   const [editing, setEditing] = useState(false);
+  const [canSpeak, setCanSpeak] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const speakingRef = useRef(false);
+  const setSpeakingBoth = (v: boolean) => { speakingRef.current = v; setSpeaking(v); };
+  useEffect(() => {
+    const t = setTimeout(() => setCanSpeak(speechSupported(window)), 0);
+    return () => { clearTimeout(t); if (speakingRef.current) cancelSpeech(window); };
+  }, []);
+  const toggleListen = () => {
+    if (speaking) { cancelSpeech(window); setSpeakingBoth(false); return; }
+    if (speakText(window, sanitizeForSpeech(e.text, 4000), () => setSpeakingBoth(false))) setSpeakingBoth(true);
+  };
   const [draft, setDraft] = useState(e.text);
   const [error, setError] = useState("");
   const copyEdit = async () => {
@@ -466,7 +479,18 @@ function AssistantRow({ e }: { e: Entry }) {
         <textarea aria-label="Edit a copy of this reply" className="field min-h-28 w-full" value={draft} onChange={(event) => setDraft(event.target.value)} />
         <button type="button" onClick={() => void copyEdit()} className="mr-3">Copy edited reply</button>
         <button type="button" onClick={() => setEditing(false)}>Cancel</button> {error && <span role="alert">{error}</span>}
-      </div> : <button type="button" onClick={() => { setDraft(e.text); setEditing(true); }} className="mt-1 text-[10px] text-white/30 hover:text-white/70">Edit copy</button>}
+      </div> : (
+        <span className="mt-1 flex items-center gap-3">
+          <button type="button" onClick={() => { setDraft(e.text); setEditing(true); }} className="text-[10px] text-white/30 hover:text-white/70">Edit copy</button>
+          {canSpeak && (
+            <button type="button" onClick={toggleListen} aria-pressed={speaking} aria-label={speaking ? "Stop listening" : "Listen to this reply"}
+              className="flex items-center gap-1 text-[10px] text-white/30 hover:text-white/70">
+              {speaking ? <Square size={9} fill="currentColor" /> : <Volume2 size={11} />}
+              {speaking ? "Stop" : "Listen"}
+            </button>
+          )}
+        </span>
+      )}
       {e.turn && <TurnCaption turn={e.turn} align="right" />}
     </li>
   );
