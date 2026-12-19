@@ -55,6 +55,9 @@ function safeUrlValue(v) {
   try {
     const u = new URL(v);
     if (u.username || u.password) return undefined; // userinfo is a credential
+    if ([...u.searchParams.keys()].some((key) => isSecretKey(key) || /(^|[_-])(auth|key|sig|signature|jwt|code)([_-]|$)/i.test(key))) return undefined;
+    // Fragments can carry implicit-flow access tokens and aren't useful for endpoint URLs.
+    if (u.hash) return undefined;
     return v;
   } catch {
     return v === "" ? v : undefined;

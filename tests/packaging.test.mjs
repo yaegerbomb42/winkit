@@ -311,6 +311,28 @@ test("settings export by allowlist: connector/browser/MCP secrets drop, maxToken
   assert.equal(bundle.verifyBundle(b).ok, true);
 });
 
+test("settings export rejects credential-bearing URL query and fragment values", () => {
+  const credentials = [
+    "https://provider.example/v1?api_key=sk-live-secret",
+    "http://127.0.0.1:7777/?token=daemon-secret",
+    "https://provider.example/callback#access_token=oauth-secret",
+  ];
+  const settings = bundle.sanitizeSettings({
+    baseUrl: credentials[0],
+    daemonUrl: credentials[1],
+    provider: "custom",
+  }).value;
+  assert.equal(settings.baseUrl, undefined);
+  assert.equal(settings.daemonUrl, undefined);
+
+  const fragment = bundle.sanitizeSettings({ baseUrl: credentials[2] }).value;
+  assert.equal(fragment.baseUrl, undefined);
+
+  const safe = "https://provider.example/v1?max_tokens=200";
+  assert.equal(bundle.sanitizeSettings({ baseUrl: safe }).value.baseUrl, safe);
+  assert.ok(!JSON.stringify({ settings, fragment }).includes("secret"));
+});
+
 test("non-JSON settings/goals are refused, never exported raw", () => {
   assert.throws(() => bundle.buildBundle({ sections: { settings: "apiKey=sk-raw-text" } }), /non-JSON settings/);
   assert.throws(() => bundle.buildBundle({ sections: { goals: "password=hunter2" } }), /non-JSON goals/);
