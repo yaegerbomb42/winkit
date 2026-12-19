@@ -153,7 +153,8 @@ test("ensureOllama downloads user-locally, starts serve, pulls the model", async
   const r = await ensureOllama({ prefix, model: "qwen3:8b", platform: "linux", arch: "x64", deps: { exec, spawn, fetch: fetchFn, pollMs: 1, quiet: true } });
   assert.equal(r.installedByHelper, true);
   assert.equal(r.pulledByHelper, true);
-  assert.ok(calls.some((c) => c[0] === "curl" && c.includes("https://ollama.com/download/ollama-linux-amd64.tgz")));
+  assert.ok(calls.some((c) => c[0] === "curl" && c.includes("https://ollama.com/download/ollama-linux-amd64.tar.zst")));
+  assert.ok(calls.some((c) => c[0] === "tar" && c.includes("--zstd")), "linux archive extracts as tar.zst");
   assert.ok(calls.some((c) => c[0] === "spawn" && c[2] === "serve"));
   assert.ok(calls.some((c) => c.includes("pull") && c.includes("qwen3:8b")));
   const pid = JSON.parse(fs.readFileSync(path.join(prefix, "service", "ollama.pid"), "utf8"));

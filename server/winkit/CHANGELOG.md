@@ -55,6 +55,12 @@ per commit — see `git log -- server/winkit` for the full record.
   cacheComponents prerender of `/` and therefore `next build` inside the
   one-command installer. It now starts hidden/deterministic and loads
   persisted state in an effect (found by clean-HOME install verification).
+- Ollama user-local download on Linux: the helper fetched
+  `ollama-linux-*.tgz`, which now 404s; upstream ships `.tar.zst`
+  (verified live against ollama.com/download). URLs, ROCm overlay, and
+  extraction (`tar --zstd`, with a zstd-missing hint) updated — found by
+  clean-HOME install verification, where the install otherwise succeeded
+  but exited 1 on the model step.
 - Runner proxy auth and first-run preflight, found by the stranger test.
 - Savings ledger: free-local and ledger-dropped turns are shown honestly, and
   a corrupt ledger read no longer wipes the ledger.
