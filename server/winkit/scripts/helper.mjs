@@ -129,6 +129,20 @@ export function planHelper(input = {}) {
   add("pull", haveModel ? "skip" : "plan", "model pull",
     haveModel ? `${chosen.id} already downloaded` : `ollama pull ${chosen.id}${chosen.downloadGb ? ` (~${chosen.downloadGb}GB)` : ""}`);
 
+  // Fail fast on prerequisites a stranger would otherwise discover only
+  // after a multi-GB model download: disk for the pull, Docker for the VM,
+  // or the agent CLI for runner (--no-vm) mode. Only judged when probed
+  // (undefined = unknown, e.g. pure-plan tests), never guessed.
+  if (!haveModel && Number.isFinite(hardware.diskFreeGb) && chosen.downloadGb) {
+    const needGb = chosen.downloadGb + 1;
+    if (hardware.diskFreeGb < needGb)
+      add("disk", "warn", "disk", `only ${hardware.diskFreeGb}GB free; ${chosen.id} needs ~${needGb}GB — free space or pick a smaller --model, then re-run`);
+  }
+  if (platform !== "win32" && input.vm !== false && input.hasDocker === false)
+    add("vm-prereq", "warn", "vm", "Docker not found, and the VM needs it — install Docker Desktop (or Colima on macOS), or re-run with --no-vm for runner mode (needs the agent CLI on PATH)");
+  if (platform !== "win32" && input.vm === false && input.hasAgentCli === false)
+    add("agent-cli", "warn", "agent", "runner mode (--no-vm) runs the agent CLI on this machine and none was found on PATH — install Claude Code, set WINKIT_CLAUDE_BIN, or drop --no-vm to use the VM");
+
   if (platform === "win32") {
     add("winkit", "warn", "winkit", "daemon runs in WSL2 on Windows; helper finishes Ollama here and prints the WSL command for Winkit + VM + pairing");
     add("vm", "skip", "vm", "created from inside WSL2 (see printed command)");
@@ -173,7 +187,7 @@ async function ollamaStatus(fetchFn, exec) {
       models = (j.models || []).map((m) => m.name || m.model).filter(Boolean);
     }
   } catch { /* offline is a state, not an error */ }
-  const binary = online || exec("ollama", ["--version"]).ok ||
+  const binary = online || exec("ollama", ["--version"], { timeoutMs: 10_000 }).ok ||
     (process.platform === "darwin" && fs.existsSync("/Applications/Ollama.app"));
   return { binary, online, models };
 }
@@ -196,8 +210,12 @@ export async function runHelper(opts, deps = {}) {
   const plan = planHelper({
     platform, hardware, ollama, model: opts.model, vm: opts.vm,
     keepAlive: opts.keepAlive,
-    hasBrew: deps.hasBrew ?? exec("brew", ["--version"]).ok,
-    hasWinget: deps.hasWinget ?? exec("winget", ["--version"]).ok,
+    hasBrew: deps.hasBrew ?? exec("brew", ["--version"], { timeoutMs: 10_000 }).ok,
+    hasWinget: deps.hasWinget ?? exec("winget", ["--version"], { timeoutMs: 10_000 }).ok,
+    // Injected-exec callers control their environment explicitly: only
+    // probe prerequisites for real when running against the real machine.
+    hasDocker: deps.hasDocker ?? (deps.exec ? undefined : exec("docker", ["--version"], { timeoutMs: 10_000 }).ok),
+    hasAgentCli: deps.hasAgentCli ?? (deps.exec ? undefined : exec(process.env.WINKIT_CLAUDE_BIN || "claude", ["--version"], { timeoutMs: 10_000 }).ok),
     skipOllamaInstall: opts.skipOllamaInstall,
   });
   log(`\nWinkit helper${opts.dryRun || opts.check ? " (dry run: no changes)" : ""}\n`);
@@ -230,11 +248,18 @@ export async function runHelper(opts, deps = {}) {
   };
 
   try {
+    // Preflight warnings become hard stops on a real run, before any
+    // download: a stranger missing Docker/disk/agent-CLI learns it in
+    // seconds with the fix named, not after pulling a model.
+    for (const id of ["disk", "vm-prereq", "agent-cli"]) {
+      const warn = plan.steps.find((s) => s.id === id && s.status === "warn");
+      if (warn) await step(id, "Checking prerequisites", () => { throw new Error(warn.detail); });
+    }
     // Ollama: install if missing, start if down, pull if absent. Each is a
     // no-op when already satisfied, so re-running the helper is safe.
     let ollamaInstalledByUs = false;
     if (!ollama.binary) {
-      const install = ollamaInstallCommand(platform, { hasBrew: deps.hasBrew ?? exec("brew", ["--version"]).ok, hasWinget: deps.hasWinget ?? exec("winget", ["--version"]).ok });
+      const install = ollamaInstallCommand(platform, { hasBrew: deps.hasBrew ?? exec("brew", ["--version"], { timeoutMs: 10_000 }).ok, hasWinget: deps.hasWinget ?? exec("winget", ["--version"], { timeoutMs: 10_000 }).ok });
       await step("ollama-install", `Installing Ollama (${install.label})`, () => {
         const r = exec(install.cmd, install.args, { inherit: !opts.json, timeoutMs: 600_000 });
         if (!r.ok) throw new Error(`Ollama install failed (${install.label}); install manually from ${OLLAMA_INSTALL_URLS[platform]} and re-run`);

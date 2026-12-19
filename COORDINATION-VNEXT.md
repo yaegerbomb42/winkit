@@ -202,3 +202,13 @@ only for credentials/profile access (vault-first approval card), read-only prove
 - NOT touching: helper installer (other lead — only consuming its detect-output contract, manual fallback), daemon invariants, cloud quota/paid/ads (owner pivot: forgotten), `src/lib/connectors/ollama.ts` (diverged mirror vs source — union is #107's job).
 - Build: landing one-input + 3 examples, "Power it with your machine" (Ollama) vs BYO-key two-click, hardware-aware VM size picker, Ollama catalog by RAM/VRAM + measured tool-calling reliability harness + fallback ladder, timed mocked flow test <2min.
 - P0 Lead 2 addenda: (a) helper-detect contract consumed by landing = localStorage `winkit.helper.detect.v1` JSON {ramGb,cpuCores,gpu:{name,vramGb},diskFreeGb,ollama:{online,models[]}} (snake_case/bytes also parsed; see server/winkit/docs/notes/16-landing-first-task.md). Helper lead: write that shape or tell me yours. (b) Persistent Mode (second coordinator owns engine/governor/UI): landing leaves `persistentControls` slot + `persistentBudgetMinutes` progress-copy seam in Onboarding; no engine/governor/kill-switch code in this lane. Journal checkpoints surface via existing CheckpointTimeline.
+
+## Muse night stranger lane (2026-12-18, owner commission)
+- CLAIM: first-run stranger test + preflight territory — `server/winkit/scripts/stranger-test.mjs`,
+  `server/winkit/tests/stranger.test.mjs`, helper preflight (`scripts/helper.mjs`), doctor
+  Ollama/agent-CLI checks (`scripts/doctor.mjs`), runner proxy auth (`public/winkit.mjs`
+  secret-proxy presented-token headers only). Source branch `muse/night-stranger`
+  (8e06181); mirror PR same branch name. NOT touching PR #127 files, apps/winkit export
+  (integration lane owns export; export resync needed after merge), or invariants.
+- Stranger test caught runner-mode model calls 401ing (proxy token presented as
+  x-api-key/Bearer, proxy only accepted VM bridge header) — fixed + regression-tested.
