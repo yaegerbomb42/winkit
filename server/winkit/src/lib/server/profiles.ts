@@ -176,10 +176,14 @@ export function upsertProfile(owner: string, input: ProfileInput): PublicProfile
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
+  // Vault-first: the secret is encrypted at rest before any profile metadata
+  // is persisted, so a vault failure can never leave a keyless profile that
+  // looks connected. (A metadata failure after this leaves only an orphan
+  // vault entry, which no profile references.)
+  if (typeof input.apiKey === "string" && input.apiKey.trim()) getVault().set(owner, vaultName(id), input.apiKey.trim());
   data.profiles[id] = profile;
   if (!data.active[owner]) data.active[owner] = id;
   save(data);
-  if (typeof input.apiKey === "string" && input.apiKey.trim()) getVault().set(owner, vaultName(id), input.apiKey.trim());
   return toPublic(profile);
 }
 

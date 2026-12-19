@@ -35,7 +35,10 @@ import {
 
 export { bucketPosteriors, contextBand, mergeRouteOutcomes, outcomeBucketKey, selectMeasured, shadowDecision, summarizeEconomics, tierOutcomeReport };
 export type { PriceSource, RouteOutcome };
+import { ollamaCapabilityScore, routingTierForOllamaModel, type MeasuredScore } from "../../shared/ollama-catalog.mjs";
+
 export { roleForModelTier };
+export type { MeasuredScore };
 export type { TierRole, TierAssignments };
 
 /* ───────────── tier roles ───────────── */
@@ -1039,16 +1042,30 @@ export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; base
   try { return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
 }
 
-/** Capability heuristic 0-100 from family/price/context — ordering only, never billed. */
+/**
+ * Capability heuristic 0-100 from family/price/context — ordering only, never
+ * billed. Ollama-tagged ids (`qwen3:32b`) resolve through the local catalog
+ * (size proxy); a measured tool-calling harness score is the only way a
+ * local model reaches the pro floor. Simulated scores are refused upstream
+ * in the catalog module. Unmeasured scores are memoized (mirror routing).
+ */
 const capabilityMemo = new Map<string, number>();
 
-export function capabilityScore(ref: ModelRef): number {
+export function capabilityScore(ref: ModelRef, measured?: MeasuredScore | null): number {
   const m = String(ref.model ?? "").toLowerCase();
-  const hit = capabilityMemo.get(m);
-  if (hit !== undefined) return hit;
+  if (m.includes(":")) {
+    const local = ollamaCapabilityScore(m, measured);
+    if (local !== null) return local;
+  }
+  if (!measured) {
+    const hit = capabilityMemo.get(m);
+    if (hit !== undefined) return hit;
+  }
   const score = capabilityScoreUncached(m);
-  if (capabilityMemo.size >= 512) capabilityMemo.clear();
-  capabilityMemo.set(m, score);
+  if (!measured) {
+    if (capabilityMemo.size >= 512) capabilityMemo.clear();
+    capabilityMemo.set(m, score);
+  }
   return score;
 }
 
@@ -1076,11 +1093,11 @@ export type TierModelChoice = { ref: ModelRef; tier: RoutingTier; reasons: strin
 
 const FLOOR: Record<RoutingTier, number> = { pro: 90, standard: 75, grunt: 45, compactor: 30 };
 export function routeEstimate(ref: ModelRef, profile: { providerId?: string; baseUrl?: string }, tier: RoutingTier,
-  opts: { contextTokens?: number; outputTokens?: number; confidence?: number; success?: number } = {}) {
+  opts: { contextTokens?: number; outputTokens?: number; confidence?: number; success?: number; measured?: MeasuredScore | null } = {}) {
   const price = listPriceForModel(ref.model ?? "");
   const usage = { inputTokens: opts.contextTokens ?? 2048, outputTokens: opts.outputTokens ?? ({ pro: 2048, standard: 1024, grunt: 256, compactor: 512 })[tier] };
   const cost = isFreeModel(ref, profile) ? 0 : price ? costForTokens(usage, price) : null;
-  const score = capabilityScore(ref);
+  const score = capabilityScore(ref, opts.measured);
   // Explicit cold-start prior, not a benchmark. Conservative measured success
   // replaces this in opt-in mode. Independent retry model: E[cost] = c / p.
   const prior = 0.8 + (score - FLOOR[tier]) / 200 - (1 - (opts.confidence ?? 1)) * 0.2;
@@ -1091,7 +1108,7 @@ export function routeEstimate(ref: ModelRef, profile: { providerId?: string; bas
 export function selectTierModel(
   settings: Pick<SettingsV2, "profiles"> & { routing?: RoutingConfig; health?: RoutingHealth },
   tier: RoutingTier,
-  opts: { hasImages?: boolean; contextTokens?: number; outputTokens?: number; confidence?: number; now?: number; baselineModel?: string | null } = {},
+  opts: { hasImages?: boolean; contextTokens?: number; outputTokens?: number; confidence?: number; now?: number; baselineModel?: string | null; measuredByModel?: Record<string, MeasuredScore> } = {},
 ): TierModelChoice | null {
   const role = tierRole(tier);
   const pinned = settings.routing?.tiers?.[role] ? materializeRef(settings, settings.routing.tiers[role] as ModelRef) : null;
@@ -1110,7 +1127,7 @@ export function selectTierModel(
     const win = contextWindowForModel(r.model ?? "");
     return !win || !opts.contextTokens || win >= opts.contextTokens;
   };
-  const ranked = active.map(ref => ({ ref, fits: fits(ref), cooling: cooling(ref), key: routeKey(ref), ...routeEstimate(ref, settings.profiles[ref.profileId], tier, opts) }));
+  const ranked = active.map(ref => ({ ref, fits: fits(ref), cooling: cooling(ref), key: routeKey(ref), ...routeEstimate(ref, settings.profiles[ref.profileId], tier, { ...opts, measured: opts.measuredByModel?.[String(ref.model ?? "").toLowerCase()] ?? null }) }));
   // Pro escalation must not silently outspend the user's configured model:
   // candidates more capable than the baseline demote below at-or-under ones.
   const baselineCap = tier === "pro" && opts.baselineModel ? capabilityScore({ profileId: "", model: opts.baselineModel }) : null;
@@ -1131,6 +1148,51 @@ export function selectTierModel(
   if (!ranked[0].fits) reasons.push("warning: known context window may be tight");
   if (ranked[0].cooling) reasons.push("all candidates cooling; gateway admission required");
   return { ref, tier, reasons };
+}
+
+/* ── Ollama measured capability → tier-role assignment ── */
+
+/**
+ * Assign local Ollama models to the smart-router roles from catalog size
+ * plus measured tool-calling reliability (shared/ollama-catalog.mjs).
+ * "pro"/architect is earned only by a measured harness score — an
+ * unmeasured 70B still maps to standard. Returns assignments ready to merge
+ * into RoutingConfig.tiers, the per-model tier, and honest reasons.
+ */
+export function ollamaTierAssignments(
+  profileId: string,
+  modelIds: string[],
+  measuredByModel: Record<string, MeasuredScore> = {},
+): { assignments: TierAssignments; tiers: Record<string, RoutingTier | null>; reasons: string[] } {
+  const tiers: Record<string, RoutingTier | null> = {};
+  const ranked = modelIds
+    .map((model) => {
+      const measured = measuredByModel[model.toLowerCase()] ?? null;
+      const tier = routingTierForOllamaModel(model, measured);
+      tiers[model] = tier;
+      return { model, tier, score: ollamaCapabilityScore(model, measured) ?? -1, measured };
+    })
+    .filter((r) => r.tier !== null)
+    .sort((a, b) => b.score - a.score || a.model.localeCompare(b.model));
+  const assignments: TierAssignments = {};
+  const reasons: string[] = [];
+  if (!ranked.length) {
+    reasons.push("no catalogued tool-capable Ollama model to assign");
+    return { assignments, tiers, reasons };
+  }
+  const ref = (model: string): ModelRef => ({ profileId, model });
+  const best = ranked[0];
+  assignments.architect = ref(best.model);
+  reasons.push(best.tier === "pro"
+    ? `${best.model} earned architect/pro with measured tool-calling ${Math.round((best.measured?.score ?? 0) * 100)}% over ${best.measured?.tasks} harness tasks`
+    : `${best.model} is the strongest local model (${best.tier}); pro requires a measured harness score, so hard tasks may still want a cloud lane`);
+  const worker = ranked.find((r) => r.model !== best.model && (r.tier === "standard" || r.tier === "grunt")) ?? best;
+  assignments.worker = ref(worker.model);
+  const compactor = [...ranked].reverse().find((r) => r.tier === "compactor" || r.tier === "grunt") ?? worker;
+  assignments.compactor = ref(compactor.model);
+  if (worker.model !== best.model) reasons.push(`${worker.model} takes worker/grunt work`);
+  if (compactor.model !== worker.model) reasons.push(`${compactor.model} takes compaction`);
+  return { assignments, tiers, reasons };
 }
 
 /* ── budget caps with graceful downgrade ── */

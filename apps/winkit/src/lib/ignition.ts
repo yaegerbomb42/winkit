@@ -259,7 +259,7 @@ export const isFreePath = (id: string): boolean => FREE_PATHS.some((f) => f.prov
 
 /* ─────────────────── provider error explanations ─────────────────── */
 
-export type ProviderErrorKind = "invalid-key" | "rate-limited" | "model-not-found" | "unreachable" | "unknown";
+export type ProviderErrorKind = "invalid-key" | "payment-required" | "rate-limited" | "model-not-found" | "unreachable" | "unknown";
 
 export type ProviderErrorInfo = {
   kind: ProviderErrorKind;
@@ -273,15 +273,26 @@ export type ProviderErrorInfo = {
 
 /** Turn a raw probe/provider failure into an actionable explanation. */
 export function explainProviderError(raw: string | null | undefined, providerLabel = "The provider"): ProviderErrorInfo {
-  const t = String(raw ?? "");
-  if (/\b401\b|\b403\b|invalid.*(api.?key|key|token)|unauthorized|authentication|incorrect api key/i.test(t))
+  // Provider error text can echo the key back; never render it raw.
+  const t = String(raw ?? "").replace(
+    /\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-|AIza|gsk_|xai-|csk-|nvapi-|fw_|vck_)[A-Za-z0-9_-]{8,}|Bearer\s+\S+/g,
+    "[redacted]",
+  );
+  if (/\b401\b|\b403\b|credential rejected|invalid.*(api.?key|key|token)|unauthorized|authentication|incorrect api key/i.test(t))
     return {
       kind: "invalid-key",
       title: `${providerLabel} rejected that key.`,
       action: "Check for a truncated paste, or create a fresh key and paste it again.",
       verdict: "Invalid",
     };
-  if (/\b429\b|rate.?limit|too many requests|quota|insufficient.*(quota|balance|credit)/i.test(t))
+  if (/\b402\b|payment required|insufficient.*(balance|credit|funds)|billing/i.test(t))
+    return {
+      kind: "payment-required",
+      title: `${providerLabel} says this account has no credit.`,
+      action: "Add credit (or enable billing) in the provider dashboard, then paste the key again — or use the local Ollama lane, which is free.",
+      verdict: "Invalid",
+    };
+  if (/\b429\b|rate.?limit|too many requests|quota/i.test(t))
     return {
       kind: "rate-limited",
       title: `${providerLabel} accepted the key but is rate-limiting or out of quota.`,

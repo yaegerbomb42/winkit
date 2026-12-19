@@ -139,7 +139,7 @@ async function timedFetch(url: string, init: RequestInit, ms = 12_000, fetchImpl
   return fetchImpl(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(ms) });
 }
 
-export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
+export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: FetchLike } = {}): Promise<ProbeResult> {
   const t0 = Date.now();
   let protocol: WireProtocol = PROTOCOLS.includes(input.protocol as WireProtocol) ? (input.protocol as WireProtocol) : "openai-chat";
   const authScheme: AuthScheme = (["bearer", "header", "query", "none"] as string[]).includes(input.authScheme ?? "") ? (input.authScheme as AuthScheme) : input.apiKey ? (protocol === "anthropic" || protocol === "gemini-native" ? "header" : "bearer") : "none";
@@ -155,7 +155,7 @@ export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
   if (/:11434(\/|$)/.test(baseUrl)) modelsReq = { ...modelsReq, url: baseUrl.replace(/\/v1$/, "") + "/api/tags" };
   let status = 0;
   try {
-    const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers });
+    const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers }, 12_000, opts.fetchImpl);
     status = r.status;
     if (r.ok) {
       const j = await r.json().catch(() => null);
@@ -163,6 +163,8 @@ export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
       return { ok: true, protocol, authScheme, baseUrl, models: models.slice(0, 500), method: "models", status, latencyMs: Date.now() - t0 };
     }
     if (r.status === 401 || r.status === 403) return fail("credential rejected by provider", r.status);
+    if (r.status === 402) return fail("payment required by provider", r.status);
+    if (r.status === 429) return fail("rate limited by provider", r.status);
   } catch (e) {
     if ((e as Error).name !== "TimeoutError") status = 0;
   }
@@ -176,7 +178,7 @@ export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
       { model, system: "", messages: [{ role: "user", content: [{ type: "text", text: "ping" }] }], tools: [], stream: false, maxTokens: 1 },
       { ...profile, baseUrl: normalizeBaseUrl(baseUrl, proto) },
     );
-    return timedFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body) }, 20_000);
+    return timedFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body) }, 20_000, opts.fetchImpl);
   };
   try {
     let r = await attempt(protocol);
@@ -189,6 +191,8 @@ export async function probeProvider(input: ProbeInput): Promise<ProbeResult> {
     }
     if (r.ok) return { ok: true, protocol, authScheme, baseUrl: normalizeBaseUrl(baseUrl, protocol), models: [model], method: "completion", downgraded, status: r.status, latencyMs: Date.now() - t0 };
     if (r.status === 401 || r.status === 403) return fail("credential rejected by provider", r.status);
+    if (r.status === 402) return fail("payment required by provider", r.status);
+    if (r.status === 429) return fail("rate limited by provider", r.status);
     return fail("provider returned HTTP " + r.status + (downgraded ? " after downgrade" : ""), r.status);
   } catch (e) {
     void adapter;
