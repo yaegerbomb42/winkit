@@ -1,9 +1,7 @@
 // Hub wheel bundle coverage: the compiled React hub (assets/index-oN6gLQ6r.js)
 // renders the main "wheel" and app cards from a literal `gt=[...]` app list.
-// That list was rebuilt on 2026-12-18 with only 5 apps, so 9 live apps
-// (undercrypt + the 8 newest) vanished from the wheel, app cards and Play
-// modal even though the Ctrl+K discovery palette and the JSON-LD still list
-// them. This test pins the bundle list to the hub's own FALLBACK_APPS catalog
+// Owner decision 2026-12-18: the wheel carries exactly five apps
+// (stickshot-orig, gamewithfam, dweebs-orig, world, winkit). This test pins the bundle list to the hub's own FALLBACK_APPS catalog
 // (index.html) so the wheel can never silently drop a live app again.
 import { test } from "node:test";
 import assert from "node:assert/strict";

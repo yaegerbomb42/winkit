@@ -52,15 +52,6 @@ const WONDER_APPS = [
   { slug: "dweebs-orig", name: "Dweebs", cat: "3d", tagline: "Build a voxel world, brawl with dweebs", app: "dweebs-orig" },
   { slug: "world", name: "World", cat: "3d", tagline: "Procedural worlds plus Dweeb survival", app: "world" },
   { slug: "winkit", name: "Winkit", cat: "ai", tagline: "Agents with their own computer", app: "winkit" },
-  { slug: "undercrypt", name: "Undercrypt", cat: "originals", tagline: "Seed-based roguelike dungeon crawler", app: "undercrypt" },
-  { slug: "hexgrid", name: "HexGrid", cat: "arcade", tagline: "Chain-reaction strategy on a hex board", app: "hexgrid" },
-  { slug: "orbit-drift", name: "Orbit Drift", cat: "arcade", tagline: "Gravity-slingshot racing around planets, solo or online", app: "orbit-drift" },
-  { slug: "pixel-duel", name: "Pixel Duel", cat: "arcade", tagline: "Neon top-down arena dash-duel for 2-4 players", app: "pixel-duel" },
-  { slug: "pixel-forge", name: "Pixel Forge", cat: "create", tagline: "Pixel art & sprite animation studio with PNG export", app: "pixel-forge" },
-  { slug: "quickdraw", name: "QuickDraw", cat: "arcade", tagline: "Draw the secret word while everyone races to guess it", app: "quickdraw" },
-  { slug: "soundlab", name: "SoundLab", cat: "create", tagline: "Step sequencer, drum machine and synth, all in the browser", app: "soundlab" },
-  { slug: "tower-pulse", name: "Tower Pulse", cat: "arcade", tagline: "Neon tower defense: bend the route, survive 30 waves", app: "tower-pulse" },
-  { slug: "word-blitz", name: "Word Blitz", cat: "arcade", tagline: "90-second 4x4 word-grid duel vs AI, the daily board, or friends", app: "word-blitz" },
 ];
 
 /* ------------------------------ tiny helpers ------------------------------ */
