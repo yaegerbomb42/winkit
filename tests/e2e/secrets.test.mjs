@@ -54,7 +54,7 @@ test("badFilenameReason flags secret-shaped filenames and allows .env.example", 
   assert.ok(badFilenameReason("home/id_rsa"));
   assert.ok(badFilenameReason("home/id_rsa_deploy"));
   assert.ok(badFilenameReason("server/yaeger-api/server.mjs.bak.2026-01-01"));
-  assert.equal(badFilenameReason("apps/drive/index.html"), null);
+  assert.equal(badFilenameReason("apps/winkit/index.html"), null);
   assert.equal(badFilenameReason("docs/keyboard-guide.md"), null);
 });
 

@@ -3,7 +3,6 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import nodePath from "node:path";
 import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
-import { handleWonderId } from "./wonderid.mjs";
 import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
 import { createSessionAuth } from "./rest-auth.mjs";
 import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
@@ -772,8 +771,6 @@ const server = http.createServer(async (req, res) => {
   if (path.startsWith("/socket.io") || path.startsWith("/api/socket.io")) return;
 
   try {
-    // --- WonderID: shared identity / platform layer (see wonderid.mjs) ---
-    if (await handleWonderId({ req, res, path, state, saveState })) return;
 
     if (path === "/ping" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "text/plain" });
@@ -1159,7 +1156,7 @@ const server = http.createServer(async (req, res) => {
     if (path === "/api/mp/rooms" && req.method === "GET") {
       const game = (url.searchParams.get("game") || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
-      const rooms = [...(globalThis.__wonderMpRooms?.values() || [])]
+      const rooms = [...(globalThis.__mpRooms?.values() || [])]
         .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
         .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) // newest first (PR #14)
         .slice(0, limit)

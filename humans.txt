@@ -4,7 +4,7 @@
   GitHub: https://github.com/yaegerbomb42/yaegerbomb42.github.io
 
 /* SITE */
-  Site: Wonderments
+  Site: Winkit
   URL: https://yaegerbomb42.github.io
   Language: English
   Standards: HTML5, CSS3, JavaScript

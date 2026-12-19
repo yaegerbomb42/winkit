@@ -1,34 +1,27 @@
 /*
- * Wonderments hub service worker.
+ * Winkit site service worker.
  *
  * Registered from index.html at the origin root, so its scope is the whole
- * hub. Apps that ship their own worker (apps/loop, apps/world, ...) keep
- * control of their own directory: a child-scope worker always wins for its
- * clients, and this one only fills in for app paths without a worker.
+ * site. The Winkit app ships its own worker under apps/winkit/ and keeps
+ * control of its own directory: a child-scope worker always wins for its
+ * clients, and this one only fills in for paths without a worker.
  *
  * Strategy:
- *   - Hub shell (/, /index.html, hashed bundles, icons): CACHE-FIRST. Fast
- *     repeat loads and a working offline hub. The cache is versioned; bump
- *     VERSION when the shell changes and activate() drops the old copies.
- *   - Apps (/apps/*) and the shared, unversioned /assets/wonder-*.js runtime
- *     (identity, hub, multiplayer libs used across apps): NETWORK-FIRST. A
- *     fresh deploy is never masked by a stale cached copy; the cache is only
- *     an offline fallback.
- *   - Never intercepted: the yaeger API and multiplayer hosts on sslip.io,
- *     any cross-origin request, non-GET requests, range requests and the
- *     worker script itself.
+ *   - Site shell (/, /index.html, icons): CACHE-FIRST. Fast repeat loads
+ *     and a working offline shell. The cache is versioned; bump VERSION
+ *     when the shell changes and activate() drops the old copies.
+ *   - App paths (/apps/*): NETWORK-FIRST. A fresh deploy is never masked
+ *     by a stale cached copy; the cache is only an offline fallback.
+ *   - Never intercepted: backends on sslip.io, any cross-origin request,
+ *     non-GET requests, range requests and the worker script itself.
  */
 
-const VERSION = 'hub-v2026-12-18-wheel-five-only';
-const OWN_PREFIX = 'wonder-hub-';
+const VERSION = 'winkit-v2026-12-19';
+const OWN_PREFIX = 'winkit-site-';
 const SHELL_CACHE = `${OWN_PREFIX}shell-${VERSION}`;
 const RUNTIME_CACHE = `${OWN_PREFIX}runtime-${VERSION}`;
 // Bound the app fallback cache so it cannot grow without limit.
 const RUNTIME_LIMIT = 120;
-// Unversioned shared runtime libs (wonder-id.js, wonder-hub.js, wonder-mp.js...)
-// are pulled by many apps from the hub origin. Cache-first would freeze them at
-// whatever version happened to be cached, so they always revalidate online.
-const SHARED_RUNTIME = /\/assets\/wonder-[^/]+\.js$/;
 
 // Directory this worker was served from ('/' on GitHub Pages).
 const BASE = new URL('./', self.location.href).pathname;
@@ -66,7 +59,7 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Backends live on the Oracle VPS under sslip.io; the hub must never touch them.
+// Backends live on the Oracle VPS under sslip.io; the site worker must never touch them.
 function isBackendHost(hostname) {
   return hostname === 'sslip.io' || hostname.endsWith('.sslip.io');
 }
@@ -88,7 +81,7 @@ async function trimRuntime() {
   if (extra > 0) await Promise.all(keys.slice(0, extra).map((key) => cache.delete(key)));
 }
 
-// Hub shell: serve the cached copy, fill the cache on a miss.
+// Site shell: serve the cached copy, fill the cache on a miss.
 async function cacheFirst(event, request) {
   const navigates = request.mode === 'navigate';
   const hit = await caches.match(request, { ignoreSearch: navigates });
@@ -99,7 +92,7 @@ async function cacheFirst(event, request) {
     event.waitUntil(stash(SHELL_CACHE, request, response));
     return response;
   } catch (error) {
-    // Offline deep link (?app=...): fall back to the cached hub shell.
+    // Offline navigation: fall back to the cached site shell.
     if (navigates) {
       const shell = await caches.match(new URL('./index.html', self.location.href).href, {
         ignoreSearch: true,
@@ -110,9 +103,7 @@ async function cacheFirst(event, request) {
   }
 }
 
-// Apps and shared runtime libs: always try the network first, use the cache
-// only when it fails. Shared libs are stashed with the shell so the bounded
-// app cache cannot evict them.
+// App paths: always try the network first, use the cache only when it fails.
 async function networkFirst(event, request, cacheName, trim) {
   try {
     const response = await fetch(request);
@@ -129,7 +120,7 @@ async function networkFirst(event, request, cacheName, trim) {
         '<!doctype html><meta charset="utf-8"><title>Offline</title>' +
           '<body style="font-family:system-ui;background:#06080d;color:#e2e8f0;padding:2rem">' +
           '<h1>Offline</h1><p>This app is not cached yet. Reconnect and reload.</p>' +
-          '<p><a style="color:#93c5fd" href="' + BASE + '">Back to the hub</a></p>',
+          '<p><a style="color:#93c5fd" href="' + BASE + '">Back to Winkit</a></p>',
         { status: 503, headers: { 'content-type': 'text/html; charset=utf-8' } }
       );
     }
@@ -155,10 +146,6 @@ self.addEventListener('fetch', (event) => {
 
   if (url.pathname.startsWith(`${BASE}apps/`)) {
     event.respondWith(networkFirst(event, request, RUNTIME_CACHE, true));
-    return;
-  }
-  if (SHARED_RUNTIME.test(url.pathname)) {
-    event.respondWith(networkFirst(event, request, SHELL_CACHE, false));
     return;
   }
   event.respondWith(cacheFirst(event, request));

@@ -30,20 +30,20 @@ test("isLocalRef skips external, data:, and fragment refs", () => {
 });
 
 test("resolveRef strips query/hash and resolves root-absolute refs from the repo root", () => {
-  const htmlPath = join(REPO_ROOT, "apps", "drive", "index.html");
+  const htmlPath = join(REPO_ROOT, "apps", "winkit", "index.html");
   assert.equal(
     resolveRef(REPO_ROOT, htmlPath, "/apps/winkit/_next/static/chunks/a.js?v=2#frag"),
     resolve(REPO_ROOT, "apps", "winkit", "_next", "static", "chunks", "a.js"),
   );
   assert.equal(
     resolveRef(REPO_ROOT, htmlPath, "./src/main.js?dev=1"),
-    resolve(REPO_ROOT, "apps", "drive", "src", "main.js"),
+    resolve(REPO_ROOT, "apps", "winkit", "src", "main.js"),
   );
   assert.equal(
-    resolveRef(REPO_ROOT, htmlPath, "../shared/wonder-mp.js"),
-    resolve(REPO_ROOT, "apps", "shared", "wonder-mp.js"),
+    resolveRef(REPO_ROOT, htmlPath, "../shared/client.js"),
+    resolve(REPO_ROOT, "apps", "shared", "client.js"),
   );
-  assert.equal(dirname(resolveRef(REPO_ROOT, htmlPath, "x.js")), resolve(REPO_ROOT, "apps", "drive"));
+  assert.equal(dirname(resolveRef(REPO_ROOT, htmlPath, "x.js")), resolve(REPO_ROOT, "apps", "winkit"));
 });
 
 test("every local <script src>, <link href>, and <img src> under apps/ exists on disk", () => {

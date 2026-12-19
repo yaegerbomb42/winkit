@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Wonderments VPS CLI — the ONE way agents/humans operate the Oracle VPS.
+// Winkit VPS CLI — the ONE way agents/humans operate the Oracle VPS.
 // Zero dependencies (Node >= 20 builtins). Registry: ../services.json.
 //
 //   node ops/scripts/vps.mjs doctor [--json] [--public] [--require-ssh]
-//     Public checks (no SSH): every services.json healthUrl, hub + pods,
+//     Public checks (no SSH): every services.json healthUrl, site + apps,
 //     TLS days-left (WARN <21d), public-exposure flags. SSH checks are
 //     skipped-with-note when the alias is unreachable (WARN, or FAIL with
 //     --require-ssh; --public skips SSH entirely). Exit 1 on any FAIL.
@@ -62,7 +62,7 @@ const check = (id, state, detail, extra = {}) => ({ id, state, ok: state === "pa
 async function fetchCheck(id, url, { strict200 = false, timeoutMs = 10000 } = {}) {
   const t0 = Date.now();
   try {
-    const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow", headers: { "user-agent": "wonderments-doctor" } });
+    const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), redirect: "follow", headers: { "user-agent": "winkit-doctor" } });
     await r.arrayBuffer().catch(() => {});
     const ms = Date.now() - t0;
     const base = `${r.status} ${ms}ms ${url}`;
@@ -99,9 +99,9 @@ function exposureChecks() {
 
 function siteChecks() {
   const base = (REG.site?.publicBase || "https://yaegerbomb42.github.io").replace(/\/$/, "");
-  let pods = [];
-  try { pods = readdirSync(join(REPO_ROOT, "apps"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { /* doctor run outside repo tree */ }
-  const targets = [{ id: "site:hub", url: `${base}/` }, ...pods.map((slug) => ({ id: `site:${slug}`, url: `${base}/apps/${slug}/` }))];
+  let apps = [];
+  try { apps = readdirSync(join(REPO_ROOT, "apps"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { /* doctor run outside repo tree */ }
+  const targets = [{ id: "site:root", url: `${base}/` }, ...apps.map((slug) => ({ id: `site:${slug}`, url: `${base}/apps/${slug}/` }))];
   return Promise.all(targets.map((t) => fetchCheck(t.id, t.url, { strict200: true })));
 }
 
@@ -214,13 +214,6 @@ function deployOne(id, opts) {
     } else {
       step("VPS branch flow: fetch+checkout winkit-source, compose build", () => ssh("cd ~/winkit-runner-src && git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && cd deploy/runner && docker compose up -d --build"));
     }
-  } else if (id === "stickshot-mp") {
-    step("rsync server/stickshot (excludes .git)", () => rsync(join(REPO_ROOT, "server/stickshot") + "/", "~/stickshot/", [".git", "node_modules"]));
-    step("compose up --build stickshot-mp", () => ssh("cd ~/stickshot && docker compose -f deploy/docker-compose.mp.yml up -d --build"));
-  } else if (id === "dweebs-server" || id === "gamewithfam-server") {
-    const excludes = id === "dweebs-server" ? [".git", "node_modules", "dist", "*.jpg", "dweeb_images", "images"] : [".git", "node_modules", "dist", ".env", "db.json", "analytics.json", ".DS_Store", "server/data"];
-    step(`rsync ${svc.repoPath} -> ${svc.vpsDir}`, () => rsync(join(REPO_ROOT, svc.repoPath) + "/", svc.vpsDir.replace("~", "~") + "/", excludes));
-    step(`compose up --build ${svc.composeService}`, () => ssh(`cd ~/infra && docker compose up -d --build ${svc.composeService}`));
   }
   console.log(`\ndeploy ${id}: restarting done, health check...`);
   return healthCheck(svc);

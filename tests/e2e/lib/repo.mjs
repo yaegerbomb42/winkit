@@ -9,7 +9,7 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", 
 
 export const APPS_DIR = join(REPO_ROOT, "apps");
 
-/** Absolute path -> repo-relative POSIX path ("apps/drive/index.html"). */
+/** Absolute path -> repo-relative POSIX path ("apps/winkit/index.html"). */
 export function toRelPosix(absPath) {
   return relative(REPO_ROOT, absPath).split(sep).join("/");
 }

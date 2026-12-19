@@ -2,9 +2,8 @@
 
 A fast, deterministic, **zero-dependency** Node 22 test suite (`node:test` +
 `node:assert/strict`, Node built-ins only, **no network**) that guards the
-GitHub Pages hub tree: every app under `apps/<slug>/`, the
-`YAEGER_API_BRIDGE` contract, secret hygiene, and the `server/yaeger-api`
-backend sources. It runs from the repo root in well under 10 seconds.
+GitHub Pages site tree: the Winkit app under `apps/winkit/`, secret hygiene,
+and the `server/yaeger-api` backend sources. It runs from the repo root in well under 10 seconds.
 
 ## Run it
 
@@ -32,10 +31,9 @@ files' own location), so the suite also works from any working directory.
 |---|-----------|-------|
 | 1 | `apps-index.test.mjs` | Every directory in `apps/*` has an `index.html` that parses sanely: `<!doctype html>`, `<html>`, `<head>`, a non-empty `<title>`, a `<meta name="viewport">`, and balanced `<script>…</script>` tags. Script balancing is a sequential scan, so a `"<script>"` string inside bundled JS does not count as an unbalanced open tag. |
 | 2 | `broken-refs.test.mjs` | No broken local references in **any** `apps/**/*.html` (recursive). Extracts `<script src>`, `<link href>` (stylesheet / icon / apple-touch-icon / mask-icon / manifest / modulepreload / preload), and `<img src>`; verifies each local target exists on disk. Relative refs resolve against the HTML file's directory; root-absolute refs (`/x/y`) resolve against the repo root (GitHub Pages serves the repo root, so `/apps/winkit/_next/…` resolves correctly). Query/hash are stripped and `%`-escapes decoded. External (`http(s):`, `//`), `data:`, `blob:`, `mailto:`, `javascript:`, and pure fragment/query refs are skipped. `<a href>` is deliberately **not** checked. |
-| 3 | `bridge.test.mjs` | YAEGER_API_BRIDGE integrity: runs `node ops/scripts/check-bridge.mjs` via `child_process` (`process.execPath`) and asserts exit code 0 plus `PASS` in its output. Independently asserts every bridged HTML file has exactly one `<!-- YAEGER_API_BRIDGE -->` open marker and one `<!-- /YAEGER_API_BRIDGE -->` close marker (files with neither are the known bridge-less exceptions the upstream checker already sanctions: `apps/loop/**`, `apps/winkit/**`). |
-| 4 | `secrets.test.mjs` | Secrets/leaks. File list comes from `git ls-files` (tracked files) plus untracked non-ignored files (`git ls-files --others --exclude-standard`, so a just-created scratch secret is caught *before* commit); if git is unavailable it falls back to a filesystem walk excluding `.git` and `node_modules`. Asserts no tracked `.env` / `.env.*` (except `.env.example`), `*.pem`, `*.key`, `id_rsa*`, or `*.bak.*` files. Scans text files under 2 MB (binary sniff: no NUL in the first 4 KiB) for high-confidence token shapes: private-key headers, AWS access-key IDs, GitHub tokens, Anthropic/OpenAI-style `sk-…` keys, Slack tokens, Google API keys, and Groq keys (patterns live in `lib/secrets.mjs`). Hits are reported as `file:line` with the value **redacted** (prefix fragment + length only). |
-| 5 | `server.test.mjs` | `server/yaeger-api`: `node --check` passes on `server.mjs` and `realtime.mjs`; `realtime.mjs` statically exports `setupRealtime` (regex on the source — the module is deliberately **not** imported, since `socket.io` may not be installed); `package.json` is valid JSON with `"type": "module"`; `docker-compose.yml` exists. Also `node --check` on every `.mjs`/`.js` file under `ops/scripts/`. |
-| 6 | `app-packages.test.mjs` | Every `apps/<slug>/package.json` (when present) is valid JSON. |
+| 3 | `secrets.test.mjs` | Secrets/leaks. File list comes from `git ls-files` (tracked files) plus untracked non-ignored files (`git ls-files --others --exclude-standard`, so a just-created scratch secret is caught *before* commit); if git is unavailable it falls back to a filesystem walk excluding `.git` and `node_modules`. Asserts no tracked `.env` / `.env.*` (except `.env.example`), `*.pem`, `*.key`, `id_rsa*`, or `*.bak.*` files. Scans text files under 2 MB (binary sniff: no NUL in the first 4 KiB) for high-confidence token shapes: private-key headers, AWS access-key IDs, GitHub tokens, Anthropic/OpenAI-style `sk-…` keys, Slack tokens, Google API keys, and Groq keys (patterns live in `lib/secrets.mjs`). Hits are reported as `file:line` with the value **redacted** (prefix fragment + length only). |
+| 4 | `server.test.mjs` | `server/yaeger-api`: `node --check` passes on `server.mjs` and `realtime.mjs`; `realtime.mjs` statically exports `setupRealtime` (regex on the source — the module is deliberately **not** imported, since `socket.io` may not be installed); `package.json` is valid JSON with `"type": "module"`; `docker-compose.yml` exists. Also `node --check` on every `.mjs`/`.js` file under `ops/scripts/`. |
+| 5 | `app-packages.test.mjs` | Every `apps/<slug>/package.json` (when present) is valid JSON. |
 
 Every failure message names the file and the concrete reason (and, for broken
 refs, the resolved missing target path; for secrets, the redacted match).
@@ -49,14 +47,13 @@ tests/e2e/
   allowlist.mjs              documented exceptions (see below)
   apps-index.test.mjs        check 1
   broken-refs.test.mjs       check 2 (+ helper unit tests)
-  bridge.test.mjs            check 3
-  secrets.test.mjs           check 4 (+ scanner unit tests)
-  server.test.mjs            check 5
-  app-packages.test.mjs      check 6
+  secrets.test.mjs           check 3 (+ scanner unit tests)
+  server.test.mjs            check 4
+  app-packages.test.mjs      check 5
   lib/
     repo.mjs                 repo-root resolution, app/HTML walks
     html.mjs                 quote-aware tag/attr parsing, ref resolution,
-                             script balancing, sanity + bridge-marker counts
+                             script balancing and sanity counts
     git.mjs                  tracked-file listing with walk fallback
     secrets.mjs              filename rules + secret patterns + redaction
 ```
@@ -82,12 +79,8 @@ intentional** quirks are allowlisted — each entry requires a `reason` stating
 why it is not a real problem. Prefer fixing a genuine broken reference over
 allowlisting it. Current entries:
 
-- **Broken ref (1):** `apps/drive/index.src.html` → `/src/main.ts`. This file
-  is the Vite *dev-server* entry template for `apps/drive`: under
-  `vite dev` the web root is `apps/drive/`, so the ref resolves to the
-  existing `apps/drive/src/main.ts`. The deployed `apps/drive/index.html` is
-  the build output and does not reference it. Pre-existing, tracked.
-- **Secret-pattern hits (7):** all in winkit tests, all obvious fixtures —
+- **Broken refs (0):** none needed today.
+- **Secret-pattern hits:** all in winkit tests, all obvious fixtures —
   a checkpoint test that writes only a `BEGIN PRIVATE KEY` header line into a
   temp workspace to prove secrets are excluded from snapshots, labelled
   test-secret constants, labelled fake connector tokens, and an

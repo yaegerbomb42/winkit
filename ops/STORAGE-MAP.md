@@ -1,4 +1,4 @@
-# Wonderments data architecture — where state lives (curated map)
+# Winkit data architecture — where state lives (curated map)
 
 Companion to `ops/scripts/audit-storage.mjs` (the live scanner) and `ops/inventory.md`
 (dated VPS snapshot). This document is the curated answer to: **what information exists,
@@ -45,41 +45,21 @@ Last reviewed: 2026-12-17 (repo state; live truth is `make doctor` + `audit-stor
 - The Drizzle/PostgreSQL config in the winkit tree applies to local/selfhost
   runs, not the VPS runner (no Postgres container on the VPS).
 
-### gamewithfam-server — host-dir JSON: `db.json`, `analytics.json`
-
-- Runtime state lives in `~/infra/apps/gamewithfam/server/` on the VPS and is
-  deliberately **excluded from the repo** (see `server/README.md`).
-- Flat JSON files mutated by the game server; not atomic-writes by contract —
-  treat as restart-tolerant but not crash-proof.
-- Covered by the weekly VPS backup; not covered by any intra-day snapshot.
-
-### dweebs-server — generated images on the VPS
-
-- `images/` / `dweeb_images/` stayed on the VPS (repo is a code-only mirror).
-  Regeneratable content, but if the host dir is lost they must be rebuilt.
-
 ### Nothing else persists server-side
 
-- stickshot-mp is a stateless relay; litellm is defined but not running.
+- litellm is internal-only (see `ops/services.json`).
 
-## 2. Browser-side state (GitHub Pages apps)
+## 2. Browser-side state (GitHub Pages)
 
-- `YAEGER_API_BRIDGE` (injected in each staged app HTML) falls back to
-  `localStorage` when the VPS API is unreachable. Those keys are **device- and
-  browser-scoped**: cleared on browser reset, never synced across devices.
-  Server-backed endpoints are the source of truth whenever the VPS is reachable.
-- `assets/wonder-mp.js` keeps no persistent state (rooms live in yaeger-api
-  memory, relayed via the `/mp` namespace; rooms vanish on API restart by design
-  of the latest-wins relay).
+- The Winkit Pages export keeps its own client state; daemon state lives server-side (above).
 
-### What is genuinely lost today (known gaps, deliberate at showcase scale)
+### What is genuinely lost today (known gaps, deliberate at current scale)
 
 | Trigger | What is lost |
 |---|---|
 | Browser cleared / device change | localStorage fallback buffers not yet flushed to the API |
 | yaeger-api container recreated with volume intact | nothing (state is on `yaeger_data`) |
 | VPS host loss | everything since the last Sunday 04:17 weekly backup |
-| gamewithfam crash mid-write | possibly the trailing write of `db.json` (no atomic rename) |
 
 ## 3. Backups
 
@@ -88,7 +68,7 @@ Last reviewed: 2026-12-17 (repo state; live truth is `make doctor` + `audit-stor
   the only copy of `~/yaeger-api/.env` (37 provider keys) — losing it means
   re-issuing every provider key.
 - Gaps (documented, not fixed here): no restore drill, no backup freshness
-  alerting, no intra-day snapshot for gamewithfam `db.json`. Recommended next
+  alerting, no intra-day snapshots. Recommended next
   steps live in `ops/README.md` §Known fragile points and the repo roadmap.
 
 ## 4. Rules for future changes

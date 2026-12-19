@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * linkcheck.mjs — verify that local references in the hub + staged apps resolve.
+ * linkcheck.mjs — verify that local references in the site + Winkit app resolve.
  *
- * Same method as QA-LINKS.md (static, read-only): the GitHub Pages user site is
+ * Static, read-only: the GitHub Pages user site is
  * served with the repo root as the site root, so
  *
  *   - every HTML file checked is the hub index.html plus apps/**\/*.html
@@ -17,7 +17,7 @@
  *   - "#fragment" refs are checked against the ids/names of the target HTML
  *   - every .css file under apps/ and assets/ has its url(...) refs checked the
  *     same way (comments masked)
- *   - manifest icons (manifest.webmanifest / manifest.json, hub + apps) are
+ *   - manifest icons (manifest.webmanifest / manifest.json, site + apps) are
  *     resolved relative to the manifest
  *
  * External refs (http(s)://, //host, data:, mailto:, tel:, javascript:, blob:)
@@ -176,7 +176,7 @@ const records = []; // { source, group, kind, line, attr, ref, status, resolved,
 function addRecord(rec) { records.push(rec); }
 
 function groupOf(relPath) {
-  return relPath.startsWith("apps/") ? relPath.split("/")[1] : "(hub)";
+  return relPath.startsWith("apps/") ? relPath.split("/")[1] : "(site)";
 }
 
 function checkRef({ source, kind, attr, value, line }) {
@@ -315,7 +315,7 @@ for (const r of records) {
   }
 }
 const groupRows = [...groups.values()].map((g) => ({ ...g, files: g.files.size }))
-  .sort((a, b) => (a.name === "(hub)" ? -1 : b.name === "(hub)" ? 1 : a.name.localeCompare(b.name)));
+  .sort((a, b) => (a.name === "(site)" ? -1 : b.name === "(site)" ? 1 : a.name.localeCompare(b.name)));
 const totals = groupRows.reduce((t, g) => ({
   files: t.files + g.files, refs: t.refs + g.refs, ok: t.ok + g.ok, broken: t.broken + g.broken, skipped: t.skipped + g.skipped,
 }), { files: 0, refs: 0, ok: 0, broken: 0, skipped: 0 });
@@ -327,10 +327,10 @@ const exitCode = broken.length ? 1 : 0;
 function esc(s) { return String(s ?? "").replace(/\|/g, "\\|"); }
 function buildReport() {
   const lines = [];
-  lines.push("# LINKCHECK-REPORT — hub + apps local reference check", "");
+  lines.push("# LINKCHECK-REPORT — site + apps local reference check", "");
   lines.push(`Generated ${new Date().toISOString().slice(0, 10)} by \`node ops/scripts/linkcheck.mjs --report LINKCHECK-REPORT.md\` (re-run to regenerate).`);
   lines.push(`Overall exit: **${exitCode ? "FAIL (1)" : "PASS (0)"}** — ${broken.length} broken local ref(s) out of ${totals.refs} checked.`, "");
-  lines.push(`Method: hub \`index.html\` + apps HTML (src/href/action/poster/srcset), CSS \`url()\`/\`@import\`, manifest icons; every local ref resolved with the repo root as the Pages site root (see \`QA-LINKS.md\`). External URLs are inventoried as skipped, never fetched.`, "");
+  lines.push(`Method: site \`index.html\` + apps HTML (src/href/action/poster/srcset), CSS \`url()\`/\`@import\`, manifest icons; every local ref resolved with the repo root as the Pages site root. External URLs are inventoried as skipped, never fetched.`, "");
   lines.push("| Group | Files | Refs | OK | Broken | Skipped |", "|---|---|---|---|---|---|");
   for (const g of groupRows) lines.push(`| ${esc(g.name)} | ${g.files} | ${g.refs} | ${g.ok} | ${g.broken} | ${g.skipped} |`);
   lines.push(`| **Total** | **${totals.files}** | **${totals.refs}** | **${totals.ok}** | **${totals.broken}** | **${totals.skipped}** |`, "");
@@ -364,7 +364,7 @@ function padTable(rows, headers) {
 }
 
 if (!opts.quiet) {
-  console.log(`linkcheck: hub + apps local refs (site root = repo root: ${toPosix(relative(resolve("."), REPO_ROOT)) || "."})`);
+  console.log(`linkcheck: site + apps local refs (site root = repo root: ${toPosix(relative(resolve("."), REPO_ROOT)) || "."})`);
   console.log(`scanned: ${htmlFiles.length} HTML, ${cssFiles.length} CSS, ${uniqueManifests.length} manifest file(s)\n`);
 }
 console.log(padTable([

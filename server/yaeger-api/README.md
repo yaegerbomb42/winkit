@@ -422,8 +422,7 @@ namespace below. Legacy namespaces carry the stickshot/puckoff/raidball/
 gamewithfam room protocols, the MyAI Now shared-chat protocol, and chat
 relays — see `realtime.mjs` for the event list.
 
-Generic `/mp` contract (client library: `assets/wonder-mp.js`,
-`window.WonderMP`):
+Generic `/mp` contract (no bundled client library ships with the site):
 
 | Direction | Event | Shape |
 |---|---|---|
@@ -551,7 +550,7 @@ Notes: bridge auth is demo-grade (`/api/auth/me` returns a smoke admin user; Ari
 
 ## Shared multiplayer (`/mp`)
 
-`mp.mjs` implements the one-click lobby contract used by `assets/wonder-mp.js`
+`mp.mjs` implements the one-click lobby contract
 (`${VPS}/socket.io` namespace `/mp`). Browser clients are untrusted:
 
 | Control | Behaviour |
@@ -652,7 +651,7 @@ scores / progress / KV writes. No database lookup, no cookies.
 - `REST_SESSION_SECRET` (>=16 chars) must match across instances. Unset =
   random per boot (dev only); the server logs a warning.
 - Tokens expire after 12 h; the gateway rejects tampered, expired, or
-  over-long-lived claims. `assets/wonder-auth.js` caches/refreshes the token;
+  over-long-lived claims. clients cache/refresh the token;
   Star Rider uses it for score posts.
 - Per-identity budgets: when a token is present the REST buckets are keyed by
   `sub` instead of IP.

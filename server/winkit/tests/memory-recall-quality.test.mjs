@@ -359,7 +359,7 @@ test("recall quality fixture: precision@4 and recall@4 stay above measured floor
     M("Routing splits pro and grunt models to save tokens", { id: "routing", evidenceClass: "observed" }),
     M("The preview bridge proxies dev server ports with HMR websocket pass-through", { id: "preview", evidenceClass: "observed" }),
     M("Autonomous mode runs bounded cycles with daily token caps", { id: "autonomous", evidenceClass: "observed" }),
-    M("StickShot arena server is authoritative with bots filling to eight", { id: "stickshot", evidenceClass: "observed" }),
+    M("Arena server is authoritative with bots filling to eight", { id: "arena", evidenceClass: "observed" }),
     M("The hub page lists pods at apps slug paths", { id: "hub", evidenceClass: "inferred", ageDays: 30 }),
     M("Build uses Next.js with Turbopack in development", { id: "build", evidenceClass: "observed" }),
     M("Linting and typechecking gate every merge to main", { id: "gates", evidenceClass: "declared", source: "manual" }),

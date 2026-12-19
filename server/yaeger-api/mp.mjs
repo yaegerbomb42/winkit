@@ -1,7 +1,7 @@
-/* WonderMP server core — the shared `/mp` namespace.
+/* MP server core — the shared `/mp` namespace.
  *
  * Contract (COORDINATION-VNEXT.md): mp:create / mp:join / mp:leave / mp:ready /
- * mp:state / mp:status / mp:msg / mp:ping. Client library: assets/wonder-mp.js.
+ * mp:state / mp:status / mp:msg / mp:ping. No bundled client library ships with the site.
  *
  * Browser clients are untrusted. This module is the single place that decides
  * what a room accepts:

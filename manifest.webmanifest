@@ -1,7 +1,7 @@
 {
-  "name": "YAEGER // STUDIO",
-  "short_name": "YAEGER",
-  "description": "Nine browser pods in one hub: arena combat, co-op shooters, party games, procedural worlds, video discovery, a feed curator and computer agents.",
+  "name": "Winkit",
+  "short_name": "Winkit",
+  "description": "Winkit \u2014 agents with their own computer.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

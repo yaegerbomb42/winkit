@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// wonderments.mjs — unified CLI entrypoint for the repo's own tooling.
+// repo.mjs — unified CLI entrypoint for the repo's own tooling.
 //
 // It dispatches to the existing scripts; it introduces no competing workflow:
 //   - offline repo checks and lookups run right here
 //   - VPS operations pass straight through to ops/scripts/vps.mjs
 //
-//   node ops/scripts/wonderments.mjs help
-//   node ops/scripts/wonderments.mjs list              # service registry
-//   node ops/scripts/wonderments.mjs check             # offline repo checks
-//   node ops/scripts/wonderments.mjs api [filter]      # API route map lookup
-//   node ops/scripts/wonderments.mjs storage           # persistence scan
-//   node ops/scripts/wonderments.mjs doctor|health|status|inventory|backup|
+//   node ops/scripts/repo.mjs help
+//   node ops/scripts/repo.mjs list              # service registry
+//   node ops/scripts/repo.mjs check             # offline repo checks
+//   node ops/scripts/repo.mjs api [filter]      # API route map lookup
+//   node ops/scripts/repo.mjs storage           # persistence scan
+//   node ops/scripts/repo.mjs doctor|health|status|inventory|backup|
 //        logs|restart|deploy|shell [...args]           # -> vps.mjs
 //
 // Zero dependencies (Node >= 20 builtins).
@@ -71,19 +71,19 @@ function cmdApi(filter) {
 
 function cmdHelp() {
   console.log(
-    "wonderments - unified repo CLI\n" +
+    "repo - unified repo CLI\n" +
     "\n" +
-    "  wonderments list                 service registry (ops/services.json)\n" +
-    "  wonderments check                offline repo checks (bridge, env+secrets, route drift, storage)\n" +
-    "  wonderments api [filter]         yaeger-api route map (ops/API-ROUTES.md)\n" +
-    "  wonderments storage              persistence touchpoint scan\n" +
-    "  wonderments <vps-cmd> [args]     passthrough to ops/scripts/vps.mjs:\n" +
+    "  repo list                 service registry (ops/services.json)\n" +
+    "  repo check                offline repo checks (bridge, env+secrets, route drift, storage)\n" +
+    "  repo api [filter]         yaeger-api route map (ops/API-ROUTES.md)\n" +
+    "  repo storage              persistence touchpoint scan\n" +
+    "  repo <vps-cmd> [args]     passthrough to ops/scripts/vps.mjs:\n" +
     "                                   " + [...VPS_COMMANDS].join(" ") + "\n" +
     "\n" +
     "examples:\n" +
-    "  node ops/scripts/wonderments.mjs check\n" +
-    "  node ops/scripts/wonderments.mjs api mp\n" +
-    "  node ops/scripts/wonderments.mjs logs yaeger-api 200\n" +
+    "  node ops/scripts/repo.mjs check\n" +
+    "  node ops/scripts/repo.mjs api health\n" +
+    "  node ops/scripts/repo.mjs logs yaeger-api 200\n" +
     "  make check                       same as 'check' via Makefile\n"
   );
 }
@@ -96,7 +96,7 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
 if (cmd === "list") { cmdList(); process.exit(0); }
 if (cmd === "api") { cmdApi(rest[0]); process.exit(0); }
 if (cmd === "check") {
-  console.log("wonderments check - offline repo checks\n");
+  console.log("repo check - offline repo checks\n");
   const failed = [];
   for (const [name, args] of CHECKS) {
     console.log("== " + name + " ==");

@@ -85,9 +85,7 @@ $ node sprint/29-gitdoctor.mjs audit --repo /Users/yaeger/Desktop/winkit --repor
 Largest tracked files (top 20, real): `media/minimax-reel.mp4` 11,012,748 B
 (10.5 MiB); `media/gemini-omni-reel.mp4` 6,579,854 B; then eleven
 `apps/puckoff/images/powerups/*.png` at 1.8–5.6 MiB (`saw_blade.png`
-5,866,263 B … `black_hole.png` 1,806,216 B); `apps/gamewithfam/games/dweebs/assets/index-DtufL2O6.js`
-5,271,848 B; `apps/dweebs-orig/assets/rapier-BR_-CEU_.js` 4,332,859 B;
-`apps/puckoff/static/js/main.34875941.js` 1,923,828 B. (Media/images are
+5,866,263 B … `black_hole.png` 1,806,216 B); `apps/puckoff/static/js/main.34875941.js` 1,923,828 B. (Media/images are
 tracked *assets*, not generated artifacts — flagged as size, not hygiene.)
 
 Proven-export set under `apps/winkit` (24 files, 1,530,262 B): the 12

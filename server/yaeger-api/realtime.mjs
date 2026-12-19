@@ -1346,7 +1346,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   }
 
   // ================= GENERIC MP (/mp) — one-click rooms for every game =================
-  // Contract: COORDINATION-VNEXT.md. Client lib: assets/wonder-mp.js (window.WonderMP).
+  // Contract: COORDINATION-VNEXT.md. No bundled client library ships with the site.
   // The hardened hub (validation, per-socket rate limits, host-only state, room
   // GC, reconnect grace) lives in mp.mjs and is covered by test/mp.test.mjs.
   // PR #14 env knobs (defaults unchanged): shorten the reconnect hold / sweep
@@ -1359,7 +1359,7 @@ export function setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_O
   const mpHub = createMpHub({ nsp: io.of("/mp"), limits: mpLimits });
   mpHubRef = mpHub;
   // Public lobby listing for hub/lobby pages (also served as REST in server.mjs).
-  globalThis.__wonderMpRooms = mpHub.rooms;
+  globalThis.__mpRooms = mpHub.rooms;
 
   wireSocketHandlers(io.of("/"));
   for (const nspName of ["/puckoff", "/myainow", "/raidball", "/gamewithfam", "/stickshot", "/anxiety", "/hercules", "/whatisbest"]) {
