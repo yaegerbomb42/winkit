@@ -276,7 +276,7 @@ export function parseBudget(v: unknown): PersistentBudget {
 }
 
 function parseConsumed(o: Record<string, unknown>): Consumed {
-  const c = obj(o.consumed) ?? o;
+  const c = obj(o.consumed) ?? obj(o.usage) ?? o;
   return {
     elapsedMs: num(c.elapsedMs),
     tokens: num(c.tokens ?? c.tokensUsed),
@@ -289,7 +289,9 @@ const STATUSES: PersistentRunStatus[] = ["running", "paused", "done", "killed", 
 export function parsePersistentRun(v: unknown): PersistentRun | null {
   const o = obj(v);
   if (!o) return null;
-  const rawStatus = str(o.status)?.toLowerCase() ?? "";
+  const rawState = (str(o.status) ?? str(o.state))?.toLowerCase() ?? "";
+  // Engine states -> panel statuses (sleeping/queued are still live runs).
+  const rawStatus = { sleeping: "running", queued: "running", stopped: "killed", error: "failed" }[rawState] ?? rawState;
   const events: TrajectoryEvent[] = (Array.isArray(o.events) ? o.events : Array.isArray(o.trajectory) ? o.trajectory : [])
     .map((e) => {
       const eo = obj(e);
@@ -310,7 +312,7 @@ export function parsePersistentRun(v: unknown): PersistentRun | null {
   const ap = obj(o.pendingApproval ?? o.approval);
   const approvalId = ap ? str(ap.id) : null;
   return {
-    id: str(o.id ?? o.runId),
+    id: str(o.id ?? o.runId ?? o.persistentId),
     status: (STATUSES as string[]).includes(rawStatus) ? (rawStatus as PersistentRunStatus) : "unknown",
     budget: parseBudget(o.budget),
     startedAt: ts(o.startedAt),
