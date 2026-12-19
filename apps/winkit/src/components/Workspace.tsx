@@ -46,6 +46,7 @@ import { SettingsDrawer } from "./SettingsDrawer";
 import { launchPlaybook } from "@/lib/playbookLaunch";
 import type { PlaybookLaunch } from "./PlaybookLauncher";
 import { RunNotifications } from "./RunNotifications";
+import { RunsLibrary, SharedRunView } from "./RunsLibrary";
 import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
@@ -293,6 +294,7 @@ export default function Workspace() {
   const v2 = useSettingsV2();
   const [accountOpen, setAccountOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [tab, setTab] = useState<SettingsTab | null>(null);
   const [busy, setBusy] = useState(false);
   const [buildLine, setBuildLine] = useState("");
@@ -572,6 +574,7 @@ export default function Workspace() {
     return [
       { id: "new-session", group: "Session", label: "New session", hint: "Clear the log and start fresh", icon: <Plus size={12} />, shortcut: "Alt N", run: () => agent.reset() },
       { id: "session-history", group: "Session", label: "Session history", hint: "Switch, rename, pin, archive or branch", icon: <History size={12} />, run: () => setHistoryOpen(true) },
+      { id: "saved-runs", group: "Session", label: "Saved runs & replay", hint: "Past runs, replay, saved work, share links", icon: <History size={12} />, run: () => setRunsOpen(true) },
       { id: "focus-prompt", group: "Session", label: "Focus prompt", hint: "Jump to the composer", icon: <CornerDownLeft size={12} />, run: () => inputRef.current?.focus() },
       { id: "keyboard-shortcuts", group: "Session", label: "Keyboard shortcuts", hint: "Every binding that actually works", icon: <Keyboard size={12} />, keywords: "keys hotkeys help", shortcut: "?", run: () => setShortcutsOpen(true) },
       ...settings.map((t) => ({
@@ -828,6 +831,8 @@ export default function Workspace() {
         </div>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} commands={paletteCommands} />}
+        <RunsLibrary open={runsOpen} onClose={() => setRunsOpen(false)} />
+        <SharedRunView />
         {shortcutsOpen && (
           <ShortcutsOverlay
             onClose={() => setShortcutsOpen(false)}
