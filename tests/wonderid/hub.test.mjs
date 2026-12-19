@@ -230,7 +230,7 @@ test("palette renders recents first, then favorites, then the rest of the regist
       `expected ${order[i - 1]} before ${order[i]} in palette order.\nhtml: ${html.slice(0, 400)}`
     );
   }
-  for (const slug of ["stickshot-orig", "gamewithfam", "dweebs-orig", "world", "winkit", "undercrypt"]) {
+  for (const slug of ["stickshot-orig", "gamewithfam", "dweebs-orig", "world", "winkit"]) {
     assert.equal(html.split(`data-star="${slug}"`).length - 1, 1, `${slug} must appear exactly once in the palette`);
   }
   assert.match(html, /recent/, "recent rows must be labeled");
