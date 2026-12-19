@@ -22,9 +22,10 @@ import {
 /**
  * Persistent Mode — honesty UI.
  *
- * Props-driven and defensive: the engine/governor backend lands in parallel,
- * so every handler is optional. With no `onEnable`, the panel says plainly
- * that the backend isn't available yet instead of pretending to start a run.
+ * Props-driven and defensive: handlers are wired to the engine API by the
+ * Workspace container (src/lib/persistentClient.ts). With no `onEnable`
+ * (unpaired/older daemon), the panel says plainly that the backend isn't
+ * available instead of pretending to start a run.
  * Approval prompts render ONLY when the governor reports a pending approval.
  * No number is shown that didn't come from the run/report or a measured rate.
  */
@@ -36,7 +37,7 @@ export type PersistentModePanelProps = {
   report?: PersistentReport | null;
   busy?: boolean;
   error?: string | null;
-  onEnable?: (budget: PersistentBudget) => void;
+  onEnable?: (budget: PersistentBudget, objective: string) => void;
   onPause?: () => void;
   onResume?: () => void;
   onKill?: () => void;
@@ -205,6 +206,7 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
   const [tokenCeiling, setTokenCeiling] = useState("");
   const [costCeiling, setCostCeiling] = useState("");
   const [confirming, setConfirming] = useState(false);
+  const [objective, setObjective] = useState("");
 
   const ceilings = useMemo(() => parseCeilings(tokenCeiling, costCeiling), [tokenCeiling, costCeiling]);
   const budget: PersistentBudget = useMemo(() => {
@@ -233,6 +235,16 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
         </div>
       ) : (
         <>
+          <label className="mt-3.5 block">
+            <span className="text-[9.5px] uppercase tracking-[0.16em] text-white/30">Objective</span>
+            <textarea
+              value={objective}
+              onChange={(e) => { setObjective(e.target.value); setConfirming(false); }}
+              placeholder="What should it keep working on until the budget ends or it's verifiably done?"
+              rows={3}
+              className="mt-1 w-full resize-none rounded-lg border border-white/[0.08] bg-white/[0.03] px-2 py-1.5 text-[12px] leading-snug text-white/80 outline-none placeholder:text-white/25 focus:border-white/25"
+            />
+          </label>
           <p className="mt-3.5 text-[9.5px] uppercase tracking-[0.16em] text-white/30">Budget</p>
           <div className="mt-1.5 flex flex-wrap gap-1" role="radiogroup" aria-label="Persistent Mode budget">
             {BUDGET_PRESETS.map((p) => (
@@ -279,7 +291,7 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
             <button
               type="button"
               className="neo-btn mt-3 flex h-8 items-center gap-1.5 rounded-lg px-3 text-[12px]"
-              disabled={!!ceilings.error}
+              disabled={!!ceilings.error || !objective.trim()}
               onClick={() => setConfirming(true)}
             >
               <Play size={12} /> Enable Persistent Mode · {budgetLabel(budget)}
@@ -299,7 +311,7 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
                     type="button"
                     className="seg !h-7 !px-3 text-[11.5px]"
                     disabled={busy || !!ceilings.error}
-                    onClick={() => { onEnable(budget); setConfirming(false); }}
+                    onClick={() => { onEnable(budget, objective.trim()); setConfirming(false); }}
                   >
                     I understand — start {budgetLabel(budget)}
                   </button>
@@ -309,8 +321,8 @@ export function PersistentModePanel({ supply, measured, run, report, busy, error
                 </div>
               ) : (
                 <p className="mt-2.5 text-[11.5px] leading-snug text-white/45">
-                  The Persistent Mode backend isn’t available in this build yet, so there’s nothing to start. Your budget choice above is what it
-                  will use once the engine lands.
+                  Persistent Mode isn’t reachable right now (daemon unpaired or offline), so there’s nothing to start. Pair this machine and
+                  your objective + budget above will start it.
                 </p>
               )}
             </div>

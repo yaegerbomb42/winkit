@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 252dabc0 + muse/night-audit-activitylog (audit events in ActivityLog)
+source: server/winkit focus/mirror-sync union with main 252dabc (PR #129)
 export-built: 2026-12-18
 basePath: /apps/winkit
