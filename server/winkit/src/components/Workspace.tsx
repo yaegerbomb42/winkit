@@ -37,6 +37,8 @@ import { TastePanel } from "./TastePanel";
 import { SwarmPanel } from "./SwarmPanel";
 import { RunnerPanel } from "./RunnerPanel";
 import { ProactivePanel } from "./ProactivePanel";
+import { PersistentModePanel } from "./PersistentModePanel";
+import { measuredFromTotals, supplyFromEndpoint } from "@/lib/persistentMode";
 import { GoalsPanel } from "./GoalsPanel";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { launchPlaybook } from "@/lib/playbookLaunch";
@@ -54,7 +56,7 @@ import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSur
 /* ── inspector sheet: secondary panels live behind one calm segmented tab bar ── */
 
 const INSPECTOR_KEY = "winkit.inspector.tab.v1";
-type InspectorTab = "context" | "attributes" | "memory" | "taste" | "swarm" | "runner" | "proactive" | "goals";
+type InspectorTab = "context" | "attributes" | "memory" | "taste" | "swarm" | "runner" | "proactive" | "goals" | "persist";
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string; title: string; icon: ReactNode }[] = [
   { id: "context", label: "Context", title: "Prompt context, memory and loaded items", icon: <FileText size={12} /> },
@@ -65,6 +67,7 @@ const INSPECTOR_TABS: { id: InspectorTab; label: string; title: string; icon: Re
   { id: "runner", label: "Runner", title: "Headless 24/7 job queue, caps and kill switch", icon: <Gauge size={12} /> },
   { id: "proactive", label: "Proactive", title: "Briefs, watchers, quiet hours, follow-through", icon: <Compass size={12} /> },
   { id: "goals", label: "Goals", title: "Durable goals, tracked commitments and reminders", icon: <Compass size={12} /> },
+  { id: "persist", label: "Persistent", title: "Persistent Mode: time-budgeted autonomous runs, honest burn", icon: <Gauge size={12} /> },
 ];
 
 const STARTER_ICONS = [<Globe key="g" size={13} />, <Monitor key="m" size={13} />, <GitBranch key="b" size={13} />, <FileText key="f" size={13} />];
@@ -86,6 +89,8 @@ function Inspector({
   v2,
   open,
   lastTurn,
+  persistSupply,
+  persistMeasured,
 }: {
   tab: InspectorTab;
   setTab: (t: InspectorTab) => void;
@@ -97,6 +102,8 @@ function Inspector({
   v2: SettingsV2;
   open: (t: SettingsTab) => void;
   lastTurn: TurnBadge | null;
+  persistSupply: ReturnType<typeof supplyFromEndpoint>;
+  persistMeasured: ReturnType<typeof measuredFromTotals>;
 }) {
   return (
     <section className="glass flex min-h-0 flex-col overflow-hidden rounded-[22px]" aria-label="Inspector">
@@ -127,6 +134,7 @@ function Inspector({
         {tab === "runner" && <RunnerPanel state={state} />}
         {tab === "proactive" && <ProactivePanel />}
         {tab === "goals" && <GoalsPanel />}
+        {tab === "persist" && <PersistentModePanel supply={persistSupply} measured={persistMeasured} />}
       </div>
     </section>
   );
@@ -745,6 +753,8 @@ export default function Workspace() {
                     v2={v2}
                     open={open}
                     lastTurn={[...agent.entries].reverse().find((e) => e.turn)?.turn ?? null}
+                    persistSupply={supplyFromEndpoint(s.baseUrl, !!s.apiKey)}
+                    persistMeasured={measuredFromTotals(agent.stats)}
                   />
                 </div>
               )}
