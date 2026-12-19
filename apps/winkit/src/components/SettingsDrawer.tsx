@@ -23,6 +23,7 @@ import type { PlaybookLaunchOutcome } from "@/lib/playbookLaunch";
 import { ProceduresPanel } from "./ProceduresPanel";
 import { AdaptersPanel } from "./AdaptersPanel";
 import { CapabilitiesPanel } from "./CapabilitiesPanel";
+import { HealthStatus } from "./HealthStatus";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
@@ -138,6 +139,9 @@ function ComputeTab({ s, link, state, refresh }: { s: Settings; link: Link; stat
   const status = link === "online" && state ? `${state.host.model || state.host.platform} · ${state.host.cores} cores` : link === "unpaired" ? "Not connected" : link === "auth" ? "Token rejected" : "Offline";
   return (
     <div className="space-y-4">
+      <Section title="Status">
+        <HealthStatus s={s} link={link} state={state} refresh={refresh} />
+      </Section>
       <Section title="Compute mode">
         <div className="pt-1">
           <ComputeModeToggle />
