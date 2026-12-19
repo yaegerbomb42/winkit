@@ -328,7 +328,11 @@ export class SessionStore {
       for (const [digest, s] of Object.entries(data)) {
         if (s && typeof s.expiresAt === "number" && s.expiresAt > this.now()) this.sessions.set(digest, s);
       }
-    } catch {}
+    } catch (e) {
+      // Missing file is a fresh install; anything else means paired browsers
+      // were silently logged out — say so instead of swallowing it.
+      if (e && e.code !== "ENOENT") console.error("winkit: could not load persisted sessions:", e.message || e);
+    }
   }
   save() {
     if (!this.file) return;
@@ -339,10 +343,12 @@ export class SessionStore {
       fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.sessions)), { mode: 0o600 });
       fs.chmodSync(tmp, 0o600);
       try { fs.renameSync(tmp, this.file); } catch (e) {
-        try { fs.unlinkSync(tmp); } catch {}
+        try { fs.unlinkSync(tmp); } catch (e2) { console.error("winkit: could not remove session temp file:", e2.message || e2); }
         throw e;
       }
-    } catch {}
+    } catch (e) {
+      console.error("winkit: could not persist sessions (pairings will not survive restart):", e.message || e);
+    }
   }
   create({ scope = "workspace", label = "", namespace = null } = {}) {
     const token = randomToken(32);
@@ -473,7 +479,9 @@ function ensurePrivateDir(dir) {
   if (after.isSymbolicLink()) throw new HttpError(409, "refusing symlinked directory " + dir);
   try {
     fs.chmodSync(dir, 0o700);
-  } catch {}
+  } catch (e) {
+    console.error("winkit: could not tighten permissions on " + dir + ":", e.message || e);
+  }
   return dir;
 }
 
@@ -618,12 +626,14 @@ export function loadOrCreateVncPassword(runDir) {
     if (st.isSymbolicLink()) throw new Error("refusing symlinked vnc.password");
     const saved = fs.readFileSync(file, "utf8").trim();
     if (/^[A-Za-z0-9_-]{8}$/.test(saved)) return saved;
-  } catch {}
+  } catch (e) {
+    if (e && e.code !== "ENOENT") console.error("winkit: regenerating VNC password:", e.message || e);
+  }
   const password = crypto.randomBytes(6).toString("base64url").slice(0, 8);
   fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
-  try { fs.rmSync(file, { force: true }); } catch {}
+  try { fs.rmSync(file, { force: true }); } catch (e) { console.error("winkit: could not remove stale VNC password file:", e.message || e); }
   fs.writeFileSync(file, password + "\n", { mode: 0o600 });
-  try { fs.chmodSync(file, 0o600); } catch {}
+  try { fs.chmodSync(file, 0o600); } catch (e) { console.error("winkit: could not tighten VNC password file permissions:", e.message || e); }
   return password;
 }
 
@@ -1465,7 +1475,7 @@ export function routeSecretRequest(method, rawUrl) {
 
 const HOP_HEADERS = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length"]);
 
-export function createSecretProxyHandler({ getSecrets, translator, workspace = null, takeNudges = null, log = () => {}, connectorAction = null }) {
+export function createSecretProxyHandler({ getSecrets, translator, workspace = null, takeNudges = null, log = () => {}, connectorAction = null, approvalGate = null }) {
   return async function handle(req, res) {
     const fail = (status, message) => {
       if (res.headersSent) return res.end();
@@ -1496,6 +1506,13 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
       let size = 0;
       for await (const c of req) { size += c.length; if (size > 1024 * 1024) return fail(413, "request too large"); chunks.push(c); }
       const payload = safeJson(Buffer.concat(chunks).toString("utf8")) || {};
+      // Host-side approval gate: send/delete/merge connector actions need a
+      // one-time grant minted by a daemon-resolved approval (see
+      // consumeApprovalGrant). The in-VM hook asking is not sufficient,
+      // because the agent can forge the shared approval files.
+      if (approvalGate && APPROVAL_GATED_ACTIONS.has(payload.action) && !approvalGate(payload.action)) {
+        return fail(403, "approval required: " + payload.action + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
+      }
       try {
         const result = await connectorAction(payload);
         res.writeHead(200, { "content-type": "application/json" });
@@ -1507,6 +1524,12 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
 
     const route = routeSecretRequest(req.method, url);
     if (!route.ok) return fail(route.status, route.reason);
+    if (approvalGate) {
+      const gated = proxyApprovalAction(route.service, req.method, new URL(route.upstreamUrl).pathname);
+      if (gated && !approvalGate(gated)) {
+        return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
+      }
+    }
     const secret = secrets[route.service];
     if (!secret) return fail(503, "no " + route.service + " credential configured for this workspace");
 
@@ -2240,6 +2263,7 @@ const secretHandlerFor = (w) =>
     translator: (req, res, subPath) => handleTranslatorRequest(req, res, subPath, w),
     takeNudges: () => drainNudgesForGateway(w),
     log: (m) => console.error(m),
+    approvalGate: (action) => consumeApprovalGrant(w, action),
     connectorAction: (payload) =>
       executeConnectorAction({
         secrets: w.secrets || {},
@@ -13418,7 +13442,7 @@ export function hitlStatus(w) {
   return {
     locked: !!lock,
     lock,
-    mode: (() => { try { return fs.readFileSync(path.join(w.runDir, "hitl.mode"), "utf8").trim(); } catch { return "high_stakes"; } })(),
+    mode: daemonHitlMode(w),
     approvals: listApprovals(w),
     delta: readJsonFile(path.join(w.runDir, "hitl.delta.json")),
     loopGuard: w.loopGuard ? { strikes: w.loopGuard.strikes } : { strikes: 0 },
@@ -13482,7 +13506,106 @@ export function resolveApproval(w, id, decision, note = "") {
     }
     journal.append({ type: "winkit", event: "approval:resolved", approvalId: id, tool: rec.tool, decision, status: next.status });
   }
+  if (decision === "approve") recordApprovalGrant(w, next);
   return next;
+}
+
+/* ── Host-side approval gate for credentialed actions ──
+ * The approval files live on the /run/winkit bind mount, which the in-VM
+ * agent (same uid as the pretool hook, passwordless sudo) can write: it can
+ * forge an "approved" record, delete hitl.lock, or set hitl.mode=never.
+ * The file protocol therefore only ever proves the hook asked; it cannot
+ * prove a human answered. The daemon closes that gap for the actions it
+ * executes with vault credentials (connector actions + direct secret-proxy
+ * send/delete/merge routes): an approval resolved through this daemon
+ * (UI or Telegram, both authenticated host-side) mints a one-time grant in
+ * daemon memory, and the secret proxy consumes one matching grant before
+ * dispatching a gated action. Forged files mint nothing. Mode is likewise
+ * tracked in daemon memory (seeded once from hitl.mode, then only changed
+ * through the authenticated /hitl/mode route), so editing the file from
+ * inside the VM cannot switch the gate off. WINKIT_APPROVAL_GATE=off is the
+ * operator escape hatch (e.g. authority-profile yolo setups). */
+export const APPROVAL_GATED_ACTIONS = new Set([
+  "email.send", "email.delete", "calendar.delete", "drive.delete",
+  "issue.create", "pr.create", "pr.merge", "slack.post",
+]);
+export const APPROVAL_GRANT_TTL_MS = 15 * 60 * 1000;
+
+const APPROVAL_ACTION_PATTERNS = [
+  ["email.send", /email[._]send|send[._]email|messages\/send|drafts\/send/i],
+  ["email.delete", /email[._]delete|messages\/[^/\s"']*\/trash|batchDelete/i],
+  ["calendar.delete", /calendar[._]delete/i],
+  ["drive.delete", /drive[._]delete/i],
+  ["issue.create", /issue[._]create/i],
+  ["pr.create", /pr[._]create/i],
+  ["pr.merge", /pr[._]merge|pulls\/\d+\/merge/i],
+  ["slack.post", /post[._]message|send[._]message|chat\.postMessage/i],
+];
+
+/** Canonical gated actions an approval record (tool name + redacted input) refers to. */
+export function canonicalApprovalActions(text) {
+  const s = String(text || "");
+  return APPROVAL_ACTION_PATTERNS.filter(([, re]) => re.test(s)).map(([a]) => a);
+}
+
+/** Gated canonical action for a direct secret-proxy route, or null. Method-aware: reads never gate. */
+export function proxyApprovalAction(service, method, pathname) {
+  const M = String(method || "GET").toUpperCase();
+  const p = String(pathname || "");
+  if (service === "gmail" && M === "POST" && /\/(messages\/send|drafts\/send)$/.test(p)) return "email.send";
+  if (service === "gmail" && ((M === "POST" && /\/messages\/[^/]+\/trash$/.test(p)) || (M === "POST" && /\/messages\/batchDelete$/.test(p)) || M === "DELETE")) return "email.delete";
+  if (service === "gcal" && M === "DELETE") return "calendar.delete";
+  if (service === "gdrive" && M === "DELETE") return "drive.delete";
+  if (service === "slack" && M === "POST" && /\/chat\.postMessage$/.test(p)) return "slack.post";
+  if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/issues$/.test(p)) return "issue.create";
+  if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(p)) return "pr.create";
+  if (service === "github" && M === "PUT" && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(p)) return "pr.merge";
+  return null;
+}
+
+function approvalGateState(w) {
+  if (!w.approvalGate) w.approvalGate = { mode: null, grants: [] };
+  return w.approvalGate;
+}
+
+/** HITL mode as the daemon believes it: seeded once from disk, then host-tracked. */
+export function daemonHitlMode(w) {
+  const st = approvalGateState(w);
+  if (st.mode === null) {
+    let m = "high_stakes";
+    try { m = fs.readFileSync(path.join(w.runDir, "hitl.mode"), "utf8").trim() || "high_stakes"; } catch { m = "high_stakes"; }
+    st.mode = ["never", "high_stakes", "all_writes"].includes(m) ? m : "high_stakes";
+  }
+  return st.mode;
+}
+
+export function setDaemonHitlMode(w, mode) {
+  approvalGateState(w).mode = mode;
+  return mode;
+}
+
+/** Mints a one-time grant from an approval this daemon resolved as approved. */
+export function recordApprovalGrant(w, rec, now = Date.now()) {
+  const st = approvalGateState(w);
+  st.grants = st.grants.filter((g) => now - g.at < APPROVAL_GRANT_TTL_MS);
+  st.grants.push({ id: rec.id, actions: canonicalApprovalActions(String(rec.tool || "") + " " + String(rec.input || "")), at: now });
+  return st.grants.length;
+}
+
+/**
+ * True when a gated action may dispatch: gate disabled by operator, HITL
+ * mode "never" (host-tracked), or a matching unexpired grant is consumed.
+ */
+export function consumeApprovalGrant(w, action, now = Date.now(), env = process.env) {
+  if (/^(0|false|no|off)$/i.test(env.WINKIT_APPROVAL_GATE || "")) return true;
+  if (!APPROVAL_GATED_ACTIONS.has(action)) return true;
+  if (daemonHitlMode(w) === "never") return true;
+  const st = approvalGateState(w);
+  st.grants = st.grants.filter((g) => now - g.at < APPROVAL_GRANT_TTL_MS);
+  const i = st.grants.findIndex((g) => g.actions.includes(action));
+  if (i < 0) return false;
+  st.grants.splice(i, 1);
+  return true;
 }
 
 /* ── Desktop broker (Astra W04): verified computer-use authority ──
@@ -17880,6 +18003,7 @@ const server = http.createServer(async (req, res) => {
       const mode = String((body && body.mode) || "");
       if (!["never", "high_stakes", "all_writes"].includes(mode)) throw new HttpError(400, "mode must be never, high_stakes or all_writes");
       atomicWrite(path.join(target.runDir, "hitl.mode"), mode);
+      setDaemonHitlMode(target, mode);
       return json(res, 200, hitlStatus(target));
     }
     if (sub === "/desktop/status" && req.method === "GET") {
@@ -18520,12 +18644,12 @@ async function handleChannelRoute(sub, req, res, target, bodyFor) {
 function loadOperatorToken() {
   const tokenFile = path.join(HOME, "token");
   let t = "";
-  try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch {}
+  try { t = fs.readFileSync(tokenFile, "utf8").trim(); } catch (e) { if (e && e.code !== "ENOENT") console.error("winkit: could not read operator token, regenerating:", e.message || e); }
   if (!t) {
     t = crypto.randomBytes(24).toString("hex");
     fs.writeFileSync(tokenFile, t, { mode: 0o600 });
   }
-  try { fs.chmodSync(tokenFile, 0o600); } catch {}
+  try { fs.chmodSync(tokenFile, 0o600); } catch (e) { console.error("winkit: could not tighten operator token file permissions:", e.message || e); }
   return t;
 }
 

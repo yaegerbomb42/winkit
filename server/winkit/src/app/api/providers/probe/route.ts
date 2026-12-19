@@ -26,19 +26,28 @@ export async function POST(req: Request) {
     draft = { ...parsed.draft };
     if (!apiKey && parsed.draft.secretRef) apiKey = parsed.secretMap[parsed.draft.secretRef] ?? "";
   }
+  // A vaulted secret may only ever be sent to its own profile's endpoint.
+  // Mixing profileId (saved secret) with a caller-supplied baseUrl would let
+  // any same-origin caller exfiltrate the key to an arbitrary host, so when
+  // the secret comes from a profile the destination is pinned to that
+  // profile and caller overrides of baseUrl/protocol/authScheme are ignored.
+  let pinned: { baseUrl: string; protocol: string; authScheme: string } | null = null;
   if (!apiKey && typeof body.profileId === "string") {
     const p = getProfile(o.owner, body.profileId);
-    if (p) apiKey = getProfileSecret(p);
+    if (p) {
+      apiKey = getProfileSecret(p);
+      if (apiKey) pinned = { baseUrl: p.baseUrl, protocol: p.protocol, authScheme: p.authScheme };
+    }
   }
-  const baseUrl = typeof body.baseUrl === "string" && body.baseUrl ? body.baseUrl : String(draft?.baseUrl ?? "");
+  const baseUrl = pinned ? pinned.baseUrl : typeof body.baseUrl === "string" && body.baseUrl ? body.baseUrl : String(draft?.baseUrl ?? "");
   const stageA = parsed ? { draft: parsed.draft, confidence: parsed.confidence, redactedInput: parsed.redactedInput, notes: parsed.notes, secretRefs: Object.keys(parsed.secretMap) } : null;
   if (!baseUrl) return jsonResponse(200, { stageA, probe: null, needsExtraction: parsed ? parsed.confidence !== "high" : true });
   if (body.probe === false) return jsonResponse(200, { stageA, probe: null, needsExtraction: parsed ? parsed.confidence !== "high" : false });
   const probe = await probeProvider({
     baseUrl,
     apiKey,
-    protocol: typeof body.protocol === "string" ? body.protocol : (draft?.protocol as string | undefined),
-    authScheme: typeof body.authScheme === "string" ? body.authScheme : (draft?.authScheme as string | undefined),
+    protocol: pinned ? pinned.protocol : typeof body.protocol === "string" ? body.protocol : (draft?.protocol as string | undefined),
+    authScheme: pinned ? pinned.authScheme : typeof body.authScheme === "string" ? body.authScheme : (draft?.authScheme as string | undefined),
     model: typeof body.model === "string" && body.model ? body.model : (draft?.model as string | undefined),
   });
   return jsonResponse(200, { stageA, probe, needsExtraction: parsed ? parsed.confidence !== "high" : false, hasSecret: !!apiKey });
