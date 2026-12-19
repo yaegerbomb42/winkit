@@ -54,6 +54,7 @@ import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
+import { OnboardingChecklist } from "./OnboardingChecklist";
 import { STARTER_OBJECTIVES } from "@/lib/ignition";
 import { cancelSpeech, loadSpokenSummaryPref, speakText, spokenSummary } from "@/lib/voice";
 import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
@@ -814,6 +815,16 @@ export default function Workspace() {
                 </div>
               )}
             </div>
+            <OnboardingChecklist
+              link={link}
+              hasProvider={hasProvider}
+              entriesCount={agent.entries.length}
+              vmRunning={state?.vm === "running"}
+              runnerReady={!!state?.runner?.runnerEnabled}
+              onPair={() => setTab("compute")}
+              onProvider={() => setTab("model")}
+              onFirstTask={() => inputRef.current?.focus()}
+            />
             <div className="h-3 flex-none" />
             <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
           </main>

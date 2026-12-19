@@ -129,7 +129,7 @@ export function doctorChecks(input) {
   } else {
     const ping = input.ping;
     if (!ping || !ping.ok || !ping.json || ping.json.winkit !== true) {
-      add("daemon", "daemon", "fail", `unreachable at ${input.daemonUrl}${ping?.error ? ` (${ping.error})` : ping?.status ? ` (HTTP ${ping.status})` : ""}`);
+      add("daemon", "daemon", "fail", `unreachable at ${input.daemonUrl}${ping?.error ? ` (${ping.error})` : ping?.status ? ` (HTTP ${ping.status})` : ""} — start it with the helper (node scripts/helper.mjs) or ${path.join(input.prefix, "bin", "winkit")} start, then re-run doctor`);
     } else {
       add("daemon", "daemon", "ok", `reachable at ${input.daemonUrl}${ping.json.version ? ` (v${ping.json.version})` : ""}`);
     }
@@ -161,6 +161,28 @@ export function doctorChecks(input) {
     const pingVersion = ping?.ok && ping.json ? ping.json.version : null;
     const skew = versionSkew(input.webVersion, pingVersion);
     add("version", "version skew", skew.level === "ok" ? "ok" : skew.level === "warn" ? "warn" : skew.level === "mismatch" ? "fail" : "warn", skew.message);
+  }
+
+  // Local-model lane: a stranger's first task needs Ollama up with a model,
+  // or a BYO key in the vault — say which is missing instead of silence.
+  if (input.ollama === undefined) {
+    add("ollama", "ollama", "skip", offline ? "not probed (--dry-run)" : "not probed");
+  } else if (!input.ollama || !input.ollama.online) {
+    add("ollama", "ollama", "warn", `not responding at ${input.ollamaUrl || "http://127.0.0.1:11434"} — local-model lane is down; run the helper (node scripts/helper.mjs) to install/start it, or add your own key in the web app`);
+  } else if (!input.ollama.models?.length) {
+    add("ollama", "ollama", "warn", "running but no models downloaded — run the helper to pull the model recommended for this machine");
+  } else {
+    add("ollama", "ollama", "ok", `running with ${input.ollama.models.length} model(s): ${input.ollama.models.slice(0, 3).join(", ")}${input.ollama.models.length > 3 ? ", …" : ""}`);
+  }
+
+  // Runner (--no-vm) mode executes the agent CLI on this machine; VM mode
+  // carries it in the image, so absence is a warning with the fix, not a fail.
+  if (input.agentCli === undefined) {
+    add("agent-cli", "agent cli", "skip", "not probed");
+  } else if (input.agentCli?.ok) {
+    add("agent-cli", "agent cli", "ok", `${input.agentCli.bin || "claude"} found (runner mode can execute tasks)`);
+  } else {
+    add("agent-cli", "agent cli", "warn", `no agent CLI on PATH (${input.agentCli?.bin || "claude"}) — runner mode cannot run tasks until Claude Code is installed or WINKIT_CLAUDE_BIN is set; VM mode does not need it`);
   }
 
   if (!input.ports) {
@@ -284,7 +306,24 @@ function packageVersion() {
   }
 }
 
-/** deps: { diskFree?, fetchJson?, portOpen? } — injected in tests so disk/network never flake. */
+async function ollamaProbe(baseUrl) {
+  try {
+    const r = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) });
+    if (!r.ok) return { online: false, models: [] };
+    const j = await r.json().catch(() => ({}));
+    return { online: true, models: (j.models || []).map((m) => m.name || m.model).filter(Boolean) };
+  } catch { return { online: false, models: [] }; }
+}
+
+function agentCliProbe() {
+  const bin = process.env.WINKIT_CLAUDE_BIN || "claude";
+  try {
+    execFileSync(bin, ["--version"], { encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "pipe"] });
+    return { ok: true, bin };
+  } catch { return { ok: false, bin }; }
+}
+
+/** deps: { diskFree?, fetchJson?, portOpen?, ollamaProbe?, agentCliProbe? } — injected in tests so disk/network never flake. */
 export async function runDoctor(opts, deps = {}) {
   const cfg = readInstallConfig(opts.prefix);
   const daemonUrl = String(opts.daemonUrl || cfg?.daemonUrl || process.env.WINKIT_DAEMON_URL || "http://127.0.0.1:7777").replace(/\/+$/, "");
@@ -305,7 +344,10 @@ export async function runDoctor(opts, deps = {}) {
     prefixMode: prefixMode(opts.prefix),
     disk: opts.disk ?? (deps.diskFree ? deps.diskFree(opts.prefix) : diskFree(opts.prefix)),
     docker: opts.dryRun ? undefined : (deps.dockerInfo ? deps.dockerInfo() : dockerInfo()),
+    ollamaUrl: String(process.env.WINKIT_OLLAMA_URL || "http://127.0.0.1:11434").replace(/\/+$/, ""),
+    agentCli: deps.agentCliProbe ? deps.agentCliProbe() : agentCliProbe(),
   };
+  if (!opts.dryRun) input.ollama = deps.ollamaProbe ? await deps.ollamaProbe(input.ollamaUrl) : await ollamaProbe(input.ollamaUrl);
   if (!opts.dryRun) {
     const fetchFn = deps.fetchJson || fetchJson;
     const portFn = deps.portOpen || portOpen;
