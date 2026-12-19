@@ -13,10 +13,10 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (582 names: focus-plan union incl. continuity/replay/helper)", () => {
+test("export surface characterized (590 names: focus-plan union + approval-gate)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 582);
-  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages", "PersistentRunEngine", "normalizePersistentSpec", "reducePersistentEvents", "readPersistentStore", "persistentStatus", "persistentActiveFor", "startPersistent", "stopPersistent", "pausePersistent", "resumePersistent", "persistentBoot", "PresenceTracker", "NotificationHub", "deriveResumeState", "resumePlan", "pauseLiveRun", "resumeLiveRun", "presence", "notifications", "notifyRunEvent", "pauseWorkspaceRuns", "resumeWorkspaceRuns", "resumeRunById", "sessionSnapshot", "sweepContinuity", "readHelperProfile", "machinePresenceEnabled", "machinePresenceTick", "MACHINE_DEVICE_ID"])
+  assert.equal(names.length, 590);
+  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages", "PersistentRunEngine", "normalizePersistentSpec", "reducePersistentEvents", "readPersistentStore", "persistentStatus", "persistentActiveFor", "startPersistent", "stopPersistent", "pausePersistent", "resumePersistent", "persistentBoot", "PresenceTracker", "NotificationHub", "deriveResumeState", "resumePlan", "pauseLiveRun", "resumeLiveRun", "presence", "notifications", "notifyRunEvent", "pauseWorkspaceRuns", "resumeWorkspaceRuns", "resumeRunById", "sessionSnapshot", "sweepContinuity", "consumeApprovalGrant", "recordApprovalGrant", "daemonHitlMode", "proxyApprovalAction", "readHelperProfile", "machinePresenceEnabled", "machinePresenceTick", "MACHINE_DEVICE_ID"])
     assert.ok(k in daemon, k);
 });
 
