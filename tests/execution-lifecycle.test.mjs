@@ -174,5 +174,5 @@ test("H3: runner-ready daemon never auto-boots a VM; funnel compute done headles
   const ws = fs.readFileSync(new URL("../src/components/Workspace.tsx", import.meta.url), "utf8");
   assert.match(ws, /runnerReady = !!state\?\.runner\?\.runnerEnabled/);
   assert.match(ws, /setPendingAttachments\(atts\)/, "attachments preserved while configuration incomplete");
-  assert.match(ws, /onSend\(prompt, atts\)/, "pending send replays attachments");
+  assert.match(ws, /void onSend\(prompt, atts\)/, "pending send replays attachments");
 });

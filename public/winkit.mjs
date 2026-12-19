@@ -36,6 +36,9 @@ import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mj
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
 import { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
+import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
+export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
+import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore } from "../daemon/runs/library.mjs";
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mjs";
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
@@ -47,6 +50,12 @@ import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAda
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
 import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
+import { normalizePersistentSpec, reducePersistentEvents, persistentStatusView, isPersistentTerminal } from "../shared/persistent-mode.mjs";
+import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
+import { PersistentGovernor } from "../shared/persistent-governor.mjs";
+export { PersistentGovernor };
+export { PersistentRunEngine };
+export { normalizePersistentSpec, reducePersistentEvents };
 import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
 import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -1834,6 +1843,10 @@ const pairing = new PairingCodes();
 const sessions = new SessionStore({ file: path.join(HOME, "sessions.json") });
 const tickets = new TicketStore();
 const pairLimiter = new RateLimiter({ limit: 10, windowMs: MINUTE });
+// Read-only share links (lane 6): token-scoped to one run, stored hashed,
+// expiring + revocable; the public route below is rate-limited per client.
+const shareStore = new ShareStore({ dir: RUNS_DIR });
+const shareLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
 const vmLock = new KeyedMutex();
 
 /** Per-workspace runtime record. */
@@ -2080,7 +2093,7 @@ async function sweepIdle() {
     if (w.busy) continue;
     // Admin workspace container is persistent: idle-pause only, never idle-stop.
     const action = adminIdleAction(
-      idleAction({ state: w.vm, idleMs: Date.now() - w.lastActivity, runActive: !!w.run, autonomousActive: autonomousActiveFor(w.id) }),
+      idleAction({ state: w.vm, idleMs: Date.now() - w.lastActivity, runActive: !!w.run, autonomousActive: autonomousActiveFor(w.id) || persistentActiveFor(w.id) }),
       isAdminWorkspace(w.id),
       w.vm,
     );
@@ -5704,6 +5717,9 @@ async function startRun(w, req, res, body, opts = {}) {
   let scoped = null;
   let journal = null;
   const attached = !opts.detached;
+  // Leave-and-return: an attached caller may opt into daemon-owned continuity
+  // (tab close does not stop the run; reconnect via /runs/:id/stream).
+  const surviveDisconnect = attached && body.surviveDisconnect === true;
   let clientGone = false;
   let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
@@ -5712,9 +5728,9 @@ async function startRun(w, req, res, body, opts = {}) {
   if (attached && res && typeof res.on === "function") {
     // A stop/disconnect during setup must prevent spawn (H2), not just kill
     // a process that may not exist yet.
-    res.on("close", () => { clientGone = true; if (!releaseOnce.released()) stopRun(w, runId); });
+    res.on("close", () => { clientGone = true; if (!surviveDisconnect && !releaseOnce.released()) stopRun(w, runId); });
   }
-  const assertNotStopped = () => assertRunNotStopped(run, attached, clientGone);
+  const assertNotStopped = () => assertRunNotStopped(run, attached && !surviveDisconnect, clientGone);
   const failSetup = (e) => {
     const message = String(e && e.message ? e.message : e);
     const stopped = e && e.code === "stopped";
@@ -5745,7 +5761,7 @@ async function startRun(w, req, res, body, opts = {}) {
     if (typeof opts.onReserved === "function") opts.onReserved(runId);
     scoped = resetRunScopedState(w, run);
     scoped.focusSupervisor.setForbidden(body.focusGraveyard);
-    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
+    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, model: body.provider && typeof body.provider.model === "string" ? body.provider.model.slice(0, 120) : null, providerKind: body.provider && typeof body.provider.kind === "string" ? body.provider.kind.slice(0, 40) : null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
     journals.set(runId, journal);
     // App-adapter resolution for this run: prompt + explicit hints against
     // workspace adapters/policy/measured outcomes. Stamped onto every
@@ -6200,6 +6216,7 @@ async function startRun(w, req, res, body, opts = {}) {
         if (scoped.seenApprovals.has(a.id)) continue;
         scoped.seenApprovals.add(a.id);
         send({ type: "winkit", event: "approval:pending", approvalId: a.id, tool: a.tool, reason: a.reason });
+        notifyRunEvent({ kind: "approval-pending", workspaceId: w.id, runId, approvalId: a.id, title: "Approval needed", body: String(a.tool || "action") + (a.reason ? " — " + String(a.reason).slice(0, 180) : "") });
       }
     };
     proc.stdout.setEncoding("utf8");
@@ -6253,13 +6270,14 @@ async function startRun(w, req, res, body, opts = {}) {
         send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
       }
     }
-    const stopped = !!run.stopRequested || (attached && clientGone);
+    const stopped = !!run.stopRequested || (attached && !surviveDisconnect && clientGone);
     // Persist circuit-breaker health client-side so the next run's ordering honours cooldowns.
     try {
       const routingHealth = w.secrets && w.secrets.translator && w.secrets.translator.routing && w.secrets.translator.routing.health;
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
     } catch {}
     journal.finish(stopped ? "stopped" : exitCode === 0 ? "completed" : "error", { exitCode, sessionId: journal.meta.sessionId });
+    notifyRunEvent({ kind: "run-finished", workspaceId: w.id, runId, status: journal.meta.status, title: journal.meta.status === "completed" ? "Run finished" : "Run " + journal.meta.status, body: String(body.prompt || "").slice(0, 200) });
     releaseFinishedJournals();
     // Gateway routing config lives until the last concurrent run releases it
     // (inside releaseOnce); release is exactly-once across setup/main paths.
@@ -6327,7 +6345,7 @@ function runStatus(runId) {
     const live = activeRuns(w).find((r) => r.runId === runId);
     if (live) {
       const j = journals.get(runId);
-      return { runId, status: "running", workspaceId: w.id, startedAt: new Date(live.startedAt).toISOString(), lastSeq: j ? j.seq : 0, detached: !!live.detached, isolation: live.isolation ? live.isolation.kind : "workspace", cwd: live.isolation ? live.isolation.cwd : "/workspace", mode: live.mode || "vm" };
+      return { runId, status: live.paused ? "paused" : "running", workspaceId: w.id, startedAt: new Date(live.startedAt).toISOString(), lastSeq: j ? j.seq : 0, detached: !!live.detached, isolation: live.isolation ? live.isolation.kind : "workspace", cwd: live.isolation ? live.isolation.cwd : "/workspace", mode: live.mode || "vm" };
     }
   }
   const meta = loadRunMeta(runId);
@@ -6353,6 +6371,217 @@ function runWorkspaceId(runId) {
   for (const w of workspaces.values()) if (activeRuns(w).some((r) => r.runId === runId)) return w.id;
   const meta = loadRunMeta(runId);
   return meta ? meta.workspaceId || null : null;
+}
+
+
+/* ───────────────────────── leave-and-return continuity ─────────────────────────
+ * Run state is daemon/journal-owned: closing a tab never stops a detached
+ * (or surviveDisconnect) run; any device paired to the workspace reconnects
+ * via /session/snapshot + /runs/:id/stream?after=<seq>. Machine (helper)
+ * heartbeat loss pauses live runs cleanly; its return resumes them. This
+ * daemon coordinates only — it never hosts a VM for a remote machine. */
+
+export const presence = new PresenceTracker();
+
+/* Helper bridge (integration seams 1+2): the installer writes
+ * <prefix>/helper.json (+ install.json.helper) and local-service runs this
+ * daemon with WINKIT_HOME=<prefix>, so the detected hardware profile is a
+ * file read away. daemonState() surfaces it as state.helper; the landing
+ * size picker consumes it via daemonHardware() and caches it to
+ * localStorage winkit.helperProfile.v1. No secrets in helper.json. */
+let helperCache = { mtimeMs: -1, value: null };
+export function readHelperProfile(home = HOME) {
+  const file = path.join(home, "helper.json");
+  try {
+    const st = fs.statSync(file);
+    if (st.mtimeMs === helperCache.mtimeMs) return helperCache.value;
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    const hw = j && typeof j === "object" && j.hardware && typeof j.hardware === "object" ? j.hardware : null;
+    const value = hw
+      ? {
+          source: "helper",
+          installedAt: j.installedAt || null,
+          hardware: hw,
+          model: j.model || null,
+          modelLabel: j.modelLabel || null,
+          ollamaHost: j.ollamaHost || null,
+          vm: j.vm || null,
+          warnings: Array.isArray(j.warnings) ? j.warnings : [],
+          error: j.error || null,
+        }
+      : null;
+    helperCache = { mtimeMs: st.mtimeMs, value };
+    return value;
+  } catch {
+    helperCache = { mtimeMs: -1, value: null };
+    return null;
+  }
+}
+
+/** Local install = helper/install manifest in HOME (this daemon IS the
+ * machine). A remote coordination daemon has neither and must not claim
+ * machine presence — the real helper POSTs /presence/heartbeat instead.
+ * WINKIT_MACHINE_PRESENCE=1|0 forces either way. */
+export function machinePresenceEnabled(home = HOME, env = process.env) {
+  if (env.WINKIT_MACHINE_PRESENCE === "0") return false;
+  if (env.WINKIT_MACHINE_PRESENCE === "1") return true;
+  try {
+    return fs.existsSync(path.join(home, "helper.json")) || fs.existsSync(path.join(home, "install.json"));
+  } catch {
+    return false;
+  }
+}
+
+export const MACHINE_DEVICE_ID = "machine-" + String(os.hostname() || "local").replace(/[^\w.:-]/g, "").slice(0, 60);
+
+/** One machine-presence beat for every known workspace. Sweep FIRST: after
+ * machine sleep this timer fires late, the sweep sees the heartbeat gap and
+ * pauses live runs cleanly, then the beat marks the machine returned and
+ * resumes them — pause/resume frames bracket the sleep in the journal. */
+export async function machinePresenceTick() {
+  if (!machinePresenceEnabled()) return { enabled: false, beat: [] };
+  await sweepContinuity();
+  const beat = [];
+  for (const w of workspaces.values()) {
+    const rec = presence.heartbeat({ workspaceId: w.id, deviceId: MACHINE_DEVICE_ID, kind: "machine" });
+    if (rec && rec.returned) resumeWorkspaceRuns(w);
+    if (rec) beat.push(w.id);
+  }
+  return { enabled: true, beat };
+}
+export const notifications = new NotificationHub({
+  inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch { return false; } },
+  onDeliver: (note) => channelNotify(note),
+});
+
+/** Channel hook: Telegram owner chat, reusing the existing channel config/vault. */
+async function channelNotify(note) {
+  const loaded = readChannelSecrets(note.workspaceId);
+  const ownerChatId = String(loaded.ownerChatId || "");
+  if (!loaded.enabled || loaded.revoked || !channelTokenOk(loaded.token) || !/^-?\d{1,20}$/.test(ownerChatId)) return;
+  const ch = await import("../daemon/channels/adapter.mjs");
+  const tg = await import("../daemon/channels/telegram.mjs");
+  if (note.kind === "approval-pending" && note.approvalId) {
+    const rec = listApprovals(ws(note.workspaceId)).find((a) => a.id === note.approvalId);
+    const notice = rec && ch.approvalNotice(rec);
+    if (notice) return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: notice.text, keyboard: notice.keyboard });
+  }
+  const text = [note.title, note.body, note.trajectory ? "Trajectory: " + note.trajectory : ""].filter(Boolean).join("\n");
+  return tg.telegramSendMessage({ token: loaded.token, chatId: ownerChatId, text: ch.redactSecrets(text, [loaded.token]) });
+}
+
+export function notifyRunEvent(note) {
+  try { return notifications.publish(note); } catch { return null; }
+}
+
+/** Pause every live run in a workspace (machine heartbeat lost). */
+export async function pauseWorkspaceRuns(w, reason = "machine-heartbeat-lost") {
+  const out = [];
+  for (const run of activeRuns(w)) {
+    const journal = journals.get(run.runId);
+    if (!journal) continue;
+    const r = await pauseLiveRun({
+      run, journal, reason,
+      checkpoint: run.isolation && run.isolation.kind === "workspace" ? () => w.checkpoints.snapshot("pause " + run.turnId) : null,
+    });
+    if (r.paused) {
+      out.push(run.runId);
+      notifyRunEvent({ kind: "run-paused", workspaceId: w.id, runId: run.runId, title: "Run paused — machine asleep", body: "State is checkpointed in the journal; it resumes when your machine returns." });
+    }
+  }
+  return out;
+}
+
+/** Resume paused live runs in a workspace (machine returned). */
+export function resumeWorkspaceRuns(w) {
+  const out = [];
+  for (const run of activeRuns(w)) {
+    const journal = journals.get(run.runId);
+    if (journal && resumeLiveRun({ run, journal }).resumed) {
+      out.push(run.runId);
+      notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId: run.runId, title: "Run resumed", body: "Your machine is back; the run continued from its journal." });
+    }
+  }
+  return out;
+}
+
+/**
+ * Presence sweep: machine loss pauses, tab loss never does. Also flushes
+ * quiet-hours-deferred finish notifications. Called on a timer and
+ * opportunistically from snapshot/heartbeat routes.
+ */
+export async function sweepContinuity(nowMs = Date.now()) {
+  const lost = presence.sweep(nowMs);
+  for (const rec of lost) {
+    if (rec.kind !== "machine") continue;
+    if (presence.machineState(rec.workspaceId) !== "lost") continue; // another machine still present
+    const w = workspaces.get(rec.workspaceId);
+    if (w) await pauseWorkspaceRuns(w);
+  }
+  notifications.flushDeferred();
+  return lost;
+}
+
+/** Device-agnostic restore payload: contexts + runs/trajectory cursors + approvals + presence. */
+export function sessionSnapshot(w, { afterNotification = 0 } = {}) {
+  const runs = listRuns(20, w.id).filter((r) => r.workspaceId === w.id).map((r) => {
+    const journal = journalFor(r.runId);
+    const meta = journal ? journal.meta : r;
+    const frames = journal && journal.seq <= 5000 ? journal.readDisk(0) : [];
+    return { ...r, resume: deriveResumeState(meta, frames) };
+  });
+  return {
+    workspaceId: w.id,
+    machine: presence.machineState(w.id),
+    presence: presence.list(w.id),
+    contexts: contextStateResponse(w),
+    runs,
+    activeRunIds: activeRuns(w).map((r) => r.runId),
+    pendingApprovals: listApprovals(w).filter((a) => a.status === "pending"),
+    notifications: notifications.since(w.id, afterNotification),
+    notificationCursor: notifications.cursor,
+  };
+}
+
+/**
+ * Resume by run id: live paused proc resumes in place; a journal-only paused
+ * run redispatches a continuation (caller supplies provider/runtimePlan in
+ * body, as at original start — credentials are never stored in the journal).
+ */
+export async function resumeRunById(w, runId, body = {}) {
+  const live = activeRuns(w).find((r) => r.runId === runId);
+  if (live && live.paused) {
+    const journal = journals.get(runId);
+    if (journal && resumeLiveRun({ run: live, journal }).resumed) {
+      notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId, title: "Run resumed", body: "" });
+      return { ok: true, action: "resume-live", runId, stream: "/runs/" + runId + "/stream" };
+    }
+  }
+  const journal = journalFor(runId);
+  if (!journal || journal.meta.workspaceId !== w.id) throw new HttpError(404, "run not found");
+  const state = deriveResumeState(journal.meta, journal.seq <= 5000 ? journal.readDisk(0) : []);
+  const plan = resumePlan(state, { liveProc: !!live });
+  if (plan.action === "await-approval") throw new HttpError(409, "run is waiting on approval", { approvalIds: plan.approvalIds });
+  if (plan.action !== "redispatch-continuation") throw new HttpError(409, "run cannot be resumed (" + plan.reason + ")");
+  let newRunId = null;
+  const stubRes = {
+    headersSent: false, writableEnded: false,
+    writeHead(status) { this.status = status; this.headersSent = true; },
+    write() { return true; },
+    end() { this.writableEnded = true; },
+    on() {},
+  };
+  const runPromise = startRun(w, null, stubRes,
+    { ...body, prompt: plan.continuationPrompt, sessionId: state.sessionId, attachments: [] },
+    { detached: true, onReserved: (id) => { newRunId = id; } });
+  runPromise.catch(() => {});
+  if (!newRunId) throw new HttpError(409, "continuation could not be reserved");
+  // The paused journal is superseded exactly once, by the continuation run.
+  if (journal.meta.status === "paused") {
+    try { journal.finish("stopped", { supersededBy: newRunId, note: "resumed as continuation run" }); } catch {}
+  }
+  notifyRunEvent({ kind: "run-resumed", workspaceId: w.id, runId: newRunId, title: "Run resumed", body: "Continued from journal seq " + state.lastSeq + "." });
+  return { ok: true, action: "redispatch-continuation", runId: newRunId, resumedFrom: runId, afterSeq: state.lastSeq, stream: "/runs/" + newRunId + "/stream" };
 }
 
 /* ───────────────────────── autonomous supervisor (24/7 mode) ─────────────────────────
@@ -9808,7 +10037,7 @@ async function runAutonomousCycle(w, runBody, prompt, attachments = []) {
   await runPromise;
   const status = journal ? journal.meta.status : captured && captured.error ? "error" : "completed";
   if (status === "error" && !collected.errorText) collected.errorText = (captured && captured.error) || "run failed";
-  return { status, ...collected };
+  return { status, runId, ...collected };
 }
 
 /** Runs one scoreboard metric command inside the VM. Commands are operator/agent-authored
@@ -10079,6 +10308,209 @@ export function autonomousBoot() {
   }
 }
 
+/* ───────────────────── persistent mode (toggleable long run) ─────────────────
+ * Daemon-owned chained trajectories under a time/deadline budget
+ * (shared/persistent-mode.mjs contract; daemon/runs/persistent.mjs engine).
+ * Each chain is one detached run through startRun (local Ollama / BYO key
+ * via the normal provider resolution — no cloud quota lane), seeded by the
+ * previous chain's handoff. Checkpoints land in the run journal
+ * (persistent.* frames) and a redacted snapshot in persistent.json, so
+ * closing the tab changes nothing and daemon restart resumes exactly.
+ * Machine sleep: VM/runner loss surfaces as heartbeat-lost, the engine
+ * freezes the budget clock and retries the same chain on wake.
+ */
+
+const PERSISTENT_FILE = path.join(HOME, "persistent.json");
+const persistentEngines = new Map(); // workspaceId -> PersistentRunEngine
+
+export function readPersistentStore() {
+  const j = readJsonFile(PERSISTENT_FILE);
+  const ok = j && typeof j === "object" && !Array.isArray(j) && j.workspaces && typeof j.workspaces === "object" && !Array.isArray(j.workspaces);
+  return ok ? j : { workspaces: {} };
+}
+
+function persistPersistentSnapshot(workspaceId, checkpoint, runBody, spec) {
+  try {
+    ensurePrivateDir(HOME);
+    const store = readPersistentStore();
+    const prev = store.workspaces[workspaceId] || {};
+    store.workspaces[workspaceId] = redactAutonomousDeep({
+      ...prev,
+      checkpoint,
+      ...(runBody !== undefined ? { runBody } : {}),
+      ...(spec !== undefined ? { spec } : {}),
+    });
+    atomicWrite(PERSISTENT_FILE, JSON.stringify(store, null, 2));
+  } catch {}
+}
+
+export function persistentStatus(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine) return engine.statusView();
+  const saved = readPersistentStore().workspaces[w.id];
+  if (!saved || !saved.checkpoint) return { enabled: false, workspaceId: w.id, state: "idle" };
+  return persistentStatusView(saved.checkpoint);
+}
+
+export function persistentActiveFor(workspaceId) {
+  const engine = persistentEngines.get(workspaceId);
+  return !!(engine && engine.active);
+}
+
+function persistentExecuteChain(w, runBody) {
+  return async ({ prompt, signal }) => {
+    // A manual run in the same workspace is not a failure: wait for the
+    // slot (budget clock keeps running; the user chose to interleave).
+    while (w.run && !signal.aborted) await new Promise((r) => setTimeout(r, 2_000));
+    if (signal.aborted) return { status: "stopped", text: "" };
+    const up = await ensureAutonomousVm(w, runBody).catch(() => false);
+    if (!up) {
+      // Machine asleep / VM down: engine freezes the budget and retries.
+      const e = new Error("vm is not running (machine sleep?)");
+      e.kind = "vm-offline";
+      throw e;
+    }
+    const r = await runAutonomousCycle(w, runBody, prompt);
+    return {
+      runId: r.runId || null,
+      status: r.status === "error" ? "error" : r.status === "stopped" ? "stopped" : "completed",
+      text: r.text || "",
+      tokens: r.tokens || 0,
+      costUsd: r.costUsd || 0,
+      errorText: r.errorText || "",
+      artifacts: r.filesChanged ? [`${r.filesChanged} file(s) changed in last chain`] : [],
+    };
+  };
+}
+
+function launchPersistent(w, { spec, runBody, restored = null, persistentId = null }) {
+  const id = persistentId || "persist-" + crypto.randomBytes(6).toString("hex");
+  // One journal segment per engine lifetime; frames carry the stable
+  // persistentId, the segment id only names the file.
+  const segmentId = restored ? `${id}-s${Date.now().toString(36)}` : id;
+  let journal = null;
+  try {
+    journal = new RunJournal(segmentId, {
+      meta: { workspaceId: w.id, persistent: true, persistentId: id, pid: process.pid, prompt: spec.objective.slice(0, 2000) },
+    });
+    journals.set(segmentId, journal);
+  } catch { journal = null; }
+  // Governor (seam 3): budget/stall envelope around the engine loop.
+  // tick/recordUsage/recordProgress are wired in the engine; checkAction
+  // has no per-tool hook in the chain executor yet (documented gap) —
+  // destructive-action approval still goes through the normal run gates.
+  let governor = null;
+  try {
+    governor = new PersistentGovernor({
+      budget: spec.budget,
+      territory: { paths: [w.work].filter(Boolean) },
+      // Chains are full runs: progress = phase/chain reports, so the stall
+      // window must exceed a legitimate long chain (default 5m would
+      // false-escalate). 30m x (2 replans + escalation) before pausing.
+      stall: { windowMs: 30 * 60_000, maxStalls: 2 },
+      cwd: w.work || null,
+      journal: (ev) => { try { journal?.append({ ...ev, persistentId: id }); } catch {} },
+      onCheckpoint: () => { try { persistPersistentSnapshot(w.id, engine.snapshot()); } catch {} },
+    });
+  } catch { governor = null; }
+  const engine = new PersistentRunEngine({
+    persistentId: id,
+    workspaceId: w.id,
+    spec,
+    journal,
+    restored,
+    governor,
+    executeChain: persistentExecuteChain(w, runBody),
+    onEvent: (frame) => emitWorkspace(w, frame),
+    onCheckpoint: (cp) => persistPersistentSnapshot(w.id, cp),
+  });
+  persistentEngines.set(w.id, engine);
+  persistPersistentSnapshot(w.id, engine.snapshot(), runBody, spec);
+  touch(w);
+  engine.start().catch(() => {});
+  return engine;
+}
+
+/** Toggle on: POST /persistent/start { objective, budget, contextRefs?, runBody? } */
+export async function startPersistent(w, body = {}) {
+  if (body && body.enabled === false) return stopPersistent(w);
+  const existing = persistentEngines.get(w.id);
+  if (existing && existing.active && !existing.stopRequested) return existing.statusView();
+  if (existing && existing.loopPromise && existing.stopRequested) await existing.loopPromise.catch(() => {});
+  if (autonomousActiveFor(w.id)) throw new HttpError(409, "24/7 autonomous mode is active in this workspace; stop it before starting persistent mode");
+  const norm = normalizePersistentSpec({
+    objective: body.objective || body.prompt || "",
+    budget: body.budget || {},
+    contextRefs: body.contextRefs,
+    enabled: true,
+  });
+  if (!norm.ok) throw new HttpError(400, "invalid persistent spec: " + norm.errors.join("; "));
+  const runBody = sanitizeAutonomousRunBody(body.runBody || {});
+  return launchPersistent(w, { spec: norm.spec, runBody }).statusView();
+}
+
+export function stopPersistent(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine) {
+    engine.stop();
+    if (w.run) stopRun(w, w.run.runId); // kill switch reaches the in-flight chain
+    return engine.statusView();
+  }
+  const saved = readPersistentStore().workspaces[w.id];
+  if (saved && saved.checkpoint && !isPersistentTerminal(saved.checkpoint.state)) {
+    persistPersistentSnapshot(w.id, { ...saved.checkpoint, state: "stopped", reason: "stopped by user" });
+  }
+  return persistentStatus(w);
+}
+
+export function pausePersistent(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine) return engine.pause();
+  return persistentStatus(w);
+}
+
+/** Resume a paused engine, or rebuild one from its journal checkpoint. */
+export async function resumePersistent(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine && engine.active) return engine.resume();
+  if (autonomousActiveFor(w.id)) throw new HttpError(409, "24/7 autonomous mode is active in this workspace");
+  const saved = readPersistentStore().workspaces[w.id];
+  if (!saved || !saved.checkpoint || isPersistentTerminal(saved.checkpoint.state)) return persistentStatus(w);
+  // Journal frames are authoritative when readable; snapshot is the fallback.
+  let restored = saved.checkpoint;
+  try {
+    const j = journalFor(saved.checkpoint.persistentId);
+    const reduced = j ? reducePersistentEvents(j.readDisk(0)) : null;
+    if (reduced && (reduced.usage.chains >= (saved.checkpoint.usage?.chains || 0))) restored = reduced;
+  } catch {}
+  const norm = normalizePersistentSpec(saved.spec || { objective: restored.objective, budget: restored.budget, contextRefs: restored.contextRefs });
+  if (!norm.ok) throw new HttpError(400, "saved persistent spec is invalid: " + norm.errors.join("; "));
+  const runBody = sanitizeAutonomousRunBody(saved.runBody || {});
+  return launchPersistent(w, { spec: norm.spec, runBody, restored, persistentId: restored.persistentId }).statusView();
+}
+
+/** On daemon boot, resume persistent runs that were live when it died.
+ *  Paused/blocked runs stay paused: a human decision is still owed. */
+export function persistentBoot() {
+  const store = readPersistentStore();
+  for (const [workspaceId, saved] of Object.entries(store.workspaces)) {
+    const cp = saved && saved.checkpoint;
+    if (!cp || !["running", "sleeping", "queued"].includes(cp.state)) continue;
+    try {
+      const w = ws(workspaceId);
+      if (autonomousActiveFor(w.id)) continue;
+      const norm = normalizePersistentSpec(saved.spec || { objective: cp.objective, budget: cp.budget, contextRefs: cp.contextRefs });
+      if (!norm.ok) continue;
+      launchPersistent(w, {
+        spec: norm.spec,
+        runBody: sanitizeAutonomousRunBody(saved.runBody || {}),
+        restored: cp,
+        persistentId: cp.persistentId,
+      });
+    } catch {}
+  }
+}
+
 /* ───────────────────────── auto-verify edits (self-healing verify loop) ─────────────────────────
  * Optional per-workspace post-run hook: when enabled and a completed run
  * changed code files, run the repo's detected fast check (typecheck > lint >
@@ -10305,7 +10737,7 @@ async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, r
   let owner = null;
   try {
     if (repair || stopped || exitCode !== 0) return;
-    if (autonomousActiveFor(w.id)) return;
+    if (autonomousActiveFor(w.id) || persistentActiveFor(w.id)) return;
     const config = verifyConfigFor(w.id);
     if (!config.enabled || w.verifyRunning) return;
     if (!pre || !post || pre === post) return;
@@ -15995,6 +16427,8 @@ function daemonState(w) {
     hosted: hostedSlotStatus(process.env, workspaces.values(), hostedClaims, w.id),
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),
+    persistent: persistentStatus(w),
+    helper: readHelperProfile(),
     runner: runnerStatusSnapshot(readSchedulerStore(), w.id, { vmAttached: w.vm === "running" }),
     verify: verifyStatus(w),
     legacyContainer: !!w.legacyPresent && w.vm === "off",
@@ -16506,6 +16940,19 @@ const server = http.createServer(async (req, res) => {
       const cfg = runnerConfig();
       return json(res, 200, { ok: true, version: VERSION, mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach });
     }
+    // Read-only shared run: the token is the credential, scoped to one run.
+    // Host/Origin policy above still applies; payload is allowlisted+redacted
+    // in daemon/runs/library.mjs. Uniform 404 for unknown/expired/revoked.
+    const sharedMatch = p.match(/^\/shared\/([^/]+)$/);
+    if (sharedMatch && req.method === "GET") {
+      const rl = shareLimiter.hit(req.socket.remoteAddress || "unknown");
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const grant = shareStore.resolve(decodeURIComponent(sharedMatch[1]));
+      const journal = grant ? journalFor(grant.runId) : null;
+      const payload = journal ? sharedRunPayload(journal.meta, journal.readDiskDetailed(0).frames) : null;
+      if (!payload) return json(res, 404, { error: "shared run not found" });
+      return json(res, 200, { ...payload, expiresAt: grant.expiresAt }, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -16694,7 +17141,19 @@ const server = http.createServer(async (req, res) => {
       return await startRun(target, req, res, body, { detached: true });
     }
     if (sub === "/runs" && req.method === "GET") return json(res, 200, { runs: listRuns(50, auth.namespace) });
-    const rm = sub.match(/^\/runs\/([^/]+)(?:\/(stream|stop|status))?$/);
+    // Saved-work library (lane 6): past runs with title/status/duration/model/context.
+    if (sub === "/runs/library" && req.method === "GET") {
+      const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit")) || 100));
+      return json(res, 200, { runs: listRunLibrary({ dir: RUNS_DIR, limit, allow: (wsId) => namespaceAllows(auth.namespace, wsId) }) });
+    }
+    const shareRevoke = sub.match(/^\/runs\/([^/]+)\/share\/([^/]+)$/);
+    if (shareRevoke && req.method === "DELETE") {
+      if (!namespaceAllows(auth.namespace, runWorkspaceId(shareRevoke[1]))) return json(res, 404, { error: "run not found" });
+      return shareStore.revoke(decodeURIComponent(shareRevoke[2]), shareRevoke[1])
+        ? json(res, 200, { ok: true, revoked: shareRevoke[2] })
+        : json(res, 404, { error: "share not found" });
+    }
+    const rm = sub.match(/^\/runs\/([^/]+)(?:\/(stream|stop|status|resume|replay|share|shares))?$/);
     if (rm) {
       const runId = rm[1];
       const action = rm[2] || "status";
@@ -16705,11 +17164,67 @@ const server = http.createServer(async (req, res) => {
         const st = runStatus(runId);
         return st ? json(res, 200, st) : json(res, 404, { error: "run not found" });
       }
+      if (action === "resume" && req.method === "POST") {
+        const body = await bodyFor().catch(() => ({}));
+        const target = w || workspaceFrom(req, url, body, auth);
+        return json(res, 200, await resumeRunById(target, runId, body || {}));
+      }
+      if (action === "replay" && req.method === "GET") {
+        const journal = journalFor(runId);
+        if (!journal) return json(res, 404, { error: "run not found" });
+        const disk = journal.readDiskDetailed(0);
+        const payload = replayPayload(journal.meta, disk.frames, {
+          integrity: { ok: !disk.invalidAt && !disk.corrupt && !disk.truncatedTail && !disk.gaps.length, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt, lastSeq: disk.lastSeq },
+        });
+        return payload ? json(res, 200, payload) : json(res, 404, { error: "run not found" });
+      }
+      if (action === "share" && req.method === "POST") {
+        if (!loadRunMeta(runId) && !journals.has(runId)) return json(res, 404, { error: "run not found" });
+        const body = await bodyFor().catch(() => ({}));
+        const grant = shareStore.create(runId, { ttlMs: body && body.ttlMs });
+        return json(res, 201, { shareId: grant.id, token: grant.token, path: "/shared/" + grant.token, createdAt: grant.createdAt, expiresAt: grant.expiresAt });
+      }
+      if (action === "shares" && req.method === "GET") return json(res, 200, { shares: shareStore.list(runId) });
       if (action === "stop" && req.method === "POST") {
         for (const x of workspaces.values()) if (activeRuns(x).some((r) => r.runId === runId)) { stopRun(x, runId); return json(res, 200, { ok: true, stopped: [runId] }); }
         return json(res, 404, { error: "run is not active" });
       }
       return json(res, 405, { error: "method not allowed" });
+    }
+    // Leave-and-return: presence heartbeat (tab vs machine), device-agnostic
+    // session snapshot, and notification catch-up/stream. Same pairing
+    // identity (workspace namespace) on any device restores the same state.
+    if (sub === "/presence/heartbeat" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const rec = presence.heartbeat({ workspaceId: target.id, deviceId: body && body.deviceId, kind: body && body.kind });
+      if (!rec) return json(res, 400, { error: "kind must be tab or machine" });
+      if (rec.kind === "machine" && rec.returned) resumeWorkspaceRuns(target);
+      await sweepContinuity();
+      return json(res, 200, { ok: true, returned: rec.returned, machine: presence.machineState(target.id), presence: presence.list(target.id) });
+    }
+    if (sub === "/session/snapshot" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      await sweepContinuity();
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("afterNotification") || "0", 10) || 0);
+      return json(res, 200, sessionSnapshot(target, { afterNotification: after }));
+    }
+    if (sub === "/notifications" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("after") || "0", 10) || 0);
+      return json(res, 200, { notifications: notifications.since(target.id, after), cursor: notifications.cursor });
+    }
+    if (sub === "/notifications/stream" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const after = Math.max(0, Number.parseInt(url.searchParams.get("after") || req.headers["last-event-id"] || "0", 10) || 0);
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", "x-accel-buffering": "no" });
+      const writer = createSseWriter(res);
+      writer.write(": connected\n\n");
+      for (const n of notifications.since(target.id, after)) writer.write("id: " + n.id + "\ndata: " + JSON.stringify(n) + "\n\n");
+      const unsub = notifications.subscribe((n) => { if (n.workspaceId === target.id) writer.write("id: " + n.id + "\ndata: " + JSON.stringify(n) + "\n\n"); });
+      const ka = setInterval(() => { if (!res.writableEnded) res.write(": keepalive\n\n"); }, 15000);
+      req.on("close", () => { clearInterval(ka); unsub(); });
+      return;
     }
     if (sub === "/providers" && req.method === "GET") {
       return json(res, 200, { profiles: listDaemonProfiles() });
@@ -16732,6 +17247,27 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/autonomous/stop" && req.method === "POST") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, stopAutonomous(target));
+    }
+    if (sub === "/persistent" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, persistentStatus(target));
+    }
+    if (sub === "/persistent/start" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, await startPersistent(target, body));
+    }
+    if (sub === "/persistent/stop" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, stopPersistent(target));
+    }
+    if (sub === "/persistent/pause" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, pausePersistent(target));
+    }
+    if (sub === "/persistent/resume" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, await resumePersistent(target));
     }
     if (sub === "/scheduler" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -17633,7 +18169,11 @@ export function startDaemon() {
   touchHostHeartbeat();
   setInterval(touchHostHeartbeat, 15_000).unref();
   setInterval(sweepIdle, 30_000).unref();
+  setInterval(() => { void sweepContinuity().catch(() => {}); }, 15_000).unref();
+  void machinePresenceTick().catch(() => {}); // helper machine heartbeat (seam 2); no-op on remote daemons
+  setInterval(() => { void machinePresenceTick().catch(() => {}); }, 15_000).unref();
   autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
+  persistentBoot(); // resume persistent runs checkpointed in their journals
   schedulerBoot(); // resume durable run schedules + queued runs
   channelBoot(); // telegram long-poll; no-ops until a vault token is saved
   thermalPoll();

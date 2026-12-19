@@ -302,10 +302,18 @@ export function ollamaChatModels(discovery: OllamaDiscovery): OllamaModel[] {
   return discovery.models.filter((m) => !m.capabilities.embedding);
 }
 
+/* ───────────── catalog / recommendation / fallback (shared) ───────────── */
+
 /**
- * Hardware-matched model catalog, shared with the helper installer
- * (scripts/helper.mjs) via shared/ollama-catalog.mjs — one source of truth
- * so the web model/size picker and the installer can never disagree.
+ * Model catalog by RAM/VRAM tier, hardware recommendation, fallback ladder
+ * and measured-capability tiering live in shared/ollama-catalog.mjs so the
+ * setup UI, helper installer, daemon and routing engine share one contract.
+ * Tool-calling reliability numbers come only from
+ * shared/ollama-tool-harness.mjs runs — never from catalog size.
  */
-export { OLLAMA_CATALOG, recommendModel, recommendVmSize } from "../../../shared/ollama-catalog.mjs";
-export type { OllamaCatalogModel, ModelRecommendation, VmPreset } from "../../../shared/ollama-catalog.mjs";
+export {
+  OLLAMA_CATALOG, catalogEntry, sizeClass, fitLevel, recommendOllamaModel,
+  fallbackLadder, classifyOllamaFailure, planOllamaFallback,
+  routingTierForOllamaModel, ollamaCapabilityScore,
+  type OllamaCatalogEntry, type HardwareProfile, type FitLevel, type MeasuredScore,
+} from "../../../shared/ollama-catalog.mjs";

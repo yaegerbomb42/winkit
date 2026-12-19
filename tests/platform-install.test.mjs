@@ -71,7 +71,7 @@ test("install.sh --dry-run --check succeeds without Docker and changes nothing",
   }
 });
 
-test("install.ps1 declares DryRun, Check, Help and Helper with safe defaults", () => {
+test("install.ps1 declares DryRun, Check and Help with safe defaults", () => {
   const text = read(FILES.powershell);
 
   assert.match(text, /\[CmdletBinding\(\)\]/);
@@ -81,7 +81,7 @@ test("install.ps1 declares DryRun, Check, Help and Helper with safe defaults", (
   const paramBlock = text.match(/param\s*\(([\s\S]*?)\n\)/);
   assert.ok(paramBlock, "install.ps1 must have a param block");
   const switches = [...paramBlock[1].matchAll(/\[switch\]\$(\w+)/g)].map((m) => m[1]).sort();
-  assert.deepEqual(switches, ["Check", "DryRun", "Help", "Helper"]);
+  assert.deepEqual(switches, ["Check", "DryRun", "Help"]);
 
   assert.match(text, /WSL2/i);
   assert.match(text, /Docker Desktop/i);

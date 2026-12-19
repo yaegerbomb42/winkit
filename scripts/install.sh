@@ -2,8 +2,6 @@
 # Winkit installer entrypoint for macOS and Linux.
 #
 #   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
-#     ^ P0 helper: hardware detect + Ollama model + VM + auto-pair (scripts/helper.mjs)
 #   ./scripts/install.sh --check          # report the environment, change nothing
 #   ./scripts/install.sh --dry-run        # plan the install, change nothing
 #   ./scripts/install.sh --help
@@ -34,13 +32,6 @@ Platform options:
   --dry-run        Print the install plan without changing anything.
   -h, --help       Show this help.
 
-Helper options:
-  --helper         Full first-run setup: detect CPU/GPU/RAM/disk, recommend and
-                   pull an Ollama model (installing Ollama if missing), install
-                   Winkit, create/start the VM, open the web app already paired.
-                   Extra helper flags pass through (--model, --no-vm, --no-open,
-                   --uninstall, --purge). --check/--dry-run stay read-only.
-
 Installer options (passed through to install.mjs):
   --prefix <dir>   Install root (default: ~/.winkit, or $WINKIT_PREFIX)
   --source <dir>   Use an existing checkout instead of cloning
@@ -53,6 +44,11 @@ Installer options (passed through to install.mjs):
   --skip-deps      Do not run npm ci
   --skip-build     Do not build the web app
   --force          Reinstall dependencies and rebuild
+  --ollama         Local Ollama + recommended model + sized VM (default locally)
+  --no-ollama      Skip Ollama/model/VM (alias: --byo-key)
+  --model <id>     Pull this Ollama model instead of the hardware-tier pick
+  --vm-size <s>    VM size: auto, small, medium, large, none (alias: --no-vm)
+  --uninstall      Remove install artifacts, keep your data (--purge --yes deletes it)
   --json           Machine-readable output
 
 Winkit needs Node.js 20+ to bootstrap (22 LTS recommended). Docker is optional:
@@ -165,6 +161,11 @@ check_environment() {
   printf '  %-8s %s\n' "node" "$node_detail"
   printf '  %-8s %s\n' "npm" "$npm_detail"
   printf '  %-8s %s\n' "docker" "$docker_detail"
+  if have ollama; then
+    printf '  %-8s %s\n' "ollama" "found (the installer reuses it and pulls the model your hardware tier recommends)"
+  else
+    printf '  %-8s %s\n' "ollama" "not found (the installer sets it up user-locally under ~/.winkit without admin rights; --byo-key skips it)"
+  fi
   printf '\n'
   printf 'Docker is optional: only the computer-use VM needs it. Runner mode never does.\n'
 
@@ -202,15 +203,7 @@ run_installer() {
   case "$0" in
     */install.sh|install.sh)
       here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
-      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/local-service.mjs" ]; then
-        for a in "$@"; do
-          if [ "$a" = "--helper" ]; then
-            # Strip --helper; the rest are helper.mjs flags (array-safe).
-            helper_args=()
-            for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-            exec node "$here/helper.mjs" "${helper_args[@]}"
-          fi
-        done
+      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
         exec node "$here/install.mjs" "$@"
       fi
       ;;
@@ -227,31 +220,12 @@ run_installer() {
   mkdir -p "$tmp/scripts/lib" "$tmp/shared"
   curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
   curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
+  curl -fsSL "$base/lib/helper.mjs" -o "$tmp/scripts/lib/helper.mjs"
+  curl -fsSL "${base%/scripts}/shared/hardware.mjs" -o "$tmp/shared/hardware.mjs"
+  curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
   curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"
-  # Helper files only when --helper was requested (plain installs fetch
-  # exactly what install.mjs imports, nothing more). Same layout as the
-  # repo so relative imports resolve.
-  for a in "$@"; do
-    if [ "$a" = "--helper" ]; then
-      curl -fsSL "$base/helper.mjs" -o "$tmp/scripts/helper.mjs"
-      curl -fsSL "$base/lib/hardware.mjs" -o "$tmp/scripts/lib/hardware.mjs"
-      curl -fsSL "$base/lib/service-unit.mjs" -o "$tmp/scripts/lib/service-unit.mjs"
-      curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
-      break
-    fi
-  done
 
-  entry="$tmp/scripts/install.mjs"
-  for a in "$@"; do
-    if [ "$a" = "--helper" ]; then
-      entry="$tmp/scripts/helper.mjs"
-      helper_args=()
-      for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-      set -- "${helper_args[@]}"
-      break
-    fi
-  done
-  if node "$entry" "$@"; then
+  if node "$tmp/scripts/install.mjs" "$@"; then
     status=0
   else
     status=$?

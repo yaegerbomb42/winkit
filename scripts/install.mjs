@@ -19,9 +19,11 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv } from "./lib/install-config.mjs";
+import { describeHardware, detectHardware, ensureOllama, readHelperState, startVmViaDaemon, writeHelperState } from "./lib/helper.mjs";
+import { OLLAMA_DEFAULT_HOST, VM_SIZE_IDS, recommendSetup } from "../shared/hardware.mjs";
 
 export { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv };
 
@@ -51,6 +53,13 @@ export function parseArgs(argv = []) {
     json: false,
     force: false,
     help: false,
+    ollama: null, // null = default (on for local installs, off for --runner)
+    model: null,
+    vmSize: "auto",
+    uninstall: false,
+    purge: false,
+    yes: false,
+    open: null, // null = open the pairing link when stdout is a TTY
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -72,6 +81,16 @@ export function parseArgs(argv = []) {
     else if (a === "--dry-run") out.dryRun = true;
     else if (a === "--json") out.json = true;
     else if (a === "--force") out.force = true;
+    else if (a === "--ollama") out.ollama = true;
+    else if (a === "--no-ollama" || a === "--byo-key") out.ollama = false;
+    else if (a === "--model") out.model = val();
+    else if (a === "--vm-size") out.vmSize = val();
+    else if (a === "--no-vm") out.vmSize = "none";
+    else if (a === "--uninstall") out.uninstall = true;
+    else if (a === "--purge") out.purge = true;
+    else if (a === "--yes") out.yes = true;
+    else if (a === "--open") out.open = true;
+    else if (a === "--no-open") out.open = false;
     else if (a === "--help" || a === "-h") out.help = true;
     else throw new Error(`unknown option ${a}`);
   }
@@ -137,7 +156,11 @@ export function validateRepoRef(repo, ref) {
   return null;
 }
 
-export function validateInstallInputs({ prefix, repo, ref } = {}) {
+export function validateInstallInputs({ prefix, repo, ref, model, vmSize } = {}) {
+  if (model != null && !/^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9][A-Za-z0-9._-]*)?$/.test(String(model)))
+    return "--model must be an Ollama model id like qwen3:8b";
+  if (vmSize != null && vmSize !== "auto" && vmSize !== "none" && !VM_SIZE_IDS.includes(vmSize))
+    return `--vm-size must be auto, ${VM_SIZE_IDS.join(", ")} or none`;
   return validatePrefix(prefix) || validateRepoRef(repo, ref);
 }
 
@@ -204,7 +227,32 @@ export function planInstall(input = {}) {
     input.hasDocker ? "The computer-use VM can use it; runner mode never needs it." : "Everything works without it. Docker Desktop / Colima is only needed for the computer-use VM; runner mode never needs it.",
   );
 
-  const inputProblem = validateInstallInputs({ prefix, repo: input.repo, ref: input.ref });
+  // Helper lane: local Ollama model + sized VM. On by default for local
+  // installs; --runner (VPS) never powers a model/VM unless --ollama is
+  // explicit, and --byo-key/--no-ollama skips it entirely.
+  const helperEnabled = input.ollama === true ? true : input.ollama === false ? false : !input.runner;
+  const vmSize = input.runner && input.ollama !== true ? "none" : input.vmSize || "auto";
+  let setup = null;
+  if (helperEnabled) {
+    if (input.hardware) {
+      setup = recommendSetup(input.hardware, { vmSize, modelId: input.model || null });
+      add("hardware", "ok", "hardware", describeHardware(setup.hardware));
+      add("model", "plan", "model", `ensure Ollama at ${OLLAMA_DEFAULT_HOST} and pull ${setup.model.id} (~${setup.model.downloadGb} GB download) — ${setup.modelReason}`,
+        setup.warnings.length ? setup.warnings.join(" ") : undefined);
+      if (setup.vm) add("vm", input.hasDocker ? "plan" : "warn", "vm",
+        `create VM ${setup.vm.label.toLowerCase()} (${setup.vm.cpus} vCPU / ${setup.vm.memGb} GB / ${setup.vm.diskGb} GB disk) via the daemon — ${setup.vmReason}`,
+        input.hasDocker ? undefined : "Docker not found: the size is recorded and the VM is created on first open once Docker Desktop/Colima/OrbStack is installed.");
+      else add("vm", "skip", "vm", setup.vmReason);
+    } else {
+      add("hardware", "plan", "hardware", "detect CPU/RAM/GPU and pick a local model + VM size (shared/hardware.mjs tiers)");
+      add("model", "plan", "model", input.model ? `ensure Ollama and pull ${input.model}` : "ensure Ollama (user-local, no sudo) and pull the model your hardware tier recommends");
+      add("vm", vmSize === "none" ? "skip" : "plan", "vm", vmSize === "none" ? "skipped (--no-vm)" : "create a hardware-sized VM via the daemon (needs Docker)");
+    }
+  } else {
+    add("model", "skip", "model", input.runner ? "runner mode: no local model/VM on a VPS" : "skipped (--byo-key): bring your own provider key in the web app");
+  }
+
+  const inputProblem = validateInstallInputs({ prefix, repo: input.repo, ref: input.ref, model: input.model, vmSize: input.vmSize });
   if (inputProblem) add("inputs", "fail", "inputs", inputProblem, "Fix the option above and re-run; nothing was changed.");
   add("prefix", "plan", "prefix", `create ${prefix} (mode 0700) with logs/ and service/`);
   add(
@@ -238,6 +286,9 @@ export function planInstall(input = {}) {
       web: wantsWeb,
       start: wantsStart,
       dataHome: prefix,
+      helper: helperEnabled
+        ? { enabled: true, ollamaHost: OLLAMA_DEFAULT_HOST, model: setup ? setup.model.id : input.model || null, vmSize, vm: setup ? setup.vm : null, hardware: setup ? setup.hardware : null }
+        : { enabled: false },
     },
   };
 }
@@ -330,7 +381,9 @@ export async function runInstall(opts, deps = {}) {
   const hasDocker = deps.hasDocker ?? commandExists("docker");
   const probeSource = opts.source || (isCheckout(REPO_ROOT) ? REPO_ROOT : path.join(opts.prefix, "app"));
   const depsInstalled = fs.existsSync(path.join(probeSource, "node_modules", "next"));
-  const plan = planInstall({ ...opts, hasGit, hasDocker, depsInstalled });
+  const helperWanted = opts.ollama === true ? true : opts.ollama === false ? false : !opts.runner;
+  const hardware = helperWanted ? deps.hardware || detectHardware({ diskDir: opts.prefix }) : null;
+  const plan = planInstall({ ...opts, hasGit, hasDocker, depsInstalled, hardware });
   printPlan(plan, json);
   if (hasFail(plan)) {
     if (json) console.log(JSON.stringify({ ok: false, dryRun, steps: plan.steps, config: plan.config }, null, 2));
@@ -424,6 +477,46 @@ export async function runInstall(opts, deps = {}) {
     fs.chmodSync(path.join(prefix, "bin", "winkit"), 0o755);
     record("launcher", "ok", path.join(prefix, "bin", "winkit"));
 
+    // Helper lane: Ollama + model (before start, so first open is ready),
+    // VM after the daemon is up. Failures are recorded, not fatal to the
+    // base install — the user still gets a working daemon/web and an
+    // honest next step — but they do fail the overall exit code.
+    let helperState = null;
+    let helperError = null;
+    if (plan.config.helper.enabled) {
+      const setup = recommendSetup(hardware, { vmSize: plan.config.helper.vmSize, modelId: opts.model || null });
+      try {
+        const ensure = deps.ensureOllama || ensureOllama;
+        const r = await ensure({ prefix, model: setup.model.id, host: OLLAMA_DEFAULT_HOST, gpuVendor: setup.hardware.gpu?.vendor || "", deps: { quiet: json } });
+        for (const st of r.steps) record(st.id, st.status, st.detail);
+        helperState = {
+          installedAt: new Date().toISOString(),
+          hardware: setup.hardware,
+          model: setup.model.id,
+          modelLabel: setup.model.label,
+          modelBasis: setup.modelBasis,
+          ollamaHost: OLLAMA_DEFAULT_HOST,
+          ollamaInstalledByHelper: !!r.installedByHelper,
+          modelPulledByHelper: !!r.pulledByHelper,
+          vm: setup.vm,
+          vmReason: setup.vmReason,
+          warnings: setup.warnings,
+        };
+      } catch (e) {
+        helperError = String(e && e.message ? e.message : e);
+        record("model", "fail", helperError);
+        helperState = { installedAt: new Date().toISOString(), hardware: setup.hardware, model: setup.model.id, ollamaHost: OLLAMA_DEFAULT_HOST, vm: setup.vm, error: helperError };
+      }
+      writeHelperState(prefix, helperState);
+      config.helper = { enabled: true, model: helperState.model, ollamaHost: OLLAMA_DEFAULT_HOST, vm: helperState.vm, ...(helperError ? { error: helperError } : {}) };
+      writePrivate(path.join(prefix, "install.json"), JSON.stringify(config, null, 2) + "\n");
+      if (!json) {
+        console.log(`  hardware ${describeHardware(setup.hardware)}`);
+        console.log(`  model    ${setup.model.id} — ${setup.modelReason}`);
+        for (const w of setup.warnings) console.log(`  warning  ${w}`);
+      }
+    }
+
     let started = null;
     const daemonLogOffset = logSize(path.join(prefix, "logs", "daemon.log"));
     if (plan.config.start) {
@@ -434,6 +527,18 @@ export async function runInstall(opts, deps = {}) {
       record("start", "skip", "--no-start");
     }
 
+    if (helperState && helperState.vm && plan.config.start && started && started.ok) {
+      if (hasDocker) {
+        const startVm = deps.startVm || startVmViaDaemon;
+        const vm = await startVm({ prefix, daemonUrl: config.daemonUrl, vm: helperState.vm });
+        record("vm", vm.ok ? "ok" : "warn", vm.detail);
+        helperState.vmStarted = vm.ok;
+        writeHelperState(prefix, helperState);
+      } else {
+        record("vm", "warn", "Docker not found: VM size recorded in helper.json; install Docker Desktop/Colima/OrbStack and the VM is created on first open");
+      }
+    }
+
     const pairLink = plan.config.start ? pairingLinkFromLog(path.join(prefix, "logs", "daemon.log"), { sinceOffset: daemonLogOffset }) : null;
     const next = {
       web: config.webUrl,
@@ -441,6 +546,8 @@ export async function runInstall(opts, deps = {}) {
       pairing: pairLink ? `pairing link (one use, expires in ~2 min): ${pairLink}` : "open the web app on this machine (local pairing), or restart the daemon for a fresh pairing link",
       stop: `${path.join(prefix, "bin", "winkit")} stop`,
       doctor: `${path.join(prefix, "bin", "winkit")} doctor`,
+      uninstall: `node ${path.join(sourceDir, "scripts", "install.mjs")} --uninstall --prefix ${prefix}`,
+      ...(helperState ? { model: `${helperState.model} via Ollama at ${OLLAMA_DEFAULT_HOST}`, vm: helperState.vm ? `${helperState.vm.label} ${helperState.vm.cpus} vCPU / ${helperState.vm.memGb} GB / ${helperState.vm.diskGb} GB disk` : "none" } : {}),
       logs: path.join(prefix, "logs"),
     };
     if (!json) {
@@ -448,11 +555,22 @@ export async function runInstall(opts, deps = {}) {
       if (next.web) console.log(`  web      ${next.web}`);
       console.log(`  daemon   ${next.daemon}`);
       console.log(`  pairing  ${next.pairing}`);
+      if (next.model) console.log(`  model    ${next.model}`);
+      if (next.vm) console.log(`  vm       ${next.vm}`);
       console.log(`  stop     ${next.stop}`);
       console.log(`  doctor   ${next.doctor}`);
+      console.log(`  remove   ${next.uninstall}`);
       console.log(`  logs     ${next.logs}\n`);
     }
-    const result = { ok: !steps.some((s) => s.status === "fail"), dryRun: false, steps, config, next };
+    const shouldOpen = opts.open === true || (opts.open == null && process.stdout.isTTY && !json);
+    if (shouldOpen && plan.config.start && (pairLink || next.web)) {
+      const url = pairLink && pairLink.startsWith("http") ? pairLink : next.web;
+      if (url) {
+        const opener = deps.openUrl || ((u) => { spawn(process.platform === "darwin" ? "open" : "xdg-open", [u], { stdio: "ignore", detached: true }).unref(); });
+        try { opener(url); } catch { /* printing the link above is the fallback */ }
+      }
+    }
+    const result = { ok: !steps.some((s) => s.status === "fail"), dryRun: false, steps, config, next, ...(helperError ? { helperError } : {}) };
     if (json) console.log(JSON.stringify(result, null, 2));
     return { code: result.ok ? 0 : 1, plan, result };
   } catch (e) {
@@ -462,6 +580,78 @@ export async function runInstall(opts, deps = {}) {
     else console.error(`\ninstall failed: ${message}\n`);
     return { code: 1, plan, error: message };
   }
+}
+
+
+/* ───────────────────────── uninstall ───────────────────────── */
+
+// Install artifacts the helper/installer owns. User data in the prefix
+// (vault, workspaces, goals, token) is NOT in this list: removing it
+// needs --purge --yes. Models under ~/.ollama are shared with any other
+// Ollama user and are never deleted; the summary says so.
+export const UNINSTALL_ARTIFACTS = ["app", "ollama", "bin", "logs", "service", "install.json", "helper.json"];
+
+export function planUninstall({ prefix, purge = false, exists = (p) => fs.existsSync(p) } = {}) {
+  const root = path.resolve(prefix || path.join(os.homedir(), ".winkit"));
+  const problem = validatePrefix(root);
+  if (problem) return { ok: false, prefix: root, error: problem, remove: [], keep: [] };
+  if (purge) return { ok: true, prefix: root, purge: true, remove: exists(root) ? [root] : [], keep: [] };
+  const remove = UNINSTALL_ARTIFACTS.map((a) => path.join(root, a)).filter(exists);
+  let keep = [];
+  try { keep = fs.readdirSync(root).filter((e) => !UNINSTALL_ARTIFACTS.includes(e)).sort(); } catch { /* no prefix */ }
+  return { ok: true, prefix: root, purge: false, remove, keep };
+}
+
+export async function runUninstall(opts, deps = {}) {
+  const json = !!opts.json;
+  const plan = planUninstall({ prefix: opts.prefix, purge: !!opts.purge });
+  if (!plan.ok) {
+    if (json) console.log(JSON.stringify({ ok: false, error: plan.error }, null, 2));
+    else console.error(`uninstall refused: ${plan.error}`);
+    return { code: 2, plan };
+  }
+  if (opts.purge && !opts.yes && !opts.dryRun) {
+    const msg = "--purge deletes ALL Winkit data in the prefix (vault, workspaces, goals). Re-run with --purge --yes if that is really what you want, or plain --uninstall to keep your data.";
+    if (json) console.log(JSON.stringify({ ok: false, error: msg }, null, 2));
+    else console.error(msg);
+    return { code: 2, plan, error: msg };
+  }
+  if (!json) {
+    console.log(`\nWinkit uninstall${opts.dryRun ? " (dry run)" : ""}\n`);
+    console.log(`  prefix  ${plan.prefix}`);
+    for (const r of plan.remove) console.log(`  remove  ${r}`);
+    if (!plan.remove.length) console.log("  nothing to remove (already uninstalled?)");
+    if (plan.keep.length) console.log(`  keep    ${plan.keep.join(", ")}  (your data; --purge --yes deletes it too)`);
+    console.log("  note    models in ~/.ollama and any system Ollama/Docker install are left untouched\n");
+  }
+  if (opts.dryRun) {
+    if (json) console.log(JSON.stringify({ ok: true, dryRun: true, plan }, null, 2));
+    return { code: 0, plan };
+  }
+  // Stop what we started: daemon/web via the supervisor, helper Ollama via
+  // its identity-checked pid file. A foreign Ollama is never signalled.
+  try {
+    const stop = deps.stopServices || (await import("./local-service.mjs")).stopServices;
+    await stop({ prefix: plan.prefix, quiet: json });
+  } catch { /* not installed / already stopped */ }
+  try {
+    const svc = await import("./local-service.mjs");
+    const rec = JSON.parse(fs.readFileSync(path.join(plan.prefix, "service", "ollama.pid"), "utf8"));
+    if (svc.verifyPidIdentity(rec).ok) {
+      process.kill(rec.pid, "SIGTERM");
+      if (!json) console.log(`  stopped helper Ollama (pid ${rec.pid})`);
+    }
+  } catch { /* no helper Ollama running */ }
+  const removed = [];
+  for (const target of plan.remove) {
+    const st = fs.lstatSync(target);
+    if (st.isSymbolicLink()) throw new Error(`refusing to delete symlinked ${target}`);
+    fs.rmSync(target, { recursive: true, force: true });
+    removed.push(target);
+  }
+  if (json) console.log(JSON.stringify({ ok: true, dryRun: false, removed, kept: plan.keep }, null, 2));
+  else console.log(removed.length ? "Winkit uninstalled.\n" : "Nothing was removed.\n");
+  return { code: 0, plan, removed };
 }
 
 /* ───────────────────────── CLI ───────────────────────── */
@@ -483,6 +673,13 @@ Options:
   --skip-deps      Do not run npm ci
   --skip-build     Do not build the web app
   --force          Re-run dependency install and rebuild even when present
+  --ollama         Set up local Ollama + recommended model + sized VM (default for local installs)
+  --no-ollama      Skip Ollama/model/VM setup (alias: --byo-key, bring your own provider key)
+  --model <id>     Pull this Ollama model instead of the hardware-tier pick (e.g. qwen3:8b)
+  --vm-size <s>    VM size: auto (default), small, medium, large, none (alias: --no-vm)
+  --open/--no-open Open the pairing link in your browser (default: when run in a terminal)
+  --uninstall      Stop services and remove install artifacts (keeps your data; see --purge)
+  --purge --yes    With --uninstall: also delete all Winkit data in the prefix
   --dry-run        Print the plan; change nothing
   --json           Machine-readable output
   -h, --help       This help
@@ -501,7 +698,7 @@ async function main() {
     console.log(HELP);
     return;
   }
-  const r = await runInstall(opts);
+  const r = opts.uninstall ? await runUninstall(opts) : await runInstall(opts);
   process.exitCode = r.code;
 }
 

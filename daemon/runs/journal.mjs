@@ -165,6 +165,23 @@ export class RunJournal {
     this.notify(frame);
     return frame;
   }
+  /** Clean pause (machine sleep / heartbeat loss): journaled, status flips to paused, replay stays open. Idempotent. */
+  pause({ reason = "machine-heartbeat-lost", checkpointSha = null, checkpointError = null } = {}) {
+    if (this.meta.status !== "running") return false;
+    this.append({ type: "winkit", event: "run:paused", runId: this.runId, reason, checkpointSha, checkpointError });
+    this.meta = { ...this.meta, status: "paused", pausedAt: new Date(this.now()).toISOString(), pauseReason: reason, lastSeq: this.seq };
+    this.writeMeta();
+    return true;
+  }
+  /** Resume a paused run in place; the trajectory continues at the next seq. Idempotent. */
+  resume({ reason = "machine-returned" } = {}) {
+    if (this.meta.status !== "paused") return false;
+    this.meta = { ...this.meta, status: "running", pausedAt: null, pauseReason: null };
+    this.append({ type: "winkit", event: "run:resumed", runId: this.runId, reason });
+    this.meta.lastSeq = this.seq;
+    this.writeMeta();
+    return true;
+  }
   finish(status, extra = {}) {
     if (this.meta.status !== "running" && this.meta.status !== "paused") return;
     if (!QUEUE_FINAL_STATUS.includes(queueStatus(status))) throw new Error("invalid terminal run state");
@@ -269,7 +286,10 @@ export class RunJournal {
       }
     }
     replaying = false;
-    const done = this.meta.status !== "running" && this.meta.status !== "paused";
+    // A recovered (writer-less) paused journal ends the stream with status
+    // "paused" so clients can offer resume; a live paused journal stays open.
+    const done = (this.meta.status !== "running" && this.meta.status !== "paused") ||
+      (this.recovered && this.meta.status === "paused");
     if (done || ended) {
       this.listeners.delete(listener);
       onEnd && onEnd();
@@ -321,7 +341,9 @@ export function journalFor(runId, dir = RUNS_DIR) {
   // Crash recovery: disk is authoritative over stale meta.lastSeq.
   const seq = scanned.lastSeq;
   probe.seq = seq;
-  probe.meta = meta.status === "running" || meta.status === "paused"
+  // A paused run survives a daemon restart as paused (resumable from the
+  // journal); only a "running" run with no live writer is an error.
+  probe.meta = meta.status === "running"
     ? { ...meta, status: "error", endedAt: meta.endedAt || null, lastSeq: seq, head: scanned.head || meta.head }
     : { ...meta, lastSeq: seq };
   return probe;
@@ -339,7 +361,7 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
     const id = f.slice(0, -".meta.json".length);
     let meta = loadRunMeta(id, dir);
     if (!meta) continue;
-    if (meta.status === "running" || meta.status === "paused") {
+    if (meta.status === "running") {
       const started = Date.parse(meta.startedAt || "") || 0;
       // A recorded PID decides immediately; without one, only age can prove the run is stale.
       const aliveNow = meta.pid ? alive(meta.pid) : null;
@@ -350,7 +372,7 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
       try { writeFileAtomicSync(path.join(dir, id + ".meta.json"), JSON.stringify(meta), { mode: 0o600 }); } catch {}
       journals.delete(id);
     }
-    const ended = Date.parse(meta.endedAt || meta.startedAt || "") || 0;
+    const ended = Date.parse(meta.endedAt || meta.pausedAt || meta.startedAt || "") || 0;
     if (now - ended < retentionMs) continue;
     for (const x of [id + ".meta.json", id + ".ndjson"]) {
       try { fs.unlinkSync(path.join(dir, x)); } catch {}
