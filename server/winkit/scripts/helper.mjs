@@ -5,15 +5,22 @@
 //   node scripts/helper.mjs [--dry-run] [--check] [--uninstall [--purge]]
 //
 // What it does, in order, idempotently and fail-closed:
-//   1. detects CPU / GPU / RAM / disk          (scripts/lib/hardware.mjs)
-//   2. recommends an Ollama model + VM size     (shared/ollama-catalog.mjs,
-//      the same catalog data the web app imports)
-//   3. installs Ollama if missing, starts it, pulls the recommended model
-//   4. installs/starts Winkit via the existing installer (scripts/install.mjs)
-//   5. creates/starts the VM through the daemon's /vm/start (host-mode;
-//      the daemon owns Docker and all compute clamping — invariants untouched)
-//   6. auto-pairs: requests a fresh one-time pairing code and opens the web
-//      app at /#pair=<code> — no manual copy/paste
+//   1. detects OS/arch/CPU/GPU/RAM/disk        (scripts/lib/helper.mjs)
+//   2. recommends an Ollama model + VM size     (shared/hardware.mjs — the
+//      ONE tier table, derived from shared/ollama-catalog.mjs; the plain
+//      installer uses the same code, there is no second recommender)
+//   3. installs Ollama user-locally if missing (no sudo), starts it, pulls
+//      the recommended model (scripts/lib/helper.mjs ensureOllama)
+//   4. installs/starts the daemon via the existing installer
+//      (scripts/install.mjs with ollama/vm off — this helper owns those
+//      steps, so nothing runs twice; no local web build by default)
+//   5. creates/starts the VM through the daemon's /vm/start when Docker is
+//      present (host-mode; the daemon owns Docker and all compute clamping
+//      — invariants untouched). No Docker = preflight stop naming the fix,
+//      or re-run with --no-vm; the VM is optional, never silently faked.
+//   6. auto-pairs: requests a fresh one-time pairing code and opens
+//      https://yaegerbomb42.github.io/#pair=<code> — no manual copy/paste
+//      (--web-url overrides, e.g. a local web build)
 // State lands in <prefix>/helper.json (no secrets; the operator token is read
 // from <prefix>/token to call the local daemon and is never printed).
 //
@@ -27,12 +34,14 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { detectHardware } from "./lib/hardware.mjs";
-import { recommendModel, recommendVmSize, catalogModel } from "../shared/ollama-catalog.mjs";
-import { pairingLinkFromLog, validatePrefix, DEFAULT_PORT, DEFAULT_WEB_PORT } from "./install.mjs";
+import { detectHardware, describeHardware, ensureOllama, writeHelperState as writeHelperStateFile } from "./lib/helper.mjs";
+import { recommendSetup } from "../shared/hardware.mjs";
+import { pairingLinkFromLog, validatePrefix, DEFAULT_PORT } from "./install.mjs";
 import { installKeepAlive, removeKeepAlive, serviceUnitPath } from "./lib/service-unit.mjs";
 
 export const OLLAMA_HOST = "http://127.0.0.1:11434";
+/** The v2 bar lives on the hosted page; the daemon stays on this machine. */
+export const DEFAULT_WEB_URL = "https://yaegerbomb42.github.io";
 export const OLLAMA_INSTALL_URLS = {
   linux: "https://ollama.com/install.sh",
   darwin: "https://ollama.com/download/mac",
@@ -85,10 +94,10 @@ export function parseHelperArgs(argv = []) {
 
 /* ───────────────────────── pure planning ───────────────────────── */
 
-/** Exact command that installs Ollama per platform, or null = fail closed. */
-export function ollamaInstallCommand(platform, { hasBrew = false, hasWinget = false } = {}) {
-  if (platform === "linux") return { cmd: "sh", args: ["-c", `curl -fsSL ${OLLAMA_INSTALL_URLS.linux} | sh`], label: `official Ollama install script (${OLLAMA_INSTALL_URLS.linux})` };
-  if (platform === "darwin" && hasBrew) return { cmd: "brew", args: ["install", "ollama"], label: "brew install ollama" };
+/** Windows-only Ollama install command. macOS/Linux use the user-local
+ * ensureOllama path (scripts/lib/helper.mjs, no sudo, no curl|sh), so this
+ * returns null there by design. */
+export function ollamaInstallCommand(platform, { hasWinget = false } = {}) {
   if (platform === "win32" && hasWinget) return { cmd: "winget", args: ["install", "--id", "Ollama.Ollama", "-e", "--accept-source-agreements", "--accept-package-agreements"], label: "winget install Ollama.Ollama" };
   return null;
 }
@@ -96,33 +105,35 @@ export function ollamaInstallCommand(platform, { hasBrew = false, hasWinget = fa
 /**
  * Pure helper plan from probes, so tests drive every branch.
  * input: { platform, hardware, ollama: {binary, online, models[]},
- *          model (explicit id|null), vm, hasBrew, hasWinget, skipOllamaInstall }
+ *          model (explicit id|null), vm, hasWinget, hasDocker, hasAgentCli, skipOllamaInstall }
  */
 export function planHelper(input = {}) {
   const platform = input.platform || process.platform;
   const hardware = input.hardware || {};
   const ollama = input.ollama || { binary: false, online: false, models: [] };
-  const rec = recommendModel(hardware);
-  const vmSize = recommendVmSize(hardware);
-  const chosen = input.model ? (catalogModel(input.model) || { id: input.model, label: input.model, downloadGb: 0 }) : rec.model;
+  const setup = recommendSetup(hardware, { vmSize: input.vm === false ? "none" : "auto", modelId: input.model || null });
+  const rec = { model: setup.model, reason: setup.modelReason, warnings: setup.warnings, fits: !(setup.warnings || []).some((w) => /below the 8 GB/.test(w)) };
+  const vmSize = { preset: setup.vm, reason: setup.vmReason };
+  const chosen = setup.model;
   const steps = [];
   const add = (id, status, label, detail) => steps.push({ id, status, label, detail });
 
-  add("hardware", "ok", "hardware",
-    `${hardware.cpuModel || "unknown CPU"} · ${hardware.cpuCores || "?"} cores · ${hardware.ramGb || "?"}GB RAM` +
-    (hardware.gpus?.length ? ` · GPU ${hardware.gpus.map((g) => g.name + (g.vramGb ? ` ${g.vramGb}GB` : "")).join(", ")}` : " · no discrete GPU") +
-    (hardware.diskFreeGb ? ` · ${hardware.diskFreeGb}GB disk free` : ""));
+  add("hardware", "ok", "hardware", describeHardware(setup.hardware));
   add("model", rec.fits || input.model ? "ok" : "warn", "model",
-    input.model ? `${chosen.id} (your choice; catalog recommendation: ${rec.model.id})` : `${chosen.id} — ${rec.reason}`);
+    setup.modelBasis === "custom" ? `${chosen.id} — ${setup.modelReason}` : `${chosen.id} — ${rec.reason}`);
   for (const w of rec.warnings) add("model-warning", "warn", "model", w);
 
   if (ollama.online) add("ollama", "ok", "ollama", `running at ${OLLAMA_HOST}`);
   else if (ollama.binary) add("ollama", "plan", "ollama", "installed but not responding; will start `ollama serve`");
   else if (input.skipOllamaInstall) add("ollama", "fail", "ollama", `not installed and --skip-ollama-install set; install from ${OLLAMA_INSTALL_URLS[platform] || "https://ollama.com"}`);
-  else {
+  else if (platform === "win32") {
     const install = ollamaInstallCommand(platform, input);
     if (install) add("ollama", "plan", "ollama", `not installed; will install via ${install.label}, then start it`);
-    else add("ollama", "fail", "ollama", `not installed and no supported installer found (${platform === "darwin" ? "no Homebrew" : platform === "win32" ? "no winget" : platform}); install from ${OLLAMA_INSTALL_URLS[platform] || "https://ollama.com"} and re-run`);
+    else add("ollama", "fail", "ollama", `not installed and winget was not found; install from ${OLLAMA_INSTALL_URLS.win32} and re-run`);
+  } else if (platform === "darwin" || platform === "linux") {
+    add("ollama", "plan", "ollama", "not installed; will install user-locally under the Winkit prefix (no sudo, no system service), then start it");
+  } else {
+    add("ollama", "fail", "ollama", `unsupported platform ${platform}; install Ollama from https://ollama.com/download and re-run`);
   }
 
   const haveModel = (ollama.models || []).some((m) => m === chosen.id || m === `${chosen.id}:latest` || chosen.id === `${m}:latest`);
@@ -148,10 +159,10 @@ export function planHelper(input = {}) {
     add("vm", "skip", "vm", "created from inside WSL2 (see printed command)");
     add("pair", "skip", "pairing", "auto-pair happens in the WSL run");
   } else {
-    add("winkit", "plan", "winkit", "install/update + start daemon and web app (existing installer, idempotent)");
+    add("winkit", "plan", "winkit", "install/update + start the daemon (existing installer, idempotent; web bar is hosted, no local web build unless --web-url is given)");
     add("vm", input.vm === false ? "skip" : "plan", "vm",
       input.vm === false ? "skipped (--no-vm)" : `create/start ${vmSize.preset.label} VM (${vmSize.preset.cpus} CPU, ${vmSize.preset.memGb}GB RAM, ${vmSize.preset.diskGb}GB disk) via the daemon`);
-    add("pair", "plan", "pairing", "request a fresh one-time code and open the web app already paired");
+    add("pair", "plan", "pairing", `request a fresh one-time code and open ${DEFAULT_WEB_URL}/#pair=<code> already paired`);
     if (input.keepAlive) {
       const unit = serviceUnitPath(platform);
       add("keep-alive", unit ? "plan" : "fail", "keep-alive",
@@ -159,7 +170,7 @@ export function planHelper(input = {}) {
              : `keep-alive service unsupported on ${platform}`);
     }
   }
-  return { ok: !steps.some((s) => s.status === "fail"), platform, hardware, recommendation: rec, vmSize, model: chosen, steps };
+  return { ok: !steps.some((s) => s.status === "fail"), platform, hardware: setup.hardware, recommendation: rec, vmSize, model: chosen, steps };
 }
 
 /** Deep link that pairs the web app with no manual copy. */
@@ -205,12 +216,11 @@ export async function runHelper(opts, deps = {}) {
   const exec = deps.exec || defaultExec;
   const fetchFn = deps.fetch || fetch;
   const platform = deps.platform || process.platform;
-  const hardware = deps.hardware || detectHardware({ platform, exec: (c, a) => exec(c, a) });
+  const hardware = deps.hardware || detectHardware({ platform });
   const ollama = deps.ollama || (await ollamaStatus(fetchFn, exec));
   const plan = planHelper({
     platform, hardware, ollama, model: opts.model, vm: opts.vm,
     keepAlive: opts.keepAlive,
-    hasBrew: deps.hasBrew ?? exec("brew", ["--version"], { timeoutMs: 10_000 }).ok,
     hasWinget: deps.hasWinget ?? exec("winget", ["--version"], { timeoutMs: 10_000 }).ok,
     // Injected-exec callers control their environment explicitly: only
     // probe prerequisites for real when running against the real machine.
@@ -255,45 +265,41 @@ export async function runHelper(opts, deps = {}) {
       const warn = plan.steps.find((s) => s.id === id && s.status === "warn");
       if (warn) await step(id, "Checking prerequisites", () => { throw new Error(warn.detail); });
     }
-    // Ollama: install if missing, start if down, pull if absent. Each is a
-    // no-op when already satisfied, so re-running the helper is safe.
+    // Ollama: ONE implementation (scripts/lib/helper.mjs ensureOllama —
+    // user-local install, no sudo; start; pull). Each sub-step is a no-op
+    // when already satisfied, so re-running the helper is safe. Windows has
+    // no user-local archive path, so it keeps the winget + exec route.
     let ollamaInstalledByUs = false;
-    if (!ollama.binary) {
-      const install = ollamaInstallCommand(platform, { hasBrew: deps.hasBrew ?? exec("brew", ["--version"], { timeoutMs: 10_000 }).ok, hasWinget: deps.hasWinget ?? exec("winget", ["--version"], { timeoutMs: 10_000 }).ok });
-      await step("ollama-install", `Installing Ollama (${install.label})`, () => {
-        const r = exec(install.cmd, install.args, { inherit: !opts.json, timeoutMs: 600_000 });
-        if (!r.ok) throw new Error(`Ollama install failed (${install.label}); install manually from ${OLLAMA_INSTALL_URLS[platform]} and re-run`);
-        ollamaInstalledByUs = true;
-        return "Ollama installed";
+    if (platform === "win32") {
+      if (!ollama.binary) {
+        const install = ollamaInstallCommand(platform, { hasWinget: deps.hasWinget ?? exec("winget", ["--version"], { timeoutMs: 10_000 }).ok });
+        await step("ollama-install", `Installing Ollama (${install.label})`, () => {
+          const r = exec(install.cmd, install.args, { inherit: !opts.json, timeoutMs: 600_000 });
+          if (!r.ok) throw new Error(`Ollama install failed (${install.label}); install manually from ${OLLAMA_INSTALL_URLS.win32} and re-run`);
+          ollamaInstalledByUs = true;
+          return "Ollama installed";
+        });
+      }
+      const haveModel = plan.steps.find((s) => s.id === "pull")?.status === "skip";
+      if (!haveModel) {
+        await step("pull", `Downloading ${plan.model.id}${plan.model.downloadGb ? ` (~${plan.model.downloadGb}GB, first run only)` : ""}`, () => {
+          const r = exec("ollama", ["pull", plan.model.id], { inherit: !opts.json, timeoutMs: 3_600_000 });
+          if (!r.ok) throw new Error(`ollama pull ${plan.model.id} failed; check your connection and re-run (the pull resumes)`);
+          return `${plan.model.id} ready`;
+        });
+      } else results.push({ id: "pull", status: "skip", detail: "already downloaded" });
+    } else {
+      await step("ollama", `Ensuring Ollama + ${plan.model.id}${plan.model.downloadGb ? ` (~${plan.model.downloadGb}GB download if not already pulled)` : ""}`, async () => {
+        const ensure = deps.ensureOllama || ensureOllama;
+        const r = await ensure({
+          prefix: opts.prefix, model: plan.model.id, platform,
+          arch: deps.arch || process.arch, gpuVendor: plan.hardware.gpu?.vendor || "",
+          deps: { exec, fetch: fetchFn, spawn: deps.spawn, quiet: opts.json },
+        });
+        ollamaInstalledByUs = !!r.installedByHelper;
+        return r.steps.map((x) => x.detail).join("; ") || `${plan.model.id} ready`;
       });
     }
-    if (!ollama.online) {
-      await step("ollama-start", "Starting Ollama", async () => {
-        if (deps.startOllama) await deps.startOllama();
-        else if (platform === "darwin" && fs.existsSync("/Applications/Ollama.app")) exec("open", ["-a", "Ollama"]);
-        else {
-          // Long trajectories: keep the model loaded between turns instead of
-        // Ollama's 5-minute unload (only applies when we start the server).
-        const child = spawn("ollama", ["serve"], { detached: true, stdio: "ignore", env: { ...process.env, OLLAMA_KEEP_ALIVE: process.env.OLLAMA_KEEP_ALIVE || "2h" } });
-          child.unref();
-        }
-        for (let i = 0; i < 30; i++) {
-          const s = await ollamaStatus(fetchFn, exec);
-          if (s.online) return `Ollama responding at ${OLLAMA_HOST}`;
-          await (deps.sleep || sleep)(1000);
-        }
-        throw new Error(`Ollama did not respond at ${OLLAMA_HOST} within 30s; start it manually (\`ollama serve\`) and re-run`);
-      });
-    } else results.push({ id: "ollama-start", status: "skip", detail: "already running" });
-
-    const haveModel = plan.steps.find((s) => s.id === "pull")?.status === "skip";
-    if (!haveModel) {
-      await step("pull", `Downloading ${plan.model.id}${plan.model.downloadGb ? ` (~${plan.model.downloadGb}GB, first run only)` : ""}`, () => {
-        const r = exec("ollama", ["pull", plan.model.id], { inherit: !opts.json, timeoutMs: 3_600_000 });
-        if (!r.ok) throw new Error(`ollama pull ${plan.model.id} failed; check your connection and re-run (the pull resumes)`);
-        return `${plan.model.id} ready`;
-      });
-    } else results.push({ id: "pull", status: "skip", detail: "already downloaded" });
 
     if (platform === "win32") {
       const cmd = `wsl bash -lc "curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper --model ${plan.model.id}"`;
@@ -304,12 +310,15 @@ export async function runHelper(opts, deps = {}) {
       return { code: 0, plan, result };
     }
 
-    // Winkit itself: the existing installer owns clone/deps/build/start.
+    // Winkit itself: the existing installer owns clone/deps/start. Ollama
+    // and the VM are this helper's steps (ollama:false / vmSize:"none"), so
+    // they never run twice. The web bar is hosted by default; a local web
+    // build only happens when the user explicitly passes --web-url.
     const daemonUrl = opts.daemonUrl || `http://127.0.0.1:${DEFAULT_PORT}`;
-    const webUrl = opts.webUrl || `http://127.0.0.1:${DEFAULT_WEB_PORT}`;
-    await step("winkit", "Installing/starting Winkit (daemon + web)", async () => {
+    const webUrl = opts.webUrl || DEFAULT_WEB_URL;
+    await step("winkit", "Installing/starting the Winkit daemon", async () => {
       const installWinkit = deps.installWinkit || (async (o) => (await import("./install.mjs")).runInstall(o));
-      const r = await installWinkit({ prefix: opts.prefix, json: opts.json, start: true, web: true, runner: false, dryRun: false });
+      const r = await installWinkit({ prefix: opts.prefix, json: opts.json, start: true, web: !!opts.webUrl, runner: false, dryRun: false, ollama: false, vmSize: "none" });
       if (r.code !== 0) throw new Error("Winkit install/start failed (see output above); re-running the helper resumes safely");
       return `daemon ${daemonUrl} · web ${webUrl}`;
     });
@@ -389,17 +398,12 @@ function openBrowser(url) {
 
 function writeHelperState(prefix, plan, extra = {}) {
   try {
-    fs.mkdirSync(prefix, { recursive: true, mode: 0o700 });
-    const state = {
-      format: "winkit-helper", version: 1, installedAt: new Date().toISOString(),
-      model: plan.model.id, vmPreset: plan.vmSize.preset.id,
-      hardware: { cpuModel: plan.hardware.cpuModel, cpuCores: plan.hardware.cpuCores, ramGb: plan.hardware.ramGb, vramGb: plan.hardware.vramGb, unifiedMemory: plan.hardware.unifiedMemory },
+    writeHelperStateFile(prefix, {
+      installedAt: new Date().toISOString(),
+      model: plan.model.id, vmPreset: plan.vmSize.preset?.id || null,
+      hardware: { platform: plan.hardware.platform, arch: plan.hardware.arch, cpuModel: plan.hardware.cpuModel, cores: plan.hardware.cores, ramGb: plan.hardware.ramGb, gpu: plan.hardware.gpu },
       ...extra,
-    };
-    const file = path.join(prefix, "helper.json");
-    const tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    });
   } catch { /* state is bookkeeping, never a reason to fail setup */ }
 }
 
@@ -474,6 +478,8 @@ Options:
                         continuity Persistent Mode long runs need
   --prefix <dir>        Install root (default: ~/.winkit)
   --web-url <url>       Web app base for the pairing deep link
+                        (default: https://yaegerbomb42.github.io; passing a
+                        local URL also builds/starts the local web app)
   --daemon-url <url>    Daemon base (default: http://127.0.0.1:${DEFAULT_PORT})
   --uninstall           Stop Winkit and remove the install (keeps your data)
   --purge               With --uninstall: also delete all data under the prefix

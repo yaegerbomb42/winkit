@@ -234,14 +234,15 @@ function Invoke-Check {
 
 
 # --- P0 helper parity -------------------------------------------------------
-# RAM thresholds mirror shared/ollama-catalog.mjs minRamGb (source of truth;
-# tests/helper-installer.test.mjs asserts these numbers cannot drift).
+# RAM thresholds mirror shared/hardware.mjs MODEL_CATALOG minRamGb (the one
+# tier table every installer uses; tests/helper-installer.test.mjs asserts
+# these numbers cannot drift).
 $CatalogRamThresholds = @(
-    @{ MinRamGb = 64; Model = 'llama3.3:70b' },
-    @{ MinRamGb = 32; Model = 'qwen2.5-coder:32b' },
-    @{ MinRamGb = 18; Model = 'qwen2.5-coder:14b' },
-    @{ MinRamGb = 10; Model = 'qwen2.5-coder:7b' },
-    @{ MinRamGb = 6;  Model = 'qwen2.5-coder:3b' }
+    @{ MinRamGb = 32; Model = 'qwen3:32b' },
+    @{ MinRamGb = 24; Model = 'qwen3:14b' },
+    @{ MinRamGb = 16; Model = 'qwen3:8b' },
+    @{ MinRamGb = 10; Model = 'qwen3:4b' },
+    @{ MinRamGb = 9;  Model = 'llama3.2:3b' }
 )
 
 function Get-HardwareState {
@@ -265,7 +266,7 @@ function Get-RecommendedModel {
     foreach ($entry in $CatalogRamThresholds) {
         if ($RamGb -ge $entry.MinRamGb) { return $entry.Model }
     }
-    return 'qwen2.5-coder:3b'
+    return 'llama3.2:3b'
 }
 
 function Invoke-Helper {

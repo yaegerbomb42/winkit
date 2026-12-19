@@ -1,0 +1,134 @@
+// Free/BYO provider catalog + key validation + daemon configure (lane C).
+// All provider traffic is mocked fetch; no real keys, no network.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { FREE_PROVIDERS, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
+import { configureFreeProvider, vaultGet } from "../public/winkit.mjs";
+
+const KEY = "test-key-fixture-not-real-1234567890";
+const okJson = (body) => async () => ({ ok: true, status: 200, json: async () => body });
+const errStatus = (status) => async () => ({ ok: false, status, json: async () => ({}) });
+
+test("catalog: six providers, honest free status labels", () => {
+  const { providers, verifiedAt } = freeProviderCatalog();
+  assert.deepEqual(providers.map((p) => p.id), ["gemini", "openrouter", "groq", "mistral", "cerebras", "ollama"]);
+  assert.match(verifiedAt, /^\d{4}-\d{2}-\d{2}$/);
+  const byId = Object.fromEntries(providers.map((p) => [p.id, p]));
+  assert.equal(byId.gemini.freeStatus, "free");
+  assert.equal(byId.openrouter.freeStatus, "free");
+  assert.equal(byId.groq.freeStatus, "free");
+  assert.equal(byId.cerebras.freeStatus, "trial"); // $5/30-day trial, NOT a free tier
+  assert.equal(byId.mistral.freeStatus, "not-free"); // Free mode has no API usage
+  assert.equal(byId.ollama.freeStatus, "local");
+  assert.deepEqual(byId.mistral.freeModels, []);
+  assert.deepEqual(byId.cerebras.freeModels, []);
+  // dead defaults from the old catalog must not come back
+  const all = JSON.stringify(FREE_PROVIDERS);
+  assert.doesNotMatch(all, /llama-3\.3-70b-versatile|gemini-2\.5-pro|qwen\/qwen3-32b/);
+  assert.ok(!all.includes(KEY));
+});
+
+test("validate: groq key accepted, free models intersected with live list", async () => {
+  let seen = null;
+  const fetchFn = async (url, opts) => {
+    seen = { url, headers: opts.headers };
+    return { ok: true, status: 200, json: async () => ({ data: [{ id: "openai/gpt-oss-120b" }, { id: "openai/gpt-oss-20b" }, { id: "some-paid-model" }] }) };
+  };
+  const r = await validateProviderKey("groq", KEY, { fetch: fetchFn });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.freeModels, ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]);
+  assert.equal(seen.url, "https://api.groq.com/openai/v1/models");
+  assert.equal(seen.headers.authorization, `Bearer ${KEY}`);
+  assert.ok(!seen.url.includes(KEY), "key must never travel in a URL");
+  assert.ok(!JSON.stringify(r).includes(KEY), "key must never appear in the result");
+});
+
+test("validate: openrouter free list comes from the live :free ids", async () => {
+  const r = await validateProviderKey("openrouter", KEY, {
+    fetch: okJson({ data: [{ id: "vendor/model-a:free" }, { id: "vendor/model-b" }, { id: "vendor/model-c:free" }] }),
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.freeModels, ["openrouter/free", "vendor/model-a:free", "vendor/model-c:free"]);
+});
+
+test("validate: gemini uses header auth and strips models/ prefix", async () => {
+  let seen = null;
+  const r = await validateProviderKey("gemini", KEY, {
+    fetch: async (url, opts) => {
+      seen = { url, headers: opts.headers };
+      return { ok: true, status: 200, json: async () => ({ models: [{ name: "models/gemini-3.8-flash" }, { name: "models/gemini-4-carbon" }] }) };
+    },
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.freeModels, ["gemini-3.8-flash"]);
+  assert.equal(seen.headers["x-goog-api-key"], KEY);
+  assert.ok(!seen.url.includes(KEY));
+});
+
+test("validate: 401/402/429 translated, key never echoed; mistral 402 is the expected free-mode answer", async () => {
+  for (const [status, re] of [[401, /rejected this key/], [402, /wants payment/], [429, /rate limited/]]) {
+    const r = await validateProviderKey("mistral", KEY, { fetch: errStatus(status) });
+    assert.equal(r.ok, false);
+    assert.equal(r.status, status);
+    assert.match(r.error, re);
+    assert.ok(!JSON.stringify(r).includes(KEY));
+  }
+  const noKey = await validateProviderKey("groq", "  ", { fetch: okJson({}) });
+  assert.equal(noKey.ok, false);
+  assert.match(noKey.error, /needs an API key/);
+  const unknown = await validateProviderKey("nope", KEY, { fetch: okJson({}) });
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error, /unknown provider/);
+});
+
+test("validate: ollama needs no key and lists pulled models; down = honest error", async () => {
+  const r = await validateProviderKey("ollama", "", {
+    fetch: okJson({ models: [{ name: "qwen3:8b" }] }),
+  });
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.freeModels, ["qwen3:8b"]);
+  const down = await validateProviderKey("ollama", "", {
+    fetch: async () => { throw new Error("ECONNREFUSED"); },
+  });
+  assert.equal(down.ok, false);
+  assert.match(down.error, /did not answer/);
+});
+
+test("configure: profile in providers.json (0600, no key), key only in vault, idempotent", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-free-"));
+  const fetchFn = okJson({ data: [{ id: "openai/gpt-oss-120b" }, { id: "openai/gpt-oss-20b" }] });
+  const r = await configureFreeProvider({ providerId: "groq", apiKey: KEY }, { home, fetch: fetchFn });
+  assert.equal(r.profile.id, "free-groq");
+  assert.equal(r.profile.model, "openai/gpt-oss-120b");
+  assert.equal(r.validation.ok, true);
+
+  const file = path.join(home, "providers.json");
+  const raw = fs.readFileSync(file, "utf8");
+  assert.ok(!raw.includes(KEY), "providers.json must never hold the key");
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const data = JSON.parse(raw);
+  assert.equal(data.profiles["free-groq"].providerId, "groq");
+  assert.equal(data.active.local, "free-groq");
+  assert.equal(vaultGet("local", "profile:free-groq", home), KEY);
+  assert.ok(!fs.readFileSync(path.join(home, "vault.enc"), "utf8").includes(KEY), "vault is encrypted at rest");
+
+  // reconfigure replaces, does not duplicate
+  const r2 = await configureFreeProvider({ providerId: "groq", apiKey: KEY, model: "openai/gpt-oss-20b" }, { home, fetch: fetchFn });
+  assert.equal(r2.profile.model, "openai/gpt-oss-20b");
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(file, "utf8")).profiles), ["free-groq"]);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("configure: failed validation saves nothing", async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-free-"));
+  await assert.rejects(
+    () => configureFreeProvider({ providerId: "mistral", apiKey: KEY }, { home, fetch: errStatus(402) }),
+    /wants payment/,
+  );
+  assert.equal(fs.existsSync(path.join(home, "providers.json")), false);
+  assert.equal(fs.existsSync(path.join(home, "vault.enc")), false);
+  fs.rmSync(home, { recursive: true, force: true });
+});

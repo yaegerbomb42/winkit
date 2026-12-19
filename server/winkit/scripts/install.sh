@@ -40,6 +40,9 @@ Helper options:
                    Winkit, create/start the VM, open the web app already paired.
                    Extra helper flags pass through (--model, --no-vm, --no-open,
                    --uninstall, --purge). --check/--dry-run stay read-only.
+                   Pairing opens https://yaegerbomb42.github.io/#pair=<code>
+                   (the hosted bar; the daemon + model stay on this machine).
+                   Cold vs warm timing, honestly: docs/setup-timing.md.
 
 Installer options (passed through to install.mjs):
   --prefix <dir>   Install root (default: ~/.winkit, or $WINKIT_PREFIX)
@@ -247,7 +250,7 @@ run_installer() {
   for a in "$@"; do
     if [ "$a" = "--helper" ]; then
       curl -fsSL "$base/helper.mjs" -o "$tmp/scripts/helper.mjs"
-      curl -fsSL "$base/lib/hardware.mjs" -o "$tmp/scripts/lib/hardware.mjs"
+      # helper.mjs imports lib/helper.mjs (already fetched above) + shared/hardware.mjs (fetched above); no other modules.
       curl -fsSL "$base/lib/service-unit.mjs" -o "$tmp/scripts/lib/service-unit.mjs"
       curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
       break
