@@ -22,6 +22,7 @@ import { PlaybookLauncher, type PlaybookLaunch } from "./PlaybookLauncher";
 import type { PlaybookLaunchOutcome } from "@/lib/playbookLaunch";
 import { ProceduresPanel } from "./ProceduresPanel";
 import { AdaptersPanel } from "./AdaptersPanel";
+import { CapabilitiesPanel } from "./CapabilitiesPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
@@ -290,7 +291,10 @@ function ToolsTab({
         )}
         {section === "adapters" && (
           <div className="scroll min-h-0 flex-1 overflow-y-auto">
-            <AdaptersPanel s={s} />
+            <div className="space-y-6">
+              <CapabilitiesPanel s={s} />
+              <AdaptersPanel s={s} />
+            </div>
           </div>
         )}
         {section === "skills" && <SkillsContent />}

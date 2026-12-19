@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { Layers, Search, Settings2, Sparkles } from "lucide-react";
 import { concurrentRunsLabel, type DaemonState, type Link } from "@/lib/daemon";
 import { AccountButton } from "./AuthModal";
@@ -47,6 +48,7 @@ export function TopBar({
   open,
   onAccount,
   onPalette,
+  notifySlot,
 }: {
   s: Settings;
   link: Link;
@@ -55,6 +57,8 @@ export function TopBar({
   onAccount: () => void;
   /** Opens the global command palette (⌘K). */
   onPalette: () => void;
+  /** Leave-and-return run notifications bell (components/RunNotifications). */
+  notifySlot?: ReactNode;
 }) {
   const st = status(s, link, state);
   const workspace = s.workspaceId || "default";
@@ -130,6 +134,8 @@ export function TopBar({
             <span className="sr-only">Full view</span>
           </button>
         </div>
+
+        {notifySlot}
 
         <div className="topbar-account">
           <AccountButton onOpen={onAccount} />

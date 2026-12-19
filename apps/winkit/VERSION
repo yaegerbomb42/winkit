@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main e957aec0 + muse/night-voice
+source: server/winkit main 05e68cf9 + muse/night-run-receipt
 export-built: 2026-12-18
 basePath: /apps/winkit
