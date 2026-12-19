@@ -15,7 +15,7 @@
 # destructive commands.
 set -euo pipefail
 
-MIN_NODE_MAJOR=20
+MIN_NODE_MAJOR=22
 RECOMMENDED_NODE_MAJOR=22
 DEFAULT_INSTALL_BASE_URL="https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts"
 NODE_DOWNLOAD_URL="https://nodejs.org"
@@ -55,7 +55,7 @@ Installer options (passed through to install.mjs):
   --force          Reinstall dependencies and rebuild
   --json           Machine-readable output
 
-Winkit needs Node.js 20+ to bootstrap (22 LTS recommended). Docker is optional:
+Winkit needs Node.js 22+ (22 LTS or newer). Docker is optional:
 only the computer-use VM needs it. On Windows use scripts/install.ps1 and WSL2.
 EOF
 }

@@ -1,0 +1,44 @@
+name: Feature request
+description: Suggest a capability, improvement, or new lane.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Winkit install / first run
+        - Winkit web app
+        - Winkit daemon / runner
+        - Winkit VM / computer-use
+        - Winkit routing / models / BYO-key
+        - Other app / site
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should Winkit do instead? Keep it as small as the problem allows.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use now, or other shapes you ruled out and why.
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints check
+      options:
+        - label: Works with a local model or bring-your-own-key (no paid account required to try it)
+        - label: Keeps provider keys on the host (never in the VM, logs, or trajectories)

@@ -2,6 +2,10 @@
   "name": "winkit",
   "version": "0.2.0",
   "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:web": "next dev",

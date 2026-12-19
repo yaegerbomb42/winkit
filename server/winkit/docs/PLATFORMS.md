@@ -42,8 +42,8 @@ hardware — `--dry-run` shows the exact plan before anything changes.
 
 macOS is a first-class host for both the daemon and the web app.
 
-1. Install Node.js 22 LTS or newer from <https://nodejs.org> (the bootstrap
-   script accepts Node 20+ and recommends 22).
+1. Install Node.js 22 LTS or newer from <https://nodejs.org> (the installer
+   enforces Node 22+; Node 20 cannot load the source TypeScript).
 2. Optional: install Docker Desktop, Colima or OrbStack if you want the
    computer-use VM. Runner-only use never needs Docker.
 3. From a checkout:
@@ -114,7 +114,7 @@ Use `-DryRun` to print the plan without doing anything:
 
 Linux is a first-class host for the daemon, including headless VPS runners.
 
-1. Install Node.js 22 LTS or newer (Node 20+ bootstraps), `git` and `curl`.
+1. Install Node.js 22 LTS or newer, `git` and `curl`.
 2. Optional: Docker Engine or Podman for the computer-use VM.
 3. From a checkout:
 

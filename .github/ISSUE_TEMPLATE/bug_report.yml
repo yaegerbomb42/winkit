@@ -1,0 +1,73 @@
+name: Bug report
+description: Something broke — especially on first run / clean install.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If this is a **security vulnerability**, do not
+        file it here — use private reporting instead:
+        https://github.com/yaegerbomb42/yaegerbomb42.github.io/security/advisories/new
+        (see `server/winkit/SECURITY.md`).
+
+        Never paste provider keys, pairing codes, tokens, or personal data.
+        Redact them first.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Winkit install / first run
+        - Winkit web app
+        - Winkit daemon / runner
+        - Winkit VM / computer-use
+        - Winkit routing / models / BYO-key
+        - Other app / site
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands or clicks, starting from a clean state if you can.
+      placeholder: |
+        1. Ran: curl -fsSL .../install.sh | bash -s -- --helper
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: OS and version, CPU/RAM if install-related, Docker provider if VM-related.
+      placeholder: "macOS 15 (Apple silicon, 16 GB) / Ubuntu 24.04 / Windows 11 + WSL2"
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Node version and Winkit version (package.json, VERSION stamp, or commit).
+      placeholder: "Node v22.x, Winkit 0.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Doctor output (Winkit reports)
+      description: Output of `~/.winkit/bin/winkit doctor`, with anything secret redacted.
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: The smallest log excerpt that shows the failure, secrets redacted.
+      render: text

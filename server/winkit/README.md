@@ -60,7 +60,7 @@ instead of pretending.
 
 ## Honest requirements and limits
 
-- **Node.js 20+** (22 LTS recommended) and **git** to bootstrap; the
+- **Node.js 22+** (22 LTS or newer) and **git** to bootstrap; the
   installer checks and tells you what's missing. macOS and Linux natively;
   Windows via WSL2.
 - **Docker is optional** — only the computer-use VM needs it. Without it
@@ -95,7 +95,7 @@ connectors. The live VM — computer-use with the trajectory in the action
 log — is an optional tool a runner attaches locally, not the unit of
 hosting. Hosted/VPS deployments run runners only and power no VMs.
 
-## Install options in detail (macOS / Linux, Node 20+, 22 LTS recommended)
+## Install options in detail (macOS / Linux, Node 22+)
 
 Daemon + web only (no Ollama/VM setup):
 
@@ -191,6 +191,10 @@ npm run build
 - [`docs/PLATFORMS.md`](docs/PLATFORMS.md) — supported hosts (macOS, Windows/WSL2, Linux, iPhone/Android PWA) and health checks.
 - [`docs/self-hosting.md`](docs/self-hosting.md) — every deployment shape, doctor, troubleshooting.
 - [`docs/workspace-bundles.md`](docs/workspace-bundles.md) — portable export/import and its secret-exclusion layers.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — dev setup, gates, and hard rules.
+- [`SECURITY.md`](SECURITY.md) — private vulnerability reporting.
+- [`CHANGELOG.md`](CHANGELOG.md) — notable changes and release notes.
+- [`LICENSE`](LICENSE) — MIT.
 - [`docs/notes/`](docs/notes/) — implementation notes: 01 compute VM, 02 live catalog, 03 provider onboarding, 04 VM control, 05 persistence/replay, 06 attribute compiler, 07 daemon security, 08 shadow checkpoints, 09 agent-system plan, 10 Astra strategy, 11 desktop gauntlet, 12 app adapters, 13 authority profiles, 14 playbooks, 15 runner queue, 16 landing/first-task.
 
 ## Origin of the name
