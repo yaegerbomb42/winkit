@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-19T00:08:55.368Z",
+  "generatedAt": "2026-12-19T01:08:58.418Z",
   "tool": "scripts/catchaudit",
   "fpVersion": 2,
   "snapshot": {
@@ -7,11 +7,11 @@
     "note": "tree drifts under concurrent edits; regenerate baseline if check reports stale/new after unrelated edits"
   },
   "counts": {
-    "total": 384,
+    "total": 400,
     "byTier": {
       "HIGH": 12,
-      "MEDIUM": 332,
-      "LOW": 40
+      "MEDIUM": 341,
+      "LOW": 47
     },
     "byFile": {
       "public/winkit.mjs": 14,
@@ -46,6 +46,7 @@
       "scripts/watchdog.mjs": 4,
       "scripts/wsbackup.mjs": 10,
       "shared/app-adapters.mjs": 2,
+      "shared/persistent-governor.mjs": 3,
       "shared/provider-health.mjs": 1,
       "shared/web-tools.mjs": 1,
       "src/app/api/campaigns/_model.ts": 1,
@@ -55,6 +56,7 @@
       "src/app/api/campaigns/[id]/generate/route.ts": 1,
       "src/app/api/campaigns/[id]/route.ts": 1,
       "src/app/api/campaigns/route.ts": 1,
+      "src/app/api/capabilities/route.ts": 1,
       "src/app/api/compute/vps/[...path]/route.ts": 1,
       "src/app/api/connectors/slack/route.ts": 2,
       "src/app/api/genomes/[id]/route.ts": 1,
@@ -84,6 +86,7 @@
       "src/lib/connectors/ollama.ts": 2,
       "src/lib/connectorsClient.ts": 1,
       "src/lib/contextEngine.ts": 1,
+      "src/lib/continuity.ts": 4,
       "src/lib/daemon.ts": 9,
       "src/lib/firstTask.ts": 2,
       "src/lib/focusWatchdog.ts": 2,
@@ -92,6 +95,7 @@
       "src/lib/machines.ts": 1,
       "src/lib/memory.ts": 10,
       "src/lib/modelRouter.ts": 1,
+      "src/lib/persistentMode.ts": 1,
       "src/lib/providers/probe.ts": 2,
       "src/lib/pwa.ts": 2,
       "src/lib/server/auth.ts": 2,
@@ -107,6 +111,7 @@
       "src/lib/swarmClient.ts": 3,
       "src/lib/tasteLedger.ts": 16,
       "src/lib/verifyGate.ts": 1,
+      "src/components/ActivityLog.tsx": 1,
       "src/components/CatalogBrowser.tsx": 2,
       "src/components/ComputeModeToggle.tsx": 1,
       "src/components/ConnectorsPanel.tsx": 2,
@@ -116,7 +121,10 @@
       "src/components/LoadingScreen.tsx": 1,
       "src/components/MemoryPanel.tsx": 1,
       "src/components/Onboarding.tsx": 4,
+      "src/components/OnboardingChecklist.tsx": 2,
       "src/components/ProviderProfilesPanel.tsx": 5,
+      "src/components/RunNotifications.tsx": 3,
+      "src/components/RunsLibrary.tsx": 1,
       "src/components/SkillPackRunner.tsx": 2,
       "src/components/TastePanel.tsx": 2,
       "src/components/TimeTravelBar.tsx": 6,
@@ -199,6 +207,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "068b0972b6554cd8277caccb27c0071c69a8921e720326b34d82c2c4eb89b1bc",
+      "file": "src/components/RunNotifications.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "086c3ad3d23a87eabcaf4d263c56747703babc2ce4252383f082c5ab76c56463",
       "file": "src/lib/swarm.ts",
       "kind": "empty-catch",
@@ -228,6 +244,14 @@
       "kind": "empty-catch",
       "tier": "MEDIUM",
       "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "0ad308562379ad1fc409e49db0f680bdf959ab3af978c90472891fa650828d9f",
+      "file": "src/lib/persistentMode.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "supplyFromEndpoint",
       "fpVersion": 2
     },
     {
@@ -503,6 +527,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "1b7bd429e509a3718473642960486c4509cd8752df4e614a65aef4ee4d12bc59",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "startDockerRuntime",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "1c28d7a5aabf0a07e1cd9a1018d9f485b4ba4bb07383821a512663edb0154858",
       "file": "src/lib/storage.ts",
       "kind": "noop-catch",
@@ -564,6 +596,14 @@
       "kind": "empty-catch",
       "tier": "MEDIUM",
       "contextLabel": "POST",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "2040ff6c36f01d22ea7d03efae83addaa7bdc7c30719c9f66173d1a146951e75",
+      "file": "src/lib/continuity.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "watchNotifications",
       "fpVersion": 2
     },
     {
@@ -671,6 +711,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "27f2bfa744423edbf7129aafa5768bf7ee5a187ee3dcbda8af349ea9916537a6",
+      "file": "shared/persistent-governor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "_emit",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "2886c6c7caec80fb3a3dbbc1953fa99961fa01af78a9e72faacc596c7811c27e",
       "file": "public/winkit.mjs",
       "kind": "empty-catch",
@@ -716,14 +764,6 @@
       "kind": "empty-catch",
       "tier": "MEDIUM",
       "contextLabel": "(top-level/unknown)",
-      "fpVersion": 2
-    },
-    {
-      "fingerprint": "2d8001138f0aa5930b258d964e7ae27abe76adf65d96b7eba4e100bc02e5e68d",
-      "file": "src/lib/daemon.ts",
-      "kind": "noop-catch",
-      "tier": "MEDIUM",
-      "contextLabel": "startDockerRuntime",
       "fpVersion": 2
     },
     {
@@ -1031,6 +1071,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "4749b98956fe573fa262243ce7a60d1b5eb3bd8e17af92ced447d8b45783dd01",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "daemonRunStatus",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "476283a5e1f2250b2cb737ffb8b254522c0c674f276f7059c1669200fbdf75d4",
       "file": "src/components/Onboarding.tsx",
       "kind": "empty-catch",
@@ -1108,6 +1156,14 @@
       "kind": "noop-catch",
       "tier": "MEDIUM",
       "contextLabel": "memory",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "531cc95b4a1d15eb2eb793846f57bd1aa0e53818328c7db0d507525f4e61a545",
+      "file": "src/components/RunsLibrary.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "ShareControls",
       "fpVersion": 2
     },
     {
@@ -1215,6 +1271,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "5eeaf6dd38cbd64bbc19da95ef9651f79ff3ff651134bf114b1fc86541da08ca",
+      "file": "shared/persistent-governor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "kill",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "5f4eac3c3c388c0c79898d3a6d268c3bdbd38e6024c040f09b826c6ebf424e0f",
       "file": "src/lib/tasteLedger.ts",
       "kind": "empty-catch",
@@ -1319,6 +1383,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "699a37535dceb9aece7da605dd2e97db35e3017554c8642a2fb7afb2ee733f34",
+      "file": "src/components/ActivityLog.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "copy",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "6a5df929fb0393ec9ebb9fd14943a18db3182f2cb01897455fadb02c81854e23",
       "file": "scripts/bootdrill.mjs",
       "kind": "empty-catch",
@@ -1332,14 +1404,6 @@
       "kind": "empty-catch",
       "tier": "MEDIUM",
       "contextLabel": "load",
-      "fpVersion": 2
-    },
-    {
-      "fingerprint": "6ad29994eea347164391f93d8ae2abe0956f4196293d13797e3b68dd24259e4a",
-      "file": "src/lib/daemon.ts",
-      "kind": "noop-catch",
-      "tier": "MEDIUM",
-      "contextLabel": "daemonRunStatus",
       "fpVersion": 2
     },
     {
@@ -1663,6 +1727,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "887c566fc113ef498bd3afc52448ce453d8e398f1095116969f25a6268bd279f",
+      "file": "src/components/OnboardingChecklist.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "dismiss",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "88d50b72034180de078ddec5d8c08af3631de6bd4be0dd4aed66335fe516e3af",
       "file": "src/components/LoadingScreen.tsx",
       "kind": "noop-catch",
@@ -1715,6 +1787,14 @@
       "file": "src/lib/agent.ts",
       "kind": "noop-catch",
       "tier": "MEDIUM",
+      "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "8b33daeca738b716c1e38c9c5da4916f68651c875d1361ba10b9071a718853f1",
+      "file": "src/components/RunNotifications.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
       "contextLabel": "(top-level/unknown)",
       "fpVersion": 2
     },
@@ -1855,6 +1935,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "959ec89f9eaaf8efb231c5d1ce84505b5bb50787ce9a722007b61555b2cc1910",
+      "file": "src/components/OnboardingChecklist.tsx",
+      "kind": "noop-catch",
+      "tier": "LOW",
+      "contextLabel": "refreshProfiles",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "95f374562db520f0db89e057744ca2ba840f87f83cc9337bd2928af36d656512",
       "file": "src/components/TastePanel.tsx",
       "kind": "noop-catch",
@@ -1967,6 +2055,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "a33725ba6c1ca1e2e7a4ba5d64e9b036ce0cd0e73b0eae5dc38d01fc4f53e6b3",
+      "file": "src/app/api/capabilities/route.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "POST",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "a42b9dda60f3672a8bef45d06f89b81b74835e820ff9c55e3642c89cbcca4659",
       "file": "src/lib/server/vault.ts",
       "kind": "empty-catch",
@@ -1980,6 +2076,14 @@
       "kind": "empty-catch",
       "tier": "MEDIUM",
       "contextLabel": "jsonArray",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "a549566c0cb661cd6bb936fe197cffd1ff7ee3b3f5464423fb124549d24aa3d7",
+      "file": "src/lib/continuity.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "fetchSessionSnapshot",
       "fpVersion": 2
     },
     {
@@ -2255,6 +2359,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "b4f1bd12ce1eda207a09c1f2cc2c1246ad6d98baa08c7e64e7500d4539725382",
+      "file": "src/lib/continuity.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "beat",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "b53f74785288be56b216c7d9bead59bf6b8cb71bd6edf4f831a92f5984a9c30b",
       "file": "scripts/vaultaudit.mjs",
       "kind": "empty-catch",
@@ -2356,6 +2468,14 @@
       "kind": "noop-catch",
       "tier": "MEDIUM",
       "contextLabel": "(top-level/unknown)",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "ba6de6f1119346d32b7905378ceadb36e5348b78ebde784a0e0828fcf7246dd0",
+      "file": "shared/persistent-governor.mjs",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "_emit",
       "fpVersion": 2
     },
     {
@@ -2543,6 +2663,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "c99c5f9d5560dff4f5dd938f6fc479ff5995a70a91f20c7dd15f2bd6af4ce9df",
+      "file": "src/components/RunNotifications.tsx",
+      "kind": "noop-catch",
+      "tier": "LOW",
+      "contextLabel": "load",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "ca0870895e23efb054e83ea44e8257473b8db2adabf95396c07ee5ef41a11281",
       "file": "src/components/ProviderProfilesPanel.tsx",
       "kind": "noop-catch",
@@ -2684,6 +2812,14 @@
       "kind": "empty-catch",
       "tier": "MEDIUM",
       "contextLabel": "planCopy",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "d67156cc1798d11c12f03495cb09dff886d84805edf9db22439b2b3638860ffe",
+      "file": "src/lib/daemon.ts",
+      "kind": "noop-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "post",
       "fpVersion": 2
     },
     {
@@ -3135,6 +3271,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "fa7941d7ed9ce7e0b268297db223dffc2b3c1e707da9f0bb922f026cab7fb077",
+      "file": "src/lib/continuity.ts",
+      "kind": "empty-catch",
+      "tier": "MEDIUM",
+      "contextLabel": "showWebNotification",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "fa9e649a61063f51ee2141e7f22d885a8b829e23bd3f4a0c032149ab26b31ce2",
       "file": "scripts/ui/uismoke.mjs",
       "kind": "empty-catch",
@@ -3156,14 +3300,6 @@
       "kind": "noop-catch",
       "tier": "MEDIUM",
       "contextLabel": "(top-level/unknown)",
-      "fpVersion": 2
-    },
-    {
-      "fingerprint": "fe455138629ce26838f7e23769cfaad42fa643f237f357dc83ac7f98b536ea02",
-      "file": "src/lib/daemon.ts",
-      "kind": "noop-catch",
-      "tier": "MEDIUM",
-      "contextLabel": "post",
       "fpVersion": 2
     },
     {

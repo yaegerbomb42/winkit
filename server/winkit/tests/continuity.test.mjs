@@ -1,0 +1,197 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { tmp } from "./helpers.mjs";
+import { RunJournal, journalFor } from "../daemon/runs/journal.mjs";
+import {
+  PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun,
+} from "../daemon/runs/continuity.mjs";
+
+test("presence: tab loss is distinct from machine loss; transitions fire once", () => {
+  let now = 1_000_000;
+  const p = new PresenceTracker({ now: () => now, machineTtlMs: 45_000, tabTtlMs: 90_000 });
+  assert.equal(p.machineState("ws1"), "unknown"); // no helper registered: never auto-pause
+  p.heartbeat({ workspaceId: "ws1", deviceId: "laptop", kind: "machine" });
+  p.heartbeat({ workspaceId: "ws1", deviceId: "phone", kind: "tab" });
+  assert.equal(p.machineState("ws1"), "present");
+  now += 50_000; // machine silent past TTL, tab still within its TTL
+  const lost = p.sweep(now);
+  assert.deepEqual(lost.map((r) => r.kind), ["machine"]);
+  assert.equal(p.machineState("ws1"), "lost");
+  assert.deepEqual(p.sweep(now), []); // loss reported exactly once
+  const back = p.heartbeat({ workspaceId: "ws1", deviceId: "laptop", kind: "machine" });
+  assert.equal(back.returned, true);
+  assert.equal(p.heartbeat({ workspaceId: "ws1", deviceId: "laptop", kind: "machine" }).returned, false);
+  // A second present machine keeps the workspace present.
+  p.heartbeat({ workspaceId: "ws1", deviceId: "desktop", kind: "machine" });
+  now += 50_000;
+  p.heartbeat({ workspaceId: "ws1", deviceId: "desktop", kind: "machine" });
+  p.sweep(now);
+  assert.equal(p.machineState("ws1"), "present");
+  assert.equal(p.heartbeat({ workspaceId: "ws1", deviceId: "x", kind: "bogus" }), null);
+});
+
+test("disconnect/reconnect: journal replay after lastSeq is zero-gap and ordered", () => {
+  const dir = tmp("winkit-continuity-");
+  const j = new RunJournal("run-leave", { dir, meta: { workspaceId: "default", prompt: "build it" } });
+  const first = [];
+  const unsub = j.replay(0, (f) => first.push(f.seq));
+  j.append({ type: "a" }); j.append({ type: "b" });
+  unsub(); // tab closes; daemon keeps owning the run
+  j.append({ type: "c" }); j.append({ type: "d" });
+  const resumed = [];
+  const unsub2 = j.replay(first[first.length - 1], (f) => resumed.push(f.seq));
+  assert.deepEqual(first, [1, 2]);
+  assert.deepEqual(resumed, [3, 4]); // exactly the missed frames, no dup/gap
+  j.append({ type: "e" });
+  assert.deepEqual(resumed, [3, 4, 5]); // live tail continues on same subscription
+  unsub2();
+  j.finish("completed");
+});
+
+test("heartbeat-loss pause: checkpoint + journal frame + SIGSTOP, idempotent; resume SIGCONTs", async () => {
+  const dir = tmp("winkit-continuity-");
+  const j = new RunJournal("run-sleep", { dir, meta: { workspaceId: "default", prompt: "long task" } });
+  j.append({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash" }] } });
+  const signals = [];
+  const run = { runId: "run-sleep", paused: false, proc: { kill: (s) => signals.push(s) } };
+  const r = await pauseLiveRun({ run, journal: j, checkpoint: async () => ({ sha: "abc123" }) });
+  assert.equal(r.paused, true);
+  assert.equal(r.checkpointSha, "abc123");
+  assert.deepEqual(signals, ["SIGSTOP"]);
+  assert.equal(j.meta.status, "paused");
+  const meta = JSON.parse(fs.readFileSync(path.join(dir, "run-sleep.meta.json"), "utf8"));
+  assert.equal(meta.status, "paused");
+  assert.equal(meta.pauseReason, "machine-heartbeat-lost");
+  // Idempotent: second pause is a no-op, no extra frame/signal.
+  assert.equal((await pauseLiveRun({ run, journal: j })).paused, false);
+  assert.deepEqual(signals, ["SIGSTOP"]);
+  // Paused survives a daemon restart as paused (not error), stream ends as paused.
+  const recovered = journalFor("run-sleep", dir);
+  assert.equal(recovered.meta.status, "paused");
+  let ended = false;
+  recovered.replay(0, () => {}, () => { ended = true; });
+  assert.equal(ended, true);
+  // Machine returns: resume in place, trajectory seq continues.
+  assert.equal(resumeLiveRun({ run, journal: j }).resumed, true);
+  assert.deepEqual(signals, ["SIGSTOP", "SIGCONT"]);
+  assert.equal(j.meta.status, "running");
+  assert.equal(resumeLiveRun({ run, journal: j }).resumed, false);
+  const frames = j.readDisk(0);
+  assert.deepEqual(frames.map((f) => f.event || f.type), ["assistant", "run:paused", "run:resumed"]);
+  assert.deepEqual(frames.map((f) => f.seq), [1, 2, 3]);
+  j.finish("completed");
+});
+
+test("resume-from-journal determinism: same journal, any frame order, deep-equal state + plan", () => {
+  const dir = tmp("winkit-continuity-");
+  const j = new RunJournal("run-det", { dir, meta: { workspaceId: "default", sessionId: "s1", prompt: "ship it" } });
+  j.append({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read" }, { type: "tool_use", name: "Edit" }] } });
+  j.append({ type: "winkit", event: "checkpoint", postSha: "deadbeef" });
+  j.append({ type: "winkit", event: "approval:pending", approvalId: "aaaaaaaaaaaaaaaa", tool: "Bash" });
+  j.append({ type: "winkit", event: "approval:pending", approvalId: "bbbbbbbbbbbbbbbb", tool: "Write" });
+  j.append({ type: "winkit", event: "approval:resolved", approvalId: "aaaaaaaaaaaaaaaa", decision: "approve" });
+  j.pause({ reason: "machine-heartbeat-lost", checkpointSha: "cafe" });
+  const frames = j.readDisk(0);
+  const a = deriveResumeState(j.meta, frames);
+  const b = deriveResumeState(j.meta, [...frames].reverse());
+  assert.deepEqual(a, b);
+  assert.equal(a.status, "paused");
+  assert.equal(a.lastSeq, 6);
+  assert.equal(a.head, frames[frames.length - 1].journalHash);
+  assert.deepEqual(a.pendingApprovals, [{ approvalId: "bbbbbbbbbbbbbbbb", tool: "Write" }]);
+  assert.deepEqual(a.completedTools, ["Read", "Edit"]);
+  assert.equal(a.lastCheckpoint, "cafe");
+  // Pending approval gates resume; live proc resumes in place; journal-only redispatches.
+  assert.equal(resumePlan(a).action, "await-approval");
+  const noApproval = { ...a, pendingApprovals: [] };
+  assert.equal(resumePlan(noApproval, { liveProc: true }).action, "resume-live");
+  const plan = resumePlan(noApproval);
+  assert.equal(plan.action, "redispatch-continuation");
+  assert.match(plan.continuationPrompt, /Read, Edit/);
+  assert.match(plan.continuationPrompt, /ship it/);
+  assert.equal(resumePlan({ ...a, status: "completed" }).action, "none");
+});
+
+test("notifications: dedupe, quiet-hours defer finish only, channel hook once, cursor catch-up", async () => {
+  let quiet = true;
+  const deliveredToChannel = [];
+  const hub = new NotificationHub({
+    inQuiet: () => quiet,
+    onDeliver: async (n) => { deliveredToChannel.push(n.kind + ":" + (n.runId || n.approvalId)); },
+  });
+  const live = [];
+  hub.subscribe((n) => live.push(n.id));
+  // Finish during quiet hours defers; approval goes out immediately.
+  const fin = hub.publish({ kind: "run-finished", workspaceId: "ws1", runId: "run-1", status: "completed", title: "Run finished" });
+  assert.equal(fin.deferred, true);
+  const appr = hub.publish({ kind: "approval-pending", workspaceId: "ws1", runId: "run-2", approvalId: "aaaaaaaaaaaaaaaa", title: "Approval needed" });
+  assert.equal(appr.id, 1);
+  // Duplicates (same kind+run / kind+approval) never re-notify.
+  assert.equal(hub.publish({ kind: "run-finished", workspaceId: "ws1", runId: "run-1" }), null);
+  assert.equal(hub.publish({ kind: "approval-pending", workspaceId: "ws1", runId: "run-2", approvalId: "aaaaaaaaaaaaaaaa" }), null);
+  assert.deepEqual(hub.flushDeferred(), []); // still quiet
+  quiet = false;
+  const flushed = hub.flushDeferred();
+  assert.equal(flushed.length, 1);
+  assert.equal(flushed[0].kind, "run-finished");
+  await new Promise((r) => setTimeout(r, 10)); // channel hook is fire-and-forget
+  assert.deepEqual(deliveredToChannel.sort(), ["approval-pending:run-2", "run-finished:run-1"]);
+  // Reconnecting device catches up from its cursor; other workspace isolated.
+  assert.deepEqual(hub.since("ws1", 1).map((n) => n.kind), ["run-finished"]);
+  assert.deepEqual(hub.since("ws2", 0), []);
+  assert.deepEqual(live, [1, 2]);
+  assert.equal(hub.publish({ kind: "bogus", workspaceId: "ws1" }), null);
+});
+
+test("http: heartbeat, snapshot, notifications, resume-404 behind pairing auth", async () => {
+  const port = 18300 + Math.floor(Math.random() * 400);
+  const base = "http://127.0.0.1:" + port;
+  const home = tmp("winkit-continuity-home-");
+  const child = spawn(process.execPath, ["public/winkit.mjs", "http://localhost:3000", "--no-open"], {
+    env: { ...process.env, WINKIT_HOME: home, WINKIT_PORT: String(port), WINKIT_NO_AUTO_DOCKER: "1" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let code = "";
+  child.stdout.on("data", (d) => {
+    const m = String(d).match(/pair=([A-Za-z0-9_-]+)/g);
+    if (m) code = m[m.length - 1].slice(5);
+  });
+  try {
+    for (let i = 0; i < 50 && !code; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(code, "pairing code printed");
+    const pair = await fetch(base + "/auth/pair", {
+      method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000" },
+      body: JSON.stringify({ code, workspaceId: "default" }),
+    });
+    assert.equal(pair.status, 200);
+    const { token } = await pair.json();
+    const auth = { authorization: "Bearer " + token, "content-type": "application/json", origin: "http://localhost:3000" };
+    // Unauthenticated snapshot is refused.
+    assert.equal((await fetch(base + "/session/snapshot")).status, 401);
+    const beat = await fetch(base + "/presence/heartbeat", {
+      method: "POST", headers: auth, body: JSON.stringify({ kind: "machine", deviceId: "laptop" }),
+    });
+    assert.equal(beat.status, 200);
+    assert.equal((await beat.json()).machine, "present");
+    const badBeat = await fetch(base + "/presence/heartbeat", {
+      method: "POST", headers: auth, body: JSON.stringify({ kind: "bogus", deviceId: "x" }),
+    });
+    assert.equal(badBeat.status, 400);
+    const snapRes = await fetch(base + "/session/snapshot", { headers: auth });
+    assert.equal(snapRes.status, 200);
+    const snap = await snapRes.json();
+    assert.equal(snap.workspaceId, "default");
+    assert.equal(snap.machine, "present");
+    assert.ok(Array.isArray(snap.runs) && Array.isArray(snap.pendingApprovals));
+    assert.ok(snap.contexts && typeof snap.contexts === "object");
+    const notes = await (await fetch(base + "/notifications?after=0", { headers: auth })).json();
+    assert.deepEqual(notes.notifications, []);
+    const resume = await fetch(base + "/runs/nope-run/resume", { method: "POST", headers: auth, body: "{}" });
+    assert.equal(resume.status, 404);
+  } finally {
+    child.kill("SIGTERM");
+  }
+});
