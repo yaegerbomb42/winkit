@@ -9,6 +9,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "catchgate": "node scripts/catchgate.mjs check --max-high 12",
     "typecheck": "tsc --noEmit",
     "test": "node --import ./tests/register-ts-loader.mjs --test tests/*.test.mjs tests/worker-tasks/*.test.mjs",
     "test:tasks": "node scripts/task-suites.mjs",
