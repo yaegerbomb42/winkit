@@ -1,6 +1,6 @@
 "use client";
 
-import { BookmarkPlus, ChevronDown, ChevronRight, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Square, Terminal, Volume2 } from "lucide-react";
+import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Square, Terminal, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
@@ -18,6 +18,8 @@ import { Panel } from "./ui";
 import { legacyTasteSignalToCore, recordTasteSignal, signalForEditedOutput, tasteClient } from "@/lib/tasteLedger";
 import { distillProcedure, saveCapturedProcedure } from "@/lib/procedureCapture";
 import { cancelSpeech, sanitizeForSpeech, speakText, speechSupported } from "@/lib/voice";
+import { buildRunReceipt, formatRunDuration, formatTokens, receiptText } from "@/lib/runReceipt";
+import { formatUsd } from "@/lib/modelRouter";
 
 /** Download the session timeline (prompts, tool calls, approvals, errors) as JSON or Markdown. */
 function exportTimeline(entries: Entry[], stats: Stats, ext: "json" | "md") {
@@ -873,6 +875,106 @@ function TimeDetail({ entries, running, stats, now }: { entries: Entry[]; runnin
   );
 }
 
+/**
+ * Run receipt: calm cost/time card closing the trajectory — tokens, spend,
+ * duration, and model mix for the latest run, from recorded turn badges
+ * only. Unpriced turns are excluded from $ and said so; free/local is $0.
+ * Renders nothing until a run has measured turns.
+ */
+function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[]; running: boolean; showCost: boolean; now: number | null }) {
+  const receipt = useMemo(
+    () => buildRunReceipt(entries, { running, now: now ?? undefined }),
+    [entries, running, now],
+  );
+  const [copied, setCopied] = useState(false);
+  if (!receipt) return null;
+  const copy = () => {
+    try {
+      void navigator.clipboard?.writeText(receiptText(receipt, { showCost, running })).then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      });
+    } catch { /* clipboard unavailable — card stays readable */ }
+  };
+  const clock = receipt.startedAt === null ? null
+    : new Date(receipt.startedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const shownModels = receipt.models.slice(0, 5);
+  return (
+    <div className="mx-3 mb-3 mt-3 rounded-xl border border-white/[0.06] bg-black/20 p-3" aria-label={running ? "Run receipt so far" : "Last run receipt"}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-white/30">
+          {running ? "Run so far" : "Last run receipt"}{clock ? ` · ${clock}` : ""}
+        </span>
+        <button
+          type="button"
+          onClick={copy}
+          aria-label="Copy run receipt as text"
+          title="Copy receipt"
+          className="flex items-center gap-1 rounded-md px-1 py-0.5 font-mono text-[9.5px] text-white/30 transition hover:text-white/75"
+        >
+          {copied ? <Check size={10} className="text-teal-200/80" /> : <Copy size={10} />}
+          {copied ? "copied" : "copy"}
+        </button>
+      </div>
+      <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+        {showCost ? (
+          <span className={`font-mono text-[20px] leading-none tabular-nums ${receipt.costUsd === null ? "text-white/45" : "text-white/90"}`}>
+            {receipt.costUsd === null ? "cost unknown" : formatUsd(receipt.costUsd)}
+          </span>
+        ) : (
+          <span className="font-mono text-[20px] leading-none tabular-nums text-white/90">{formatTokens(receipt.totalTokens)} tok</span>
+        )}
+        <span className="font-mono text-[11px] tabular-nums text-white/40">
+          {showCost && `${formatTokens(receipt.totalTokens)} tok · `}
+          {receipt.durationMs !== null && `${formatRunDuration(receipt.durationMs)} · `}
+          {receipt.turns} turn{receipt.turns === 1 ? "" : "s"}
+        </span>
+      </div>
+      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[10.5px] tabular-nums text-white/35">
+        {receipt.splitKnown && (
+          <span>in {receipt.inputTokens.toLocaleString("en-US")} · out {receipt.outputTokens.toLocaleString("en-US")}</span>
+        )}
+        {receipt.toolCalls > 0 && (
+          <span>{receipt.toolCalls} tool call{receipt.toolCalls === 1 ? "" : "s"}</span>
+        )}
+        {receipt.errors > 0 && <span className="text-amber-200/70">{receipt.errors} error{receipt.errors === 1 ? "" : "s"}</span>}
+        {receipt.freeLocalTurns > 0 && (
+          <span className="text-emerald-300/70">free-local {receipt.freeLocalTurns} turn{receipt.freeLocalTurns === 1 ? "" : "s"} · $0</span>
+        )}
+      </div>
+      <div className="mt-2.5 space-y-1.5">
+        {shownModels.map((row) => (
+          <div key={row.label} className="font-mono text-[10px] tabular-nums text-white/35">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="min-w-0 truncate text-white/55">{row.label}</span>
+              <span className="flex-none">
+                {row.sharePct}% · {formatTokens(row.totalTokens)} tok
+                {showCost && (row.costUsd === null ? " · cost unknown" : ` · ${formatUsd(row.costUsd)}`)}
+              </span>
+            </div>
+            <div className="mt-1 h-[3px] overflow-hidden rounded-full bg-white/[0.06]" aria-hidden>
+              <div className="h-full rounded-full bg-teal-300/45" style={{ width: `${Math.max(2, row.sharePct)}%` }} />
+            </div>
+          </div>
+        ))}
+        {receipt.models.length > shownModels.length && (
+          <div className="font-mono text-[10px] text-white/25">+{receipt.models.length - shownModels.length} more model{receipt.models.length - shownModels.length === 1 ? "" : "s"}</div>
+        )}
+      </div>
+      {showCost && receipt.unknownCostTurns > 0 && (
+        <p className="mt-2 font-mono text-[10px] leading-relaxed text-white/30">
+          {receipt.unknownCostTurns} turn{receipt.unknownCostTurns === 1 ? "" : "s"} unpriced — excluded from $ totals, never counted as $0.
+        </p>
+      )}
+      {!receipt.splitKnown && (
+        <p className="mt-2 font-mono text-[10px] leading-relaxed text-white/30">
+          Some turns recorded only a token total (no in/out split).
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function ActivityLog({
   entries,
   running,
@@ -1085,6 +1187,9 @@ export function ActivityLog({
           </ul>
         ) : (
           <EmptyState starters={starters} onStarter={onStarter} />
+        )}
+        {has && !query && !errorsOnly && !replaying && (
+          <RunReceiptCard entries={entries} running={running} showCost={showCost} now={now} />
         )}
       </div>
       {filesOpen && <FilesDrawer onClose={() => setFilesOpen(false)} />}

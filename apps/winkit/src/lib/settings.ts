@@ -58,6 +58,13 @@ export type Settings = {
   mcpEnabled: string[];
   mcpCustom: string;
   uiMode: "full" | "simple";
+  /**
+   * Leave-and-return run notifications (browser Notification + tab badge +
+   * in-app history when a long run finishes/fails/needs approval while the
+   * tab is backgrounded). Default off; browser permission is requested only
+   * when the user flips this on. See lib/runNotify.ts.
+   */
+  runNotifications: boolean;
   /** Keep the VM (and /workspace) between tasks, or discard it after every task. */
   vmPersistence: VmPersistence;
   /**
@@ -97,6 +104,7 @@ export const DEFAULTS: Settings = {
   mcpEnabled: [],
   mcpCustom: "",
   uiMode: "full",
+  runNotifications: false,
   vmPersistence: VM_PERSISTENCE_DEFAULT,
   maxContextTokens: null,
 };
