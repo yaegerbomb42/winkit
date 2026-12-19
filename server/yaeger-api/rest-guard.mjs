@@ -13,13 +13,10 @@ export const SCORE_CEILINGS = Object.freeze({
   "star-rider": 5_000_000,
   stickshot: 1_000_000,
   puckoff: 100_000,
-  "pixel-duel": 250_000,
-  hexgrid: 250_000,
 });
 
 const SCORE_ALIASES = Object.freeze({
   starrider: "star-rider",
-  pixelduel: "pixel-duel",
   puckoff: "puckoff",
 });
 

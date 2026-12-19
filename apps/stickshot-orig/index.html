@@ -366,6 +366,7 @@
     <button type="button" class="tbtn" data-k="attack">MELEE</button>
     <button type="button" class="tbtn" data-k="fire">FIRE</button>
     <button type="button" class="tbtn" data-k="bomb">BOMB</button>
+    <button type="button" class="tbtn" data-k="weapon" id="tbtn-weapon">PISTOL</button>
   </div>
 </div>
 
@@ -388,6 +389,7 @@
     <div><span>Jump ×2</span><span><kbd>W</kbd> / <kbd>Space</kbd></span></div>
     <div><span>Aim</span><span>Mouse</span></div>
     <div><span>Fire gun</span><span><kbd>Click</kbd> / <kbd>J</kbd></span></div>
+    <div><span>Weapon: pistol/shotgun/sniper/grenade</span><span><kbd>1</kbd>–<kbd>4</kbd> / wheel</span></div>
     <div><span>Melee</span><span><kbd>Q</kbd> / <kbd>F</kbd></span></div>
     <div><span>Throw bomb</span><span><kbd>E</kbd> / <kbd>Mid-click</kbd></span></div>
     <div><span>Shield</span><span><kbd>Right-click</kbd> / <kbd>L</kbd></span></div>
@@ -421,6 +423,8 @@
       <div><span>Move</span><span><kbd>A</kbd><kbd>D</kbd> / arrows</span></div>
       <div><span>Jump, press again mid-air to double jump</span><span><kbd>W</kbd>/<kbd>Space</kbd></span></div>
       <div><span>Aim with mouse, fire gun</span><span><kbd>Left-click</kbd>/<kbd>J</kbd></span></div>
+      <div><span>Switch weapon (pistol, shotgun, sniper, grenade)</span><span><kbd>1</kbd>–<kbd>4</kbd> / mouse wheel</span></div>
+      <div><span>Crates are destructible cover — hide behind them, shoot them apart</span><span>📦</span></div>
       <div><span>Melee swing (big knockback)</span><span><kbd>Q</kbd>/<kbd>F</kbd></span></div>
       <div><span>Throw bomb (arc, splash)</span><span><kbd>E</kbd>/middle-click</span></div>
       <div><span>Shield bubble (blocks shots)</span><span>Right-click/<kbd>L</kbd></span></div>
@@ -462,6 +466,16 @@ function interpEntity(a, b, t) {
   o.x = lerp(a.x || 0, b.x || 0, t); o.y = lerp(a.y || 0, b.y || 0, t);
   return o;
 }
+var WEAPON_NAMES = ["Pistol", "Shotgun", "Sniper", "Grenade"];
+function clampWeapon(w) {
+  w = (typeof w === "number" && isFinite(w)) ? Math.floor(w) : 0;
+  return w < 0 ? 0 : w > 3 ? 3 : w;
+}
+function weaponName(w) { return WEAPON_NAMES[clampWeapon(w)]; }
+function cycleWeapon(w, dir) {
+  var d = dir < 0 ? -1 : 1;
+  return (clampWeapon(w) + d + 4) % 4;
+}
 function shapeInput(raw, seq) {
   raw = raw || {};
   return {
@@ -469,7 +483,8 @@ function shapeInput(raw, seq) {
     left: !!raw.left, right: !!raw.right, jump: !!raw.jump,
     dodge: !!raw.dodge, shield: !!raw.shield, attack: !!raw.attack,
     fire: !!raw.fire, bomb: !!raw.bomb,
-    aimAngle: (typeof raw.aimAngle === "number" && isFinite(raw.aimAngle)) ? raw.aimAngle : 0
+    aimAngle: (typeof raw.aimAngle === "number" && isFinite(raw.aimAngle)) ? raw.aimAngle : 0,
+    weapon: clampWeapon(raw.weapon)
   };
 }
 // Camera: follow with lookahead, clamped to world, eased.
@@ -508,7 +523,7 @@ function pickAim(me, players, myId, fallbackAngle, useTouch) {
 // drops, only the aim angle is preserved so the gun doesn't snap.
 function gateInput(raw, suspended, seq) {
   raw = raw || {};
-  return shapeInput(suspended ? { aimAngle: raw.aimAngle } : raw, seq);
+  return shapeInput(suspended ? { aimAngle: raw.aimAngle, weapon: raw.weapon } : raw, seq);
 }
 // Scoreboard ordering + a cheap signature so an open scoreboard can
 // live-refresh only when a row actually changed.
@@ -612,7 +627,9 @@ var PURE = { clamp: clamp, lerp: lerp, flag: flag, isDead: isDead, interpEntity:
              parseRoomCode: parseRoomCode, genName: genName, genRoomCode: genRoomCode,
              buildJoinPayload: buildJoinPayload, bootMode: bootMode,
              respawnSeconds: respawnSeconds, inviteUrl: inviteUrl,
-             playerCountLabel: playerCountLabel };
+             playerCountLabel: playerCountLabel,
+             WEAPON_NAMES: WEAPON_NAMES, clampWeapon: clampWeapon,
+             weaponName: weaponName, cycleWeapon: cycleWeapon };
 if (typeof module !== "undefined" && module.exports) { module.exports = PURE; return PURE; }
 if (typeof document === "undefined") return PURE;
 // prefers-reduced-motion: freeze animated canvas visuals when the user asks.
@@ -663,6 +680,13 @@ var touch = { left: false, right: false, jump: false, dodge: false, shield: fals
 // True once the player drives with touch controls (until the mouse moves
 // again): aim then auto-targets instead of reading a stale mouse position.
 var touchAim = false;
+// Selected weapon 0..3 (pistol/shotgun/sniper/grenade); sent on every input.
+var myWeapon = 0;
+function setWeapon(w) {
+  myWeapon = clampWeapon(w);
+  var b = $("tbtn-weapon");
+  if (b) b.textContent = weaponName(myWeapon).toUpperCase();
+}
 // Auto-name: no saved handle -> generate "Stick-XXXX" and persist it.
 // The menu input stays editable, so players can rename after leaving.
 var myName = "";
@@ -940,7 +964,8 @@ function currentInput(me) {
     attack: keys.KeyQ || keys.KeyF || touch.attack,
     fire: keys.KeyJ || mouse.down || touch.fire,
     bomb: keys.KeyE || mouse.mid || touch.bomb,
-    aimAngle: aim
+    aimAngle: aim,
+    weapon: myWeapon
   }, helpOpen(), ++inputSeq);
 }
 function startInput() {
@@ -968,6 +993,12 @@ window.addEventListener("keydown", function (e) {
   if (e.code === "Escape") { setHelp(false); $("score").hidden = true; }
   if (e.code === "Enter" && mode === "menu" && document.activeElement === $("name")) startOnline();
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].indexOf(e.code) >= 0 && mode !== "menu") e.preventDefault();
+  if (mode === "online" || mode === "local") {
+    if (e.code === "Digit1") setWeapon(0);
+    else if (e.code === "Digit2") setWeapon(1);
+    else if (e.code === "Digit3") setWeapon(2);
+    else if (e.code === "Digit4") setWeapon(3);
+  }
   keys[e.code] = true;
 });
 window.addEventListener("keyup", function (e) {
@@ -997,6 +1028,11 @@ window.addEventListener("mouseup", function (e) {
   if (e.button === 2) mouse.right = false;
 });
 canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+canvas.addEventListener("wheel", function (e) {
+  if (helpOpen() || (mode !== "online" && mode !== "local")) return;
+  e.preventDefault();
+  setWeapon(cycleWeapon(myWeapon, e.deltaY > 0 ? 1 : -1));
+}, { passive: false });
 
 // touch joystick + buttons
 (function () {
@@ -1028,7 +1064,10 @@ canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
     var k = b.getAttribute("data-k");
     b.addEventListener("touchstart", function (e) {
       if (helpOpen()) return;
-      touchAim = true; touch[k] = true; e.preventDefault();
+      touchAim = true;
+      if (k === "weapon") setWeapon(cycleWeapon(myWeapon, 1));
+      else touch[k] = true;
+      e.preventDefault();
     }, { passive: false });
     b.addEventListener("touchend", function (e) { touch[k] = false; e.preventDefault(); }, { passive: false });
     b.addEventListener("touchcancel", function () { touch[k] = false; });
@@ -1101,6 +1140,16 @@ function makeLocalSim(name) {
   var colors = ["#4f8cff", "#ff5d6c", "#2ee66b", "#ffd166", "#c77dff", "#ff9f43", "#00dcff", "#ff6bca", "#a3e635"];
   var botNames = ["Rex", "Vex", "Nova", "Koda", "Juno", "Pike", "Sable", "Orin"];
   var players = [], projs = [], bombs = [], items = [], events = [];
+  // Destructible cover crates (56x56 on the ground, same rules as server:
+  // block shots, take damage, respawn 20s after destruction).
+  var crates = [340, 820, 1096, 2060, 2520, 2920].map(function (x) {
+    return { x: x, y: 1240 - 56, hp: 115, respawnIn: 0 };
+  });
+  function damageCrate(c, amt) {
+    if (c.hp <= 0) return;
+    c.hp -= amt;
+    if (c.hp <= 0) { c.hp = 0; c.respawnIn = 20; }
+  }
   function spawnP(p) {
     var s = worldL.spawns[(Math.random() * worldL.spawns.length) | 0];
     p.x = s.x + (Math.random() * 80 - 40); p.y = s.y; p.vx = 0; p.vy = 0;
@@ -1108,9 +1157,10 @@ function makeLocalSim(name) {
   }
   function mk(id, nm, bot) {
     var p = { id: id, name: nm, color: colors[(id - 1) % colors.length], x: 0, y: 0, vx: 0, vy: 0,
-      hp: 100, kills: 0, deaths: 0, bot: !!bot, weapon: "gun", flags: {}, effects: [],
+      hp: 100, kills: 0, deaths: 0, bot: !!bot, weapon: 0, flags: {}, effects: [],
       jumps: 0, cool: { fire: 0, bomb: 0, melee: 0, dodge: 0 }, shieldT: 0, dodgeT: 0,
-      aim: 0, face: 1, jumpHeld: false, respawn: 0, invuln: 0, ai: { t: 0, dir: 1 } };
+      aim: 0, face: 1, jumpHeld: false, respawn: 0, invuln: 0,
+      ai: { t: 0, dir: 1, weapon: 0, weaponT: 0 } };
     spawnP(p); players.push(p); return p;
   }
   var me = mk(1, name, false);
@@ -1145,10 +1195,37 @@ function makeLocalSim(name) {
       var d = dist2(p.x, p.y, q.x, q.y); if (d < bd) { bd = d; target = q; }
     });
     var inp = { left: false, right: false, jump: false, dodge: false, shield: false,
-                attack: false, fire: false, bomb: false, aimAngle: p.aim };
+                attack: false, fire: false, bomb: false, aimAngle: p.aim, weapon: p.ai.weapon };
     if (!target) return inp;
     var dx = target.x - p.x, dy = target.y - p.y;
     inp.aimAngle = Math.atan2((target.y - 26) - (p.y - 26), dx);
+    // Weapon by range, re-decided on a timer (hysteresis-ish, mirrors server).
+    p.ai.weaponT -= dt;
+    if (p.ai.weaponT <= 0) {
+      p.ai.weaponT = 0.35;
+      var td = Math.sqrt(bd), cur = p.ai.weapon;
+      if (td < 300 || (cur === 1 && td < 360)) p.ai.weapon = 1;
+      else if (td > 750 || (cur === 2 && td > 660)) p.ai.weapon = 2;
+      else if (td >= 300 && td <= 700 && Math.random() < 0.2) p.ai.weapon = 3;
+      else if (cur !== 3 || td < 260 || td > 760) p.ai.weapon = 0;
+      inp.weapon = p.ai.weapon;
+    }
+    if (inp.weapon === 3) inp.aimAngle -= 0.55; // lob grenades
+    // Hurt bots take cover on the far side of the nearest intact crate.
+    if (p.hp < 45) {
+      var crate = null, cd = 1e18;
+      crates.forEach(function (c) {
+        if (c.hp <= 0) return;
+        var d = dist2(p.x, p.y, c.x + 28, c.y + 28);
+        if (d < cd) { cd = d; crate = c; }
+      });
+      if (crate) {
+        var gx = crate.x + 28 + (crate.x + 28 >= target.x ? 54 : -54);
+        if (Math.abs(gx - p.x) > 18) { inp.left = gx < p.x; inp.right = gx > p.x; }
+        if (bd < 700 * 700 && Math.random() < 0.5) inp.fire = true;
+        return inp;
+      }
+    }
     if (Math.abs(dx) > 240) { inp.left = dx < 0; inp.right = dx > 0; }
     else if (p.ai.t <= 0) { p.ai.dir = Math.random() < 0.5 ? -1 : 1; p.ai.t = 0.7 + Math.random(); }
     else { inp.left = p.ai.dir < 0; inp.right = p.ai.dir > 0; }
@@ -1207,10 +1284,32 @@ function makeLocalSim(name) {
         if (p.x > hz.x && p.x < hz.x + hz.w && p.y > hz.y - 6) hurt(p, 55 * dt, null);
       });
       if (p.y > H + 80) hurt(p, 999, null);
+      p.weapon = clampWeapon(inp.weapon);
       if (inp.fire && p.cool.fire <= 0) {
-        p.cool.fire = p.effects.indexOf("rapid") >= 0 ? 0.09 : 0.19;
-        projs.push({ x: p.x + Math.cos(p.aim) * 26, y: p.y - 30 + Math.sin(p.aim) * 26,
-          vx: Math.cos(p.aim) * 980 + p.vx * 0.3, vy: Math.sin(p.aim) * 980, owner: p.id, life: 1.1 });
+        var rapid = p.effects.indexOf("rapid") >= 0;
+        var shoot = function (ang, speed, life, dmg, kind) {
+          projs.push({ x: p.x + Math.cos(p.aim) * 26, y: p.y - 30 + Math.sin(p.aim) * 26,
+            vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed,
+            owner: p.id, life: life, maxLife: life, dmg: dmg, kind: kind });
+        };
+        if (p.weapon === 3) {
+          // Grenade: fire throws a bomb arc on the gun cycle, no bombCd gate.
+          p.cool.fire = 1.15 * (rapid ? 0.55 : 1);
+          bombs.push({ x: p.x, y: p.y - 40, vx: Math.cos(p.aim) * 560 + p.vx * 0.4,
+            vy: Math.sin(p.aim) * 560 - 220, owner: p.id, fuse: 1.5 });
+        } else if (p.weapon === 1) {
+          p.cool.fire = 0.73 * (rapid ? 0.55 : 1);
+          for (var pi = 0; pi < 6; pi++)
+            shoot(p.aim - 0.19 + (0.38 * pi) / 5, 1400, 0.32, 6, "shotgun");
+          p.vx -= Math.cos(p.aim) * 300; p.vy -= Math.sin(p.aim) * 180;
+        } else if (p.weapon === 2) {
+          p.cool.fire = 1.08 * (rapid ? 0.55 : 1);
+          shoot(p.aim, 2200, 1.1, 42, "sniper");
+          p.vx -= Math.cos(p.aim) * 360; p.vy -= Math.sin(p.aim) * 216;
+        } else {
+          p.cool.fire = rapid ? 0.09 : 0.19;
+          shoot(p.aim, 980, 1.1, 11, "pistol");
+        }
       }
       if (inp.attack && p.cool.melee <= 0) {
         p.cool.melee = 0.42; p.swing = 0.22;
@@ -1241,19 +1340,39 @@ function makeLocalSim(name) {
         return false;
       });
     });
+    crates.forEach(function (c) {
+      if (c.hp <= 0 && c.respawnIn > 0) {
+        c.respawnIn -= dt;
+        if (c.respawnIn <= 0) c.hp = 115;
+      }
+    });
     projs = projs.filter(function (pr) {
-      pr.x += pr.vx * dt; pr.y += pr.vy * dt; pr.life -= dt;
+      // Substep so fast sniper rounds can't tunnel through crates/players.
+      var chunks = Math.max(1, Math.ceil(Math.hypot(pr.vx, pr.vy) * dt / 16));
+      pr.life -= dt;
+      var dmg = pr.kind === "shotgun"
+        ? (pr.dmg || 6) * (0.35 + 0.65 * clamp(pr.life / (pr.maxLife || 0.32), 0, 1))
+        : (pr.dmg || 11);
       var hit = false;
-      players.forEach(function (q) {
-        if (hit || q.id === pr.owner || q.flags.dead) return;
-        if (Math.abs(pr.x - q.x) < 17 && pr.y > q.y - 58 && pr.y < q.y + 2) {
-          hurt(q, 11, players.filter(function (x) { return x.id === pr.owner; })[0]);
-          hit = true;
-        }
-      });
-      plats.forEach(function (pl) {
-        if (pr.x > pl.x && pr.x < pl.x + pl.w && pr.y > pl.y && pr.y < pl.y + pl.h) hit = true;
-      });
+      for (var ci = 0; ci < chunks && !hit; ci++) {
+        pr.x += pr.vx * dt / chunks; pr.y += pr.vy * dt / chunks;
+        crates.forEach(function (c) {
+          if (!hit && c.hp > 0 && pr.x >= c.x && pr.x <= c.x + 56 && pr.y >= c.y && pr.y <= c.y + 56) {
+            damageCrate(c, dmg); hit = true;
+          }
+        });
+        if (hit) break;
+        players.forEach(function (q) {
+          if (hit || q.id === pr.owner || q.flags.dead) return;
+          if (Math.abs(pr.x - q.x) < 17 && pr.y > q.y - 58 && pr.y < q.y + 2) {
+            hurt(q, dmg, players.filter(function (x) { return x.id === pr.owner; })[0]);
+            hit = true;
+          }
+        });
+        plats.forEach(function (pl) {
+          if (pr.x > pl.x && pr.x < pl.x + pl.w && pr.y > pl.y && pr.y < pl.y + pl.h) hit = true;
+        });
+      }
       return !hit && pr.life > 0 && pr.x > -50 && pr.x < W + 50;
     });
     bombs = bombs.filter(function (b) {
@@ -1265,6 +1384,11 @@ function makeLocalSim(name) {
       });
       if (b.fuse <= 0) {
         events.push({ type: "explode", x: b.x, y: b.y });
+        crates.forEach(function (c) {
+          if (c.hp <= 0) return;
+          var cd2 = Math.sqrt(dist2(b.x, b.y, c.x + 28, c.y + 28));
+          if (cd2 < 178) damageCrate(c, 54 * clamp(1 - cd2 / 178, 0.15, 1));
+        });
         players.forEach(function (q) {
           if (q.flags.dead) return;
           var d = Math.sqrt(dist2(b.x, b.y, q.x, q.y - 26));
@@ -1280,10 +1404,13 @@ function makeLocalSim(name) {
     });
     sim.tick++;
     sim.snap = { tick: sim.tick, players: players, projectiles: projs, bombs: bombs,
-                 items: items, events: events };
+                 items: items, events: events,
+                 crates: crates.filter(function (c) { return c.hp > 0; })
+                   .map(function (c) { return { x: c.x, y: c.y, hp: Math.round(c.hp) }; }) };
     handleEvents(events);
   };
-  sim.snap = { tick: 0, players: players, projectiles: [], bombs: [], items: items, events: [] };
+  sim.snap = { tick: 0, players: players, projectiles: [], bombs: [], items: items, events: [],
+               crates: crates.map(function (c) { return { x: c.x, y: c.y, hp: c.hp }; }) };
   return sim;
 }
 
@@ -1356,6 +1483,36 @@ function drawWorld(now) {
     ctx.fillStyle = "#2ee66b"; rr(x, y, pad.w, pad.h * pulse, 8); ctx.fill();
     ctx.fillStyle = "#06351a"; ctx.font = "900 15px system-ui"; ctx.textAlign = "center";
     ctx.fillText("▲▲", x + pad.w / 2, y + pad.h - 5);
+  });
+}
+function drawCrates(crates) {
+  var ox = VW / 2 - cam.x, oy = VH / 2 - cam.y;
+  (crates || []).forEach(function (c) {
+    var x = c.x + ox, y = c.y + oy, size = 56;
+    if (x + size < -40 || x > VW + 40 || y + size < -40 || y > VH + 40) return;
+    var frac = clamp((c.hp == null ? 115 : c.hp) / 115, 0, 1);
+    // Wood shade darkens as hp drops; cracks appear below 70% / 35%.
+    var base = Math.round(120 + 70 * frac);
+    ctx.fillStyle = "rgb(" + base + "," + Math.round(base * 0.62) + "," + Math.round(base * 0.3) + ")";
+    rr(x, y, size, size, 5); ctx.fill();
+    ctx.strokeStyle = "rgba(60,32,8,.9)"; ctx.lineWidth = 3; rr(x, y, size, size, 5); ctx.stroke();
+    ctx.strokeStyle = "rgba(60,32,8,.55)"; ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(x + 3, y + 3); ctx.lineTo(x + size - 3, y + size - 3);
+    ctx.moveTo(x + size - 3, y + 3); ctx.lineTo(x + 3, y + size - 3);
+    ctx.stroke();
+    ctx.fillStyle = "rgba(255,235,200,.25)"; ctx.fillRect(x + 3, y + 3, size - 6, 5);
+    if (frac < 0.7) {
+      ctx.strokeStyle = "rgba(30,16,4,.85)"; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + 10, y + 6); ctx.lineTo(x + 24, y + 24); ctx.lineTo(x + 16, y + 40);
+      if (frac < 0.35) { ctx.moveTo(x + 46, y + 10); ctx.lineTo(x + 34, y + 30); ctx.lineTo(x + 44, y + 50); }
+      ctx.stroke();
+    }
+    // hp sliver
+    ctx.fillStyle = "rgba(0,0,0,.55)"; rr(x + 4, y - 9, size - 8, 5, 2.5); ctx.fill();
+    ctx.fillStyle = frac > 0.5 ? "#2ee66b" : frac > 0.25 ? "#ffd166" : "#ff5d6c";
+    if (frac > 0) { rr(x + 4, y - 9, (size - 8) * frac, 5, 2.5); ctx.fill(); }
   });
 }
 var ITEM_ICON = { heal: "❤️", shield: "🛡️", rapid: "⚡", bombs: "💣", speed: "👟", health: "❤️", armor: "🛡️" };
@@ -1435,10 +1592,20 @@ function drawPlayer(p, now) {
     ctx.strokeStyle = "rgba(159,216,255,.4)"; ctx.lineWidth = 9;
     ctx.beginPath(); ctx.arc(chestX, chestY, 44, aim - 1.7, aim + 0.5); ctx.stroke();
   } else {
+    var wpn = p.id === myId ? myWeapon : clampWeapon(p.weapon);
     ctx.save(); ctx.translate(hand.x, hand.y); ctx.rotate(aim);
-    ctx.fillStyle = "#1b2340"; rr(-3, -3.4, 24, 6.8, 2.5); ctx.fill();
-    ctx.fillStyle = "#9fd8ff"; ctx.fillRect(17, -1.4, 5, 2.8);
-    ctx.fillStyle = "#1b2340"; ctx.fillRect(2, 2.5, 5, 8);
+    if (wpn === 3) {
+      ctx.fillStyle = "#2e4a22"; ctx.beginPath(); ctx.arc(10, 0, 8, 0, 6.29); ctx.fill();
+      ctx.fillStyle = "#9fd8ff"; ctx.fillRect(14, -7, 5, 4);
+    } else {
+      var glen = wpn === 2 ? 42 : wpn === 1 ? 29 : 24;
+      var gthick = wpn === 1 ? 9.5 : 6.8;
+      ctx.fillStyle = "#1b2340"; rr(-3, -gthick / 2, glen, gthick, 2.5); ctx.fill();
+      ctx.fillStyle = wpn === 2 ? "#ffd166" : "#9fd8ff";
+      ctx.fillRect(glen - 7, -1.4, 5, 2.8);
+      ctx.fillStyle = "#1b2340"; ctx.fillRect(2, 2.5, 5, 8);
+      if (wpn === 2) { ctx.fillStyle = "#ffd166"; ctx.fillRect(10, -8, 9, 4); }
+    }
     ctx.restore();
   }
   // head
@@ -1481,9 +1648,12 @@ function drawProjectiles(snap, now) {
   (snap.projectiles || []).forEach(function (pr) {
     var x = pr.x + ox, y = pr.y + oy;
     var a = Math.atan2(pr.vy || 0, pr.vx || 1);
-    ctx.strokeStyle = pr.owner === myId ? "#ffe08a" : "#ff9f8a"; ctx.lineWidth = 3.4; ctx.lineCap = "round";
+    var trail = pr.kind === "sniper" ? 34 : pr.kind === "shotgun" ? 9 : 15;
+    ctx.strokeStyle = pr.kind === "sniper" ? "#fff3b0"
+      : pr.owner === myId ? "#ffe08a" : "#ff9f8a";
+    ctx.lineWidth = pr.kind === "sniper" ? 2.6 : 3.4; ctx.lineCap = "round";
     ctx.shadowColor = "#ffb347"; ctx.shadowBlur = 9;
-    ctx.beginPath(); ctx.moveTo(x - Math.cos(a) * 15, y - Math.sin(a) * 15); ctx.lineTo(x, y); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x - Math.cos(a) * trail, y - Math.sin(a) * trail); ctx.lineTo(x, y); ctx.stroke();
     ctx.shadowBlur = 0;
   });
   (snap.bombs || []).forEach(function (b) {
@@ -1551,6 +1721,7 @@ function drawHUD(snap, me, now) {
   ctx.font = "900 13px system-ui"; ctx.textAlign = "left"; ctx.fillStyle = "#fff";
   ctx.fillText("❤️ " + Math.max(0, Math.round(me.hp == null ? 100 : me.hp)) +
     "   ⚔ " + (me.kills || 0) + "   💀 " + (me.deaths || 0) +
+    "   🔫 " + weaponName(me.weapon == null ? myWeapon : me.weapon) + " [1-4]" +
     "   · " + (me.name || myName) +
     (roomCode ? "   · room " + roomCode : "") +
     (mode === "local" ? "   · OFFLINE PRACTICE" : ""), bx, by - 8);
@@ -1788,6 +1959,7 @@ function frame(now) {
   drawItems(snap.items, animNow);
   (snap.players || []).forEach(function (p) { if (p.id !== myId) drawPlayer(p, animNow); });
   if (me) drawPlayer(me, animNow);
+  drawCrates(snap.crates);
   drawProjectiles(snap, animNow);
   drawFx(dt, now);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
