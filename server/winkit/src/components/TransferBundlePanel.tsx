@@ -110,8 +110,9 @@ export function TransferBundlePanel() {
         try {
           window.localStorage.setItem(CAPTURED_PROCEDURES_KEY, JSON.stringify(captured.merged));
           registerCapturedPlaybooks(captured.merged.map(procedureToPlaybook));
-        } catch {
-          /* storage unavailable: procedures above still landed in-view */
+        } catch (e) {
+          // storage unavailable: procedures above still landed in-view
+          console.warn("winkit: captured procedures not persisted (storage unavailable)", e);
         }
         parts.push(
           `${merged.added} procedures added as review candidates, ${merged.updated} updated, ${merged.keptLocal} kept local; ${captured.added} captured playbooks added${saved ? "" : " (local storage unavailable — this view only)"}`,

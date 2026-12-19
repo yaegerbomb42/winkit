@@ -19,7 +19,7 @@
  * model id, pass counts and latencies.
  */
 
-import { OLLAMA_CATALOG as SHARED_CATALOG, VM_PRESETS } from "../../shared/ollama-catalog.mjs";
+import { HELPER_OLLAMA_CATALOG as SHARED_CATALOG, VM_PRESETS } from "../../shared/ollama-catalog.mjs"; // union seam: helper subset, see shared/ollama-catalog.mjs
 
 /* ─────────────────────────── example tasks ─────────────────────────── */
 

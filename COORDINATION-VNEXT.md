@@ -212,3 +212,9 @@ only for credentials/profile access (vault-first approval card), read-only prove
   (integration lane owns export; export resync needed after merge), or invariants.
 - Stranger test caught runner-mode model calls 401ing (proxy token presented as
   x-api-key/Bearer, proxy only accepted VM bridge header) — fixed + regression-tested.
+
+## Muse night integrator lane (2026-12-18 ~19:40 CST, owner commission)
+- CLAIM/RESULT: PR #129 focus/mirror-sync union-merged with origin/main 195ca16
+  (stranger/health/replay/shortcuts preserved; helper/machine-presence kept),
+  Pages export rebuilt in-PR (drift 0/233, smoke PASS), Sonar floating-promise
+  fixed (continuity.ts void). Gates: 1850 pass/1 skip, tsc/eslint/build exit 0.

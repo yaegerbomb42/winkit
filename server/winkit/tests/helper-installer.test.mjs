@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMeminfo, parseLscpu, parseNvidiaSmi, parseDfK, parseMacDisplays, parseWindowsCim, detectHardware } from "../scripts/lib/hardware.mjs";
-import { OLLAMA_CATALOG, recommendModel, recommendVmSize } from "../shared/ollama-catalog.mjs";
+import { HELPER_OLLAMA_CATALOG as OLLAMA_CATALOG, recommendModel, recommendVmSize } from "../shared/ollama-catalog.mjs"; // union seam: helper subset
 import { parseHelperArgs, planHelper, pairingDeepLink, ollamaInstallCommand, runHelper, runUninstall } from "../scripts/helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");

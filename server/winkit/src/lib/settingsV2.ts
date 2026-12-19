@@ -195,6 +195,41 @@ export async function probeProviderInput(input: string, overrides: Record<string
   return { stageA: null, probe: null, needsExtraction: false, ...(r.body as Partial<ProbeResponse>), error: r.ok ? undefined : String(r.body.error ?? "probe failed") } as ProbeResponse;
 }
 
+export type ByoConnectResponse = {
+  results: {
+    providerId: string;
+    label: string;
+    status: "verified" | "saved-unchecked" | "rejected";
+    saved: boolean;
+    modelCount: number;
+    info: { kind: string; title: string; action: string; verdict: "Verified" | "Invalid" | "Unchecked"; save: boolean };
+    profile?: ProviderProfile;
+  }[];
+  activeProfileId: string | null;
+  error: { kind: string; title: string; action: string; verdict: "Verified" | "Invalid" | "Unchecked"; save: boolean } | null;
+};
+
+/**
+ * BYO-key two-click connect: one request detects the provider from the
+ * paste, validates with a cheap probe, and saves vault-first on the host.
+ * Rejected (401) / no-credit (402) keys are not saved. The raw key is sent
+ * exactly once and never persisted client-side.
+ */
+export async function connectByoKey(
+  input: string,
+  opts: { endpoint?: string; model?: string; providerId?: string } = {},
+): Promise<ByoConnectResponse> {
+  const r = await api("/api/providers/byokey", { method: "POST", body: JSON.stringify({ input, ...opts }) });
+  const body = r.body as Partial<ByoConnectResponse>;
+  const out: ByoConnectResponse = {
+    results: Array.isArray(body.results) ? body.results : [],
+    activeProfileId: body.activeProfileId ?? null,
+    error: body.error ?? (r.ok ? null : { kind: "provider-error", title: "Couldn't connect that key.", action: "Try again, or add the provider from Settings.", verdict: "Unchecked", save: false }),
+  };
+  if (out.results.some((x) => x.saved)) await refreshProfiles();
+  return out;
+}
+
 /**
  * Stage B: when Stage A is not confident, ask the active model to interpret the *redacted* paste.
  * Secrets are rehydrated locally afterwards by the caller.

@@ -44,6 +44,10 @@ export type DaemonState = {
   context?: ContextPressure | null;
   /** Runner-first compute status (absent on older daemons). */
   runner?: RunnerStatus;
+  /** Helper-detected hardware/model/VM (daemon reads <prefix>/helper.json; absent without helper install). */
+  helper?: { source: string; hardware: Record<string, unknown>; model: string | null; ollamaHost: string | null; vm: unknown; warnings: string[]; error: string | null } | null;
+  /** Persistent Mode status view (absent on older daemons). */
+  persistent?: Record<string, unknown> | null;
 };
 
 export type ContextPressure = {
