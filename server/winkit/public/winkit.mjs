@@ -52,6 +52,8 @@ export { normalizeRouteOutcome, mergeRouteOutcomes };
 import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
 import { normalizePersistentSpec, reducePersistentEvents, persistentStatusView, isPersistentTerminal } from "../shared/persistent-mode.mjs";
 import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
+import { PersistentGovernor } from "../shared/persistent-governor.mjs";
+export { PersistentGovernor };
 export { PersistentRunEngine };
 export { normalizePersistentSpec, reducePersistentEvents };
 import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
@@ -6565,6 +6567,73 @@ function runWorkspaceId(runId) {
  * daemon coordinates only — it never hosts a VM for a remote machine. */
 
 export const presence = new PresenceTracker();
+
+/* Helper bridge (integration seams 1+2): the installer writes
+ * <prefix>/helper.json (+ install.json.helper) and local-service runs this
+ * daemon with WINKIT_HOME=<prefix>, so the detected hardware profile is a
+ * file read away. daemonState() surfaces it as state.helper; the landing
+ * size picker consumes it via daemonHardware() and caches it to
+ * localStorage winkit.helperProfile.v1. No secrets in helper.json. */
+let helperCache = { mtimeMs: -1, value: null };
+export function readHelperProfile(home = HOME) {
+  const file = path.join(home, "helper.json");
+  try {
+    const st = fs.statSync(file);
+    if (st.mtimeMs === helperCache.mtimeMs) return helperCache.value;
+    const j = JSON.parse(fs.readFileSync(file, "utf8"));
+    const hw = j && typeof j === "object" && j.hardware && typeof j.hardware === "object" ? j.hardware : null;
+    const value = hw
+      ? {
+          source: "helper",
+          installedAt: j.installedAt || null,
+          hardware: hw,
+          model: j.model || null,
+          modelLabel: j.modelLabel || null,
+          ollamaHost: j.ollamaHost || null,
+          vm: j.vm || null,
+          warnings: Array.isArray(j.warnings) ? j.warnings : [],
+          error: j.error || null,
+        }
+      : null;
+    helperCache = { mtimeMs: st.mtimeMs, value };
+    return value;
+  } catch {
+    helperCache = { mtimeMs: -1, value: null };
+    return null;
+  }
+}
+
+/** Local install = helper/install manifest in HOME (this daemon IS the
+ * machine). A remote coordination daemon has neither and must not claim
+ * machine presence — the real helper POSTs /presence/heartbeat instead.
+ * WINKIT_MACHINE_PRESENCE=1|0 forces either way. */
+export function machinePresenceEnabled(home = HOME, env = process.env) {
+  if (env.WINKIT_MACHINE_PRESENCE === "0") return false;
+  if (env.WINKIT_MACHINE_PRESENCE === "1") return true;
+  try {
+    return fs.existsSync(path.join(home, "helper.json")) || fs.existsSync(path.join(home, "install.json"));
+  } catch {
+    return false;
+  }
+}
+
+export const MACHINE_DEVICE_ID = "machine-" + String(os.hostname() || "local").replace(/[^\w.:-]/g, "").slice(0, 60);
+
+/** One machine-presence beat for every known workspace. Sweep FIRST: after
+ * machine sleep this timer fires late, the sweep sees the heartbeat gap and
+ * pauses live runs cleanly, then the beat marks the machine returned and
+ * resumes them — pause/resume frames bracket the sleep in the journal. */
+export async function machinePresenceTick() {
+  if (!machinePresenceEnabled()) return { enabled: false, beat: [] };
+  await sweepContinuity();
+  const beat = [];
+  for (const w of workspaces.values()) {
+    const rec = presence.heartbeat({ workspaceId: w.id, deviceId: MACHINE_DEVICE_ID, kind: "machine" });
+    if (rec && rec.returned) resumeWorkspaceRuns(w);
+    if (rec) beat.push(w.id);
+  }
+  return { enabled: true, beat };
+}
 export const notifications = new NotificationHub({
   inQuiet: (workspaceId) => { try { return inQuietHours(proactiveSettingsFor(readSchedulerStore(), workspaceId)); } catch { return false; } },
   onDeliver: (note) => channelNotify(note),
@@ -10545,12 +10614,31 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
     });
     journals.set(segmentId, journal);
   } catch { journal = null; }
+  // Governor (seam 3): budget/stall envelope around the engine loop.
+  // tick/recordUsage/recordProgress are wired in the engine; checkAction
+  // has no per-tool hook in the chain executor yet (documented gap) —
+  // destructive-action approval still goes through the normal run gates.
+  let governor = null;
+  try {
+    governor = new PersistentGovernor({
+      budget: spec.budget,
+      territory: { paths: [w.work].filter(Boolean) },
+      // Chains are full runs: progress = phase/chain reports, so the stall
+      // window must exceed a legitimate long chain (default 5m would
+      // false-escalate). 30m x (2 replans + escalation) before pausing.
+      stall: { windowMs: 30 * 60_000, maxStalls: 2 },
+      cwd: w.work || null,
+      journal: (ev) => { try { journal?.append({ ...ev, persistentId: id }); } catch {} },
+      onCheckpoint: () => { try { persistPersistentSnapshot(w.id, engine.snapshot()); } catch {} },
+    });
+  } catch { governor = null; }
   const engine = new PersistentRunEngine({
     persistentId: id,
     workspaceId: w.id,
     spec,
     journal,
     restored,
+    governor,
     executeChain: persistentExecuteChain(w, runBody),
     onEvent: (frame) => emitWorkspace(w, frame),
     onCheckpoint: (cp) => persistPersistentSnapshot(w.id, cp),
@@ -16809,6 +16897,7 @@ function daemonState(w) {
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),
     persistent: persistentStatus(w),
+    helper: readHelperProfile(),
     runner: runnerStatusSnapshot(readSchedulerStore(), w.id, { vmAttached: w.vm === "running" }),
     verify: verifyStatus(w),
     legacyContainer: !!w.legacyPresent && w.vm === "off",
@@ -18559,6 +18648,8 @@ export function startDaemon() {
     setInterval(touchHostHeartbeat, 15_000).unref();
     setInterval(sweepIdle, 30_000).unref();
     setInterval(() => { void sweepContinuity().catch(() => {}); }, 15_000).unref();
+    void machinePresenceTick().catch(() => {}); // helper machine heartbeat (seam 2); no-op on remote daemons
+    setInterval(() => { void machinePresenceTick().catch(() => {}); }, 15_000).unref();
     autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
     persistentBoot(); // resume persistent runs checkpointed in their journals
     schedulerBoot(); // resume durable run schedules + queued runs

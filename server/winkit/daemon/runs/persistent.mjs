@@ -66,6 +66,8 @@ export class PersistentRunEngine {
     this.clearIntervalFn = deps.clearIntervalFn || clearInterval;
     this.sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.onEvent = deps.onEvent || null;
+    this.governor = deps.governor || null; // PersistentGovernor (optional envelope)
+    this._governorFinish = null;
     this.onCheckpoint = deps.onCheckpoint || null;
     this.maxConsecutiveFailures = deps.maxConsecutiveFailures ?? 3;
     this.maxSleepRetries = deps.maxSleepRetries ?? 1000;
@@ -136,7 +138,12 @@ export class PersistentRunEngine {
   }
 
   statusView() {
-    return { ...persistentStatusView(this.snapshot(), this.now()), pauseRequested: this.pauseRequested, stopRequested: this.stopRequested };
+    return {
+      ...persistentStatusView(this.snapshot(), this.now()),
+      pauseRequested: this.pauseRequested,
+      stopRequested: this.stopRequested,
+      governor: this.governor ? this.governor.snapshot() : null,
+    };
   }
 
   _emit(frame) {
@@ -200,6 +207,20 @@ export class PersistentRunEngine {
       this._checkpoint();
       return;
     }
+    if (this.governor) {
+      try {
+        const g = this.governor.tick();
+        if (g.action === "stop") {
+          // Exact ceiling cutoff mid-chain: abort the chain, finish as
+          // budget-exhausted (not user-stopped) once it settles.
+          this._governorFinish = { state: "budget-exhausted", reason: `governor budget cutoff (${g.reason})` };
+          if (this._abort) { try { this._abort.abort(); } catch {} }
+          this._wake();
+        } else if (g.action === "escalate") {
+          this.pause("governor stall escalation: no progress across repeated windows");
+        }
+      } catch {}
+    }
     this._emit(persistentHeartbeatEvent({
       persistentId: this.persistentId,
       chainIndex: this.nextChain,
@@ -212,12 +233,14 @@ export class PersistentRunEngine {
 
   pause(reason = "paused by user") {
     if (isPersistentTerminal(this.state)) return this.statusView();
+    try { this.governor?.pause(reason); } catch {}
     this.pauseRequested = true;
     this.pauseReason = reason;
     return this.statusView();
   }
 
   resume() {
+    try { if (this.governor?.state === "paused") this.governor.resume(); } catch {}
     this.pauseRequested = false;
     this._wake();
     return this.statusView();
@@ -228,6 +251,7 @@ export class PersistentRunEngine {
     if (isPersistentTerminal(this.state)) return this.statusView();
     this.stopRequested = true;
     this.stopReason = reason;
+    try { this.governor?.kill(reason); } catch {}
     this.pauseRequested = false;
     if (this._abort) { try { this._abort.abort(); } catch {} }
     this._wake();
@@ -245,6 +269,14 @@ export class PersistentRunEngine {
 
   start() {
     if (this.loopPromise) return this.loopPromise;
+    try {
+      if (this.governor?.state === "idle") {
+        this.governor.start();
+        // Seed restored usage so ceilings survive daemon restart.
+        if (this.usage.tokens || this.usage.costUsd) this.governor.recordUsage({ tokens: this.usage.tokens, cost: this.usage.costUsd });
+      }
+      else if (this.governor?.state === "paused") this.governor.resume();
+    } catch {}
     this._timer = this.setIntervalFn(() => { try { this.tick(); } catch {} }, this.spec.budget.heartbeatMs);
     this.loopPromise = this._loop()
       .catch((e) => {
@@ -278,6 +310,7 @@ export class PersistentRunEngine {
   async _loop() {
     this._setState("running", this.reason);
     for (;;) {
+      if (this._governorFinish) return this._finish(this._governorFinish.state, this._governorFinish.reason);
       if (this.stopRequested) return this._finish("stopped", this.stopReason || "stopped by user");
       if (this.pauseRequested) {
         this._foldSegment();
@@ -312,7 +345,11 @@ export class PersistentRunEngine {
           contextRefs: this.spec.contextRefs,
           signal: this._abort.signal,
           reportPhase: (phase) => {
-            if (PERSISTENT_PHASES.includes(phase)) { this.phase = phase; this.tick(); }
+            if (PERSISTENT_PHASES.includes(phase)) {
+              this.phase = phase;
+              try { this.governor?.recordProgress("phase", { phase, chainIndex }); } catch {}
+              this.tick();
+            }
           },
         });
       } catch (e) {
@@ -346,6 +383,13 @@ export class PersistentRunEngine {
       this.usage.tokens += Math.round(finiteUsage(result.tokens));
       this.usage.costUsd += finiteUsage(result.costUsd);
       this.usage.chains += 1;
+      try {
+        this.governor?.recordUsage({ tokens: Math.max(0, Math.round(Number(result.tokens) || 0)), cost: Math.max(0, Number(result.costUsd) || 0) });
+        if (result.status !== "error" && result.status !== "failed") this.governor?.recordProgress("chain", { chainIndex, runId: result.runId || null });
+        if (this.governor && (this.governor.state === "stopping" || this.governor.state === "stopped") && !this._governorFinish) {
+          this._governorFinish = { state: "budget-exhausted", reason: `governor budget cutoff (${this.governor.stopReason || "ceiling"})` };
+        }
+      } catch {}
       this.nextChain = chainIndex + 1;
       if (result.runId) this.lastRunId = String(result.runId);
       this.phase = "verify";
@@ -360,6 +404,7 @@ export class PersistentRunEngine {
       });
       this._checkpoint(); // chain-boundary checkpoint: exact resume point
 
+      if (this._governorFinish) return this._finish(this._governorFinish.state, this._governorFinish.reason);
       if (this.stopRequested || result.status === "stopped") {
         return this._finish("stopped", this.stopReason || "stopped by user");
       }

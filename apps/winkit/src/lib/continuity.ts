@@ -139,7 +139,7 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
 export function watchNotifications(s: Settings, onNote: (n: RunNotification) => void): () => void {
   let stopped = false;
   const ac = new AbortController();
-  (async () => {
+  void (async () => {
     let attempt = 0;
     while (!stopped) {
       try {

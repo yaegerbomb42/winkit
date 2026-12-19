@@ -114,7 +114,7 @@ export function TransferBundlePanel() {
         } catch (e) {
           // Not silent: captured playbooks did not persist on this device.
           capturedSaved = false;
-          console.error("transfer bundle: captured procedures not persisted", e);
+          console.warn("winkit: captured procedures not persisted (storage unavailable)", e);
         }
         parts.push(
           `${merged.added} procedures added as review candidates, ${merged.updated} updated, ${merged.keptLocal} kept local; ${captured.added} captured playbooks added${saved && capturedSaved ? "" : " (local storage unavailable — captured playbooks will not survive reload)"}`,
