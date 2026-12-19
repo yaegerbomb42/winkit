@@ -57,7 +57,7 @@ Registry of truth: `services.json`. Summary:
 | Service | Repo source | VPS dir | Container | Public route (sslip.io) |
 |---|---|---|---|---|
 | proxy (NPM) | — (config on VPS) | `~/puck-battle-arena` (npm-data) | `traffic-controller` | terminates TLS; host config is hand-written `55.conf` |
-| yaeger-api | `server/yaeger-api` | `~/yaeger-api` | `yaeger-api` (:3099, bind `172.17.0.1`) | `/api/`, `/ws`, `/socket.io/` |
+| yaeger-api | `server/yaeger-api` | `~/yaeger-api` | `yaeger-api` (:3099, bind `172.17.0.1`) | `/api/` |
 | winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `/winkit/` |
 
 ## Guardrails
