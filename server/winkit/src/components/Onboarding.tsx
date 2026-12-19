@@ -89,7 +89,9 @@ const loadFunnel = (): FunnelState => {
 const persist = (s: FunnelState) => {
   try {
     localStorage.setItem(FUNNEL_KEY, serializeFunnel(s));
-  } catch {}
+  } catch (e) {
+    console.warn("winkit: onboarding funnel not persisted (storage unavailable)", e);
+  }
 };
 
 const loadHelperHardware = (): HardwareProfile | null => {
@@ -146,7 +148,11 @@ export function Onboarding(props: OnboardingProps) {
       // Bridge (seam 1): cache the daemon-reported helper profile so a
       // hosted page (no daemon state yet) sizes from real hardware too.
       if (props.daemonHardware?.source === "helper") {
-        try { localStorage.setItem(HELPER_PROFILE_KEY, JSON.stringify(props.daemonHardware)); } catch {}
+        try {
+          localStorage.setItem(HELPER_PROFILE_KEY, JSON.stringify(props.daemonHardware));
+        } catch (e) {
+          console.warn("winkit: helper profile not cached (storage unavailable)", e);
+        }
       }
     }, 0);
     return () => clearTimeout(t);
@@ -174,14 +180,20 @@ export function Onboarding(props: OnboardingProps) {
     let models: OllamaModel[] | null = null;
     try {
       const r = await fetch("/api/connectors/ollama", { credentials: "same-origin", cache: "no-store" });
-      const j = (await r.json().catch(() => null)) as { online?: boolean; models?: OllamaModel[] } | null;
+      let j: { online?: boolean; models?: OllamaModel[] } | null = null;
+      try { j = (await r.json()) as { online?: boolean; models?: OllamaModel[] } | null; }
+      catch { j = null; } // non-JSON: treated as no server answer, direct probe below
       if (r.ok && j) models = j.online ? (j.models ?? []).filter((m) => !m.capabilities?.embedding) : [];
       // Server reachable but Ollama offline there: still try the browser's own
       // localhost — on a hosted page the server is not the user's machine.
       if (models !== null && models.length === 0) models = null;
-    } catch {}
+    } catch (e) {
+      console.warn("winkit: server Ollama detect failed, trying direct browser probe", e);
+    }
     if (models === null) {
-      const direct = await discoverOllama({ timeoutMs: 2500 }).catch(() => null);
+      let direct: Awaited<ReturnType<typeof discoverOllama>> | null = null;
+      try { direct = await discoverOllama({ timeoutMs: 2500 }); }
+      catch (e) { console.warn("winkit: direct Ollama probe failed", e); }
       models = direct?.online ? ollamaChatModels(direct) : null;
       if (direct?.online && models !== null && models.length === 0) {
         setOllamaModels([]);
@@ -257,10 +269,17 @@ export function Onboarding(props: OnboardingProps) {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ models: ordered, activate: true }),
         });
-        const j = (await r.json().catch(() => null)) as { profile?: unknown } | null;
+        let j: { profile?: unknown } | null = null;
+        try { j = (await r.json()) as { profile?: unknown } | null; }
+        catch { j = null; } // non-JSON: registration unconfirmed, fallback below
         registered = r.ok && !!j?.profile;
-        if (registered) await refreshProfiles().catch(() => null);
-      } catch {}
+        if (registered) {
+          try { await refreshProfiles(); }
+          catch (e) { console.warn("winkit: profile refresh after Ollama register failed", e); }
+        }
+      } catch (e) {
+        console.warn("winkit: server Ollama register failed, trying profile save", e);
+      }
       if (!registered) {
         const saved = await saveProfile({ ...ollamaProfilePayload({ models: ordered, model: ollamaModel }) }).catch(() => ({ error: "unreachable" }));
         registered = !saved.error;

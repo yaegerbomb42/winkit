@@ -26,15 +26,24 @@ export type PersistentStatus = Record<string, unknown> & {
 };
 
 async function call(s: Settings, path: string, body?: unknown): Promise<PersistentStatus> {
-  const r = await fetch(daemonBase(s) + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: daemonHeaders(s),
-    credentials: "include",
-    cache: "no-store",
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  }).catch(() => null);
-  if (!r) throw new Error("Daemon unreachable — pair this machine first, then Persistent Mode can start.");
-  const j = (await r.json().catch(() => null)) as (PersistentStatus & { error?: string }) | null;
+  let r: Response;
+  try {
+    r = await fetch(daemonBase(s) + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: daemonHeaders(s),
+      credentials: "include",
+      cache: "no-store",
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  } catch (cause) {
+    throw new Error("Daemon unreachable — pair this machine first, then Persistent Mode can start.", { cause });
+  }
+  let j: (PersistentStatus & { error?: string }) | null = null;
+  try {
+    j = (await r.json()) as (PersistentStatus & { error?: string }) | null;
+  } catch {
+    j = null; // non-JSON body: fall through to the status-based error below
+  }
   if (!r.ok) throw new Error(j?.error || `Persistent Mode request failed (${r.status}).`);
   return j ?? {};
 }

@@ -208,20 +208,26 @@ export function ProviderProfilesPanel() {
           return;
         }
         if (first.profile) await probeSavedProfiles([first.profile.id], { listOnly: true }).catch(() => ({}));
-        await refreshProfiles().catch(() => null);
+        try { await refreshProfiles(); }
+        catch (e) { console.warn("winkit: profile refresh after save failed", e); }
         setStatus(info ? `${info.verdict}: ${info.title}` : `${d.label} saved`);
         closeEntry();
         return;
       }
       let models: string[] = [];
       if (keyInput.trim() || d.authScheme === "none") {
-        const probed = await probeProviderInput("", {
-          baseUrl: entryBase.trim() || d.baseUrl,
-          protocol: d.protocol,
-          authScheme: d.authScheme,
-          model: entryModel.trim() || d.model,
-          apiKey: keyInput.trim() || undefined,
-        }).catch(() => null);
+        let probed: Awaited<ReturnType<typeof probeProviderInput>> | null = null;
+        try {
+          probed = await probeProviderInput("", {
+            baseUrl: entryBase.trim() || d.baseUrl,
+            protocol: d.protocol,
+            authScheme: d.authScheme,
+            model: entryModel.trim() || d.model,
+            apiKey: keyInput.trim() || undefined,
+          });
+        } catch (e) {
+          console.warn("winkit: provider probe before save failed, saving without model list", e);
+        }
         if (probed?.probe?.ok) models = probed.probe.models;
         else if (probed?.probe && !editingId) { const info = explainProviderError(probed.probe.error, d.label); setStatus(`${info.verdict}: ${info.title} ${info.action} Saving anyway.`); }
       }
