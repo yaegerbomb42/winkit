@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 195ca162 + muse/night-watchers (399a2fab, merge ff8aa019)
+source: server/winkit main 5ab95f46 + muse/night-workspace-bundle (transfer bundle)
 export-built: 2026-12-18
 basePath: /apps/winkit
