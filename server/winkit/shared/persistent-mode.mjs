@@ -248,13 +248,18 @@ export const PERSISTENT_OUTCOMES = Object.freeze(["done", "continue", "blocked"]
  */
 export function parsePersistentOutcome(text) {
   const s = String(text ?? "");
-  const m = s.match(/PERSISTENT_STATUS:\s*(DONE|CONTINUE|BLOCKED)\b/i);
-  const next = s.match(/^NEXT:\s*(.+)$/im);
+  // The contract is "end your final message with exactly one line": only
+  // an anchored marker line counts, and the LAST one wins. A marker
+  // quoted in plan text or code earlier must not end (or block) the run.
+  const markers = [...s.matchAll(/^\s*PERSISTENT_STATUS:\s*(DONE|CONTINUE|BLOCKED)\b.*$/gim)];
+  const m = markers[markers.length - 1] || null;
+  const nexts = [...s.matchAll(/^NEXT:\s*(.+)$/gim)];
+  const next = nexts[nexts.length - 1] || null;
   return {
     outcome: m ? m[1].toLowerCase() : "continue",
     explicit: !!m,
     nextStep: next ? clip(next[1].trim(), 2_000) : "",
-    summary: clip(s.replace(/PERSISTENT_STATUS:.*$/im, "").trim(), 8_000),
+    summary: clip(s.replace(/^\s*PERSISTENT_STATUS:.*$/gim, "").trim(), 8_000),
   };
 }
 
@@ -328,6 +333,14 @@ export function persistentCheckpointEvent(cp = {}) {
 export function normalizePersistentCheckpoint(cp = {}) {
   const c = cp && typeof cp === "object" ? cp : {};
   const budget = normalizePersistentBudget(c.budget ?? {});
+  // Non-finite usage must never enter a checkpoint: JSON serializes
+  // Infinity as null and restore reads it back as 0, silently resetting
+  // the budget clock/spend. Clamp to a finite ceiling instead.
+  const finite = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, n) : 0;
+  };
+  const stamp = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
   return {
     version: PERSISTENT_VERSION,
     persistentId: clip(c.persistentId, 80),
@@ -335,20 +348,20 @@ export function normalizePersistentCheckpoint(cp = {}) {
     objective: clip(c.objective, 4_000),
     state: PERSISTENT_STATES.includes(c.state) ? c.state : "queued",
     phase: PERSISTENT_PHASES.includes(c.phase) ? c.phase : null,
-    chainIndex: Math.max(0, Math.floor(Number(c.chainIndex) || 0)),
+    chainIndex: Math.floor(finite(c.chainIndex)),
     budget: budget.ok ? budget.budget : null,
     contextRefs: normalizeContextRefs(c.contextRefs),
     handoff: normalizeHandoff(c.handoff ?? {}),
     usage: {
-      elapsedMs: Math.max(0, Math.round(Number(c.usage?.elapsedMs) || 0)),
-      tokens: Math.max(0, Math.round(Number(c.usage?.tokens) || 0)),
-      costUsd: Math.max(0, Number(c.usage?.costUsd) || 0),
-      chains: Math.max(0, Math.floor(Number(c.usage?.chains) || 0)),
+      elapsedMs: Math.round(finite(c.usage?.elapsedMs)),
+      tokens: Math.round(finite(c.usage?.tokens)),
+      costUsd: finite(c.usage?.costUsd),
+      chains: Math.floor(finite(c.usage?.chains)),
     },
     lastRunId: c.lastRunId ? clip(c.lastRunId, 80) : null,
-    startedAt: Number.isFinite(Number(c.startedAt)) ? Number(c.startedAt) : null,
-    deadlineAt: c.deadlineAt == null || !Number.isFinite(Number(c.deadlineAt)) ? null : Number(c.deadlineAt),
-    updatedAt: Number.isFinite(Number(c.updatedAt)) ? Number(c.updatedAt) : null,
+    startedAt: stamp(c.startedAt),
+    deadlineAt: stamp(c.deadlineAt),
+    updatedAt: stamp(c.updatedAt),
     reason: c.reason ? clip(c.reason, 512) : null,
   };
 }

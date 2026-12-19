@@ -309,3 +309,88 @@ export function localDaemonRunId(entries: NotifyEntryLike[]): string | null {
   }
   return null;
 }
+
+/* ── cross-system browser-notification dedupe ──
+ *
+ * Two systems can announce the same daemon event: this module's UI
+ * decisions (components/RunNotifications) and the continuity client
+ * (lib/continuity, daemon /notifications/stream). They must share ONE
+ * canonical identity per event — used as both the claim-registry key and
+ * the browser Notification `tag` (same tag replaces, never stacks, even
+ * across tabs racing the registry) — or the user gets two pop-ups for
+ * one run finish / approval.
+ */
+
+/** Canonical key for a daemon run outcome, whatever spelling arrived. */
+export function canonicalDaemonNotifyKey(runId: string, status: string | null | undefined): string {
+  const phase =
+    status === "completed" || status === "done" ? "completed"
+    : status === "error" || status === "failed" ? "error"
+    : status === "stopped" || status === "cancelled" ? "stopped"
+    : "ended";
+  return `run:daemon:${runId}:${phase}`;
+}
+
+/** Canonical key for a HITL approval (already the diffNotify key shape). */
+export const canonicalApprovalNotifyKey = (approvalId: string): string => `approval:${approvalId}`;
+
+/**
+ * Canonical key a UI decision must claim before popping a browser
+ * notification. Daemon-registry and approval decisions already carry
+ * canonical keys; a local-turn decision maps through its daemon runId
+ * when known (the continuity stream announces that same runId).
+ */
+export function canonicalKeyForDecision(key: string, localRunId: string | null): string {
+  if (key.startsWith("run:daemon:") || key.startsWith("approval:")) return key;
+  const phase = key.split(":").pop();
+  if (localRunId && phase && ["completed", "error", "stopped", "ended"].includes(phase)) {
+    return canonicalDaemonNotifyKey(localRunId, phase);
+  }
+  return key;
+}
+
+export const NOTIFY_CLAIMS_KEY = "winkit.runNotifications.claims.v1";
+export const NOTIFY_CLAIMS_CAP = 200;
+
+export type NotifyClaimStorage = {
+  getItem: (k: string) => string | null;
+  setItem: (k: string, v: string) => void;
+};
+
+const defaultClaimStorage = (): NotifyClaimStorage | null => {
+  try {
+    return typeof localStorage === "undefined" ? null : localStorage;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Exactly-once claim for one browser notification, persisted across
+ * reloads and shared by both notification systems. Returns true only
+ * for the first claimer. Storage failure/corruption fails OPEN (claim
+ * granted, tag replacement still dedupes) rather than wedging every
+ * future notification.
+ */
+export function claimBrowserNotification(key: string, storage: NotifyClaimStorage | null = defaultClaimStorage()): boolean {
+  if (!key) return false;
+  if (!storage) return true;
+  let claims: string[] = [];
+  try {
+    const parsed = JSON.parse(storage.getItem(NOTIFY_CLAIMS_KEY) || "[]") as unknown;
+    if (Array.isArray(parsed)) claims = parsed.filter((c): c is string => typeof c === "string");
+  } catch {
+    claims = [];
+  }
+  if (claims.includes(key)) return false;
+  claims.push(key);
+  try {
+    storage.setItem(NOTIFY_CLAIMS_KEY, JSON.stringify(claims.slice(-NOTIFY_CLAIMS_CAP)));
+  } catch (e) {
+    // Quota/private-mode: claim still granted; the in-page caller dedupes
+    // via its own seen-set and the shared Notification tag replaces.
+    console.warn("winkit: notification claim not persisted", e);
+    return true;
+  }
+  return true;
+}

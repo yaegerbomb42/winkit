@@ -106,12 +106,17 @@ export class RingBuffer {
  *
  * Equivalence with readDiskDetailed(Number.MAX_SAFE_INTEGER).lastSeq, per line:
  *  - blank lines are skipped, not frames;
- *  - invalid JSON / non-object / non-numeric seq -> step back one line
+ *  - invalid JSON / non-object / seq that is not a positive safe integer
+ *    (the scan's exact rule in storage.mjs: float, negative, zero and
+ *    1e999/Infinity seqs are corrupt, not frames) -> step back one line
  *    (covers a torn tail from a crash mid-append);
+ *  - a decreasing/duplicate tail (corrupt or hand-edited file) keeps
+ *    stepping back until seqs decrease below the best seen, matching the
+ *    scan's max for that tail; a monotonic file confirms itself with one
+ *    extra line, so the fast path still parses at most a handful of lines.
+ *    (A larger seq hidden before a dip, e.g. 5,1,4, is indistinguishable
+ *    from monotonic appends without a full scan — appends never write it.)
  *  - no valid line anywhere -> 0 (missing file, empty file, garbage file).
- * The only divergence would be a non-monotonic (hand-edited) file, where the
- * scan returned the max and this returns the last — impossible for appends,
- * which are the sole writers of this format.
  */
 function tailLastSeq(file) {
   let fd;
@@ -133,15 +138,20 @@ function tailLastSeq(file) {
       } else if (start === 0 && starts[0] !== 0) {
         starts.unshift(0); // first line of the file starts at offset 0, not past a newline
       }
+      let best = 0;
+      let confirmed = false; // a valid seq below best proves the tail is monotonic there
       for (let k = starts.length - 1; k >= 0; k--) {
         const from = starts[k] - start;
         const to = k + 1 < starts.length ? starts[k + 1] - 1 - start : window;
         const line = buf.toString("utf8", from, to);
         if (!line.trim()) continue;
         const f = safeJson(line);
-        if (f && typeof f.seq === "number") return f.seq;
+        if (!f || !Number.isSafeInteger(f.seq) || f.seq <= 0) continue;
+        if (f.seq < best) { confirmed = true; break; }
+        best = f.seq;
       }
-      if (start === 0) return 0; // walked to the beginning: nothing parseable
+      if (best && (confirmed || start === 0)) return best;
+      if (start === 0) return best; // walked to the beginning: nothing (more) parseable
       window = Math.min(size, window * 2); // widen and keep stepping back
     }
   } finally { try { fs.closeSync(fd); } catch {} }

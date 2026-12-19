@@ -131,7 +131,10 @@ export function mergeRouteOutcomes(existing, incoming, max = 2000) {
       byId.set(r.attemptId, { ...prev, ...r, outcome: r.outcome !== "unknown" ? r.outcome : prev.outcome });
     }
   }
-  return [...byId.values()].sort((a, b) => a.at - b.at).slice(-max);
+  // slice(-0) is slice(0) (keep all) — the opposite of a 0 cap. Guard it.
+  const cap = Number.isFinite(max) ? Math.max(0, Math.floor(max)) : 2000;
+  const sorted = [...byId.values()].sort((a, b) => a.at - b.at);
+  return cap ? sorted.slice(-cap) : [];
 }
 
 const COMPETENCE = {
@@ -159,8 +162,12 @@ export function posteriorFor(records, prior = { success: 2, failure: 2 }) {
     if (r.costUsd != null) { cost += r.costUsd; costKnown++; }
     if (r.latencyMs != null) { latencySum += r.latencyMs; latencyN++; }
   }
-  const alpha = prior.success + successes;
-  const beta = prior.failure + failures;
+  // Degenerate prior (0/0, negative, NaN) must not yield NaN competence:
+  // fall back to the weak 2/2 prior when nothing else informs the bucket.
+  const priorCount = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  const degenerate = priorCount(prior?.success) + priorCount(prior?.failure) === 0 && successes + failures === 0;
+  const alpha = priorCount(prior?.success) + successes + (degenerate ? 2 : 0);
+  const beta = priorCount(prior?.failure) + failures + (degenerate ? 2 : 0);
   const mean = alpha / (alpha + beta);
   const sd = Math.sqrt((alpha * beta) / ((alpha + beta) ** 2 * (alpha + beta + 1)));
   const comparable = successes + failures;
