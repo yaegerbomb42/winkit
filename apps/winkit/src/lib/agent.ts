@@ -1503,7 +1503,9 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     // notifications with cursor catch-up after the tab was closed.
     const stopPresence = startTabPresence(getSettings());
     const stopNotifications = watchNotifications(getSettings(), (note) => {
-      if (showWebNotification(note)) return;
+      // Same toggle as the leave-and-return UI: off means no pop-ups from
+      // either system (cursor still advances inside showWebNotification).
+      if (showWebNotification(note, { enabled: getSettings().runNotifications })) return;
       if (note.kind === "approval-pending") add({ kind: "status", tag: "approval", text: note.title + (note.body ? ": " + note.body : "") });
       else if (note.kind === "run-paused" || note.kind === "run-resumed") add({ kind: "status", tag: "continuity", text: note.title });
     });

@@ -374,8 +374,14 @@ export class PersistentRunEngine {
       this._abort = null;
       this.sleepRetries = 0;
       result = result || {};
-      this.usage.tokens += Math.max(0, Math.round(Number(result.tokens) || 0));
-      this.usage.costUsd += Math.max(0, Number(result.costUsd) || 0);
+      // Non-finite executor usage must not poison the budget (Infinity
+      // serializes to null in checkpoints and restores as 0).
+      const finiteUsage = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.max(0, n) : 0;
+      };
+      this.usage.tokens += Math.round(finiteUsage(result.tokens));
+      this.usage.costUsd += finiteUsage(result.costUsd);
       this.usage.chains += 1;
       try {
         this.governor?.recordUsage({ tokens: Math.max(0, Math.round(Number(result.tokens) || 0)), cost: Math.max(0, Number(result.costUsd) || 0) });

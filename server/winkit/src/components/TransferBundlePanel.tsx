@@ -107,15 +107,17 @@ export function TransferBundlePanel() {
         const merged = mergeProcedureLibraries(loadProcedureLibrary(), bundle.procedures);
         const saved = saveProcedureLibrary(merged.library);
         const captured = mergeCapturedProcedures(loadCapturedProcedures(), bundle.capturedProcedures);
+        let capturedSaved = true;
         try {
           window.localStorage.setItem(CAPTURED_PROCEDURES_KEY, JSON.stringify(captured.merged));
           registerCapturedPlaybooks(captured.merged.map(procedureToPlaybook));
         } catch (e) {
-          // storage unavailable: procedures above still landed in-view
+          // Not silent: captured playbooks did not persist on this device.
+          capturedSaved = false;
           console.warn("winkit: captured procedures not persisted (storage unavailable)", e);
         }
         parts.push(
-          `${merged.added} procedures added as review candidates, ${merged.updated} updated, ${merged.keptLocal} kept local; ${captured.added} captured playbooks added${saved ? "" : " (local storage unavailable — this view only)"}`,
+          `${merged.added} procedures added as review candidates, ${merged.updated} updated, ${merged.keptLocal} kept local; ${captured.added} captured playbooks added${saved && capturedSaved ? "" : " (local storage unavailable — captured playbooks will not survive reload)"}`,
         );
       }
       setPhase({ kind: "done", message: parts.length ? `Imported: ${parts.join("; ")}.` : "Nothing selected to import." });

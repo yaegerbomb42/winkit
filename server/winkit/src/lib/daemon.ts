@@ -368,7 +368,10 @@ export async function startDetachedRun(s: Settings, body: unknown, signal?: Abor
   }
 }
 
-export type RunStatusInfo = { runId: string; status: "running" | "paused" | "completed" | "error" | "stopped"; lastSeq: number; isolation?: "workspace" | "worktree"; cwd?: string };
+// Journal meta statuses include queue spellings (done/failed/cancelled)
+// alongside completed/error/stopped; the wire type must admit all of them
+// or callers silently misclassify terminal runs as unknown.
+export type RunStatusInfo = { runId: string; status: "running" | "paused" | "completed" | "done" | "error" | "failed" | "stopped" | "cancelled"; lastSeq: number; isolation?: "workspace" | "worktree"; cwd?: string };
 
 export type ActiveRunInfo = {
   runId: string;

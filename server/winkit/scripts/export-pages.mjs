@@ -220,4 +220,9 @@ console.log("     (preserve repo-only: smoke/, docs/notes/, README deploy sectio
 console.log("      catchgate script in apps/winkit/package.json + scripts/catch*.mjs — winkit-ci");
 console.log("      runs it in apps/winkit and it does not exist in the source tree; update VERSION stamp).");
 console.log("  2. node apps/winkit/smoke/smoke.mjs && node apps/winkit/smoke/check-drift.mjs");
+console.log("     NOTE: check-drift also reports daemon-bundle drift (public/winkit.mjs +");
+console.log("     daemon/ + shared/). Syncing the bundle is NOT a copy: the export bundle");
+console.log("     carries logCatch hardening the source bundle lacks, so a raw sync takes");
+console.log("     catchgate HIGH 12 -> 145. Port logCatch / triage findings first; never");
+console.log("     rubber-stamp with catchgate update --force-new or raise --max-high.");
 console.log("  3. Commit, push main, verify https://yaegerbomb42.github.io/apps/winkit/ after Pages rebuild.");

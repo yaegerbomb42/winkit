@@ -9,6 +9,7 @@
  * channel hook). Machine heartbeats come from the helper/runner, not here.
  */
 import { daemonBase, daemonHeaders, SseParser } from "./daemon";
+import { canonicalApprovalNotifyKey, canonicalDaemonNotifyKey, claimBrowserNotification } from "./runNotify";
 import type { Settings } from "./settings";
 
 export type RunNotification = {
@@ -76,15 +77,49 @@ export function startTabPresence(s: Settings, intervalMs = 30_000): () => void {
 
 const shown = new Set<number>();
 
-/** Show a web notification once per daemon notification id, only when hidden. */
-export function showWebNotification(note: RunNotification): boolean {
-  if (shown.has(note.id)) return false;
+/** Advance the catch-up cursor monotonically; a replayed older note must never rewind it. */
+export function markNotificationSeen(note: RunNotification): void {
   shown.add(note.id);
-  try { localStorage.setItem(CURSOR_KEY, String(note.id)); } catch {}
+  if (shown.size > 500) {
+    for (const id of shown) {
+      if (id < note.id) shown.delete(id);
+      if (shown.size <= 500) break;
+    }
+  }
+  try {
+    const cur = Number(localStorage.getItem(CURSOR_KEY) || 0) || 0;
+    if (note.id > cur) localStorage.setItem(CURSOR_KEY, String(note.id));
+  } catch (e) {
+    // Private-mode/quota: in-memory `shown` still dedupes this tab;
+    // a reload may replay from the daemon cursor, which dedupes again.
+    console.warn("winkit: notification cursor not persisted", e);
+  }
+}
+
+/**
+ * Show a web notification once per daemon event, only when hidden and
+ * the user has run notifications enabled. Dedupe is shared with the
+ * leave-and-return UI (lib/runNotify claim registry + canonical tag):
+ * whichever system announces a run finish / approval first wins, the
+ * other stays silent. Returns true when the event has been announced
+ * (by either system), so callers don't add a duplicate status entry.
+ */
+export function showWebNotification(note: RunNotification, opts: { enabled?: boolean } = {}): boolean {
+  if (shown.has(note.id)) return true;
+  markNotificationSeen(note);
+  if (opts.enabled === false) return false;
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return false;
   if (typeof document !== "undefined" && !document.hidden) return false;
+  const key =
+    note.kind === "approval-pending" && note.approvalId
+      ? canonicalApprovalNotifyKey(note.approvalId)
+      : note.kind === "run-finished" && note.runId
+        ? canonicalDaemonNotifyKey(note.runId, note.status)
+        : null; // paused/resumed repeat per cycle: no exactly-once claim
+  if (key && !claimBrowserNotification(key)) return true; // UI already announced it
+  const tag = key ?? "winkit-" + note.kind + "-" + (note.runId || note.id) + "-" + note.id;
   try {
-    new Notification(note.title || "Winkit", { body: note.body || "", tag: "winkit-" + note.kind + "-" + (note.runId || note.id) });
+    new Notification(note.title || "Winkit", { body: note.body || "", tag });
     return true;
   } catch {
     return false;

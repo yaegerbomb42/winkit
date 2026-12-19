@@ -39,7 +39,15 @@ export class PresenceTracker {
     if (!wsId || !PRESENCE_KINDS.includes(kind)) return null;
     const k = this.key(wsId, kind, dev);
     const prev = this.records.get(k);
-    const returned = !!(prev && prev.lost);
+    // A machine that returns under a NEW deviceId (helper reinstall,
+    // regenerated id) is still a return: runs paused on loss must resume.
+    // Same for a tab, for symmetry of the returned signal.
+    const kindWasLost = [...this.records.values()].some(
+      (r) => r.workspaceId === wsId && r.kind === kind && r.lost,
+    ) && ![...this.records.values()].some(
+      (r) => r.workspaceId === wsId && r.kind === kind && !r.lost,
+    );
+    const returned = !!(prev && prev.lost) || kindWasLost;
     const rec = { workspaceId: wsId, deviceId: dev, kind, lastSeenAt: this.now(), lost: false };
     this.records.set(k, rec);
     return { ...rec, returned, firstSeen: !prev };
@@ -86,7 +94,8 @@ export class NotificationHub {
     this.seq = 0;
     this.history = []; // delivered, oldest first
     this.deferred = []; // quiet-hours run-finished, awaiting flush
-    this.seen = new Set(); // dedupe keys, incl. deferred
+    this.seen = new Set(); // dedupe keys, incl. deferred (bounded FIFO below)
+    this.lastTransition = new Map(); // workspace+run -> last paused/resumed kind
     this.listeners = new Set();
     this.channelErrors = 0;
   }
@@ -105,8 +114,24 @@ export class NotificationHub {
       trajectory: input.runId ? "/runs/" + cleanId(input.runId) + "/stream" : null,
     };
     const key = this.dedupeKey(note);
-    if (this.seen.has(key)) return null;
-    this.seen.add(key);
+    if (note.kind === "run-paused" || note.kind === "run-resumed") {
+      // Pause/resume legitimately repeat (machine sleeps twice in one
+      // run): dedupe only a consecutive repeat of the same transition,
+      // never every later cycle.
+      const tKey = [note.workspaceId, note.runId || ""].join("\0");
+      if (this.lastTransition.get(tKey) === note.kind) return null;
+      this.lastTransition.set(tKey, note.kind);
+      if (this.lastTransition.size > 1000) {
+        this.lastTransition.delete(this.lastTransition.keys().next().value);
+      }
+    } else {
+      // run-finished / approval-pending are exactly-once per run/approval.
+      if (this.seen.has(key)) return null;
+      this.seen.add(key);
+      // Bounded: a long-lived daemon must not grow dedupe state forever.
+      // Evicting the oldest key only risks re-notifying a very old run.
+      while (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value);
+    }
     if (note.kind === "run-finished" && this.inQuiet(note.workspaceId)) {
       this.deferred.push(note);
       return { ...note, deferred: true };

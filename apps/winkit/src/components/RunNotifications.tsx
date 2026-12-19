@@ -8,6 +8,8 @@ import {
   NOTIFY_HISTORY_KEY,
   appendHistory,
   badgedTitle,
+  canonicalKeyForDecision,
+  claimBrowserNotification,
   deriveLocalRun,
   diffNotify,
   localDaemonRunId,
@@ -162,7 +164,14 @@ export function RunNotifications({
     for (const g of gone) {
       const runId = g.id.replace(/^daemon:/, "");
       void daemonRunStatus(getSettings(), runId).then((st) => {
-        const phase = st?.status === "completed" || st?.status === "error" || st?.status === "stopped" ? st.status : "ended";
+        // Map every terminal spelling the daemon/journal uses; "done" is
+        // a completion, not an unknown ending (and must canonicalize to
+        // the same dedupe key the continuity stream claims).
+        const phase =
+          st?.status === "completed" || st?.status === "done" ? "completed"
+          : st?.status === "error" || st?.status === "failed" ? "error"
+          : st?.status === "stopped" || st?.status === "cancelled" ? "stopped"
+          : "ended";
         setDeparted((cur) => cur.map((c) => (c.id === g.id ? { ...c, phase } : c)));
       });
     }
@@ -199,8 +208,15 @@ export function RunNotifications({
     persistHistory(appendHistory(historyRef.current, decisions));
     for (const d of decisions) {
       if (d.channels.browser && "Notification" in window && Notification.permission === "granted") {
+        // Shared claim with the continuity client: one pop-up per daemon
+        // event across both systems; canonical tag replaces cross-tab.
+        const claimKey = canonicalKeyForDecision(d.key, localRunId);
+        if (!claimBrowserNotification(claimKey)) {
+          if (d.channels.toastOnReturn) queuedToasts.current = [...queuedToasts.current, d];
+          continue;
+        }
         try {
-          const note = new Notification(d.title, { body: d.body, tag: d.key });
+          const note = new Notification(d.title, { body: d.body, tag: claimKey });
           note.onclick = () => {
             window.focus();
             note.close();
@@ -209,7 +225,7 @@ export function RunNotifications({
       }
       if (d.channels.toastOnReturn) queuedToasts.current = [...queuedToasts.current, d];
     }
-  }, [entries, running, sessionId, sessionTitle, activeDaemon, departed, enabled, permission, approvals, persistHistory]);
+  }, [entries, running, sessionId, sessionTitle, activeDaemon, departed, enabled, permission, approvals, persistHistory, localRunId]);
 
   /* ── title badge while away; toasts + badge clear on return ── */
   const unseen = unseenCount(history);

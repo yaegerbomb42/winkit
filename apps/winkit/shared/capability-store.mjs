@@ -443,27 +443,44 @@ export function planAutoInstall(taskText, opts = {}) {
 
   const decisions = [];
   const prompts = [];
+  const actionById = new Map();
   let installs = 0;
   for (const { listing: l, reason } of wanted) {
     const base = { id: l.id, kind: l.kind, version: l.version, reason };
+    const decide = (d) => { decisions.push(d); actionById.set(l.id, d.action); };
     if (installed.has(l.id)) {
-      decisions.push({ ...base, action: "already-installed" });
+      decide({ ...base, action: "already-installed" });
       continue;
     }
     const problem = validateCapability(l);
     if (problem) {
-      decisions.push({ ...base, action: "blocked", reason: reason + "; invalid manifest: " + problem });
+      decide({ ...base, action: "blocked", reason: reason + "; invalid manifest: " + problem });
       continue;
     }
     if (!isInstallable(l)) {
-      decisions.push({ ...base, action: "reference-only", reason: reason + "; " + l.install.reason });
+      decide({ ...base, action: "reference-only", reason: reason + "; " + l.install.reason });
       continue;
     }
     const gate = capabilityGate(l);
     if (!gate.signed || gate.approval.level === "elevated") {
-      decisions.push({
+      decide({
         ...base, action: "blocked",
         reason: reason + "; internal risk gate: " + (gate.approval.reasons.join(", ") || "unsigned manifest"),
+      });
+      continue;
+    }
+    // Dependency closure is deps-first: a dependent must not install
+    // while a dependency is blocked / awaiting a credential / only a
+    // reference — it would mount referencing a capability not present.
+    const unmet = (l.needs || []).filter((need) => {
+      if (installed.has(need)) return false;
+      const a = actionById.get(need);
+      return a !== "install" && a !== "already-installed";
+    });
+    if (unmet.length) {
+      decide({
+        ...base, action: "blocked",
+        reason: reason + "; dependency unavailable: " + unmet.map((n) => n + " (" + (actionById.get(n) || "unknown") + ")").join(", "),
       });
       continue;
     }
@@ -485,15 +502,15 @@ export function planAutoInstall(taskText, opts = {}) {
         },
       };
       prompts.push(prompt);
-      decisions.push({ ...base, action: "needs-credential", credentialPrompt: prompt });
+      decide({ ...base, action: "needs-credential", credentialPrompt: prompt });
       continue;
     }
     if (installs >= max) {
-      decisions.push({ ...base, action: "blocked", reason: reason + "; auto-install cap (" + max + ") reached for this task" });
+      decide({ ...base, action: "blocked", reason: reason + "; auto-install cap (" + max + ") reached for this task" });
       continue;
     }
     installs++;
-    decisions.push({ ...base, action: "install" });
+    decide({ ...base, action: "install" });
   }
   return { decisions, prompts };
 }

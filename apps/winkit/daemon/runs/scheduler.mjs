@@ -137,14 +137,25 @@ export function budgetDayKey(now, timeZone = null) {
  * store.usage = { [workspaceId]: { [dayKey]: {tokens, cacheTokens, costUsd, unknownCostJobs, jobs} } }
  * Unknown cost is counted separately — never silently zero.
  */
+const finiteCount = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+};
+const finiteCost = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.max(0, n) : 0;
+};
+
 export function recordUsage(store, workspaceId, now, { tokens = 0, cacheTokens = 0, costUsd = null, timeZone = null } = {}) {
   store.usage ||= {};
   const ws = (store.usage[workspaceId] ||= {});
   const day = (ws[budgetDayKey(now, timeZone)] ||= { tokens: 0, cacheTokens: 0, costUsd: 0, unknownCostJobs: 0, jobs: 0 });
-  day.tokens += Math.max(0, Math.round(Number(tokens) || 0));
-  day.cacheTokens += Math.max(0, Math.round(Number(cacheTokens) || 0));
-  if (costUsd == null || !Number.isFinite(Number(costUsd))) day.unknownCostJobs += 1;
-  else day.costUsd += Math.max(0, Number(costUsd));
+  // Non-finite usage would poison the persisted ledger (Infinity -> JSON
+  // null -> restored as 0, silently erasing spend). Reject it instead.
+  day.tokens = finiteCount(day.tokens) + finiteCount(tokens);
+  day.cacheTokens = finiteCount(day.cacheTokens) + finiteCount(cacheTokens);
+  if (costUsd == null || !Number.isFinite(Number(costUsd))) day.unknownCostJobs = finiteCount(day.unknownCostJobs) + 1;
+  else day.costUsd = finiteCost(day.costUsd) + finiteCost(costUsd);
   day.jobs += 1;
   // Bound retention: keep the newest 31 day buckets per workspace.
   const keys = Object.keys(ws).sort();
@@ -173,11 +184,11 @@ export function normalizeUsageLedger(raw) {
     for (const [day, v] of Object.entries(days)) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !v || typeof v !== "object") continue;
       out[wsId][day] = {
-        tokens: Math.max(0, Math.round(Number(v.tokens) || 0)),
-        cacheTokens: Math.max(0, Math.round(Number(v.cacheTokens) || 0)),
-        costUsd: Math.max(0, Number(v.costUsd) || 0),
-        unknownCostJobs: Math.max(0, Math.round(Number(v.unknownCostJobs) || 0)),
-        jobs: Math.max(0, Math.round(Number(v.jobs) || 0)),
+        tokens: finiteCount(v.tokens),
+        cacheTokens: finiteCount(v.cacheTokens),
+        costUsd: finiteCost(v.costUsd),
+        unknownCostJobs: finiteCount(v.unknownCostJobs),
+        jobs: finiteCount(v.jobs),
       };
     }
     const keys = Object.keys(out[wsId]).sort();
