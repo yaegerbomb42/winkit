@@ -45,6 +45,7 @@ import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
 import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
 import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure } from "../shared/provider-health.mjs";
+import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
@@ -14814,6 +14815,7 @@ function writeProfilesFile(data, home = HOME) {
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify({ v: 1, profiles: data.profiles || {}, active: data.active || {} }, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
+  try { fs.chmodSync(file, 0o600); } catch {}
 }
 
 /** Public profile metadata (never secrets) for all owners, used by /providers. */
@@ -14824,6 +14826,50 @@ export function listDaemonProfiles() {
     const secret = vault.secrets[p.owner + ":profile:" + p.id]?.value;
     return { id: p.id, label: p.label, providerId: p.providerId, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: Array.isArray(p.models) ? p.models : [], tierModels: p.tierModels || {}, enabled: p.enabled !== false, modelStates: p.modelStates || {}, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? crypto.createHash("sha256").update(secret).digest("hex").slice(0, 12) : null } };
   });
+}
+
+/**
+ * Configure one free/BYO provider (shared/free-providers.mjs catalog) as a
+ * daemon profile. The profile (no secret) lands in ~/.winkit/providers.json
+ * (mode 0600, writeProfilesFile); the key itself goes ONLY into the existing
+ * encrypted vault (vault.enc, AES-256-GCM) under the same
+ * "<owner>:profile:<id>" slot the gateway already reads — keys are never
+ * written to providers.json in plaintext and never logged. Validation runs
+ * first unless explicitly skipped; a failed validation saves nothing.
+ * Idempotent: reconfiguring the same provider replaces its profile + key.
+ */
+export async function configureFreeProvider({ providerId, apiKey = "", model = "", owner = "local", validate = true } = {}, deps = {}) {
+  const provider = freeProvider(providerId);
+  if (!provider) throw new HttpError(400, `unknown provider "${String(providerId || "")}"`);
+  const home = deps.home || HOME;
+  const key = String(apiKey || "").trim();
+  if (provider.authScheme !== "none" && !key) throw new HttpError(400, `${provider.label} needs an API key`);
+  let validation = null;
+  if (validate) {
+    validation = await validateProviderKey(provider.id, key, deps);
+    if (!validation.ok) throw new HttpError(422, validation.error || `${provider.label} key validation failed`);
+  }
+  const chosenModel = String(model || "").trim()
+    || (validation && validation.freeModels[0])
+    || provider.defaultModel
+    || (validation && validation.models[0])
+    || "";
+  if (!chosenModel) throw new HttpError(422, `${provider.label} returned no usable model; pass an explicit model`);
+  const models = [...new Set([chosenModel, ...(validation ? validation.freeModels : provider.freeModels)])];
+  const id = "free-" + provider.id;
+  const data = readProfilesFile(home);
+  data.profiles[id] = {
+    id, owner, label: provider.label, providerId: provider.id,
+    protocol: provider.protocol, authScheme: provider.authScheme, baseUrl: provider.baseUrl,
+    model: chosenModel, models, tierModels: {}, enabled: true,
+  };
+  data.active[owner] = id;
+  writeProfilesFile(data, home);
+  if (key) vaultSet(owner, "profile:" + id, key, home);
+  return {
+    profile: { id, label: provider.label, providerId: provider.id, protocol: provider.protocol, baseUrl: provider.baseUrl, model: chosenModel, models, freeStatus: provider.freeStatus },
+    validation: validation ? { ok: validation.ok, status: validation.status, freeModels: validation.freeModels, note: validation.note } : null,
+  };
 }
 
 /**
@@ -17820,6 +17866,26 @@ const server = http.createServer(async (req, res) => {
     }
     if (sub === "/providers" && req.method === "GET") {
       return json(res, 200, { profiles: listDaemonProfiles() });
+    }
+    if (sub === "/providers/free" && req.method === "GET") {
+      return json(res, 200, freeProviderCatalog());
+    }
+    if (sub === "/providers/validate" && req.method === "POST") {
+      const body = await bodyFor();
+      const result = await validateProviderKey(body.providerId, body.apiKey);
+      return json(res, result.ok ? 200 : 422, result);
+    }
+    if (sub === "/providers/configure" && req.method === "POST") {
+      const body = await bodyFor();
+      try {
+        const result = await configureFreeProvider({
+          providerId: body.providerId, apiKey: body.apiKey, model: body.model,
+          validate: body.validate !== false,
+        });
+        return json(res, 200, { ok: true, ...result });
+      } catch (e) {
+        return json(res, e instanceof HttpError ? e.status : 500, { ok: false, error: String(e?.message || e) });
+      }
     }
     if (sub === "/run/stop" && req.method === "POST") {
       const body = await bodyFor().catch(() => ({}));

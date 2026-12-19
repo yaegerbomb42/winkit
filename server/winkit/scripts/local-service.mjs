@@ -59,7 +59,12 @@ export function serviceContext(opts = {}) {
     daemonPort: Number(cfg?.daemonPort || process.env.WINKIT_PORT || DEFAULT_PORT),
     webPort: Number(cfg?.webPort || process.env.PORT || DEFAULT_WEB_PORT),
     daemonUrl: `http://127.0.0.1:${Number(cfg?.daemonPort || process.env.WINKIT_PORT || DEFAULT_PORT)}`,
-    webUrl: `http://127.0.0.1:${Number(cfg?.webPort || process.env.PORT || DEFAULT_WEB_PORT)}`,
+    // install.json webUrl is null when no local web was built (helper
+    // default): the bar is hosted, so the daemon's own pairing link
+    // (WINKIT_APP) must point there, not at a localhost port nothing serves.
+    webUrl: cfg && cfg.webUrl === null
+      ? "https://yaegerbomb42.github.io"
+      : cfg?.webUrl || `http://127.0.0.1:${Number(cfg?.webPort || process.env.PORT || DEFAULT_WEB_PORT)}`,
     runner: !!cfg?.runner,
     logDir: path.join(prefix, "logs"),
     serviceDir: path.join(prefix, "service"),
