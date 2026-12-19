@@ -30,6 +30,7 @@ import type { SkillDef } from "./skills";
 import { EventOutbox, WinkitPersistenceClient, type StoredEvent, type StoredSession } from "./storage";
 import { autoTitle, SESSION_TITLE_DEFAULT } from "./sessionHistory";
 import { getSettings, providerConfig } from "./settings";
+import { showWebNotification, startTabPresence, watchNotifications } from "./continuity";
 import { cachedGoalContext } from "./goals";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
@@ -1498,9 +1499,19 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       }
     };
     window.addEventListener("pagehide", onHide);
+    // Leave-and-return: tab presence (never pauses work) + finish/approval
+    // notifications with cursor catch-up after the tab was closed.
+    const stopPresence = startTabPresence(getSettings());
+    const stopNotifications = watchNotifications(getSettings(), (note) => {
+      if (showWebNotification(note)) return;
+      if (note.kind === "approval-pending") add({ kind: "status", tag: "approval", text: note.title + (note.body ? ": " + note.body : "") });
+      else if (note.kind === "run-paused" || note.kind === "run-resumed") add({ kind: "status", tag: "continuity", text: note.title });
+    });
     return () => {
       cancelled = true;
       ac.abort();
+      stopPresence();
+      stopNotifications();
       window.removeEventListener("pagehide", onHide);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

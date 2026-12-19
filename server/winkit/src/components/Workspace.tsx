@@ -38,12 +38,24 @@ import { SwarmPanel } from "./SwarmPanel";
 import { RunnerPanel } from "./RunnerPanel";
 import { ProactivePanel } from "./ProactivePanel";
 import { PersistentModePanel } from "./PersistentModePanel";
-import { measuredFromTotals, supplyFromEndpoint } from "@/lib/persistentMode";
+import { measuredFromTotals, supplyFromEndpoint, type PersistentBudget } from "@/lib/persistentMode";
+import {
+  fetchPersistentStatus,
+  pausePersistent,
+  reportFromStatus,
+  resumePersistent,
+  runFromStatus,
+  startPersistent,
+  stopPersistent,
+  type PersistentStatus,
+} from "@/lib/persistentClient";
+import type { Settings } from "@/lib/settings";
 import { GoalsPanel } from "./GoalsPanel";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { launchPlaybook } from "@/lib/playbookLaunch";
 import type { PlaybookLaunch } from "./PlaybookLauncher";
 import { RunNotifications } from "./RunNotifications";
+import { RunsLibrary, SharedRunView } from "./RunsLibrary";
 import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
@@ -51,7 +63,9 @@ import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
-import { STARTER_OBJECTIVES } from "@/lib/ignition";
+import { STARTER_OBJECTIVES, type StarterObjective } from "@/lib/ignition";
+import { daemonHardware } from "@/lib/landing";
+import { AUTONOMOUS_DEFAULTS, loadAutonomousPrefs, startAutonomous } from "@/lib/autonomous";
 import { cancelSpeech, loadSpokenSummaryPref, speakText, spokenSummary } from "@/lib/voice";
 import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
 
@@ -80,6 +94,59 @@ const STARTERS: Starter[] = STARTER_OBJECTIVES.map((s, i) => ({
   icon: STARTER_ICONS[i % STARTER_ICONS.length],
 }));
 
+/** Persistent Mode container (seam 3): polls GET /persistent, wires panel
+ * handlers to POST /persistent/start|pause|resume|stop. Unreachable daemon
+ * leaves onEnable unset so the panel says so instead of faking a start. */
+function PersistentPanelWired({ supply, measured, settings }: {
+  supply: ReturnType<typeof supplyFromEndpoint>;
+  measured: ReturnType<typeof measuredFromTotals>;
+  settings: Settings;
+}) {
+  const [status, setStatus] = useState<PersistentStatus | null>(null);
+  const [reachable, setReachable] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await fetchPersistentStatus(settings));
+      setReachable(true);
+    } catch {
+      setReachable(false);
+    }
+  }, [settings]);
+  useEffect(() => {
+    const kick = setTimeout(() => void refresh(), 0);
+    const t = setInterval(() => void refresh(), 5_000);
+    return () => { clearTimeout(kick); clearInterval(t); };
+  }, [refresh]);
+  const act = async (fn: () => Promise<PersistentStatus>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setStatus(await fn());
+      setReachable(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <PersistentModePanel
+      supply={supply}
+      measured={measured}
+      run={runFromStatus(status)}
+      report={reportFromStatus(status)}
+      busy={busy}
+      error={error}
+      onEnable={reachable ? (budget: PersistentBudget, objective: string) => void act(() => startPersistent(settings, objective, budget)) : undefined}
+      onPause={() => void act(() => pausePersistent(settings))}
+      onResume={() => void act(() => resumePersistent(settings))}
+      onKill={() => void act(() => stopPersistent(settings))}
+    />
+  );
+}
+
 function Inspector({
   tab,
   setTab,
@@ -93,6 +160,7 @@ function Inspector({
   lastTurn,
   persistSupply,
   persistMeasured,
+  settings,
 }: {
   tab: InspectorTab;
   setTab: (t: InspectorTab) => void;
@@ -106,6 +174,7 @@ function Inspector({
   lastTurn: TurnBadge | null;
   persistSupply: ReturnType<typeof supplyFromEndpoint>;
   persistMeasured: ReturnType<typeof measuredFromTotals>;
+  settings: Settings;
 }) {
   return (
     <section className="glass flex min-h-0 flex-col overflow-hidden rounded-[22px]" aria-label="Inspector">
@@ -136,7 +205,7 @@ function Inspector({
         {tab === "runner" && <RunnerPanel state={state} />}
         {tab === "proactive" && <ProactivePanel />}
         {tab === "goals" && <GoalsPanel />}
-        {tab === "persist" && <PersistentModePanel supply={persistSupply} measured={persistMeasured} />}
+        {tab === "persist" && <PersistentPanelWired supply={persistSupply} measured={persistMeasured} settings={settings} />}
       </div>
     </section>
   );
@@ -290,6 +359,7 @@ export default function Workspace() {
   const v2 = useSettingsV2();
   const [accountOpen, setAccountOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [tab, setTab] = useState<SettingsTab | null>(null);
   const [busy, setBusy] = useState(false);
   const [buildLine, setBuildLine] = useState("");
@@ -556,7 +626,22 @@ export default function Workspace() {
   const open = useCallback((t: SettingsTab) => setTab(t), []);
   const simple = s.uiMode === "simple";
 
-  const hasProvider = (!!v2.activeProfileId && !!v2.profiles[v2.activeProfileId]) || !!s.apiKey;
+  const hasProvider = (!!v2.activeProfileId && !!v2.profiles[v2.activeProfileId]) || !!s.apiKey || s.provider === "custom";
+  const onStarterObjective = useCallback(
+    async (starter: StarterObjective) => {
+      if (starter.mode === "autonomous") {
+        if (link !== "online") return setTab("compute");
+        if (!state?.runner?.runnerEnabled && state?.vm !== "running" && !(await bootVm())) return;
+        const prefs = loadAutonomousPrefs(getSettings().workspaceId || "default");
+        await startAutonomous(getSettings(), starter.prompt, prefs.config ?? AUTONOMOUS_DEFAULTS, prefs.targetDepth, prefs.verifyGate);
+        refresh();
+        return;
+      }
+      await onSend(starter.prompt, []);
+    },
+    [bootVm, link, onSend, refresh, state?.vm, state?.runner?.runnerEnabled],
+  );
+
   /* ── command palette (⌘K): every workspace action behind one search field ── */
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const settings: { id: SettingsTab; label: string; hint: string; icon: ReactNode }[] = [
@@ -568,6 +653,7 @@ export default function Workspace() {
     return [
       { id: "new-session", group: "Session", label: "New session", hint: "Clear the log and start fresh", icon: <Plus size={12} />, shortcut: "Alt N", run: () => agent.reset() },
       { id: "session-history", group: "Session", label: "Session history", hint: "Switch, rename, pin, archive or branch", icon: <History size={12} />, run: () => setHistoryOpen(true) },
+      { id: "saved-runs", group: "Session", label: "Saved runs & replay", hint: "Past runs, replay, saved work, share links", icon: <History size={12} />, run: () => setRunsOpen(true) },
       { id: "focus-prompt", group: "Session", label: "Focus prompt", hint: "Jump to the composer", icon: <CornerDownLeft size={12} />, run: () => inputRef.current?.focus() },
       ...settings.map((t) => ({
         id: `settings-${t.id}`,
@@ -797,6 +883,7 @@ export default function Workspace() {
                     lastTurn={[...agent.entries].reverse().find((e) => e.turn)?.turn ?? null}
                     persistSupply={supplyFromEndpoint(s.baseUrl, !!s.apiKey)}
                     persistMeasured={measuredFromTotals(agent.stats)}
+                    settings={s}
                   />
                 </div>
               )}
@@ -807,6 +894,8 @@ export default function Workspace() {
         </div>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} commands={paletteCommands} />}
+        <RunsLibrary open={runsOpen} onClose={() => setRunsOpen(false)} />
+        <SharedRunView />
         <SessionHistory
           open={historyOpen}
           currentSessionId={agent.sessionId}
@@ -818,19 +907,19 @@ export default function Workspace() {
           link={link}
           vm={state?.vm ?? "off"}
           vmBusy={busy}
+          daemonHardware={daemonHardware(state)}
           pendingPrompt={pendingPrompt}
-          host={state?.host ?? null}
           onStartVm={() => void bootVm()}
-          onRunTask={async (prompt) => {
+          onQueuePrompt={(prompt) => { setPendingPrompt(prompt); setPendingAttachments([]); }}
+          onRunPrompt={(prompt) => void onSend(prompt, [])}
+          onStarter={(starter) => void onStarterObjective(starter)}
+          onRunPending={() => {
+            const prompt = pendingPrompt;
             const atts = pendingAttachments;
-            const sent = await onSend(prompt, atts);
-            if (sent) {
-              setPendingPrompt("");
-              setPendingAttachments([]);
-            }
-            return sent;
+            setPendingPrompt("");
+            setPendingAttachments([]);
+            if (prompt) void onSend(prompt, atts);
           }}
-          onApplyVmSize={(patch) => updateSettings(patch)}
           onOpenCompute={() => setTab("compute")}
         />
         {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} onPlaybookLaunch={onPlaybookLaunch} />}

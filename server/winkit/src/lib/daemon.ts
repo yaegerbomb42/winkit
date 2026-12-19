@@ -44,6 +44,10 @@ export type DaemonState = {
   context?: ContextPressure | null;
   /** Runner-first compute status (absent on older daemons). */
   runner?: RunnerStatus;
+  /** Helper-detected hardware/model/VM (daemon reads <prefix>/helper.json; absent without helper install). */
+  helper?: { source: string; hardware: Record<string, unknown>; model: string | null; ollamaHost: string | null; vm: unknown; warnings: string[]; error: string | null } | null;
+  /** Persistent Mode status view (absent on older daemons). */
+  persistent?: Record<string, unknown> | null;
 };
 
 export type ContextPressure = {
@@ -95,7 +99,7 @@ const N = 48;
 const push = (a: number[], v: number) => [...a.slice(-(N - 1)), v];
 
 /** In VPS mode the same-origin proxy authenticates with the server-side VPS token, so no local pairing token is needed. */
-const headers = (s: Settings) => ({ ...(computeRoute === "vps" ? {} : { authorization: `Bearer ${s.daemonToken}` }), "content-type": "application/json", "x-winkit-workspace": s.workspaceId || "default" });
+export const daemonHeaders = (s: Settings) => ({ ...(computeRoute === "vps" ? {} : { authorization: `Bearer ${s.daemonToken}` }), "content-type": "application/json", "x-winkit-workspace": s.workspaceId || "default" });
 const base = (s: Settings) => s.daemonUrl.replace(/\/+$/, "");
 
 export async function* ndjson(res: Response): AsyncGenerator<Record<string, unknown>> {
@@ -157,7 +161,7 @@ export async function pairDaemon(daemonUrl: string, code: string): Promise<strin
 
 export async function fetchState(s: Settings): Promise<{ state: DaemonState; rtt: number }> {
   const t0 = performance.now();
-  const r = await fetch(`${daemonBase(s)}/state`, { headers: headers(s), cache: "no-store" });
+  const r = await fetch(`${daemonBase(s)}/state`, { headers: daemonHeaders(s), cache: "no-store" });
   if (r.status === 401) throw new Error("auth");
   if (!r.ok) throw new Error("bad");
   const state = (await r.json()) as DaemonState;
@@ -180,7 +184,7 @@ async function streamLifecycle(r: Response, onEvent?: (ev: VmStartEvent) => void
 export async function startVm(s: Settings, onLog: (line: string) => void, onEvent?: (ev: VmStartEvent) => void): Promise<string | null> {
   const r = await fetch(`${daemonBase(s)}/vm/start`, {
     method: "POST",
-    headers: headers(s),
+    headers: daemonHeaders(s),
     credentials: "include",
     body: JSON.stringify({ compute: pickComputeSettings(s) }),
   });
@@ -194,7 +198,7 @@ export async function startVm(s: Settings, onLog: (line: string) => void, onEven
 export async function updateVmResources(s: Settings, onEvent?: (ev: VmStartEvent) => void): Promise<string | null> {
   const r = await fetch(`${daemonBase(s)}/vm/resources`, {
     method: "POST",
-    headers: headers(s),
+    headers: daemonHeaders(s),
     credentials: "include",
     body: JSON.stringify({ compute: pickComputeSettings(s) }),
   });
@@ -203,21 +207,21 @@ export async function updateVmResources(s: Settings, onEvent?: (ev: VmStartEvent
 
 /** Asks the daemon to start the Docker runtime (Colima / Docker Desktop / OrbStack / systemd) in the background. */
 export async function startDockerRuntime(s: Settings, opts: { cpus?: number; memGb?: number } = {}): Promise<{ ok: boolean; error?: string; dockerRuntime?: DockerRuntimeStatus; log?: string[] }> {
-  const r = await fetch(`${daemonBase(s)}/docker/start`, { method: "POST", headers: headers(s), credentials: "include", body: JSON.stringify(opts) }).catch(() => null);
+  const r = await fetch(`${daemonBase(s)}/docker/start`, { method: "POST", headers: daemonHeaders(s), credentials: "include", body: JSON.stringify(opts) }).catch(() => null);
   if (!r) return { ok: false, error: "daemon unreachable" };
   const j = (await r.json().catch(() => ({}))) as { ok?: boolean; error?: string; dockerRuntime?: DockerRuntimeStatus; log?: string[] };
   return { ok: r.ok && !!j.ok, error: j.error, dockerRuntime: j.dockerRuntime, log: j.log };
 }
 
 export async function fetchTelemetry(s: Settings): Promise<VmTelemetry> {
-  const r = await fetch(`${daemonBase(s)}/telemetry`, { headers: headers(s), credentials: "include", cache: "no-store" });
+  const r = await fetch(`${daemonBase(s)}/telemetry`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
   if (!r.ok) throw new Error("telemetry unavailable");
   return (await r.json()) as VmTelemetry;
 }
 
 /** Requests a single-use VNC ticket and returns the proxied viewer URL for the iframe. */
 export async function vncViewerUrl(s: Settings, workspaceId = s.workspaceId || "default"): Promise<string> {
-  const r = await fetch(`${daemonBase(s)}/workspaces/${encodeURIComponent(workspaceId)}/vnc/ticket`, { method: "POST", headers: headers(s), credentials: "include", body: "{}" });
+  const r = await fetch(`${daemonBase(s)}/workspaces/${encodeURIComponent(workspaceId)}/vnc/ticket`, { method: "POST", headers: daemonHeaders(s), credentials: "include", body: "{}" });
   if (!r.ok) throw new Error("could not get a display ticket");
   const j = (await r.json()) as { url: string };
   return `${daemonBase(s)}${j.url}`;
@@ -234,14 +238,14 @@ export type RollbackResult = { type: "winkit"; event: "rollback"; targetSha: str
 export async function fetchWorkspaceDiff(s: Settings, from: string, to: string, path?: string): Promise<WorkspaceDiff> {
   const q = new URLSearchParams({ from, to });
   if (path) q.set("path", path);
-  const r = await fetch(`${daemonBase(s)}/workspace/diff?${q}`, { headers: headers(s), credentials: "include", cache: "no-store" });
+  const r = await fetch(`${daemonBase(s)}/workspace/diff?${q}`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
   const j = (await r.json().catch(() => ({}))) as WorkspaceDiff & { error?: string };
   if (!r.ok) throw new Error(j.error || `diff failed (${r.status})`);
   return j;
 }
 
 export async function rollbackWorkspace(s: Settings, targetSha: string): Promise<RollbackResult> {
-  const r = await fetch(`${daemonBase(s)}/workspace/rollback`, { method: "POST", headers: headers(s), credentials: "include", body: JSON.stringify({ targetSha }) });
+  const r = await fetch(`${daemonBase(s)}/workspace/rollback`, { method: "POST", headers: daemonHeaders(s), credentials: "include", body: JSON.stringify({ targetSha }) });
   const j = (await r.json().catch(() => ({}))) as RollbackResult & { error?: string };
   if (!r.ok) throw new Error(j.error || `rollback failed (${r.status})`);
   return j;
@@ -251,7 +255,7 @@ export type WorkspaceFile = { path: string; name: string; size: number; modified
 export type WorkspaceFiles = { files: WorkspaceFile[]; truncated: boolean };
 
 export async function fetchWorkspaceFiles(s: Settings): Promise<WorkspaceFiles> {
-  const r = await fetch(`${daemonBase(s)}/workspace/files`, { headers: headers(s), credentials: "include", cache: "no-store" });
+  const r = await fetch(`${daemonBase(s)}/workspace/files`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
   const j = (await r.json().catch(() => ({}))) as WorkspaceFiles & { error?: string };
   if (!r.ok) throw new Error(j.error || `files failed (${r.status})`);
   return j;
@@ -261,7 +265,7 @@ export async function fetchWorkspaceFiles(s: Settings): Promise<WorkspaceFiles> 
 export async function fetchWorkspaceFileBlob(s: Settings, path: string, preview = false): Promise<Blob> {
   const q = new URLSearchParams({ path });
   if (preview) q.set("preview", "1");
-  const r = await fetch(`${daemonBase(s)}/workspace/files/download?${q}`, { headers: headers(s), credentials: "include", cache: "no-store" });
+  const r = await fetch(`${daemonBase(s)}/workspace/files/download?${q}`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
   if (!r.ok) {
     const j = (await r.json().catch(() => ({}))) as { error?: string };
     throw new Error(j.error || `download failed (${r.status})`);
@@ -270,9 +274,9 @@ export async function fetchWorkspaceFileBlob(s: Settings, path: string, preview 
 }
 
 export const post = (s: Settings, path: string, body: unknown = {}) =>
-  fetch(`${daemonBase(s)}${path}`, { method: "POST", headers: headers(s), body: JSON.stringify(body) }).catch(() => null);
+  fetch(`${daemonBase(s)}${path}`, { method: "POST", headers: daemonHeaders(s), body: JSON.stringify(body) }).catch(() => null);
 export function runRequest(s: Settings, body: unknown, signal: AbortSignal) {
-  return fetch(`${daemonBase(s)}/run`, { method: "POST", headers: headers(s), body: JSON.stringify(body), signal });
+  return fetch(`${daemonBase(s)}/run`, { method: "POST", headers: daemonHeaders(s), body: JSON.stringify(body), signal });
 }
 
 
@@ -355,7 +359,7 @@ export async function chooseComputeMode(mode: "local" | "vps", workspaceId?: str
 
 export async function startDetachedRun(s: Settings, body: unknown, signal?: AbortSignal): Promise<{ ok: boolean; status: number; runId?: string; error?: string; code?: string }> {
   try {
-    const r = await fetch(daemonBase(s) + "/runs", { method: "POST", headers: headers(s), credentials: "include", body: JSON.stringify(body), signal });
+    const r = await fetch(daemonBase(s) + "/runs", { method: "POST", headers: daemonHeaders(s), credentials: "include", body: JSON.stringify(body), signal });
     const j = (await r.json().catch(() => ({}))) as { runId?: string; error?: string; code?: string };
     return { ok: r.ok, status: r.status, runId: j.runId, error: j.error, code: j.code };
   } catch (e) {
@@ -393,7 +397,7 @@ export function concurrentRunsLabel(state: Pick<DaemonState, "runCount" | "runs"
 }
 
 export async function daemonRunStatus(s: Settings, runId: string): Promise<RunStatusInfo | null> {
-  const r = await fetch(daemonBase(s) + "/runs/" + encodeURIComponent(runId) + "/status", { headers: headers(s), credentials: "include", cache: "no-store" }).catch(() => null);
+  const r = await fetch(daemonBase(s) + "/runs/" + encodeURIComponent(runId) + "/status", { headers: daemonHeaders(s), credentials: "include", cache: "no-store" }).catch(() => null);
   if (!r || !r.ok) return null;
   return (await r.json()) as RunStatusInfo;
 }
@@ -446,7 +450,7 @@ export class SseParser {
 
 /** Streams a run from the given seq via SSE replay-to-tail. Resolves when the run ends; throws on transport errors. */
 export async function* followRun(s: Settings, runId: string, after: number, signal?: AbortSignal): AsyncGenerator<Record<string, unknown>> {
-  const r = await fetch(daemonBase(s) + "/runs/" + encodeURIComponent(runId) + "/stream?after=" + after, { headers: { ...headers(s), accept: "text/event-stream" }, credentials: "include", signal });
+  const r = await fetch(daemonBase(s) + "/runs/" + encodeURIComponent(runId) + "/stream?after=" + after, { headers: { ...daemonHeaders(s), accept: "text/event-stream" }, credentials: "include", signal });
   if (r.status === 404) throw new Error("not-found");
   if (!r.ok || !r.body) throw new Error("stream failed (" + r.status + ")");
   const reader = r.body.getReader();
@@ -549,7 +553,7 @@ export type ContextStats = { runId: string | null; events: number; budget: numbe
 async function daemonJson<T>(s: Settings, pathname: string, init?: { method?: string; body?: unknown }): Promise<T> {
   const r = await fetch(`${daemonBase(s)}${pathname}`, {
     method: init?.method ?? "GET",
-    headers: headers(s),
+    headers: daemonHeaders(s),
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
     cache: "no-store",
   });
@@ -630,7 +634,7 @@ export type LibraryState = { generatedAt: string | null; items: LibraryItem[]; p
 /** Daemon library catalog (installed skills/MCPs/connectors + pins). Null when unreachable. */
 export async function fetchLibraryState(s: Settings): Promise<LibraryState | null> {
   try {
-    const r = await fetch(`${daemonBase(s)}/library`, { headers: headers(s), credentials: "include", cache: "no-store" });
+    const r = await fetch(`${daemonBase(s)}/library`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
     if (!r.ok) return null;
     const j = (await r.json()) as LibraryState;
     return { generatedAt: j.generatedAt ?? null, items: Array.isArray(j.items) ? j.items : [], pinned: Array.isArray(j.pinned) ? j.pinned : [], activeForTask: Array.isArray(j.activeForTask) ? j.activeForTask : [] };

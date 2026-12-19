@@ -23,7 +23,7 @@ test("landing component: one input, two lanes, no cloud-quota/paid/ads copy, no 
   assert.match(src, /Power it with your machine/);
   assert.match(src, /Bring your own key/);
   assert.match(src, /EXAMPLE_TASKS/);
-  assert.match(src, /landingProgress/);
+  assert.match(src, /deriveSetupProgress/); // union: focus-plan progress fn (mirror landingProgress stays in firstTask.ts)
   assert.doesNotMatch(src, /cloud quota|free cloud|paid lane|ads?\b.*sponsor/i);
   assert.doesNotMatch(src, /buildLine/); // raw boot log line is not rendered on the landing
 });
@@ -87,7 +87,7 @@ test("catalog: sized by RAM/VRAM, tool expectations honest, native ids only", as
   }
   // One source of truth: entries derive from shared/ollama-catalog.mjs.
   const shared = await import("../shared/ollama-catalog.mjs");
-  assert.deepEqual(ft.OLLAMA_CATALOG.map((e) => e.id), shared.OLLAMA_CATALOG.map((e) => e.id));
+  assert.deepEqual(ft.OLLAMA_CATALOG.map((e) => e.id), shared.HELPER_OLLAMA_CATALOG.map((e) => e.id)); // union seam: helper subset
   assert.deepEqual(ft.VM_SIZES.map(({ id, cpus, memGb, diskGb }) => ({ id, cpus, memGb, diskGb })),
     shared.VM_PRESETS.map(({ id, cpus, memGb, diskGb }) => ({ id, cpus, memGb, diskGb })));
   const fits16 = Object.fromEntries(ft.catalogForHardware(hw(16), 4).map((f) => [f.entry.id, f]));

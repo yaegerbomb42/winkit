@@ -38,6 +38,7 @@ import { emptyStateFor, explainProviderError, isFreePath } from "@/lib/ignition"
 import { savingsProvenance } from "@/lib/readout";
 import {
   activateProfile,
+  connectByoKey,
   extractProviderWithLlm,
   migrateLegacySecrets,
   movePriority,
@@ -181,7 +182,10 @@ export function ProviderProfilesPanel() {
     setEntryModel("");
   };
 
-  /** One step: validate → probe (test) → save to vault → refresh model list for every picker. */
+  /** One step: validate → probe (test) → save to vault → refresh model list.
+   *  New keyed profiles go through the BYO-key endpoint (one request;
+   *  401/402 keys are rejected unsaved). Editing and keyless local
+   *  providers keep the direct save path. */
   const saveCatalog = async () => {
     if (!picked) return;
     const entry = { apiKey: keyInput, baseUrl: entryBase, model: entryModel };
@@ -191,6 +195,24 @@ export function ProviderProfilesPanel() {
     setBusy(true);
     setStatus(`Testing ${d.label}…`);
     try {
+      if (!editingId && keyInput.trim()) {
+        const res = await connectByoKey(keyInput.trim(), {
+          providerId: picked,
+          endpoint: entryBase.trim() || undefined,
+          model: entryModel.trim() || undefined,
+        });
+        const first = res.results[0];
+        const info = first?.info ?? res.error;
+        if (!first?.saved) {
+          if (info) setStatus(`${info.verdict}: ${info.title} ${info.action}`);
+          return;
+        }
+        if (first.profile) await probeSavedProfiles([first.profile.id], { listOnly: true }).catch(() => ({}));
+        await refreshProfiles().catch(() => null);
+        setStatus(info ? `${info.verdict}: ${info.title}` : `${d.label} saved`);
+        closeEntry();
+        return;
+      }
       let models: string[] = [];
       if (keyInput.trim() || d.authScheme === "none") {
         const probed = await probeProviderInput("", {
@@ -198,7 +220,7 @@ export function ProviderProfilesPanel() {
           protocol: d.protocol,
           authScheme: d.authScheme,
           model: entryModel.trim() || d.model,
-          apiKey: keyInput.trim(),
+          apiKey: keyInput.trim() || undefined,
         }).catch(() => null);
         if (probed?.probe?.ok) models = probed.probe.models;
         else if (probed?.probe && !editingId) { const info = explainProviderError(probed.probe.error, d.label); setStatus(`${info.verdict}: ${info.title} ${info.action} Saving anyway.`); }

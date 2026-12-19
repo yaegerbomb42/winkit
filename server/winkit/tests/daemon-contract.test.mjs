@@ -13,11 +13,10 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (563 names after provenance+egress+persistent mode)", () => {
+test("export surface characterized (582 names: 563 mirror + 30 focus lanes - 11 persistent already mirrored)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 563);
-  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages", "PersistentRunEngine", "normalizePersistentSpec", "reducePersistentEvents", "readPersistentStore", "persistentStatus", "persistentActiveFor", "startPersistent", "stopPersistent", "pausePersistent", "resumePersistent", "persistentBoot"])
-    assert.ok(k in daemon, k);
+  assert.equal(names.length, 582);
+  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages", "PersistentRunEngine", "normalizePersistentSpec", "reducePersistentEvents", "readPersistentStore", "persistentStatus", "persistentActiveFor", "startPersistent", "stopPersistent", "pausePersistent", "resumePersistent", "persistentBoot"])    assert.ok(k in daemon, k);
 });
 
 test("generated Dockerfile/entrypoint shapes stable", () => {
