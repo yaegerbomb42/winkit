@@ -1,4 +1,4 @@
-// SwarmConnect board CRUD, MyNow tally, /api/stats + /api/report, dashboard posts/metrics.
+// Gateway board CRUD, MyNow tally, /api/stats + /api/report, dashboard posts/metrics.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { startServer } from "./helpers/server.mjs";
@@ -10,10 +10,10 @@ let srv;
 before(async () => { srv = await startServer({ env: { YAEGER_ADMIN_TOKEN: ADMIN_TOKEN } }); });
 after(async () => { await srv.stop(); });
 
-// --- Swarm board -------------------------------------------------------------
+// --- Gateway board -------------------------------------------------------------
 
-test("GET /api/swarm/board is seeded with the boot task", async () => {
-  const r = await srv.req("/api/swarm/board");
+test("GET /api/gateway/board is seeded with the boot task", async () => {
+  const r = await srv.req("/api/gateway/board");
   assert.equal(r.status, 200);
   assert.ok(Array.isArray(r.json.tasks));
   const boot = r.json.tasks.find((t) => t.id === "task-boot-1");
@@ -22,8 +22,8 @@ test("GET /api/swarm/board is seeded with the boot task", async () => {
   assert.equal(boot.agent, "orchestrator");
 });
 
-test("POST /api/swarm/board creates a task (201) with defaults and truncation", async () => {
-  const r = await srv.req("/api/swarm/board", {
+test("POST /api/gateway/board creates a task (201) with defaults and truncation", async () => {
+  const r = await srv.req("/api/gateway/board", {
     method: "POST",
     body: { title: "T".repeat(200), description: "D".repeat(1500) },
   });
@@ -36,12 +36,12 @@ test("POST /api/swarm/board creates a task (201) with defaults and truncation", 
   assert.equal(r.json.task.priority, "medium");
   assert.equal(r.json.task.result, "");
 
-  const list = await srv.req("/api/swarm/board");
+  const list = await srv.req("/api/gateway/board");
   assert.equal(list.json.tasks[0].id, r.json.task.id);
 });
 
-test("POST /api/swarm/board keeps explicit fields; empty body gets Untitled Task", async () => {
-  const r = await srv.req("/api/swarm/board", {
+test("POST /api/gateway/board keeps explicit fields; empty body gets Untitled Task", async () => {
+  const r = await srv.req("/api/gateway/board", {
     method: "POST",
     body: { title: "Ship it", status: "doing", agent: "coder", priority: "high", result: "wip" },
   });
@@ -50,14 +50,14 @@ test("POST /api/swarm/board keeps explicit fields; empty body gets Untitled Task
   assert.equal(r.json.task.priority, "high");
   assert.equal(r.json.task.result, "wip");
 
-  const empty = await srv.req("/api/swarm/board", { method: "POST", body: {} });
+  const empty = await srv.req("/api/gateway/board", { method: "POST", body: {} });
   assert.equal(empty.json.task.title, "Untitled Task");
 });
 
-test("PATCH /api/swarm/board/:id merges and preserves id; unknown id is 404 Task not found", async () => {
-  const created = await srv.req("/api/swarm/board", { method: "POST", body: { title: "patch me" } });
+test("PATCH /api/gateway/board/:id merges and preserves id; unknown id is 404 Task not found", async () => {
+  const created = await srv.req("/api/gateway/board", { method: "POST", body: { title: "patch me" } });
   const id = created.json.task.id;
-  const patched = await srv.req(`/api/swarm/board/${id}`, {
+  const patched = await srv.req(`/api/gateway/board/${id}`, {
     method: "PATCH",
     body: { status: "done", result: "shipped", id: "must-not-stick" },
   });
@@ -67,28 +67,28 @@ test("PATCH /api/swarm/board/:id merges and preserves id; unknown id is 404 Task
   assert.equal(patched.json.task.result, "shipped");
   assert.equal(patched.json.task.title, "patch me");
 
-  const missing = await srv.req("/api/swarm/board/task-nope", { method: "PATCH", body: { status: "x" } });
+  const missing = await srv.req("/api/gateway/board/task-nope", { method: "PATCH", body: { status: "x" } });
   assert.equal(missing.status, 404);
   assert.deepEqual(missing.json, { error: "Task not found" });
 });
 
-test("DELETE /api/swarm/board/:id removes the task; unknown ids still answer {ok:true}", async () => {
-  const created = await srv.req("/api/swarm/board", { method: "POST", body: { title: "delete me" } });
+test("DELETE /api/gateway/board/:id removes the task; unknown ids still answer {ok:true}", async () => {
+  const created = await srv.req("/api/gateway/board", { method: "POST", body: { title: "delete me" } });
   const id = created.json.task.id;
-  const del = await srv.req(`/api/swarm/board/${id}`, { method: "DELETE" });
+  const del = await srv.req(`/api/gateway/board/${id}`, { method: "DELETE" });
   assert.equal(del.status, 200);
   assert.deepEqual(del.json, { ok: true });
 
-  const list = await srv.req("/api/swarm/board");
+  const list = await srv.req("/api/gateway/board");
   assert.ok(!list.json.tasks.some((t) => t.id === id));
 
-  const delAgain = await srv.req(`/api/swarm/board/${id}`, { method: "DELETE" });
+  const delAgain = await srv.req(`/api/gateway/board/${id}`, { method: "DELETE" });
   assert.equal(delAgain.status, 200);
   assert.deepEqual(delAgain.json, { ok: true });
 });
 
-test("POST /api/swarm/decompose without a goal is a 400 before any LLM call", async () => {
-  const r = await srv.req("/api/swarm/decompose", { method: "POST", body: {} });
+test("POST /api/gateway/decompose without a goal is a 400 before any LLM call", async () => {
+  const r = await srv.req("/api/gateway/decompose", { method: "POST", body: {} });
   assert.equal(r.status, 400);
   assert.deepEqual(r.json, { error: "goal is required" });
 });

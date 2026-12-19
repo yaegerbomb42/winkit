@@ -282,8 +282,6 @@ test("whatisbest: vote increments the chosen side; categories/seo/requests round
   assert.equal(requests.json.requests.length, 1);
   assert.equal(requests.json.requests[0].status, "completed");
 
-  const player = await srv.req("/api/player/someone");
-  assert.deepEqual(player.json, { id: "someone", name: "Challenger", elo: 1200, wins: 3, votes: 14 });
 });
 
 // --- Funnel / subscribe ----------------------------------------------------------
@@ -291,7 +289,7 @@ test("whatisbest: vote increments the chosen side; categories/seo/requests round
 test("funnel: track-visit increments, funnel GET aggregates, subscribe validates + dedupes", async () => {
   const tracked = await srv.req("/api/track-visit", {
     method: "POST",
-    body: { utm_source: "twitter", app: "stickshot" },
+    body: { utm_source: "twitter", app: "winkit" },
   });
   assert.equal(tracked.status, 200);
   assert.deepEqual(tracked.json, { ok: true, totalVisits: 1 });
@@ -301,7 +299,7 @@ test("funnel: track-visit increments, funnel GET aggregates, subscribe validates
   assert.equal(funnel.json.totalVisits, 2);
   assert.equal(funnel.json.bySource.twitter, 1);
   assert.equal(funnel.json.bySource.direct, 1);
-  assert.equal(funnel.json.byApp.stickshot, 1);
+  assert.equal(funnel.json.byApp.winkit, 1);
   assert.equal(funnel.json.subscribersCount, 0);
 
   const bad = await srv.req("/api/subscribe", { method: "POST", body: { email: "not-an-email" } });
@@ -442,7 +440,7 @@ test("assorted stubs: track, send-sms, googleOAuth, virality, i18n, runtime, vm,
   assert.deepEqual((await srv.req("/api/runtime/anything-else")).json, { ok: true });
   assert.deepEqual((await srv.req("/api/vm/status")).json, { ok: true, status: "ready", mode: "oracle-vps" });
 
-  const mcp = await srv.req("/api/mcp/swarm-board");
+  const mcp = await srv.req("/api/mcp/gateway-board");
   assert.ok(Array.isArray(mcp.json.tasks));
 
   const computers = await srv.req("/api/computers");

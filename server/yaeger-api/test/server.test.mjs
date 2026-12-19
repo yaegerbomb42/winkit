@@ -1,9 +1,9 @@
 // yaeger-api integration suite (node:test).
 // Boots the REAL server (server.mjs) against a stub LiteLLM upstream and verifies
 // actual behavior: health/status truthfulness, security headers, signed auth
-// tokens, per-IP rate limits, 5xx sanitization, WS/socket events and the
-// llm_test crash regression, plus graceful SIGTERM shutdown.
-// Run: npm install && npm test
+// tokens, per-IP rate limits, 5xx sanitization, plus graceful SIGTERM
+// shutdown. Zero dependencies.
+// Run: npm test
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -13,10 +13,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import WebSocket from "ws";
-// Namespace import + runtime fallback works for both ESM and CJS builds of socket.io-client.
-const socketIOMod = await import("socket.io-client");
-const io = socketIOMod.io ?? socketIOMod.default?.io;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, "..");
@@ -28,14 +24,6 @@ let stubPort = 0;
 let child = null;
 let appPort = 0;
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "yaeger-api-test-"));
-
-function connect() {
-  return new Promise((resolve, reject) => {
-    const sock = io("http://127.0.0.1:" + appPort, { reconnection: false, timeout: 8000 });
-    sock.on("connect", () => resolve(sock));
-    sock.on("connect_error", reject);
-  });
-}
 
 before(async () => {
   // --- stub LiteLLM upstream ---
@@ -206,59 +194,6 @@ test("oversized payload -> clean 413 (no connection reset)", async () => {
   });
   assert.equal(status, 413);
   assert.equal(body.error, "Payload too large");
-});
-
-test("/ws says hello and answers ping", async () => {
-  await new Promise((resolve, reject) => {
-    const ws = new WebSocket("ws://127.0.0.1:" + appPort + "/ws");
-    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error("ws timeout")); }, 5000);
-    ws.on("message", (buf) => {
-      const msg = JSON.parse(String(buf));
-      if (msg.type === "hello") ws.send(JSON.stringify({ type: "ping" }));
-      else if (msg.type === "pong") { clearTimeout(timer); ws.close(); resolve(); }
-    });
-    ws.on("error", (e) => { clearTimeout(timer); reject(e); });
-  });
-});
-
-test("socket.io chat:send acks and broadcasts", async () => {
-  const s = await connect();
-  try {
-    const broadcast = new Promise((resolve) => s.once("chat:message", resolve));
-    const ack = await new Promise((resolve) => s.emit("chat:send", { text: "hello from ci" }, resolve));
-    assert.equal(ack.ok, true);
-    const msg = await broadcast;
-    assert.equal(msg.text, "hello from ci");
-  } finally { s.disconnect(); }
-});
-
-test("llm_test with failing upstream returns error instead of crashing the process", async () => {
-  const s = await connect();
-  try {
-    const result = await new Promise((resolve) => {
-      s.once("llm_test_result", resolve);
-      s.emit("llm_test", { prompt: "FORCE_UPSTREAM_ERROR" });
-    });
-    assert.equal(result.ok, false);
-    assert.ok(result.error);
-    const ping = await fetch(base() + "/ping");
-    assert.equal(ping.status, 200); // process survived (regression: unhandled rejection)
-  } finally { s.disconnect(); }
-});
-
-test("socket LLM flood is rate limited", async () => {
-  const s = await connect();
-  try {
-    const results = [];
-    let rateLimitedEvents = 0;
-    s.on("llm_test_result", (r) => results.push(r));
-    // legacy-guard emits a dedicated "rate_limited" event for non-ack events.
-    s.on("rate_limited", (e) => { rateLimitedEvents++; results.push({ ok: false, error: "rate_limited", event: e && e.event }); });
-    for (let i = 0; i < 8; i++) s.emit("llm_test", { prompt: "flood " + i });
-    await new Promise((r) => setTimeout(r, 1200));
-    const limited = results.filter((x) => x.ok === false && x.error === "rate_limited");
-    assert.ok(limited.length >= 1, "expected at least one rate_limited signal, got: " + JSON.stringify(results));
-  } finally { s.disconnect(); }
 });
 
 test("upstream failures are sanitized (no internal error text leaks)", async () => {

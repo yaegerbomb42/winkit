@@ -29,14 +29,14 @@
     },
     {
       "id": "yaeger-api",
-      "name": "yaeger-api (API + realtime/rooms)",
+      "name": "yaeger-api (HTTP API + provider gateway)",
       "repoPath": "server/yaeger-api",
       "vpsDir": "~/yaeger-api",
       "compose": "docker-compose.yml",
       "composeService": "yaeger-api",
       "container": "yaeger-api",
       "bind": "172.17.0.1:3099",
-      "publicPath": "/api/ /ws /socket.io/",
+      "publicPath": "/api/",
       "healthUrl": "https://147-224-158-118.sslip.io/api/health",
       "deploy": "rsync"
     },

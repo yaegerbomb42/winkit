@@ -1,4 +1,4 @@
-// Auth bridge (/api/auth/*), key pools/models/roles, entitlement stubs, puckoff admin.
+// Auth bridge (/api/auth/*), key pools/models/roles, entitlement stubs, admin users.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { startServer } from "./helpers/server.mjs";
@@ -21,9 +21,8 @@ test("GET /api/auth/me returns the demo admin user and an empty key pool", async
   assert.equal(r.json.user.email, "yaeger@local");
   assert.equal(r.json.user.name, "Yaeger");
   assert.equal(r.json.user.role, "admin");
-  // Merged puck-off profile rides along on the same object.
-  assert.match(r.json.user.uid, /^puck_/);
-  assert.equal(r.json.user.zoins, 1500);
+  // Merged user profile rides along on the same object.
+  assert.match(r.json.user.uid, /^user_/);
   // Helper empties every provider key, so the live pool inventory is empty.
   assert.equal(r.json.poolCount, 0);
   assert.deepEqual(r.json.apiKeys, []);
@@ -41,7 +40,7 @@ test("POST /api/auth/login (200) lowercases the email and mints a vps-jwt token"
   assert.equal(r.json.user.email, "foo@example.com");
   assert.equal(r.json.user.name, "Foo");
   assert.equal(r.json.user.role, "admin");
-  assert.match(r.json.user.uid, /^puck_/);
+  assert.match(r.json.user.uid, /^user_/);
 });
 
 test("POST /api/auth/register is 201; /api/auth/signup behaves like login (200)", async () => {
@@ -99,13 +98,13 @@ test("auth session/gate/_log stubs", async () => {
 // --- Gateway API keys --------------------------------------------------------
 
 let mintedGatewayKeyId;
-test("POST /api/auth/api-keys mints a sk-swarm- key and records it masked (201)", async () => {
+test("POST /api/auth/api-keys mints a sk-gateway- key and records it masked (201)", async () => {
   const r = await srv.req("/api/auth/api-keys", { method: "POST", body: { label: "CI key" } });
   assert.equal(r.status, 201);
   assert.equal(r.json.ok, true);
-  assert.match(r.json.key, /^sk-swarm-/);
+  assert.match(r.json.key, /^sk-gateway-/);
   assert.equal(r.json.record.label, "CI key");
-  assert.equal(r.json.record.provider, "swarmconnect");
+  assert.equal(r.json.record.provider, "gateway");
   mintedGatewayKeyId = r.json.record.id;
   assert.ok(r.json.record.maskedKey.includes("••"));
   assert.ok(!r.json.record.maskedKey.includes(r.json.key));
@@ -120,7 +119,7 @@ test("POST /api/auth/api-keys mints a sk-swarm- key and records it masked (201)"
 
 test("DELETE /api/auth/api-keys/:id removes the record", async () => {
   const created = await srv.req("/api/auth/api-keys", { method: "POST", body: {} });
-  assert.equal(created.json.record.label, "SwarmConnect Gateway Key");
+  assert.equal(created.json.record.label, "Gateway Key");
   const del = await srv.req(`/api/auth/api-keys/${created.json.record.id}`, { method: "DELETE" });
   assert.equal(del.status, 200);
   assert.equal(del.json.ok, true);
@@ -145,7 +144,7 @@ test("GET /api/v1/models falls back to the tier list when LiteLLM is unreachable
   assert.equal(r.status, 200);
   assert.equal(r.json.object, "list");
   assert.deepEqual(r.json.data.map((m) => m.id), ["smart-fast", "smart-code", "smart-reasoning", "smart-creative"]);
-  assert.ok(r.json.data.every((m) => m.object === "model" && m.owned_by === "swarmconnect-litellm"));
+  assert.ok(r.json.data.every((m) => m.object === "model" && m.owned_by === "gateway-litellm"));
 });
 
 test("GET /api/v1/status and /api/providers report zero pooled keys under helper env", async () => {
@@ -173,7 +172,7 @@ test("GET /api/keys returns pooled + gateway + director keys (live pool empty un
   assert.ok(seed, "seeded director key present");
   assert.equal(seed.maskedKey, "sk-yaeger-****");
   // The gateway key minted earlier in this file is listed alongside it:
-  // /api/keys concatenates live pool + swarmconnectKeys + directorKeys.
+  // /api/keys concatenates live pool + gatewayKeys + directorKeys.
   assert.ok(r.json.keys.some((k) => k.id === mintedGatewayKeyId));
 });
 
@@ -267,76 +266,33 @@ test("entitlement, checkout and usage stubs are static-shaped", async () => {
   assert.ok(Array.isArray(user.json.assets));
 });
 
-// --- PuckOff admin -----------------------------------------------------------
+// --- Admin users + profiles --------------------------------------------------
 
-test("puckoff admin: rooms/users/revenue and inventory endpoints", async () => {
-  const rooms = await srv.req("/api/admin/rooms");
-  assert.equal(rooms.status, 200);
-  assert.equal(rooms.json.rooms[0].id, "arena-1");
-  assert.equal(rooms.json.totalRooms, 1);
-
-  const revenue = await srv.req("/api/admin/revenue", { headers: admin });
-  assert.deepEqual(revenue.json, { success: true, totalRevenue: "0.00", transactions: [] });
-
-  // Inventory GET lazily creates the puck user for that email.
-  const inv = await srv.req("/api/inventory/tester@example.com");
-  assert.equal(inv.status, 200);
-  assert.equal(inv.json.freePacks, 3);
-  assert.equal(inv.json.zoins, 1500);
-  assert.equal(inv.json.icons[0].name, "Standard Striker");
+test("admin users lists registered users; profile lookup is read-only", async () => {
+  const reg = await srv.req("/api/auth/register", {
+    method: "POST",
+    body: { email: "tester@example.com", username: "tester" },
+  });
+  assert.equal(reg.status, 201);
+  const uid = reg.json.user.uid;
+  assert.match(uid, /^user_/);
 
   const users = await srv.req("/api/admin/users", { headers: admin });
   assert.equal(users.status, 200);
-  assert.ok(users.json.users.some((u) => u.email === "tester@example.com"));
+  const listed = users.json.users.find((u) => u.email === "tester@example.com");
+  assert.ok(listed);
+  assert.equal(listed.id, uid);
+  assert.equal(listed.username, "tester");
 
-  const profile = await srv.req("/api/user/profile/puck-whatever");
+  const profile = await srv.req(`/api/user/profile/${uid}`);
   assert.equal(profile.status, 200);
   assert.equal(profile.json.success, true);
-  assert.equal(profile.json.profile.uid, "puck-whatever");
+  assert.equal(profile.json.profile.uid, uid);
+  assert.equal(profile.json.profile.email, "tester@example.com");
 
-  const search = await srv.req("/api/user/search?q=tester");
-  assert.equal(search.status, 200);
-  assert.ok(search.json.results.some((u) => u.email === "tester@example.com"));
-  const searchNone = await srv.req("/api/user/search?q=zzz-no-match");
-  assert.deepEqual(searchNone.json.results, []);
-
-  const friends = await srv.req("/api/user/friends", { method: "POST", body: {} });
-  assert.equal(friends.status, 200);
-  assert.ok(Array.isArray(friends.json.friends));
-
-  const notifications = await srv.req("/api/user/notifications/puck-whatever");
-  assert.deepEqual(notifications.json, { ok: true, success: true, notifications: [] });
-});
-
-test("puckoff packs: claim-packs decrements, simulate-purchase increments", async () => {
-  const email = "packs@example.com";
-  const beforeInv = await srv.req(`/api/inventory/${email}`);
-  assert.equal(beforeInv.json.freePacks, 3);
-
-  const claimed = await srv.req("/api/claim-packs", { method: "POST", body: { email, count: 1 } });
-  assert.equal(claimed.status, 200);
-  // Math.max(0, (free_packs || 1) - count) — new users start at 3.
-  assert.equal(claimed.json.remainingPacks, 2);
-
-  const bought = await srv.req("/api/admin/simulate-purchase", { method: "POST", headers: admin, body: { email } });
-  assert.equal(bought.status, 200);
-  assert.equal(bought.json.success, true);
-  assert.equal(bought.json.user.free_packs, 3);
-  assert.equal(bought.json.user.zoins, 2000);
-});
-
-test("puckoff user save/reset inventory endpoints mutate the stored user", async () => {
-  const email = "saver@example.com";
-  const saved = await srv.req("/api/user/saveInventory", {
-    method: "POST",
-    body: { email, updates: { zoins: 777 } },
-  });
-  assert.equal(saved.status, 200);
-  assert.equal(saved.json.user.zoins, 777);
-
-  const reset = await srv.req("/api/user/resetInventory", { method: "POST", body: { email } });
-  assert.equal(reset.status, 200);
-  assert.equal(reset.json.user.zoins, 0);
-  assert.equal(reset.json.user.xp, 0);
-  assert.deepEqual(reset.json.user.icons, []);
+  // Unknown uid is a 404 and must not mint a user.
+  const missing = await srv.req("/api/user/profile/user-nope");
+  assert.equal(missing.status, 404);
+  const after = await srv.req("/api/admin/users", { headers: admin });
+  assert.ok(!after.json.users.some((u) => u.id === "user-nope"));
 });

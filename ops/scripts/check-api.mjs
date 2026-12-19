@@ -6,7 +6,7 @@
  *   API_URL=https://147-224-158-118.sslip.io make check-api
  *
  * It only performs read-only checks plus one validation check and (when a
- * session is available) one small score write named "check-api".
+ * session is available) one small KV write under the "check-api" namespace.
  */
 const DEFAULT_BASE = process.env.API_URL || "http://127.0.0.1:3099";
 
@@ -63,11 +63,11 @@ export async function runChecks({ base = DEFAULT_BASE, token = "", fetchImpl = g
   }
 
   try {
-    const res = await request(`${base}/api/mp/rooms`);
+    const res = await request(`${base}/api/v1/status`);
     const body = await res.json();
-    add("mp-lobby", res.status === 200 && Array.isArray(body.rooms) ? "PASS" : "FAIL", `rooms=${body.rooms?.length ?? "?"}`);
+    add("gateway-status", res.status === 200 && body.ok === true && Array.isArray(body.tiers) ? "PASS" : "FAIL", `tiers=${body.tiers?.length ?? "?"} totalKeys=${body.totalKeys ?? "?"}`);
   } catch (err) {
-    add("mp-lobby", "FAIL", String(err?.message || err));
+    add("gateway-status", "FAIL", String(err?.message || err));
   }
 
   let session = null;
@@ -86,25 +86,25 @@ export async function runChecks({ base = DEFAULT_BASE, token = "", fetchImpl = g
 
   const writeHeaders = { "Content-Type": "application/json", ...(session ? { Authorization: `Bearer ${session}` } : {}) };
   try {
-    const res = await request(`${base}/api/games/scores`, {
-      method: "POST",
+    const res = await request(`${base}/api/kv/Bad%20NS/probe`, {
+      method: "PUT",
       headers: writeHeaders,
-      body: JSON.stringify({ player: "", score: -1 }),
+      body: JSON.stringify({ ok: true }),
     });
-    add("score-validation", res.status === 400 || res.status === 401 ? "PASS" : "FAIL", `rejected with ${res.status}`);
+    add("kv-validation", res.status === 400 || res.status === 401 ? "PASS" : "FAIL", `rejected with ${res.status}`);
   } catch (err) {
-    add("score-validation", "FAIL", String(err?.message || err));
+    add("kv-validation", "FAIL", String(err?.message || err));
   }
 
   try {
-    const res = await request(`${base}/api/games/scores`, {
-      method: "POST",
+    const res = await request(`${base}/api/kv/check-api/probe`, {
+      method: "PUT",
       headers: writeHeaders,
-      body: JSON.stringify({ player: "check-api", score: 1, game: "check-api" }),
+      body: JSON.stringify({ ok: true, at: new Date().toISOString() }),
     });
-    add("score-write", res.status === 201 ? "PASS" : res.status === 401 ? "WARN" : "FAIL", `status ${res.status}`);
+    add("kv-write", res.status === 200 ? "PASS" : res.status === 401 ? "WARN" : "FAIL", `status ${res.status}`);
   } catch (err) {
-    add("score-write", "FAIL", String(err?.message || err));
+    add("kv-write", "FAIL", String(err?.message || err));
   }
 
   try {

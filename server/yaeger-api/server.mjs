@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import nodePath from "node:path";
-import { setupRealtime, getOrCreatePuckUser } from "./realtime.mjs";
+import { getOrCreateUser, findUser } from "./users.mjs";
 import { restGuard, clientIp, isSlug, isKvKey } from "./rest-guard.mjs";
 import { createSessionAuth } from "./rest-auth.mjs";
 import { sharedRateLimiterFromEnv } from "./redis-rate-limit.mjs";
@@ -12,7 +12,7 @@ import { logEvent } from "./log.mjs";
 const PORT = Number(process.env.PORT || 3099);
 const LITELLM_URL = process.env.LITELLM_URL || "http://litellm:4000";
 const LITELLM_KEY = process.env.LITELLM_MASTER_KEY || "";
-// Admin-token guard for /api/admin/* (except the public rooms listing).
+// Admin-token guard for /api/admin/*.
 // Fail-closed: when YAEGER_ADMIN_TOKEN is unset on the VPS, admin endpoints
 // deny everyone. Set it in the VPS .env (never in this repo) to re-enable.
 const ADMIN_TOKEN = String(process.env.YAEGER_ADMIN_TOKEN || "").trim();
@@ -98,10 +98,10 @@ const TIERS = new Set(["smart-fast", "smart-code", "smart-reasoning", "smart-cre
 
 function loadState() {
   const defaults = {
-    swarmTasks: [
+    gatewayTasks: [
       {
         id: "task-boot-1",
-        title: "Initialize SwarmConnect + LiteLLM Smart Router",
+        title: "Initialize Gateway + LiteLLM Smart Router",
         description: "Connected 37 Groq, Mistral, and NVIDIA keys into unified smart routing.",
         status: "done",
         agent: "orchestrator",
@@ -117,11 +117,6 @@ function loadState() {
       { id: "chill", label: "Vibe & Recharge", count: 5, color: "#ff2e93" },
     ],
     mynowNotes: [],
-    scores: [
-      { id: "s1", game: "stickshot", player: "yaeger", score: 4200, meta: "Sector 4", createdAt: new Date().toISOString() },
-      { id: "s2", game: "pulsebreaker", player: "yaeger", score: 1850, meta: "Combo x12", createdAt: new Date().toISOString() },
-      { id: "s3", game: "dweebs", player: "yaeger", score: 960, meta: "Blob King", createdAt: new Date().toISOString() },
-    ],
     sugarEntries: [],
     sugarLeaderboard: [],
     sugarFeedback: [],
@@ -165,10 +160,10 @@ function loadState() {
       { id: "post-1", title: "Showcase Arena Unified", category: "System", content: "57 historical & live apps unified on yaegerbomb42.github.io backed by Oracle VPS sslip.io.", createdAt: new Date().toISOString() },
     ],
     manifestProjects: [
-      { id: "swarmconnect", name: "SwarmConnect", summary: "Multi-Agent Swarm Board", value: 90, hours: 140, loc: 4200, is_online: true, earnings: 0 },
+      { id: "gateway", name: "Gateway", summary: "Multi-Provider LLM Gateway", value: 90, hours: 140, loc: 4200, is_online: true, earnings: 0 },
+      { id: "winkit", name: "Winkit", summary: "Free Open-Source Agent System", value: 92, hours: 300, loc: 20000, is_online: true, earnings: 0 },
       { id: "cal", name: "CalAI", summary: "Smart Calendar & Scheduling", value: 82, hours: 324, loc: 16038, is_online: true, earnings: 450 },
-      { id: "gamewithfam", name: "GameWithFam", summary: "Multiplayer Party Engine", value: 88, hours: 210, loc: 12800, is_online: true, earnings: 0 },
-      { id: "raidball", name: "Raidball", summary: "3D Faction Wars", value: 85, hours: 180, loc: 9400, is_online: true, earnings: 0 },
+      { id: "omnexx", name: "Omnexx", summary: "CLI Coding Agent", value: 85, hours: 180, loc: 9400, is_online: true, earnings: 0 },
       { id: "turbotoolbox", name: "TurboToolbox", summary: "AI Utility Suite", value: 78, hours: 95, loc: 5100, is_online: true, earnings: 120 },
       { id: "yaeger-info", name: "Yaeger Hub", summary: "Showcase Arena & Portfolio", value: 95, hours: 260, loc: 18500, is_online: true, earnings: 0 },
     ],
@@ -178,17 +173,17 @@ function loadState() {
     ],
     kv: {},
     alexaMetrics: { queriesTotal: 14, avgLatencyMs: 320, recent: [] },
-    swarmconnectMemory: [{ id: "mem-1", text: "Oracle VPS 37-key LiteLLM pool active (Groq + Mistral + NVIDIA).", createdAt: new Date().toISOString() }],
-    puckoffRooms: [{ id: "arena-1", name: "Glacier Blitz #1", mode: "1v1", players: 1, maxPlayers: 2, status: "open" }],
-    puckoffUsers: {},
+    gatewayMemory: [{ id: "mem-1", text: "Oracle VPS 37-key LiteLLM pool active (Groq + Mistral + NVIDIA).", createdAt: new Date().toISOString() }],
+    users: {},
+    gatewayKeys: [],
     guineaLight: { on: true, color: "#ffd166", brightness: 80 },
     guineaClips: [],
     guineaAudioQueue: [],
     guineaPhotos: [],
     smartworkPrompts: [
       {
-        url_slug: "chatgpt-prompt-for-systems-engineer-swarmconnect-architecture",
-        page_title: "Best ChatGPT Prompt for Systems Engineer: Design SwarmConnect Gateway",
+        url_slug: "chatgpt-prompt-for-systems-engineer-gateway-architecture",
+        page_title: "Best ChatGPT Prompt for Systems Engineer: Design LLM Gateway",
         user_field: "Systems Engineer",
         target_llm: "ChatGPT",
         core_task: "Design multi-provider LiteLLM failover",
@@ -199,7 +194,7 @@ function loadState() {
     smartworkAssets: [],
     whatisbestComparisons: [
       { id: "wib-1", left_text: "Groq LPU Inference", right_text: "Mistral Large Reasoning", left_image: "", right_image: "", left_votes: 18, right_votes: 14, total_votes: 32, category: "AI & Dev", is_active: 1 },
-      { id: "wib-2", left_text: "3D Puck Off Arena", right_text: "StickShot Ragdoll Co-Op", left_image: "", right_image: "", left_votes: 24, right_votes: 21, total_votes: 45, category: "Games", is_active: 1 },
+      { id: "wib-2", left_text: "Local Models", right_text: "Cloud Models", left_image: "", right_image: "", left_votes: 24, right_votes: 21, total_votes: 45, category: "AI & Dev", is_active: 1 },
       { id: "wib-3", left_text: "Single-File Reductionist", right_text: "Microservice Cluster", left_image: "", right_image: "", left_votes: 31, right_votes: 9, total_votes: 40, category: "Architecture", is_active: 1 },
     ],
     whatisbestVotes: [],
@@ -209,7 +204,25 @@ function loadState() {
   };
   try {
     const s = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    return { ...defaults, ...s };
+    const merged = { ...defaults, ...s };
+    // Gateway rename: carry the pre-rename board/memory/keys forward once,
+    // then drop the old keys so the next save persists only the new names.
+    if (!s.gatewayTasks && Array.isArray(s.swarmTasks)) merged.gatewayTasks = s.swarmTasks;
+    if (!s.gatewayMemory && Array.isArray(s.swarmconnectMemory)) merged.gatewayMemory = s.swarmconnectMemory;
+    if (!s.gatewayKeys && Array.isArray(s.swarmconnectKeys)) merged.gatewayKeys = s.swarmconnectKeys;
+    delete merged.swarmTasks;
+    delete merged.swarmconnectMemory;
+    delete merged.swarmconnectKeys;
+    // Retired game/realtime state: prune orphaned keys from older state
+    // files instead of carrying them forever. Auth users start fresh in
+    // state.users (the old profiles were demo-grade, no passwords stored).
+    delete merged.scores;
+    delete merged.myainow;
+    for (const key of Object.keys(merged)) {
+      if (/puck/i.test(key)) delete merged[key];
+    }
+    if (!merged.users || typeof merged.users !== "object" || Array.isArray(merged.users)) merged.users = {};
+    return merged;
   } catch {
     return defaults;
   }
@@ -253,9 +266,9 @@ function buildKeyPoolInventory() {
 
 function chooseRoute(taskType = "auto", messages = []) {
   const t = String(taskType || "auto").toLowerCase();
-  if (["fast", "pulse", "game", "instant", "dweebs", "stickshot", "pulsebreaker"].includes(t)) return "smart-fast";
+  if (["fast", "pulse", "instant"].includes(t)) return "smart-fast";
   if (["code", "3d", "omnexx", "forma", "kitbash", "json"].includes(t)) return "smart-code";
-  if (["reasoning", "swarm", "plan", "architecture", "analyze"].includes(t)) return "smart-reasoning";
+  if (["reasoning", "gateway", "plan", "architecture", "analyze"].includes(t)) return "smart-reasoning";
   if (["creative", "journal", "narrative", "story"].includes(t)) return "smart-creative";
 
   const text = messages.map((m) => (typeof m.content === "string" ? m.content : "")).join(" ").toLowerCase();
@@ -265,7 +278,7 @@ function chooseRoute(taskType = "auto", messages = []) {
   return "smart-fast";
 }
 
-// Allow explicit tier names from clients; map external/legacy model IDs seamlessly into SwarmConnect tiers.
+// Allow explicit tier names from clients; map external/legacy model IDs seamlessly into gateway tiers.
 function pickModel(taskType, messages, requested) {
   if (typeof requested === "string") {
     if (TIERS.has(requested)) return requested;
@@ -768,7 +781,6 @@ const server = http.createServer(async (req, res) => {
 
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const path = url.pathname;
-  if (path.startsWith("/socket.io") || path.startsWith("/api/socket.io")) return;
 
   try {
 
@@ -807,7 +819,6 @@ const server = http.createServer(async (req, res) => {
         metrics: { requests: metrics.counterValue("http_requests_total"), stateWriteErrors: 0 },
         tiers: [...TIERS],
         providers: { groq: 15, mistral: 14, nvidia: 8 },
-        rooms: rt ? rt.getRoomCount() : 0,
         timestamp: new Date().toISOString(),
       });
     }
@@ -816,8 +827,6 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         status: "online",
         service: "yaeger-api-unified",
-        activeMatches: rt ? rt.getRoomCount() : 0,
-        queueStatus: { waiting: 0 },
         litellm: true,
         timestamp: new Date().toISOString(),
       });
@@ -829,7 +838,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { content: result.choices[0].message.content, model: result.model, routedTier: result.routedTier, usage: result.usage });
     }
 
-    // OpenAI-compatible proxy (gamewithfam, myainow, generic). Supports SSE streaming.
+    // OpenAI-compatible proxy (generic). Supports SSE streaming.
     if (path === "/api/chat/completions" && req.method === "POST") {
       const body = await readBody(req);
       if (body.stream === true) return await streamChatToClient(req, res, body);
@@ -844,7 +853,7 @@ const server = http.createServer(async (req, res) => {
       // Variant 1: SmartWorkAI Prompt Engine ({ user_field, target_llm, core_task })
       if (body.user_field && body.core_task) {
         const field = String(body.user_field).trim();
-        const llmName = String(body.target_llm || "SwarmConnect").trim();
+        const llmName = String(body.target_llm || "Gateway").trim();
         const task = String(body.core_task).trim();
         const ai = await callLiteLLM({
           taskType: "code",
@@ -883,7 +892,7 @@ const server = http.createServer(async (req, res) => {
             rendered_prompt_text: ai.content,
             how_to_use_instructions: "Copy into your AI workspace and replace any bracketed fields.",
             example_input: `Role: ${field}\nTask: ${task}`,
-            expected_output_description: "Structured production workflow output via SwarmConnect.",
+            expected_output_description: "Structured production workflow output via the gateway.",
           },
           limitInfo: { limit: 100, remaining: 99, resetTime: new Date(Date.now() + 86400000).toISOString(), isPremium: true },
         });
@@ -950,7 +959,7 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { success: true, comparisons: saved, count: saved.length });
       }
 
-      // Variant 4: TurboToolbox / Generic prompt generation via SwarmConnect
+      // Variant 4: TurboToolbox / Generic prompt generation via the gateway
       const messages = normalizeMessages(body);
       if (messages.length === 0) return json(res, 400, { error: "prompt or messages is required" });
       const taskType = path === "/api/topics" ? "reasoning" : (body.taskType || body.mode || "auto");
@@ -997,22 +1006,6 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ...result, message: { role: "assistant", content: result.content } });
     }
 
-    // Narration (gamewithfam)
-    if (path === "/api/generate-narration" && req.method === "POST") {
-      const body = await readBody(req);
-      const prompt = String(body.prompt || body.text || body.context || "Narrate the scene.").trim();
-      const result = await callLiteLLM({
-        taskType: "creative",
-        messages: [
-          { role: "system", content: "You are a vivid, punchy game narrator. Keep it short and energetic." },
-          { role: "user", content: prompt },
-        ],
-        temperature: body.temperature ?? 0.8,
-        max_tokens: clampTokens(body.max_tokens, 220),
-      });
-      return json(res, 200, { narration: result.content, text: result.content, ...result });
-    }
-
     // Vision detect mock (spider-connect)
     if (path === "/api/vision/detect" && req.method === "POST") {
       const body = await readBody(req);
@@ -1025,11 +1018,11 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // SwarmConnect / SwarmAgents Board
-    if (path === "/api/swarm/board" && req.method === "GET") {
-      return json(res, 200, { tasks: state.swarmTasks });
+    // Gateway task board
+    if (path === "/api/gateway/board" && req.method === "GET") {
+      return json(res, 200, { tasks: state.gatewayTasks });
     }
-    if (path === "/api/swarm/board" && req.method === "POST") {
+    if (path === "/api/gateway/board" && req.method === "POST") {
       const body = await readBody(req);
       const task = {
         id: "task-" + crypto.randomUUID().slice(0, 8),
@@ -1041,27 +1034,27 @@ const server = http.createServer(async (req, res) => {
         result: body.result || "",
         createdAt: new Date().toISOString(),
       };
-      state.swarmTasks.unshift(task);
-      state.swarmTasks = state.swarmTasks.slice(0, 100);
+      state.gatewayTasks.unshift(task);
+      state.gatewayTasks = state.gatewayTasks.slice(0, 100);
       saveState();
       return json(res, 201, { task });
     }
-    if (path.startsWith("/api/swarm/board/") && req.method === "PATCH") {
+    if (path.startsWith("/api/gateway/board/") && req.method === "PATCH") {
       const id = decodeURIComponent(path.split("/").pop());
       const body = await readBody(req);
-      const idx = state.swarmTasks.findIndex((t) => t.id === id);
+      const idx = state.gatewayTasks.findIndex((t) => t.id === id);
       if (idx === -1) return json(res, 404, { error: "Task not found" });
-      state.swarmTasks[idx] = { ...state.swarmTasks[idx], ...body, id };
+      state.gatewayTasks[idx] = { ...state.gatewayTasks[idx], ...body, id };
       saveState();
-      return json(res, 200, { task: state.swarmTasks[idx] });
+      return json(res, 200, { task: state.gatewayTasks[idx] });
     }
-    if (path.startsWith("/api/swarm/board/") && req.method === "DELETE") {
+    if (path.startsWith("/api/gateway/board/") && req.method === "DELETE") {
       const id = decodeURIComponent(path.split("/").pop());
-      state.swarmTasks = state.swarmTasks.filter((t) => t.id !== id);
+      state.gatewayTasks = state.gatewayTasks.filter((t) => t.id !== id);
       saveState();
       return json(res, 200, { ok: true });
     }
-    if (path === "/api/swarm/decompose" && req.method === "POST") {
+    if (path === "/api/gateway/decompose" && req.method === "POST") {
       const body = await readBody(req);
       const goal = String(body.goal || "").trim();
       if (!goal) return json(res, 400, { error: "goal is required" });
@@ -1070,7 +1063,7 @@ const server = http.createServer(async (req, res) => {
         messages: [
           {
             role: "system",
-            content: "You are the SwarmConnect Orchestrator. Decompose the user goal into 3-4 concrete tasks. Return ONLY valid JSON: {\"tasks\":[{\"title\":\"...\",\"description\":\"...\",\"agent\":\"coder|architect|tester|designer\",\"priority\":\"high|medium|low\"}]}",
+            content: "You are the Gateway Orchestrator. Decompose the user goal into 3-4 concrete tasks. Return ONLY valid JSON: {\"tasks\":[{\"title\":\"...\",\"description\":\"...\",\"agent\":\"coder|architect|tester|designer\",\"priority\":\"high|medium|low\"}]}",
           },
           { role: "user", content: goal },
         ],
@@ -1094,7 +1087,7 @@ const server = http.createServer(async (req, res) => {
         result: "",
         createdAt: new Date().toISOString(),
       }));
-      state.swarmTasks = [...created, ...state.swarmTasks].slice(0, 100);
+      state.gatewayTasks = [...created, ...state.gatewayTasks].slice(0, 100);
       saveState();
       return json(res, 200, { created, routedTier: llm.routedTier, model: llm.model });
     }
@@ -1150,24 +1143,6 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { scene, routedTier: llm.routedTier, model: llm.model });
     }
 
-    // Generic multiplayer lobby (/mp namespace in realtime.mjs): public room list.
-    // Only rooms with at least one live player are advertised, and the list is
-    // capped so a busy server can't turn one GET into an unbounded response.
-    if (path === "/api/mp/rooms" && req.method === "GET") {
-      const game = (url.searchParams.get("game") || "").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 32);
-      const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
-      const rooms = [...(globalThis.__mpRooms?.values() || [])]
-        .filter((r) => (!game || r.game === game) && r.players.some((p) => p.connected))
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)) // newest first (PR #14)
-        .slice(0, limit)
-        .map((r) => ({
-          code: r.code, game: r.game, status: r.status, maxPlayers: r.maxPlayers,
-          players: r.players.filter((p) => p.connected).map((p) => ({ name: p.name, host: p.id === r.hostId, ready: Boolean(p.ready) })),
-          createdAt: r.createdAt,
-        }));
-      return json(res, 200, { rooms, count: rooms.length }, { "Cache-Control": "no-store" });
-    }
-
     // Anonymous/user session for REST writes (HMAC token, no database lookup).
     if (path === "/api/session" && req.method === "POST") {
       if (!await limitRest(`session:${clientIp(req)}`, { capacity: 30, refillPerSec: 0.2 })) {
@@ -1175,55 +1150,6 @@ const server = http.createServer(async (req, res) => {
       }
       const body = await readBody(req);
       return json(res, 201, sessionAuth.issue({ userId: body.userId, username: body.username }));
-    }
-
-    // Games: Scores & AI Mission Director
-    if (path === "/api/games/scores" && req.method === "GET") {
-      const game = url.searchParams.get("game");
-      const list = game ? state.scores.filter((s) => s.game === game) : state.scores;
-      return json(res, 200, { scores: list.slice(0, 30) });
-    }
-    if (path === "/api/games/scores" && req.method === "POST") {
-      const gate = writeAuth(req, res, "scores");
-      if (!gate) return;
-      if (!await limitRest(`scores:${gate.sub || clientIp(req)}`, restGuard.limits.scoreBucket)) {
-        metrics.note("rest_rejected_total", { route: "scores", reason: "rate_limited" });
-        return json(res, 429, { error: "Too many score submissions. Slow down." });
-      }
-      const body = await readBody(req);
-      const parsed = restGuard.score(body);
-      if (!parsed.ok) {
-        metrics.note("rest_rejected_total", { route: "scores", reason: "invalid" });
-        return json(res, 400, { error: parsed.error });
-      }
-      const entry = {
-        id: crypto.randomUUID().slice(0, 8),
-        ...parsed.entry,
-        createdAt: new Date().toISOString(),
-      };
-      state.scores.push(entry);
-      state.scores.sort((a, b) => b.score - a.score);
-      state.scores = state.scores.slice(0, 100);
-      saveState();
-      return json(res, 201, { entry });
-    }
-    if (path === "/api/games/mission" && req.method === "POST") {
-      const body = await readBody(req);
-      const game = String(body.game || "stickshot");
-      const llm = await callLiteLLM({
-        taskType: "fast",
-        messages: [
-          { role: "system", content: `You are the AI Game Director for ${game}. Return ONLY valid JSON: {"codename":"...","briefing":"...","modifier":"...","enemySpeed":1.15,"waveBonus":250}` },
-          { role: "user", content: `Generate a fresh tactical mission for ${game} at level ${body.level || 1}.` },
-        ],
-        max_tokens: 250,
-      });
-      let mission = { codename: "FRACTURE-42", briefing: "Hold the perimeter and clear all hostiles.", modifier: "Overdrive", enemySpeed: 1.1, waveBonus: 200 };
-      try {
-        const match = llm.content.match(/\{[\s\S]*\}/);
-        mission = { ...mission, ...JSON.parse(match ? match[0] : llm.content) };
-      } catch {}
-      return json(res, 200, { mission, routedTier: llm.routedTier, model: llm.model });
     }
 
     if (path.startsWith("/api/barcode/") && req.method === "GET") {
@@ -1436,29 +1362,30 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { item, items: state.sphereContent });
     }
 
-    // --- Unified Auth (AdaptiveLearn, PuckOff, CalAI, SwarmConnect) ---
+    // --- Unified Auth ---
     if ((path === "/api/auth/register" || path === "/api/auth/login" || path === "/api/auth/signup") && req.method === "POST") {
       const body = await readBody(req);
       const email = String(body.email || "yaeger@yaeger.local").trim().toLowerCase();
       if (!state.adaptiveUsers[email]) {
         state.adaptiveUsers[email] = { id: "u-" + crypto.randomUUID().slice(0, 8), email, name: body.name || body.username || email.split("@")[0], role: "admin", learningStyle: "visual" };
       }
-      const puckUser = getOrCreatePuckUser(state, { email, username: body.username || body.name });
+      const user = getOrCreateUser(state, { email, username: body.username || body.name });
+      if (!user) return json(res, 503, { ok: false, error: "User store is full" });
       saveState();
-      const token = signAuthToken(puckUser.uid, email);
+      const token = signAuthToken(user.uid, email);
       return json(res, path.includes("register") ? 201 : 200, {
         ok: true,
         success: true,
         token,
-        user: { ...state.adaptiveUsers[email], ...puckUser },
+        user: { ...state.adaptiveUsers[email], ...user },
       });
     }
     if (path === "/api/auth/me" && req.method === "GET") {
       const first = Object.values(state.adaptiveUsers)[0] || { id: "u-demo", email: "yaeger@local", name: "Yaeger", username: "yaeger", role: "admin", learningStyle: "visual" };
-      const puck = getOrCreatePuckUser(state, { email: first.email, username: first.username || first.name });
+      const user = getOrCreateUser(state, { email: first.email, username: first.username || first.name });
       const pool = buildKeyPoolInventory().map((p) => ({ id: p.id, label: p.label, prefix: p.maskedKey }));
-      const custom = (state.swarmconnectKeys || []).map((k) => ({ id: k.id, label: k.label, prefix: k.maskedKey || k.id }));
-      return json(res, 200, { ok: true, success: true, user: { ...first, ...puck }, apiKeys: [...custom, ...pool], poolCount: pool.length });
+      const custom = (state.gatewayKeys || []).map((k) => ({ id: k.id, label: k.label, prefix: k.maskedKey || k.id }));
+      return json(res, 200, { ok: true, success: true, user: { ...first, ...(user || {}) }, apiKeys: [...custom, ...pool], poolCount: pool.length });
     }
     if (path === "/api/auth/profile" && req.method === "PATCH") {
       const body = await readBody(req);
@@ -1586,7 +1513,7 @@ const server = http.createServer(async (req, res) => {
     if (path.startsWith("/api/projects/") && path.includes("comparison")) return json(res, 200, { runs: [] });
     if (path === "/api/keys" && req.method === "GET") {
       const pool = buildKeyPoolInventory();
-      const custom = (state.swarmconnectKeys || []).concat(state.directorKeys || []);
+      const custom = (state.gatewayKeys || []).concat(state.directorKeys || []);
       return json(res, 200, { keys: [...pool, ...custom], totalPoolKeys: pool.length });
     }
     if (path === "/api/keys" && req.method === "POST") {
@@ -1740,14 +1667,8 @@ const server = http.createServer(async (req, res) => {
       }
       res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4; charset=utf-8", "Cache-Control": "no-store" });
       return res.end(renderPrometheus({
-        mp_rooms: () => rt.mp.stats().rooms,
-        mp_players: () => rt.mp.stats().players,
-        mp_ghost_seats: () => rt.mp.stats().ghosts,
-        puck_rooms: () => rt.getPuckStats().rooms,
-        puck_players: () => rt.getPuckStats().players,
-        sockets_active: () => rt.getConnectionCount(),
-        rooms_total: () => rt.getRoomCount(),
-        state_scores: () => state.scores.length,
+        state_users: () => Object.keys(state.users || {}).length,
+        state_gateway_tasks: () => (state.gatewayTasks || []).length,
         state_kv_namespaces: () => Object.keys(state.kv || {}).length,
         redis_shared_limiter_up: () => (sharedLimiter ? (sharedLimiter.up() ? 1 : 0) : 0),
       }));
@@ -1831,7 +1752,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 201, { ok: true, report: entry });
     }
 
-    // --- SwarmAgents Original (/apps/swarmagents-orig) ---
+    // --- Agent endpoints (computers, board-agent chat) ---
     if (path === "/api/computers" && req.method === "GET") {
       return json(res, 200, {
         computers: [
@@ -1904,7 +1825,7 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // --- SwarmConnect Original (/apps/swarmconnect-orig & /api/v1/* + Unified Multi-Provider Gateway) ---
+    // --- Provider gateway (/api/v1/* unified multi-provider adapters) ---
     if (path === "/api/v1/status" && req.method === "GET") {
       const pool = buildKeyPoolInventory();
       const counts = { groq: 0, mistral: 0, nvidia: 0 };
@@ -1912,7 +1833,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, status: "online", providers: counts, totalKeys: pool.length, tiers: [...TIERS], gateway: "https://147-224-158-118.sslip.io/api" });
     }
     if (path === "/api/v1/models" && req.method === "GET") {
-      let models = [...TIERS].map((id) => ({ id, object: "model", owned_by: "swarmconnect-litellm" }));
+      let models = [...TIERS].map((id) => ({ id, object: "model", owned_by: "gateway-litellm" }));
       try {
         const up = await fetch(`${LITELLM_URL}/v1/models`, { headers: { Authorization: `Bearer ${LITELLM_KEY}` } });
         if (up.ok) {
@@ -1928,7 +1849,7 @@ const server = http.createServer(async (req, res) => {
       const out = await proxyToLiteLLM(body);
       return json(res, 200, { ...out, output_text: out.choices?.[0]?.message?.content || "" });
     }
-    // Anthropic Messages API adapter -> SwarmConnect LiteLLM
+    // Anthropic Messages API adapter -> gateway LiteLLM
     if (path === "/api/v1/messages" && req.method === "POST") {
       const body = await readBody(req);
       const msgs = [];
@@ -1948,7 +1869,7 @@ const server = http.createServer(async (req, res) => {
         usage: { input_tokens: 120, output_tokens: Math.max(10, Math.round(resLlm.content.length / 4)) },
       });
     }
-    // Google Gemini generateContent adapter -> SwarmConnect LiteLLM
+    // Google Gemini generateContent adapter -> gateway LiteLLM
     if (path.startsWith("/api/v1/gemini") && req.method === "POST") {
       const body = await readBody(req);
       const msgs = [];
@@ -1972,31 +1893,31 @@ const server = http.createServer(async (req, res) => {
       if (req.method === "POST") {
         const body = await readBody(req);
         const item = { id: "mem-" + Date.now(), text: String(body.text || body.content || ""), createdAt: new Date().toISOString() };
-        state.swarmconnectMemory.unshift(item);
+        state.gatewayMemory.unshift(item);
         saveState();
-        return json(res, 201, { ok: true, item, memories: state.swarmconnectMemory });
+        return json(res, 201, { ok: true, item, memories: state.gatewayMemory });
       }
-      return json(res, 200, { memories: state.swarmconnectMemory || [] });
+      return json(res, 200, { memories: state.gatewayMemory || [] });
     }
     if (path === "/api/auth/api-keys" || path.startsWith("/api/auth/api-keys/")) {
-      if (!state.swarmconnectKeys) state.swarmconnectKeys = [];
+      if (!state.gatewayKeys) state.gatewayKeys = [];
       if (req.method === "POST") {
         const body = await readBody(req).catch(() => ({}));
-        const key = "sk-swarm-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
-        const rec = { id: "sw-" + crypto.randomUUID().slice(0, 6), label: body.label || "SwarmConnect Gateway Key", maskedKey: `${key.slice(0, 12)}••••${key.slice(-4)}`, provider: "swarmconnect", status: "active", createdAt: new Date().toISOString() };
-        state.swarmconnectKeys.unshift(rec);
-        state.swarmconnectKeys = state.swarmconnectKeys.slice(0, 50);
+        const key = "sk-gateway-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+        const rec = { id: "gw-" + crypto.randomUUID().slice(0, 6), label: body.label || "Gateway Key", maskedKey: `${key.slice(0, 12)}••••${key.slice(-4)}`, provider: "gateway", status: "active", createdAt: new Date().toISOString() };
+        state.gatewayKeys.unshift(rec);
+        state.gatewayKeys = state.gatewayKeys.slice(0, 50);
         saveState();
-        return json(res, 201, { ok: true, key, record: rec, keys: state.swarmconnectKeys });
+        return json(res, 201, { ok: true, key, record: rec, keys: state.gatewayKeys });
       }
       if (req.method === "DELETE") {
         const id = decodeURIComponent(path.split("/").pop());
-        state.swarmconnectKeys = state.swarmconnectKeys.filter((k) => k.id !== id);
+        state.gatewayKeys = state.gatewayKeys.filter((k) => k.id !== id);
         saveState();
-        return json(res, 200, { ok: true, keys: state.swarmconnectKeys });
+        return json(res, 200, { ok: true, keys: state.gatewayKeys });
       }
       const pool = buildKeyPoolInventory();
-      return json(res, 200, { keys: [...state.swarmconnectKeys, ...pool], totalKeys: pool.length + state.swarmconnectKeys.length });
+      return json(res, 200, { keys: [...state.gatewayKeys, ...pool], totalKeys: pool.length + state.gatewayKeys.length });
     }
     if (path === "/api/auth/gate") {
       return json(res, 200, { ok: true });
@@ -2005,7 +1926,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, balance: 0, credits: "Groq+Mistral+NVIDIA Pool", usedRequests: state.alexaMetrics?.queriesTotal || 0, tiers: [...TIERS] });
     }
 
-    // --- PuckOff (/apps/puckoff) + GameWithFam TTS ---
+    // --- TTS stub, admin users, user profiles ---
     if (path === "/api/tts") {
       // Minimal valid 0.15s silent PCM WAV so Audio('/api/tts?text=...') resolves 200 without errors
       const sampleRate = 8000;
@@ -2018,69 +1939,16 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "audio/wav", "Cache-Control": "no-store" });
       return res.end(buf);
     }
-    if (path === "/api/admin/rooms" && req.method === "GET") {
-      return json(res, 200, { rooms: state.puckoffRooms || [], playersOnline: rt ? rt.getRoomCount() : 1, totalRooms: (state.puckoffRooms || []).length, totalTimePlayedSeconds: 3600 });
-    }
     if (path === "/api/admin/users" && req.method === "GET") {
       if (!isAdminAuthorized(req)) return denyAdmin(res);
-      return json(res, 200, { success: true, users: Object.values(state.puckoffUsers || {}).map((u) => ({ id: u.uid, email: u.email, username: u.username, icons: u.icons || [], freePacks: u.free_packs || 0 })) });
-    }
-    if (path === "/api/admin/revenue" && req.method === "GET") {
-      if (!isAdminAuthorized(req)) return denyAdmin(res);
-      return json(res, 200, { success: true, totalRevenue: "0.00", transactions: [] });
-    }
-    if (path === "/api/admin/simulate-purchase" && req.method === "POST") {
-      if (!isAdminAuthorized(req)) return denyAdmin(res);
-      const body = await readBody(req).catch(() => ({}));
-      const u = getOrCreatePuckUser(state, { email: body.email, uid: body.uid });
-      u.free_packs = (u.free_packs || 0) + 1;
-      u.zoins = (u.zoins || 0) + 500;
-      saveState();
-      return json(res, 200, { success: true, user: u });
-    }
-    if (path.startsWith("/api/inventory/") && req.method === "GET") {
-      const email = decodeURIComponent(path.split("/").pop());
-      const u = getOrCreatePuckUser(state, { email });
-      return json(res, 200, { icons: u.icons || [], freePacks: u.free_packs || 0, zoins: u.zoins || 0 });
-    }
-    if (path === "/api/claim-packs" && req.method === "POST") {
-      const body = await readBody(req).catch(() => ({}));
-      const u = getOrCreatePuckUser(state, { email: body.email });
-      u.free_packs = Math.max(0, (u.free_packs || 1) - Number(body.count || 1));
-      saveState();
-      return json(res, 200, { success: true, remainingPacks: u.free_packs });
+      return json(res, 200, { success: true, users: Object.values(state.users || {}).map((u) => ({ id: u.uid, email: u.email, username: u.username })) });
     }
     if (path.startsWith("/api/user/profile/") && req.method === "GET") {
       const uid = decodeURIComponent(path.split("/").pop());
-      const u = getOrCreatePuckUser(state, { uid });
+      const u = findUser(state, uid);
+      if (!u) return json(res, 404, { success: false, error: "User not found" });
       return json(res, 200, { success: true, profile: u, ...u });
     }
-    if (path === "/api/user/saveInventory" || path === "/api/user/pucks/update" || path === "/api/user/resetInventory") {
-      const body = await readBody(req).catch(() => ({}));
-      const u = getOrCreatePuckUser(state, { uid: body.uid, email: body.email });
-      if (path.endsWith("resetInventory")) {
-        u.zoins = 0; u.xp = 0; u.icons = [];
-      } else if (body.updates && typeof body.updates === "object") {
-        Object.assign(u, body.updates);
-      } else {
-        Object.assign(u, body);
-      }
-      saveState();
-      return json(res, 200, { ok: true, success: true, user: u });
-    }
-    if (path === "/api/user/friends" && req.method === "POST") {
-      const users = Object.values(state.puckoffUsers || {}).slice(0, 10).map((u) => ({ uid: u.uid, username: u.username, email: u.email, onlineStatus: u.online_status || "online" }));
-      return json(res, 200, { success: true, friends: users });
-    }
-    if (path === "/api/user/search" && req.method === "GET") {
-      const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
-      const results = Object.values(state.puckoffUsers || {}).filter((u) => !q || (u.username || "").toLowerCase().includes(q) || (u.email || "").toLowerCase().includes(q)).slice(0, 8);
-      return json(res, 200, { success: true, results });
-    }
-    if (path.startsWith("/api/user/notifications/")) {
-      return json(res, 200, { ok: true, success: true, notifications: [] });
-    }
-    if (path.startsWith("/api/user/")) return json(res, 200, { ok: true, success: true, users: Object.values(state.puckoffUsers || {}), notifications: [] });
 
     // --- AllInOne Nutrition (/apps/allinone) ---
     if ((path === "/api/nutrition/parse" || path === "/api/nutrition/estimate") && req.method === "POST") {
@@ -2120,7 +1988,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(svg);
     }
 
-    // --- Missing App Route Bridges (AdaptiveLearn, Director, Aria, Loop, OurAI, WhatIsBest, SwarmAgents) ---
+    // --- Misc route bridges (i18n, telemetry, runtime, objects) ---
     if (path.startsWith("/api/i18n/")) {
       if (path === "/api/i18n/locales") return json(res, 200, { locales: ["en", "es", "fr"] });
       return json(res, 200, {});
@@ -2162,11 +2030,11 @@ const server = http.createServer(async (req, res) => {
         pool,
       });
     }
-    if (path.startsWith("/api/runtime/") || path === "/api/mcp/swarm-board" || path === "/api/vm/status") {
+    if (path.startsWith("/api/runtime/") || path === "/api/mcp/gateway-board" || path === "/api/vm/status") {
       if (path === "/api/runtime/compute") return json(res, 200, { active: 1, capacity: 4, host: "147-224-158-118.sslip.io" });
       if (path === "/api/runtime/runs") return json(res, 200, { runs: [] });
       if (path === "/api/runtime/threads") return json(res, 200, { threads: [] });
-      if (path === "/api/mcp/swarm-board") return json(res, 200, { tasks: state.swarmTasks || [], messages: [] });
+      if (path === "/api/mcp/gateway-board") return json(res, 200, { tasks: state.gatewayTasks || [], messages: [] });
       if (path === "/api/vm/status") return json(res, 200, { ok: true, status: "ready", mode: "oracle-vps" });
       return json(res, 200, { ok: true });
     }
@@ -2299,7 +2167,7 @@ const server = http.createServer(async (req, res) => {
       const fn = String(body.fn || "");
       const args = Array.isArray(body.args) ? body.args : [];
       if (!state.ariaTasks) state.ariaTasks = [
-        { id: "aria-1", title: "Review SwarmConnect 37-key router", completed: false, priority: "high", durationMin: 15, difficulty: 2, order: 0 },
+        { id: "aria-1", title: "Review gateway 37-key router", completed: false, priority: "high", durationMin: 15, difficulty: 2, order: 0 },
         { id: "aria-2", title: "Explore Aria Flow OS task curation", completed: false, priority: "medium", durationMin: 10, difficulty: 1, order: 1 },
       ];
       if (!state.ariaUser) state.ariaUser = { id: "u-aria", passphrase: "demo", handle: "yaeger", multiplier: 1.5, settings: { theme: "obsidian" } };
@@ -2435,9 +2303,6 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { items: state.sugarFeedback });
     }
     if (path === "/api/metrics/adjust" && req.method === "POST") return json(res, 200, { ok: true });
-    if (path.startsWith("/api/player/")) {
-      return json(res, 200, { id: path.split("/").pop(), name: "Challenger", elo: 1200, wins: 3, votes: 14 });
-    }
     // --- WhatIsBest Comparisons & Voting ---
     if (path === "/api/comparison/random" || path === "/comparison/random") {
       const list = state.whatisbestComparisons || [];
@@ -2632,12 +2497,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const rt = setupRealtime(server, { state, saveState, callLiteLLM, ALLOWED_ORIGINS });
-
 server.listen(PORT, "0.0.0.0", () => {
   // Report the actual bound port (PORT may be 0 = ephemeral, e.g. in tests).
   const boundPort = server.address()?.port ?? PORT;
-  console.log(`yaeger-api (HTTP + SSE + Socket.IO + WS) listening on :${boundPort}`);
+  console.log(`yaeger-api (HTTP + SSE) listening on :${boundPort}`);
   logEvent("info", "server.started", { port: boundPort, authMode: sessionAuth.mode, redis: Boolean(process.env.REDIS_URL) });
 });
 
@@ -2651,13 +2514,11 @@ function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   logEvent("info", "server.shutdown", { signal });
-  try { rt.io.close(); } catch {}
-  try { rt.mp.close(); } catch {}
   try { sharedLimiter?.close?.(); } catch {}
   try { saveState(); } catch {}
   try { server.close(); } catch {}
-  // Deliberately referenced: a graceful stop must terminate even if a socket
-  // library leaves a handle open.
+  // Deliberately referenced: a graceful stop must terminate even if a
+  // keep-alive connection leaves a handle open.
   setTimeout(() => process.exit(0), 50);
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
