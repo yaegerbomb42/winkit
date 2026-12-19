@@ -1,0 +1,256 @@
+// Leave-and-return continuity (focus plan lane 5): presence heartbeats,
+// sleep/resume pause control, deterministic resume-from-journal derivation,
+// and finish/approval notifications. Pure/state-machine module with injected
+// clock + hooks; no imports from the daemon entrypoint.
+//
+// Model: run state is owned by the daemon journal, never by a tab. Two
+// presence kinds are deliberately distinct:
+//   - "tab"     — a browser/device viewing. Losing it NEVER pauses work;
+//                 reconnecting (any device, same pairing identity) restores
+//                 contexts + trajectory from the journal.
+//   - "machine" — the compute host supplying VM/model (helper/runner).
+//                 Losing it pauses active runs cleanly (checkpoint +
+//                 journal frame + SIGSTOP where a live proc exists); its
+//                 return resumes them. The coordination daemon itself never
+//                 hosts VMs.
+
+export const PRESENCE_KINDS = ["tab", "machine"];
+export const MACHINE_TTL_MS = 45_000; // helper heartbeats ~15s; 3 misses = asleep/gone
+export const TAB_TTL_MS = 90_000;
+export const NOTIFICATION_KINDS = ["run-finished", "approval-pending", "run-paused", "run-resumed"];
+
+const cleanId = (v, max = 80) => String(v ?? "").replace(/[^\w.:-]/g, "").slice(0, max);
+
+/**
+ * Presence per (workspace, kind, device). sweep() reports each loss exactly
+ * once; heartbeat() reports a return exactly once after a loss. Identity is
+ * the pairing-bound workspace: any device paired to it sees the same state.
+ */
+export class PresenceTracker {
+  constructor({ now = Date.now, machineTtlMs = MACHINE_TTL_MS, tabTtlMs = TAB_TTL_MS } = {}) {
+    this.now = now;
+    this.ttl = { machine: machineTtlMs, tab: tabTtlMs };
+    this.records = new Map(); // key -> {workspaceId, deviceId, kind, lastSeenAt, lost}
+  }
+  key(workspaceId, kind, deviceId) { return workspaceId + "\0" + kind + "\0" + deviceId; }
+  heartbeat({ workspaceId, deviceId, kind } = {}) {
+    const wsId = cleanId(workspaceId);
+    const dev = cleanId(deviceId) || "unknown";
+    if (!wsId || !PRESENCE_KINDS.includes(kind)) return null;
+    const k = this.key(wsId, kind, dev);
+    const prev = this.records.get(k);
+    const returned = !!(prev && prev.lost);
+    const rec = { workspaceId: wsId, deviceId: dev, kind, lastSeenAt: this.now(), lost: false };
+    this.records.set(k, rec);
+    return { ...rec, returned, firstSeen: !prev };
+  }
+  /** Marks expired records lost; returns only the newly-lost transitions. */
+  sweep(nowMs = this.now()) {
+    const lost = [];
+    for (const rec of this.records.values()) {
+      if (rec.lost) continue;
+      if (nowMs - rec.lastSeenAt > this.ttl[rec.kind]) {
+        rec.lost = true;
+        lost.push({ ...rec, lostAt: nowMs });
+      }
+    }
+    return lost;
+  }
+  list(workspaceId) {
+    return [...this.records.values()]
+      .filter((r) => r.workspaceId === workspaceId)
+      .sort((a, b) => (a.kind + a.deviceId).localeCompare(b.kind + b.deviceId))
+      .map((r) => ({ deviceId: r.deviceId, kind: r.kind, lastSeenAt: r.lastSeenAt, lost: r.lost }));
+  }
+  /** True while at least one machine for the workspace is present (or none ever registered). */
+  machineState(workspaceId) {
+    const machines = [...this.records.values()].filter((r) => r.workspaceId === workspaceId && r.kind === "machine");
+    if (!machines.length) return "unknown"; // no helper registered: never auto-pause
+    return machines.some((r) => !r.lost) ? "present" : "lost";
+  }
+}
+
+/**
+ * Finish/approval notifications: deduped, cursor-replayable history (a
+ * reconnecting device catches up on what it missed), quiet-hours deferral
+ * for run-finished only (approvals and pause/resume always go out — same
+ * rule as channel quietDecision), and an injected channel hook (Telegram
+ * owner chat) fired once per delivered notification.
+ */
+export class NotificationHub {
+  constructor({ now = Date.now, historyCap = 100, inQuiet = () => false, onDeliver = null } = {}) {
+    this.now = now;
+    this.historyCap = historyCap;
+    this.inQuiet = inQuiet;
+    this.onDeliver = onDeliver;
+    this.seq = 0;
+    this.history = []; // delivered, oldest first
+    this.deferred = []; // quiet-hours run-finished, awaiting flush
+    this.seen = new Set(); // dedupe keys, incl. deferred
+    this.listeners = new Set();
+    this.channelErrors = 0;
+  }
+  subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+  dedupeKey(n) { return [n.kind, n.workspaceId, n.runId || "", n.approvalId || ""].join("\0"); }
+  publish(input = {}) {
+    if (!NOTIFICATION_KINDS.includes(input.kind) || !cleanId(input.workspaceId)) return null;
+    const note = {
+      kind: input.kind,
+      workspaceId: cleanId(input.workspaceId),
+      runId: cleanId(input.runId) || null,
+      approvalId: cleanId(input.approvalId) || null,
+      status: cleanId(input.status, 32) || null,
+      title: String(input.title || "").slice(0, 160),
+      body: String(input.body || "").slice(0, 500),
+      trajectory: input.runId ? "/runs/" + cleanId(input.runId) + "/stream" : null,
+    };
+    const key = this.dedupeKey(note);
+    if (this.seen.has(key)) return null;
+    this.seen.add(key);
+    if (note.kind === "run-finished" && this.inQuiet(note.workspaceId)) {
+      this.deferred.push(note);
+      return { ...note, deferred: true };
+    }
+    return this.deliver(note);
+  }
+  deliver(note) {
+    const delivered = { ...note, id: ++this.seq, at: new Date(this.now()).toISOString() };
+    this.history.push(delivered);
+    if (this.history.length > this.historyCap) this.history.splice(0, this.history.length - this.historyCap);
+    for (const fn of [...this.listeners]) { try { fn(delivered); } catch {} }
+    if (this.onDeliver) {
+      // Channel hook is fire-and-forget; failures counted, never thrown into run paths.
+      Promise.resolve().then(() => this.onDeliver(delivered)).catch(() => { this.channelErrors++; });
+    }
+    return delivered;
+  }
+  /** Deliver quiet-deferred notifications whose workspace has left quiet hours. */
+  flushDeferred() {
+    const ready = this.deferred.filter((n) => !this.inQuiet(n.workspaceId));
+    this.deferred = this.deferred.filter((n) => this.inQuiet(n.workspaceId));
+    return ready.map((n) => this.deliver(n));
+  }
+  /** Catch-up for a reconnecting device: delivered notes after its cursor. */
+  since(workspaceId, afterId = 0) {
+    return this.history.filter((n) => n.workspaceId === workspaceId && n.id > afterId);
+  }
+  get cursor() { return this.seq; }
+}
+
+/**
+ * Deterministic resume state from journal meta + frames. Same journal in ->
+ * deep-equal state out, regardless of which device/daemon derives it: frames
+ * are consumed in seq order and every collection is sorted. This is the
+ * reconnect/restore contract — trajectory position (lastSeq/head), pending
+ * approvals, last checkpoint, completed tool calls (never re-run blindly).
+ */
+export function deriveResumeState(meta = {}, frames = []) {
+  const ordered = [...frames].filter((f) => f && Number.isFinite(f.seq)).sort((a, b) => a.seq - b.seq);
+  const pending = new Map();
+  const completedTools = [];
+  let lastCheckpoint = null;
+  let pausedAt = null;
+  let pauseReason = null;
+  let resultText = null;
+  for (const f of ordered) {
+    if (f.type === "winkit" && f.event === "approval:pending" && f.approvalId) {
+      pending.set(String(f.approvalId), { approvalId: String(f.approvalId), tool: String(f.tool || "action").slice(0, 40) });
+    } else if (f.type === "winkit" && f.event === "approval:resolved" && f.approvalId) {
+      pending.delete(String(f.approvalId));
+    } else if (f.type === "winkit" && f.event === "checkpoint" && f.postSha) {
+      lastCheckpoint = String(f.postSha);
+    } else if (f.type === "winkit" && f.event === "run:paused") {
+      pausedAt = f.t ?? null;
+      pauseReason = String(f.reason || "machine-heartbeat-lost").slice(0, 80);
+      if (f.checkpointSha) lastCheckpoint = String(f.checkpointSha);
+    } else if (f.type === "winkit" && f.event === "run:resumed") {
+      pausedAt = null;
+      pauseReason = null;
+    } else if (f.type === "assistant" && f.message && Array.isArray(f.message.content)) {
+      for (const b of f.message.content) if (b && b.type === "tool_use") completedTools.push(String(b.name || "tool").slice(0, 40));
+    } else if (f.type === "result" && typeof f.result === "string") {
+      resultText = f.result.slice(0, 2000);
+    }
+  }
+  const last = ordered[ordered.length - 1] || null;
+  const status = String(meta.status || (last ? "running" : "unknown"));
+  return {
+    runId: String(meta.runId || ""),
+    workspaceId: String(meta.workspaceId || ""),
+    sessionId: meta.sessionId || null,
+    status,
+    prompt: String(meta.prompt || "").slice(0, 2000),
+    startedAt: meta.startedAt || null,
+    endedAt: meta.endedAt || null,
+    lastSeq: last ? last.seq : Number(meta.lastSeq) || 0,
+    head: (last && last.journalHash) || meta.head || null,
+    pendingApprovals: [...pending.values()].sort((a, b) => a.approvalId.localeCompare(b.approvalId)),
+    completedTools,
+    lastCheckpoint,
+    pausedAt: status === "paused" ? pausedAt ?? meta.pausedAt ?? null : null,
+    pauseReason: status === "paused" ? pauseReason ?? meta.pauseReason ?? null : null,
+    resultText,
+    trajectory: meta.runId ? "/runs/" + meta.runId + "/stream" : null,
+  };
+}
+
+/**
+ * What a returning machine/device should do with a run. A live paused proc
+ * resumes in place (SIGCONT); a paused run with no live proc (daemon
+ * restarted) needs a continuation dispatch that carries the journal state —
+ * completed tools are named so the agent does not repeat side effects.
+ */
+export function resumePlan(state, { liveProc = false } = {}) {
+  if (!state || !state.runId) return { action: "none", reason: "no-run" };
+  if (["completed", "error", "stopped", "cancelled", "done"].includes(state.status)) {
+    return { action: "none", reason: "terminal", status: state.status };
+  }
+  if (state.pendingApprovals.length) {
+    return { action: "await-approval", approvalIds: state.pendingApprovals.map((a) => a.approvalId) };
+  }
+  if (state.status === "paused" && liveProc) return { action: "resume-live", runId: state.runId, afterSeq: state.lastSeq };
+  if (state.status === "paused" || state.status === "running") {
+    const tools = state.completedTools.length ? state.completedTools.join(", ") : "none recorded";
+    return {
+      action: "redispatch-continuation",
+      runId: state.runId,
+      afterSeq: state.lastSeq,
+      continuationPrompt:
+        "Resume the interrupted task below. It paused (" + (state.pauseReason || "interrupted") +
+        ") at journal seq " + state.lastSeq + (state.lastCheckpoint ? ", checkpoint " + state.lastCheckpoint : "") +
+        ". Tool calls already completed (do not repeat their side effects): " + tools +
+        ". Inspect current state before acting.\n\nOriginal task: " + state.prompt,
+    };
+  }
+  return { action: "none", reason: "unknown-status", status: state.status };
+}
+
+/**
+ * Pause one live run cleanly: checkpoint first (best-effort, failure is
+ * journaled not fatal), journal run:paused, flip journal status, then
+ * SIGSTOP the proc. Idempotent: pausing a paused/terminal run is a no-op.
+ */
+export async function pauseLiveRun({ run, journal, checkpoint = null, reason = "machine-heartbeat-lost" } = {}) {
+  if (!run || !journal || journal.meta.status !== "running" || run.paused) return { paused: false };
+  let checkpointSha = null;
+  let checkpointError = null;
+  if (checkpoint) {
+    try { checkpointSha = (await checkpoint()).sha || null; }
+    catch (e) { checkpointError = String(e && e.message ? e.message : e).slice(0, 200); }
+  }
+  journal.pause({ reason, checkpointSha, checkpointError });
+  run.paused = true;
+  run.pauseReason = reason;
+  if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGSTOP"); } catch {} }
+  return { paused: true, checkpointSha, checkpointError };
+}
+
+/** Resume a paused live run: SIGCONT, then journal run:resumed. Idempotent. */
+export function resumeLiveRun({ run, journal } = {}) {
+  if (!run || !journal || journal.meta.status !== "paused" || !run.paused) return { resumed: false };
+  if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGCONT"); } catch {} }
+  run.paused = false;
+  run.pauseReason = null;
+  journal.resume({});
+  return { resumed: true };
+}
