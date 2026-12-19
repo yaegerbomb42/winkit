@@ -58,6 +58,10 @@ export type Hazard = Rect & { kind: 'spikes' | 'lava'; dps: number };
 export type BouncePad = Rect & { power: number };
 
 export type ItemKind = 'health' | 'shield' | 'rapid' | 'triple' | 'bigbomb' | 'boots';
+
+/** Weapon ids carried on ArenaInput.weapon / PlayerSnap.weapon. */
+export const WEAPON_NAMES = ['Pistol', 'Shotgun', 'Sniper', 'Grenade'] as const;
+export type WeaponId = 0 | 1 | 2 | 3;
 export type ItemSpawn = { x: number; y: number; kinds: ItemKind[] };
 
 export type WorldDef = {
@@ -206,11 +210,13 @@ export type ArenaInput = {
   bomb: boolean;
   /** Aim direction, radians (0 = right, positive = down, canvas-style). */
   aimAngle: number;
+  /** Selected weapon: 0 Pistol, 1 Shotgun, 2 Sniper, 3 Grenade (fire throws). */
+  weapon: number;
 };
 
 export const NEUTRAL_INPUT: ArenaInput = {
   seq: 0, left: false, right: false, jump: false, dodge: false,
-  shield: false, attack: false, fire: false, bomb: false, aimAngle: 0,
+  shield: false, attack: false, fire: false, bomb: false, aimAngle: 0, weapon: 0,
 };
 
 export type PlayerSnap = {
@@ -234,6 +240,8 @@ export type PlayerSnap = {
   /** Spawn-protection shield active. */
   spawnShield: boolean;
   ammo: number;
+  /** Selected weapon id (see WEAPON_NAMES). */
+  weapon: number;
   reloading: boolean;
   bombReady: boolean;
   /** Active timed effects with seconds remaining. */
@@ -242,7 +250,14 @@ export type PlayerSnap = {
   deaths: number;
 };
 
-export type ProjectileSnap = { id: number; owner: string; x: number; y: number; vx: number; vy: number };
+export type ProjectileSnap = {
+  id: number; owner: string; x: number; y: number; vx: number; vy: number;
+  /** Which gun fired it ('pistol' | 'shotgun' | 'sniper'), for rendering. */
+  kind: string;
+};
+/** Destructible cover crate; x,y is the top-left corner (56x56). Destroyed
+ * crates are omitted from the snapshot until they respawn. */
+export type CrateSnap = { x: number; y: number; hp: number };
 export type BombSnap = { id: number; owner: string; x: number; y: number; vx: number; vy: number; big: boolean; fuse: number };
 export type ItemSnap = { id: number; kind: ItemKind; x: number; y: number };
 
@@ -264,6 +279,7 @@ export type Snapshot = {
   humans: number;
   bots: number;
   players: PlayerSnap[];
+  crates: CrateSnap[];
   projectiles: ProjectileSnap[];
   bombs: BombSnap[];
   items: ItemSnap[];
@@ -302,6 +318,7 @@ export function sanitizeArenaInput(raw: unknown): ArenaInput | null {
   const r = raw as Record<string, unknown>;
   const seqRaw = typeof r.seq === 'number' && Number.isFinite(r.seq) ? Math.floor(r.seq) : 0;
   const aimRaw = typeof r.aimAngle === 'number' && Number.isFinite(r.aimAngle) ? r.aimAngle : 0;
+  const weaponRaw = typeof r.weapon === 'number' && Number.isFinite(r.weapon) ? Math.floor(r.weapon) : 0;
   // Normalise aim to (-PI, PI].
   let aim = aimRaw % (Math.PI * 2);
   if (aim > Math.PI) aim -= Math.PI * 2;
@@ -312,6 +329,7 @@ export function sanitizeArenaInput(raw: unknown): ArenaInput | null {
     dodge: bool(r.dodge), shield: bool(r.shield), attack: bool(r.attack),
     fire: bool(r.fire), bomb: bool(r.bomb),
     aimAngle: aim,
+    weapon: Math.max(0, Math.min(3, weaponRaw)),
   };
 }
 
