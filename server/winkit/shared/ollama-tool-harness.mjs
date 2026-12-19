@@ -124,7 +124,9 @@ async function chatOnce(fetchImpl, host, model, messages, timeoutMs) {
     body: JSON.stringify({ model, messages, tools: HARNESS_TOOLS, stream: false, options: { temperature: 0 } }),
     signal: AbortSignal.timeout(timeoutMs),
   });
-  const body = await r.json().catch(() => null);
+  let body = null;
+  try { body = await r.json(); }
+  catch { body = null; } // non-JSON: HTTP status below carries the failure
   if (!r.ok) {
     const err = new Error(body?.error || ("HTTP " + r.status));
     err.status = r.status;
