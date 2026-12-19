@@ -39,8 +39,11 @@ const OUT = resolve(ROOT, outIdx >= 0 ? args[outIdx + 1] : "out");
 const CONFIG = join(ROOT, "next.config.ts");
 const API_DIR = join(ROOT, "src/app/api");
 const CATALOG_CACHE = join(ROOT, "src/lib/catalog-cache.ts");
+const CAPABILITIES_STORE = join(ROOT, "src/lib/server/capabilities-store.ts");
 const STASH = join(ROOT, ".export-stash-api");
-const TOUCHED = ["next.config.ts", "src/app/api", "src/lib/catalog-cache.ts"];
+const WELL_KNOWN_DIR = join(ROOT, "src/app/.well-known");
+const STASH_WK = join(ROOT, ".export-stash-well-known");
+const TOUCHED = ["next.config.ts", "src/app/api", "src/lib/catalog-cache.ts", "src/lib/server/capabilities-store.ts", "src/app/.well-known"];
 
 const EXPORT_CONFIG = `import type { NextConfig } from "next";
 
@@ -75,6 +78,26 @@ export async function getAggregatedCatalog(): Promise<CatalogSnapshot> {
 }
 `;
 
+const CAPABILITIES_STUB = `/**
+ * TEMPORARY export stub written by scripts/export-pages.mjs: the real module
+ * is server-only and imports an API route handler, which static export
+ * stashes — leaving it in place fails the export typecheck. Its only
+ * importer is that stashed route. Restored byte-identical after the build;
+ * do not commit this version.
+ */
+export type AutoInstallOutcome = { ok: boolean };
+export type ExecutorOpts = Record<string, unknown>;
+const unavailable = (): never => { throw new Error("capabilities store is server-only (export stub)"); };
+export function capabilitiesFile(): string { return unavailable(); }
+export function loadCapabilityStore(): never { return unavailable(); }
+export const capabilityCatalogFor = (): never[] => [];
+export function vaultCredentialNames(): string[] { return []; }
+export async function executeAutoInstall(): Promise<never> { return unavailable(); }
+export async function executeCapabilityUninstall(): Promise<never> { return unavailable(); }
+export function publishToStore(): never { return unavailable(); }
+export function capabilityCatalogSummary(): never { return unavailable(); }
+`;
+
 const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
 const git = (...a) => spawnSync("git", a, { cwd: ROOT, encoding: "utf8" });
 
@@ -88,8 +111,9 @@ function fail(msg) {
 // --restore puts the tree back from git + the stash dir.
 if (RESTORE_ONLY) {
   if (existsSync(STASH) && !existsSync(API_DIR)) { renameSync(STASH, API_DIR); console.log("restored src/app/api from stash"); }
-  const r = git("checkout", "--", "next.config.ts", "src/lib/catalog-cache.ts");
-  console.log(r.status === 0 ? "restored next.config.ts + catalog-cache.ts from git" : `git checkout failed: ${r.stderr}`);
+  if (existsSync(STASH_WK) && !existsSync(WELL_KNOWN_DIR)) { renameSync(STASH_WK, WELL_KNOWN_DIR); console.log("restored src/app/.well-known from stash"); }
+  const r = git("checkout", "--", "next.config.ts", "src/lib/catalog-cache.ts", "src/lib/server/capabilities-store.ts");
+  console.log(r.status === 0 ? "restored next.config.ts + catalog-cache.ts + capabilities-store.ts from git" : `git checkout failed: ${r.stderr}`);
   const left = git("status", "--porcelain", "--", ...TOUCHED).stdout.trim();
   console.log(left ? `still dirty:\n${left}` : "touched paths clean.");
   process.exit(left ? 1 : 0);
@@ -104,13 +128,14 @@ const dirty = git("status", "--porcelain", "--", ...TOUCHED).stdout.trim();
 if (dirty) {
   fail(`touched paths are dirty, refusing to stash over your work:\n${dirty}\nCommit or stash them first.`);
 }
+if (existsSync(STASH_WK)) fail(`${STASH_WK} already exists — a previous run may have crashed. Inspect and remove it manually.`);
 if (existsSync(STASH)) fail(`${STASH} already exists — a previous run may have crashed. Inspect and remove it manually.`);
 
 console.log("export-pages plan:");
 console.log(`  root:        ${ROOT}`);
 console.log(`  output:      ${OUT}`);
 console.log(`  node_modules:${nmSymlink ? " SYMLINK (Turbopack cannot resolve next through it)" : " real directory"}`);
-console.log("  steps: temp export config -> stash src/app/api -> stub catalog-cache -> next build -> restore + verify");
+console.log("  steps: temp export config -> stash src/app/api + .well-known -> stub catalog-cache + capabilities-store -> next build -> restore + verify");
 
 if (CHECK) {
   console.log(nmSymlink
@@ -128,7 +153,7 @@ if (nmSymlink) {
 const backupDir = join(tmpdir(), `winkit-export-backup-${process.pid}`);
 mkdirSync(backupDir, { recursive: true });
 const originals = new Map(); // path -> {sha, backup}
-for (const p of [CONFIG, CATALOG_CACHE]) {
+for (const p of [CONFIG, CATALOG_CACHE, CAPABILITIES_STORE]) {
   const backup = join(backupDir, p.replaceAll("/", "_"));
   cpSync(p, backup);
   originals.set(p, { sha: sha(p), backup });
@@ -140,6 +165,7 @@ const restore = () => {
   if (restored) return;
   restored = true;
   if (existsSync(STASH) && !existsSync(API_DIR)) renameSync(STASH, API_DIR);
+  if (existsSync(STASH_WK) && !existsSync(WELL_KNOWN_DIR)) renameSync(STASH_WK, WELL_KNOWN_DIR);
   for (const [p, { backup }] of originals) if (existsSync(backup)) cpSync(backup, p);
   rmSync(backupDir, { recursive: true, force: true });
 };
@@ -153,7 +179,10 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 try {
   writeFileSync(CONFIG, EXPORT_CONFIG);
   writeFileSync(CATALOG_CACHE, CATALOG_STUB);
+  writeFileSync(CAPABILITIES_STORE, CAPABILITIES_STUB);
   renameSync(API_DIR, STASH);
+  // Dynamic route handler (reads request headers) — cannot static-export.
+  if (existsSync(WELL_KNOWN_DIR)) renameSync(WELL_KNOWN_DIR, STASH_WK);
   console.log("export-pages: building (next build, output=export, basePath=/apps/winkit)…");
   const r = spawnSync("npx", ["next", "build"], { cwd: ROOT, stdio: "inherit" });
   buildStatus = r.status ?? 1;
@@ -168,6 +197,7 @@ for (const [p, { sha: before }] of originals) {
 }
 if (!existsSync(API_DIR)) { console.error("export-pages: src/app/api not restored!"); ok = false; }
 if (existsSync(STASH)) { console.error("export-pages: stash dir left behind!"); ok = false; }
+if (existsSync(STASH_WK)) { console.error("export-pages: .well-known stash dir left behind!"); ok = false; }
 const after = git("status", "--porcelain", "--", ...TOUCHED).stdout.trim();
 if (after) { console.error(`export-pages: touched paths dirty after restore:\n${after}`); ok = false; }
 if (!ok) fail("restoration verification FAILED — inspect the tree before committing anything.");
