@@ -22,3 +22,8 @@ apps/winkit/sprint/
 *.bak.*
 server/**/node_modules/
 server/**/dist/
+
+# Scratch / capture junk — never commit (public-readiness hygiene).
+.tmp/
+*.tmp
+.stranger-tmp-*/

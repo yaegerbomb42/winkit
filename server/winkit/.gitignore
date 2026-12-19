@@ -40,3 +40,7 @@ __pycache__/
 
 # stranger-test scratch (fresh HOME profile, always cleaned)
 .stranger-tmp-*/
+*.tmp
+*.bak.*
+*.tgz
+coverage/

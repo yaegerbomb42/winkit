@@ -119,11 +119,13 @@ export function describeHardware(hw) {
 
 /* ───────────────────────── Ollama ───────────────────────── */
 
-/** Official user-local download (no sudo, no system service). */
+/** Official user-local download (no sudo, no system service).
+ * Linux archives are .tar.zst (the old .tgz names 404 — verified against
+ * ollama.com/download, which redirects to the latest GitHub release). */
 export function ollamaDownload(platform, arch) {
   if (platform === "darwin") return { url: "https://ollama.com/download/Ollama-darwin.zip", kind: "zip" };
-  if (platform === "linux" && (arch === "x64" || arch === "amd64")) return { url: "https://ollama.com/download/ollama-linux-amd64.tgz", kind: "tgz" };
-  if (platform === "linux" && (arch === "arm64" || arch === "aarch64")) return { url: "https://ollama.com/download/ollama-linux-arm64.tgz", kind: "tgz" };
+  if (platform === "linux" && (arch === "x64" || arch === "amd64")) return { url: "https://ollama.com/download/ollama-linux-amd64.tar.zst", kind: "tar.zst" };
+  if (platform === "linux" && (arch === "arm64" || arch === "aarch64")) return { url: "https://ollama.com/download/ollama-linux-arm64.tar.zst", kind: "tar.zst" };
   return null;
 }
 
@@ -191,15 +193,15 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
       if (!got.ok) throw new Error(`downloading Ollama failed (${dl.url}): ${(got.stderr || "").slice(-300) || "curl error"} — check your connection and re-run, or install from https://ollama.com/download`);
       const extract = dl.kind === "zip"
         ? exec("ditto", ["-x", "-k", archive, paths.dir])
-        : exec("tar", ["-xzf", archive, "-C", paths.dir]);
-      if (!extract.ok) throw new Error(`extracting Ollama failed: ${(extract.stderr || "").slice(-300)}`);
+        : exec("tar", ["--zstd", "-xf", archive, "-C", paths.dir]);
+      if (!extract.ok) throw new Error(`extracting Ollama failed: ${(extract.stderr || "").slice(-300)}${dl.kind === "tar.zst" ? " — the Linux archive needs zstd (install the zstd package), or install Ollama from https://ollama.com/download and re-run" : ""}`);
       fs.rmSync(archive, { force: true });
       if (platform === "linux" && gpuVendor === "amd" && arch !== "arm64") {
         // ROCm runtime is a separate overlay package; failure is a warning,
         // CPU inference still works.
-        const rocm = path.join(paths.dir, "ollama-linux-amd64-rocm.tgz");
-        const gotRocm = exec("curl", ["-fsSL", "https://ollama.com/download/ollama-linux-amd64-rocm.tgz", "-o", rocm]);
-        if (gotRocm.ok) exec("tar", ["-xzf", rocm, "-C", paths.dir]);
+        const rocm = path.join(paths.dir, "ollama-linux-amd64-rocm.tar.zst");
+        const gotRocm = exec("curl", ["-fsSL", "https://ollama.com/download/ollama-linux-amd64-rocm.tar.zst", "-o", rocm]);
+        if (gotRocm.ok) exec("tar", ["--zstd", "-xf", rocm, "-C", paths.dir]);
         fs.rmSync(rocm, { force: true });
         record("ollama-rocm", gotRocm.ok ? "ok" : "warn", gotRocm.ok ? "ROCm overlay installed for AMD GPU" : "ROCm overlay download failed; Ollama will run on CPU");
       }

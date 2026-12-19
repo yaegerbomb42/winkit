@@ -44,7 +44,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$MinNodeMajor = 20
+$MinNodeMajor = 22
 $RecommendedNodeMajor = 22
 $NodeDownloadUrl = 'https://nodejs.org'
 $InstallUrl = 'https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh'
