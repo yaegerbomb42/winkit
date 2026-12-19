@@ -1209,7 +1209,7 @@ export function ActivityLog({
             className={`rounded-full border px-1.5 py-px font-mono text-[9px] ${errorsOnly ? "border-red-300/30 text-red-200" : "border-white/[0.08] text-white/35"}`}>errors</button>
           {windowAudit.length > 0 && (
             <button type="button" aria-pressed={showAudit}
-              onClick={() => setShowAudit((v) => { try { localStorage.setItem("winkit:audit-in-log", v ? "0" : "1"); } catch { /* private mode */ } return !v; })}
+              onClick={() => setShowAudit((v) => { try { localStorage.setItem("winkit:audit-in-log", v ? "0" : "1"); } catch (e) { console.warn("winkit: audit-in-log preference not persisted", e); } return !v; })}
               title={replaying ? "Adapter audit events in this session (hidden during replay)" : "Adapter audit events recorded by the daemon during this session, interleaved in the trajectory"}
               className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${showAudit ? "border-teal-300/30 text-teal-100/90" : "border-white/[0.08] text-white/35"}`}>audit {windowAudit.length}</button>
           )}
