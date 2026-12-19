@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-19T00:50:43.019Z",
+  "generatedAt": "2026-12-19T01:08:58.418Z",
   "tool": "scripts/catchaudit",
   "fpVersion": 2,
   "snapshot": {
@@ -7,11 +7,11 @@
     "note": "tree drifts under concurrent edits; regenerate baseline if check reports stale/new after unrelated edits"
   },
   "counts": {
-    "total": 398,
+    "total": 400,
     "byTier": {
       "HIGH": 12,
       "MEDIUM": 341,
-      "LOW": 45
+      "LOW": 47
     },
     "byFile": {
       "public/winkit.mjs": 14,
@@ -121,6 +121,7 @@
       "src/components/LoadingScreen.tsx": 1,
       "src/components/MemoryPanel.tsx": 1,
       "src/components/Onboarding.tsx": 4,
+      "src/components/OnboardingChecklist.tsx": 2,
       "src/components/ProviderProfilesPanel.tsx": 5,
       "src/components/RunNotifications.tsx": 3,
       "src/components/RunsLibrary.tsx": 1,
@@ -1726,6 +1727,14 @@
       "fpVersion": 2
     },
     {
+      "fingerprint": "887c566fc113ef498bd3afc52448ce453d8e398f1095116969f25a6268bd279f",
+      "file": "src/components/OnboardingChecklist.tsx",
+      "kind": "empty-catch",
+      "tier": "LOW",
+      "contextLabel": "dismiss",
+      "fpVersion": 2
+    },
+    {
       "fingerprint": "88d50b72034180de078ddec5d8c08af3631de6bd4be0dd4aed66335fe516e3af",
       "file": "src/components/LoadingScreen.tsx",
       "kind": "noop-catch",
@@ -1923,6 +1932,14 @@
       "kind": "noop-catch",
       "tier": "LOW",
       "contextLabel": "probeDaemon",
+      "fpVersion": 2
+    },
+    {
+      "fingerprint": "959ec89f9eaaf8efb231c5d1ce84505b5bb50787ce9a722007b61555b2cc1910",
+      "file": "src/components/OnboardingChecklist.tsx",
+      "kind": "noop-catch",
+      "tier": "LOW",
+      "contextLabel": "refreshProfiles",
       "fpVersion": 2
     },
     {
