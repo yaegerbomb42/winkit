@@ -7,9 +7,12 @@ import {
   GitBranch,
   Image as ImageIcon,
   Infinity as InfinityIcon,
+  Mic,
   Paperclip,
   Square,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -26,6 +29,18 @@ import {
 } from "@/lib/autonomous";
 import { DEPTH_LEVELS, depthInfo, inferDepthLevel, normalizeDepthLevel } from "@/lib/sculptor";
 import { getSettings, providerOf, useSettings } from "@/lib/settings";
+import {
+  cancelSpeech,
+  collectTranscript,
+  composeDictation,
+  dictationErrorMessage,
+  dictationSupported,
+  loadSpokenSummaryPref,
+  recognitionCtor,
+  saveSpokenSummaryPref,
+  speechSupported,
+  type SpeechRecognitionLike,
+} from "@/lib/voice";
 
 const GH = /https?:\/\/github\.com\/[\w.-]+\/[\w.-]+/g;
 
@@ -73,6 +88,104 @@ export function InputBar({
 
   const dragDepth = useRef(0);
   const [dropNote, setDropNote] = useState("");
+
+  // Voice in/out (Web Speech API): feature-detected after mount so SSR markup
+  // stays stable; unsupported browsers simply never see the buttons.
+  const [voice, setVoice] = useState({ dictation: false, speech: false });
+  const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState("");
+  const [spokenOn, setSpokenOn] = useState(false);
+  const recognition = useRef<SpeechRecognitionLike | null>(null);
+  const dictation = useRef({ base: "", final: "", last: "" });
+
+  useEffect(() => {
+    // Deferred a tick to keep SSR markup stable (same pattern as Workspace).
+    const t = setTimeout(() => {
+      setVoice({ dictation: dictationSupported(window), speech: speechSupported(window) });
+      setSpokenOn(loadSpokenSummaryPref(window.localStorage));
+    }, 0);
+    return () => {
+      clearTimeout(t);
+      // Never leave the microphone (or a summary) running past unmount.
+      try {
+        recognition.current?.abort();
+      } catch {}
+      recognition.current = null;
+    };
+  }, []);
+
+  const fitTextarea = () => {
+    const el = ta.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(160, el.scrollHeight) + "px";
+  };
+
+  const stopDictation = () => {
+    try {
+      recognition.current?.stop();
+    } catch {}
+  };
+
+  const toggleDictation = () => {
+    if (listening) {
+      stopDictation();
+      return;
+    }
+    const Ctor = recognitionCtor(window);
+    if (!Ctor) return;
+    let rec: SpeechRecognitionLike;
+    try {
+      rec = new Ctor();
+    } catch {
+      setVoiceNote("Dictation isn't available in this browser.");
+      return;
+    }
+    dictation.current = { base: text, final: "", last: text };
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.continuous = true;
+    rec.maxAlternatives = 1;
+    rec.onresult = (ev) => {
+      const { finalText, interimText } = collectTranscript(ev);
+      if (finalText) dictation.current.final += finalText;
+      const composed = composeDictation(dictation.current.base, dictation.current.final, interimText);
+      dictation.current.last = composed;
+      setText(composed);
+      requestAnimationFrame(fitTextarea);
+    };
+    rec.onerror = (ev) => {
+      const msg = dictationErrorMessage(ev.error);
+      if (msg) setVoiceNote(msg);
+    };
+    rec.onend = () => {
+      recognition.current = null;
+      setListening(false);
+      // Settle on base + final only; any trailing interim guess is dropped.
+      // Only settle if the user hasn't typed over the dictation meanwhile.
+      setText((cur) => (cur === dictation.current.last
+        ? composeDictation(dictation.current.base, dictation.current.final, "")
+        : cur));
+      requestAnimationFrame(fitTextarea);
+    };
+    recognition.current = rec;
+    setVoiceNote("");
+    try {
+      rec.start();
+      setListening(true);
+      ta.current?.focus();
+    } catch {
+      recognition.current = null;
+      setVoiceNote("Dictation couldn't start — try again.");
+    }
+  };
+
+  const toggleSpoken = () => {
+    const next = !spokenOn;
+    setSpokenOn(next);
+    saveSpokenSummaryPref(window.localStorage, next);
+    if (!next) cancelSpeech(window);
+  };
 
   // 24/7 Autonomous: toggle, target depth and safety limits persist per workspace;
   // the daemon supervisor is authoritative for status, polled while active.
@@ -145,6 +258,7 @@ export function InputBar({
   const submit = () => {
     const prompt = text.trim();
     if (!prompt || running) return;
+    if (listening) stopDictation();
     if (autoPrefs.enabled) {
       // The prompt becomes the 24/7 objective; the daemon supervisor runs bounded
       // cycles from state.md until STATUS: COMPLETE or Stop.
@@ -306,6 +420,11 @@ export function InputBar({
       )}
 
       {dropNote && <div className="px-3.5 pt-2 text-[11.5px] text-amber-200/80">{dropNote}</div>}
+      {(listening || voiceNote) && (
+        <div className={`px-3.5 pt-2 text-[11.5px] ${listening ? "text-teal-200/85" : "text-amber-200/80"}`} role={listening ? undefined : "alert"}>
+          {listening ? "Listening — speak, then tap the microphone again to stop." : voiceNote}
+        </div>
+      )}
 
       {atts.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
@@ -540,6 +659,32 @@ export function InputBar({
           >
             <InfinityIcon size={16} />
           </button>
+          {voice.dictation && (
+            <button
+              type="button"
+              onClick={toggleDictation}
+              className={`icon-btn h-8 w-8 ${listening ? "animate-pulse" : ""}`}
+              aria-label={listening ? "Stop dictation" : "Dictate prompt"}
+              aria-pressed={listening}
+              title={listening ? "Stop dictation" : "Dictate prompt (speech to text)"}
+              data-on={listening}
+            >
+              <Mic size={16} />
+            </button>
+          )}
+          {voice.speech && (
+            <button
+              type="button"
+              onClick={toggleSpoken}
+              className="icon-btn h-8 w-8"
+              aria-label="Spoken run summary"
+              aria-pressed={spokenOn}
+              title={spokenOn ? "Spoken summary on — winkit reads the result aloud when a run finishes" : "Spoken summary off — turn on to hear the result when a run finishes"}
+              data-on={spokenOn}
+            >
+              {spokenOn ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+          )}
           <span className="mx-1 h-4 w-px flex-none bg-white/10" aria-hidden />
           <select
             value={depth}

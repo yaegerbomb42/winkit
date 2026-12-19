@@ -49,6 +49,7 @@ import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
 import { STARTER_OBJECTIVES } from "@/lib/ignition";
+import { cancelSpeech, loadSpokenSummaryPref, speakText, spokenSummary } from "@/lib/voice";
 import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
 
 /* ── inspector sheet: secondary panels live behind one calm segmented tab bar ── */
@@ -519,6 +520,29 @@ export default function Workspace() {
     },
     [agent.running, link, onSend, state?.running],
   );
+
+  /* ── spoken summary: read the result aloud when a run finishes (opt-in
+     toggle in the composer, persisted in localStorage) ── */
+  const entriesRef = useRef(agent.entries);
+  useEffect(() => { entriesRef.current = agent.entries; });
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (agent.running) {
+      wasRunning.current = true;
+      cancelSpeech(window); // a new run silences the previous summary
+      return;
+    }
+    if (!wasRunning.current) return;
+    wasRunning.current = false;
+    if (!loadSpokenSummaryPref(window.localStorage)) return;
+    // Brief settle so the final assistant entry lands before we pick the text.
+    const t = setTimeout(() => {
+      const text = spokenSummary(entriesRef.current);
+      if (text) speakText(window, text);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [agent.running]);
+  useEffect(() => () => cancelSpeech(window), []);
 
   const open = useCallback((t: SettingsTab) => setTab(t), []);
   const simple = s.uiMode === "simple";
