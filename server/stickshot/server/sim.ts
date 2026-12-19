@@ -19,6 +19,7 @@ import {
   type ArenaEvent,
   type ArenaInput,
   type BombSnap,
+  type CrateSnap,
   type ItemKind,
   type ItemSnap,
   type Platform,
@@ -59,6 +60,25 @@ export const TUNING = {
   bulletLife: 0.9,
   magazine: 12,
   reloadTime: 1.1,
+  // Weapons (input.weapon): 0 pistol above, 1 shotgun, 2 sniper, 3 grenade.
+  shotgunPellets: 6,
+  shotgunSpread: 0.19, // radians, pellets fan across +/- this
+  shotgunDamage: 6, // per pellet, before range falloff
+  shotgunLife: 0.32,
+  shotgunCooldown: 0.73,
+  shotgunAmmoCost: 2,
+  shotgunRecoil: 300,
+  sniperDamage: 42,
+  sniperSpeed: 2400,
+  sniperLife: 1.1,
+  sniperCooldown: 1.08,
+  sniperAmmoCost: 3,
+  sniperRecoil: 360,
+  grenadeCooldown: 1.15,
+  // Destructible cover crates (56x56, top-left coords in snapshot).
+  crateSize: 56,
+  crateHp: 115,
+  crateRespawn: 20,
   bombCooldown: 4,
   bombFuse: 1.6,
   bombRadius: 155,
@@ -70,6 +90,14 @@ export const TUNING = {
   itemRespawnMin: 13,
   itemRespawnMax: 22,
 } as const;
+
+/** Crate top-left spots: symmetric pairs inside the keeps and flanking the
+ * ground cover walls, sitting on the ground (top y=1080, so y=1080-56). */
+export const CRATE_SPOTS: readonly { x: number; y: number }[] = [
+  { x: 320, y: 1024 }, { x: 2824, y: 1024 }, // inside left / right keep
+  { x: 500, y: 1024 }, { x: 2644, y: 1024 }, // beside cover walls 640 / 2528
+  { x: 1092, y: 1024 }, { x: 2052, y: 1024 }, // beside cover walls 1180 / 1988
+];
 
 const BOT_NAMES = [
   'Rookie', 'Vex', 'Pixel', 'Dash', 'Nova', 'Echo', 'Bolt', 'Rogue',
@@ -88,6 +116,12 @@ type BotBrain = {
   goalX: number;
   goalY: number;
   goalItem: boolean;
+  /** Goal is the far side of a crate (hurt bot taking cover). */
+  goalCover: boolean;
+  /** Chosen weapon id, re-decided only on decision ticks (hysteresis). */
+  weapon: number;
+  /** Tick until which a grenade choice is held before re-rolling. */
+  weaponHoldUntil: number;
   strafeDir: number;
   strafeIn: number;
   visibleFor: number;
@@ -125,6 +159,8 @@ export type Combatant = {
   spawnShield: number;
   meleeCd: number;
   gunCd: number;
+  /** Selected weapon id 0..3 (mirrors latest input.weapon). */
+  weapon: number;
   ammo: number;
   reloadIn: number;
   bombCd: number;
@@ -139,7 +175,11 @@ export type Combatant = {
   brain: BotBrain | null;
 };
 
-type Projectile = { id: number; owner: string; x: number; y: number; vx: number; vy: number; life: number };
+type Projectile = {
+  id: number; owner: string; x: number; y: number; vx: number; vy: number;
+  life: number; maxLife: number; dmg: number; kind: 'pistol' | 'shotgun' | 'sniper';
+};
+type Crate = { x: number; y: number; hp: number; respawnIn: number };
 type Bomb = { id: number; owner: string; x: number; y: number; vx: number; vy: number; big: boolean; fuse: number };
 type Item = { id: number; kind: ItemKind; x: number; y: number; spawnIdx: number };
 
@@ -172,6 +212,7 @@ export class Arena {
   tick = 0;
   players = new Map<string, Combatant>();
   private projectiles: Projectile[] = [];
+  crates: Crate[] = CRATE_SPOTS.map((c) => ({ x: c.x, y: c.y, hp: TUNING.crateHp, respawnIn: 0 }));
   private bombs: Bomb[] = [];
   private items: Item[] = [];
   private itemTimers: number[];
@@ -295,7 +336,7 @@ export class Arena {
       grounded: false, coyote: 0, risingFromJump: false, jumps: 0, dead: false, respawnIn: 0,
       dodgeT: 0, dodgeCd: 0, shieldMeter: TUNING.shieldMeterMax, shieldRegenDelay: 0,
       shielding: false, spawnShield: TUNING.spawnShieldTime,
-      meleeCd: 0, gunCd: 0, ammo: TUNING.magazine, reloadIn: 0, bombCd: 0,
+      meleeCd: 0, gunCd: 0, weapon: 0, ammo: TUNING.magazine, reloadIn: 0, bombCd: 0,
       effects: [], kills: 0, deaths: 0, lastAttacker: null,
       input: { ...NEUTRAL_INPUT }, prevInput: { ...NEUTRAL_INPUT }, lastInputSeq: 0,
       brain: bot ? {
@@ -304,7 +345,8 @@ export class Arena {
         aimErr: 0.16 - skill * 0.11,
         aggression: 0.35 + this.rng() * 0.6,
         thinkIn: this.rng() * 0.3,
-        targetId: null, goalX: spot.x, goalY: spot.y, goalItem: false,
+        targetId: null, goalX: spot.x, goalY: spot.y, goalItem: false, goalCover: false,
+        weapon: 0, weaponHoldUntil: 0,
         strafeDir: this.rng() < 0.5 ? -1 : 1, strafeIn: 1 + this.rng() * 2,
         visibleFor: 0, shieldHold: 0, pulse: {},
         stuckX: spot.x, stuckT: 0, wanderUntil: 0, jumpHold: 0, jumpDelay: 0, wanderSeed: this.rng() * 1000,
@@ -341,6 +383,12 @@ export class Arena {
       if (p.bot && p.brain && !p.dead) this.botThink(p, dt);
     }
     for (const p of this.players.values()) this.stepPlayer(p, dt);
+    for (const c of this.crates) {
+      if (c.hp <= 0 && c.respawnIn > 0) {
+        c.respawnIn -= dt;
+        if (c.respawnIn <= 0) c.hp = TUNING.crateHp;
+      }
+    }
     this.stepProjectiles(dt);
     this.stepBombs(dt);
     this.stepItems(dt);
@@ -368,6 +416,7 @@ export class Arena {
       p.shieldMeter = Math.min(TUNING.shieldMeterMax, p.shieldMeter + TUNING.shieldRegen * dt);
     }
 
+    p.weapon = clamp(Math.floor(inp.weapon ?? 0), 0, 3);
     if (p.dead) {
       p.respawnIn -= dt;
       p.shielding = false;
@@ -545,32 +594,75 @@ export class Arena {
 
   private fire(p: Combatant): void {
     if (p.gunCd > 0 || p.shielding || p.reloadIn > 0) return;
-    if (p.ammo <= 0) {
-      p.reloadIn = TUNING.reloadTime;
-      return;
-    }
     const rapid = p.effects.some((e) => e.kind === 'rapid');
-    const triple = p.effects.some((e) => e.kind === 'triple');
-    p.gunCd = rapid ? TUNING.rapidCooldown : TUNING.gunCooldown;
-    p.ammo--;
-    if (p.ammo <= 0) p.reloadIn = TUNING.reloadTime;
-    const angles = triple ? [-0.09, 0, 0.09] : [0];
-    for (const off of angles) {
-      const a = p.aimAngle + off + (this.rng() - 0.5) * 0.03;
+    const weapon = clamp(Math.floor(p.input.weapon ?? 0), 0, 3);
+    p.weapon = weapon;
+    // Rapid shortens every weapon's cycle; triple-shot is pistol-only.
+    const cdScale = rapid ? 0.55 : 1;
+    const spawn = (angle: number, speed: number, life: number, dmg: number, kind: Projectile['kind']) => {
       this.projectiles.push({
         id: this.nextEntityId++, owner: p.id,
         x: p.x + Math.cos(p.aimAngle) * 30,
         y: p.y - 6 + Math.sin(p.aimAngle) * 30,
-        vx: Math.cos(a) * TUNING.bulletSpeed,
-        vy: Math.sin(a) * TUNING.bulletSpeed,
-        life: TUNING.bulletLife,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life, maxLife: life, dmg, kind,
       });
+    };
+    const spendAmmo = (cost: number): boolean => {
+      if (p.ammo < cost) { p.reloadIn = TUNING.reloadTime; return false; }
+      p.ammo -= cost;
+      if (p.ammo <= 0) p.reloadIn = TUNING.reloadTime;
+      return true;
+    };
+    const recoil = (power: number) => {
+      p.vx -= Math.cos(p.aimAngle) * power;
+      p.vy -= Math.sin(p.aimAngle) * power * 0.6;
+    };
+
+    if (weapon === 3) {
+      // Grenade: fire lobs a bomb on the gun cycle, no bombCd gate and no
+      // ammo cost (the E-key bomb keeps its own long cooldown).
+      p.gunCd = TUNING.grenadeCooldown * cdScale;
+      this.throwBomb(p, true);
+      return;
+    }
+    if (weapon === 1) {
+      if (!spendAmmo(TUNING.shotgunAmmoCost)) return;
+      p.gunCd = TUNING.shotgunCooldown * cdScale;
+      const n = TUNING.shotgunPellets;
+      for (let i = 0; i < n; i++) {
+        const off = -TUNING.shotgunSpread + (2 * TUNING.shotgunSpread * i) / (n - 1);
+        spawn(p.aimAngle + off + (this.rng() - 0.5) * 0.02,
+          TUNING.bulletSpeed, TUNING.shotgunLife, TUNING.shotgunDamage, 'shotgun');
+      }
+      recoil(TUNING.shotgunRecoil);
+      return;
+    }
+    if (weapon === 2) {
+      if (!spendAmmo(TUNING.sniperAmmoCost)) return;
+      p.gunCd = TUNING.sniperCooldown * cdScale;
+      spawn(p.aimAngle, TUNING.sniperSpeed, TUNING.sniperLife, TUNING.sniperDamage, 'sniper');
+      recoil(TUNING.sniperRecoil);
+      return;
+    }
+    // Pistol (weapon 0): the original gun.
+    if (!spendAmmo(1)) return;
+    const triple = p.effects.some((e) => e.kind === 'triple');
+    p.gunCd = rapid ? TUNING.rapidCooldown : TUNING.gunCooldown;
+    const angles = triple ? [-0.09, 0, 0.09] : [0];
+    for (const off of angles) {
+      spawn(p.aimAngle + off + (this.rng() - 0.5) * 0.03,
+        TUNING.bulletSpeed, TUNING.bulletLife, TUNING.gunDamage, 'pistol');
     }
   }
 
-  private throwBomb(p: Combatant): void {
-    if (p.bombCd > 0 || p.shielding) return;
-    p.bombCd = TUNING.bombCooldown;
+  private throwBomb(p: Combatant, viaWeapon = false): void {
+    if (p.shielding) return;
+    if (!viaWeapon) {
+      if (p.bombCd > 0) return;
+      p.bombCd = TUNING.bombCooldown;
+    }
     const bigIdx = p.effects.findIndex((e) => e.kind === 'bigbomb');
     const big = bigIdx >= 0;
     if (big) p.effects.splice(bigIdx, 1);
@@ -585,29 +677,61 @@ export class Arena {
     });
   }
 
+  /** Damage a crate; destroyed crates vanish and respawn after a delay. */
+  private damageCrate(c: Crate, amount: number): void {
+    if (c.hp <= 0 || amount <= 0) return;
+    c.hp -= amount;
+    if (c.hp <= 0) { c.hp = 0; c.respawnIn = TUNING.crateRespawn; }
+  }
+
   private stepProjectiles(dt: number): void {
     const alive: Projectile[] = [];
     for (const pr of this.projectiles) {
       pr.life -= dt;
-      pr.x += pr.vx * dt;
-      pr.y += pr.vy * dt;
-      if (pr.life <= 0 || pr.x < 0 || pr.x > this.world.width || pr.y < -200 || pr.y > this.world.height) continue;
+      if (pr.life <= 0) continue;
+      // Shotgun pellets lose punch with range (full up close, ~35% at max).
+      const dmg = pr.kind === 'shotgun'
+        ? pr.dmg * (0.35 + 0.65 * clamp(pr.life / pr.maxLife, 0, 1))
+        : pr.dmg;
+      // Substep in <=16px chunks: a sniper round moves 80px/tick and would
+      // otherwise tunnel through 56px crates, cover walls, and players.
+      const dist = Math.hypot(pr.vx, pr.vy) * dt;
+      const chunks = Math.max(1, Math.ceil(dist / 16));
       let consumed = false;
-      for (const plat of this.world.platforms) {
-        if (plat.oneWay) continue;
-        if (pr.x >= plat.x && pr.x <= plat.x + plat.w && pr.y >= plat.y && pr.y <= plat.y + plat.h) {
+      for (let i = 0; i < chunks && !consumed; i++) {
+        pr.x += (pr.vx * dt) / chunks;
+        pr.y += (pr.vy * dt) / chunks;
+        if (pr.x < 0 || pr.x > this.world.width || pr.y < -200 || pr.y > this.world.height) {
           consumed = true;
           break;
         }
-      }
-      if (consumed) continue;
-      for (const t of this.players.values()) {
-        if (t.dead || t.id === pr.owner) continue;
-        if (Math.abs(pr.x - t.x) < 24 && Math.abs(pr.y - t.y) < 38) {
-          t.vx += Math.sign(pr.vx) * 90;
-          this.damage(t, TUNING.gunDamage, pr.owner, 'gun', pr.x - Math.sign(pr.vx) * 40);
-          consumed = true;
-          break;
+        for (const plat of this.world.platforms) {
+          if (plat.oneWay) continue;
+          if (pr.x >= plat.x && pr.x <= plat.x + plat.w && pr.y >= plat.y && pr.y <= plat.y + plat.h) {
+            consumed = true;
+            break;
+          }
+        }
+        if (consumed) break;
+        // Destructible cover: intact crates stop shots and take the damage.
+        for (const c of this.crates) {
+          if (c.hp <= 0) continue;
+          if (pr.x >= c.x && pr.x <= c.x + TUNING.crateSize &&
+              pr.y >= c.y && pr.y <= c.y + TUNING.crateSize) {
+            this.damageCrate(c, dmg);
+            consumed = true;
+            break;
+          }
+        }
+        if (consumed) break;
+        for (const t of this.players.values()) {
+          if (t.dead || t.id === pr.owner) continue;
+          if (Math.abs(pr.x - t.x) < 24 && Math.abs(pr.y - t.y) < 38) {
+            t.vx += Math.sign(pr.vx) * (pr.kind === 'sniper' ? 240 : 90);
+            this.damage(t, dmg, pr.owner, pr.kind, pr.x - Math.sign(pr.vx) * 40);
+            consumed = true;
+            break;
+          }
         }
       }
       if (!consumed) alive.push(pr);
@@ -650,6 +774,12 @@ export class Arena {
     const radius = b.big ? TUNING.bigBombRadius : TUNING.bombRadius;
     const maxDmg = b.big ? TUNING.bigBombDamage : TUNING.bombDamage;
     this.events.push({ type: 'explosion', x: Math.round(b.x), y: Math.round(b.y), radius });
+    for (const c of this.crates) {
+      if (c.hp <= 0) continue;
+      const d = Math.sqrt(dist2(b.x, b.y, c.x + TUNING.crateSize / 2, c.y + TUNING.crateSize / 2));
+      if (d > radius + TUNING.crateSize / 2) continue;
+      this.damageCrate(c, maxDmg * clamp(1 - d / (radius + TUNING.crateSize / 2), 0.15, 1));
+    }
     for (const t of this.players.values()) {
       if (t.dead) continue;
       const d = Math.sqrt(dist2(b.x, b.y, t.x, t.y));
@@ -784,6 +914,12 @@ export class Arena {
       if (plat.oneWay) continue;
       if (segmentHitsRect(ax, ay, bx, by, plat)) return false;
     }
+    // Intact crates are real cover: they break line of sight too.
+    for (const c of this.crates) {
+      if (c.hp <= 0) continue;
+      if (segmentHitsRect(ax, ay, bx, by,
+        { x: c.x, y: c.y, w: TUNING.crateSize, h: TUNING.crateSize })) return false;
+    }
     return true;
   }
 
@@ -828,11 +964,46 @@ export class Arena {
       const target = bestVis ?? bestAny;
       b.targetId = target?.id ?? null;
 
-      // Goal: health when hurt, else target, else wander to a spawn/item point.
+      // Weapon by target range, decided only here (hysteresis bands stop
+      // flicker at the boundaries): shotgun close, sniper far, occasional
+      // grenade at mid range (held a few seconds once picked), else pistol.
+      if (target) {
+        const d = Math.sqrt(Math.min(bestVis ? bestVisD : Infinity, bestAnyD));
+        const cur = b.weapon;
+        if (d < 300 || (cur === 1 && d < 360)) b.weapon = 1;
+        else if (d > 750 || (cur === 2 && d > 660)) b.weapon = 2;
+        else if (d >= 300 && d <= 700) {
+          if (cur === 3 && this.tick < b.weaponHoldUntil) b.weapon = 3;
+          else if (this.rng() < 0.2) { b.weapon = 3; b.weaponHoldUntil = this.tick + 75; }
+          else b.weapon = 0;
+        } else b.weapon = 0;
+      }
+
+      // Goal: health when hurt, else cover when hurt, else target, else wander.
       b.goalItem = false;
+      b.goalCover = false;
       const health = this.items.find((it) => it.kind === 'health' || it.kind === 'shield');
       if (p.hp < 38 && health) {
         b.goalX = health.x; b.goalY = health.y; b.goalItem = true;
+      } else if (p.hp < 45 && target) {
+        // Take cover: stand on the far side of the nearest intact crate
+        // from the target, so the crate breaks line of sight / eats shots.
+        let crate: Crate | null = null;
+        let cd = Infinity;
+        for (const c of this.crates) {
+          if (c.hp <= 0) continue;
+          const d = dist2(p.x, p.y, c.x + TUNING.crateSize / 2, c.y + TUNING.crateSize / 2);
+          if (d < cd) { cd = d; crate = c; }
+        }
+        if (crate) {
+          const cx = crate.x + TUNING.crateSize / 2;
+          const side = cx >= target.x ? 1 : -1;
+          b.goalX = cx + side * (TUNING.crateSize / 2 + 26);
+          b.goalY = crate.y + TUNING.crateSize / 2;
+          b.goalCover = true;
+        } else {
+          b.goalX = target.x; b.goalY = target.y;
+        }
       } else if (target && (bestVis || bestAnyD < 2400 ** 2)) {
         b.goalX = target.x; b.goalY = target.y;
       } else if (this.tick > b.wanderUntil || Math.hypot(b.goalX - p.x, b.goalY - p.y) < 90) {
@@ -844,7 +1015,7 @@ export class Arena {
       }
 
       // Occasional bomb lob at a mid-range target.
-      if (target && bestVis && p.bombCd <= 0) {
+      if (target && bestVis && p.bombCd <= 0 && b.weapon !== 3) {
         const d = Math.sqrt(bestVisD);
         if (d > 260 && d < 700 && this.rng() < 0.16 + b.aggression * 0.22) b.pulse.bomb = true;
       }
@@ -855,13 +1026,16 @@ export class Arena {
     const tDist = liveTarget ? Math.hypot(liveTarget.x - p.x, liveTarget.y - p.y) : Infinity;
     const tLos = liveTarget ? this.hasLos(p.x, p.y - 6, liveTarget.x, liveTarget.y - 6) : false;
     b.visibleFor = tLos ? b.visibleFor + dt : 0;
-    if (liveTarget && !b.goalItem) { b.goalX = liveTarget.x; b.goalY = liveTarget.y; }
+    if (liveTarget && !b.goalItem && !b.goalCover) { b.goalX = liveTarget.x; b.goalY = liveTarget.y; }
 
     // --- movement ---
     const dx = b.goalX - p.x;
     const dy = b.goalY - p.y;
     let move = 0;
-    if (liveTarget && tLos && !b.goalItem) {
+    if (b.goalCover) {
+      // Head for the crate's far side, then stay there (crouch behind it).
+      if (Math.abs(dx) > 18) move = Math.sign(dx);
+    } else if (liveTarget && tLos && !b.goalItem) {
       // Combat spacing + strafe.
       if (tDist < 200) move = -Math.sign(liveTarget.x - p.x);
       else if (tDist > 480) move = Math.sign(dx);
@@ -928,14 +1102,17 @@ export class Arena {
     }
 
     // --- aim & weapons ---
+    inp.weapon = b.weapon;
     if (liveTarget) {
-      const lead = clamp(tDist / TUNING.bulletSpeed, 0, 0.6) * (0.4 + b.skill * 0.5);
+      const projSpeed = b.weapon === 2 ? TUNING.sniperSpeed : TUNING.bulletSpeed;
+      const lead = clamp(tDist / projSpeed, 0, 0.6) * (0.4 + b.skill * 0.5);
       const ax = liveTarget.x + liveTarget.vx * lead;
       const ay = liveTarget.y - 6 + liveTarget.vy * lead * 0.5;
       const err = (this.rng() - 0.5) * 2 * b.aimErr;
       inp.aimAngle = Math.atan2(ay - (p.y - 6), ax - p.x) + err;
-      if (b.pulse.bomb) inp.aimAngle -= 0.55; // lob it
-      if (tLos && tDist < 980 && b.visibleFor > b.reaction * 0.7) inp.fire = true;
+      if (b.pulse.bomb || b.weapon === 3) inp.aimAngle -= 0.55; // lob it
+      const fireRange = b.weapon === 1 ? 520 : b.weapon === 2 ? 1600 : b.weapon === 3 ? 760 : 980;
+      if (tLos && tDist < fireRange && b.visibleFor > b.reaction * 0.7) inp.fire = true;
       if (tDist < 84 && p.meleeCd <= 0 && this.rng() < 0.5 + b.aggression * 0.5) b.pulse.attack = true;
     } else {
       inp.aimAngle = move !== 0 ? (move > 0 ? 0 : Math.PI) : p.face > 0 ? 0 : Math.PI;
@@ -982,12 +1159,16 @@ export class Arena {
       respawnIn: Math.round(Math.max(0, p.respawnIn) * 10) / 10,
       dodging: p.dodgeT > 0, shielding: p.shielding,
       spawnShield: p.spawnShield > 0,
-      ammo: p.ammo, reloading: p.reloadIn > 0, bombReady: p.bombCd <= 0,
+      ammo: p.ammo, weapon: p.weapon, reloading: p.reloadIn > 0, bombReady: p.bombCd <= 0,
       effects: p.effects.map((e) => ({ kind: e.kind, left: Math.round(e.left * 10) / 10 })),
       kills: p.kills, deaths: p.deaths,
     }));
+    const crates: CrateSnap[] = this.crates
+      .filter((c) => c.hp > 0)
+      .map((c) => ({ x: c.x, y: c.y, hp: Math.round(c.hp) }));
     const projectiles: ProjectileSnap[] = this.projectiles.map((pr) => ({
       id: pr.id, owner: pr.owner, x: r1(pr.x), y: r1(pr.y), vx: Math.round(pr.vx), vy: Math.round(pr.vy),
+      kind: pr.kind,
     }));
     const bombs: BombSnap[] = this.bombs.map((b) => ({
       id: b.id, owner: b.owner, x: r1(b.x), y: r1(b.y), vx: Math.round(b.vx), vy: Math.round(b.vy),
@@ -999,7 +1180,7 @@ export class Arena {
     return {
       tick: this.tick, time, arena: arenaIndex,
       humans: this.humans, bots: this.bots,
-      players, projectiles, bombs, items, events,
+      players, crates, projectiles, bombs, items, events,
     };
   }
 }

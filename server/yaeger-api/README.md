@@ -683,7 +683,7 @@ The Redis client is also the building block for a future room/pub-sub adapter.
 ### Score plausibility ceilings
 
 Known games have per-run ceilings (`star-rider` 5M, `stickshot` 1M, `puckoff`
-100K, duels/hexgrid 250K). Values above the ceiling are rejected before they
+100K, duels 250K). Values above the ceiling are rejected before they
 reach the leaderboard; unknown games still use the global 1e9 cap.
 
 See `PROTOCOL.md` for the full event/endpoint contract.

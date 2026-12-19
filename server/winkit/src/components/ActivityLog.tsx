@@ -1,10 +1,11 @@
 "use client";
 
-import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, Square, Terminal, Volume2 } from "lucide-react";
+import { BookmarkPlus, Check, ChevronDown, ChevronRight, Copy, Download, FileText, FolderOpen, History, PanelLeftClose, Plus, RotateCcw, Search, ShieldAlert, ShieldCheck, Square, Terminal, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, isSilentEntry, type CheckpointMeta, type Entry, type EntryKind, type RollbackMeta, type Stats, type TurnBadge } from "@/lib/agent";
 import { useAutonomousStatus } from "@/lib/autonomous";
-import { fetchWorkspaceDiff, rollbackWorkspace, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
+import { fetchAdapterAudit, fetchWorkspaceDiff, rollbackWorkspace, type AdapterAuditEvent, type DiffFile, type WorkspaceDiff } from "@/lib/daemon";
+import { auditItemsInWindow, filterAuditItems, mergeAuditIntoBlocks, normalizeAuditEvents, type AuditTimelineItem } from "@/lib/auditTimeline";
 import { getSettings } from "@/lib/settings";
 import { depthBadge, normalizeDepthLevel, scoreLabel, targetScoreFor } from "@/lib/sculptor";
 import { fmtPct, type GradientStatus } from "@/lib/gradient";
@@ -975,6 +976,38 @@ function RunReceiptCard({ entries, running, showCost, now }: { entries: Entry[];
   );
 }
 
+/**
+ * One adapter audit event interleaved in the trajectory: the daemon's own
+ * record (.winkit/adapter-audit.jsonl) of an approval, denial, or adapter
+ * invocation, placed at the time it happened. Quiet by default; a recorded
+ * denial or error outcome is the only thing that raises its voice.
+ */
+function AuditRow({ item }: { item: AuditTimelineItem }) {
+  const bad = item.severity === "denied" || item.severity === "error";
+  const chip = item.decision ?? item.outcome ?? "event";
+  return (
+    <li className="rise px-4 py-[5px]" data-audit-id={item.id}>
+      <div className={`flex gap-2.5 rounded-lg border px-2.5 py-1.5 ${bad ? "border-red-300/20 bg-red-400/[0.05]" : "border-white/[0.05] bg-white/[0.015]"}`}>
+        <span className={`mt-[1px] shrink-0 ${bad ? "text-red-300/80" : "text-teal-200/50"}`} aria-hidden>
+          {bad ? <ShieldAlert size={12} /> : <ShieldCheck size={12} />}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 font-mono text-[11px] leading-[1.55]">
+            <span className="text-[9.5px] uppercase tracking-[0.12em] text-white/35">audit</span>
+            <span className="text-white/75">{item.adapterId}{item.action ? <span className="text-white/45">:{item.action}</span> : null}</span>
+            <span className={`rounded-full border px-1.5 py-px text-[9px] ${bad ? "border-red-300/30 text-red-200/90" : "border-emerald-300/20 text-emerald-300/70"}`}>{chip}</span>
+            {item.surface && <span className="text-white/35">{item.surface}</span>}
+            {item.outcome && item.decision && <span className="text-white/35">· {item.outcome}</span>}
+            {item.durationMs !== null && <span className="tabular-nums text-white/25">· {item.durationMs >= 1000 ? `${(item.durationMs / 1000).toFixed(1)}s` : `${item.durationMs}ms`}</span>}
+            <span className="ml-auto tabular-nums text-[9.5px] text-white/25">{new Date(item.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
+          </div>
+          {item.detail && <div className={`mt-0.5 truncate font-mono text-[10.5px] ${bad ? "text-red-300/60" : "text-white/30"}`} title={item.detail}>↳ {item.detail}</div>}
+        </div>
+      </div>
+    </li>
+  );
+}
+
 export function ActivityLog({
   entries,
   running,
@@ -1017,6 +1050,22 @@ export function ActivityLog({
   const [filesOpen, setFilesOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [errorsOnly, setErrorsOnly] = useState(false);
+  // Adapter audit events interleaved in the trajectory (daemon record, this
+  // session's window only). Toggle persisted; replay hides them because the
+  // replay prefix is entry-identity based and audit rows have no seq.
+  const [showAudit, setShowAudit] = useState(() => {
+    try { return localStorage.getItem("winkit:audit-in-log") !== "0"; } catch { return true; }
+  });
+  const [auditEvents, setAuditEvents] = useState<AdapterAuditEvent[]>([]);
+  const [auditFetchedAt, setAuditFetchedAt] = useState(0);
+  useEffect(() => {
+    if (!entries.length) return;
+    let alive = true;
+    const load = () => fetchAdapterAudit(getSettings(), 100).then((e) => { if (alive) { setAuditEvents(e); setAuditFetchedAt(Date.now()); } });
+    load();
+    const id = setInterval(load, 10_000);
+    return () => { alive = false; clearInterval(id); };
+  }, [entries.length > 0]); // eslint-disable-line react-hooks/exhaustive-deps
   const [localCursor, setLocalCursor] = useState<WorkspaceCursor | null>(null);
   const cur: WorkspaceCursor = useMemo(
     () => cursor ?? localCursor ?? { sessionId, runId: null, seq: null, blockIndex: 0, mode: "live" },
@@ -1035,6 +1084,18 @@ export function ActivityLog({
     return filtered.filter((e) => prefix.includes(e));
   }, [cur, entries, filtered]);
   const replayPos = replaying ? cursorIndex(cur, entries) : -1;
+  const windowAudit = useMemo(
+    () => auditItemsInWindow(normalizeAuditEvents(auditEvents), entries.map((e) => e.at), { running, now: auditFetchedAt }),
+    [auditEvents, auditFetchedAt, entries, running],
+  );
+  const visibleAudit = useMemo(
+    () => (showAudit && !replaying ? filterAuditItems(windowAudit, { query, errorsOnly }) : []),
+    [showAudit, replaying, windowAudit, query, errorsOnly],
+  );
+  const timelineRows = useMemo(
+    () => mergeAuditIntoBlocks(toBlocks(visible), (b) => (b.kind === "entry" ? b.entry.at ?? null : b.entries[0]?.at ?? null), visibleAudit),
+    [visible, visibleAudit],
+  );
   const selectEntry = (e: Entry) => setCursor(cursorSelect(cur, sessionId, e));
   useEffect(() => {
     const onVmFocus = () => {
@@ -1060,7 +1121,7 @@ export function ActivityLog({
   useEffect(() => {
     const el = box.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [entries]);
+  }, [entries, visibleAudit.length]);
 
   const tok = stats.tokens >= 1000 ? `${(stats.tokens / 1000).toFixed(1)}k` : String(stats.tokens);
   const has = entries.length > 0;
@@ -1146,6 +1207,12 @@ export function ActivityLog({
             aria-label="Search trajectory" className="min-w-0 flex-1 bg-transparent font-mono text-[10.5px] text-white/70 outline-none placeholder:text-white/20" />
           <button type="button" aria-pressed={errorsOnly} onClick={() => setErrorsOnly((v) => !v)}
             className={`rounded-full border px-1.5 py-px font-mono text-[9px] ${errorsOnly ? "border-red-300/30 text-red-200" : "border-white/[0.08] text-white/35"}`}>errors</button>
+          {windowAudit.length > 0 && (
+            <button type="button" aria-pressed={showAudit}
+              onClick={() => setShowAudit((v) => { try { localStorage.setItem("winkit:audit-in-log", v ? "0" : "1"); } catch { /* private mode */ } return !v; })}
+              title={replaying ? "Adapter audit events in this session (hidden during replay)" : "Adapter audit events recorded by the daemon during this session, interleaved in the trajectory"}
+              className={`rounded-full border px-1.5 py-px font-mono text-[9px] tabular-nums ${showAudit ? "border-teal-300/30 text-teal-100/90" : "border-white/[0.08] text-white/35"}`}>audit {windowAudit.length}</button>
+          )}
           <span className="font-mono text-[9px] tabular-nums text-white/25" title={[...audit.violations, ...audit.gaps].join("\n") || "Sequence integrity verified"}>
             {filtered.length}/{entries.length}{audit.violations.length ? ` · ⚠ ${audit.violations.length}` : " · ✓"}
           </span>
@@ -1173,17 +1240,19 @@ export function ActivityLog({
       >
         {has ? (
           <ul>
-            {toBlocks(visible).map((b) =>
-              b.kind === "step" ? (
-                <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} />
-              ) : (
-                <div key={b.entry.id} data-entry-id={b.entry.id} onClick={() => selectEntry(b.entry)}
-                  className={cur.seq !== null && b.entry.seq === cur.seq && (b.entry.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-teal-300/[0.05] outline outline-1 outline-teal-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${b.entry.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(b.entry); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
-                  <Row e={b.entry} isRunActive={running} onRestored={restored} />
+            {timelineRows.map((r) => {
+              if (r.kind === "audit") return <AuditRow key={r.item.id} item={r.item} />;
+              const b = r.block;
+              if (b.kind === "step") return <Step key={b.key} entries={b.entries} isRunActive={running} onRestored={restored} />;
+              const e = b.entry;
+              return (
+                <div key={e.id} data-entry-id={e.id} onClick={() => selectEntry(e)}
+                  className={cur.seq !== null && e.seq === cur.seq && (e.blockIndex ?? 0) === cur.blockIndex ? "rounded-lg bg-teal-300/[0.05] outline outline-1 outline-teal-300/20" : undefined} tabIndex={0} role="button" aria-label={`Select step ${e.tag}`} onKeyDown={(ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); selectEntry(e); } if (replaying && ev.key === "ArrowDown") setCursor(stepReplay(cur, entries, 1)); if (replaying && ev.key === "ArrowUp") setCursor(stepReplay(cur, entries, -1)); }}>
+                  <Row e={e} isRunActive={running} onRestored={restored} />
                 </div>
-              ),
-            )}
-            {has && !visible.length && <li className="px-4 py-3 font-mono text-[10.5px] text-white/25">No trajectory entries match.</li>}
+              );
+            })}
+            {has && !visible.length && !visibleAudit.length && <li className="px-4 py-3 font-mono text-[10.5px] text-white/25">No trajectory entries match.</li>}
           </ul>
         ) : (
           <EmptyState starters={starters} onStarter={onStarter} />

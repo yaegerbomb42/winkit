@@ -60,7 +60,8 @@ test('shapeInput coerces booleans, seq int, aim finite', () => {
   const { shapeInput } = loadPure();
   const inp = shapeInput({ left: 1, fire: 'yes', aimAngle: NaN }, 7.9);
   assert.deepEqual(Object.keys(inp).sort(),
-    ['aimAngle', 'attack', 'bomb', 'dodge', 'fire', 'jump', 'left', 'right', 'seq', 'shield']);
+    ['aimAngle', 'attack', 'bomb', 'dodge', 'fire', 'jump', 'left', 'right', 'seq', 'shield', 'weapon']);
+  assert.equal(inp.weapon, 0, 'weapon defaults to pistol');
   assert.equal(inp.left, true); assert.equal(inp.right, false);
   assert.equal(inp.fire, true); assert.equal(inp.aimAngle, 0); assert.equal(inp.seq, 7);
   assert.equal(shapeInput(null, 0).aimAngle, 0);
@@ -340,5 +341,29 @@ test('one-click arena wiring: session reconnect, rename, visible player count', 
       // visible player count (humans + bots) in the HUD
       'playerCountLabel(humans, bots)', 'snap.humans', 'snap.bots',
       'room ' + '" + roomCode',
+  ]) assert.ok(html.includes(needle), 'missing ' + needle);
+});
+
+test('weapons: clamp/name/cycle and shapeInput carries weapon 0..3', () => {
+  const { clampWeapon, weaponName, cycleWeapon, shapeInput, gateInput } = loadPure();
+  assert.deepEqual([0, 1, 2, 3].map(weaponName), ['Pistol', 'Shotgun', 'Sniper', 'Grenade']);
+  assert.equal(clampWeapon(99), 3);
+  assert.equal(clampWeapon(-2), 0);
+  assert.equal(clampWeapon('x'), 0);
+  assert.equal(cycleWeapon(3, 1), 0);
+  assert.equal(cycleWeapon(0, -1), 3);
+  assert.equal(shapeInput({ weapon: 2 }, 1).weapon, 2);
+  assert.equal(shapeInput({ weapon: 42 }, 1).weapon, 3);
+  // Help overlay suspends actions but keeps the selected weapon.
+  const gated = gateInput({ fire: true, weapon: 1, aimAngle: 0.5 }, true, 9);
+  assert.equal(gated.fire, false);
+  assert.equal(gated.weapon, 1);
+});
+
+test('weapon/crate wiring: keys 1-4, wheel, touch cycle, HUD, crate render', () => {
+  for (const needle of [
+    'Digit1', 'Digit4', 'cycleWeapon(myWeapon', 'data-k="weapon"',
+    'weapon: myWeapon', 'weaponName(me.weapon', 'drawCrates(snap.crates)',
+    'clampWeapon(inp.weapon)', // offline sim honours weapon choice
   ]) assert.ok(html.includes(needle), 'missing ' + needle);
 });

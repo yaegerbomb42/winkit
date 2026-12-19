@@ -91,17 +91,8 @@ const BRIDGE_EXEMPT_SLUGS = new Set(["winkit"]);
 const APP_KIND = {
   "dweebs-orig":   { kind: "game", note: "DWEEBS brawl (own NetClient server in bundle; index has no wonder-mp)" },
   gamewithfam:     { kind: "game", note: "party-game hub (own server; wonder-gwf.js ?code= companion)" },
-  hexgrid:         { kind: "game", note: "HexGrid chain-reaction strategy (solo/hot-seat/daily + WonderMP online 2-4)" },
-  "orbit-drift":   { kind: "game", note: "Orbit Drift gravity-slingshot racing (solo/ghost + WonderMP online)" },
-  "pixel-duel":    { kind: "game", note: "Pixel Duel arena dash-duel (bots + WonderMP online 2-4)" },
-  "pixel-forge":   { kind: "non-game", note: "Pixel Forge pixel-art/sprite studio tool (optional WonderMP collab, not a game)" },
-  quickdraw:       { kind: "game", note: "QuickDraw drawing-and-guessing party game (WonderMP online 2-4 + solo modes)" },
-  soundlab:        { kind: "non-game", note: "SoundLab step-sequencer/drum-machine/synth tool (optional WonderMP jam, not a game)" },
   "stickshot-orig":{ kind: "game", note: "StickShot arena (own stickshot-mp server, instant join)" },
-  "tower-pulse":   { kind: "game", mp: "single-player", note: "Tower Pulse neon tower defense (single-player by design, fully offline; no MP)" },
-  undercrypt:      { kind: "game", note: "UNDERCRYPT roguelike crawler (WonderMP co-op race, offline fallback)" },
   winkit:          { kind: "non-game", note: "winkit agent UI; bridge-exempt Next.js export" },
-  "word-blitz":    { kind: "game", note: "Word Blitz 4x4 word duel (solo/vs AI/daily + WonderMP online)" },
   world:           { kind: "non-game", note: "Infinite Worlds explorer plus local Dweeb survival (no room server)" },
 };
 const LEGACY_HOSTS = ["swarmconnect.site", "looper.icu", "yaeger.info", "famgame.app", "whatisbest.cloud"];
