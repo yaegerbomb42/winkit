@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { classify, mcpServers } from "./catalog";
 import { connectorRunHints } from "./connectorsClient";
+import { autoInstallCapabilities, capabilityTrajectoryLines } from "./capabilitiesClient";
 import { daemonRunStatus, fetchCustomSkills, fetchLibraryState, followRun, getComputeRoute, ndjson, post, runRequest, startDetachedRun, type LibraryState } from "./daemon";
 import { shouldResetAfterRun, vmResetRequest } from "./vmPersistence";
 import { compileAgentConfig, type CompiledRuntimePlan, type ModelRotationConfig } from "./agentConfigCompiler";
@@ -1146,6 +1147,15 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
       let endStatus: RunStatus | null = null;
       try {
         const files = atts.filter((a) => a.file);
+        // Agent-managed capabilities: auto-install what this task needs
+        // (signed, sandbox-scoped, journaled server-side). The user is only
+        // prompted when a credential/profile is missing from the vault.
+        // Fail-soft and before skill loading, so a just-installed skill is
+        // visible to this run's JIT selection.
+        const capResult = await autoInstallCapabilities(s, prompt);
+        for (const line of capabilityTrajectoryLines(capResult)) {
+          add({ kind: "status", tag: line.tag, text: line.text });
+        }
         const hints = await connectorRunHints(s);
         const v2 = getSettingsV2();
         const rotation = rotationFromRouting(v2.routing);

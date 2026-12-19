@@ -47,6 +47,10 @@ import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAda
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
 import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
+import { normalizePersistentSpec, reducePersistentEvents, persistentStatusView, isPersistentTerminal } from "../shared/persistent-mode.mjs";
+import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
+export { PersistentRunEngine };
+export { normalizePersistentSpec, reducePersistentEvents };
 import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
 import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
@@ -2126,7 +2130,7 @@ async function sweepIdle() {
     if (w.busy) continue;
     // Admin workspace container is persistent: idle-pause only, never idle-stop.
     const action = adminIdleAction(
-      idleAction({ state: w.vm, idleMs: Date.now() - w.lastActivity, runActive: !!w.run, autonomousActive: autonomousActiveFor(w.id) }),
+      idleAction({ state: w.vm, idleMs: Date.now() - w.lastActivity, runActive: !!w.run, autonomousActive: autonomousActiveFor(w.id) || persistentActiveFor(w.id) }),
       isAdminWorkspace(w.id),
       w.vm,
     );
@@ -10020,7 +10024,7 @@ async function runAutonomousCycle(w, runBody, prompt, attachments = []) {
   await runPromise;
   const status = journal ? journal.meta.status : captured && captured.error ? "error" : "completed";
   if (status === "error" && !collected.errorText) collected.errorText = (captured && captured.error) || "run failed";
-  return { status, ...collected };
+  return { status, runId, ...collected };
 }
 
 /** Runs one scoreboard metric command inside the VM. Commands are operator/agent-authored
@@ -10291,6 +10295,190 @@ export function autonomousBoot() {
   }
 }
 
+/* ───────────────────── persistent mode (toggleable long run) ─────────────────
+ * Daemon-owned chained trajectories under a time/deadline budget
+ * (shared/persistent-mode.mjs contract; daemon/runs/persistent.mjs engine).
+ * Each chain is one detached run through startRun (local Ollama / BYO key
+ * via the normal provider resolution — no cloud quota lane), seeded by the
+ * previous chain's handoff. Checkpoints land in the run journal
+ * (persistent.* frames) and a redacted snapshot in persistent.json, so
+ * closing the tab changes nothing and daemon restart resumes exactly.
+ * Machine sleep: VM/runner loss surfaces as heartbeat-lost, the engine
+ * freezes the budget clock and retries the same chain on wake.
+ */
+
+const PERSISTENT_FILE = path.join(HOME, "persistent.json");
+const persistentEngines = new Map(); // workspaceId -> PersistentRunEngine
+
+export function readPersistentStore() {
+  const j = readJsonFile(PERSISTENT_FILE);
+  const ok = j && typeof j === "object" && !Array.isArray(j) && j.workspaces && typeof j.workspaces === "object" && !Array.isArray(j.workspaces);
+  return ok ? j : { workspaces: {} };
+}
+
+function persistPersistentSnapshot(workspaceId, checkpoint, runBody, spec) {
+  try {
+    ensurePrivateDir(HOME);
+    const store = readPersistentStore();
+    const prev = store.workspaces[workspaceId] || {};
+    store.workspaces[workspaceId] = redactAutonomousDeep({
+      ...prev,
+      checkpoint,
+      ...(runBody !== undefined ? { runBody } : {}),
+      ...(spec !== undefined ? { spec } : {}),
+    });
+    atomicWrite(PERSISTENT_FILE, JSON.stringify(store, null, 2));
+  } catch {}
+}
+
+export function persistentStatus(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine) return engine.statusView();
+  const saved = readPersistentStore().workspaces[w.id];
+  if (!saved || !saved.checkpoint) return { enabled: false, workspaceId: w.id, state: "idle" };
+  return persistentStatusView(saved.checkpoint);
+}
+
+export function persistentActiveFor(workspaceId) {
+  const engine = persistentEngines.get(workspaceId);
+  return !!(engine && engine.active);
+}
+
+function persistentExecuteChain(w, runBody) {
+  return async ({ prompt, signal }) => {
+    // A manual run in the same workspace is not a failure: wait for the
+    // slot (budget clock keeps running; the user chose to interleave).
+    while (w.run && !signal.aborted) await new Promise((r) => setTimeout(r, 2_000));
+    if (signal.aborted) return { status: "stopped", text: "" };
+    const up = await ensureAutonomousVm(w, runBody).catch(() => false);
+    if (!up) {
+      // Machine asleep / VM down: engine freezes the budget and retries.
+      const e = new Error("vm is not running (machine sleep?)");
+      e.kind = "vm-offline";
+      throw e;
+    }
+    const r = await runAutonomousCycle(w, runBody, prompt);
+    return {
+      runId: r.runId || null,
+      status: r.status === "error" ? "error" : r.status === "stopped" ? "stopped" : "completed",
+      text: r.text || "",
+      tokens: r.tokens || 0,
+      costUsd: r.costUsd || 0,
+      errorText: r.errorText || "",
+      artifacts: r.filesChanged ? [`${r.filesChanged} file(s) changed in last chain`] : [],
+    };
+  };
+}
+
+function launchPersistent(w, { spec, runBody, restored = null, persistentId = null }) {
+  const id = persistentId || "persist-" + crypto.randomBytes(6).toString("hex");
+  // One journal segment per engine lifetime; frames carry the stable
+  // persistentId, the segment id only names the file.
+  const segmentId = restored ? `${id}-s${Date.now().toString(36)}` : id;
+  let journal = null;
+  try {
+    journal = new RunJournal(segmentId, {
+      meta: { workspaceId: w.id, persistent: true, persistentId: id, pid: process.pid, prompt: spec.objective.slice(0, 2000) },
+    });
+    journals.set(segmentId, journal);
+  } catch { journal = null; }
+  const engine = new PersistentRunEngine({
+    persistentId: id,
+    workspaceId: w.id,
+    spec,
+    journal,
+    restored,
+    executeChain: persistentExecuteChain(w, runBody),
+    onEvent: (frame) => emitWorkspace(w, frame),
+    onCheckpoint: (cp) => persistPersistentSnapshot(w.id, cp),
+  });
+  persistentEngines.set(w.id, engine);
+  persistPersistentSnapshot(w.id, engine.snapshot(), runBody, spec);
+  touch(w);
+  engine.start().catch(() => {});
+  return engine;
+}
+
+/** Toggle on: POST /persistent/start { objective, budget, contextRefs?, runBody? } */
+export async function startPersistent(w, body = {}) {
+  if (body && body.enabled === false) return stopPersistent(w);
+  const existing = persistentEngines.get(w.id);
+  if (existing && existing.active && !existing.stopRequested) return existing.statusView();
+  if (existing && existing.loopPromise && existing.stopRequested) await existing.loopPromise.catch(() => {});
+  if (autonomousActiveFor(w.id)) throw new HttpError(409, "24/7 autonomous mode is active in this workspace; stop it before starting persistent mode");
+  const norm = normalizePersistentSpec({
+    objective: body.objective || body.prompt || "",
+    budget: body.budget || {},
+    contextRefs: body.contextRefs,
+    enabled: true,
+  });
+  if (!norm.ok) throw new HttpError(400, "invalid persistent spec: " + norm.errors.join("; "));
+  const runBody = sanitizeAutonomousRunBody(body.runBody || {});
+  return launchPersistent(w, { spec: norm.spec, runBody }).statusView();
+}
+
+export function stopPersistent(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine) {
+    engine.stop();
+    if (w.run) stopRun(w, w.run.runId); // kill switch reaches the in-flight chain
+    return engine.statusView();
+  }
+  const saved = readPersistentStore().workspaces[w.id];
+  if (saved && saved.checkpoint && !isPersistentTerminal(saved.checkpoint.state)) {
+    persistPersistentSnapshot(w.id, { ...saved.checkpoint, state: "stopped", reason: "stopped by user" });
+  }
+  return persistentStatus(w);
+}
+
+export function pausePersistent(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine) return engine.pause();
+  return persistentStatus(w);
+}
+
+/** Resume a paused engine, or rebuild one from its journal checkpoint. */
+export async function resumePersistent(w) {
+  const engine = persistentEngines.get(w.id);
+  if (engine && engine.active) return engine.resume();
+  if (autonomousActiveFor(w.id)) throw new HttpError(409, "24/7 autonomous mode is active in this workspace");
+  const saved = readPersistentStore().workspaces[w.id];
+  if (!saved || !saved.checkpoint || isPersistentTerminal(saved.checkpoint.state)) return persistentStatus(w);
+  // Journal frames are authoritative when readable; snapshot is the fallback.
+  let restored = saved.checkpoint;
+  try {
+    const j = journalFor(saved.checkpoint.persistentId);
+    const reduced = j ? reducePersistentEvents(j.readDisk(0)) : null;
+    if (reduced && (reduced.usage.chains >= (saved.checkpoint.usage?.chains || 0))) restored = reduced;
+  } catch {}
+  const norm = normalizePersistentSpec(saved.spec || { objective: restored.objective, budget: restored.budget, contextRefs: restored.contextRefs });
+  if (!norm.ok) throw new HttpError(400, "saved persistent spec is invalid: " + norm.errors.join("; "));
+  const runBody = sanitizeAutonomousRunBody(saved.runBody || {});
+  return launchPersistent(w, { spec: norm.spec, runBody, restored, persistentId: restored.persistentId }).statusView();
+}
+
+/** On daemon boot, resume persistent runs that were live when it died.
+ *  Paused/blocked runs stay paused: a human decision is still owed. */
+export function persistentBoot() {
+  const store = readPersistentStore();
+  for (const [workspaceId, saved] of Object.entries(store.workspaces)) {
+    const cp = saved && saved.checkpoint;
+    if (!cp || !["running", "sleeping", "queued"].includes(cp.state)) continue;
+    try {
+      const w = ws(workspaceId);
+      if (autonomousActiveFor(w.id)) continue;
+      const norm = normalizePersistentSpec(saved.spec || { objective: cp.objective, budget: cp.budget, contextRefs: cp.contextRefs });
+      if (!norm.ok) continue;
+      launchPersistent(w, {
+        spec: norm.spec,
+        runBody: sanitizeAutonomousRunBody(saved.runBody || {}),
+        restored: cp,
+        persistentId: cp.persistentId,
+      });
+    } catch {}
+  }
+}
+
 /* ───────────────────────── auto-verify edits (self-healing verify loop) ─────────────────────────
  * Optional per-workspace post-run hook: when enabled and a completed run
  * changed code files, run the repo's detected fast check (typecheck > lint >
@@ -10517,7 +10705,7 @@ async function maybeAutoVerify(w, { pre, post, body, exitCode, stopped, runId, r
   let owner = null;
   try {
     if (repair || stopped || exitCode !== 0) return;
-    if (autonomousActiveFor(w.id)) return;
+    if (autonomousActiveFor(w.id) || persistentActiveFor(w.id)) return;
     const config = verifyConfigFor(w.id);
     if (!config.enabled || w.verifyRunning) return;
     if (!pre || !post || pre === post) return;
@@ -16457,6 +16645,7 @@ function daemonState(w) {
     hosted: hostedSlotStatus(process.env, workspaces.values(), hostedClaims, w.id),
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),
+    persistent: persistentStatus(w),
     runner: runnerStatusSnapshot(readSchedulerStore(), w.id, { vmAttached: w.vm === "running" }),
     verify: verifyStatus(w),
     legacyContainer: !!w.legacyPresent && w.vm === "off",
@@ -17194,6 +17383,27 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/autonomous/stop" && req.method === "POST") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, stopAutonomous(target));
+    }
+    if (sub === "/persistent" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, persistentStatus(target));
+    }
+    if (sub === "/persistent/start" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      return json(res, 200, await startPersistent(target, body));
+    }
+    if (sub === "/persistent/stop" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, stopPersistent(target));
+    }
+    if (sub === "/persistent/pause" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, pausePersistent(target));
+    }
+    if (sub === "/persistent/resume" && req.method === "POST") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      return json(res, 200, await resumePersistent(target));
     }
     if (sub === "/scheduler" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -18105,6 +18315,7 @@ export function startDaemon() {
     setInterval(touchHostHeartbeat, 15_000).unref();
     setInterval(sweepIdle, 30_000).unref();
     autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
+    persistentBoot(); // resume persistent runs checkpointed in their journals
     schedulerBoot(); // resume durable run schedules + queued runs
     channelBoot(); // telegram long-poll; no-ops until a vault token is saved
     thermalPoll();
