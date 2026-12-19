@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Per-app payload budget for the static pods in apps/<slug>/.
+// Per-app payload budget for the static apps in apps/<slug>/.
 //
 // Measures what a first visit actually downloads: index.html plus every
 // local asset it references (src/href/poster/srcset), recursing into CSS

@@ -241,31 +241,31 @@ describe("API uses Redis for shared limits", { timeout: 30_000 }, () => {
       }
       assert.equal(ready?.status, 503);
       assert.equal((await ready.json()).checks.redis, "down");
-      const score = await fetch(`${downBase}/api/games/scores`, {
-        method: "POST",
+      const write = await fetch(`${downBase}/api/kv/redis-fallback/probe`, {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ player: "fallback", score: 1 }),
+        body: JSON.stringify({ value: 1 }),
       });
-      assert.equal(score.status, 201, "local limiter still accepts writes");
+      assert.equal(write.status, 200, "local limiter still accepts writes");
     } finally {
       await stopChild(downChild);
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("records REST score budgets in Redis", async () => {
+  it("records REST KV budgets in Redis", async () => {
     const start = Date.now();
     let sawKey = false;
     while (Date.now() - start < 5_000 && !sawKey) {
-      await fetch(`${base}/api/games/scores`, {
-        method: "POST",
+      await fetch(`${base}/api/kv/redis-budget/probe`, {
+        method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ player: "Redis", score: 1 }),
+        body: JSON.stringify({ value: 1 }),
       });
       await delay(150);
-      sawKey = mock.commands.some((args) => String(args[0]).toUpperCase() === "INCR" && String(args[1]).startsWith("yaeger:rl:scores:"));
+      sawKey = mock.commands.some((args) => String(args[0]).toUpperCase() === "INCR" && String(args[1]).startsWith("yaeger:rl:kv:"));
     }
-    assert.equal(sawKey, true, "score writes should INCR a shared Redis bucket");
+    assert.equal(sawKey, true, "KV writes should INCR a shared Redis bucket");
     const ready = await fetch(`${base}/readyz`);
     const body = await ready.json();
     assert.equal(body.checks.redis, "up");

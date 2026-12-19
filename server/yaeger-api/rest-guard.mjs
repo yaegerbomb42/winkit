@@ -1,37 +1,20 @@
 /* Validation and rate limiting for REST writes.
  *
- * The realtime namespaces treat browsers as untrusted; the HTTP API has to do
- * the same. This module is deliberately dependency-free:
- *   - schema helpers for scores / KV / progress writes
+ * Browsers are untrusted; the HTTP API treats them that way. This module is
+ * deliberately dependency-free:
+ *   - schema helpers for KV / progress / session writes
  *   - per-key (IP + scope) token buckets
  *   - size caps enforced before values reach state or the disk
  */
 import { note } from "./metrics.mjs";
 
-/** Plausible per-run ceilings for known games; unknown games use maxScore. */
-export const SCORE_CEILINGS = Object.freeze({
-  "star-rider": 5_000_000,
-  stickshot: 1_000_000,
-  puckoff: 100_000,
-});
-
-const SCORE_ALIASES = Object.freeze({
-  starrider: "star-rider",
-  puckoff: "puckoff",
-});
-
 export const REST_LIMITS = Object.freeze({
-  maxGameLength: 32,
-  maxPlayerLength: 24,
-  maxMetaLength: 40,
-  maxScore: 1_000_000_000,
   maxKvValueBytes: 64 * 1024,
   maxKvKeysPerNamespace: 2_000,
   maxKvNamespaces: 200,
   maxNodeBytes: 8 * 1024,
   maxSessionBytes: 32 * 1024,
   maxSessions: 1_000,
-  scoreBucket: Object.freeze({ capacity: 60, refillPerSec: 1 }),
   kvBucket: Object.freeze({ capacity: 120, refillPerSec: 2 }),
   progressBucket: Object.freeze({ capacity: 120, refillPerSec: 2 }),
 });
@@ -77,27 +60,6 @@ export function isKvKey(value) {
   return typeof value === "string" && value.length >= 1 && value.length <= 64 && /^[A-Za-z0-9._:-]+$/.test(value);
 }
 
-export function validateScore(body, limits = REST_LIMITS) {
-  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false, error: "body must be an object" };
-  const raw = Number(body.score);
-  if (!Number.isFinite(raw) || raw < 0 || raw > limits.maxScore) {
-    return { ok: false, error: `score must be a number between 0 and ${limits.maxScore}` };
-  }
-  const rawGame = sanitizeSlug(body.game || "stickshot", limits.maxGameLength) || "stickshot";
-  const game = SCORE_ALIASES[rawGame] || rawGame;
-  const ceiling = SCORE_CEILINGS[game] ?? limits.maxScore;
-  if (raw > ceiling) return { ok: false, error: `score exceeds the plausible ceiling for ${game} (${ceiling})` };
-  const player = safeText(body.player, limits.maxPlayerLength);
-  if (!player) return { ok: false, error: "player is required" };
-  const entry = {
-    game,
-    player,
-    score: Math.floor(raw),
-    meta: safeText(body.meta, limits.maxMetaLength),
-  };
-  return { ok: true, entry };
-}
-
 export function validateKvWrite({ body, limits = REST_LIMITS } = {}) {
   if (body === undefined) return { ok: false, error: "body is required" };
   if (byteSize(body) > limits.maxKvValueBytes) return { ok: false, error: `value exceeds ${limits.maxKvValueBytes} bytes` };
@@ -140,7 +102,6 @@ export function createRestGuard({ limits = REST_LIMITS, now = () => Date.now() }
   return {
     limits,
     allow,
-    score: (body) => validateScore(body, limits),
     kv: (body) => validateKvWrite({ body, limits }),
     node: (body) => validateProgressNode(body, limits),
     session: (body) => validateSession(body, limits),

@@ -1,1053 +1,1138 @@
-<!doctype html>
-<html lang="en" class="dark">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>YAEGER // STUDIO — Games, Worlds &amp; AI Pods</title>
-    <meta
-      name="description"
-      content="Play fourteen browser pods in one hub: StickShot arena PvP, DWEEBS knockout brawler, FamGame party games, Infinite Worlds with Dweeb survival, Undercrypt, hex strategy, tower defense, gravity racing, word and drawing duels, a pixel-art studio, a synth lab, and Winkit agents."
-    />
-    <meta name="robots" content="index, follow" />
-    <link rel="canonical" href="https://yaegerbomb42.github.io/" />
-    <meta name="theme-color" content="#06080d" />
-    <meta name="color-scheme" content="dark" />
-
-    <!-- Open Graph -->
-    <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="YAEGER // STUDIO" />
-    <meta property="og:title" content="YAEGER // STUDIO — Games, Worlds &amp; AI Pods" />
-    <meta
-      property="og:description"
-      content="Fourteen playable pods in one hub: arena PvP, party games, a knockout brawler, procedural worlds with survival, a roguelike, strategy, word and drawing duels, tower defense, gravity racing, creative tools and computer agents — all in the browser."
-    />
-    <meta property="og:url" content="https://yaegerbomb42.github.io/" />
-    <meta property="og:image" content="https://yaegerbomb42.github.io/apple-touch-icon.png" />
-    <meta property="og:image:alt" content="YAEGER // STUDIO icon" />
-
-    <!-- Twitter -->
-    <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="YAEGER // STUDIO — Games, Worlds &amp; AI Pods" />
-    <meta
-      name="twitter:description"
-      content="Fourteen playable pods in one hub: arena PvP, party games, a knockout brawler, procedural worlds with survival, a roguelike, strategy, word and drawing duels, tower defense, gravity racing, creative tools and computer agents."
-    />
-    <meta name="twitter:image" content="https://yaegerbomb42.github.io/apple-touch-icon.png" />
-    <meta name="twitter:image:alt" content="YAEGER // STUDIO icon" />
-
-    <!-- Icons (files already shipped at repo root; previously unreferenced) -->
-    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <link rel="icon" type="image/x-icon" href="./favicon.ico" />
-    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-    <link rel="manifest" href="./manifest.webmanifest" />
-
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <!-- Fonts are decorative (display=swap): load without blocking first paint.
-         The bundle stylesheet below stays render-blocking to avoid a flash of
-         unstyled content; the JS bundle is type=module, i.e. deferred by spec. -->
-    <link
-      href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
-
-    <script type="module" crossorigin src="./assets/index-oN6gLQ6r.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CNEGEeu0.css" />
-    <!-- WonderID shared platform layer: identity, settings, achievements, search, friends -->
-    <script defer src="./assets/wonder-id.js"></script>
-    <script defer src="./assets/wonder-hub.js"></script>
-
-    <style>
-      /* Critical paint + keyboard/motion/contrast accessibility.
-         The wheel slices set outline:none in the bundle; give keyboard focus a
-         visible stroke instead of removing it. */
-      html,
-      body {
-        background: #06080d;
-        color-scheme: dark;
-      }
-
-      /* Visually hidden but still announced: the hub bundle renders no h1. */
-      .visually-hidden {
-        position: absolute !important;
-        width: 1px;
-        height: 1px;
-        padding: 0;
-        margin: -1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-        border: 0;
-      }
-
-      /* Skip link: first focusable element on the page, hidden until focused. */
-      .skip-link {
-        position: absolute;
-        top: 0;
-        left: 0;
-        z-index: 100;
-        padding: 0.6rem 1rem;
-        border-radius: 0 0 0.5rem 0;
-        background: #fff;
-        color: #06080d;
-        font: 600 0.875rem/1.4 "Space Grotesk", system-ui, sans-serif;
-        transform: translateY(-120%);
-        transition: transform 0.15s ease;
-      }
-      .skip-link:focus,
-      .skip-link:focus-visible {
-        transform: translateY(0);
-      }
-      .skip-link:focus-visible {
-        outline: 3px solid #38bdf8;
-        outline-offset: 2px;
-      }
-
-      :focus-visible {
-        outline: 2px solid #fff;
-        outline-offset: 2px;
-      }
-      /* Engines without :focus-visible still get a visible focus ring. */
-      @supports not selector(:focus-visible) {
-        :focus {
-          outline: 2px solid #fff;
-          outline-offset: 2px;
-        }
-      }
-      path[tabindex="0"]:focus-visible {
-        outline: none;
-        stroke: #fff;
-        stroke-width: 3;
-      }
-      /* Wheel labels are white glyphs over bright slice gradients; the bundle
-         only outlines them with a 34% black stroke. Darken the halo so the
-         labels keep contrast on the lightest slices (e.g. DWEEBS yellow). */
-      svg text[paint-order="stroke"] {
-        stroke: rgba(0, 0, 0, 0.72);
-      }
-      /* The skip-link target gets focus programmatically; it is not a control,
-         so it must not paint a ring around the whole page. */
-      #main-content:focus {
-        outline: none;
-      }
-
-      /* Honor the OS "reduce motion" setting: elements keep their end states,
-         they just stop animating (wheel spin, pulses, toasts, stage-in). */
-      @media (prefers-reduced-motion: reduce) {
-        *,
-        *::before,
-        *::after {
-          animation-duration: 0.01ms !important;
-          animation-iteration-count: 1 !important;
-          transition-duration: 0.01ms !important;
-          scroll-behavior: auto !important;
-        }
-      }
-
-      /* High-contrast preference: lift muted text and hairline borders. */
-      @media (prefers-contrast: more) {
-        .text-slate-400 {
-          color: #cbd5e1;
-        }
-        .text-slate-300 {
-          color: #e2e8f0;
-        }
-        .text-white\/90 {
-          color: #fff;
-        }
-        .border-white\/\[0\.06\],
-        .border-white\/\[0\.08\],
-        .border-white\/10 {
-          border-color: rgba(255, 255, 255, 0.4);
-        }
-      }
-
-      /* Windows high-contrast / forced colors: the wheel's white focus stroke
-         would be recolored away, so pin focus to the system text color. */
-      @media (forced-colors: active) {
-        :focus-visible {
-          outline: 3px solid CanvasText;
-          outline-offset: 2px;
-        }
-        path[tabindex="0"]:focus-visible {
-          stroke: CanvasText;
-          stroke-width: 4;
-        }
-      }
-
-      /* ---------------------------------------------------------------
-         App discovery palette: search, category chips, recently played.
-         Lives in the static shell so it works even if the SPA bundle is
-         slow, stale or offline (the registry falls back to a static list).
-         --------------------------------------------------------------- */
-      .discovery[hidden],
-      .discovery-recents[hidden],
-      .discovery-empty[hidden],
-      .discovery-launcher[hidden] {
-        display: none;
-      }
-      .discovery {
-        position: fixed;
-        inset: 0;
-        z-index: 2147483100;
-        display: flex;
-        align-items: flex-start;
-        justify-content: center;
-        padding: 10vh 1rem 1rem;
-        background: rgba(2, 4, 8, 0.72);
-        -webkit-backdrop-filter: blur(10px);
-        backdrop-filter: blur(10px);
-      }
-      .discovery-panel {
-        display: flex;
-        flex-direction: column;
-        width: min(100%, 640px);
-        max-height: min(80vh, 720px);
-        overflow: hidden;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 1rem;
-        background: #0b0f17;
-        box-shadow: 0 24px 80px -20px rgba(0, 0, 0, 0.9);
-        color: #e8ecf3;
-        font-family: "Space Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-        animation: discovery-in 0.16s ease-out;
-      }
-      @keyframes discovery-in {
-        from {
-          opacity: 0;
-          transform: translateY(-8px) scale(0.99);
-        }
-      }
-      .discovery-search {
-        display: flex;
-        align-items: center;
-        gap: 0.6rem;
-        padding: 0.75rem 0.85rem;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      }
-      .discovery-icon {
-        color: #94a3b8;
-        font-size: 1.15rem;
-        line-height: 1;
-      }
-      #discovery-input {
-        flex: 1;
-        min-width: 0;
-        padding: 0.35rem 0;
-        border: 0;
-        background: transparent;
-        color: #fff;
-        font-family: inherit;
-        /* 16px minimum: below this iOS Safari auto-zooms on focus. */
-        font-size: 16px;
-        font-weight: 500;
-        line-height: 1.4;
-        outline: none;
-      }
-      #discovery-input::placeholder {
-        /* #94a3b8 on #0b0f17 is 7.5:1 (was #64748b at 4.0:1, below AA). */
-        color: #94a3b8;
-      }
-      #discovery-input::-webkit-search-cancel-button {
-        filter: invert(0.7);
-      }
-      .discovery-kbd,
-      .discovery-launcher kbd {
-        padding: 0.1rem 0.4rem;
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-radius: 0.35rem;
-        background: rgba(255, 255, 255, 0.04);
-        color: #94a3b8;
-        font: 500 11px/1.4 "JetBrains Mono", ui-monospace, monospace;
-      }
-      .discovery-close {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 1.9rem;
-        height: 1.9rem;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 0.55rem;
-        background: rgba(255, 255, 255, 0.03);
-        color: #cbd5e1;
-        font-size: 1.05rem;
-        line-height: 1;
-        cursor: pointer;
-      }
-      .discovery-close:hover {
-        background: rgba(255, 255, 255, 0.1);
-        color: #fff;
-      }
-      .discovery-chips {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.4rem;
-        padding: 0.65rem 0.85rem;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      }
-      .discovery-chip {
-        padding: 0.28rem 0.65rem;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 999px;
-        background: transparent;
-        color: #cbd5e1;
-        font-family: inherit;
-        font-size: 12px;
-        font-weight: 500;
-        line-height: 1.4;
-        cursor: pointer;
-        transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-      }
-      .discovery-chip:hover {
-        border-color: rgba(255, 255, 255, 0.3);
-        color: #fff;
-      }
-      .discovery-chip[aria-pressed="true"] {
-        border-color: #fff;
-        background: #fff;
-        color: #06080d;
-      }
-      .discovery-body {
-        flex: 1;
-        min-height: 0;
-        overflow-y: auto;
-        padding: 0.5rem 0.5rem 0.75rem;
-        overscroll-behavior: contain;
-      }
-      .discovery-recents {
-        margin-bottom: 0.35rem;
-        padding-bottom: 0.35rem;
-        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-      }
-      .discovery-section-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.5rem;
-        padding: 0.3rem 0.6rem 0.15rem;
-      }
-      .discovery-section-head h3 {
-        margin: 0;
-        color: #94a3b8;
-        font-family: inherit;
-        font-size: 11px;
-        font-weight: 600;
-        line-height: 1.4;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-      }
-      .discovery-clear {
-        border: 0;
-        background: none;
-        color: #94a3b8;
-        font-family: inherit;
-        font-size: 11px;
-        font-weight: 500;
-        line-height: 1.4;
-        text-decoration: underline;
-        text-underline-offset: 2px;
-        cursor: pointer;
-      }
-      .discovery-clear:hover {
-        color: #fff;
-      }
-      .discovery-list {
-        margin: 0;
-        padding: 0;
-        list-style: none;
-      }
-      .discovery-option {
-        border-radius: 0.7rem;
-      }
-      .discovery-row {
-        display: flex;
-        align-items: center;
-        gap: 0.75rem;
-        width: 100%;
-        padding: 0.55rem 0.6rem;
-        border-radius: 0.7rem;
-        color: inherit;
-        text-decoration: none;
-      }
-      .discovery-row:hover,
-      .discovery-option[aria-selected="true"] .discovery-row {
-        background: rgba(255, 255, 255, 0.07);
-      }
-      .discovery-dot {
-        display: grid;
-        flex: 0 0 auto;
-        place-items: center;
-        width: 2rem;
-        height: 2rem;
-        border-radius: 0.6rem;
-        font-size: 1rem;
-      }
-      .discovery-copy {
-        display: flex;
-        flex: 1;
-        min-width: 0;
-        flex-direction: column;
-      }
-      .discovery-name {
-        overflow: hidden;
-        color: #fff;
-        font-size: 14px;
-        font-weight: 600;
-        line-height: 1.35;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .discovery-tagline {
-        overflow: hidden;
-        color: #94a3b8;
-        font-size: 12px;
-        line-height: 1.35;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .discovery-cat {
-        flex: 0 0 auto;
-        padding: 0.1rem 0.45rem;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 999px;
-        color: #94a3b8;
-        font-size: 10px;
-        letter-spacing: 0.04em;
-        text-transform: uppercase;
-      }
-      .discovery-empty {
-        margin: 0;
-        padding: 1.5rem 0.75rem;
-        color: #94a3b8;
-        font-size: 13px;
-        text-align: center;
-      }
-      .discovery-foot {
-        margin: 0;
-        padding: 0.55rem 0.85rem;
-        border-top: 1px solid rgba(255, 255, 255, 0.06);
-        /* 11px hint text: #94a3b8 is 7.5:1 on the panel (was 4.0:1, below AA). */
-        color: #94a3b8;
-        font-size: 11px;
-      }
-      .discovery-launcher {
-        position: fixed;
-        bottom: 12px;
-        left: 12px;
-        z-index: 2147483000;
-        display: inline-flex;
-        align-items: center;
-        gap: 0.45rem;
-        padding: 0.45rem 0.75rem;
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        border-radius: 999px;
-        background: rgba(10, 12, 16, 0.9);
-        color: #e8ecf3;
-        font: 500 12px/1.4 "Space Grotesk", system-ui, sans-serif;
-        cursor: pointer;
-        -webkit-backdrop-filter: blur(8px);
-        backdrop-filter: blur(8px);
-      }
-      .discovery-launcher:hover {
-        border-color: rgba(255, 255, 255, 0.35);
-        background: rgba(20, 24, 32, 0.95);
-      }
-      @media (max-width: 480px) {
-        .discovery {
-          padding: 4vh 0.5rem 0.5rem;
-        }
-        .discovery-panel {
-          max-height: 88vh;
-        }
-        .discovery-foot {
-          display: none;
-        }
-      }
-    </style>
-
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "WebSite",
-        "name": "YAEGER // STUDIO",
-        "url": "https://yaegerbomb42.github.io/",
-        "description": "Fourteen playable browser pods: games, procedural worlds with survival, a roguelike, strategy, word and drawing duels, tower defense, gravity racing, creative tools and computer agents.",
-        "hasPart": {
-          "@type": "ItemList",
-          "numberOfItems": 14,
-          "itemListElement": [
-            { "@type": "ListItem", "position": 1, "name": "StickShot", "url": "https://yaegerbomb42.github.io/apps/stickshot-orig/" },
-            { "@type": "ListItem", "position": 2, "name": "FamGame — The Ultimate Party Game Engine", "url": "https://yaegerbomb42.github.io/apps/gamewithfam/" },
-            { "@type": "ListItem", "position": 3, "name": "DWEEBS — Knockout Brawl", "url": "https://yaegerbomb42.github.io/apps/dweebs-orig/" },
-            { "@type": "ListItem", "position": 4, "name": "Infinite Worlds — Explore and survive", "url": "https://yaegerbomb42.github.io/apps/world/" },
-            { "@type": "ListItem", "position": 5, "name": "winkit — Agents with their own computer", "url": "https://yaegerbomb42.github.io/apps/winkit/" }
-          ]
-        }
-      }
-    </script>
-  </head>
-  <body class="bg-[#06080d] text-slate-100 antialiased selection:bg-white selection:text-black">
-    <a class="skip-link" href="#main-content">Skip to main content</a>
-    <h1 class="visually-hidden">YAEGER // STUDIO</h1>
-    <div id="root"></div>
-    <noscript>
-      <main id="main-content" tabindex="-1">
-        <h1>YAEGER // STUDIO</h1>
-        <p>Fourteen playable pods — pick one:</p>
-        <ul>
-          <li>
-            <a href="./apps/stickshot-orig/">STICKSHOT</a> — Stick-figure arena; jump
-            into a live PvP match.
-          </li>
-          <li>
-            <a href="./apps/gamewithfam/">FAMGAME</a> — The ultimate party game engine:
-            host and play family party games online.
-          </li>
-          <li>
-            <a href="./apps/dweebs-orig/">DWEEBS</a> — A physics knockout brawler in
-            your browser.
-          </li>
-          <li>
-            <a href="./apps/world/">INFINITE WORLDS</a> — A procedurally generated
-            universe to explore, plus Dweeb survival (K).
-          </li>
-          <li>
-            <a href="./apps/winkit/">WINKIT</a> — Agents with their own computer.
-          </li>
-          <li>
-            crawler.
-          </li>
-          <li>
-            board.
-          </li>
-          <li>
-            around planets, solo or online.
-          </li>
-          <li>
-            dash-duel for 2–4 players.
-          </li>
-          <li>
-            animation studio with PNG export.
-          </li>
-          <li>
-            everyone races to guess it.
-          </li>
-          <li>
-            and synth, all in the browser.
-          </li>
-          <li>
-            the route, survive 30 waves.
-          </li>
-          <li>
-            duel vs AI, the daily board, or friends.
-          </li>
-        </ul>
-      </main>
-    </noscript>
-    <script>
-      // The hub is a compiled SPA, so this static shell hands the skip link a
-      // stable target: tag the rendered <main> (noscript already has the id).
-      (function () {
-        function tagMain() {
-          var main = document.querySelector("#root main");
-          if (!main) return false;
-          if (!main.id) main.id = "main-content";
-          if (!main.hasAttribute("tabindex")) main.setAttribute("tabindex", "-1");
-          return true;
-        }
-        if (tagMain() || typeof MutationObserver === "undefined") return;
-        new MutationObserver(function (_records, observer) {
-          if (tagMain()) observer.disconnect();
-        }).observe(document.getElementById("root") || document.body, {
-          childList: true,
-          subtree: true,
-        });
-      })();
-    </script>
-    <script>
-      // Hub service worker (offline shell + app fallback). Guarded: unsupported
-      // browsers, file:// and insecure origins simply skip it.
-      if (
-        "serviceWorker" in navigator &&
-        (location.protocol === "https:" ||
-          location.hostname === "localhost" ||
-          location.hostname === "127.0.0.1")
-      ) {
-        window.addEventListener("load", function () {
-          navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(function () {});
-        });
-      }
-    </script>
-
-    <!-- App discovery: search filter, category chips, recently played and the
-         "/" shortcut. Vanilla JS, no external dependencies. Recents share the
-         "wonder:recents" key/shape used by assets/wonder-hub.js. -->
-    <div id="app-discovery" class="discovery" hidden>
-      <div class="discovery-panel" role="dialog" aria-modal="true" aria-labelledby="discovery-title">
-        <h2 id="discovery-title" class="visually-hidden">Find an app</h2>
-        <div class="discovery-search">
-          <span class="discovery-icon" aria-hidden="true">&#8981;</span>
-          <input
-            id="discovery-input"
-            type="search"
-            placeholder="Search apps by name, category or what they do&hellip;"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Search apps"
-            aria-controls="discovery-results"
-            aria-describedby="discovery-hint"
-          />
-          <kbd class="discovery-kbd" aria-hidden="true">/</kbd>
-          <button id="discovery-close" class="discovery-close" type="button" aria-label="Close app search">
-            &times;
-          </button>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Winkit — one task, one trajectory, one output</title>
+<meta name="description" content="Type a task, set how long it may run, press enter. Winkit runs one long trajectory on your own model or key and gives you the output.">
+<meta name="theme-color" content="#faf8f3">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Winkit">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<link rel="icon" href="./favicon.ico" sizes="16x16 32x32">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
+<style>
+  :root{
+    --bg:#faf8f3; --surface:#fffdf8; --ink:#1c1a17; --muted:#716b5f;
+    --line:#e2dccc; --green:#177245; --green-dark:#0f5a35; --green-soft:#e7f2ea;
+    --danger:#b3261e; --radius:16px;
+    --sat:env(safe-area-inset-top,0px); --sab:env(safe-area-inset-bottom,0px);
+    --sal:env(safe-area-inset-left,0px); --sar:env(safe-area-inset-right,0px);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    -webkit-font-smoothing:antialiased; line-height:1.5;
+    min-height:100dvh;
+    padding:calc(14px + var(--sat)) calc(20px + var(--sar)) calc(20px + var(--sab)) calc(20px + var(--sal));
+  }
+  .wrap{max-width:760px;margin:0 auto}
+  header{display:flex;align-items:baseline;justify-content:space-between;gap:16px}
+  .wordmark{font-size:17px;font-weight:700;letter-spacing:-.02em}
+  .wordmark .dot{color:var(--green)}
+  .quiet{font-size:13px;color:var(--muted)}
+  button{font:inherit;cursor:pointer}
+  .linkish{background:none;border:0;padding:2px 0;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px}
+  .linkish:hover{color:var(--green-dark)}
+  [hidden]{display:none !important}
+  #view-home{padding-top:16dvh}
+  h1{font-size:clamp(26px,5vw,38px);line-height:1.15;letter-spacing:-.025em;margin:0 0 8px;font-weight:700}
+  .sub{color:var(--muted);margin:0 0 26px;font-size:16px;max-width:34em}
+  .bar{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
+  .bar:focus-within{border-color:var(--green)}
+  #task{width:100%;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:18px;line-height:1.45;color:var(--ink);min-height:52px;max-height:38dvh;padding:2px 4px}
+  #task::placeholder{color:#a39a89}
+  .bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+  .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1}
+  .preset{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;font-size:13.5px}
+  .preset:hover{border-color:var(--green);color:var(--green-dark)}
+  .preset[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+  #start{background:var(--green);color:#fff;border:0;border-radius:999px;padding:9px 22px;font-size:15px;font-weight:600}
+  #start:hover{background:var(--green-dark)}
+  #start:disabled{opacity:.45;cursor:default}
+  .underbar{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;align-items:baseline}
+  .notice{margin-top:16px;font-size:14px;color:var(--danger);white-space:pre-wrap}
+  .notice:empty{display:none}
+  #view-setup{padding-top:8dvh}
+  #view-setup h2{font-size:24px;letter-spacing:-.02em;margin:0 0 6px}
+  .providers{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:20px 0 6px}
+  .provider{text-align:left;background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--ink)}
+  .provider b{display:block;font-size:15px}
+  .provider span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
+  .provider[aria-pressed="true"]{border-color:var(--green);background:var(--green-soft)}
+  .field{margin-top:16px}
+  .field label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+  .field input,.field select{width:100%;font:inherit;font-size:15px;padding:11px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);outline:0}
+  .field input:focus,.field select:focus{border-color:var(--green)}
+  .hint{font-size:13px;color:var(--muted);margin-top:6px}
+  .hint a{color:var(--green-dark)}
+  .setup-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;align-items:center}
+  .primary{background:var(--green);color:#fff;border:0;border-radius:999px;padding:10px 22px;font-weight:600;font-size:15px}
+  .primary:hover{background:var(--green-dark)}
+  .primary:disabled{opacity:.45;cursor:default}
+  .ghost{background:transparent;border:1px solid var(--line);border-radius:999px;padding:9px 18px;font-size:14px;color:var(--ink)}
+  .ghost:hover{border-color:var(--green);color:var(--green-dark)}
+  .ghost.danger:hover{border-color:var(--danger);color:var(--danger)}
+  #setup-status{font-size:14px;margin-top:14px;white-space:pre-wrap}
+  #setup-status.ok{color:var(--green-dark)}
+  #setup-status.err{color:var(--danger)}
+  #view-run{padding-top:10dvh}
+  .run-task{font-size:20px;font-weight:600;letter-spacing:-.015em;margin:0 0 4px;white-space:pre-wrap;word-break:break-word}
+  .clock{font-variant-numeric:tabular-nums;color:var(--muted);font-size:15px;margin-bottom:22px}
+  .clock b{color:var(--ink);font-weight:600}
+  .step-line{font-size:17px;background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:16px 18px;min-height:58px;display:flex;align-items:center;gap:12px}
+  .pulse{width:9px;height:9px;border-radius:50%;background:var(--green);flex:none;animation:pulse 1.6s ease-in-out infinite}
+  .pulse.paused{background:var(--muted);animation:none}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
+  .run-controls{display:flex;gap:10px;margin-top:18px;flex-wrap:wrap}
+  details.log{margin-top:26px;border-top:1px solid var(--line);padding-top:14px}
+  details.log summary{cursor:pointer;font-size:14px;color:var(--muted)}
+  details.log summary:hover{color:var(--green-dark)}
+  .journal{margin-top:14px;display:flex;flex-direction:column;gap:12px}
+  .entry{font-size:14px}
+  .entry .meta{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+  .entry .body{white-space:pre-wrap;word-break:break-word;margin-top:2px}
+  .entry.error .body{color:var(--danger)}
+  #view-output{padding-top:6dvh}
+  .output-label{font-size:13px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--green-dark);margin:0 0 10px}
+  #output-body{font-size:18px;line-height:1.65;word-break:break-word}
+  #output-body h2{font-size:24px;letter-spacing:-.02em;margin:1em 0 .4em}
+  #output-body h3{font-size:20px;margin:1em 0 .4em}
+  #output-body p{margin:.6em 0}
+  #output-body pre{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font-size:14px}
+  #output-body code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
+  .output-meta{color:var(--muted);font-size:13.5px;margin-top:26px;border-top:1px solid var(--line);padding-top:14px;white-space:pre-wrap}
+  .output-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+  #view-past{padding-top:6dvh}
+  #view-past h2{font-size:24px;letter-spacing:-.02em;margin:0 0 16px}
+  .past-list{list-style:none;margin:0;padding:0}
+  .past-list li{border-top:1px solid var(--line)}
+  .past-list button{width:100%;text-align:left;background:none;border:0;padding:14px 2px;color:var(--ink);display:flex;justify-content:space-between;gap:16px;align-items:baseline}
+  .past-list .t{font-weight:600;font-size:15.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .past-list .m{color:var(--muted);font-size:13px;flex:none;font-variant-numeric:tabular-nums}
+  footer{margin-top:56px;color:var(--muted);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="wordmark">winkit<span class="dot">.</span></div>
+    <div class="quiet" id="daemon-state" aria-live="polite"></div>
+  </header>
+  <main>
+    <section id="view-home">
+      <h1>What should run?</h1>
+      <p class="sub">Type a task, set how long it may run, press enter. One trajectory, on your own model or key, and you get the output.</p>
+      <form class="bar" id="bar-form">
+        <textarea id="task" rows="2" placeholder="Describe the task…" autocomplete="off" aria-label="Task"></textarea>
+        <div class="bar-row">
+          <div class="presets" id="presets" role="group" aria-label="How long it may run"></div>
+          <button type="submit" id="start">Start</button>
         </div>
-        <div id="discovery-chips" class="discovery-chips" role="group" aria-label="Filter apps by category"></div>
-        <div class="discovery-body">
-          <section id="discovery-recents" class="discovery-recents" aria-labelledby="discovery-recents-title" hidden>
-            <div class="discovery-section-head">
-              <h3 id="discovery-recents-title">Recently played</h3>
-              <button id="discovery-clear" class="discovery-clear" type="button">Clear</button>
-            </div>
-            <ul id="discovery-recent-list" class="discovery-list"></ul>
-          </section>
-          <ul id="discovery-results" class="discovery-list" role="listbox" aria-label="Apps"></ul>
-          <p id="discovery-empty" class="discovery-empty" hidden>No apps match that search.</p>
-        </div>
-        <p id="discovery-hint" class="discovery-foot">
-          Enter opens &middot; Esc closes &middot; press <strong>/</strong> anywhere to search
-        </p>
+      </form>
+      <div class="underbar">
+        <button class="linkish" id="model-link" type="button"></button>
+        <button class="linkish" id="past-link" type="button">Past runs</button>
       </div>
-    </div>
-    <button
-      id="discovery-launcher"
-      class="discovery-launcher"
-      type="button"
-      aria-haspopup="dialog"
-      aria-controls="app-discovery"
-    >
-      <span aria-hidden="true">&#8981;</span> Find an app <kbd aria-hidden="true">/</kbd>
-    </button>
-    <script>
-      (function () {
-        "use strict";
+      <p class="notice" id="home-notice" role="alert"></p>
+    </section>
 
-        var REGISTRY_URL = "./assets/apps-registry.json";
-        var RECENTS_KEY = "wonder:recents";
-        var PAUSE_KEY = "wonder:pauseRecents";
-        var MAX_RECENTS = 8;
-        var SHOW_RECENTS = 5;
-        var CAT_LABELS = {
-          arcade: "Arcade",
-          "3d": "3D Worlds",
-          ai: "AI",
-          originals: "Originals",
-          create: "Create",
-        };
-        // Bundled catalog of every app under apps/. Used when the registry
-        // fetch fails (offline/file://) and merged into the fetched registry
-        // (see loadApps) so a lagging registry cannot hide live apps.
-        // Keep in sync with apps/ and assets/apps-registry.json: when an app
-        // is removed, delete it from BOTH lists in the same change.
-        var FALLBACK_APPS = [
-          { slug: "stickshot-orig", name: "Stickshot", cat: "arcade", tagline: "Stick-figure arena shooter with live PvP", emoji: "\uD83C\uDFAF", colors: ["#f36f4d", "#a14516"] },
-          { slug: "gamewithfam", name: "GameWithFam", cat: "arcade", tagline: "Party games to play with family and friends", emoji: "\uD83C\uDFB2", colors: ["#f3914d", "#a16116"] },
-          { slug: "dweebs-orig", name: "Dweebs", cat: "3d", tagline: "Build a voxel world, brawl with dweebs", emoji: "\uD83D\uDFE2", colors: ["#f3e54d", "#9aa116"] },
-          { slug: "world", name: "World", cat: "3d", tagline: "Procedural worlds plus Dweeb survival", emoji: "\uD83C\uDF0D", colors: ["#9cf34d", "#45a116"] },
-          { slug: "winkit", name: "Winkit", cat: "ai", tagline: "Agents with their own computer", emoji: "\uD83E\uDD16", colors: ["#2dd4bf", "#0f766e"] }
-        ];
+    <section id="view-setup" hidden>
+      <h2>Connect a model</h2>
+      <p class="sub" style="margin-bottom:0">Free tiers and local models by default. Your key stays in this browser's local storage and is sent only to the provider you pick. It is never logged.</p>
+      <div class="providers" id="providers" role="group" aria-label="Provider"></div>
+      <p class="hint" id="provider-note"></p>
+      <div class="field" id="key-field">
+        <label for="api-key" id="key-label">API key</label>
+        <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+        <p class="hint" id="key-hint"></p>
+      </div>
+      <div class="field" id="ollama-field" hidden>
+        <label for="ollama-url">Ollama address</label>
+        <input id="ollama-url" type="url" autocomplete="off" spellcheck="false" value="http://localhost:11434/v1">
+        <p class="hint">No key needed. Models are read from your machine. If this page is not served from localhost, Ollama refuses the browser until you restart it allowing this origin: <code id="ollama-origins"></code></p>
+      </div>
+      <div class="field">
+        <label for="model-select">Model</label>
+        <select id="model-select"></select>
+        <p class="hint" id="model-hint"></p>
+      </div>
+      <div class="field">
+        <label for="runner-url">Local daemon address <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
+        <input id="runner-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:7311">
+        <p class="hint">If a Winkit daemon is paired, runs go to it and keep going with the tab closed. Without one, the trajectory runs in this tab against your provider — closing the tab stops it.</p>
+      </div>
+      <div class="setup-actions">
+        <button class="primary" id="setup-save" type="button">Validate &amp; save</button>
+        <button class="ghost" id="setup-back" type="button">Back</button>
+        <button class="ghost danger" id="setup-remove" type="button" hidden>Remove saved key</button>
+      </div>
+      <p id="setup-status" aria-live="polite"></p>
+    </section>
 
-        var root = document.getElementById("app-discovery");
-        if (!root) return;
-        var input = document.getElementById("discovery-input");
-        var chipsEl = document.getElementById("discovery-chips");
-        var resultsEl = document.getElementById("discovery-results");
-        var emptyEl = document.getElementById("discovery-empty");
-        var recentsEl = document.getElementById("discovery-recents");
-        var recentListEl = document.getElementById("discovery-recent-list");
-        var clearBtn = document.getElementById("discovery-clear");
-        var closeBtn = document.getElementById("discovery-close");
-        var launcher = document.getElementById("discovery-launcher");
+    <section id="view-run" hidden>
+      <p class="run-task" id="run-task"></p>
+      <p class="clock" id="run-clock"></p>
+      <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step">Starting…</span></div>
+      <div class="run-controls">
+        <button class="ghost" id="run-pause" type="button">Pause</button>
+        <button class="ghost danger" id="run-kill" type="button">Kill run</button>
+      </div>
+      <details class="log" id="run-log-wrap">
+        <summary>Trajectory log</summary>
+        <div class="journal" id="run-journal"></div>
+      </details>
+    </section>
 
-        var apps = [];
-        var activeCat = "all";
-        var activeIndex = -1;
-        var rows = [];
-        var lastFocus = null;
-        var bodyOverflow = "";
+    <section id="view-output" hidden>
+      <p class="output-label">Output</p>
+      <div id="output-body"></div>
+      <p class="output-meta" id="output-meta"></p>
+      <div class="output-actions">
+        <button class="primary" id="output-new" type="button">New task</button>
+        <button class="ghost" id="output-download" type="button">Download journal</button>
+        <button class="ghost" id="output-past" type="button">Past runs</button>
+      </div>
+      <details class="log" id="output-log-wrap">
+        <summary>Trajectory replay</summary>
+        <div class="journal" id="output-journal"></div>
+      </details>
+    </section>
 
-        function normalize(value) {
-          return String(value == null ? "" : value).toLowerCase();
+    <section id="view-past" hidden>
+      <h2>Past runs</h2>
+      <ul class="past-list" id="past-list"></ul>
+      <p class="quiet" id="past-empty" hidden>No runs yet on this browser.</p>
+      <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
+    </section>
+  </main>
+  <footer>Runs on your compute or your key. No account, no paid tier, no ads. If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing.</footer>
+</div>
+<script>
+"use strict";
+/* Winkit v2 root client. One bar, one trajectory, one output.
+   Keys live only in localStorage and go only to the chosen provider.
+   Nothing here fakes a run: every step is a real provider or daemon call,
+   and failures are reported in plain words. */
+
+/* Provider facts checked 2026-12-19 against provider docs and dated
+   third-party reads of them. Free tiers change without notice, so the
+   model list is re-read from the provider's models endpoint at setup
+   and intersected with the known-free list below. Anything not
+   re-verified live is labelled as such in the setup notes. */
+const PROVIDERS = {
+  gemini: {
+    name: "Gemini",
+    tagline: "Free tier, no card",
+    base: "https://generativelanguage.googleapis.com/v1beta/openai",
+    keyUrl: "https://aistudio.google.com/apikey",
+    keyHint: "Free key from Google AI Studio. Free-tier content may be used to improve Google's products.",
+    note: "Free tier (checked 2026-12-19): Flash-Lite models allow roughly 500 requests/day; Flash roughly 20/day, per project. Your exact limits are in AI Studio. Only the models below are offered, because they are the ones with a free tier.",
+    freeModels: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"],
+    defaultModel: "gemini-3.5-flash-lite",
+    paceMs: 7000,
+    authHeader: "x-goog-api-key"
+  },
+  openrouter: {
+    name: "OpenRouter",
+    tagline: "Free models, no card",
+    base: "https://openrouter.ai/api/v1",
+    keyUrl: "https://openrouter.ai/keys",
+    keyHint: "Free key from OpenRouter. Only models ending in :free are offered.",
+    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup.",
+    freeModels: ["openrouter/free"],
+    defaultModel: "openrouter/free",
+    paceMs: 3500,
+    freeFilter: (id, m) => id === "openrouter/free" || (id.endsWith(":free") && (!m.pricing || (Number(m.pricing.prompt) === 0 && Number(m.pricing.completion) === 0)))
+  },
+  groq: {
+    name: "Groq",
+    tagline: "Free plan, no card",
+    base: "https://api.groq.com/openai/v1",
+    keyUrl: "https://console.groq.com/keys",
+    keyHint: "Free key from GroqCloud. No payment method needed for the Free plan.",
+    note: "Free plan (checked 2026-12-19): 10 requests/minute, 100/day, 8,000 tokens/minute per model. Winkit paces requests and keeps prompts small to stay inside that; a long run can still hit the daily cap, and it will say so plainly.",
+    freeModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
+    defaultModel: "openai/gpt-oss-120b",
+    paceMs: 7000
+  },
+  mistral: {
+    name: "Mistral",
+    tagline: "No free API tier",
+    base: "https://api.mistral.ai/v1",
+    keyUrl: "https://console.mistral.ai/api-keys",
+    keyHint: "Key from Mistral Studio. Prepaid credits required for API calls.",
+    note: "Honest label (checked 2026-12-19): Mistral removed its free API tier in November 2026. A key without prepaid credits or a paid plan will fail with a payment error (402). It is listed because you may already have credits; it is not a free option.",
+    freeModels: [],
+    defaultModel: "mistral-small-latest",
+    paceMs: 1200,
+    notFree: true
+  },
+  cerebras: {
+    name: "Cerebras",
+    tagline: "$5 trial, card required",
+    base: "https://api.cerebras.ai/v1",
+    keyUrl: "https://cloud.cerebras.ai/",
+    keyHint: "Key from Cerebras Cloud. Trial credit needs a verified payment method.",
+    note: "Honest label (checked 2026-12-19): no permanent free tier. New accounts get $5 of trial credit for 30 days after adding a payment method. gpt-oss-120b is limited to 5 requests/minute on the trial.",
+    freeModels: [],
+    defaultModel: "gpt-oss-120b",
+    paceMs: 3000,
+    notFree: true
+  },
+  ollama: {
+    name: "Ollama local",
+    tagline: "Your machine, no key",
+    base: "http://localhost:11434/v1",
+    keyHint: "",
+    note: "Runs entirely on your machine, free, no key. Winkit reads the models you have already pulled. A model must exist locally before a run can use it.",
+    freeModels: [],
+    defaultModel: "",
+    paceMs: 0,
+    local: true
+  }
+};
+const PRESETS = [
+  { id: "10m", label: "10m", ms: 10 * 60e3 },
+  { id: "30m", label: "30m", ms: 30 * 60e3 },
+  { id: "1h", label: "1h", ms: 60 * 60e3 },
+  { id: "4h", label: "4h", ms: 4 * 60 * 60e3 },
+  { id: "12h", label: "12h", ms: 12 * 60 * 60e3 },
+  { id: "24h", label: "24h", ms: 24 * 60 * 60e3 },
+  { id: "until-done", label: "Until done", ms: null }
+];
+const SETTINGS_KEY = "winkit.v2.settings";
+const RUNS_KEY = "winkit.v2.runs";
+const DEFAULT_RUNNER = "http://localhost:7311";
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    return {
+      providerId: PROVIDERS[s.providerId] ? s.providerId : "gemini",
+      model: typeof s.model === "string" ? s.model : "",
+      keys: (s.keys && typeof s.keys === "object") ? s.keys : {},
+      ollamaUrl: typeof s.ollamaUrl === "string" && s.ollamaUrl ? s.ollamaUrl : PROVIDERS.ollama.base,
+      runnerUrl: typeof s.runnerUrl === "string" ? s.runnerUrl : "",
+      preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
+      validated: (s.validated && typeof s.validated === "object") ? s.validated : {}
+    };
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", preset: "30m", validated: {} }; }
+}
+let settings = loadSettings();
+function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
+
+function loadRuns() {
+  try { const r = JSON.parse(localStorage.getItem(RUNS_KEY) || "[]"); return Array.isArray(r) ? r : []; }
+  catch { return []; }
+}
+function saveRun(run) {
+  const runs = loadRuns().filter((r) => r.id !== run.id);
+  runs.unshift(run);
+  try { localStorage.setItem(RUNS_KEY, JSON.stringify(runs.slice(0, 20))); } catch { /* journal too large: keep the newest run only */
+    try { localStorage.setItem(RUNS_KEY, JSON.stringify([run])); } catch { /* give up quietly, output is on screen */ } }
+}
+
+function fmtDuration(ms) {
+  if (ms == null || !isFinite(ms)) return "—";
+  const s = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h > 0) return h + "h " + String(m).padStart(2, "0") + "m";
+  if (m > 0) return m + "m " + String(sec).padStart(2, "0") + "s";
+  return sec + "s";
+}
+function providerBase(id) {
+  if (id === "ollama") return (settings.ollamaUrl || PROVIDERS.ollama.base).replace(/\/+$/, "");
+  return PROVIDERS[id].base;
+}
+function authHeaders(id, key) {
+  const h = { "Content-Type": "application/json" };
+  if (!key) return h;
+  if (PROVIDERS[id].authHeader) h[PROVIDERS[id].authHeader] = key;
+  else h["Authorization"] = "Bearer " + key;
+  return h;
+}
+/* Never let a key reach the journal, an error message, or the console. */
+function redact(text, key) {
+  let out = String(text == null ? "" : text);
+  if (key) out = out.split(key).join("[key hidden]");
+  return out.replace(/(Bearer\s+)[A-Za-z0-9._\-]+/g, "$1[key hidden]");
+}
+
+class ProviderError extends Error {
+  constructor(status, message, retryAfterMs) {
+    super(message);
+    this.status = status;
+    this.retryAfterMs = retryAfterMs || null;
+  }
+}
+function plainHttpError(id, status, bodyText, key) {
+  const name = PROVIDERS[id].name;
+  let detail = "";
+  try {
+    const j = JSON.parse(bodyText);
+    detail = (j.error && (j.error.message || j.error.code)) || j.message || "";
+  } catch { detail = String(bodyText || "").slice(0, 200); }
+  detail = redact(detail, key).trim();
+  const tail = detail ? " Provider said: " + detail : "";
+  if (status === 401 || status === 403) return new ProviderError(status, name + " rejected the key (" + status + "). Check the key was copied whole and belongs to " + name + "." + tail);
+  if (status === 402) return new ProviderError(status, name + " says this account cannot pay for API calls (402) — no credits, or the plan has no API usage. Add credits there, or pick a free provider." + tail);
+  if (status === 429) return new ProviderError(status, name + " rate limit hit (429). The free allowance for this minute or day is used up." + tail);
+  if (status === 404) return new ProviderError(status, name + " could not find that model (404). It may have been retired — re-run setup to read the current list." + tail);
+  if (status >= 500) return new ProviderError(status, name + " had a server error (" + status + "). That is on their side; trying again later may work." + tail);
+  return new ProviderError(status, name + " returned HTTP " + status + "." + tail);
+}
+function networkError(id, err, key) {
+  const name = PROVIDERS[id].name;
+  let hint = "Check your connection and try again.";
+  if (id === "ollama") hint = "Ollama may not be running, or it refused this page's origin. Start Ollama, and if this page is not on localhost restart it with OLLAMA_ORIGINS=" + location.origin + " ollama serve";
+  if (id === "cerebras") hint = "Cerebras sometimes answers a bad key without browser headers, which looks like a network failure. Check the key first, then your connection.";
+  return new ProviderError(0, "Could not reach " + name + " from the browser. " + hint + " (" + redact(err && err.message, key) + ")");
+}
+
+async function providerFetch(id, key, path, options) {
+  const opts = options || {};
+  let res;
+  try {
+    res = await fetch(providerBase(id) + path, {
+      method: opts.method || "GET",
+      headers: authHeaders(id, key),
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      signal: opts.signal
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") throw err;
+    throw networkError(id, err, key);
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    const e = plainHttpError(id, res.status, text, key);
+    const ra = Number(res.headers.get("retry-after"));
+    if (isFinite(ra) && ra > 0) e.retryAfterMs = ra * 1000;
+    throw e;
+  }
+  try { return JSON.parse(text); }
+  catch { throw new ProviderError(res.status, PROVIDERS[id].name + " answered with something that is not JSON, so Winkit cannot trust it. First bytes: " + redact(text.slice(0, 120), key)); }
+}
+
+/* Validate a key against the provider's models endpoint and return the
+   model ids Winkit is willing to offer (free-only where a free tier exists). */
+async function validateProvider(id, key) {
+  const data = await providerFetch(id, key, "/models");
+  const list = Array.isArray(data.data) ? data.data : [];
+  const ids = list.map((m) => m && m.id).filter((x) => typeof x === "string")
+    .map((x) => x.replace(/^models\//, ""));
+  const p = PROVIDERS[id];
+  let offered;
+  if (p.local) offered = ids;
+  else if (p.freeFilter) offered = list.filter((m) => m && typeof m.id === "string" && p.freeFilter(m.id, m)).map((m) => m.id);
+  else if (p.freeModels.length) offered = p.freeModels.filter((m) => ids.includes(m));
+  else offered = ids.slice(0, 60);
+  if (!offered.length) {
+    throw new ProviderError(0, p.local
+      ? "Ollama answered, but no models are pulled yet. Pull one first, for example: ollama pull qwen3:8b"
+      : p.name + " answered, but none of its current models are on the known-free list. Free tiers change; Winkit will not quietly switch you to a paid model.");
+  }
+  return offered;
+}
+
+async function chatOnce(id, key, model, messages, signal) {
+  const data = await providerFetch(id, key, "/chat/completions", {
+    method: "POST",
+    signal,
+    body: { model, messages, temperature: 0.4, max_tokens: 2048 }
+  });
+  const choice = data.choices && data.choices[0];
+  const content = choice && choice.message && choice.message.content;
+  if (typeof content !== "string" || !content.trim()) {
+    throw new ProviderError(0, PROVIDERS[id].name + " returned an empty answer. The step is UNCERTAIN — nothing was produced, and Winkit will not invent one.");
+  }
+  return content;
+}
+
+/* ---------- views ---------- */
+const VIEWS = ["home", "setup", "run", "output", "past"];
+function show(view) {
+  for (const v of VIEWS) $("view-" + v).hidden = v !== view;
+  window.scrollTo(0, 0);
+}
+function currentPreset() { return PRESETS.find((p) => p.id === settings.preset) || PRESETS[1]; }
+function hasUsableModel() {
+  const id = settings.providerId;
+  if (PROVIDERS[id].local) return !!settings.validated[id] && !!settings.model;
+  return !!settings.keys[id] && !!settings.model;
+}
+function refreshModelLink() {
+  const id = settings.providerId;
+  $("model-link").textContent = hasUsableModel()
+    ? PROVIDERS[id].name + " · " + settings.model + " — change"
+    : "Set up a free model or local Ollama";
+}
+
+/* ---------- home ---------- */
+function renderPresets() {
+  const box = $("presets");
+  box.innerHTML = "";
+  for (const p of PRESETS) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "preset";
+    b.textContent = p.label;
+    b.setAttribute("aria-pressed", String(p.id === settings.preset));
+    b.addEventListener("click", () => { settings.preset = p.id; saveSettings(); renderPresets(); });
+    box.appendChild(b);
+  }
+}
+function autoGrow() {
+  const t = $("task");
+  t.style.height = "auto";
+  t.style.height = Math.min(t.scrollHeight, innerHeight * 0.38) + "px";
+}
+
+/* ---------- setup ---------- */
+let setupProvider = settings.providerId;
+let pendingTask = null; /* task waiting on setup, started right after save */
+
+function renderSetup() {
+  const box = $("providers");
+  box.innerHTML = "";
+  for (const [id, p] of Object.entries(PROVIDERS)) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "provider";
+    b.setAttribute("aria-pressed", String(id === setupProvider));
+    b.innerHTML = "<b>" + esc(p.name) + "</b><span>" + esc(p.tagline) + "</span>";
+    b.addEventListener("click", () => { setupProvider = id; renderSetup(); });
+    box.appendChild(b);
+  }
+  const p = PROVIDERS[setupProvider];
+  $("provider-note").textContent = p.note;
+  $("key-field").hidden = !!p.local;
+  $("ollama-field").hidden = !p.local;
+  $("ollama-origins").textContent = "OLLAMA_ORIGINS=" + location.origin + " ollama serve";
+  $("ollama-url").value = settings.ollamaUrl || PROVIDERS.ollama.base;
+  $("runner-url").value = settings.runnerUrl || "";
+  if (!p.local) {
+    $("key-label").textContent = p.name + " API key";
+    $("api-key").value = settings.keys[setupProvider] || "";
+    $("api-key").placeholder = settings.keys[setupProvider] ? "Saved key on this browser" : "Paste your key";
+    $("key-hint").innerHTML = esc(p.keyHint) + (p.keyUrl ? ' <a href="' + esc(p.keyUrl) + '" target="_blank" rel="noopener noreferrer">Get a key</a>' : "");
+  }
+  $("setup-remove").hidden = !(settings.keys[setupProvider] || settings.validated[setupProvider]);
+  const sel = $("model-select");
+  sel.innerHTML = "";
+  const known = settings.validated[setupProvider];
+  const models = Array.isArray(known) && known.length ? known : (p.freeModels.length ? p.freeModels : [p.defaultModel].filter(Boolean));
+  for (const m of models) {
+    const o = document.createElement("option");
+    o.value = m; o.textContent = m;
+    sel.appendChild(o);
+  }
+  if (settings.providerId === setupProvider && settings.model && models.includes(settings.model)) sel.value = settings.model;
+  else if (models.includes(p.defaultModel)) sel.value = p.defaultModel;
+  $("model-hint").textContent = p.local
+    ? "Read from your machine when you validate."
+    : p.notFree
+      ? "Not a free tier — see the note above. The list is re-read from " + p.name + " when you validate."
+      : "Free models only. The list is re-read from " + p.name + " when you validate.";
+  $("setup-status").textContent = "";
+  $("setup-status").className = "";
+}
+function openSetup() { setupProvider = settings.providerId; renderSetup(); show("setup"); }
+
+async function saveSetup() {
+  const p = PROVIDERS[setupProvider];
+  const status = $("setup-status");
+  const btn = $("setup-save");
+  status.className = ""; status.textContent = "Checking with " + p.name + "…";
+  btn.disabled = true;
+  try {
+    if (p.local) settings.ollamaUrl = $("ollama-url").value.trim().replace(/\/+$/, "") || PROVIDERS.ollama.base;
+    const key = p.local ? "" : $("api-key").value.trim();
+    if (!p.local && !key) throw new ProviderError(0, "Paste a " + p.name + " key first, or pick Ollama local if you run models on this machine.");
+    const offered = await validateProvider(setupProvider, key);
+    settings.providerId = setupProvider;
+    settings.validated[setupProvider] = offered;
+    const chosen = $("model-select").value;
+    settings.model = offered.includes(chosen) ? chosen
+      : offered.includes(p.defaultModel) ? p.defaultModel
+      : (offered.find((m) => /small|chat|instruct/i.test(m)) || offered[0]);
+    if (!p.local) settings.keys[setupProvider] = key;
+    const runner = $("runner-url").value.trim().replace(/\/+$/, "");
+    settings.runnerUrl = runner;
+    saveSettings();
+    renderSetup();
+    status.className = "ok";
+    status.textContent = p.name + " answered. Using " + settings.model + ". Key saved only in this browser.";
+    refreshModelLink();
+    probeDaemon();
+    if (pendingTask) {
+      const t = pendingTask; pendingTask = null;
+      await sleep(500);
+      startRun(t);
+    }
+  } catch (err) {
+    status.className = "err";
+    status.textContent = err && err.message ? err.message : "Setup failed for an unknown reason.";
+  } finally { btn.disabled = false; }
+}
+
+/* ---------- journal / output rendering ---------- */
+function journalHtml(journal) {
+  if (!journal || !journal.length) return '<p class="quiet">No journal entries.</p>';
+  return journal.map((e) =>
+    '<div class="entry' + (e.kind === "error" ? " error" : "") + '">' +
+    '<div class="meta">' + esc(fmtDuration(e.atMs)) + " · " + esc(e.kind) + "</div>" +
+    '<div class="body">' + esc(e.text) + "</div></div>"
+  ).join("");
+}
+/* Tiny safe markdown subset: escape first, then format. */
+function renderMarkdown(text) {
+  const lines = String(text || "").split("\n");
+  let html = "", inCode = false, inList = false;
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      if (inList) { html += "</ul>"; inList = false; }
+      html += inCode ? "</pre>" : "<pre>";
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) { html += esc(line) + "\n"; continue; }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    const li = line.match(/^\s*[-*]\s+(.*)$/);
+    if (h) { if (inList) { html += "</ul>"; inList = false; } html += (h[1].length === 1 ? "<h2>" : "<h3>") + inline(h[2]) + (h[1].length === 1 ? "</h2>" : "</h3>"); }
+    else if (li) { if (!inList) { html += "<ul>"; inList = true; } html += "<li>" + inline(li[1]) + "</li>"; }
+    else if (!line.trim()) { if (inList) { html += "</ul>"; inList = false; } }
+    else { if (inList) { html += "</ul>"; inList = false; } html += "<p>" + inline(line) + "</p>"; }
+  }
+  if (inList) html += "</ul>";
+  if (inCode) html += "</pre>";
+  return html || "<p>(no output)</p>";
+}
+let shownRun = null;
+function showOutput(run) {
+  shownRun = run;
+  $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
+  const bits = [
+    "Task: " + run.task,
+    "Status: " + run.status + " · budget " + run.presetLabel + " · ran " + fmtDuration(run.elapsedMs),
+    "Engine: " + run.engine + (run.model ? " · " + run.model : ""),
+    "Started " + new Date(run.startedAt).toLocaleString()
+  ];
+  $("output-meta").textContent = bits.join("\n");
+  $("output-journal").innerHTML = journalHtml(run.journal);
+  show("output");
+}
+function renderPast() {
+  const runs = loadRuns();
+  const list = $("past-list");
+  list.innerHTML = "";
+  $("past-empty").hidden = runs.length > 0;
+  for (const run of runs) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+      esc(run.status) + " · " + esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
+    b.addEventListener("click", () => showOutput(run));
+    li.appendChild(b);
+    list.appendChild(li);
+  }
+  show("past");
+}
+
+/* ---------- run engine ---------- */
+let active = null;
+let daemonBase = null;
+
+function newRun(task, preset, engine, model) {
+  return {
+    id: "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+    task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
+    startedAt: Date.now(), endedAt: null, elapsedMs: 0,
+    status: "running", engine, model: model || "", output: "", journal: []
+  };
+}
+function journal(kind, text) {
+  if (!active) return;
+  const run = active.run;
+  run.journal.push({ atMs: Math.round(active.elapsedMs), kind, text: String(text).slice(0, 8000) });
+  if (run.journal.length > 600) run.journal.splice(0, run.journal.length - 600);
+  run.elapsedMs = Math.round(active.elapsedMs);
+  $("run-journal").innerHTML = journalHtml(run.journal);
+  saveRun(run);
+}
+function setStep(text) { $("run-step").textContent = text; }
+function renderClock() {
+  if (!active) return;
+  const budget = active.run.budgetMs;
+  const left = budget == null ? null : Math.max(0, budget - active.elapsedMs);
+  $("run-clock").innerHTML =
+    "<b>" + esc(fmtDuration(active.elapsedMs)) + "</b> elapsed" +
+    (left == null ? " · runs until done" : " · <b>" + esc(fmtDuration(left)) + "</b> left of " + esc(active.run.presetLabel)) +
+    (active.paused ? " · paused" : "") +
+    " · " + esc(active.run.engine);
+}
+function startClock() {
+  active.lastTick = performance.now();
+  active.timer = setInterval(() => {
+    if (!active) return;
+    const now = performance.now();
+    /* Cap each tick's delta so a sleeping machine or frozen tab does
+       not burn the budget: the governor clock freezes with it. */
+    if (!active.paused) active.elapsedMs += Math.min(now - active.lastTick, 2000);
+    active.lastTick = now;
+    renderClock();
+  }, 250);
+}
+function beginRunView(run) {
+  $("run-task").textContent = run.task;
+  $("run-journal").innerHTML = "";
+  $("run-pause").textContent = "Pause";
+  $("run-pulse").className = "pulse";
+  setStep("Starting…");
+  show("run");
+  startClock();
+  renderClock();
+}
+function finishRun(status, output) {
+  if (!active) return;
+  const run = active.run;
+  clearInterval(active.timer);
+  run.status = status;
+  run.output = output || "";
+  run.elapsedMs = Math.round(active.elapsedMs);
+  run.endedAt = Date.now();
+  active = null;
+  saveRun(run);
+  $("start").disabled = false;
+  showOutput(run);
+}
+async function waitWhilePaused() {
+  while (active && active.paused && !active.killed) await sleep(300);
+}
+async function paceWait(ms) {
+  let waited = 0;
+  while (waited < ms && active && !active.killed) {
+    await waitWhilePaused();
+    const chunk = Math.min(500, ms - waited);
+    await sleep(chunk);
+    waited += chunk;
+  }
+}
+
+/* ---------- daemon (paired local runner) ---------- */
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try { return await fetch(url, Object.assign({}, options, { signal: ctl.signal })); }
+  finally { clearTimeout(t); }
+}
+async function probeDaemon() {
+  const candidates = [];
+  if (settings.runnerUrl) candidates.push(settings.runnerUrl.replace(/\/+$/, ""));
+  if (!candidates.includes(DEFAULT_RUNNER)) candidates.push(DEFAULT_RUNNER);
+  for (const base of candidates) {
+    for (const path of ["/health", "/ping"]) {
+      try {
+        const res = await fetchWithTimeout(base + path, { method: "GET" }, 1200);
+        if (res.ok) {
+          daemonBase = base;
+          $("daemon-state").textContent = "daemon paired · " + base.replace(/^https?:\/\//, "");
+          return base;
         }
+      } catch { /* not paired there; try the next candidate */ }
+    }
+  }
+  daemonBase = null;
+  $("daemon-state").textContent = "";
+  return null;
+}
+async function daemonJson(base, path, options) {
+  const res = await fetchWithTimeout(base + path, Object.assign(
+    { headers: { "Content-Type": "application/json" } }, options || {}), 15000);
+  const text = await res.text().catch(() => "");
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* plain-text daemon answers are kept as text */ }
+  return { status: res.status, ok: res.ok, data, text };
+}
+const DAEMON_DONE = ["done", "completed", "complete", "finished", "succeeded", "success"];
+const DAEMON_FAILED = ["failed", "error", "killed", "stopped", "cancelled", "canceled"];
+async function runViaDaemon(base, task, preset) {
+  const run = newRun(task, preset, "local daemon", settings.model);
+  active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: null, inFlight: false, daemonBase: base, daemonId: null };
+  beginRunView(run);
+  journal("start", "Sent to the paired daemon at " + base + " with a " + preset.label + " budget. Closing this tab does not stop a daemon run. Your provider key was not sent to the daemon.");
+  setStep("Daemon is running the trajectory…");
+  let started;
+  try {
+    started = await daemonJson(base, "/runs", {
+      method: "POST",
+      body: JSON.stringify({ task, budgetMs: preset.ms, preset: preset.id, provider: settings.providerId, model: settings.model })
+    });
+    if (started.status === 404 || started.status === 405) {
+      started = await daemonJson(base, "/run", {
+        method: "POST",
+        body: JSON.stringify({ task, budgetMs: preset.ms, preset: preset.id, provider: settings.providerId, model: settings.model })
+      });
+    }
+  } catch (err) {
+    journal("error", "The daemon answered a health check but the run request failed (" + (err && err.message) + "). Whether it started a run is UNCERTAIN, so Winkit will not retry it automatically.");
+    finishRun("uncertain", "UNCERTAIN: the daemon may or may not have started this run. Winkit did not retry, because a duplicate run would be worse than an honest unknown. Check the daemon, then start again if nothing is running.");
+    return;
+  }
+  if (!started.ok) {
+    const msg = (started.data && (started.data.error || started.data.message)) || started.text.slice(0, 200);
+    journal("error", "Daemon refused the run (HTTP " + started.status + "): " + msg);
+    finishRun("failed", "The paired daemon refused this run (HTTP " + started.status + "): " + msg + "\n\nFix that, or clear the daemon address in setup to run in this tab instead.");
+    return;
+  }
+  const d = started.data || {};
+  const id = d.id || d.runId || (d.run && d.run.id) || null;
+  if (!id && (d.output || d.result)) { finishRun("done", String(d.output || d.result)); return; }
+  if (!id) {
+    journal("error", "Daemon accepted the run but returned no run id, so its progress cannot be followed from here. Outcome UNCERTAIN.");
+    finishRun("uncertain", "UNCERTAIN: the daemon accepted the run but gave no run id to follow. It may still be running there. Winkit will not start a second copy.");
+    return;
+  }
+  active.daemonId = String(id);
+  journal("daemon", "Daemon run id " + active.daemonId + ".");
+  let seenJournal = 0, pollFailures = 0;
+  while (active && !active.killed) {
+    await waitWhilePaused();
+    if (!active || active.killed) break;
+    await sleep(2000);
+    if (!active || active.killed) break;
+    let st;
+    try {
+      st = await daemonJson(base, "/runs/" + encodeURIComponent(active.daemonId) + "/status");
+      if (st.status === 404) st = await daemonJson(base, "/runs/" + encodeURIComponent(active.daemonId));
+    } catch (err) {
+      pollFailures++;
+      if (pollFailures === 3) journal("error", "Lost contact with the daemon while polling. The run's state is UNCERTAIN; Winkit keeps polling and will not start a duplicate.");
+      if (pollFailures > 30) {
+        finishRun("uncertain", "UNCERTAIN: contact with the daemon was lost and did not come back. The run may have finished, may still be running, or may have died with the daemon. Check the daemon before starting anything similar.");
+        return;
+      }
+      continue;
+    }
+    pollFailures = 0;
+    if (!st.ok || !st.data) { journal("error", "Daemon status check returned HTTP " + st.status + ". Still polling."); continue; }
+    const s = st.data;
+    const stepText = s.step || s.currentStep || s.phase || s.status;
+    if (stepText) setStep(String(stepText).slice(0, 200));
+    const entries = s.journal || s.log || s.events;
+    if (Array.isArray(entries) && entries.length > seenJournal) {
+      for (const e of entries.slice(seenJournal)) {
+        journal("daemon", typeof e === "string" ? e : (e.text || e.message || JSON.stringify(e).slice(0, 1000)));
+      }
+      seenJournal = entries.length;
+    }
+    const status = String(s.status || "").toLowerCase();
+    if (DAEMON_DONE.includes(status)) {
+      finishRun("done", String(s.output || s.result || "(the daemon reported done but returned no output)"));
+      return;
+    }
+    if (DAEMON_FAILED.includes(status)) {
+      finishRun(status === "killed" || status === "stopped" ? "killed" : "failed",
+        String(s.output || s.result || s.error || ("The daemon reported this run as " + status + " and returned no output.")));
+      return;
+    }
+  }
+}
 
-        function appHref(slug) {
-          return "./apps/" + slug + "/";
-        }
+/* ---------- in-browser trajectory ---------- */
+function parseStep(text) {
+  const get = (label) => {
+    const m = text.match(new RegExp("^" + label + ":\\s*([\\s\\S]*?)(?=\\n(?:STEP|WORK|STATUS|OUTPUT):|$)", "m"));
+    return m ? m[1].trim() : "";
+  };
+  const status = get("STATUS").toLowerCase();
+  return {
+    step: (get("STEP") || text.split("\n").find((l) => l.trim()) || "Working").split("\n")[0].slice(0, 200),
+    work: get("WORK") || text,
+    done: status.startsWith("done"),
+    output: get("OUTPUT")
+  };
+}
+function trajectoryMessages(task, preset, notes, phase) {
+  const budget = preset.ms;
+  const left = budget == null ? "no fixed budget; finish when verifiably done" : fmtDuration(Math.max(0, budget - active.elapsedMs)) + " left";
+  const system =
+    "You are Winkit, running one autonomous trajectory in the user's browser. " +
+    "You have no tools here: no filesystem, no shell, no browsing. Never claim you ran, checked, sent, or changed anything outside this conversation. " +
+    "Work the task by reasoning, drafting, checking your own work, and revising. Be concrete and honest about what you cannot verify. " +
+    "Reply in exactly this shape:\nSTEP: one short line naming what you just did\nWORK: your work product so far, at most about 1200 characters, self-contained\nSTATUS: continue or done\nOUTPUT: only when STATUS is done — the complete final output for the user";
+  const history = notes.length
+    ? "\n\nWork so far (your own earlier notes, oldest first):\n" + notes.slice(-6).map((n, i) => "[" + (i + 1) + "] " + n.slice(0, 700)).join("\n")
+    : "";
+  const ask = phase === "final"
+    ? "\n\nTime is nearly up. Stop exploring. Reply with STATUS: done and OUTPUT: the best complete output you can produce from the work so far. If part of the task could not be done or verified, say so inside the output."
+    : "\n\nTake the next concrete step. If the task is verifiably complete, reply STATUS: done with the full OUTPUT. Otherwise STATUS: continue and make real progress — do not repeat earlier work.";
+  return [
+    { role: "system", content: system },
+    { role: "user", content: "Task: " + task + "\nBudget: " + preset.label + " (" + left + ")." + history + ask }
+  ];
+}
+async function chatWithRetries(id, key, model, messages, deadlineMs) {
+  let attempt = 0;
+  for (;;) {
+    try {
+      active.inFlight = true;
+      const out = await chatOnce(id, key, model, messages, active.abort.signal);
+      active.inFlight = false;
+      return out;
+    } catch (err) {
+      active.inFlight = false;
+      if (!active || active.killed || (err && err.name === "AbortError")) throw err;
+      const retryable = err instanceof ProviderError && (err.status === 429 || err.status >= 500);
+      if (!retryable || attempt >= 3) throw err;
+      attempt++;
+      const backoff = Math.min(err.retryAfterMs || 15000 * Math.pow(2, attempt - 1), 90000);
+      if (deadlineMs != null && active.elapsedMs + backoff > deadlineMs) throw err;
+      journal("retry", err.message + " Waiting " + fmtDuration(backoff) + " before retry " + attempt + " of 3. The clock keeps running; that is the honest cost of a free tier.");
+      setStep("Rate limited — waiting " + fmtDuration(backoff) + "…");
+      await paceWait(backoff);
+      if (!active || active.killed) throw err;
+      await waitWhilePaused();
+    }
+  }
+}
+async function runInBrowser(task, preset) {
+  const id = settings.providerId;
+  const p = PROVIDERS[id];
+  const key = p.local ? "" : settings.keys[id];
+  const model = settings.model;
+  const run = newRun(task, preset, "this tab · " + p.name, model);
+  active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: new AbortController(), inFlight: false, daemonBase: null, daemonId: null };
+  beginRunView(run);
+  const budget = preset.ms;
+  const reserve = budget == null ? 0 : Math.min(Math.max(45000, budget * 0.1), budget / 3);
+  journal("start", "Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
+    (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
+    " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
+  const notes = [];
+  const maxSteps = budget == null ? 120 : 400;
+  let step = 0, lastCallAt = -Infinity, finalOutput = null, failure = null, modelDone = false;
+  try {
+    while (active && !active.killed && step < maxSteps) {
+      await waitWhilePaused();
+      if (!active || active.killed) break;
+      if (budget != null && active.elapsedMs >= budget - reserve) break;
+      const pace = p.paceMs - (active.elapsedMs - lastCallAt);
+      if (pace > 0 && step > 0) { setStep("Pacing requests to stay inside the free tier…"); await paceWait(pace); }
+      if (!active || active.killed) break;
+      if (budget != null && active.elapsedMs >= budget - reserve) break;
+      step++;
+      setStep("Step " + step + ": working…");
+      lastCallAt = active.elapsedMs;
+      const text = await chatWithRetries(id, key, model,
+        trajectoryMessages(task, preset, notes, "work"),
+        budget == null ? null : budget - reserve);
+      if (!active || active.killed) break;
+      const parsed = parseStep(text);
+      setStep(parsed.step);
+      journal("step " + step, parsed.step + "\n" + parsed.work.slice(0, 3000));
+      notes.push(parsed.work);
+      if (parsed.done) {
+        modelDone = true;
+        if (parsed.output) { finalOutput = parsed.output; }
+        break;
+      }
+    }
+  } catch (err) {
+    if (active && !active.killed && !(err && err.name === "AbortError")) failure = err;
+  }
+  if (!active) return;
+  if (active.killed) {
+    finishRun("killed", (notes.length ? "Run killed. Work so far:\n\n" + notes[notes.length - 1] : "Run killed before any work was produced.") +
+      (active.killedInFlight ? "\n\nA provider request was in flight when you killed it; whether it completed is UNCERTAIN." : ""));
+    return;
+  }
+  if (failure) {
+    journal("error", failure.message || String(failure));
+    finishRun("failed", "The run stopped: " + (failure.message || String(failure)) +
+      (notes.length ? "\n\nWork produced before it stopped:\n\n" + notes[notes.length - 1] : "\n\nNo work was produced before it stopped."));
+    return;
+  }
+  if (!finalOutput) {
+    /* Output reserve: always spend the final slice producing the output. */
+    setStep("Writing the output…");
+    journal("output", budget == null ? "Trajectory ended; writing the final output." : "Budget nearly up; using the reserved final slice to write the output.");
+    try {
+      const pace = p.paceMs - (active.elapsedMs - lastCallAt);
+      if (pace > 0) await paceWait(Math.min(pace, Math.max(0, (budget == null ? pace : budget - active.elapsedMs - 5000))));
+      const text = await chatWithRetries(id, key, model,
+        trajectoryMessages(task, preset, notes, "final"), budget);
+      const parsed = parseStep(text);
+      finalOutput = parsed.output || parsed.work || text;
+      journal("output", "Output written (" + finalOutput.length + " characters).");
+    } catch (err) {
+      if (active && active.killed) {
+        finishRun("killed", notes.length ? "Run killed while writing the output. Work so far:\n\n" + notes[notes.length - 1] : "Run killed before any output was produced.");
+        return;
+      }
+      journal("error", "The final output call failed: " + (err.message || String(err)));
+      finalOutput = "Winkit could not produce a polished final output: " + (err.message || String(err)) +
+        (notes.length ? "\n\nThe work itself, unpolished:\n\n" + notes[notes.length - 1] : "\n\nNo work was produced.");
+      finishRun("failed", finalOutput);
+      return;
+    }
+  }
+  finishRun(modelDone ? "done" : (budget == null ? "step-limit" : "time-up"), finalOutput);
+}
 
-        function findApp(slug) {
-          for (var i = 0; i < apps.length; i++) if (apps[i].slug === slug) return apps[i];
-          return null;
-        }
+/* ---------- start / controls ---------- */
+async function startRun(task) {
+  if (active) return;
+  const preset = currentPreset();
+  $("home-notice").textContent = "";
+  $("start").disabled = true;
+  setStepSafe("Checking for a paired daemon…");
+  const base = await probeDaemon();
+  if (base) { await runViaDaemon(base, task, preset); return; }
+  if (hasUsableModel()) { await runInBrowser(task, preset); return; }
+  $("start").disabled = false;
+  pendingTask = task;
+  openSetup();
+  const status = $("setup-status");
+  status.className = "";
+  status.textContent = "One step first: connect a free model or local Ollama, and this task starts right after — \"" + task.slice(0, 120) + "\" (" + preset.label + ").";
+}
+function setStepSafe(text) { if (!$("view-run").hidden) setStep(text); }
 
-        /* --------------------------- recents (shared) --------------------------- */
+$("bar-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const task = $("task").value.trim();
+  if (!task) { $("home-notice").textContent = "Type a task first."; $("task").focus(); return; }
+  startRun(task);
+});
+$("task").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("bar-form").requestSubmit(); }
+});
+$("task").addEventListener("input", autoGrow);
+$("model-link").addEventListener("click", openSetup);
+$("past-link").addEventListener("click", renderPast);
+$("past-back").addEventListener("click", () => show("home"));
+$("setup-back").addEventListener("click", () => { pendingTask = null; show("home"); });
+$("setup-save").addEventListener("click", saveSetup);
+$("setup-remove").addEventListener("click", () => {
+  delete settings.keys[setupProvider];
+  delete settings.validated[setupProvider];
+  if (settings.providerId === setupProvider) settings.model = "";
+  saveSettings();
+  renderSetup();
+  refreshModelLink();
+  $("setup-status").textContent = "Saved key and validation for " + PROVIDERS[setupProvider].name + " removed from this browser.";
+});
+$("run-pause").addEventListener("click", async () => {
+  if (!active) return;
+  active.paused = !active.paused;
+  $("run-pause").textContent = active.paused ? "Resume" : "Pause";
+  $("run-pulse").className = "pulse" + (active.paused ? " paused" : "");
+  journal(active.paused ? "paused" : "resumed",
+    active.paused
+      ? "Paused. The budget clock is frozen." + (active.inFlight ? " A provider request already in flight will still finish; its result is held until you resume." : "")
+      : "Resumed.");
+  renderClock();
+  if (active.daemonBase && active.daemonId) {
+    try {
+      const r = await daemonJson(active.daemonBase,
+        "/runs/" + encodeURIComponent(active.daemonId) + (active.paused ? "/pause" : "/resume"),
+        { method: "POST", body: "{}" });
+      if (!r.ok) journal("error", "The daemon has no " + (active.paused ? "pause" : "resume") + " endpoint (HTTP " + r.status + "), so only this page's polling is " + (active.paused ? "paused — the daemon run itself may keep going. Its state while paused here is UNCERTAIN." : "resumed."));
+    } catch { journal("error", "Could not tell the daemon to " + (active.paused ? "pause" : "resume") + ". Whether it did is UNCERTAIN."); }
+  }
+});
+$("run-kill").addEventListener("click", async () => {
+  if (!active) return;
+  const wasInFlight = active.inFlight;
+  active.killedInFlight = wasInFlight;
+  active.killed = true;
+  active.paused = false;
+  journal("killed", "Kill pressed." + (wasInFlight ? " A request was in flight; whether it completed is UNCERTAIN and it will not be retried." : ""));
+  if (active.abort) active.abort.abort();
+  if (active.daemonBase && active.daemonId) {
+    const base = active.daemonBase, id = active.daemonId;
+    try {
+      let r = await daemonJson(base, "/runs/" + encodeURIComponent(id) + "/stop", { method: "POST", body: "{}" });
+      if (r.status === 404 || r.status === 405) r = await daemonJson(base, "/run/stop", { method: "POST", body: JSON.stringify({ id }) });
+      journal(r.ok ? "daemon" : "error", r.ok
+        ? "Daemon confirmed the stop."
+        : "Daemon stop returned HTTP " + r.status + "; whether the run actually stopped is UNCERTAIN.");
+    } catch { journal("error", "Could not reach the daemon to confirm the stop. Whether the run stopped is UNCERTAIN."); }
+    if (active) finishRun("killed", "Run killed from this page. See the journal for whether the daemon confirmed the stop; if it did not, the run's state there is UNCERTAIN.");
+  }
+  /* In-browser runs finish through their loop noticing `killed`. */
+});
+$("output-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); $("task").focus(); });
+$("output-past").addEventListener("click", renderPast);
+$("output-download").addEventListener("click", () => {
+  if (!shownRun) return;
+  const lines = [
+    "# Winkit run", "",
+    "Task: " + shownRun.task,
+    "Status: " + shownRun.status + " · budget " + shownRun.presetLabel + " · ran " + fmtDuration(shownRun.elapsedMs),
+    "Engine: " + shownRun.engine + (shownRun.model ? " · " + shownRun.model : ""),
+    "Started: " + new Date(shownRun.startedAt).toISOString(), "",
+    "## Output", "", shownRun.output || "(none)", "",
+    "## Trajectory journal", ""
+  ];
+  for (const e of shownRun.journal || []) lines.push("### " + fmtDuration(e.atMs) + " · " + e.kind, "", e.text, "");
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "winkit-run-" + shownRun.id + ".md";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+window.addEventListener("beforeunload", (e) => {
+  if (active && !active.daemonBase) { e.preventDefault(); e.returnValue = ""; }
+});
 
-        function readEntries() {
-          var saved;
-          try {
-            saved = JSON.parse(localStorage.getItem(RECENTS_KEY) || "[]");
-          } catch (e) {
-            saved = [];
-          }
-          var entries = [];
-          if (!Array.isArray(saved)) return entries;
-          for (var i = 0; i < saved.length && entries.length < MAX_RECENTS; i++) {
-            var item = saved[i];
-            var slug = typeof item === "string" ? item : item && item.slug;
-            if (typeof slug !== "string" || !/^[a-z0-9-]{1,32}$/.test(slug)) continue;
-            var seen = false;
-            for (var j = 0; j < entries.length; j++) if (entries[j].slug === slug) seen = true;
-            if (seen) continue;
-            entries.push({
-              slug: slug,
-              at: item && Number.isSafeInteger(item.at) && item.at > 0 ? item.at : null,
-            });
-          }
-          return entries;
-        }
-
-        function pushRecent(slug) {
-          var paused = false;
-          try {
-            paused = localStorage.getItem(PAUSE_KEY) === "true";
-          } catch (e) {
-            paused = false;
-          }
-          if (paused) return;
-          var entries = readEntries().filter(function (entry) {
-            return entry.slug !== slug;
-          });
-          entries.unshift({ slug: slug, at: Date.now() });
-          try {
-            localStorage.setItem(RECENTS_KEY, JSON.stringify(entries.slice(0, MAX_RECENTS)));
-          } catch (e) {
-            /* storage full or disabled: discovery still works without history */
-          }
-        }
-
-        function clearRecents() {
-          try {
-            localStorage.setItem(RECENTS_KEY, "[]");
-          } catch (e) {
-            /* ignore */
-          }
-          renderRecents();
-        }
-
-        /* ------------------------------- rendering ------------------------------ */
-
-        function makeDot(app) {
-          var dot = document.createElement("span");
-          dot.className = "discovery-dot";
-          dot.setAttribute("aria-hidden", "true");
-          var colors = Array.isArray(app.colors) && app.colors.length ? app.colors : ["#1e293b", "#0f172a"];
-          dot.style.backgroundImage = "linear-gradient(135deg, " + colors[0] + ", " + (colors[1] || colors[0]) + ")";
-          dot.textContent = app.emoji || "\u2022";
-          return dot;
-        }
-
-        function makeCopy(app) {
-          var copy = document.createElement("span");
-          copy.className = "discovery-copy";
-          var name = document.createElement("span");
-          name.className = "discovery-name";
-          name.textContent = app.name;
-          var tagline = document.createElement("span");
-          tagline.className = "discovery-tagline";
-          tagline.textContent = app.tagline || app.slug;
-          copy.appendChild(name);
-          copy.appendChild(tagline);
-          return copy;
-        }
-
-        function makeCat(app) {
-          var cat = document.createElement("span");
-          cat.className = "discovery-cat";
-          cat.setAttribute("aria-hidden", "true");
-          cat.textContent = CAT_LABELS[app.cat] || app.cat || "app";
-          return cat;
-        }
-
-        function renderChips() {
-          chipsEl.textContent = "";
-          var cats = [];
-          apps.forEach(function (app) {
-            if (app.cat && cats.indexOf(app.cat) === -1) cats.push(app.cat);
-          });
-          var options = [{ id: "all", label: "All" }].concat(
-            cats.map(function (cat) {
-              return { id: cat, label: CAT_LABELS[cat] || cat };
-            })
-          );
-          options.forEach(function (option) {
-            var chip = document.createElement("button");
-            chip.type = "button";
-            chip.className = "discovery-chip";
-            chip.textContent = option.label;
-            chip.setAttribute("aria-pressed", String(option.id === activeCat));
-            chip.addEventListener("click", function () {
-              activeCat = option.id;
-              renderChips();
-              render();
-              input.focus();
-            });
-            chipsEl.appendChild(chip);
-          });
-        }
-
-        function visibleApps() {
-          var query = normalize(input.value).trim();
-          var terms = query ? query.split(/\s+/) : [];
-          return apps.filter(function (app) {
-            if (activeCat !== "all" && app.cat !== activeCat) return false;
-            if (!terms.length) return true;
-            var hay = normalize([app.name, app.tagline, app.cat, app.slug, app.emoji].join(" "));
-            for (var i = 0; i < terms.length; i++) if (hay.indexOf(terms[i]) === -1) return false;
-            return true;
-          });
-        }
-
-        function render() {
-          resultsEl.textContent = "";
-          rows = [];
-          activeIndex = -1;
-          input.removeAttribute("aria-activedescendant");
-
-          visibleApps().forEach(function (app) {
-            var li = document.createElement("li");
-            li.id = "discovery-opt-" + app.slug;
-            li.className = "discovery-option";
-            li.setAttribute("role", "option");
-            li.setAttribute("aria-selected", "false");
-
-            var link = document.createElement("a");
-            link.className = "discovery-row";
-            link.href = appHref(app.slug);
-            link.tabIndex = -1;
-            link.appendChild(makeDot(app));
-            link.appendChild(makeCopy(app));
-            link.appendChild(makeCat(app));
-            link.addEventListener("click", function () {
-              pushRecent(app.slug);
-              renderRecents();
-            });
-
-            li.appendChild(link);
-            li.addEventListener("mouseenter", function () {
-              setActive(rows.indexOf(li));
-            });
-            resultsEl.appendChild(li);
-            rows.push(li);
-          });
-
-          emptyEl.hidden = rows.length > 0;
-          emptyEl.textContent = apps.length ? "No apps match that search." : "Loading apps\u2026";
-          renderRecents();
-        }
-
-        function renderRecents() {
-          var show = input.value.trim() === "" && activeCat === "all";
-          var entries = readEntries().filter(function (entry) {
-            return !!findApp(entry.slug);
-          }).slice(0, SHOW_RECENTS);
-          recentListEl.textContent = "";
-          recentsEl.hidden = !show || entries.length === 0;
-          if (recentsEl.hidden) return;
-          entries.forEach(function (entry) {
-            var app = findApp(entry.slug);
-            var li = document.createElement("li");
-            var link = document.createElement("a");
-            link.className = "discovery-row";
-            link.href = appHref(app.slug);
-            link.appendChild(makeDot(app));
-            link.appendChild(makeCopy(app));
-            link.appendChild(makeCat(app));
-            link.addEventListener("click", function () {
-              pushRecent(app.slug);
-              renderRecents();
-            });
-            li.appendChild(link);
-            recentListEl.appendChild(li);
-          });
-        }
-
-        function setActive(index) {
-          if (!rows.length) return;
-          if (index < 0) index = rows.length - 1;
-          if (index >= rows.length) index = 0;
-          if (activeIndex >= 0 && rows[activeIndex]) rows[activeIndex].setAttribute("aria-selected", "false");
-          activeIndex = index;
-          rows[activeIndex].setAttribute("aria-selected", "true");
-          input.setAttribute("aria-activedescendant", rows[activeIndex].id);
-          rows[activeIndex].scrollIntoView({ block: "nearest" });
-        }
-
-        /* -------------------------------- opening ------------------------------- */
-
-        function isEditable(el) {
-          if (!el || el === document.body) return false;
-          var tag = (el.tagName || "").toLowerCase();
-          return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable === true;
-        }
-
-        function openPalette() {
-          if (!root.hidden) {
-            input.focus();
-            input.select();
-            return;
-          }
-          lastFocus = document.activeElement;
-          bodyOverflow = document.body.style.overflow;
-          root.hidden = false;
-          document.body.style.overflow = "hidden";
-          input.value = "";
-          render();
-          input.focus();
-        }
-
-        function closePalette() {
-          if (root.hidden) return;
-          root.hidden = true;
-          document.body.style.overflow = bodyOverflow;
-          if (lastFocus && typeof lastFocus.focus === "function") lastFocus.focus();
-        }
-
-        /* ------------------------------- listeners ------------------------------ */
-
-        document.addEventListener("keydown", function (event) {
-          if (root.hidden) {
-            if (
-              event.key === "/" &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              !event.altKey &&
-              !isEditable(event.target)
-            ) {
-              event.preventDefault();
-              openPalette();
-            }
-            return;
-          }
-          if (event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            closePalette();
-          } else if (event.key === "ArrowDown") {
-            event.preventDefault();
-            setActive(activeIndex + 1);
-          } else if (event.key === "ArrowUp") {
-            event.preventDefault();
-            setActive(activeIndex - 1);
-          } else if (
-            event.key === "Enter" &&
-            event.target === input &&
-            activeIndex >= 0 &&
-            rows[activeIndex]
-          ) {
-            event.preventDefault();
-            var link = rows[activeIndex].querySelector("a");
-            if (link) link.click();
-          } else if (event.key === "Tab") {
-            var focusables = root.querySelectorAll(
-              'input, button, a[href]:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
-            );
-            if (!focusables.length) return;
-            var first = focusables[0];
-            var last = focusables[focusables.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first.focus();
-            }
-          }
-        });
-
-        input.addEventListener("input", render);
-        closeBtn.addEventListener("click", closePalette);
-        clearBtn.addEventListener("click", clearRecents);
-        launcher.addEventListener("click", openPalette);
-        root.addEventListener("click", function (event) {
-          if (event.target === root) closePalette();
-        });
-        window.addEventListener("storage", function (event) {
-          if (!root.hidden && (event.key === null || event.key === RECENTS_KEY)) renderRecents();
-        });
-
-        /* --------------------------------- boot --------------------------------- */
-
-        function loadApps() {
-          if (typeof fetch !== "function") return Promise.resolve(FALLBACK_APPS.slice());
-          return fetch(REGISTRY_URL, { cache: "no-cache" })
-            .then(function (response) {
-              if (!response.ok) throw new Error("HTTP " + response.status);
-              return response.json();
-            })
-            .then(function (data) {
-              var list = data && Array.isArray(data.apps) ? data.apps : [];
-              if (!list.length) throw new Error("empty registry");
-              var mapped = list.map(function (app) {
-                return {
-                  slug: app.slug,
-                  name: app.name,
-                  cat: app.cat || "other",
-                  tagline: app.tagline || "",
-                  emoji: app.emoji || "\u2022",
-                  colors: app.colors,
-                };
-              });
-              // The registry lags apps/ (it listed 6 of 14 live apps), which
-              // would hide shipped games from search. Append any bundled
-              // catalog entries the registry is missing; registry entries
-              // win for slugs present in both. FALLBACK_APPS is kept in sync
-              // with apps/, so this never resurrects a removed app.
-              FALLBACK_APPS.forEach(function (app) {
-                var known = mapped.some(function (entry) {
-                  return entry.slug === app.slug;
-                });
-                if (!known) {
-                  mapped.push({
-                    slug: app.slug,
-                    name: app.name,
-                    cat: app.cat || "other",
-                    tagline: app.tagline || "",
-                    emoji: app.emoji || "\u2022",
-                    colors: app.colors && app.colors.slice(),
-                  });
-                }
-              });
-              return mapped;
-            })
-            .catch(function () {
-              return FALLBACK_APPS.slice();
-            });
-        }
-
-        render();
-        loadApps().then(function (list) {
-          apps = list;
-          renderChips();
-          render();
-        });
-      })();
-    </script>
-  </body>
+/* ---------- init ---------- */
+(function reconcileStaleRuns() {
+  const runs = loadRuns();
+  let changed = false;
+  for (const r of runs) {
+    if (r.status === "running") {
+      r.status = "interrupted";
+      if (!r.output) r.output = "This run was interrupted before it produced an output (the tab was closed or reloaded). Whether any external action completed is UNCERTAIN; nothing was retried automatically.";
+      changed = true;
+    }
+  }
+  if (changed) { try { localStorage.setItem(RUNS_KEY, JSON.stringify(runs)); } catch { /* ignore */ } }
+})();
+renderPresets();
+refreshModelLink();
+autoGrow();
+probeDaemon();
+if (location.hash.startsWith("#pair=")) {
+  /* Pairing links land here; the code itself is never logged or stored. */
+  openSetup();
+  $("setup-status").textContent = "Pairing link received. Confirm the daemon address below, then validate a model — runs will go to the daemon once it answers.";
+  history.replaceState(null, "", location.pathname + location.search);
+} else {
+  $("task").focus();
+}
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => { /* offline shell is best-effort */ });
+  });
+}
+</script>
+</body>
 </html>

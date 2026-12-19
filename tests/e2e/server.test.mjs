@@ -1,5 +1,5 @@
 // Check 5: server/yaeger-api integrity (syntax only — never imported, so a
-// missing socket.io install cannot break this suite) and ops/scripts syntax.
+// missing dependency install cannot break this suite) and ops/scripts syntax.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -27,28 +27,13 @@ function assertNodeCheckOk(absPath) {
   );
 }
 
-for (const name of ["server.mjs", "realtime.mjs"]) {
+for (const name of ["server.mjs"]) {
   test(`server/yaeger-api/${name} passes node --check`, () => {
     const abs = join(API_DIR, name);
     assert.ok(existsSync(abs), `${toRelPosix(abs)} is missing`);
     assertNodeCheckOk(abs);
   });
 }
-
-test("server/yaeger-api/realtime.mjs statically exports setupRealtime (without importing it)", () => {
-  const abs = join(API_DIR, "realtime.mjs");
-  assert.ok(existsSync(abs), "server/yaeger-api/realtime.mjs is missing");
-  const src = readText(abs);
-  const exported =
-    /export\s+(?:async\s+)?function\s+setupRealtime\b/.test(src) ||
-    /export\s+(?:const|let|var)\s+setupRealtime\b/.test(src) ||
-    /export\s*\{[^}]*\bsetupRealtime\b[^}]*\}/.test(src);
-  assert.ok(
-    exported,
-    "realtime.mjs does not statically export setupRealtime (looked for `export function setupRealtime`, " +
-      "`export const setupRealtime`, or `export { … setupRealtime … }`)",
-  );
-});
 
 test("server/yaeger-api/package.json is valid JSON with type=module", () => {
   const abs = join(API_DIR, "package.json");

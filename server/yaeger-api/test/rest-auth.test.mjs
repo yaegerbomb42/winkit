@@ -101,11 +101,11 @@ async function startApi(env) {
       assert.equal(res.status, 201);
       return res.json();
     },
-    score(headers = {}) {
-      return fetch(`${base}/api/games/scores`, {
-        method: "POST",
+    write(headers = {}) {
+      return fetch(`${base}/api/kv/auth-check/probe`, {
+        method: "PUT",
         headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify({ player: "Auth", score: 5 }),
+        body: JSON.stringify({ value: 5 }),
       });
     },
     async close() {
@@ -130,29 +130,29 @@ describe("rest admin modes (real server)", { timeout: 30_000 }, () => {
   });
 
   it("warns on missing/invalid tokens but still stores the write", async () => {
-    const missing = await warnApi.score();
-    assert.equal(missing.status, 201);
+    const missing = await warnApi.write();
+    assert.equal(missing.status, 200);
     assert.equal(missing.headers.get("x-rest-auth"), "missing");
 
-    const invalid = await warnApi.score({ Authorization: "Bearer nope.nope" });
-    assert.equal(invalid.status, 201);
+    const invalid = await warnApi.write({ Authorization: "Bearer nope.nope" });
+    assert.equal(invalid.status, 200);
     assert.equal(invalid.headers.get("x-rest-auth"), "invalid");
 
     const { token } = await warnApi.session({ userId: "u:1", username: "Ann" });
-    const valid = await warnApi.score({ Authorization: `Bearer ${token}` });
-    assert.equal(valid.status, 201);
+    const valid = await warnApi.write({ Authorization: `Bearer ${token}` });
+    assert.equal(valid.status, 200);
     assert.equal(valid.headers.get("x-rest-auth"), "ok");
   });
 
   it("rejects anonymous writes and accepts a session token when enforcing", async () => {
-    const denied = await enforceApi.score();
+    const denied = await enforceApi.write();
     assert.equal(denied.status, 401);
     assert.equal((await denied.json()).code, "auth_required");
 
     const { token, expiresAtMs } = await enforceApi.session({ userId: "u:2", username: "Bob" });
     assert.ok(expiresAtMs > Date.now());
-    const allowed = await enforceApi.score({ Authorization: `Bearer ${token}` });
-    assert.equal(allowed.status, 201);
+    const allowed = await enforceApi.write({ Authorization: `Bearer ${token}` });
+    assert.equal(allowed.status, 200);
     assert.equal(allowed.headers.get("x-rest-auth"), "ok");
   });
 

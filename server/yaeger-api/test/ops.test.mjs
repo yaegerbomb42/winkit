@@ -90,12 +90,12 @@ describe("ops endpoints and deploy gate", { timeout: 30_000 }, () => {
   });
 
   it("persists state and exits cleanly on SIGTERM", async () => {
-    const write = await fetch(`${base}/api/games/scores`, {
-      method: "POST",
+    const write = await fetch(`${base}/api/kv/ops/shutdown-check`, {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ player: "shutdown-check", score: 9 }),
+      body: JSON.stringify({ value: "shutdown-check" }),
     });
-    assert.equal(write.status, 201);
+    assert.equal(write.status, 200);
 
     const exited = new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
     child.kill("SIGTERM");
@@ -104,7 +104,7 @@ describe("ops endpoints and deploy gate", { timeout: 30_000 }, () => {
     assert.equal(result.code, 0);
 
     const saved = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-    assert.ok(saved.scores.some((entry) => entry.player === "shutdown-check"), "state flushed before exit");
+    assert.equal(saved.kv?.ops?.["shutdown-check"]?.value, "shutdown-check", "state flushed before exit");
   });
 
   after(async () => {

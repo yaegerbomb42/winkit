@@ -11,9 +11,9 @@
 ## Convention evidence (git log census, last 200 subjects)
 
 ```text
-types:  deploy 60 · build 41 · feat 33 · dweebs 30 · chore 10 · fix 8 · style 4 ·
+types:  deploy 60 · build 41 · feat 33 · chore 10 · fix 8 · style 4 ·
         revert 2 · docs 1 · test 1 · refactor 1 · ci 1        (perf: 0 — excluded)
-scopes: pages 60 · daemon 3 · dweebs 3 · status/drive/hub/unified 2 ea · 8 singletons
+scopes: pages 60 · daemon 3 · status/unified 2 ea · 8 singletons
 length: >72 chars: 35 · >90: 15 · >120: 7 · max 250        trailing periods: 0/200
 uppercase starts: 7/200 (acronyms/proper nouns: SSE, CEO, DRIVE, Batch-3, numeric "65 pods")
 free-text (no type prefix): 7 + 1 merge
@@ -26,7 +26,7 @@ free-text (no type prefix): 7 + 1 merge
 | Merge / `Revert "..."` detection | exempt | git-generated subjects, never linted |
 | `WIP:` prefix | pass + warn | explicit work-in-progress allowance |
 | `format` — `type(scope): subject` or `type: subject` | FAIL | 192/200 historic subjects match |
-| `type` allowlist | FAIL | deploy/build/feat/**dweebs**/chore/fix/style/revert/docs/test/refactor/ci — all log-proven; `perf` excluded (absent from log) |
+| `type` allowlist | FAIL | deploy/build/feat/chore/fix/style/revert/docs/test/refactor/ci — all log-proven; `perf` excluded (absent from log) |
 | `scope` allowlist | FAIL | the 15 log scopes (pages…theme); core scopes all present in log |
 | `subject-case` lowercase start | **WARN** (tuned) | log proves legitimate uppercase starts (acronyms/proper nouns/numeric) — forcing lowercase would mangle names; warn-only |
 | `trailing-period` | FAIL | 0/200 historic subjects end with a period |

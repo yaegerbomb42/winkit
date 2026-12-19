@@ -142,16 +142,8 @@ describe("admin auth with YAEGER_ADMIN_TOKEN unset (fail closed)", () => {
     assert.equal(res.body.status, "ok");
   });
 
-  it("keeps GET /api/admin/rooms public", async () => {
-    const res = await request(srv.baseUrl, "/api/admin/rooms");
-    assert.equal(res.status, 200);
-    assert.ok(Array.isArray(res.body.rooms));
-  });
-
   for (const [label, pathname, method] of [
     ["GET /api/admin/users", "/api/admin/users", "GET"],
-    ["GET /api/admin/revenue", "/api/admin/revenue", "GET"],
-    ["POST /api/admin/simulate-purchase", "/api/admin/simulate-purchase", "POST"],
     ["POST /api/admin/posts", "/api/admin/posts", "POST"],
     ["DELETE /api/admin/posts/:id", "/api/admin/posts/post-1", "DELETE"],
   ]) {
@@ -214,41 +206,26 @@ describe("admin auth with YAEGER_ADMIN_TOKEN set", () => {
     assert.equal(res.status, 403);
   });
 
-  it("keeps GET /api/admin/rooms public", async () => {
-    const res = await request(srv.baseUrl, "/api/admin/rooms");
-    assert.equal(res.status, 200);
-  });
-
-  it("allows an authorized simulate-purchase", async () => {
-    const res = await request(srv.baseUrl, "/api/admin/simulate-purchase", {
-      method: "POST",
-      headers: { "x-admin-token": TEST_TOKEN, "content-type": "application/json" },
-      body: { email: "admin-test@example.com" },
-    });
-    assert.equal(res.status, 200);
-    assert.equal(res.body.success, true);
-  });
-
   it("persists state across a server restart via YAEGER_STATE_FILE", async () => {
     const dataFile = await makeDataFile();
     const email = "persist-across-restart@example.com";
 
     const first = await startServer({ adminToken: TEST_TOKEN, dataFile });
     try {
-      const res = await request(first.baseUrl, "/api/admin/simulate-purchase", {
+      const res = await request(first.baseUrl, "/api/auth/register", {
         method: "POST",
-        headers: { "x-admin-token": TEST_TOKEN, "content-type": "application/json" },
+        headers: { "content-type": "application/json" },
         body: { email },
       });
-      assert.equal(res.status, 200);
+      assert.equal(res.status, 201);
     } finally {
       await stopServer(first.child);
     }
 
     const onDisk = JSON.parse(await fs.readFile(dataFile, "utf8"));
     assert.ok(
-      Object.values(onDisk.puckoffUsers || {}).some((u) => u.email === email),
-      "purchase was written to the temp state file",
+      Object.values(onDisk.users || {}).some((u) => u.email === email),
+      "registered user was written to the temp state file",
     );
 
     const second = await startServer({ adminToken: TEST_TOKEN, dataFile });

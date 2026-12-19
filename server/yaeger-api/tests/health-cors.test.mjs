@@ -17,7 +17,7 @@ test("GET /ping returns plain-text pong", async () => {
 });
 
 for (const path of ["/api/health", "/health"]) {
-  test(`GET ${path} reports ok/service/tiers/rooms with litellm:false (dead upstream)`, async () => {
+  test(`GET ${path} reports ok/service/tiers with litellm:false (dead upstream)`, async () => {
     const r = await srv.req(path);
     assert.equal(r.status, 200);
     assert.match(r.headers.get("content-type") ?? "", /application\/json/);
@@ -27,7 +27,6 @@ for (const path of ["/api/health", "/health"]) {
     // Helper points LITELLM_URL at a closed port, so liveliness fails fast.
     assert.equal(r.json.litellm, false);
     assert.deepEqual([...r.json.tiers].sort(), [...TIERS].sort());
-    assert.equal(r.json.rooms, 0);
     // Static pool headline counts baked into the health handler.
     assert.deepEqual(r.json.providers, { groq: 15, mistral: 14, nvidia: 8 });
     assert.ok(!Number.isNaN(Date.parse(r.json.timestamp)));
@@ -58,8 +57,6 @@ test("GET /api/status reports online unified service", async () => {
   assert.equal(r.json.ok, true);
   assert.equal(r.json.status, "online");
   assert.equal(r.json.service, "yaeger-api-unified");
-  assert.equal(r.json.activeMatches, 0);
-  assert.deepEqual(r.json.queueStatus, { waiting: 0 });
   // Unlike /api/health, /api/status hard-codes litellm:true.
   assert.equal(r.json.litellm, true);
   assert.ok(!Number.isNaN(Date.parse(r.json.timestamp)));
@@ -120,7 +117,7 @@ test("CORS: OPTIONS preflight is 204 with an empty body, on known and unknown pa
 });
 
 test("unknown routes return 404 {error:'Not found'} as JSON", async () => {
-  for (const path of ["/", "/nope", "/api/nope", "/api/games/unknown", "/apps"]) {
+  for (const path of ["/", "/nope", "/api/nope", "/api/unknown/thing", "/apps"]) {
     const r = await srv.req(path);
     assert.equal(r.status, 404, path);
     assert.deepEqual(r.json, { error: "Not found" }, path);
@@ -134,7 +131,7 @@ test("wrong methods fall through to the same 404 JSON shape (no 405s in this API
     ["PUT", "/api/health"],
     ["DELETE", "/api/status"],
     ["GET", "/api/llm/chat"],
-    ["DELETE", "/api/games/scores"],
+    ["DELETE", "/api/gateway/board"],
     ["PUT", "/api/notes"],
     ["GET", "/api/auth/login"],
   ];
@@ -148,8 +145,8 @@ test("wrong methods fall through to the same 404 JSON shape (no 405s in this API
 test("no route in a broad safe-list hangs (helper enforces the 5s timeout)", async () => {
   const paths = [
     "/ping", "/api/health", "/healthz", "/api/status", "/api/healthcheck",
-    "/api/games/scores", "/api/mp/rooms", "/api/notes", "/api/bucket",
-    "/api/swarm/board", "/api/mynow/tally", "/api/auth/me", "/api/models",
+    "/api/notes", "/api/bucket",
+    "/api/gateway/board", "/api/mynow/tally", "/api/auth/me", "/api/models",
     "/api/roles", "/api/keys", "/api/providers", "/api/v1/status",
     "/api/entitlement", "/api/storage", "/api/files", "/api/apps",
     "/api/metrics", "/api/posts", "/api/computers", "/api/alexa/metrics",

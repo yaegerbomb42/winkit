@@ -11,9 +11,8 @@ after(async () => { await srv.stop(); });
 
 test("invalid JSON on a readBody route is a 400 {error:'Invalid JSON'}", async () => {
   const cases = [
-    ["/api/games/scores", "POST"],
     ["/api/notes", "POST"],
-    ["/api/swarm/board", "POST"],
+    ["/api/gateway/board", "POST"],
     ["/api/bucket", "POST"],
     ["/api/mynow/tally", "POST"],
     ["/api/auth/login", "POST"],
@@ -38,7 +37,7 @@ test("oversized body (>2MB): server destroys the socket; a 413 {error:'Payload t
   const big = "x".repeat(2_000_001);
   let outcome;
   try {
-    const r = await srv.raw("/api/games/scores", {
+    const r = await srv.raw("/api/notes", {
       method: "POST",
       headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(big)) },
       body: big,
@@ -96,11 +95,9 @@ test("LLM-backed routes fail fast with a JSON 500 when the upstream is dead", as
     ["/api/generate", { prompt: "hi" }],
     ["/api/studio/chat", { prompt: "hi" }],
     ["/api/3d/generate", { prompt: "a camp" }],
-    ["/api/games/mission", { game: "stickshot" }],
-    ["/api/swarm/decompose", { goal: "build a thing" }],
+    ["/api/gateway/decompose", { goal: "build a thing" }],
     ["/api/mynow/insight", {}],
     ["/api/monk/reflect", { stream: "breathe" }],
-    ["/api/generate-narration", { prompt: "scene" }],
     ["/api/board-agent/chat", { prompt: "status" }],
     ["/api/alexa/simulate", { query: "hi" }],
     ["/api/ai", { query: "why is the sky blue" }],

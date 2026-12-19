@@ -155,7 +155,7 @@ const CORPUS = [
   M("The VM presets are Light Recommended and Heavy with disk quota", { id: "vm" }),
   M("Provider catalog includes Anthropic OpenAI Gemini and Ollama", { id: "providers" }),
   M("User prefers terse replies with scoreboard counts", { id: "terse", bucket: "user_profile" }),
-  M("StickShot arena server is authoritative with bots", { id: "stickshot", ageDays: 1 }),
+  M("Arena server is authoritative with bots", { id: "arena", ageDays: 1 }),
   M("The hub page lists pods at apps slug paths", { id: "hub", ageDays: 1 }),
   M("Cache layer uses Redis with a five minute TTL", { id: "cache" }),
   M("Queue workers retry failed jobs with backoff", { id: "queue" }),

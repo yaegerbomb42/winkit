@@ -1,9 +1,9 @@
-// Sanity tests for assets/apps-registry.json (the hub's app registry).
+// Sanity tests for assets/apps-registry.json (the site's app registry).
 // Hard failure ONLY for broken links: a registry `direct` path that does not
 // exist on disk. App directories missing from the registry are reported as
 // informational output, never failures (several apps are in flight on other
 // branches), and entries without a `direct` path are treated as intentional
-// hub-only/non-app entries.
+// non-app entries.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -30,7 +30,7 @@ test("every registry direct link points at an existing file (broken link = failu
   let checked = 0;
   for (const app of registry.apps) {
     if (!app.direct) {
-      console.log(`[apps-registry] ${app.slug}: no direct path (treated as non-app/hub-only entry)`);
+      console.log(`[apps-registry] ${app.slug}: no direct path (treated as non-app entry)`);
       continue;
     }
     assert.ok(existsSync(repoPath(app.direct)), `${app.slug}: registry direct link is broken: ${app.direct}`);

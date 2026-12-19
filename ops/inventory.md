@@ -1,6 +1,6 @@
 # VPS inventory — snapshot 2026-12-16
 
-Dated snapshot from read-only probes (`ops/scripts/vps.mjs inventory` / `doctor` reproduce the live version). **This file drifts** — trust `make doctor` for current state.
+Dated snapshot from read-only probes (`ops/scripts/vps.mjs inventory` / `doctor` reproduce the live version). **This file drifts** — trust `make doctor` for current state. Winkit-only pivot (2026-12-19): former game services were removed from the repo and `ops/services.json`; any such containers still on the VPS are pending owner teardown and are no longer tracked here.
 
 ## Host
 
@@ -24,8 +24,6 @@ Dated snapshot from read-only probes (`ops/scripts/vps.mjs inventory` / `doctor`
 | `puck-battle-arena` | `~/puck-battle-arena/docker-compose.yml` | `traffic-controller` (jc21/nginx-proxy-manager) | `0.0.0.0:80,81,443` |
 | `yaeger-api` | `~/yaeger-api/docker-compose.yml` | `yaeger-api` (node:22-alpine, bind-mounted `server.mjs`+`realtime.mjs`) | `172.17.0.1:3099` |
 | `runner` | `~/winkit-runner-src/deploy/runner/docker-compose.yml` | `winkit-runner` (healthy) | `172.17.0.1:7777` |
-| `stickshot-mp` | `~/stickshot/deploy/docker-compose.mp.yml` | `stickshot-mp` (ghcr.io image, healthy, 3 wks) | `172.17.0.1:3790` |
-| `infra` | `~/infra/docker-compose.yml` | `dweebs-server` (healthy), `gamewithfam-server` (healthy) | dweebs internal :8787; gamewithfam **`0.0.0.0:3003` public** |
 
 Volumes: `yaeger-api_yaeger_data`, `runner_winkit-data`. Networks: one default bridge per project + `yaeger-edge` (created, currently unused by listed containers).
 
@@ -37,11 +35,10 @@ NPM data lives in `~/puck-battle-arena/npm-data` (the dir name is legacy). The s
 
 | Location | Upstream |
 |---|---|
-| `/` (default) | `dweebs-server:8787` (+ permissive CORS headers) |
+| `/` (default) | legacy default upstream (+ permissive CORS headers) — repoint pending owner decision |
 | `/api/` | `172.17.0.1:3099/api/` (buffering off) |
 | `/api/socket.io/`, `/socket.io/` | `172.17.0.1:3099/socket.io/` (WS upgrade) |
 | `/ws` | `172.17.0.1:3099/ws` (WS) |
-| `/stickshot-healthz` | `172.17.0.1:3790/healthz` |
 | `/winkit/` | `172.17.0.1:7777/` (WS, 3600s timeouts, forwarded proto/port) |
 
 Plus `npm-data/nginx/custom/server_proxy.conf`: injects `Access-Control-Allow-Origin: https://yaegerbomb42.github.io` (credentials, fixed header list) server-wide — this is what lets Pages call the API. Reload after manual edits: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`. NPM admin UI on `:81`.
@@ -67,18 +64,7 @@ Operator note from 2026-12-15 cleanup (`~/services/README.md`): `~/services/{pro
 
 ## Flags / unknowns (honest list)
 
-- gamewithfam `:3003` published on `0.0.0.0` — bypasses proxy/TLS. Fix queued in `ops/README.md` roadmap.
-- `yaeger-edge` docker network exists unused; stickshot game traffic beyond `/stickshot-healthz` rides its `stickshot.swarmagents.codes` NPM host (DB-managed, separate from `55.conf`) — verify in NPM UI before changing stickshot routing.
-- `~/infra` contains many stale `.bak` compose/nginx files and app archives (`mynow`, `swarmagents`, backups as `.tgz` in home: `aria-src-backup`, `npm-backup`, …). Not yet pruned; weekly backup is the safety net.
-- Dweebs generated imagery (`~/infra/apps/dweebs/images/`, `dweeb_images/`, ~18 MB) was **not** pulled into the repo (code-only mirror in `server/dweebs/`); it survives only on the VPS + backups until someone decides its home.
+- `yaeger-edge` docker network exists unused.
+- `~/infra` contains many stale `.bak` compose/nginx files and app archives (backups as `.tgz` in home: `aria-src-backup`, `npm-backup`, …). Not yet pruned; weekly backup is the safety net.
 - Winkit test fixtures on the `winkit-source` branch contain fake-pattern keys (`gsk_fa…`, `sk-ant…xyz`) — already public on that branch; harmless, flagged so future secret-scanners don't chase them.
 - Docker build cache 4.0 GB marked active/reclaimable 0% — leave alone unless disk tightens.
-
-## Public doctor addendum — 2026-12-16 (keyless)
-
-`node ops/scripts/vps.mjs doctor --public`: 16 pass / 2 warn / 1 fail / 3 skip.
-Hub + 9 pods 200; proxy/yaeger-api/winkit/stickshot-mp health 200; TLS VPS 38d,
-Pages 71d; litellm skip-by-design. Drift vs snapshot above: gamewithfam
-`:3003` empty-replies (~10s) on `/` and `/socket.io/` polling despite the
-container listing healthy here — needs SSH diagnosis. Dweebs public root
-answers 404 (no root route; doctor WARN). Proposal: `RELIABILITY-PROPOSAL.md`.

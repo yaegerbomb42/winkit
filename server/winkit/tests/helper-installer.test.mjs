@@ -8,101 +8,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseMeminfo, parseLscpu, parseNvidiaSmi, parseDfK, parseMacDisplays, parseWindowsCim, detectHardware } from "../scripts/lib/hardware.mjs";
-import { HELPER_OLLAMA_CATALOG as OLLAMA_CATALOG, recommendModel, recommendVmSize } from "../shared/ollama-catalog.mjs"; // union seam: helper subset
-import { parseHelperArgs, planHelper, pairingDeepLink, ollamaInstallCommand, runHelper, runUninstall } from "../scripts/helper.mjs";
+import { MODEL_CATALOG, recommendSetup } from "../shared/hardware.mjs";
+import { parseHelperArgs, planHelper, pairingDeepLink, ollamaInstallCommand, runHelper, runUninstall, DEFAULT_WEB_URL } from "../scripts/helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmpPrefix = () => fs.mkdtempSync(path.join(os.tmpdir(), "winkit-helper-"));
 
-/* ── hardware fixtures ── */
-
-test("linux fixtures: meminfo, lscpu, nvidia-smi, df", () => {
-  assert.equal(parseMeminfo("MemTotal:       32768000 kB\nMemFree: 1 kB\n"), 31.3);
-  assert.deepEqual(parseLscpu("Architecture: x86_64\nCPU(s): 16\nModel name: AMD Ryzen 9 7950X\n"), { cpuModel: "AMD Ryzen 9 7950X", cpuCores: 16 });
-  assert.deepEqual(parseNvidiaSmi("NVIDIA GeForce RTX 4070, 12282\n"), [{ name: "NVIDIA GeForce RTX 4070", vramGb: 12 }]);
-  assert.equal(parseDfK("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 500000000 100000000 400000000 20% /\n"), 381.5);
-  assert.equal(parseMeminfo("garbage"), 0);
-  assert.deepEqual(parseNvidiaSmi(""), []);
-});
-
-test("mac fixtures: Apple silicon unified + discrete VRAM", () => {
-  const apple = `Graphics/Displays:\n\n    Apple M3 Pro:\n\n      Chipset Model: Apple M3 Pro\n      Type: GPU\n      Metal Support: Metal 3\n`;
-  assert.deepEqual(parseMacDisplays(apple), [{ name: "Apple M3 Pro", vramGb: 0 }]);
-  const intel = `    Radeon Pro 5500M:\n      Chipset Model: Radeon Pro 5500M\n      VRAM (Total): 8 GB\n`;
-  assert.deepEqual(parseMacDisplays(intel), [{ name: "Radeon Pro 5500M", vramGb: 8 }]);
-});
-
-test("windows fixture: CIM JSON incl. saturated AdapterRAM floor flag", () => {
-  const parsed = parseWindowsCim(JSON.stringify({
-    cpuModel: "Intel(R) Core(TM) i7-13700K", cpuCores: 24, ramBytes: 34359738368,
-    gpus: [{ name: "NVIDIA GeForce RTX 4090", adapterRamBytes: 4293918720 }],
-    diskFreeBytes: 536870912000,
-  }));
-  assert.equal(parsed.ramGb, 32);
-  assert.equal(parsed.cpuCores, 24);
-  assert.equal(parsed.gpus[0].vramIsFloor, true);
-  assert.equal(parsed.diskFreeGb, 500);
-  assert.equal(parseWindowsCim("not json"), null);
-});
-
-test("detectHardware composes per-platform probes (injected)", () => {
-  const mac = detectHardware({
-    platform: "darwin", arch: "arm64", cpuCount: 12, totalMemBytes: 36 * 1024 ** 3, homeDir: "/Users/x",
-    exec: (cmd, args) => ({
-      ok: true,
-      stdout: cmd === "sysctl" && args[1].includes("brand") ? "Apple M3 Pro\n"
-        : cmd === "sysctl" && args[1].includes("memsize") ? String(36 * 1024 ** 3)
-        : cmd === "sysctl" ? "12"
-        : cmd === "system_profiler" ? "Chipset Model: Apple M3 Pro\n"
-        : "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 1000000000 1 500000000 1% /\n",
-    }),
-  });
-  assert.equal(mac.unifiedMemory, true);
-  assert.equal(mac.ramGb, 36);
-  assert.equal(mac.vramGb, 0);
-  assert.ok(mac.diskFreeGb > 400);
-});
-
-/* ── recommendation matrix ── */
-
-test("recommendation matrix by RAM / VRAM / disk", () => {
-  const cases = [
-    [{ ramGb: 8, diskFreeGb: 100 }, "qwen2.5-coder:3b"],
-    [{ ramGb: 16, diskFreeGb: 100 }, "qwen2.5-coder:7b"],
-    [{ ramGb: 24, diskFreeGb: 100 }, "qwen2.5-coder:14b"],
-    [{ ramGb: 32, unifiedMemory: true, diskFreeGb: 200 }, "qwen2.5-coder:32b"],
-    [{ ramGb: 64, diskFreeGb: 500 }, "llama3.3:70b"],
-    [{ ramGb: 16, vramGb: 24, diskFreeGb: 200 }, "qwen2.5-coder:32b"], // GPU budget wins
-    [{ ramGb: 16, vramGb: 8, diskFreeGb: 200 }, "qwen2.5-coder:7b"],
-    [{ ramGb: 64, diskFreeGb: 12 }, "qwen2.5-coder:7b"], // disk constrains
-  ];
-  for (const [hw, id] of cases) {
-    const rec = recommendModel(hw);
-    assert.equal(rec.model.id, id, `${JSON.stringify(hw)} -> ${rec.model.id}, want ${id}`);
-    assert.equal(rec.fits, true);
-  }
-  const tiny = recommendModel({ ramGb: 4, diskFreeGb: 100 });
-  assert.equal(tiny.fits, false);
-  assert.match(tiny.warnings.join(" "), /below the 6GB floor/);
-  const unknown = recommendModel({});
-  assert.equal(unknown.model.id, "qwen2.5-coder:3b");
-  assert.match(unknown.warnings.join(" "), /could not be detected/);
-});
-
-test("VM size is constrained by host RAM/CPU/disk", () => {
-  assert.equal(recommendVmSize({ ramGb: 16, cpuCores: 8, diskFreeGb: 200 }).preset.id, "medium");
-  assert.equal(recommendVmSize({ ramGb: 64, cpuCores: 16, diskFreeGb: 500 }).preset.id, "large");
-  assert.equal(recommendVmSize({ ramGb: 8, cpuCores: 4, diskFreeGb: 60 }).preset.id, "small");
-  assert.equal(recommendVmSize({ ramGb: 8, cpuCores: 4, diskFreeGb: 30 }).preset.fits, false);
-});
+/* Hardware parsing, tier recommendation, detectHardware and ensureOllama are
+ * covered by helper-installer-focus.test.mjs against the one implementation
+ * (shared/hardware.mjs + scripts/lib/helper.mjs). This file covers the
+ * helper orchestration: plan, pairing, dry-run purity, uninstall. */
 
 test("install.ps1 RAM thresholds cannot drift from the shared catalog", () => {
   const ps1 = fs.readFileSync(path.join(ROOT, "scripts/install.ps1"), "utf8");
   const entries = [...ps1.matchAll(/MinRamGb = (\d+);\s+Model = '([^']+)'/g)].map((m) => ({ min: Number(m[1]), id: m[2] }));
-  assert.ok(entries.length >= 5);
+  assert.equal(entries.length, MODEL_CATALOG.length);
   for (const e of entries) {
-    const model = OLLAMA_CATALOG.find((m) => m.id === e.id);
+    const model = MODEL_CATALOG.find((m) => m.id === e.id);
     assert.ok(model, `${e.id} missing from shared catalog`);
     assert.equal(model.minRamGb, e.min, `${e.id} threshold drifted`);
   }
@@ -111,18 +33,27 @@ test("install.ps1 RAM thresholds cannot drift from the shared catalog", () => {
 /* ── planning / fail-closed ── */
 
 test("planHelper: ollama states and fail-closed installers", () => {
-  const hw = { cpuModel: "x", cpuCores: 8, ramGb: 16, gpus: [], diskFreeGb: 100 };
-  const online = planHelper({ platform: "linux", hardware: hw, ollama: { binary: true, online: true, models: ["qwen2.5-coder:7b"] } });
+  const hw = { platform: "linux", arch: "x64", cpuModel: "x", cores: 8, ramGb: 16, gpu: null, diskFreeGb: 100 };
+  const online = planHelper({ platform: "linux", hardware: hw, ollama: { binary: true, online: true, models: ["qwen3:8b"] } });
   assert.equal(online.ok, true);
+  assert.equal(online.model.id, "qwen3:8b"); // shared/hardware tier for 16 GB
   assert.equal(online.steps.find((s) => s.id === "pull").status, "skip"); // idempotent
-  const macNoBrew = planHelper({ platform: "darwin", hardware: hw, ollama: { binary: false, online: false, models: [] }, hasBrew: false });
-  assert.equal(macNoBrew.ok, false);
-  assert.match(macNoBrew.steps.find((s) => s.id === "ollama").detail, /ollama\.com\/download\/mac/);
+  assert.match(online.steps.find((s) => s.id === "pair").detail, /yaegerbomb42\.github\.io\/#pair=/);
+  // macOS/Linux install Ollama user-locally: no Homebrew requirement anymore
+  const macFresh = planHelper({ platform: "darwin", hardware: hw, ollama: { binary: false, online: false, models: [] } });
+  assert.equal(macFresh.ok, true);
+  assert.match(macFresh.steps.find((s) => s.id === "ollama").detail, /user-locally/);
   const win = planHelper({ platform: "win32", hardware: hw, ollama: { binary: false, online: false, models: [] }, hasWinget: true });
   assert.equal(win.ok, true);
   assert.equal(win.steps.find((s) => s.id === "vm").status, "skip");
-  assert.equal(ollamaInstallCommand("linux").cmd, "sh");
+  const winNoWinget = planHelper({ platform: "win32", hardware: hw, ollama: { binary: false, online: false, models: [] }, hasWinget: false });
+  assert.equal(winNoWinget.ok, false);
+  assert.equal(ollamaInstallCommand("linux"), null); // user-local path instead
   assert.equal(ollamaInstallCommand("darwin", {}), null);
+  assert.equal(ollamaInstallCommand("win32", { hasWinget: true }).cmd, "winget");
+  // preflight: missing Docker is named before any download
+  const noDocker = planHelper({ platform: "linux", hardware: hw, ollama: { binary: true, online: true, models: [] }, hasDocker: false });
+  assert.match(noDocker.steps.find((s) => s.id === "vm-prereq").detail, /--no-vm/);
 });
 
 test("parseHelperArgs rejects bad model/prefix/urls", () => {
@@ -151,8 +82,9 @@ test("runHelper end-to-end on seams: pull, install, VM, auto-pair open", async (
     { prefix, model: null, vm: true, open: true, dryRun: false, check: false, json: true, skipOllamaInstall: false },
     {
       platform: "linux", exec, log: () => {}, sleep: async () => {},
-      hardware: { platform: "linux", cpuModel: "Fixture CPU", cpuCores: 8, ramGb: 16, gpus: [], vramGb: 0, unifiedMemory: false, diskFreeGb: 200 },
+      hardware: { platform: "linux", arch: "x64", cpuModel: "Fixture CPU", cores: 8, ramGb: 16, gpu: null, diskFreeGb: 200 },
       ollama: { binary: true, online: true, models: [] },
+      ensureOllama: async ({ model }) => { calls.push(`ensureOllama ${model}`); return { steps: [{ id: "model", status: "ok", detail: `${model} pulled` }], installedByHelper: false, pulledByHelper: true }; },
       installWinkit: async () => ({ code: 0 }),
       startVm: async () => ({ action: "created" }),
       requestPairCode: async () => {
@@ -162,10 +94,10 @@ test("runHelper end-to-end on seams: pull, install, VM, auto-pair open", async (
     },
   );
   assert.equal(r.code, 0, JSON.stringify(r.result));
-  assert.ok(calls.some((c) => c === "ollama pull qwen2.5-coder:7b"), calls.join(";"));
-  assert.equal(opened, "http://127.0.0.1:3000/#pair=fixturecode123");
+  assert.ok(calls.some((c) => c === "ensureOllama qwen3:8b"), calls.join(";"));
+  assert.equal(opened, `${DEFAULT_WEB_URL}/#pair=fixturecode123`);
   const state = JSON.parse(fs.readFileSync(path.join(prefix, "helper.json"), "utf8"));
-  assert.equal(state.model, "qwen2.5-coder:7b");
+  assert.equal(state.model, "qwen3:8b");
   assert.ok(!JSON.stringify(state).includes("operator-token"), "state must never hold secrets");
   fs.rmSync(prefix, { recursive: true, force: true });
 });
@@ -177,12 +109,13 @@ test("runHelper failure stops at the failed step and names it", async () => {
     {
       platform: "linux", log: () => {}, sleep: async () => {},
       exec: () => ({ ok: false, status: 1, stdout: "", stderr: "boom" }),
-      hardware: { cpuModel: "x", cpuCores: 8, ramGb: 16, gpus: [], diskFreeGb: 200 },
+      hardware: { platform: "linux", arch: "x64", cpuModel: "x", cores: 8, ramGb: 16, gpu: null, diskFreeGb: 200 },
       ollama: { binary: true, online: true, models: [] },
+      ensureOllama: async () => { throw new Error("pulling qwen3:8b failed: boom"); },
     },
   );
   assert.equal(r.code, 1);
-  assert.equal(r.result.failedStep, "pull");
+  assert.equal(r.result.failedStep, "ollama");
   fs.rmSync(prefix, { recursive: true, force: true });
 });
 
@@ -194,9 +127,9 @@ test("dry-run changes nothing (no exec mutations, no files)", async () => {
     {
       platform: "linux", log: () => {},
       exec: (cmd, args) => { execCalls.push(cmd); return { ok: true, status: 0, stdout: "", stderr: "" }; },
-      hardware: { cpuModel: "x", cpuCores: 8, ramGb: 16, gpus: [], diskFreeGb: 200 },
+      hardware: { platform: "linux", arch: "x64", cpuModel: "x", cores: 8, ramGb: 16, gpu: null, diskFreeGb: 200 },
       ollama: { binary: false, online: false, models: [] },
-      hasBrew: false, hasWinget: false,
+      hasWinget: false,
     },
   );
   assert.equal(r.code, 0);
@@ -256,7 +189,7 @@ test("install.sh --helper --dry-run routes to helper and changes nothing", () =>
 });
 
 test("no forbidden terms in helper files", () => {
-  const files = ["scripts/helper.mjs", "scripts/lib/hardware.mjs", "shared/ollama-catalog.mjs", "scripts/install.sh", "scripts/install.ps1"];
+  const files = ["scripts/helper.mjs", "scripts/lib/helper.mjs", "shared/hardware.mjs", "shared/free-providers.mjs", "scripts/install.sh", "scripts/install.ps1"];
   for (const f of files) {
     const text = fs.readFileSync(path.join(ROOT, f), "utf8");
     assert.doesNotMatch(text, /swarmconnect|swarmagents/i, f);
@@ -295,7 +228,7 @@ test("keep-alive install/remove on seams is idempotent; uninstall removes unit",
 });
 
 test("planHelper --keep-alive step; helper dry-run shows it", () => {
-  const hw = { cpuModel: "x", cpuCores: 8, ramGb: 16, gpus: [], diskFreeGb: 100 };
+  const hw = { platform: "linux", arch: "x64", cpuModel: "x", cores: 8, ramGb: 16, gpu: null, diskFreeGb: 100 };
   const plan = planHelper({ platform: "linux", hardware: hw, ollama: { binary: true, online: true, models: [] }, keepAlive: true });
   assert.equal(plan.steps.find((s) => s.id === "keep-alive").status, "plan");
   assert.equal(parseHelperArgs(["--keep-alive"]).keepAlive, true);

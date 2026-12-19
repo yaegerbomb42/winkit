@@ -11,7 +11,7 @@
   },
   "site": {
     "publicBase": "https://yaegerbomb42.github.io",
-    "notes": "GitHub Pages hub + apps/<slug>/ pods; doctor derives pod list from apps/ dirs and requires HTTP 200 for hub + each pod."
+    "notes": "GitHub Pages site for Winkit (apps/winkit); doctor derives app list from apps/ dirs and requires HTTP 200 for the site root + each app."
   },
   "services": [
     {
@@ -29,14 +29,14 @@
     },
     {
       "id": "yaeger-api",
-      "name": "yaeger-api (API + realtime/rooms)",
+      "name": "yaeger-api (HTTP API + provider gateway)",
       "repoPath": "server/yaeger-api",
       "vpsDir": "~/yaeger-api",
       "compose": "docker-compose.yml",
       "composeService": "yaeger-api",
       "container": "yaeger-api",
       "bind": "172.17.0.1:3099",
-      "publicPath": "/api/ /ws /socket.io/",
+      "publicPath": "/api/",
       "healthUrl": "https://147-224-158-118.sslip.io/api/health",
       "deploy": "rsync"
     },
@@ -53,47 +53,6 @@
       "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
       "deploy": "branch",
       "notes": "Default deploy = branch flow: git fetch origin winkit-source && checkout -B winkit-source origin/winkit-source, then compose up --build in deploy/runner. --mode repo rsyncs server/winkit instead. apps/winkit on main is Pages export only."
-    },
-    {
-      "id": "stickshot-mp",
-      "name": "StickShot multiplayer relay",
-      "repoPath": "server/stickshot",
-      "vpsDir": "~/stickshot",
-      "compose": "deploy/docker-compose.mp.yml",
-      "composeService": "stickshot-mp",
-      "container": "stickshot-mp",
-      "bind": "172.17.0.1:3790",
-      "publicPath": "/stickshot-healthz (health) + stickshot.swarmagents.codes NPM host",
-      "healthUrl": "https://147-224-158-118.sslip.io/stickshot-healthz",
-      "deploy": "rsync"
-    },
-    {
-      "id": "dweebs-server",
-      "name": "Dweebs authoritative multiplayer server",
-      "repoPath": "server/dweebs",
-      "vpsDir": "~/infra/apps/dweebs",
-      "compose": "~/infra/docker-compose.yml",
-      "composeService": "dweebs-server",
-      "container": "dweebs-server",
-      "bind": "internal :8787 (docker network)",
-      "publicPath": "/ (default upstream in 55.conf)",
-      "healthUrl": "https://147-224-158-118.sslip.io/",
-      "deploy": "rsync",
-      "notes": "Public root / is the dweebs upstream default route; it answers 404 (no root route) \u2014 doctor reports WARN reachable/unexpected, not PASS. Real liveness = container healthcheck (SSH) + WS welcome."
-    },
-    {
-      "id": "gamewithfam-server",
-      "name": "GameWithFam multiplayer server",
-      "repoPath": "server/gamewithfam",
-      "vpsDir": "~/infra/apps/gamewithfam/server",
-      "compose": "~/infra/docker-compose.yml",
-      "composeService": "gamewithfam-server",
-      "container": "gamewithfam-server",
-      "bind": "172.17.0.1:3003 (bridge only)",
-      "publicPath": "https://fam.147.224.158.118.sslip.io/ (TLS via hand-written NPM host 58.conf)",
-      "healthUrl": "https://fam.147.224.158.118.sslip.io/healthz",
-      "notes": "Cutover 2026-12-16 (owner-approved): was 0.0.0.0:3003 public HTTP. Cert sslip-58 (in nightly renew cron). Upstream 172.17.0.1:3003. Rollback: restore \"3003:3003\" publish in ~/infra/docker-compose.yml (backup docker-compose.yml.bak-pre-fam58) and compose up gamewithfam-server.",
-      "deploy": "rsync"
     },
     {
       "id": "litellm",

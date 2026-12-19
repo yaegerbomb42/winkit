@@ -2,7 +2,7 @@
 /**
  * tests/qa/app-audit.mjs — zero-dependency static QA audit for the staged apps.
  *
- * Checks, for every HTML entry under apps/<slug>/ (plus the hub index.html):
+ * Checks, for every HTML entry under apps/<slug>/ (plus the site index.html):
  *   structural — relative src/href/poster refs resolve on disk (root-absolute
  *                refs resolve against the repo root)
  *   meta       — <title>, description, og tags, manifest link + placeholder
@@ -351,8 +351,8 @@ for (const dir of appDirs) {
   if (!html.length) continue;
   surfaces.push(analyzeSurface(relative(APPS_DIR, dir), html, dir));
 }
-const hubFile = join(ROOT, "index.html");
-if (existsSync(hubFile)) surfaces.push(analyzeSurface("hub", [hubFile], ROOT, { withAssets: false }));
+const siteFile = join(ROOT, "index.html");
+if (existsSync(siteFile)) surfaces.push(analyzeSurface("site", [siteFile], ROOT, { withAssets: false }));
 
 const sevRank = { High: 0, Medium: 1, Low: 2 };
 const all = surfaces.flatMap((s) => s.findings);
@@ -366,7 +366,7 @@ const rows = surfaces.map((s) => {
 });
 const widths = [16, 9, 5, 5, 5, 5, 7];
 const line = (cells) => cells.map((c, i) => c.padEnd(widths[i])).join(" ");
-console.log(`app-audit: ${rows.length} surface(s) under ${ROOT} (${rows.length - 1} apps + hub)`);
+console.log(`app-audit: ${rows.length} surface(s) under ${ROOT} (${rows.length - 1} apps + site)`);
 console.log(line(["APP", "SIZE", "HTML", "HIGH", "MED", "LOW", "STATUS"]));
 for (const r of rows) console.log(line(r));
 console.log("");

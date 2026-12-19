@@ -1,65 +1,13 @@
 {
   "version": 1,
-  "description": "Wonderments app registry \u2014 hub discovery, deep links and cross-app search. Keep slugs in sync with apps/ directories and with WONDER_APPS in server/yaeger-api/wonderid.mjs.",
+  "description": "Winkit app registry — the site's single app.",
   "apps": [
-    {
-      "slug": "stickshot-orig",
-      "name": "Stickshot",
-      "cat": "arcade",
-      "tagline": "Stick-figure arena shooter with live PvP",
-      "emoji": "\ud83c\udfaf",
-      "colors": [
-        "#f36f4d",
-        "#a14516"
-      ],
-      "href": "/?app=stickshot-orig",
-      "direct": "/apps/stickshot-orig/index.html"
-    },
-    {
-      "slug": "gamewithfam",
-      "name": "GameWithFam",
-      "cat": "arcade",
-      "tagline": "Party games to play with family and friends",
-      "emoji": "\ud83c\udfb2",
-      "colors": [
-        "#f3914d",
-        "#a16116"
-      ],
-      "href": "/?app=gamewithfam",
-      "direct": "/apps/gamewithfam/index.html"
-    },
-    {
-      "slug": "dweebs-orig",
-      "name": "Dweebs",
-      "cat": "3d",
-      "tagline": "Build a voxel world, brawl with dweebs",
-      "emoji": "\ud83d\udfe2",
-      "colors": [
-        "#f3e54d",
-        "#9aa116"
-      ],
-      "href": "/?app=dweebs-orig",
-      "direct": "/apps/dweebs-orig/index.html"
-    },
-    {
-      "slug": "world",
-      "name": "World",
-      "cat": "3d",
-      "tagline": "Procedural worlds plus Dweeb survival",
-      "emoji": "\ud83c\udf0d",
-      "colors": [
-        "#9cf34d",
-        "#45a116"
-      ],
-      "href": "/?app=world",
-      "direct": "/apps/world/index.html"
-    },
     {
       "slug": "winkit",
       "name": "Winkit",
       "cat": "ai",
       "tagline": "Agents with their own computer",
-      "emoji": "\ud83e\udd16",
+      "emoji": "🤖",
       "colors": [
         "#2dd4bf",
         "#0f766e"
