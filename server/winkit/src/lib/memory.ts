@@ -135,21 +135,36 @@ export function memoryFingerprint(text: string): string {
 }
 
 const STOPWORDS = new Set(
-  "a an and are as at be but by for from had has have he her his how i if in into is it its me my no not of on or our out she so than that the their them then there these they this to up us was we were what when where which who why will with you your".split(" "),
+  // Function words, question words and light verbs: exact-matching "use",
+  // "user" or "run" is not topical evidence, yet each paid full keyword
+  // score and injected recent distractors ("report format uses a table"
+  // for a port query, "user prefers terse" for a settings query).
+  "a an and are as at be but by for from had has have he her his how i if in into is it its me my no not of on or our out she so than that the their them then there these they this to up us was we were what when where which who why will with you your does do did can could should would use used uses using make makes get gets need needs want wants just also one two user users".split(" "),
 );
 
 /** Keyword set for similarity and retrieval scoring. */
 export function memoryKeywords(text: string): string[] {
-  const words = String(text ?? "")
+  // Path runs are scored separately via pathHits; their segments (src, app,
+  // api, route) are not prose keywords — "api" from src/app/api/auth/...
+  // otherwise exact-matches an "api keys" query the memory says nothing about.
+  const prose = String(text ?? "").replace(/[\w@.+-]+(?:\/[\w@.+-]+)+/g, " ");
+  const words = prose
     .toLowerCase()
     .match(/[a-z0-9][a-z0-9_+.#-]{2,}/g) ?? [];
   const out: string[] = [];
-  for (const w of words) {
-    if (STOPWORDS.has(w) || out.includes(w)) continue;
+  const push = (w: string) => {
+    if (w.length < 3 || STOPWORDS.has(w) || out.includes(w)) return;
     out.push(w);
+  };
+  for (const w of words) {
+    push(w);
+    // Hyphenated compounds must be findable by their parts: a query for
+    // "sign in" has to reach the "sign-in" memory, "shadow-git" the "git"
+    // query. Parts ride along after the compound itself.
+    if (w.includes("-")) for (const part of w.split("-")) push(part);
     if (out.length >= 24) break;
   }
-  return out;
+  return out.slice(0, 24);
 }
 
 /** Canonical workspace path: forward slashes, no "./" or duplicate separators. */
@@ -568,12 +583,22 @@ export function extractMemoryCandidates(turns: MemoryTurn[], opts: ExtractOption
  */
 export function memoryStem(word: string): string {
   let w = String(word ?? "").toLowerCase();
-  if (w.length > 4 && w.endsWith("ies")) w = w.slice(0, -3) + "y";
-  else if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3).replace(/(.)\1$/, "$1");
-  else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2).replace(/(.)\1$/, "$1");
-  else if (w.length > 4 && w.endsWith("es")) w = w.slice(0, -2);
-  else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
-  if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
+  // Iterate to a fixed point: one pass leaves "settings" -> "setting" while
+  // "setting" -> "set", so plural-of-gerund never met its singular. Each
+  // pass must shrink the word, so this terminates in a few steps.
+  for (let pass = 0; pass < 4; pass++) {
+    const before = w;
+    if (w.length > 4 && w.endsWith("ies")) w = w.slice(0, -3) + "y";
+    // -ing strip needs a >=4-char remainder: "testing"->"test" and
+    // "deploying"->"deploy" fold, but "setting" must not collapse to "set"
+    // (it would collide with the unrelated noun in "icon set").
+    else if (w.length > 5 && w.endsWith("ing") && w.slice(0, -3).replace(/(.)\1$/, "$1").length >= 4) w = w.slice(0, -3).replace(/(.)\1$/, "$1");
+    else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2).replace(/(.)\1$/, "$1");
+    else if (w.length > 4 && w.endsWith("es")) w = w.slice(0, -2);
+    else if (w.length > 3 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
+    if (w.length > 4 && w.endsWith("e")) w = w.slice(0, -1);
+    if (w === before) break;
+  }
   return w;
 }
 
@@ -714,13 +739,15 @@ function relevanceWith(
     // Semantic hit: the memory uses a synonym of a query term. Weaker than a
     // stem hit and no rarity boost (a synonym is not rare evidence); a stem
     // expanding several query terms ("deploy" for "ship"+"production")
-    // counts for each, capped at two.
+    // counts for each, capped at two. One synonym of one term (0.8) stays
+    // below the 0.9 injection floor in retrieveMemories — a lone synonym is
+    // a hint, not relevance; two covered terms clear it.
     const via = signals.qConcepts.get(s);
     if (via) {
       conceptCounted.add(s);
       const fresh = [...via].filter((t) => !conceptCoveredTerms.has(t) && !counted.has(t));
       for (const t of fresh) conceptCoveredTerms.add(t);
-      semanticScore += 0.95 * Math.min(2, fresh.length);
+      semanticScore += 0.8 * Math.min(2, fresh.length);
     }
   }
   // Coverage: matching 1 of 5 query terms is far weaker than matching 4 of 5,
@@ -743,7 +770,20 @@ function relevanceWith(
   let pathHits = 0;
   if (signals.qPaths.size) for (const p of memory.paths ?? memoryPaths(memory.text)) if (signals.qPaths.has(normalizePath(p))) pathHits++;
   score += Math.min(6, pathHits * 3);
-  if (signals.qNorm.length >= 4 && signals.qNorm.length <= 80 && normalizeMemoryText(memory.text).includes(signals.qNorm)) score += 3;
+  // Exact-phrase bonus, word-boundary anchored: a raw substring check paid
+  // +3 for "test" inside "latest", "port" inside "report"/"important",
+  // "sign" inside "design" and "main" inside "domain"/"remain" — recent
+  // distractors outranked the relevant fact on letters, not meaning.
+  if (signals.qNorm.length >= 4 && signals.qNorm.length <= 80) {
+    const hay = normalizeMemoryText(memory.text);
+    let at = hay.indexOf(signals.qNorm);
+    while (at >= 0) {
+      const before = at === 0 ? "" : hay[at - 1];
+      const after = hay[at + signals.qNorm.length] ?? "";
+      if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) { score += 3; break; }
+      at = hay.indexOf(signals.qNorm, at + 1);
+    }
+  }
   return score;
 }
 
