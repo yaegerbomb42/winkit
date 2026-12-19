@@ -346,6 +346,34 @@ export function planMerge(lanes: readonly SwarmLane[]): MergePlan {
 export type SwarmExecResult = { exitCode: number | null; stdout: string; stderr: string };
 export type SwarmExec = (command: string, args: string[], cwd: string, timeoutMs?: number) => Promise<SwarmExecResult>;
 
+const verificationEnvironment = (): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const count = Number(env.GIT_CONFIG_COUNT);
+  const safeDirectories = Number.isSafeInteger(count) && count > 0
+    ? Object.keys(env)
+        .flatMap((name) => {
+          const match = /^GIT_CONFIG_KEY_(\d+)$/i.exec(name);
+          if (!match) return [];
+          const index = Number(match[1]);
+          const value = env[`GIT_CONFIG_VALUE_${match[1]}`];
+          return index < count && env[name]?.toLowerCase() === "safe.directory" && value !== undefined ? [{ index, value }] : [];
+        })
+        .sort((a, b) => a.index - b.index)
+        .map(({ value }) => value)
+    : [];
+  for (const key of Object.keys(env)) {
+    if (/^GIT_CONFIG_/i.test(key) || /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key)) delete env[key];
+  }
+  if (safeDirectories.length) {
+    env.GIT_CONFIG_COUNT = String(safeDirectories.length);
+    safeDirectories.forEach((value, index) => {
+      env[`GIT_CONFIG_KEY_${index}`] = "safe.directory";
+      env[`GIT_CONFIG_VALUE_${index}`] = value;
+    });
+  }
+  return env;
+};
+
 /**
  * Private-copy fallback for lane provisioning: copies the workspace install
  * into a lane as real files (never symlinks, never hardlinks). Injectable so
@@ -367,10 +395,9 @@ const defaultExec: SwarmExec = (command, args, cwd, timeoutMs = 120_000) =>
   new Promise((resolve) => {
     // Verification commands run repo code: strip credential-shaped env vars so
     // a check script can never read host tokens out of the app server process.
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of Object.keys(env)) {
-      if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL/i.test(key)) delete env[key];
-    }
+    // Keep only safe.directory from indexed Git config; entries can otherwise
+    // carry credential headers or helpers into repo-controlled checks.
+    const env = verificationEnvironment();
     execFile(command, args, { cwd, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env }, (err, stdout, stderr) => {
       const code = err && typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : err ? null : 0;
       resolve({ exitCode: code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });

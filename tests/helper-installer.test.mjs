@@ -26,7 +26,8 @@ import { detectHardware, ensureOllama, ollamaDownload, startVmViaDaemon } from "
 import * as install from "../scripts/install.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const tmp = (label) => fs.mkdtempSync(path.join(os.tmpdir(), label));
+const tempRoot = process.platform === "darwin" && os.tmpdir().startsWith("/var/") ? "/tmp" : os.tmpdir();
+const tmp = (label) => fs.mkdtempSync(path.join(tempRoot, label));
 const hw = (over = {}) => ({ platform: "linux", arch: "x64", cores: 8, ramGb: 16, diskFreeGb: 200, gpu: null, ...over });
 
 /* ───────────────────────── model tiers ───────────────────────── */

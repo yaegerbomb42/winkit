@@ -36,6 +36,46 @@ const twoLanes = () =>
     { implementation: impl, review },
   );
 
+test("Git-backed swarm checks retain safe Git config and strip credential config", async () => {
+  const root = makeRepo(`
+    if (
+      process.env.GIT_CONFIG_COUNT !== "1" ||
+      process.env.GIT_CONFIG_KEY_0 !== "safe.directory" ||
+      process.env.GIT_CONFIG_VALUE_0 !== "*" ||
+      Object.keys(process.env).some((key) => /^GIT_CONFIG_(KEY|VALUE)_1$/i.test(key))
+    ) process.exit(1);
+  `);
+  const previous = new Map(Object.entries(process.env).filter(([key]) => /^GIT_CONFIG_/i.test(key)));
+  try {
+    for (const key of Object.keys(process.env)) {
+      if (/^GIT_CONFIG_/i.test(key)) delete process.env[key];
+    }
+    process.env.GIT_CONFIG_COUNT = "2";
+    process.env.GIT_CONFIG_KEY_0 = "safe.directory";
+    process.env.GIT_CONFIG_VALUE_0 = "*";
+    process.env.GIT_CONFIG_KEY_1 = "http.extraheader";
+    process.env.GIT_CONFIG_VALUE_1 = "Authorization: Bearer host-secret";
+
+    const coordinator = new swarm.SwarmCoordinator(root);
+    const run = await coordinator.create({
+      owner: "local",
+      workspaceId: "default",
+      goal: "Check Git config handling",
+      lanes: twoLanes(),
+    });
+    const lane = run.lanes[0];
+    fs.writeFileSync(path.join(root, lane.worktreeRel, "src", "a.txt"), "1\n");
+    const completed = await coordinator.completeLane(run.id, "local", lane.id);
+    assert.equal(completed.lanes.find((candidate) => candidate.id === lane.id).status, "done");
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (/^GIT_CONFIG_/i.test(key)) delete process.env[key];
+    }
+    for (const [key, value] of previous) process.env[key] = value;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 async function completedRun(root, aVal, bVal) {
   const coordinator = new swarm.SwarmCoordinator(root);
   const run = await coordinator.create({ owner: "local", workspaceId: "default", goal: "g", lanes: twoLanes() });
