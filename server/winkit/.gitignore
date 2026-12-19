@@ -37,3 +37,6 @@ __pycache__/
 # local UI captures (archived outside repo)
 /winkit ui.jpg
 /winkit main ui.zip
+
+# stranger-test scratch (fresh HOME profile, always cleaned)
+.stranger-tmp-*/
