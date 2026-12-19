@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 274e9b5f + muse/night-procedure-edit
+source: server/winkit main e957aec0 + muse/night-voice
 export-built: 2026-12-18
 basePath: /apps/winkit
