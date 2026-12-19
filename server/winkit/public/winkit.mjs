@@ -1475,8 +1475,15 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
       res.end(JSON.stringify({ error: message }));
     };
     const secrets = getSecrets() || {};
-    const presented = String(req.headers["x-winkit-proxy-token"] || "");
-    if (!secrets.proxyToken || !safeEqual(presented, secrets.proxyToken)) return fail(401, "proxy authentication required");
+    // The VM bridge presents x-winkit-proxy-token; a runner-mode agent talks
+    // to this proxy directly and can only present the same token the way the
+    // harness sends its API key (x-api-key / Bearer, mirroring the legacy
+    // main-port translator endpoint). Same credential, same constant-time
+    // check; both headers are stripped before any upstream request below.
+    const bearerToken = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    const presented = [req.headers["x-winkit-proxy-token"], req.headers["x-api-key"], bearerToken]
+      .map((v) => String(v || "")).find((v) => v && secrets.proxyToken && safeEqual(v, secrets.proxyToken)) || "";
+    if (!secrets.proxyToken || !presented) return fail(401, "proxy authentication required");
     const url = req.url || "/";
 
     // OpenAI-compatible providers are translated on the host; the upstream key never enters the VM.

@@ -1,6 +1,6 @@
 "use client";
 
-import { Compass, CornerDownLeft, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
+import { Compass, CornerDownLeft, Keyboard, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, useAgent, useRuntimePlan, type Attachment, type CtxItem, type Entry, type TurnBadge } from "@/lib/agent";
 import { useAutoCompute } from "@/lib/autoCompute";
@@ -23,6 +23,8 @@ import { ActivityLog, type Starter } from "./ActivityLog";
 import { CheckpointTimeline } from "./CheckpointTimeline";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
+import { ShortcutsOverlay } from "./ShortcutsOverlay";
+import { buildShortcuts, isEditableTarget, isShortcutsToggle } from "@/lib/shortcuts";
 import { updateRouting, useSettingsV2 } from "@/lib/settingsV2";
 import { ATTRIBUTE_CONTROLS, controlOptionValues } from "@/lib/attributePlane";
 import { ATTRIBUTE_NAMES } from "@/lib/agentConfigCompiler";
@@ -63,6 +65,7 @@ import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
+import { OnboardingChecklist } from "./OnboardingChecklist";
 import { STARTER_OBJECTIVES, type StarterObjective } from "@/lib/ignition";
 import { daemonHardware } from "@/lib/landing";
 import { AUTONOMOUS_DEFAULTS, loadAutonomousPrefs, startAutonomous } from "@/lib/autonomous";
@@ -367,6 +370,7 @@ export default function Workspace() {
   const [dismissedLink, setDismissedLink] = useState("");
   const [inspector, setInspector] = useState<InspectorTab>("context");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -655,6 +659,7 @@ export default function Workspace() {
       { id: "session-history", group: "Session", label: "Session history", hint: "Switch, rename, pin, archive or branch", icon: <History size={12} />, run: () => setHistoryOpen(true) },
       { id: "saved-runs", group: "Session", label: "Saved runs & replay", hint: "Past runs, replay, saved work, share links", icon: <History size={12} />, run: () => setRunsOpen(true) },
       { id: "focus-prompt", group: "Session", label: "Focus prompt", hint: "Jump to the composer", icon: <CornerDownLeft size={12} />, run: () => inputRef.current?.focus() },
+      { id: "keyboard-shortcuts", group: "Session", label: "Keyboard shortcuts", hint: "Every binding that actually works", icon: <Keyboard size={12} />, keywords: "keys hotkeys help", shortcut: "?", run: () => setShortcutsOpen(true) },
       ...settings.map((t) => ({
         id: `settings-${t.id}`,
         group: "Settings",
@@ -715,6 +720,12 @@ export default function Workspace() {
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+        return;
+      }
+      if (isShortcutsToggle(e, isEditableTarget(e.target as HTMLElement | null))) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen((o) => !o);
         return;
       }
       if (!e.altKey || mod || e.shiftKey) return;
@@ -888,6 +899,16 @@ export default function Workspace() {
                 </div>
               )}
             </div>
+            <OnboardingChecklist
+              link={link}
+              hasProvider={hasProvider}
+              entriesCount={agent.entries.length}
+              vmRunning={state?.vm === "running"}
+              runnerReady={!!state?.runner?.runnerEnabled}
+              onPair={() => setTab("compute")}
+              onProvider={() => setTab("model")}
+              onFirstTask={() => inputRef.current?.focus()}
+            />
             <div className="h-3 flex-none" />
             <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
           </main>
@@ -896,6 +917,15 @@ export default function Workspace() {
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} commands={paletteCommands} />}
         <RunsLibrary open={runsOpen} onClose={() => setRunsOpen(false)} />
         <SharedRunView />
+        {shortcutsOpen && (
+          <ShortcutsOverlay
+            onClose={() => setShortcutsOpen(false)}
+            shortcuts={buildShortcuts({
+              mac: typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
+              inspectorTabs: wide && !simple ? INSPECTOR_TABS.map((t) => t.label) : null,
+            })}
+          />
+        )}
         <SessionHistory
           open={historyOpen}
           currentSessionId={agent.sessionId}

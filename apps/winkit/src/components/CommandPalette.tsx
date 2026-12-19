@@ -103,6 +103,10 @@ export function CommandPalette({ onClose, commands }: { onClose: () => void; com
     } else if (e.key === "Escape") {
       e.preventDefault();
       onClose();
+    } else if (e.key === "Tab") {
+      // Keep focus in the palette; Tab would otherwise strand it behind the backdrop.
+      e.preventDefault();
+      inputRef.current?.focus();
     }
   };
 

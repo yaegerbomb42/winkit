@@ -1,6 +1,6 @@
 "use client";
 
-import { Compass, CornerDownLeft, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
+import { Compass, CornerDownLeft, Keyboard, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, useAgent, useRuntimePlan, type Attachment, type CtxItem, type Entry, type TurnBadge } from "@/lib/agent";
 import { useAutoCompute } from "@/lib/autoCompute";
@@ -23,6 +23,8 @@ import { ActivityLog, type Starter } from "./ActivityLog";
 import { CheckpointTimeline } from "./CheckpointTimeline";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
+import { ShortcutsOverlay } from "./ShortcutsOverlay";
+import { buildShortcuts, isEditableTarget, isShortcutsToggle } from "@/lib/shortcuts";
 import { updateRouting, useSettingsV2 } from "@/lib/settingsV2";
 import { ATTRIBUTE_CONTROLS, controlOptionValues } from "@/lib/attributePlane";
 import { ATTRIBUTE_NAMES } from "@/lib/agentConfigCompiler";
@@ -37,10 +39,14 @@ import { TastePanel } from "./TastePanel";
 import { SwarmPanel } from "./SwarmPanel";
 import { RunnerPanel } from "./RunnerPanel";
 import { ProactivePanel } from "./ProactivePanel";
+import { PersistentModePanel } from "./PersistentModePanel";
+import { measuredFromTotals, supplyFromEndpoint } from "@/lib/persistentMode";
 import { GoalsPanel } from "./GoalsPanel";
 import { SettingsDrawer } from "./SettingsDrawer";
 import { launchPlaybook } from "@/lib/playbookLaunch";
 import type { PlaybookLaunch } from "./PlaybookLauncher";
+import { RunNotifications } from "./RunNotifications";
+import { RunsLibrary, SharedRunView } from "./RunsLibrary";
 import { SessionHistory } from "./SessionHistory";
 import { SplitHandle } from "./SplitHandle";
 import { Telemetry } from "./Telemetry";
@@ -48,6 +54,7 @@ import { TopBar, type SettingsTab } from "./TopBar";
 import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
+import { OnboardingChecklist } from "./OnboardingChecklist";
 import { STARTER_OBJECTIVES } from "@/lib/ignition";
 import { cancelSpeech, loadSpokenSummaryPref, speakText, spokenSummary } from "@/lib/voice";
 import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
@@ -55,7 +62,7 @@ import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSur
 /* ── inspector sheet: secondary panels live behind one calm segmented tab bar ── */
 
 const INSPECTOR_KEY = "winkit.inspector.tab.v1";
-type InspectorTab = "context" | "attributes" | "memory" | "taste" | "swarm" | "runner" | "proactive" | "goals";
+type InspectorTab = "context" | "attributes" | "memory" | "taste" | "swarm" | "runner" | "proactive" | "goals" | "persist";
 
 const INSPECTOR_TABS: { id: InspectorTab; label: string; title: string; icon: ReactNode }[] = [
   { id: "context", label: "Context", title: "Prompt context, memory and loaded items", icon: <FileText size={12} /> },
@@ -66,6 +73,7 @@ const INSPECTOR_TABS: { id: InspectorTab; label: string; title: string; icon: Re
   { id: "runner", label: "Runner", title: "Headless 24/7 job queue, caps and kill switch", icon: <Gauge size={12} /> },
   { id: "proactive", label: "Proactive", title: "Briefs, watchers, quiet hours, follow-through", icon: <Compass size={12} /> },
   { id: "goals", label: "Goals", title: "Durable goals, tracked commitments and reminders", icon: <Compass size={12} /> },
+  { id: "persist", label: "Persistent", title: "Persistent Mode: time-budgeted autonomous runs, honest burn", icon: <Gauge size={12} /> },
 ];
 
 const STARTER_ICONS = [<Globe key="g" size={13} />, <Monitor key="m" size={13} />, <GitBranch key="b" size={13} />, <FileText key="f" size={13} />];
@@ -87,6 +95,8 @@ function Inspector({
   v2,
   open,
   lastTurn,
+  persistSupply,
+  persistMeasured,
 }: {
   tab: InspectorTab;
   setTab: (t: InspectorTab) => void;
@@ -98,6 +108,8 @@ function Inspector({
   v2: SettingsV2;
   open: (t: SettingsTab) => void;
   lastTurn: TurnBadge | null;
+  persistSupply: ReturnType<typeof supplyFromEndpoint>;
+  persistMeasured: ReturnType<typeof measuredFromTotals>;
 }) {
   return (
     <section className="glass flex min-h-0 flex-col overflow-hidden rounded-[22px]" aria-label="Inspector">
@@ -128,6 +140,7 @@ function Inspector({
         {tab === "runner" && <RunnerPanel state={state} />}
         {tab === "proactive" && <ProactivePanel />}
         {tab === "goals" && <GoalsPanel />}
+        {tab === "persist" && <PersistentModePanel supply={persistSupply} measured={persistMeasured} />}
       </div>
     </section>
   );
@@ -281,6 +294,7 @@ export default function Workspace() {
   const v2 = useSettingsV2();
   const [accountOpen, setAccountOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [runsOpen, setRunsOpen] = useState(false);
   const [tab, setTab] = useState<SettingsTab | null>(null);
   const [busy, setBusy] = useState(false);
   const [buildLine, setBuildLine] = useState("");
@@ -288,6 +302,7 @@ export default function Workspace() {
   const [dismissedLink, setDismissedLink] = useState("");
   const [inspector, setInspector] = useState<InspectorTab>("context");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -559,7 +574,9 @@ export default function Workspace() {
     return [
       { id: "new-session", group: "Session", label: "New session", hint: "Clear the log and start fresh", icon: <Plus size={12} />, shortcut: "Alt N", run: () => agent.reset() },
       { id: "session-history", group: "Session", label: "Session history", hint: "Switch, rename, pin, archive or branch", icon: <History size={12} />, run: () => setHistoryOpen(true) },
+      { id: "saved-runs", group: "Session", label: "Saved runs & replay", hint: "Past runs, replay, saved work, share links", icon: <History size={12} />, run: () => setRunsOpen(true) },
       { id: "focus-prompt", group: "Session", label: "Focus prompt", hint: "Jump to the composer", icon: <CornerDownLeft size={12} />, run: () => inputRef.current?.focus() },
+      { id: "keyboard-shortcuts", group: "Session", label: "Keyboard shortcuts", hint: "Every binding that actually works", icon: <Keyboard size={12} />, keywords: "keys hotkeys help", shortcut: "?", run: () => setShortcutsOpen(true) },
       ...settings.map((t) => ({
         id: `settings-${t.id}`,
         group: "Settings",
@@ -622,6 +639,12 @@ export default function Workspace() {
         setPaletteOpen((o) => !o);
         return;
       }
+      if (isShortcutsToggle(e, isEditableTarget(e.target as HTMLElement | null))) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen((o) => !o);
+        return;
+      }
       if (!e.altKey || mod || e.shiftKey) return;
       // Leave text editing alone: option/alt chords type characters in inputs.
       const el = e.target as HTMLElement | null;
@@ -667,7 +690,24 @@ export default function Workspace() {
     <>
       <LoadingScreen />
       <div className="flex h-dvh flex-col gap-3 p-4 pt-3 max-lg:h-auto max-lg:min-h-dvh">
-        <TopBar s={s} link={link} state={state} open={open} onAccount={() => setAccountOpen(true)} onPalette={() => setPaletteOpen(true)} />
+        <TopBar
+          s={s}
+          link={link}
+          state={state}
+          open={open}
+          onAccount={() => setAccountOpen(true)}
+          onPalette={() => setPaletteOpen(true)}
+          notifySlot={
+            <RunNotifications
+              entries={agent.entries}
+              running={agent.running}
+              sessionId={agent.sessionId}
+              sessionTitle={agent.sessionTitle}
+              daemonRuns={state?.runs}
+              link={link}
+            />
+          }
+        />
         {linkInfo && dismissedLink !== linkKey && (
           <ErrorBanner info={linkInfo} onAction={bannerAction(linkInfo)} onDismiss={() => setDismissedLink(linkKey)} />
         )}
@@ -769,16 +809,39 @@ export default function Workspace() {
                     v2={v2}
                     open={open}
                     lastTurn={[...agent.entries].reverse().find((e) => e.turn)?.turn ?? null}
+                    persistSupply={supplyFromEndpoint(s.baseUrl, !!s.apiKey)}
+                    persistMeasured={measuredFromTotals(agent.stats)}
                   />
                 </div>
               )}
             </div>
+            <OnboardingChecklist
+              link={link}
+              hasProvider={hasProvider}
+              entriesCount={agent.entries.length}
+              vmRunning={state?.vm === "running"}
+              runnerReady={!!state?.runner?.runnerEnabled}
+              onPair={() => setTab("compute")}
+              onProvider={() => setTab("model")}
+              onFirstTask={() => inputRef.current?.focus()}
+            />
             <div className="h-3 flex-none" />
             <InputBar running={agent.running} onSend={onSend} onStop={agent.stop} textareaRef={inputRef} />
           </main>
         </div>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} commands={paletteCommands} />}
+        <RunsLibrary open={runsOpen} onClose={() => setRunsOpen(false)} />
+        <SharedRunView />
+        {shortcutsOpen && (
+          <ShortcutsOverlay
+            onClose={() => setShortcutsOpen(false)}
+            shortcuts={buildShortcuts({
+              mac: typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
+              inspectorTabs: wide && !simple ? INSPECTOR_TABS.map((t) => t.label) : null,
+            })}
+          />
+        )}
         <SessionHistory
           open={historyOpen}
           currentSessionId={agent.sessionId}
