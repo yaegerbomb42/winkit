@@ -159,7 +159,11 @@ export class PersistentGovernor {
     const r = this.remaining();
     if (r.durationMs != null && r.elapsedMs >= r.durationMs) return "time";
     if (r.tokenCeiling != null && r.tokensUsed >= r.tokenCeiling) return "tokens";
-    if (r.costCeiling != null && r.costUsed >= r.costCeiling) return "cost";
+    // Cost accumulates in binary floating point: ten $0.10 increments sum to
+    // 0.9999999999999999, so a strict >= overshoots a $1.00 ceiling by a
+    // whole increment. A relative epsilon far below one cent restores the
+    // exact cutoff without ever stopping measurably early.
+    if (r.costCeiling != null && r.costUsed >= r.costCeiling - 1e-9 * Math.max(1, r.costCeiling)) return "cost";
     return null;
   }
 
@@ -241,10 +245,17 @@ export class PersistentGovernor {
       this.requestStop(`budget-${ceiling}`);
       return { state: this.state, action: "stop", reason: `budget-${ceiling}` };
     }
-    if (this.now() - this.lastProgressAt >= this.stallWindowMs) {
-      this.consecutiveStalls += 1;
-      this.totalStalls += 1;
-      this.lastProgressAt = this.now(); // replan gets a fresh window
+    const stalledMs = this.now() - this.lastProgressAt;
+    if (stalledMs >= this.stallWindowMs) {
+      // Count every full window that elapsed, not one per tick: with a
+      // sparse engine cadence (tick every 35s, window 10s) one-per-tick
+      // counting delayed escalation from 30s to 105s of zero progress.
+      // Advancing by whole windows preserves the window phase, so a replan
+      // still gets its full next window.
+      const windows = Math.floor(stalledMs / this.stallWindowMs);
+      this.consecutiveStalls += windows;
+      this.totalStalls += windows;
+      this.lastProgressAt += windows * this.stallWindowMs;
       if (this.consecutiveStalls > this.maxStalls) {
         const report = this.report(`stalled ${this.consecutiveStalls} consecutive windows (${this.stallWindowMs}ms each) with no progress`);
         this._emit("escalated", { stalls: this.consecutiveStalls, report });
