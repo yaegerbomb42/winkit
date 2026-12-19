@@ -103,10 +103,23 @@ Daemon + web only (no Ollama/VM setup):
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
 ```
 
-Checks Node, installs under `~/.winkit`, builds and starts the daemon + web
-app, and pairs this browser. Docker is optional (only the computer-use VM
-needs it). From a checkout: `./scripts/install.sh --dry-run` first, or
-`npm run install:local`.
+One command: detects your CPU/RAM/GPU, installs under `~/.winkit`, sets up
+local [Ollama](https://ollama.com) user-locally (no sudo; an existing Ollama
+is reused), pulls the model your hardware tier recommends (16 GB RAM →
+Qwen3 8B class, 32 GB+ → 32B class; catalog in `shared/hardware.mjs`),
+creates a hardware-sized VM when Docker is present, builds and starts the
+daemon + web app, and opens the pairing link. No API key needed — or pass
+`--byo-key` to skip Ollama and bring your own provider key, `--model <id>`
+to pick a different model, `--vm-size small|medium|large|none` to size the
+VM yourself. Docker is optional (without it the VM size is recorded and the
+VM is created on first open once Docker Desktop/Colima/OrbStack exists).
+From a checkout: `./scripts/install.sh --dry-run` first (prints the detected
+hardware, model and VM plan, changes nothing), or `npm run install:local`.
+Re-running is safe: existing Ollama, pulled models and installs are reused.
+Uninstall: `./scripts/install.sh --uninstall` (stops services, removes
+install artifacts, keeps your data; `--purge --yes` deletes that too).
+Models in `~/.ollama` are never deleted. On Windows, `scripts/install.ps1`
+guides the WSL2 path, where the same helper runs.
 
 ```bash
 ~/.winkit/bin/winkit status     # health of daemon + web

@@ -70,6 +70,12 @@ Winkit's daemon runs on macOS and Linux. On Windows, install it inside WSL2:
 
 Docker Desktop is optional: only the computer-use VM needs it. Enable its WSL2
 integration under Settings > Resources > WSL Integration.
+
+The Linux installer inside WSL2 also sets up local Ollama, pulls the model
+your hardware tier recommends, and sizes the VM (skip with --byo-key).
+Native Windows Ollama (https://ollama.com/download/windows) is optional;
+the helper-managed WSL2 install is the supported one-command path.
+Uninstall inside WSL2 by re-running install.sh with --uninstall.
 '@
 }
 

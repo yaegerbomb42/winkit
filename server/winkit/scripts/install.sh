@@ -53,6 +53,11 @@ Installer options (passed through to install.mjs):
   --skip-deps      Do not run npm ci
   --skip-build     Do not build the web app
   --force          Reinstall dependencies and rebuild
+  --ollama         Local Ollama + recommended model + sized VM (default locally)
+  --no-ollama      Skip Ollama/model/VM (alias: --byo-key)
+  --model <id>     Pull this Ollama model instead of the hardware-tier pick
+  --vm-size <s>    VM size: auto, small, medium, large, none (alias: --no-vm)
+  --uninstall      Remove install artifacts, keep your data (--purge --yes deletes it)
   --json           Machine-readable output
 
 Winkit needs Node.js 22+ (22 LTS or newer). Docker is optional:
@@ -165,6 +170,11 @@ check_environment() {
   printf '  %-8s %s\n' "node" "$node_detail"
   printf '  %-8s %s\n' "npm" "$npm_detail"
   printf '  %-8s %s\n' "docker" "$docker_detail"
+  if have ollama; then
+    printf '  %-8s %s\n' "ollama" "found (the installer reuses it and pulls the model your hardware tier recommends)"
+  else
+    printf '  %-8s %s\n' "ollama" "not found (the installer sets it up user-locally under ~/.winkit without admin rights; --byo-key skips it)"
+  fi
   printf '\n'
   printf 'Docker is optional: only the computer-use VM needs it. Runner mode never does.\n'
 
@@ -202,7 +212,7 @@ run_installer() {
   case "$0" in
     */install.sh|install.sh)
       here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
-      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/local-service.mjs" ]; then
+      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
         for a in "$@"; do
           if [ "$a" = "--helper" ]; then
             # Strip --helper; the rest are helper.mjs flags (array-safe).
@@ -227,6 +237,9 @@ run_installer() {
   mkdir -p "$tmp/scripts/lib" "$tmp/shared"
   curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
   curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
+  curl -fsSL "$base/lib/helper.mjs" -o "$tmp/scripts/lib/helper.mjs"
+  curl -fsSL "${base%/scripts}/shared/hardware.mjs" -o "$tmp/shared/hardware.mjs"
+  curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
   curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"
   # Helper files only when --helper was requested (plain installs fetch
   # exactly what install.mjs imports, nothing more). Same layout as the
