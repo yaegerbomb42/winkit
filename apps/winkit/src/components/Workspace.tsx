@@ -1,6 +1,6 @@
 "use client";
 
-import { Compass, CornerDownLeft, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
+import { Compass, CornerDownLeft, Keyboard, Cpu, Database, FileText, Gauge, GitBranch, Globe, History, Layers, Monitor, PanelLeftOpen, Play, Plus, Settings2, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatTurnBadge, useAgent, useRuntimePlan, type Attachment, type CtxItem, type Entry, type TurnBadge } from "@/lib/agent";
 import { useAutoCompute } from "@/lib/autoCompute";
@@ -23,6 +23,8 @@ import { ActivityLog, type Starter } from "./ActivityLog";
 import { CheckpointTimeline } from "./CheckpointTimeline";
 import { AuthModal } from "./AuthModal";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
+import { ShortcutsOverlay } from "./ShortcutsOverlay";
+import { buildShortcuts, isEditableTarget, isShortcutsToggle } from "@/lib/shortcuts";
 import { updateRouting, useSettingsV2 } from "@/lib/settingsV2";
 import { ATTRIBUTE_CONTROLS, controlOptionValues } from "@/lib/attributePlane";
 import { ATTRIBUTE_NAMES } from "@/lib/agentConfigCompiler";
@@ -297,6 +299,7 @@ export default function Workspace() {
   const [dismissedLink, setDismissedLink] = useState("");
   const [inspector, setInspector] = useState<InspectorTab>("context");
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState("");
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -569,6 +572,7 @@ export default function Workspace() {
       { id: "new-session", group: "Session", label: "New session", hint: "Clear the log and start fresh", icon: <Plus size={12} />, shortcut: "Alt N", run: () => agent.reset() },
       { id: "session-history", group: "Session", label: "Session history", hint: "Switch, rename, pin, archive or branch", icon: <History size={12} />, run: () => setHistoryOpen(true) },
       { id: "focus-prompt", group: "Session", label: "Focus prompt", hint: "Jump to the composer", icon: <CornerDownLeft size={12} />, run: () => inputRef.current?.focus() },
+      { id: "keyboard-shortcuts", group: "Session", label: "Keyboard shortcuts", hint: "Every binding that actually works", icon: <Keyboard size={12} />, keywords: "keys hotkeys help", shortcut: "?", run: () => setShortcutsOpen(true) },
       ...settings.map((t) => ({
         id: `settings-${t.id}`,
         group: "Settings",
@@ -629,6 +633,12 @@ export default function Workspace() {
       if (mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((o) => !o);
+        return;
+      }
+      if (isShortcutsToggle(e, isEditableTarget(e.target as HTMLElement | null))) {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setShortcutsOpen((o) => !o);
         return;
       }
       if (!e.altKey || mod || e.shiftKey) return;
@@ -807,6 +817,15 @@ export default function Workspace() {
         </div>
         {accountOpen && <AuthModal onClose={() => setAccountOpen(false)} />}
         {paletteOpen && <CommandPalette onClose={() => setPaletteOpen(false)} commands={paletteCommands} />}
+        {shortcutsOpen && (
+          <ShortcutsOverlay
+            onClose={() => setShortcutsOpen(false)}
+            shortcuts={buildShortcuts({
+              mac: typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent),
+              inspectorTabs: wide && !simple ? INSPECTOR_TABS.map((t) => t.label) : null,
+            })}
+          />
+        )}
         <SessionHistory
           open={historyOpen}
           currentSessionId={agent.sessionId}
