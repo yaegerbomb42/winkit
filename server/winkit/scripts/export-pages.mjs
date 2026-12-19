@@ -186,6 +186,8 @@ if (!existsSync(join(OUT, "index.html"))) fail(`build succeeded but ${join(OUT, 
 console.log(`export-pages: OK -> ${OUT}`);
 console.log("Next steps:");
 console.log("  1. Sync src/ + package.json/lock and overlay out/ into yaegerbomb42.github.io apps/winkit/");
-console.log("     (preserve repo-only: smoke/, docs/notes/, README deploy section; update VERSION stamp).");
+console.log("     (preserve repo-only: smoke/, docs/notes/, README deploy section, and the");
+console.log("      catchgate script in apps/winkit/package.json + scripts/catch*.mjs — winkit-ci");
+console.log("      runs it in apps/winkit and it does not exist in the source tree; update VERSION stamp).");
 console.log("  2. node apps/winkit/smoke/smoke.mjs && node apps/winkit/smoke/check-drift.mjs");
 console.log("  3. Commit, push main, verify https://yaegerbomb42.github.io/apps/winkit/ after Pages rebuild.");

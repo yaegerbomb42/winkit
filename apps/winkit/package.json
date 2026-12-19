@@ -9,6 +9,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "catchgate": "node scripts/catchgate.mjs check --max-high 12",
     "typecheck": "tsc --noEmit",
     "test": "node --import ./tests/register-ts-loader.mjs --test tests/*.test.mjs tests/worker-tasks/*.test.mjs",
     "test:tasks": "node scripts/task-suites.mjs",
@@ -26,7 +27,8 @@
     "import:keys": "node scripts/import-provider-keys.mjs",
     "gauntlet": "node --import ./tests/register-ts-loader.mjs scripts/gauntlet.mjs",
     "gauntlet:desktop": "node --import ./tests/register-ts-loader.mjs scripts/desktop-gauntlet.mjs",
-    "export:pages": "node scripts/export-pages.mjs"
+    "export:pages": "node scripts/export-pages.mjs",
+    "p0:gate": "node scripts/p0-gate.mjs"
   },
   "dependencies": {
     "dotenv": "17.3.1",

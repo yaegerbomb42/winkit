@@ -2,18 +2,37 @@
   "name": "winkit",
   "short_name": "winkit",
   "description": "Agents with their own computer.",
-  "id": "./",
-  "start_url": "./",
-  "scope": "./",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#08090b",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "lang": "en",
+  "dir": "ltr",
   "theme_color": "#08090b",
+  "background_color": "#08090b",
+  "categories": ["developer", "productivity", "utilities"],
   "icons": [
     {
-      "src": "../../apple-touch-icon.png",
-      "sizes": "180x180",
-      "type": "image/png",
-      "purpose": "any"
+      "src": "data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%20512%20512'%20role%3D'img'%20aria-label%3D'winkit'%3E%3Crect%20width%3D'512'%20height%3D'512'%20rx%3D'116'%20fill%3D'%2308090b'%2F%3E%3Ccircle%20cx%3D'188'%20cy%3D'224'%20r%3D'26'%20fill%3D'%23ffc43d'%2F%3E%3Cpath%20d%3D'M298%20222q28%2024%2056%200'%20fill%3D'none'%20stroke%3D'%23ffc43d'%20stroke-width%3D'26'%20stroke-linecap%3D'round'%2F%3E%3Cpath%20d%3D'M176%20306q80%2070%20160%200'%20fill%3D'none'%20stroke%3D'%23ffc43d'%20stroke-width%3D'26'%20stroke-linecap%3D'round'%2F%3E%3C%2Fsvg%3E",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Open workspace",
+      "short_name": "Workspace",
+      "description": "Jump straight into the winkit workspace.",
+      "url": "/"
+    },
+    {
+      "name": "Command palette",
+      "short_name": "Commands",
+      "description": "Open the workspace with the command palette ready.",
+      "url": "/?palette=1"
     }
   ]
 }

@@ -50,7 +50,8 @@ test("frame_diff_pct: identical frames 0, full change 100, python parity", () =>
   }
 });
 
-test("batched computer_act, settle, HITL lock and shim over the unix socket", async () => {
+const hasPillow = spawnSync("python3", ["-c", "import PIL"], { stdio: "ignore" }).status === 0;
+test("batched computer_act, settle, HITL lock and shim over the unix socket", { skip: hasPillow ? false : "Pillow is required for VM image capture integration" }, async () => {
   const dir = tmp("winkit-sock-");
   const sock = path.join(dir, "vm.sock");
   const lock = path.join(dir, "hitl.lock");
@@ -91,7 +92,7 @@ test("batched computer_act, settle, HITL lock and shim over the unix socket", as
     send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "computer_act", arguments: { actions: [{ action: "wait", ms: 5 }, { action: "screenshot" }] } } });
     assert.equal((await waitFor(1)).result.serverInfo.name, "computer");
     const tools = (await waitFor(2)).result.tools.map((t) => t.name);
-    assert.deepEqual(tools, ["computer_observe", "computer_act", "computer"]);
+    assert.deepEqual(tools, ["computer_observe", "computer_act", "computer", "batch_actions", "screenshot_region", "wait_for_change", "run_fast_shell", "patch_file_fast"]);
     const act = await waitFor(3);
     assert.equal(act.result.isError, undefined, "fake capture makes the act deterministic");
     const text = act.result.content[0].text;

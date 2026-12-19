@@ -1,10 +1,11 @@
 "use client";
 
 import {
-  Check, ChevronDown, ChevronUp, Download, Play, Sparkles, Trash2, Upload, User, X,
+  Check, ChevronDown, ChevronUp, Download, Pencil, Play, Plus, Sparkles, Trash2, Undo2, Upload, User, X,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import {
+  addProcedureStep,
   captureProcedure,
   exportProcedure,
   exportProcedureLibrary,
@@ -22,6 +23,7 @@ import {
   removeProcedureStep,
   saveProcedureLibrary,
   setStepHumanOnly,
+  STEP_ACTIONS,
   updateProcedureMeta,
   updateProcedureStep,
   upsertProcedure,
@@ -76,6 +78,74 @@ const approvalCount = (p: Procedure) => p.steps.filter((s) => s.approvalBoundary
  * NOT wired up: this panel only previews the plan (goals, targets, pause
  * points) and never executes or fakes execution.
  */
+/**
+ * Step-by-step editor shared by candidate review and saved-procedure
+ * editing. Every change goes through the core edit functions, so sensitive
+ * steps stay human-only and approval-forcing steps keep their pause no
+ * matter what the controls say.
+ */
+function StepListEditor({ procedure, onChange }: { procedure: Procedure; onChange: (next: Procedure) => void }) {
+  return (
+    <div className="mt-1.5 space-y-1.5">
+      {procedure.steps.map((step, i) => {
+        const sensitive = isSensitiveStep(step);
+        return (
+          <div key={step.id} className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-white/60">{i + 1}.</span>
+              <select className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11px] text-white/70 outline-none"
+                value={step.action} aria-label={`Step ${i + 1} action`}
+                onChange={(e) => onChange(updateProcedureStep(procedure, step.id, { action: e.target.value as Procedure["steps"][number]["action"] }).procedure)}>
+                {STEP_ACTIONS.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+              {step.humanOnly && <span className={`${chip} border-violet-300/30 bg-violet-300/[0.08] text-violet-200/90`}>human-only</span>}
+              {step.needsReview && <span className={`${chip} border-amber-300/30 bg-amber-300/[0.08] text-amber-200/90`}>needs review</span>}
+              {step.approvalBoundary === "required" && !step.humanOnly && <span className={`${chip} border-amber-300/30 bg-amber-300/[0.08] text-amber-200/90`}>approval required</span>}
+              {sensitive && <span className={`${chip} border-red-300/30 bg-red-300/[0.08] text-red-200/90`}>login/credential — always yours</span>}
+              <span className="flex-1" />
+              <button className={btnCls} title="Add step after this one"
+                onClick={() => onChange(addProcedureStep(procedure, step.id).procedure)}><Plus size={11} /></button>
+              <button className={btnCls} title="Move up" disabled={i === 0}
+                onClick={() => onChange(moveProcedureStep(procedure, step.id, "up").procedure)}><ChevronUp size={11} /></button>
+              <button className={btnCls} title="Move down" disabled={i === procedure.steps.length - 1}
+                onClick={() => onChange(moveProcedureStep(procedure, step.id, "down").procedure)}><ChevronDown size={11} /></button>
+              <button className={btnCls} title="Remove step"
+                onClick={() => onChange(removeProcedureStep(procedure, step.id).procedure)}><X size={11} /></button>
+            </div>
+            <input className={`${inputCls} mt-1.5`} value={step.intention} aria-label={`Step ${i + 1} intention`}
+              placeholder="What this step achieves"
+              onChange={(e) => onChange(updateProcedureStep(procedure, step.id, { intention: e.target.value }).procedure)} />
+            <input className={`${inputCls} mt-1.5`} value={step.targetDescription} aria-label={`Step ${i + 1} target`}
+              placeholder="Target, described semantically (no coordinates, no secrets)"
+              onChange={(e) => onChange(updateProcedureStep(procedure, step.id, { targetDescription: e.target.value }).procedure)} />
+            <input className={`${inputCls} mt-1.5`} value={step.postcondition.description} aria-label={`Step ${i + 1} postcondition`}
+              placeholder="How you know it worked"
+              onChange={(e) => onChange(updateProcedureStep(procedure, step.id, { postcondition: { ...step.postcondition, description: e.target.value } }).procedure)} />
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-white/60">
+                <input type="checkbox" className="accent-violet-300" checked={step.humanOnly} disabled={sensitive}
+                  onChange={(e) => onChange(setStepHumanOnly(procedure, step.id, e.target.checked).procedure)} />
+                <User size={11} /> Human does this step
+              </label>
+              <select className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11px] text-white/70 outline-none"
+                value={step.approvalBoundary} aria-label={`Step ${i + 1} approval boundary`} disabled={step.humanOnly || isApprovalForcingStep(step)}
+                title={isApprovalForcingStep(step) ? "Irreversible/external, command, and file steps always pause for approval" : undefined}
+                onChange={(e) => onChange(updateProcedureStep(procedure, step.id, { approvalBoundary: e.target.value as "none" | "required" }).procedure)}>
+                <option value="none">no approval pause</option>
+                <option value="required">pause for my approval</option>
+              </select>
+              <span className="text-[10.5px] text-white/35">postcondition evidence: {step.postcondition.evidenceKind}</span>
+            </div>
+          </div>
+        );
+      })}
+      <button className={btnCls} onClick={() => onChange(addProcedureStep(procedure).procedure)}>
+        <Plus size={11} /> Add step
+      </button>
+    </div>
+  );
+}
+
 export function ProceduresPanel(props: ProceduresPanelProps) {
   const [library, setLibrary] = useState<ProcedureLibrary>(() => loadProcedureLibrary());
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -85,6 +155,8 @@ export function ProceduresPanel(props: ProceduresPanelProps) {
   const [captureError, setCaptureError] = useState("");
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState("");
+  const [editing, setEditing] = useState<Procedure | null>(null);
+  const [deleted, setDeleted] = useState<Procedure | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
 
   const persist = (next: ProcedureLibrary) => {
@@ -144,6 +216,34 @@ export function ProceduresPanel(props: ProceduresPanelProps) {
     setNotice("Saved locally after your review. It stays on this machine until you export it. Live replay is not wired up yet — the preview below only shows the plan.");
   };
 
+  const saveEdits = () => {
+    if (!editing) return;
+    const ready = markProcedureReady(editing);
+    if (ready.issues.some((i) => i.severity === "error")) {
+      setNotice(`Edits not saved: ${ready.issues.filter((i) => i.severity === "error").map((i) => i.message).join(" ")}`);
+      return;
+    }
+    persist(upsertProcedure(library, ready.procedure));
+    setEditing(null);
+    setNotice(`Saved edits to "${ready.procedure.title}" locally and marked it reviewed.`);
+  };
+
+  const deleteProcedure = (p: Procedure) => {
+    persist(removeProcedure(library, p.id));
+    if (selectedId === p.id) setSelectedId(null);
+    if (editing?.id === p.id) setEditing(null);
+    setDeleted(p);
+    setNotice(`Deleted "${p.title}" from this machine.`);
+  };
+
+  const undoDelete = () => {
+    if (!deleted) return;
+    persist(upsertProcedure(library, deleted));
+    setSelectedId(deleted.id);
+    setNotice(`Restored "${deleted.title}".`);
+    setDeleted(null);
+  };
+
   const doImport = async (file: File) => {
     const text = await file.text();
     let parsed: unknown;
@@ -195,7 +295,12 @@ export function ProceduresPanel(props: ProceduresPanelProps) {
         Capture a demonstrated workflow into reviewable steps, stored only on this machine.
         This panel does not run procedures — live replay is not wired up yet; it previews plans and pause points.
       </p>
-      {notice && <div className="mt-2 rounded-lg border border-teal-300/20 bg-teal-300/[0.05] px-2.5 py-1.5 text-[11px] text-teal-100/80">{notice}</div>}
+      {notice && (
+        <div className="mt-2 flex items-center gap-2 rounded-lg border border-teal-300/20 bg-teal-300/[0.05] px-2.5 py-1.5 text-[11px] text-teal-100/80">
+          <span className="flex-1">{notice}</span>
+          {deleted && <button className={btnCls} onClick={undoDelete}><Undo2 size={11} /> Undo delete</button>}
+        </div>
+      )}
       {captureError && <div className="mt-2 rounded-lg border border-amber-300/20 bg-amber-300/[0.05] px-2.5 py-1.5 text-[11px] text-amber-200/80">{captureError}</div>}
 
       <section className="mt-3">
@@ -223,50 +328,7 @@ export function ProceduresPanel(props: ProceduresPanelProps) {
           </div>
           <input className={`${inputCls} mt-1.5`} value={candidate.title} aria-label="Candidate title"
             onChange={(e) => setCandidate(updateProcedureMeta(candidate, { title: e.target.value }).procedure)} />
-          <div className="mt-1.5 space-y-1.5">
-            {candidate.steps.map((step, i) => {
-              const sensitive = isSensitiveStep(step);
-              return (
-                <div key={step.id} className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-white/60">{i + 1}. {step.action}</span>
-                    {step.humanOnly && <span className={`${chip} border-violet-300/30 bg-violet-300/[0.08] text-violet-200/90`}>human-only</span>}
-                    {step.needsReview && <span className={`${chip} border-amber-300/30 bg-amber-300/[0.08] text-amber-200/90`}>needs review</span>}
-                    {step.approvalBoundary === "required" && !step.humanOnly && <span className={`${chip} border-amber-300/30 bg-amber-300/[0.08] text-amber-200/90`}>approval required</span>}
-                    {sensitive && <span className={`${chip} border-red-300/30 bg-red-300/[0.08] text-red-200/90`}>login/credential — always yours</span>}
-                    <span className="flex-1" />
-                    <button className={btnCls} title="Move up" disabled={i === 0}
-                      onClick={() => setCandidate(moveProcedureStep(candidate, step.id, "up").procedure)}><ChevronUp size={11} /></button>
-                    <button className={btnCls} title="Move down" disabled={i === candidate.steps.length - 1}
-                      onClick={() => setCandidate(moveProcedureStep(candidate, step.id, "down").procedure)}><ChevronDown size={11} /></button>
-                    <button className={btnCls} title="Remove step"
-                      onClick={() => setCandidate(removeProcedureStep(candidate, step.id).procedure)}><X size={11} /></button>
-                  </div>
-                  <input className={`${inputCls} mt-1.5`} value={step.intention} aria-label={`Step ${i + 1} intention`}
-                    onChange={(e) => setCandidate(updateProcedureStep(candidate, step.id, { intention: e.target.value }).procedure)} />
-                  <input className={`${inputCls} mt-1.5`} value={step.targetDescription} aria-label={`Step ${i + 1} target`}
-                    onChange={(e) => setCandidate(updateProcedureStep(candidate, step.id, { targetDescription: e.target.value }).procedure)} />
-                  <input className={`${inputCls} mt-1.5`} value={step.postcondition.description} aria-label={`Step ${i + 1} postcondition`}
-                    onChange={(e) => setCandidate(updateProcedureStep(candidate, step.id, { postcondition: { ...step.postcondition, description: e.target.value } }).procedure)} />
-                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-white/60">
-                      <input type="checkbox" className="accent-violet-300" checked={step.humanOnly} disabled={sensitive}
-                        onChange={(e) => setCandidate(setStepHumanOnly(candidate, step.id, e.target.checked).procedure)} />
-                      <User size={11} /> Human does this step
-                    </label>
-                    <select className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-1.5 text-[11px] text-white/70 outline-none"
-                      value={step.approvalBoundary} aria-label={`Step ${i + 1} approval boundary`} disabled={step.humanOnly || isApprovalForcingStep(step)}
-                      title={isApprovalForcingStep(step) ? "Irreversible/external, command, and file steps always pause for approval" : undefined}
-                      onChange={(e) => setCandidate(updateProcedureStep(candidate, step.id, { approvalBoundary: e.target.value as "none" | "required" }).procedure)}>
-                      <option value="none">no approval pause</option>
-                      <option value="required">pause for my approval</option>
-                    </select>
-                    <span className="text-[10.5px] text-white/35">postcondition evidence: {step.postcondition.evidenceKind}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <StepListEditor procedure={candidate} onChange={setCandidate} />
           {candidate.parameters.length > 0 && (
             <p className="mt-1.5 text-[11px] text-white/45">
               Parameters from the demonstration: {candidate.parameters.map((p) => `${p.key}${p.default !== undefined ? ` = ${String(p.default)}` : " (required)"}`).join(", ")}
@@ -304,7 +366,28 @@ export function ProceduresPanel(props: ProceduresPanelProps) {
               <span className={`${chip} ${p.status === "ready" ? "border-emerald-300/25 text-emerald-200/85" : "border-amber-300/30 bg-amber-300/[0.08] text-amber-200/90"}`}>{p.status === "ready" ? "reviewed" : "candidate — needs review"}</span>
               {p.steps.some((s) => s.needsReview) && <span className={`${chip} border-amber-300/30 bg-amber-300/[0.08] text-amber-200/90`}>{p.steps.filter((s) => s.needsReview).length} step(s) flagged</span>}
             </button>
-            {selectedId === p.id && selected && (
+            {selectedId === p.id && selected && editing?.id === p.id && (
+              <div className="mt-2">
+                <input className={inputCls} value={editing.title} aria-label="Procedure title"
+                  onChange={(e) => setEditing(updateProcedureMeta(editing, { title: e.target.value }).procedure)} />
+                <textarea className={`${inputCls} mt-1.5`} rows={2} value={editing.description} aria-label="Procedure description"
+                  placeholder="What this procedure is for (optional)"
+                  onChange={(e) => setEditing(updateProcedureMeta(editing, { description: e.target.value }).procedure)} />
+                <StepListEditor procedure={editing} onChange={setEditing} />
+                {planProcedureReplay(editing).issues.filter((i) => i.severity === "error").length > 0 && (
+                  <div className="mt-1.5 rounded-lg border border-red-300/20 bg-red-300/[0.05] px-2.5 py-1.5 text-[11px] text-red-200/85">
+                    {planProcedureReplay(editing).issues.filter((i) => i.severity === "error").map((iss) => <div key={`${iss.path}-${iss.code}`}>{iss.message}</div>)}
+                  </div>
+                )}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <button className={btnCls} disabled={!editing.steps.length} onClick={saveEdits}>
+                    <Check size={11} /> Save edits (marks reviewed)
+                  </button>
+                  <button className={btnCls} onClick={() => setEditing(null)}><X size={11} /> Cancel</button>
+                </div>
+              </div>
+            )}
+            {selectedId === p.id && selected && editing?.id !== p.id && (
               <div className="mt-2">
                 {p.description && <p className="text-[11.5px] leading-relaxed text-white/50">{p.description}</p>}
                 <p className="mt-1 text-[10.5px] text-white/40">
@@ -359,11 +442,13 @@ export function ProceduresPanel(props: ProceduresPanelProps) {
                       <Play size={11} /> Request replay via host
                     </button>
                   )}
+                  <button className={btnCls} onClick={() => setEditing(p)}>
+                    <Pencil size={11} /> Edit
+                  </button>
                   <button className={btnCls} onClick={() => download(`winkit-procedure-${p.id}.json`, exportProcedure(p))}>
                     <Download size={11} /> Export JSON
                   </button>
-                  <button className={btnCls}
-                    onClick={() => { persist(removeProcedure(library, p.id)); if (selectedId === p.id) setSelectedId(null); }}>
+                  <button className={btnCls} onClick={() => deleteProcedure(p)}>
                     <Trash2 size={11} /> Delete
                   </button>
                 </div>
