@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 913d56f + muse/night-replay-mirror (source 9c8fdf7+659113e)
+source: server/winkit main 195ca162 + muse/night-watchers (399a2fab, merge ff8aa019)
 export-built: 2026-12-18
 basePath: /apps/winkit
