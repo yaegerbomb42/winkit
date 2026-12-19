@@ -63,8 +63,21 @@ const loadFunnel = (): FunnelState => {
 };
 
 export function OnboardingChecklist(props: OnboardingChecklistProps) {
-  const [dismissed, setDismissed] = useState(loadDismissed);
-  const [funnel, setFunnel] = useState<FunnelState>(loadFunnel);
+  // Prerender-safe initial state: localStorage and Date.now() are client-only
+  // unstable values — reading them during render fails the production build
+  // (cacheComponents prerender of "/") and breaks the clean install. Start
+  // hidden/deterministic, then load the persisted state in an effect.
+  const [dismissed, setDismissed] = useState(true);
+  const [funnel, setFunnel] = useState<FunnelState>(() => parseFunnel(null, 0));
+
+  useEffect(() => {
+    // Deferred like Onboarding.tsx: no synchronous setState in an effect.
+    const t = setTimeout(() => {
+      setDismissed(loadDismissed());
+      setFunnel(loadFunnel());
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
   // Provider profiles load from the host async; until that first refresh
   // settles, "no provider" is unknown, not a fact to nag about.
   const [providerSettled, setProviderSettled] = useState(false);

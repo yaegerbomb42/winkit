@@ -94,3 +94,13 @@ test("every step carries a label, hint, and a real action label", () => {
     assert.ok(item.actionLabel.length > 0);
   }
 });
+
+test("component is prerender-safe: no localStorage/Date.now() in initial state", async () => {
+  // Regression: useState(loadFunnel) evaluated Date.now() during the
+  // cacheComponents prerender of "/", failing `next build` and therefore
+  // the clean one-command install. Persisted state must load in an effect.
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../src/components/OnboardingChecklist.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /useState\(loadDismissed\)|useState<FunnelState>\(loadFunnel\)/);
+  assert.match(src, /parseFunnel\(null, 0\)/);
+});
