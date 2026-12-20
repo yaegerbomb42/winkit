@@ -412,3 +412,25 @@ for (const shot of manifest.screenshots) {
   assert.ok(file.length < 300_000, `screenshot < 300KB: ${shot.src}`);
 }
 console.log("growth-assets: pwa screenshots ok");
+
+/* Source discoverability (hunt53, measured 2026-12-20): terms call Winkit
+   open-source and legal/status all say "Questions: see GitHub repo
+   issues", yet 0 of 6 public pages (index, legal x3, status, 404) carried
+   a visible anchor to the repo — the only github.com mention on the
+   landing was invisible JSON-LD sameAs. A stranger could not reach the
+   source, issues, or security reporting from winkit.live at all. Every
+   public page must link the repo visibly, and pages that direct readers
+   to GitHub issues must link the issues page itself. */
+const REPO_URL = "https://github.com/yaegerbomb42/winkit";
+for (const f of ["index.html", "legal/privacy.html", "legal/terms.html",
+                 "legal/aup.html", "status.html", "404.html"]) {
+  const html = read(f);
+  assert.match(html, new RegExp(`<a[^>]+href="${REPO_URL.replaceAll("/", "\\/")}(/issues)?"`),
+               `${f} carries a visible anchor to the GitHub repo`);
+}
+for (const f of ["legal/privacy.html", "legal/terms.html",
+                 "legal/aup.html", "status.html"]) {
+  assert.ok(read(f).includes(`href="${REPO_URL}/issues"`),
+            `${f} "GitHub repo issues" direction links the issues page`);
+}
+console.log("growth-assets: source link ok");
