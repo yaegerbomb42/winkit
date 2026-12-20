@@ -1,0 +1,24 @@
+# Winkit
+
+> Winkit is a 24/7 agent harness: give it one task and a time budget
+> (10 minutes to 24 hours, or until done), and it runs one long trajectory
+> on a free provider key or your own compute, then returns the output.
+> No account; provider keys stay in the user's browser or on their own
+> machine and go only to the provider they pick.
+
+Honest labels: some "free" tiers are trials or exclude API usage (for
+example Mistral's free web tier includes no API usage; Cerebras is a
+trial) — Winkit labels them in the UI instead of calling everything free.
+When an external action's outcome is unknown, Winkit reports UNCERTAIN
+instead of guessing or duplicating it. Token-efficiency and routing
+numbers published in the repo are synthetic/simulation measurements,
+labeled as such, not live benchmarks.
+
+## Links
+
+- Live app: https://winkit.live/
+- Source and docs: https://github.com/yaegerbomb42/winkit
+- Privacy: https://winkit.live/legal/privacy.html
+- Terms: https://winkit.live/legal/terms.html
+- Acceptable use: https://winkit.live/legal/aup.html
+- Sitemap: https://winkit.live/sitemap.xml

@@ -66,7 +66,7 @@ const SITE_PATHS = [
   "apps", "assets", "legal",
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
-  "robots.txt", "sitemap.xml", "sw.js",
+  "llms.txt", "robots.txt", "sitemap.xml", "sw.js",
 ];
 const SITE_STAGE = "~/winkit-site";
 const SITE_WEB_ROOT = "~/puck-battle-arena/npm-data/site";
