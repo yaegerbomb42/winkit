@@ -154,7 +154,13 @@ test("registry: docs/data/terminal implemented; remaining planned still refuse",
   const q = await reg.invoke("data.query", { file: "n.csv" }, { granted: ["fs:read"] });
   assert.equal(q.outcome, "ok");
   assert.equal(q.result.rowCount, 1);
-  const planned = reg.list({ status: "planned" })[0];
+  const planned = reg.list({ status: "planned" })[0] || { id: "test.planned_probe", permissions: ["fs:read"] };
+  if (!reg.get(planned.id)) reg.register({
+    id: planned.id, category: "data", description: "Synthetic planned probe: must refuse honestly.",
+    permissions: ["fs:read"], status: "planned", version: "1.0.0",
+    input: { type: "object", properties: {} }, output: { type: "object" },
+    costCredits: 0, latencyP50Ms: 1, latencyP95Ms: 1, reliability: 0.5, verification: "refusal only",
+  });
   const env = await reg.invoke(planned.id, {}, { granted: planned.permissions });
   assert.equal(env.outcome, "error");
   assert.match(env.error, /planned/);

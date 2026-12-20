@@ -56,7 +56,6 @@ export function builtinCatalog({
     // files / docs / data
     base("files.read_write", "files", "Read/write workspace files inside the jailed root with atomic writes.", ["fs:read", "fs:write"], { adapter: "daemon workspace", verification: "byte counts + hash" }),
     // terminal / media
-    base("terminal.sandbox", "terminal", "Run commands in the hardened computer container: egress allowlist, disk quota, timeout, journaled.", ["exec"], { adapter: "daemon/computer executor", verification: "exit code + output caps", reliability: 0.93 }),
     base("schedule.recurring", "scheduling", "Create recurring/deadline runs with DST handling, webhook/email notify on completion.", ["schedule"], { adapter: "daemon/runs recurring-pump", verification: "next-run timestamp", reliability: 0.94 }),
     // memory / verification
     base("memory.context", "memory", "Page context in/out of Context OS: protected constraints, value-density eviction, provenance.", ["memory:read", "memory:write"], { adapter: "daemon/runs context-os-tools", verification: "page ids + refault telemetry", reliability: 0.95 }),
