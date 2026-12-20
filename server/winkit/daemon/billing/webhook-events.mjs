@@ -45,6 +45,11 @@
 //   - Price ids are own-property lookups: an id named like an
 //     Object.prototype member ("toString", "__proto__", ...) is an
 //     unknown price unless configured, and a configured one still maps.
+//   - The provider event timestamp (Stripe `created`, Paddle
+//     `occurred_at`) is carried as providerEventAt so the FSM can
+//     ignore out-of-order deliveries older than the last applied
+//     event; an invalid timestamp is dropped, never stored as a
+//     far-future watermark.
 //   - Unknown event types and malformed payloads return
 //     { ignored: reason } and never throw: the endpoint can 200 them
 //     (retrying will not fix them) and log the reason.
@@ -146,7 +151,8 @@ function normalizeStripe(payload, env, livemode) {
       && payload.livemode !== livemode) {
     return ignored(`livemode mismatch: endpoint expects ${livemode}, event is ${payload.livemode}`);
   }
-  const base = { id, provider: "stripe" };
+  const base = { id, provider: "stripe",
+    providerEventAt: periodEndFromUnixSec(payload.created) ?? undefined };
 
   if (type.startsWith("customer.subscription.")) {
     const common = {
@@ -261,7 +267,8 @@ function normalizePaddle(payload, env) {
   if (!id || !type || !data || typeof data !== "object") {
     return ignored("malformed paddle payload: needs event_id, event_type, data");
   }
-  const base = { id, provider: "paddle" };
+  const base = { id, provider: "paddle",
+    providerEventAt: periodEndFromIso(payload.occurred_at) ?? undefined };
 
   if (type.startsWith("subscription.")) {
     const common = {

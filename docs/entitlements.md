@@ -123,7 +123,9 @@ don't guess.)
    reject unsigned/replayed events; dedupe on provider event id (webhooks retry —
    provisioning must be idempotent). Then `normalizeWebhookEvent`
    translates the verified payload (tier from price id, account from
-   server-set metadata/custom_data, period end unit-validated);
+   server-set metadata/custom_data, period end unit-validated, provider
+   event timestamp carried so the FSM ignores out-of-order deliveries
+   older than the last applied event);
    `{ignored: reason}` results are logged and 200'd, never provisioned.
    A Stripe dispute names neither account nor subscription, so the
    endpoint retrieves/expands the charge to supply the customer id
