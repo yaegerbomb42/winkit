@@ -10,6 +10,7 @@ import { tmp, freePort } from "./helpers.mjs";
 const PORT = await freePort();
 const BASE = "http://127.0.0.1:" + PORT;
 const HOME = tmp("winkit-http-home-");
+const BUILD_SHA = "0123456789abcdef0123456789abcdef01234567";
 let child;
 
 async function waitUp() {
@@ -25,7 +26,7 @@ async function waitUp() {
 
 test.before(async () => {
   child = spawn(process.execPath, ["public/winkit.mjs", "http://localhost:3000", "--no-open"], {
-    env: { ...process.env, WINKIT_HOME: HOME, WINKIT_PORT: String(PORT), WINKIT_NO_AUTO_DOCKER: "1" },
+    env: { ...process.env, WINKIT_HOME: HOME, WINKIT_PORT: String(PORT), WINKIT_NO_AUTO_DOCKER: "1", WINKIT_BUILD_SHA: BUILD_SHA },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (d) => {
@@ -83,6 +84,10 @@ let session = "";
 
 test("HTTP: host/origin policy, pairing, sessions", async () => {
   assert.equal((await fetch(BASE + "/ping")).status, 200);
+  const health = await (await fetch(BASE + "/health")).json();
+  assert.equal(health.ok, true);
+  assert.equal(health.commit, BUILD_SHA, "/health reports the deployed commit");
+  assert.equal(typeof health.version, "string");
   const badHost = await new Promise((resolve) => {
     http.get({ host: "127.0.0.1", port: PORT, path: "/ping", headers: { host: "evil.example:" + PORT } }, (r) => {
       resolve(r.statusCode);
@@ -114,6 +119,7 @@ test("HTTP: host/origin policy, pairing, sessions", async () => {
   const state = await fetch(BASE + "/state", { headers: auth });
   assert.equal(state.status, 200);
   const st = await state.json();
+  assert.equal(st.commit, BUILD_SHA, "/state reports the deployed commit");
   assert.equal(st.workspaceId, "default");
   assert.equal(st.screen, null);
   assert.equal(st.vnc.ticketEndpoint, "/workspaces/default/vnc/ticket");
