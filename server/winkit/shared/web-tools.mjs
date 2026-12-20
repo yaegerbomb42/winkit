@@ -612,7 +612,7 @@ export async function webSearch(query, {
   const status = Number(res && res.status) || 0;
   if (!res || res.ok === false || status < 200 || status >= 300) {
     if (res && res.body && typeof res.body.cancel === "function") {
-      try { await res.body.cancel(); } catch { /* already closed */ }
+      await res.body.cancel().then(() => true, () => false);
     }
     if (status === 401 || status === 403) throw new Error("web.search rejected the Brave Search API key (HTTP " + status + ")");
     if (status === 429) throw new Error("web.search rate limited by Brave Search (HTTP 429)");
