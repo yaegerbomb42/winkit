@@ -387,5 +387,24 @@ assert.ok(js.includes("cloudflareAccountId"), "account id persisted in settings"
 assert.ok(js.includes('PROVIDERS[id].base.replace("{account_id}"'), "account id substituted into URL path");
 assert.ok(js.includes("Paste your Cloudflare account id too"), "missing account id explained plainly");
 assert.ok(!/freeModels: \[[^\]]*glm-5\.3-flash/.test(js), "paid glm-5.3-flash not in any free list");
+/* Leave-and-return reconciliation + full output from the journal stream. */
+assert.ok(js.includes("async function reconcileStaleRuns"), "return reconciles against the daemon");
+assert.ok(js.includes("daemonId: null, daemonBase: null"), "daemon run id persisted on the run record");
+assert.ok(js.includes("daemonOutputText"), "full output read from the journal stream");
+assert.ok(js.includes('"/stream?after=0"'), "stream replay from seq 0");
+const sseFramesText = eval("(" + extract("sseFramesText").replace(/^function sseFramesText/, "function") + ")");
+const sse = [
+  'data: {"type":"assistant","message":{"content":[{"type":"text","text":"partial draft"}]}}',
+  'data: {"type":"result","result":""}',
+  'event: end',
+  'data: {"status":"completed","lastSeq":9}',
+].join("\n");
+assert.equal(sseFramesText(sse), "partial draft", "assistant text when result frame is empty");
+const sse2 = [
+  'data: {"type":"assistant","message":{"content":[{"type":"text","text":"thinking out loud"}]}}',
+  'data: {"type":"result","result":"the final answer"}',
+].join("\n");
+assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
+assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
 
 console.log("winkit-v2-ui: all checks passed");
