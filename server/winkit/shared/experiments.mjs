@@ -43,14 +43,25 @@ function hashString(str) {
   return h;
 }
 
+// A weight/count is only usable when finite: Infinity/NaN would poison the
+// bucket math (everyone pinned to the last variant) or the verdicts below.
+const usableWeight = (v) => {
+  const n = Number(v?.weight);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+const usableCount = (value) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+};
+
 /** Sticky weighted assignment: deterministic in (experimentId, anonId). */
 export function assignVariant(experiment, anonId) {
   if (!experiment || !Array.isArray(experiment.variants) || !experiment.variants.length) return null;
-  const total = experiment.variants.reduce((sum, v) => sum + Math.max(0, Number(v.weight) || 0), 0);
+  const total = experiment.variants.reduce((sum, v) => sum + usableWeight(v), 0);
   if (total <= 0) return experiment.variants[0].id;
   let bucket = hashString(experiment.id + ":" + String(anonId || "")) % total;
   for (const variant of experiment.variants) {
-    bucket -= Math.max(0, Number(variant.weight) || 0);
+    bucket -= usableWeight(variant);
     if (bucket < 0) return variant.id;
   }
   return experiment.variants.at(-1).id;
@@ -63,44 +74,53 @@ export function assignVariant(experiment, anonId) {
  * the registered minimum sample.
  */
 export function evaluateExperiment(experiment, stats = {}) {
-  const criteria = experiment.killCriteria || {};
-  const minFirstRuns = Number(criteria.minFirstRunsPerVariant) || 100;
-  const killBelow = Number(criteria.killIfSecondTaskRateBelow ?? 0.1);
-  const margin = Number(criteria.winnerMargin ?? 0.05);
-  const variants = experiment.variants.map((v) => {
-    const s = stats[v.id] || {};
-    const firstRuns = Number(s.first_run) || 0;
-    const secondTasks = Number(s.second_task) || 0;
-    const rate = firstRuns > 0 ? secondTasks / firstRuns : null;
+  const criteria = experiment?.killCriteria || {};
+  const minRaw = Number(criteria.minFirstRunsPerVariant);
+  const minFirstRuns = Number.isFinite(minRaw) && minRaw > 0 ? minRaw : 100;
+  const killRaw = Number(criteria.killIfSecondTaskRateBelow ?? 0.1);
+  const killBelow = Number.isFinite(killRaw) && killRaw >= 0 && killRaw <= 1 ? killRaw : 0.1;
+  const marginRaw = Number(criteria.winnerMargin ?? 0.05);
+  const margin = Number.isFinite(marginRaw) && marginRaw >= 0 ? marginRaw : 0.05;
+  const registered = Array.isArray(experiment?.variants) ? experiment.variants : [];
+  const variants = registered.map((v) => {
+    const s = (stats && typeof stats === "object" ? stats[v.id] : null) || {};
+    const firstRuns = usableCount(s.first_run);
+    const secondTasks = usableCount(s.second_task);
+    // Public ingestion accepts second_task without first_run, so stats can
+    // be inconsistent (second > first). That is not a >100% rate: the
+    // variant is undecidable until the funnel data is consistent, and it
+    // must never win or be killed on poisoned numbers.
+    const consistent = secondTasks <= firstRuns;
+    const rate = consistent && firstRuns > 0 ? secondTasks / firstRuns : null;
     let verdict = "insufficient-data";
-    if (firstRuns >= minFirstRuns) verdict = rate !== null && rate < killBelow ? "kill" : "continue";
+    if (rate !== null && firstRuns >= minFirstRuns) verdict = rate < killBelow ? "kill" : "continue";
     return {
       id: v.id,
       label: v.label,
-      visit: Number(s.visit) || 0,
+      visit: usableCount(s.visit),
       firstRun: firstRuns,
       secondTask: secondTasks,
-      votes: Number(s.votes) || 0,
+      votes: usableCount(s.votes),
       secondTaskRate: rate === null ? null : Math.round(rate * 10000) / 10000,
       verdict,
     };
   });
-  const eligible = variants.filter((v) => v.verdict === "continue");
+  const eligible = variants.filter((v) => v.verdict === "continue" && v.secondTaskRate !== null);
   let winner = null;
   if (eligible.length >= 2) {
     const sorted = [...eligible].sort((a, b) => b.secondTaskRate - a.secondTaskRate);
     if (sorted[0].secondTaskRate - sorted[1].secondTaskRate >= margin) winner = sorted[0].id;
   }
   return {
-    id: experiment.id,
-    flag: experiment.flag,
-    status: experiment.status,
-    hypothesis: experiment.hypothesis,
-    primaryMetric: experiment.primaryMetric,
+    id: experiment?.id ?? null,
+    flag: experiment?.flag ?? null,
+    status: experiment?.status ?? null,
+    hypothesis: experiment?.hypothesis ?? null,
+    primaryMetric: experiment?.primaryMetric ?? null,
     killCriteria: criteria,
     variants,
     winner,
-    state: winner ? "winner" : variants.every((v) => v.verdict === "kill") ? "all-killed" : variants.some((v) => v.verdict !== "insufficient-data") ? "running" : "insufficient-data",
+    state: winner ? "winner" : variants.length > 0 && variants.every((v) => v.verdict === "kill") ? "all-killed" : variants.some((v) => v.verdict !== "insufficient-data") ? "running" : "insufficient-data",
   };
 }
 

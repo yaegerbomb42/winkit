@@ -26,30 +26,55 @@ const cleanId = (v, max = 80) => String(v ?? "").replace(/[^\w.:-]/g, "").slice(
  * once; heartbeat() reports a return exactly once after a loss. Identity is
  * the pairing-bound workspace: any device paired to it sees the same state.
  */
+const boundedCap = (v, fallback) => (Number.isFinite(v) && v >= 1 ? Math.floor(v) : fallback);
+
 export class PresenceTracker {
-  constructor({ now = Date.now, machineTtlMs = MACHINE_TTL_MS, tabTtlMs = TAB_TTL_MS } = {}) {
+  // deviceId is caller-chosen on the heartbeat route, so records are capped
+  // per (workspace, kind) with LRU eviction (estimate: 64 real devices of
+  // one kind per workspace is far past legitimate use). A device that keeps
+  // heartbeating refreshes its slot, so a live machine is not evicted by
+  // rotating-id churn; another workspace's records are never evicted.
+  constructor({ now = Date.now, machineTtlMs = MACHINE_TTL_MS, tabTtlMs = TAB_TTL_MS, maxDevicesPerKind = 64 } = {}) {
     this.now = now;
     this.ttl = { machine: machineTtlMs, tab: tabTtlMs };
+    this.maxDevicesPerKind = boundedCap(maxDevicesPerKind, 64);
     this.records = new Map(); // key -> {workspaceId, deviceId, kind, lastSeenAt, lost}
+    this.groups = new Map(); // workspaceId\0kind -> Map(deviceId -> key), LRU order
   }
   key(workspaceId, kind, deviceId) { return workspaceId + "\0" + kind + "\0" + deviceId; }
+  group(workspaceId, kind, create = false) {
+    const gk = workspaceId + "\0" + kind;
+    let g = this.groups.get(gk);
+    if (!g && create) { g = new Map(); this.groups.set(gk, g); }
+    return g;
+  }
   heartbeat({ workspaceId, deviceId, kind } = {}) {
     const wsId = cleanId(workspaceId);
     const dev = cleanId(deviceId) || "unknown";
     if (!wsId || !PRESENCE_KINDS.includes(kind)) return null;
     const k = this.key(wsId, kind, dev);
     const prev = this.records.get(k);
+    const group = this.group(wsId, kind, true);
     // A machine that returns under a NEW deviceId (helper reinstall,
     // regenerated id) is still a return: runs paused on loss must resume.
     // Same for a tab, for symmetry of the returned signal.
-    const kindWasLost = [...this.records.values()].some(
-      (r) => r.workspaceId === wsId && r.kind === kind && r.lost,
-    ) && ![...this.records.values()].some(
-      (r) => r.workspaceId === wsId && r.kind === kind && !r.lost,
-    );
-    const returned = !!(prev && prev.lost) || kindWasLost;
+    let anyLost = false;
+    let anyPresent = false;
+    for (const key of group.values()) {
+      const r = this.records.get(key);
+      if (!r) continue;
+      if (r.lost) anyLost = true; else anyPresent = true;
+    }
+    const returned = !!(prev && prev.lost) || (anyLost && !anyPresent);
     const rec = { workspaceId: wsId, deviceId: dev, kind, lastSeenAt: this.now(), lost: false };
     this.records.set(k, rec);
+    group.delete(dev); // refresh LRU position
+    group.set(dev, k);
+    while (group.size > this.maxDevicesPerKind) {
+      const oldest = group.keys().next().value;
+      this.records.delete(group.get(oldest));
+      group.delete(oldest);
+    }
     return { ...rec, returned, firstSeen: !prev };
   }
   /** Marks expired records lost; returns only the newly-lost transitions. */
@@ -65,14 +90,19 @@ export class PresenceTracker {
     return lost;
   }
   list(workspaceId) {
-    return [...this.records.values()]
-      .filter((r) => r.workspaceId === workspaceId)
+    const mine = [];
+    for (const kind of PRESENCE_KINDS) {
+      const group = this.group(workspaceId, kind);
+      if (group) for (const key of group.values()) { const r = this.records.get(key); if (r) mine.push(r); }
+    }
+    return mine
       .sort((a, b) => (a.kind + a.deviceId).localeCompare(b.kind + b.deviceId))
       .map((r) => ({ deviceId: r.deviceId, kind: r.kind, lastSeenAt: r.lastSeenAt, lost: r.lost }));
   }
   /** True while at least one machine for the workspace is present (or none ever registered). */
   machineState(workspaceId) {
-    const machines = [...this.records.values()].filter((r) => r.workspaceId === workspaceId && r.kind === "machine");
+    const group = this.group(workspaceId, "machine");
+    const machines = group ? [...group.values()].map((key) => this.records.get(key)).filter(Boolean) : [];
     if (!machines.length) return "unknown"; // no helper registered: never auto-pause
     return machines.some((r) => !r.lost) ? "present" : "lost";
   }
@@ -86,9 +116,13 @@ export class PresenceTracker {
  * owner chat) fired once per delivered notification.
  */
 export class NotificationHub {
-  constructor({ now = Date.now, historyCap = 100, inQuiet = () => false, onDeliver = null } = {}) {
+  constructor({ now = Date.now, historyCap = 100, deferredCap = 100, inQuiet = () => false, onDeliver = null } = {}) {
     this.now = now;
-    this.historyCap = historyCap;
+    // A NaN/Infinity cap would silently unbound these queues (length > NaN
+    // is always false), so fall back to the bounded defaults.
+    this.historyCap = boundedCap(historyCap, 100);
+    this.deferredCap = boundedCap(deferredCap, 100);
+    this.deferredDropped = 0;
     this.inQuiet = inQuiet;
     this.onDeliver = onDeliver;
     this.seq = 0;
@@ -134,6 +168,10 @@ export class NotificationHub {
     }
     if (note.kind === "run-finished" && this.inQuiet(note.workspaceId)) {
       this.deferred.push(note);
+      // Bounded like history/seen: a workspace stuck in quiet hours must
+      // not grow this queue forever. Oldest deferred drop first (counted,
+      // never silent); the newest finish is the one worth surfacing.
+      while (this.deferred.length > this.deferredCap) { this.deferred.shift(); this.deferredDropped++; }
       return { ...note, deferred: true };
     }
     return this.deliver(note);
