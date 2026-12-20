@@ -346,12 +346,13 @@ class extends Error { constructor(status, message, retryAfterMs) { super(message
 
 /* CEO cycle 3: pricing/waitlist honest + local-only, catalog corrections. */
 assert.match(html, /id="pricing"/, "pricing section present");
-for (const s of ["$0 forever", "$19/mo", "$49/mo", "$149/mo", "1 seat, 2 concurrent runs, 20 GB",
-  "not yet available", "waitlist", "bring your own provider keys", "No ads"]) {
+for (const s of ["$0 forever", "$12/mo test", "Unlimited local tasks", "never charges for local tokens",
+  "not yet available", "waitlist", "no checkout exists yet", "No ads"]) {
   assert.ok(html.includes(s), "pricing copy: " + s);
 }
 assert.ok(!html.includes("no paid tier"), "stale footer no-paid-tier copy gone");
-assert.ok(html.includes("hosted Always-On tier is planned, waitlist only"), "footer honest hosted wording");
+assert.ok(html.includes("Pro continuity is planned, waitlist only"), "footer honest Pro wording");
+assert.ok(!html.includes("$19/mo") && !html.includes("$49/mo"), "old tier prices gone");
 assert.ok(html.indexOf('id="bar-form"') < html.indexOf('id="pricing"'), "pricing below the main bar, first paint unblocked");
 assert.match(html, /id="waitlist-email" type="email"/, "waitlist email input");
 assert.ok(js.includes('const WAITLIST_KEY = "winkit.waitlist.v1"'), "waitlist local-only storage key");

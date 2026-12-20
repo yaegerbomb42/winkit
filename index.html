@@ -19,7 +19,7 @@
 {"@context":"https://schema.org","@graph":[
 {"@type":"WebSite","@id":"https://winkit.live/#website","url":"https://winkit.live/","name":"Winkit"},
 {"@type":"SoftwareApplication","@id":"https://winkit.live/#app","name":"Winkit","url":"https://winkit.live/","applicationCategory":"DeveloperApplication","operatingSystem":"Web","isAccessibleForFree":true,"description":"Give it a deadline, not a dial. Winkit runs one long agent trajectory (10m-24h) on free providers or your own compute, routes each step to the right model, and says UNCERTAIN instead of inventing output. No account; keys stay in your browser.","image":"https://winkit.live/assets/og-card.png","sameAs":["https://github.com/yaegerbomb42/winkit"]},
-{"@type":"FAQPage","@id":"https://winkit.live/#faq","mainEntity":[{"@type":"Question","name":"Do I need an account?","acceptedAnswer":{"@type":"Answer","text":"No account. Open Winkit, connect a free model or local Ollama, and press Start."}},{"@type":"Question","name":"Is it really free?","acceptedAnswer":{"@type":"Answer","text":"The core is $0 and stays free on your own compute or your own key, within whatever limits your provider sets. Some tiers other tools call free are not: Mistral's free web tier includes no API usage and Cerebras is a trial, and Winkit labels them that way in the UI."}},{"@type":"Question","name":"Where does my API key go?","acceptedAnswer":{"@type":"Answer","text":"Your key stays in this browser (local storage) and goes only to the provider you pick. Local Ollama needs no key at all."}},{"@type":"Question","name":"How long can one task run?","acceptedAnswer":{"@type":"Answer","text":"You pick the budget: 10 minutes to 24 hours, or until done. Winkit runs one long trajectory against that deadline instead of a chat turn at a time."}},{"@type":"Question","name":"What happens when an outcome is unknown?","acceptedAnswer":{"@type":"Answer","text":"Winkit says UNCERTAIN instead of guessing or repeating the action. You see what is known, what is not, and decide the next step."}},{"@type":"Question","name":"Does it keep running when my laptop closes?","acceptedAnswer":{"@type":"Answer","text":"Not today. Browser and local runs need your machine awake. A hosted Always-On tier is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing."}}]}
+{"@type":"FAQPage","@id":"https://winkit.live/#faq","mainEntity":[{"@type":"Question","name":"Do I need an account?","acceptedAnswer":{"@type":"Answer","text":"No account. Open Winkit, connect a free model or local Ollama, and press Start."}},{"@type":"Question","name":"Is it really free?","acceptedAnswer":{"@type":"Answer","text":"The core is $0 and stays free on your own compute or your own key, within whatever limits your provider sets. Some tiers other tools call free are not: Mistral's free web tier includes no API usage and Cerebras is a trial, and Winkit labels them that way in the UI."}},{"@type":"Question","name":"Where does my API key go?","acceptedAnswer":{"@type":"Answer","text":"Your key stays in this browser (local storage) and goes only to the provider you pick. Local Ollama needs no key at all."}},{"@type":"Question","name":"How long can one task run?","acceptedAnswer":{"@type":"Answer","text":"You pick the budget: 10 minutes to 24 hours, or until done. Winkit runs one long trajectory against that deadline instead of a chat turn at a time."}},{"@type":"Question","name":"What happens when an outcome is unknown?","acceptedAnswer":{"@type":"Answer","text":"Winkit says UNCERTAIN instead of guessing or repeating the action. You see what is known, what is not, and decide the next step."}},{"@type":"Question","name":"Does it keep running when my laptop closes?","acceptedAnswer":{"@type":"Answer","text":"Not today. Browser and local runs need your machine awake. Pro continuity ($12/mo test price) is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing."}}]}
 ]}
 </script>
 <meta name="twitter:card" content="summary_large_image">
@@ -368,15 +368,13 @@
       </section>
       <section class="pricing" id="pricing" aria-labelledby="pricing-title">
         <h2 id="pricing-title">Pricing</h2>
-        <p class="sub" style="margin-bottom:0">The core is free and stays free. A hosted Always-On tier is planned but <strong>not yet available</strong> — the waitlist below is the only way to sign up today, and joining it charges nothing. Hosted would sell uptime and isolation, not model quota: you bring your own provider keys (BYO keys), and your inference stays billed to your own provider account. No ads.</p>
+        <p class="sub" style="margin-bottom:0">Free means unlimited local execution on your hardware or your own key — Winkit never charges for local tokens. Pro is a <strong>$12/mo test price, waitlist only, not yet available</strong>: it would sell continuity and convenience (encrypted cross-device history, artifact backup, scheduled local tasks), not model quota. Joining the waitlist charges nothing; no checkout exists yet. No ads.</p>
         <div class="tiers">
-          <div class="tier"><b>Free (self-host)</b><span class="price">$0 forever</span><span>Everything, on your compute or your key. Unchanged, no account.</span></div>
-          <div class="tier"><b>Always-On</b><span class="price">$19/mo</span><span>Waitlist only. 1 seat, 2 concurrent runs, 20 GB workspace. 24/7 hosted daemon in an isolated container; survives your laptop closing.</span></div>
-          <div class="tier"><b>Always-On Pro</b><span class="price">$49/mo</span><span>Waitlist only. 3 seats, 6 concurrent runs, 100 GB workspace, priority queue, 30-day run history.</span></div>
-          <div class="tier"><b>Team</b><span class="price">$149/mo</span><span>Waitlist only. 10 seats, 12 concurrent runs, 300 GB workspace, shared run library, one invoice.</span></div>
+          <div class="tier"><b>Free</b><span class="price">$0 forever</span><span>Unlimited local tasks, local inference, guest computer, files and history on your machine. No account.</span></div>
+          <div class="tier"><b>Pro</b><span class="price">$12/mo test</span><span>Waitlist only — not yet available, nothing charged. Encrypted cross-device history, bounded artifact backup, multiple devices, scheduled local tasks.</span></div>
         </div>
         <form id="waitlist-form" novalidate>
-          <label for="waitlist-email" style="font-size:13px;font-weight:600">Join the hosted waitlist</label>
+          <label for="waitlist-email" style="font-size:13px;font-weight:600">Join the Pro waitlist</label>
           <div class="waitlist-row">
             <input id="waitlist-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" aria-describedby="waitlist-hint waitlist-status">
             <select id="waitlist-tier" aria-label="Tier of interest">
@@ -389,7 +387,7 @@
           <p class="hint" id="waitlist-hint">Stored only in this browser (local storage) — nothing is sent anywhere yet, because there is no hosted tier or signup server to send it to. There is no public waitlist inbox yet, so the email button only opens a prefilled draft with no recipient — copy or export your entry to keep it, and don't post your email in a public issue.</p>
           <p id="waitlist-status" aria-live="polite"></p>
           <div class="setup-actions" style="margin-top:10px">
-            <a class="ghost" id="waitlist-mailto" href="mailto:?subject=Winkit%20hosted%20waitlist" style="display:inline-flex;align-items:center;text-decoration:none">Draft email entry (no recipient yet)</a>
+            <a class="ghost" id="waitlist-mailto" href="mailto:?subject=Winkit%20Pro%20waitlist" style="display:inline-flex;align-items:center;text-decoration:none">Draft email entry (no recipient yet)</a>
             <button class="ghost" id="waitlist-copy" type="button">Copy entry</button>
             <button class="ghost" id="waitlist-export" type="button">Export JSON</button>
           </div>
@@ -402,7 +400,7 @@
         <details><summary>Where does my API key go?</summary><p>Your key stays in this browser (local storage) and goes only to the provider you pick. Local Ollama needs no key at all.</p></details>
         <details><summary>How long can one task run?</summary><p>You pick the budget: 10 minutes to 24 hours, or until done. Winkit runs one long trajectory against that deadline instead of a chat turn at a time.</p></details>
         <details><summary>What happens when an outcome is unknown?</summary><p>Winkit says UNCERTAIN instead of guessing or repeating the action. You see what is known, what is not, and decide the next step.</p></details>
-        <details><summary>Does it keep running when my laptop closes?</summary><p>Not today. Browser and local runs need your machine awake. A hosted Always-On tier is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing.</p></details>
+        <details><summary>Does it keep running when my laptop closes?</summary><p>Not today. Browser and local runs need your machine awake. Pro continuity ($12/mo test price) is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing.</p></details>
       </section>
       </details>
     </section>
@@ -598,7 +596,7 @@
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a hosted Always-On tier is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only, no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></footer>
+  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a Pro continuity is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only, no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></footer>
 </div>
 <script>
 "use strict";
@@ -2036,7 +2034,7 @@ function renderAllowanceNote(elId) {
   const a = freeAllowance(loadQualifiedIds().length);
   el.hidden = false;
   el.textContent = a.exhausted
-    ? "Free allowance used: 2 qualified tasks. Retries and recoveries still do not count. Your key can keep running; hosted Always-On is waitlist only."
+    ? "Free allowance used: 2 qualified tasks. Retries and recoveries still do not count. Your key can keep running; Pro is waitlist only."
     : ("Free allowance: " + a.remaining + " of " + a.limit + " qualified tasks left. Retries, clarifications, subagents and split fragments do not count.");
 }
 function refreshResultLink() {
@@ -3556,7 +3554,7 @@ function joinWaitlist(email, tier) {
 }
 function waitlistMailto(entry) {
   const subject = encodeURIComponent("Winkit hosted waitlist");
-  const body = encodeURIComponent("Please add me to the Winkit hosted Always-On waitlist.\nEmail: " + entry.email + "\nTier of interest: " + entry.tier);
+  const body = encodeURIComponent("Please add me to the Winkit Pro waitlist.\nEmail: " + entry.email + "\nTier of interest: " + entry.tier);
   return "mailto:?subject=" + subject + "&body=" + body;
 }
 function refreshWaitlistUi() {
@@ -3570,7 +3568,7 @@ $("waitlist-form").addEventListener("submit", (e) => {
   const r = joinWaitlist($("waitlist-email").value, $("waitlist-tier").value);
   if (!r.ok) { status.className = "err"; status.textContent = r.error; $("waitlist-email").focus(); return; }
   status.className = "ok";
-  status.textContent = "Saved in this browser only — nothing was sent anywhere. There is no public waitlist inbox yet — the email button only drafts a message with no recipient, so copy/export your entry to keep it, and don\u2019t post your email in a public issue. The hosted tier is not available yet and joining charges nothing.";
+  status.textContent = "Saved in this browser only — nothing was sent anywhere. There is no public waitlist inbox yet — the email button only drafts a message with no recipient, so copy/export your entry to keep it, and don\u2019t post your email in a public issue. Pro is not available yet and joining charges nothing.";
   refreshWaitlistUi();
 });
 $("waitlist-copy").addEventListener("click", async () => {
