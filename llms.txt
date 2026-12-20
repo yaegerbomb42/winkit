@@ -21,5 +21,6 @@ labeled as such, not live benchmarks.
 - Privacy: https://winkit.live/legal/privacy.html
 - Terms: https://winkit.live/legal/terms.html
 - Acceptable use: https://winkit.live/legal/aup.html
+- FAQ: https://winkit.live/#faq
 - Status: https://winkit.live/status.html
 - Sitemap: https://winkit.live/sitemap.xml
