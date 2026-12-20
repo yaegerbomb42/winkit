@@ -4,6 +4,7 @@ import { InstallRequestSchema, isExactVersion, materializeMcpServerConfig } from
 import { buildInVmInstall, checkRemoteUrl, entryInstallable, redactConfigSecrets, resolvePackageDigest, unsupportedInstallRegistry, validateStdioCommand } from "@/lib/catalog-security";
 import { crossSiteBlocked, jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 import { getVault } from "@/lib/server/vault";
+import { readBodyCapped } from "@/lib/providers/probe";
 
 
 /**
@@ -171,7 +172,15 @@ async function daemonCall(
       // Install may boot the VM, download the package and health-probe it.
       signal: AbortSignal.timeout(600_000),
     });
-    const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    // Capped streaming read (1 MiB estimate: install result/error) — the
+    // 600s install window must not double as an unbounded-buffer window.
+    const text = await readBodyCapped(r, 1024 * 1024).then((t) => t, () => null);
+    if (text === null) return { ok: false, status: 502, state: "daemon-error", error: "daemon response too large" };
+    let j: Record<string, unknown> = {};
+    if (text) {
+      try { j = JSON.parse(text) as Record<string, unknown>; }
+      catch (err) { void err; /* invalid JSON: same verdict as the old parse-failure path */ }
+    }
     if (!r.ok) return { ok: false, status: r.status === 401 ? 502 : r.status, state: "daemon-error", error: String(j.error ?? "daemon request failed") };
     return { ok: true, status: 200, body: j };
   } catch {

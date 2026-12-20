@@ -13,6 +13,7 @@ import {
 } from "../../../shared/capability-store.mjs";
 import { workspaceMountDir } from "@/lib/catalog-security";
 import { deleteCustomSkill, safeWorkspaceId, saveCustomSkill } from "@/lib/server/skills-store";
+import { writeFileAtomicSync } from "./atomic-write";
 import { getVault } from "@/lib/server/vault";
 import { DELETE as uninstallMcpRoute, POST as installMcpRoute } from "@/app/api/vm/mcp/install/route";
 
@@ -50,20 +51,9 @@ export function loadCapabilityStore(workspaceId: string, home?: string): StoreFi
 }
 
 function saveCapabilityStore(workspaceId: string, store: StoreFile, home?: string): void {
-  const file = capabilitiesFile(workspaceId, home);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp-" + process.pid;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o644 });
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch (cleanup) {
-      if ((cleanup as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        console.error("winkit: could not remove temp file " + tmp + ":", cleanup);
-      }
-    }
-    throw e;
-  }
+  // Exclusive-create random temp: a planted "<file>.tmp-<pid>" symlink in
+  // this agent-writable dir must not be followed out of the workspace.
+  writeFileAtomicSync(capabilitiesFile(workspaceId, home), JSON.stringify(store, null, 2), { mode: 0o644 });
 }
 
 export const capabilityCatalogFor = (store: StoreFile): CapabilityListing[] => [
