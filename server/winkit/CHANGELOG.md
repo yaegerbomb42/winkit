@@ -6,12 +6,17 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it
 reaches 1.0. Until then, `0.x` releases may change behaviour between minor
 versions.
 
-There are no tagged releases yet; `0.2.0` below is the version in
+There are no tagged releases yet; `0.3.0` below is the version in
 `package.json` and the Pages export stamp. Entries are grouped from the
 `server/winkit/` git history (first mirrored 2026-12-16) rather than written
 per commit — see `git log -- server/winkit` for the full record.
 
 ## [Unreleased]
+
+## [0.3.0] - 2026-12-19
+
+Pillars era: 24/7 operation, token efficiency, model routing, and the
+learning loop merged and live on the site; daemon version bumped to match.
 
 ### Added
 

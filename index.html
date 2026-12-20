@@ -132,6 +132,7 @@
   .rows .m{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
   .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green-dark);background:var(--green-soft);border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:1px}
   .tag.fixture{color:var(--muted);background:transparent;border:1px solid var(--line)}
+  .tag.unverified{color:#8a5a00;background:#fdf0d5;border:1px solid #e3c878}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px}
 </style>
 </head>
@@ -207,7 +208,7 @@
     </section>
 
     <section id="view-output" hidden>
-      <p class="output-label">Output</p>
+      <p class="output-label">Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <p class="output-meta" id="output-meta"></p>
       <div class="output-actions">
@@ -229,7 +230,7 @@
     </section>
     <section id="view-dashboard" hidden>
       <h2>Dashboard</h2>
-      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by verified outcomes, learning from every run. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
+      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by recorded outcomes, learning from every run. Runs without a verify pass are tagged unverified. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
       <div class="dash-tabs" role="tablist" aria-label="Dashboard sections" id="dash-tabs"></div>
       <div class="dash-panel" id="dash-panel"></div>
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
@@ -268,7 +269,7 @@ const PROVIDERS = {
     base: "https://openrouter.ai/api/v1",
     keyUrl: "https://openrouter.ai/keys",
     keyHint: "Free key from OpenRouter. Only models ending in :free are offered.",
-    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup.",
+    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup. Winkit prefers a capable named :free model over the openrouter/free router, which can route to a tiny model that returns empty answers.",
     freeModels: ["openrouter/free"],
     defaultModel: "openrouter/free",
     paceMs: 3500,
@@ -303,7 +304,7 @@ const PROVIDERS = {
     base: "https://api.cerebras.ai/v1",
     keyUrl: "https://cloud.cerebras.ai/",
     keyHint: "Key from Cerebras Cloud. Trial credit needs a verified payment method.",
-    note: "Honest label (checked 2026-12-19): no permanent free tier. New accounts get $5 of trial credit for 30 days after adding a payment method. gpt-oss-120b is limited to 5 requests/minute on the trial.",
+    note: "Honest label (checked 2026-12-19): no permanent free tier. New accounts get $5 of trial credit for 30 days after adding a payment method. gpt-oss-120b is limited to 5 requests/minute on the trial. The model list is re-read live from Cerebras at validate time, so retired models (for example llama3.1-8b) drop out and the largest listed model is preferred over small ones.",
     freeModels: [],
     defaultModel: "gpt-oss-120b",
     paceMs: 3000,
@@ -448,6 +449,42 @@ async function providerFetch(id, key, path, options) {
   catch { throw new ProviderError(res.status, PROVIDERS[id].name + " answered with something that is not JSON, so Winkit cannot trust it. First bytes: " + redact(text.slice(0, 120), key)); }
 }
 
+/* Capable-model ranking for providers whose live list mixes tiny and
+   capable models (OpenRouter :free, Cerebras). The openrouter/free router
+   ranks last: live testing showed it routing to a 1.7B model that returned
+   empty answers 3/3 on a real task. Size hints in the id (120b, 70b, ...)
+   rank larger first; small/tiny/mini names are penalised, never preferred. */
+function modelScore(id) {
+  const s = String(id).toLowerCase();
+  if (s === "openrouter/free") return -1000;
+  const size = s.match(/(\d+(?:\.\d+)?)b\b/);
+  let score = size ? Math.min(Number(size[1]), 200) : 10;
+  if (/instruct|chat/.test(s)) score += 5;
+  if (/small|tiny|mini|nano|lite/.test(s)) score -= 40;
+  if (/:free$/.test(s)) score += 1;
+  return score;
+}
+function sortOffered(id, offered) {
+  if (id !== "openrouter" && id !== "cerebras") return offered;
+  return [...offered].sort((a, b) => modelScore(b) - modelScore(a));
+}
+function preferredModel(id, offered) {
+  if (!offered || !offered.length) return "";
+  if (id === "openrouter" || id === "cerebras") return sortOffered(id, offered)[0];
+  const p = PROVIDERS[id];
+  return offered.includes(p.defaultModel) ? p.defaultModel : offered[0];
+}
+/* The model a run should actually use: a saved openrouter/free router
+   choice is upgraded to the best named :free model read at validation. */
+function effectiveModel(id) {
+  const known = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
+  if (id === "openrouter" && settings.model === "openrouter/free") {
+    const named = known.filter((m) => m !== "openrouter/free");
+    if (named.length) return preferredModel(id, named);
+  }
+  return settings.model;
+}
+
 /* Validate a key against the provider's models endpoint and return the
    model ids Winkit is willing to offer (free-only where a free tier exists). */
 async function validateProvider(id, key) {
@@ -461,6 +498,7 @@ async function validateProvider(id, key) {
   else if (p.freeFilter) offered = list.filter((m) => m && typeof m.id === "string" && p.freeFilter(m.id, m)).map((m) => m.id);
   else if (p.freeModels.length) offered = p.freeModels.filter((m) => ids.includes(m));
   else offered = ids.slice(0, 60);
+  offered = sortOffered(id, offered);
   if (!offered.length) {
     throw new ProviderError(0, p.local
       ? "Ollama answered, but no models are pulled yet. Pull one first, for example: ollama pull qwen3:8b"
@@ -469,18 +507,44 @@ async function validateProvider(id, key) {
   return offered;
 }
 
-async function chatOnce(id, key, model, messages, signal) {
+function messageText(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part.text === "string") return part.text;
+      if (part && typeof part.content === "string") return part.content;
+      if (part && typeof part.summary === "string") return part.summary;
+      return "";
+    }).filter(Boolean).join("\n");
+  }
+  return "";
+}
+async function chatOnce(id, key, model, messages, signal, opts) {
+  const o = opts || {};
   const data = await providerFetch(id, key, "/chat/completions", {
     method: "POST",
     signal,
-    body: { model, messages, temperature: 0.4, max_tokens: 2048 }
+    body: { model, messages, temperature: 0.4, max_tokens: o.maxTokens || 2048 }
   });
   const choice = data.choices && data.choices[0];
-  const content = choice && choice.message && choice.message.content;
-  if (typeof content !== "string" || !content.trim()) {
-    throw new ProviderError(0, PROVIDERS[id].name + " returned an empty answer. The step is UNCERTAIN — nothing was produced, and Winkit will not invent one.");
+  const message = (choice && choice.message) || {};
+  const content = messageText(message.content);
+  if (content.trim()) return content;
+  /* Reasoning-only answers: some free models spend the whole reply in a
+     reasoning field and leave content empty. Use that text rather than
+     failing, and say so in the journal — it may be truncated. */
+  const reasoning = messageText(message.reasoning) || messageText(message.reasoning_content) ||
+    messageText(message.reasoning_details) || messageText(choice && choice.reasoning);
+  if (reasoning.trim()) {
+    if (o.onReasoningFallback) o.onReasoningFallback(choice && choice.finish_reason);
+    return reasoning;
   }
-  return content;
+  const e = new ProviderError(0, PROVIDERS[id].name + " returned an empty answer" +
+    (choice && choice.finish_reason ? " (finish_reason: " + choice.finish_reason + ")" : "") + ".");
+  e.emptyAnswer = true;
+  e.finishReason = (choice && choice.finish_reason) || null;
+  throw e;
 }
 
 /* ---------- views ---------- */
@@ -498,7 +562,7 @@ function hasUsableModel() {
 function refreshModelLink() {
   const id = settings.providerId;
   $("model-link").textContent = hasUsableModel()
-    ? PROVIDERS[id].name + " · " + settings.model + " — change"
+    ? PROVIDERS[id].name + " · " + effectiveModel(id) + (effectiveModel(id) !== settings.model ? " (preferred over " + settings.model + " router)" : "") + " — change"
     : "Connect a free model or local Ollama";
 }
 
@@ -555,19 +619,23 @@ function renderSetup() {
   const sel = $("model-select");
   sel.innerHTML = "";
   const known = settings.validated[setupProvider];
-  const models = Array.isArray(known) && known.length ? known : (p.freeModels.length ? p.freeModels : [p.defaultModel].filter(Boolean));
+  const models = sortOffered(setupProvider, Array.isArray(known) && known.length ? known : (p.freeModels.length ? p.freeModels : [p.defaultModel].filter(Boolean)));
   for (const m of models) {
     const o = document.createElement("option");
-    o.value = m; o.textContent = m;
+    o.value = m;
+    o.textContent = m + (m === "openrouter/free" ? " — router, may pick a tiny model" : "");
     sel.appendChild(o);
   }
-  if (settings.providerId === setupProvider && settings.model && models.includes(settings.model)) sel.value = settings.model;
-  else if (models.includes(p.defaultModel)) sel.value = p.defaultModel;
+  const saved = settings.providerId === setupProvider ? effectiveModel(setupProvider) : "";
+  if (saved && models.includes(saved)) sel.value = saved;
+  else sel.value = preferredModel(setupProvider, models);
   $("model-hint").textContent = p.local
     ? "Read from your machine when you validate."
     : p.notFree
       ? "Not a free tier — see the note above. The list is re-read from " + p.name + " when you validate."
-      : "Free models only. The list is re-read from " + p.name + " when you validate.";
+      : setupProvider === "openrouter"
+        ? "Free models only, read live from OpenRouter at validate. A capable named :free model is preferred over the openrouter/free router, which can route to a tiny model."
+        : "Free models only. The list is re-read from " + p.name + " when you validate.";
   $("setup-status").textContent = "";
   $("setup-status").className = "";
   refreshSetupSave();
@@ -592,9 +660,8 @@ async function saveSetup() {
     settings.providerId = setupProvider;
     settings.validated[setupProvider] = offered;
     const chosen = $("model-select").value;
-    settings.model = offered.includes(chosen) ? chosen
-      : offered.includes(p.defaultModel) ? p.defaultModel
-      : (offered.find((m) => /small|chat|instruct/i.test(m)) || offered[0]);
+    settings.model = offered.includes(chosen) && chosen !== "openrouter/free" ? chosen
+      : preferredModel(setupProvider, offered);
     if (!p.local) settings.keys[setupProvider] = key;
     const runner = $("runner-url").value.trim().replace(/\/+$/, "");
     settings.runnerUrl = runner;
@@ -613,6 +680,23 @@ async function saveSetup() {
     status.className = "err";
     status.textContent = err && err.message ? err.message : "Setup failed for an unknown reason.";
   } finally { refreshSetupSave(); }
+}
+
+/* Verification status: a run is "verified" only when a real verify pass
+   recorded it (today: only a paired daemon can report one). The browser
+   loop's self-check prompt is not verification, so browser runs — and any
+   older run with no field — are honestly tagged unverified. */
+function runVerification(run) {
+  return run && run.verification === "verified" ? "verified" : "unverified";
+}
+function verificationTag(run) {
+  const v = runVerification(run);
+  return '<span class="tag' + (v === "unverified" ? " unverified" : "") + '">' + v + "</span>";
+}
+function verificationNote(run) {
+  return runVerification(run) === "verified"
+    ? "verified — a verify pass recorded this outcome"
+    : "unverified — no verify pass checked this output; treat factual claims as unchecked";
 }
 
 /* ---------- journal / output rendering ---------- */
@@ -654,10 +738,14 @@ let shownRun = null;
 function showOutput(run) {
   shownRun = run;
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
+  const vTag = $("output-verification");
+  vTag.textContent = runVerification(run);
+  vTag.className = "tag" + (runVerification(run) === "unverified" ? " unverified" : "");
   const bits = [
     "Task: " + run.task,
     "Status: " + run.status + " · budget " + run.presetLabel + " · ran " + fmtDuration(run.elapsedMs),
     "Engine: " + run.engine + (run.model ? " · " + run.model : ""),
+    "Verification: " + verificationNote(run),
     "Started " + new Date(run.startedAt).toLocaleString()
   ];
   $("output-meta").textContent = bits.join("\n");
@@ -673,7 +761,7 @@ function renderPast() {
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.type = "button";
-    b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+    b.innerHTML = '<span class="t">' + esc(run.task) + verificationTag(run) + '</span><span class="m">' +
       esc(run.status) + " · " + esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
     b.addEventListener("click", () => showOutput(run));
     li.appendChild(b);
@@ -708,7 +796,7 @@ function renderDashboard() {
       for (const run of runs) {
         const li = document.createElement("li");
         const b = document.createElement("button"); b.type = "button";
-        b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+        b.innerHTML = '<span class="t">' + esc(run.task) + verificationTag(run) + '</span><span class="m">' +
           esc(run.status) + " · " + esc(fmtDuration(run.elapsedMs || 0)) + " · " +
           esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
         b.addEventListener("click", () => showOutput(run));
@@ -745,7 +833,8 @@ function renderDashboard() {
       [fmtDuration(elapsed), "total trajectory time"],
       [String(entries), "journal entries"],
       [String(errors), "error entries"],
-      [String(uncertain), "entries marked UNCERTAIN"]
+      [String(uncertain), "entries marked UNCERTAIN"],
+      [String(runs.filter(r => runVerification(r) === "unverified").length), "runs tagged unverified (no verify pass)"]
     ]) + '<p class="hint"><span class="tag">measured</span> Every number above is counted from this browser\'s own run journal. ' +
       '<span class="tag fixture">fixture</span> No fixture or counterfactual estimates are shown in the browser; the daemon ledger labels those separately and never mixes them into measured totals.</p>' +
       (runs.length ? "" : '<p class="quiet">No runs yet — the ledger fills in as trajectories run.</p>');
@@ -753,7 +842,7 @@ function renderDashboard() {
     if (!runs.length) panel.innerHTML = '<p class="quiet">No routing decisions yet. Each run records which engine and model served it, and why, in its journal.</p>';
     else panel.innerHTML = '<ul class="rows">' + runs.map(r => {
       const start = (r.journal || []).find(e => e.kind === "start");
-      return "<li><b>" + esc(r.task.slice(0, 90)) + "</b>" +
+      return "<li><b>" + esc(r.task.slice(0, 90)) + "</b>" + verificationTag(r) +
         '<div class="m">' + esc(r.engine || "unknown engine") + (r.model ? " · " + esc(r.model) : "") +
         " · budget " + esc(r.presetLabel || "") + " · " + esc(r.status) + "</div>" +
         (start ? '<div class="m">' + esc(start.text.slice(0, 240)) + "</div>" : "") + "</li>";
@@ -767,7 +856,7 @@ function renderDashboard() {
     const wins = Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
     panel.innerHTML = '<h3>The learning loop</h3>' + dashCards([
       [runs.length >= 2 ? rate(runs.slice(half)) + " → " + rate(runs.slice(0, half)) : "—", "done rate, older half → newer half of recorded runs (measured)"],
-      [String(runs.filter(r => r.status === "done").length), "verified-done outcomes feeding routing posteriors"],
+      [String(runs.filter(r => r.status === "done").length), "done outcomes recorded (" + runs.filter(r => runVerification(r) === "verified").length + " verified, rest unverified)"],
       ["Daemon-side", "capability posteriors + token-saved ledger live in the paired daemon; not estimated in this browser"]
     ]) + (wins ? '<ul class="rows">' + wins + "</ul>" : '<p class="quiet">No routing wins recorded yet — they appear here as runs finish.</p>') +
       '<p class="hint">Routing picks models by posterior success minus quota shadow price; token techniques ship only when measured gains beat the floor. Claims here are counted, not asserted.</p>' +
@@ -789,7 +878,8 @@ function newRun(task, preset, engine, model) {
     id: "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
     task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
-    status: "running", engine, model: model || "", output: "", journal: []
+    status: "running", engine, model: model || "", output: "", journal: [],
+    verification: "unverified"
   };
 }
 function journal(kind, text) {
@@ -837,6 +927,9 @@ function beginRunView(run) {
 function finishRun(status, output) {
   if (!active) return;
   const run = active.run;
+  if (["done", "time-up", "step-limit"].includes(status)) {
+    journal("verification", verificationNote(run) + ".");
+  }
   clearInterval(active.timer);
   run.status = status;
   run.output = output || "";
@@ -928,7 +1021,10 @@ async function runViaDaemon(base, task, preset) {
   }
   const d = started.data || {};
   const id = d.id || d.runId || (d.run && d.run.id) || null;
-  if (!id && (d.output || d.result)) { finishRun("done", String(d.output || d.result)); return; }
+  if (!id && (d.output || d.result)) {
+    if (d.verification === "verified" || d.verified === true) active.run.verification = "verified";
+    finishRun("done", String(d.output || d.result)); return;
+  }
   if (!id) {
     journal("error", "Daemon accepted the run but returned no run id, so its progress cannot be followed from here. Outcome UNCERTAIN.");
     finishRun("uncertain", "UNCERTAIN: the daemon accepted the run but gave no run id to follow. It may still be running there. Winkit will not start a second copy.");
@@ -969,6 +1065,7 @@ async function runViaDaemon(base, task, preset) {
     }
     const status = String(s.status || "").toLowerCase();
     if (DAEMON_DONE.includes(status)) {
+      if (s.verification === "verified" || s.verified === true) active.run.verification = "verified";
       finishRun("done", String(s.output || s.result || "(the daemon reported done but returned no output)"));
       return;
     }
@@ -1013,17 +1110,73 @@ function trajectoryMessages(task, preset, notes, phase) {
     { role: "user", content: "Task: " + task + "\nBudget: " + preset.label + " (" + left + ")." + history + ask }
   ];
 }
+/* Other connected free providers/models usable as an empty-answer
+   fallback: a saved key (or validated Ollama) plus a known model.
+   Paid/trial providers (notFree) are never silently substituted. */
+function fallbackCandidates(primaryId) {
+  const out = [];
+  for (const [cid, p] of Object.entries(PROVIDERS)) {
+    if (cid === primaryId || p.notFree) continue;
+    const known = Array.isArray(settings.validated[cid]) ? settings.validated[cid] : [];
+    const model = known.length ? preferredModel(cid, known) : (p.freeModels.includes(p.defaultModel) ? p.defaultModel : "");
+    if (p.local) { if (known.length && model) out.push({ id: cid, key: "", model }); }
+    else if (settings.keys[cid] && model) out.push({ id: cid, key: settings.keys[cid], model });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
 async function chatWithRetries(id, key, model, messages, deadlineMs) {
-  let attempt = 0;
+  let attempt = 0;        /* 429/5xx retries, as before */
+  let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
+  const knownHere = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
+  const altModel = sortOffered(id, knownHere.filter((m) => m !== model && m !== "openrouter/free"))[0];
+  const candidates = [{ id, key, model },
+    ...(altModel ? [{ id, key, model: altModel }] : []),
+    ...fallbackCandidates(id)];
+  let ci = 0, emptyAttempts = 0;
   for (;;) {
+    const cand = candidates[ci];
     try {
       active.inFlight = true;
-      const out = await chatOnce(id, key, model, messages, active.abort.signal);
+      const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal, {
+        maxTokens: 2048 * Math.pow(2, Math.min(emptyRetries, 2)),
+        onReasoningFallback: (finishReason) => journal("reasoning",
+          PROVIDERS[cand.id].name + " (" + cand.model + ") returned reasoning with empty content" +
+          (finishReason ? " (finish_reason: " + finishReason + ")" : "") +
+          "; using the reasoning text as the answer. It may be truncated — treat it as unverified.")
+      });
       active.inFlight = false;
+      if (ci > 0) {
+        journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
+        active.run.model = cand.model;
+      }
       return out;
     } catch (err) {
       active.inFlight = false;
       if (!active || active.killed || (err && err.name === "AbortError")) throw err;
+      if (err instanceof ProviderError && err.emptyAnswer) {
+        emptyAttempts++;
+        if (emptyRetries < 2) {
+          emptyRetries++;
+          journal("retry", err.message + " Retrying the same model with a higher token limit (" + (2048 * Math.pow(2, Math.min(emptyRetries, 2))) + ") — empty-answer retry " + emptyRetries + " of 2 (attempt " + (emptyAttempts + 1) + "). Nothing was produced yet; Winkit will not invent an answer.");
+          setStep("Empty answer — retrying (" + emptyRetries + " of 2)…");
+          await paceWait(Math.min(PROVIDERS[cand.id].paceMs || 1000, 7000));
+          if (!active || active.killed) throw err;
+          await waitWhilePaused();
+          continue;
+        }
+        if (ci + 1 < candidates.length) {
+          ci++;
+          const next = candidates[ci];
+          journal("fallback", err.message + " Empty-answer retries exhausted on " + PROVIDERS[cand.id].name + " (" + cand.model + "); falling back to " +
+            (next.id === cand.id ? "a different model on the same provider: " + next.model : "connected free provider " + PROVIDERS[next.id].name + " (" + next.model + ")") + ".");
+          setStep("Empty answers — falling back to " + PROVIDERS[next.id].name + "…");
+          continue;
+        }
+        throw new ProviderError(0, err.message + " Still empty after " + emptyAttempts + " attempt(s)" +
+          (candidates.length > 1 ? " including fallback provider(s)" : ", with no other connected free provider to fall back to") +
+          ". The step is UNCERTAIN — nothing was produced, and Winkit will not invent one.");
+      }
       const retryable = err instanceof ProviderError && (err.status === 429 || err.status >= 500);
       if (!retryable || attempt >= 3) throw err;
       attempt++;
@@ -1041,12 +1194,13 @@ async function runInBrowser(task, preset) {
   const id = settings.providerId;
   const p = PROVIDERS[id];
   const key = p.local ? "" : settings.keys[id];
-  const model = settings.model;
+  const model = effectiveModel(id);
   const run = newRun(task, preset, "this tab · " + p.name, model);
   active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: new AbortController(), inFlight: false, daemonBase: null, daemonId: null };
   beginRunView(run);
   const budget = preset.ms;
   const reserve = budget == null ? 0 : Math.min(Math.max(45000, budget * 0.1), budget / 3);
+  if (model !== settings.model) journal("model", "Saved model " + settings.model + " is a router that can pick a tiny model; using preferred named free model " + model + " instead.");
   journal("start", "Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
@@ -1216,6 +1370,7 @@ $("output-download").addEventListener("click", () => {
     "Task: " + shownRun.task,
     "Status: " + shownRun.status + " · budget " + shownRun.presetLabel + " · ran " + fmtDuration(shownRun.elapsedMs),
     "Engine: " + shownRun.engine + (shownRun.model ? " · " + shownRun.model : ""),
+    "Verification: " + verificationNote(shownRun),
     "Started: " + new Date(shownRun.startedAt).toISOString(), "",
     "## Output", "", shownRun.output || "(none)", "",
     "## Trajectory journal", ""
