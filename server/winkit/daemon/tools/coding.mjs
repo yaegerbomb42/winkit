@@ -6,6 +6,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
 export const estimateTokens = (s) => Math.ceil(String(s).length / 4);
 
@@ -83,6 +84,43 @@ export function applyPatch(source, { find, replace }) {
   return source.slice(0, first) + replace + source.slice(first + find.length);
 }
 
+/**
+ * Apply one or more unique-anchor patches as a single transaction.
+ * All anchors are validated in memory first; any failure writes nothing.
+ * Writes use temp+rename. If a later write fails, earlier files are restored.
+ */
+export function applyPatchesAtomic(root, patches) {
+  if (!Array.isArray(patches) || patches.length === 0) throw new Error("patches required");
+  const planned = [];
+  const seen = new Map();
+  for (const p of patches) {
+    const file = String(p.file || "");
+    const abs = jailPath(root, file);
+    const before = seen.has(abs) ? seen.get(abs).after : fs.readFileSync(abs, "utf8");
+    const after = applyPatch(before, { find: p.find, replace: p.replace });
+    const rec = { file, abs, before: seen.has(abs) ? seen.get(abs).before : before, after };
+    seen.set(abs, rec);
+  }
+  for (const rec of seen.values()) planned.push(rec);
+  const written = [];
+  try {
+    for (const rec of planned) {
+      writeFileAtomicSync(rec.abs, rec.after, { mode: 0o644 });
+      written.push(rec);
+    }
+  } catch (e) {
+    for (const rec of written) {
+      try { writeFileAtomicSync(rec.abs, rec.before, { mode: 0o644 }); } catch { /* restore best-effort */ }
+    }
+    throw e;
+  }
+  return planned.map((rec) => ({
+    file: rec.file,
+    bytesBefore: rec.before.length,
+    bytesAfter: rec.after.length,
+  }));
+}
+
 /** Bounded grep over a jailed tree. Skips node_modules/.git, caps results. */
 export function grepTree(root, { pattern, maxResults = 50, maxFileBytes = 512 * 1024 } = {}) {
   const re = new RegExp(pattern), base = fs.realpathSync(root), hits = [];
@@ -133,12 +171,7 @@ export function codingTools(root) {
       verification: "anchor uniqueness pre-check; caller runs tests after",
       input: { type: "object", required: ["file", "find", "replace"], properties: { file: { type: "string" }, find: { type: "string", minLength: 1 }, replace: { type: "string" } } },
       output: { type: "object", required: ["file", "bytesBefore", "bytesAfter"] },
-      handler: ({ file, find, replace }) => {
-        const p = jailPath(root, file), before = fs.readFileSync(p, "utf8");
-        const after = applyPatch(before, { find, replace });
-        fs.writeFileSync(p + ".tmp-winkit", after); fs.renameSync(p + ".tmp-winkit", p);
-        return { file, bytesBefore: before.length, bytesAfter: after.length };
-      },
+      handler: ({ file, find, replace }) => applyPatchesAtomic(root, [{ file, find, replace }])[0],
     },
     {
       id: "code.grep", category: "coding", status: "implemented", version: "1.0.0",
