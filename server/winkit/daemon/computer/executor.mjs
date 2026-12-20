@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { egressConfig, proxyEnv, tinyproxyConf, tinyproxyFilter } from "./egress.mjs";
 import { quotaBytes, quotaStatus } from "./quota.mjs";
+import { resolveUserWorkspace, userDir } from "./persistence.mjs";
 
 export function defaultRun(cmd, args, { timeoutMs = 30_000 } = {}) {
   return new Promise((resolve, reject) => {
@@ -36,8 +37,11 @@ export class ComputerExecutor {
     this.live = new Map(); // sessionId -> {containerName, workspaceDir, envFile, hostPort}
   }
 
-  workspaceDir(session) { return path.join(this.rootDir, session.userId, session.id, "workspace"); }
-  sessionDir(session) { return path.join(this.rootDir, session.userId, session.id); }
+  // Persistent per-user workspace (shared with Claude Code cwd): sessions
+  // and containers are ephemeral, files are not. State/journal live in a
+  // sibling dir that is never mounted (persistence.mjs).
+  workspaceDir(session) { return resolveUserWorkspace(this.rootDir, session.userId, this.fs); }
+  sessionDir(session) { return path.join(userDir(this.rootDir, session.userId), "sessions", session.id); }
 
   async #docker(args, opts) { return this.run(this.env.WINKIT_DOCKER_BIN || "docker", args, opts); }
 
@@ -90,6 +94,7 @@ export class ComputerExecutor {
     const workspaceDir = this.workspaceDir(session);
     const dir = this.sessionDir(session);
     this.fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+    this.fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     const q = this.quota(session);
     if (q.over) throw Object.assign(new Error(`workspace over disk quota (${q.reason === "bytes" ? `${q.bytes} > ${q.limitBytes} bytes` : `measurement ${q.reason}: ${q.entries} entries, ${q.bytes} bytes seen of ${q.limitBytes} limit`})`), { code: "DISK_QUOTA" });
     await this.ensureEgress();
@@ -120,6 +125,10 @@ export class ComputerExecutor {
   async #act(session, verb, args) {
     const live = this.live.get(session.id);
     const name = live?.containerName || `winkit-computer-${session.id}`;
+    return this.#actName(name, verb, args);
+  }
+
+  async #actName(name, verb, args) {
     try { await this.#docker([verb, ...args, name]); }
     catch (e) {
       if (e.code === "DOCKER_UNCERTAIN") throw e;
@@ -136,6 +145,24 @@ export class ComputerExecutor {
     if (remove) await this.#act(session, "rm", ["-f"]).catch((e) => { if (e.code === "DOCKER_UNCERTAIN") throw e; });
     this.live.delete(session.id);
     return r; // workspace kept on disk (quota-governed), never auto-deleted
+  }
+
+  /** Stop+remove a container by name (orphan reconcile after restart). */
+  async stopName(name) {
+    const r = await this.#actName(name, "stop", ["-t", "10"]);
+    await this.#actName(name, "rm", ["-f"]).catch((e) => { if (e.code === "DOCKER_UNCERTAIN") throw e; });
+    for (const [id, live] of this.live) if (live.containerName === name) this.live.delete(id);
+    return r;
+  }
+
+  async inspectName(name) {
+    try {
+      const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Status}}", name]);
+      return { exists: true, status: String(stdout).trim(), containerName: name };
+    } catch (e) {
+      if (e.code === "DOCKER_UNCERTAIN") return { exists: null, status: "uncertain", containerName: name };
+      return { exists: false, status: "absent", containerName: name };
+    }
   }
 
   async inspect(session) {

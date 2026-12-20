@@ -27,3 +27,6 @@ server/**/dist/
 .tmp/
 *.tmp
 .stranger-tmp-*/
+
+__pycache__/
+*.pyc
