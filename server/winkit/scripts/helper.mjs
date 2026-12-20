@@ -19,7 +19,7 @@
 //      — invariants untouched). No Docker = preflight stop naming the fix,
 //      or re-run with --no-vm; the VM is optional, never silently faked.
 //   6. auto-pairs: requests a fresh one-time pairing code and opens
-//      https://yaegerbomb42.github.io/#pair=<code> — no manual copy/paste
+//      https://winkit.live/#pair=<code> — no manual copy/paste
 //      (--web-url overrides, e.g. a local web build)
 // State lands in <prefix>/helper.json (no secrets; the operator token is read
 // from <prefix>/token to call the local daemon and is never printed).
@@ -41,7 +41,7 @@ import { installKeepAlive, removeKeepAlive, serviceUnitPath } from "./lib/servic
 
 export const OLLAMA_HOST = "http://127.0.0.1:11434";
 /** The v2 bar lives on the hosted page; the daemon stays on this machine. */
-export const DEFAULT_WEB_URL = "https://yaegerbomb42.github.io";
+export const DEFAULT_WEB_URL = "https://winkit.live";
 export const OLLAMA_INSTALL_URLS = {
   linux: "https://ollama.com/install.sh",
   darwin: "https://ollama.com/download/mac",
@@ -478,7 +478,7 @@ Options:
                         continuity Persistent Mode long runs need
   --prefix <dir>        Install root (default: ~/.winkit)
   --web-url <url>       Web app base for the pairing deep link
-                        (default: https://yaegerbomb42.github.io; passing a
+                        (default: https://winkit.live; passing a
                         local URL also builds/starts the local web app)
   --daemon-url <url>    Daemon base (default: http://127.0.0.1:${DEFAULT_PORT})
   --uninstall           Stop Winkit and remove the install (keeps your data)

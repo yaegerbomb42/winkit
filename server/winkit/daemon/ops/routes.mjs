@@ -2,7 +2,7 @@
 // {status, body, headers?} or null when path not handled. Disabled flags
 // return 503 honestly; magic-link issue always answers generically so the
 // endpoint cannot enumerate accounts. Tokens only ever leave via mail.
-import { accountsEnabled, MagicLinkStore, SessionStore, sessionCookie, validEmail } from "./auth.mjs";
+import { accountsEnabled, MagicLinkStore, SessionStore, sessionCookie, validEmail, normalizeEmail } from "./auth.mjs";
 import { waitlistEnabled, Waitlist } from "./waitlist.mjs";
 import { Mailer } from "./mail.mjs";
 
@@ -29,7 +29,7 @@ export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }
         if (token) {
           let delivered = false;
           try {
-            const r = await mailer.send({ to: body.email, subject: "Your Winkit sign-in link",
+            const r = await mailer.send({ to: normalizeEmail(body.email), subject: "Your Winkit sign-in link",
               text: `Sign in: ${siteUrl}/account/verify?token=${token}\nExpires in 15 minutes. If you did not request this, ignore it.` });
             delivered = Boolean(r && r.delivered);
           } catch { delivered = false; }

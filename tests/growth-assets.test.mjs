@@ -138,3 +138,19 @@ for (const [url, file] of PUBLIC_PAGES.slice(2)) {
 assert.ok(llms.includes("https://winkit.live/status.html"),
           "llms.txt links status page");
 console.log("growth-assets: discoverability ok");
+
+/* Demo script: record-ready, gated on the P0 launch gate, grounded in real
+   UI labels, and free of unmeasured claims. */
+const demo = read("docs/demo-script.md");
+assert.match(demo, /NO-GO/, "demo script carries the P0 launch gate");
+for (const label of ["Connect a free model", "Start", "Dashboard", "UNCERTAIN"])
+  assert.ok(index.includes(label) && demo.includes(label),
+            `demo script label grounded in index.html: ${label}`);
+assert.match(demo, /never (show|paste)[^\n]*key/i, "key-redaction safety beat");
+assert.match(demo, /10m/, "demo uses a real duration option");
+for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i,
+                      /guarantee/i])
+  assert.ok(!banned.test(demo), `demo script must not claim ${banned}`);
+assert.ok(read("docs/launch.md").includes("demo-script.md"),
+          "launch doc links the demo script");
+console.log("growth-assets: demo script ok");
