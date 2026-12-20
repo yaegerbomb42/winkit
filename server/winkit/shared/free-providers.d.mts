@@ -8,6 +8,7 @@ export interface FreeProvider {
   defaultModel: string;
   freeModels: string[];
   trialModels?: string[];
+  requiresAccountId?: boolean;
   limitsNote: string;
   keyHint: string;
 }
@@ -29,5 +30,5 @@ export declare function freeModelsFromList(provider: FreeProvider, modelIds: str
 export declare function validateProviderKey(
   providerId: string,
   apiKey: string,
-  deps?: { fetch?: typeof fetch; timeoutMs?: number },
+  deps?: { fetch?: typeof fetch; timeoutMs?: number; accountId?: string },
 ): Promise<ProviderValidation>;

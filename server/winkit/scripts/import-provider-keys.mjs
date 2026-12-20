@@ -56,21 +56,19 @@ const fileVars = envFile ? parseEnvFile(path.resolve(envFile)) : {};
 if (!envFile && fs.existsSync(".env.local")) Object.assign(fileVars, parseEnvFile(".env.local"));
 const lookup = (name) => process.env[name] || fileVars[name] || "";
 
-const PROVIDERS = [
-  { id: "anthropic", label: "Anthropic", protocol: "anthropic", authScheme: "header", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", envs: ["ANTHROPIC_API_KEY"] },
-  { id: "openai", label: "OpenAI", protocol: "openai-responses", authScheme: "bearer", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", envs: ["OPENAI_API_KEY"] },
-  { id: "gemini", label: "Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-pro", envs: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY_1"] },
-  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", envs: ["OPENROUTER_API_KEY_PAID", "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_1"] },
-  { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", envs: ["GROQ_API_KEY", "GROQ_API_KEY_1"] },
-  { id: "xai", label: "xAI", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.x.ai/v1", model: "grok-4", envs: ["XAI_API_KEY"] },
-  { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "nvidia/llama-3.3-nemotron-super-49b-v1", envs: ["NVIDIA_API_KEY", "NVIDIA_API_KEY_1"] },
-  { id: "inception", label: "Inception Mercury", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.inceptionlabs.ai/v1", model: "mercury-coder-small", envs: ["INCEPTION_API_KEY", "INCEPTION_API_KEY_1", "INCEPTION_API_KEY_2"] },
-  { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", envs: ["MISTRAL_API_KEY", "MISTRAL_API_KEY_1"] },
-  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "llama-3.3-70b", envs: ["CEREBRAS_API_KEY", "CEREBRAS_API_KEY_1"] },
-  { id: "cohere", label: "Cohere", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cohere.ai/compatibility/v1", model: "command-a-03-2025", envs: ["COHERE_API_KEY"] },
-  { id: "together", label: "Together AI", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", envs: ["TOGETHER_API_KEY"] },
-  { id: "siliconflow", label: "SiliconFlow", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.siliconflow.com/v1", model: "deepseek-ai/DeepSeek-V3", envs: ["SILICONFLOW_API_KEY"] },
-];
+const { PROVIDER_DEFAULTS, PROVIDER_ENV_KEYS, resolveProviderBaseUrl } = await import("../shared/providers.mjs");
+// Derived from shared/providers.mjs (single source of truth): identity,
+// protocol, base URL and default model can never drift from the catalog.
+// Cloudflare additionally needs CLOUDFLARE_ACCOUNT_ID for its URL path;
+// without it the template base is stored and validation will say so.
+const PROVIDERS = Object.entries(PROVIDER_ENV_KEYS).map(([id, envs]) => {
+  const d = PROVIDER_DEFAULTS.find((p) => p.id === id);
+  return {
+    id: d.id, label: d.label, protocol: d.protocol, authScheme: d.authScheme,
+    baseUrl: resolveProviderBaseUrl(d, { accountId: lookup("CLOUDFLARE_ACCOUNT_ID") }) || d.baseUrl,
+    model: d.model, envs,
+  };
+});
 
 const home = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
 

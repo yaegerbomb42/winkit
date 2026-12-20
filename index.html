@@ -148,6 +148,18 @@
   .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green-dark);background:var(--green-soft);border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:1px}
   .tag.fixture{color:var(--muted);background:transparent;border:1px solid var(--line)}
   .tag.unverified{color:#8a5a00;background:#fdf0d5;border:1px solid #e3c878}
+  .pricing{margin-top:64px;border-top:1px solid var(--line);padding-top:28px}
+  .pricing h2{font-size:22px;letter-spacing:-.02em;margin:0 0 6px}
+  .tiers{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:18px 0}
+  .tier{background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:14px}
+  .tier b{display:block;font-size:15px}.tier .price{display:block;font-size:22px;font-weight:700;letter-spacing:-.02em;margin:4px 0}
+  .tier span{display:block;font-size:12.5px;color:var(--muted);line-height:1.45}
+  .waitlist-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+  .waitlist-row input[type=email]{flex:1 1 220px;min-width:0;font:inherit;font-size:16px;min-height:46px;padding:11px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);outline:0}
+  .waitlist-row select{font:inherit;font-size:15px;min-height:46px;padding:10px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink)}
+  .waitlist-row input:focus,.waitlist-row select:focus{border-color:var(--green)}
+  #waitlist-status{font-size:14px;margin-top:10px;white-space:pre-wrap}
+  #waitlist-status.ok{color:var(--green-dark)}#waitlist-status.err{color:var(--danger)}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   @media (max-width:560px){
     body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
@@ -183,6 +195,35 @@
         <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
+      <section class="pricing" id="pricing" aria-labelledby="pricing-title">
+        <h2 id="pricing-title">Pricing</h2>
+        <p class="sub" style="margin-bottom:0">The core is free and stays free. A hosted Always-On tier is planned but <strong>not yet available</strong> — the waitlist below is the only way to sign up today, and joining it charges nothing. Hosted would sell uptime and isolation, not model quota: you bring your own provider keys (BYO keys), and your inference stays billed to your own provider account. No ads.</p>
+        <div class="tiers">
+          <div class="tier"><b>Free (self-host)</b><span class="price">$0 forever</span><span>Everything, on your compute or your key. Unchanged, no account.</span></div>
+          <div class="tier"><b>Always-On</b><span class="price">$19/mo</span><span>Waitlist only. 1 seat, 2 concurrent runs, 20 GB workspace. 24/7 hosted daemon in an isolated container; survives your laptop closing.</span></div>
+          <div class="tier"><b>Always-On Pro</b><span class="price">$49/mo</span><span>Waitlist only. 3 seats, 6 concurrent runs, 100 GB workspace, priority queue, 30-day run history.</span></div>
+          <div class="tier"><b>Team</b><span class="price">$149/mo</span><span>Waitlist only. 10 seats, 12 concurrent runs, 300 GB workspace, shared run library, one invoice.</span></div>
+        </div>
+        <form id="waitlist-form" novalidate>
+          <label for="waitlist-email" style="font-size:13px;font-weight:600">Join the hosted waitlist</label>
+          <div class="waitlist-row">
+            <input id="waitlist-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" aria-describedby="waitlist-hint waitlist-status">
+            <select id="waitlist-tier" aria-label="Tier of interest">
+              <option value="always-on">Always-On $19</option>
+              <option value="pro">Pro $49</option>
+              <option value="team">Team $149</option>
+            </select>
+            <button class="primary" type="submit">Join waitlist</button>
+          </div>
+          <p class="hint" id="waitlist-hint">Stored only in this browser (local storage) — nothing is sent anywhere yet, because there is no hosted tier or signup server to send it to. To actually reach us, use the email link after joining, or copy/export your entry and send it however you like.</p>
+          <p id="waitlist-status" aria-live="polite"></p>
+          <div class="setup-actions" style="margin-top:10px">
+            <a class="ghost" id="waitlist-mailto" href="mailto:?subject=Winkit%20hosted%20waitlist" style="display:inline-flex;align-items:center;text-decoration:none">Email my waitlist entry</a>
+            <button class="ghost" id="waitlist-copy" type="button">Copy entry</button>
+            <button class="ghost" id="waitlist-export" type="button">Export JSON</button>
+          </div>
+        </form>
+      </section>
     </section>
 
     <section id="view-setup" hidden>
@@ -195,6 +236,11 @@
         <label for="api-key" id="key-label">API key</label>
         <div class="key-row"><input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key"><button class="ghost" id="key-toggle" type="button" aria-pressed="false">Show</button></div>
         <p class="hint" id="key-hint"></p>
+      </div>
+      <div class="field" id="account-field" hidden>
+        <label for="account-id">Cloudflare account id</label>
+        <input id="account-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Your Cloudflare account id">
+        <p class="hint">Cloudflare needs two credentials: the API token above plus this account id, which goes in the URL path. Find it on your Cloudflare dashboard overview. It is stored only in this browser, like your key.</p>
       </div>
       <div class="field" id="ollama-field" hidden>
         <label for="ollama-url">Ollama address</label>
@@ -274,7 +320,7 @@
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account, no paid tier, no ads, no third-party tracker — analytics stay in this browser (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, h = home, outside text fields.</footer>
+  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a hosted Always-On tier is planned, waitlist only, and not yet available — no third-party tracker — analytics stay in this browser (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, h = home, outside text fields.</footer>
 </div>
 <script>
 "use strict";
@@ -283,7 +329,10 @@
    Nothing here fakes a run: every step is a real provider or daemon call,
    and failures are reported in plain words. */
 
-/* Provider facts checked 2026-12-19 against provider docs and dated
+/* Provider facts mirror shared/providers.mjs (single source of truth;
+   this single-file client cannot import it, so tests/winkit-v2-ui.test.mjs
+   asserts notes/models/pace here match FREE_TIER there).
+   Checked 2026-12-20 against provider docs and dated
    third-party reads of them. Free tiers change without notice, so the
    model list is re-read from the provider's models endpoint at setup
    and intersected with the known-free list below. Anything not
@@ -296,7 +345,7 @@ const PROVIDERS = {
     keyUrl: "https://aistudio.google.com/apikey",
     keyHint: "Free key from Google AI Studio. Free-tier content may be used to improve Google's products.",
     note: "Free tier (checked 2026-12-19): Flash-Lite models allow roughly 500 requests/day; Flash roughly 20/day, per project. Your exact limits are in AI Studio. Only the models below are offered, because they are the ones with a free tier.",
-    freeModels: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"],
+    freeModels: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite", "gemini-4-hydrogen", "gemini-3.6-flash"],
     defaultModel: "gemini-3.5-flash-lite",
     paceMs: 7000
   },
@@ -306,7 +355,7 @@ const PROVIDERS = {
     base: "https://openrouter.ai/api/v1",
     keyUrl: "https://openrouter.ai/keys",
     keyHint: "Free key from OpenRouter. Only models ending in :free are offered.",
-    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup. Winkit prefers a capable named :free model over the openrouter/free router, which can route to a tiny model that returns empty answers.",
+    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying about $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup. Winkit prefers a capable named :free model over the openrouter/free router, which can route to a tiny model that returns empty answers.",
     freeModels: ["openrouter/free"],
     defaultModel: "openrouter/free",
     paceMs: 3500,
@@ -318,10 +367,33 @@ const PROVIDERS = {
     base: "https://api.groq.com/openai/v1",
     keyUrl: "https://console.groq.com/keys",
     keyHint: "Free key from GroqCloud. No payment method needed for the Free plan.",
-    note: "Free plan (checked 2026-12-19): 10 requests/minute, 100/day, 8,000 tokens/minute per model. Winkit paces requests and keeps prompts small to stay inside that; a long run can still hit the daily cap, and it will say so plainly.",
+    note: "Free plan (checked 2026-12-20): 30 requests/minute, 1,000/day, 8,000 tokens/minute and 200,000 tokens/day per model, org-wide. Winkit paces requests and keeps prompts small to stay inside that; a long run can still hit the daily token cap, and it will say so plainly.",
     freeModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
     defaultModel: "openai/gpt-oss-120b",
-    paceMs: 7000
+    paceMs: 2000
+  },
+  zai: {
+    name: "Z.AI",
+    tagline: "Free GLM Flash, no card",
+    base: "https://api.z.ai/api/paas/v4",
+    keyUrl: "https://z.ai/manage-apikey/apikey-list",
+    keyHint: "Free key from Z.AI (email signup, no card). Only the free Flash models below are offered.",
+    note: "Free tier (checked 2026-12-20): glm-4.7-flash is free with a 200K context window. Limits are concurrency-based and unpublished (roughly 1 concurrent request reported), so Winkit paces requests and never runs parallel turns on it. glm-5.3-flash is paid despite the name and is not offered.",
+    freeModels: ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash"],
+    defaultModel: "glm-4.7-flash",
+    paceMs: 3000
+  },
+  cloudflare: {
+    name: "Cloudflare Workers AI",
+    tagline: "10,000 free Neurons/day, no card",
+    base: "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+    keyUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    keyHint: "API token from Cloudflare (Workers AI permission). You also need your account id below.",
+    note: "Free allocation (checked 2026-12-20): 10,000 Neurons/day on the Workers Free plan, no card, resetting 00:00 UTC; further calls fail until reset. Needs two credentials — API token plus account id (in the URL path). The free-eligible model list changes, so it is re-read from Cloudflare and intersected with the known-free list when you validate.",
+    freeModels: ["@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/zai-org/glm-4.7-flash", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+    defaultModel: "@cf/openai/gpt-oss-120b",
+    paceMs: 1000,
+    requiresAccountId: true
   },
   mistral: {
     name: "Mistral",
@@ -388,9 +460,10 @@ function loadSettings() {
       daemonToken: typeof s.daemonToken === "string" ? s.daemonToken : "",
       daemonTokenBase: typeof s.daemonTokenBase === "string" ? s.daemonTokenBase.replace(/\/+$/, "") : "",
       preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
-      validated: (s.validated && typeof s.validated === "object") ? s.validated : {}
+      validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
+      cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : ""
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {} }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "" }; }
 }
 let settings = loadSettings();
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
@@ -499,6 +572,9 @@ function fmtDuration(ms) {
 }
 function providerBase(id) {
   if (id === "ollama") return (settings.ollamaUrl || PROVIDERS.ollama.base).replace(/\/+$/, "");
+  if (PROVIDERS[id].requiresAccountId) {
+    return PROVIDERS[id].base.replace("{account_id}", encodeURIComponent(settings.cloudflareAccountId || ""));
+  }
   return PROVIDERS[id].base;
 }
 function authHeaders(id, key) {
@@ -751,6 +827,8 @@ function renderSetup(keepProviderFocus) {
   const p = PROVIDERS[setupProvider];
   $("provider-note").textContent = p.note;
   $("key-field").hidden = !!p.local;
+  $("account-field").hidden = !p.requiresAccountId;
+  if (p.requiresAccountId) $("account-id").value = settings.cloudflareAccountId || "";
   $("ollama-field").hidden = !p.local;
   $("ollama-origins").textContent = "OLLAMA_ORIGINS=" + location.origin + " ollama serve";
   $("ollama-url").value = settings.ollamaUrl || PROVIDERS.ollama.base;
@@ -804,10 +882,13 @@ function renderSetup(keepProviderFocus) {
 function refreshSetupSave() {
   const p = PROVIDERS[setupProvider];
   const missingKey = !p.local && !$("api-key").value.trim();
-  $("setup-save").disabled = missingKey;
-  $("setup-save-hint").textContent = missingKey
-    ? "Paste a " + p.name + " key to enable Validate & save — or choose Ollama local above, which needs no key."
-    : p.local ? "No key needed. Validate reads the models already pulled on your machine." : "";
+  const missingAccount = !!p.requiresAccountId && !$("account-id").value.trim();
+  $("setup-save").disabled = missingKey || missingAccount;
+  let hint = "";
+  if (missingKey) hint = "Paste a " + p.name + " key to enable Validate & save — or choose Ollama local above, which needs no key.";
+  else if (missingAccount) hint = "Paste your Cloudflare account id too — Cloudflare needs it in the URL path, alongside the API token.";
+  else if (p.local) hint = "No key needed. Validate reads the models already pulled on your machine.";
+  $("setup-save-hint").textContent = hint;
 }
 function refreshPairBtn() {
   $("daemon-pair-btn").disabled = !$("daemon-pair").value.trim();
@@ -836,6 +917,10 @@ async function saveSetup() {
     if (runnerCheck && !validHttpUrl(runnerCheck)) throw new ProviderError(0, "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7777 — fix it, or clear the field to run in this tab.");
     const key = p.local ? "" : $("api-key").value.trim();
     if (!p.local && !key) throw new ProviderError(0, "Paste a " + p.name + " key first, or pick Ollama local if you run models on this machine.");
+    if (p.requiresAccountId) {
+      settings.cloudflareAccountId = $("account-id").value.trim();
+      if (!settings.cloudflareAccountId) throw new ProviderError(0, "Paste your Cloudflare account id too — it goes in the URL path, alongside the API token.");
+    }
     const offered = await validateProvider(setupProvider, key);
     settings.providerId = setupProvider;
     settings.validated[setupProvider] = offered;
@@ -1706,6 +1791,7 @@ $("home-run-link").addEventListener("click", () => { if (active) show("run"); el
 $("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-back").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("api-key").addEventListener("input", refreshSetupSave);
+$("account-id").addEventListener("input", refreshSetupSave);
 $("key-toggle").addEventListener("click", () => {
   const input = $("api-key");
   const showKey = input.type === "password";
@@ -1840,6 +1926,73 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("beforeunload", (e) => {
   if (active && !active.daemonBase) { e.preventDefault(); e.returnValue = ""; }
 });
+
+/* ---------- hosted waitlist (local-only) ----------
+   No hosted tier or signup server exists yet, so entries live only in
+   this browser under winkit.waitlist.v1. The mailto/copy/export paths
+   are how an entry can actually reach a human. Analytics records only
+   the tier of interest — never the email address. */
+const WAITLIST_KEY = "winkit.waitlist.v1";
+function validEmail(v) {
+  const s = String(v || "").trim();
+  const at = s.indexOf("@");
+  const dot = s.lastIndexOf(".");
+  return at > 0 && dot > at + 1 && dot < s.length - 2 && !/\s/.test(s) && s.indexOf("@", at + 1) === -1;
+}
+function loadWaitlist() {
+  try { const raw = JSON.parse(localStorage.getItem(WAITLIST_KEY) || "[]"); return Array.isArray(raw) ? raw : []; }
+  catch { return []; }
+}
+function joinWaitlist(email, tier) {
+  const clean = String(email || "").trim().toLowerCase();
+  if (!validEmail(clean)) return { ok: false, error: "That does not look like an email address. Check it and try again." };
+  const list = loadWaitlist().filter((e) => e && e.email !== clean);
+  const entry = { email: clean, tier: ["always-on", "pro", "team"].includes(tier) ? tier : "always-on", joinedAt: new Date().toISOString() };
+  list.push(entry);
+  try { localStorage.setItem(WAITLIST_KEY, JSON.stringify(list)); }
+  catch { return { ok: false, error: "This browser refused local storage, so the entry was not saved. Use the email link instead." }; }
+  trackEvent("waitlist_join", { status: entry.tier });
+  return { ok: true, entry };
+}
+function waitlistMailto(entry) {
+  const subject = encodeURIComponent("Winkit hosted waitlist");
+  const body = encodeURIComponent("Please add me to the Winkit hosted Always-On waitlist.\nEmail: " + entry.email + "\nTier of interest: " + entry.tier);
+  return "mailto:?subject=" + subject + "&body=" + body;
+}
+function refreshWaitlistUi() {
+  const list = loadWaitlist();
+  const last = list[list.length - 1];
+  if (last) $("waitlist-mailto").href = waitlistMailto(last);
+}
+$("waitlist-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const status = $("waitlist-status");
+  const r = joinWaitlist($("waitlist-email").value, $("waitlist-tier").value);
+  if (!r.ok) { status.className = "err"; status.textContent = r.error; $("waitlist-email").focus(); return; }
+  status.className = "ok";
+  status.textContent = "Saved in this browser only — nothing was sent anywhere. To actually join, tap \u201cEmail my waitlist entry\u201d and send it to us, or copy/export it. The hosted tier is not available yet and joining charges nothing.";
+  refreshWaitlistUi();
+});
+$("waitlist-copy").addEventListener("click", async () => {
+  const status = $("waitlist-status");
+  const list = loadWaitlist();
+  if (!list.length) { status.className = "err"; status.textContent = "No waitlist entry saved in this browser yet — join above first."; return; }
+  try { await navigator.clipboard.writeText(JSON.stringify(list, null, 2)); status.className = "ok"; status.textContent = "Copied " + list.length + " waitlist entr" + (list.length === 1 ? "y" : "ies") + " as JSON."; }
+  catch { status.className = "err"; status.textContent = "Copy failed — use Export JSON instead."; }
+});
+$("waitlist-export").addEventListener("click", () => {
+  const status = $("waitlist-status");
+  const list = loadWaitlist();
+  if (!list.length) { status.className = "err"; status.textContent = "No waitlist entry saved in this browser yet — join above first."; return; }
+  const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), note: "Winkit hosted waitlist, stored local-only in this browser.", entries: list }, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "winkit-waitlist.json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  status.className = "ok"; status.textContent = "Exported " + list.length + " waitlist entr" + (list.length === 1 ? "y" : "ies") + " as winkit-waitlist.json.";
+});
+refreshWaitlistUi();
 
 /* ---------- init ---------- */
 /* Leave-and-return: a run saved as running may still be alive on the paired

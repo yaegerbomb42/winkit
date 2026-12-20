@@ -224,9 +224,11 @@ test(
       assert.equal(typeof health1.body.children[0].restarts, "number");
       assert.ok("status" in health1.body.children[0], "/health child must report status");
 
-      // Lockfile exists and names the supervisor pid.
-      assert.ok(fs.existsSync(lockFile), "lock/state file must exist while supervisor runs");
-      const lock = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+      // Lockfile exists and names the supervisor pid. Poll: the file can
+      // exist a beat before its JSON content is flushed (CI flake).
+      const lock = await waitFor("lockfile JSON to be readable", async () => {
+        try { return JSON.parse(fs.readFileSync(lockFile, "utf8")); } catch { return null; }
+      }, { timeoutMs: 10000 });
       assert.equal(lock.pid, sup.proc.pid, "lockfile pid must be the supervisor pid");
 
       // Restart with backoff actually happens: >=3 starts and >=2 restarts eventually,

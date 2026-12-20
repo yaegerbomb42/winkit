@@ -1,14 +1,16 @@
 /**
  * Free / bring-your-own-key provider catalog + key validation (Winkit v2 lane C).
  *
- * One catalog for the six model-supply routes the v2 bar offers inline:
- * Gemini, OpenRouter, Groq, Mistral, Cerebras, Ollama (local). Free terms
- * were checked against provider docs via secondary sources on 2026-12-19;
+ * Validation for the free/BYO model-supply routes: Gemini, OpenRouter,
+ * Groq, Z.AI, Cloudflare Workers AI, Mistral, Cerebras, Ollama (local).
+ * Catalog facts are derived from shared/providers.mjs (single source of
+ * truth, checked 2026-12-20); this module owns only validation logic.
  * anything not confirmed on the provider's own page is labeled as reported,
  * and limits that providers only show per-account are never invented here.
  *
  * Honest status as of that check:
- *  - gemini / openrouter / groq: a real ongoing free tier exists.
+ *  - gemini / openrouter / groq / zai / cloudflare: a real ongoing free tier
+ *    exists (Cloudflare also needs the account id, a second credential).
  *  - cerebras: NO permanent free tier — one-time $5 trial credit, 30 days,
  *    payment method required. Labeled "trial", never "free".
  *  - mistral: NO free API usage — Free mode is browser-only; API keys return
@@ -23,91 +25,32 @@
  * time is still possible and is translated by the gateway, not hidden here.
  */
 
-export const FREE_PROVIDERS_VERIFIED_AT = "2026-12-19";
+import { PROVIDER_DEFAULTS, FREE_TIER, PROVIDERS_VERIFIED_AT, resolveProviderBaseUrl } from "./providers.mjs";
 
-export const FREE_PROVIDERS = [
-  {
-    id: "gemini",
-    label: "Google Gemini",
-    protocol: "gemini-native",
-    authScheme: "header",
-    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-    freeStatus: "free",
-    defaultModel: "gemini-3.8-flash",
-    freeModels: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
-    limitsNote:
-      "Free tier per Google Cloud project (not per key), no billing card needed. Google does not publish fixed free limits; your project's RPM/TPM/RPD are shown in AI Studio (developer reports ~20 requests/day on the main Flash model, ~500/day on Flash-Lite — reported, unverified). Free-tier prompts may be used to improve Google products.",
-    keyHint: "AIza…",
-  },
-  {
-    id: "openrouter",
-    label: "OpenRouter",
-    protocol: "openai-chat",
-    authScheme: "bearer",
-    baseUrl: "https://openrouter.ai/api/v1",
-    freeStatus: "free",
-    defaultModel: "openrouter/free",
-    // Live list rotates; validation filters the provider's own /models
-    // response for :free ids instead of trusting this snapshot.
-    freeModels: ["openrouter/free"],
-    limitsNote:
-      "Models ending in :free cost $0/token, capped at 20 requests/min and 50 requests/day (1,000/day once the account has bought $10 of credits, ever). Daily counter resets 00:00 UTC; failed attempts count.",
-    keyHint: "sk-or-…",
-  },
-  {
-    id: "groq",
-    label: "Groq",
-    protocol: "openai-chat",
-    authScheme: "bearer",
-    baseUrl: "https://api.groq.com/openai/v1",
-    freeStatus: "free",
-    defaultModel: "openai/gpt-oss-120b",
-    freeModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
-    limitsNote:
-      "Free plan, per organization: each chat model 10 requests/min, 100 requests/day, 8K tokens/min, 200K tokens/day (Groq rate-limits page read 2026-12-15; limits were cut from 30/min + 1,000/day earlier in December, so expect change). Llama chat models left the free plan in 2026.",
-    keyHint: "gsk_…",
-  },
-  {
-    id: "mistral",
-    label: "Mistral",
-    protocol: "openai-chat",
-    authScheme: "bearer",
-    baseUrl: "https://api.mistral.ai/v1",
-    freeStatus: "not-free",
-    defaultModel: "mistral-large-latest",
-    freeModels: [],
-    limitsNote:
-      "No free API usage as of 2026-11: Free mode covers browser products only, and API keys return HTTP 402 until pay-as-you-go credits or a paid plan are added. A paid Mistral key works here; do not plan on it being free.",
-    keyHint: "",
-  },
-  {
-    id: "cerebras",
-    label: "Cerebras",
-    protocol: "openai-chat",
-    authScheme: "bearer",
-    baseUrl: "https://api.cerebras.ai/v1",
-    freeStatus: "trial",
-    defaultModel: "gpt-oss-120b",
-    freeModels: [],
-    trialModels: ["gpt-oss-120b", "qwen-3.8-27b"],
-    limitsNote:
-      "No permanent free tier: new accounts get a one-time $5 trial credit (payment method required) that expires after 30 days, then access pauses until credits are bought. Trial rate limits are tight (gpt-oss-120b: 5 requests/min, 1M tokens/day).",
-    keyHint: "csk-…",
-  },
-  {
-    id: "ollama",
-    label: "Ollama (local)",
-    protocol: "openai-chat",
-    authScheme: "none",
-    baseUrl: "http://127.0.0.1:11434/v1",
-    freeStatus: "local",
-    defaultModel: "",
-    freeModels: [],
-    limitsNote:
-      "Runs on your machine: no key, no quota, no per-token cost. The cost is the one-time model download (GBs) and your hardware's speed. The helper installer picks a model for your RAM/VRAM tier.",
-    keyHint: "",
-  },
-];
+export const FREE_PROVIDERS_VERIFIED_AT = PROVIDERS_VERIFIED_AT;
+
+/** Providers offered as free/BYO routes, in display order. Facts come from
+ *  shared/providers.mjs FREE_TIER — edit there, never here. */
+const FREE_PROVIDER_IDS = ["gemini", "openrouter", "groq", "zai", "cloudflare", "mistral", "cerebras", "ollama"];
+
+export const FREE_PROVIDERS = FREE_PROVIDER_IDS.map((id) => {
+  const d = PROVIDER_DEFAULTS.find((p) => p.id === id);
+  const f = FREE_TIER[id];
+  return {
+    id: d.id,
+    label: d.label,
+    protocol: d.protocol,
+    authScheme: d.authScheme,
+    baseUrl: id === "ollama" ? "http://127.0.0.1:11434/v1" : d.baseUrl,
+    freeStatus: f.status,
+    defaultModel: id === "ollama" ? "" : d.model,
+    freeModels: [...f.freeModels],
+    ...(f.trialModels ? { trialModels: [...f.trialModels] } : {}),
+    ...(d.requiresAccountId ? { requiresAccountId: true } : {}),
+    limitsNote: f.note,
+    keyHint: d.keyHint || "",
+  };
+});
 
 export function freeProvider(id) {
   return FREE_PROVIDERS.find((p) => p.id === String(id || "").toLowerCase()) || null;
@@ -127,20 +70,22 @@ export function freeProviderCatalog() {
       defaultModel: p.defaultModel,
       freeModels: [...p.freeModels],
       ...(p.trialModels ? { trialModels: [...p.trialModels] } : {}),
+      ...(p.requiresAccountId ? { requiresAccountId: true } : {}),
       limitsNote: p.limitsNote,
       keyHint: p.keyHint,
     })),
   };
 }
 
-function modelsRequest(provider, apiKey) {
+function modelsRequest(provider, apiKey, accountId) {
   if (provider.id === "gemini") {
     return { url: `${provider.baseUrl}/models`, headers: { "x-goog-api-key": apiKey } };
   }
   if (provider.id === "ollama") {
     return { url: "http://127.0.0.1:11434/api/tags", headers: {} };
   }
-  return { url: `${provider.baseUrl}/models`, headers: { authorization: `Bearer ${apiKey}` } };
+  const base = resolveProviderBaseUrl(provider, { accountId });
+  return { url: `${base}/models`, headers: { authorization: `Bearer ${apiKey}` } };
 }
 
 function extractModelIds(provider, json) {
@@ -190,8 +135,11 @@ export async function validateProviderKey(providerId, apiKey, deps = {}) {
   if (provider.authScheme !== "none" && !key) {
     return { ok: false, providerId: provider.id, freeStatus: provider.freeStatus, status: 0, models: [], freeModels: [], error: `${provider.label} needs an API key to validate` };
   }
+  if (provider.requiresAccountId && !String(deps.accountId || "").trim()) {
+    return { ok: false, providerId: provider.id, freeStatus: provider.freeStatus, status: 0, models: [], freeModels: [], error: `${provider.label} needs your Cloudflare account id as well as the API token — the account id goes in the URL path` };
+  }
   const fetchFn = deps.fetch || fetch;
-  const { url, headers } = modelsRequest(provider, key);
+  const { url, headers } = modelsRequest(provider, key, deps.accountId);
   let res;
   try {
     res = await fetchFn(url, { headers, signal: AbortSignal.timeout(deps.timeoutMs ?? 15_000) });

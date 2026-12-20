@@ -1,7 +1,15 @@
 /**
  * Provider identity, wire protocols and the 3-stage "Paste-to-Add" pre-parser (docs/notes/03).
- * Isomorphic and dependency-free so the browser, API routes and tests share one implementation.
+ * Isomorphic so the browser, API routes and tests share one implementation.
+ * The catalog itself lives in shared/providers.mjs (single source of truth);
+ * this module re-exports it typed and adds parsing/picker logic.
  */
+import {
+  PROVIDER_DEFAULTS as SHARED_PROVIDER_DEFAULTS,
+  CATALOG_PROVIDER_IDS as SHARED_CATALOG_PROVIDER_IDS,
+  RETIRED_MODELS,
+  resolveProviderBaseUrl,
+} from "../../../shared/providers.mjs";
 
 export type BuiltInProviderId =
   | "anthropic"
@@ -11,6 +19,8 @@ export type BuiltInProviderId =
   | "xai"
   | "deepseek"
   | "groq"
+  | "zai"
+  | "cloudflare"
   | "cerebras"
   | "nvidia"
   | "mistral"
@@ -19,6 +29,7 @@ export type BuiltInProviderId =
   | "cohere"
   | "vercel"
   | "mercury"
+  | "siliconflow"
   | "ollama"
   | "lmstudio"
   | "custom";
@@ -36,28 +47,11 @@ export type ProviderDefaults = {
   local?: boolean;
   /** Placeholder shown in the API-key field (never a real key). */
   keyHint?: string;
+  /** Base URL contains {account_id} (Cloudflare): a second credential field. */
+  requiresAccountId?: boolean;
 };
 
-export const PROVIDER_DEFAULTS: ProviderDefaults[] = [
-  { id: "anthropic", label: "Anthropic", protocol: "anthropic", authScheme: "header", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], keyHint: "sk-ant-…" },
-  { id: "openai", label: "OpenAI", protocol: "openai-responses", authScheme: "bearer", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", models: ["gpt-4.1", "gpt-5", "gpt-4o", "o4-mini"], keyHint: "sk-…" },
-  { id: "gemini", label: "Google Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-pro", models: ["gemini-2.5-pro", "gemini-2.5-flash"], keyHint: "AIza…" },
-  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", models: ["openrouter/free", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1", "qwen/qwen3-coder", "moonshotai/kimi-k2"], keyHint: "sk-or-…" },
-  { id: "xai", label: "xAI (Grok)", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.x.ai/v1", model: "grok-4", models: ["grok-4", "grok-code-fast-1"], keyHint: "xai-…" },
-  { id: "deepseek", label: "DeepSeek", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", models: ["deepseek-chat", "deepseek-reasoner"], keyHint: "sk-…" },
-  { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", models: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"], keyHint: "gsk_…" },
-  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "gpt-oss-120b", models: ["gpt-oss-120b"], keyHint: "csk-…" },
-  { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.3-70b-instruct", models: ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1"], keyHint: "nvapi-…" },
-  { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", models: ["mistral-large-latest", "codestral-latest", "mistral-medium-latest"] },
-  { id: "together", label: "Together", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", models: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"] },
-  { id: "fireworks", label: "Fireworks", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/llama-v3p3-70b-instruct", models: ["accounts/fireworks/models/llama-v3p3-70b-instruct", "accounts/fireworks/models/deepseek-r1"], keyHint: "fw_…" },
-  { id: "cohere", label: "Cohere", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cohere.com/compatibility/v1", model: "command-a-03-2025", models: ["command-a-03-2025", "command-r-plus-08-2024"] },
-  { id: "vercel", label: "Vercel AI Gateway", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://ai-gateway.vercel.sh/v1", model: "openai/gpt-4.1", models: ["openai/gpt-4.1", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"], keyHint: "vck_…" },
-  { id: "mercury", label: "Mercury", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.inceptionlabs.ai/v1", model: "mercury-2", models: ["mercury-2", "mercury-coder"] },
-  { id: "ollama", label: "Ollama (Local)", protocol: "openai-chat", authScheme: "none", baseUrl: "http://localhost:11434/v1", model: "qwen2.5-coder", models: [], local: true },
-  { id: "lmstudio", label: "LM Studio", protocol: "openai-chat", authScheme: "none", baseUrl: "http://localhost:1234/v1", model: "local-model", models: [], local: true },
-  { id: "custom", label: "Custom OpenAI-Compatible", protocol: "openai-chat", authScheme: "bearer", baseUrl: "", model: "", models: [] },
-];
+export const PROVIDER_DEFAULTS = SHARED_PROVIDER_DEFAULTS as ProviderDefaults[];
 
 // https://inference-docs.cerebras.ai/support/deprecation
 // https://openrouter.ai/collections/free-models
@@ -65,7 +59,7 @@ export function validateCatalog(entries: ProviderDefaults[]) {
   const ids = new Set<string>();
   for (const p of entries) {
     const invalid = p.models.some(m => !m || /\s/.test(m) ||
-      (p.id === "cerebras" && ["llama-3.3-70b", "qwen-3-32b"].includes(m)));
+      (RETIRED_MODELS[p.id] ?? []).includes(m));
     if (ids.has(p.id) || invalid || new Set(p.models).size !== p.models.length ||
       (!p.local && p.id !== "custom" && (!p.models.includes(p.model) || new URL(p.baseUrl).protocol !== "https:"))) {
       throw new Error("Invalid provider catalog entry: " + p.id);
@@ -122,6 +116,8 @@ const HOST_HINTS: { re: RegExp; providerId: BuiltInProviderId }[] = [
   { re: /api\.groq\.com/i, providerId: "groq" },
   { re: /api\.x\.ai/i, providerId: "xai" },
   { re: /api\.deepseek\.com/i, providerId: "deepseek" },
+  { re: /api\.z\.ai/i, providerId: "zai" },
+  { re: /api\.cloudflare\.com/i, providerId: "cloudflare" },
   { re: /api\.cerebras\.ai/i, providerId: "cerebras" },
   { re: /integrate\.api\.nvidia\.com/i, providerId: "nvidia" },
   { re: /api\.mistral\.ai/i, providerId: "mistral" },
@@ -299,10 +295,7 @@ export function fingerprintSecret(secret: string): string {
 /* ───────────── catalog picker + one-step key entry ───────────── */
 
 /** Providers offered in the picker, in display order (extras stay paste-detectable). */
-export const CATALOG_PROVIDER_IDS: BuiltInProviderId[] = [
-  "anthropic", "openai", "gemini", "openrouter", "xai", "deepseek", "groq", "cerebras",
-  "nvidia", "mistral", "together", "fireworks", "cohere", "vercel", "ollama", "custom",
-];
+export const CATALOG_PROVIDER_IDS = SHARED_CATALOG_PROVIDER_IDS as BuiltInProviderId[];
 
 export const catalogProviders = (): ProviderDefaults[] =>
   CATALOG_PROVIDER_IDS.map((id) => providerDefaults(id));
@@ -315,12 +308,13 @@ export function searchProviders(query: string): ProviderDefaults[] {
   return all.filter((p) => p.label.toLowerCase().includes(q) || p.id.includes(q));
 }
 
-export type KeyEntry = { apiKey?: string; baseUrl?: string; model?: string; label?: string };
+export type KeyEntry = { apiKey?: string; baseUrl?: string; model?: string; label?: string; accountId?: string };
 
 /** Validates a one-step key entry before any network call. Returns an error string or null. */
 export function validateKeyEntry(id: BuiltInProviderId, entry: KeyEntry): string | null {
   const d = providerDefaults(id);
   if (d.authScheme !== "none" && !entry.apiKey?.trim()) return "Paste an API key first.";
+  if (d.requiresAccountId && !entry.accountId?.trim()) return "Paste your Cloudflare account id too — it goes in the URL path.";
   if (id === "custom") {
     const url = entry.baseUrl?.trim() ?? "";
     if (!/^https?:\/\/[^\s]+$/i.test(url)) return "Enter a valid base URL (https://…).";
@@ -340,7 +334,7 @@ export function catalogSavePayload(id: BuiltInProviderId, entry: KeyEntry, probe
     providerId: d.id,
     protocol: d.protocol,
     authScheme: d.authScheme,
-    baseUrl: normalizeBaseUrl(entry.baseUrl?.trim() || d.baseUrl, d.protocol),
+    baseUrl: normalizeBaseUrl(entry.baseUrl?.trim() || resolveProviderBaseUrl(d, { accountId: entry.accountId }) || d.baseUrl, d.protocol),
     model: entry.model?.trim() || models[0] || d.model,
     models,
     label: entry.label?.trim() || d.label,

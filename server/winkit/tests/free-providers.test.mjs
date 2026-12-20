@@ -12,14 +12,17 @@ const KEY = "test-key-fixture-not-real-1234567890";
 const okJson = (body) => async () => ({ ok: true, status: 200, json: async () => body });
 const errStatus = (status) => async () => ({ ok: false, status, json: async () => ({}) });
 
-test("catalog: six providers, honest free status labels", () => {
+test("catalog: eight providers, honest free status labels", () => {
   const { providers, verifiedAt } = freeProviderCatalog();
-  assert.deepEqual(providers.map((p) => p.id), ["gemini", "openrouter", "groq", "mistral", "cerebras", "ollama"]);
+  assert.deepEqual(providers.map((p) => p.id), ["gemini", "openrouter", "groq", "zai", "cloudflare", "mistral", "cerebras", "ollama"]);
   assert.match(verifiedAt, /^\d{4}-\d{2}-\d{2}$/);
   const byId = Object.fromEntries(providers.map((p) => [p.id, p]));
   assert.equal(byId.gemini.freeStatus, "free");
   assert.equal(byId.openrouter.freeStatus, "free");
   assert.equal(byId.groq.freeStatus, "free");
+  assert.equal(byId.zai.freeStatus, "free");
+  assert.equal(byId.cloudflare.freeStatus, "free");
+  assert.equal(byId.cloudflare.requiresAccountId, true);
   assert.equal(byId.cerebras.freeStatus, "trial"); // $5/30-day trial, NOT a free tier
   assert.equal(byId.mistral.freeStatus, "not-free"); // Free mode has no API usage
   assert.equal(byId.ollama.freeStatus, "local");
@@ -131,4 +134,30 @@ test("configure: failed validation saves nothing", async () => {
   assert.equal(fs.existsSync(path.join(home, "providers.json")), false);
   assert.equal(fs.existsSync(path.join(home, "vault.enc")), false);
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("validate: zai free models intersected; cloudflare needs account id in URL", async () => {
+  const z = await validateProviderKey("zai", KEY, {
+    fetch: okJson({ data: [{ id: "glm-4.7-flash" }, { id: "glm-5.3-flash" }] }),
+  });
+  assert.equal(z.ok, true);
+  assert.deepEqual(z.freeModels, ["glm-4.7-flash"], "paid glm-5.3-flash never offered as free");
+
+  let fetched = false;
+  const noAcct = await validateProviderKey("cloudflare", KEY, {
+    fetch: async () => { fetched = true; return { ok: true, status: 200, json: async () => ({}) }; },
+  });
+  assert.equal(noAcct.ok, false);
+  assert.match(noAcct.error, /account id/);
+  assert.equal(fetched, false, "no network call without the account id");
+
+  let seenUrl = "";
+  const cf = await validateProviderKey("cloudflare", KEY, {
+    accountId: "acct123",
+    fetch: async (url) => { seenUrl = url; return { ok: true, status: 200, json: async () => ({ data: [{ id: "@cf/openai/gpt-oss-120b" }, { id: "@cf/moonshotai/kimi-k2.6" }] }) }; },
+  });
+  assert.equal(cf.ok, true);
+  assert.equal(seenUrl, "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1/models");
+  assert.deepEqual(cf.freeModels, ["@cf/openai/gpt-oss-120b"], "paid-only models intersected out");
+  assert.ok(!JSON.stringify(cf).includes(KEY));
 });
