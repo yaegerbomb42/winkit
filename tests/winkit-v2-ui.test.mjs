@@ -144,4 +144,20 @@ const messageText = eval("(" + extract("messageText").replace(/^function message
 assert.equal(messageText([{ type: "text", text: "hi" }]), "hi");
 assert.equal(messageText(null), "");
 
+/* Daemon pairing claim: pairing code -> scoped session token, sent as Bearer
+   only to the daemon base it was issued for. Health is public; runs are not. */
+assert.ok(html.includes('id="daemon-pair"') && html.includes('id="daemon-pair-btn"'), "pairing field + button in setup");
+assert.ok(js.includes('"/auth/pair"'), "pairing claim endpoint used");
+assert.ok(js.includes("claimPairing"), "claim helper exists");
+assert.ok(js.includes("const tok = daemonTokenFor(base);"), "daemon calls resolve the scoped token");
+assert.ok(js.includes("daemon reachable"), "reachable-but-unpaired daemon labelled honestly");
+assert.ok(js.includes("Pairing link was not claimed"), "expired/failed link claim explained");
+assert.ok(js.includes("pairing needed for runs"), "unpaired reachable daemon says runs need pairing");
+globalThis.settings = { daemonToken: "tok123", daemonTokenBase: "https://example.test/winkit" };
+const daemonTokenFor = eval("(" + extract("daemonTokenFor").replace(/^function daemonTokenFor/, "function").replaceAll("settings", "globalThis.settings") + ")");
+assert.equal(daemonTokenFor("https://example.test/winkit"), "tok123");
+assert.equal(daemonTokenFor("https://example.test/winkit/"), "tok123", "trailing slash normalized");
+assert.equal(daemonTokenFor("https://other.test/winkit"), "", "token never sent to a different daemon");
+assert.equal(daemonTokenFor(""), "", "no token without a base");
+
 console.log("winkit-v2-ui: all checks passed");
