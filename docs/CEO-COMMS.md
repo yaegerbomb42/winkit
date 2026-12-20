@@ -136,3 +136,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 17:05 CST CEO1 done #371 trajectory/resource merged 11944282, CI pass, targeted 49/49. Live proof pending redeploy.
 - CEO1 claim 2026-12-20: browser/computer territory, branch muse/browser-computer-grounding (adapters, grounding, act/verify/takeover, VM screen stream). No overlap with #359/#341.
 - CEO1 claim 2026-12-20 16:47 CST: BACKEND telemetry/approvals/persistence muse/backend-telemetry-approvals — event journal exactly-once, approvals dispatch, per-user VPS relay persistence, connector scopes, redaction; open #359 UI / #341 claude-merc no overlap.
+
+- CEO1 done 2026-12-20: browser/computer #366 merged 5c9b2ed, CI 6/6 incl Sonar. Screen stream + grounding + adapters live in code; redeploy + real session proof still Mac/VPS-blocked, P0 NO-GO unchanged.
