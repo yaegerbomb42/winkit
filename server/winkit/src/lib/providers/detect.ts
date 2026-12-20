@@ -143,7 +143,25 @@ const ENV_NAME_PROVIDERS: Record<string, BuiltInProviderId> = Object.fromEntries
 
 /** Strips endpoint suffixes so the base URL is what adapters append their paths to. */
 export function normalizeBaseUrl(url: string, protocol?: WireProtocol): string {
-  let u = url.trim().replace(/[)\].,;'"]+$/, "").replace(/\/+$/, "");
+  let u = url.trim().replace(/[)\].,;'"]+$/, "");
+  // A base URL is persisted on the profile and shown back in the edit form,
+  // so it must never carry secrets: strip embedded credentials and any
+  // query/fragment (the paste path already does; the catalog/custom entry
+  // path reaches storage through here only). Query auth cannot work as a
+  // base anyway — adapters append paths after it.
+  try {
+    const parsed = new URL(u);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      parsed.username = "";
+      parsed.password = "";
+      parsed.search = "";
+      parsed.hash = "";
+      // URL serialization percent-encodes the Cloudflare {account_id}
+      // template placeholder; restore it so resolution still finds it.
+      u = parsed.toString().replace(/%7Baccount_id%7D/gi, "{account_id}");
+    }
+  } catch { /* not a URL: fall through to string handling */ }
+  u = u.replace(/\/+$/, "");
   u = u.replace(/\/(chat\/completions|responses|messages|models)$/i, "");
   u = u.replace(/\/models\/[^/]+:(stream)?generateContent$/i, "");
   if (protocol === "anthropic") u = u.replace(/\/v1$/i, "");
