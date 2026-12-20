@@ -530,7 +530,7 @@ export const anthropicAdapter: ProviderAdapter = {
           const u = rec(j.usage);
           if (u.output_tokens !== undefined) out.push({ type: "usage", outputTokens: Number(u.output_tokens) || 0 });
           const sr = rec(j.delta).stop_reason;
-          if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : "end_turn" });
+          if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" });
         }
         return out;
       },
@@ -554,7 +554,7 @@ export const anthropicAdapter: ProviderAdapter = {
     }
     out.push({ type: "usage", outputTokens: Number(rec(j.usage).output_tokens) || 0 });
     const sr = j.stop_reason;
-    out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : "end_turn" });
+    out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "refusal" ? "content_filter" : "end_turn" });
     return out;
   },
 };
@@ -617,6 +617,7 @@ export const openaiChatAdapter: ProviderAdapter = {
     const tools = new Map<number, string>();
     let finish: unknown = null;
     let sawTool = false;
+    let sawRefusal = false;
     return {
       push(data) {
         if (data.trim() === "[DONE]") return [];
@@ -631,6 +632,7 @@ export const openaiChatAdapter: ProviderAdapter = {
         const reasoning = reasoningText(d.reasoning_content ?? d.reasoning ?? d.reasoning_details);
         if (reasoning) out.push({ type: "thinking", text: reasoning });
         if (typeof d.content === "string" && d.content) out.push({ type: "text", text: d.content });
+        if (typeof d.refusal === "string" && d.refusal) { sawRefusal = true; out.push({ type: "text", text: d.refusal }); }
         for (const raw of arr(d.tool_calls)) {
           const tc = rec(raw);
           const k = tc.index === undefined ? 0 : Number(tc.index);
@@ -646,7 +648,7 @@ export const openaiChatAdapter: ProviderAdapter = {
         return out;
       },
       end() {
-        return [{ type: "stop", reason: sawTool ? "tool_use" : stopFromOpenAI(finish) }];
+        return [{ type: "stop", reason: sawTool ? "tool_use" : sawRefusal ? "content_filter" : stopFromOpenAI(finish) }];
       },
     };
   },
@@ -660,6 +662,8 @@ export const openaiChatAdapter: ProviderAdapter = {
     const reasoning = reasoningText(m.reasoning_content ?? m.reasoning ?? m.reasoning_details);
     if (reasoning) out.push({ type: "thinking", text: reasoning });
     if (typeof m.content === "string" && m.content) out.push({ type: "text", text: m.content });
+    const refusal = typeof m.refusal === "string" && m.refusal ? m.refusal : "";
+    if (refusal) out.push({ type: "text", text: refusal });
     let i = 0;
     for (const raw of arr(m.tool_calls)) {
       const tc = rec(raw);
@@ -671,7 +675,7 @@ export const openaiChatAdapter: ProviderAdapter = {
     }
     const u = rec(j.usage);
     out.push({ type: "usage", inputTokens: Number(u.prompt_tokens) || 0, outputTokens: Number(u.completion_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(u) });
-    out.push({ type: "stop", reason: i ? "tool_use" : stopFromOpenAI(ch.finish_reason) });
+    out.push({ type: "stop", reason: i ? "tool_use" : refusal ? "content_filter" : stopFromOpenAI(ch.finish_reason) });
     return out;
   },
 };
@@ -727,6 +731,7 @@ export const openaiResponsesAdapter: ProviderAdapter = {
     const indexByItem = new Map<string, number>();
     let next = 0;
     let sawTool = false;
+    let sawRefusal = false;
     let incomplete = false;
     return {
       push(data) {
@@ -740,6 +745,9 @@ export const openaiResponsesAdapter: ProviderAdapter = {
             break;
           case "response.output_text.delta":
             if (j.delta) out.push({ type: "text", text: str(j.delta) });
+            break;
+          case "response.refusal.delta":
+            if (j.delta) { sawRefusal = true; out.push({ type: "text", text: str(j.delta) }); }
             break;
           case "response.reasoning_summary_text.delta":
           case "response.reasoning_text.delta":
@@ -773,7 +781,7 @@ export const openaiResponsesAdapter: ProviderAdapter = {
             if (j.type === "response.incomplete") incomplete = true;
             out.push({ type: "usage", inputTokens: Number(u.input_tokens) || 0, outputTokens: Number(u.output_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(u) });
             const filtered = rec(r.incomplete_details).reason === "content_filter";
-            out.push({ type: "stop", reason: sawTool ? "tool_use" : incomplete ? (filtered ? "content_filter" : "max_tokens") : "end_turn" });
+            out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal || (incomplete && filtered) ? "content_filter" : incomplete ? "max_tokens" : "end_turn" });
             break;
           }
           case "error":
@@ -790,10 +798,14 @@ export const openaiResponsesAdapter: ProviderAdapter = {
     const j = rec(json);
     const out: CanonicalStreamEvent[] = [{ type: "start", id: str(j.id) }];
     let i = 0;
+    let sawRefusal = false;
     for (const raw of arr(j.output)) {
       const item = rec(raw);
       if (item.type === "message") {
-        for (const c of arr(item.content)) if (rec(c).type === "output_text") out.push({ type: "text", text: str(rec(c).text) });
+        for (const c of arr(item.content)) {
+          if (rec(c).type === "output_text") out.push({ type: "text", text: str(rec(c).text) });
+          else if (rec(c).type === "refusal" && str(rec(c).refusal)) { sawRefusal = true; out.push({ type: "text", text: str(rec(c).refusal) }); }
+        }
       } else if (item.type === "reasoning") {
         for (const c of arr(item.summary)) out.push({ type: "thinking", text: str(rec(c).text) });
       } else if (item.type === "function_call") {
@@ -805,7 +817,7 @@ export const openaiResponsesAdapter: ProviderAdapter = {
     }
     const u = rec(j.usage);
     out.push({ type: "usage", inputTokens: Number(u.input_tokens) || 0, outputTokens: Number(u.output_tokens) || 0 });
-    out.push({ type: "stop", reason: i ? "tool_use" : j.status === "incomplete" ? "max_tokens" : "end_turn" });
+    out.push({ type: "stop", reason: i ? "tool_use" : sawRefusal || rec(j.incomplete_details).reason === "content_filter" ? "content_filter" : j.status === "incomplete" ? "max_tokens" : "end_turn" });
     return out;
   },
 };
@@ -877,6 +889,7 @@ export const geminiNativeAdapter: ProviderAdapter = {
   createStreamParser() {
     let toolIndex = 0;
     let sawTool = false;
+    let blocked = false;
     let finish = "";
     let usage: CanonicalStreamEvent | null = null;
     return {
@@ -885,6 +898,8 @@ export const geminiNativeAdapter: ProviderAdapter = {
         const upstreamError = upstreamErrorMessage(j);
         if (upstreamError) return [{ type: "error", message: upstreamError }];
         const out: CanonicalStreamEvent[] = [];
+        const blockReason = str(rec(j.promptFeedback).blockReason);
+        if (blockReason && blockReason !== "BLOCK_REASON_UNSPECIFIED") blocked = true;
         const cand = rec(arr(j.candidates)[0]);
         for (const raw of arr(rec(cand.content).parts)) {
           const p = rec(raw);
@@ -906,7 +921,7 @@ export const geminiNativeAdapter: ProviderAdapter = {
       end() {
         const out: CanonicalStreamEvent[] = [];
         if (usage) out.push(usage);
-        out.push({ type: "stop", reason: sawTool ? "tool_use" : finish === "MAX_TOKENS" ? "max_tokens" : GEMINI_FILTERED.has(finish) ? "content_filter" : "end_turn" });
+        out.push({ type: "stop", reason: sawTool ? "tool_use" : blocked || GEMINI_FILTERED.has(finish) ? "content_filter" : finish === "MAX_TOKENS" ? "max_tokens" : "end_turn" });
         return out;
       },
     };

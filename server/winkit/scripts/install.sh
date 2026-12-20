@@ -215,7 +215,7 @@ run_installer() {
   case "$0" in
     */install.sh|install.sh)
       here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
-      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
+      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/lib/atomic-write.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
         for a in "$@"; do
           if [ "$a" = "--helper" ]; then
             # Strip --helper; the rest are helper.mjs flags (array-safe).
@@ -241,6 +241,7 @@ run_installer() {
   curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
   curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
   curl -fsSL "$base/lib/helper.mjs" -o "$tmp/scripts/lib/helper.mjs"
+  curl -fsSL "$base/lib/atomic-write.mjs" -o "$tmp/scripts/lib/atomic-write.mjs"
   curl -fsSL "${base%/scripts}/shared/hardware.mjs" -o "$tmp/shared/hardware.mjs"
   curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
   curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"

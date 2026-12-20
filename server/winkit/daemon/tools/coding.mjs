@@ -121,26 +121,60 @@ export function applyPatchesAtomic(root, patches) {
   }));
 }
 
+// Grep ceilings. The tool schema declares maxResults <= 200, but the handler
+// passes agent input straight through, so the caps must be enforced here —
+// a caller-supplied maxFileBytes/maxResults used to lift them entirely
+// (measured: 3MiB file read whole, 300 hits vs the declared 200 maximum).
+// Scan budget is an estimate: grep runs synchronously on the daemon event
+// loop, so total files/bytes read per call are bounded and truncation is
+// reported instead of silently returning a partial "no matches".
+export const GREP_MAX_RESULTS = 200;
+export const GREP_MAX_FILE_BYTES = 512 * 1024;
+export const GREP_MAX_PATTERN_CHARS = 512;
+export const GREP_MAX_SCAN_FILES = 2000;
+export const GREP_MAX_SCAN_BYTES = 8 * 1024 * 1024;
+
+const clampCap = (value, fallback, ceiling) =>
+  Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), ceiling) : fallback;
+
 /** Bounded grep over a jailed tree. Skips node_modules/.git, caps results. */
-export function grepTree(root, { pattern, maxResults = 50, maxFileBytes = 512 * 1024 } = {}) {
+export function grepTree(root, { pattern, maxResults = 50, maxFileBytes = GREP_MAX_FILE_BYTES } = {}) {
+  if (typeof pattern !== "string" || !pattern) throw new Error("pattern required");
+  if (pattern.length > GREP_MAX_PATTERN_CHARS) throw new Error("pattern too long (max " + GREP_MAX_PATTERN_CHARS + " chars)");
+  // A nested quantifier like (a+)+ backtracks exponentially on a long line
+  // and a synchronous RegExp test cannot be interrupted once started.
+  if (/\([^()]*[+*][^()]*\)\s*(?:[+*]|\{\d)/.test(pattern)) throw new Error("nested quantifier in pattern refused (catastrophic backtracking risk)");
+  const resultCap = clampCap(maxResults, 50, GREP_MAX_RESULTS);
+  const fileCap = clampCap(maxFileBytes, GREP_MAX_FILE_BYTES, GREP_MAX_FILE_BYTES);
   const re = new RegExp(pattern), base = fs.realpathSync(root), hits = [];
+  let scannedFiles = 0, scannedBytes = 0, truncatedReason = null;
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (hits.length >= maxResults) return;
+      if (truncatedReason) return;
+      if (hits.length >= resultCap) { truncatedReason = "result cap " + resultCap; return; }
       if (e.name === "node_modules" || e.name === ".git") continue;
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.isFile() && fs.statSync(p).size <= maxFileBytes) {
+      else if (e.isFile()) {
+        const size = fs.statSync(p).size;
+        if (size > fileCap) continue;
+        if (scannedFiles >= GREP_MAX_SCAN_FILES || scannedBytes + size > GREP_MAX_SCAN_BYTES) {
+          truncatedReason = "scan budget (" + GREP_MAX_SCAN_FILES + " files / " + GREP_MAX_SCAN_BYTES + " bytes)";
+          return;
+        }
+        scannedFiles++;
+        scannedBytes += size;
         const text = fs.readFileSync(p, "utf8");
         text.split("\n").forEach((line, i) => {
-          if (hits.length < maxResults && re.test(line))
+          if (hits.length < resultCap && re.test(line))
             hits.push({ file: path.relative(base, p), line: i + 1, text: line.trim().slice(0, 200) });
         });
       }
     }
   };
   walk(base);
-  return { hits, truncated: hits.length >= maxResults };
+  if (!truncatedReason && hits.length >= resultCap) truncatedReason = "result cap " + resultCap;
+  return { hits, truncated: !!truncatedReason, truncatedReason, scannedFiles, scannedBytes };
 }
 
 export function codingTools(root) {
@@ -180,7 +214,7 @@ export function codingTools(root) {
       verification: "hits carry file+line provenance",
       input: { type: "object", required: ["pattern"], properties: { pattern: { type: "string", minLength: 1 }, maxResults: { type: "integer", minimum: 1, maximum: 200 } } },
       output: { type: "object", required: ["hits"] },
-      handler: (input) => grepTree(root, input),
+      handler: ({ pattern, maxResults } = {}) => grepTree(root, { pattern, maxResults }),
     },
   ];
 }
