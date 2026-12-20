@@ -532,3 +532,11 @@ assert.ok(studioJs.includes('storage.get("mode", "auto")'), "auto free/local def
 assert.ok(studioJs.includes("never faked"), "honest VM placeholder");
 assert.ok(studioCss.includes("grid-template-columns:minmax(0,1.05fr)"), "bar left, VM right");
 console.log("simple first-paint checks passed");
+
+/* Mission workspace union: 3-column shell must not regress first paint. */
+assert.ok(studioJs.includes('id="mission-shell"') && studioJs.includes('id="mission-objective"') && studioJs.includes('id="mission-plan"'), "mission objective/plan column");
+assert.ok(studioJs.includes('id="mission-telemetry"') && studioJs.includes('id="mission-artifacts"') && studioJs.includes('id="mission-approvals"'), "mission telemetry/artifacts/approvals column");
+assert.ok(studioJs.includes('id="vm-card"') && studioJs.includes('id="landing-choices"'), "mission union keeps VM card + six choices");
+assert.ok(studioJs.includes("live steering is not available yet"), "direct form honest: queue-next, not fake steering");
+assert.ok(studioCss.includes("#mission-shell"), "mission shell grid");
+console.log("mission workspace checks passed");
