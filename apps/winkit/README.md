@@ -38,7 +38,7 @@ Winkit has three homes; do not confuse them:
 
 | Home | What | Source of truth |
 |---|---|---|
-| `apps/winkit/` (this dir, `main`) | GitHub Pages static export, live at https://yaegerbomb42.github.io/apps/winkit/ | Built output — never hand-edit, never deploy daemon from it |
+| `apps/winkit/` (this dir, `main`) | GitHub Pages static export, live at https://winkit.live/apps/winkit/ | Built output — never hand-edit, never deploy daemon from it |
 | `server/winkit/` (`main`) | Daemon + web source mirror | Mirrors the `winkit-source` branch |
 | `winkit-source` branch | Snapshot of the Winkit source repo (`~/workspace/winkit`, main `059ac0e` at last snapshot `d6b7146`) | What the VPS runner builds |
 

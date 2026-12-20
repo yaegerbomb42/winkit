@@ -11,7 +11,7 @@ vault. Security reports are taken seriously.
 Report privately through GitHub's private vulnerability reporting for this
 repository:
 
-<https://github.com/yaegerbomb42/yaegerbomb42.github.io/security/advisories/new>
+<https://github.com/yaegerbomb42/winkit/security/advisories/new>
 
 Please include:
 

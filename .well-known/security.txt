@@ -1,9 +1,9 @@
-# security.txt for https://yaegerbomb42.github.io
+# security.txt for https://winkit.live
 # Format: RFC 9116 (https://www.rfc-editor.org/rfc/rfc9116)
 
-Contact: https://github.com/yaegerbomb42/yaegerbomb42.github.io/security/advisories/new
-Contact: https://github.com/yaegerbomb42/yaegerbomb42.github.io/issues
+Contact: https://github.com/yaegerbomb42/winkit/security/advisories/new
+Contact: https://github.com/yaegerbomb42/winkit/issues
 Expires: 2027-12-31T23:59:59Z
 Preferred-Languages: en
-Canonical: https://yaegerbomb42.github.io/.well-known/security.txt
-Policy: https://github.com/yaegerbomb42/yaegerbomb42.github.io
+Canonical: https://winkit.live/.well-known/security.txt
+Policy: https://github.com/yaegerbomb42/winkit

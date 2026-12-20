@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability (private)
-    url: https://github.com/yaegerbomb42/yaegerbomb42.github.io/security/advisories/new
+    url: https://github.com/yaegerbomb42/winkit/security/advisories/new
     about: Report security issues privately — never as a public issue. See server/winkit/SECURITY.md.
   - name: Winkit install help
-    url: https://github.com/yaegerbomb42/yaegerbomb42.github.io/blob/main/server/winkit/README.md
+    url: https://github.com/yaegerbomb42/winkit/blob/main/server/winkit/README.md
     about: Two-click install, hardware/model table, and honest first-run limits.
