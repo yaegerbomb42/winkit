@@ -85,10 +85,29 @@ export function createCalendar({ now = () => Date.now() } = {}) {
       events.set(id, event);
       return { ...event, guests: [...event.guests] };
     },
-    update(id, patch) {
+    update(id, patch = {}) {
       const cur = events.get(id);
       if (!cur) throw new Error("event not found: " + id);
-      const body = normalizeEvent({ ...cur, ...patch, startLocal: patch.startLocal, endLocal: patch.endLocal, timeZone: patch.timeZone || cur.timeZone });
+      // The stored startUtc/endUtc must not shadow a local-time patch:
+      // normalizeEvent prefers *Utc over *Local, so spreading `cur` made
+      // startLocal/endLocal/durationMs patches silent no-ops (the tool
+      // schema exposes only the local forms, so rescheduling through
+      // calendar.manage never moved the event and never errored).
+      // A start-only patch is a move: the end shifts with it, keeping
+      // the duration, instead of staying behind and failing end>start.
+      if (patch.durationMs != null && !(Number.isFinite(patch.durationMs) && patch.durationMs > 0)) {
+        throw new Error("durationMs must be positive");
+      }
+      const startPatched = patch.startUtc != null || patch.startLocal != null;
+      const endPatched = patch.endUtc != null || patch.endLocal != null || patch.durationMs != null;
+      const body = normalizeEvent({
+        ...cur, ...patch,
+        startLocal: patch.startLocal, endLocal: patch.endLocal,
+        timeZone: patch.timeZone || cur.timeZone,
+        startUtc: patch.startUtc ?? (patch.startLocal != null ? undefined : cur.startUtc),
+        endUtc: patch.endUtc ?? (endPatched || startPatched ? undefined : cur.endUtc),
+        durationMs: patch.durationMs ?? (startPatched && !endPatched ? cur.endUtc - cur.startUtc : undefined),
+      });
       const event = { ...cur, ...body, id, updatedAt: now() };
       events.set(id, event);
       return { ...event, guests: [...event.guests] };
