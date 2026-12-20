@@ -161,3 +161,58 @@ test("validate: zai free models intersected; cloudflare needs account id in URL"
   assert.deepEqual(cf.freeModels, ["@cf/openai/gpt-oss-120b"], "paid-only models intersected out");
   assert.ok(!JSON.stringify(cf).includes(KEY));
 });
+
+test("validate: oversized model-list body is capped, not buffered whole", async () => {
+  let pulled = 0;
+  const fetchFn = async () => new Response(new ReadableStream({
+    pull(c) {
+      const chunk = new Uint8Array(1024 * 1024).fill(32);
+      pulled += chunk.byteLength;
+      if (pulled > 64 * 1024 * 1024) { c.enqueue(new TextEncoder().encode('{"data":[]}')); c.close(); }
+      else c.enqueue(chunk);
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  const r = await validateProviderKey("groq", KEY, { fetch: fetchFn });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /larger than/);
+  assert.ok(pulled <= 8 * 1024 * 1024, `pulled ${pulled} bytes before cap`);
+  assert.ok(!JSON.stringify(r).includes(KEY));
+});
+
+test("validate: redirects refused so key headers cannot leak to a redirect target", async () => {
+  let seenOpts = null;
+  const r = await validateProviderKey("gemini", KEY, {
+    fetch: async (url, opts) => { seenOpts = opts; return new Response('{"models":[]}', { status: 200 }); },
+  });
+  assert.equal(r.ok, true);
+  assert.equal(seenOpts.redirect, "error");
+  assert.equal(seenOpts.headers["x-goog-api-key"], KEY);
+});
+
+test("validate: non-JSON 200 (captive portal) is not reported as key accepted", async () => {
+  const r = await validateProviderKey("groq", KEY, {
+    fetch: async () => new Response("<html>sign in to wifi</html>", { status: 200 }),
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 200);
+  assert.match(r.error, /not proven accepted/);
+});
+
+test("validate: error response body is cancelled", async () => {
+  let cancelled = false;
+  const r = await validateProviderKey("groq", KEY, {
+    fetch: async () => new Response(new ReadableStream({ pull() {}, cancel() { cancelled = true; } }), { status: 401 }),
+  });
+  assert.equal(r.ok, false);
+  assert.equal(cancelled, true);
+});
+
+test("validate: returned model list capped, free intersection still sees the tail", async () => {
+  const many = { data: [...Array.from({ length: 5000 }, (_, i) => ({ id: "m" + i })), { id: "openai/gpt-oss-120b" }] };
+  const r = await validateProviderKey("groq", KEY, {
+    fetch: async () => new Response(JSON.stringify(many), { status: 200 }),
+  });
+  assert.equal(r.ok, true);
+  assert.ok(r.models.length <= 1000, `models ${r.models.length}`);
+  assert.deepEqual(r.freeModels, ["openai/gpt-oss-120b"]);
+});
