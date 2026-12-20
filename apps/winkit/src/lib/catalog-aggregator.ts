@@ -19,11 +19,21 @@ const HARD_MAX_PAGES = 500;
 const MAX_REGISTRY_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_GITHUB_README_BYTES = 2 * 1024 * 1024;
 
+/** Best-effort stream cancel; failure never changes the oversized verdict. */
+async function cancelQuietly(cancel: () => Promise<void>): Promise<boolean> {
+  try {
+    await cancel();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Read a response body with a hard byte ceiling; cancels the stream past the cap. */
 async function readCappedText(r: Response, maxBytes: number, label: string): Promise<string> {
   const declared = Number(r.headers?.get?.("content-length") ?? "");
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await r.body?.cancel().catch(() => {});
+    await cancelQuietly(() => r.body!.cancel());
     throw new Error(`${label} body exceeds ${maxBytes} bytes (declared ${declared})`);
   }
   if (!r.body?.getReader) {
@@ -39,7 +49,7 @@ async function readCappedText(r: Response, maxBytes: number, label: string): Pro
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
-      await reader.cancel().catch(() => {});
+      await cancelQuietly(() => reader.cancel());
       throw new Error(`${label} body exceeds ${maxBytes} bytes`);
     }
     chunks.push(value);
