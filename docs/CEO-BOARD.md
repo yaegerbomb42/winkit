@@ -37,7 +37,6 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 ## In progress
 - CEO1: muse/bug-hunt-security — bug/security hunt + dead/fake UI + open PR audit (#341/#336), fix highest severity; avoid #359 studio.* and #341 claude-merc files
 - CEO1: muse/control-options — control your agent not surprised, presets/Random/Agent-decides, deep organized options wired run config
-- CEO1: muse/browser-computer-grounding — browser/computer territory: Browser Use/Cua adapters, AX>DOM>CDP>screenshot grounding, act/verify/takeover, VM screen stream fix
 - CEO1: muse/backend-telemetry-approvals — backend telemetry/approvals/persistence (event journal, approvals exactly-once, per-user VPS relay, connector scopes, redaction)
 - CEO1: ceo/famous-job-proof — GitHub->running app->change, deterministic recipes, eval run, demo prep
 - CEO1: muse/ui-polish-blocks — floating navbar, snap-in blocks, 3D prompt tilt, Lucide ISC icons
@@ -47,6 +46,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO2: ceo2/ceo-comms (#195) comms+board
 - CEO1: muse/telemetry-benchmarks — tokens/verified-success benchmark + famous-job scorecard + HUD accuracy fix (recordUsage was dead: HUD never showed usage); no fake claims, UNCERTAIN until paired-machine runs record tokens
 ## Done
+- 2026-12-20 #366 browser/computer merged 5c9b2ed CI 6/6 incl Sonar: merged AX>DOM>CDP>vision grounding, Cua/BrowserUse MCP probe+license-gated selection in /computer/state, takeover-during-act HUMAN_CONTROL, VM screen stream fixed (ticket viewer+assets+WS, password server-side, stable tickets). Live-unverified: real container stream + external driver binaries (Mac/VPS redeploy).
 - 2026-12-20 #364 bug/security hunt: restored silently-lost 85da6af5 fix (unauth /brain/state task-objective leak, VNC cross-namespace vncPassword, approval-gate equivalents, attachment symlink, queue accounting; 13/13 tests, was 0/13) + CI gate for server security file, merged 8f02babd CI 6/6 incl Sonar; daemon redeploy pending Mac/VPS. Flags: #341 key-rotation pool vs one-key rule; platform approvals/shares unbounded = next hunt
 - 2026-12-20 #354 distribution prep pack docs/distribution/ (HN/Reddit/PH scaffolds James rewrites/posts, 10-tester template, ST7 SQL query, launch NO-GO gates; nothing posted)
 - 2026-12-20 #352 VM screen visible by default beside agent activity in run view (wide right pane, mobile first, single noVNC node moved) merged 282ee3e CI 6/6 incl Sonar; site redeploy pending Mac/VPS operator (live 200, run-vm-slot not yet live)
