@@ -125,7 +125,7 @@ assert.equal(runVerification({ verification: "done" }), "unverified", "only an e
 
 /* Ops registry + daemon version stay consistent after the follow-ups. */
 const services = JSON.parse(read("ops/services.json"));
-assert.deepEqual(services.services.map((s) => s.id), ["proxy", "winkit"], "removed services stay removed");
+assert.deepEqual(services.services.map((s) => s.id), ["proxy", "site", "winkit"], "only proxy+site+winkit services (winkit.live hosting)");
 for (const s of services.services) assert.ok(!s.healthUrl.includes("/api/health"), s.id + " health URL is live");
 const pkg = JSON.parse(read("server/winkit/package.json"));
 assert.equal(pkg.version, "0.3.0");
@@ -406,6 +406,17 @@ const sse2 = [
 ].join("\n");
 assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
 assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
+
+/* Sprint: chat-familiar workspace, single-bar first paint preserved. */
+assert.match(html, /id="view-chat" hidden/, "workspace hidden at first paint");
+assert.ok(html.indexOf('id="view-home"') < html.indexOf('id="view-chat"'), "single bar is first view");
+for (const id of ["chat-runs","chat-thread","chat-form","computer-screen","computer-rows","workspace-link"])
+  assert.ok(html.includes('id="'+id+'"'), "workspace element "+id);
+assert.ok(js.includes("function renderWorkspace"), "workspace renderer");
+assert.ok(js.includes("async function refreshComputerPane"), "computer pane wired to daemon state");
+assert.ok(js.includes('"/brain/state"'), "computer pane asks daemon Brain state");
+assert.ok(js.includes("never fakes a desktop"), "computer placeholder is honest");
+assert.ok(js.includes('e.key === "w"'), "w opens workspace");
 
 console.log("winkit-v2-ui: all checks passed");
 

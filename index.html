@@ -180,6 +180,30 @@
   .health-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px;background:var(--muted)}
   .health-dot.ok{background:var(--green)}.health-dot.bad{background:var(--danger)}.health-dot.warn{background:#c98a00}
   .shared-banner{background:var(--green-soft);border:1.5px solid var(--green);border-radius:12px;padding:12px 14px;font-size:14.5px;margin-bottom:18px}
+  .wrap.chat-wide{max-width:1180px}
+  #view-chat{padding-top:18px}
+  .chat-shell{display:grid;grid-template-columns:240px minmax(0,1fr) 300px;gap:14px;align-items:start}
+  .chat-side,.chat-main,.computer-pane{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px}
+  .chat-side h2,.computer-pane h2{font-size:15px;margin:0 0 10px;letter-spacing:-.01em}
+  .chat-runs{list-style:none;margin:10px 0;padding:0;max-height:52dvh;overflow:auto}
+  .chat-runs li{border-top:1px solid var(--line)}
+  .chat-runs button{width:100%;text-align:left;background:none;border:0;padding:10px 4px;color:var(--ink);min-height:44px}
+  .chat-runs button[aria-current="true"]{background:var(--green-soft);border-radius:8px}
+  .chat-runs .t{display:block;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chat-runs .m{display:block;color:var(--muted);font-size:12px}
+  .thread{display:flex;flex-direction:column;gap:12px;min-height:320px;max-height:62dvh;overflow:auto;padding:4px 2px}
+  .msg{max-width:88%;border-radius:14px;padding:11px 14px;white-space:pre-wrap;word-break:break-word;font-size:15px}
+  .msg.user{align-self:flex-end;background:var(--green);color:#fff}
+  .msg.assistant{align-self:flex-start;background:var(--bg);border:1px solid var(--line)}
+  .msg.system{align-self:stretch;max-width:100%;background:transparent;border:1px dashed var(--line);color:var(--muted);font-size:13px}
+  .msg .who{display:block;font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;opacity:.75;margin-bottom:4px}
+  .composer{display:flex;gap:8px;margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+  .composer textarea{flex:1;min-width:0;font:inherit;font-size:16px;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg);color:var(--ink);resize:none}
+  .screen{aspect-ratio:16/10;background:#1c1a17;color:#e7f2ea;border-radius:10px;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:13px;line-height:1.5}
+  .pane-rows{list-style:none;margin:12px 0;padding:0;font-size:13px}
+  .pane-rows li{border-top:1px solid var(--line);padding:8px 2px;overflow-wrap:anywhere}
+  .pane-rows .m{color:var(--muted)}
+  @media (max-width:900px){.chat-shell{grid-template-columns:1fr}.chat-runs{max-height:180px}.thread{max-height:none}}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   @media (max-width:560px){
     body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
@@ -194,7 +218,7 @@
 <div class="wrap">
   <header>
     <div class="wordmark">winkit<span class="dot">.</span></div>
-    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button></div>
+    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)">Workspace</button> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button></div>
   </header>
   <main>
     <section id="view-home">
@@ -222,6 +246,7 @@
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
         <button class="linkish" id="past-link" type="button">Past runs</button>
+        <button class="linkish" id="home-workspace-link" type="button">Workspace (chat + computer)</button>
         <button class="linkish" id="home-run-link" type="button" hidden>Run in progress — back to it</button>
         <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
@@ -354,6 +379,33 @@
       <p class="quiet" id="past-empty" hidden>No runs yet on this browser. Start one from the task bar and it will land here with its output and replay.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
     </section>
+    <section id="view-chat" hidden>
+      <div class="chat-shell">
+        <aside class="chat-side" aria-label="Runs">
+          <h2 tabindex="-1" data-focus>Workspace</h2>
+          <button class="primary" id="chat-new" type="button" style="width:100%">New task</button>
+          <ul class="chat-runs" id="chat-runs"></ul>
+          <p class="quiet" id="chat-runs-empty" hidden>No runs yet. Start one below or from the task bar.</p>
+          <button class="linkish" id="chat-dashboard" type="button">Dashboard</button>
+          <button class="linkish" id="chat-home" type="button">Single task bar</button>
+        </aside>
+        <div class="chat-main">
+          <div class="thread" id="chat-thread" aria-live="polite"></div>
+          <form class="composer" id="chat-form">
+            <textarea id="chat-input" rows="2" placeholder="Message Winkit — a new task runs for the selected time budget" aria-label="New task message"></textarea>
+            <button class="primary" id="chat-send" type="submit">Start</button>
+          </form>
+          <p class="hint" id="chat-hint"></p>
+        </div>
+        <aside class="computer-pane" aria-label="Agent computer">
+          <h2>Agent computer</h2>
+          <div class="screen" id="computer-screen">No live screen yet.<br>The micro-VM computer pane lands here; today this panel shows real daemon state only — nothing is faked.</div>
+          <ul class="pane-rows" id="computer-rows"></ul>
+          <button class="ghost" id="computer-refresh" type="button">Refresh daemon state</button>
+          <button class="linkish" id="computer-setup" type="button">Pair / connect</button>
+        </aside>
+      </div>
+    </section>
     <section id="view-dashboard" hidden>
       <h2 tabindex="-1" data-focus>Dashboard</h2>
       <p class="sub" style="margin-bottom:0">Everything Winkit knows on this browser: runs, providers, ledger, routing, pillars, analytics. Measured means counted here; fixture means an estimate; empty means empty. Runs without a verify pass are tagged unverified.</p>
@@ -366,7 +418,7 @@
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a hosted Always-On tier is planned, waitlist only, and not yet available — no third-party tracker — analytics stay in this browser (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, h = home, outside text fields.</footer>
+  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a hosted Always-On tier is planned, waitlist only, and not yet available — no third-party tracker — analytics stay in this browser (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields.</footer>
 </div>
 <script>
 "use strict";
@@ -819,10 +871,11 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 }
 
 /* ---------- views ---------- */
-const VIEWS = ["home", "setup", "run", "output", "past", "dashboard"];
+const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
 let currentView = "home";
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
+  document.querySelector(".wrap").classList.toggle("chat-wide", view === "chat");
   window.scrollTo(0, 0);
   if (currentView !== view) {
     currentView = view;
@@ -1212,6 +1265,90 @@ function renderPast() {
     list.appendChild(li);
   }
   show("past");
+}
+
+/* ---------- workspace (chat + computer) ---------- */
+let chatRunId = null;
+function chatRuns() {
+  const runs = loadRuns().slice();
+  if (active && !runs.some((r) => r.id === active.run.id)) runs.unshift(active.run);
+  return runs;
+}
+function renderWorkspace(runId) {
+  const runs = chatRuns();
+  const selected = runs.find((r) => r.id === (runId || chatRunId)) || runs[0] || null;
+  chatRunId = selected ? selected.id : null;
+  const list = $("chat-runs"); list.innerHTML = "";
+  $("chat-runs-empty").hidden = runs.length > 0;
+  for (const run of runs) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    if (selected && run.id === selected.id) b.setAttribute("aria-current", "true");
+    b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+      esc(run.status) + " \u00b7 " + esc(run.presetLabel || "") + " \u00b7 " +
+      esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
+    b.addEventListener("click", () => renderWorkspace(run.id));
+    li.appendChild(b); list.appendChild(li);
+  }
+  const thread = $("chat-thread"); thread.innerHTML = "";
+  const addMsg = (cls, who, text) => {
+    const d = document.createElement("div");
+    d.className = "msg " + cls;
+    d.innerHTML = '<span class="who">' + esc(who) + "</span>" + esc(text);
+    thread.appendChild(d);
+  };
+  if (!selected) {
+    addMsg("assistant", "Winkit", "Give me a task and a deadline. I run one trajectory on a free model, local Ollama, or your paired daemon \u2014 and say UNCERTAIN instead of inventing output.");
+  } else {
+    addMsg("user", "You \u00b7 " + (selected.presetLabel || ""), selected.task);
+    for (const e of (selected.journal || []).slice(-30)) {
+      addMsg("system", e.kind + " \u00b7 " + fmtDuration(e.atMs), e.text);
+    }
+    if (selected.output) addMsg("assistant", "Winkit \u00b7 " + selected.status + " \u00b7 " + runVerification(selected), selected.output);
+    else if (selected.status === "running") addMsg("assistant", "Winkit", "Running\u2026 open the run view for the live clock and controls.");
+  }
+  $("chat-hint").textContent = "New messages start a fresh trajectory for " + currentPreset().spoken +
+    " (change the budget on the single task bar). Follow-up context is not carried yet \u2014 each run is one task, one output.";
+  show("chat");
+  refreshComputerPane();
+}
+async function refreshComputerPane() {
+  const rows = $("computer-rows");
+  const render = (items) => { rows.innerHTML = items.map(([k, v]) =>
+    "<li><b>" + esc(k) + "</b><br><span class=\"m\">" + esc(v) + "</span></li>").join(""); };
+  render([["Daemon", "Checking\u2026"]]);
+  const base = await probeDaemon();
+  if (!base) {
+    render([
+      ["Daemon", "Not reachable \u2014 runs execute in this tab against your provider."],
+      ["Computer", "No VM attached. Pair a daemon to give the agent its own machine."],
+      ["Model", hasUsableModel() ? PROVIDERS[settings.providerId].name + " \u00b7 " + effectiveModel(settings.providerId) : "None connected yet"]
+    ]);
+    $("computer-screen").textContent = "No live screen: no daemon computer is paired. This placeholder never fakes a desktop.";
+    return;
+  }
+  const paired = !!daemonTokenFor(base);
+  let health = "reachable";
+  try {
+    const res = await fetchWithTimeout(base + "/health", { method: "GET" }, 2000);
+    if (res.ok) { const h = await res.json(); health = "ok \u00b7 version " + (h.version || "?") + " \u00b7 mode " + (h.mode || "?") + " \u00b7 vmAttach " + String(!!h.vmAttach); }
+  } catch { health = "health check failed"; }
+  const items = [
+    ["Daemon", base.replace(/^https?:\/\//, "") + (paired ? " \u00b7 paired" : " \u00b7 pairing needed for runs")],
+    ["Health", health],
+    ["Active run", active ? active.run.task + " (" + active.run.status + ")" : "None in this tab"]
+  ];
+  if (paired) {
+    try {
+      const r = await daemonJson(base, "/brain/state", { method: "GET" });
+      items.push(["Brain", r.ok ? "compiler/society/Context OS state available at /brain/state" : "no /brain/state yet (HTTP " + r.status + ") \u2014 redeploy daemon from current main"]);
+    } catch { items.push(["Brain", "could not ask daemon; state UNCERTAIN"]); }
+  }
+  render(items);
+  $("computer-screen").textContent = paired
+    ? "Daemon paired. Live VM screen streaming is not built yet \u2014 trajectory, journal and Brain state are real; the desktop picture is not faked."
+    : "Daemon reachable but not paired. Pair it to run tasks on that computer; no screen is shown until a real one exists.";
 }
 
 /* ---------- dashboard ---------- */
@@ -2002,6 +2139,20 @@ $("task").addEventListener("input", () => { autoGrow(); refreshStart(); renderOn
 $("model-link").addEventListener("click", openSetup);
 $("past-link").addEventListener("click", renderPast);
 $("dashboard-link").addEventListener("click", renderDashboard);
+$("workspace-link").addEventListener("click", () => renderWorkspace());
+$("home-workspace-link").addEventListener("click", () => renderWorkspace());
+$("chat-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); refreshStart(); $("task").focus(); });
+$("chat-home").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
+$("chat-dashboard").addEventListener("click", renderDashboard);
+$("computer-refresh").addEventListener("click", refreshComputerPane);
+$("computer-setup").addEventListener("click", openSetup);
+$("chat-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const task = $("chat-input").value.trim();
+  if (!task) { $("chat-input").focus(); return; }
+  $("chat-input").value = "";
+  startRun(task);
+});
 $("home-run-link").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-back").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
@@ -2136,6 +2287,7 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (e.metaKey || e.ctrlKey || e.altKey || (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName))) return;
   if (e.key === "d") renderDashboard();
+  else if (e.key === "w") renderWorkspace();
   else if (e.key === "h") { show(active ? "run" : "home"); if (!active) $("task").focus(); }
 });
 window.addEventListener("beforeunload", (e) => {
