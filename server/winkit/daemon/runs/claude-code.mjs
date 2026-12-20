@@ -15,6 +15,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ollamaClaudeEnv } from "./local-first.mjs";
+import { createClaudeEngineAdapter } from "./claude-engine-adapters.mjs";
 
 /** Local-first: WINKIT_OLLAMA_MODEL set => Claude Code direct to Ollama
  * native /v1/messages (64K ctx). Else env as-is (claude-merc launcher etc). */
@@ -75,10 +76,20 @@ function resultTelemetry(ev, base) {
     inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0 }];
 }
 
+function signalTask(child, signal) {
+  try {
+    if (process.platform !== "win32" && child.pid) {
+      process.kill(-child.pid, signal);
+      return;
+    }
+  } catch {}
+  try { child.kill(signal); } catch {}
+}
+
 /** Normalize one Claude Code stream-json event into telemetry records. */
-export function telemetryFromClaudeEvent(ev, { at = Date.now(), elapsedMs = 0 } = {}) {
+export function telemetryFromClaudeEvent(ev, { at = Date.now(), elapsedMs = 0, engine = "claude-code" } = {}) {
   if (!ev || typeof ev !== "object") return [];
-  const base = { at, elapsedMs, engine: "claude-code" };
+  const base = { at, elapsedMs, engine };
   if (ev.type === "system" && ev.subtype === "init") {
     return [{ ...base, kind: "session", sessionId: str(ev.session_id, 128), model: str(ev.model, 128), cwd: str(ev.cwd, 512), tools: Array.isArray(ev.tools) ? ev.tools.length : 0 }];
   }
@@ -179,21 +190,23 @@ export function claudeAvailable(env = process.env, spawnFn = spawn) {
  * stop() terminates. Outcome is honest: spawn failure or nonzero exit is
  * reported, never dressed as success.
  */
-export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [] } = {}) {
+export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env) } = {}) {
   if (!prompt || !workspaceDir) throw new Error("prompt and workspaceDir required");
   fs.mkdirSync(workspaceDir, { recursive: true });
-  const args = ["-p", String(prompt), "--output-format", "stream-json", "--verbose", ...extraArgs];
-  if (sessionId) args.push("--resume", sessionId);
   const started = Date.now();
   const records = [];
   let child;
   try {
-    child = spawnFn(claudeBin(env), args, { cwd: workspaceDir, env: effectiveClaudeEnv(env), stdio: ["ignore", "pipe", "pipe"] });
+    const invocation = adapter.buildInvocation({ prompt, sessionId, extraArgs, env });
+    child = spawnFn(invocation.command, invocation.args, {
+      cwd: workspaceDir, env: effectiveClaudeEnv(invocation.env), stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
   } catch (e) {
-    return { promise: Promise.resolve({ ok: false, outcome: "unavailable", error: String(e?.message || e), records }), pause() {}, resume() {}, stop() {} };
+    return { promise: Promise.resolve({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records) }), pause() {}, resume() {}, stop() {} };
   }
   let buf = "", stderr = "", settled = false;
-  const timer = timeoutMs > 0 ? setTimeout(() => { try { child.kill("SIGTERM"); } catch {} }, timeoutMs) : null;
+  const timer = timeoutMs > 0 ? setTimeout(() => signalTask(child, "SIGTERM"), timeoutMs) : null;
   const promise = new Promise((resolve) => {
     const finish = (result) => {
       if (settled) return;
@@ -208,7 +221,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
-        for (const rec of telemetryFromClaudeEvent(ev, { elapsedMs: Date.now() - started })) {
+        for (const rec of telemetryFromClaudeEvent(ev, { elapsedMs: Date.now() - started, engine: adapter.id })) {
           records.push(rec); onTelemetry(rec);
         }
       }
@@ -230,9 +243,9 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   });
   return {
     promise,
-    pause() { try { child.kill("SIGSTOP"); } catch {} },
-    resume() { try { child.kill("SIGCONT"); } catch {} },
-    stop() { try { child.kill("SIGTERM"); } catch {} },
+    pause() { signalTask(child, "SIGSTOP"); },
+    resume() { signalTask(child, "SIGCONT"); },
+    stop() { signalTask(child, "SIGTERM"); },
   };
 }
 
@@ -241,7 +254,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
  * GET /claude/state, POST /claude/run {prompt}, POST /claude/takeover
  * {action:pause|resume|stop}, GET /claude/replay (persisted journal).
  */
-export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn } = {}) {
+export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn, adapter = createClaudeEngineAdapter(env) } = {}) {
   if (!store || !workspaceFor) return null;
   const live = new Map(); // userId -> run handle
   async function handle({ method, pathname, userId, body = {} }) {
@@ -250,8 +263,8 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
     const workspaceDir = workspaceFor(userId);
     const session = store.ensure(userId, workspaceDir);
     if (pathname === "/claude/state" && method === "GET") {
-      const probe = await claudeAvailable(env, spawnFn);
-      return { status: 200, body: { ok: true, engine: "claude-code", localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), session: store.snapshot(userId) } };
+      const probe = adapter.status ? await adapter.status({ env, spawnFn }) : await claudeAvailable(env, spawnFn);
+      return { status: 200, body: { ok: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), session: store.snapshot(userId) } };
     }
     if (pathname === "/claude/run" && method === "POST") {
       if (live.has(userId)) return { status: 409, body: { error: "already_running" } };
@@ -261,11 +274,11 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const oversightMs = OVERSIGHT_MS[config.oversight];
       const handleRun = runClaudeTask({
         prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
-        workspaceDir, sessionId: session.claudeSessionId, env, spawnFn,
+        workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter,
         timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || oversightMs || 0, 0), 86_400_000),
         onTelemetry: (rec) => store.append(userId, [rec]),
       });
-      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: "claude-code", kind: "config", config }], { runConfig: config });
+      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "config", config }], { runConfig: config });
       live.set(userId, handleRun);
       handleRun.promise.then((r) => {
         live.delete(userId);
@@ -279,7 +292,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const actions = { pause: () => run.pause(), resume: () => run.resume(), stop: () => run.stop() };
       if (!actions[body.action]) return { status: 400, body: { error: "action must be pause|resume|stop" } };
       actions[body.action]();
-      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: "claude-code", kind: "takeover", action: body.action }]);
+      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "takeover", action: body.action }]);
       return { status: 200, body: { ok: true, action: body.action } };
     }
     if (pathname === "/claude/replay" && method === "GET") {
