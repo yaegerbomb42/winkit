@@ -1,0 +1,4 @@
+# Uploaded UI zip audit (agentic-development-platform-roadmap.zip)
+Useful, adopted: dark card workspace visual language (bg #090b10, surface #11141b, blue accent), wide VM screen + activity side pane layout, composer-first flow, sandbox flags (network=none, cap-drop, read-only, limits — already in local-first), stranger proof shape (two tasks, replay, isolation), honest ASTRA caveats.
+Rejected, not integrated: simulated desktop/boot events/fake CPU-RAM-disk stats, demo tick formatter as agent, disabled connector list, plaintext prompt/output storage with pattern redaction, guest-cookie identity, unsigned download, unpinned images, server Ollama without billing gate. No secrets found in zip; pairing secret handling hashed at rest but plaintext transit to browser — not adopted.
+Result: visual language + GitHub→running-app famous job applied to real Winkit routes (dead-simple six choices, VM/telemetry/thinking/files/output toggles). No dead buttons added.
