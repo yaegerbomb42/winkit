@@ -5,7 +5,7 @@ agent works on it in a private VM on your own computer, with the live VM,
 full trajectory, saved work, and replays in view. Two clicks to first task.
 No API key, no account, no config files.**
 
-Try it: <https://yaegerbomb42.github.io/apps/winkit/> — or install the
+Try it: <https://winkit.live/apps/winkit/> — or install the
 helper below and it opens the app already paired.
 
 ## Two clicks to your first task
@@ -17,7 +17,7 @@ under `~/.winkit`, creates a hardware-matched VM, and opens the web app
 already paired:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --helper
 ```
 
 Prefer to see the plan first? Add `--dry-run` — it prints exactly what
@@ -100,7 +100,7 @@ hosting. Hosted/VPS deployments run runners only and power no VMs.
 Daemon + web only (no Ollama/VM setup):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
 ```
 
 One command: detects your CPU/RAM/GPU, installs under `~/.winkit`, sets up

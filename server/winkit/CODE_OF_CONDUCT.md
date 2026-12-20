@@ -63,7 +63,7 @@ Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement through
 GitHub's private reporting channel for this repository:
 
-<https://github.com/yaegerbomb42/yaegerbomb42.github.io/security/advisories/new>
+<https://github.com/yaegerbomb42/winkit/security/advisories/new>
 
 (Mark the report as a Code of Conduct report in the title; it is private to
 the maintainer. Do not open a public issue naming the people involved.)

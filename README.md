@@ -1,6 +1,6 @@
 # Winkit — the 24/7 agent harness
 
-**Live: https://yaegerbomb42.github.io**
+**Live: https://winkit.live**
 
 Give it a deadline, not a dial. Type one task, set how long it may run
 (10 minutes to 24 hours, or until done), press enter. Winkit runs one long
@@ -27,7 +27,7 @@ learning loop, and shipped defaults change only through an offline eval gate.
 
 ## Try it in 2 minutes
 
-1. Open https://yaegerbomb42.github.io
+1. Open https://winkit.live
 2. Type a task, pick a time budget.
 3. Connect a free model when asked — Gemini, OpenRouter `:free`, Groq, or
    Cerebras (paste key → validated live → free models only), or local Ollama.

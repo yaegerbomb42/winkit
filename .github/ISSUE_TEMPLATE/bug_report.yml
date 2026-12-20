@@ -8,7 +8,7 @@ body:
       value: |
         Thanks for reporting. If this is a **security vulnerability**, do not
         file it here — use private reporting instead:
-        https://github.com/yaegerbomb42/yaegerbomb42.github.io/security/advisories/new
+        https://github.com/yaegerbomb42/winkit/security/advisories/new
         (see `server/winkit/SECURITY.md`).
 
         Never paste provider keys, pairing codes, tokens, or personal data.
