@@ -20,7 +20,9 @@ function stripComment(line) {
     if (c === "#") break;
     out += c;
   }
-  return out.replace(/\s+$/, "");
+  let end = out.length;
+  while (end > 0 && out.codePointAt(end - 1) === 32) end -= 1;
+  return out.slice(0, end);
 }
 
 function parseScalar(raw) {
@@ -65,35 +67,61 @@ function parseBlock(lines, start, indent) {
   return parseMap(lines, start, indent);
 }
 
+function at(lines, i) {
+  return i < lines.length ? lines[i] : null;
+}
+
+function nestedValue(lines, i, indent) {
+  const next = at(lines, i + 1);
+  if (!next || next.indent <= indent) return { value: null, next: i + 1 };
+  const child = parseBlock(lines, i + 1, next.indent);
+  return { value: child.value, next: child.next };
+}
+
+function assignKey(obj, lines, i, indent) {
+  const line = lines[i];
+  const colon = line.text.indexOf(":");
+  if (colon < 1) throw new Error("yaml-expected-key");
+  const key = line.text.slice(0, colon).trim();
+  const rest = line.text.slice(colon + 1).trim();
+  if (!key) throw new Error("yaml-empty-key");
+  if (rest) {
+    obj[key] = parseScalar(rest);
+    return i + 1;
+  }
+  const nested = nestedValue(lines, i, indent);
+  obj[key] = nested.value;
+  return nested.next;
+}
+
 function parseMap(lines, start, indent) {
   const obj = {};
   let i = start;
   while (i < lines.length) {
     const line = lines[i];
-    if (line.indent < indent) break;
+    if (line.indent < indent || line.text.startsWith("- ")) break;
     if (line.indent > indent) throw new Error("yaml-bad-indent");
-    if (line.text.startsWith("- ")) break;
-    const colon = line.text.indexOf(":");
-    if (colon < 1) throw new Error("yaml-expected-key");
-    const key = line.text.slice(0, colon).trim();
-    const rest = line.text.slice(colon + 1).trim();
-    if (!key) throw new Error("yaml-empty-key");
-    if (rest) {
-      obj[key] = parseScalar(rest);
-      i += 1;
-      continue;
-    }
-    const childIndent = i + 1 < lines.length ? lines[i + 1].indent : indent;
-    if (i + 1 >= lines.length || childIndent <= indent) {
-      obj[key] = null;
-      i += 1;
-      continue;
-    }
-    const child = parseBlock(lines, i + 1, childIndent);
-    obj[key] = child.value;
-    i = child.next;
+    i = assignKey(obj, lines, i, indent);
   }
   return { value: obj, next: i };
+}
+
+function listMap(lines, i, indent, rest) {
+  const fake = [{ indent: indent + 2, text: rest }];
+  let j = i + 1;
+  while (j < lines.length && lines[j].indent > indent) {
+    fake.push(lines[j]);
+    j += 1;
+  }
+  const child = parseMap(fake, 0, indent + 2);
+  if (child.next !== fake.length) throw new Error("yaml-list-map-trailing");
+  return { value: child.value, next: j };
+}
+
+function parseListItem(lines, i, indent, rest) {
+  if (!rest) return nestedValue(lines, i, indent);
+  if (rest.includes(":")) return listMap(lines, i, indent, rest);
+  return { value: parseScalar(rest), next: i + 1 };
 }
 
 function parseList(lines, start, indent) {
@@ -101,37 +129,11 @@ function parseList(lines, start, indent) {
   let i = start;
   while (i < lines.length) {
     const line = lines[i];
-    if (line.indent < indent) break;
+    if (line.indent < indent || !line.text.startsWith("- ")) break;
     if (line.indent > indent) throw new Error("yaml-bad-indent");
-    if (!line.text.startsWith("- ")) break;
-    const rest = line.text.slice(2).trim();
-    if (!rest) {
-      const childIndent = i + 1 < lines.length ? lines[i + 1].indent : indent;
-      if (i + 1 >= lines.length || childIndent <= indent) {
-        arr.push(null);
-        i += 1;
-        continue;
-      }
-      const child = parseBlock(lines, i + 1, childIndent);
-      arr.push(child.value);
-      i = child.next;
-      continue;
-    }
-    if (rest.includes(":")) {
-      const fake = [{ indent: indent + 2, text: rest }];
-      let j = i + 1;
-      while (j < lines.length && lines[j].indent > indent) {
-        fake.push(lines[j]);
-        j += 1;
-      }
-      const child = parseMap(fake, 0, indent + 2);
-      if (child.next !== fake.length) throw new Error("yaml-list-map-trailing");
-      arr.push(child.value);
-      i = j;
-      continue;
-    }
-    arr.push(parseScalar(rest));
-    i += 1;
+    const item = parseListItem(lines, i, indent, line.text.slice(2).trim());
+    arr.push(item.value);
+    i = item.next;
   }
   return { value: arr, next: i };
 }

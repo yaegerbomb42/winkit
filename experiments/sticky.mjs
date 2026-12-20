@@ -4,7 +4,8 @@
 export function hashString(str) {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
+    // BMP code points match charCodeAt, which is what shared/experiments.mjs uses.
+    h ^= str.codePointAt(i);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h;

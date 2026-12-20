@@ -33,7 +33,7 @@ export function loadRegistryYaml(path = REGISTRY_PATH) {
 export function parseRegistry(yamlText) {
   const doc = parseYaml(yamlText);
   if (!doc || doc.immutable !== true) throw new Error("registry-must-be-immutable");
-  if (!Array.isArray(doc.experiments) || !doc.experiments.length) throw new Error("registry-experiments-required");
+  if (!Array.isArray(doc?.experiments) || doc.experiments.length === 0) throw new Error("registry-experiments-required");
   const ids = new Set();
   for (const exp of doc.experiments) {
     if (!exp || typeof exp.id !== "string" || !exp.id) throw new Error("experiment-id-required");

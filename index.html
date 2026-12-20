@@ -79,6 +79,8 @@
   #start:disabled{opacity:.45;cursor:not-allowed}
   .underbar{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;align-items:baseline}
   .tpl-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+  fieldset.tpl-row{border:0;padding:0;min-inline-size:0}
+  fieldset.tpl-row legend{float:none;width:auto;padding:0}
   .tpl-label{font-size:13px;color:var(--muted);font-weight:600;margin-right:2px}
   .tpl-chip{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
   .tpl-chip:hover{border-color:var(--green);color:var(--green-dark)}
@@ -291,7 +293,7 @@
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
-      <div class="tpl-row" id="first-task-row" role="group" aria-label="Runnable first tasks"><span class="tpl-label">Try now</span></div>
+      <fieldset class="tpl-row" id="first-task-row"><legend class="tpl-label">Try now</legend></fieldset>
       <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
       <div class="connect-row" id="connect-row">
         <button class="ghost" id="connect-free" type="button">Connect a free provider</button>
@@ -461,7 +463,7 @@
         <div id="feedback-fields" hidden>
           <p class="hint">Nothing is sent unless you opt in. Keys are stripped. This is not required to run a task.</p>
           <label for="feedback-rating">Rating</label>
-          <select id="feedback-rating" aria-label="Rating from 1 to 5">
+          <select id="feedback-rating">
             <option value="">Choose</option>
             <option value="5">5 — ran a real task</option>
             <option value="4">4</option>
@@ -469,7 +471,11 @@
             <option value="2">2</option>
             <option value="1">1 — blocked</option>
           </select>
+<<<<<<< HEAD
           <label for="feedback-text">Comments</label>
+=======
+          <label for="feedback-text">Review</label>
+>>>>>>> fa9fdb2b (fix(landing): clear Sonar reliability findings on stranger activation)
           <textarea id="feedback-text" maxlength="500" placeholder="What should be better? (optional)"></textarea>
           <div class="setup-actions">
             <button class="primary" id="feedback-save" type="button">Save review</button>
@@ -1112,7 +1118,7 @@ const STRANGER_VARIANTS = ["free-provider", "local-ollama"];
 function hashString(str) {
   let h = 0x811c9dc5;
   for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
+    h ^= str.codePointAt(i);
     h = Math.imul(h, 0x01000193) >>> 0;
   }
   return h;
@@ -1148,9 +1154,14 @@ function renderFirstTaskChips() {
     row.appendChild(b);
   }
 }
+function freeProviderId() {
+  const current = PROVIDERS[settings.providerId];
+  if (current && !current.local) return settings.providerId;
+  return "gemini";
+}
 function openConnectPath(kind) {
   pendingTask = $("task").value.trim() || pendingTask;
-  setupProvider = kind === "local-ollama" ? "ollama" : (PROVIDERS[settings.providerId] && !PROVIDERS[settings.providerId].local ? settings.providerId : "gemini");
+  setupProvider = kind === "local-ollama" ? "ollama" : freeProviderId();
   renderSetup();
   show("setup");
 }

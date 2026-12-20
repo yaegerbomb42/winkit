@@ -26,11 +26,15 @@ export const FIRST_TASK_TEMPLATES = [
   },
 ];
 
+function hasBracketBlank(text) {
+  const open = text.indexOf("[");
+  if (open < 0) return false;
+  return text.indexOf("]", open + 1) > open + 1;
+}
+
 export function isRunnablePrompt(prompt) {
   const text = String(prompt || "").trim();
-  if (text.length < 24) return false;
-  if (/\[[^\]]+\]/.test(text)) return false;
-  return true;
+  return text.length >= 24 && !hasBracketBlank(text);
 }
 
 export function firstTaskById(id) {

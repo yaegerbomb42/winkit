@@ -12,7 +12,7 @@
  * winkit-v2-* caches and the previous root shell's caches.
  */
 
-const VERSION = "winkit-v2-2026-12-19-8";
+const VERSION = "winkit-v2-2026-12-19-9";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 

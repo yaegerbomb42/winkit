@@ -10,8 +10,8 @@ export function validateTwoArmSpec(spec = {}) {
     errors.push("bandit-not-for-landing");
   }
   if (!spec.primaryMetric) errors.push("primary-metric-required");
-  if (!(Number(spec.minimumWorthwhileEffect) > 0)) errors.push("min-worthwhile-effect-required");
-  if (!(Number(spec.maxUsersPerArm) > 0)) errors.push("max-sample-required");
+  if (Number(spec.minimumWorthwhileEffect) <= 0) errors.push("min-worthwhile-effect-required");
+  if (Number(spec.maxUsersPerArm) <= 0) errors.push("max-sample-required");
   if (spec.matureCohortsOnly !== true) errors.push("mature-cohorts-only-required");
   return { valid: errors.length === 0, errors };
 }

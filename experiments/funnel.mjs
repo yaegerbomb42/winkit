@@ -17,43 +17,64 @@ export function sanitizeFunnelEvent(input) {
   return event;
 }
 
-export function aggregateFunnel(events = []) {
-  const byStage = Object.fromEntries(FUNNEL_STAGES.map((s) => [s, new Set()]));
+function emptyStages() {
+  return Object.fromEntries(FUNNEL_STAGES.map((s) => [s, new Set()]));
+}
+
+function ingestEvents(list) {
+  const byStage = emptyStages();
   const byAnon = new Map();
-  const list = Array.isArray(events) ? events : [];
   for (const raw of list) {
     const e = sanitizeFunnelEvent(raw);
     if (!e) continue;
     byStage[e.type].add(e.anonId);
-    if (!byAnon.has(e.anonId)) byAnon.set(e.anonId, []);
-    byAnon.get(e.anonId).push(e);
+    const bucket = byAnon.get(e.anonId) || [];
+    bucket.push(e);
+    byAnon.set(e.anonId, bucket);
   }
+  return { byStage, byAnon };
+}
+
+function attributeVariants(byAnon) {
   const byVariant = {};
   for (const [anonId, evs] of byAnon) {
     const tagged = evs.find((e) => e.experiment && e.variant);
     if (!tagged) continue;
-    byVariant[tagged.experiment] ??= {};
-    byVariant[tagged.experiment][tagged.variant] ??= Object.fromEntries(FUNNEL_STAGES.map((s) => [s, new Set()]));
-    const bucket = byVariant[tagged.experiment][tagged.variant];
+    const exp = byVariant[tagged.experiment] || {};
+    const stages = exp[tagged.variant] || emptyStages();
     const types = new Set(evs.map((e) => e.type));
-    for (const stage of FUNNEL_STAGES) if (types.has(stage)) bucket[stage].add(anonId);
+    for (const stage of FUNNEL_STAGES) {
+      if (types.has(stage)) stages[stage].add(anonId);
+    }
+    exp[tagged.variant] = stages;
+    byVariant[tagged.experiment] = exp;
   }
+  return byVariant;
+}
+
+function countStages(stages) {
+  return Object.fromEntries(FUNNEL_STAGES.map((s) => [s, stages[s].size]));
+}
+
+export function aggregateFunnel(events = []) {
+  const list = Array.isArray(events) ? events : [];
+  const { byStage, byAnon } = ingestEvents(list);
+  const byVariant = attributeVariants(byAnon);
   const visit = byStage.visit.size;
-  const funnel = FUNNEL_STAGES.map((stage) => ({
-    stage,
-    users: byStage[stage].size,
-    conversionFromVisit: visit > 0 ? Math.round((byStage[stage].size / visit) * 10000) / 10000 : null,
-  }));
   const experiments = {};
   for (const [exp, variants] of Object.entries(byVariant)) {
     experiments[exp] = {};
     for (const [variant, stages] of Object.entries(variants)) {
-      experiments[exp][variant] = Object.fromEntries(FUNNEL_STAGES.map((s) => [s, stages[s].size]));
+      experiments[exp][variant] = countStages(stages);
     }
   }
   return {
     empty: list.length === 0,
-    funnel,
+    funnel: FUNNEL_STAGES.map((stage) => ({
+      stage,
+      users: byStage[stage].size,
+      conversionFromVisit: visit > 0 ? Math.round((byStage[stage].size / visit) * 10000) / 10000 : null,
+    })),
     experiments,
   };
 }
