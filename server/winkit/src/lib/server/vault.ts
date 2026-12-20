@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSync } from "./atomic-write";
 
 export function winkitHome(): string {
   return path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
@@ -27,9 +28,9 @@ export function ensurePrivateDir(dir: string) {
 /** Atomic private write: temp file + rename, 0600. */
 export function writePrivateFile(file: string, data: string | Buffer) {
   ensurePrivateDir(path.dirname(file));
-  const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  // Exclusive-create temp: the old random name was still opened with
+  // writeFileSync, which follows a planted symlink at that name.
+  writeFileAtomicSync(file, data, { mode: 0o600 });
   try {
     fs.chmodSync(file, 0o600);
   } catch {}
