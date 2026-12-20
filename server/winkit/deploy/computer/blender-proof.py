@@ -19,7 +19,11 @@ import time
 
 import bpy
 
-out_dir = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else "."
+_raw_out = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else "."
+out_dir = os.path.realpath(_raw_out)
+_allowed_roots = [os.path.realpath(os.getcwd()), "/proof/out"]
+if not any(os.path.commonpath([out_dir, root]) == root for root in _allowed_roots):
+    raise SystemExit(f"output dir must be under cwd or /proof/out: {out_dir}")
 os.makedirs(out_dir, exist_ok=True)
 started = time.time()
 
