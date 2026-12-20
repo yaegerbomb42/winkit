@@ -353,3 +353,36 @@ test("stale events for a previous subscription cannot touch the current one", ()
   assert.equal(dispute.applied, true);
   assert.equal(dispute.record.status, "suspended");
 });
+
+test("subscription_paused blocks new runs until resumed; stale pause ignored", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  // A pause for a previous subscription must not pause the current one.
+  const stale = applyBillingEvent(record,
+    { id: "evt_p0", type: "subscription_paused", provider: "paddle", providerSubscriptionId: "sub_old" }, days(1));
+  assert.equal(stale.applied, false);
+  assert.equal(stale.record.status, "active");
+  ({ record } = applyBillingEvent(record,
+    { id: "evt_p1", type: "subscription_paused", provider: "paddle", providerSubscriptionId: "sub_1" }, days(2)));
+  assert.equal(record.status, "paused");
+  assert.equal(canStartRun(record, { activeRuns: 0, now: days(3) }).allowed, false);
+  assert.match(canStartRun(record, { activeRuns: 0, now: days(3) }).reason, /paused/);
+  // Billing is paused too: a payment failure while paused starts no grace
+  // clock that would cancel the record out from under the pause.
+  const failed = applyBillingEvent(record, { id: "evt_p2", type: "payment_failed" }, days(4));
+  assert.equal(failed.applied, false);
+  assert.equal(applyDueChanges(record, days(90)).status, "paused");
+  // Resume arrives as subscription_updated (Stripe) / resumed (Paddle,
+  // normalized to updated): back to active with the reported tier.
+  ({ record } = applyBillingEvent(record,
+    { id: "evt_p3", type: "subscription_updated", tier: "always-on",
+      provider: "paddle", providerSubscriptionId: "sub_1",
+      currentPeriodEnd: days(60).toISOString() }, days(40)));
+  assert.equal(record.status, "active");
+  assert.equal(record.graceUntil, null);
+  assert.equal(canStartRun(record, { activeRuns: 0, now: days(41) }).allowed, true);
+  // Pausing a canceled record is not a transition.
+  let canceled = applyBillingEvent(record, { id: "evt_p4", type: "subscription_deleted" }, days(50)).record;
+  const rep = applyBillingEvent(canceled, { id: "evt_p5", type: "subscription_paused" }, days(51));
+  assert.equal(rep.applied, false);
+  assert.equal(rep.record.status, "canceled");
+});
