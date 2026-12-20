@@ -4,6 +4,11 @@
 local-only waitlist (see `index.html` pricing section). No payment provider account
 exists yet, checkout is a disabled stub
 (`server/winkit/daemon/billing/checkout.mjs`), and nothing here is live.
+The FSM below is implemented and tested as the seam the future webhook
+endpoint will call (`server/winkit/daemon/billing/entitlements.mjs`:
+idempotent `applyBillingEvent`, `verifyWebhookSignature` for Stripe/Paddle
+HMAC formats, atomic `EntitlementStore`) — deliberately not wired to any
+route until a provider account exists.
 Source spec: `docs/research/2026-12-monetization-spec.md` (§A). Where this document
 and the spec disagree, the spec's pricing/kill criteria win until both are updated
 together.

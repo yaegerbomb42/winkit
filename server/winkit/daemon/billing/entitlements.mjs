@@ -1,0 +1,301 @@
+// Hosted-tier entitlements — the FSM from docs/entitlements.md, as code.
+//
+// Design-only tier: no payment provider account exists, checkout is a
+// disabled stub (checkout.mjs), and nothing here is wired to a live
+// webhook endpoint yet. This module is the seam that endpoint will call,
+// built and tested now so the money path is never improvised later:
+//
+//   verify signature -> applyBillingEvent (idempotent) -> persist
+//
+// Rules carried from the doc, verbatim in behavior:
+//   - Every transition is driven by a verified provider webhook or an
+//     explicit operator action — never a client request or a redirect.
+//   - Dedupe on provider event id (webhooks retry; provisioning is
+//     idempotent). A duplicate is a no-op, not an error.
+//   - past_due gets a 7-day grace; existing runs finish, new runs may
+//     start during grace. No silent cutoff.
+//   - canceled retains the workspace 30 days for export/reactivation.
+//   - suspended (AUP/abuse/dispute) blocks new runs immediately and is
+//     lifted only by operator review — a payment success must not
+//     silently un-suspend.
+//   - Tier limits are copied onto the record at provisioning/upgrade, so
+//     a later tier-table change never rewrites a paying customer.
+//     Upgrades apply immediately; downgrades at currentPeriodEnd.
+//   - Unknown/illegal transitions are ignored with a reason. Unknown
+//     state is said out loud, never guessed into an upgrade.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import { TIERS } from "./checkout.mjs";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+
+export const GRACE_DAYS = 7;
+export const RETENTION_DAYS = 30;
+const DAY_MS = 86400e3;
+const MAX_SEEN_EVENT_IDS = 500;
+
+const iso = (d) => new Date(d).toISOString();
+const plusDays = (d, n) => iso(new Date(d).getTime() + n * DAY_MS);
+
+function tierLimits(tier) {
+  const t = TIERS[tier];
+  return { seats: t.seats, concurrentRuns: t.concurrentRuns, workspaceGb: t.workspaceGb };
+}
+
+function provision(event, now, previous) {
+  if (!Object.hasOwn(TIERS, event.tier ?? "")) {
+    throw new TypeError(
+      `Unknown tier: ${String(event.tier)}. Expected one of ${Object.keys(TIERS).join(", ")}.`);
+  }
+  if (!event.accountId) throw new TypeError("accountId is required to provision an entitlement.");
+  return {
+    accountId: event.accountId,
+    tier: event.tier,
+    ...tierLimits(event.tier),
+    status: "active",
+    provider: event.provider ?? previous?.provider ?? null,
+    providerCustomerId: event.providerCustomerId ?? previous?.providerCustomerId ?? null,
+    providerSubscriptionId: event.providerSubscriptionId ?? previous?.providerSubscriptionId ?? null,
+    currentPeriodEnd: event.currentPeriodEnd ?? previous?.currentPeriodEnd ?? null,
+    graceUntil: null,
+    retentionUntil: null,
+    pendingTier: null,
+    pendingTierEffectiveAt: null,
+    createdAt: previous?.createdAt ?? iso(now),
+    updatedAt: iso(now),
+    seenEventIds: previous?.seenEventIds ?? [],
+  };
+}
+
+/**
+ * Apply one verified billing event. Pure: returns a new record, never
+ * mutates the input. `event.id` is the provider event id (dedupe key);
+ * operator actions pass their own unique id. Returns
+ * { record, applied, duplicate?, reason? }.
+ */
+export function applyBillingEvent(record, event, now = new Date()) {
+  if (!event || typeof event.id !== "string" || !event.id || typeof event.type !== "string") {
+    throw new TypeError("Billing event requires a string id (dedupe key) and type.");
+  }
+  if (record?.seenEventIds?.includes(event.id)) {
+    return { record, applied: false, duplicate: true, reason: "duplicate provider event id" };
+  }
+  const done = (next) => ({
+    record: {
+      ...next,
+      updatedAt: iso(now),
+      seenEventIds: [...(next.seenEventIds ?? []), event.id].slice(-MAX_SEEN_EVENT_IDS),
+    },
+    applied: true,
+  });
+  const ignore = (reason) => ({ record, applied: false, reason });
+
+  switch (event.type) {
+    case "subscription_created":
+    case "checkout_completed": {
+      // Fresh provision, or reactivation of a canceled record still in
+      // retention. A suspended record is NOT reactivated by checkout —
+      // operator review only.
+      if (record?.status === "suspended") return ignore("suspended: operator review required");
+      if (record?.status === "active" && record.providerSubscriptionId
+          && event.providerSubscriptionId
+          && record.providerSubscriptionId !== event.providerSubscriptionId) {
+        return ignore("already active under a different subscription");
+      }
+      return done(provision(event, now, record));
+    }
+    case "payment_failed": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status !== "active" && record.status !== "past_due") {
+        return ignore(`payment_failed does not apply from ${record.status}`);
+      }
+      // Repeat failures do not extend grace past the first failure.
+      return done({
+        ...record, status: "past_due",
+        graceUntil: record.graceUntil ?? plusDays(now, GRACE_DAYS),
+      });
+    }
+    case "payment_succeeded": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status === "suspended") return ignore("suspended: operator review required");
+      if (record.status === "canceled") return ignore("canceled: needs a new subscription");
+      return done({
+        ...record, status: "active", graceUntil: null,
+        currentPeriodEnd: event.currentPeriodEnd ?? record.currentPeriodEnd,
+      });
+    }
+    case "subscription_updated": {
+      if (!record) return ignore("no entitlement record");
+      if (!Object.hasOwn(TIERS, event.tier ?? "")) {
+        throw new TypeError(`Unknown tier: ${String(event.tier)}.`);
+      }
+      if (record.status === "canceled" || record.status === "suspended") {
+        return ignore(`subscription_updated does not apply from ${record.status}`);
+      }
+      const periodEnd = event.currentPeriodEnd ?? record.currentPeriodEnd;
+      const isUpgrade = TIERS[event.tier].priceUsdMonthly > TIERS[record.tier].priceUsdMonthly;
+      if (isUpgrade || event.tier === record.tier) {
+        return done({
+          ...record, tier: event.tier, ...tierLimits(event.tier),
+          pendingTier: null, pendingTierEffectiveAt: null,
+          currentPeriodEnd: periodEnd,
+        });
+      }
+      // Downgrade: paid-for limits hold until the period they paid for ends.
+      return done({
+        ...record, pendingTier: event.tier,
+        pendingTierEffectiveAt: periodEnd, currentPeriodEnd: periodEnd,
+      });
+    }
+    case "subscription_deleted": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status === "canceled") return ignore("already canceled");
+      return done({
+        ...record, status: "canceled", graceUntil: null,
+        pendingTier: null, pendingTierEffectiveAt: null,
+        retentionUntil: plusDays(now, RETENTION_DAYS),
+      });
+    }
+    case "dispute_opened":
+    case "operator_suspend": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status === "canceled") return ignore("already canceled");
+      return done({ ...record, status: "suspended" });
+    }
+    case "operator_reinstate": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status !== "suspended") return ignore(`not suspended (${record.status})`);
+      return done({ ...record, status: "active" });
+    }
+    case "operator_terminate": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status === "canceled") return ignore("already canceled");
+      return done({
+        ...record, status: "canceled", graceUntil: null,
+        retentionUntil: plusDays(now, RETENTION_DAYS),
+      });
+    }
+    default:
+      return ignore(`unknown event type: ${event.type}`);
+  }
+}
+
+/**
+ * Time-driven transitions, applied explicitly (the caller runs this on
+ * read/schedule — never a timer guessing at provider state):
+ * past_due past graceUntil -> canceled + retention; a pending downgrade
+ * whose effective date has passed -> applied.
+ */
+export function applyDueChanges(record, now = new Date()) {
+  if (!record) return record;
+  let next = record;
+  if (next.status === "past_due" && next.graceUntil && now > new Date(next.graceUntil)) {
+    next = {
+      ...next, status: "canceled", graceUntil: null,
+      pendingTier: null, pendingTierEffectiveAt: null,
+      retentionUntil: plusDays(next.graceUntil, RETENTION_DAYS),
+      updatedAt: iso(now),
+    };
+  }
+  if (next.pendingTier && next.pendingTierEffectiveAt
+      && now >= new Date(next.pendingTierEffectiveAt)
+      && (next.status === "active" || next.status === "past_due")) {
+    next = {
+      ...next, tier: next.pendingTier, ...tierLimits(next.pendingTier),
+      pendingTier: null, pendingTierEffectiveAt: null, updatedAt: iso(now),
+    };
+  }
+  return next;
+}
+
+/** May a new run start? Ceiling is account-level; over it, runs queue. */
+export function canStartRun(record, { activeRuns = 0, now = new Date() } = {}) {
+  if (!record) return { allowed: false, reason: "no entitlement record", ceiling: 0 };
+  const current = applyDueChanges(record, now);
+  if (current.status === "suspended") {
+    return { allowed: false, reason: "suspended pending operator review", ceiling: current.concurrentRuns };
+  }
+  if (current.status === "canceled") {
+    return { allowed: false, reason: "subscription canceled", ceiling: current.concurrentRuns };
+  }
+  if (current.status === "past_due" && current.graceUntil && now > new Date(current.graceUntil)) {
+    return { allowed: false, reason: "payment grace period expired", ceiling: current.concurrentRuns };
+  }
+  if (activeRuns >= current.concurrentRuns) {
+    return {
+      allowed: false,
+      reason: `concurrent-run ceiling reached (${current.concurrentRuns}); run queues`,
+      ceiling: current.concurrentRuns,
+    };
+  }
+  return { allowed: true, reason: current.status, ceiling: current.concurrentRuns };
+}
+
+/**
+ * Verify a provider webhook signature BEFORE parsing trust.
+ * Stripe: header `t=<unix>,v1=<hex>`, signed payload `${t}.${rawBody}`.
+ * Paddle: header `ts=<unix>;h1=<hex>`, signed payload `${ts}:${rawBody}`.
+ * Both HMAC-SHA256. Timestamp outside tolerance => replay, rejected.
+ * Returns false (never throws) on any malformed input or empty secret.
+ */
+export function verifyWebhookSignature({
+  provider, rawBody, signatureHeader, secret,
+  now = new Date(), toleranceSec = 300,
+} = {}) {
+  if (!secret || typeof rawBody !== "string" || typeof signatureHeader !== "string") return false;
+  const sep = provider === "paddle" ? ";" : ",";
+  const fields = {};
+  for (const part of signatureHeader.split(sep)) {
+    const eq = part.indexOf("=");
+    if (eq > 0) fields[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  const tsRaw = provider === "paddle" ? fields.ts : fields.t;
+  const sig = provider === "paddle" ? fields.h1 : fields.v1;
+  const ts = Number(tsRaw);
+  if (!Number.isFinite(ts) || !sig || !/^[0-9a-f]+$/i.test(sig)) return false;
+  if (Math.abs(now.getTime() / 1000 - ts) > toleranceSec) return false;
+  const signed = provider === "paddle" ? `${tsRaw}:${rawBody}` : `${tsRaw}.${rawBody}`;
+  const expected = crypto.createHmac("sha256", secret).update(signed).digest();
+  const given = Buffer.from(sig, "hex");
+  return given.length === expected.length && crypto.timingSafeEqual(given, expected);
+}
+
+/**
+ * JSON-file store, one record per account, written atomically (0600)
+ * via the shared writer. Seen event ids persist with the record, so
+ * dedupe survives restarts. Corrupt file throws loudly — billing state
+ * is never silently reset to empty.
+ */
+export class EntitlementStore {
+  constructor(file) {
+    this.file = file;
+    this.records = {};
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error(`Entitlement store ${file} is not a JSON object; refusing to reset billing state.`);
+      }
+      this.records = parsed;
+    }
+  }
+
+  get(accountId) {
+    return this.records[accountId] ?? null;
+  }
+
+  applyEvent(event, now = new Date()) {
+    const accountId = event?.accountId
+      ?? Object.values(this.records).find(
+        (r) => event?.providerSubscriptionId
+          && r.providerSubscriptionId === event.providerSubscriptionId)?.accountId;
+    if (!accountId) {
+      return { record: null, applied: false, reason: "event carries no accountId and matches no subscription" };
+    }
+    const result = applyBillingEvent(this.records[accountId] ?? null,
+      { ...event, accountId }, now);
+    if (result.applied) {
+      this.records[accountId] = result.record;
+      writeFileAtomicSync(this.file, JSON.stringify(this.records, null, 2) + "\n");
+    }
+    return result;
+  }
+}
