@@ -3,8 +3,15 @@
 # no VM containers, no privileged socket. Bring your own API keys (vault).
 FROM node:22-bookworm-slim
 
+# Opt-in: docker CLI for the computer service executor. Only useful with
+# the docker-compose.computer.yml override (socket mount + WINKIT_COMPUTER=on);
+# default image stays socket-free.
+ARG INSTALL_DOCKER_CLI=0
 RUN apt-get update \
   && apt-get install -y --no-install-recommends git ca-certificates curl ripgrep \
+  && if [ "$INSTALL_DOCKER_CLI" = "1" ]; then \
+       apt-get install -y --no-install-recommends docker.io; \
+     fi \
   && rm -rf /var/lib/apt/lists/* \
   && npm install -g @anthropic-ai/claude-code \
   && useradd --create-home --uid 10001 winkit \

@@ -128,5 +128,7 @@ for rented egress.
 
 - noVNC screen proxying through the daemon (hostPort is loopback-only;
   pane shows state, screen iframe lands with the auth proxy route).
-- Image not built/pushed in CI yet: `docker build deploy/computer`;
-  tinyproxy sidecar image likewise operator-provided.
+- ~~Image not built/pushed in CI~~ — done: `computer-image.yml` builds,
+  smoke-tests, Blender-proofs, and publishes GHCR images on main;
+  enablement in `computer-deploy.md`. tinyproxy sidecar image remains
+  operator-provided (`tinyproxy/tinyproxy:latest` default).

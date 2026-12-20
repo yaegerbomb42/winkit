@@ -1,0 +1,104 @@
+name: computer-image
+# SHA-pin policy: every uses: line is pinned to a full 40-hex SHA with a
+# `# vX.Y.Z` version comment (sprint/115). Dependabot bump PRs update the SHA —
+# reviewers: keep the version comment in sync in the same diff (sprint/121).
+# Builds the GUI computer session image (standard + Blender variants),
+# smoke-tests both, and publishes to GHCR on main. The VPS pulls and
+# retags to winkit/computer:latest (see server/winkit/docs/computer-deploy.md);
+# building natively on the aarch64 VPS via deploy/computer/build.sh is the
+# supported fallback and produces the identical local tags.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/winkit/deploy/computer/**"
+      - ".github/workflows/computer-image.yml"
+  pull_request:
+    paths:
+      - "server/winkit/deploy/computer/**"
+      - ".github/workflows/computer-image.yml"
+  workflow_dispatch:
+concurrency:
+  group: computer-image-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: standard
+            blender: "0"
+            tag: latest
+          - variant: blender
+            blender: "1"
+            tag: blender
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up QEMU (arm64 image for the Oracle Ampere VPS)
+        run: docker run --privileged --rm tonistiigi/binfmt --install arm64
+      - name: Build multi-arch image (amd64 + arm64)
+        run: |
+          docker buildx create --use --name winkit-computer-builder 2>/dev/null || docker buildx use winkit-computer-builder
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg INSTALL_BLENDER=${{ matrix.blender }} \
+            --tag winkit/computer:${{ matrix.tag }} \
+            --tag winkit/computer:${{ matrix.tag }}-${{ github.sha }} \
+            server/winkit/deploy/computer
+      - name: Build amd64 image for smoke test
+        run: |
+          docker build \
+            --build-arg INSTALL_BLENDER=${{ matrix.blender }} \
+            --tag winkit/computer-smoke:${{ matrix.tag }} \
+            server/winkit/deploy/computer
+      - name: Smoke test (desktop up, noVNC serves, tools present)
+        run: |
+          set -eu
+          docker run -d --name computer-smoke \
+            -e VNC_PASSWORD=smoke-test-only \
+            -p 127.0.0.1:16080:6080 \
+            winkit/computer-smoke:${{ matrix.tag }}
+          trap 'docker logs computer-smoke || true; docker rm -f computer-smoke || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:16080/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:16080/ | grep -qi novnc
+          docker exec computer-smoke sh -c 'command -v chromium xterm fluxbox Xvfb websockify'
+          docker exec computer-smoke sh -c 'test "$(id -u)" = 10001'
+      - name: Blender proof task (headless render, blender variant only)
+        if: matrix.variant == 'blender'
+        run: |
+          set -eu
+          mkdir -p /tmp/blender-proof
+          docker run --rm \
+            -v "$PWD/server/winkit/deploy/computer/blender-proof.py:/proof/blender-proof.py:ro" \
+            -v /tmp/blender-proof:/proof/out \
+            --entrypoint blender \
+            winkit/computer-smoke:blender \
+            -b --python /proof/blender-proof.py -- /proof/out
+          test -s /tmp/blender-proof/proof.png
+          test -s /tmp/blender-proof/proof.json
+          cat /tmp/blender-proof/proof.json
+      - name: Publish to GHCR (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg INSTALL_BLENDER=${{ matrix.blender }} \
+            --tag ghcr.io/yaegerbomb42/winkit-computer:${{ matrix.tag }} \
+            --tag ghcr.io/yaegerbomb42/winkit-computer:${{ matrix.tag }}-${{ github.sha }} \
+            --push \
+            server/winkit/deploy/computer
