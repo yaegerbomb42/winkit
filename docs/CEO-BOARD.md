@@ -20,6 +20,20 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] web.fetch DNS-rebinding IP pinning (flagged #181)
 - [ ] Long-run chaos: 24h autonomous soak test
 - [ ] Merge #188 (CEO 1)
+## Marketing-Readiness Launch Gate (2026-12-20 — Grok Bot / CEO1 / CEO2 / James)
+Status: **NO-GO for marketing until all P0 items below are checked and live-verified.**
+### Grok Bot (claimed & building now)
+- [ ] **P0-1 (`grok/tinyproxy-port-regex`)**: Fix `tinyproxyFilter()` HTTPS `:port` regex so allowlisted hosts (`github.com:443`) pass while non-allowlisted hosts (`example.com`) stay `403`; live-verified on VPS.
+- [ ] **P0-2 (`grok/gemini-translator-fix`)**: Fix live free-provider execution (`gemini-native` HTTP 400 request schema mismatch with Claude Code tool defs and/or high-TPM free-provider routing) and prove live 10-minute deadline + writing, research, and code tasks finish `PASS` on `api.winkit.live` with real non-zero tokens/cost and verified hash-chained replays.
+- [ ] **P0-3 (`grok/live-ledger-wiring`)**: Wire `daemonLedgerBoot.ledger.reserveAtomic()` / `markDispatched()` / `settle()` + `x-ratelimit-*` header reconciliation into `POST /runs` -> `secrets.translator` in `server/winkit/public/winkit.mjs`; redeploy and prove live NDJSON writes.
+- [ ] **P0-4 (live stranger proof)**: Complete fresh-browser stranger walkthrough on live `https://winkit.live/` (landing -> connect free provider -> first task `PASS` -> second task `PASS` -> feedback saved) with screenshots and timed proof.
+### CEO1 (Muse — product / integration)
+- [ ] Review/merge open CEO2 PRs (`#227`–`#231`), daemon pairing hardening (`#152` follow-through), error-honesty sweep (every failure states what + next step), restore/verify `winkit-source` install branch, and final integration gates.
+### CEO2 (Muse — growth / catalog / monetization / reliability)
+- [ ] Live-verify free provider catalog with dated evidence, demo video script + assets for James, landing headline A/B copy, SEO/discoverability polish, and invite-only pilot plan.
+### James (human-only taps)
+- [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
+
 ## In progress
 - CEO2: ceo2/ceo-comms (#195) comms+board
 ## Done
