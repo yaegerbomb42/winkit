@@ -294,16 +294,61 @@ export type DiscoverOllamaOptions = {
   now?: () => number;
 };
 
-/** Bodies larger than this are treated as malformed; discovery never buffers unbounded output. */
-const MAX_OLLAMA_BODY_CHARS = 2_000_000;
+/** Bodies larger than this are treated as malformed. The cap is enforced
+ * while streaming: checking the length after r.text() would buffer an
+ * unbounded body whole first (measured 67,174,400 bytes pulled from a
+ * 64 MiB stream before the old post-hoc check ran). */
+const MAX_OLLAMA_BODY_BYTES = 2_000_000;
+
+/** Best-effort stream cancel; failure never changes the oversized verdict. */
+async function cancelOllamaBody(cancel: () => Promise<void>): Promise<boolean> {
+  try {
+    await cancel();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Read a response body with the byte cap enforced while streaming.
+ * Returns null when the body exceeds the cap (stream cancelled past it). */
+async function readOllamaBodyCapped(r: Response): Promise<string | null> {
+  const declared = Number(r.headers?.get?.("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MAX_OLLAMA_BODY_BYTES) {
+    await cancelOllamaBody(() => r.body!.cancel());
+    return null;
+  }
+  if (!r.body?.getReader) {
+    // Non-streaming fakes/legacy fetch: cap still checked on the result.
+    const text = await r.text().catch(() => "");
+    return text.length > MAX_OLLAMA_BODY_BYTES ? null : text;
+  }
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_OLLAMA_BODY_BYTES) {
+      await cancelOllamaBody(() => reader.cancel());
+      return null;
+    }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) { buf.set(chunk, at); at += chunk.byteLength; }
+  return new TextDecoder().decode(buf);
+}
 
 async function readJsonResponse(fetchImpl: typeof fetch, url: string, init: RequestInit, timeoutMs: number): Promise<{ ok: boolean; status: number; body: unknown; malformed?: boolean }> {
   // Redirects are never followed: a hostile or misconfigured Ollama endpoint must
   // not be able to bounce discovery onto metadata or other internal targets.
   const r = await fetchImpl(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
   if (typeof (r as Response).text === "function") {
-    const text = await r.text().catch(() => "");
-    if (text.length > MAX_OLLAMA_BODY_CHARS) return { ok: false, status: r.status, body: null, malformed: true };
+    const text = await readOllamaBodyCapped(r).catch(() => "");
+    if (text === null) return { ok: false, status: r.status, body: null, malformed: true };
     if (!text) return { ok: r.ok, status: r.status, body: null, malformed: r.ok };
     try {
       return { ok: r.ok, status: r.status, body: JSON.parse(text) as unknown };
