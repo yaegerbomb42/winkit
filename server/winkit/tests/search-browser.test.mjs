@@ -210,7 +210,10 @@ test("catalog freeze: search+browser descriptor ids are registered and unique", 
     "search.deep", "search.multi", "search.quality", "terminal.sandbox",
     "verify.citations", "verify.outcome",
   ];
-  assert.deepEqual([...ids].sort(), frozen);
+  // Every frozen id must remain registered; other PRs may union in more tools.
+  for (const id of frozen) assert.ok(ids.includes(id), "missing frozen tool: " + id);
+  const sorted = [...ids].sort();
+  assert.deepEqual(sorted, [...new Set(sorted)], "catalog ids must be unique");
 });
 
 test("registry invokes search.cite_gate and refuses browser.agent_navigate without net permission", async () => {
