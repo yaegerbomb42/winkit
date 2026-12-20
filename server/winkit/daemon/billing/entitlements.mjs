@@ -92,6 +92,29 @@ export function applyBillingEvent(record, event, now = new Date()) {
   });
   const ignore = (reason) => ({ record, applied: false, reason });
 
+  // Webhooks are not ordered. After cancel + re-checkout the record
+  // points at the NEW subscription, but a late event for the OLD one
+  // (deleted / payment_failed / updated / invoice paid) still carries
+  // the account id and would cancel, grace, re-tier, or re-date the
+  // paying subscription. Subscription-scoped events must name the
+  // subscription on the record when both sides carry an id (and the
+  // same provider, so an id string collision across providers cannot
+  // match). Events without a subscription id (disputes, operator
+  // actions) and records without one (legacy) cannot be proven stale
+  // and fall through to the per-type guards below.
+  const SUBSCRIPTION_SCOPED = new Set([
+    "payment_failed", "payment_succeeded",
+    "subscription_updated", "subscription_deleted",
+  ]);
+  if (record && SUBSCRIPTION_SCOPED.has(event.type)
+      && event.providerSubscriptionId && record.providerSubscriptionId
+      && (event.providerSubscriptionId !== record.providerSubscriptionId
+        || (event.provider && record.provider && event.provider !== record.provider))) {
+    return ignore(
+      `stale event for subscription ${event.providerSubscriptionId}; `
+      + `record is on ${record.providerSubscriptionId}`);
+  }
+
   switch (event.type) {
     case "subscription_created":
     case "checkout_completed": {
