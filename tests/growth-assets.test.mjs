@@ -432,3 +432,18 @@ for (const f of ["legal/privacy.html", "legal/terms.html",
             `${f} "GitHub repo issues" direction links the issues page`);
 }
 console.log("growth-assets: source link ok");
+
+/* Pro $12 consistency (growth lane, 2026-12-20): pricing card says
+   $12/mo test waitlist-only, but the waitlist <select> still offered
+   Always-On $19 / Pro $49 / Team $149 — a stranger saw two prices for
+   Pro on one screen and funnel tier data was meaningless. One offer,
+   one price, no checkout/Stripe claim anywhere in the pricing section. */
+const pricing = index.match(/<section class="pricing"[\s\S]*?<\/section>/)[0];
+assert.match(pricing, /\$12\/mo test/, "pricing card carries $12 test price");
+assert.match(pricing, /waitlist only/i, "pricing says waitlist only");
+assert.match(pricing, /<option value="pro">Pro \$12\/mo test/, "waitlist select matches card");
+for (const stale of ["$19", "$49", "$149", "Always-On", "Team $"])
+  assert.ok(!pricing.includes(stale), `pricing must not offer stale tier: ${stale}`);
+assert.ok(!/stripe|checkout\.|buy now|subscribe now/i.test(pricing),
+          "no checkout/Stripe claim before it exists");
+console.log("growth-assets: pro $12 consistency ok");

@@ -18,6 +18,7 @@ second task (ST7 north star). Sell completed work, not agent access.
 - [`product-hunt.md`](product-hunt.md) — PH listing draft (launch last)
 - [`tester-invites.md`](tester-invites.md) — 10-tester invite list template + messages
 - [`metrics-st7.md`](metrics-st7.md) — ST7 definition + dashboard query
+- [`../growth-pro12-readiness.md`](../growth-pro12-readiness.md) — Pro $12 waitlist→paid gates (no Stripe yet)
 
 ## Sequence (distribution order)
 10 private testers → 30–50 real hardware installs → targeted communities

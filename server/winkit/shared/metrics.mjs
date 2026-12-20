@@ -168,12 +168,26 @@ export function aggregateMetrics(events, now = Date.now()) {
   };
   const ttfo = [];
   let runCount = 0;
+  // ST7 (docs/distribution/metrics-st7.md): second distinct task within 7d
+  // of first_run, over first_run users with a full 7d observation window.
+  // Immature users are excluded from the denominator (never counted as
+  // failures); rate is null until someone is eligible. Note: the
+  // second_task event itself does not prove success/distinctness — emission
+  // audit is still owed before quoting ST7 publicly.
+  let st7Eligible = 0, st7Second = 0, st7Immature = 0;
 
   for (const [anonId, list] of byAnon) {
     list.sort((a, b) => a.ts - b.ts);
     const types = new Set(list.map((e) => e.type));
     for (const stage of ["visit", "connect", "first_run", "second_task", "waitlist", "paid"]) {
       if (types.has(stage)) stageUsers[stage].add(anonId);
+    }
+    const firstRun = list.find((e) => e.type === "first_run");
+    if (firstRun) {
+      if (firstRun.ts <= now - 7 * DAY_MS) {
+        st7Eligible += 1;
+        if (list.some((e) => e.type === "second_task" && e.ts > firstRun.ts && e.ts <= firstRun.ts + 7 * DAY_MS)) st7Second += 1;
+      } else st7Immature += 1;
     }
     const firstVisit = list.find((e) => e.type === "visit");
     if (firstVisit && list.some((e) => e.ts >= firstVisit.ts + 7 * DAY_MS)) stageUsers.retained_7d.add(anonId);
@@ -250,6 +264,12 @@ export function aggregateMetrics(events, now = Date.now()) {
       users: stageUsers.second_task.size,
       rateFromFirstRun: rate(stageUsers.second_task.size, stageUsers.first_run.size),
       rateFromVisit: rate(stageUsers.second_task.size, stageUsers.visit.size),
+    },
+    st7: {
+      eligibleFirstTaskUsers: st7Eligible,
+      secondTask7dUsers: st7Second,
+      immatureFirstTaskUsers: st7Immature,
+      rate: rate(st7Second, st7Eligible),
     },
     funnel,
     channels: channelRows,

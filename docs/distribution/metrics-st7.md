@@ -14,9 +14,11 @@ Allowlisted anonymous events only (`server/winkit/shared/metrics.mjs`):
 visit/connect/first_run/second_task/run_finished/waitlist/paid + UTM
 source/medium/campaign. No task text, prompts, keys, emails, IPs.
 Aggregation is pure/deterministic; empty input = honest zeros (`empty:true`).
-Note gap: current `second_task` event does not itself prove success/distinct/
-7d-window — dashboard must apply the ST7 filters below, and event emission
-should be audited before quoting ST7 publicly.
+Implemented 2026-12-20: `aggregateMetrics` returns `st7`
+{eligibleFirstTaskUsers, secondTask7dUsers, immatureFirstTaskUsers, rate}
+(rate null until someone is eligible); `make funnel` prints it. Remaining
+gap: the `second_task` event does not itself prove success/distinctness —
+emission audit still owed before quoting ST7 publicly.
 
 ## Dashboard query (SQL over exported events table)
 Assume export table `metric_events(anon_id, type, ts_ms, utm_source, outcome)`.

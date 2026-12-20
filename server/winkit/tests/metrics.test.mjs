@@ -289,3 +289,25 @@ test("aggregate: 'constructor' experiment/variant/category slugs cannot crash or
   // Aggregation must not write buckets onto the global Object constructor.
   assert.equal(Object.prototype.hasOwnProperty.call(Object, "hunt43variant"), false);
 });
+
+test("aggregate: ST7 mature denominator, 7d window, immature excluded", () => {
+  const t0 = NOW - 20 * DAY;
+  const events = [
+    // a: second at +8d -> eligible, not ST7 (northStar still counts it)
+    ev("first_run", "anon-aaaaaaaa", t0), ev("second_task", "anon-aaaaaaaa", t0 + 8 * DAY),
+    // b: second at exactly +7d -> eligible + ST7
+    ev("first_run", "anon-bbbbbbbb", t0), ev("second_task", "anon-bbbbbbbb", t0 + 7 * DAY),
+    // c: eligible, no second
+    ev("first_run", "anon-cccccccc", t0),
+    // d: immature (first 2d ago) even with second -> excluded, not failure
+    ev("first_run", "anon-dddddddd", NOW - 2 * DAY), ev("second_task", "anon-dddddddd", NOW - DAY),
+    // e: second before first_run does not count
+    ev("second_task", "anon-eeeeeeee", t0 - DAY), ev("first_run", "anon-eeeeeeee", t0),
+  ];
+  const s = aggregateMetrics(events, NOW);
+  assert.deepEqual(s.st7, { eligibleFirstTaskUsers: 4, secondTask7dUsers: 1, immatureFirstTaskUsers: 1, rate: 0.25 });
+  assert.equal(s.northStar.users, 4); // legacy any-time count unchanged
+  const young = aggregateMetrics([ev("first_run", "anon-aaaaaaaa", NOW - DAY)], NOW);
+  assert.equal(young.st7.rate, null); // unknown, never 0%
+  assert.equal(aggregateMetrics([], NOW).st7.rate, null);
+});
