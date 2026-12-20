@@ -49,7 +49,10 @@ export class BillingDisabledError extends Error {
 }
 
 function validEmail(v) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(v ?? "").trim());
+  const s = String(v ?? "").trim();
+  const at = s.indexOf("@");
+  const dot = s.lastIndexOf(".");
+  return at > 0 && dot > at + 1 && dot < s.length - 2 && !/\s/.test(s) && s.indexOf("@", at + 1) === -1;
 }
 
 /** Inspect configuration without side effects. Never returns secret values. */

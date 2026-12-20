@@ -884,11 +884,11 @@ function refreshSetupSave() {
   const missingKey = !p.local && !$("api-key").value.trim();
   const missingAccount = !!p.requiresAccountId && !$("account-id").value.trim();
   $("setup-save").disabled = missingKey || missingAccount;
-  $("setup-save-hint").textContent = missingKey
-    ? "Paste a " + p.name + " key to enable Validate & save — or choose Ollama local above, which needs no key."
-    : missingAccount
-      ? "Paste your Cloudflare account id too — Cloudflare needs it in the URL path, alongside the API token."
-      : p.local ? "No key needed. Validate reads the models already pulled on your machine." : "";
+  let hint = "";
+  if (missingKey) hint = "Paste a " + p.name + " key to enable Validate & save — or choose Ollama local above, which needs no key.";
+  else if (missingAccount) hint = "Paste your Cloudflare account id too — Cloudflare needs it in the URL path, alongside the API token.";
+  else if (p.local) hint = "No key needed. Validate reads the models already pulled on your machine.";
+  $("setup-save-hint").textContent = hint;
 }
 function refreshPairBtn() {
   $("daemon-pair-btn").disabled = !$("daemon-pair").value.trim();
@@ -1899,7 +1899,12 @@ window.addEventListener("beforeunload", (e) => {
    are how an entry can actually reach a human. Analytics records only
    the tier of interest — never the email address. */
 const WAITLIST_KEY = "winkit.waitlist.v1";
-function validEmail(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(v || "").trim()); }
+function validEmail(v) {
+  const s = String(v || "").trim();
+  const at = s.indexOf("@");
+  const dot = s.lastIndexOf(".");
+  return at > 0 && dot > at + 1 && dot < s.length - 2 && !/\s/.test(s) && s.indexOf("@", at + 1) === -1;
+}
 function loadWaitlist() {
   try { const raw = JSON.parse(localStorage.getItem(WAITLIST_KEY) || "[]"); return Array.isArray(raw) ? raw : []; }
   catch { return []; }
