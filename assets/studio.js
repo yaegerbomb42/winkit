@@ -1,4 +1,4 @@
-/* Winkit Studio uses the root client's authenticated transport, VM and provider lifecycle. */
+/* Icons: Lucide-style stroke paths, ISC (lucide.dev); layout original, inspired by navbar/scroll galleries — no copied assets. Winkit Studio uses the root client's authenticated transport, VM and provider lifecycle. */
 (() => {
   "use strict";
   const root = $("studio");
@@ -69,14 +69,14 @@
   const square = (id, title, img) =>
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
   root.innerHTML = `<canvas id="sky" aria-hidden="true"></canvas>
-<div class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><span class="spacer"></span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>Runs</span></button><span class="sep"></span>${square("preferences", "Settings (S)", "gear")}</div>
+<div class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Task</button><button data-nav="v">VM</button><button data-nav="t">Telemetry</button><button data-nav="o">Output</button></nav><span class="spacer"></span><span class="live-dot" title="Local-first"></span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>Runs</span></button><span class="sep"></span>${square("preferences", "Settings (S)", "gear")}</div>
 <main id="landing"><img id="mascot" src="./assets/wink.svg" alt=""><h1>What should I work on?</h1>
 <form id="compose"><textarea id="prompt" rows="3" placeholder="Describe a task for Winkit…" aria-label="Task" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
 <button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Local VM</span>${icon("down")}</button>
 <span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start ${icon("arrow")}</button></div></form>
-<div id="note" role="status"></div><div class="row"><button class="pill" id="choices-summary" type="button"></button></div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div></main>
+<div id="note" role="status"></div><div class="row"><button class="pill" id="choices-summary" type="button"></button></div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><section id="blocks" aria-label="What Winkit can do">${[["pc","Watch the VM","See the agent computer live, take over anytime.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals first","Destructive or external actions ask you.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></main>
 <div id="deck" hidden><div class="row" id="statusline"><span id="readout" role="status"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
 <nav id="tabs" aria-label="Workspace panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
 <div id="grid">${keys.map((k) => `<article hidden class="pane" id="pane-${k}"><h3>${icon(tabs[k][1])}${tabs[k][0]}<span class="spacer"></span><button data-pane="${k}" aria-label="Close ${tabs[k][0]}">${icon("close")}</button></h3><div id="content-${k}"></div></article>`).join("")}</div></div>
@@ -297,11 +297,24 @@
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.pane) pane(b.dataset.pane);
+    if (b.dataset.nav) { if (b.dataset.nav === "task") $("brand").click(); else pane(b.dataset.nav, true); }
+    if (b.dataset.block) { if (b.dataset.block === "repo") $("repo").click(); else pane(b.dataset.block, true); }
     if (b.dataset.idea) {
       $("prompt").value = ideas[b.dataset.idea][2];
       $("prompt").focus();
     }
   });
+  const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  if (!calm.matches && matchMedia("(pointer:fine)").matches) {
+    const compose = $("compose");
+    compose.addEventListener("pointermove", (e) => {
+      const r = compose.getBoundingClientRect();
+      compose.style.transform = `perspective(900px) rotateX(${((e.clientY-r.top)/r.height-.5)*-2.2}deg) rotateY(${((e.clientX-r.left)/r.width-.5)*2.2}deg)`;
+    });
+    compose.addEventListener("pointerleave", () => (compose.style.transform = ""));
+  }
+  const io = "IntersectionObserver" in window && !calm.matches ? new IntersectionObserver((es)=>es.forEach(e=>e.isIntersecting&&e.target.classList.add("in")),{threshold:.2}) : null;
+  root.querySelectorAll(".reveal").forEach((el)=> io ? io.observe(el) : el.classList.add("in"));
   window.addEventListener("resize", sky);
   mobile.onchange = layout;
   document.addEventListener("keydown", (e) => {
