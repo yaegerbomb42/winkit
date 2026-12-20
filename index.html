@@ -18,7 +18,8 @@
 <script type="application/ld+json">
 {"@context":"https://schema.org","@graph":[
 {"@type":"WebSite","@id":"https://winkit.live/#website","url":"https://winkit.live/","name":"Winkit"},
-{"@type":"SoftwareApplication","@id":"https://winkit.live/#app","name":"Winkit","url":"https://winkit.live/","applicationCategory":"DeveloperApplication","operatingSystem":"Web","isAccessibleForFree":true,"description":"Give it a deadline, not a dial. Winkit runs one long agent trajectory (10m-24h) on free providers or your own compute, routes each step to the right model, and says UNCERTAIN instead of inventing output. No account; keys stay in your browser.","image":"https://winkit.live/assets/og-card.png","sameAs":["https://github.com/yaegerbomb42/winkit"]}
+{"@type":"SoftwareApplication","@id":"https://winkit.live/#app","name":"Winkit","url":"https://winkit.live/","applicationCategory":"DeveloperApplication","operatingSystem":"Web","isAccessibleForFree":true,"description":"Give it a deadline, not a dial. Winkit runs one long agent trajectory (10m-24h) on free providers or your own compute, routes each step to the right model, and says UNCERTAIN instead of inventing output. No account; keys stay in your browser.","image":"https://winkit.live/assets/og-card.png","sameAs":["https://github.com/yaegerbomb42/winkit"]},
+{"@type":"FAQPage","@id":"https://winkit.live/#faq","mainEntity":[{"@type":"Question","name":"Do I need an account?","acceptedAnswer":{"@type":"Answer","text":"No account. Open Winkit, connect a free model or local Ollama, and press Start."}},{"@type":"Question","name":"Is it really free?","acceptedAnswer":{"@type":"Answer","text":"The core is $0 and stays free on your own compute or your own key, within whatever limits your provider sets. Some tiers other tools call free are not: Mistral's free web tier includes no API usage and Cerebras is a trial, and Winkit labels them that way in the UI."}},{"@type":"Question","name":"Where does my API key go?","acceptedAnswer":{"@type":"Answer","text":"Your key stays in this browser (local storage) and goes only to the provider you pick. Local Ollama needs no key at all."}},{"@type":"Question","name":"How long can one task run?","acceptedAnswer":{"@type":"Answer","text":"You pick the budget: 10 minutes to 24 hours, or until done. Winkit runs one long trajectory against that deadline instead of a chat turn at a time."}},{"@type":"Question","name":"What happens when an outcome is unknown?","acceptedAnswer":{"@type":"Answer","text":"Winkit says UNCERTAIN instead of guessing or repeating the action. You see what is known, what is not, and decide the next step."}},{"@type":"Question","name":"Does it keep running when my laptop closes?","acceptedAnswer":{"@type":"Answer","text":"Not today. Browser and local runs need your machine awake. A hosted Always-On tier is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing."}}]}
 ]}
 </script>
 <meta name="twitter:card" content="summary_large_image">
@@ -221,6 +222,11 @@
   .tier{background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:14px}
   .tier b{display:block;font-size:15px}.tier .price{display:block;font-size:22px;font-weight:700;letter-spacing:-.02em;margin:4px 0}
   .tier span{display:block;font-size:12.5px;color:var(--muted);line-height:1.45}
+  .faq{margin-top:64px;border-top:1px solid var(--line);padding-top:28px}
+  .faq h2{font-size:22px;letter-spacing:-.02em;margin:0 0 12px}
+  .faq details{border:1.5px solid var(--line);border-radius:12px;background:var(--surface);padding:12px 14px;margin:8px 0}
+  .faq summary{cursor:pointer;font-weight:600;font-size:14.5px}
+  .faq p{margin:8px 0 2px;font-size:13.5px;color:var(--muted);line-height:1.55}
   .waitlist-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
   .waitlist-row input[type=email]{flex:1 1 220px;min-width:0;font:inherit;font-size:16px;min-height:46px;padding:11px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);outline:0}
   .waitlist-row select{font:inherit;font-size:15px;min-height:46px;padding:10px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink)}
@@ -366,6 +372,15 @@
             <button class="ghost" id="waitlist-export" type="button">Export JSON</button>
           </div>
         </form>
+      </section>
+      <section class="faq" id="faq" aria-labelledby="faq-title">
+        <h2 id="faq-title">Questions</h2>
+        <details><summary>Do I need an account?</summary><p>No account. Open Winkit, connect a free model or local Ollama, and press Start.</p></details>
+        <details><summary>Is it really free?</summary><p>The core is $0 and stays free on your own compute or your own key, within whatever limits your provider sets. Some tiers other tools call free are not: Mistral's free web tier includes no API usage and Cerebras is a trial, and Winkit labels them that way in the UI.</p></details>
+        <details><summary>Where does my API key go?</summary><p>Your key stays in this browser (local storage) and goes only to the provider you pick. Local Ollama needs no key at all.</p></details>
+        <details><summary>How long can one task run?</summary><p>You pick the budget: 10 minutes to 24 hours, or until done. Winkit runs one long trajectory against that deadline instead of a chat turn at a time.</p></details>
+        <details><summary>What happens when an outcome is unknown?</summary><p>Winkit says UNCERTAIN instead of guessing or repeating the action. You see what is known, what is not, and decide the next step.</p></details>
+        <details><summary>Does it keep running when my laptop closes?</summary><p>Not today. Browser and local runs need your machine awake. A hosted Always-On tier is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing.</p></details>
       </section>
     </section>
 
