@@ -611,14 +611,28 @@ export async function webSearch(query, {
   });
   const status = Number(res && res.status) || 0;
   if (!res || res.ok === false || status < 200 || status >= 300) {
+    if (res && res.body && typeof res.body.cancel === "function") {
+      await res.body.cancel().then(() => true, () => false);
+    }
     if (status === 401 || status === 403) throw new Error("web.search rejected the Brave Search API key (HTTP " + status + ")");
     if (status === 429) throw new Error("web.search rate limited by Brave Search (HTTP 429)");
     throw new Error("web.search HTTP " + (status || "error"));
   }
   let payload = null;
   try {
-    payload = typeof res.json === "function" ? await res.json() : JSON.parse(String(await res.text()));
-  } catch {
+    // Same hard cap as web.fetch: a search payload is small, never buffer whole.
+    const capped = await readCappedBody(res, WEB_FETCH_LIMITS.maxBytes);
+    if (capped.truncated) throw new Error("web.search response too large");
+    if (!capped.text.trim() && typeof res.json === "function") {
+      // Injected-fetch contract: json-only fakes carry no body stream to cap;
+      // real fetch responses always take the capped path above.
+      payload = await res.json();
+      if (JSON.stringify(payload ?? null).length > WEB_FETCH_LIMITS.maxBytes) throw new Error("web.search response too large");
+    } else {
+      payload = JSON.parse(capped.text);
+    }
+  } catch (err) {
+    if (err && /too large/.test(err.message)) throw new Error("web.search response too large");
     throw new Error("web.search returned an unreadable response");
   }
   const results = parseBraveSearchResults(payload, { maxResults: clampInt(count, 8, 1, 20) });

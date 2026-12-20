@@ -326,6 +326,49 @@ test("webSearch calls the Brave endpoint with an explicit key and never leaks it
   );
 });
 
+test("webSearch caps the Brave response body instead of buffering it whole", async () => {
+  const KEY = "brave-secret-key-value";
+  // Streaming body well past the 2MiB cap: reader must stop early, honest error.
+  let pulled = 0;
+  const chunk = new Uint8Array(65536).fill(32);
+  async function* body() {
+    yield new TextEncoder().encode('{"web":{"results":[]},"pad":"');
+    for (let i = 0; i < 128; i++) { pulled += chunk.length; yield chunk; }
+    yield new TextEncoder().encode('"}');
+  }
+  const streaming = { ok: true, status: 200, headers: { "content-type": "application/json" }, body: body() };
+  await assert.rejects(
+    () => web.webSearch("winkit", { fetchImpl: async () => streaming, apiKey: KEY }),
+    (err) => /too large|unreadable/.test(err.message) && !err.message.includes(KEY),
+  );
+  assert.ok(pulled <= web.WEB_FETCH_LIMITS.maxBytes + chunk.length, "pulled " + pulled);
+  // Declared oversize is refused before reading.
+  const declared = {
+    ok: true, status: 200,
+    headers: { "content-type": "application/json", "content-length": String(web.WEB_FETCH_LIMITS.maxBytes + 1) },
+    body: body(),
+  };
+  await assert.rejects(
+    () => web.webSearch("winkit", { fetchImpl: async () => declared, apiKey: KEY }),
+    /too large|unreadable/,
+  );
+  // A normal streaming JSON body still parses.
+  async function* small() { yield new TextEncoder().encode('{"web":{"results":[{"title":"W","url":"https://w.example/"}]}}'); }
+  const okRes = { ok: true, status: 200, headers: { "content-type": "application/json" }, body: small() };
+  const out = await web.webSearch("winkit", { fetchImpl: async () => okRes, apiKey: KEY });
+  assert.equal(out.count, 1);
+});
+
+test("webSearch cancels error response bodies", async () => {
+  let cancelled = false;
+  const errRes = { ok: false, status: 500, headers: {}, body: { cancel: async () => { cancelled = true; } } };
+  await assert.rejects(
+    () => web.webSearch("winkit", { fetchImpl: async () => errRes, apiKey: "k" }),
+    /web\.search HTTP 500/,
+  );
+  assert.equal(cancelled, true);
+});
+
 /* ───────────────────────── daemon wiring ───────────────────────── */
 
 test("daemon exposes web.fetch/web.search as read-only connector actions", async () => {
