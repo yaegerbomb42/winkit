@@ -630,3 +630,23 @@ body:has(#studio:not([hidden])) :is(.wrap, footer) {
     display: none;
   }
 }
+
+/* Feature polish: floating glass navbar, snap-in blocks, subtle 3D prompt (original CSS) */
+#studio .bar{position:sticky;top:14px;z-index:6;width:min(1180px,94%);margin:14px auto 0;height:64px;padding:10px 16px;border:1px solid var(--edge);border-radius:20px;background:#14141dcc;backdrop-filter:blur(16px) saturate(1.4);box-shadow:0 18px 50px #0006,inset 0 1px #ffffff14}
+#studio .topnav{display:flex;gap:2px;margin-left:18px;padding:4px;border-radius:999px;background:#ffffff08;border:1px solid #ffffff0d}
+#studio .topnav button{border-radius:999px;padding:7px 14px;color:var(--sub);font-size:13.5px}
+#studio .topnav button:hover{background:#bba2ff22;color:#fff}
+#studio .live-dot{width:8px;height:8px;border-radius:50%;background:#7ee2a8;box-shadow:0 0 12px #7ee2a8}
+#studio #landing{min-height:calc(100svh - 92px)}
+#studio #compose{transition:transform .25s ease,box-shadow .25s ease;will-change:transform;transform-style:preserve-3d}
+#studio #blocks{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;width:100%;margin-top:34px;scroll-snap-type:x mandatory}
+#studio .block{scroll-snap-align:start;flex-direction:column;align-items:flex-start!important;text-align:left;gap:7px;padding:18px;border:1px solid var(--edge);border-radius:18px;background:linear-gradient(145deg,#1d1c2a,#13131c);white-space:normal;transition:transform .25s,border-color .25s,opacity .5s,translate .5s}
+#studio .block:hover{transform:translateY(-4px) rotateX(2deg);border-color:#bba2ff66;background:linear-gradient(145deg,#25223a,#151522)}
+#studio .block svg{color:var(--lav);width:22px;height:22px}
+#studio .block strong{font-size:15px;color:#fff}
+#studio .block span{color:var(--sub);font-size:13px;line-height:1.45}
+#studio .reveal{opacity:0;translate:0 16px}
+#studio .reveal.in{opacity:1;translate:0 0}
+#studio.expanded #blocks{display:none}
+@media(max-width:760px){#studio .topnav{display:none}#studio #blocks{display:flex;overflow-x:auto;padding-bottom:8px;margin-inline:-4px}#studio .block{min-width:72%}}
+@media(prefers-reduced-motion:reduce){#studio .reveal{opacity:1;translate:none}#studio #compose{transform:none!important}}
