@@ -1,4 +1,5 @@
 # Winkit launch assets (drafts — owner approves before posting)
+Current distribution pack (HN/Reddit/PH scaffolds, tester invites, ST7 metrics, launch gates): [`docs/distribution/`](distribution/README.md). Older drafts below superseded where they conflict with the GitHub→running-app wedge.
 Measured claims only. Synthetic/sim numbers labeled. No superlatives.
 
 ## One-liner

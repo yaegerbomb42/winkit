@@ -1,0 +1,56 @@
+# ST7 metrics — north star + dashboard query
+
+## Definition
+ST7 = users completing a second distinct, successful, user-intended task
+within 7 days of first successful task ÷ first-task users with full 7d
+observation. Exclude retries, subtasks, synthetic/test accounts,
+auto-suggested executions, failed/duplicate tasks.
+Companion: per-visitor second-task rate (primary funnel), per-activated
+rate (diagnostic), separate-session return, time-to-first-output,
+install→runtime-ready, first-task success, cost per successful task.
+
+## Data source (existing code)
+Allowlisted anonymous events only (`server/winkit/shared/metrics.mjs`):
+visit/connect/first_run/second_task/run_finished/waitlist/paid + UTM
+source/medium/campaign. No task text, prompts, keys, emails, IPs.
+Aggregation is pure/deterministic; empty input = honest zeros (`empty:true`).
+Note gap: current `second_task` event does not itself prove success/distinct/
+7d-window — dashboard must apply the ST7 filters below, and event emission
+should be audited before quoting ST7 publicly.
+
+## Dashboard query (SQL over exported events table)
+Assume export table `metric_events(anon_id, type, ts_ms, utm_source, outcome)`.
+```sql
+WITH firsts AS (
+  SELECT anon_id, MIN(ts_ms) AS first_ts
+  FROM metric_events WHERE type = 'first_run' GROUP BY anon_id
+), eligible AS (
+  SELECT * FROM firsts
+  WHERE first_ts <= (strftime('%s','now')*1000 - 7*24*3600*1000)
+), seconds AS (
+  SELECT DISTINCT e.anon_id
+  FROM metric_events e JOIN eligible f ON f.anon_id = e.anon_id
+  WHERE e.type = 'second_task'
+    AND e.ts_ms > f.first_ts
+    AND e.ts_ms <= f.first_ts + 7*24*3600*1000
+)
+SELECT
+  (SELECT COUNT(*) FROM eligible) AS eligible_first_task_users,
+  (SELECT COUNT(*) FROM seconds)  AS second_task_7d_users,
+  CASE WHEN (SELECT COUNT(*) FROM eligible) = 0 THEN NULL
+       ELSE 1.0 * (SELECT COUNT(*) FROM seconds)
+                  / (SELECT COUNT(*) FROM eligible) END AS st7;
+```
+Channel cut: group eligible/seconds by first-touch `utm_source`
+(hn / reddit-localllama / reddit-ollama / producthunt / direct).
+Funnel companion: distinct anon_id per stage visit→connect→first_run→
+second_task→retained_7d, conversion from visit and from first_run.
+
+## Founder dashboard (daily, generated — no fancy UI first)
+Visitors · install starts · runtime ready · first tasks started/completed ·
+first-task success % · median time-to-result · ST7 · separate-session
+return · failures by category (model/runtime/browser/setup) · human
+interventions · local vs paid-inference tasks · cloud variable cost ·
+cost per successful task · paid-feature requests · MRR.
+Targets/kill: ST7 ≥30% target, <15% mature cohort = reconsider wedge;
+separate-session return ≥20%, <10% trigger.
