@@ -492,13 +492,39 @@ export class TerminalSandbox {
   }
 
   restore(id) {
-    const dest = path.join(this.ckptDir, String(id || ""));
+    // checkpointId is agent-supplied tool input: only ids this sandbox
+    // minted (ckpt-<seq>-<base36>) may resolve, and the resolved dir must
+    // be a real directory inside this workspace's checkpoint store — a
+    // traversal id or a planted symlink otherwise imports another
+    // workspace's checkpoint (or any host manifest+tree) into the jail.
+    if (!/^ckpt-\d+-[a-z0-9]+$/.test(String(id || ""))) throw new Error("unknown checkpoint " + id);
+    this.ensureStore();
+    const dest = path.join(this.ckptDir, id);
+    let destStat;
+    try { destStat = fs.lstatSync(dest); } catch { throw new Error("unknown checkpoint " + id); }
+    if (!destStat.isDirectory() || destStat.isSymbolicLink()) throw new Error("unknown checkpoint " + id);
+    const ckptReal = fs.realpathSync(this.ckptDir);
+    if (fs.realpathSync(dest) !== path.join(ckptReal, id)) throw new Error("unknown checkpoint " + id);
     const manPath = path.join(dest, "manifest.json");
     if (!fs.existsSync(manPath)) throw new Error("unknown checkpoint " + id);
-    const meta = JSON.parse(fs.readFileSync(manPath, "utf8"));
+    let meta;
+    try { meta = JSON.parse(fs.readFileSync(manPath, "utf8")); }
+    catch { throw new Error("checkpoint corrupt: manifest"); }
     const tree = path.join(dest, "tree");
+    let treeStat;
+    try { treeStat = fs.lstatSync(tree); } catch { throw new Error("checkpoint corrupt: tree"); }
+    if (!treeStat.isDirectory() || treeStat.isSymbolicLink()) throw new Error("checkpoint corrupt: tree");
+    // Validate the whole manifest before anything destructive: a path
+    // escaping the tree must fail here, not after the jail is wiped.
+    if (!meta || !Array.isArray(meta.files)) throw new Error("checkpoint corrupt: manifest");
     for (const f of meta.files) {
-      const buf = fs.readFileSync(path.join(tree, f.path));
+      const rel = f && typeof f.path === "string" ? f.path : "";
+      const abs = path.resolve(tree, rel);
+      if (!rel || path.isAbsolute(rel) || (abs !== tree && !abs.startsWith(tree + path.sep))
+        || !/^[0-9a-f]{64}$/.test(String(f.sha256 || ""))) {
+        throw new Error("checkpoint corrupt: " + (rel || "manifest"));
+      }
+      const buf = fs.readFileSync(abs);
       if (sha256(buf) !== f.sha256) throw new Error("checkpoint corrupt: " + f.path);
     }
     const backup = this.checkpoint("pre-restore backup");
@@ -628,9 +654,15 @@ export class TerminalSandbox {
   }
 
   readJobLog(id, { after = 0 } = {}) {
+    // jobId is agent-supplied tool input: only ids this sandbox minted
+    // (job-<seq>-<base36>) may resolve — a traversal id otherwise reads
+    // any *.log on the host (e.g. another workspace's job log).
+    if (!/^job-\d+-[a-z0-9]+$/.test(String(id || ""))) throw new Error("unknown job " + id);
     const job = this.jobs.get(id);
     const logFile = job?.logFile || path.join(this.jobDir, id + ".log");
-    if (!fs.existsSync(logFile)) throw new Error("unknown job " + id);
+    let logStat;
+    try { logStat = fs.lstatSync(logFile); } catch { throw new Error("unknown job " + id); }
+    if (!logStat.isFile() || logStat.isSymbolicLink()) throw new Error("unknown job " + id);
     const events = fs.readFileSync(logFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.seq > after);
     return { id, status: job?.status || "unknown", after, events, next: events.length ? events[events.length - 1].seq : after };
   }
