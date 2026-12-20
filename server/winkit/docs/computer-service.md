@@ -91,8 +91,10 @@ daemon's authenticated proxy.
   microVM host is the upgrade path. Free-tier sessions should get
   `egress=none` or allowlist, shortest TTLs, and the standard profile.
 - Abuse vectors: crypto mining (CPU cap + TTL + per-user 1), spam egress
-  (default allowlist, never open for free), disk fill (workspace quota is
-  **not yet enforced** — add before public launch), fork bombs (pids cap).
+  (default allowlist, never open for free), disk fill (workspace quota
+  enforced: `WINKIT_COMPUTER_DISK_GIB`, default 2 GiB, checked at start,
+  heartbeat, and sweep; over-quota stops the session, keeps the workspace),
+  fork bombs (pids cap).
 - No Docker socket is ever mounted into a session. The daemon is the only
   Docker authority, same rule as the existing broker.
 
@@ -106,9 +108,25 @@ workload lands. **None of this exists**; it needs the disk-quota and
 egress-filtering pieces first, plus a decision on who bears abuse liability
 for rented egress.
 
+## Wired (executor lane)
+
+- HTTP routes mounted after daemon auth (`daemon/computer/routes.mjs`):
+  `GET /computer/state`, `POST /computer/sessions`,
+  `GET|DELETE /computer/sessions/:id`,
+  `POST /computer/sessions/:id/pause|resume|heartbeat|snapshot`.
+  userId comes from the authenticated session; other users' sessions 404.
+  Chat computer pane drives these when paired.
+- Container executor (`daemon/computer/executor.mjs`): start/pause/resume/
+  stop/inspect via docker argv, 0600 env file (VNC password + proxy env),
+  docker timeout => session `uncertain`, sweep expires + enforces quota.
+- Egress allowlist enforced (`daemon/computer/egress.mjs`): sessions join
+  only an internal network; sole exit is a tinyproxy sidecar with
+  default-deny filter (`WINKIT_COMPUTER_EGRESS_ALLOWLIST`, defaults cover
+  GitHub/npm/PyPI/Debian/free providers). Proxy-ignoring apps have no route.
+
 ## Not yet wired (honest list)
 
-- No HTTP routes / UI yet — `createComputerService()` is the mount point.
-- No container start/stop executor; spec argv + manager are ready for one.
-- Egress allowlist network and workspace disk quotas: operator/caller work.
-- Image not built/pushed in CI yet: `docker build deploy/computer`.
+- noVNC screen proxying through the daemon (hostPort is loopback-only;
+  pane shows state, screen iframe lands with the auth proxy route).
+- Image not built/pushed in CI yet: `docker build deploy/computer`;
+  tinyproxy sidecar image likewise operator-provided.

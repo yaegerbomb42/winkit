@@ -1,0 +1,131 @@
+// Container executor for computer sessions: the only place docker is
+// invoked for WINKIT_COMPUTER. Session manager owns state; this owns
+// effects. Every docker call goes through injectable `run` so tests
+// assert argv without a daemon. Ambiguous docker failures (timeout /
+// unknown outcome) surface as code DOCKER_UNCERTAIN so the caller can
+// park the session in `uncertain` instead of guessing.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { egressConfig, proxyEnv, tinyproxyConf, tinyproxyFilter } from "./egress.mjs";
+import { quotaBytes, quotaStatus } from "./quota.mjs";
+
+export function defaultRun(cmd, args, { timeoutMs = 30_000 } = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        err.stdout = stdout; err.stderr = stderr;
+        if (err.killed || err.signal) err.code = "DOCKER_UNCERTAIN";
+        reject(err);
+      } else resolve({ stdout, stderr });
+    });
+  });
+}
+
+export class ComputerExecutor {
+  constructor({ service, env = process.env, run = defaultRun, rootDir, fsImpl = fs } = {}) {
+    if (!service) throw new Error("ComputerExecutor needs a computer service");
+    this.service = service;
+    this.env = env;
+    this.run = run;
+    this.fs = fsImpl;
+    this.rootDir = rootDir || env.WINKIT_COMPUTER_ROOT || path.join(process.env.HOME || "/tmp", ".winkit", "computer");
+    this.egress = egressConfig(env);
+    this.quotaLimit = quotaBytes(env);
+    this.live = new Map(); // sessionId -> {containerName, workspaceDir, envFile, hostPort}
+  }
+
+  workspaceDir(session) { return path.join(this.rootDir, session.userId, session.id, "workspace"); }
+  sessionDir(session) { return path.join(this.rootDir, session.userId, session.id); }
+
+  async #docker(args, opts) { return this.run(this.env.WINKIT_DOCKER_BIN || "docker", args, opts); }
+
+  /** Internal network + tinyproxy sidecar; idempotent. Allowlist only. */
+  async ensureEgress() {
+    if (this.egress.policy !== "allowlist") return { policy: this.egress.policy };
+    const net = this.egress.network;
+    try { await this.#docker(["network", "inspect", net]); }
+    catch { await this.#docker(["network", "create", "--internal", net]); }
+    const dir = path.join(this.rootDir, "egress");
+    this.fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    this.fs.writeFileSync(path.join(dir, "filter"), tinyproxyFilter(this.egress.allowlist), { mode: 0o600 });
+    this.fs.writeFileSync(path.join(dir, "tinyproxy.conf"), tinyproxyConf({ port: this.egress.proxyPort }), { mode: 0o600 });
+    try { await this.#docker(["inspect", this.egress.proxyName]); }
+    catch {
+      await this.#docker([
+        "run", "--detach", "--name", this.egress.proxyName, "--restart", "unless-stopped",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+        "--network", net,
+        "--mount", `type=bind,src=${dir},dst=/etc/tinyproxy,readonly`,
+        "--label", "winkit.computer.egress-proxy=1",
+        this.env.WINKIT_COMPUTER_PROXY_IMAGE || "tinyproxy/tinyproxy:latest",
+      ]);
+      // Second leg: bridge for actual outbound. Sessions never join it.
+      await this.#docker(["network", "connect", "bridge", this.egress.proxyName]);
+    }
+    return { policy: "allowlist", network: net, proxy: this.egress.proxyName, allowlist: this.egress.allowlist };
+  }
+
+  quota(session) { return quotaStatus(this.workspaceDir(session), this.quotaLimit, { fsImpl: this.fs }); }
+
+  async start(session, opts = {}) {
+    const workspaceDir = this.workspaceDir(session);
+    const dir = this.sessionDir(session);
+    this.fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+    const q = this.quota(session);
+    if (q.over) throw Object.assign(new Error(`workspace over disk quota (${q.bytes} > ${q.limitBytes} bytes)`), { code: "DISK_QUOTA" });
+    await this.ensureEgress();
+    const envFile = path.join(dir, "session.env");
+    const password = crypto.randomBytes(6).toString("base64url").slice(0, 8); // DES: 8 chars effective
+    const extra = Object.entries(proxyEnv(this.egress)).map(([k, v]) => `${k}=${v}`);
+    this.fs.writeFileSync(envFile, [`VNC_PASSWORD=${password}`, ...extra, ""].join("\n"), { mode: 0o600 });
+    const spec = this.service.specFor(session, {
+      workspaceDir, envFile,
+      egress: this.egress.policy,
+      egressNetwork: this.egress.network,
+      ...opts,
+    });
+    const { stdout } = await this.#docker(spec.argv, { timeoutMs: 120_000 });
+    let hostPort = null;
+    try {
+      const portOut = await this.#docker(["port", spec.containerName, "6080/tcp"]);
+      hostPort = Number(String(portOut.stdout).trim().split(":").pop()) || null;
+    } catch {}
+    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, containerId: String(stdout).trim() };
+    this.live.set(session.id, live);
+    return { ...live, warnings: spec.warnings, egress: this.egress.policy, quota: q };
+  }
+
+  async #act(session, verb, args) {
+    const live = this.live.get(session.id);
+    const name = live?.containerName || `winkit-computer-${session.id}`;
+    try { await this.#docker([verb, ...args, name]); }
+    catch (e) {
+      if (e.code === "DOCKER_UNCERTAIN") throw e;
+      if (!/no such|not found|not running|already/i.test(String(e.stderr || e.message))) throw e;
+    }
+    return { ok: true, containerName: name };
+  }
+
+  pause(session) { return this.#act(session, "pause", []); }
+  resume(session) { return this.#act(session, "unpause", []); }
+
+  async stop(session, { remove = true } = {}) {
+    const r = await this.#act(session, "stop", ["-t", "10"]);
+    if (remove) await this.#act(session, "rm", ["-f"]).catch((e) => { if (e.code === "DOCKER_UNCERTAIN") throw e; });
+    this.live.delete(session.id);
+    return r; // workspace kept on disk (quota-governed), never auto-deleted
+  }
+
+  async inspect(session) {
+    const name = this.live.get(session.id)?.containerName || `winkit-computer-${session.id}`;
+    try {
+      const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Status}}", name]);
+      return { exists: true, status: String(stdout).trim(), containerName: name, hostPort: this.live.get(session.id)?.hostPort ?? null };
+    } catch (e) {
+      if (e.code === "DOCKER_UNCERTAIN") return { exists: null, status: "uncertain", containerName: name };
+      return { exists: false, status: "absent", containerName: name };
+    }
+  }
+}
