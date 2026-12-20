@@ -45,7 +45,7 @@ export function resolveProviderBaseUrl(provider, { accountId } = {}) {
 export const PROVIDER_DEFAULTS = [
   { id: "anthropic", label: "Anthropic", protocol: "anthropic", authScheme: "header", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], keyHint: "sk-ant-…" },
   { id: "openai", label: "OpenAI", protocol: "openai-responses", authScheme: "bearer", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", models: ["gpt-4.1", "gpt-5", "gpt-4o", "o4-mini"], keyHint: "sk-…" },
-  { id: "gemini", label: "Google Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-flash", models: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"], keyHint: "AIza…" },
+  { id: "gemini", label: "Google Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-flash", models: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"], keyHint: "AIza…" },
   { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", models: ["openrouter/free"], keyHint: "sk-or-…" },
   { id: "xai", label: "xAI (Grok)", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.x.ai/v1", model: "grok-4", models: ["grok-4", "grok-code-fast-1"], keyHint: "xai-…" },
   { id: "deepseek", label: "DeepSeek", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", models: ["deepseek-chat", "deepseek-reasoner"], keyHint: "sk-…" },
@@ -134,6 +134,11 @@ export const FREE_TIER = {
     freeModels: [],
     note: "Runs on your machine: no key, no quota, no per-token cost. The cost is the one-time model download (GBs) and your hardware's speed.",
   },
+  lmstudio: {
+    status: "local", cardRequired: false, paceMs: 0,
+    freeModels: [],
+    note: "Runs on your machine: no key, no quota, no per-token cost. The cost is the one-time model download (GBs) and your hardware's speed.",
+  },
 };
 
 /** Retired model ids that must never re-enter a catalog (guard list, dated 2026-12-20). */
@@ -174,6 +179,9 @@ export const PROVIDER_ENV_KEYS = {
   cohere: ["COHERE_API_KEY"],
   together: ["TOGETHER_API_KEY"],
   siliconflow: ["SILICONFLOW_API_KEY"],
+  deepseek: ["DEEPSEEK_API_KEY"],
+  fireworks: ["FIREWORKS_API_KEY"],
+  vercel: ["AI_GATEWAY_API_KEY"],
 };
 
 export const providerById = (id) =>
