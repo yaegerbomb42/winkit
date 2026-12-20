@@ -16,6 +16,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSync } from "./server/atomic-write";
 import {
   detectVerifyCommands,
   diffEscapesScope,
@@ -435,10 +436,9 @@ export class SwarmCoordinator {
   private save(run: SwarmRun): SwarmRun {
     run.updatedAt = nowIso();
     const file = this.stateFile(run.id);
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const tmp = file + "." + crypto.randomBytes(4).toString("hex") + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(run, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
+    // Exclusive-create temp: the old 32-bit random name was opened with
+    // writeFileSync, which follows a planted symlink at that name.
+    writeFileAtomicSync(file, JSON.stringify(run, null, 2), { mode: 0o600, dirMode: 0o700 });
     return run;
   }
 

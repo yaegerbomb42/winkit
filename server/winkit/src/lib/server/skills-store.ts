@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { workspaceMountDir } from "@/lib/catalog-security";
+import { writeFileAtomicSync } from "./atomic-write";
 import { parseSkillMd, renderSkillMd, validateSkillDraft, type SkillDef } from "@/lib/skills";
 
 /**
@@ -59,19 +60,9 @@ export function saveCustomSkill(
   const dir = skillsDir(workspaceId, opts.home);
   const target = path.join(dir, skill.slug);
   fs.mkdirSync(target, { recursive: true });
-  const file = path.join(target, "SKILL.md");
-  const tmp = file + ".tmp-" + process.pid;
-  try {
-    fs.writeFileSync(tmp, renderSkillMd(skill), { mode: 0o644 });
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch (cleanup) {
-      if ((cleanup as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        console.error("winkit: could not remove temp file " + tmp + ":", cleanup);
-      }
-    }
-    throw e;
-  }
+  // Exclusive-create random temp: a planted "<file>.tmp-<pid>" symlink in
+  // this agent-writable dir must not be followed out of the workspace.
+  writeFileAtomicSync(path.join(target, "SKILL.md"), renderSkillMd(skill), { mode: 0o644 });
   if (opts.previousSlug && opts.previousSlug !== skill.slug && SLUG_RE.test(opts.previousSlug)) {
     fs.rmSync(path.join(dir, opts.previousSlug), { recursive: true, force: true });
   }
