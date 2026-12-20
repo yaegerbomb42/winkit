@@ -102,19 +102,29 @@ test("exclusive writer, reentrant delivery, restart and exact action projection"
   assert.deepEqual(replay.ledger("r"), live.ledger("r"));
 });
 
-test("mutation, gap, reorder, missing tail and hash stripping invalidate replay and export", t => {
+test("mutation, gap, reorder, missing tail and hash stripping invalidate export; replay keeps verified prefix + gap", t => {
   const dir = tmp(t);
   const j = new RunJournal("r", { dir });
   for (let i = 0; i < 3; i++) j.append({ type: "action", i });
   j.finish("completed");
   const [a,b,c] = fs.readFileSync(j.file, "utf8").trim().split("\n");
-  for (const rows of [[a,b.replace("action", "edit"),c], [a,c], [b,a,c], [a,b], [a,b,c].map(s => JSON.stringify({ seq: JSON.parse(s).seq }))]) {
+  // Replay returns the hash-verified prefix (original order) behind an
+  // explicit journal-gap; only the unverified tail is withheld.
+  const variants = [
+    [[a,b.replace("action", "edit"),c], [1]], // mutation breaks chain at 2
+    [[a,c], [1]], // missing middle breaks chain at 3
+    [[b,a,c], [2,3]], // reorder: 1 is corrupt-dropped, 2-3 chain-verify, gap reported
+    [[a,b], [1,2]], // missing tail vs terminal meta anchor
+    [[a,b,c].map(s => JSON.stringify({ seq: JSON.parse(s).seq })), []], // hash stripping
+  ];
+  for (const [rows, prefixSeqs] of variants) {
     fs.writeFileSync(j.file, rows.join("\n") + "\n");
     const recovered = journalFor("r", dir);
     assert.throws(() => recovered.exportVerified(), /integrity/);
-    const events = [];
-    recovered.replay(0, f => events.push(f.event));
-    assert.deepEqual(events, ["journal-gap"]);
+    const seen = [];
+    recovered.replay(0, f => seen.push(f));
+    assert.equal(seen[0].event, "journal-gap");
+    assert.deepEqual(seen.slice(1).map(f => f.seq), prefixSeqs);
   }
 });
 

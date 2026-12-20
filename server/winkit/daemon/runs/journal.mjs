@@ -169,6 +169,7 @@ export class RunJournal {
     this.listeners = new Set();
     this.now = now;
     this.recordingDegraded = false;
+    this.droppedAppends = 0;
     this.meta = { runId, status: "running", startedAt: new Date(now()).toISOString(), endedAt: null, lastSeq: 0, ...meta };
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { this.recordingDegraded = true; }
     this.writer = true;
@@ -209,30 +210,65 @@ export class RunJournal {
     const payload = JSON.parse(JSON.stringify(event));
     delete payload.journalHash;
     const frame = { ...payload, seq: this.seq + 1, t: this.now(), journalPrev: this.meta.head || genesis };
-    if (event.type === "result") {
+    frame.journalHash = hashFrame(this.runId, frame);
+    freezeFrame(frame);
+    // seq/head advance ONLY after a durable append. Advancing first meant one
+    // failed append poisoned the chain: every later frame linked to a hash
+    // that never reached disk, so replay voided the whole journal.
+    let durable = frame;
+    try {
+      appendSynced(this.file, frame, this.maxBytes);
+    } catch {
+      // Durability failure is surfaced, never silently claimed as recorded.
+      this.recordingDegraded = this.meta.recordingDegraded = true;
+      this.droppedAppends = (this.droppedAppends || 0) + 1;
+      // Chained tombstone at the same seq: the drop stays explicit in the
+      // journal and the chain continues from a hash that IS on disk.
+      const tombstone = {
+        type: "winkit", event: "journal-gap", runId: this.runId, reason: "append-failed",
+        droppedSeq: frame.seq, droppedHash: frame.journalHash,
+        droppedType: typeof frame.type === "string" ? frame.type : null,
+        seq: frame.seq, t: this.now(), journalPrev: frame.journalPrev,
+      };
+      tombstone.journalHash = hashFrame(this.runId, tombstone);
+      freezeFrame(tombstone);
+      try {
+        appendSynced(this.file, tombstone, this.maxBytes);
+        durable = tombstone;
+      } catch {
+        durable = null;
+      }
+      if (!durable) {
+        // Nothing durable at this seq: do not advance seq/head, do not ring
+        // or deliver the lost frame as recorded. The next append reuses the
+        // slot and links to the last durable head. Live listeners get an
+        // explicit gap at the last durable seq (never a future seq, so a
+        // reconnect replaying after it still receives the reused slot).
+        this.writeMeta();
+        this.notify({
+          type: "winkit", event: "journal-gap", runId: this.runId, seq: this.seq, t: frame.t,
+          gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null,
+          recordingDegraded: true, droppedSeq: frame.seq,
+        });
+        return frame;
+      }
+    }
+    this.seq = durable.seq;
+    this.meta.head = durable.journalHash;
+    this.meta.chainVersion = 1;
+    if (durable === frame && event.type === "result") {
       const u = event.usage || {};
       const cacheTokens = (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
       const tokensUsed = (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + cacheTokens;
       const costKnown = event.total_cost_usd != null && Number.isFinite(Number(event.total_cost_usd));
       this.meta.accounting = { cacheTokens, tokensUsed, costKnown, costUsd: costKnown ? Number(event.total_cost_usd) : 0 };
     }
-    frame.journalHash = hashFrame(this.runId, frame);
-    freezeFrame(frame);
-    this.seq = frame.seq;
-    this.meta.head = frame.journalHash;
-    this.meta.chainVersion = 1;
-    try {
-      appendSynced(this.file, frame, this.maxBytes);
-    } catch {
-      // Durability failure is surfaced, never silently claimed as recorded.
-      this.recordingDegraded = this.meta.recordingDegraded = true;
-      this.writeMeta();
-    }
-    const slim = slimRingPayload(frame);
-    if (JSON.stringify(slim) !== JSON.stringify(frame)) this.lastSlimSeq = frame.seq;
+    if (durable !== frame) this.writeMeta(); // persist recordingDegraded + tombstone head
+    const slim = slimRingPayload(durable);
+    if (JSON.stringify(slim) !== JSON.stringify(durable)) this.lastSlimSeq = durable.seq;
     this.ring.push(freezeFrame(slim));
     this.meta.lastSeq = this.seq;
-    this.notify(frame);
+    this.notify(durable);
     return frame;
   }
   /** Clean pause (machine sleep / heartbeat loss): journaled, status flips to paused, replay stays open. Idempotent. */
@@ -269,6 +305,10 @@ export class RunJournal {
     const disk = scan(this.file, 0);
     const meta = this.meta ?? {}; // meta-less reader (recovery probe): chain state comes from frames alone
     let head = genesis, chained = meta.chainVersion === 1, invalidAt = null, prevSeq = 0;
+    // Verified prefix: frames up to (not past) the first chain break, in
+    // original order — never reordered, never silently extended past a gap.
+    // A break voids only the unverified tail; exportVerified still fails.
+    const verified = [];
     for (const f of disk.frames) {
       if (f.journalHash != null || f.journalPrev != null) chained = true;
       if (chained) {
@@ -278,19 +318,28 @@ export class RunJournal {
         if (prevSeq === 0 && f.seq > 1) head = f.journalPrev;
         if (f.seq !== prevSeq + 1 && prevSeq !== 0 || f.journalPrev !== head || journalHash !== hashFrame(this.runId, unsigned)) {
           invalidAt ??= f.seq;
+          break;
         }
         head = journalHash;
       }
+      verified.push(f);
       prevSeq = f.seq;
     }
     // Anchor-check ONLY terminal meta: unfinished meta head/lastSeq lag disk
     // by design (not rewritten per append), so checking it would void crash
     // recovery replay. Terminal meta is the durable anchor.
-    if (chained && disk.corrupt && !disk.truncatedTail) invalidAt ??= 1;
+    // Corrupt lines alone do not void the prefix: the hash chain decides
+    // what is verified, corrupt/gaps report the damage, export still fails.
     const terminal = meta.status != null && !["running", "paused"].includes(meta.status);
     if (chained && terminal && meta.head && meta.lastSeq > 0 &&
         (disk.lastSeq !== meta.lastSeq || head !== meta.head)) invalidAt ??= disk.lastSeq + 1;
-    return { ...disk, frames: invalidAt ? [] : disk.frames.filter((f) => f.seq > after),
+    const gaps = disk.gaps.map((g) => ({ ...g }));
+    if (invalidAt != null && !gaps.some((g) => g.from <= invalidAt && invalidAt <= g.to)) {
+      // Explicit unverified range, so replay consumers see the hole's extent.
+      gaps.push({ from: invalidAt, to: Math.max(disk.lastSeq, terminal ? meta.lastSeq || 0 : 0, invalidAt) });
+      gaps.sort((a, b) => a.from - b.from);
+    }
+    return { ...disk, gaps, frames: verified.filter((f) => f.seq > after),
       invalidAt, chained, head };
   }
   exportVerified() {
@@ -340,8 +389,13 @@ export class RunJournal {
       history = disk.frames;
     }
     if (disk && this.seq > Math.max(after, disk.lastSeq)) disk.gaps.push({ from: Math.max(after, disk.lastSeq) + 1, to: this.seq });
+    const recordingDegraded = !!(this.recordingDegraded || this.meta?.recordingDegraded);
     if (disk && (disk.gaps.length || disk.truncatedTail || disk.corrupt || disk.invalidAt)) {
-      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: disk.frames[0]?.t ?? 0, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt });
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: disk.frames[0]?.t ?? 0, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt, recordingDegraded });
+    } else if (recordingDegraded) {
+      // Dropped appends left no seq hole (tombstone / reused slot), but the
+      // recording loss itself must stay explicit on every replay.
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: history[0]?.t ?? 0, gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null, recordingDegraded: true });
     }
     for (const f of history) {
       if (f.seq > lastSent) {

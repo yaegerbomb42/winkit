@@ -341,6 +341,10 @@ export function normalizePersistentCheckpoint(cp = {}) {
     return Number.isFinite(n) ? Math.max(0, n) : 0;
   };
   const stamp = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+  // Failure-cap counters are checkpoint state: if they reset on restart, a
+  // run that keeps failing (or losing heartbeat) across restarts never hits
+  // its cap. Clamp like usage — finite, floored, non-negative, bounded.
+  const counter = (v) => Math.min(1_000_000, Math.floor(finite(v)));
   return {
     version: PERSISTENT_VERSION,
     persistentId: clip(c.persistentId, 80),
@@ -359,6 +363,8 @@ export function normalizePersistentCheckpoint(cp = {}) {
       chains: Math.floor(finite(c.usage?.chains)),
     },
     lastRunId: c.lastRunId ? clip(c.lastRunId, 80) : null,
+    consecutiveFailures: counter(c.consecutiveFailures),
+    sleepRetries: counter(c.sleepRetries),
     startedAt: stamp(c.startedAt),
     deadlineAt: stamp(c.deadlineAt),
     updatedAt: stamp(c.updatedAt),
@@ -437,6 +443,8 @@ export function persistentStatusView(cp, now = Date.now()) {
     chainIndex: c.chainIndex,
     budget: c.budget,
     usage: c.usage,
+    consecutiveFailures: c.consecutiveFailures,
+    sleepRetries: c.sleepRetries,
     remainingMs: status ? status.remainingMs : null,
     fractionUsed: status ? status.fractionUsed : null,
     exhaustedBy: status ? status.exhaustedBy : null,

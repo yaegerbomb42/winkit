@@ -97,8 +97,14 @@ export class PersistentRunEngine {
     }
     this.pauseRequested = false;
     this.stopRequested = false;
-    this.consecutiveFailures = 0;
-    this.sleepRetries = 0;
+    // Failure caps survive restart: restore the counters from the checkpoint
+    // (clamped — restored state may not have passed through normalize).
+    const clampCounter = (v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.min(1_000_000, Math.max(0, Math.floor(n))) : 0;
+    };
+    this.consecutiveFailures = r ? clampCounter(r.consecutiveFailures) : 0;
+    this.sleepRetries = r ? clampCounter(r.sleepRetries) : 0;
     this.loopPromise = null;
     this._waiters = [];
     this._abort = null;
@@ -144,6 +150,8 @@ export class PersistentRunEngine {
       handoff: this.handoff,
       usage: { ...this.usage, elapsedMs },
       lastRunId: this.lastRunId,
+      consecutiveFailures: this.consecutiveFailures,
+      sleepRetries: this.sleepRetries,
       startedAt: this.startedAt,
       deadlineAt: remaining == null ? null : (live ? this.now() : this.updatedAt) + remaining,
       updatedAt: live ? this.now() : this.updatedAt,
@@ -465,6 +473,10 @@ export class PersistentRunEngine {
           ...this.handoff,
           nextStep: this.handoff.nextStep || "Inspect the previous chain's failure, backtrack, and take a different approach.",
         });
+        // Persist the incremented counter now: the chain-boundary checkpoint
+        // above predates it, so a crash before the chain-link checkpoint
+        // would otherwise restore the pre-failure count.
+        this._checkpoint();
       } else {
         this.consecutiveFailures = 0;
       }
