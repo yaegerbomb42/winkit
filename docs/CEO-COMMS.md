@@ -116,3 +116,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 13:52 CST CEO1: audited+merged #330-#334 (source links, billing renewal downgrade, monitor fault isolation, provider model-list proof, calendar reschedule; main bc54aad, CEO-COMMS unions #332-#334, CI green final heads); winkit-source 76d3c52 install raw 200. Live 200, llms.txt 404 + daemon bb0cd97 — redeploy blocker unchanged, P0 NO-GO. 0 open PRs.
 
 - CEO1 claim 2026-12-20: VM-first + Claude Code engine, branch muse/vm-claude-code (visible VM pane, claude adapter/telemetry, per-user persistent session relay).
+- CEO1 done 2026-12-20: VM-first + Claude Code engine merged #337 + Sonar fix #338. Live-unverified: real claude run + redeploy Mac/VPS.
