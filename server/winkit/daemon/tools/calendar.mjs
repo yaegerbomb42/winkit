@@ -11,6 +11,13 @@ export { canonicalTimeZone, wallClockInZone, wallTimeToUtcMs };
 
 const EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
 
+// Each candidate costs an Intl zone format per requested zone (~0.4ms
+// measured for one zone), so the scan is capped: 1000 candidates is
+// ~10.4 days at the default 15-minute step. Wider searches chunk the
+// window or raise stepMs.
+const MAX_FREE_TIME_CANDIDATES = 1000;
+const MAX_FREE_TIME_ZONES = 8;
+
 export function parseLocalStamp(local) {
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(String(local || "").trim());
   if (!m) return null;
@@ -92,7 +99,24 @@ export function createCalendar({ now = () => Date.now() } = {}) {
      * can read the same instant.
      */
     findFreeTimes({ fromUtc, toUtc, durationMs = 30 * 60_000, zones = ["UTC"], stepMs = 15 * 60_000 } = {}) {
-      if (!(toUtc > fromUtc) || !(durationMs > 0)) throw new Error("invalid free-time window");
+      // stepMs/finiteness are validated too: a zero/negative step never
+      // advances t, and an infinite bound never ends the scan — either
+      // hangs the daemon on one tool call.
+      if (![fromUtc, toUtc, durationMs, stepMs].every(Number.isFinite)
+        || !(toUtc > fromUtc) || !(durationMs > 0) || !(stepMs > 0)) {
+        throw new Error("invalid free-time window");
+      }
+      if (!Array.isArray(zones)) throw new Error("zones must be an array");
+      if (zones.length > MAX_FREE_TIME_ZONES) throw new Error(`at most ${MAX_FREE_TIME_ZONES} zones`);
+      for (const z of zones) {
+        if (!canonicalTimeZone(z)) throw new Error("timeZone must be an IANA name");
+      }
+      const candidates = durationMs <= toUtc - fromUtc
+        ? Math.floor((toUtc - durationMs - fromUtc) / stepMs) + 1
+        : 0;
+      if (candidates > MAX_FREE_TIME_CANDIDATES) {
+        throw new Error(`free-time window too large: ${candidates} candidates exceeds ${MAX_FREE_TIME_CANDIDATES}; narrow the window or increase stepMs`);
+      }
       const busy = this.list({ fromUtc, toUtc });
       const slots = [];
       for (let t = fromUtc; t + durationMs <= toUtc; t += stepMs) {
