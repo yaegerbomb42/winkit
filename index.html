@@ -364,10 +364,10 @@
             </select>
             <button class="primary" type="submit">Join waitlist</button>
           </div>
-          <p class="hint" id="waitlist-hint">Stored only in this browser (local storage) — nothing is sent anywhere yet, because there is no hosted tier or signup server to send it to. To actually reach us, use the email link after joining, or copy/export your entry and send it however you like.</p>
+          <p class="hint" id="waitlist-hint">Stored only in this browser (local storage) — nothing is sent anywhere yet, because there is no hosted tier or signup server to send it to. There is no public waitlist inbox yet, so the email button only opens a prefilled draft with no recipient — copy or export your entry to keep it, and don't post your email in a public issue.</p>
           <p id="waitlist-status" aria-live="polite"></p>
           <div class="setup-actions" style="margin-top:10px">
-            <a class="ghost" id="waitlist-mailto" href="mailto:?subject=Winkit%20hosted%20waitlist" style="display:inline-flex;align-items:center;text-decoration:none">Email my waitlist entry</a>
+            <a class="ghost" id="waitlist-mailto" href="mailto:?subject=Winkit%20hosted%20waitlist" style="display:inline-flex;align-items:center;text-decoration:none">Draft email entry (no recipient yet)</a>
             <button class="ghost" id="waitlist-copy" type="button">Copy entry</button>
             <button class="ghost" id="waitlist-export" type="button">Export JSON</button>
           </div>
@@ -3198,7 +3198,7 @@ function joinWaitlist(email, tier) {
   const entry = { email: clean, tier: ["always-on", "pro", "team"].includes(tier) ? tier : "always-on", joinedAt: new Date().toISOString() };
   list.push(entry);
   try { localStorage.setItem(WAITLIST_KEY, JSON.stringify(list)); }
-  catch { return { ok: false, error: "This browser refused local storage, so the entry was not saved. Use the email link instead." }; }
+  catch { return { ok: false, error: "This browser refused local storage, so the entry was not saved. Copy or export your entry instead — there is no public waitlist inbox yet." }; }
   trackEvent("waitlist_join", { status: entry.tier });
   return { ok: true, entry };
 }
@@ -3218,7 +3218,7 @@ $("waitlist-form").addEventListener("submit", (e) => {
   const r = joinWaitlist($("waitlist-email").value, $("waitlist-tier").value);
   if (!r.ok) { status.className = "err"; status.textContent = r.error; $("waitlist-email").focus(); return; }
   status.className = "ok";
-  status.textContent = "Saved in this browser only — nothing was sent anywhere. To actually join, tap \u201cEmail my waitlist entry\u201d and send it to us, or copy/export it. The hosted tier is not available yet and joining charges nothing.";
+  status.textContent = "Saved in this browser only — nothing was sent anywhere. There is no public waitlist inbox yet — the email button only drafts a message with no recipient, so copy/export your entry to keep it, and don\u2019t post your email in a public issue. The hosted tier is not available yet and joining charges nothing.";
   refreshWaitlistUi();
 });
 $("waitlist-copy").addEventListener("click", async () => {

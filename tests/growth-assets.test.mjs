@@ -353,3 +353,31 @@ assert.ok(readme.includes("badge/live-winkit.live-"),
 assert.ok(!/badge\/[^)]*(passing|coverage|downloads|stars)/i.test(readme),
           "no static badge claiming a measured status it cannot know");
 console.log("growth-assets: readme badges ok");
+
+/* Waitlist email dead-end (hunt42, measured 2026-12-20): the waitlist
+   "Email my waitlist entry" link is mailto:?subject=... with an EMPTY
+   recipient (static href and waitlistMailto builder alike) and no contact
+   address is published on any public surface, yet the hint/status/storage
+   error told strangers the email link reaches "us" / to "send it to us".
+   A prefilled draft addressed to nobody cannot convert a waitlist signup.
+   Until James publishes a waitlist inbox (then wire it into BOTH mailto
+   sites and update this guard), copy must say there is no recipient yet,
+   keep copy/export as the keep-your-entry path, and warn against posting
+   an email address in a public issue. */
+const mailtoRecipients = [...index.matchAll(/mailto:([^"?]*)/g)].map((m) => m[1]);
+assert.ok(mailtoRecipients.length >= 2, "waitlist mailto sites present");
+if (mailtoRecipients.every((r) => r === "")) {
+  for (const claim of [/send it to us/i, /to actually reach us, use the email/i,
+                       /use the email link instead/i])
+    assert.ok(!claim.test(index),
+              `index must not claim the recipient-less email draft reaches us: ${claim}`);
+  assert.match(index, /no (public )?waitlist inbox/i,
+               "index states there is no public waitlist inbox yet");
+  assert.match(index, /no recipient/i,
+               "index states the email draft has no recipient yet");
+  assert.match(index, /don'?t post your email in a public issue/i,
+               "index warns against posting email in a public issue");
+  assert.ok(!/via the email link/i.test(privacy),
+            "privacy must not imply the email link sends the entry to us");
+}
+console.log("growth-assets: waitlist email honesty ok");
