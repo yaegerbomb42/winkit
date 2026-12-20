@@ -287,8 +287,7 @@ export function routingTierForOllamaModel(modelId, measured = null) {
   const entry = catalogEntry(modelId);
   if (!entry) return null;
   if (entry.toolCalling === "none") return null;
-  const hasMeasured = validMeasured(measured);
-  if (hasMeasured) {
+  if (measured && validMeasured(measured)) {
     const s = measured.score;
     if (s >= 0.85 && entry.paramsB >= 24 && entry.toolCalling === "native") return "pro";
     if (s >= 0.7 && entry.paramsB >= 12) return "standard";
@@ -313,7 +312,7 @@ export function ollamaCapabilityScore(modelId, measured = null) {
   let base = p >= 90 ? 88 : p >= 50 ? 85 : p >= 28 ? 78 : p >= 18 ? 72 : p >= 10 ? 65 : p >= 6 ? 55 : p >= 3.5 ? 42 : p >= 2 ? 35 : 25;
   if (entry.toolCalling === "none") base -= 10;
   else if (entry.toolCalling === "partial") base -= 5;
-  if (validMeasured(measured)) {
+  if (measured && validMeasured(measured)) {
     base = Math.max(base, Math.round(measured.score * 95));
     // Same bar as routingTierForOllamaModel's "pro": measured ≥0.85 on a
     // 24B+ native-tool model meets the routing engine's pro floor (90).
