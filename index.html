@@ -1138,7 +1138,7 @@ function newRun(task, preset, engine, model) {
     task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
     status: "running", engine, model: model || "", output: "", journal: [],
-    verification: "unverified"
+    verification: "unverified", daemonId: null, daemonBase: null
   };
 }
 function journal(kind, text) {
@@ -1340,6 +1340,38 @@ async function daemonReplayText(base, id) {
     return replayOutputText(r.data);
   } catch { return ""; }
 }
+/* The replay payload truncates each step to 600 chars; the raw journal stream
+   (/runs/:id/stream?after=0 replays it from disk) carries complete messages.
+   This parses SSE frames into the final answer text: the result frame's
+   result string when present, else the assistant text blocks in order. */
+function sseFramesText(raw) {
+  const assistant = [];
+  let result = "";
+  for (const line of String(raw || "").split("\n")) {
+    if (!line.startsWith("data:")) continue;
+    let f;
+    try { f = JSON.parse(line.slice(5).trim()); } catch { continue; }
+    if (!f || typeof f !== "object") continue;
+    if (f.type === "assistant" && f.message && Array.isArray(f.message.content)) {
+      const text = f.message.content.map((b) => (b && b.type === "text" && typeof b.text === "string") ? b.text : "").filter(Boolean).join("\n");
+      if (text.trim()) assistant.push(text.trim());
+    } else if (f.type === "result" && typeof f.result === "string" && f.result.trim()) {
+      result = f.result.trim();
+    }
+  }
+  return result || assistant.join("\n\n");
+}
+async function daemonOutputText(base, id) {
+  try {
+    const headers = { Accept: "text/event-stream" };
+    const tok = daemonTokenFor(base);
+    if (tok) headers.Authorization = "Bearer " + tok;
+    const res = await fetchWithTimeout(base + "/runs/" + encodeURIComponent(id) + "/stream?after=0", { headers, credentials: "include" }, 20000);
+    if (!res.ok) return daemonReplayText(base, id);
+    const text = await res.text();
+    return sseFramesText(text) || await daemonReplayText(base, id);
+  } catch { return daemonReplayText(base, id); }
+}
 async function runViaDaemon(base, task, preset) {
   const run = newRun(task, preset, "local daemon", settings.model);
   active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: null, inFlight: false, daemonBase: base, daemonId: null };
@@ -1385,6 +1417,8 @@ async function runViaDaemon(base, task, preset) {
     return;
   }
   active.daemonId = String(id);
+  active.run.daemonId = active.daemonId;
+  active.run.daemonBase = base;
   journal("daemon", "Daemon run id " + active.daemonId + ".");
   let seenJournal = 0, pollFailures = 0;
   while (active && !active.killed) {
@@ -1420,12 +1454,12 @@ async function runViaDaemon(base, task, preset) {
     const status = String(s.status || "").toLowerCase();
     if (DAEMON_DONE.includes(status)) {
       if (s.verification === "verified" || s.verified === true) active.run.verification = "verified";
-      const replayText = await daemonReplayText(base, active.daemonId);
+      const replayText = await daemonOutputText(base, active.daemonId);
       finishRun("done", replayText || String(s.output || s.result || "(the daemon reported done but returned no output)"));
       return;
     }
     if (DAEMON_FAILED.includes(status)) {
-      const replayText = await daemonReplayText(base, active.daemonId);
+      const replayText = await daemonOutputText(base, active.daemonId);
       finishRun(status === "killed" || status === "stopped" ? "killed" : "failed",
         replayText || String(s.output || s.result || s.error || ("The daemon reported this run as " + status + " and returned no output.")));
       return;
@@ -1808,18 +1842,57 @@ window.addEventListener("beforeunload", (e) => {
 });
 
 /* ---------- init ---------- */
-(function reconcileStaleRuns() {
+/* Leave-and-return: a run saved as running may still be alive on the paired
+   daemon (it outlives the tab). Reconcile against daemon truth first: still
+   running stays running; completed/error adopts the daemon's real output. Only
+   when the daemon cannot be asked (unpaired, unreachable, unknown run) is the
+   run marked interrupted with honest UNCERTAIN language. */
+async function reconcileStaleRuns() {
   const runs = loadRuns();
   let changed = false;
+  const DONE = ["done", "completed", "complete", "finished", "succeeded", "success"];
+  const FAILED = ["failed", "error", "killed", "stopped", "cancelled", "canceled"];
   for (const r of runs) {
-    if (r.status === "running") {
+    if (r.status !== "running" || !r.daemonId || !r.daemonBase || !daemonTokenFor(r.daemonBase)) {
+      if (r.status === "running") {
+        r.status = "interrupted";
+        if (!r.output) r.output = "This run was interrupted before it produced an output (the tab was closed or reloaded). Whether any external action completed is UNCERTAIN; nothing was retried automatically.";
+        changed = true;
+      }
+      continue;
+    }
+    let st;
+    try { st = await daemonJson(r.daemonBase, "/runs/" + encodeURIComponent(r.daemonId) + "/status", { method: "GET" }); }
+    catch { st = null; }
+    const status = st && st.ok && st.data ? String(st.data.status || "").toLowerCase() : "";
+    if (!status) {
       r.status = "interrupted";
-      if (!r.output) r.output = "This run was interrupted before it produced an output (the tab was closed or reloaded). Whether any external action completed is UNCERTAIN; nothing was retried automatically.";
+      if (!r.output) r.output = "This run was interrupted before it produced an output (the tab was closed or reloaded) and the daemon could not be asked for its state. Whether any external action completed is UNCERTAIN; nothing was retried automatically.";
       changed = true;
+    } else if (DONE.includes(status)) {
+      const text = await daemonOutputText(r.daemonBase, r.daemonId);
+      r.status = "done";
+      r.output = text || "(the daemon reported done but returned no output)";
+      r.endedAt = Date.now();
+      changed = true;
+    } else if (FAILED.includes(status)) {
+      const text = await daemonOutputText(r.daemonBase, r.daemonId);
+      r.status = status === "killed" || status === "stopped" ? "killed" : "failed";
+      r.output = text || ("The daemon reported this run as " + status + " and returned no output.");
+      r.endedAt = Date.now();
+      changed = true;
+    } else {
+      /* Still running on the daemon: keep it running, not interrupted. */
+      r.output = "";
     }
   }
   if (changed) { try { localStorage.setItem(RUNS_KEY, JSON.stringify(runs)); } catch { /* ignore */ } }
-})();
+  renderPastIfVisible();
+}
+function renderPastIfVisible() {
+  if (!$("view-past").hidden) renderPast();
+}
+reconcileStaleRuns();
 trackVisit();
 renderPresets();
 refreshModelLink();
