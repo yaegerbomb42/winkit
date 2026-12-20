@@ -1,36 +1,62 @@
-# Winkit
+# Winkit — the 24/7 agent harness
 
-Live site: **https://yaegerbomb42.github.io** — Winkit, agents with their own
-computer. The Pages export lives at `apps/winkit/`; it is the site's only app.
+**Live: https://yaegerbomb42.github.io**
+
+Give it a deadline, not a dial. Type one task, set how long it may run
+(10 minutes to 24 hours, or until done), press enter. Winkit runs one long
+trajectory on a free provider key or your own compute and gives you the output.
+
+Winkit is not another chat clone. It is an agent harness built around three
+systems, each learned from verified outcomes rather than vibes:
+
+1. **24/7 operation** — a budget governor that reserves time to finish,
+   stall detection, checkpointing, quota pacing across providers, and an
+   honesty ledger: if an external action's outcome is unknown, Winkit says
+   **UNCERTAIN** instead of guessing or duplicating it.
+2. **Token efficiency** — tool-result slicing that preserves exact
+   constraints, cache-aware context, tiered verification, and separate cost
+   ledgers (quota ≠ compute ≠ latency). Synthetic harness: 5.7× fewer tokens
+   at equal protected-evidence recall (measured in-repo, not a live claim).
+3. **Model routing** — per-step choice across the free providers you enable,
+   steered by capability posteriors, quota dual prices, and error-correlation
+   aware reviewer pairing. Simulation gates passed vs all-pro / cheapest /
+   round-robin baselines (fixture traces, labeled as such).
+
+Every run teaches the router: only measured, verified outcomes update the
+learning loop, and shipped defaults change only through an offline eval gate.
+
+## Try it in 2 minutes
+
+1. Open https://yaegerbomb42.github.io
+2. Type a task, pick a time budget.
+3. Connect a free model when asked — Gemini, OpenRouter `:free`, Groq, or
+   Cerebras (paste key → validated live → free models only), or local Ollama.
+   Your key stays in your browser's local storage and goes only to the
+   provider you pick. No account, no paid tier, no ads.
+4. Watch the trajectory, get the output. Dashboard (one tap, or `d` key):
+   Runs / Providers / Ledger / Routing / Pillars.
+
+Honest labels: Mistral's free web tier includes no API usage; Cerebras is a
+trial. Winkit says so in the UI rather than pretending everything is free.
 
 ## Structure
 
 ```
-index.html          site shell
-assets/             site JS/CSS bundles + apps-registry.json (Winkit only)
-apps/winkit/        Winkit Pages static export (self-contained, relative paths)
-server/winkit/      Winkit daemon source mirror (branch winkit-source)
-server/yaeger-api/  VPS API backend source
-ops/                VPS ops: AGENTS.md runbook, services.json registry, scripts/vps.mjs CLI
-.github/workflows/  CI workflows (VPS deploy, Winkit CI, repo checks)
-AGENTS.md           agent front door — read first
-Makefile            make doctor / deploy-* shortcuts
-.nojekyll           required so GitHub Pages serves Next.js /_next/ and static files verbatim
+index.html          Winkit v2: single input bar + dashboard (PWA)
+apps/winkit/        redirects to root, preserves #pair=
+server/winkit/      daemon source (pillars, wiring, learning loop, tests)
+ops/                VPS ops runbook + deploy CLI (read ops/AGENTS.md first)
+docs/               launch assets, testing, linkcheck
+tests/              site/UI guard tests
 ```
 
-## VPS backend
+## Develop
 
-Backends run on the Oracle VPS over HTTPS without any custom domain via
-`https://147-224-158-118.sslip.io` (`/api` for yaeger-api, `/winkit/` for the
-Winkit runner). Deploy only through `ops/scripts/vps.mjs` (or `make deploy-*`);
-start at `AGENTS.md` → `ops/AGENTS.md`.
+- Site: edit `index.html`, run UI tests in `tests/`, PR only — never push main.
+- Daemon: `server/winkit/daemon/runs/{pillar1,pillar2,pillar3,wiring,learning}.mjs`
+  with node:test suites beside them.
+- Deploy: Pages via merge to main; VPS daemon only via `ops/scripts/vps.mjs`
+  after reading `ops/AGENTS.md`. Never touch the hand-written NPM `55.conf`.
 
-## Update & deploy
-
-- **Pages (this repo):** push `main`.
-- **VPS backends:** `make doctor` / `make deploy-api` / `make deploy-winkit`.
-
-## Notes
-
-- Zero secrets live in this repo. Provider keys stay on the VPS in
-  `/home/ubuntu/yaeger-api/.env` (mode `600`).
+Zero secrets live in this repo. Provider keys stay in the user's browser or
+on their own machine.
