@@ -61,6 +61,39 @@ test("pre-parser redacts unknown-format secrets everywhere they repeat (Stage B 
   assert.ok(plain.redactedInput.includes("12345678"), "token budget is not a secret");
 });
 
+test("pre-parser redacts URL/basic/cookie/token credential shapes (Stage B sees none)", () => {
+  const s = "Zq9UnknownFormatSecretValue123456";
+  const basic = Buffer.from("user:" + s).toString("base64");
+  const leaks = [
+    `curl https://user:${s}@api.example.com/v1/chat/completions -d '{"model":"m"}'`,
+    `https://api.example.com/v1?token=${s}&model=m`,
+    `https://api.example.com/v1?auth=${s}`,
+    `https://api.example.com/v1?access_key=${s}`,
+    `https://api.example.com/v1#key=${s}`,
+    `Authorization: Basic ${basic}\nhttps://api.example.com/v1`,
+    `curl https://api.example.com/v1 -H "Cookie: session=${s}"`,
+    `Cookie: session=${s}\nhttps://api.example.com/v1`,
+    `TOKEN=${s}\nhttps://api.example.com/v1`,
+    `token=${s}\nhttps://api.example.com/v1`,
+    `API_KEY=${s}\nhttps://api.example.com/v1`,
+  ];
+  for (const paste of leaks) {
+    const r = preParseProviderInput(paste);
+    assert.ok(!r.redactedInput.includes(s), `secret redacted: ${paste.slice(0, 48)}`);
+    assert.ok(!r.redactedInput.includes(basic), "basic blob redacted");
+  }
+  // Query/token credentials are captured as the key; cookie/basic/userinfo
+  // credentials are not provider API keys and must not become one.
+  const q = preParseProviderInput(`https://api.example.com/v1?token=${s}`);
+  assert.equal(q.secretMap[q.draft.secretRef], s);
+  const cookie = preParseProviderInput(`curl https://api.example.com/v1 -H "Cookie: session=${s}"`);
+  assert.notEqual(cookie.secretMap[cookie.draft.secretRef], s);
+  // Budgets/plural names stay readable.
+  const plain = preParseProviderInput("max_tokens=12345678 tokens=87654321 model=some-model-1");
+  assert.ok(plain.redactedInput.includes("12345678"), "max_tokens is not a secret");
+  assert.ok(plain.redactedInput.includes("87654321"), "tokens budget is not a secret");
+});
+
 test("pre-parser host identity comes from the parsed hostname, not substrings", () => {
   const s = "Zq9UnknownFormatSecretValue123456";
   // Userinfo spoof: the real host is evil.example, not Anthropic.

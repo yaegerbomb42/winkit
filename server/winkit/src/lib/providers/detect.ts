@@ -203,6 +203,12 @@ export function preParseProviderInput(input: string): PreParseResult {
     redacted = redacted.split(secret).join(ref);
     return ref;
   };
+  // Credentials that are not provider API keys (URL userinfo passwords,
+  // Basic blobs, cookies): remove from the Stage B view without capturing
+  // them as a key the adapters would send as Bearer/header auth.
+  const redactOnly = (value: string) => {
+    if (value && !value.includes("{{")) redacted = redacted.split(value).join("{{REDACTED}}");
+  };
   const looksLikePlaceholder = (v: string) =>
     /^\{\{SECRET_\d+\}\}$/.test(v) || /^(your[-_]|xxx|\.\.\.|<|\$\{)/i.test(v);
   let assignedSecretRef = "";
@@ -214,12 +220,24 @@ export function preParseProviderInput(input: string): PreParseResult {
     });
   }
 
-  // Named assignments with unknown key formats: GROQ_API_KEY=…, "apiKey": "…",
+    // Credential query/fragment params (?token=, ?auth=, ?access_key=, #key=):
+  // run before assignments so the value stops at & instead of swallowing
+  // the rest of the query string. Session ids are removed, not captured.
+  let queryCredential = false;
+  for (const q of [...redacted.matchAll(/[?&#;](key|api[_-]?key|apikey|access[_-]?key|access[_-]?token|auth[_-]?token|token|auth|secret|password|session[_-]?id|session)=([^&\s"'#]+)/gi)]) {
+    if (looksLikePlaceholder(q[2]) || q[2].length < 8) continue;
+    if (/^session/i.test(q[1])) { redactOnly(q[2]); continue; }
+    queryCredential = true;
+    const ref = redactAll(q[2]);
+    if (!assignedSecretRef) assignedSecretRef = ref;
+  }
+
+// Named assignments with unknown key formats: GROQ_API_KEY=…, "apiKey": "…",
   // x-api-key: … — redacted and captured, and a known env name identifies
   // the provider even when the key format does not. MAX_TOKENS-style names
   // (plural, budgets) deliberately do not match.
   const ASSIGN_RE =
-    /(api[_-]?key|access[_-]?token|auth[_-]?token|apiKey|accessToken|authToken|secret|password|[A-Za-z][A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)|[A-Z][A-Z0-9_]*(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_PASSWORD))["']?\s*[:=]\s*["']?([^\s"',}\]]{8,})/g;
+    /(api[_-]?key|access[_-]?token|auth[_-]?token|apiKey|accessToken|authToken|token|secret|password|API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWORD|[A-Za-z][A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)|[A-Z][A-Z0-9_]*(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_PASSWORD))["']?\s*[:=]\s*["']?([^\s"',}\]]{8,})/g;
   for (const m of [...redacted.matchAll(ASSIGN_RE)]) {
     const [, name, value] = m;
     if (looksLikePlaceholder(value)) continue;
@@ -233,6 +251,19 @@ export function preParseProviderInput(input: string): PreParseResult {
     if (looksLikePlaceholder(m[1])) continue;
     const ref = redactAll(m[1]);
     if (!assignedSecretRef) assignedSecretRef = ref;
+  }
+
+  // URL userinfo passwords, bare Basic auth and Cookie headers carry
+  // credentials none of the passes above see; all would otherwise reach
+  // Stage B verbatim in redactedInput.
+  for (const m of [...redacted.matchAll(/\bhttps?:\/\/[^\s/@:"']+:([^\s/@:"']+)@/gi)]) {
+    if (!looksLikePlaceholder(m[1])) redactOnly(m[1]);
+  }
+  for (const m of [...redacted.matchAll(/\bBasic\s+(?=[A-Za-z0-9+/=]*[0-9+/=])([A-Za-z0-9+/]{12,}={0,2})/g)]) {
+    redactOnly(m[1]);
+  }
+  for (const m of [...redacted.matchAll(/\b(?:Set-)?Cookie\s*:\s*["']?([^\r\n"']+)/gi)]) {
+    redactOnly(m[1].trim());
   }
 
   // curl style headers: -H "Authorization: Bearer X", -H "x-api-key: X", -H "x-goog-api-key: X"
@@ -250,7 +281,8 @@ export function preParseProviderInput(input: string): PreParseResult {
       authScheme = "header";
     }
     if (/^\{\{SECRET_\d+\}\}$/.test(value)) headerSecret = value;
-    else if (/authorization/i.test(name) || /api-key/i.test(name)) {
+    else if (value.includes("{{REDACTED}}") || value.includes("{{SECRET_")) { /* already handled above */ }
+    else if (/authorization|api-?key|auth|token|secret|password|cookie/i.test(name)) {
       // Unknown key format in an auth header: still treat it as a secret.
       if (value.length >= 8 && !looksLikePlaceholder(value)) {
         headerSecret = redactAll(value);
@@ -259,11 +291,7 @@ export function preParseProviderInput(input: string): PreParseResult {
     headers[name.toLowerCase()] = /^\{\{SECRET_\d+\}\}$/.test(value) || headerSecret ? headerSecret || value : value;
   }
 
-  // key= query parameter (every occurrence, not just the first)
-  for (const q of [...redacted.matchAll(/[?&]key=([^\s"'&]+)/gi)]) {
-    authScheme = "query";
-    if (!looksLikePlaceholder(q[1]) && q[1].length >= 8) redactAll(q[1]);
-  }
+  if (queryCredential) authScheme = "query";
 
   const urlMatch = redacted.match(/https?:\/\/[^\s"'<>]+/i);
   let baseUrl = "";
