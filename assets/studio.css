@@ -650,3 +650,38 @@ body:has(#studio:not([hidden])) :is(.wrap, footer) {
 #studio.expanded #blocks{display:none}
 @media(max-width:760px){#studio .topnav{display:none}#studio #blocks{display:flex;overflow-x:auto;padding-bottom:8px;margin-inline:-4px}#studio .block{min-width:72%}}
 @media(prefers-reduced-motion:reduce){#studio .reveal{opacity:1;translate:none}#studio #compose{transform:none!important}}
+/* Dead-simple first paint: bar + choices left, VM screen right, always visible. */
+#studio #landing{width:min(1240px,94%);min-height:auto;display:grid;grid-template-columns:minmax(0,1.05fr) minmax(340px,.95fr);gap:28px;align-items:start;padding:34px 0 56px;text-align:left}
+#studio #task-col{min-width:0}
+#studio h1{text-align:left;font-size:clamp(34px,4vw,52px);margin:6px 0 8px}
+#studio #tagline{color:var(--sub);font-size:16px;line-height:1.55;margin:0 0 22px;max-width:34em}
+#studio #note{text-align:left}
+#studio #landing-choices{margin-top:16px}
+#studio #landing-choices .choices{display:grid;grid-template-columns:1fr 1fr;gap:8px 18px;margin:0}
+#studio #landing-choices .choice{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+#studio #landing-choices .choice-label{flex:0 0 100%;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--sub)}
+#studio #landing-choices .choice-note{display:none}
+#studio #landing-choices .preset{border:1px solid var(--edge);background:#ffffff04;border-radius:999px;padding:5px 11px;font-size:13px;color:#cccbd6}
+#studio #landing-choices .preset[aria-pressed="true"]{background:var(--lav);color:#170e29;font-weight:600;border-color:transparent}
+#studio #advanced{margin-top:18px;color:var(--sub);font-size:14px}
+#studio #advanced summary{cursor:pointer;padding:6px 0}
+#studio #advanced #ideas{justify-content:flex-start;margin:10px 0}
+#studio #vm-card{position:sticky;top:18px;border:1px solid var(--edge);border-radius:20px;background:linear-gradient(140deg,#1b1b25,#12121a);padding:16px;box-shadow:0 18px 50px #0006}
+#studio .vm-head{display:flex;align-items:center;gap:9px;font-size:15px;margin-bottom:12px}
+#studio #vm-dot{width:10px;height:10px;border-radius:50%;background:#8a8798;flex-shrink:0}
+#studio #vm-dot.on{background:#5fd68a;box-shadow:0 0 10px #5fd68a88}
+#studio #vm-state{color:var(--sub);font-size:13px}
+#studio #vm-open{border:1px solid var(--edge);border-radius:999px;padding:5px 13px;font-size:13px}
+#studio #landing-vm-host #computer-screen{min-height:300px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:15px;line-height:1.6;padding:24px}
+#studio #landing-vm-host :is(#computer-controls,#computer-refresh,#computer-setup){margin-top:10px}
+#studio #vm-caption{color:var(--sub);font-size:13.5px;line-height:1.55;margin:12px 2px 0}
+#studio.expanded #landing{grid-template-columns:1fr;width:95%;padding:0}
+#studio.expanded :is(#vm-card,#tagline,#landing-choices,#advanced){display:none}
+@media (max-width:900px){
+  #studio #landing{grid-template-columns:1fr;gap:20px;padding:18px 0 44px}
+  #studio #vm-card{position:static}
+  #studio #landing-vm-host #computer-screen{min-height:220px}
+  #studio h1{font-size:34px}
+}
+@media (max-width:560px){#studio #landing-choices .choices{grid-template-columns:1fr}}
+@media (max-width:900px){#studio #landing{width:calc(100% - 32px)}#studio #task-col,#studio #vm-card{min-width:0;max-width:100%}#studio #compose{max-width:100%}#studio #tools{flex-wrap:wrap}}
