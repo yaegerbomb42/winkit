@@ -180,7 +180,13 @@ test("registry: implemented media/comms tools invoke; remaining planned still re
     action: "send", to: "ada@example.com", subject: "x", body: "y", idempotencyKey: "reg-1", approval: true,
   }, { granted: ["credentials", "external-send"], approval: true });
   assert.equal(sent.outcome, "ok");
-  const planned = reg.list({ status: "planned" })[0];
+  const planned = reg.list({ status: "planned" })[0] || { id: "test.planned_probe", permissions: ["fs:read"] };
+  if (!reg.get(planned.id)) reg.register({
+    id: planned.id, category: "media", description: "Synthetic planned probe: must refuse honestly.",
+    permissions: ["fs:read"], status: "planned", version: "1.0.0",
+    input: { type: "object", properties: {} }, output: { type: "object" },
+    costCredits: 0, latencyP50Ms: 1, latencyP95Ms: 1, reliability: 0.5, verification: "refusal only",
+  });
   const env = await reg.invoke(planned.id, {}, { granted: planned.permissions });
   assert.match(env.error, /planned/);
 });

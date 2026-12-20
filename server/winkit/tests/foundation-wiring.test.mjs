@@ -68,8 +68,13 @@ test("planned tool refusal is honest and never invents a result", async () => {
   const root = tmp("winkit-fw-tools-");
   const journal = [];
   const reg = createToolRegistry({ root, journal: { append: (e) => journal.push(e) } });
-  const planned = plannedToolIds()[0];
-  assert.ok(planned);
+  const planned = plannedToolIds()[0] || "test.planned_probe";
+  if (!reg.get(planned)) reg.register({
+    id: planned, category: "coding", description: "Synthetic planned probe: must refuse honestly.",
+    permissions: ["fs:read"], status: "planned", version: "1.0.0",
+    input: { type: "object", properties: {} }, output: { type: "object" },
+    costCredits: 0, latencyP50Ms: 1, latencyP95Ms: 1, reliability: 0.5, verification: "refusal only",
+  });
   const env = await dispatchRegisteredTool(reg, planned, {}, { granted: reg.get(planned).permissions });
   assert.equal(env.outcome, "error");
   assert.match(env.error, /planned/);
@@ -148,7 +153,13 @@ test("Brain compiles a versioned contract, gates tools, persists calibration", a
   assert.equal(verified.verifiedSuccess, true);
   assert.equal(rows[0].verifiedSuccess, false);
 
-  const planned = plannedToolIds()[0];
+  const planned = plannedToolIds()[0] || "test.planned_probe";
+  if (!registry.get(planned)) registry.register({
+    id: planned, category: "coding", description: "Synthetic planned probe: must refuse honestly.",
+    permissions: ["fs:read"], status: "planned", version: "1.0.0",
+    input: { type: "object", properties: {} }, output: { type: "object" },
+    costCredits: 0, latencyP50Ms: 1, latencyP95Ms: 1, reliability: 0.5, verification: "refusal only",
+  });
   const planCore = new IntelligenceCore({ models, toolRegistry: registry, calibrationHome: home,
     grantedPermissions: registry.get(planned).permissions,
     executor: async () => ({ output: "x", tokens: 1 }) });
