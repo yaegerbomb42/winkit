@@ -580,6 +580,23 @@ export function namespaceAllows(namespace, id) {
   return id === ns;
 }
 
+/** Brain-state snapshot visible to a session namespace (operator: all). */
+export function brainStateSnapshot(namespace, entries) {
+  const states = [...entries].filter(([id, state]) => state && namespaceAllows(namespace, id)).map(([, state]) => state);
+  return {
+    ok: true,
+    brainEnabled: brainEnabled(),
+    latest: states.at(-1) ?? null,
+    note: states.length ? "measured from daemon runs" : "no brain-prepared run yet on this daemon",
+  };
+}
+
+/** VNC viewer page: a workspace-bound ticket, or auth whose namespace covers the workspace. */
+export function vncViewAllowed({ ticketOk, auth, workspaceId }) {
+  if (ticketOk) return true;
+  return !!auth && namespaceAllows(auth.namespace, workspaceId);
+}
+
 /**
  * Session cookie attributes. Local HTTP gets SameSite=Strict. HTTPS deployments where the app
  * origin is cross-site with the daemon need SameSite=None; Secure; Partitioned (CHIPS).
@@ -656,6 +673,40 @@ function ensurePrivateDir(dir) {
     console.error("winkit: could not tighten permissions on " + dir + ":", e.message || e);
   }
   return dir;
+}
+
+/**
+ * Writes one run attachment without following symlinks. The uploads dir is
+ * agent-writable (bind-mounted into the VM), so a planted symlink at the
+ * target name — or a symlinked per-run subdir — must not turn the daemon's
+ * write into an overwrite of an arbitrary host file. Verifies realpath
+ * containment of uploadDir inside baseDir, rejects a symlinked/non-regular
+ * target, and opens with O_NOFOLLOW so the check cannot be raced by a swap.
+ * Returns the sanitized file name.
+ */
+export function writeAttachmentFile(baseDir, uploadDir, name, dataBase64) {
+  const safe = path.basename(String(name || "file")).replace(/[^\w.\- ]/g, "_") || "file";
+  if (safe === "." || safe === "..") throw new HttpError(400, "invalid attachment name");
+  fs.mkdirSync(uploadDir, { recursive: true });
+  const realBase = fs.realpathSync(baseDir);
+  const realDir = fs.realpathSync(uploadDir);
+  if (realDir !== realBase && !realDir.startsWith(realBase + path.sep)) {
+    throw new HttpError(400, "attachment directory escapes uploads (symlink?)");
+  }
+  const target = path.join(realDir, safe);
+  let st = null;
+  try { st = fs.lstatSync(target); } catch {}
+  if (st && (st.isSymbolicLink() || !st.isFile())) throw new HttpError(400, "attachment target is a symlink or non-regular file: " + safe);
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
+  let fd;
+  try { fd = fs.openSync(target, flags, 0o600); }
+  catch (e) {
+    if (e && e.code === "ELOOP") throw new HttpError(400, "attachment target is a symlink: " + safe);
+    throw e;
+  }
+  try { fs.writeFileSync(fd, Buffer.from(String(dataBase64 || ""), "base64")); }
+  finally { fs.closeSync(fd); }
+  return safe;
 }
 
 /**
@@ -1697,8 +1748,28 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
 
     const route = routeSecretRequest(req.method, url);
     if (!route.ok) return fail(route.status, route.reason);
-    if (approvalGate) {
-      const gated = proxyApprovalAction(route.service, req.method, new URL(route.upstreamUrl).pathname);
+    const routePath = new URL(route.upstreamUrl).pathname;
+    const gateNeedsBody = proxyApprovalNeedsBody(route.service, req.method, routePath);
+    if (approvalGate && !gateNeedsBody) {
+      const gated = proxyApprovalAction(route.service, req.method, routePath);
+      if (gated && !approvalGate(gated)) {
+        return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
+      }
+    }
+    // Buffer before credential injection so body-dependent gate verdicts
+    // (batchModify TRASH, trashed:true, GraphQL mutation, ...) are decided
+    // before any vault credential is touched or dispatched.
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > 256 * 1024 * 1024) return fail(413, "request too large");
+      chunks.push(c);
+    }
+    let confirmDispatch = null;
+    let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
+    if (approvalGate && gateNeedsBody) {
+      const gated = proxyApprovalAction(route.service, req.method, routePath, outBody);
       if (gated && !approvalGate(gated)) {
         return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
       }
@@ -1722,15 +1793,6 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
       SECRET_SERVICES[route.service].inject(secret, headers);
     }
 
-    const chunks = [];
-    let size = 0;
-    for await (const c of req) {
-      size += c.length;
-      if (size > 256 * 1024 * 1024) return fail(413, "request too large");
-      chunks.push(c);
-    }
-    let confirmDispatch = null;
-    let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
     if (route.service === "anthropic" && String(req.method).toUpperCase() === "POST" && outBody && /\/v1\/messages$/.test(route.upstreamUrl.split("?")[0])) {
       const nudges = takeNudges ? takeNudges() : [];
       if (secrets.sampling || (nudges && nudges.length)) {
@@ -6280,11 +6342,8 @@ async function startRun(w, req, res, body, opts = {}) {
     // Isolated runs namespace uploads by runId so concurrent lanes cannot
     // overwrite each other's attachments in the shared uploads dir.
     const uploadDir = isolation.kind === "worktree" ? path.join(w.uploads, runId) : w.uploads;
-    if (isolation.kind === "worktree") fs.mkdirSync(uploadDir, { recursive: true });
     for (const a of body.attachments || []) {
-      const safe = path.basename(String(a.name || "file")).replace(/[^\w.\- ]/g, "_") || "file";
-      fs.writeFileSync(path.join(uploadDir, safe), Buffer.from(String(a.data || ""), "base64"));
-      names.push(safe);
+      names.push(writeAttachmentFile(w.uploads, uploadDir, a.name, a.data));
     }
 
     const p = { ...(body.provider || {}) };
@@ -11699,6 +11758,9 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       reconciliationRequired,
       cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
       costKnown: q.costKnown !== false,
+      // Exactly-once usage accounting across cancel/restart (see finishQueueItem).
+      accountingPending: q.accountingPending === true,
+      usageRecorded: q.usageRecorded === true,
       tokensUsed: Math.max(0, Math.round(Number(q.tokensUsed) || 0)),
       costUsd: Math.max(0, Number(q.costUsd) || 0),
       prompt: q.prompt.slice(0, SCHEDULE_PROMPT_MAX),
@@ -11902,7 +11964,17 @@ function readSchedulerStore(now = Date.now()) {
     const meta = loadRunMeta(runId);
     finishQueueItem(store, id, { costKnown: false, ...meta?.accounting, status, runId }, Date.parse(meta?.endedAt) || now);
   }
-  if (interruptedRows.length) writeSchedulerStore(store, now);
+  // Cancelled-while-running jobs whose daemon died before the pump reported
+  // usage: settle from the finalized journal, exactly once (persisted flags).
+  let settledPending = false;
+  for (const item of store.queue) {
+    if (!item.accountingPending || item.usageRecorded || !item.runId) continue;
+    const meta = loadRunMeta(item.runId);
+    if (!meta || meta.interrupted === true || meta.status === "running" || meta.status === "paused") continue;
+    finishQueueItem(store, item.id, { costKnown: false, ...meta.accounting, status: item.status, runId: item.runId }, Date.parse(meta.endedAt) || now);
+    settledPending = true;
+  }
+  if (interruptedRows.length || settledPending) writeSchedulerStore(store, now);
   return store;
 }
 
@@ -12055,10 +12127,31 @@ export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = p
 export function finishQueueItem(store, id, { status = "done", runId = null, error = null, tokensUsed = null, costUsd = null, cacheTokens = null, costKnown = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item) return null;
-  // Late completion never overwrites a terminal state (e.g. cancellation
-  // during initialization); usage is recorded exactly once, on transition.
-  if (QUEUE_FINAL_STATUS.includes(item.status)) return item;
   if (!QUEUE_FINAL_STATUS.includes(status)) throw new Error("invalid terminal queue state");
+  // Late completion never overwrites a terminal state (e.g. cancellation
+  // during initialization). But a running job cancelled mid-flight reaches
+  // its terminal state (stopped, accountingPending) before the pump learns
+  // the run's usage: record that accounting exactly once here — persisted
+  // usageRecorded flag, status/finishedAt untouched — instead of discarding
+  // it, or daily caps/ledger silently undercount every cancelled run.
+  if (QUEUE_FINAL_STATUS.includes(item.status)) {
+    const hasAccounting = tokensUsed != null || costUsd != null || cacheTokens != null || costKnown != null;
+    if (!item.accountingPending || item.usageRecorded || !hasAccounting) return item;
+    item.runId = runId || item.runId;
+    if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
+    if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
+    if (costKnown != null) item.costKnown = costKnown === true;
+    if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
+    item.usageRecorded = true;
+    item.accountingPending = false;
+    recordUsage(store, item.workspaceId, now, {
+      tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
+      costUsd: item.costKnown === false ? null : item.costUsd || 0,
+      timeZone: runnerConfig().budgetTimezone,
+    });
+    recordQueueTerminalSideEffects(store, item, now);
+    return item;
+  }
   transition(item, status);
   item.runId = runId || item.runId;
   // A clean finish clears a stale error left by an earlier attempt; an error
@@ -12071,11 +12164,19 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
   if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
   if (costKnown != null) item.costKnown = costKnown === true;
   if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
+  item.usageRecorded = true;
+  item.accountingPending = false;
   recordUsage(store, item.workspaceId, now, {
     tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
     costUsd: item.costKnown === false ? null : item.costUsd || 0,
     timeZone: runnerConfig().budgetTimezone,
   });
+  recordQueueTerminalSideEffects(store, item, now);
+  return item;
+}
+
+/** Schedule history + activity watermark for a terminal queue item (once, via finishQueueItem). */
+function recordQueueTerminalSideEffects(store, item, now) {
   const schedule = item.scheduleId ? store.schedules.find((s) => s.id === item.scheduleId) : null;
   if (schedule) {
     schedule.lastRunAt = now;
@@ -12498,6 +12599,9 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
       // Exact run only — never neighbouring lanes. No runId yet means the
       // pump is still initializing; it re-checks status after reservation.
       if (item.runId) stopRun(w, item.runId);
+      // A started run has usage the pump will report after it winds down;
+      // flag it so finishQueueItem records it exactly once (see there).
+      if (item.runId && !item.usageRecorded) item.accountingPending = true;
       transition(item, item.runId ? "stopped" : "cancelled");
     } else if (item.status === "queued" || item.status === "paused") {
       transition(item, "cancelled");
@@ -14136,18 +14240,22 @@ export function resolveApproval(w, id, decision, note = "") {
 export const APPROVAL_GATED_ACTIONS = new Set([
   "email.send", "email.delete", "calendar.delete", "drive.delete",
   "issue.create", "pr.create", "pr.merge", "slack.post",
+  // Deny-by-default bucket for GitHub GraphQL mutations that do not map to a
+  // canonical action above (deleteIssue, closePullRequest, addComment, ...).
+  "github.mutation",
 ]);
 export const APPROVAL_GRANT_TTL_MS = 15 * 60 * 1000;
 
 const APPROVAL_ACTION_PATTERNS = [
   ["email.send", /email[._]send|send[._]email|messages\/send|drafts\/send/i],
-  ["email.delete", /email[._]delete|messages\/[^/\s"']*\/trash|batchDelete/i],
-  ["calendar.delete", /calendar[._]delete/i],
-  ["drive.delete", /drive[._]delete/i],
-  ["issue.create", /issue[._]create/i],
-  ["pr.create", /pr[._]create/i],
-  ["pr.merge", /pr[._]merge|pulls\/\d+\/merge/i],
-  ["slack.post", /post[._]message|send[._]message|chat\.postMessage/i],
+  ["email.delete", /email[._]delete|(?:messages|threads)\/[^/\s"']*\/trash|batchDelete|batchModify[\s\S]{0,200}TRASH/i],
+  ["calendar.delete", /calendar[._]delete|status["']?\s*:\s*["']cancelled/i],
+  ["drive.delete", /drive[._]delete|trashed["']?\s*:\s*true/i],
+  ["issue.create", /issue[._]create|createIssue/i],
+  ["pr.create", /pr[._]create|createPullRequest/i],
+  ["pr.merge", /pr[._]merge|pulls\/\d+\/merge|mergePullRequest/i],
+  ["slack.post", /post[._]message|send[._]message|chat\.post(?:Message|Ephemeral)/i],
+  ["github.mutation", /graphql|\bmutation\b/i],
 ];
 
 /** Canonical gated actions an approval record (tool name + redacted input) refers to. */
@@ -14156,15 +14264,69 @@ export function canonicalApprovalActions(text) {
   return APPROVAL_ACTION_PATTERNS.filter(([, re]) => re.test(s)).map(([a]) => a);
 }
 
-/** Gated canonical action for a direct secret-proxy route, or null. Method-aware: reads never gate. */
-export function proxyApprovalAction(service, method, pathname) {
+/** Parses a proxied request body for gate inspection; undefined = unparseable/absent. */
+function proxyGateBody(body) {
+  if (body == null) return undefined;
+  if (typeof body === "object" && !Buffer.isBuffer(body)) return body;
+  const text = Buffer.isBuffer(body) ? body.toString("utf8") : String(body);
+  if (!text.trim()) return undefined;
+  try { return JSON.parse(text); } catch { return undefined; }
+}
+
+/** True when the gate verdict for this route depends on the request body. */
+export function proxyApprovalNeedsBody(service, method, pathname) {
+  const M = String(method || "GET").toUpperCase();
+  const p = String(pathname || "");
+  if (service === "github" && M === "POST" && p === "/graphql") return true;
+  if (service === "gmail" && M === "POST" && /\/(?:messages\/(?:batchModify|[^/]+\/modify)|threads\/[^/]+\/modify)$/.test(p)) return true;
+  if (service === "gdrive" && (M === "PATCH" || M === "PUT") && /^\/drive\/v3\/files\/[^/]+$/.test(p)) return true;
+  if (service === "gcal" && (M === "PATCH" || M === "PUT") && /\/events\/[^/]+$/.test(p)) return true;
+  return false;
+}
+
+/**
+ * Gated canonical action for a direct secret-proxy route, or null. Method-aware:
+ * reads never gate. Semantic equivalents of the gated REST shapes gate too:
+ * GraphQL mutations, batchModify/modify adding TRASH, Drive trashed:true,
+ * Calendar status:"cancelled", Slack chat.postEphemeral. Body-dependent routes
+ * deny by default when the body cannot be inspected; a body that provably is
+ * not the destructive shape (GraphQL query, benign label/name/status patch)
+ * stays ungated so read/label paths keep working.
+ */
+export function proxyApprovalAction(service, method, pathname, body = undefined) {
   const M = String(method || "GET").toUpperCase();
   const p = String(pathname || "");
   if (service === "gmail" && M === "POST" && /\/(messages\/send|drafts\/send)$/.test(p)) return "email.send";
-  if (service === "gmail" && ((M === "POST" && /\/messages\/[^/]+\/trash$/.test(p)) || (M === "POST" && /\/messages\/batchDelete$/.test(p)) || M === "DELETE")) return "email.delete";
+  if (service === "gmail" && ((M === "POST" && /\/(?:messages|threads)\/[^/]+\/trash$/.test(p)) || (M === "POST" && /\/messages\/batchDelete$/.test(p)) || M === "DELETE")) return "email.delete";
+  if (service === "gmail" && M === "POST" && /\/(?:messages\/(?:batchModify|[^/]+\/modify)|threads\/[^/]+\/modify)$/.test(p)) {
+    const b = proxyGateBody(body);
+    if (b === undefined) return "email.delete";
+    return Array.isArray(b.addLabelIds) && b.addLabelIds.includes("TRASH") ? "email.delete" : null;
+  }
   if (service === "gcal" && M === "DELETE") return "calendar.delete";
+  if (service === "gcal" && (M === "PATCH" || M === "PUT") && /\/events\/[^/]+$/.test(p)) {
+    const b = proxyGateBody(body);
+    return b && b.status === "cancelled" ? "calendar.delete" : null;
+  }
   if (service === "gdrive" && M === "DELETE") return "drive.delete";
-  if (service === "slack" && M === "POST" && /\/chat\.postMessage$/.test(p)) return "slack.post";
+  if (service === "gdrive" && (M === "PATCH" || M === "PUT") && /^\/drive\/v3\/files\/[^/]+$/.test(p)) {
+    const b = proxyGateBody(body);
+    return b && b.trashed === true ? "drive.delete" : null;
+  }
+  // Slack write methods also execute over GET with query params; gate any method.
+  if (service === "slack" && /\/chat\.post(?:Message|Ephemeral)$/.test(p)) return "slack.post";
+  if (service === "github" && M === "POST" && p === "/graphql") {
+    const b = proxyGateBody(body);
+    const ops = (Array.isArray(b) ? b : [b]).map((o) => o && typeof o.query === "string" ? o.query : null);
+    if (ops.some((q) => q === null)) return "github.mutation";
+    // Strip string literals/comments so a query merely mentioning "mutation" stays a read.
+    const code = ops.join("\n").replace(/"""[\s\S]*?"""/g, '""').replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/#[^\n]*/g, "");
+    if (!/(?:^|[}\s])mutation\b/.test(code)) return null;
+    if (/\bmergePullRequest\b/.test(code)) return "pr.merge";
+    if (/\bcreatePullRequest\b/.test(code)) return "pr.create";
+    if (/\bcreateIssue\b/.test(code)) return "issue.create";
+    return "github.mutation";
+  }
   if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/issues$/.test(p)) return "issue.create";
   if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(p)) return "pr.create";
   if (service === "github" && M === "PUT" && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(p)) return "pr.merge";
@@ -18314,12 +18476,6 @@ const server = http.createServer(async (req, res) => {
       if (!payload) return json(res, 404, { error: "shared run not found" });
       return json(res, 200, { ...payload, expiresAt: grant.expiresAt }, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
     }
-    if (p === "/brain/state" && req.method === "GET") {
-      const states = [...workspaces.values()].map((ws) => ws.brainState).filter(Boolean);
-      return json(res, 200, { ok: true, brainEnabled: brainEnabled(),
-        latest: states.at(-1) ?? null,
-        note: states.length ? "measured from daemon runs" : "no brain-prepared run yet on this daemon" });
-    }
     // Computer screen proxy: ticket-scoped (iframes cannot send auth headers).
     const screenMatch = p.match(/^\/computer\/sessions\/([^/]+)\/screen$/);
     if (screenMatch && req.method === "GET" && computerRoutes) {
@@ -18381,7 +18537,9 @@ const server = http.createServer(async (req, res) => {
       if (vr.rest === "view") {
         const ticket = url.searchParams.get("ticket") || "";
         const auth = authenticate(req);
-        if (!tickets.peek(ticket, vr.id) && !auth) return json(res, 401, { error: "invalid or expired vnc ticket" });
+        // The viewer page embeds w.vncPassword: a session bound to another
+        // workspace's namespace must not mint itself a view of this one.
+        if (!vncViewAllowed({ ticketOk: tickets.peek(ticket, vr.id), auth, workspaceId: vr.id })) return json(res, 401, { error: "invalid or expired vnc ticket" });
         touch(w);
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
         return res.end(VIEWER_HTML("/workspaces/" + vr.id + "/vnc", ticket, w.vncPassword));
@@ -18454,6 +18612,11 @@ const server = http.createServer(async (req, res) => {
 
     const bodyFor = async () => safeJson(await readBody(req)) || {};
     const w = scopedId ? ws(scopedId) : null;
+
+    if (sub === "/brain/state" && req.method === "GET") {
+      const entries = [...workspaces.entries()].map(([id, entry]) => [id, entry.brainState]);
+      return json(res, 200, brainStateSnapshot(scopedId || auth.namespace, entries));
+    }
 
     if (sub === "/state" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);

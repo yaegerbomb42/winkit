@@ -13367,7 +13367,8 @@ const server = http.createServer(async (req, res) => {
       if (vr.rest === "view") {
         const ticket = url.searchParams.get("ticket") || "";
         const auth = authenticate(req);
-        if (!tickets.peek(ticket, vr.id) && !auth) return json(res, 401, { error: "invalid or expired vnc ticket" });
+        // Viewer page embeds w.vncPassword: require ticket or namespace-matching auth.
+        if (!tickets.peek(ticket, vr.id) && !(auth && namespaceAllows(auth.namespace, vr.id))) return json(res, 401, { error: "invalid or expired vnc ticket" });
         touch(w);
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
         return res.end(VIEWER_HTML("/workspaces/" + vr.id + "/vnc", ticket, w.vncPassword));
