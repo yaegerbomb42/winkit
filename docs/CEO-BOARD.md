@@ -35,6 +35,8 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1: muse/zip-ui — uploaded UI zip audit, dark workspace visual + GitHub famous job on real routes
+- CEO1: muse/dead-simple-config — one bar + six choices (power/VM/contexts/oversight/tools/effort+fallback), wired run config, optional view toggles
 - CEO2: ceo2/ceo-comms (#195) comms+board
 ## Done
 - 2026-12-19 #174 workflow test, #181 bug/security, #182 monetization MVP, #185 entitlements FSM
@@ -70,3 +72,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1 merge queue done 2026-12-20 11:52 cycle: #315 metrics constructor slugs 4d7ee96, #316 usage plausibility 4f190e05, #317 experiment verdicts 8d9c937, #318 billing price-id own-property 171df80, #319 CEO1 template-vars native-code fix f4e9364 (measured, guard test 32/32), #320 presence/deferred bounds adb94e8 (5/5 reported, Sonar pass prior head; comms-marker push from wiped /tmp fixed on-branch), #321 ollama catalog inputs df8aa5f (Sonar S2259 null-guard fix on-branch, mirrors identical). All other final heads CI 6/6 incl Sonar. winkit-source re-snapshotted 20e8194 @main df8aa5f, install raw 200. Live winkit.live 200, llms.txt 404 + daemon bb0cd97: VPS/site redeploy pending Mac/VPS operator; P0 NO-GO. Open #322 hunt49 next cycle.
 - CEO1 merge done 2026-12-20 12:36 CST: #324 out-of-order billing webhook guard merged 88cda77 (providerEventAt watermark, strictly-older ignored, dispute/operator exempt; billing 49/49, CI 6/6 incl Sonar). 0 open PRs. VPS/site redeploy pending Mac/VPS operator; P0 NO-GO.
 - CEO1 merge queue done 2026-12-20 13:52 cycle: #330 growth source/issues links b7209a4, #331 billing renewal re-pend f94ec72, #332 monitor watcher fault isolation a05f970, #333 provider 200-without-model-list not key-accepted 3bfa50e, #334 calendar update() local-time reschedule bc54aad. All audited (diffs+secrets clean); CI 6/6 incl Sonar on #330-#332 final heads, #333/#334 5/5 union heads (Sonar pass prior heads, comms-only unions); targeted monitor 2/2, free-providers 15/15, calendar-update 7/7. winkit-source re-snapshotted 76d3c52 @main bc54aad (was stale at 20e8194), install raw 200, monitor lastError present. Live winkit.live 200, llms.txt 404 + daemon bb0cd97: VPS/site redeploy pending Mac/VPS operator; P0 NO-GO. 0 open PRs.
+
+- CEO1 claim 2026-12-20: Astra decisions adoption muse/astra-decisions — personal AI computer, local execution/cloud coordination, famous job GitHub->running app->change, docs/architecture + eval corpus. Six-choice UI lane separate (wt-dead-simple), align not duplicate.

@@ -27,7 +27,7 @@
 <meta name="twitter:description" content="One task, one time budget, one output. Free providers or your own compute; no account, keys stay in your browser.">
 <meta name="twitter:image" content="https://winkit.live/assets/og-card.png">
 <meta name="twitter:image:alt" content="Winkit — give it a deadline, not a dial">
-<meta name="theme-color" content="#faf8f3">
+<meta name="theme-color" content="#090b10">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Winkit">
@@ -38,9 +38,9 @@
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <style>
   :root{
-    --bg:#faf8f3; --surface:#fffdf8; --ink:#1c1a17; --muted:#716b5f;
-    --line:#e2dccc; --green:#177245; --green-dark:#0f5a35; --green-soft:#e7f2ea;
-    --danger:#b3261e; --radius:16px;
+    --bg:#090b10; --surface:#11141b; --ink:#f2f4fb; --muted:#979faf;
+    --line:#292d36; --green:#346efa; --green-dark:#5b8cff; --green-soft:#182441;
+    --danger:#ff8a80; --radius:17px; color-scheme:dark;
     --sat:env(safe-area-inset-top,0px); --sab:env(safe-area-inset-bottom,0px);
     --sal:env(safe-area-inset-left,0px); --sar:env(safe-area-inset-right,0px);
   }
@@ -66,13 +66,24 @@
   .linkish{background:none;border:0;padding:6px 2px;min-height:36px;text-align:left;overflow-wrap:anywhere;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px}
   .linkish:hover{color:var(--green-dark)}
   [hidden]{display:none !important}
-  #view-home{padding-top:16dvh}
+  #view-home{padding-top:10dvh}
+  .choices{display:grid;gap:10px;margin-top:14px}
+  .choice{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+  .choice-label{flex:0 0 128px;font-size:13px;font-weight:700;color:var(--muted)}
+  .choice .preset[aria-pressed="true"]{background:var(--green);color:#fff}
+  .choice-note{flex-basis:100%;font-size:12.5px;color:var(--muted);margin-left:134px}
+  @media (max-width:560px){.choice-label{flex-basis:100%}.choice-note{margin-left:0}}
+  .advanced{margin-top:26px;border-top:1px solid var(--line);padding-top:14px}
+  .advanced>summary{cursor:pointer;color:var(--muted);font-size:14px;font-weight:600;min-height:36px}
+  .view-toggles{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;align-items:center}
+  .pane-box{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0;background:var(--surface);white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+  .pane-box h3{margin:0 0 6px;font-size:14px}
   h1{font-size:clamp(26px,5vw,38px);line-height:1.15;letter-spacing:-.025em;margin:0 0 8px;font-weight:700}
   .sub{color:var(--muted);margin:0 0 26px;font-size:16px;max-width:34em}
-  .bar{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
+  .bar{background:var(--surface);box-shadow:0 18px 50px #0008,inset 0 1px #ffffff14;border:1px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
   .bar:focus-within{border-color:var(--green)}
   #task{width:100%;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:18px;line-height:1.45;color:var(--ink);min-height:52px;max-height:38dvh;padding:2px 4px}
-  #task::placeholder{color:#6f695d}
+  #task::placeholder{color:#a7b0bf}
   .bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
   .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 240px;min-width:0}
   .presets:empty{display:none}
@@ -246,7 +257,7 @@
   .wrap.chat-wide{max-width:1180px}
   #view-chat{padding-top:18px}
   .chat-shell{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(400px,1.2fr);gap:14px;align-items:start}
-  .chat-side,.chat-main,.computer-pane{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px}
+  .chat-side,.chat-main,.computer-pane{background:var(--surface);box-shadow:0 14px 40px #0006;border:1px solid var(--line);border-radius:var(--radius);padding:14px}
   .chat-side h2,.computer-pane h2{font-size:15px;margin:0 0 10px;letter-spacing:-.01em}
   .chat-runs{list-style:none;margin:10px 0;padding:0;max-height:52dvh;overflow:auto}
   .chat-runs li{border-top:1px solid var(--line)}
@@ -288,23 +299,25 @@
 </style>
 </head>
 <body>
-<div class="wrap chat-wide">
+<div class="wrap">
   <header>
     <div class="wordmark">winkit<span class="dot">.</span></div>
     <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace / VM</b></button> <a class="linkish" href="/apps/winkit/" title="Full old Winkit UI with VM screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
   </header>
   <main>
-    <section id="view-home" hidden>
-      <h1>What should run?</h1>
-      <p class="sub">Describe a task, pick how long it may run, press Start. Your agent gets its own VM in the Workspace, powered by Claude Code on your machine — watch it work live, take over anytime. No account — connect a free model or local Ollama first; your key stays in this browser.</p>
+    <section id="view-home">
+      <h1>Give AI a computer.</h1>
+      <p class="sub">One task bar. Six choices. Paste a GitHub link or describe a task, press Start, watch the VM, telemetry, thinking, files, or output only if you want to.</p>
       <form class="bar" id="bar-form">
-        <textarea id="task" rows="2" placeholder="Describe the task — e.g. “Research three launch angles and draft the best one”" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
+        <textarea id="task" rows="2" placeholder="Paste a GitHub repo link to run it — or describe any task" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
         <div class="bar-row">
-          <span class="run-for" id="run-for-label">Run for</span>
-          <div class="presets" id="presets" role="group" aria-labelledby="run-for-label"></div>
+          <span class="quiet" id="config-summary" aria-live="polite"></span>
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
+      <div class="choices" id="run-choices" aria-label="Run choices"></div>
+      <p class="quiet" id="preset-hint" aria-live="polite"></p>
+      <details class="advanced" id="advanced"><summary>Advanced — templates, connect, repeat, pricing, questions</summary>
       <fieldset class="tpl-row" id="first-task-row"><legend class="tpl-label">Try now</legend></fieldset>
       <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
       <div class="connect-row" id="connect-row">
@@ -329,7 +342,6 @@
         <button class="linkish" id="home-workspace-link" type="button">Workspace (chat + computer)</button>
         <span class="quiet" id="allowance-home" hidden></span>
         <button class="linkish" id="home-run-link" type="button" hidden>Run in progress — back to it</button>
-        <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
       <section class="onboard" id="onboard" aria-labelledby="onboard-title" hidden>
@@ -382,6 +394,7 @@
         <details><summary>What happens when an outcome is unknown?</summary><p>Winkit says UNCERTAIN instead of guessing or repeating the action. You see what is known, what is not, and decide the next step.</p></details>
         <details><summary>Does it keep running when my laptop closes?</summary><p>Not today. Browser and local runs need your machine awake. A hosted Always-On tier is planned but not yet available; the waitlist above is the only signup today and joining it charges nothing.</p></details>
       </section>
+      </details>
     </section>
 
     <section id="view-setup" hidden>
@@ -434,6 +447,7 @@
       <p class="run-task view-title" id="run-task" data-focus></p>
       <p class="clock" id="run-clock"></p>
       <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
+      <div class="view-toggles" id="view-toggles" role="group" aria-label="Show or hide views"></div>
       <div class="traj-hud" id="traj-hud" aria-label="Live trajectory metrics"></div>
       <div class="budget-bar" role="progressbar" aria-label="Time budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budget-bar"><div class="budget-fill" id="budget-fill"></div><div class="budget-reserve" id="budget-reserve" hidden></div></div>
       <p class="quiet" id="budget-note"></p>
@@ -452,6 +466,8 @@
         </div>
       </div>
       <div class="timeline" id="run-journal" aria-live="off"></div>
+      <div class="pane-box" id="run-files" hidden><h3>Files</h3><div id="run-files-body">No files reported yet.</div></div>
+      <div class="pane-box" id="run-output-pane" hidden><h3>Output so far</h3><div id="run-output-body">Nothing yet.</div></div>
     </section>
 
     <section id="view-output" hidden>
@@ -508,7 +524,7 @@
       <p class="quiet" id="past-empty" hidden>No runs yet on this browser. Start one from the task bar and it will land here with its output and replay.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
     </section>
-    <section id="view-chat">
+    <section id="view-chat" hidden>
       <div class="chat-shell">
         <aside class="chat-side" aria-label="Runs">
           <h2 tabindex="-1" data-focus>Workspace</h2>
@@ -526,7 +542,7 @@
             <textarea id="chat-input" rows="2" placeholder="Message Winkit — a new task runs for the selected time budget" aria-label="New task message"></textarea>
             <button class="primary" id="chat-send" type="submit">Start</button>
           </form>
-          <p class="hint" id="chat-hint"></p>
+          <p class="hint" id="chat-hint"></p><p class="hint" id="workspace-config"></p>
         </div>
         <aside class="computer-pane" aria-label="Agent computer">
           <h2><span class="live-dot" aria-hidden="true"></span>Your VM — live</h2><p class="hint" style="margin:0 0 8px">Engine: Claude Code on your own machine (local-powered, can do anything you can). Your workspace + session persist through the VPS relay; the screen is your local VM/container — no fake frames.</p><div class="traj-hud" id="claude-telemetry" aria-label="Claude Code telemetry"></div><ul class="pane-rows" id="claude-events"></ul>
@@ -685,8 +701,46 @@ const PRESETS = [
   { id: "4h", label: "4h", spoken: "4 hours", ms: 4 * 60 * 60e3 },
   { id: "12h", label: "12h", spoken: "12 hours", ms: 12 * 60 * 60e3 },
   { id: "24h", label: "24h", spoken: "24 hours", ms: 24 * 60 * 60e3 },
+  { id: "overnight", label: "Overnight", spoken: "overnight, up to 12 hours without oversight", ms: 12 * 60 * 60e3 },
   { id: "until-done", label: "Until done", spoken: "until done, no time cap", ms: null }
 ];
+/* Dead-simple run config: six choices only. Mirrors
+   server/winkit/daemon/runs/run-config.mjs (tests assert the mirror). */
+const RUN_CONFIG_OPTIONS = {
+  power: ["free", "ollama", "paid", "claude-sub"],
+  vm: ["on", "off"],
+  contexts: ["one", "many"],
+  oversight: ["10m", "1h", "overnight", "until-done"],
+  tools: ["agent-managed", "approve-each", "off"],
+  effort: ["fast", "balanced", "max"],
+  fallback: ["auto", "primary-only", "free-only"]
+};
+const RUN_CONFIG_DEFAULTS = { power: "free", vm: "on", contexts: "one", oversight: "1h", tools: "agent-managed", effort: "balanced", fallback: "auto" };
+const RUN_CHOICES = [
+  { key: "power", label: "Power", options: [["free", "Free keys"], ["ollama", "Local Ollama"], ["paid", "Paid / BYO key"], ["claude-sub", "Claude subscription"]],
+    note: "Free keys and Ollama cost $0. Paid uses your own key. Claude subscription runs Claude Code on your paired machine." },
+  { key: "vm", label: "Local VM", options: [["on", "On"], ["off", "Off"]],
+    note: "On: the agent gets a computer it can use (paired daemon). Off: text only, no computer session." },
+  { key: "contexts", label: "Contexts", options: [["one", "One"], ["many", "Many"]],
+    note: "Many splits work into parallel contexts and reconciles them; one keeps a single thread." },
+  { key: "oversight", label: "Run without oversight", options: [["10m", "10m"], ["1h", "1h"], ["overnight", "Overnight"], ["until-done", "Until done"]],
+    note: "How long it may work before it must stop and report." },
+  { key: "tools", label: "Tools & connectors", options: [["agent-managed", "Agent manages"], ["approve-each", "Approve each"], ["off", "Off"]],
+    note: "Agent-managed picks its own tools/connectors. Approve-each stops before state-changing actions. Off means no tools." },
+  { key: "effort", label: "Effort", options: [["fast", "Fast"], ["balanced", "Balanced"], ["max", "Max"]],
+    note: "More effort = more steps, bigger answers, deeper verification." },
+  { key: "fallback", label: "If a model fails", options: [["auto", "Fallback chain"], ["primary-only", "Primary only"], ["free-only", "Free models only"]],
+    note: "Fallback chain tries another connected model instead of giving up." }
+];
+function normalizeRunConfig(raw) {
+  const out = Object.assign({}, RUN_CONFIG_DEFAULTS);
+  if (raw && typeof raw === "object") {
+    for (const key of Object.keys(RUN_CONFIG_OPTIONS)) {
+      if (RUN_CONFIG_OPTIONS[key].includes(raw[key])) out[key] = raw[key];
+    }
+  }
+  return out;
+}
 const SETTINGS_KEY = "winkit.v2.settings";
 const RUNS_KEY = "winkit.v2.runs";
 const DEFAULT_RUNNER = "http://localhost:7777";
@@ -706,13 +760,17 @@ function loadSettings() {
       runnerUrl: typeof s.runnerUrl === "string" ? s.runnerUrl : "",
       daemonToken: typeof s.daemonToken === "string" ? s.daemonToken : "",
       daemonTokenBase: typeof s.daemonTokenBase === "string" ? s.daemonTokenBase.replace(/\/+$/, "") : "",
-      preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
+      preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "1h",
+      runConfig: normalizeRunConfig(s.runConfig || { oversight: RUN_CONFIG_OPTIONS.oversight.includes(s.preset) ? s.preset : "1h",
+        power: s.providerId === "ollama" ? "ollama" : (PROVIDERS[s.providerId] && PROVIDERS[s.providerId].notFree ? "paid" : "free") }),
+      viewToggles: Object.assign({ vm: true, telemetry: true, thinking: true, files: true, output: true },
+        (s.viewToggles && typeof s.viewToggles === "object") ? s.viewToggles : {}),
       validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
       cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : "",
       health: (s.health && typeof s.health === "object") ? s.health : {},
       onboardDismissed: !!s.onboardDismissed
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "1h", runConfig: normalizeRunConfig(null), viewToggles: { vm: true, telemetry: true, thinking: true, files: true, output: true }, validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
 }
 let settings = loadSettings();
 let strangerAssignment = { experiment: "", variant: "" };
@@ -1056,7 +1114,7 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 
 /* ---------- views ---------- */
 const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
-let currentView = "chat";
+let currentView = "home";
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   document.querySelector(".wrap").classList.toggle("chat-wide", view === "chat");
@@ -1071,40 +1129,97 @@ function show(view) {
     }
   }
 }
-function currentPreset() { return PRESETS.find((p) => p.id === settings.preset) || PRESETS[1]; }
+function runConfig() { settings.runConfig = normalizeRunConfig(settings.runConfig); return settings.runConfig; }
+function currentPreset() {
+  const id = runConfig().oversight;
+  return PRESETS.find((p) => p.id === id) || PRESETS.find((p) => p.id === "1h");
+}
+function configSummaryText() {
+  const c = runConfig();
+  const label = (key) => { const ch = RUN_CHOICES.find((x) => x.key === key);
+    const o = ch && ch.options.find(([v]) => v === c[key]); return o ? o[1] : c[key]; };
+  return [label("power"), "VM " + c.vm, c.contexts + " context" + (c.contexts === "many" ? "s" : ""),
+    label("oversight"), label("tools"), label("effort") + " effort", label("fallback")].join(" · ");
+}
+/* Power choice drives which provider setup/run routing uses. */
+function applyPowerChoice() {
+  const c = runConfig();
+  if (c.power === "ollama") { settings.providerId = "ollama"; return; }
+  if (c.power === "claude-sub") return; /* daemon Claude Code, no browser provider */
+  const cur = PROVIDERS[settings.providerId];
+  const matches = c.power === "paid" ? (cur && cur.notFree) : (cur && !cur.local && !cur.notFree);
+  if (matches) return;
+  const wanted = Object.keys(PROVIDERS).find((id) => {
+    const pr = PROVIDERS[id];
+    if (c.power === "paid") return pr.notFree && settings.keys[id];
+    return !pr.local && !pr.notFree && settings.keys[id];
+  }) || (c.power === "paid" ? "mistral" : "gemini");
+  settings.providerId = wanted;
+  if (!settings.keys[wanted]) settings.model = "";
+}
 function hasUsableModel() {
+  if (runConfig().power === "claude-sub") return false; /* needs paired daemon, not a browser key */
   const id = settings.providerId;
   if (PROVIDERS[id].local) return !!settings.validated[id] && !!settings.model;
   return !!settings.keys[id] && !!settings.model;
 }
 function refreshModelLink() {
   const id = settings.providerId;
-  $("model-link").textContent = hasUsableModel()
+  $("model-link").textContent = runConfig().power === "claude-sub"
+    ? "Claude subscription via paired daemon — pair / connect"
+    : hasUsableModel()
     ? PROVIDERS[id].name + " · " + effectiveModel(id) + (effectiveModel(id) !== settings.model ? " (preferred over " + settings.model + " router)" : "") + " — change"
     : "Connect a free model first — or local Ollama";
 }
 
 /* ---------- home ---------- */
-function renderPresets(keepFocus) {
-  const box = $("presets");
+function renderRunChoices(keepFocusKey) {
+  const c = runConfig();
+  const box = $("run-choices");
   box.innerHTML = "";
-  for (const p of PRESETS) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "preset";
-    b.textContent = p.label;
-    b.setAttribute("aria-label", "Run for " + p.spoken);
-    b.title = "Run for " + p.spoken;
-    b.setAttribute("aria-pressed", String(p.id === settings.preset));
-    b.addEventListener("click", () => { settings.preset = p.id; saveSettings(); renderPresets(true); });
-    box.appendChild(b);
-    if (keepFocus && p.id === settings.preset) b.focus();
+  for (const choice of RUN_CHOICES) {
+    const row = document.createElement("div");
+    row.className = "choice";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", choice.label);
+    const lab = document.createElement("span");
+    lab.className = "choice-label";
+    lab.textContent = choice.label;
+    row.appendChild(lab);
+    for (const [value, label] of choice.options) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "preset";
+      b.textContent = label;
+      b.dataset.choiceKey = choice.key;
+      b.dataset.choiceValue = value;
+      b.setAttribute("aria-pressed", String(c[choice.key] === value));
+      b.addEventListener("click", () => {
+        settings.runConfig = normalizeRunConfig(Object.assign({}, runConfig(), { [choice.key]: value }));
+        if (choice.key === "oversight") settings.preset = value;
+        if (choice.key === "power") applyPowerChoice();
+        saveSettings();
+        renderRunChoices(choice.key);
+        refreshModelLink();
+      });
+      row.appendChild(b);
+      if (keepFocusKey === choice.key && c[choice.key] === value) b.focus();
+    }
+    const note = document.createElement("span");
+    note.className = "choice-note";
+    note.textContent = choice.note;
+    row.appendChild(note);
+    box.appendChild(row);
   }
+  $("config-summary").textContent = configSummaryText();
+  const wc = $("workspace-config");
+  if (wc) wc.textContent = "Run choices: " + configSummaryText() + " — change them on the task bar.";
   const cur = currentPreset();
   $("preset-hint").textContent = cur.ms == null
     ? "Until done has no time cap: it stops when the model says done, at the step limit, or when you kill it. Free-tier quota still applies."
-    : "Runs up to " + cur.spoken + "; it may finish sooner.";
+    : "Runs up to " + cur.spoken + " without oversight; it may finish sooner.";
 }
+function renderPresets() { renderRunChoices(); }
 function refreshStart() {
   const hasTask = !!$("task").value.trim();
   $("start").disabled = !!active || starting || !hasTask;
@@ -1134,6 +1249,7 @@ const TASK_TEMPLATES = [
 ];
 /* Runnable first tasks: complete prompts, Start-ready, no signup. */
 const FIRST_TASK_TEMPLATES = [
+  { id: "github-running-app", title: "GitHub repo → running app", preset: "1h", prompt: "Run this GitHub repository and show me the working app: https://github.com/OWNER/REPO — replace OWNER/REPO first. Clone it in the workspace, read its setup instructions, install dependencies, start it, open it in the browser, verify the homepage renders, explain how it works, and leave the workspace ready so I can ask for a change next. If you cannot actually run or verify it, say UNCERTAIN and name the exact blocker — never claim it is running without evidence." },
   { id: "hello-brief", title: "5-bullet local LLM brief", preset: "10m", prompt: "Write a 5-bullet brief on what a local LLM can do on a typical laptop today. Lead with the short answer, keep each bullet concrete, and say plainly what you could not verify." },
   { id: "landing-outline", title: "One-page landing outline", preset: "10m", prompt: "Draft a one-page landing outline for a small local-first tool: headline, three sections, and a single call to action. No signup wall. Plain language." },
   { id: "pr-checklist", title: "PR review checklist", preset: "10m", prompt: "List 8 concrete checks for reviewing a pull request, then apply them to a tiny invented diff. Mark each check pass, fail, or unknown. Do not claim a test ran unless you actually ran it." }
@@ -1161,7 +1277,11 @@ function assignStrangerVariant() {
 function fillTaskPrompt(prompt, preset) {
   const task = $("task");
   task.value = prompt;
-  if (preset) { settings.preset = preset; saveSettings(); renderPresets(); }
+  if (preset && RUN_CONFIG_OPTIONS.oversight.includes(preset)) {
+    settings.preset = preset;
+    settings.runConfig = normalizeRunConfig(Object.assign({}, runConfig(), { oversight: preset }));
+    saveSettings(); renderRunChoices();
+  }
   autoGrow();
   refreshStart();
   $("home-notice").textContent = "";
@@ -1240,9 +1360,12 @@ function renderTemplateChips() {
     b.addEventListener("click", () => {
       const task = $("task");
       task.value = t.prompt;
-      settings.preset = t.preset;
+      if (RUN_CONFIG_OPTIONS.oversight.includes(t.preset)) {
+        settings.preset = t.preset;
+        settings.runConfig = normalizeRunConfig(Object.assign({}, runConfig(), { oversight: t.preset }));
+      }
       saveSettings();
-      renderPresets();
+      renderRunChoices();
       autoGrow();
       refreshStart();
       $("home-notice").textContent = "";
@@ -1442,6 +1565,9 @@ async function saveSetup() {
     const runner = $("runner-url").value.trim().replace(/\/+$/, "");
     settings.runnerUrl = runner;
     saveSettings();
+    settings.runConfig = normalizeRunConfig(Object.assign({}, runConfig(),
+      { power: p.local ? "ollama" : (p.notFree ? "paid" : "free") }));
+    saveSettings(); renderRunChoices();
     trackEvent("connect", { provider: setupProvider, engine: p.local ? "ollama local" : "provider", budget: settings.preset });
     renderSetup();
     status.className = "ok";
@@ -1705,11 +1831,62 @@ function loadResultWorkspace() {
     return loadRuns().find((r) => r.id === raw.id) || null;
   } catch { return null; }
 }
+const VIEW_TOGGLES = [["vm", "VM"], ["telemetry", "Telemetry"], ["thinking", "Thinking"], ["files", "Files"], ["output", "Output"]];
+function renderViewToggles() {
+  const box = $("view-toggles");
+  if (!box) return;
+  box.innerHTML = "";
+  const lab = document.createElement("span");
+  lab.className = "choice-label";
+  lab.textContent = "Show";
+  box.appendChild(lab);
+  for (const [key, label] of VIEW_TOGGLES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "preset";
+    b.textContent = label;
+    b.setAttribute("aria-pressed", String(!!settings.viewToggles[key]));
+    b.addEventListener("click", () => {
+      if (key === "vm" && !settings.viewToggles.vm) { settings.viewToggles.vm = true; saveSettings(); renderWorkspace(); return; }
+      settings.viewToggles[key] = !settings.viewToggles[key];
+      saveSettings();
+      renderViewToggles();
+      applyViewToggles();
+    });
+    box.appendChild(b);
+  }
+}
+function applyViewToggles() {
+  const t = settings.viewToggles;
+  $("traj-hud").hidden = !t.telemetry;
+  $("budget-bar").hidden = !t.telemetry;
+  $("budget-note").hidden = !t.telemetry;
+  $("run-journal").hidden = !t.thinking;
+  document.querySelector(".traj-head").hidden = !t.thinking;
+  $("run-files").hidden = !t.files;
+  $("run-output-pane").hidden = !t.output;
+  const pane = document.querySelector(".computer-pane");
+  if (pane) pane.hidden = !t.vm;
+  renderRunPanes();
+}
+function renderRunPanes() {
+  if (!active) return;
+  const entries = active.run.journal || [];
+  const files = [];
+  for (const e of entries) {
+    const m = String(e.text || "").match(/[\w./-]+\.(?:html|css|js|mjs|ts|tsx|json|md|py|txt|png|jpg|svg|pdf)\b/g);
+    if (m) for (const f of m) if (!files.includes(f)) files.push(f);
+  }
+  $("run-files-body").textContent = files.length ? files.slice(-40).join("\n") : "No files reported yet.";
+  const last = [...entries].reverse().find((e) => /^(step|output|daemon)/.test(e.kind || ""));
+  $("run-output-body").textContent = active.run.output || (last ? last.text : "Nothing yet.");
+}
 function renderRunJournal() {
   if (!active) return;
   const el = $("run-journal");
   el.innerHTML = journalHtml(active.run.journal);
   if (trajFollow) el.scrollTop = el.scrollHeight;
+  renderRunPanes();
 }
 /* Tiny safe markdown subset: escape first, then format. */
 function renderMarkdown(text) {
@@ -1894,8 +2071,10 @@ function renderWorkspace(runId) {
     renderNextActions(selected, "workspace-next");
   }
   if (!selected) { const wn = $("workspace-next"); if (wn) { wn.hidden = true; wn.innerHTML = ""; } }
-  $("chat-hint").textContent = "New messages start a fresh trajectory for " + currentPreset().spoken +
-    " (change the budget on the single task bar). Follow-up context is not carried yet \u2014 each run is one task, one output.";
+  $("chat-hint").textContent = "New messages start a fresh trajectory (" + configSummaryText() +
+    "). Change the six choices on the task bar. Follow-up context is not carried yet \u2014 each run is one task, one output.";
+  renderRunChoices();
+  applyViewToggles();
   show("chat");
   refreshComputerPane();
 }
@@ -2403,7 +2582,7 @@ function newRun(task, preset, engine, model) {
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
     status: "running", engine, model: model || "", output: "", journal: [],
     verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 },
-    taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: []
+    taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: [], config: normalizeRunConfig(runConfig())
   };
 }
 function journal(kind, text) {
@@ -2455,6 +2634,8 @@ function beginRunView(run) {
   $("traj-follow").setAttribute("aria-pressed", "true");
   if ($("home-run-link")) $("home-run-link").hidden = false;
   show("run");
+  renderViewToggles();
+  applyViewToggles();
   startClock();
   renderClock();
 }
@@ -2680,7 +2861,7 @@ async function runViaDaemon(base, task, preset) {
   const run = newRun(task, preset, "local daemon", settings.model);
   active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: null, inFlight: false, daemonBase: base, daemonId: null };
   beginRunView(run);
-  journal("start", "Sent to the paired daemon at " + base + " with a " + preset.label + " budget. Closing this tab does not stop a daemon run. Your provider key was sent to the paired daemon over HTTPS for this run; it is not written to the run journal.");
+  journal("start", "Config: " + configSummaryText() + ". Sent to the paired daemon at " + base + " with a " + preset.label + " budget. Closing this tab does not stop a daemon run. Your provider key was sent to the paired daemon over HTTPS for this run; it is not written to the run journal.");
   setStep("Daemon is running the trajectory…");
   let started;
   /* Daemon contract (full app shape): prompt + provider translator config.
@@ -2689,7 +2870,9 @@ async function runViaDaemon(base, task, preset) {
   const providerBody = PROVIDERS[settings.providerId].local
     ? { kind: "ollama", protocol: "openai-chat", baseUrl: (settings.ollamaUrl || PROVIDERS.ollama.base).replace(/\/+$/, ""), apiKey: "", model: effectiveModel(settings.providerId) }
     : { kind: "openai", protocol: "openai-chat", baseUrl: PROVIDERS[settings.providerId].base, apiKey: settings.keys[settings.providerId] || "", model: effectiveModel(settings.providerId) };
-  const payload = JSON.stringify({ prompt: task, task, budgetMs: preset.ms, preset: preset.id, provider: providerBody, model: settings.model });
+  const fallbackChain = fallbackCandidates(settings.providerId).map((c) => ({ provider: c.id, model: c.model }));
+  const payload = JSON.stringify({ prompt: task, task, budgetMs: preset.ms, preset: preset.id, provider: providerBody, model: settings.model,
+    config: normalizeRunConfig(runConfig()), fallbackChain });
   try {
     started = await daemonJson(base, "/runs", { method: "POST", body: payload });
     if (started.status === 404 || started.status === 405) {
@@ -2790,13 +2973,25 @@ function parseStep(text) {
 function trajectoryMessages(task, preset, notes, phase) {
   const budget = preset.ms;
   const left = budget == null ? "no fixed budget; finish when verifiably done" : fmtDuration(Math.max(0, budget - active.elapsedMs)) + " left";
+  const cfg = runConfig();
+  const configLine =
+    "Run config: contexts=" + cfg.contexts + ", tools/connectors=" + cfg.tools + ", effort=" + cfg.effort +
+    ", local VM " + cfg.vm + ". " +
+    (cfg.tools === "off" ? "Tools are OFF: reason and write only. "
+      : cfg.tools === "approve-each" ? "Approval mode: before anything that would change state, send, or spend, stop and report the exact action needing approval. "
+      : "You manage your own tools/connectors where available; destructive/external/spend actions still need approval. ") +
+    (cfg.contexts === "many" ? "Work as several parallel contexts (plan, draft, critique) and reconcile them in WORK. "
+      : "Keep one context/thread of work. ") +
+    (cfg.effort === "fast" ? "Effort fast: shortest path to good-enough. "
+      : cfg.effort === "max" ? "Effort max: explore alternatives and verify thoroughly. "
+      : "Effort balanced: solid work, one verification pass. ");
   const system =
-    "You are Winkit, running one autonomous trajectory in the user's browser. " +
+    "You are Winkit, running one autonomous trajectory in the user's browser. " + configLine +
     "You have no tools here: no filesystem, no shell, no browsing. Never claim you ran, checked, sent, or changed anything outside this conversation. " +
     "Work the task by reasoning, drafting, checking your own work, and revising. Be concrete and honest about what you cannot verify. " +
     "Reply in exactly this shape:\nSTEP: one short line naming what you just did\nWORK: your work product so far, at most about 1200 characters, self-contained\nSTATUS: continue or done\nOUTPUT: only when STATUS is done — the complete final output for the user";
   const history = notes.length
-    ? "\n\nWork so far (your own earlier notes, oldest first):\n" + notes.slice(-6).map((n, i) => "[" + (i + 1) + "] " + n.slice(0, 700)).join("\n")
+    ? "\n\nWork so far (your own earlier notes, oldest first):\n" + notes.slice(runConfig().contexts === "many" ? -12 : -3).map((n, i) => "[" + (i + 1) + "] " + n.slice(0, 700)).join("\n")
     : "";
   const ask = phase === "final"
     ? "\n\nTime is nearly up. Stop exploring. Reply with STATUS: done and OUTPUT: the best complete output you can produce from the work so far. If part of the task could not be done or verified, say so inside the output."
@@ -2810,9 +3005,10 @@ function trajectoryMessages(task, preset, notes, phase) {
    fallback: a saved key (or validated Ollama) plus a known model.
    Paid/trial providers (notFree) are never silently substituted. */
 function fallbackCandidates(primaryId) {
+  if (runConfig().fallback === "primary-only") return [];
   const out = [];
   for (const [cid, p] of Object.entries(PROVIDERS)) {
-    if (cid === primaryId || p.notFree) continue;
+    if (cid === primaryId || p.notFree) continue; /* free-only and auto both stay on free/local; paid is never silently substituted */
     const known = Array.isArray(settings.validated[cid]) ? settings.validated[cid] : [];
     const model = known.length ? preferredModel(cid, known) : (p.freeModels.includes(p.defaultModel) ? p.defaultModel : "");
     if (p.local) { if (known.length && model) out.push({ id: cid, key: "", model }); }
@@ -2825,7 +3021,8 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
   let attempt = 0;        /* 429/5xx retries, as before */
   let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
   const knownHere = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
-  const altModel = sortOffered(id, knownHere.filter((m) => m !== model && m !== "openrouter/free"))[0];
+  const altModel = runConfig().fallback === "primary-only" ? null
+    : sortOffered(id, knownHere.filter((m) => m !== model && m !== "openrouter/free"))[0];
   const candidates = [{ id, key, model },
     ...(altModel ? [{ id, key, model: altModel }] : []),
     ...fallbackCandidates(id)];
@@ -2836,7 +3033,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
       active.inFlight = true;
       const chatT0 = performance.now();
       const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal, {
-        maxTokens: 2048 * Math.pow(2, Math.min(emptyRetries, 2)),
+        maxTokens: (runConfig().effort === "fast" ? 1024 : runConfig().effort === "max" ? 4096 : 2048) * Math.pow(2, Math.min(emptyRetries, 2)),
         onReasoningFallback: (finishReason) => journal("reasoning",
           PROVIDERS[cand.id].name + " (" + cand.model + ") returned reasoning with empty content" +
           (finishReason ? " (finish_reason: " + finishReason + ")" : "") +
@@ -2899,11 +3096,11 @@ async function runInBrowser(task, preset) {
   const budget = preset.ms;
   const reserve = budget == null ? 0 : Math.min(Math.max(45000, budget * 0.1), budget / 3);
   if (model !== settings.model) journal("model", "Saved model " + settings.model + " is a router that can pick a tiny model; using preferred named free model " + model + " instead.");
-  journal("start", "Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
+  journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". Local VM is on but no paired daemon answered, so this run has no computer — pair a daemon for the VM." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
   const notes = [];
-  const maxSteps = budget == null ? 120 : 400;
+  const maxSteps = (budget == null ? 120 : 400) * (runConfig().effort === "fast" ? 0.5 : runConfig().effort === "max" ? 1.5 : 1);
   let step = 0, lastCallAt = -Infinity, finalOutput = null, failure = null, modelDone = false;
   try {
     while (active && !active.killed && step < maxSteps) {
@@ -2974,22 +3171,71 @@ async function runInBrowser(task, preset) {
 }
 
 /* ---------- start / controls ---------- */
+/* VM choice on + paired daemon: request a real computer session.
+   Failure is reported, never faked; the run still proceeds text-side. */
+async function maybeRequestVm(base) {
+  if (runConfig().vm !== "on" || !base || !daemonTokenFor(base)) return "";
+  try {
+    const r = await daemonJson(base, "/computer/sessions",
+      { method: "POST", body: JSON.stringify({ tier: runConfig().power === "paid" ? "paid" : "free" }) });
+    if (r.ok) return "Local VM session requested — watch it in Workspace / VM.";
+    const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
+    return "Local VM could not start (" + detail + "); the run continues without a computer. Nothing is faked.";
+  } catch {
+    return "Local VM request outcome UNCERTAIN (daemon unreachable mid-request); check Workspace / VM before requesting another.";
+  }
+}
 async function startRun(task) {
   if (active || starting) return;
   starting = true;
   const preset = currentPreset();
+  const cfg = runConfig();
+  applyPowerChoice();
   $("home-notice").textContent = "";
   refreshStart();
   try {
     setStepSafe("Checking for a paired daemon…");
     const base = await probeDaemon();
-    if (base) { trackRunStart("local daemon"); await runViaDaemon(base, task, preset); return; }
-    if (hasUsableModel()) { trackRunStart("this tab"); await runInBrowser(task, preset); return; }
+    if (cfg.power === "claude-sub") {
+      if (base && daemonTokenFor(base)) {
+        trackRunStart("claude code");
+        const vmNote = await maybeRequestVm(base);
+        renderWorkspace();
+        $("chat-input").value = task;
+        $("claude-status").textContent = (vmNote ? vmNote + " " : "") + "Starting Claude Code with your subscription…";
+        await claudeCall("/claude/run", { prompt: task, config: normalizeRunConfig(cfg) }, "Starting Claude Code");
+        return;
+      }
+      pendingTask = task;
+      openSetup();
+      $("setup-status").className = "";
+      $("setup-status").textContent = "Claude subscription power runs Claude Code on your paired machine: pair the daemon below (fresh pairing code or the /#pair=… link), then start again. Your task is saved in the bar.";
+      $("task").value = task;
+      return;
+    }
+    if (base && daemonTokenFor(base)) {
+      trackRunStart("local daemon");
+      const vmNote = await maybeRequestVm(base);
+      if (vmNote) $("home-notice").textContent = vmNote;
+      await runViaDaemon(base, task, preset);
+      return;
+    }
+    if (hasUsableModel()) {
+      trackRunStart("this tab");
+      await runInBrowser(task, preset);
+      return;
+    }
     pendingTask = task;
     openSetup();
     const status = $("setup-status");
     status.className = "";
-    status.textContent = "One step first: connect a free model or local Ollama, and this task starts right after.";
+    status.textContent = base && !daemonTokenFor(base)
+      ? "A daemon answered but is not paired: paste a fresh pairing code below (or open its /#pair=… link), then this task can run on your machine with its VM."
+      : cfg.power === "ollama"
+      ? "One step first: validate local Ollama below, and this task starts right after."
+      : cfg.power === "paid"
+        ? "One step first: connect your paid/BYO key below, and this task starts right after."
+        : "One step first: connect a free model below, and this task starts right after.";
   } finally {
     starting = false;
     refreshStart();
@@ -3055,7 +3301,7 @@ async function claudeCall(path, body, verb) {
 $("claude-run").addEventListener("click", () => {
   const prompt = $("chat-input").value.trim() || $("task").value.trim();
   if (!prompt) { $("claude-status").textContent = "Type the task in the composer first, then Run with Claude Code."; $("chat-input").focus(); return; }
-  claudeCall("/claude/run", { prompt }, "Starting Claude Code");
+  claudeCall("/claude/run", { prompt, config: normalizeRunConfig(runConfig()) }, "Starting Claude Code");
 });
 $("claude-pause").addEventListener("click", () => claudeCall("/claude/takeover", { action: "pause" }, "Pausing Claude Code"));
 $("claude-resume").addEventListener("click", () => claudeCall("/claude/takeover", { action: "resume" }, "Resuming Claude Code"));
@@ -3384,8 +3630,10 @@ function renderOnboarding() {
     b.type = "button"; b.className = "chip"; b.textContent = ex;
     b.addEventListener("click", () => {
       $("task").value = ex;
-      settings.preset = "10m"; saveSettings();
-      renderPresets(); autoGrow(); refreshStart(); renderOnboarding();
+      settings.preset = "10m";
+      settings.runConfig = normalizeRunConfig(Object.assign({}, runConfig(), { oversight: "10m" }));
+      saveSettings();
+      renderRunChoices(); autoGrow(); refreshStart(); renderOnboarding();
       $("task").focus();
     });
     chips.appendChild(b);
@@ -3466,7 +3714,7 @@ function renderPastIfVisible() {
 reconcileStaleRuns();
 applyStrangerConnect();
 trackVisit();
-renderPresets();
+renderRunChoices();
 renderFirstTaskChips();
 renderTemplateChips();
 initFeedback();
@@ -3478,7 +3726,9 @@ refreshStart();
 refreshResultLink();
 probeDaemon();
 renderOnboarding();
-if (location.hash === "#home" || location.hash === "#task") {
+if (location.hash === "#workspace" || location.hash === "#vm") {
+  renderWorkspace();
+} else if (location.hash === "#home" || location.hash === "#task" || !location.hash) {
   show("home");
 } else if (location.hash === "#dashboard") {
   renderDashboard();
@@ -3510,9 +3760,7 @@ if (location.hash === "#home" || location.hash === "#task") {
     $("setup-status").textContent = "Pairing link was not claimed (expired, already used, or daemon unreachable). Confirm the daemon address below, paste a fresh code from the daemon, and click Pair daemon.";
   })();
 } else {
-  /* Old Winkit workspace (VM screen + runs + composer) is primary again;
-     the single task bar lives at #home. */
-  renderWorkspace();
+  show("home");
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

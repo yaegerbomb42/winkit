@@ -34,13 +34,16 @@ const routes = createClaudeRoutes({ store, workspaceFor: () => path.join(dir, "w
 let r = await routes.handle({ method: "GET", pathname: "/claude/state", userId: "alice" });
 assert.equal(r.body.claude.available, true);
 assert.equal(r.body.localPowered, true);
-r = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "alice", body: { prompt: "hi" } });
+r = await routes.handle({ method: "POST", pathname: "/claude/run", userId: "alice", body: { prompt: "hi", config: { power: "claude-sub", vm: "off", tools: "approve-each", effort: "bogus" } } });
 assert.equal(r.status, 202);
+assert.equal(r.body.config.power, "claude-sub");
+assert.equal(r.body.config.effort, "balanced", "invalid effort normalized");
 for (let i = 0; i < 50 && routes.live.has("alice"); i++) await new Promise((res) => setTimeout(res, 50));
 r = await routes.handle({ method: "GET", pathname: "/claude/replay", userId: "alice" });
 assert.equal(r.body.session.claudeSessionId, "sess-9");
 assert.equal(r.body.session.summary.outcome, "done");
 assert.ok(r.body.session.journal.some((j) => j.kind === "file"));
+assert.equal(r.body.session.runConfig.tools, "approve-each", "run config persisted");
 // Other user sees own empty session, not alice's (per-user isolation)
 r = await routes.handle({ method: "GET", pathname: "/claude/replay", userId: "bob" });
 assert.equal(r.body.session.journal.length, 0);
