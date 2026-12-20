@@ -55,19 +55,56 @@ function validEmail(v) {
   return at > 0 && dot > at + 1 && dot < s.length - 2 && !/\s/.test(s) && s.indexOf("@", at + 1) === -1;
 }
 
+// Env values are trimmed before use (secret managers append newlines),
+// so a whitespace-only value is missing, not configured. A trimmed value
+// still containing whitespace/control characters can never be a real
+// secret or price id. Problems name env vars only, never values.
+function envValue(env, name, problems) {
+  const raw = env?.[name];
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const value = raw.trim();
+  if (/[\s\u0000-\u001f\u007f]/.test(value)) {
+    problems.push(`${name} contains whitespace/control characters`);
+    return undefined;
+  }
+  return value;
+}
+
+// One price id configured for two tiers is unresolvable downstream:
+// priceTierMap (webhook-events.mjs) drops ambiguous ids, so a paid
+// checkout would never provision. Refuse the whole config up front.
+function duplicatePriceProblems(cfg, env, problems) {
+  const seen = new Map();
+  for (const tier of Object.keys(TIERS)) {
+    const name = cfg.priceEnv(tier);
+    const value = envValue(env, name, []);
+    if (!value) continue;
+    if (seen.has(value)) {
+      problems.push(`duplicate price id configured for ${seen.get(value)} and ${name} (each tier needs its own price)`);
+    } else {
+      seen.set(value, name);
+    }
+  }
+}
+
 /** Inspect configuration without side effects. Never returns secret values. */
 export function billingStatus(env = process.env) {
-  const provider = String(env.WINKIT_BILLING ?? "").trim().toLowerCase();
+  const provider = String(env?.WINKIT_BILLING ?? "").trim().toLowerCase();
   if (!Object.hasOwn(PROVIDERS, provider)) {
-    return { enabled: false, provider: null, missing: ["WINKIT_BILLING=stripe|paddle"] };
+    return { enabled: false, provider: null, missing: ["WINKIT_BILLING=stripe|paddle"], problems: [] };
   }
   const cfg = PROVIDERS[provider];
   const missing = [];
-  if (!env[cfg.secretEnv]) missing.push(cfg.secretEnv);
-  for (const tier of Object.keys(TIERS)) {
-    if (!env[cfg.priceEnv(tier)]) missing.push(cfg.priceEnv(tier));
+  const problems = [];
+  if (!envValue(env, cfg.secretEnv, problems)) {
+    if (!problems.some((p) => p.startsWith(cfg.secretEnv))) missing.push(cfg.secretEnv);
   }
-  return { enabled: missing.length === 0, provider, missing };
+  for (const tier of Object.keys(TIERS)) {
+    const name = cfg.priceEnv(tier);
+    if (!envValue(env, name, problems) && !problems.some((p) => p.startsWith(name))) missing.push(name);
+  }
+  duplicatePriceProblems(cfg, env, problems);
+  return { enabled: missing.length === 0 && problems.length === 0, provider, missing, problems };
 }
 
 /**
@@ -84,16 +121,22 @@ export async function createCheckoutSession({ tier, email } = {}, env = process.
   if (!validEmail(email)) {
     throw new TypeError("A valid email is required to create a checkout session.");
   }
-  const provider = String(env.WINKIT_BILLING ?? "").trim().toLowerCase();
+  const provider = String(env?.WINKIT_BILLING ?? "").trim().toLowerCase();
   if (!Object.hasOwn(PROVIDERS, provider)) {
     throw new BillingDisabledError("WINKIT_BILLING is not set to stripe or paddle");
   }
   const cfg = PROVIDERS[provider];
   const missing = [];
-  if (!env[cfg.secretEnv]) missing.push(cfg.secretEnv);
-  if (!env[cfg.priceEnv(tier)]) missing.push(cfg.priceEnv(tier));
+  const problems = [];
+  for (const name of [cfg.secretEnv, cfg.priceEnv(tier)]) {
+    if (!envValue(env, name, problems) && !problems.some((p) => p.startsWith(name))) missing.push(name);
+  }
+  duplicatePriceProblems(cfg, env, problems);
   if (missing.length) {
     throw new BillingDisabledError(`missing env: ${missing.join(", ")}`);
+  }
+  if (problems.length) {
+    throw new BillingDisabledError(`invalid env: ${problems.join("; ")}`);
   }
   // Configured, but intentionally no network call and no charge: the real
   // provider integration lands only after the account, products/prices,

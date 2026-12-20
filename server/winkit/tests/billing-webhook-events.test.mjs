@@ -194,3 +194,10 @@ test("end to end: normalized events drive EntitlementStore, dispute finds by cus
   assert.equal(r.applied, true);
   assert.equal(store.get("acct_1").status, "suspended");
 });
+
+test("priceTierMap trims padded price env values so they match webhook payload ids", () => {
+  assert.deepEqual(
+    priceTierMap("stripe", { STRIPE_PRICE_ALWAYS_ON: " price_ao\n", STRIPE_PRICE_PRO: "price_pro" }),
+    { price_ao: "always-on", price_pro: "pro" },
+  );
+});
