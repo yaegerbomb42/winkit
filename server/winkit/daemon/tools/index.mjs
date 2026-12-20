@@ -9,6 +9,7 @@ export * from "./monitor.mjs";
 export * from "./docs.mjs";
 export * from "./data.mjs";
 export * from "./terminal.mjs";
+export * from "./browser.mjs";
 export { builtinCatalog, plannedToolIds } from "./catalog.mjs";
 import { ToolRegistry, validateToolContract } from "./registry.mjs";
 import { builtinCatalog } from "./catalog.mjs";
@@ -18,6 +19,7 @@ export function createToolRegistry(opts = {}) {
     root: opts.root, searchSources: opts.searchSources,
     mediaLibrary: opts.mediaLibrary, commsHub: opts.commsHub,
     calendar: opts.calendar, monitor: opts.monitor,
+    browserDriver: opts.browserDriver, browserMemory: opts.browserMemory, fetchImpl: opts.fetchImpl,
   });
   for (const contract of catalog) {
     const err = validateToolContract(contract);
