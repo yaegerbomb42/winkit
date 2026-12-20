@@ -77,3 +77,13 @@ test("action risk: send/delete/merge/post require approval; reads do not", () =>
   // Default-deny for unrecognized actions on gated connectors (never silently read).
   assert.equal(connectorActionRisk("github", "totally_new_action"), "unknown");
 });
+
+test("action risk: generic github/slack writes are approval-gated per registry scopes", () => {
+  assert.equal(connectorActionRisk("github", "pulls.create"), "approval");
+  assert.equal(connectorActionRisk("github", "repos.create"), "approval");
+  assert.equal(connectorActionRisk("github", "pulls.update"), "approval");
+  assert.equal(connectorActionRisk("slack", "chat.update"), "approval");
+  assert.equal(connectorActionRisk("calendar", "event.create"), "write", "calendar create stays write");
+  assert.equal(connectorActionRisk("drive", "file.update"), "write", "drive update stays write");
+  assert.equal(connectorActionRisk("gmail", "draft.create"), "write", "gmail draft compose stays write");
+});

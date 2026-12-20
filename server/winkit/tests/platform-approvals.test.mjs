@@ -169,3 +169,36 @@ test("approval queue retention prunes only old terminal entries", () => {
   assert.equal(q.get("alice", terminal.id), null);
   assert.ok(q.get("alice", pending.id), "pending approvals are never silently dropped");
 });
+
+test("approval queue: active cap, dispatch marker write failure releases flight lock", async () => {
+  const q = queue(tmp("winkit-approvals-cap-"));
+  for (let i = 0; i < 80; i++) q.enqueue("alice", { idempotencyKey: "k" + i, action: "email.send" });
+  assert.throws(() => q.enqueue("alice", { idempotencyKey: "k80", action: "email.send" }), (e) => e.code === "queue_full");
+  assert.equal(q.enqueue("alice", { idempotencyKey: "k0", action: "email.send" }).duplicate, true, "duplicate still returns original at cap");
+  assert.equal(q.enqueue("bob", { idempotencyKey: "k80", action: "email.send" }).duplicate, false, "cap is per user");
+
+  const entry = q.enqueue("carol", { idempotencyKey: "x", action: "email.send" }).entry;
+  q.resolve("carol", entry.id, "approve");
+  const orig = q.writeUser.bind(q);
+  let fail = true;
+  q.writeUser = (...a) => { if (fail) { fail = false; throw new Error("ENOSPC"); } return orig(...a); };
+  await assert.rejects(q.dispatch("carol", entry.id, async () => ({ ok: 1 })), /ENOSPC/);
+  q.writeUser = orig;
+  const retried = await q.dispatch("carol", entry.id, async () => ({ ok: 1 }));
+  assert.equal(retried.status, "succeeded", "flight lock released after marker write failure");
+});
+
+test("approval dispatch: terminal persist failure after success recovers UNCERTAIN, never failed", async () => {
+  const dir = tmp("winkit-approvals-persist-");
+  const q = queue(dir);
+  const entry = q.enqueue("alice", { idempotencyKey: "y", action: "email.send" }).entry;
+  q.resolve("alice", entry.id, "approve");
+  const orig = q.writeUser.bind(q);
+  let writes = 0;
+  q.writeUser = (...a) => { writes++; if (writes === 2) throw new Error("ENOSPC"); return orig(...a); };
+  let calls = 0;
+  await assert.rejects(q.dispatch("alice", entry.id, async () => { calls++; return { ok: 1 }; }), /ENOSPC/);
+  assert.equal(calls, 1);
+  const recovered = queue(dir).get("alice", entry.id);
+  assert.equal(recovered.status, "uncertain", "executed-but-unrecorded is UNCERTAIN, not failed (no duplicate resend invite)");
+});

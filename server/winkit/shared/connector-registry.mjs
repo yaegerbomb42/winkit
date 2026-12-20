@@ -162,6 +162,12 @@ export function connectorActionRisk(connectorId, action) {
   if (!a) return "unknown";
   if (ALWAYS_APPROVAL.test(a)) return "approval";
   if (READ_ACTION.test(a)) return "read";
-  if (WRITE_ACTION.test(a)) return "write";
+  if (WRITE_ACTION.test(a)) {
+    // Registry scopes: every GitHub mutation (issues/PRs) and every Slack
+    // post is approval-gated, so a generic write shape there (pulls.create,
+    // repos.create, pulls.update) must not slip through as plain "write".
+    if (connectorId === "github" || connectorId === "slack") return "approval";
+    return "write";
+  }
   return "unknown";
 }

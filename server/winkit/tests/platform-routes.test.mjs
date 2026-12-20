@@ -258,3 +258,27 @@ test("telemetry journal integration: createPlatformRoutes accepts injected store
   assert.equal(routes.approvalQueue, approvals);
   assert.equal(routes.relayStore, relay);
 });
+
+test("platform routes: lifecycle telemetry failure never fails a completed primary op; batch is atomic", async () => {
+  const dir = tmp("winkit-platform-telemetry-fail-");
+  const routes = createPlatformRoutes({ home: dir, dispatchAction: async () => ({ ok: true }) });
+  // Connector name with characters invalid in a telemetry route used to make
+  // enqueue 400 / resolve 500 / dispatch 500 AFTER each op had persisted.
+  const enq = await routes.handle({ method: "POST", pathname: "/platform/approvals", userId: "alice", body: { idempotencyKey: "k1", action: "gmail.send", connector: "my connector!" } });
+  assert.equal(enq.status, 201);
+  const id = enq.body.approval.id;
+  const res = await routes.handle({ method: "POST", pathname: "/platform/approvals/" + id + "/resolve", userId: "alice", body: { decision: "approve" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.approval.status, "approved");
+  const disp = await routes.handle({ method: "POST", pathname: "/platform/approvals/" + id + "/dispatch", userId: "alice", body: {} });
+  assert.equal(disp.status, 200);
+  assert.equal(disp.body.approval.status, "succeeded");
+
+  // Batch with one invalid event appends nothing (retry-safe).
+  const batch = await routes.handle({ method: "POST", pathname: "/platform/telemetry", userId: "bob", body: { events: [
+    { id: "evt_batch1", ts: 1_700_000_000_000, type: "message", actor: "agent", title: "ok" },
+    { id: "evt_batch2", ts: 1_700_000_000_000, type: "bogus.type", actor: "agent", title: "bad" },
+  ] } });
+  assert.equal(batch.status, 400);
+  assert.equal(routes.telemetryJournal.list("bob").length, 0, "no partial batch append");
+});

@@ -113,6 +113,10 @@ export class ApprovalQueue {
     const entries = this.readUser(userId);
     const existing = entries.find((e) => e.idempotencyKey === key);
     if (existing) return { duplicate: true, entry: existing };
+    // Bound the live queue: pending/approved/uncertain entries are never
+    // pruned, so without a cap one user can grow the file without limit.
+    const active = entries.filter((e) => ["pending", "approved", "uncertain"].includes(e?.status)).length;
+    if (active >= APPROVAL_ACTIONS_MAX) throw codedError("queue_full", "approval queue is full (" + APPROVAL_ACTIONS_MAX + " active); resolve or re-authorize existing approvals first");
     const now = this.now();
     const entry = {
       id: this.randomBytes(8).toString("hex"),
@@ -181,11 +185,37 @@ export class ApprovalQueue {
       updatedAt: now,
       dispatch: { status: "dispatching", attempts, startedAt: now, completedAt: null, result: null, error: null, history: previousDispatch ? [...(previousDispatch.history || []), summarizeAttempt(previousDispatch)] : [] },
     };
-    this.writeUser(userId, entries.map((e) => (e.id === id ? dispatching : e)));
+    try {
+      this.writeUser(userId, entries.map((e) => (e.id === id ? dispatching : e)));
+    } catch (err) {
+      // Marker never persisted and executor never ran: release the flight
+      // lock or every later dispatch in this process is refused forever.
+      this.inFlight.delete(flightKey);
+      throw err;
+    }
 
     let finalEntry;
     try {
-      const result = await executor({ id: current.id, action: current.action, connector: current.connector, args: current.args, idempotencyKey: current.idempotencyKey, attempts });
+      let result;
+      try {
+        result = await executor({ id: current.id, action: current.action, connector: current.connector, args: current.args, idempotencyKey: current.idempotencyKey, attempts });
+      } catch (err) {
+        const doneAt = this.now();
+        const uncertain = isUncertain(err);
+        finalEntry = {
+          ...dispatching,
+          status: uncertain ? "uncertain" : "failed",
+          updatedAt: doneAt,
+          dispatch: {
+            ...dispatching.dispatch,
+            status: uncertain ? "uncertain" : "failed",
+            completedAt: doneAt,
+            error: redactTelemetryString(String(err?.message || err || "dispatch failed")).slice(0, 400),
+          },
+        };
+        this.persistTerminal(userId, id, finalEntry);
+        return finalEntry;
+      }
       const doneAt = this.now();
       finalEntry = {
         ...dispatching,
@@ -193,21 +223,9 @@ export class ApprovalQueue {
         updatedAt: doneAt,
         dispatch: { ...dispatching.dispatch, status: "succeeded", completedAt: doneAt, result: redactTelemetryValue(result ?? null), error: null },
       };
-      this.persistTerminal(userId, id, finalEntry);
-    } catch (err) {
-      const doneAt = this.now();
-      const uncertain = isUncertain(err);
-      finalEntry = {
-        ...dispatching,
-        status: uncertain ? "uncertain" : "failed",
-        updatedAt: doneAt,
-        dispatch: {
-          ...dispatching.dispatch,
-          status: uncertain ? "uncertain" : "failed",
-          completedAt: doneAt,
-          error: redactTelemetryString(String(err?.message || err || "dispatch failed")).slice(0, 400),
-        },
-      };
+      // If this persist throws, the on-disk entry stays "dispatching" and is
+      // recovered as UNCERTAIN on next read — never rewritten as "failed"
+      // (the action DID run; a failed record invites a duplicate resend).
       this.persistTerminal(userId, id, finalEntry);
     } finally {
       this.inFlight.delete(flightKey);

@@ -122,3 +122,16 @@ test("relay HTTP routes: auth required, per-user isolation over the wire", async
   assert.equal(again.status, 200);
   assert.equal(again.body.session.workspaceId, "w1");
 });
+
+test("relay: snapshot bounded + redacted", () => {
+  const store = relay(tmp("winkit-relay-snapshot-"));
+  const { userId } = store.registerUser("alice@example.com");
+  const snap = { token: "sk-ant-" + "relaysnap".repeat(3) };
+  for (let i = 0; i < 500; i++) snap["k" + i] = "v".repeat(600);
+  const s = store.upsertSession(userId, { sessionId: "s1", workspacePath: "/home/alice/proj", snapshot: snap });
+  assert.ok(Object.keys(s.snapshot).length <= 32, "snapshot key cap");
+  assert.ok(!JSON.stringify(s).includes("relaysnap"), "snapshot secret never persisted");
+  assert.equal(s.workspacePath, "/home/alice/proj", "own workspace path verbatim for resume");
+  const raw = JSON.stringify(store.read());
+  assert.ok(raw.length < 64 * 1024, "relay record stays small");
+});

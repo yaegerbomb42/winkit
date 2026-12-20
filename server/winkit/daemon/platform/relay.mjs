@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { redactTelemetryValue } from "../../shared/telemetry-events.mjs";
 
 export const RELAY_TOKEN_PREFIX = "wkr_";
 export const RELAY_TOKEN_RE = /^wkr_[A-Za-z0-9_-]{32,}$/;
@@ -33,12 +34,15 @@ function codedError(code, message) {
 }
 
 const str = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+export const RELAY_SNAPSHOT_KEYS_MAX = 32;
 const cleanSnapshot = (snap) => {
   if (!snap || typeof snap !== "object" || Array.isArray(snap)) return {};
   const out = {};
-  for (const [k, v] of Object.entries(snap)) {
-    if (typeof k !== "string" || k.length > 60) continue;
-    if (typeof v === "string") out[k] = v.slice(0, 600);
+  // Bounded + redacted: the snapshot persists on the VPS relay, so it must
+  // never become an unbounded blob or a plaintext secret store.
+  for (const [k, v] of Object.entries(snap).slice(0, RELAY_SNAPSHOT_KEYS_MAX)) {
+    if (typeof k !== "string" || !k || k.length > 60) continue;
+    if (typeof v === "string") out[k] = redactTelemetryValue({ [k]: v.slice(0, 600) })[k];
     else if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
     else if (typeof v === "boolean") out[k] = v;
   }
@@ -136,9 +140,13 @@ export class RelayStore {
       sessionId,
       workspaceId: str(input.workspaceId, 80) || existing?.workspaceId || null,
       machineId: str(input.machineId, 80) || existing?.machineId || null,
+      // workspacePath stays verbatim: resume-anywhere needs the real path,
+      // and it is only ever returned to its authenticated owner.
       workspacePath: str(input.workspacePath, 600) || existing?.workspacePath || null,
       status: ["active", "paused", "stopped", "error"].includes(input.status) ? input.status : existing?.status || "active",
-      snapshot: { ...(existing?.snapshot || {}), ...cleanSnapshot(input.snapshot) },
+      // Re-clean the stored snapshot too, so a pre-cap/secret-bearing record
+      // shrinks and redacts on its next upsert instead of living forever.
+      snapshot: cleanSnapshot({ ...(existing?.snapshot || {}), ...(input.snapshot && typeof input.snapshot === "object" && !Array.isArray(input.snapshot) ? input.snapshot : {}) }),
       compute: "local",
       createdAt: existing?.createdAt || now,
       updatedAt: now,
