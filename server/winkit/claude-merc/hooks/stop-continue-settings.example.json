@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node /absolute/path/to/winkit/server/winkit/claude-merc/hooks/stop-continue.cjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
