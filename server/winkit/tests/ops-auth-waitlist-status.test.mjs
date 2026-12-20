@@ -23,7 +23,8 @@ test("waitlist validate/dedupe/rate-limit, minimal record", () => {
   assert.equal(w.join({ email: "bad" }).ok, false);
   assert.equal(w.join({ email: "a@example.com", tier: "pro", utmSource: "hn" }).ok, true);
   assert.equal(w.join({ email: "a@example.com" }).duplicate, true);
-  assert.equal(w.join({ email: "b@example.com" }).ok, false); // rate limited (bad attempt counted? hits only valid path after checks: a,a =2)
+  assert.equal(w.join({ email: "b@example.com" }).ok, true); // duplicate did not consume budget
+  assert.equal(w.join({ email: "c@example.com" }).ok, false); // rate limited: a,b =2 real signups
   const rec = JSON.parse(lines[0]);
   assert.deepEqual(Object.keys(rec).sort(), ["at", "email", "tier", "utmSource"]);
 });
@@ -31,4 +32,22 @@ test("status summary honest", () => {
   assert.equal(summarizeStatus([{ name: "x", state: "operational" }]).overall, "operational");
   assert.equal(summarizeStatus([{ name: "x", state: "down" }]).overall, "down");
   assert.equal(summarizeStatus([{ name: "x", state: "weird" }]).overall, "degraded");
+});
+
+test("waitlist append failure does not mark seen; retry persists", () => {
+  let fail = true; const lines = [];
+  const w = new Waitlist({ append: (l) => { if (fail) throw new Error("disk full"); lines.push(l); } });
+  assert.deepEqual(w.join({ email: "a@example.com" }), { ok: false, error: "storage unavailable" });
+  fail = false;
+  assert.deepEqual(w.join({ email: "a@example.com" }), { ok: true, duplicate: false });
+  assert.equal(lines.length, 1);
+});
+test("waitlist dedupe survives restart via existing JSONL seed", () => {
+  const lines = [];
+  const w = new Waitlist({ append: (l) => lines.push(l) });
+  w.join({ email: "a@example.com" });
+  const w2 = new Waitlist({ append: (l) => lines.push(l), existing: [...lines, "not json", '{"email":"B@Example.com"}', '{"nope":1}'] });
+  assert.equal(w2.join({ email: "a@example.com" }).duplicate, true);
+  assert.equal(w2.join({ email: "b@example.com" }).duplicate, true);
+  assert.equal(lines.length, 1);
 });
