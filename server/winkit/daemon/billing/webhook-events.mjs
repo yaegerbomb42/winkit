@@ -28,6 +28,10 @@
 //     subscription — EntitlementStore falls back to a unique customer
 //     match; a real Stripe dispute object has no customer field, so
 //     the endpoint must retrieve/expand the charge to supply it).
+//   - A paused subscription (Paddle subscription.paused / status
+//     paused, Stripe status paused) is subscription_paused, never
+//     ignored into continued access; Paddle subscription.resumed
+//     re-provisions like subscription.updated.
 //   - Only subscription-linked payment events drive the FSM: a one-off
 //     Stripe invoice/checkout (mode=payment, no subscription id) or a
 //     Paddle transaction without subscription_id is ignored, so paying
@@ -141,6 +145,9 @@ function normalizeStripe(payload, env, livemode) {
     if (obj.status === "past_due" || obj.status === "unpaid") {
       return event({ ...common, type: "payment_failed" });
     }
+    if (obj.status === "paused") {
+      return event({ ...common, type: "subscription_paused" });
+    }
     if (type !== "customer.subscription.created"
         && type !== "customer.subscription.updated") {
       return ignored(`unhandled stripe event type: ${type}`);
@@ -245,8 +252,11 @@ function normalizePaddle(payload, env) {
       return event({ ...common, type: "subscription_deleted" });
     }
     if (data.status === "past_due") return event({ ...common, type: "payment_failed" });
+    if (type === "subscription.paused" || data.status === "paused") {
+      return event({ ...common, type: "subscription_paused" });
+    }
     if (type !== "subscription.created" && type !== "subscription.activated"
-        && type !== "subscription.updated") {
+        && type !== "subscription.updated" && type !== "subscription.resumed") {
       return ignored(`unhandled paddle event type: ${type}`);
     }
     if (data.status !== "active" && data.status !== "trialing") {
@@ -261,7 +271,8 @@ function normalizePaddle(payload, env) {
     if (currentPeriodEnd === null) return ignored("invalid current_billing_period.ends_at");
     return event({
       ...common,
-      type: type === "subscription.updated" ? "subscription_updated" : "subscription_created",
+      type: type === "subscription.updated" || type === "subscription.resumed"
+        ? "subscription_updated" : "subscription_created",
       tier, currentPeriodEnd,
     });
   }
