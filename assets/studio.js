@@ -69,18 +69,19 @@
   const square = (id, title, img) =>
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
   root.innerHTML = `<canvas id="sky" aria-hidden="true"></canvas>
-<div class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Task</button><button data-nav="v">VM</button><button data-nav="t">Telemetry</button><button data-nav="o">Output</button></nav><span class="spacer"></span><span class="live-dot" title="Local-first"></span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>Runs</span></button><span class="sep"></span>${square("preferences", "Settings (S)", "gear")}</div>
-<main id="landing"><section id="task-col"><h1>Give AI a computer.</h1><p id="tagline">Type a task, press Start. No setup — free/local power is automatic; pair a machine only when you want the live VM.</p>
-<form id="compose"><textarea id="prompt" rows="3" placeholder="Describe a task for Winkit…" aria-label="Task" required></textarea><div id="attachments"></div>
+<div class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Task</button><button data-nav="v">VM</button><button data-nav="t">Telemetry</button><button data-nav="o">Output</button></nav><span class="spacer"></span><span class="live-dot" title="Local-first"></span><button id="new-task" hidden>+ New mission</button><button id="studio-runs">${icon("history")}<span>History</span></button><span class="sep"></span>${square("preferences", "Settings (S)", "gear")}</div>
+<main id="landing"><section id="task-col"><p class="eyebrow">Delegate work, not chat</p><h1>What would you like to accomplish?</h1><p id="tagline">Type a task, press Start. No setup — free/local power is automatic; pair a machine only when you want the live VM.</p>
+<form id="compose"><textarea id="prompt" rows="3" placeholder="Describe your mission… GitHub link, files, or objective" aria-label="Mission objective" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
-<button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Local VM</span>${icon("down")}</button>
-<span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start ${icon("arrow")}</button></div></form>
+<button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Autonomous · Local VM</span>${icon("down")}</button>
+<span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start mission ${icon("arrow")}</button></div></form>
 <div id="note" role="status"></div><div id="landing-choices" aria-label="Six run choices"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Watch the VM","See the agent computer live, take over anytime.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals first","Destructive or external actions ask you.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></section>
 <aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">This is where your agent's computer appears — live, never faked. Start a task now; pair your machine anytime to watch it work here.</p></aside></main>
-<div id="deck" hidden><div class="row" id="statusline"><span id="readout" role="status"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
+<div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">MISSION</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
+<div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No mission yet.</p><h3>Plan</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved missions</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Direct the agent…" aria-label="Direct instruction"><button>Direct</button></form>
 <nav id="tabs" aria-label="Workspace panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
-<div id="grid">${keys.map((k) => `<article hidden class="pane" id="pane-${k}"><h3>${icon(tabs[k][1])}${tabs[k][0]}<span class="spacer"></span><button data-pane="${k}" aria-label="Close ${tabs[k][0]}">${icon("close")}</button></h3><div id="content-${k}"></div></article>`).join("")}</div></div>
+<div id="grid">${keys.map((k) => `<article hidden class="pane" id="pane-${k}"><h3>${icon(tabs[k][1])}${tabs[k][0]}<span class="spacer"></span><button data-pane="${k}" aria-label="Close ${tabs[k][0]}">${icon("close")}</button></h3><div id="content-${k}"></div></article>`).join("")}</div></section><aside id="mission-right"><h3>Telemetry</h3><div id="mission-telemetry">Idle</div><h3>Artifacts</h3><div id="mission-artifacts">No artifacts yet.</div><h3>Approvals</h3><div id="mission-approvals">None pending</div></aside></div></div>
 <dialog id="popup"><div class="row"><h3 id="pop-title"></h3><span class="spacer"></span>${square("dismiss", "Close", "close")}</div><div id="pop-content"></div></dialog>`;
   // A deterministic, static field of stars and two intersecting dotted ribbons.
   function sky() {
@@ -594,6 +595,11 @@
     $("toggle-run").textContent = paused ? "Resume" : "Pause";
     $("studio-start").disabled = running || submitting;
     $("new-task").hidden = !expanded || running;
+    const oc=$("outcome"); if(oc){let label=""; if(/verified/i.test(state)&&!/unverified/i.test(state))label="Verified"; else if(/fail|error|unavailable/i.test(state))label="Failed"; else if(running||started)label="Uncertain until verified"; oc.textContent=label;}
+    const mp=$("mission-plan"); if(mp){const steps=events.filter(e=>["plan","step","subgoal","message"].includes(e.type)).slice(-6); mp.innerHTML=steps.length?steps.map(e=>`<li>${text(String(e.detail||e.title).slice(0,120))}</li>`).join(""):"<li>"+text(state)+"</li>";}
+    const mt=$("mission-telemetry"); if(mt) mt.textContent=state+(started?" · "+fmtDuration(used):"")+" · "+events.length+" events";
+    const ma=$("mission-artifacts"); if(ma) ma.innerHTML=versions.length?versions.map((v,i)=>`<button type="button" data-artifact="${i}">Artifact ${i+1}</button>`).join(""):"No artifacts yet.";
+    const mv=$("mission-approvals"); if(mv) mv.textContent=pending?pending+" awaiting approval":"None pending";
   }
   function render() {
     clock();
@@ -1095,6 +1101,9 @@
     }
     render();
   }
+  $("direct-form").onsubmit=(e)=>{e.preventDefault();const v=$("direct-input").value.trim();if(!v)return;$("prompt").value=v;$("direct-input").value="";$("mission-objective").textContent=v;note("Direct instruction queued.");};
+  listen("mission-history",()=>$("studio-runs").click());
+  document.addEventListener("click",(e)=>{if(e.target.dataset?.artifact!=null)pane("o",true);});
   $("compose").onsubmit = async (e) => {
     e.preventDefault();
     if (submitting || running || active) return;
@@ -1128,7 +1137,7 @@
     session = {};
     selected = -1;
     localRun = null;
-    state = "Starting…";
+    state = "Starting…"; $("mission-objective").textContent=$("prompt").value.trim(); pane("v",true);
     pane("t", true);
     if (runConfig().vm === "on") pane("v", true);
     try {
