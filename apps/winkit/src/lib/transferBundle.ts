@@ -106,13 +106,47 @@ const ENUMS: Partial<Record<TransferableSettingKey, readonly string[]>> = {
   uiMode: ["full", "simple"],
   vmPersistence: ["persistent", "reset"],
 };
-const NUMBER_KEYS: readonly TransferableSettingKey[] = [
-  "maxTokens", "cpus", "memGb", "diskGb", "swapGb", "sidecarMemReserveGb",
-];
+// Generous ceilings (estimates, well above any real host/model): a bundle
+// carrying absurd limits is corrupt or hostile, so the field is dropped and
+// reported instead of landing on the importing machine.
+const NUMBER_CEILINGS: Partial<Record<TransferableSettingKey, number>> = {
+  maxTokens: 4_194_304,
+  cpus: 256,
+  memGb: 1024,
+  diskGb: 16_384,
+  swapGb: 1024,
+  sidecarMemReserveGb: 1024,
+  shmMb: 1_048_576,
+  maxContextTokens: 100_000_000,
+};
 const BOOLEAN_KEYS: readonly TransferableSettingKey[] = [
   "computeAuto", "gpuStrict", "allowUnsafeLimits", "runNotifications",
 ];
 const STRING_KEYS: readonly TransferableSettingKey[] = ["baseUrl", "model"];
+
+/**
+ * A transferable baseUrl is a plain http(s) endpoint: no embedded
+ * credentials, no query/fragment (where ?api_key= secrets hide), no
+ * whitespace/control obfuscation, no other schemes. Anything else is
+ * dropped rather than rewritten, so the import report names it.
+ */
+function isTransferableBaseUrl(value: string): boolean {
+  if (value.length > 512 || /[\s\u0000-\u001f\u007f]/.test(value)) return false;
+  if (value === "") return true;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    (url.protocol === "http:" || url.protocol === "https:") &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash
+  );
+}
 const STRING_LIST_KEYS: readonly TransferableSettingKey[] = ["gpuDeviceIds", "mcpEnabled"];
 
 /**
@@ -138,24 +172,25 @@ export function pickTransferableSettings(raw: unknown): {
     if (allowed) {
       if (typeof value === "string" && allowed.includes(value)) settings[k] = value;
       else dropped.push(key);
-    } else if (NUMBER_KEYS.includes(k)) {
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) settings[k] = value;
+    } else if (k in NUMBER_CEILINGS) {
+      const ceiling = NUMBER_CEILINGS[k] as number;
+      const nullable = k === "shmMb" || k === "maxContextTokens";
+      if (nullable && value === null) settings[k] = value;
+      else if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= ceiling) settings[k] = value;
       else dropped.push(key);
     } else if (BOOLEAN_KEYS.includes(k)) {
-      if (typeof value === "boolean") settings[k] = value;
+      // allowUnsafeLimits raises daemon compute ceilings to host max; that
+      // opt-in is per-machine and must never arrive via a bundle.
+      if (typeof value === "boolean" && !(k === "allowUnsafeLimits" && value)) settings[k] = value;
       else dropped.push(key);
     } else if (STRING_KEYS.includes(k)) {
-      // A baseUrl with embedded credentials (user:pass@host) must not travel.
-      if (typeof value === "string" && value.length <= 512 && !/^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i.test(value)) {
+      if (typeof value === "string" && value.length <= 512 && (k !== "baseUrl" || isTransferableBaseUrl(value))) {
         settings[k] = value;
       } else dropped.push(key);
     } else if (STRING_LIST_KEYS.includes(k)) {
       if (Array.isArray(value) && value.every((v) => typeof v === "string" && v.length <= 128)) {
         settings[k] = value.slice(0, 128);
       } else dropped.push(key);
-    } else if (k === "shmMb" || k === "maxContextTokens") {
-      if (value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)) settings[k] = value;
-      else dropped.push(key);
     }
   }
   return { settings: settings as TransferableSettings, dropped };
