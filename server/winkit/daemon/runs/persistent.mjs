@@ -69,6 +69,7 @@ export class PersistentRunEngine {
     this.governor = deps.governor || null; // PersistentGovernor (optional envelope)
     this.stallDetector = deps.stallDetector || null; // Pillar 1 multi-signal detector
     this.barrierGovernor = deps.barrierGovernor || null; // Pillar 1 output-reserve barrier
+    this.activeClock = deps.activeClock || null; // Pillar 1 ActiveClock (optional)
     this._governorFinish = null;
     this.onCheckpoint = deps.onCheckpoint || null;
     this.maxConsecutiveFailures = deps.maxConsecutiveFailures ?? 3;
@@ -88,6 +89,11 @@ export class PersistentRunEngine {
     this.updatedAt = this.now();
     this.deadlineAt = null;
 
+    if (this.activeClock) {
+      if (this.activeClock.elapsedMs < this.usage.elapsedMs)
+        this.activeClock.elapsedMs = this.usage.elapsedMs;
+      try { this.activeClock.sleep(); } catch {}
+    }
     this.pauseRequested = false;
     this.stopRequested = false;
     this.consecutiveFailures = 0;
@@ -106,6 +112,11 @@ export class PersistentRunEngine {
 
   /** Active elapsed including the in-flight segment (sleep excluded). */
   elapsedMs() {
+    if (this.activeClock) {
+      // ActiveClock discards suspend/sleep gaps > maxGapMs itself;
+      // explicit sleep()/wake() covers pause/sleeping states.
+      try { return Math.round(this.activeClock.tick()); } catch { /* fall through */ }
+    }
     if (this._segmentStart == null) return this.usage.elapsedMs;
     return this.usage.elapsedMs + Math.max(0, this.now() - this._segmentStart - this._segmentSleepMs);
   }
@@ -175,11 +186,13 @@ export class PersistentRunEngine {
   _foldSegment() {
     if (this._segmentStart == null) return;
     this.usage.elapsedMs = this.elapsedMs();
+    try { this.activeClock?.sleep(); } catch {}
     this._segmentStart = null;
     this._segmentSleepMs = 0;
   }
 
   _beginSegment() {
+    try { this.activeClock?.wake(); } catch {}
     this._segmentStart = this.now();
     this._segmentSleepMs = 0;
     this._lastTickAt = this.now();
@@ -192,6 +205,7 @@ export class PersistentRunEngine {
    * checkpointed so the timeline shows the pause honestly.
    */
   tick() {
+    try { this.activeClock?.tick(); } catch {}
     const now = this.now();
     const gap = this._lastTickAt == null ? 0 : now - this._lastTickAt;
     this._lastTickAt = now;
