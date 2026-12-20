@@ -42,17 +42,9 @@ jobs:
             tag: blender
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up QEMU (arm64 image for the Oracle Ampere VPS)
-        run: docker run --privileged --rm tonistiigi/binfmt --install arm64
-      - name: Build multi-arch image (amd64 + arm64)
-        run: |
-          docker buildx create --use --name winkit-computer-builder 2>/dev/null || docker buildx use winkit-computer-builder
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --build-arg INSTALL_BLENDER=${{ matrix.blender }} \
-            --tag winkit/computer:${{ matrix.tag }} \
-            --tag winkit/computer:${{ matrix.tag }}-${{ github.sha }} \
-            server/winkit/deploy/computer
+      # PRs: amd64 build + smoke only (fast gate). Multi-arch arm64 build
+      # happens in the publish step on main; the VPS can also build
+      # natively via deploy/computer/build.sh.
       - name: Build amd64 image for smoke test
         run: |
           docker build \
@@ -95,6 +87,8 @@ jobs:
         run: |
           set -eu
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker run --privileged --rm tonistiigi/binfmt --install arm64
+          docker buildx create --use --name winkit-computer-builder 2>/dev/null || docker buildx use winkit-computer-builder
           docker buildx build \
             --platform linux/amd64,linux/arm64 \
             --build-arg INSTALL_BLENDER=${{ matrix.blender }} \
