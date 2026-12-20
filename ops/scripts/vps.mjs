@@ -59,8 +59,11 @@ const dry = (argv) => argv.includes("--dry-run");
 // Static site root (served by traffic-controller at https://winkit.live).
 // Explicit list on purpose: never rsync server/, ops/, tests/ or dotfiles that
 // are not public Pages assets.
+// Keep in sync with new top-level static assets: a missing entry is a 404 on
+// winkit.live (that is how legal/ and status.html were first missed).
 const SITE_PATHS = [
-  "index.html", "404.html", ".nojekyll", ".well-known", "apps", "assets",
+  "index.html", "404.html", "status.html", ".nojekyll", ".well-known",
+  "apps", "assets", "legal",
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "robots.txt", "sitemap.xml", "sw.js",
