@@ -40,22 +40,65 @@ export function notifySenderEnabled(config) {
   return Boolean(config?.webhookUrl || (config?.emailTo && config?.emailEndpoint));
 }
 
-async function postWithRetries({ url, headers, body, fetchImpl, sleep, attempts, jitterSeed }) {
-  const delays = retrySchedule({ attempts: Math.max(0, attempts - 1), baseMs: 5_000, maxMs: 300_000, jitterSeed });
+// Per-attempt ceiling (estimate): a hung endpoint must never block the
+// caller — the recurring pump awaits notify inside its tick, so an
+// unbounded fetch starves every later recurring task indefinitely.
+export const NOTIFY_TIMEOUT_MS = 10_000;
+
+function redact(text, secrets) {
+  let out = String(text ?? "");
+  for (const secret of secrets) {
+    if (secret) out = out.split(String(secret)).join("[redacted]");
+  }
+  return out;
+}
+
+async function cancelBody(res) {
+  // The response body is never read; cancelling releases the socket
+  // instead of holding it open on a slow/oversized body we ignore.
+  if (res?.body && typeof res.body.cancel === "function") {
+    try { await res.body.cancel(); } catch { /* already closed */ }
+  }
+}
+
+async function postWithRetries({ url, headers, body, fetchImpl, sleep, attempts, jitterSeed, timeoutMs, secrets = [] }) {
+  const tries = Number.isFinite(attempts) ? Math.max(1, Math.floor(attempts)) : 1;
+  const ceiling = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : NOTIFY_TIMEOUT_MS;
+  const delays = retrySchedule({ attempts: Math.max(0, tries - 1), baseMs: 5_000, maxMs: 300_000, jitterSeed });
   let lastError = null;
-  for (let attempt = 0; attempt < attempts; attempt++) {
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), ceiling);
+    // Race as well as signal: a fetchImpl that ignores the signal must
+    // still settle at the ceiling so retries/dedupe-release can proceed.
+    const timedOut = new Promise((_, reject) => {
+      ctrl.signal.addEventListener("abort", () => reject(new Error(`timed out after ${ceiling}ms`)), { once: true });
+    });
     try {
-      const res = await fetchImpl(url, { method: "POST", headers, body });
+      // redirect:"manual" — never forward the signed payload (or bearer
+      // token) to a redirect target the operator did not configure; a
+      // 301/302 would also silently turn the POST into a bodyless GET
+      // and could report a false "delivered".
+      const res = await Promise.race([
+        fetchImpl(url, { method: "POST", headers, body, redirect: "manual", signal: ctrl.signal }),
+        timedOut,
+      ]);
+      await cancelBody(res);
       if (res && res.status >= 200 && res.status < 300) return { ok: true, status: res.status, attempts: attempt + 1 };
+      if (res && res.status >= 300 && res.status < 400) {
+        return { ok: false, status: res.status, attempts: attempt + 1, error: `HTTP ${res.status} redirect not followed; fix the configured endpoint URL` };
+      }
       lastError = new Error(`HTTP ${res?.status ?? "?"}`);
       // 4xx (except 429) will not fix itself: stop, report honestly.
       if (res && res.status >= 400 && res.status < 500 && res.status !== 429) {
         return { ok: false, status: res.status, attempts: attempt + 1, error: lastError.message };
       }
-    } catch (e) { lastError = e; }
+    } catch (e) { lastError = e; } finally { clearTimeout(timer); }
     if (attempt < delays.length) await sleep(delays[attempt]);
   }
-  return { ok: false, status: null, attempts, error: String(lastError?.message || lastError || "send failed") };
+  // Webhook URLs commonly embed a secret path; errors are returned to
+  // callers that log them, so url/secret/token never ride along.
+  return { ok: false, status: null, attempts: tries, error: redact(lastError?.message || lastError || "send failed", [url, ...secrets]) };
 }
 
 /**
@@ -72,6 +115,7 @@ export async function sendNotification(event, {
   quietHours = null,
   urgentTypes = [],
   attempts = 3,
+  timeoutMs = NOTIFY_TIMEOUT_MS,
 } = {}) {
   const channels = [];
   if (config.webhookUrl) channels.push("webhook");
@@ -105,8 +149,8 @@ export async function sendNotification(event, {
       headers["x-winkit-signature"] = await signWebhookPayload(body, config.webhookSecret, { timestampMs: nowMs });
     }
     delivered.webhook = await postWithRetries({
-      url: config.webhookUrl, headers, body, fetchImpl, sleep, attempts,
-      jitterSeed: event.idempotencyKey,
+      url: config.webhookUrl, headers, body, fetchImpl, sleep, attempts, timeoutMs,
+      jitterSeed: event.idempotencyKey, secrets: [config.webhookSecret, config.emailToken, config.emailEndpoint],
     });
     if (!delivered.webhook.ok) release("webhook");
   }
@@ -116,8 +160,8 @@ export async function sendNotification(event, {
     const headers = { "content-type": "application/json", "x-winkit-idempotency-key": event.idempotencyKey };
     if (config.emailToken) headers.authorization = `Bearer ${config.emailToken}`;
     delivered.email = await postWithRetries({
-      url: config.emailEndpoint, headers, body: JSON.stringify(draft), fetchImpl, sleep, attempts,
-      jitterSeed: event.idempotencyKey,
+      url: config.emailEndpoint, headers, body: JSON.stringify(draft), fetchImpl, sleep, attempts, timeoutMs,
+      jitterSeed: event.idempotencyKey, secrets: [config.emailToken, config.webhookSecret, config.webhookUrl],
     });
     if (!delivered.email.ok) release("email");
   }
