@@ -1256,23 +1256,50 @@ async function daemonJson(base, path, options) {
 }
 const DAEMON_DONE = ["done", "completed", "complete", "finished", "succeeded", "success"];
 const DAEMON_FAILED = ["failed", "error", "killed", "stopped", "cancelled", "canceled"];
+/* Terminal daemon statuses are slim meta (no output/error text); the replay
+   payload carries derived steps whose assistant/result details hold the text. */
+function replayOutputText(payload) {
+  const steps = payload && Array.isArray(payload.steps) ? payload.steps : [];
+  let resultText = "";
+  const assistantTexts = [];
+  for (const s of steps) {
+    if (!s || typeof s !== "object") continue;
+    if (s.kind === "result" || s.kind === "error") {
+      const lines = String(s.detail || "").split("\n").filter(Boolean);
+      if (lines.length && /turns|\$|^\d+(\.\d+)?s/.test(lines[0])) lines.shift();
+      resultText = lines.join("\n").trim();
+    } else if (s.kind === "assistant" && String(s.detail || "").trim()) {
+      assistantTexts.push(String(s.detail).trim());
+    }
+  }
+  if (resultText) return resultText;
+  return assistantTexts.join("\n\n").trim();
+}
+async function daemonReplayText(base, id) {
+  try {
+    const r = await daemonJson(base, "/runs/" + encodeURIComponent(id) + "/replay", { method: "GET" });
+    if (!r.ok || !r.data) return "";
+    return replayOutputText(r.data);
+  } catch { return ""; }
+}
 async function runViaDaemon(base, task, preset) {
   const run = newRun(task, preset, "local daemon", settings.model);
   active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: null, inFlight: false, daemonBase: base, daemonId: null };
   beginRunView(run);
-  journal("start", "Sent to the paired daemon at " + base + " with a " + preset.label + " budget. Closing this tab does not stop a daemon run. Your provider key was not sent to the daemon.");
+  journal("start", "Sent to the paired daemon at " + base + " with a " + preset.label + " budget. Closing this tab does not stop a daemon run. Your provider key was sent to the paired daemon over HTTPS for this run; it is not written to the run journal.");
   setStep("Daemon is running the trajectory…");
   let started;
+  /* Daemon contract (full app shape): prompt + provider translator config.
+     The daemon resolves vault profiles itself when profileId is sent; the
+     bar sends its connected provider config so a personal daemon can route. */
+  const providerBody = PROVIDERS[settings.providerId].local
+    ? { kind: "ollama", protocol: "openai-chat", baseUrl: (settings.ollamaUrl || PROVIDERS.ollama.base).replace(/\/+$/, ""), apiKey: "", model: effectiveModel(settings.providerId) }
+    : { kind: "openai", protocol: "openai-chat", baseUrl: PROVIDERS[settings.providerId].base, apiKey: settings.keys[settings.providerId] || "", model: effectiveModel(settings.providerId) };
+  const payload = JSON.stringify({ prompt: task, task, budgetMs: preset.ms, preset: preset.id, provider: providerBody, model: settings.model });
   try {
-    started = await daemonJson(base, "/runs", {
-      method: "POST",
-      body: JSON.stringify({ task, budgetMs: preset.ms, preset: preset.id, provider: settings.providerId, model: settings.model })
-    });
+    started = await daemonJson(base, "/runs", { method: "POST", body: payload });
     if (started.status === 404 || started.status === 405) {
-      started = await daemonJson(base, "/run", {
-        method: "POST",
-        body: JSON.stringify({ task, budgetMs: preset.ms, preset: preset.id, provider: settings.providerId, model: settings.model })
-      });
+      started = await daemonJson(base, "/run", { method: "POST", body: payload });
     }
   } catch (err) {
     journal("error", "The daemon answered a health check but the run request failed (" + (err && err.message) + "). Whether it started a run is UNCERTAIN, so Winkit will not retry it automatically.");
@@ -1335,12 +1362,14 @@ async function runViaDaemon(base, task, preset) {
     const status = String(s.status || "").toLowerCase();
     if (DAEMON_DONE.includes(status)) {
       if (s.verification === "verified" || s.verified === true) active.run.verification = "verified";
-      finishRun("done", String(s.output || s.result || "(the daemon reported done but returned no output)"));
+      const replayText = await daemonReplayText(base, active.daemonId);
+      finishRun("done", replayText || String(s.output || s.result || "(the daemon reported done but returned no output)"));
       return;
     }
     if (DAEMON_FAILED.includes(status)) {
+      const replayText = await daemonReplayText(base, active.daemonId);
       finishRun(status === "killed" || status === "stopped" ? "killed" : "failed",
-        String(s.output || s.result || s.error || ("The daemon reported this run as " + status + " and returned no output.")));
+        replayText || String(s.output || s.result || s.error || ("The daemon reported this run as " + status + " and returned no output.")));
       return;
     }
   }
