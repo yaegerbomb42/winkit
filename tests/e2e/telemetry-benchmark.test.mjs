@@ -111,11 +111,13 @@ test("empty benchmark is UNCERTAIN with nulls, not zeros", () => {
   assert.equal(card.tokensPerVerifiedSuccess, null);
 });
 
-test("famous-job corpus today: fixtures counted, rest pending, tokens unknown", () => {
+test("famous-job corpus today: fixtures counted, tokens unknown", () => {
   const runs = famousJobRuns();
   const card = scoreBenchmark(runs, { targetSuccessRate: 0.6, targetTokensPerSuccess: 50000 });
   assert.equal(card.attempts + card.pending, runs.length);
-  assert.ok(card.pending >= 1, "unrun corpus kinds stay pending");
+  // 2026-12-20 #370 ran all 10 supported kinds (pending=0); assert the
+  // accounting, not a frozen pending count that breaks when coverage grows.
+  assert.ok(card.successes <= card.attempts);
   // No token usage was recorded for the fixtures: efficiency is UNCERTAIN,
   // and this test fails loudly if someone hard-codes a fake token number.
   assert.equal(card.verdict, VERDICT.UNCERTAIN);
