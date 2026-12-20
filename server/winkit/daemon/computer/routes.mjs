@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import { detectAdapters, publicAdapters } from "./adapters.mjs";
 
-export function createComputerRoutes({ service, executor } = {}) {
+export function createComputerRoutes({ service, executor, lifecycle = null } = {}) {
   if (!service || !executor) return null;
   const { manager } = service;
   const tickets = new Map(); // ticket -> {sessionId, userId, expiresAt}
@@ -93,6 +93,9 @@ export function createComputerRoutes({ service, executor } = {}) {
 
   /** Expire stale + over-quota sessions, stopping their containers. */
   async function sweep() {
+    // As-needed: idle compute suspends (workspace/journal persist, slot
+    // freed) before any expiry stop is considered.
+    if (lifecycle) await lifecycle.sweepIdle().catch(() => []);
     const expired = manager.sweep();
     const stopped = [];
     for (const id of expired) {
@@ -125,7 +128,17 @@ export function createComputerRoutes({ service, executor } = {}) {
         quota: { limitBytes: executor.quotaLimit },
         adapters: adapters(),
         session: session ? view(session) : null,
+        durable: lifecycle ? (() => { const d = lifecycle.state(userId).durable; return { phase: d.phase, journalSeq: d.journalSeq, journalCorruptAt: d.journalCorruptAt, checkpoint: d.checkpoint }; })() : null,
       } };
+    }
+
+    // As-needed entry: idempotent ensure (start/resume/recreate on the
+    // persistent workspace). Safe to call on every UI open / task start.
+    if (pathname === "/computer/ensure" && method === "POST") {
+      if (!lifecycle) return { status: 501, body: { error: "lifecycle_not_wired" } };
+      const r = await lifecycle.ensure(userId, { tier: body.tier === "paid" && tier === "paid" ? "paid" : "free" });
+      if (!r.ok) return { status: r.code === "QUEUE_FULL" ? 429 : r.code === "UNCERTAIN" || r.code === "JOURNAL_CORRUPT" ? 503 : 409, body: { error: r.code, detail: r.error ?? null, session: r.session ? view(r.session) : null } };
+      return { status: r.queued ? 202 : 200, body: { ok: true, queued: !!r.queued, session: view(r.session) } };
     }
 
     if (pathname === "/computer/sessions" && method === "POST") {
@@ -139,7 +152,7 @@ export function createComputerRoutes({ service, executor } = {}) {
       return { status: 202, body: { session: view(r.session) } };
     }
 
-    const m = pathname.match(/^\/computer\/sessions\/([^/]+)(?:\/(pause|resume|heartbeat|snapshot))?$/);
+    const m = pathname.match(/^\/computer\/sessions\/([^/]+)(?:\/(pause|resume|suspend|heartbeat|snapshot))?$/);
     if (m) {
       const [, id, action] = m;
       const s = mine(userId, id);
@@ -162,7 +175,19 @@ export function createComputerRoutes({ service, executor } = {}) {
           await executor.pause(s); manager.transition(id, "paused");
           return { status: 200, body: { session: view(manager.get(id)) } };
         }
+        if (action === "suspend" && method === "POST") {
+          if (!lifecycle) return { status: 501, body: { error: "lifecycle_not_wired" } };
+          const r = await lifecycle.suspend(id, "user");
+          if (!r.ok) return { status: 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(id)) } };
+          await sweep();
+          return { status: 200, body: { ok: true, suspended: true, session: view(manager.get(id)) } };
+        }
         if (action === "resume" && method === "POST") {
+          if (lifecycle && (s.state === "yielded" || s.state === "paused")) {
+            const r = await lifecycle.resume(id);
+            if (!r.ok) return { status: 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(id)) } };
+            return { status: r.queued ? 202 : 200, body: { ok: true, queued: !!r.queued, session: view(manager.get(id)) } };
+          }
           await executor.resume(s); manager.transition(id, "running");
           return { status: 200, body: { session: view(manager.get(id)) } };
         }
