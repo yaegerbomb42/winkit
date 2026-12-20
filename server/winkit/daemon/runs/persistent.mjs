@@ -67,6 +67,8 @@ export class PersistentRunEngine {
     this.sleep = deps.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.onEvent = deps.onEvent || null;
     this.governor = deps.governor || null; // PersistentGovernor (optional envelope)
+    this.stallDetector = deps.stallDetector || null; // Pillar 1 multi-signal detector
+    this.barrierGovernor = deps.barrierGovernor || null; // Pillar 1 output-reserve barrier
     this._governorFinish = null;
     this.onCheckpoint = deps.onCheckpoint || null;
     this.maxConsecutiveFailures = deps.maxConsecutiveFailures ?? 3;
@@ -321,6 +323,12 @@ export class PersistentRunEngine {
         continue;
       }
       const before = this.budgetStatus();
+      if (this.barrierGovernor && before.remainingMs != null) {
+        const act = this.barrierGovernor.step({ remainingMs: before.remainingMs });
+        if (act === "OUTPUT_FINALIZE" || act === "VERIFY_AND_COMMIT_BEST") {
+          return this._finish("budget-exhausted", `barrier governor ${act}: output reserve reached, delivering best verified handoff after ${this.usage.chains} chain(s)`);
+        }
+      }
       if (before.exhausted) {
         return this._finish("budget-exhausted", `budget exhausted (${before.exhaustedBy}) after ${this.usage.chains} chain(s)`);
       }
@@ -403,6 +411,23 @@ export class PersistentRunEngine {
         contextRefs: this.spec.contextRefs,
       });
       this._checkpoint(); // chain-boundary checkpoint: exact resume point
+      if (this.stallDetector) {
+        try {
+          const rho = this.spec.budget.durationMs ? Math.max(0, 1 - this.elapsedMs() / this.spec.budget.durationMs) : 1;
+          const sig = this.stallDetector.observe({
+            action: failed ? "chain-failed" : outcome.outcome,
+            stateHash: `${this.handoff.summary}|${this.handoff.nextStep}`,
+            progress: this.usage.chains + (outcome.outcome === "done" ? 1 : 0),
+            rho,
+          });
+          if (sig.trigger) {
+            this.handoff = normalizeHandoff({ ...this.handoff,
+              nextStep: "Stall detected: abandon the current approach, backtrack to the last verified checkpoint, and replan with a different strategy. " + (this.handoff.nextStep || "") });
+            this._emit({ type: "winkit", event: "persistent:stall-replan", persistentId: this.persistentId, chainIndex, llr: sig.llr, thresh: sig.thresh });
+            this._checkpoint();
+          }
+        } catch {}
+      }
 
       if (this._governorFinish) return this._finish(this._governorFinish.state, this._governorFinish.reason);
       if (this.stopRequested || result.status === "stopped") {
