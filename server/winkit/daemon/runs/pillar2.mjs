@@ -52,11 +52,20 @@ const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 // which marked nearly every English/code line protected (export,
 // resource, processed...) and silently turned the slicer into a no-op
 // on real tool output while synthetic noise-line tests stayed green.
-const PROTECTED = /\b(?:error|exception|fail|assert|panic|fatal)\w*|not ok|exit[_ ]?(code|status)|error_code|index\s*[:=]|is_\w+\s*[:=]\s*(true|false)|tests?\s*[:=]?\s*\d+\s*(passed|failed)|\d+\s*(passed|failed|skipped)|\bdenominator\b|\bschema\b|units?\s*[:=]|^\s*(?:[-+]|@@|diff --git)/i;
-const PROTECTED_ERRNO = /\b(?:E[A-Z]{3,}|ENOENT|EEXIST)\b/;
-const VERDICT = /^\s*(PASS|FAIL|OK|not ok)\b|\b(all tests passed|build (succeeded|failed))\b/i;
-export const isProtectedLine = (line) =>
-  PROTECTED.test(line) || PROTECTED_ERRNO.test(line) || VERDICT.test(line);
+const PROTECTED = [
+  /\b(?:error|exception|fail|assert|panic|fatal)/i,
+  /not ok|exit[_ ]?(?:code|status)|error_code/i,
+  /(?:index|units?)\s*[:=]/i,
+  /is_\w{1,64}\s*[:=]\s*(?:true|false)/i,
+  /tests?\s*[:=]?\s*\d{1,9}\s*(?:passed|failed)/i,
+  /\d{1,9}\s*(?:passed|failed|skipped)/i,
+  /\b(?:denominator|schema)\b/i,
+  /^\s*(?:[-+]|@@|diff --git)/,
+  /\b(?:E[A-Z]{3,}|ENOENT|EEXIST)\b/, // case-sensitive: see note above
+  /^\s*(?:PASS|FAIL|OK|not ok)\b/i,
+  /\b(?:all tests passed|build (?:succeeded|failed))\b/i,
+];
+export const isProtectedLine = (line) => PROTECTED.some((re) => re.test(line));
 
 export class EvidenceStore {
   constructor() { this.l0 = new Map(); this.seq = 0; }
@@ -88,7 +97,13 @@ export function sliceToolResult(raw, {
   // Chunk pieces are non-protected by construction (only non-protected
   // lines chunk): a piece starting with "-"/"+" must not inherit the
   // diff-line protection meant for whole lines.
-  const lines = (raw.match(/[^\n]*\n|[^\n]+$/g) ?? []).flatMap((line) => {
+  const rawLines = [];
+  for (let at = 0; at < raw.length;) {
+    const nl = raw.indexOf("\n", at);
+    if (nl === -1) { rawLines.push(raw.slice(at)); break; }
+    rawLines.push(raw.slice(at, nl + 1)); at = nl + 1;
+  }
+  const lines = rawLines.flatMap((line) => {
     if (line.length <= 2400 || isProtectedLine(line))
       return [{ text: line, chunked: false }];
     const pieces = [];
@@ -184,7 +199,7 @@ export const sliceMemoKey = (raw, gamma, headTailOnly) =>
   `${sha256(String(raw ?? ""))}|${Number(gamma).toFixed(3)}|${headTailOnly ? 1 : 0}`;
 
 export class ToolEconomy {
-  constructor() { this.alpha = 1; this.beta = 1; this.calls = 0; this.memo = new SliceMemo(); }
+  alpha = 1; beta = 1; calls = 0; memo = new SliceMemo();
   get failureRate() { return this.beta / (this.alpha + this.beta); }
   get breakerTripped() { return this.calls >= 10 && this.failureRate > PILLAR2_CONSTANTS.sufficiencyBreaker; }
   gamma(base = PILLAR2_CONSTANTS.toolGamma) {
