@@ -18,6 +18,9 @@ services:
       WINKIT_COMPUTER_SLOTS: "${WINKIT_COMPUTER_SLOTS:-3}"
       WINKIT_COMPUTER_EGRESS: "${WINKIT_COMPUTER_EGRESS:-allowlist}"
       WINKIT_COMPUTER_DISK_GIB: "${WINKIT_COMPUTER_DISK_GIB:-2}"
+      # Egress proxy sidecar image (tinyproxy). Override to pin a version
+      # or use a locally built image (deploy/computer/Dockerfile.tinyproxy).
+      WINKIT_COMPUTER_PROXY_IMAGE: "${WINKIT_COMPUTER_PROXY_IMAGE:-tinyproxy/tinyproxy:latest}"
       # Must be a host-identical path: the daemon passes workspace dirs
       # to the HOST docker daemon as bind-mount sources.
       WINKIT_COMPUTER_ROOT: "${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}"

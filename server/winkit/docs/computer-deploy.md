@@ -34,8 +34,25 @@ cd ~/winkit-runner-src/deploy/computer && ./build.sh all
 ```
 
 The daemon references `winkit/computer:latest` by default
-(`daemon/computer/container-spec.mjs`); the egress proxy sidecar uses
-`tinyproxy/tinyproxy:latest` (override `WINKIT_COMPUTER_PROXY_IMAGE`).
+(`daemon/computer/container-spec.mjs`).
+
+## Egress proxy image
+
+The allowlist sidecar is a plain tinyproxy container. It defaults to
+`tinyproxy/tinyproxy:latest` and is overridden with
+`WINKIT_COMPUTER_PROXY_IMAGE` (forwarded by
+`deploy/runner/docker-compose.computer.yml`). To pin it or avoid a
+registry pull, build the bundled multi-arch (amd64 + arm64) image
+natively on the VPS:
+
+```bash
+cd ~/winkit-runner-src/deploy/computer
+docker build -f Dockerfile.tinyproxy -t winkit/tinyproxy:latest .
+# then set WINKIT_COMPUTER_PROXY_IMAGE=winkit/tinyproxy:latest
+```
+
+It runs as uid 10001 (winkit) so it can read the daemon-generated
+`/etc/tinyproxy/{tinyproxy.conf,filter}` files (mode 0600).
 
 ## Turn it on
 
