@@ -53,6 +53,8 @@ export { normalizeRouteOutcome, mergeRouteOutcomes };
 import { bindReservation, deliver, loadReceipts, readSnapshot, saveSnapshot } from "../daemon/runs/queue-store.mjs";
 import { normalizePersistentSpec, reducePersistentEvents, persistentStatusView, isPersistentTerminal } from "../shared/persistent-mode.mjs";
 import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
+import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector } from "../daemon/runs/pillar1.mjs";
+export { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector };
 import { PersistentGovernor } from "../shared/persistent-governor.mjs";
 export { PersistentGovernor };
 export { PersistentRunEngine };
@@ -10664,6 +10666,8 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
     journal,
     restored,
     governor,
+    stallDetector: new StallDetector(),
+    barrierGovernor: new BarrierGovernor(),
     executeChain: persistentExecuteChain(w, runBody),
     onEvent: (frame) => emitWorkspace(w, frame),
     onCheckpoint: (cp) => persistPersistentSnapshot(w.id, cp),
