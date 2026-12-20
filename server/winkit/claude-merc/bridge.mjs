@@ -5,7 +5,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
@@ -361,7 +360,7 @@ function reasoningOf(d) {
 }
 
 async function translate(res, inTok, emit, modelName = model) {
-  const id = 'msg_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const id = 'msg_' + randomBytes(12).toString('hex');
   emit('message_start', { type: 'message_start', message: { id, type: 'message', role: 'assistant', model: modelName, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: inTok, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 } } });
   let idx = -1, textOpen = false, thinkOpen = false, finish = null, usage = null;
   const tools = new Map();
@@ -399,7 +398,7 @@ async function translate(res, inTok, emit, modelName = model) {
       if (!t) {
         closeOpen();
         idx++;
-        t = { blockIdx: idx, id: tc.id || 'toolu_' + Math.random().toString(36).slice(2), name: tc.function?.name || '', args: '' };
+        t = { blockIdx: idx, id: tc.id || 'toolu_' + randomBytes(12).toString('hex'), name: tc.function?.name || '', args: '' };
         tools.set(ti, t);
         emit('content_block_start', { type: 'content_block_start', index: idx, content_block: { type: 'tool_use', id: t.id, name: t.name, input: {} } });
       }
