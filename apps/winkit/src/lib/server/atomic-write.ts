@@ -13,6 +13,16 @@ import path from "node:path";
  * create ("wx") on a crypto-random name never follows a planted link.
  * On any failure the temp file is removed so retries cannot leak copies.
  */
+/** Best-effort cleanup/chmod; false if it already failed, verdict unchanged. */
+function bestEffortSync(fn: () => void): boolean {
+  try {
+    fn();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function writeFileAtomicSync(
   file: string,
   data: string | Buffer,
@@ -39,19 +49,16 @@ export function writeFileAtomicSync(
       fs.closeSync(fd);
       fd = null;
     }
-    try {
-      fs.chmodSync(tmp, mode);
-    } catch {
-      // mode was set at exclusive-create; chmod is belt-and-braces for umask
-    }
+    // mode was set at exclusive-create; chmod is belt-and-braces for umask
+    bestEffortSync(() => fs.chmodSync(tmp as string, mode));
     fs.renameSync(tmp, file);
     tmp = null; // renamed into place; nothing to clean up
   } catch (e) {
     if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* already closed */ }
+      bestEffortSync(() => fs.closeSync(fd as number));
     }
     if (tmp) {
-      try { fs.unlinkSync(tmp); } catch { /* best-effort cleanup */ }
+      bestEffortSync(() => fs.unlinkSync(tmp as string));
     }
     throw e;
   }
