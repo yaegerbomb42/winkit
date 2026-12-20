@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-19-6"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-19-7"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -408,3 +408,22 @@ assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
 assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
 
 console.log("winkit-v2-ui: all checks passed");
+
+/* Sprint: onboarding, provider health, shareable replay, PWA install. */
+assert.match(html, /id="onboard"/, "first-run onboarding present");
+assert.ok(js.includes("First output in under 2 minutes") || html.includes("First output in under 2 minutes"));
+assert.ok(js.includes("EXAMPLE_TASKS"), "example task chips");
+assert.ok(js.includes("recordHealth") && js.includes("providerHealth"), "provider health evidence");
+assert.ok(js.includes("health-recheck"), "provider health re-check");
+assert.ok(js.includes("encodeReplay") && js.includes("decodeReplay"), "shareable replay links");
+assert.ok(js.includes("#replay="), "replay hash route");
+assert.ok(!/encodeReplay[\s\S]{0,900}settings\.keys/.test(js), "replay payload never includes keys");
+assert.ok(js.includes("beforeinstallprompt"), "PWA install prompt captured");
+assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, "manifest shortcuts");
+/* Replay round-trip via extracted helpers with stubbed globals. */
+const replaySrc = extract("encodeReplay") + "\n" + extract("decodeReplay");
+const replayFns = eval("(() => { const runVerification = (r) => r.verification === 'verified' ? 'verified' : 'unverified'; " + replaySrc + "; return { encodeReplay, decodeReplay }; })()");
+const rt = replayFns.decodeReplay(replayFns.encodeReplay({ task: "T\u00e9st \u2603", status: "done", presetLabel: "10m", elapsedMs: 1000, engine: "this tab", model: "m", verification: "unverified", startedAt: 1, output: "hello", journal: [{ atMs: 0, kind: "start", text: "go" }] }));
+assert.equal(rt.task, "T\u00e9st \u2603");
+assert.equal(rt.output, "hello");
+assert.equal(rt.shared, true);
