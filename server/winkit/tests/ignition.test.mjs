@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 
 const ig = await import("../src/lib/ignition.ts");
 const { normalizeScoreboard } = await import("../src/lib/gradient.ts");
+const { PROVIDER_ENV_KEYS } = await import("../shared/providers.mjs");
 
 const NEW_USER = { hasProvider: false, linkOnline: false, vmRunning: false, hasRun: false };
 const RETURNING = { hasProvider: true, linkOnline: true, vmRunning: true, hasRun: true };
@@ -114,6 +115,41 @@ test("keys: unknown lone token offered as low-confidence custom only", () => {
   assert.equal(keys.length, 1);
   assert.equal(keys[0].providerId, "custom");
   assert.equal(keys[0].confidence, "low");
+});
+
+
+test("keys: every catalog env name identifies its provider (no hand-list drift)", () => {
+  const opaque = "opaqueToken1234567890abcdef";
+  for (const [id, names] of Object.entries(PROVIDER_ENV_KEYS)) {
+    for (const name of names) {
+      const keys = ig.parsePastedKeys(name + "=" + opaque);
+      assert.equal(keys.length, 1, name);
+      assert.equal(keys[0].providerId, id, name);
+      assert.equal(keys[0].source, "env", name);
+    }
+  }
+  // Aliases people paste that are not catalog import names stay working.
+  for (const [name, id] of [["GROK_API_KEY", "xai"], ["NIM_API_KEY", "nvidia"], ["TOGETHER_AI_API_KEY", "together"], ["MERCURY_API_KEY", "mercury"]]) {
+    assert.equal(ig.parsePastedKeys(name + "=" + opaque)[0]?.providerId, id, name);
+  }
+});
+
+test("keys: env paste tolerates lowercase names and inline comments", () => {
+  const opaque = "opaqueToken1234567890abcdef";
+  assert.equal(ig.parsePastedKeys("zai_api_key=" + opaque)[0]?.providerId, "zai");
+  assert.equal(ig.parsePastedKeys("MISTRAL_API_KEY=" + opaque + " # mine")[0]?.providerId, "mistral");
+  assert.equal(ig.parsePastedKeys('export ZAI_API_KEY="' + opaque + '" # free tier')[0]?.providerId, "zai");
+});
+
+test("keys: one key per provider — catalog preference wins over _1/duplicate pastes", () => {
+  const first = "gsk_" + "a".repeat(40);
+  const second = "gsk_" + "b".repeat(40);
+  const keys = ig.parsePastedKeys("GROQ_API_KEY_1=" + second + "\nGROQ_API_KEY=" + first);
+  assert.equal(keys.length, 1);
+  assert.equal(keys[0].apiKey, first);
+  const bare = ig.parsePastedKeys(first + " " + second);
+  assert.equal(bare.length, 1);
+  assert.equal(bare[0].apiKey, first);
 });
 
 /* ── free paths + error explanations ── */

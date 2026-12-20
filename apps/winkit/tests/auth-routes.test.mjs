@@ -29,6 +29,48 @@ test("clientIp only trusts X-Forwarded-For behind a configured proxy", () => {
     assert.equal(http.clientIp(H({ "x-forwarded-for": spoof + ", 1.2.3.4, 10.0.0.1" }), "10.0.0.1"), "1.2.3.4", spoof);
   }
   assert.equal(http.clientIp(H({ "x-real-ip": "1.2.3.4" }), "10.0.0.1"), "1.2.3.4");
+  // X-Real-IP is a separate single-value header, not the tail of the XFF chain:
+  // proxies that append XFF but pass a client-sent X-Real-IP through must not
+  // let the client rotate it for a fresh rate-limit bucket.
+  for (const spoof of ["1.1.1.1", "2.2.2.2", "3.3.3.3"]) {
+    assert.equal(
+      http.clientIp(H({ "x-forwarded-for": "9.9.9.9, 10.0.0.1", "x-real-ip": spoof }), "10.0.0.1"),
+      "9.9.9.9",
+      spoof,
+    );
+  }
+});
+
+test("login limiter buckets are bounded, hashed, and fail closed under key flooding", async () => {
+  const tag = "hunt32-" + Date.now() + "|";
+  // Long keys differing only past any truncation point stay distinct buckets.
+  const longA = tag + "a".repeat(5000) + "@example.com";
+  const longB = tag + "a".repeat(5000) + "b@example.com";
+  for (let i = 0; i < 11; i++) http.loginLimited(longA);
+  assert.equal(http.loginLimited(longA), true, "long key A limited");
+  assert.equal(http.loginLimited(longB), false, "long key B is its own bucket");
+
+  const victim = tag + "victim@example.com";
+  for (let i = 0; i < 11; i++) http.loginLimited(victim);
+  assert.equal(http.loginLimited(victim), true, "victim limited before flood");
+
+  // Unauthenticated key flooding (rotating emails) must not grow the map
+  // without bound, and must not evict/reset an existing limited bucket.
+  const cap = http.LOGIN_ATTEMPT_MAX_BUCKETS;
+  assert.ok(Number.isInteger(cap) && cap > 0, "bucket cap exported");
+  for (let i = 0; i < cap + 100; i++) http.loginLimited(tag + "flood" + i + "@example.com", 10, 600);
+  assert.ok(http.loginAttemptBucketCount() <= cap + 1, "bucket count bounded, got " + http.loginAttemptBucketCount());
+  assert.equal(http.loginLimited(victim), true, "flood does not reset the victim bucket");
+  // New keys past the cap share one overflow bucket instead of minting fresh ones.
+  let overflowLimited = false;
+  for (let i = 0; i < 15; i++) overflowLimited = http.loginLimited(tag + "new" + i + "@example.com") || overflowLimited;
+  assert.equal(overflowLimited, true, "overflow keys are collectively limited");
+
+  // Expired flood buckets are swept, so normal keys work again afterwards.
+  await new Promise((r) => setTimeout(r, 850));
+  assert.equal(http.loginLimited(tag + "after@example.com"), false, "post-sweep key admitted");
+  assert.ok(http.loginAttemptBucketCount() < cap, "expired buckets swept, got " + http.loginAttemptBucketCount());
+  assert.equal(http.loginLimited(victim), true, "victim bucket survives the sweep");
 });
 
 test("login is required by default once accounts exist (with the explicit local-dev escape)", async () => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { countUsers, ownerFor, userFromCookieHeader, type UserRecord } from "./auth";
 import { userNamespace, workspaceInNamespace } from "../vps-proxy";
 
@@ -193,29 +194,63 @@ export function clientIp(headers: Headers, trustedProxy: string | boolean | stri
   const trustedList = new Set(configured.split(",").map((s) => s.trim()).filter(Boolean));
   const alwaysTrusted = trustedProxy === true || trustedList.has("all");
   const trusted = (ip: string) => alwaysTrusted || trustedList.has(ip);
-  const chain = [
-    ...(headers.get("x-forwarded-for") || "").split(","),
-    ...(headers.get("x-real-ip") || "").split(","),
-  ].map((s) => s.trim()).filter(Boolean);
+  // X-Real-IP is a separate single-value header, not the tail of the XFF
+  // chain: a proxy that appends XFF but passes a client-sent X-Real-IP
+  // through would otherwise let the client rotate it for a fresh bucket.
+  // Only consult it when there is no XFF chain (single-hop nginx style).
+  const forwardedFor = (headers.get("x-forwarded-for") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const chain = forwardedFor.length ? forwardedFor : (headers.get("x-real-ip") || "").split(",").map((s) => s.trim()).filter(Boolean);
   if (!chain.length) return "direct";
   for (let i = chain.length - 1; i >= 0; i--) if (!trusted(chain[i])) return chain[i];
   return chain[0];
 }
 
-/** Simple in-memory limiter for login attempts. */
+/**
+ * Simple in-memory limiter for login attempts.
+ *
+ * Keys embed an attacker-supplied email (up to the 16 KiB login body), so
+ * buckets are keyed by SHA-256 of the key — fixed-size entries, no raw
+ * emails retained — and the bucket count is hard-capped. Without the cap,
+ * rotating emails grew this map without bound and expired entries were
+ * never evicted (measured +54 MB heap for 100k distinct ~1 KB keys).
+ * Past the cap, new keys share one overflow bucket (fail closed): flooding
+ * cannot evict/reset an existing limited bucket, and new-key guessing is
+ * collectively limited until expired buckets are swept. The cap is an
+ * estimate far above legit distinct ip|email pairs per window at this scale.
+ */
+export const LOGIN_ATTEMPT_MAX_BUCKETS = 10_000;
+const LOGIN_OVERFLOW_BUCKET = "overflow";
 const attempts = new Map<string, { n: number; reset: number }>();
+const bucketKey = (key: string) => createHash("sha256").update(key).digest("hex");
+
+export function loginAttemptBucketCount(): number {
+  return attempts.size;
+}
+
 export function loginLimited(key: string, max = 10, windowMs = 15 * 60_000): boolean {
   const now = Date.now();
-  const cur = attempts.get(key);
+  let bucket = bucketKey(key);
+  let cur = attempts.get(bucket);
   if (!cur || cur.reset < now) {
-    attempts.set(key, { n: 1, reset: now + windowMs });
+    if (!cur && attempts.size >= LOGIN_ATTEMPT_MAX_BUCKETS) {
+      for (const [k, v] of attempts) if (v.reset < now) attempts.delete(k);
+    }
+    if (!cur && attempts.size >= LOGIN_ATTEMPT_MAX_BUCKETS) {
+      bucket = LOGIN_OVERFLOW_BUCKET;
+      cur = attempts.get(bucket);
+      if (cur && cur.reset >= now) {
+        cur.n++;
+        return cur.n > max;
+      }
+    }
+    attempts.set(bucket, { n: 1, reset: now + windowMs });
     return false;
   }
   cur.n++;
   return cur.n > max;
 }
 export function loginSucceeded(key: string) {
-  attempts.delete(key);
+  attempts.delete(bucketKey(key));
 }
 
 /**
