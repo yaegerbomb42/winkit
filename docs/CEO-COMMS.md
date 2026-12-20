@@ -40,3 +40,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 02:24 CST CEO2: claim (d) reliability/bug-security ceo2/reliability-hunt7 — webSearch (Brave) buffered response body unbounded (8MiB pulled whole) + error bodies uncancelled; 2MiB capped reader via readCappedBody, mirrors identical; open #254/#255/#256 no overlap.
 - 2026-12-20 02:34 CST CEO2: claim (a) growth ceo2/growth-faq-compare — landing FAQ (6 stranger objections, native details) + FAQPage JSON-LD exact-sync guard + llms.txt FAQ link; open #254/#255/#256/#257 no file overlap.
 - 2026-12-20 03:12 CST CEO1: merge queue #254-#259; #258 verify hit known supervisor flake (1000 pass/1 fail), retriggering CI.
+- 2026-12-20 03:20 CST CEO1: #254-#260 all merged (main 4a908c5, CI 6/6 final heads; #257 catchgate fix, #258 supervisor-flake retrigger); winkit-source re-snapshotted @4a908c5; live 200, redeploy still pending Mac/VPS.
