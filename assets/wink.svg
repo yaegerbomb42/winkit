@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 124" fill="none">
+<defs>
+ <linearGradient id="shell" x2=".3" y2="1"><stop stop-color="#f6ebff"/><stop offset=".26" stop-color="#cdb7ff"/><stop offset=".69" stop-color="#a282ff"/><stop offset="1" stop-color="#6740cf"/></linearGradient>
+ <linearGradient id="face" x2=".2" y2="1"><stop stop-color="#100d27"/><stop offset=".6" stop-color="#24194a"/><stop offset="1" stop-color="#463081"/></linearGradient>
+ <linearGradient id="rim" x2="0" y2="1"><stop stop-color="#8050ec"/><stop offset="1" stop-color="#e2cfff"/></linearGradient>
+ <filter id="blur"><feGaussianBlur stdDeviation="3"/></filter>
+ <path id="star" d="M0-13C1-4 3-1 11 0C3 1 1 4 0 13C-1 4-3 1-11 0C-3-1-1-4 0-13" fill="#c7aeff"/>
+</defs>
+<use href="#star" transform="translate(149 26) scale(.88)"/><use href="#star" transform="translate(164 43) scale(.39)"/><use href="#star" transform="translate(21 75) scale(.59)"/>
+<g transform="rotate(-9 90 65)">
+<rect x="33" y="19" width="112" height="87" rx="35" fill="url(#shell)"/>
+<rect x="36" y="21" width="104" height="79" rx="32" fill="url(#shell)" stroke="#ebdbff" stroke-opacity=".65"/>
+<path d="M46 41Q54 23 81 25H108" stroke="white" stroke-width="5" filter="url(#blur)"/>
+<rect x="49" y="36" width="85" height="57" rx="24" fill="url(#face)" stroke="url(#rim)" stroke-width="3"/>
+<path d="M55 62Q53 40 78 41H108Q123 41 127 53Q103 45 55 62" fill="#dfd3ff" opacity=".1"/>
+<g stroke-linecap="round" stroke="#eee5ff" id="eyes"><path d="M74 58V67" stroke-width="8"/><path d="M103 65Q109 56 116 64" stroke-width="5"/><path d="M86 73Q91 79 97 73" stroke-width="3.2"/></g>
+<use href="#eyes" opacity=".5" filter="url(#blur)"/></g></svg>

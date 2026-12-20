@@ -307,9 +307,11 @@
 </style>
 </head>
 <body>
+<link rel="stylesheet" href="./assets/studio.css">
+<div id="studio" hidden></div>
 <div class="wrap">
   <header>
-    <div class="wordmark">winkit<span class="dot">.</span></div>
+    <button class="linkish wordmark" id="studio-return">← Winkit</button>
     <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace / VM</b></button> <a class="linkish" href="/apps/winkit/" title="Full old Winkit UI with VM screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
   </header>
   <main>
@@ -1128,7 +1130,9 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 /* ---------- views ---------- */
 const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
 let currentView = "home";
+window.markStudioView = () => { currentView = "studio"; };
 function show(view) {
+  if (window.leaveStudio) window.leaveStudio(view);
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   document.querySelector(".wrap").classList.toggle("chat-wide", view === "chat");
   document.querySelector(".wrap").classList.toggle("run-wide", view === "run");
@@ -3498,6 +3502,7 @@ $("output-download").addEventListener("click", () => {
 document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (e.metaKey || e.ctrlKey || e.altKey || (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName))) return;
+  if (!$("studio").hidden) return;
   if (e.key === "d") renderDashboard();
   else if (e.key === "w") renderWorkspace();
   else if (e.key === "h") { show(active ? "run" : "home"); if (!active) $("task").focus(); }
@@ -3766,8 +3771,11 @@ probeDaemon();
 renderOnboarding();
 if (location.hash === "#workspace" || location.hash === "#vm") {
   renderWorkspace();
-} else if (location.hash === "#home" || location.hash === "#task" || !location.hash) {
+} else if (location.hash === "#home" || location.hash === "#task") {
   show("home");
+} else if (!location.hash || location.hash === "#studio") {
+  $("studio").hidden = false;
+  currentView = "studio";
 } else if (location.hash === "#dashboard") {
   renderDashboard();
 } else if (location.hash.startsWith("#replay=")) {
@@ -3806,5 +3814,6 @@ if ("serviceWorker" in navigator) {
   });
 }
 </script>
+<script src="./assets/studio.js"></script>
 </body>
 </html>
