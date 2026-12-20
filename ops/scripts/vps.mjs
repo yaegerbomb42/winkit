@@ -231,9 +231,13 @@ function deployOne(id, opts) {
     step("rsync static site to staging", () => {
       const prep = ssh(`rm -rf ${SITE_STAGE} && mkdir -p ${SITE_STAGE}`);
       if (prep.status !== 0) return prep;
+      // A missing path publishes as a 404 while the deploy stays green (this is
+      // how llms.txt hid: sparse checkout excluded it). Fail instead, with the
+      // sparse-checkout hint.
+      const missing = SITE_PATHS.filter((p) => !existsSync(join(REPO_ROOT, p)));
+      if (missing.length) return { status: 1, stdout: "", stderr: `missing static paths: ${missing.join(", ")} (if sparse checkout: git sparse-checkout add ${missing.join(" ")})\n` };
       for (const p of SITE_PATHS) {
         const local = join(REPO_ROOT, p);
-        if (!existsSync(local)) continue;
         const isDir = statSync(local).isDirectory();
         const r = rsync(local + (isDir ? "/" : ""), `${SITE_STAGE}/${p}${isDir ? "/" : ""}`);
         if (r.status !== 0) return r;
@@ -245,6 +249,16 @@ function deployOne(id, opts) {
   } else if (id === "winkit") {
     if ((opts.mode || "branch") === "repo") {
       step("rsync server/winkit (excludes .git/.next)", () => rsync(join(REPO_ROOT, "server/winkit") + "/", "~/winkit-runner-src/", [".git", "node_modules", ".next", "out"]));
+      // The container has no .git, so /health commit comes from WINKIT_BUILD_SHA
+      // in the VPS .env. Branch flow gets it from the checkout; repo mode must
+      // pin it to the deployed HEAD or health keeps reporting an old commit.
+      step("pin WINKIT_BUILD_SHA to local HEAD", () => {
+        const head = run("git", ["-C", REPO_ROOT, "rev-parse", "HEAD"]);
+        const sha = head.stdout.trim();
+        if (head.status !== 0 || !/^[0-9a-f]{7,64}$/.test(sha)) return { status: 0, stdout: "skipped (not a git checkout) — health commit may be stale" };
+        const f = "~/winkit-runner-src/deploy/runner/.env";
+        return ssh(`f=${f}; if grep -q '^WINKIT_BUILD_SHA=' $f; then sed -i 's/^WINKIT_BUILD_SHA=.*/WINKIT_BUILD_SHA=${sha}/' $f; else echo 'WINKIT_BUILD_SHA=${sha}' >> $f; fi; grep '^WINKIT_BUILD_SHA=' $f`);
+      });
       step("compose up --build winkit-runner", () => ssh("cd ~/winkit-runner-src/deploy/runner && docker compose up -d --build"));
     } else {
       step("VPS branch flow: fetch+checkout winkit-source, compose build", () => ssh("cd ~/winkit-runner-src && git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && cd deploy/runner && docker compose up -d --build"));
