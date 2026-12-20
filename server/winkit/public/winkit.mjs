@@ -55,6 +55,8 @@ import { normalizePersistentSpec, reducePersistentEvents, persistentStatusView, 
 import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
 import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock } from "../daemon/runs/pillar1.mjs";
 export { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock };
+import { TokenLedger, ToolEconomy, sliceToolResult, pillar2Enabled } from "../daemon/runs/pillar2.mjs";
+export { TokenLedger, ToolEconomy, sliceToolResult };
 import { PersistentGovernor } from "../shared/persistent-governor.mjs";
 export { PersistentGovernor };
 export { PersistentRunEngine };
@@ -10617,12 +10619,26 @@ function persistentExecuteChain(w, runBody) {
       throw e;
     }
     const r = await runAutonomousCycle(w, runBody, prompt);
+    // Pillar 2 token ledger: separate quota/USD/device ledgers, labeled
+    // source. Accounting only — never blocks or alters the chain.
+    let pillar2 = null;
+    if (pillar2Enabled()) {
+      try {
+        const ledger = new TokenLedger();
+        ledger.record({ id: r.runId || `chain-${Date.now()}`, step: "persistent-chain",
+          inputTokens: r.inputTokens || 0, outputTokens: r.outputTokens || r.tokens || 0,
+          usd: r.costUsd || 0, latencyMs: r.latencyMs || 0,
+          source: r.tokens ? "provider" : "estimate" });
+        pillar2 = { totals: ledger.totals, sources: ledger.sources };
+      } catch { pillar2 = null; }
+    }
     return {
       runId: r.runId || null,
       status: r.status === "error" ? "error" : r.status === "stopped" ? "stopped" : "completed",
       text: r.text || "",
       tokens: r.tokens || 0,
       costUsd: r.costUsd || 0,
+      pillar2,
       errorText: r.errorText || "",
       artifacts: r.filesChanged ? [`${r.filesChanged} file(s) changed in last chain`] : [],
     };
