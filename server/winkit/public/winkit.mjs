@@ -29,7 +29,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { promises as dnsPromises } from "node:dns";
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
@@ -105,6 +105,30 @@ export { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, 
 export { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, RUN_STALE_MS, pruneRunJournals };
 
 const VERSION = "0.3.0";
+// Deployed commit for /health and /state. Containers ship without .git, so
+// WINKIT_BUILD_SHA (set at deploy time) wins; a source checkout falls back to
+// git HEAD. Unknown stays null — never guess a version.
+const BUILD_SHA_RE = /^[0-9a-f]{7,64}$/;
+let gitHeadCache;
+function gitHead() {
+  if (gitHeadCache !== undefined) return gitHeadCache;
+  try {
+    gitHeadCache = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: path.dirname(fileURLToPath(import.meta.url)),
+      encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch { gitHeadCache = ""; }
+  return gitHeadCache;
+}
+export function normalizeBuildSha(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  return BUILD_SHA_RE.test(v) ? v : null;
+}
+export function buildSha(env = process.env, readGitHead = gitHead) {
+  const fromEnv = normalizeBuildSha(env.WINKIT_BUILD_SHA);
+  if (fromEnv) return fromEnv;
+  try { return normalizeBuildSha(readGitHead()); } catch { return null; }
+}
 const PORT = Number(process.env.WINKIT_PORT || 7777);
 const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";
@@ -17553,6 +17577,7 @@ function daemonState(w) {
   return {
     t: Date.now(),
     version: VERSION,
+    commit: buildSha(),
     workspaceId: w.id,
     docker: state.docker,
     dockerError: state.dockerError,
@@ -18090,7 +18115,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/ping") return json(res, 200, { winkit: true, version: VERSION });
     if (p === "/health" && req.method === "GET") {
       const cfg = runnerConfig();
-      return json(res, 200, { ok: true, version: VERSION, mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach });
+      return json(res, 200, { ok: true, version: VERSION, commit: buildSha(), mode: cfg.enabled ? "runner" : "vm", runner: cfg.enabled, vmAttach: cfg.vmAttach });
     }
     // Read-only shared run: the token is the credential, scoped to one run.
     // Host/Origin policy above still applies; payload is allowlisted+redacted
