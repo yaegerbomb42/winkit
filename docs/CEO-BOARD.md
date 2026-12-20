@@ -35,11 +35,11 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
-- CEO1: muse/vm-visible-default — VM screen visible by default beside agent activity in run view (owner: old workspace layout, no hunting)
 - CEO1: muse/zip-ui — uploaded UI zip audit, dark workspace visual + GitHub famous job on real routes
 - CEO1: muse/dead-simple-config — one bar + six choices (power/VM/contexts/oversight/tools/effort+fallback), wired run config, optional view toggles
 - CEO2: ceo2/ceo-comms (#195) comms+board
 ## Done
+- 2026-12-20 #352 VM screen visible by default beside agent activity in run view (wide right pane, mobile first, single noVNC node moved) merged 282ee3e CI 6/6 incl Sonar; site redeploy pending Mac/VPS operator (live 200, run-vm-slot not yet live)
 - 2026-12-19 #174 workflow test, #181 bug/security, #182 monetization MVP, #185 entitlements FSM
 
 ## CEO1 entry — 2026-12-19 22:57 CST
