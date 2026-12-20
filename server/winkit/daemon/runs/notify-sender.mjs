@@ -78,15 +78,28 @@ export async function sendNotification(event, {
   if (config.emailTo && config.emailEndpoint) channels.push("email");
   if (!channels.length) return { delivered: {}, skipped: ["notify-not-configured"], deferredUntil: null };
 
+  // Quiet-hours only here: dedupe is per channel below, so a deferral
+  // consumes nothing and a partial delivery retries only what failed.
   const plan = planDelivery(event, {
-    channels, quietHours, dedupe, nowMs, emailTo: config.emailTo || "", urgentTypes,
+    channels, quietHours, nowMs, emailTo: config.emailTo || "", urgentTypes,
   });
   if (!plan.deliver) {
     return { delivered: {}, skipped: [plan.reason], deferredUntil: plan.deliverAt };
   }
+  // Claim a channel's dedupe slot before sending (concurrent repeats see
+  // "duplicate"); release it if every retry fails so a later send can land.
+  const claim = (channel) => {
+    if (!dedupe) return true;
+    return dedupe.checkAndMark({ idempotencyKey: `${event.idempotencyKey}:${channel}` }, nowMs);
+  };
+  const release = (channel) => {
+    if (dedupe) dedupe.unmark({ idempotencyKey: `${event.idempotencyKey}:${channel}` });
+  };
 
   const delivered = {};
-  if (channels.includes("webhook")) {
+  let attempted = 0;
+  if (channels.includes("webhook") && claim("webhook")) {
+    attempted++;
     const { body, headers } = webhookPayload(event, { timestampMs: nowMs });
     if (config.webhookSecret) {
       headers["x-winkit-signature"] = await signWebhookPayload(body, config.webhookSecret, { timestampMs: nowMs });
@@ -95,8 +108,10 @@ export async function sendNotification(event, {
       url: config.webhookUrl, headers, body, fetchImpl, sleep, attempts,
       jitterSeed: event.idempotencyKey,
     });
+    if (!delivered.webhook.ok) release("webhook");
   }
-  if (channels.includes("email")) {
+  if (channels.includes("email") && claim("email")) {
+    attempted++;
     const draft = emailDraft(event, { to: config.emailTo });
     const headers = { "content-type": "application/json", "x-winkit-idempotency-key": event.idempotencyKey };
     if (config.emailToken) headers.authorization = `Bearer ${config.emailToken}`;
@@ -104,7 +119,9 @@ export async function sendNotification(event, {
       url: config.emailEndpoint, headers, body: JSON.stringify(draft), fetchImpl, sleep, attempts,
       jitterSeed: event.idempotencyKey,
     });
+    if (!delivered.email.ok) release("email");
   }
+  if (!attempted) return { delivered: {}, skipped: ["duplicate"], deferredUntil: null };
   return { delivered, skipped: [], deferredUntil: null };
 }
 

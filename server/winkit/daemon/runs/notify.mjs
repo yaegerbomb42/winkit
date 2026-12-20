@@ -190,6 +190,8 @@ export function createDedupeStore({ windowMs = 24 * 3600_000 } = {}) {
       return true;
     },
     mark(event, nowMs) { seen.set(event.idempotencyKey, nowMs); },
+    /** Roll back a mark (e.g. delivery failed) so a later retry can deliver. */
+    unmark(event) { seen.delete(event.idempotencyKey); },
     /** True the first time an event is presented, false on repeats. */
     checkAndMark(event, nowMs) {
       if (this.has(event, nowMs)) return false;
@@ -309,7 +311,11 @@ export function planDelivery(event, {
   if (channels.includes("webhook")) payloads.webhook = webhookPayload(event, { timestampMs: nowMs });
   if (channels.includes("email")) payloads.email = emailDraft(event, { to: emailTo });
 
-  if (dedupe && !dedupe.checkAndMark(event, nowMs)) {
+  // Planning must not consume the dedupe slot: a quiet-hours deferral or a
+  // failed send has delivered nothing, and marking here would make the
+  // retry at deliverAt (or after the endpoint recovers) a "duplicate" for
+  // the whole window. The sender marks per channel, on success only.
+  if (dedupe && dedupe.has(event, nowMs)) {
     return { deliver: false, reason: "duplicate", deliverAt: null, payloads };
   }
   if (quietHours && isQuietHours(nowMs, quietHours) && !urgentTypes.includes(event.type)) {
