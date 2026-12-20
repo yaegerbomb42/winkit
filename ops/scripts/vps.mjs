@@ -68,6 +68,13 @@ const SITE_PATHS = [
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "llms.txt", "robots.txt", "sitemap.xml", "sw.js",
 ];
+// Public growth surfaces the doctor must strict-200 probe: root+apps alone
+// stayed green while live llms.txt 404'd and sitemap.xml was stale.
+const SITE_PUBLIC_PATHS = [
+  "llms.txt", "robots.txt", "sitemap.xml", "status.html",
+  "legal/privacy.html", "legal/terms.html", "legal/aup.html",
+  "assets/og-card.png", "manifest.webmanifest", ".well-known/security.txt",
+];
 const SITE_STAGE = "~/winkit-site";
 const SITE_WEB_ROOT = "~/puck-battle-arena/npm-data/site";
 
@@ -113,10 +120,12 @@ function exposureChecks() {
 }
 
 function siteChecks() {
-  const base = (REG.site?.publicBase || "https://yaegerbomb42.github.io").replace(/\/$/, "");
+  const base = (REG.site?.publicBase || "https://winkit.live").replace(/\/$/, "");
   let apps = [];
   try { apps = readdirSync(join(REPO_ROOT, "apps"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { /* doctor run outside repo tree */ }
-  const targets = [{ id: "site:root", url: `${base}/` }, ...apps.map((slug) => ({ id: `site:${slug}`, url: `${base}/apps/${slug}/` }))];
+  const targets = [{ id: "site:root", url: `${base}/` },
+    ...apps.map((slug) => ({ id: `site:${slug}`, url: `${base}/apps/${slug}/` })),
+    ...SITE_PUBLIC_PATHS.map((p) => ({ id: `site:${p}`, url: `${base}/${p}` }))];
   return Promise.all(targets.map((t) => fetchCheck(t.id, t.url, { strict200: true })));
 }
 
@@ -138,7 +147,7 @@ async function cmdDoctor(argv) {
   const publicOnly = argv.includes("--public");
   const requireSsh = argv.includes("--require-ssh");
   const pubHost = new URL(REG.vps.publicBase).hostname;
-  const siteHost = new URL(REG.site?.publicBase || "https://yaegerbomb42.github.io").hostname;
+  const siteHost = new URL(REG.site?.publicBase || "https://winkit.live").hostname;
 
   const [svcChecks, site, vpsCertDays, siteCertDays] = await Promise.all([
     Promise.all(REG.services.map((svc) => healthCheck(svc))),

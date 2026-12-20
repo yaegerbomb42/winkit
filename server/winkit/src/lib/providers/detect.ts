@@ -149,8 +149,8 @@ export function normalizeBaseUrl(url: string, protocol?: WireProtocol): string {
   // query/fragment (the paste path already does; the catalog/custom entry
   // path reaches storage through here only). Query auth cannot work as a
   // base anyway — adapters append paths after it.
-  try {
-    const parsed = new URL(u);
+  const parsed = (() => { try { return new URL(u); } catch { return null; } })();
+  if (parsed) {
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
       parsed.username = "";
       parsed.password = "";
@@ -160,7 +160,7 @@ export function normalizeBaseUrl(url: string, protocol?: WireProtocol): string {
       // template placeholder; restore it so resolution still finds it.
       u = parsed.toString().replace(/%7Baccount_id%7D/gi, "{account_id}");
     }
-  } catch { /* not a URL: fall through to string handling */ }
+  } /* not a URL: fall through to string handling */
   u = u.replace(/\/+$/, "");
   u = u.replace(/\/(chat\/completions|responses|messages|models)$/i, "");
   u = u.replace(/\/models\/[^/]+:(stream)?generateContent$/i, "");
