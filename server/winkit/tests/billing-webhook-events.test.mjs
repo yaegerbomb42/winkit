@@ -326,3 +326,27 @@ test("a configured __proto__ price id maps to its tier instead of vanishing", ()
     { STRIPE_PRICE_PRO: "__proto__", STRIPE_PRICE_TEAM: "__proto__" });
   assert.equal(Object.hasOwn(dup, "__proto__"), false);
 });
+
+test("provider event timestamps are carried for out-of-order guarding", () => {
+  const stripe = stripeSub("customer.subscription.created");
+  stripe.created = 1798761600; // 2027-01-01T00:00:00Z
+  const r = normalizeWebhookEvent({ provider: "stripe", payload: stripe, env: ENV });
+  assert.equal(r.event.providerEventAt, "2027-01-01T00:00:00.000Z");
+  // Millisecond-shaped or garbage created: dropped, never stored as a
+  // far-future watermark that would block every later event.
+  for (const created of [1798761600000, "soon", -5]) {
+    const p = stripeSub("customer.subscription.created");
+    p.created = created;
+    const bad = normalizeWebhookEvent({ provider: "stripe", payload: p, env: ENV });
+    assert.equal(bad.event.providerEventAt, undefined, String(created));
+  }
+  const paddle = normalizeWebhookEvent({ provider: "paddle", env: ENV, payload: {
+    event_id: "evt_p9", event_type: "subscription.created",
+    occurred_at: "2027-01-01T00:00:00.000Z",
+    data: { id: "sub_9", customer_id: "ctm_9", status: "active",
+      custom_data: { accountId: "acct_9" },
+      current_billing_period: { ends_at: "2027-02-01T00:00:00.000Z" },
+      items: [{ price: { id: "pri_pro" } }] },
+  } });
+  assert.equal(paddle.event.providerEventAt, "2027-01-01T00:00:00.000Z");
+});
