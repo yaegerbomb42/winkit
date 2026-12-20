@@ -21,6 +21,9 @@ services:
       # Must be a host-identical path: the daemon passes workspace dirs
       # to the HOST docker daemon as bind-mount sources.
       WINKIT_COMPUTER_ROOT: "${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}"
+    # Grant uid 10001 (winkit) access to the mounted host docker.sock group.
+    group_add:
+      - "${WINKIT_DOCKER_GID:-988}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}:${WINKIT_COMPUTER_HOST_ROOT:-/home/ubuntu/winkit-computer}
