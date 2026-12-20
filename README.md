@@ -39,8 +39,9 @@ learning loop, and shipped defaults change only through an offline eval gate.
 3. Connect a free model when asked — Gemini, OpenRouter `:free`, or Groq
    (paste key → validated live → free models only), or local Ollama.
    Your key stays in your browser's local storage and goes only to the
-   provider you pick. No account and no ads; a hosted Always-On tier is
-   planned but waitlist-only today, so nothing is charged.
+   provider you pick. No account and no ads; Pro continuity ($12/mo test
+   price) is planned but waitlist-only today, so nothing is charged and no
+   checkout exists yet.
 4. Watch the trajectory, get the output. Dashboard (one tap, or `d` key):
    Runs / Providers / Ledger / Routing / Pillars / Analytics. No
    third-party tracker: on winkit.live, anonymous funnel counts (random

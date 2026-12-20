@@ -59,6 +59,9 @@ const readme = read("README.md");
 assert.ok(!readme.includes("yaegerbomb42.github.io"), "README must not link dead mirror");
 assert.ok(!/Cerebras \(paste key/.test(readme), "Cerebras trial not in free connect list");
 
+/* Root /og.png alias: external tools probe it; must byte-match card. */
+assert.ok(readFileSync(new URL("og.png", root)).equals(png), "og.png matches assets/og-card.png");
+assert.match(vps, /SITE_PATHS = \[[\s\S]*?"og\.png"/, "deploy-site publishes og.png");
 console.log("growth-assets: ok");
 
 /* Dead-domain guard: yaegerbomb42.github.io 404s since the repo rename
