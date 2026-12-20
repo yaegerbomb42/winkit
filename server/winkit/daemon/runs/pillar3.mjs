@@ -300,6 +300,26 @@ export class Capability {
       this.#b = this.#b0 + (this.#b - this.#b0) * scale;
     }
   }
+  /** Serializable snapshot for learning-loop persistence. */
+  snapshot() {
+    return { a: this.#a, b: this.#b, a0: this.#a0, b0: this.#b0,
+      cusum: this.#cusum, baseline: this.#baseline, labels: this.#labels,
+      lastAt: this.#lastAt, state: this.state };
+  }
+  /** Restore snapshot; invalid shapes are ignored (priors stand). */
+  restore(snap) {
+    if (!snap || ![snap.a, snap.b, snap.a0, snap.b0].every(
+      (v) => Number.isFinite(v) && v > 0)) return false;
+    this.#a = snap.a; this.#b = snap.b; this.#a0 = snap.a0; this.#b0 = snap.b0;
+    this.#cusum = Number.isFinite(snap.cusum) ? Math.max(0, snap.cusum) : 0;
+    this.#baseline = Number.isFinite(snap.baseline)
+      ? Math.min(0.98, Math.max(0.10, snap.baseline)) : this.#baseline;
+    this.#labels = Number.isFinite(snap.labels) ? Math.max(0, snap.labels) : 0;
+    this.#lastAt = Number.isFinite(snap.lastAt) ? snap.lastAt : Date.now();
+    this.state = ["stable", "watch", "suspect"].includes(snap.state) ? snap.state : "stable";
+    this.#pendingConfirm = this.state === "suspect";
+    return true;
+  }
   /** Freeze current mean as CUSUM baseline (call when stable/mature). */
   rebaseline() {
     if (this.#labels >= 30) this.#baseline = Math.min(0.98, Math.max(0.10, this.mean));
@@ -604,6 +624,25 @@ export class Router {
     return { action: "dispatch", ranked, chosen,
       reason: `score ${chosen.score.toFixed(3)} = quality ${chosen.quality.toFixed(3)}`
         + ` - shadow ${chosen.quote.cost.toFixed(3)} - latency; margin ${(chosen.quote.minMargin * 100).toFixed(0)}%` };
+  }
+  /** Export beliefs keyed "modelId|task" for persistence. */
+  exportBeliefs() {
+    const out = {};
+    for (const [model, perTask] of this.#beliefs)
+      for (const [task, cap] of Object.entries(perTask))
+        out[`${model.id}|${task}`] = cap.snapshot();
+    return out;
+  }
+  /** Import persisted beliefs for known models; returns count applied. */
+  importBeliefs(snapshots = {}) {
+    let applied = 0;
+    for (const model of this.models) {
+      const perTask = this.#beliefs.get(model);
+      if (!perTask) continue;
+      for (const [task, cap] of Object.entries(perTask))
+        if (cap.restore(snapshots[`${model.id}|${task}`])) applied++;
+    }
+    return applied;
   }
   /** Feed a verified outcome (weight by evidence source). */
   observe(model, task, success, opts = {}) {

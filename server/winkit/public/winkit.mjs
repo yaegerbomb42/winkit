@@ -61,6 +61,14 @@ export { executeViaLedger, sliceRequestToolResults };
 export { TokenLedger, ToolEconomy, sliceToolResult };
 import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3Breaker } from "../daemon/runs/pillar3.mjs";
 export { Pillar3Router };
+import { LearningStore } from "../daemon/runs/learning.mjs";
+export { LearningStore };
+/** Per-workspace learning store (.winkit/learning/state.json). */
+export function learningStoreFor(w) {
+  if (!w || !w.work) return null;
+  try { return w.learningStore ??= new LearningStore(path.join(w.work, ".winkit", "learning")); }
+  catch { return null; }
+}
 import { PersistentGovernor } from "../shared/persistent-governor.mjs";
 export { PersistentGovernor };
 export { PersistentRunEngine };
@@ -10378,12 +10386,12 @@ function gradientDepsFor(w, runBody = null) {
         if (!r.ok) {
           // Pillar 3: real verified outcome (repo checks) teaches routing.
           if (pillarEnabled(3) && w.lastGatewayCandidate)
-            try { pillar3Observe(w.lastGatewayCandidate, false, 1); } catch {}
+            try { pillar3Observe(w.lastGatewayCandidate, false, 1, w); } catch {}
           return { status: "failed", failure: { label: cmd.label, output: trimVerifyTrace(r.output) } };
         }
       }
       if (pillarEnabled(3) && w.lastGatewayCandidate)
-        try { pillar3Observe(w.lastGatewayCandidate, true, 1); } catch {}
+        try { pillar3Observe(w.lastGatewayCandidate, true, 1, w); } catch {}
       return { status: "passed" };
     },
     checkpoint: async (label) => (await w.checkpoints.snapshot(label)).sha,
@@ -10723,8 +10731,9 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
     journal,
     restored,
     governor,
-    stallDetector: new StallDetector(),
-    barrierGovernor: new BarrierGovernor(),
+    stallDetector: learningStoreFor(w)?.hydratePillar1({ stallDetector: new StallDetector() }).stallDetector ?? new StallDetector(),
+    barrierGovernor: learningStoreFor(w)?.hydratePillar1({ barrierGovernor: new BarrierGovernor() }).barrierGovernor ?? new BarrierGovernor(),
+    onLearningOutcome: (ev) => { try { learningStoreFor(w)?.recordOutcome({ provenance: "MEASURED", ...ev }); } catch {} },
     activeClock: pillarEnabled(1) ? new ActiveClock({
       maxGapMs: Math.max(1000, (spec.budget.heartbeatMs || 5000) * 3),
       elapsedMs: restored?.usage?.elapsedMs || 0, now: Date.now }) : null,
@@ -16139,11 +16148,17 @@ function pillar3ModelFor(cand, now) {
   pillar3Models.set(key, m);
   return m;
 }
-export function pillar3OrderCandidates(candidates, now = Date.now(), tokens = 4000) {
+export function pillar3OrderCandidates(candidates, now = Date.now(), tokens = 4000, w = null) {
   if (!Array.isArray(candidates) || candidates.length < 2) return candidates;
   try {
     const models = candidates.map((c) => pillar3ModelFor(c, now));
     for (const m of models) pillar3Router.addModel(m);
+    // Learning loop: hydrate persisted beliefs once per workspace.
+    const store = learningStoreFor(w);
+    if (store && w && !w.learningImported) {
+      w.learningImported = true;
+      try { pillar3Router.importBeliefs(store.state.capability); } catch {}
+    }
     const router = pillar3Router;
     const all = router.models;
     router.models = models;
@@ -16157,11 +16172,24 @@ export function pillar3OrderCandidates(candidates, now = Date.now(), tokens = 40
   } catch { return candidates; }
 }
 /** Feed a verified outcome into routing beliefs (weight by evidence source). */
-export function pillar3Observe(cand, success, weight = 1) {
+export function pillar3Observe(cand, success, weight = 1, w = null) {
   const m = pillar3Models.get(routeKey(cand));
   if (!m) return "ignored";
   pillar3Router.addModel(m);
-  return pillar3Router.observe(m, "code", success, { weight });
+  const result = pillar3Router.observe(m, "code", success, { weight });
+  // Persist verified outcome: capability snapshot + sufficiency proxy
+  // (verified failure after slicing counts as over-slicing evidence;
+  // attribution caveat documented in docs/learning-loop.md).
+  const store = learningStoreFor(w);
+  if (store && result !== "ignored") {
+    try {
+      store.recordOutcome({ provenance: "MEASURED", modelId: m.id, task: "code",
+        capabilitySnapshot: pillar3Router.belief(m, "code")?.snapshot(),
+        sufficiency: w?.toolEconomy ? { refetched: !success } : null });
+      if (w?.toolEconomy) store.hydrateEconomy(w.toolEconomy);
+    } catch {}
+  }
+  return result;
 }
 
 export function orderGatewayCandidates(candidates, routing, now = Date.now(), hasImages = false) {
@@ -16551,7 +16579,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   let candidates = routing && Array.isArray(routing.candidates) && routing.candidates.length ? routing.candidates : [upstream];
   if (routing) candidates = orderGatewayCandidates(candidates, routing, Date.now(), hasImages);
   if (routing && routing.strategy === "auto" && !routing.agentOverride && !hasImages)
-    candidates = pillar3OrderCandidates(candidates);
+    candidates = pillar3OrderCandidates(candidates, Date.now(), 4000, w);
   // A concrete third-party model requested by the harness (main agent or a sub-agent using
   // CLAUDE_CODE_SUBAGENT_MODEL) is served by the candidate that owns it, ahead of vision rerouting.
   if (candidates.some((c) => candidateMatchesRequested(canonicalBase.model, c))) {
@@ -16594,7 +16622,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   if (pillar2Enabled()) {
     try {
       if (!w) { /* no workspace economy; stateless slicer below */ }
-      const economy = w ? (w.toolEconomy ??= new ToolEconomy()) : null;
+      const economy = w ? (w.toolEconomy ??= (learningStoreFor(w)?.hydrateEconomy(new ToolEconomy()) ?? new ToolEconomy())) : null;
       const lastUser = [...(canonicalBase.messages || [])].reverse()
         .find((m) => m.role === "user");
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
