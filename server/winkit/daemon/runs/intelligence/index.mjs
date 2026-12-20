@@ -2,7 +2,9 @@
 // real adapters (not duck-typed hopes): ContextOS paging, trajectory
 // compiler + token market, memory graph, verifier society, routing brain.
 import { IntelligenceCore } from "./brain.mjs";
-import { ContextOS } from "./context-os.mjs";
+// ONE canonical Context OS (union 2026-12-19): lane-B implementation;
+// the intelligence-lane duplicate was deleted, its query/summarize ported.
+import { ContextOS } from "../context-os.mjs";
 import { createPlan, compilePlan, allocateBudget, replan } from "./trajectory-compiler.mjs";
 import { MemoryGraph } from "./memory-graph.mjs";
 import { VerifierSociety, schemaVerifier, arithmeticVerifier,
@@ -10,7 +12,7 @@ import { VerifierSociety, schemaVerifier, arithmeticVerifier,
 
 export { IntelligenceCore } from "./brain.mjs";
 export { RoutingBrain } from "./routing-brain.mjs";
-export { ContextOS } from "./context-os.mjs";
+export { ContextOS } from "../context-os.mjs";
 export { MemoryGraph } from "./memory-graph.mjs";
 export { VerifierSociety } from "./verifier-society.mjs";
 export * as compiler from "./trajectory-compiler.mjs";
@@ -21,7 +23,7 @@ const KIND_TO_TYPE = { reasoning: "think", code: "tool", writing: "think",
 export function createIntelligenceCore({ models = [], executor = null,
   seed = 42, tokenBudget = 200_000, deadlineMs = 30 * 60_000,
   contextConfig = {}, knownFacts = [], sources = {} } = {}) {
-  const contextOS = new ContextOS(contextConfig);
+  const contextOS = new ContextOS({ frameBudgetTokens: 32_000, ...contextConfig });
   const memory = new MemoryGraph();
   const society = new VerifierSociety();
   society.register(schemaVerifier({}));
@@ -84,7 +86,7 @@ export function createIntelligenceCore({ models = [], executor = null,
     },
     stats: () => contextOS.stats(),
     snapshot: () => contextOS.snapshot(),
-    restore: (s) => { try { return s ? contextOS.restore?.(s) : false; } catch { return false; } },
+    restore: () => false, // canonical restore is static (swap-backed); brain state re-derives
   };
   const memoryAdapter = {
     recall: (q, k) => { try { return memory.retrieve(q, { k }); } catch { return []; } },

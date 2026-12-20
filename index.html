@@ -1037,7 +1037,7 @@ function renderPast() {
 }
 
 /* ---------- dashboard ---------- */
-const DASH_TABS = [["runs","Runs"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"],["analytics","Analytics"]];
+const DASH_TABS = [["runs","Runs"],["brain","Brain"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"],["analytics","Analytics"]];
 let dashTab = "runs";
 function dashCards(cards) {
   return '<div class="cards">' + cards.map(([v,l]) =>
@@ -1092,6 +1092,20 @@ function renderDashboard(keepTabFocus) {
         li.appendChild(b); list.appendChild(li);
       }
     }
+  } else if (dashTab === "brain") {
+    // Compiler / society / token-market / Context OS state, parsed from
+    // daemon brain:plan journal entries recorded on this browser's runs.
+    const brainRuns = runs.map(r => ({ r, ev: (r.journal || []).filter(e => /\[brain\]|brain:|society|context-os|compiled/i.test(e.text || "")) })).filter(x => x.ev.length);
+    panel.innerHTML = dashCards([
+      [brainRuns.length ? String(brainRuns.length) : "0", "runs with Brain pre-flight recorded here"],
+      ["Daemon", "trajectory compiler + token market allocate each run by marginal value"],
+      ["Society", "scout/planner/critic/archivist deliberation, dissent preserved"],
+      ["Context OS", "virtual-memory paging: pinned goal, fault stubs, working set"]
+    ]) + (brainRuns.length
+      ? '<ul class="rows">' + brainRuns.map(({r, ev}) => "<li><b>" + esc(r.task.slice(0, 90)) + "</b>" +
+          ev.slice(0, 4).map(e => '<div class="m">' + esc(String(e.text).slice(0, 240)) + "</div>").join("") + "</li>").join("") + "</ul>"
+      : '<p class="quiet">No Brain state on this browser yet. Paired-daemon runs compile a trajectory, deliberate in society, and page context through Context OS by default (WINKIT_BRAIN=off restores legacy); their compiler/society/market decisions land here and at the daemon /brain/state endpoint.</p>') +
+      '<p class="hint">Market allocations and society verdicts are daemon-journaled per run; nothing here is estimated in the browser.</p>';
   } else if (dashTab === "providers") {
     const rows = Object.entries(PROVIDERS).map(([id,p]) => {
       const connected = p.local ? !!settings.validated[id] : !!settings.keys[id];

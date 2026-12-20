@@ -455,7 +455,7 @@ export class MemoryGraph {
 
     const pairCounts = new Map(); // "a+b" -> Set<episodeId>
     for (const ep of this.nodesByType("episodic")) {
-      const tags = [...ep.tags].sort();
+      const tags = [...ep.tags].sort((a, b) => a.localeCompare(b));
       for (let i = 0; i < tags.length; i++) {
         for (let j = i + 1; j < tags.length; j++) {
           const key = `${tags[i]}+${tags[j]}`;
@@ -503,7 +503,7 @@ export class MemoryGraph {
     const out = [];
     for (const e of this.edges.values()) {
       if (e.type !== "contradicts") continue;
-      const key = [e.from, e.to].sort().join("|");
+      const key = [e.from, e.to].sort((a, b) => a.localeCompare(b)).join("|");
       if (seen.has(key)) continue;
       seen.add(key);
       const a = this.nodes.get(e.from);

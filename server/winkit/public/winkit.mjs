@@ -62,6 +62,8 @@ export { TokenLedger, ToolEconomy, sliceToolResult };
 import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3Breaker } from "../daemon/runs/pillar3.mjs";
 export { Pillar3Router };
 import { LearningStore } from "../daemon/runs/learning.mjs";
+import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
+export { prepareRun, brainEnabled };
 export { LearningStore };
 /** Per-workspace learning store (.winkit/learning/state.json). */
 export function learningStoreFor(w) {
@@ -6340,6 +6342,22 @@ async function startRun(w, req, res, body, opts = {}) {
     }
     if (names.length) prompt += "\n\nAttached files:\n" + names.map((n) => "- /workspace/uploads/" + (isolation.kind === "worktree" ? runId + "/" : "") + n).join("\n");
     if ((body.repos || []).length) prompt += "\n\nRepositories (clone into /workspace if needed):\n" + body.repos.map((r) => "- " + r).join("\n");
+    // Intelligence layer (default executor path): trajectory compiler +
+    // token market + society deliberation + canonical Context OS.
+    // WINKIT_BRAIN=off or any internal failure => legacy prompt untouched.
+    const brainPrep = await prepareRun({ task: body.prompt, runId,
+      budgetMs: Number(body.budgetMs) || null,
+      models: model ? [{ id: model }] : [] });
+    prompt += brainPrep.promptSuffix;
+    w.brainState = brainPrep.state;
+    send({ type: "winkit", event: brainPrep.mode === "brain" ? "brain:plan" : "brain:fallback",
+      runId, mode: brainPrep.mode,
+      compiler: brainPrep.state.compiler ?? null,
+      society: brainPrep.state.society
+        ? { state: brainPrep.state.society.state, dissent: brainPrep.state.society.dissent?.length ?? 0 }
+        : null,
+      context: brainPrep.state.context ?? null,
+      reason: brainPrep.state.reason ?? null });
 
     // Workspace contexts are indexed for the winkit-contexts MCP; only a compact summary goes in the prompt.
     const maxContextTokens = resolveMaxContextTokens(body, plan);
@@ -17831,6 +17849,12 @@ const server = http.createServer(async (req, res) => {
       const payload = journal ? sharedRunPayload(journal.meta, journal.readDiskDetailed(0).frames) : null;
       if (!payload) return json(res, 404, { error: "shared run not found" });
       return json(res, 200, { ...payload, expiresAt: grant.expiresAt }, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    }
+    if (p === "/brain/state" && req.method === "GET") {
+      const states = [...workspaces.values()].map((ws) => ws.brainState).filter(Boolean);
+      return json(res, 200, { ok: true, brainEnabled: brainEnabled(),
+        latest: states.at(-1) ?? null,
+        note: states.length ? "measured from daemon runs" : "no brain-prepared run yet on this daemon" });
     }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
