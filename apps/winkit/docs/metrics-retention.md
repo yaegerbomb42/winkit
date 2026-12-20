@@ -23,12 +23,20 @@ time-to-first-output. Kill criteria live in the business plan, not here.
   Corrupt store fails closed (503, never silently overwritten).
 - Dashboard: Settings → Business metrics (`BusinessPanel`), honest
   off/offline/empty states, no placeholder numbers.
-- Client helper: `src/lib/metricsClient.ts` (`emitMetric`, first-touch UTM
-  capture). Landing/connect/run call-sites emit through it as they are wired;
-  until then the funnel only counts what is actually emitted — by design.
-- Known limit: ingestion requires daemon auth, so pre-connect `visit` events
-  from anonymous landing traffic are not captured until winkit.live hosts a
-  public, rate-limited ingestion route. Do not read visit counts as traffic.
+- Client helper: `src/lib/metricsClient.ts` (`emitMetric` authenticated,
+  `emitPublicMetric` anonymous, first-touch UTM capture). Call-sites wired:
+  onboarding visit/landing_vote (public), Workspace connect (once per mount),
+  first_run/second_task on dispatched send, run_finished on run end.
+  Root winkit.live site emits visit/connect/first_run/second_task/waitlist
+  publicly (same-origin `/winkit/metrics/public/events`, winkit.live only).
+- Public ingestion: `POST /metrics/public/events`, separate opt-in
+  `WINKIT_METRICS=1` + `WINKIT_METRICS_PUBLIC=1` (default off, 404).
+  Funnel types only (visit/connect/first_run/second_task/landing_vote/
+  waitlist) — run outcomes/feedback/paid stay authenticated so anonymous
+  traffic cannot spoof success or revenue. Per-address rate limit
+  60/min (address is a limiter key only, never stored), 16KB body cap,
+  batch cap 10, same allowlist sanitizer. Host/Origin policy still applies,
+  so the daemon needs winkit.live in `WINKIT_ALLOWED_HOSTS` behind the proxy.
 
 ## Retention: what already existed vs. this lane
 

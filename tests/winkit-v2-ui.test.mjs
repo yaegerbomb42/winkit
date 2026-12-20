@@ -188,7 +188,9 @@ for (const tracker of ["google-analytics", "googletagmanager", "gtag(", "plausib
 }
 assert.ok(js.includes('const EVENTS_KEY = "winkit.events.v1"'), "analytics storage key");
 assert.ok(js.includes("const EVENTS_CAP = 500"), "analytics cap 500");
-assert.ok(html.includes("analytics stay in this browser"), "visible local-only note");
+assert.ok(html.includes("anonymous funnel counts only"), "visible analytics disclosure");
+assert.ok(js.includes("/winkit/metrics/public/events"), "public anonymous funnel emit wired");
+assert.ok(js.includes('location.hostname !== "winkit.live"'), "public emit only on winkit.live");
 for (const ev of ["visit", "connect", "first_run", "second_task", "run_done", "run_failed"]) {
   assert.ok(js.includes('"' + ev + '"'), "analytics event " + ev);
 }

@@ -7,6 +7,7 @@ import { useAutoCompute } from "@/lib/autoCompute";
 import { pairDaemon, post, startVm, useDaemon, type DaemonState, type Link } from "@/lib/daemon";
 import { getSettings, updateSettings, useSettings } from "@/lib/settings";
 import { migrateLegacyConnectorSecrets, refreshConnectors } from "@/lib/connectorsClient";
+import { emitMetric, nextTaskStartMetric } from "@/lib/metricsClient";
 import { classifyError, linkErrorInfo } from "@/lib/errorInfo";
 import {
   DEFAULT_LAYOUT,
@@ -482,6 +483,14 @@ export default function Workspace() {
     },
   });
 
+  // Funnel: connect once per mount when the daemon link first comes online.
+  const connectEmitted = useRef(false);
+  useEffect(() => {
+    if (link !== "online" || connectEmitted.current) return;
+    connectEmitted.current = true;
+    emitMetric(getSettings(), link, "connect");
+  }, [link]);
+
   // Move connector secrets saved by older versions from localStorage into the host vault.
   useEffect(() => {
     if (link !== "online") return;
@@ -570,6 +579,8 @@ export default function Workspace() {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
       agent.send(prompt, atts);
+      const startMetric = nextTaskStartMetric();
+      if (startMetric) emitMetric(cur, link, startMetric);
       return true;
     },
     [agent, bootVm, link, state?.vm, state?.runner?.runnerEnabled, v2],
@@ -617,6 +628,8 @@ export default function Workspace() {
     }
     if (!wasRunning.current) return;
     wasRunning.current = false;
+    const lastKind = [...entriesRef.current].reverse().find((e) => e.kind === "assistant" || e.kind === "error")?.kind;
+    emitMetric(getSettings(), link, "run_finished", { outcome: lastKind === "error" ? "error" : "success" });
     if (!loadSpokenSummaryPref(window.localStorage)) return;
     // Brief settle so the final assistant entry lands before we pick the text.
     const t = setTimeout(() => {
@@ -624,7 +637,7 @@ export default function Workspace() {
       if (text) speakText(window, text);
     }, 600);
     return () => clearTimeout(t);
-  }, [agent.running]);
+  }, [agent.running, link]);
   useEffect(() => () => cancelSpeech(window), []);
 
   const open = useCallback((t: SettingsTab) => setTab(t), []);

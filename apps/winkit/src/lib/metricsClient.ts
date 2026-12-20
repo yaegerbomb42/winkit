@@ -91,6 +91,39 @@ export function emitMetric(
   }).catch((e) => console.warn("[winkit:metrics] emit failed (best-effort)", e instanceof Error ? e.message : e));
 }
 
+export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "landing_vote" | "waitlist";
+
+/** Anonymous funnel emit for pre-connect traffic (visit/vote). No auth
+ * headers, no credentials; daemon only accepts it when the operator opted
+ * into WINKIT_METRICS_PUBLIC=1, otherwise it 404s and is dropped. */
+export function emitPublicMetric(
+  s: Settings,
+  type: PublicMetricEventType,
+  extra: { experiment?: string; variant?: string } = {},
+): void {
+  const event = { type, anonId: metricsAnonId(), ts: Date.now(), ...captureUtm(), ...extra };
+  fetch(`${daemonBase(s)}/metrics/public/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ events: [event] }),
+    keepalive: true,
+  }).catch((e) => console.warn("[winkit:metrics] public emit failed (best-effort)", e instanceof Error ? e.message : e));
+}
+
+const TASK_START_KEY = "winkit-metrics-task-starts";
+
+/** Returns first_run/second_task for the first two dispatched tasks, else
+ * null. Local counter only; the event itself carries no task content. */
+export function nextTaskStartMetric(): "first_run" | "second_task" | null {
+  try {
+    const next = (Number(localStorage.getItem(TASK_START_KEY)) || 0) + 1;
+    localStorage.setItem(TASK_START_KEY, String(next));
+    return next === 1 ? "first_run" : next === 2 ? "second_task" : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchMetricsSummary(s: Settings): Promise<MetricsSummary> {
   const r = await fetch(`${daemonBase(s)}/metrics/summary`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
   if (!r.ok) throw new Error(`metrics summary failed (${r.status})`);

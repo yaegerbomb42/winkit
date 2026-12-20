@@ -237,3 +237,33 @@ test("daemon feedback: text requires consent, keys redacted, corrupt fails close
   fs.writeFileSync(file, "junk");
   assert.throws(() => daemon.appendFeedback({ rating: 5 }, { file, now: NOW }), /fail-closed/);
 });
+
+test("public ingestion: funnel-only types, small batch, spoofed outcomes rejected", async () => {
+  const { sanitizePublicMetricBatch, PUBLIC_METRIC_EVENT_TYPES } = await import("../shared/metrics.mjs");
+  assert.deepEqual(PUBLIC_METRIC_EVENT_TYPES, ["visit", "connect", "first_run", "second_task", "landing_vote", "waitlist"]);
+  const batch = sanitizePublicMetricBatch([
+    ev("visit", "anon-aaaaaaaa", NOW, { utmSource: "hn", prompt: "strip" }),
+    ev("run_finished", "anon-aaaaaaaa", NOW, { outcome: "success" }), // spoofable: auth-only
+    ev("paid", "anon-aaaaaaaa", NOW),
+    ev("feedback", "anon-aaaaaaaa", NOW, { rating: 5 }),
+    ...Array.from({ length: 10 }, (_, i) => ev("visit", "anon-" + String(i).padStart(8, "0"), NOW)),
+  ], NOW);
+  assert.equal(batch.accepted.length, 7); // cap slices input to 10 first
+  assert.equal(batch.rejected, 7); // 3 non-public in slice + 4 over cap
+  assert.equal(JSON.stringify(batch.accepted).includes("strip"), false);
+
+  const daemon = await import("../public/winkit.mjs");
+  assert.equal(daemon.metricsPublicEnabled({}), false);
+  assert.equal(daemon.metricsPublicEnabled({ WINKIT_METRICS_PUBLIC: "1" }), false); // needs metrics too
+  assert.equal(daemon.metricsPublicEnabled({ WINKIT_METRICS: "1", WINKIT_METRICS_PUBLIC: "1" }), true);
+  const dir = tmp("winkit-metrics-public-");
+  const file = path.join(dir, "metrics.json");
+  const out = daemon.appendPublicMetricEvents(
+    [ev("visit", "anon-aaaaaaaa", NOW), ev("paid", "anon-aaaaaaaa", NOW)],
+    { file, now: NOW },
+  );
+  assert.deepEqual(out, { accepted: 1, rejected: 1 });
+  const summary = daemon.metricsSummary({ file, now: NOW, env: { WINKIT_METRICS: "1" } });
+  assert.equal(summary.funnel.find((r) => r.stage === "visit").users, 1);
+  assert.equal(summary.funnel.find((r) => r.stage === "paid").users, 0);
+});
