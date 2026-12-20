@@ -229,7 +229,7 @@
     </section>
     <section id="view-dashboard" hidden>
       <h2>Dashboard</h2>
-      <p class="sub" style="margin-bottom:0">Everything Winkit knows on this browser. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
+      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by verified outcomes, learning from every run. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
       <div class="dash-tabs" role="tablist" aria-label="Dashboard sections" id="dash-tabs"></div>
       <div class="dash-panel" id="dash-panel"></div>
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
@@ -760,7 +760,18 @@ function renderDashboard() {
     }).join("") + "</ul>" +
     '<p class="hint">In-browser runs use the one connected model. Paired-daemon runs route per step across enabled providers (dual-price pacing, cascade, cross-family review); those decisions are journaled by the daemon.</p>';
   } else {
-    panel.innerHTML = '<ul class="rows">' +
+    const half = Math.floor(runs.length / 2);
+    const rate = (arr) => arr.length ? Math.round(100 * arr.filter(r => r.status === "done").length / arr.length) + "%" : "—";
+    const byModel = {};
+    for (const r of runs) { const k = (r.engine || "?") + (r.model ? " · " + r.model : ""); byModel[k] = byModel[k] || {n:0,done:0}; byModel[k].n++; if (r.status === "done") byModel[k].done++; }
+    const wins = Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
+    panel.innerHTML = '<h3>The learning loop</h3>' + dashCards([
+      [runs.length >= 2 ? rate(runs.slice(half)) + " → " + rate(runs.slice(0, half)) : "—", "done rate, older half → newer half of recorded runs (measured)"],
+      [String(runs.filter(r => r.status === "done").length), "verified-done outcomes feeding routing posteriors"],
+      ["Daemon-side", "capability posteriors + token-saved ledger live in the paired daemon; not estimated in this browser"]
+    ]) + (wins ? '<ul class="rows">' + wins + "</ul>" : '<p class="quiet">No routing wins recorded yet — they appear here as runs finish.</p>') +
+      '<p class="hint">Routing picks models by posterior success minus quota shadow price; token techniques ship only when measured gains beat the floor. Claims here are counted, not asserted.</p>' +
+      '<h3>Pillars</h3><ul class="rows">' +
       "<li><b>Pillar 1 — 24/7 operation</b><span class=\"tag\">merged</span><div class=\"m\">UNCERTAIN honesty ledger, hash-chained journal recovery, quota pacer, barrier governor, stall detector, checkpoints. Runs in the daemon; the browser loop keeps the output-reserve slice and UNCERTAIN language.</div></li>" +
       "<li><b>Pillar 2 — token efficiency</b><span class=\"tag\">merged</span><div class=\"m\">Tool-result slicing with protected constraints, evidence lineage, cache-aware prefix, residual-risk verification, separate cost ledgers. Speculation gates ship off until live acceptance rates exist.</div></li>" +
       "<li><b>Pillar 3 — model routing</b><span class=\"tag\">merged</span><div class=\"m\">Lyapunov dual pacing + feasible UCB, grunt-to-pro cascade, CUSUM capability filter, cross-family reviewer, honest ledger. Simulation-gated; live provider behaviour still being verified.</div></li>" +
