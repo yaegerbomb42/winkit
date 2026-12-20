@@ -19,6 +19,11 @@ per commit — see `git log -- server/winkit` for the full record.
   dispatches tools through `createToolRegistry`; the live gateway admits
   provider calls through the durable resource ledger with catalog/header
   quotas only; calibration records persist under `WINKIT_HOME`.
+- Live verification hierarchy (deterministic > tool > reconcile > user >
+  independent model > self-report), task-class deterministic verifiers,
+  protected verification reserve, disagreement metrics, DecisionRecord
+  routing, cheapest-under-LCB selection, drift/version estimators, and
+  measured cascade s/f/q.
 
 ## [0.3.0] - 2026-12-19
 
