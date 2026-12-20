@@ -1,7 +1,7 @@
 """Blender template proof task for the Winkit computer image.
 
-Run headless inside the blender variant:
-  blender -b --python blender-proof.py -- <output-dir>
+Run headless inside the blender variant (output: ./blender-proof-out):
+  blender -b --python blender-proof.py
 
 Builds a tiny scene (cube + camera + light) entirely by script, renders
 a 320x240 PNG with the Workbench engine (software-friendly on 1-2 vCPU),
@@ -14,16 +14,12 @@ Blender over noVNC is for inspection/tweaks, not sculpting (no GPU).
 """
 import json
 import os
-import sys
 import time
 
 import bpy
 
-_raw_out = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else "."
-out_dir = os.path.realpath(_raw_out)
-_allowed_roots = [os.path.realpath(os.getcwd()), "/proof/out"]
-if not any(os.path.commonpath([out_dir, root]) == root for root in _allowed_roots):
-    raise SystemExit(f"output dir must be under cwd or /proof/out: {out_dir}")
+# Fixed output location under the session workspace (cwd): no argv paths.
+out_dir = os.path.join(os.getcwd(), "blender-proof-out")
 os.makedirs(out_dir, exist_ok=True)
 started = time.time()
 

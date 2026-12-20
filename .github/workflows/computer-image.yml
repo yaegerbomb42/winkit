@@ -70,16 +70,16 @@ jobs:
         if: matrix.variant == 'blender'
         run: |
           set -eu
-          mkdir -p /tmp/blender-proof && chmod 0777 /tmp/blender-proof
-          docker run --rm \
+          mkdir -p /tmp/blender-proof
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -w /proof/out \
             -v "$PWD/server/winkit/deploy/computer/blender-proof.py:/proof/blender-proof.py:ro" \
             -v /tmp/blender-proof:/proof/out \
             --entrypoint blender \
             winkit/computer-smoke:blender \
-            -b --python /proof/blender-proof.py -- /proof/out
-          test -s /tmp/blender-proof/proof.png
-          test -s /tmp/blender-proof/proof.json
-          cat /tmp/blender-proof/proof.json
+            -b --python /proof/blender-proof.py
+          test -s /tmp/blender-proof/blender-proof-out/proof.png
+          test -s /tmp/blender-proof/blender-proof-out/proof.json
+          cat /tmp/blender-proof/blender-proof-out/proof.json
       - name: Publish to GHCR (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

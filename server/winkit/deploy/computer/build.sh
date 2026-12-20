@@ -8,19 +8,20 @@
 # pulling + retagging those is equivalent — see docs/computer-deploy.md.
 set -eu
 cd "$(dirname "$0")"
-VARIANT="${1:-all}"
-case "$VARIANT" in
-  standard|all)
+case "${1:-all}" in
+  standard)
     docker build --build-arg INSTALL_BLENDER=0 -t winkit/computer:latest .
     ;;
-esac
-case "$VARIANT" in
-  blender|all)
+  blender)
     docker build --build-arg INSTALL_BLENDER=1 -t winkit/computer:blender .
     ;;
-esac
-case "$VARIANT" in
-  standard|blender|all) ;;
-  *) echo "usage: build.sh [standard|blender|all]" >&2; exit 2 ;;
+  all)
+    docker build --build-arg INSTALL_BLENDER=0 -t winkit/computer:latest .
+    docker build --build-arg INSTALL_BLENDER=1 -t winkit/computer:blender .
+    ;;
+  *)
+    echo "usage: build.sh [standard|blender|all]" >&2
+    exit 2
+    ;;
 esac
 docker images winkit/computer
