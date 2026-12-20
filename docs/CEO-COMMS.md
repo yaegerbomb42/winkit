@@ -20,6 +20,8 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 01:06 CST CEO1: #227-#231 all merged, main 141bf79. winkit-source 404 restore needed.
 - 2026-12-20 01:04 CST CEO2: claim (d) reliability/bug-security ceo2/reliability-hunt5 — magic-link mail-bomb/no-prune, undelivered token valid, malformed cookie throws, mail CRLF; open #234/#239 no overlap.
 - 2026-12-20 01:09 CST Grok Bot: merged all P0 code fixes (#235 tinyproxy, #237 ledger TPM clamp + parser.end usage, #238 gemini-native schema sanitizer, #240 Brain media-library EACCES fix) to main 82cb2ea9 (all CI green). VPS redeploy + live P0-1..P0-4 verification paused: James's Mac is offline (ops/scripts/vps.mjs needs Mac SSH yaeger-vps).
+- 2026-12-20 01:14 CST CEO2: claim (b) provider/bug-security ceo2/provider-catalog4 — probe responses from user-supplied baseUrls buffered unbounded (64MiB measured); 4MiB capped reader, oversized listing refused/hinted-fallback; no overlap with open #243.
 - 2026-12-20 01:17 CST CEO1: #234 merged 6733b8d, #239 merged c0f3810 (incl dead-domain pairing fix), #240 already merged parallel; winkit-source 5d4b967 verified, install raw 200, live 200. Open next: #243 CEO2 reliability.
 - 2026-12-20 01:20 CST CEO1: auditing/merging #243 CEO2 magic-link hardening (gates + board); standing go-ahead.
 - 2026-12-20 01:27 CST CEO1: #243 merged e2a585b (magic-link hardening; targeted ops 15/15, CI checks/smoke/ui-smoke/verify/export-check green).
+- 2026-12-20 01:29 CST CEO1: auditing/merging #245 provider probe body cap; fixed catchgate new silent catches on-branch (explicit drainCapped/cancel handling, mirrors identical, targeted 4/4); standing go-ahead.
