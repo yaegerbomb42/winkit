@@ -1,0 +1,139 @@
+// Token economy lane: protected-line regex regression, duplicate
+// elision/collapse, slice memo byte-stability, threshold, compiler O(n).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { sliceToolResult, ToolEconomy, compileContext, estimateTokens,
+  isProtectedLine } from "../daemon/runs/pillar2.mjs";
+import { sliceRequestToolResults } from "../daemon/runs/wiring.mjs";
+
+const code = (n) => Array.from({ length: n }, (_, i) =>
+  `export const handler${i} = route("/api/resource/${i}", guard${i});`).join("\n");
+
+test("protected regex: errno stays case-sensitive, prose/code not protected", () => {
+  // Regression: E[A-Z]{3,} under /i matched "e + any 3 letters", marking
+  // nearly every real line protected and no-opping the slicer.
+  for (const line of ["export const x = 1;", "resource processed successfully",
+    "the server responded with content", "terrific weather today"])
+    assert.equal(isProtectedLine(line), false, line);
+  for (const line of ["error_code: EEXIST index: 1024", "exit_code: 1",
+    "FAIL assertion expected 1 got 2", "tests: 40 passed 2 failed",
+    "open failed: ENOENT", "schema: v2"])
+    assert.equal(isProtectedLine(line), true, line);
+});
+
+test("slicer actually slices code-like output, protected verbatim", () => {
+  const raw = code(600) + "\nerror_code: EEXIST index: 1024\nexit_code: 1 tests: 40 passed 2 failed\n" + code(600);
+  const r = sliceToolResult(raw, { query: "handler7" });
+  assert.ok(r.tokens < r.rawTokens / 3, `${r.rawTokens} -> ${r.tokens}`);
+  assert.ok(r.text.includes("error_code: EEXIST index: 1024"));
+  assert.equal(r.protectedKept, r.protectedTotal);
+  assert.equal(r.exhaustive, false);
+});
+
+test("duplicate lines collapse; protected duplicates never collapse", () => {
+  const spam = Array.from({ length: 2000 },
+    () => "routine heartbeat ok status nominal shard 3").join("\n");
+  const raw = spam + "\nexit_code: 1\nexit_code: 1\nexit_code: 1\n" + spam;
+  const r = sliceToolResult(raw, { query: "heartbeat" });
+  assert.ok(r.duplicatesCollapsed > 3000, `collapsed ${r.duplicatesCollapsed}`);
+  assert.match(r.text, /exact-duplicate lines collapsed/);
+  assert.equal(r.text.split("exit_code: 1").length - 1, 3,
+    "every protected occurrence kept verbatim");
+  assert.ok(r.tokens < r.rawTokens / 10);
+});
+
+test("duplicate tool results elided losslessly, latest kept", () => {
+  const file = code(200) + "\nerror_code: EEXIST index: 9";
+  const req = { messages: [
+    { role: "user", content: [{ type: "tool_result", text: file }] },
+    { role: "assistant", content: [{ type: "text", text: "checking" }] },
+    { role: "user", content: [{ type: "tool_result", text: file },
+      { type: "tool_result", text: "small" },
+      { type: "tool_result", text: "small" }] },
+  ] };
+  const out = sliceRequestToolResults(req, { query: "handler" });
+  assert.equal(out.deduped, 1, "only the earlier large duplicate elides");
+  assert.ok(out.savedTokens > 1000);
+  const stub = out.req.messages[0].content[0].text;
+  assert.match(stub, /duplicate elided: identical tool result/);
+  assert.ok(stub.includes("error_code: EEXIST index: 9"),
+    "protected lines ride the stub verbatim");
+  assert.equal(out.req.messages[2].content[0].text, file, "latest copy verbatim");
+  assert.equal(req.messages[0].content[0].text, file, "input not mutated");
+  assert.equal(out.req.messages[2].content[2].text, "small",
+    "small duplicates untouched (stub would not pay)");
+});
+
+test("slice memo: byte-stable across changing queries (economy + stateless)", () => {
+  const raw = code(800) + "\n" + Array.from({ length: 800 }, (_, i) =>
+    `event${i} processed queue depth ${i % 31}`).join("\n");
+  const req = () => ({ messages: [{ role: "user",
+    content: [{ type: "tool_result", text: raw }] }] });
+  const economy = new ToolEconomy();
+  const a = sliceRequestToolResults(req(), { economy, query: "event17 handler3" });
+  const b = sliceRequestToolResults(req(), { economy, query: "event999 totally different" });
+  assert.equal(a.req.messages[0].content[0].text,
+    b.req.messages[0].content[0].text, "economy memo: prefix bytes stable");
+  const c = sliceRequestToolResults(req(), { query: "event17 handler3" });
+  const d = sliceRequestToolResults(req(), { query: "event999 totally different" });
+  assert.equal(c.req.messages[0].content[0].text,
+    d.req.messages[0].content[0].text, "stateless memo: prefix bytes stable");
+  // Breaker trip changes gamma/head-tail key: re-slice, no stale memo.
+  for (let i = 0; i < 10; i++) economy.record({ refetched: i < 5 });
+  const e = sliceRequestToolResults(req(), { economy, query: "event17" });
+  assert.match(e.req.messages[0].content[0].text, /truncated, not exhaustive/);
+});
+
+test("threshold: medium results slice by default, opt-out respected", () => {
+  const medium = code(320); // ~5k tokens: under old 8k, over new 4k
+  assert.ok(estimateTokens(medium) > 4000 && estimateTokens(medium) < 8000);
+  const req = () => ({ messages: [{ role: "user",
+    content: [{ type: "tool_result", text: medium }] }] });
+  assert.equal(sliceRequestToolResults(req(), {}).sliced, 1);
+  assert.equal(sliceRequestToolResults(req(),
+    { thresholdTokens: 8000 }).sliced, 0);
+});
+
+test("compileContext running total respects budget at scale", () => {
+  const pool = Array.from({ length: 500 }, (_, i) => ({
+    id: `f${i}`, text: `fact ${i} ` + "x".repeat(400), recomputable: true,
+    reuse: 1, rederiveCost: 10000, value: 500 - i, risk: 0 }));
+  const c = compileContext({ state: { goal: "g" }, turns: [], pool },
+    { budgetTokens: 2000 });
+  assert.ok(c.tokens <= 2000, `tokens ${c.tokens}`);
+  assert.ok(c.pointers.length > 400);
+  assert.ok(c.text.includes("fact 0"), "highest value kept first");
+});
+
+test("session bench shape: >80% saved, protected recall 100%", () => {
+  const file = code(600);
+  const log = Array.from({ length: 2400 },
+    () => "routine heartbeat ok status nominal shard 3").join("\n")
+    + "\nerror_code: EEXIST index: 1024\nexit_code: 1 tests: 40 passed 2 failed\n"
+    + Array.from({ length: 800 }, (_, i) =>
+      `event${i} processed queue depth ${i % 31}`).join("\n");
+  const history = [file, log, file, file].map((text) =>
+    ({ role: "user", content: [{ type: "tool_result", text }] }));
+  const economy = new ToolEconomy();
+  let rawTotal = 0, sentTotal = 0;
+  for (let turn = 0; turn < 10; turn++) {
+    const req = { messages: history };
+    rawTotal += history.reduce((s, m) => s + estimateTokens(m.content[0].text), 0);
+    const out = sliceRequestToolResults(req,
+      { economy, query: `event${turn * 17} error` });
+    sentTotal += out.req.messages.reduce(
+      (s, m) => s + estimateTokens(m.content[0].text), 0);
+    assert.ok(out.req.messages[1].content[0].text
+      .includes("error_code: EEXIST index: 1024"));
+  }
+  assert.ok(sentTotal < rawTotal / 5, `${rawTotal} -> ${sentTotal}`);
+});
+
+test("long single line keeps a head slice, not dropped whole", () => {
+  const raw = JSON.stringify({ items: Array.from({ length: 2000 }, (_, i) =>
+    ({ id: i, name: `item-${i}`, value: i * 7 })) });
+  const r = sliceToolResult(raw, { query: "item-3" });
+  assert.ok(r.tokens < r.rawTokens / 3);
+  assert.ok(r.text.includes('"id":0'), "head of the line retained");
+  assert.equal(r.exhaustive, false);
+});

@@ -122,7 +122,11 @@ const anthropicBody = () => {
   const messages = [{ role: "user", content: "Build the dashboard feature" }];
   for (let i = 0; i < 10; i++) {
     messages.push({ role: "assistant", content: [{ type: "tool_use", id: "toolu_" + i, name: "Bash", input: { command: "cat file" } }] });
-    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_" + i, content: bulky(20000) }] });
+    // Distinct multi-line results: identical copies are now elided
+    // losslessly by pillar2 dedupe before the first attempt.
+    const distinct = Array.from({ length: 400 }, (_, j) =>
+      `result${i} line${j} ` + "y".repeat(40)).join("\n");
+    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_" + i, content: distinct }] });
   }
   messages.push({ role: "user", content: "Now wire the chart" });
   return { model: "claude-sonnet-4", system: "You are Winkit.", messages, max_tokens: 1000, stream: false };

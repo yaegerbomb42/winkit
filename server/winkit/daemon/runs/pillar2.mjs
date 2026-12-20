@@ -47,9 +47,25 @@ const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 // claims. Protected constraint tokens are preserved verbatim
 // (anti distillation-laundering): error codes, indices, flags, exit
 // status, test totals/failures, schema/units/denominators.
-const PROTECTED = /error|exception|fail|assert|panic|fatal|not ok|exit[_ ]?(code|status)|error_code|index\s*[:=]|is_\w+\s*[:=]\s*(true|false)|\b(E[A-Z]{3,}|ENOENT|EEXIST)\b|tests?\s*[:=]?\s*\d+\s*(passed|failed)|\d+\s*(passed|failed|skipped)|denominator|schema|units?\s*[:=]|^\s*(?:[-+]|@@|diff --git)/i;
-const VERDICT = /^\s*(PASS|FAIL|OK|not ok)\b|\b(all tests passed|build (succeeded|failed))\b/i;
-export const isProtectedLine = (line) => PROTECTED.test(line) || VERDICT.test(line);
+// NOTE: the errno alternative must stay case-SENSITIVE and separate.
+// Folded into the /i regex it read as "e followed by any 3 letters",
+// which marked nearly every English/code line protected (export,
+// resource, processed...) and silently turned the slicer into a no-op
+// on real tool output while synthetic noise-line tests stayed green.
+const PROTECTED = [
+  /\b(?:error|exception|fail|assert|panic|fatal)/i,
+  /not ok|exit[_ ]?(?:code|status)|error_code/i,
+  /(?:index|units?)\s*[:=]/i,
+  /is_\w{1,64}\s*[:=]\s*(?:true|false)/i,
+  /tests?\s*[:=]?\s*\d{1,9}\s*(?:passed|failed)/i,
+  /\d{1,9}\s*(?:passed|failed|skipped)/i,
+  /\b(?:denominator|schema)\b/i,
+  /^\s*(?:[-+]|@@|diff --git)/,
+  /\b(?:E[A-Z]{3,}|ENOENT|EEXIST)\b/, // case-sensitive: see note above
+  /^\s*(?:PASS|FAIL|OK|not ok)\b/i,
+  /\b(?:all tests passed|build (?:succeeded|failed))\b/i,
+];
+export const isProtectedLine = (line) => PROTECTED.some((re) => re.test(line));
 
 export class EvidenceStore {
   constructor() { this.l0 = new Map(); this.seq = 0; }
@@ -75,10 +91,30 @@ export function sliceToolResult(raw, {
   const rawTokens = estimateTokens(raw);
   const l0Id = store ? store.putRaw(raw, source) : null;
   const cap = Math.max(0, Math.min(budgetTokens, Math.ceil(gamma * rawTokens) || budgetTokens));
-  const lines = raw.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  // Split very long non-protected lines (minified JSON, one-line files)
+  // into chunks so the knapsack can keep a head slice instead of
+  // dropping the whole line for exceeding the cap alone.
+  // Chunk pieces are non-protected by construction (only non-protected
+  // lines chunk): a piece starting with "-"/"+" must not inherit the
+  // diff-line protection meant for whole lines.
+  const rawLines = [];
+  for (let at = 0; at < raw.length;) {
+    const nl = raw.indexOf("\n", at);
+    if (nl === -1) { rawLines.push(raw.slice(at)); break; }
+    rawLines.push(raw.slice(at, nl + 1)); at = nl + 1;
+  }
+  const lines = rawLines.flatMap((line) => {
+    if (line.length <= 2400 || isProtectedLine(line))
+      return [{ text: line, chunked: false }];
+    const pieces = [];
+    for (let at = 0; at < line.length; at += 1200)
+      pieces.push({ text: line.slice(at, at + 1200), chunked: true });
+    return pieces;
+  });
   if (rawTokens <= cap && !headTailOnly) {
     return { text: raw, tokens: rawTokens, rawTokens, saved: 0, complete: true,
-      exhaustive: true, l0Id, pointers: [], protectedKept: lines.filter(isProtectedLine).length };
+      exhaustive: true, l0Id, pointers: [],
+      protectedKept: lines.filter((l) => !l.chunked && isProtectedLine(l.text)).length };
   }
   if (headTailOnly) { // sufficiency circuit-breaker path: no distillation
     const h = PILLAR2_CONSTANTS.headTailTokens * 4;
@@ -86,29 +122,51 @@ export function sliceToolResult(raw, {
     return { text, tokens: estimateTokens(text), rawTokens, saved: rawTokens - estimateTokens(text),
       complete: false, exhaustive: false, l0Id, pointers: l0Id ? [l0Id] : [], protectedKept: 0 };
   }
-  const terms = new Set(query.toLowerCase().match(/[\w$]+/g) ?? []);
+  const terms = [...new Set(query.toLowerCase().match(/[\w$]+/g) ?? [])];
+  // Exact-duplicate non-protected lines (log spam, repeated warnings)
+  // collapse to their first occurrence: the information content is the
+  // line plus its multiplicity, reported in the marker. Protected lines
+  // are never collapsed (test totals / error codes stay verbatim, every
+  // occurrence), and short lines keep structure (blank lines, braces).
+  const seenLines = new Set();
+  let duplicatesCollapsed = 0;
   let pos = 0;
-  const chunks = lines.map((text) => {
+  const chunks = lines.map(({ text, chunked }, idx) => {
     const start = pos; pos += Buffer.byteLength(text);
-    const mandatory = isProtectedLine(text);
-    const score = 1 + [...terms].filter((t) => text.toLowerCase().includes(t)).length * 12;
-    return { text, start, end: pos, mandatory, score, keep: mandatory };
+    const mandatory = !chunked && isProtectedLine(text);
+    const trimmed = text.trim();
+    let duplicate = false;
+    if (!mandatory && trimmed.length >= 16) {
+      if (seenLines.has(trimmed)) { duplicate = true; duplicatesCollapsed++; }
+      else seenLines.add(trimmed);
+    }
+    const lower = terms.length ? text.toLowerCase() : "";
+    // Small head prior (tie-break only, << query weight): beginnings of
+    // outputs carry headers/schema, and a chunked long line must retain
+    // its head rather than an arbitrary middle chunk.
+    const score = 1 + 1 / (1 + idx * 0.01)
+      + terms.filter((t) => lower.includes(t)).length * 12;
+    return { text, start, end: pos, mandatory, score, duplicate,
+      tokens: estimateTokens(text), keep: mandatory };
   });
   // Error-first: mandatory lines always kept even over cap (overflow reported).
-  let used = chunks.filter((c) => c.keep).reduce((s, c) => s + estimateTokens(c.text), 0);
-  const rest = chunks.filter((c) => !c.keep)
-    .sort((a, b) => b.score / Math.max(1, estimateTokens(b.text)) - a.score / Math.max(1, estimateTokens(a.text)));
+  let used = chunks.filter((c) => c.keep).reduce((s, c) => s + c.tokens, 0);
+  const rest = chunks.filter((c) => !c.keep && !c.duplicate)
+    .sort((a, b) => b.score / Math.max(1, b.tokens) - a.score / Math.max(1, a.tokens));
   for (const c of rest) {
-    const n = estimateTokens(c.text);
-    if (used + n <= cap) { c.keep = true; used += n; }
+    if (used + c.tokens <= cap) { c.keep = true; used += c.tokens; }
   }
   const kept = chunks.filter((c) => c.keep);
-  const dropped = chunks.filter((c) => !c.keep);
-  const marker = dropped.length ? `\n[...${dropped.length} lines omitted, not exhaustive; raw at ${l0Id ?? source}...]\n` : "";
+  const dropped = chunks.filter((c) => !c.keep && !c.duplicate);
+  const notes = [];
+  if (dropped.length) notes.push(`${dropped.length} lines omitted, not exhaustive; raw at ${l0Id ?? source}`);
+  if (duplicatesCollapsed) notes.push(`${duplicatesCollapsed} exact-duplicate lines collapsed to first occurrence`);
+  const marker = notes.length ? `\n[...${notes.join("; ")}...]\n` : "";
   const text = kept.map((c) => c.text).join("") + marker;
   const tokens = estimateTokens(text);
-  return { text, tokens, rawTokens, saved: rawTokens - tokens,
-    complete: dropped.length === 0, exhaustive: dropped.length === 0, l0Id,
+  return { text, tokens, rawTokens, saved: rawTokens - tokens, duplicatesCollapsed,
+    complete: dropped.length === 0 && duplicatesCollapsed === 0,
+    exhaustive: dropped.length === 0, l0Id,
     pointers: dropped.map((c) => ({ source, start: c.start, end: c.end, l0Id })),
     protectedKept: kept.filter((c) => c.mandatory).length,
     protectedTotal: chunks.filter((c) => c.mandatory).length,
@@ -116,8 +174,32 @@ export function sliceToolResult(raw, {
 }
 
 // Beta sufficiency adaptation: re-fetch within 3 turns = over-slicing.
+// Bounded LRU of slice results keyed by content hash. The gateway
+// resends history every turn with a *changing* user query; without
+// memoization the same tool result slices to different bytes each turn,
+// defeating provider prefix caching and re-paying the slice CPU. First
+// slice wins for a given (content, gamma, breaker) key, so resent
+// history stays byte-stable. Gamma/breaker changes re-slice (intended
+// adaptation, rare).
+export class SliceMemo {
+  constructor({ max = 128 } = {}) { this.max = max; this.map = new Map(); }
+  get(key) {
+    const v = this.map.get(key);
+    if (v !== undefined) { this.map.delete(key); this.map.set(key, v); }
+    return v ?? null;
+  }
+  put(key, value) {
+    if (this.map.size >= this.max) this.map.delete(this.map.keys().next().value);
+    this.map.set(key, value);
+    return value;
+  }
+  get size() { return this.map.size; }
+}
+export const sliceMemoKey = (raw, gamma, headTailOnly) =>
+  `${sha256(String(raw ?? ""))}|${Number(gamma).toFixed(3)}|${headTailOnly ? 1 : 0}`;
+
 export class ToolEconomy {
-  constructor() { this.alpha = 1; this.beta = 1; this.calls = 0; }
+  alpha = 1; beta = 1; calls = 0; memo = new SliceMemo();
   get failureRate() { return this.beta / (this.alpha + this.beta); }
   get breakerTripped() { return this.calls >= 10 && this.failureRate > PILLAR2_CONSTANTS.sufficiencyBreaker; }
   gamma(base = PILLAR2_CONSTANTS.toolGamma) {
@@ -129,7 +211,12 @@ export class ToolEconomy {
     if (refetched) this.beta++; else this.alpha++;
   }
   slice(raw, opts = {}) {
-    return sliceToolResult(raw, { ...opts, gamma: this.gamma(), headTailOnly: this.breakerTripped });
+    const gamma = this.gamma(), headTailOnly = this.breakerTripped;
+    if (opts.store) // L0 lineage side effect: never memoize
+      return sliceToolResult(raw, { ...opts, gamma, headTailOnly });
+    const key = sliceMemoKey(raw, gamma, headTailOnly);
+    return this.memo.get(key)
+      ?? this.memo.put(key, sliceToolResult(raw, { ...opts, gamma, headTailOnly }));
   }
 }
 
@@ -336,10 +423,14 @@ export function compileContext({ state = {}, turns = [], pool = [] } = {},
       eligible: price * delta <= (e.reuse ?? 0) * (e.rederiveCost ?? 0) };
   });
   const render = () => head + rows.map((r) => (r.keep ? r.full : r.pointer)).join("");
+  // Running total (per-part ceilings overestimate by <1 token/row, so the
+  // budget check stays conservative) instead of re-rendering and
+  // re-estimating the whole context for every candidate row: O(n) not O(n^2).
+  let running = estimateTokens(head)
+    + rows.reduce((sum, r) => sum + estimateTokens(r.keep ? r.full : r.pointer), 0);
   for (const r of rows.filter((r) => !r.keep && r.eligible && r.delta > 0)
     .sort((a, b) => (b.e.value ?? 0) / b.delta - (a.e.value ?? 0) / a.delta)) {
-    r.keep = true;
-    if (estimateTokens(render()) > budgetTokens) r.keep = false;
+    if (running + r.delta <= budgetTokens) { r.keep = true; running += r.delta; }
   }
   let risk = rows.reduce((s, r) => s + (r.keep ? 0 : (r.e.risk ?? 0)), 0);
   for (const r of rows.filter((r) => !r.keep && r.delta > 0)
