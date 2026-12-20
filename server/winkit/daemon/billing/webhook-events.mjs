@@ -42,6 +42,9 @@
 //   - Period ends are validated, not trusted: Stripe unix seconds
 //     outside 2000..2100 (e.g. a millisecond value) are rejected
 //     instead of stored as a far-future date.
+//   - Price ids are own-property lookups: an id named like an
+//     Object.prototype member ("toString", "__proto__", ...) is an
+//     unknown price unless configured, and a configured one still maps.
 //   - Unknown event types and malformed payloads return
 //     { ignored: reason } and never throw: the endpoint can 200 them
 //     (retrying will not fix them) and log the reason.
@@ -57,7 +60,8 @@ const MAX_PERIOD_SEC = Date.UTC(2100, 0, 1) / 1000;
  * is ambiguous and dropped rather than resolved by iteration order.
  */
 export function priceTierMap(provider, env = process.env) {
-  const prefix = PRICE_ENV_PREFIX[provider];
+  const prefix = Object.hasOwn(PRICE_ENV_PREFIX, provider ?? "")
+    ? PRICE_ENV_PREFIX[provider] : undefined;
   if (!prefix || !env) return {};
   const map = {};
   const ambiguous = new Set();
@@ -68,7 +72,11 @@ export function priceTierMap(provider, env = process.env) {
     const priceId = typeof raw === "string" ? raw.trim() : "";
     if (!priceId || /[\s\u0000-\u001f\u007f]/.test(priceId)) continue;
     if (Object.hasOwn(map, priceId)) ambiguous.add(priceId);
-    else map[priceId] = tier;
+    // defineProperty, not assignment: map["__proto__"] = tier would set
+    // the prototype and silently drop the configured price, while
+    // checkout.mjs reported the same config enabled.
+    else Object.defineProperty(map, priceId,
+      { value: tier, enumerable: true, writable: true, configurable: true });
   }
   for (const priceId of ambiguous) delete map[priceId];
   return map;
@@ -106,8 +114,15 @@ function periodEndFromIso(v) {
 function tierFromPrices(priceIds, priceToTier) {
   const tiers = new Set();
   for (const priceId of priceIds) {
-    const tier = priceId ? priceToTier[priceId] : undefined;
-    if (!tier) return { reason: `unknown price id: ${String(priceId)}` };
+    // Own-property lookup only: an unconfigured price id named
+    // "toString"/"constructor"/"__proto__" must not resolve through
+    // Object.prototype into a function/object "tier" that bypasses the
+    // unknown-price guard and throws downstream in applyBillingEvent.
+    const tier = priceId && Object.hasOwn(priceToTier, priceId)
+      ? priceToTier[priceId] : undefined;
+    if (!tier || !Object.hasOwn(TIERS, tier)) {
+      return { reason: `unknown price id: ${String(priceId)}` };
+    }
     tiers.add(tier);
   }
   if (tiers.size === 0) return { reason: "subscription carries no price id" };
