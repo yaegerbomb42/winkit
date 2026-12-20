@@ -295,3 +295,61 @@ test("unknown/corrupt entitlement state fails closed, never unlimited", () => {
   assert.equal(badDate.tier, "always-on");
   assert.equal(badDate.concurrentRuns, 2);
 });
+
+test("stale events for a previous subscription cannot touch the current one", () => {
+  // Cancel + re-checkout: record now points at sub_new (team). Late,
+  // out-of-order webhooks for sub_old still carry the account id.
+  let { record } = applyBillingEvent(null, created({
+    id: "evt_old_created", providerSubscriptionId: "sub_old",
+  }), T0);
+  record = applyBillingEvent(record, {
+    id: "evt_old_deleted", type: "subscription_deleted",
+    accountId: "acct_1", provider: "paddle", providerSubscriptionId: "sub_old",
+  }, days(1)).record;
+  record = applyBillingEvent(record, created({
+    id: "evt_new_created", tier: "team", providerSubscriptionId: "sub_new",
+    currentPeriodEnd: days(31).toISOString(),
+  }), days(2)).record;
+  assert.equal(record.status, "active");
+  assert.equal(record.tier, "team");
+
+  const stale = [
+    { id: "evt_stale_del", type: "subscription_deleted" },
+    { id: "evt_stale_fail", type: "payment_failed" },
+    { id: "evt_stale_upd", type: "subscription_updated", tier: "always-on",
+      currentPeriodEnd: days(5).toISOString() },
+    { id: "evt_stale_paid", type: "payment_succeeded",
+      currentPeriodEnd: days(5).toISOString() },
+    // Same id string, wrong provider: still not this subscription.
+    { id: "evt_stale_prov", type: "subscription_deleted", provider: "stripe",
+      providerSubscriptionId: "sub_new" },
+  ];
+  for (const ev of stale) {
+    const out = applyBillingEvent(record, {
+      accountId: "acct_1", provider: "paddle",
+      providerSubscriptionId: "sub_old", ...ev,
+    }, days(3));
+    assert.equal(out.applied, false, ev.type);
+    assert.match(out.reason, /stale event/);
+    assert.equal(out.record, record);
+  }
+  assert.equal(record.status, "active");
+  assert.equal(record.tier, "team");
+  assert.equal(record.currentPeriodEnd, days(31).toISOString());
+  assert.equal(record.graceUntil, null);
+
+  // The current subscription's own events still apply, and events
+  // without a subscription id (dispute/operator) are not stale-guarded.
+  const failed = applyBillingEvent(record, {
+    id: "evt_new_fail", type: "payment_failed", accountId: "acct_1",
+    provider: "paddle", providerSubscriptionId: "sub_new",
+  }, days(3));
+  assert.equal(failed.applied, true);
+  assert.equal(failed.record.status, "past_due");
+  const dispute = applyBillingEvent(record, {
+    id: "evt_dispute", type: "dispute_opened", accountId: "acct_1",
+    provider: "paddle",
+  }, days(3));
+  assert.equal(dispute.applied, true);
+  assert.equal(dispute.record.status, "suspended");
+});

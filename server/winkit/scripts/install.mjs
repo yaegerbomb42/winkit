@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv } from "./lib/install-config.mjs";
 import { describeHardware, detectHardware, ensureOllama, readHelperState, startVmViaDaemon, writeHelperState } from "./lib/helper.mjs";
 import { OLLAMA_DEFAULT_HOST, VM_SIZE_IDS, recommendSetup } from "../shared/hardware.mjs";
+import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
 
 export { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv };
 
@@ -326,11 +327,7 @@ function shellQuote(s) {
 }
 
 function writePrivate(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, text, { mode: 0o600, dirMode: 0o700 });
 }
 
 /**

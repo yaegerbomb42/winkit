@@ -7,6 +7,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
 import { fileURLToPath } from "node:url";
 const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 
@@ -141,11 +142,7 @@ function readVault() {
 }
 
 function writePrivate(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + ".tmp";
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
-  fs.chmodSync(file, 0o600);
+  writeFileAtomicSync(file, data, { mode: 0o600, dirMode: 0o700 });
 }
 
 function writeVault(data) {

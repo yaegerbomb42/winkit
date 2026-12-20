@@ -21,7 +21,8 @@ is green; UI labels guarded by tests/growth-assets.test.mjs). Sketch:
 Title: Show HN: Winkit – an agent harness you give a deadline, not a dial
 Body: I kept bouncing off chat agents for long tasks, so Winkit is one input
 bar + a time budget. It runs a single trajectory on free providers
-(Gemini/OpenRouter :free/Groq/Cerebras) or local Ollama/paired daemon,
+(Gemini/OpenRouter :free/Groq; Cerebras is a trial, labeled as such) or
+local Ollama/paired daemon,
 paces quota so a 24h run doesn't burn a daily limit in 15 minutes, routes
 each step by learned capability + quota price, slices tool results to save
 tokens, and labels unknown outcomes UNCERTAIN instead of fabricating.
