@@ -34,13 +34,37 @@ function parseArgs(argv) {
   return opts;
 }
 
-// Quote-aware attribute scan on one tag string.
+// Quote-aware attribute scan on one tag string. Hand parser instead of one
+// large regex: name, optional = value (quoted or bare), repeat.
+const NAME_CHAR = /[\w:.-]/;
+function readAttrValue(body, i) {
+  const quote = body[i];
+  if (quote === '"' || quote === "'") {
+    const end = body.indexOf(quote, i + 1);
+    return end === -1 ? [body.slice(i + 1), body.length] : [body.slice(i + 1, end), end + 1];
+  }
+  let j = i;
+  while (j < body.length && !/[\s"'`>]/.test(body[j])) j++;
+  return [body.slice(i, j), j];
+}
 function attrsOf(tag) {
   const attrs = {};
   const body = tag.replace(/^<[a-z0-9-]+/i, "").replace(/\/?>$/, "");
-  const re = /([a-zA-Z_:][-\w:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>`]+)))?/g;
-  let m;
-  while ((m = re.exec(body))) attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
+  let i = 0;
+  while (i < body.length) {
+    while (i < body.length && /\s/.test(body[i])) i++;
+    const nameStart = i;
+    while (i < body.length && NAME_CHAR.test(body[i])) i++;
+    if (i === nameStart) { i++; continue; }
+    const name = body.slice(nameStart, i).toLowerCase();
+    while (i < body.length && /\s/.test(body[i])) i++;
+    if (body[i] !== "=") { attrs[name] = ""; continue; }
+    i++;
+    while (i < body.length && /\s/.test(body[i])) i++;
+    const [value, next] = readAttrValue(body, i);
+    attrs[name] = value;
+    i = next;
+  }
   return attrs;
 }
 
@@ -128,23 +152,22 @@ export function sweep(files, { root = REPO_ROOT } = {}) {
   return results;
 }
 
+function printResult(r) {
+  if (r.error) { console.log(`${r.file}: ERROR ${r.error}`); return; }
+  const counts = { handled: 0, disabled: 0, review: 0, suspect: 0 };
+  for (const e of r.elements) counts[e.status]++;
+  console.log(`\n${r.file}: ${r.elements.length} interactive elements`);
+  console.log(`  handled ${counts.handled} \u00b7 disabled ${counts.disabled} \u00b7 review ${counts.review} \u00b7 suspect ${counts.suspect}`);
+  for (const e of r.elements.filter((e) => e.status === "suspect" || e.status === "review")) {
+    console.log(`  ${e.status.padEnd(8)} line ${String(e.line).padEnd(5)} <${e.tag}> ${e.id ? "#" + e.id + " " : ""}${e.text}`);
+  }
+}
+
 function main(argv) {
   const opts = parseArgs(argv);
   const results = sweep(opts.files);
-  if (opts.json) {
-    console.log(JSON.stringify(results, null, 2));
-  } else {
-    for (const r of results) {
-      if (r.error) { console.log(`${r.file}: ERROR ${r.error}`); continue; }
-      const counts = { handled: 0, disabled: 0, review: 0, suspect: 0 };
-      for (const e of r.elements) counts[e.status]++;
-      console.log(`\n${r.file}: ${r.elements.length} interactive elements`);
-      console.log(`  handled ${counts.handled} · disabled ${counts.disabled} · review ${counts.review} · suspect ${counts.suspect}`);
-      for (const e of r.elements.filter((e) => e.status === "suspect" || e.status === "review")) {
-        console.log(`  ${e.status.padEnd(8)} line ${String(e.line).padEnd(5)} <${e.tag}> ${e.id ? "#" + e.id + " " : ""}${e.text}`);
-      }
-    }
-  }
+  if (opts.json) console.log(JSON.stringify(results, null, 2));
+  else for (const r of results) printResult(r);
   const suspects = results.flatMap((r) => r.elements.filter((e) => e.status === "suspect"));
   if (opts.strict && suspects.length) process.exitCode = 1;
 }
