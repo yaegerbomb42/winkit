@@ -154,7 +154,7 @@ export async function listeningPorts(scoped: string): Promise<{ ports: number[];
         return { ports, transport: "daemon" };
       }
       // 404 = old daemon without the preview bridge; fall through to docker.
-      await cancelDaemonBody(r);
+      if (r.status === 404) await cancelDaemonBody(r);
       if (r.status !== 404) {
         const j = (await readDaemonJson(r, MAX_DAEMON_TICKET_BYTES)) as { error?: string };
         return { ports: [], error: j.error || `daemon preview unavailable (${r.status})`, transport: "daemon" };
