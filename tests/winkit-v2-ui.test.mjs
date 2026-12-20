@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-19-7"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-19-8"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -434,7 +434,7 @@ assert.ok(!/encodeReplay[\s\S]{0,900}settings\.keys/.test(js), "replay payload n
 assert.ok(js.includes("beforeinstallprompt"), "PWA install prompt captured");
 assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, "manifest shortcuts");
 /* Replay round-trip via extracted helpers with stubbed globals. */
-const replaySrc = extract("encodeReplay") + "\n" + extract("decodeReplay");
+const replaySrc = ["normalizeJournalEntry", "normalizeJournal", "runJournal", "runTokens", "encodeReplay", "decodeReplay"].map(extract).join("\n");
 const replayFns = eval("(() => { const runVerification = (r) => r.verification === 'verified' ? 'verified' : 'unverified'; " + replaySrc + "; return { encodeReplay, decodeReplay }; })()");
 const rt = replayFns.decodeReplay(replayFns.encodeReplay({ task: "T\u00e9st \u2603", status: "done", presetLabel: "10m", elapsedMs: 1000, engine: "this tab", model: "m", verification: "unverified", startedAt: 1, output: "hello", journal: [{ atMs: 0, kind: "start", text: "go" }] }));
 assert.equal(rt.task, "T\u00e9st \u2603");
@@ -455,6 +455,10 @@ assert.ok(js.includes("function trajHudHtml") && js.includes("function recordUsa
 assert.ok(js.includes("chatOnce.lastUsage"), "provider usage captured");
 assert.ok(js.includes("token burn rate"), "burn rate shown");
 assert.ok(js.includes("data-traj-filter"), "trajectory filters wired");
+assert.ok(html.includes('id="replay-scrub"') && js.includes("function reconstructReplay"), "scrubbable trajectory replay");
+assert.ok(js.includes("function registryStepsToJournal") && js.includes("attachRegistryJournal"), "registry journal rendering");
+assert.ok(js.includes("FREE_TASK_ALLOWANCE = 2") && js.includes("function curatedNextActions"), "2-task allowance + ranked next action");
+assert.ok(js.includes("second_task_qualified") && js.includes("function isQualifiedTask"), "qualified-task telemetry ids");
 const trajSrc = extract("trajKindClass") + "\n" + extract("fmtTokens") + "\n" + extract("runTokens") + "\n" + extract("recordUsage");
 const trajFns = eval("(() => { " + trajSrc + "; return { trajKindClass, fmtTokens, recordUsage }; })()");
 assert.equal(trajFns.trajKindClass("step 3"), "step");
