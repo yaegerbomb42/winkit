@@ -54,9 +54,11 @@
   .bar{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
   .bar:focus-within{border-color:var(--green)}
   #task{width:100%;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:18px;line-height:1.45;color:var(--ink);min-height:52px;max-height:38dvh;padding:2px 4px}
-  #task::placeholder{color:#857d6d}
+  #task::placeholder{color:#6f695d}
   .bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
-  .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:min(100%,220px)}
+  .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 240px;min-width:0}
+  .presets:empty{display:none}
+  .view-title:focus{outline:none}
   .run-for{font-size:13px;color:var(--muted);font-weight:600}
   .preset{white-space:nowrap;flex:none;border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
   .preset:hover{border-color:var(--green);color:var(--green-dark)}
@@ -177,6 +179,7 @@
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
         <button class="linkish" id="past-link" type="button">Past runs</button>
+        <button class="linkish" id="home-run-link" type="button" hidden>Run in progress — back to it</button>
         <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
@@ -204,9 +207,9 @@
         <p class="hint" id="model-hint"></p>
       </div>
       <div class="field">
-        <label for="runner-url">Local daemon address <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
-        <input id="runner-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:7311">
-        <p class="hint">If a Winkit daemon is paired, runs go to it and keep going with the tab closed. Without one, the trajectory runs in this tab against your provider — closing the tab stops it.</p>
+        <label for="runner-url">Winkit daemon address <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
+        <input id="runner-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:7777">
+        <p class="hint">If a Winkit daemon is paired, runs go to it and keep going with the tab closed. Without one, the trajectory runs in this tab against your provider — closing the tab stops it. To pair: start the daemon and open the <code>/#pair=…</code> link it prints, or paste its pairing code below.</p>
       </div>
       <div class="field">
         <label for="daemon-pair">Daemon pairing code <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
@@ -224,7 +227,7 @@
     </section>
 
     <section id="view-run" hidden>
-      <p class="run-task" id="run-task" tabindex="-1" data-focus></p>
+      <p class="run-task view-title" id="run-task" data-focus></p>
       <p class="clock" id="run-clock"></p>
       <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
       <div class="run-controls">
@@ -238,7 +241,7 @@
     </section>
 
     <section id="view-output" hidden>
-      <p class="output-label" tabindex="-1" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
+      <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <p class="output-meta" id="output-meta"></p>
       <div class="output-actions">
@@ -262,7 +265,11 @@
     <section id="view-dashboard" hidden>
       <h2 tabindex="-1" data-focus>Dashboard</h2>
       <p class="sub" style="margin-bottom:0">Everything Winkit knows on this browser: runs, providers, ledger, routing, pillars, analytics. Measured means counted here; fixture means an estimate; empty means empty. Runs without a verify pass are tagged unverified.</p>
-      <div class="dash-tabs" role="group" aria-label="Dashboard sections" id="dash-tabs"></div>
+      <div class="setup-actions" id="dash-running" hidden style="margin-top:14px">
+        <button class="primary" id="dash-running-back" type="button">Back to the running task</button>
+        <span class="quiet" id="dash-running-label"></span>
+      </div>
+      <div class="dash-tabs" role="tablist" aria-label="Dashboard sections" id="dash-tabs"></div>
       <div class="dash-panel" id="dash-panel"></div>
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
@@ -291,8 +298,7 @@ const PROVIDERS = {
     note: "Free tier (checked 2026-12-19): Flash-Lite models allow roughly 500 requests/day; Flash roughly 20/day, per project. Your exact limits are in AI Studio. Only the models below are offered, because they are the ones with a free tier.",
     freeModels: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-flash-lite"],
     defaultModel: "gemini-3.5-flash-lite",
-    paceMs: 7000,
-    authHeader: "x-goog-api-key"
+    paceMs: 7000
   },
   openrouter: {
     name: "OpenRouter",
@@ -364,7 +370,7 @@ const PRESETS = [
 ];
 const SETTINGS_KEY = "winkit.v2.settings";
 const RUNS_KEY = "winkit.v2.runs";
-const DEFAULT_RUNNER = "http://localhost:7311";
+const DEFAULT_RUNNER = "http://localhost:7777";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -528,6 +534,9 @@ function plainHttpError(id, status, bodyText, key) {
   if (status === 401 || status === 403) return new ProviderError(status, name + " rejected the key (" + status + "). Check the key was copied whole and belongs to " + name + "." + tail);
   if (status === 402) return new ProviderError(status, name + " says this account cannot pay for API calls (402) — no credits, or the plan has no API usage. Add credits there, or pick a free provider." + tail);
   if (status === 429) return new ProviderError(status, name + " rate limit hit (429). The free allowance for this minute or day is used up." + tail);
+  if (status === 400 && /api key|invalid.{0,20}key|key.{0,20}invalid/i.test(detail)) {
+    return new ProviderError(status, name + " rejected the key (400). Check the key was copied whole and belongs to " + name + "." + tail);
+  }
   if (status === 404) return new ProviderError(status, name + " could not find that model (404). It may have been retired — re-run setup to read the current list." + tail);
   if (status >= 500) return new ProviderError(status, name + " had a server error (" + status + "). That is on their side; trying again later may work." + tail);
   return new ProviderError(status, name + " returned HTTP " + status + "." + tail);
@@ -665,11 +674,19 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 
 /* ---------- views ---------- */
 const VIEWS = ["home", "setup", "run", "output", "past", "dashboard"];
+let currentView = "home";
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   window.scrollTo(0, 0);
-  const target = document.querySelector("#view-" + view + " [data-focus]");
-  if (target) target.focus({ preventScroll: true });
+  if (currentView !== view) {
+    currentView = view;
+    const target = document.querySelector("#view-" + view + " [data-focus]") ||
+      $("view-" + view).querySelector("h1, h2, .view-title");
+    if (target) {
+      if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+      target.focus({ preventScroll: true });
+    }
+  }
 }
 function currentPreset() { return PRESETS.find((p) => p.id === settings.preset) || PRESETS[1]; }
 function hasUsableModel() {
@@ -685,7 +702,7 @@ function refreshModelLink() {
 }
 
 /* ---------- home ---------- */
-function renderPresets() {
+function renderPresets(keepFocus) {
   const box = $("presets");
   box.innerHTML = "";
   for (const p of PRESETS) {
@@ -696,8 +713,9 @@ function renderPresets() {
     b.setAttribute("aria-label", "Run for " + p.spoken);
     b.title = "Run for " + p.spoken;
     b.setAttribute("aria-pressed", String(p.id === settings.preset));
-    b.addEventListener("click", () => { settings.preset = p.id; saveSettings(); renderPresets(); });
+    b.addEventListener("click", () => { settings.preset = p.id; saveSettings(); renderPresets(true); });
     box.appendChild(b);
+    if (keepFocus && p.id === settings.preset) b.focus();
   }
   const cur = currentPreset();
   $("preset-hint").textContent = cur.ms == null
@@ -717,7 +735,7 @@ function autoGrow() {
 let setupProvider = settings.providerId;
 let pendingTask = null; /* task waiting on setup, started right after save */
 
-function renderSetup() {
+function renderSetup(keepProviderFocus) {
   const box = $("providers");
   box.innerHTML = "";
   for (const [id, p] of Object.entries(PROVIDERS)) {
@@ -726,8 +744,9 @@ function renderSetup() {
     b.className = "provider";
     b.setAttribute("aria-pressed", String(id === setupProvider));
     b.innerHTML = "<b>" + esc(p.name) + "</b><span>" + esc(p.tagline) + "</span>";
-    b.addEventListener("click", () => { setupProvider = id; renderSetup(); });
+    b.addEventListener("click", () => { setupProvider = id; renderSetup(true); });
     box.appendChild(b);
+    if (keepProviderFocus && id === setupProvider) b.focus();
   }
   const p = PROVIDERS[setupProvider];
   $("provider-note").textContent = p.note;
@@ -775,8 +794,10 @@ function renderSetup() {
       : setupProvider === "openrouter"
         ? "Free models only, read live from OpenRouter at validate. A capable named :free model is preferred over the openrouter/free router, which can route to a tiny model."
         : "Free models only. The list is re-read from " + p.name + " when you validate.";
-  $("setup-status").textContent = "";
   $("setup-status").className = "";
+  $("setup-status").textContent = pendingTask
+    ? "One step first: connect a free model or local Ollama, and this task starts right after — “" + pendingTask.slice(0, 120) + "” (" + currentPreset().label + ")."
+    : "";
   refreshSetupSave();
   refreshPairBtn();
 }
@@ -812,7 +833,7 @@ async function saveSetup() {
       settings.ollamaUrl = ollama.replace(/\/+$/, "");
     }
     const runnerCheck = $("runner-url").value.trim();
-    if (runnerCheck && !validHttpUrl(runnerCheck)) throw new ProviderError(0, "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7311 — fix it, or clear the field to run in this tab.");
+    if (runnerCheck && !validHttpUrl(runnerCheck)) throw new ProviderError(0, "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7777 — fix it, or clear the field to run in this tab.");
     const key = p.local ? "" : $("api-key").value.trim();
     if (!p.local && !key) throw new ProviderError(0, "Paste a " + p.name + " key first, or pick Ollama local if you run models on this machine.");
     const offered = await validateProvider(setupProvider, key);
@@ -937,17 +958,40 @@ function dashCards(cards) {
   return '<div class="cards">' + cards.map(([v,l]) =>
     '<div class="card"><b>' + esc(v) + '</b><span>' + esc(l) + '</span></div>').join("") + "</div>";
 }
-function renderDashboard() {
+function renderDashboard(keepTabFocus) {
   const tabs = $("dash-tabs"); tabs.innerHTML = "";
-  for (const [id,label] of DASH_TABS) {
+  DASH_TABS.forEach(([id,label], idx) => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "dash-tab"; b.textContent = label;
-    b.setAttribute("aria-pressed", String(id === dashTab));
-    b.addEventListener("click", () => { dashTab = id; renderDashboard(); });
+    b.id = "dash-tab-" + id;
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(id === dashTab));
+    b.setAttribute("aria-controls", "dash-panel");
+    b.setAttribute("tabindex", id === dashTab ? "0" : "-1");
+    b.addEventListener("click", () => { dashTab = id; renderDashboard(true); });
+    b.addEventListener("keydown", (e) => {
+      let next = null;
+      if (e.key === "ArrowRight") next = (idx + 1) % DASH_TABS.length;
+      else if (e.key === "ArrowLeft") next = (idx - 1 + DASH_TABS.length) % DASH_TABS.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = DASH_TABS.length - 1;
+      if (next == null) return;
+      e.preventDefault();
+      dashTab = DASH_TABS[next][0];
+      renderDashboard(true);
+    });
     tabs.appendChild(b);
-  }
+    if (keepTabFocus && id === dashTab) b.focus();
+  });
   const runs = loadRuns();
   const panel = $("dash-panel");
+  panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-labelledby", "dash-tab-" + dashTab);
+  const running = $("dash-running");
+  if (running) {
+    running.hidden = !active;
+    if (active) $("dash-running-label").textContent = "Run in progress: " + String(active.run.task).slice(0, 80) + " — the clock keeps running while you look around.";
+  }
   if (dashTab === "runs") {
     if (!runs.length) { panel.innerHTML = '<p class="quiet">No runs yet on this browser. Run a task and it lands here with its output and replay.</p>'; }
     else {
@@ -1137,6 +1181,7 @@ function beginRunView(run) {
   $("run-kill").textContent = "Kill run";
   $("run-pulse").className = "pulse";
   setStep("Starting…");
+  if ($("home-run-link")) $("home-run-link").hidden = false;
   show("run");
   startClock();
   renderClock();
@@ -1159,6 +1204,8 @@ function finishRun(status, output) {
   }
   active = null;
   saveRun(run);
+  if ($("home-run-link")) $("home-run-link").hidden = true;
+  if ($("dash-running")) $("dash-running").hidden = true;
   refreshStart();
   showOutput(run);
 }
@@ -1182,10 +1229,21 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   try { return await fetch(url, Object.assign({}, options, { signal: ctl.signal })); }
   finally { clearTimeout(t); }
 }
+function daemonCandidates() {
+  const out = [];
+  const add = (u) => { const v = String(u || "").replace(/\/+$/, ""); if (v && !out.includes(v)) out.push(v); };
+  if (settings.runnerUrl) add(settings.runnerUrl);
+  add(DEFAULT_RUNNER);
+  if (location.protocol === "http:" || location.protocol === "https:") {
+    /* A daemon behind the same reverse proxy as this page (/winkit/) or at the
+       page origin itself (daemon-served app). Probed only after explicit candidates. */
+    add(location.origin + "/winkit");
+    add(location.origin);
+  }
+  return out;
+}
 async function probeDaemon() {
-  const candidates = [];
-  if (settings.runnerUrl) candidates.push(settings.runnerUrl.replace(/\/+$/, ""));
-  if (!candidates.includes(DEFAULT_RUNNER)) candidates.push(DEFAULT_RUNNER);
+  const candidates = daemonCandidates();
   for (const base of candidates) {
     for (const path of ["/health", "/ping"]) {
       try {
@@ -1309,8 +1367,8 @@ async function runViaDaemon(base, task, preset) {
   if (!started.ok) {
     const msg = (started.data && (started.data.error || started.data.message)) || started.text.slice(0, 200);
     journal("error", "Daemon refused the run (HTTP " + started.status + "): " + msg);
-    const extra = started.status === 401
-      ? "\n\nThis needs daemon pairing: in setup, paste a fresh pairing code (or the daemon operator token) next to the daemon address and click Pair daemon, then try again."
+    const extra = started.status === 401 || started.status === 403
+      ? "\n\nThis needs daemon pairing: in setup, paste a fresh pairing code (or the daemon operator token) next to the daemon address and click Pair daemon, or open the /#pair=… link the daemon prints, then try again."
       : "\n\nFix that, or clear the daemon address in setup to run in this tab instead.";
     finishRun("failed", "The paired daemon refused this run (HTTP " + started.status + "): " + msg + extra);
     return;
@@ -1610,7 +1668,9 @@ $("task").addEventListener("input", () => { autoGrow(); refreshStart(); if ($("t
 $("model-link").addEventListener("click", openSetup);
 $("past-link").addEventListener("click", renderPast);
 $("dashboard-link").addEventListener("click", renderDashboard);
-$("dash-back").addEventListener("click", () => { show("home"); $("task").focus(); });
+$("home-run-link").addEventListener("click", () => { if (active) show("run"); else show("home"); });
+$("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
+$("dash-back").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("api-key").addEventListener("input", refreshSetupSave);
 $("key-toggle").addEventListener("click", () => {
   const input = $("api-key");
@@ -1629,7 +1689,7 @@ $("daemon-pair-btn").addEventListener("click", async () => {
   const base = $("runner-url").value.trim().replace(/\/+$/, "") || DEFAULT_RUNNER;
   if (!validHttpUrl(base)) {
     status.className = "err";
-    status.textContent = "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7311 — fix it and pair again.";
+    status.textContent = "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7777 — fix it and pair again.";
     return;
   }
   status.className = "";
@@ -1741,7 +1801,7 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (e.metaKey || e.ctrlKey || e.altKey || (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName))) return;
   if (e.key === "d") renderDashboard();
-  else if (e.key === "h") { show("home"); $("task").focus(); }
+  else if (e.key === "h") { show(active ? "run" : "home"); if (!active) $("task").focus(); }
 });
 window.addEventListener("beforeunload", (e) => {
   if (active && !active.daemonBase) { e.preventDefault(); e.returnValue = ""; }
@@ -1775,13 +1835,12 @@ if (location.hash.startsWith("#pair=")) {
   $("setup-status").textContent = "Pairing link received — claiming it with the daemon…";
   history.replaceState(null, "", location.pathname + location.search);
   (async () => {
-    const candidates = [];
-    if (settings.runnerUrl) candidates.push(settings.runnerUrl.replace(/\/+$/, ""));
-    if (!candidates.includes(DEFAULT_RUNNER)) candidates.push(DEFAULT_RUNNER);
+    const candidates = daemonCandidates();
     for (const base of candidates) {
       const r = await claimPairing(base, pairCode);
       if (r.ok) {
         settings.runnerUrl = base; saveSettings();
+        $("runner-url").value = base;
         await probeDaemon();
         $("setup-status").className = "ok";
         $("setup-status").textContent = "Daemon paired via link at " + base.replace(/^https?:\/\//, "") + ". Runs will go to it once it answers.";
