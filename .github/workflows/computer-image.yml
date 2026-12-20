@@ -60,11 +60,11 @@ jobs:
             winkit/computer-smoke:${{ matrix.tag }}
           trap 'docker logs computer-smoke || true; docker rm -f computer-smoke || true' EXIT
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:16080/ >/dev/null; then break; fi
+            if curl -fsS http://127.0.0.1:16080/vnc.html >/dev/null; then break; fi
             sleep 2
           done
-          curl -fsS http://127.0.0.1:16080/ | grep -qi novnc
-          docker exec computer-smoke sh -c 'command -v chromium xterm fluxbox Xvfb websockify'
+          curl -fsS http://127.0.0.1:16080/vnc.html | grep -qi novnc
+          docker exec computer-smoke sh -c 'for c in chromium xterm fluxbox Xvfb websockify vncpasswd; do command -v "$c" || exit 1; done'
           docker exec computer-smoke sh -c 'test "$(id -u)" = 10001'
       - name: Blender proof task (headless render, blender variant only)
         if: matrix.variant == 'blender'
