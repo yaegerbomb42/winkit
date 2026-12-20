@@ -24,62 +24,58 @@ function str(v, cap = 400) {
   return typeof v === "string" ? v.slice(0, cap) : "";
 }
 
+
+function toolKind(name) {
+  if (COMMAND_TOOLS.has(name)) return "command";
+  if (FILE_TOOLS.has(name)) return "file";
+  return "tool";
+}
+function blockTelemetry(block, base) {
+  if (block?.type === "text" && block.text) return [{ ...base, kind: "message", text: str(block.text, 2000) }];
+  if (block?.type === "thinking" && block.thinking) return [{ ...base, kind: "thinking", text: str(block.thinking, 1000) }];
+  if (block?.type !== "tool_use") return [];
+  const name = str(block.name, 64), input = block.input || {};
+  return [{ ...base, kind: toolKind(name), tool: name, toolUseId: str(block.id, 128),
+    file: str(input.file_path || input.notebook_path || "", 512) || undefined,
+    command: str(input.command || "", 1000) || undefined,
+    summary: str(input.description || input.pattern || input.query || input.url || "", 300) || undefined }];
+}
+function assistantTelemetry(ev, base) {
+  const out = [];
+  for (const block of ev.message.content || []) out.push(...blockTelemetry(block, base));
+  const usage = ev.message.usage || {};
+  if (usage.input_tokens || usage.output_tokens) out.push({ ...base, kind: "usage", inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheCreationTokens: usage.cache_creation_input_tokens || 0 });
+  return out;
+}
+function userTelemetry(ev, base) {
+  const out = [];
+  for (const block of ev.message.content || []) {
+    if (block?.type !== "tool_result") continue;
+    const text = Array.isArray(block.content) ? block.content.map((c) => c?.text || "").join("") : str(block.content, 2000);
+    out.push({ ...base, kind: "tool-result", toolUseId: str(block.tool_use_id, 128), ok: !block.is_error, text: str(text, 2000) });
+  }
+  return out;
+}
+function resultTelemetry(ev, base) {
+  const usage = ev.usage || {};
+  return [{ ...base, kind: "result", ok: ev.subtype === "success" && !ev.is_error,
+    sessionId: str(ev.session_id, 128), text: str(ev.result, 4000),
+    costUsd: typeof ev.total_cost_usd === "number" ? ev.total_cost_usd : null,
+    durationMs: ev.duration_ms ?? null, numTurns: ev.num_turns ?? null,
+    inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0 }];
+}
+
 /** Normalize one Claude Code stream-json event into telemetry records. */
 export function telemetryFromClaudeEvent(ev, { at = Date.now(), elapsedMs = 0 } = {}) {
   if (!ev || typeof ev !== "object") return [];
   const base = { at, elapsedMs, engine: "claude-code" };
-  const out = [];
   if (ev.type === "system" && ev.subtype === "init") {
-    out.push({ ...base, kind: "session", sessionId: str(ev.session_id, 128), model: str(ev.model, 128), cwd: str(ev.cwd, 512), tools: Array.isArray(ev.tools) ? ev.tools.length : 0 });
-    return out;
+    return [{ ...base, kind: "session", sessionId: str(ev.session_id, 128), model: str(ev.model, 128), cwd: str(ev.cwd, 512), tools: Array.isArray(ev.tools) ? ev.tools.length : 0 }];
   }
-  if (ev.type === "assistant" && ev.message) {
-    const usage = ev.message.usage || {};
-    for (const block of ev.message.content || []) {
-      if (block?.type === "text" && block.text) out.push({ ...base, kind: "message", text: str(block.text, 2000) });
-      if (block?.type === "thinking" && block.thinking) out.push({ ...base, kind: "thinking", text: str(block.thinking, 1000) });
-      if (block?.type === "tool_use") {
-        const name = str(block.name, 64);
-        const input = block.input || {};
-        out.push({
-          ...base,
-          kind: COMMAND_TOOLS.has(name) ? "command" : FILE_TOOLS.has(name) ? "file" : "tool",
-          tool: name,
-          toolUseId: str(block.id, 128),
-          file: str(input.file_path || input.notebook_path || "", 512) || undefined,
-          command: str(input.command || "", 1000) || undefined,
-          summary: str(input.description || input.pattern || input.query || input.url || "", 300) || undefined,
-        });
-      }
-    }
-    if (usage.input_tokens || usage.output_tokens) {
-      out.push({ ...base, kind: "usage", inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheCreationTokens: usage.cache_creation_input_tokens || 0 });
-    }
-    return out;
-  }
-  if (ev.type === "user" && ev.message) {
-    for (const block of ev.message.content || []) {
-      if (block?.type === "tool_result") {
-        const text = Array.isArray(block.content)
-          ? block.content.map((c) => c?.text || "").join("")
-          : str(block.content, 2000);
-        out.push({ ...base, kind: "tool-result", toolUseId: str(block.tool_use_id, 128), ok: !block.is_error, text: str(text, 2000) });
-      }
-    }
-    return out;
-  }
-  if (ev.type === "result") {
-    const usage = ev.usage || {};
-    out.push({
-      ...base, kind: "result", ok: ev.subtype === "success" && !ev.is_error,
-      sessionId: str(ev.session_id, 128), text: str(ev.result, 4000),
-      costUsd: typeof ev.total_cost_usd === "number" ? ev.total_cost_usd : null,
-      durationMs: ev.duration_ms ?? null, numTurns: ev.num_turns ?? null,
-      inputTokens: usage.input_tokens || 0, outputTokens: usage.output_tokens || 0,
-    });
-    return out;
-  }
-  return out;
+  if (ev.type === "assistant" && ev.message) return assistantTelemetry(ev, base);
+  if (ev.type === "user" && ev.message) return userTelemetry(ev, base);
+  if (ev.type === "result") return resultTelemetry(ev, base);
+  return [];
 }
 
 /** Roll telemetry records into the HUD totals the custom UI displays. */
@@ -115,7 +111,7 @@ export class UserSessionStore {
   load(userId) {
     try {
       const raw = JSON.parse(fs.readFileSync(this.fileFor(userId), "utf8"));
-      return raw && raw.userId === String(userId) ? raw : null;
+      return raw?.userId === String(userId) ? raw : null;
     } catch { return null; }
   }
   save(session) {
@@ -189,7 +185,12 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   let buf = "", stderr = "", settled = false;
   const timer = timeoutMs > 0 ? setTimeout(() => { try { child.kill("SIGTERM"); } catch {} }, timeoutMs) : null;
   const promise = new Promise((resolve) => {
-    const finish = (result) => { if (!settled) { settled = true; if (timer) clearTimeout(timer); resolve(result); } };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
     child.stdout?.on("data", (chunk) => {
       buf += chunk;
       let i;
@@ -206,9 +207,11 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
     child.on("error", (e) => finish({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records) }));
     child.on("close", (code) => {
       const result = [...records].reverse().find((r) => r.kind === "result");
+      let outcome = "uncertain";
+      if (result) outcome = result.ok ? "done" : "failed";
       finish({
         ok: code === 0 && !!result?.ok,
-        outcome: result ? (result.ok ? "done" : "failed") : "uncertain",
+        outcome,
         exitCode: code, error: code === 0 ? null : (stderr.trim().slice(-500) || `claude exited ${code}`),
         sessionId: result?.sessionId || records.find((r) => r.kind === "session")?.sessionId || sessionId,
         records, summary: summarizeTelemetry(records),
@@ -246,23 +249,22 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       if (!prompt) return { status: 400, body: { error: "prompt_required" } };
       const handleRun = runClaudeTask({
         prompt, workspaceDir, sessionId: session.claudeSessionId, env, spawnFn,
-        timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || 0, 0), 24 * 3600_000),
+        timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || 0, 0), 86_400_000),
         onTelemetry: (rec) => store.append(userId, [rec]),
       });
       live.set(userId, handleRun);
       handleRun.promise.then((r) => {
         live.delete(userId);
         store.append(userId, [], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome });
-      });
+      }).catch(() => live.delete(userId));
       return { status: 202, body: { ok: true, running: true, resumed: !!session.claudeSessionId } };
     }
     if (pathname === "/claude/takeover" && method === "POST") {
       const run = live.get(userId);
       if (!run) return { status: 409, body: { error: "not_running" } };
-      if (body.action === "pause") run.pause();
-      else if (body.action === "resume") run.resume();
-      else if (body.action === "stop") run.stop();
-      else return { status: 400, body: { error: "action must be pause|resume|stop" } };
+      const actions = { pause: () => run.pause(), resume: () => run.resume(), stop: () => run.stop() };
+      if (!actions[body.action]) return { status: 400, body: { error: "action must be pause|resume|stop" } };
+      actions[body.action]();
       store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: "claude-code", kind: "takeover", action: body.action }]);
       return { status: 200, body: { ok: true, action: body.action } };
     }
