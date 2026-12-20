@@ -20,7 +20,7 @@ There are three shapes:
 macOS / Linux, Node 22+:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
 ```
 
 From a checkout:
@@ -52,7 +52,7 @@ Headless runner (VPS, no VM): `--runner` alone implies no web build/start
 (pass `--web` to override):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --runner
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --runner
 ```
 
 The local supervisor (`~/.winkit/bin/winkit`) is a plain background process,

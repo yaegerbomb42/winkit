@@ -28,7 +28,7 @@ import { OLLAMA_DEFAULT_HOST, VM_SIZE_IDS, recommendSetup } from "../shared/hard
 export { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv };
 
 export const MIN_NODE_MAJOR = 22;
-export const DEFAULT_REPO = "https://github.com/yaegerbomb42/yaegerbomb42.github.io";
+export const DEFAULT_REPO = "https://github.com/yaegerbomb42/winkit";
 export const DEFAULT_REF = "winkit-source";
 export const DEFAULT_PORT = 7777;
 export const DEFAULT_WEB_PORT = 3000;

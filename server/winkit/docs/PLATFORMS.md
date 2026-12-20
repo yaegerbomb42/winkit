@@ -19,7 +19,7 @@ client, not about running a daemon on the phone.
 One command from landing to a working local agent — no API keys:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --helper
 # preview first (read-only):  ... | bash -s -- --helper --dry-run
 ```
 
@@ -57,7 +57,7 @@ macOS is a first-class host for both the daemon and the web app.
    Or the one-command install:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
    ```
 
 4. Health check:
@@ -94,7 +94,7 @@ process. Docker Desktop is optional and only needed for the computer-use VM.
 3. Run the Linux installer inside WSL2:
 
    ```powershell
-   wsl bash -lc "curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash"
+   wsl bash -lc "curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash"
    ```
 4. Optional: install Docker Desktop and enable
    Settings > Resources > WSL Integration for your distro.

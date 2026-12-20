@@ -173,9 +173,9 @@ export function subscribeFleet(cb: () => void): () => void {
 
 /* ───────────────────────── setup command ───────────────────────── */
 
-export const WINKIT_REPO = "https://github.com/yaegerbomb42/yaegerbomb42.github.io";
+export const WINKIT_REPO = "https://github.com/yaegerbomb42/winkit";
 export const WINKIT_REF = "winkit-source";
-export const WINKIT_INSTALL_URL = `https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/${WINKIT_REF}/scripts/install.sh`;
+export const WINKIT_INSTALL_URL = `https://raw.githubusercontent.com/yaegerbomb42/winkit/${WINKIT_REF}/scripts/install.sh`;
 
 /**
  * The real one-command setup: the install script checks Node, installs under
