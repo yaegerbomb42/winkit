@@ -224,8 +224,8 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
         if (baseUrl) assertPublicUrl(baseUrl);
         let pageHtml = html, pageUrl = baseUrl || null, shot = null;
         if (pageHtml == null) {
-          needDriver(driver, "extract");
-          const done = await withRetries(() => driver.extract({}), { attempts: 3, requireScreenshot: true });
+          const extractDriver = needDriver(driver, "extract");
+          const done = await withRetries(() => extractDriver.extract({}), { attempts: 3, requireScreenshot: true });
           pageHtml = done.result?.html || "";
           pageUrl = done.result?.url || pageUrl;
           shot = done.evidence;
@@ -271,8 +271,8 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
         const src = jailPath(root, file);
         const bytes = fs.readFileSync(src);
         if (bytes.length > MAX_UPLOAD_BYTES) throw new Error("upload exceeds byte cap");
-        needDriver(driver, "upload");
-        const done = await withRetries(() => driver.upload({ file, selector: selector || "input[type=file]", bytes }), { attempts: 3, requireScreenshot: true });
+        const uploadDriver = needDriver(driver, "upload");
+        const done = await withRetries(() => uploadDriver.upload({ file, selector: selector || "input[type=file]", bytes }), { attempts: 3, requireScreenshot: true });
         return { file, bytes: bytes.length, evidence: done.evidence, attempts: done.attempts };
       },
     }),
@@ -283,8 +283,8 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
       handler: async (input) => {
         assertNoRawCredentials(input);
         const origin = originOf(input.origin.includes("://") ? input.origin : "https://" + input.origin);
-        needDriver(driver, "loginHandoff");
-        const done = await withRetries(() => driver.loginHandoff({ origin, handoffId: input.handoffId }), { attempts: 2, requireScreenshot: true });
+        const loginDriver = needDriver(driver, "loginHandoff");
+        const done = await withRetries(() => loginDriver.loginHandoff({ origin, handoffId: input.handoffId }), { attempts: 2, requireScreenshot: true });
         memory.remember(origin, { lastUrl: done.result?.url || origin, notes: ["login-handoff"] });
         return { ok: !!done.result?.ok, url: done.result?.url || origin, evidence: done.evidence, attempts: done.attempts };
       },
