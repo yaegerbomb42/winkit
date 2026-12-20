@@ -132,6 +132,7 @@
   .rows .m{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
   .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green-dark);background:var(--green-soft);border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:1px}
   .tag.fixture{color:var(--muted);background:transparent;border:1px solid var(--line)}
+  .tag.unverified{color:#8a5a00;background:#fdf0d5;border:1px solid #e3c878}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px}
 </style>
 </head>
@@ -207,7 +208,7 @@
     </section>
 
     <section id="view-output" hidden>
-      <p class="output-label">Output</p>
+      <p class="output-label">Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <p class="output-meta" id="output-meta"></p>
       <div class="output-actions">
@@ -229,7 +230,7 @@
     </section>
     <section id="view-dashboard" hidden>
       <h2>Dashboard</h2>
-      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by verified outcomes, learning from every run. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
+      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by recorded outcomes, learning from every run. Runs without a verify pass are tagged unverified. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
       <div class="dash-tabs" role="tablist" aria-label="Dashboard sections" id="dash-tabs"></div>
       <div class="dash-panel" id="dash-panel"></div>
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
@@ -478,7 +479,9 @@ async function chatOnce(id, key, model, messages, signal) {
   const choice = data.choices && data.choices[0];
   const content = choice && choice.message && choice.message.content;
   if (typeof content !== "string" || !content.trim()) {
-    throw new ProviderError(0, PROVIDERS[id].name + " returned an empty answer. The step is UNCERTAIN — nothing was produced, and Winkit will not invent one.");
+    const e = new ProviderError(0, PROVIDERS[id].name + " returned an empty answer.");
+    e.emptyAnswer = true;
+    throw e;
   }
   return content;
 }
@@ -615,6 +618,23 @@ async function saveSetup() {
   } finally { refreshSetupSave(); }
 }
 
+/* Verification status: a run is "verified" only when a real verify pass
+   recorded it (today: only a paired daemon can report one). The browser
+   loop's self-check prompt is not verification, so browser runs — and any
+   older run with no field — are honestly tagged unverified. */
+function runVerification(run) {
+  return run && run.verification === "verified" ? "verified" : "unverified";
+}
+function verificationTag(run) {
+  const v = runVerification(run);
+  return '<span class="tag' + (v === "unverified" ? " unverified" : "") + '">' + v + "</span>";
+}
+function verificationNote(run) {
+  return runVerification(run) === "verified"
+    ? "verified — a verify pass recorded this outcome"
+    : "unverified — no verify pass checked this output; treat factual claims as unchecked";
+}
+
 /* ---------- journal / output rendering ---------- */
 function journalHtml(journal) {
   if (!journal || !journal.length) return '<p class="quiet">No journal entries.</p>';
@@ -654,10 +674,14 @@ let shownRun = null;
 function showOutput(run) {
   shownRun = run;
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
+  const vTag = $("output-verification");
+  vTag.textContent = runVerification(run);
+  vTag.className = "tag" + (runVerification(run) === "unverified" ? " unverified" : "");
   const bits = [
     "Task: " + run.task,
     "Status: " + run.status + " · budget " + run.presetLabel + " · ran " + fmtDuration(run.elapsedMs),
     "Engine: " + run.engine + (run.model ? " · " + run.model : ""),
+    "Verification: " + verificationNote(run),
     "Started " + new Date(run.startedAt).toLocaleString()
   ];
   $("output-meta").textContent = bits.join("\n");
@@ -673,7 +697,7 @@ function renderPast() {
     const li = document.createElement("li");
     const b = document.createElement("button");
     b.type = "button";
-    b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+    b.innerHTML = '<span class="t">' + esc(run.task) + verificationTag(run) + '</span><span class="m">' +
       esc(run.status) + " · " + esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
     b.addEventListener("click", () => showOutput(run));
     li.appendChild(b);
@@ -708,7 +732,7 @@ function renderDashboard() {
       for (const run of runs) {
         const li = document.createElement("li");
         const b = document.createElement("button"); b.type = "button";
-        b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+        b.innerHTML = '<span class="t">' + esc(run.task) + verificationTag(run) + '</span><span class="m">' +
           esc(run.status) + " · " + esc(fmtDuration(run.elapsedMs || 0)) + " · " +
           esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
         b.addEventListener("click", () => showOutput(run));
@@ -745,7 +769,8 @@ function renderDashboard() {
       [fmtDuration(elapsed), "total trajectory time"],
       [String(entries), "journal entries"],
       [String(errors), "error entries"],
-      [String(uncertain), "entries marked UNCERTAIN"]
+      [String(uncertain), "entries marked UNCERTAIN"],
+      [String(runs.filter(r => runVerification(r) === "unverified").length), "runs tagged unverified (no verify pass)"]
     ]) + '<p class="hint"><span class="tag">measured</span> Every number above is counted from this browser\'s own run journal. ' +
       '<span class="tag fixture">fixture</span> No fixture or counterfactual estimates are shown in the browser; the daemon ledger labels those separately and never mixes them into measured totals.</p>' +
       (runs.length ? "" : '<p class="quiet">No runs yet — the ledger fills in as trajectories run.</p>');
@@ -753,7 +778,7 @@ function renderDashboard() {
     if (!runs.length) panel.innerHTML = '<p class="quiet">No routing decisions yet. Each run records which engine and model served it, and why, in its journal.</p>';
     else panel.innerHTML = '<ul class="rows">' + runs.map(r => {
       const start = (r.journal || []).find(e => e.kind === "start");
-      return "<li><b>" + esc(r.task.slice(0, 90)) + "</b>" +
+      return "<li><b>" + esc(r.task.slice(0, 90)) + "</b>" + verificationTag(r) +
         '<div class="m">' + esc(r.engine || "unknown engine") + (r.model ? " · " + esc(r.model) : "") +
         " · budget " + esc(r.presetLabel || "") + " · " + esc(r.status) + "</div>" +
         (start ? '<div class="m">' + esc(start.text.slice(0, 240)) + "</div>" : "") + "</li>";
@@ -767,7 +792,7 @@ function renderDashboard() {
     const wins = Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
     panel.innerHTML = '<h3>The learning loop</h3>' + dashCards([
       [runs.length >= 2 ? rate(runs.slice(half)) + " → " + rate(runs.slice(0, half)) : "—", "done rate, older half → newer half of recorded runs (measured)"],
-      [String(runs.filter(r => r.status === "done").length), "verified-done outcomes feeding routing posteriors"],
+      [String(runs.filter(r => r.status === "done").length), "done outcomes recorded (" + runs.filter(r => runVerification(r) === "verified").length + " verified, rest unverified)"],
       ["Daemon-side", "capability posteriors + token-saved ledger live in the paired daemon; not estimated in this browser"]
     ]) + (wins ? '<ul class="rows">' + wins + "</ul>" : '<p class="quiet">No routing wins recorded yet — they appear here as runs finish.</p>') +
       '<p class="hint">Routing picks models by posterior success minus quota shadow price; token techniques ship only when measured gains beat the floor. Claims here are counted, not asserted.</p>' +
@@ -789,7 +814,8 @@ function newRun(task, preset, engine, model) {
     id: "run-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
     task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
-    status: "running", engine, model: model || "", output: "", journal: []
+    status: "running", engine, model: model || "", output: "", journal: [],
+    verification: "unverified"
   };
 }
 function journal(kind, text) {
@@ -837,6 +863,9 @@ function beginRunView(run) {
 function finishRun(status, output) {
   if (!active) return;
   const run = active.run;
+  if (["done", "time-up", "step-limit"].includes(status)) {
+    journal("verification", verificationNote(run) + ".");
+  }
   clearInterval(active.timer);
   run.status = status;
   run.output = output || "";
@@ -928,7 +957,10 @@ async function runViaDaemon(base, task, preset) {
   }
   const d = started.data || {};
   const id = d.id || d.runId || (d.run && d.run.id) || null;
-  if (!id && (d.output || d.result)) { finishRun("done", String(d.output || d.result)); return; }
+  if (!id && (d.output || d.result)) {
+    if (d.verification === "verified" || d.verified === true) active.run.verification = "verified";
+    finishRun("done", String(d.output || d.result)); return;
+  }
   if (!id) {
     journal("error", "Daemon accepted the run but returned no run id, so its progress cannot be followed from here. Outcome UNCERTAIN.");
     finishRun("uncertain", "UNCERTAIN: the daemon accepted the run but gave no run id to follow. It may still be running there. Winkit will not start a second copy.");
@@ -969,6 +1001,7 @@ async function runViaDaemon(base, task, preset) {
     }
     const status = String(s.status || "").toLowerCase();
     if (DAEMON_DONE.includes(status)) {
+      if (s.verification === "verified" || s.verified === true) active.run.verification = "verified";
       finishRun("done", String(s.output || s.result || "(the daemon reported done but returned no output)"));
       return;
     }
@@ -1013,17 +1046,62 @@ function trajectoryMessages(task, preset, notes, phase) {
     { role: "user", content: "Task: " + task + "\nBudget: " + preset.label + " (" + left + ")." + history + ask }
   ];
 }
+/* Other connected free providers/models usable as an empty-answer
+   fallback: a saved key (or validated Ollama) plus a known model.
+   Paid/trial providers (notFree) are never silently substituted. */
+function fallbackCandidates(primaryId) {
+  const out = [];
+  for (const [cid, p] of Object.entries(PROVIDERS)) {
+    if (cid === primaryId || p.notFree) continue;
+    const known = Array.isArray(settings.validated[cid]) ? settings.validated[cid] : [];
+    const model = known.includes(p.defaultModel) ? p.defaultModel : (known[0] || (p.freeModels.includes(p.defaultModel) ? p.defaultModel : ""));
+    if (p.local) { if (known.length && model) out.push({ id: cid, key: "", model }); }
+    else if (settings.keys[cid] && model) out.push({ id: cid, key: settings.keys[cid], model });
+    if (out.length >= 2) break;
+  }
+  return out;
+}
 async function chatWithRetries(id, key, model, messages, deadlineMs) {
-  let attempt = 0;
+  let attempt = 0;        /* 429/5xx retries, as before */
+  let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
+  const candidates = [{ id, key, model }, ...fallbackCandidates(id)];
+  let ci = 0, emptyAttempts = 0;
   for (;;) {
+    const cand = candidates[ci];
     try {
       active.inFlight = true;
-      const out = await chatOnce(id, key, model, messages, active.abort.signal);
+      const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal);
       active.inFlight = false;
+      if (ci > 0) {
+        journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
+        active.run.model = cand.model;
+      }
       return out;
     } catch (err) {
       active.inFlight = false;
       if (!active || active.killed || (err && err.name === "AbortError")) throw err;
+      if (err instanceof ProviderError && err.emptyAnswer) {
+        emptyAttempts++;
+        if (emptyRetries < 2) {
+          emptyRetries++;
+          journal("retry", err.message + " Retrying the same model — empty-answer retry " + emptyRetries + " of 2 (attempt " + (emptyAttempts + 1) + "). Nothing was produced yet; Winkit will not invent an answer.");
+          setStep("Empty answer — retrying (" + emptyRetries + " of 2)…");
+          await paceWait(Math.min(PROVIDERS[cand.id].paceMs || 1000, 7000));
+          if (!active || active.killed) throw err;
+          await waitWhilePaused();
+          continue;
+        }
+        if (ci + 1 < candidates.length) {
+          ci++;
+          const next = candidates[ci];
+          journal("fallback", err.message + " Empty-answer retries exhausted on " + PROVIDERS[cand.id].name + "; falling back to connected free provider " + PROVIDERS[next.id].name + " (" + next.model + ").");
+          setStep("Empty answers — falling back to " + PROVIDERS[next.id].name + "…");
+          continue;
+        }
+        throw new ProviderError(0, err.message + " Still empty after " + emptyAttempts + " attempt(s)" +
+          (candidates.length > 1 ? " including fallback provider(s)" : ", with no other connected free provider to fall back to") +
+          ". The step is UNCERTAIN — nothing was produced, and Winkit will not invent one.");
+      }
       const retryable = err instanceof ProviderError && (err.status === 429 || err.status >= 500);
       if (!retryable || attempt >= 3) throw err;
       attempt++;
@@ -1216,6 +1294,7 @@ $("output-download").addEventListener("click", () => {
     "Task: " + shownRun.task,
     "Status: " + shownRun.status + " · budget " + shownRun.presetLabel + " · ran " + fmtDuration(shownRun.elapsedMs),
     "Engine: " + shownRun.engine + (shownRun.model ? " · " + shownRun.model : ""),
+    "Verification: " + verificationNote(shownRun),
     "Started: " + new Date(shownRun.startedAt).toISOString(), "",
     "## Output", "", shownRun.output || "(none)", "",
     "## Trajectory journal", ""

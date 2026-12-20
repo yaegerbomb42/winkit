@@ -202,12 +202,8 @@ function deployOne(id, opts) {
   const svc = byId[id]; if (!svc) fail(`unknown service ${id}`);
   const dryRun = opts.dry;
   const step = (label, fn) => { console.log(`\n== deploy ${id}: ${label} ==`); if (dryRun) { console.log(`(dry-run) ${label}`); return { status: 0, stdout: "" }; } const r = fn(); print(label, r); if (r.status !== 0) { console.error(`deploy ${id} FAILED at: ${label}`); process.exit(1); } return r; };
-  if (svc.deploy === "manual") fail(`${id} is manual (proxy config / litellm) — see ops/README.md, refusing to automate`);
-  if (id === "yaeger-api") {
-    step("timestamped server.mjs backup on VPS", () => ssh("cd ~/yaeger-api && cp server.mjs server.mjs.bak.$(date +%s) 2>/dev/null; ls server.mjs.bak.* 2>/dev/null | tail -1"));
-    step("rsync server/yaeger-api sources (excludes .env)", () => rsync(join(REPO_ROOT, "server/yaeger-api") + "/", "~/yaeger-api/", ["node_modules", ".env", "*.bak.*", ".git"]));
-    step("compose up yaeger-api", () => ssh("cd ~/yaeger-api && docker compose up -d yaeger-api"));
-  } else if (id === "winkit") {
+  if (svc.deploy === "manual") fail(`${id} is manual (proxy config) — see ops/README.md, refusing to automate`);
+  if (id === "winkit") {
     if ((opts.mode || "branch") === "repo") {
       step("rsync server/winkit (excludes .git/.next)", () => rsync(join(REPO_ROOT, "server/winkit") + "/", "~/winkit-runner-src/", [".git", "node_modules", ".next", "out"]));
       step("compose up --build winkit-runner", () => ssh("cd ~/winkit-runner-src/deploy/runner && docker compose up -d --build"));

@@ -23,22 +23,9 @@
       "container": "traffic-controller",
       "bind": "0.0.0.0:80,81,443",
       "publicPath": "https://147-224-158-118.sslip.io/ (TLS terminator)",
-      "healthUrl": "https://147-224-158-118.sslip.io/api/health",
+      "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
       "deploy": "manual",
-      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload"
-    },
-    {
-      "id": "yaeger-api",
-      "name": "yaeger-api (HTTP API + provider gateway)",
-      "repoPath": "server/yaeger-api",
-      "vpsDir": "~/yaeger-api",
-      "compose": "docker-compose.yml",
-      "composeService": "yaeger-api",
-      "container": "yaeger-api",
-      "bind": "172.17.0.1:3099",
-      "publicPath": "/api/",
-      "healthUrl": "https://147-224-158-118.sslip.io/api/health",
-      "deploy": "rsync"
+      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload. Health URL probes /winkit/health through the proxy (yaeger-api + litellm removed from the VPS 2026-12-19; /api/health 502 is expected)."
     },
     {
       "id": "winkit",
@@ -53,20 +40,6 @@
       "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
       "deploy": "branch",
       "notes": "Default deploy = branch flow: git fetch origin winkit-source && checkout -B winkit-source origin/winkit-source, then compose up --build in deploy/runner. --mode repo rsyncs server/winkit instead. apps/winkit on main is Pages export only."
-    },
-    {
-      "id": "litellm",
-      "name": "LiteLLM gateway (internal LLM pool for /api/llm/chat)",
-      "repoPath": "server/yaeger-api/litellm_config.yaml",
-      "vpsDir": "~/yaeger-api",
-      "compose": "docker-compose.yml",
-      "composeService": "litellm",
-      "container": "yaeger-litellm",
-      "bind": "internal :4000 (expose only; yaeger-api reaches it at http://litellm:4000)",
-      "publicPath": "none (internal only; /api/health reports litellm:true when up)",
-      "healthUrl": "https://147-224-158-118.sslip.io/api/health",
-      "deploy": "manual",
-      "notes": "Running since 2026-12-16 (was crash-looping: the ./litellm_config.yaml bind mount was 660 ubuntu:ubuntu while the container runs as uid 65532). Fixed with chmod 644 (file holds only os.environ/ key refs, no literal secrets). Do not start/stop as a side effect of yaeger-api deploys."
     }
   ]
 }

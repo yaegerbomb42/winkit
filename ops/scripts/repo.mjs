@@ -83,7 +83,7 @@ function cmdHelp() {
     "examples:\n" +
     "  node ops/scripts/repo.mjs check\n" +
     "  node ops/scripts/repo.mjs api health\n" +
-    "  node ops/scripts/repo.mjs logs yaeger-api 200\n" +
+    "  node ops/scripts/repo.mjs logs winkit 200\n" +
     "  make check                       same as 'check' via Makefile\n"
   );
 }

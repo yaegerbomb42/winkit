@@ -106,4 +106,27 @@ assert.ok(js.includes("refreshSetupSave"), "validate disabled with empty key");
 assert.equal((html.match(/Connect a model/g)||[]).length, 1, "single setup heading");
 assert.ok(!js.includes("Set up a free model"), "setup wording unified");
 
+/* Empty-answer retry + fallback, and honest unverified flagging. */
+assert.ok(js.includes("emptyAnswer"), "empty answers are flagged for retry");
+assert.ok(js.includes("empty-answer retry"), "empty-answer retries are journaled");
+assert.ok(js.includes("fallbackCandidates"), "connected free-provider fallback exists");
+assert.ok(js.includes("falling back to connected free provider"), "fallback is journaled");
+assert.ok(js.includes("Still empty after"), "UNCERTAIN only after exhausting retries/fallback");
+assert.ok(!js.includes("verified-done outcomes"), "no fake verified-done claim");
+assert.ok(js.includes('verification: "unverified"'), "new runs start unverified");
+assert.ok(js.includes("verificationTag"), "unverified tag rendered in lists/dashboard");
+assert.ok(html.includes('id="output-verification"'), "output view carries verification tag");
+const runVerification = eval("(" + extract("runVerification").replace(/^function runVerification/, "function") + ")");
+assert.equal(runVerification({}), "unverified", "legacy runs without the field are unverified");
+assert.equal(runVerification({ verification: "verified" }), "verified");
+assert.equal(runVerification({ verification: "done" }), "unverified", "only an explicit verify pass counts");
+
+/* Ops registry + daemon version stay consistent after the follow-ups. */
+const services = JSON.parse(read("ops/services.json"));
+assert.deepEqual(services.services.map((s) => s.id), ["proxy", "winkit"], "removed services stay removed");
+for (const s of services.services) assert.ok(!s.healthUrl.includes("/api/health"), s.id + " health URL is live");
+const pkg = JSON.parse(read("server/winkit/package.json"));
+assert.equal(pkg.version, "0.3.0");
+assert.ok(read("server/winkit/public/winkit.mjs").includes('const VERSION = "0.3.0";'), "health endpoint version matches package.json");
+
 console.log("winkit-v2-ui: all checks passed");
