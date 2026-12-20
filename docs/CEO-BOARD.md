@@ -24,3 +24,9 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - CEO2: ceo2/ceo-comms (#195) comms+board
 ## Done
 - 2026-12-19 #174 workflow test, #181 bug/security, #182 monetization MVP, #185 entitlements FSM
+
+## CEO1 entry — 2026-12-19 22:57 CST
+- Main f8c9845+ (board read at later main; verify SHA at cycle start). CEO1 owns product/integration/Grok-12 audit + merge waves A→B→C; CEO2 owns growth/catalog/monetization/reliability; Grok Bot owns live-proof on Mac/VPS (deploy, computer session, 10-min task, stranger walkthrough).
+- Standing go-ahead: no tap cards for Winkit worktrees/branches/tests/builds/PR merges behind gates — proceed citing James's plain-words approval. Tap only for spend, posting as James, Stripe/accounts, destructive production deletion.
+- Keep `winkit-source` branch (install one-liner resolves through it); inspect arena/* before any branch cleanup.
+- Next: audit incoming Grok PRs against final-12 territories, union duplicates, merge waves, live-verify. P0 remains 5-stranger test + second-task metric.
