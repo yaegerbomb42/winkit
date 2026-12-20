@@ -26,6 +26,12 @@
 //   - Tier limits are copied onto the record at provisioning/upgrade, so
 //     a later tier-table change never rewrites a paying customer.
 //     Upgrades apply immediately; downgrades at currentPeriodEnd.
+//   - Webhooks are not ordered: a provider event strictly older than
+//     the last applied providerEventAt is ignored (a late
+//     payment_failed must not re-grace a paid record, an old checkout
+//     must not reactivate after deletion). Same-second events apply
+//     (Stripe `created` is second-granular); disputes and operator
+//     actions are exempt — a late dispute is still an open dispute.
 //   - Unknown/illegal transitions are ignored with a reason. Unknown
 //     state is said out loud, never guessed into an upgrade.
 import crypto from "node:crypto";
@@ -66,6 +72,7 @@ function provision(event, now, previous) {
     pendingTier: null,
     pendingTierEffectiveAt: null,
     suspensionHold: false,
+    lastProviderEventAt: previous?.lastProviderEventAt ?? null,
     createdAt: previous?.createdAt ?? iso(now),
     updatedAt: iso(now),
     seenEventIds: previous?.seenEventIds ?? [],
@@ -85,9 +92,15 @@ export function applyBillingEvent(record, event, now = new Date()) {
   if (record?.seenEventIds?.includes(event.id)) {
     return { record, applied: false, duplicate: true, reason: "duplicate provider event id" };
   }
+  const eventAtMs = typeof event.providerEventAt === "string"
+    ? Date.parse(event.providerEventAt) : NaN;
   const done = (next) => ({
     record: {
       ...next,
+      // Watermark only moves forward, and only on applied events.
+      lastProviderEventAt: Number.isFinite(eventAtMs)
+        && !(Date.parse(next.lastProviderEventAt ?? "") > eventAtMs)
+        ? iso(eventAtMs) : (next.lastProviderEventAt ?? null),
       updatedAt: iso(now),
       seenEventIds: [...(next.seenEventIds ?? []), event.id].slice(-MAX_SEEN_EVENT_IDS),
     },
@@ -116,6 +129,20 @@ export function applyBillingEvent(record, event, now = new Date()) {
     return ignore(
       `stale event for subscription ${event.providerSubscriptionId}; `
       + `record is on ${record.providerSubscriptionId}`);
+  }
+
+  const ORDER_GUARDED = new Set([
+    "subscription_created", "checkout_completed",
+    "payment_failed", "payment_succeeded",
+    "subscription_updated", "subscription_deleted", "subscription_paused",
+  ]);
+  if (record && ORDER_GUARDED.has(event.type) && Number.isFinite(eventAtMs)) {
+    const lastMs = Date.parse(record.lastProviderEventAt ?? "");
+    if (Number.isFinite(lastMs) && eventAtMs < lastMs) {
+      return ignore(
+        `out-of-order provider event at ${iso(eventAtMs)}; `
+        + `last applied at ${iso(lastMs)}`);
+    }
   }
 
   switch (event.type) {

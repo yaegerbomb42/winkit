@@ -449,3 +449,45 @@ test("store: pre-existing duplicate subscription owners are ambiguous, never gue
   assert.equal(store.get("acct_2").status, "active");
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("out-of-order provider events older than the last applied are ignored", () => {
+  const at = (s) => `2027-01-01T00:${s}:00.000Z`;
+  let { record } = applyBillingEvent(null,
+    created({ providerEventAt: at("00") }), T0);
+  assert.equal(record.lastProviderEventAt, at("00"));
+  // Newer payment success applies and advances the watermark.
+  ({ record } = applyBillingEvent(record, { id: "evt_3", type: "payment_succeeded",
+    provider: "paddle", providerSubscriptionId: "sub_1", providerEventAt: at("20") }, days(1)));
+  assert.equal(record.lastProviderEventAt, at("20"));
+  // The older payment_failed, delivered late, must not re-grace a paid record.
+  const late = applyBillingEvent(record, { id: "evt_2", type: "payment_failed",
+    provider: "paddle", providerSubscriptionId: "sub_1", providerEventAt: at("10") }, days(1));
+  assert.equal(late.applied, false);
+  assert.match(late.reason, /out-of-order|older/i);
+  assert.equal(late.record.status, "active");
+  assert.equal(late.record.graceUntil, null);
+  // Same-second events still apply (Stripe created is second-granular:
+  // checkout + subscription.created + invoice.paid share a second).
+  const same = applyBillingEvent(record, { id: "evt_4", type: "payment_failed",
+    provider: "paddle", providerSubscriptionId: "sub_1", providerEventAt: at("20") }, days(1));
+  assert.equal(same.applied, true);
+  // An old checkout delivered after a newer deletion must not reactivate.
+  let gone = applyBillingEvent(same.record, { id: "evt_5", type: "subscription_deleted",
+    provider: "paddle", providerSubscriptionId: "sub_1", providerEventAt: at("30") }, days(2)).record;
+  const zombie = applyBillingEvent(gone, { id: "evt_0", type: "checkout_completed",
+    accountId: "acct_1", tier: "always-on", provider: "paddle",
+    providerSubscriptionId: "sub_1", providerEventAt: at("05") }, days(2));
+  assert.equal(zombie.applied, false);
+  assert.equal(zombie.record.status, "canceled");
+  // Disputes are exempt: a late-delivered dispute is still an open dispute.
+  const dispute = applyBillingEvent(gone, { id: "evt_6", type: "dispute_opened",
+    provider: "paddle", providerEventAt: at("01") }, days(2));
+  assert.equal(dispute.applied, true);
+  assert.equal(dispute.record.suspensionHold, true);
+  // Events without a timestamp (operator/legacy) still apply and do not
+  // move the watermark.
+  const legacy = applyBillingEvent(record, { id: "evt_7", type: "payment_failed",
+    provider: "paddle", providerSubscriptionId: "sub_1" }, days(1));
+  assert.equal(legacy.applied, true);
+  assert.equal(legacy.record.lastProviderEventAt, at("20"));
+});
