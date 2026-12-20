@@ -160,6 +160,7 @@ export async function withRetries(fn, { attempts = 3, delayMs = 0, requireScreen
 function needDriver(driver, method) {
   if (!driver || typeof driver[method] !== "function")
     throw new Error(`browser driver.${method} not configured (honest: inject a computer-session driver)`);
+  return driver;
 }
 
 function refuseFormSecrets(fields) {
@@ -184,8 +185,8 @@ const desc = (id, description, permissions, extra) => ({
  */
 export function browserTools({ driver = null, root = process.cwd(), memory = createSiteMemory(), fetchImpl = globalThis.fetch } = {}) {
   const run = async (method, args, { urlForMemory } = {}) => {
-    needDriver(driver, method);
-    const done = await withRetries(() => driver[method](args), { attempts: 3, requireScreenshot: true });
+    const activeDriver = needDriver(driver, method);
+    const done = await withRetries(() => activeDriver[method](args), { attempts: 3, requireScreenshot: true });
     const pageUrl = done.result?.url || urlForMemory;
     if (pageUrl) {
       try { memory.remember(originOf(pageUrl), { lastUrl: pageUrl, title: done.result?.title || null }); } catch { /* memory never blocks a verified action */ }
