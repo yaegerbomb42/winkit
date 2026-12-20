@@ -22,7 +22,7 @@ function extract(name) {
 
 const src = [
   "normalizeJournalEntry", "normalizeJournal", "registryStepsToJournal", "runJournal",
-  "runTokens", "reconstructReplay", "isQualifiedTask", "normalizeTaskText",
+  "tokCount", "runTokens", "reconstructReplay", "isQualifiedTask", "normalizeTaskText",
   "classifyTaskAttempt", "completionCheckPassed", "qualifyFinishedRun",
   "freeAllowance", "rankNextActions", "curatedNextActions",
   "encodeReplay", "decodeReplay"

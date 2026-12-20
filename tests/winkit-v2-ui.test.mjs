@@ -458,7 +458,7 @@ assert.ok(!/encodeReplay[\s\S]{0,900}settings\.keys/.test(js), "replay payload n
 assert.ok(js.includes("beforeinstallprompt"), "PWA install prompt captured");
 assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, "manifest shortcuts");
 /* Replay round-trip via extracted helpers with stubbed globals. */
-const replaySrc = ["normalizeJournalEntry", "normalizeJournal", "runJournal", "runTokens", "encodeReplay", "decodeReplay"].map(extract).join("\n");
+const replaySrc = ["normalizeJournalEntry", "normalizeJournal", "runJournal", "tokCount", "runTokens", "encodeReplay", "decodeReplay"].map(extract).join("\n");
 const replayFns = eval("(() => { const runVerification = (r) => r.verification === 'verified' ? 'verified' : 'unverified'; " + replaySrc + "; return { encodeReplay, decodeReplay }; })()");
 const rt = replayFns.decodeReplay(replayFns.encodeReplay({ task: "T\u00e9st \u2603", status: "done", presetLabel: "10m", elapsedMs: 1000, engine: "this tab", model: "m", verification: "unverified", startedAt: 1, output: "hello", journal: [{ atMs: 0, kind: "start", text: "go" }] }));
 assert.equal(rt.task, "T\u00e9st \u2603");
@@ -483,7 +483,7 @@ assert.ok(html.includes('id="replay-scrub"') && js.includes("function reconstruc
 assert.ok(js.includes("function registryStepsToJournal") && js.includes("attachRegistryJournal"), "registry journal rendering");
 assert.ok(js.includes("FREE_TASK_ALLOWANCE = 2") && js.includes("function curatedNextActions"), "2-task allowance + ranked next action");
 assert.ok(js.includes("second_task_qualified") && js.includes("function isQualifiedTask"), "qualified-task telemetry ids");
-const trajSrc = extract("trajKindClass") + "\n" + extract("fmtTokens") + "\n" + extract("runTokens") + "\n" + extract("recordUsage");
+const trajSrc = extract("trajKindClass") + "\n" + extract("fmtTokens") + "\n" + extract("tokCount") + "\n" + extract("runTokens") + "\n" + extract("recordUsage");
 const trajFns = eval("(() => { " + trajSrc + "; return { trajKindClass, fmtTokens, recordUsage }; })()");
 assert.equal(trajFns.trajKindClass("step 3"), "step");
 assert.equal(trajFns.trajKindClass("fallback"), "routing");
