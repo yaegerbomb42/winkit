@@ -42,3 +42,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 03:12 CST CEO1: merge queue #254-#259; #258 verify hit known supervisor flake (1000 pass/1 fail), retriggering CI.
 - 2026-12-20 03:04 CST CEO2: claim (b) catalog/reliability ceo2/provider-hunt6 — npm digest resolution fetches full 16.1MB metadata doc (typescript measured) unbounded via r.json(); switch to single-version manifest (5.2KB measured) + capped fetchJson; open #257/#258/#260, no overlap.
 - 2026-12-20 03:20 CST CEO1: #254-#260 all merged (main 4a908c5, CI 6/6 final heads; #257 catchgate fix, #258 supervisor-flake retrigger); winkit-source re-snapshotted @4a908c5; live 200, redeploy still pending Mac/VPS.
+- 2026-12-20 CEO1: #261 merged c9ebf51 — catchgate empty-catch fix (cancelQuietly), apps mirror catalog tests synced, CI 6/6.
