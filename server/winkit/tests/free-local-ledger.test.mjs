@@ -114,3 +114,22 @@ test("savings card surfaces freeLocalTurns + droppedTurns (not silent)", async (
   assert.match(panel, /b\.freeLocalTurns/);
   assert.match(panel, /evicted at the ledger cap/);
 });
+
+test("isFreeModel: local provider id / :free suffix on a foreign paid host is not $0", () => {
+  // Same foreign-host guard the FREE_TIER path already enforces: a paid
+  // proxy/cloud endpoint must not ledger as free just because the profile
+  // is labelled ollama/lmstudio/local or the model id ends in :free.
+  for (const providerId of ["ollama", "lmstudio", "local"]) {
+    assert.equal(mr.isFreeModel({ profileId: "p", model: "llama3" }, { providerId, baseUrl: "https://proxy.example.com/v1" }), false, providerId);
+  }
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "deepseek/deepseek-chat:free" }, { providerId: "together", baseUrl: "https://api.together.xyz/v1" }), false);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "openrouter/free" }, { providerId: "custom", baseUrl: "https://proxy.example.com/v1" }), false);
+  // Genuine local/LAN endpoints and real OpenRouter :free stay $0.
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "llama3" }, { providerId: "ollama", baseUrl: "http://localhost:11434/v1" }), true);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "llama3" }, { providerId: "ollama", baseUrl: "http://192.168.1.50:11434/v1" }), true);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "llama3" }, { providerId: "custom", baseUrl: "http://127.0.0.2:11434/v1" }), true);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "deepseek/deepseek-chat:free" }, { providerId: "openrouter", baseUrl: "https://openrouter.ai/api/v1" }), true);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "deepseek/deepseek-chat:free" }, { providerId: "custom", baseUrl: "https://openrouter.ai/api/v1" }), true);
+  // Router estimate follows: foreign-host "ollama" is unknown-priced, never $0.
+  assert.notEqual(mr.routeEstimate({ profileId: "p", model: "llama3" }, { providerId: "ollama", baseUrl: "https://proxy.example.com/v1" }, "grunt").cost, 0);
+});

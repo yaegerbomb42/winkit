@@ -66,3 +66,15 @@ test("contribution estimate matches spec §A.7 arithmetic", () => {
   assert.equal(estimateContributionUsd(planById("team")).contribution, 104.55);
   assert.equal(estimateContributionUsd(planById("free")), null);
 });
+
+test("hosted limits fail closed on unknown counts (NaN is not headroom)", () => {
+  const ent = { planId: "always-on", active: true };
+  for (const n of [NaN, -1, undefined, "0"]) {
+    assert.equal(canStartRun(ent, n).ok, false, `runs ${String(n)}`);
+    assert.equal(canAddSeat(ent, n).ok, false, `seats ${String(n)}`);
+    assert.equal(withinWorkspace(ent, n).ok, false, `gb ${String(n)}`);
+  }
+  // Self-host stays ungated even with unknown counts.
+  const free = { planId: "free", active: false };
+  assert.equal(canStartRun(free, NaN).ok, true);
+});

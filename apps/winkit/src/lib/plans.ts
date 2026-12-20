@@ -102,11 +102,17 @@ export type EntitlementCheck =
   | { ok: true }
   | { ok: false; reason: "plan-inactive" | "seat-limit" | "run-limit" | "workspace-limit"; detail: string };
 
+/** Unknown counts (NaN/negative/non-number) never prove headroom. */
+function knownCount(n: number): boolean {
+  return typeof n === "number" && Number.isFinite(n) && n >= 0;
+}
+
 /** Can this entitlement start another concurrent hosted run? Self-host: always. */
 export function canStartRun(ent: Entitlement, activeRuns: number): EntitlementCheck {
   const plan = planById(ent.planId);
   if (!plan.hosted) return { ok: true };
   if (!ent.active) return { ok: false, reason: "plan-inactive", detail: `${plan.name} seat is not active` };
+  if (!knownCount(activeRuns)) return { ok: false, reason: "run-limit", detail: "active run count unknown" };
   if (plan.concurrentRuns !== null && activeRuns >= plan.concurrentRuns) {
     return { ok: false, reason: "run-limit", detail: `${plan.name} allows ${plan.concurrentRuns} concurrent runs` };
   }
@@ -117,6 +123,7 @@ export function canAddSeat(ent: Entitlement, currentSeats: number): EntitlementC
   const plan = planById(ent.planId);
   if (!plan.hosted) return { ok: true };
   if (!ent.active) return { ok: false, reason: "plan-inactive", detail: `${plan.name} seat is not active` };
+  if (!knownCount(currentSeats)) return { ok: false, reason: "seat-limit", detail: "current seat count unknown" };
   if (plan.seats !== null && currentSeats >= plan.seats) {
     return { ok: false, reason: "seat-limit", detail: `${plan.name} includes ${plan.seats} seat${plan.seats === 1 ? "" : "s"}` };
   }
@@ -126,6 +133,7 @@ export function canAddSeat(ent: Entitlement, currentSeats: number): EntitlementC
 export function withinWorkspace(ent: Entitlement, usedGb: number): EntitlementCheck {
   const plan = planById(ent.planId);
   if (!plan.hosted || plan.workspaceGb === null) return { ok: true };
+  if (!knownCount(usedGb)) return { ok: false, reason: "workspace-limit", detail: "workspace usage unknown" };
   if (usedGb > plan.workspaceGb) {
     return { ok: false, reason: "workspace-limit", detail: `${plan.name} workspace is ${plan.workspaceGb} GB` };
   }
