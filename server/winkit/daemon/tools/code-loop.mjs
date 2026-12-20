@@ -253,6 +253,55 @@ export function benchmarkContextVsNaive(root, { query, tokenBudget = 4000 } = {}
   };
 }
 
+function collectStepSlices(root, step, before, query) {
+  const slices = [];
+  for (const p of step.patches || []) {
+    const src = before[p.file];
+    const idx = src.indexOf(p.find);
+    const line = idx < 0 ? 1 : src.slice(0, idx).split("\n").length;
+    slices.push({ file: p.file, slice: astSlice(src, { startLine: line, lang: langOf(p.file), contextLines: 6 }).slice });
+  }
+  if (!query) return slices;
+  const patched = new Set((step.patches || []).map((p) => p.file));
+  for (const h of grepTree(root, { pattern: query, maxResults: 8 }).hits) {
+    if (patched.has(h.file)) continue;
+    const src = fs.readFileSync(jailPath(root, h.file), "utf8");
+    slices.push({ file: h.file, slice: astSlice(src, { startLine: h.line, lang: langOf(h.file), contextLines: 4 }).slice });
+  }
+  return slices;
+}
+
+function readPatchBases(root, step) {
+  const before = {};
+  for (const p of step.patches || []) {
+    before[p.file] = fs.readFileSync(jailPath(root, p.file), "utf8");
+  }
+  return before;
+}
+
+function executeStep(root, step, cp, before, rec, { runLint, runTypecheck }) {
+  try {
+    if (step.patches?.length) applyPatchesAtomic(root, step.patches);
+    rec.diff = (step.patches || []).map((p) => unifiedDiff(before[p.file], fs.readFileSync(jailPath(root, p.file), "utf8"), p.file)).join("\n");
+    const changed = (step.patches || []).map((p) => p.file);
+    const selected = selectAffectedTests(root, changed);
+    rec.tests = runSelectedTests(root, selected.tests);
+    rec.lint = runLint ? runLintAdapter(root) : { ok: true, skipped: true };
+    rec.typecheck = runTypecheck ? runTypecheckAdapter(root) : { ok: true, skipped: true };
+    const failed = rec.tests.ok === false || rec.lint.ok === false || rec.typecheck.ok === false;
+    if (failed) {
+      gitRollback(root, cp);
+      rec.rolledBack = true;
+      rec.error = "gate_failed";
+    }
+  } catch (e) {
+    gitRollback(root, cp);
+    rec.rolledBack = true;
+    rec.error = String(e?.message || e);
+  }
+  return rec;
+}
+
 /**
  * Execute planned patch steps. Each step checkpoints, spends a token budget on
  * map+slices, patches atomically, runs affected tests + lint/typecheck, and
@@ -272,54 +321,19 @@ export function runCodeLoop({
     const step = steps[i];
     const n = i + 1;
     const cp = gitCheckpoint(root, "step-" + n);
-    const before = {};
-    for (const p of step.patches || []) {
-      before[p.file] = fs.readFileSync(jailPath(root, p.file), "utf8");
-    }
-    const slices = [];
-    for (const p of step.patches || []) {
-      const src = before[p.file];
-      const idx = src.indexOf(p.find);
-      const line = idx < 0 ? 1 : src.slice(0, idx).split("\n").length;
-      slices.push({ file: p.file, slice: astSlice(src, { startLine: line, lang: langOf(p.file), contextLines: 6 }).slice });
-    }
-    if (query) {
-      for (const h of grepTree(root, { pattern: query, maxResults: 8 }).hits) {
-        if ((step.patches || []).some((p) => p.file === h.file)) continue;
-        const src = fs.readFileSync(jailPath(root, h.file), "utf8");
-        slices.push({ file: h.file, slice: astSlice(src, { startLine: h.line, lang: langOf(h.file), contextLines: 4 }).slice });
-      }
-    }
+    const before = readPatchBases(root, step);
+    const slices = collectStepSlices(root, step, before, query);
     const ctx = assembleStepContext({ mapText: map.text, slices, tokenBudget: tokenBudgetPerStep });
     const rec = {
       n, tokenBudget: tokenBudgetPerStep, tokensUsed: ctx.tokensUsed, checkpoint: cp.label,
       rolledBack: false, diff: "", tests: null, lint: null, typecheck: null, error: null,
     };
-    if (!ctx.ok) {
+    if (ctx.ok) {
+      executeStep(root, step, cp, before, rec, { runLint, runTypecheck });
+    } else {
+      gitRollback(root, cp);
       rec.rolledBack = true;
       rec.error = "token_budget";
-      gitRollback(root, cp);
-      trajectory.steps.push(rec);
-      break;
-    }
-    try {
-      if (step.patches?.length) applyPatchesAtomic(root, step.patches);
-      rec.diff = (step.patches || []).map((p) => unifiedDiff(before[p.file], fs.readFileSync(jailPath(root, p.file), "utf8"), p.file)).join("\n");
-      const changed = (step.patches || []).map((p) => p.file);
-      const selected = selectAffectedTests(root, changed);
-      rec.tests = runSelectedTests(root, selected.tests);
-      rec.lint = runLint ? runLintAdapter(root) : { ok: true, skipped: true };
-      rec.typecheck = runTypecheck ? runTypecheckAdapter(root) : { ok: true, skipped: true };
-      const failed = rec.tests.ok === false || rec.lint.ok === false || rec.typecheck.ok === false;
-      if (failed) {
-        gitRollback(root, cp);
-        rec.rolledBack = true;
-        rec.error = "gate_failed";
-      }
-    } catch (e) {
-      gitRollback(root, cp);
-      rec.rolledBack = true;
-      rec.error = String(e?.message || e);
     }
     trajectory.steps.push(rec);
     if (rec.rolledBack) break;
