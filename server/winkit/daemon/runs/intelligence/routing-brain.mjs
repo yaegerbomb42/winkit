@@ -129,7 +129,7 @@ export class RoutingBrain {
   quotaShadowPrice(id, now = Date.now()) {
     const m = this.models.get(id); if (!m?.quota?.rpd) return 0;
     const used = this.quotaUsed.get(id);
-    const day = used && used.dayKey === dayKeyOf(now) ? used.day ?? 0 : 0;
+    const day = used && (used.dayKey == null || used.dayKey === dayKeyOf(now)) ? used.day ?? 0 : 0;
     const frac = day / m.quota.rpd;
     // Shadow price explodes as the daily free quota drains: routing must
     // feel scarcity before the 429, not after.
@@ -295,7 +295,10 @@ export class RoutingBrain {
       cur.ema = cur.n === 0 ? latencyMs : 0.8 * cur.ema + 0.2 * latencyMs;
       cur.n++; this.latency.set(modelId, cur);
     }
-    const q = this.quotaUsed.get(modelId) ?? { day: 0 };
+    const dk = dayKeyOf(now);
+    const prev = this.quotaUsed.get(modelId);
+    const q = prev && (prev.dayKey == null || prev.dayKey === dk) ? prev : { day: 0, dayKey: dk };
+    q.dayKey = dk;
     q.day++; this.quotaUsed.set(modelId, q);
     return { drifted: drifted || ver.changed, versionChanged: ver.changed,
       mean: post.mean(), n: post.n, lcb: post.lcb() };
