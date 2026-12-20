@@ -16099,7 +16099,7 @@ export const gatewayAdapters = {
           else if (j.type === "message_delta") {
             if (j.usage && j.usage.output_tokens !== undefined) out.push({ type: "usage", outputTokens: j.usage.output_tokens || 0 });
             const sr = j.delta && j.delta.stop_reason;
-            if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : "end_turn" });
+            if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" });
           }
           return out;
         },
@@ -16118,7 +16118,7 @@ export const gatewayAdapters = {
         }
       }
       out.push({ type: "usage", outputTokens: (j.usage && j.usage.output_tokens) || 0 });
-      out.push({ type: "stop", reason: j.stop_reason === "tool_use" ? "tool_use" : j.stop_reason === "max_tokens" ? "max_tokens" : "end_turn" });
+      out.push({ type: "stop", reason: j.stop_reason === "tool_use" ? "tool_use" : j.stop_reason === "max_tokens" ? "max_tokens" : j.stop_reason === "refusal" ? "content_filter" : "end_turn" });
       return out;
     },
     passthrough: true,
@@ -16172,6 +16172,7 @@ export const gatewayAdapters = {
       const tools = new Map();
       let finish = null;
       let sawTool = false;
+      let sawRefusal = false;
       return {
         push(data) {
           if (data.trim() === "[DONE]") return [];
@@ -16185,6 +16186,7 @@ export const gatewayAdapters = {
           const reasoning = reasoningText(d.reasoning_content ?? d.reasoning ?? d.reasoning_details);
           if (reasoning) out.push({ type: "thinking", text: reasoning });
           if (typeof d.content === "string" && d.content) out.push({ type: "text", text: d.content });
+          if (typeof d.refusal === "string" && d.refusal) { sawRefusal = true; out.push({ type: "text", text: d.refusal }); }
           for (const tc of d.tool_calls || []) {
             const k = tc.index === undefined ? 0 : tc.index;
             const fn = tc.function || {};
@@ -16198,7 +16200,7 @@ export const gatewayAdapters = {
           if (ch.finish_reason) finish = ch.finish_reason;
           return out;
         },
-        end: () => [{ type: "stop", reason: sawTool ? "tool_use" : stopFromOpenAI(finish) }],
+        end: () => [{ type: "stop", reason: sawTool ? "tool_use" : sawRefusal ? "content_filter" : stopFromOpenAI(finish) }],
       };
     },
     parseResponse(j) {
@@ -16210,13 +16212,15 @@ export const gatewayAdapters = {
       const reasoning = reasoningText(m.reasoning_content ?? m.reasoning ?? m.reasoning_details);
       if (reasoning) out.push({ type: "thinking", text: reasoning });
       if (typeof m.content === "string" && m.content) out.push({ type: "text", text: m.content });
+      const refusal = typeof m.refusal === "string" && m.refusal ? m.refusal : "";
+      if (refusal) out.push({ type: "text", text: refusal });
       let i = 0;
       for (const tc of m.tool_calls || []) {
         out.push({ type: "tool_start", index: i, id: tc.id || "call_" + i, name: (tc.function && tc.function.name) || "" }, { type: "tool_delta", index: i, json: (tc.function && tc.function.arguments) || "{}" }, { type: "tool_end", index: i });
         i++;
       }
       out.push({ type: "usage", inputTokens: (j.usage && j.usage.prompt_tokens) || 0, outputTokens: (j.usage && j.usage.completion_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(j.usage) });
-      out.push({ type: "stop", reason: i ? "tool_use" : stopFromOpenAI(ch.finish_reason) });
+      out.push({ type: "stop", reason: i ? "tool_use" : refusal ? "content_filter" : stopFromOpenAI(ch.finish_reason) });
       return out;
     },
   },
@@ -16262,6 +16266,7 @@ export const gatewayAdapters = {
       const indexByItem = new Map();
       let next = 0;
       let sawTool = false;
+      let sawRefusal = false;
       return {
         push(data) {
           const j = safeJson(data) || {};
@@ -16270,6 +16275,7 @@ export const gatewayAdapters = {
           const out = [];
           if (j.type === "response.created") out.push({ type: "start", id: j.response && j.response.id });
           else if (j.type === "response.output_text.delta" && j.delta) out.push({ type: "text", text: j.delta });
+          else if (j.type === "response.refusal.delta" && j.delta) { sawRefusal = true; out.push({ type: "text", text: j.delta }); }
           else if ((j.type === "response.reasoning_summary_text.delta" || j.type === "response.reasoning_text.delta") && j.delta) out.push({ type: "thinking", text: j.delta });
           else if (j.type === "response.output_item.added" && j.item && j.item.type === "function_call") {
             const idx = next++;
@@ -16287,7 +16293,7 @@ export const gatewayAdapters = {
             const u = (j.response && j.response.usage) || {};
             out.push({ type: "usage", inputTokens: u.input_tokens || 0, outputTokens: u.output_tokens || 0, cacheReadTokens: cachedTokensFromUsage(u) });
             const incompleteReason = j.response?.incomplete_details?.reason;
-            out.push({ type: "stop", reason: sawTool ? "tool_use" : j.type === "response.incomplete" ? (incompleteReason === "content_filter" ? "content_filter" : "max_tokens") : "end_turn" });
+            out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal || incompleteReason === "content_filter" ? "content_filter" : j.type === "response.incomplete" ? "max_tokens" : "end_turn" });
           }
           return out;
         },
@@ -16297,8 +16303,12 @@ export const gatewayAdapters = {
     parseResponse(j) {
       const out = [{ type: "start", id: j.id }];
       let i = 0;
+      let sawRefusal = false;
       for (const item of j.output || []) {
-        if (item.type === "message") for (const c of item.content || []) { if (c.type === "output_text") out.push({ type: "text", text: c.text || "" }); }
+        if (item.type === "message") for (const c of item.content || []) {
+          if (c.type === "output_text") out.push({ type: "text", text: c.text || "" });
+          else if (c.type === "refusal" && c.refusal) { sawRefusal = true; out.push({ type: "text", text: c.refusal }); }
+        }
         else if (item.type === "reasoning") for (const c of item.summary || []) out.push({ type: "thinking", text: c.text || "" });
         else if (item.type === "function_call") {
           out.push({ type: "tool_start", index: i, id: item.call_id || item.id, name: item.name }, { type: "tool_delta", index: i, json: item.arguments || "{}" }, { type: "tool_end", index: i });
@@ -16306,7 +16316,7 @@ export const gatewayAdapters = {
         }
       }
       out.push({ type: "usage", inputTokens: (j.usage && j.usage.input_tokens) || 0, outputTokens: (j.usage && j.usage.output_tokens) || 0 });
-      out.push({ type: "stop", reason: i ? "tool_use" : j.status === "incomplete" ? "max_tokens" : "end_turn" });
+      out.push({ type: "stop", reason: i ? "tool_use" : sawRefusal || j.incomplete_details?.reason === "content_filter" ? "content_filter" : j.status === "incomplete" ? "max_tokens" : "end_turn" });
       return out;
     },
   },
@@ -16371,6 +16381,7 @@ export const gatewayAdapters = {
     parser() {
       let toolIndex = 0;
       let sawTool = false;
+      let blocked = false;
       let finish = "";
       let usage = null;
       return {
@@ -16379,6 +16390,8 @@ export const gatewayAdapters = {
           const upstreamError = upstreamErrorMessage(j);
           if (upstreamError) return [{ type: "error", message: upstreamError }];
           const out = [];
+          const blockReason = j.promptFeedback && j.promptFeedback.blockReason;
+          if (blockReason && blockReason !== "BLOCK_REASON_UNSPECIFIED") blocked = true;
           const cand = (j.candidates && j.candidates[0]) || {};
           for (const p of (cand.content && cand.content.parts) || []) {
             if (typeof p.text === "string" && p.text) out.push(p.thought ? { type: "thinking", text: p.text } : { type: "text", text: p.text });
@@ -16398,7 +16411,7 @@ export const gatewayAdapters = {
         end() {
           const out = [];
           if (usage) out.push(usage);
-          out.push({ type: "stop", reason: sawTool ? "tool_use" : finish === "MAX_TOKENS" ? "max_tokens" : GEMINI_FILTERED.has(finish) ? "content_filter" : "end_turn" });
+          out.push({ type: "stop", reason: sawTool ? "tool_use" : blocked || GEMINI_FILTERED.has(finish) ? "content_filter" : finish === "MAX_TOKENS" ? "max_tokens" : "end_turn" });
           return out;
         },
       };
