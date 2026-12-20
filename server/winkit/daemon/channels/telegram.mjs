@@ -71,35 +71,68 @@ function callSignal(signal, timeoutMs) {
   return { signal: ctrl.signal, cancel };
 }
 
-async function readBody(res) {
-  if (res && typeof res.text === "function") return res.text();
-  if (res && typeof res.json === "function") return JSON.stringify(await res.json());
-  return "";
+// getUpdates returns at most 100 updates with text capped at 8000 chars on
+// parse; 4 MiB is generous headroom while bounding a hostile/broken body.
+export const TELEGRAM_MAX_BODY_BYTES = 4 * 1024 * 1024;
+
+async function readBody(res, maxBodyBytes) {
+  const reader = res && res.body && typeof res.body.getReader === "function" ? res.body.getReader() : null;
+  if (reader) {
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBodyBytes) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        throw new Error("telegram response too large");
+      }
+      chunks.push(value);
+    }
+    const buf = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) { buf.set(chunk, at); at += chunk.byteLength; }
+    return new TextDecoder().decode(buf);
+  }
+  let raw = "";
+  if (res && typeof res.text === "function") raw = await res.text();
+  else if (res && typeof res.json === "function") raw = JSON.stringify(await res.json());
+  if (raw.length > maxBodyBytes) throw new Error("telegram response too large");
+  return raw;
 }
 
 /**
  * One Bot API call. Errors are redacted before they leave this function,
  * so a thrown URL or Telegram description cannot carry the bot token.
  */
-export async function telegramCall({ fetchImpl = globalThis.fetch, token, method, body = {}, signal, timeoutMs = 35_000 } = {}) {
+export async function telegramCall({ fetchImpl = globalThis.fetch, token, method, body = {}, signal, timeoutMs = 35_000, maxBodyBytes = TELEGRAM_MAX_BODY_BYTES } = {}) {
   const secret = String(token || "");
   if (!secret) throw new Error("telegram token missing");
   const linked = callSignal(signal, timeoutMs);
+  // The timeout/abort must cover the body read too: cancelling the timer at
+  // headers let a slow-drip body hang the poller past timeoutMs forever.
+  const aborted = new Promise((_, reject) => {
+    const fail = () => reject(new Error("telegram " + method + " timed out or aborted"));
+    if (linked.signal.aborted) fail();
+    else linked.signal.addEventListener("abort", fail, { once: true });
+  });
   let res;
+  let raw;
   try {
-    res = await fetchImpl(telegramApiUrl(secret, method), {
+    res = await Promise.race([fetchImpl(telegramApiUrl(secret, method), {
       method: "POST",
       headers: { "content-type": "application/json", accept: "application/json" },
       body: JSON.stringify(body ?? {}),
       redirect: "manual",
       signal: linked.signal,
-    });
+    }), aborted]);
+    raw = await Promise.race([readBody(res, maxBodyBytes), aborted]);
   } catch (e) {
     throw new Error(redactSecrets(e && e.message ? e.message : String(e), [secret]));
   } finally {
     linked.cancel();
   }
-  const raw = await readBody(res).catch(() => "");
   const safeRaw = redactSecrets(raw, [secret]);
   let parsed = null;
   try { parsed = JSON.parse(raw); } catch { parsed = null; }

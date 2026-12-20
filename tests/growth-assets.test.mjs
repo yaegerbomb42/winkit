@@ -65,6 +65,11 @@ console.log("growth-assets: ok");
    (verified 2026-12-19); no growth surface may advertise it. Historical
    docs/archives and the AGENTS.md do-not-link warning are out of scope — only what strangers/shares see. */
 for (const f of ["README.md", "assets/og-card.svg",
+                 "apps/winkit/src/lib/machines.ts",
+                 "server/winkit/src/lib/machines.ts",
+                 "server/winkit/scripts/install.sh",
+                 "server/winkit/scripts/install.ps1",
+                 "server/winkit/scripts/helper.mjs",
                  "assets/make-og-card.py", "docs/launch.md", "llms.txt",
                  "index.html", "robots.txt", "sitemap.xml"]) {
   assert.ok(!read(f).includes("yaegerbomb42.github.io"),
@@ -85,3 +90,51 @@ for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i
 assert.match(vps, /SITE_PATHS = \[[\s\S]*?"llms\.txt"/,
              "deploy-site SITE_PATHS includes llms.txt");
 console.log("growth-assets: domain+llms ok");
+
+/* Discoverability completeness: every public page linked from the footer /
+   llms.txt is in the sitemap (2 of 6 were listed), the landing page carries
+   parseable JSON-LD with no invented ratings, and legal/status pages carry
+   description + canonical so search snippets are not scraped body text. */
+import { existsSync } from "node:fs";
+const PUBLIC_PAGES = [
+  ["https://winkit.live/", "index.html"],
+  ["https://winkit.live/apps/winkit/", "apps/winkit/index.html"],
+  ["https://winkit.live/legal/privacy.html", "legal/privacy.html"],
+  ["https://winkit.live/legal/terms.html", "legal/terms.html"],
+  ["https://winkit.live/legal/aup.html", "legal/aup.html"],
+  ["https://winkit.live/status.html", "status.html"],
+];
+const sitemap = read("sitemap.xml");
+const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+assert.deepEqual([...locs].sort(), PUBLIC_PAGES.map(([u]) => u).sort(),
+                 "sitemap lists exactly the public pages");
+for (const [, file] of PUBLIC_PAGES)
+  assert.ok(existsSync(new URL(file, root)), `sitemap target exists: ${file}`);
+for (const p of ["sitemap.xml", "robots.txt", "legal", "status.html"])
+  assert.match(vps, new RegExp(`SITE_PATHS = \\[[\\s\\S]*?"${p.replace(".", "\\.")}"`),
+               `deploy-site SITE_PATHS includes ${p}`);
+
+const ld = index.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+assert.ok(ld, "index.html carries JSON-LD");
+const graph = JSON.parse(ld[1])["@graph"];
+const app = graph.find((n) => n["@type"] === "SoftwareApplication");
+assert.ok(app, "JSON-LD SoftwareApplication node");
+assert.equal(app.url, "https://winkit.live/");
+assert.equal(app.isAccessibleForFree, true, "core is free (terms.html)");
+assert.ok(!("aggregateRating" in app) && !("review" in app),
+          "no invented ratings/reviews in structured data");
+for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i])
+  assert.ok(!banned.test(app.description), `JSON-LD must not claim ${banned}`);
+assert.ok(graph.some((n) => n["@type"] === "WebSite"), "JSON-LD WebSite node");
+
+for (const [url, file] of PUBLIC_PAGES.slice(2)) {
+  const html = read(file);
+  assert.match(html, /<meta name=["']?description["']? content=["'][^"']{20,}["']/,
+               `${file} meta description`);
+  assert.ok(html.includes(`rel="canonical" href="${url}"`) ||
+            html.includes(`rel='canonical' href='${url}'`),
+            `${file} canonical ${url}`);
+}
+assert.ok(llms.includes("https://winkit.live/status.html"),
+          "llms.txt links status page");
+console.log("growth-assets: discoverability ok");

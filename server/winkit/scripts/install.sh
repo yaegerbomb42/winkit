@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Winkit installer entrypoint for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --helper
 #     ^ P0 helper: hardware detect + Ollama model + VM + auto-pair (scripts/helper.mjs)
 #   ./scripts/install.sh --check          # report the environment, change nothing
 #   ./scripts/install.sh --dry-run        # plan the install, change nothing
@@ -17,7 +17,7 @@ set -euo pipefail
 
 MIN_NODE_MAJOR=22
 RECOMMENDED_NODE_MAJOR=22
-DEFAULT_INSTALL_BASE_URL="https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts"
+DEFAULT_INSTALL_BASE_URL="https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts"
 NODE_DOWNLOAD_URL="https://nodejs.org"
 
 usage() {

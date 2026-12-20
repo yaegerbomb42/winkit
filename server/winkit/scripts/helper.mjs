@@ -302,7 +302,7 @@ export async function runHelper(opts, deps = {}) {
     }
 
     if (platform === "win32") {
-      const cmd = `wsl bash -lc "curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper --model ${plan.model.id}"`;
+      const cmd = `wsl bash -lc "curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --helper --model ${plan.model.id}"`;
       log(`\nOllama + model are ready on Windows. Winkit's daemon runs in WSL2 — one more command:\n\n  ${cmd}\n`);
       writeHelperState(opts.prefix, plan, { ollamaInstalledByUs, windowsHandoff: cmd });
       const result = { ok: true, plan, results, next: { wslCommand: cmd } };

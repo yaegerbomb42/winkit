@@ -40,7 +40,7 @@ no sudo; an existing Ollama is reused).
 # 1. Install (from this checkout)
 ./scripts/install.sh
 #    …or the one-command path once this branch is the published snapshot:
-#    curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash
+#    curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
 #    BYO-key instead of local model:  ./scripts/install.sh --byo-key
 #    Pick a model / VM size:          ./scripts/install.sh --model qwen3:8b --vm-size medium
 

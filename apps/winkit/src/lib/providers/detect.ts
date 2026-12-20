@@ -7,6 +7,7 @@
 import {
   PROVIDER_DEFAULTS as SHARED_PROVIDER_DEFAULTS,
   CATALOG_PROVIDER_IDS as SHARED_CATALOG_PROVIDER_IDS,
+  PROVIDER_ENV_KEYS,
   RETIRED_MODELS,
   resolveProviderBaseUrl,
 } from "../../../shared/providers.mjs";
@@ -108,28 +109,37 @@ const KEY_PATTERNS: { re: RegExp; providerId: BuiltInProviderId }[] = [
   { re: /\bsk-[A-Za-z0-9_-]{20,}/g, providerId: "openai" },
 ];
 
-const HOST_HINTS: { re: RegExp; providerId: BuiltInProviderId }[] = [
-  { re: /api\.anthropic\.com/i, providerId: "anthropic" },
-  { re: /openrouter\.ai/i, providerId: "openrouter" },
-  { re: /api\.openai\.com/i, providerId: "openai" },
-  { re: /generativelanguage\.googleapis\.com/i, providerId: "gemini" },
-  { re: /api\.groq\.com/i, providerId: "groq" },
-  { re: /api\.x\.ai/i, providerId: "xai" },
-  { re: /api\.deepseek\.com/i, providerId: "deepseek" },
-  { re: /api\.z\.ai/i, providerId: "zai" },
-  { re: /api\.cloudflare\.com/i, providerId: "cloudflare" },
-  { re: /api\.cerebras\.ai/i, providerId: "cerebras" },
-  { re: /integrate\.api\.nvidia\.com/i, providerId: "nvidia" },
-  { re: /api\.mistral\.ai/i, providerId: "mistral" },
-  { re: /api\.together\.xyz/i, providerId: "together" },
-  { re: /api\.fireworks\.ai/i, providerId: "fireworks" },
-  { re: /api\.cohere\.com/i, providerId: "cohere" },
-  { re: /ai-gateway\.vercel\.sh/i, providerId: "vercel" },
-  { re: /inceptionlabs/i, providerId: "mercury" },
-  { re: /api\.siliconflow\.com/i, providerId: "siliconflow" },
-  { re: /:11434\b/, providerId: "ollama" },
-  { re: /:1234\b/, providerId: "lmstudio" },
-];
+/**
+ * Exact hostnames only. Substring matching mislabels spoofs:
+ * https://api.anthropic.com@evil.example/ has host evil.example, and a
+ * provider name in an unrelated host's path is not that provider.
+ */
+const HOST_PROVIDERS: Record<string, BuiltInProviderId> = {
+  "api.anthropic.com": "anthropic",
+  "openrouter.ai": "openrouter",
+  "api.openai.com": "openai",
+  "generativelanguage.googleapis.com": "gemini",
+  "api.groq.com": "groq",
+  "api.x.ai": "xai",
+  "api.deepseek.com": "deepseek",
+  "api.z.ai": "zai",
+  "api.cloudflare.com": "cloudflare",
+  "api.cerebras.ai": "cerebras",
+  "integrate.api.nvidia.com": "nvidia",
+  "api.mistral.ai": "mistral",
+  "api.together.xyz": "together",
+  "api.fireworks.ai": "fireworks",
+  "api.cohere.com": "cohere",
+  "ai-gateway.vercel.sh": "vercel",
+  "api.inceptionlabs.ai": "mercury",
+  "api.siliconflow.com": "siliconflow",
+};
+
+/** Env var name -> provider, from the shared catalog (GROQ_API_KEY -> groq). */
+const ENV_NAME_PROVIDERS: Record<string, BuiltInProviderId> = Object.fromEntries(
+  Object.entries(PROVIDER_ENV_KEYS).flatMap(([id, names]) =>
+    names.map((name) => [name, id as BuiltInProviderId])),
+);
 
 /** Strips endpoint suffixes so the base URL is what adapters append their paths to. */
 export function normalizeBaseUrl(url: string, protocol?: WireProtocol): string {
@@ -140,11 +150,12 @@ export function normalizeBaseUrl(url: string, protocol?: WireProtocol): string {
   return u;
 }
 
-function protocolFromUrl(url: string): WireProtocol | null {
-  if (/\/responses\/?$/i.test(url)) return "openai-responses";
-  if (/\/chat\/completions\/?$/i.test(url)) return "openai-chat";
-  if (/\/v1\/messages\/?$/i.test(url) || /anthropic/i.test(url)) return "anthropic";
-  if (/generatecontent/i.test(url) || /generativelanguage/i.test(url)) return "gemini-native";
+function protocolFromUrl(parsed: URL): WireProtocol | null {
+  const path = parsed.pathname;
+  if (/\/responses\/?$/i.test(path)) return "openai-responses";
+  if (/\/chat\/completions\/?$/i.test(path)) return "openai-chat";
+  if (/\/v1\/messages\/?$/i.test(path) || parsed.hostname === "api.anthropic.com") return "anthropic";
+  if (/generatecontent/i.test(path) || parsed.hostname === "generativelanguage.googleapis.com") return "gemini-native";
   return null;
 }
 
@@ -167,11 +178,43 @@ export function preParseProviderInput(input: string): PreParseResult {
     return ref;
   };
 
+  // Every copy goes: a secret pasted in a header and again in a body must
+  // not survive in redactedInput, which Stage B sends to an LLM.
+  const redactAll = (secret: string) => {
+    const ref = remember(secret);
+    redacted = redacted.split(secret).join(ref);
+    return ref;
+  };
+  const looksLikePlaceholder = (v: string) =>
+    /^\{\{SECRET_\d+\}\}$/.test(v) || /^(your[-_]|xxx|\.\.\.|<|\$\{)/i.test(v);
+  let assignedSecretRef = "";
+
   for (const { re, providerId } of KEY_PATTERNS) {
     redacted = redacted.replace(re, (m) => {
       if (!providerFromKey) providerFromKey = providerId;
       return remember(m);
     });
+  }
+
+  // Named assignments with unknown key formats: GROQ_API_KEY=…, "apiKey": "…",
+  // x-api-key: … — redacted and captured, and a known env name identifies
+  // the provider even when the key format does not. MAX_TOKENS-style names
+  // (plural, budgets) deliberately do not match.
+  const ASSIGN_RE =
+    /(api[_-]?key|access[_-]?token|auth[_-]?token|apiKey|accessToken|authToken|secret|password|[A-Za-z][A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)|[A-Z][A-Z0-9_]*(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_PASSWORD))["']?\s*[:=]\s*["']?([^\s"',}\]]{8,})/g;
+  for (const m of [...redacted.matchAll(ASSIGN_RE)]) {
+    const [, name, value] = m;
+    if (looksLikePlaceholder(value)) continue;
+    const ref = redactAll(value);
+    if (!assignedSecretRef) assignedSecretRef = ref;
+    if (!providerFromKey) providerFromKey = ENV_NAME_PROVIDERS[name.toUpperCase()] ?? null;
+  }
+
+  // Bare "Authorization: Bearer …" / "Bearer …" lines outside curl -H form.
+  for (const m of [...redacted.matchAll(/\bBearer\s+([A-Za-z0-9._~+/=-]{8,})/g)]) {
+    if (looksLikePlaceholder(m[1])) continue;
+    const ref = redactAll(m[1]);
+    if (!assignedSecretRef) assignedSecretRef = ref;
   }
 
   // curl style headers: -H "Authorization: Bearer X", -H "x-api-key: X", -H "x-goog-api-key: X"
@@ -191,23 +234,17 @@ export function preParseProviderInput(input: string): PreParseResult {
     if (/^\{\{SECRET_\d+\}\}$/.test(value)) headerSecret = value;
     else if (/authorization/i.test(name) || /api-key/i.test(name)) {
       // Unknown key format in an auth header: still treat it as a secret.
-      if (value.length >= 8) {
-        const ref = remember(value);
-        redacted = redacted.replace(value, ref);
-        headerSecret = ref;
+      if (value.length >= 8 && !looksLikePlaceholder(value)) {
+        headerSecret = redactAll(value);
       }
     }
     headers[name.toLowerCase()] = /^\{\{SECRET_\d+\}\}$/.test(value) || headerSecret ? headerSecret || value : value;
   }
 
-  // key= query parameter
-  const q = redacted.match(/[?&]key=([^\s"'&]+)/i);
-  if (q) {
+  // key= query parameter (every occurrence, not just the first)
+  for (const q of [...redacted.matchAll(/[?&]key=([^\s"'&]+)/gi)]) {
     authScheme = "query";
-    if (!/^\{\{SECRET_\d+\}\}$/.test(q[1]) && q[1].length >= 8) {
-      const ref = remember(q[1]);
-      redacted = redacted.replace(q[1], ref);
-    }
+    if (!looksLikePlaceholder(q[1]) && q[1].length >= 8) redactAll(q[1]);
   }
 
   const urlMatch = redacted.match(/https?:\/\/[^\s"'<>]+/i);
@@ -215,9 +252,27 @@ export function preParseProviderInput(input: string): PreParseResult {
   let protocolFromEndpoint: WireProtocol | null = null;
   let providerFromHost: BuiltInProviderId | null = null;
   if (urlMatch) {
-    protocolFromEndpoint = protocolFromUrl(urlMatch[0].replace(/[?].*$/, ""));
-    baseUrl = normalizeBaseUrl(urlMatch[0].replace(/([?&])key=\{\{SECRET_\d+\}\}/i, "").replace(/[?&]$/, ""));
-    providerFromHost = HOST_HINTS.find((h) => h.re.test(baseUrl))?.providerId ?? "custom";
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(urlMatch[0].replace(/[)\].,;'"]+$/, ""));
+    } catch { parsed = null; /* fall through to string handling below */ }
+    if (parsed) {
+      protocolFromEndpoint = protocolFromUrl(parsed);
+      if (parsed.username || parsed.password) {
+        // Credentials embedded in the URL are never kept in a stored baseUrl.
+        notes.push("Stripped credentials embedded in the pasted URL.");
+        parsed.username = "";
+        parsed.password = "";
+      }
+      parsed.search = "";
+      parsed.hash = "";
+      baseUrl = normalizeBaseUrl(parsed.toString());
+      providerFromHost =
+        HOST_PROVIDERS[parsed.hostname.toLowerCase()] ??
+        (parsed.port === "11434" ? "ollama" : parsed.port === "1234" ? "lmstudio" : null);
+    } else {
+      baseUrl = normalizeBaseUrl(urlMatch[0].replace(/([?&])key=\{\{SECRET_\d+\}\}/i, "").replace(/[?&]$/, ""));
+    }
   }
 
   const modelMatch =
@@ -226,14 +281,21 @@ export function preParseProviderInput(input: string): PreParseResult {
     redacted.match(/models\/([A-Za-z0-9._-]+):(stream)?generateContent/i);
   const model = modelMatch ? modelMatch[1] : "";
 
+  // A known host wins; an unknown (proxy) host does not erase a known key's
+  // identity — the pasted endpoint is kept either way.
   const providerId: BuiltInProviderId = providerFromHost ?? providerFromKey ?? "custom";
+  if (providerFromHost && providerFromKey && providerFromHost !== providerFromKey) {
+    notes.push(`Endpoint host is ${providerFromHost} but the key looks like ${providerFromKey}; kept the endpoint.`);
+  } else if (!providerFromHost && providerFromKey && baseUrl) {
+    notes.push(`Key looks like ${providerFromKey}; kept your pasted endpoint.`);
+  }
   const defaults = providerDefaults(providerId);
   const protocol: WireProtocol = protocolFromEndpoint ?? defaults.protocol;
   if (!baseUrl) baseUrl = defaults.baseUrl;
   baseUrl = normalizeBaseUrl(baseUrl, protocol);
 
   const refs = Object.keys(secretMap);
-  const secretRef = headerSecret || refs[0] || "";
+  const secretRef = headerSecret || assignedSecretRef || refs[0] || "";
   const local = !!defaults.local || /^https?:\/\/(localhost|127\.0\.0\.1|host\.docker\.internal|\[::1\])/i.test(baseUrl);
   const scheme: AuthScheme = authScheme ?? (secretRef ? defaults.authScheme === "none" ? "bearer" : defaults.authScheme : local ? "none" : defaults.authScheme);
 

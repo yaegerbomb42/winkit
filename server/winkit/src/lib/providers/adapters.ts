@@ -256,6 +256,154 @@ export function normalizeToolSchema(schema: unknown): AnyRec {
   return out;
 }
 
+/* ───────────── gemini schema sanitizing ───────────── */
+
+// Gemini v1beta accepts only the OpenAPI 3.0 Schema subset documented on
+// FunctionDeclaration.parameters; anything else (additionalProperties, $defs,
+// pattern, exclusiveMinimum, ...) fails the whole request with INVALID_ARGUMENT.
+const GEMINI_SCHEMA_TYPES = new Set(["string", "number", "integer", "boolean", "array", "object"]);
+const GEMINI_FORMATS: Record<string, Set<string>> = {
+  string: new Set(["enum", "date-time"]),
+  number: new Set(["float", "double"]),
+  integer: new Set(["int32", "int64"]),
+};
+
+/** Resolves a local JSON pointer ("#/$defs/x", "#/definitions/x", ...) against the root schema. */
+function resolveLocalRef(root: unknown, ref: string): unknown {
+  if (!ref.startsWith("#")) return undefined;
+  let cur: unknown = root;
+  for (const raw of ref.slice(1).split("/").filter((p) => p.length > 0)) {
+    const key = raw.replace(/~1/g, "/").replace(/~0/g, "~");
+    if (Array.isArray(cur)) cur = cur[Number(key)];
+    else if (cur && typeof cur === "object") cur = (cur as AnyRec)[key];
+    else return undefined;
+    if (cur === undefined) return undefined;
+  }
+  return cur;
+}
+
+const nullOnlyType = (t: unknown): boolean =>
+  t === "null" || (Array.isArray(t) && t.length > 0 && t.every((x) => x === "null"));
+
+/**
+ * Recursively projects a JSON Schema onto the Gemini v1beta Schema subset: drops unsupported
+ * keywords, turns union types into `nullable`, inlines local $refs (cycle-safe), maps
+ * const/oneOf, and keeps properties/required consistent so Gemini never sees an empty
+ * OBJECT or a required name that does not exist.
+ */
+export function cleanGeminiSchema(schema: unknown, root: unknown = schema, seen: Set<string> = new Set(), depth = 0): AnyRec {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return {};
+  if (depth > 24) return { type: "object" };
+  const src = schema as AnyRec;
+  if (typeof src.$ref === "string") {
+    const ref = src.$ref;
+    const target = resolveLocalRef(root, ref);
+    if (target === undefined || seen.has(ref)) return { type: "object" };
+    const next = new Set(seen);
+    next.add(ref);
+    const out = cleanGeminiSchema(target, root, next, depth + 1);
+    if (typeof src.description === "string" && !out.description) out.description = src.description;
+    return out;
+  }
+
+  const out: AnyRec = {};
+
+  // oneOf/anyOf: Gemini only has anyOf. A nullable union collapses to its non-null branch.
+  const union = Array.isArray(src.anyOf) ? src.anyOf : Array.isArray(src.oneOf) ? src.oneOf : null;
+  if (union) {
+    const nonNull = union.filter((v) => !(v && typeof v === "object" && nullOnlyType((v as AnyRec).type)));
+    const hadNull = nonNull.length !== union.length;
+    if (nonNull.length === 1) {
+      const base = cleanGeminiSchema(nonNull[0], root, seen, depth + 1);
+      if (hadNull) base.nullable = true;
+      if (typeof src.description === "string" && !base.description) base.description = src.description;
+      return base;
+    }
+    const variants = nonNull.map((v) => cleanGeminiSchema(v, root, seen, depth + 1)).filter((v) => Object.keys(v).length > 0);
+    if (variants.length) out.anyOf = variants;
+    if (hadNull || !variants.length) out.nullable = true;
+    if (!variants.length) out.type = "string";
+  }
+
+  // type: Gemini has no union types; ["string","null"] becomes string + nullable.
+  let type = "";
+  if (Array.isArray(src.type)) {
+    const nonNull = src.type.filter((t) => t !== "null");
+    if (nonNull.length !== src.type.length || nonNull.length === 0) out.nullable = true;
+    type = String(nonNull[0] ?? "string");
+  } else if (typeof src.type === "string") {
+    type = src.type;
+  }
+  if (type === "null") {
+    type = "string";
+    out.nullable = true;
+  }
+  if (GEMINI_SCHEMA_TYPES.has(type)) out.type = type;
+
+  // format: only values the Schema protobuf documents for that type.
+  if (typeof src.format === "string" && out.type && GEMINI_FORMATS[String(out.type)]?.has(src.format)) out.format = src.format;
+
+  if (typeof src.title === "string") out.title = src.title;
+  if (typeof src.description === "string") out.description = src.description;
+  if (src.nullable === true) out.nullable = true;
+
+  // const: only string constants survive, as a single-value enum.
+  if (typeof src.const === "string") {
+    out.type = "string";
+    out.enum = [src.const];
+  }
+
+  if (Array.isArray(src.enum)) {
+    const values = src.enum.filter((v) => v !== null);
+    if (values.length) {
+      out.enum = values;
+      if (!out.type) {
+        const first = values[0];
+        out.type = typeof first === "number" ? (Number.isInteger(first) ? "integer" : "number") : typeof first === "boolean" ? "boolean" : "string";
+      }
+    }
+  }
+
+  for (const key of ["minimum", "maximum"]) {
+    const v = src[key];
+    if (typeof v === "number" && Number.isFinite(v)) out[key] = v;
+  }
+  for (const key of ["minItems", "maxItems"]) {
+    const v = src[key];
+    if (typeof v === "number" && Number.isInteger(v)) out[key] = v;
+  }
+
+  if (src.properties && typeof src.properties === "object" && !Array.isArray(src.properties)) {
+    const props: AnyRec = {};
+    for (const [name, prop] of Object.entries(src.properties as AnyRec)) props[name] = cleanGeminiSchema(prop, root, seen, depth + 1);
+    if (Object.keys(props).length && (!out.type || out.type === "object")) {
+      out.type = "object";
+      out.properties = props;
+    }
+  }
+
+  if (Array.isArray(src.required)) {
+    const props = rec(out.properties);
+    const required = src.required.filter((k): k is string => typeof k === "string" && Object.prototype.hasOwnProperty.call(props, k));
+    if (required.length) out.required = required;
+  }
+
+  const items = Array.isArray(src.items) ? src.items[0] : src.items;
+  if (items !== undefined && (!out.type || out.type === "array")) {
+    out.type = out.type ?? "array";
+    out.items = cleanGeminiSchema(items, root, seen, depth + 1);
+  }
+  if (out.type === "array" && !out.items) out.items = { type: "string" };
+
+  return out;
+}
+
+/** Gemini function parameters: the cleaned schema, `{}` when nothing is representable. */
+export function cleanGeminiToolParameters(schema: unknown): AnyRec {
+  const out = cleanGeminiSchema(schema);
+  return out && typeof out === "object" ? out : {};
+}
+
 /** Collapses adjacent text blocks inside one message so merged turns read as one paragraph. */
 function coalesceTextBlocks(content: CanonicalContent[]): CanonicalContent[] {
   const out: CanonicalContent[] = [];
@@ -669,20 +817,22 @@ export const geminiNativeAdapter: ProviderAdapter = {
   buildRequest(rawReq, profile) {
     const req = hardenCanonicalRequest(rawReq);
     const names = toolNames(req);
+    const plainArgs = (v: unknown): AnyRec => (v && typeof v === "object" && !Array.isArray(v) ? (v as AnyRec) : {});
     const contents: AnyRec[] = [];
     for (const m of req.messages) {
       const parts: AnyRec[] = [];
       for (const c of m.content) {
         if (c.type === "text" && c.text) parts.push({ text: c.text });
-        else if (c.type === "image") parts.push({ inlineData: { mimeType: c.image.mediaType, data: c.image.data } });
-        else if (c.type === "tool_use") parts.push({ functionCall: { name: c.name, args: c.input ?? {} } });
+        else if (c.type === "image" && c.image.data) parts.push({ inlineData: { mimeType: c.image.mediaType, data: c.image.data } });
+        else if (c.type === "tool_use") parts.push({ functionCall: { name: c.name, args: plainArgs(c.input) } });
         else if (c.type === "tool_result") {
           parts.push({ functionResponse: { name: names.get(c.toolUseId) ?? "tool", response: { [c.isError ? "error" : "result"]: c.text || "(no output)" } } });
-          for (const img of c.images) parts.push({ inlineData: { mimeType: img.mediaType, data: img.data } });
+          for (const img of c.images) if (img.data) parts.push({ inlineData: { mimeType: img.mediaType, data: img.data } });
         }
       }
       if (parts.length) contents.push({ role: m.role === "assistant" ? "model" : "user", parts });
     }
+    if (!contents.length) contents.push({ role: "user", parts: [{ text: "Continue." }] });
     const gen: AnyRec = { maxOutputTokens: req.maxTokens };
     if (req.thinking?.enabled) gen.thinkingConfig = { thinkingBudget: req.thinking.budgetTokens, includeThoughts: true };
     else {
@@ -693,7 +843,17 @@ export const geminiNativeAdapter: ProviderAdapter = {
     const body: AnyRec = { contents, generationConfig: gen };
     if (req.system) body.systemInstruction = { parts: [{ text: req.system }] };
     if (req.tools.length) {
-      body.tools = [{ functionDeclarations: req.tools.map((t) => ({ name: t.name, description: t.description ?? "", parameters: normalizeToolSchema(t.inputSchema) })) }];
+      body.tools = [{
+        functionDeclarations: req.tools.map((t) => {
+          const declaration: AnyRec = { name: t.name, description: t.description ?? "" };
+          const parameters = cleanGeminiToolParameters(t.inputSchema);
+          // Gemini rejects `parameters` for an OBJECT schema with no properties (and an
+          // empty Schema carries no information), so leave the field off entirely.
+          const emptyObject = parameters.type === "object" && Object.keys(rec(parameters.properties)).length === 0;
+          if (Object.keys(parameters).length && !emptyObject) declaration.parameters = parameters;
+          return declaration;
+        }),
+      }];
       if (req.toolChoice) {
         const fcc: AnyRec = { mode: req.toolChoice === "none" ? "NONE" : req.toolChoice === "any" ? "ANY" : "AUTO" };
         if (typeof req.toolChoice === "object") fcc.allowedFunctionNames = [req.toolChoice.name];

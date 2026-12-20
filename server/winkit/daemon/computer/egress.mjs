@@ -54,12 +54,23 @@ export function hostAllowed(allowlist, host) {
   return allowlist.some((e) => e.startsWith("*.") ? h.endsWith(e.slice(1)) && h !== e.slice(2) : h === e);
 }
 
-/** tinyproxy filter file: default-deny, one anchored regex per host. */
+/**
+ * tinyproxy filter file: default-deny, one anchored regex per host.
+ *
+ * tinyproxy 1.11.2 (FilterURLs On + FilterExtended On) matches the filter
+ * regex against both CONNECT targets (`github.com:443`) and full proxy
+ * request URLs (`http://github.com/foo`, `https://github.com:443/foo`),
+ * using POSIX Extended Regular Expressions — hence `[0-9]+` for ports.
+ * The optional scheme, `:port`, and `/path` suffixes therefore have to be
+ * part of each line, anchored so suffix/prefix lookalikes
+ * (`github.com.evil.com`, `evilgithub.com`, `http://evil.com/github.com`)
+ * stay denied.
+ */
 export function tinyproxyFilter(allowlist) {
   const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const lines = allowlist.map((e) => e.startsWith("*.")
-    ? `^([a-z0-9-]+\\.)*${esc(e.slice(2))}$`
-    : `^${esc(e)}$`);
+    ? `^(https?://)?([a-z0-9-]+\\.)*${esc(e.slice(2))}(:[0-9]+)?(/.*)?$`
+    : `^(https?://)?${esc(e)}(:[0-9]+)?(/.*)?$`);
   return lines.join("\n") + "\n";
 }
 
