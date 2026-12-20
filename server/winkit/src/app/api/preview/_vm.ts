@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { parseListeningPorts, type PreviewWsTarget } from "@/lib/preview";
 import { vpsConfig } from "@/lib/server/compute";
+import { cancelUnreadBody, readResponseJsonCapped } from "@/lib/server/http";
 import { exchangeLocalPairSecret, localDaemonPort, readLocalPairSecret } from "@/lib/server/local-pair";
 import { WORKSPACE_ID_RE, userNamespace } from "@/lib/vps-proxy";
 
@@ -76,6 +77,20 @@ async function daemonFetch(target: DaemonTarget, path: string, init: RequestInit
   return r;
 }
 
+
+/**
+ * Daemon JSON replies on this bridge (ticket, port list, error) are tiny
+ * by contract. Reading them via the Response json method would buffer an
+ * unbounded body from a compromised/broken daemon before any check; cap
+ * while streaming instead (caps are estimates with generous headroom).
+ * Oversized/invalid yields {} — the same verdict a parse failure gave.
+ */
+export const MAX_DAEMON_TICKET_BYTES = 64 * 1024;
+export const MAX_DAEMON_PORTS_BYTES = 256 * 1024;
+export const readDaemonJson = (r: Response, limit: number) => readResponseJsonCapped(r, limit);
+/** Cancel a daemon response body we are not going to read. */
+export const cancelDaemonBody = (r: Response) => cancelUnreadBody(r);
+
 /**
  * WS relay target for HMR injection into proxied HTML, or null when the
  * daemon bridge is not in use. The ticket is scoped to workspace+port and
@@ -90,8 +105,8 @@ export async function previewWsTarget(scoped: string, port: number): Promise<Pre
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ port }),
     });
-    if (!r.ok) return null;
-    const j = (await r.json().catch(() => ({}))) as { ticket?: string; wsPath?: string };
+    if (!r.ok) { await cancelDaemonBody(r); return null; }
+    const j = (await readDaemonJson(r, MAX_DAEMON_TICKET_BYTES)) as { ticket?: string; wsPath?: string };
     if (!j.ticket || !j.wsPath) return null;
     const wsBase = target.base.replace(/^http/, "ws");
     return { url: wsBase + j.wsPath, ticket: j.ticket };
@@ -130,7 +145,7 @@ export async function listeningPorts(scoped: string): Promise<{ ports: number[];
     try {
       const r = await daemonFetch(target, `/workspaces/${encodeURIComponent(scoped)}/preview/ports`);
       if (r.ok) {
-        const j = (await r.json().catch(() => ({}))) as { ports?: { port: number }[]; unavailable?: string };
+        const j = (await readDaemonJson(r, MAX_DAEMON_PORTS_BYTES)) as { ports?: { port: number }[]; unavailable?: string };
         if (j.unavailable) return { ports: [], error: j.unavailable, transport: "daemon" };
         // Daemon returns previewable dev ports only; the route re-validates
         // against this set, which is exactly the SSRF boundary we want.
@@ -139,8 +154,9 @@ export async function listeningPorts(scoped: string): Promise<{ ports: number[];
         return { ports, transport: "daemon" };
       }
       // 404 = old daemon without the preview bridge; fall through to docker.
+      if (r.status === 404) await cancelDaemonBody(r);
       if (r.status !== 404) {
-        const j = (await r.json().catch(() => ({}))) as { error?: string };
+        const j = (await readDaemonJson(r, MAX_DAEMON_TICKET_BYTES)) as { error?: string };
         return { ports: [], error: j.error || `daemon preview unavailable (${r.status})`, transport: "daemon" };
       }
     } catch {
