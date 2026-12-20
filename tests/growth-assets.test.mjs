@@ -326,3 +326,30 @@ assert.match(readme, /\[`LICENSE`\]\(LICENSE\) — MIT/,
 assert.match(read("legal/terms.html"), /open-source/,
              "terms open-source claim anchored to root LICENSE guard");
 console.log("growth-assets: license discoverability ok");
+
+/* README badges (hunt37, measured 2026-12-20): board growth item — the
+   GitHub landing showed no CI/license/live signal at all (0 badge refs in
+   README), so a stranger landing from search could not tell the project is
+   maintained, MIT, or live without scrolling. Badge URLs verified 200
+   before wiring; guard pins each badge to a workflow file that exists in
+   repo (a renamed workflow silently 404s its badge) and the license badge
+   to the declared MIT text. */
+for (const wf of ["winkit-ci", "quality-ci"]) {
+  assert.ok(existsSync(new URL(`.github/workflows/${wf}.yml`, root)),
+            `badge workflow exists: ${wf}.yml`);
+  assert.ok(readme.includes(
+    `https://github.com/yaegerbomb42/winkit/actions/workflows/${wf}.yml/badge.svg`),
+    `README carries ${wf} status badge`);
+  assert.ok(readme.includes(
+    `https://github.com/yaegerbomb42/winkit/actions/workflows/${wf}.yml)`),
+    `README ${wf} badge links to its workflow runs`);
+}
+assert.ok(readme.includes("badge/license-MIT-"),
+          "README carries MIT license badge");
+assert.match(read("LICENSE"), /^MIT License/,
+             "license badge matches declared LICENSE");
+assert.ok(readme.includes("badge/live-winkit.live-"),
+          "README carries live-site badge");
+assert.ok(!/badge\/[^)]*(passing|coverage|downloads|stars)/i.test(readme),
+          "no static badge claiming a measured status it cannot know");
+console.log("growth-assets: readme badges ok");
