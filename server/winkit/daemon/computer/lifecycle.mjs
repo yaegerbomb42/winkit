@@ -1,0 +1,205 @@
+// As-needed computer lifecycle: compute exists only while needed.
+//
+// ensure()  — on-demand start/resume. Idempotent and deduped per user:
+//             concurrent ensures share one start, a live session is
+//             returned as-is, a suspended one is recreated mounting the
+//             same persistent per-user workspace.
+// suspend() — checkpoint + journal, then stop+remove the container and
+//             yield the slot. Zero compute/RAM while suspended; the
+//             workspace, journal and Claude session persist on disk.
+//             Desktop app state does NOT survive suspend (honest label:
+//             this is workspace persistence, not a RAM snapshot).
+// resume()  — paused: unpause. yielded/suspended: re-queue fairly, then
+//             recreate the container on the same workspace.
+// sweepIdle() — suspend (never stop) sessions idle past the threshold.
+//
+// Every effect is journaled intent-before / outcome-after (persistence.mjs).
+// A crash between them reconciles as UNCERTAIN on the next ensure: an
+// orphan container from a previous daemon life is stopped before a fresh
+// start on the same workspace, and if its state cannot be determined the
+// start is refused rather than risking two writers on one workspace.
+import {
+  UserJournal, deriveDurableState, writeUserCheckpoint, userWorkspaceDir,
+} from "./persistence.mjs";
+
+export const DEFAULT_IDLE_SUSPEND_MS = 5 * 60 * 1000;
+
+export class VmLifecycle {
+  constructor({ manager, executor, rootDir, idleSuspendMs = DEFAULT_IDLE_SUSPEND_MS, now = Date.now } = {}) {
+    if (!manager || !executor || !rootDir) throw new Error("VmLifecycle needs manager, executor, rootDir");
+    this.manager = manager;
+    this.executor = executor;
+    this.rootDir = rootDir;
+    this.idleSuspendMs = idleSuspendMs;
+    this.now = now;
+    this.inflight = new Map(); // userId -> Promise (ensure dedupe)
+  }
+
+  #journal(userId) { return new UserJournal(this.rootDir, userId, { now: this.now }); }
+
+  #liveSession(userId) {
+    for (const s of this.manager.sessions.values()) {
+      if (s.userId === userId && !["stopped", "failed"].includes(s.state)) return this.manager.view(s);
+    }
+    return null;
+  }
+
+  state(userId) {
+    return { durable: deriveDurableState(this.rootDir, userId), session: this.#liveSession(userId) };
+  }
+
+  /** On-demand start/resume; concurrent calls for one user share one start. */
+  ensure(userId, { tier = "free" } = {}) {
+    if (!userId) return Promise.resolve({ ok: false, code: "USER_REQUIRED" });
+    const pending = this.inflight.get(userId);
+    if (pending) return pending;
+    const p = this.#ensure(userId, tier).finally(() => {
+      if (this.inflight.get(userId) === p) this.inflight.delete(userId);
+    });
+    this.inflight.set(userId, p);
+    return p;
+  }
+
+  async #ensure(userId, tier) {
+    const existing = this.#liveSession(userId);
+    if (existing) {
+      if (existing.state === "paused" || existing.state === "yielded") return this.resume(existing.id);
+      // Admitted from the queue by a freed slot but container not started
+      // yet (nobody drove it): ensure is the driver.
+      if (existing.state === "starting") return this.#startContainer(userId, existing);
+      return { ok: true, session: existing, already: true };
+    }
+    const durable = deriveDurableState(this.rootDir, userId);
+    if (durable.journalCorruptAt != null) {
+      return { ok: false, code: "JOURNAL_CORRUPT", corruptAt: durable.journalCorruptAt,
+        error: "durable journal failed verification; refusing to start on unverified state" };
+    }
+    const reconciled = await this.#reconcileOrphan(userId, durable);
+    if (!reconciled.ok) return reconciled;
+
+    const req = this.manager.request({ userId, tier });
+    if (!req.ok) return req;
+    if (req.session.state !== "starting") return { ok: true, session: req.session, queued: true };
+    return this.#startContainer(userId, req.session);
+  }
+
+  // Previous daemon life may have left a container on this workspace.
+  // Stop it before a fresh start; unknown state => refuse (UNCERTAIN).
+  async #reconcileOrphan(userId, durable) {
+    if (!durable.containerName || durable.phase === "absent" || durable.phase === "suspended") {
+      if (durable.phase !== "uncertain") return { ok: true };
+    }
+    const name = durable.containerName;
+    if (!name) return { ok: true };
+    const seen = await this.executor.inspectName(name);
+    if (seen.status === "uncertain") {
+      return { ok: false, code: "UNCERTAIN", containerName: name,
+        error: "previous computer container state is unknown; not starting a second writer on the same workspace" };
+    }
+    if (!seen.exists) return { ok: true, reconciled: "absent" };
+    const journal = this.#journal(userId);
+    const intent = journal.append("lifecycle.intent", { action: "reconcile-stop-orphan", containerName: name });
+    try {
+      await this.executor.stopName(name);
+    } catch (e) {
+      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "reconcile-stop-orphan", phase: "uncertain", containerName: name, error: String(e?.message || e) });
+      return { ok: false, code: "UNCERTAIN", containerName: name, error: String(e?.message || e) };
+    }
+    journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "reconcile-stop-orphan", phase: "suspended", containerName: name });
+    return { ok: true, reconciled: "stopped-orphan" };
+  }
+
+  async #startContainer(userId, session) {
+    const journal = this.#journal(userId);
+    const containerName = `winkit-computer-${session.id}`;
+    const intent = journal.append("lifecycle.intent", { action: "start", sessionId: session.id, containerName });
+    try {
+      const live = await this.executor.start(this.manager.get(session.id));
+      this.manager.transition(session.id, "running");
+      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "start", phase: "running", sessionId: session.id, containerName });
+      writeUserCheckpoint(this.rootDir, userId, {
+        status: "active", journal,
+        state: { phase: "running", sessionId: session.id, containerName, workspace: "work" },
+      });
+      return { ok: true, session: this.manager.get(session.id), live, workspaceDir: userWorkspaceDir(this.rootDir, userId) };
+    } catch (e) {
+      const uncertain = e.code === "DOCKER_UNCERTAIN";
+      try { this.manager.transition(session.id, uncertain ? "uncertain" : "failed", { endReason: e.code || "start_failed" }); } catch {}
+      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "start", phase: uncertain ? "uncertain" : "absent", sessionId: session.id, containerName, error: String(e?.message || e) });
+      return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "START_FAILED"), error: String(e?.message || e), session: this.manager.get(session.id) };
+    }
+  }
+
+  /** Checkpoint, stop+remove container, yield slot. Workspace persists. */
+  async suspend(sessionId, reason = "idle") {
+    const s = this.manager.get(sessionId);
+    if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
+    if (s.state === "yielded") return { ok: true, already: true, session: s };
+    if (!["running", "paused"].includes(s.state)) return { ok: false, code: "NOT_SUSPENDABLE", state: s.state };
+    const wasPaused = s.state === "paused";
+    const journal = this.#journal(s.userId);
+    const containerName = `winkit-computer-${sessionId}`;
+    this.manager.transition(sessionId, "snapshotting");
+    let intent;
+    try {
+      // Checkpoint BEFORE the effect: if this throws, the container keeps
+      // running — never suspend into an unrestorable state.
+      intent = journal.append("lifecycle.intent", { action: "suspend", sessionId, containerName, reason });
+      writeUserCheckpoint(this.rootDir, s.userId, {
+        status: "paused", journal,
+        state: { phase: "suspended", sessionId, containerName, workspace: "work", reason },
+      });
+      await this.executor.stop(this.manager.get(sessionId));
+    } catch (e) {
+      try { this.manager.transition(sessionId, wasPaused ? "paused" : "running"); } catch {}
+      if (intent) {
+        try { journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: wasPaused ? "paused" : "running", sessionId, containerName, error: String(e?.message || e) }); } catch {}
+      }
+      return { ok: false, code: e.code === "DOCKER_UNCERTAIN" ? "UNCERTAIN" : "SUSPEND_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
+    }
+    this.manager.transition(sessionId, "yielded", { lastActivityAt: this.now() });
+    this.manager.recordSnapshot(sessionId, { snapshotId: `ckpt-${journal.head().seq}`, location: "state/checkpoints" });
+    journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: "suspended", sessionId, containerName, reason });
+    return { ok: true, session: this.manager.get(sessionId), suspended: true };
+  }
+
+  /** Resume a paused (unpause) or suspended/yielded (recreate) session. */
+  async resume(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
+    if (s.state === "running" || s.state === "starting") return { ok: true, session: s, already: true };
+    if (s.state === "queued") return { ok: true, session: s, queued: true };
+    if (s.state === "paused") {
+      const journal = this.#journal(s.userId);
+      const intent = journal.append("lifecycle.intent", { action: "unpause", sessionId });
+      try {
+        await this.executor.resume(this.manager.get(sessionId));
+      } catch (e) {
+        journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "unpause", phase: "paused", sessionId, error: String(e?.message || e) });
+        return { ok: false, code: e.code || "RESUME_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
+      }
+      this.manager.transition(sessionId, "running", { lastActivityAt: this.now() });
+      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "unpause", phase: "running", sessionId });
+      return { ok: true, session: this.manager.get(sessionId) };
+    }
+    if (s.state === "yielded") {
+      this.manager.requeueYielded(sessionId);
+      const after = this.manager.get(sessionId);
+      if (after.state !== "starting") return { ok: true, session: after, queued: true };
+      return this.#startContainer(s.userId, after);
+    }
+    return { ok: false, code: "NOT_RESUMABLE", state: s.state };
+  }
+
+  /** Suspend idle running/paused sessions; yielded already costs nothing. */
+  async sweepIdle(at = this.now()) {
+    const suspended = [];
+    for (const s of [...this.manager.sessions.values()]) {
+      if (!["running", "paused"].includes(s.state)) continue;
+      if (at - s.lastActivityAt <= this.idleSuspendMs) continue;
+      const r = await this.suspend(s.id, "idle");
+      if (r.ok) suspended.push(s.id);
+    }
+    return suspended;
+  }
+}

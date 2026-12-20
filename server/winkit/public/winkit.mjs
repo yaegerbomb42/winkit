@@ -74,16 +74,28 @@ import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
 import { createComputerService } from "../daemon/computer/session-manager.mjs";
 import { ComputerExecutor } from "../daemon/computer/executor.mjs";
 import { createComputerRoutes } from "../daemon/computer/routes.mjs";
+import { VmLifecycle } from "../daemon/computer/lifecycle.mjs";
+import { resolveUserWorkspace } from "../daemon/computer/persistence.mjs";
 import { createClaudeRoutes, UserSessionStore } from "../daemon/runs/claude-code.mjs";
 import { createPlatformRoutes, platformUserId, platformUserForWorkspace } from "../daemon/platform/routes.mjs";
 import { executeApprovalAction, connectorConnectBody } from "../daemon/platform/executor.mjs";
 import { claudeRecordToTelemetry, runStreamEventToTelemetry } from "../daemon/platform/telemetry-bridge.mjs";
 // Computer service (WINKIT_COMPUTER=on): null when off, routes unmounted.
 const computerService = createComputerService({});
-const computerRoutes = computerService
-  ? createComputerRoutes({ service: computerService, executor: new ComputerExecutor({ service: computerService }) })
+// As-needed + persistence: one per-user workspace root shared by the
+// computer container mount and Claude Code's cwd (HOME/workspaces/<user>/work);
+// journal/checkpoints in the unmounted sibling state dir. Compute starts on
+// ensure, suspends when idle, and reconciles orphans after daemon restart.
+const computerRoot = path.join(path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit")), "workspaces");
+const computerExecutor = computerService ? new ComputerExecutor({ service: computerService, rootDir: computerRoot }) : null;
+const vmLifecycle = computerService
+  ? new VmLifecycle({ manager: computerService.manager, executor: computerExecutor, rootDir: computerRoot,
+      idleSuspendMs: Number(process.env.WINKIT_IDLE_SUSPEND_MS) || undefined })
   : null;
-export { computerService, computerRoutes };
+const computerRoutes = computerService
+  ? createComputerRoutes({ service: computerService, executor: computerExecutor, lifecycle: vmLifecycle })
+  : null;
+export { computerService, computerRoutes, vmLifecycle };
 export { prepareRun, brainEnabled };
 export { LearningStore };
 /** Per-workspace learning store (.winkit/learning/state.json). */
@@ -210,7 +222,7 @@ function recordRunTelemetry(workspaceId, ev) {
 }
 const claudeRoutes = createClaudeRoutes({
   store: new UserSessionStore(path.join(HOME, "claude-sessions")),
-  workspaceFor: (userId) => path.join(HOME, "workspaces", String(userId).replace(/[^A-Za-z0-9_-]/g, "_"), "work"),
+  workspaceFor: (userId) => resolveUserWorkspace(path.join(HOME, "workspaces"), userId), // same dir the computer mounts
   onRecord: ({ userId, record }) => {
     try {
       const input = claudeRecordToTelemetry(record);

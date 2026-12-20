@@ -1,0 +1,162 @@
+// VM as-needed + persistence: on-demand ensure, suspend/resume on the same
+// per-user workspace, durable hash-chained journal + checkpoints, restart
+// reconcile. Injected docker runner + tmp dirs only — no docker/network.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createComputerService } from "../daemon/computer/session-manager.mjs";
+import { ComputerExecutor } from "../daemon/computer/executor.mjs";
+import { createComputerRoutes } from "../daemon/computer/routes.mjs";
+import { VmLifecycle } from "../daemon/computer/lifecycle.mjs";
+import {
+  UserJournal, deriveDurableState, resolveUserWorkspace, userKey, userStateDir, userWorkspaceDir,
+} from "../daemon/computer/persistence.mjs";
+
+const probe = () => ({
+  platform: "linux", arch: "arm64", cpus: 4, memGiB: 23,
+  kvm: { present: false, usable: false }, cgroupVersion: 2,
+  runtimes: { docker: true, podman: false, gvisor: false, firecracker: false, cloudHypervisor: false, kata: false },
+});
+
+function fakeDocker(containers, calls) {
+  return async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "run") { containers.set(args[args.indexOf("--name") + 1], "running"); return { stdout: "cid\n" }; }
+    if (args[0] === "port") return { stdout: "127.0.0.1:49152\n" };
+    if (args[0] === "inspect") {
+      const name = args.at(-1);
+      if (!containers.has(name)) throw Object.assign(new Error("no such"), { stderr: "No such container" });
+      return { stdout: containers.get(name) + "\n" };
+    }
+    if (args[0] === "pause") containers.set(args.at(-1), "paused");
+    if (args[0] === "unpause") containers.set(args.at(-1), "running");
+    if (args[0] === "rm") containers.delete(args.at(-1));
+    return { stdout: "" };
+  };
+}
+
+function harness({ slots = "1", runImpl, now, rootDir } = {}) {
+  rootDir = rootDir || fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-persist-"));
+  const env = { WINKIT_COMPUTER: "on", WINKIT_COMPUTER_SLOTS: slots, WINKIT_COMPUTER_EGRESS: "none" };
+  const service = createComputerService({ env, probe, now });
+  const calls = [], containers = new Map();
+  const executor = new ComputerExecutor({ service, env, run: runImpl || fakeDocker(containers, calls), rootDir });
+  const lifecycle = new VmLifecycle({ manager: service.manager, executor, rootDir, idleSuspendMs: 60_000, now });
+  const routes = createComputerRoutes({ service, executor, lifecycle });
+  return { rootDir, service, executor, lifecycle, routes, calls, containers, env };
+}
+const mounts = (calls) => calls.filter((a) => a[0] === "run").map((a) => a[a.indexOf("--mount") + 1]);
+
+test("journal: hash chain verifies, tamper fails closed", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-journal-"));
+  const j = new UserJournal(root, "u1");
+  j.append("lifecycle.intent", { action: "start" });
+  j.append("lifecycle.outcome", { action: "start", phase: "running" });
+  assert.equal(new UserJournal(root, "u1").read().corruptAt, null);
+  const file = path.join(userStateDir(root, "u1"), "journal.ndjson");
+  const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+  const rec = JSON.parse(lines[0]); rec.action = "suspend"; lines[0] = JSON.stringify(rec);
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  const bad = new UserJournal(root, "u1");
+  assert.equal(bad.read().corruptAt, 1);
+  assert.throws(() => bad.append("x"), /corrupt/);
+});
+
+test("workspace: per-user, traversal/collision-safe, legacy Claude dir adopted", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-ws-"));
+  assert.notEqual(userKey("a/b"), userKey("a_b"));
+  assert.ok(userWorkspaceDir(root, "../../etc").startsWith(root + path.sep));
+  const legacy = path.join(root, "u9", "work");
+  fs.mkdirSync(legacy, { recursive: true });
+  assert.equal(resolveUserWorkspace(root, "u9"), legacy);
+  assert.equal(resolveUserWorkspace(root, "new-user"), userWorkspaceDir(root, "new-user"));
+});
+
+test("ensure on-demand/idempotent/concurrent-deduped; workspace persists suspend->resume", async () => {
+  const h = harness();
+  const [a, b] = await Promise.all([h.lifecycle.ensure("u1"), h.lifecycle.ensure("u1")]);
+  assert.equal(a.ok, true); assert.equal(a.session.id, b.session.id);
+  assert.equal(mounts(h.calls).length, 1);
+  const ws = h.executor.workspaceDir(a.session);
+  assert.equal(ws, userWorkspaceDir(h.rootDir, "u1"));
+  fs.writeFileSync(path.join(ws, "hello.txt"), "persisted");
+  assert.equal((await h.lifecycle.ensure("u1")).already, true);
+  assert.equal(mounts(h.calls).length, 1);
+
+  const sus = await h.lifecycle.suspend(a.session.id, "user");
+  assert.equal(sus.session.state, "yielded");
+  assert.equal(h.containers.size, 0, "zero compute while suspended");
+  assert.equal(h.service.manager.stats().active, 0, "slot freed");
+  const durable = deriveDurableState(h.rootDir, "u1");
+  assert.equal(durable.phase, "suspended");
+  assert.equal(durable.checkpoint.status, "paused");
+
+  const res = await h.lifecycle.ensure("u1");
+  assert.equal(res.session.state, "running");
+  assert.equal(mounts(h.calls).length, 2);
+  assert.ok(mounts(h.calls).every((m) => m.includes(`src=${ws},`)), "same workspace every start");
+  assert.equal(fs.readFileSync(path.join(ws, "hello.txt"), "utf8"), "persisted");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("idle sweep suspends (not stops); waiter then gets the slot", async () => {
+  let t = 1_000_000;
+  const h = harness({ now: () => t });
+  const a = await h.lifecycle.ensure("u1");
+  assert.equal((await h.lifecycle.ensure("u2")).queued, true);
+  t += 61_000;
+  assert.deepEqual(await h.lifecycle.sweepIdle(t), [a.session.id]);
+  assert.equal(h.service.manager.get(a.session.id).state, "yielded");
+  const b = await h.lifecycle.ensure("u2");
+  assert.equal(b.session.state, "running");
+  assert.notEqual(h.executor.workspaceDir(b.session), h.executor.workspaceDir(a.session));
+});
+
+test("restart reconcile: orphan stopped before fresh start; uncertain refuses", async () => {
+  const h1 = harness();
+  const a = await h1.lifecycle.ensure("u1");
+  const h2 = harness({ rootDir: h1.rootDir, runImpl: fakeDocker(h1.containers, h1.calls) });
+  const b = await h2.lifecycle.ensure("u1");
+  assert.equal(b.ok, true); assert.equal(b.session.state, "running");
+  assert.equal(h1.containers.size, 1, "exactly one container on the workspace");
+  assert.ok(!h1.containers.has(`winkit-computer-${a.session.id}`));
+
+  const h3 = harness({ rootDir: h1.rootDir,
+    runImpl: async () => { throw Object.assign(new Error("timeout"), { code: "DOCKER_UNCERTAIN" }); } });
+  const c = await h3.lifecycle.ensure("u1");
+  assert.equal(c.ok, false); assert.equal(c.code, "UNCERTAIN");
+});
+
+test("suspend failure keeps container running (never yield unrestorable)", async () => {
+  let failStop = false;
+  const containers = new Map(), calls = [];
+  const base = fakeDocker(containers, calls);
+  const h = harness({ runImpl: async (cmd, args) => {
+    if (args[0] === "stop" && failStop) throw new Error("docker exploded");
+    return base(cmd, args);
+  } });
+  const a = await h.lifecycle.ensure("u1");
+  failStop = true;
+  const r = await h.lifecycle.suspend(a.session.id, "user");
+  assert.equal(r.ok, false); assert.equal(r.code, "SUSPEND_FAILED");
+  assert.equal(h.service.manager.get(a.session.id).state, "running");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("routes: ensure + suspend + resume; state exposes durable; owner-only", async () => {
+  const h = harness();
+  const r1 = await h.routes.handle({ method: "POST", pathname: "/computer/ensure", userId: "u1", body: {} });
+  assert.equal(r1.status, 200); assert.equal(r1.body.session.state, "running");
+  const id = r1.body.session.id;
+  const r2 = await h.routes.handle({ method: "POST", pathname: "/computer/ensure", userId: "u1", body: {} });
+  assert.equal(r2.body.session.id, id);
+  const sus = await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/suspend`, userId: "u1", body: {} });
+  assert.equal(sus.status, 200); assert.equal(sus.body.session.state, "yielded");
+  const st = await h.routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
+  assert.equal(st.body.durable.phase, "suspended");
+  const res = await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/resume`, userId: "u1", body: {} });
+  assert.equal(res.status, 200); assert.equal(res.body.session.state, "running");
+  assert.equal((await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/suspend`, userId: "u2", body: {} })).status, 404);
+});
