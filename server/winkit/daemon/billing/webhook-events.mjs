@@ -51,8 +51,11 @@ export function priceTierMap(provider, env = process.env) {
   const map = {};
   const ambiguous = new Set();
   for (const tier of Object.keys(TIERS)) {
-    const priceId = env[prefix + tier.replaceAll("-", "_").toUpperCase()];
-    if (typeof priceId !== "string" || !priceId) continue;
+    const raw = env[prefix + tier.replaceAll("-", "_").toUpperCase()];
+    // Trim like checkout.mjs: a padded env value must still match the
+    // bare price id in the webhook payload, or provisioning is ignored.
+    const priceId = typeof raw === "string" ? raw.trim() : "";
+    if (!priceId || /[\s\u0000-\u001f\u007f]/.test(priceId)) continue;
     if (Object.hasOwn(map, priceId)) ambiguous.add(priceId);
     else map[priceId] = tier;
   }
