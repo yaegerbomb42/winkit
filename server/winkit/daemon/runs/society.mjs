@@ -346,7 +346,7 @@ export class AgentSociety {
     return s;
   }
 }
-export function societyEnabled(env = process.env) { return env.WINKIT_SOCIETY === "on"; }
+export function societyEnabled(env = process.env) { return env.WINKIT_SOCIETY !== "off"; } // default on (integration); =off legacy
 
 // ---- Committees, appeals, amendments, deliberation runner, metrics ----
 // A committee is a focused sub-society for one question: it inherits the

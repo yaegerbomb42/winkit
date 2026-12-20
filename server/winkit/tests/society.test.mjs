@@ -94,7 +94,8 @@ test("amend resets votes; cross-family critic assignment; rotation; flag", () =>
   assert.notEqual(critic.family, "openrouter");
   const rotated = s.rotateRoles(); assert.equal(Object.keys(rotated).length, 6);
   assert.equal(societyEnabled({ WINKIT_SOCIETY: "on" }), true);
-  assert.equal(societyEnabled({}), false);
+  assert.equal(societyEnabled({}), true); // default on since integration
+  assert.equal(societyEnabled({ WINKIT_SOCIETY: "off" }), false);
 });
 test("deterministic seeded assignment", () => {
   const a = society().s, b = society().s;

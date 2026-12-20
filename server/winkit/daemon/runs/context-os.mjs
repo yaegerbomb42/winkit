@@ -848,6 +848,36 @@ export class ContextOS {
       .map((p) => p.descriptor());
   }
 
+  // ------------------------------------------- relevance query (unioned
+  // from intelligence/context-os.mjs, deleted 2026-12-19: ONE canonical
+  // Context OS. Keyword-scored fault-in over page bodies/keys/kinds.)
+  query(text, { budgetTokens = 8000, limit = 12 } = {}) {
+    const terms = extractKeywords(text, 24);
+    const scored = [...this.pages.values()].map((page) => {
+      const hay = `${page.key ?? ""} ${page.kind} ${page.text}`.toLowerCase();
+      const score = terms.reduce((a, term) =>
+        a + (hay.includes(term) ? 1 : 0), 0) + (page.pinned ? 100 : 0);
+      return { page, score };
+    }).filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score || a.page.id.localeCompare(b.page.id));
+    const parts = []; let used = 0; const hits = [];
+    for (const { page, score } of scored.slice(0, limit)) {
+      if (!page.resident) { try { this.access(page.id); } catch { continue; } }
+      const cost = estimateTokens(page.text);
+      if (used + cost > budgetTokens && !page.pinned) continue;
+      parts.push(page.text); used += cost;
+      hits.push({ id: page.id, kind: page.kind, key: page.key, score });
+    }
+    return { text: parts.join("\n\n"), tokens: used, hits };
+  }
+  /** Compat alias (intelligence lane API): addPage({type,content,title,tags}). */
+  addPage({ type = "fact", content = "", title = null, tags = [] } = {}) {
+    const kind = PAGE_KINDS.includes(type) ? type : "fact";
+    return this.alloc({ kind, text: String(content),
+      key: title ? String(title).slice(0, 120) : null,
+      value: tags.includes("verified") ? 3 : 1 });
+  }
+
   // ------------------------------------------------------- admission/thrash
   /**
    * Admission control verdict for starting new work (a subagent, a bigger
@@ -986,6 +1016,36 @@ function stubLine(page) {
     `state=${page.resident ? "resident-omitted" : "swapped"} ` +
     `— demand-load with access("${page.key ?? page.id}")]`;
 }
+
+
+const STOPWORDS = new Set("the a an and or of to in is are was for with on as by at from this that it be".split(" "));
+/** Keyword extraction (ported from intelligence Context OS). */
+export function extractKeywords(text, limit = 12) {
+  const counts = new Map();
+  for (const w of String(text ?? "").toLowerCase().match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? [])
+    if (!STOPWORDS.has(w)) counts.set(w, (counts.get(w) ?? 0) + 1);
+  return [...counts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit).map(([w]) => w);
+}
+/** Extractive summary within a token budget (ported, deterministic). */
+export function summarize(text, maxTokens = 200) {
+  const sentences = String(text ?? "").split(/(?<=[.!?])\s+/).filter(Boolean);
+  const keys = new Set(extractKeywords(text, 16));
+  const ranked = sentences.map((s, i) => ({ s, i,
+    score: extractKeywords(s, 32).filter((w) => keys.has(w)).length }))
+    .sort((a, b) => b.score - a.score || a.i - b.i);
+  const picked = []; let used = 0;
+  for (const r of ranked) {
+    const cost = estimateTokens(r.s);
+    if (used + cost > maxTokens && picked.length) continue;
+    picked.push(r); used += cost;
+    if (used >= maxTokens) break;
+  }
+  return picked.sort((a, b) => a.i - b.i).map((r) => r.s).join(" ");
+}
+export const tokenize = (text) =>
+  String(text ?? "").toLowerCase().match(/[a-z0-9][a-z0-9_-]*/g) ?? [];
 
 /** Split text into ~pageTokens chunks on paragraph/line boundaries. */
 export function splitText(text, pageTokens) {
