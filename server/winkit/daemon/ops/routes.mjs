@@ -2,13 +2,19 @@
 // {status, body, headers?} or null when path not handled. Disabled flags
 // return 503 honestly; magic-link issue always answers generically so the
 // endpoint cannot enumerate accounts. Tokens only ever leave via mail.
-import { accountsEnabled, MagicLinkStore, SessionStore, sessionCookie, validEmail } from "./auth.mjs";
+import { accountsEnabled, MagicLinkStore, SessionStore, sessionCookie, validEmail, normalizeEmail } from "./auth.mjs";
 import { waitlistEnabled, Waitlist } from "./waitlist.mjs";
 import { Mailer } from "./mail.mjs";
 
 export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }),
   magic = new MagicLinkStore(), sessions = new SessionStore(),
   waitlist = new Waitlist(), siteUrl = env.WINKIT_SITE_URL || "https://winkit.live" } = {}) {
+  // A malformed %-escape in the cookie must answer 401, never throw.
+  const sessionIdFrom = (headers) => {
+    const m = String(headers?.cookie || "").match(/winkit_session=([^;]+)/);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch { return null; }
+  };
   return async function opsRoute(method, pathname, body = {}, headers = {}) {
     if (pathname === "/waitlist" && method === "POST") {
       if (!waitlistEnabled(env)) return { status: 503, body: { error: "waitlist not enabled" } };
@@ -19,9 +25,18 @@ export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }
     if (pathname === "/account/magic-link" && method === "POST") {
       if (!accountsEnabled(env)) return { status: 503, body: { error: "accounts not enabled" } };
       if (validEmail(body.email)) {
-        const token = magic.issue(body.email);
-        await mailer.send({ to: body.email, subject: "Your Winkit sign-in link",
-          text: `Sign in: ${siteUrl}/account/verify?token=${token}\nExpires in 15 minutes. If you did not request this, ignore it.` });
+        const token = magic.issue(body.email); // null when rate-limited
+        if (token) {
+          let delivered = false;
+          try {
+            const r = await mailer.send({ to: normalizeEmail(body.email), subject: "Your Winkit sign-in link",
+              text: `Sign in: ${siteUrl}/account/verify?token=${token}\nExpires in 15 minutes. If you did not request this, ignore it.` });
+            delivered = Boolean(r && r.delivered);
+          } catch { delivered = false; }
+          // A link that never reached the inbox must not stay verifiable
+          // (its body/token is not stored anywhere for later delivery).
+          if (!delivered) magic.revoke(token);
+        }
       }
       return { status: 200, body: { ok: true, note: "if that email can sign in, a link is on its way" } };
     }
@@ -34,14 +49,14 @@ export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }
     }
     if (pathname === "/account/me" && method === "GET") {
       if (!accountsEnabled(env)) return { status: 503, body: { error: "accounts not enabled" } };
-      const m = String(headers.cookie || "").match(/winkit_session=([^;]+)/);
-      const rec = m && sessions.lookup(decodeURIComponent(m[1]));
+      const id = sessionIdFrom(headers);
+      const rec = id && sessions.lookup(id);
       return rec ? { status: 200, body: { ok: true, email: rec.email } }
         : { status: 401, body: { error: "not signed in" } };
     }
     if (pathname === "/account/signout" && method === "POST") {
-      const m = String(headers.cookie || "").match(/winkit_session=([^;]+)/);
-      if (m) sessions.revoke(decodeURIComponent(m[1]));
+      const id = sessionIdFrom(headers);
+      if (id) sessions.revoke(id);
       return { status: 200, body: { ok: true },
         headers: { "set-cookie": "winkit_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" } };
     }
