@@ -35,6 +35,9 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1: muse/bug-hunt-security — bug/security hunt + dead/fake UI + open PR audit (#341/#336), fix highest severity; avoid #359 studio.* and #341 claude-merc files
+- CEO1: muse/control-options — control your agent not surprised, presets/Random/Agent-decides, deep organized options wired run config
+- CEO1: muse/browser-computer-grounding — browser/computer territory: Browser Use/Cua adapters, AX>DOM>CDP>screenshot grounding, act/verify/takeover, VM screen stream fix
 - CEO1: ceo/famous-job-proof — GitHub->running app->change, deterministic recipes, eval run, demo prep
 - CEO1: muse/ui-polish-blocks — floating navbar, snap-in blocks, 3D prompt tilt, Lucide ISC icons
 - CEO1: muse/simple-vm-firstpaint — dead-simple first paint: bar+six choices left, VM screen visible right/below, auto free/local, advanced collapsed
@@ -87,3 +90,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 
 - Agent OS mission UI (CEO1): launcher What would you like to accomplish, autonomy/time/start, six choices collapsed in settings, 3-col mission objective/plan | live stream+VM | telemetry/artifacts/approvals, direct instruction, history, verified/uncertain/failed. PR pending.
 - GROWTH claim 2026-12-20 muse/growth-st7-funnel: ST7 in aggregateMetrics+funnel readout, Pro $12 waitlist price consistency (select was $19/$49/$149), tester-funnel/Pro-readiness doc. NO posting, NO Stripe. Open #359 studio UI / #341 claude-merc no overlap.
+
+- 2026-12-20 17:00 CST CEO1 claim 8h sprint TRAJECTORY COMPILER + RESOURCE CONTROLLER muse/trajectory-resource — wire compiled deadline/quota/verification-reserve/stall-recovery into Claude Code adapter (library-only today), measurable tests, PR+merge gates.
+
+- 2026-12-20 17:05 CST CEO1 done TRAJECTORY+RESOURCE #371 merged 11944282 (head cbff605b, CI checks/smoke/ui-smoke/verify/export-check pass, targeted 49/49): compiled deadline/quota/verify-reserve/stall-recovery enforced live in Claude adapter. Real-Claude + redeploy proof pending Mac/VPS; P0 NO-GO.

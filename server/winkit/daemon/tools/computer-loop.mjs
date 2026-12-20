@@ -4,6 +4,7 @@
 // "clicked, assume worked". Recovery is bounded. Human takeover and
 // destructive/external gates stop the loop. Every step is replayable.
 import { groundElement, planComputerAction, verifyComputerAction } from "./computer.mjs";
+import { mergeGrounding } from "../computer/adapters.mjs";
 
 export const DESTRUCTIVE_KINDS = Object.freeze(["delete", "destroy", "format", "wipe", "drop"]);
 export const EXTERNAL_KINDS = Object.freeze(["send", "upload", "pay", "purchase", "email", "publish"]);
@@ -113,13 +114,21 @@ export async function runComputerLoop({
         return { ok: false, code: "HUMAN_CONTROL", results, replay: replay.replay() };
       }
 
-      const grounding = groundElement(before.elements || [], step.target || {});
-      replay.append({ at: now(), phase: "ground", verdict: grounding.verdict, ambiguous: grounding.ambiguous });
+      // AX > DOM > CDP > screenshot-vision, merged: a target only one
+      // source can see still grounds; duplicates keep the top source.
+      const obs = before.observation || before;
+      const merged = mergeGrounding({
+        ax: obs.ax, dom: obs.dom, cdp: obs.cdp, vision: obs.vision,
+        screenshot: obs.screenshot || before.screenshotHash || before.hash,
+      });
+      const elements = merged.elements.length ? merged.elements : (before.elements || []);
+      const grounding = groundElement(elements, step.target || {});
+      replay.append({ at: now(), phase: "ground", verdict: grounding.verdict, ambiguous: grounding.ambiguous, source: merged.source, sourcesPresent: merged.sourcesPresent });
       if (grounding.verdict === "AMBIGUOUS" || grounding.ambiguous) {
         settled = { ok: false, code: "AMBIGUOUS", grounding };
         break;
       }
-      const plan = planComputerAction(grounding, step.action || "click");
+      const plan = planComputerAction(grounding, step.action || "click", { minScore: merged.minActScore });
       if (!plan.ok) {
         if (recoveries < maxRecoveries) {
           recoveries++;
@@ -130,6 +139,11 @@ export async function runComputerLoop({
         break;
       }
 
+      if (grounding.best?.element?.sensitive && (step.action || "click") === "type") {
+        replay.append({ at: now(), phase: "gate", reason: "sensitive-target", approved: false });
+        settled = { ok: false, code: "SENSITIVE_TARGET", grounding, reason: "typing into a sensitive field needs human takeover, not agent input" };
+        break;
+      }
       const risk = classifyComputerRisk({ ...step, ...(step.action && typeof step.action === "object" ? step.action : {}), label: step.target?.text });
       if (risk.gated) {
         let decision = { approved: false };
@@ -149,7 +163,13 @@ export async function runComputerLoop({
       }
 
       await hold("act", () => desktop.act(plan.action, step), "verify");
-      replay.append({ at: now(), phase: "act", point: plan.action.point, elementId: plan.action.elementId });
+      replay.append({ at: now(), phase: "act", point: plan.action.point, elementId: plan.action.elementId, source: grounding.best?.element?.source || merged.source });
+      if (takenOver()) {
+        // The act may have landed, but a human now owns the desktop:
+        // effect is UNCERTAIN and resume must re-observe, never VERIFIED.
+        replay.append({ at: now(), phase: "takeover", code: "HUMAN_CONTROL", afterAct: true });
+        return { ok: false, code: "HUMAN_CONTROL", results, replay: replay.replay() };
+      }
 
       // Verify is a wait: slot already released. Diff uses a fresh screenshot
       // only if the desktop requires it; hash/url/elements from `after`.

@@ -186,7 +186,9 @@ test("routes: request admits, starts container on internal egress net, state/sto
   const r = await routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
   assert.equal(r.status, 201);
   assert.equal(r.body.session.state, "running");
-  assert.equal(r.body.session.screen.hostPort, 49152);
+  assert.match(r.body.session.screen.novncPath, /^\/computer\/sessions\/[^/]+\/screen\/view\?ticket=/);
+  assert.equal(r.body.session.screen.hostPort, undefined, "loopback port never leaked to client");
+  assert.ok(!JSON.stringify(r.body).includes("vncPassword"), "VNC password never in session response");
   const runArgv = calls.find((a) => a[0] === "run" && a.includes("--name") && String(a[a.indexOf("--name") + 1]).startsWith("winkit-computer-"));
   assert.ok(runArgv.includes("--network") && runArgv.includes("winkit-egress"));
   assert.ok(!runArgv.some((a) => /VNC_PASSWORD=/.test(a)), "password never in argv");
@@ -275,18 +277,43 @@ test("executor: env file is 0600 and carries proxy + password", async () => {
   assert.match(envText, /https_proxy=http:\/\/winkit-egress-proxy:8888/);
 });
 
-test("screen tickets: view() minting is bounded, oldest evicted, newest resolves", async () => {
+test("screen tickets: stable across polls (no iframe teardown), bounded map", async () => {
   const { service, executor, routes } = harness();
   const req = service.manager.request({ userId: "u1" });
   await executor.start(req.session);
   service.manager.transition(req.session.id, "running");
-  const tickets = [];
+  const tickets = new Set();
   for (let i = 0; i < 2000; i++) {
     const v = routes.view(service.manager.get(req.session.id));
-    tickets.push(new URLSearchParams(v.screen.novncPath.split("?")[1]).get("ticket"));
+    tickets.add(new URLSearchParams(v.screen.novncPath.split("?")[1]).get("ticket"));
   }
-  const live = tickets.filter((t) => routes.resolveScreenTicket(t, req.session.id));
-  assert.ok(live.length <= 512, `live tickets bounded, got ${live.length}`);
-  assert.equal(routes.resolveScreenTicket(tickets[0], req.session.id), null, "oldest evicted");
-  assert.ok(routes.resolveScreenTicket(tickets.at(-1), req.session.id), "newest resolves");
+  assert.equal(tickets.size, 1, "same ticket across polls keeps the stream alive");
+  assert.ok(routes.resolveScreenTicket([...tickets][0], req.session.id), "ticket resolves");
+  const refreshed = routes.refreshScreenTicket("u1", req.session.id);
+  assert.ok(!tickets.has(refreshed.ticket), "explicit refresh mints fresh");
+});
+
+test("screen stream: ticket resolves hostPort+password server-side, paused has no screen, refresh is owner-only", async () => {
+  const { service, executor, routes } = harness();
+  const req = service.manager.request({ userId: "u1" });
+  const live = await executor.start(req.session);
+  assert.equal(live.vncPassword, undefined, "start() return strips password");
+  service.manager.transition(req.session.id, "running");
+  const view = routes.view(service.manager.get(req.session.id));
+  const ticket = new URLSearchParams(view.screen.novncPath.split("?")[1]).get("ticket");
+  const target = routes.resolveScreenTicket(ticket, req.session.id);
+  assert.equal(target.hostPort, 49152);
+  assert.ok(target.vncPassword && target.vncPassword.length === 8, "viewer injection gets DES password server-side");
+  assert.equal(routes.screenHostPort(req.session.id), 49152);
+  const refreshed = routes.refreshScreenTicket("u1", req.session.id);
+  assert.ok(refreshed.ticket && refreshed.ticket !== ticket);
+  assert.equal(routes.refreshScreenTicket("u2", req.session.id), null, "other user cannot refresh");
+  service.manager.transition(req.session.id, "paused");
+  assert.equal(routes.view(service.manager.get(req.session.id)).screen, null, "paused: no hanging stream");
+  assert.equal(routes.resolveScreenTicket(ticket, req.session.id), null);
+  assert.equal(routes.screenHostPort(req.session.id), null);
+  const state = await routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
+  assert.ok(Array.isArray(state.body.adapters), "state reports adapters");
+  assert.ok(state.body.adapters.some((a) => a.id === "winkit-native" && a.available));
+  assert.ok(!JSON.stringify(state.body.adapters).includes("/usr/bin"), "adapter paths not leaked");
 });

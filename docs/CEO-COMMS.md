@@ -132,3 +132,7 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 16:52 CST CEO1 product lane: #359 merged by parallel operator (main c52a4447) while muse/mission-ui-integrate CI 6/6 — duplicate dropped, salvaged honest queue-next copy (no live-steer route) + mission guard tests onto new main.
 
 - 2026-12-20 CEO1 claim muse/telemetry-benchmarks (8h sprint telemetry/benchmarks/proof): benchmark tokens/task success + efficiency scorecard + famous-job eval scorecard + HUD accuracy; avoid famous-job.mjs/evals-repositories (tests-evals lane), backend telemetry approvals (#369), token-economy lane files.
+- 2026-12-20 17:00 CST CEO1 claim muse/trajectory-resource (trajectory compiler + resource controller -> Claude adapter). No overlap open #360/#363/#365/#366/#368/#369.
+
+- 2026-12-20 17:05 CST CEO1 done #371 trajectory/resource merged 11944282, CI pass, targeted 49/49. Live proof pending redeploy.
+- CEO1 claim 2026-12-20: browser/computer territory, branch muse/browser-computer-grounding (adapters, grounding, act/verify/takeover, VM screen stream). No overlap with #359/#341.
