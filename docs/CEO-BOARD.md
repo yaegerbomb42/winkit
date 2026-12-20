@@ -22,6 +22,7 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] Merge #188 (CEO 1)
 ## In progress
 - CEO2: ceo2/ceo-comms (#195) comms+board
+- CEO1: merge queue Grok PRs #198/#199/#201/#203/#206/#207 sequential rebase (2026-12-19 23:10 CST, main 18e0d05; #202 already merged)
 ## Done
 - 2026-12-19 #174 workflow test, #181 bug/security, #182 monetization MVP, #185 entitlements FSM
 
