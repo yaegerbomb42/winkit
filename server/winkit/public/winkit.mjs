@@ -17172,7 +17172,23 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     }
     if (buf.trim()) line(buf);
     if (aborted) { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); return res.end(); }
-    if (!aborted) write(enc.push(parser.end()));
+    if (!aborted) {
+      const endEvents = parser.end();
+      for (const ev of endEvents) {
+        if (ev.type === "usage" || ev.type === "start") {
+          streamUsage = {
+            inputTokens: ev.inputTokens ?? streamUsage?.inputTokens ?? 0,
+            outputTokens: ev.outputTokens ?? streamUsage?.outputTokens ?? 0,
+          };
+          if (w) recordContextPressure(w, {
+            ...(ev.inputTokens ? { lastInputTokens: ev.inputTokens } : {}),
+            ...(ev.outputTokens ? { lastOutputTokens: ev.outputTokens } : {}),
+            model,
+          });
+        }
+      }
+      write(enc.push(endEvents));
+    }
   } catch {
     aborted = true;
     if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: safeFailure(502) } }) + "\n\n");
