@@ -9,6 +9,7 @@ import { cascadeEconomics } from "./strategy-core.mjs";
 export const ROUTING_BRAIN_VERSION = 1;
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 const LCB_Z = 1.64;
+const dayKeyOf = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
 
 // Beta sampling via Gamma (Marsaglia-Tsang), seeded for reproducibility.
 function gammaSample(shape, rand) {
@@ -127,8 +128,9 @@ export class RoutingBrain {
   }
   quotaShadowPrice(id, now = Date.now()) {
     const m = this.models.get(id); if (!m?.quota?.rpd) return 0;
-    const used = this.quotaUsed.get(id)?.day ?? 0;
-    const frac = used / m.quota.rpd;
+    const used = this.quotaUsed.get(id);
+    const day = used && used.dayKey === dayKeyOf(now) ? used.day ?? 0 : 0;
+    const frac = day / m.quota.rpd;
     // Shadow price explodes as the daily free quota drains: routing must
     // feel scarcity before the 429, not after.
     return frac >= 1 ? Infinity : Math.pow(frac, 3) * 2;
@@ -136,7 +138,7 @@ export class RoutingBrain {
   feasible(step, now = Date.now()) {
     return [...this.models.values()].filter((m) =>
       (step.tokens ?? 0) <= (m.contextTokens ?? Infinity) &&
-      (!step.tools || m.capabilities?.tool > 0) &&
+      (!step.tools || (m.capabilities?.tool ?? 1) > 0) &&
       this.quotaShadowPrice(m.id, now) !== Infinity);
   }
   lcbOf(kind, id) { return this._post(kind, id).lcb(); }
