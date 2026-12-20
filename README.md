@@ -69,3 +69,5 @@ on their own machine.
 
 Contributing: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports:
 see [`SECURITY.md`](SECURITY.md) — privately, never as a public issue.
+
+License: [`LICENSE`](LICENSE) — MIT.

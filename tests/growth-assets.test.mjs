@@ -306,3 +306,23 @@ const notFound = read("404.html");
 assert.ok(!notFound.includes('href="/apps/winkit/"'),
           "404 links go straight to / , not via the apps/winkit redirect stub");
 console.log("growth-assets: public-surface hygiene ok");
+
+/* License discoverability (hunt33, measured 2026-12-20): legal/terms.html
+   calls Winkit "free, open-source" and server/winkit/package.json declares
+   MIT with the text nested at server/winkit/LICENSE, but the repo root had
+   no LICENSE and README never mentioned one — GitHub's license detection
+   and community profile read the root, so the landing page showed no
+   license at all and strangers could not tell the terms for the root/site
+   code. Root LICENSE must be byte-identical to the already-declared MIT
+   text (no new terms invented) and README must link it. */
+assert.ok(existsSync(new URL("LICENSE", root)),
+          "root LICENSE exists (GitHub detects license from repo root)");
+assert.equal(read("LICENSE"), read("server/winkit/LICENSE"),
+             "root LICENSE identical to declared server/winkit MIT text");
+assert.match(read("LICENSE"), /^MIT License\n\nCopyright \(c\) 2026 James Yaeger/,
+             "root LICENSE is the declared MIT text");
+assert.match(readme, /\[`LICENSE`\]\(LICENSE\) — MIT/,
+             "README links the root LICENSE as MIT");
+assert.match(read("legal/terms.html"), /open-source/,
+             "terms open-source claim anchored to root LICENSE guard");
+console.log("growth-assets: license discoverability ok");
