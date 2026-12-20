@@ -1,6 +1,8 @@
 // Intelligence Core factory — wires every organ into one brain with
 // real adapters (not duck-typed hopes): ContextOS paging, trajectory
 // compiler + token market, memory graph, verifier society, routing brain.
+import fs from "node:fs";
+import os from "node:os";
 import { IntelligenceCore } from "./brain.mjs";
 import { createToolRegistry } from "../../tools/index.mjs";
 // ONE canonical Context OS (union 2026-12-19): lane-B implementation;
@@ -26,11 +28,36 @@ export * as credits from "./credits.mjs";
 const KIND_TO_TYPE = { reasoning: "think", code: "tool", writing: "think",
   tool: "tool", verify: "verify", plan: "think" };
 
+const isWritableDir = (dir) => {
+  try {
+    if (!fs.statSync(dir).isDirectory()) return false;
+    fs.accessSync(dir, fs.constants.W_OK);
+    return true;
+  } catch { return false; }
+};
+
+/**
+ * Pick the tool/artifact root for a Brain. An explicit toolRoot is honored
+ * as-is (lazy tool construction makes a read-only explicit root safe).
+ * Otherwise prefer calibrationHome, then $WINKIT_HOME, then the cwd when
+ * writable, then os.tmpdir(). The old default — bare process.cwd() — is
+ * /opt/winkit (read-only) inside the production container, which turned
+ * every Brain init into an EACCES legacy fallback. Resolution never writes.
+ */
+export function resolveToolRoot({ toolRoot = null, calibrationHome = null,
+  env = process.env, cwd = process.cwd() } = {}) {
+  if (toolRoot) return toolRoot;
+  for (const c of [calibrationHome, env?.WINKIT_HOME, cwd, os.tmpdir()]) {
+    if (c && isWritableDir(c)) return c;
+  }
+  return os.tmpdir();
+}
+
 export function createIntelligenceCore({ models = [], executor = null,
   seed = 42, tokenBudget = 200_000, deadlineMs = 30 * 60_000,
   contextConfig = {}, knownFacts = [], sources = {},
-  toolRegistry = null, toolRoot = process.cwd(), calibrationHome = null,
-  grantedPermissions = [], journal = null } = {}) {
+  toolRegistry = null, toolRoot = null, calibrationHome = null,
+  grantedPermissions = [], journal = null, env = process.env } = {}) {
   const contextOS = new ContextOS({ frameBudgetTokens: 32_000, ...contextConfig });
   const memory = new MemoryGraph();
   const society = new VerifierSociety();
@@ -114,11 +141,12 @@ export function createIntelligenceCore({ models = [], executor = null,
       return { verdict, confidence: Math.min(1, Math.abs(Number(r.margin) || 0)), raw: r };
     },
   };
-  const registry = toolRegistry ?? createToolRegistry({ root: toolRoot, journal });
+  const resolvedToolRoot = resolveToolRoot({ toolRoot, calibrationHome, env });
+  const registry = toolRegistry ?? createToolRegistry({ root: resolvedToolRoot, journal });
   const core = new IntelligenceCore({ models, executor, seed, tokenBudget,
     deadlineMs, contextOS: contextAdapter, compiler, memory: memoryAdapter,
     verifiers: verifierAdapter, market, toolRegistry: registry,
     calibrationHome, grantedPermissions });
-  core.organs = { contextOS, memory, society, tools: registry };
+  core.organs = { contextOS, memory, society, tools: registry, toolRoot: resolvedToolRoot };
   return core;
 }

@@ -48,3 +48,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1 merge queue done 2026-12-19: #198 b157532, #199 aba6b4f, #201 2397bc6, #202 18e0d05, #203 a22acc4, #206 9d51f2a, #207 acc8f81 (several landed by parallel operators during sequential rebase; CEO1 rebased/tested #198/#199, board claim #209). Sonar green on final heads.
 
 - CEO1 claim 2026-12-20 00:47 CST: audit/merge CEO2 PRs #227-#231 sequential rebase, gates, board muse/ceo1-merge-227-231. ALERT: winkit-source branch 404 on GitHub (deleted by someone; install path at risk — restore needed).
+
+- CEO1 merge queue done 2026-12-20: #228 c30db6c, #230 cb45870, #227 a72c3f9 (catchgate fix), #229 40adedb, #231 141bf79. All CI incl Sonar green on final heads; supervisor flake cleared on rerun. winkit-source still 404 — restore urgent.
