@@ -32,6 +32,16 @@ import { autoTitle, SESSION_TITLE_DEFAULT } from "./sessionHistory";
 import { getSettings, providerConfig } from "./settings";
 import { showWebNotification, startTabPresence, watchNotifications } from "./continuity";
 import { cachedGoalContext } from "./goals";
+import {
+  digestText,
+  emptyPlanCache,
+  normalizePillar2Policy,
+  planCacheKey,
+  planningDepthStar,
+  readPlanCache,
+  speculationGate,
+  writePlanCache,
+} from "../../shared/pillar2-economy.mjs";
 
 export type EntryKind = "user" | "assistant" | "thought" | "thinking" | "bash" | "file" | "computer" | "browser" | "tool" | "status" | "error" | "checkpoint" | "rollback";
 
@@ -297,12 +307,27 @@ function client_beacon(sid: string, runId: string, events: StoredEvent[]) {
 /** Hard cap for the injected brain-context block, whatever the turn budget is. */
 export const BRAIN_CONTEXT_BUDGET_CAP = 16_000;
 
+// Planning cache is process-local and keyed by task + context + route policy;
+// prompt bodies never leave this tab and the bounded cache is reset on reload.
+let pillar2PlanCache = emptyPlanCache(64);
+
 export type BrainContextPayload = {
   text: string;
   budget: number;
   used: number;
   memories: number;
   dedupedFiles: string[];
+  /** Explicit policy: protected items may persist, evidence is re-derived, live turns are volatile. */
+  retention?: CompiledContext["retention"];
+  /** Compiled Pillar 2 decisions; daemon may shadow or apply them under its server policy. */
+  pillar2?: {
+    version: string;
+    mode: string;
+    planningDepth: number;
+    planCacheKey: string;
+    planCacheHit: boolean;
+    speculation: Record<string, unknown>;
+  };
   /** Compiled-stage context receipt (metadata only); daemon/gateway answer with theirs. */
   receipt?: ContextReceipt;
 };
@@ -428,7 +453,7 @@ export function compileBrainContext(input: {
   });
   const receipt = receiptForCompiled(compiled);
   const payload = compiled.promptText.trim()
-    ? { text: compiled.promptText, budget: compiled.budget, used: compiled.used, memories: retrieved.length + pinned.length, dedupedFiles: compiled.dedupedFiles, receipt }
+    ? { text: compiled.promptText, budget: compiled.budget, used: compiled.used, memories: retrieved.length + pinned.length, dedupedFiles: compiled.dedupedFiles, retention: compiled.retention, receipt }
     : null;
   return { payload, compiled, retrieved, receipt };
 }
@@ -730,8 +755,44 @@ export async function prepareBrainRun(input: {
     graveyard: [...compass.graveyard, ...(input.graveyard ?? [])],
     budget: Math.min(input.budget, plan.memory.maxContextPerTurn),
   });
-  if (payload) recordSendSnapshot(receipt);
-  return { plan, brainContext: payload, memories, mcp: filterClientMcp(input.mcpServers, plan.context) };
+  const contextDigest = digestText(payload?.text ?? input.prompt);
+  // The lookup key is deliberately stable across the cache-hit depth discount;
+  // putting the discounted depth in the key would make a hit oscillate between
+  // two entries and never become a reliable reuse signal.
+  const planKey = planCacheKey({ task: input.prompt, contextDigest, routeKey: "browser:unresolved", depth: 0 });
+  const cachedPlan = readPlanCache(pillar2PlanCache, planKey);
+  const planningDepth = planningDepthStar({
+    complexity: Math.min(100, input.prompt.length / 24 + input.ctx.length * 4),
+    contextTokens: payload?.used ?? 0,
+    cacheHit: !!cachedPlan,
+    maxDepth: 5,
+  });
+  const planHit = !!cachedPlan;
+  pillar2PlanCache = writePlanCache(pillar2PlanCache, planKey, {
+    depth: planningDepth,
+    contextDigest,
+    routeKey: "browser:unresolved",
+    kind: "planning-metadata",
+  });
+  const policy = normalizePillar2Policy({ shadow: true });
+  const speculation = speculationGate({
+    expectedValue: Math.max(0.01, Number(plan.tier.capabilityIndex || 0) / 100),
+    expectedTokens: Math.max(1, planningDepth * 500),
+    shadowPrice: 1,
+    valueFloor: 0,
+    lowerConfidenceValue: Math.max(0.005, Number(plan.tier.capabilityIndex || 0) / 120),
+  });
+  const pillar2 = {
+    version: String(policy.version ?? "pillar2-v1"),
+    mode: String(policy.mode ?? "shadow"),
+    planningDepth,
+    planCacheKey: planKey,
+    planCacheHit: !!planHit,
+    speculation: speculation as Record<string, unknown>,
+  };
+  const brainContext = payload ? { ...payload, pillar2 } : null;
+  if (brainContext) recordSendSnapshot(receipt);
+  return { plan, brainContext, memories, mcp: filterClientMcp(input.mcpServers, plan.context) };
 }
 
 export function useAgent(initialSessionId?: string, options: { onVmReset?: () => void } = {}) {
@@ -1228,6 +1289,7 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
           provider: providerBody,
           runtimePlan: plan,
           brainContext: prepared.brainContext,
+          pillar2: prepared.brainContext?.pillar2,
           focusGraveyard: deadEnds.map((entry) => entry.approach).filter((value) => /^[^:\s]{1,80}:[a-f0-9]{16}$/.test(value)).slice(-100),
           brain: { role: brainRoute.role, taskKind: brainRoute.taskKind, source: brainRoute.source },
           maxContextTokens: plan.memory.maxContextPerTurn,

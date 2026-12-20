@@ -242,6 +242,17 @@ export type TierReport = {
   dropped: number;
 };
 
+export type ContextRetentionPolicy = {
+  version: "retention-v1";
+  /** Facts/rules that may be retained as protected inputs for this turn. */
+  protected: string[];
+  /** Items retained as summaries or memories and therefore must be re-derived when stale. */
+  rederive: string[];
+  /** Volatile active-window items that are never promoted to durable memory by this compiler. */
+  volatile: string[];
+  instructions: string;
+};
+
 export type CompiledContext = {
   budget: number;
   used: number;
@@ -252,6 +263,8 @@ export type CompiledContext = {
   tiers: TierReport[];
   blocks: ContextBlock[];
   promptText: string;
+  /** Explicit retention/rederivation policy for the daemon and inspect panel. */
+  retention: ContextRetentionPolicy;
   /** Paths whose older reads were superseded and dropped from the prompt. */
   dedupedFiles: string[];
   droppedTurns: number;
@@ -705,6 +718,14 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     t3Controlled.reduce((n, it) => n + estimate(it.text), 0) +
     liveTurns.reduce((n, t) => n + estimate(renderTurn(t)), 0);
 
+  const promptText = blocks.map((b) => b.text).join("\n\n");
+  const retention: ContextRetentionPolicy = {
+    version: "retention-v1",
+    protected: blocks.filter((b) => b.tier === "protected").map((b) => b.ref || b.label).slice(0, 120),
+    rederive: blocks.filter((b) => b.tier === "retrieved" || b.tier === "compressed").map((b) => b.ref || b.label).slice(0, 160),
+    volatile: blocks.filter((b) => b.tier === "live").map((b) => b.ref || b.label).slice(0, 160),
+    instructions: "Protected rules and pinned files may be retained for this turn. Retrieved memories, summaries and workspace snapshots are evidence, not facts: re-derive or verify them when stale. Live turns are volatile and are never promoted by this compiler without an explicit memory write.",
+  };
   return {
     budget,
     used,
@@ -712,7 +733,8 @@ export function compilePromptContext(input: CompileInput): CompiledContext {
     overflow: requested > budget,
     tiers,
     blocks,
-    promptText: blocks.map((b) => b.text).join("\n\n"),
+    promptText,
+    retention,
     dedupedFiles,
     droppedTurns: packed4.dropped + (separatorAdjust.get("live")?.dropped ?? 0),
     trimmedTurns: tiers[3].trimmed,

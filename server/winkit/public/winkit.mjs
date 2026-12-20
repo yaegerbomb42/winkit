@@ -47,6 +47,28 @@ import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha25
 import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure } from "../shared/provider-health.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
+import {
+  PILLAR2_VERSION,
+  cachePrefixLayout,
+  cacheProviderKey,
+  economizeToolResult,
+  emptyCacheTrajectory,
+  emptyPlanCache,
+  emptyTokenLedger,
+  earlyStopDecision,
+  normalizePillar2Policy,
+  normalizeTokenUsage,
+  orderByShadowPrice,
+  orderCacheAwareCandidates,
+  planCacheKey,
+  planningDepthStar,
+  quotaNormalizedShadowPrice,
+  recordCacheTrajectory,
+  recordTokenLedger,
+  speculationGate,
+  verificationLadder,
+  verificationObservation,
+} from "../shared/pillar2-economy.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
@@ -1954,6 +1976,8 @@ function ws(id = DEFAULT_WORKSPACE) {
       stats: { cpu: 0, memUsed: 0, memLimit: 0, netRx: 0, netTx: 0, diskUsed: 0, diskTotal: 0 },
       checkpoints: new ShadowCheckpointEngine({ workTree: dirs.work }),
       thermal: new ThermalGovernor(),
+      pillar2State: null,
+      pillar2Policy: null,
       listeners: new Set(),
     };
     workspaces.set(id, w);
@@ -1961,6 +1985,173 @@ function ws(id = DEFAULT_WORKSPACE) {
   return w;
 }
 const touch = (w) => { w.lastActivity = Date.now(); };
+
+/* ───────────────────────── Pillar 2 economy state ─────────────────────────
+ * The ledger contains only token provenance, route keys, quota counters and
+ * verification values. Prompt bodies, tool arguments and credentials never
+ * enter this file. It is intentionally separate from provider route outcomes
+ * so existing competence semantics stay unchanged.
+ */
+const PILLAR2_STATE_DIR = path.join(".winkit", "pillar2");
+const PILLAR2_STATE_FILE = "state.json";
+
+function pillar2StatePath(w) {
+  return path.join(w.work, PILLAR2_STATE_DIR, PILLAR2_STATE_FILE);
+}
+
+function loadPillar2State(w) {
+  if (w && w.pillar2State) return w.pillar2State;
+  const raw = w ? readJsonFile(pillar2StatePath(w)) : null;
+  const state = {
+    version: PILLAR2_VERSION,
+    ledger: raw && raw.ledger && typeof raw.ledger === "object" ? raw.ledger : emptyTokenLedger(),
+    cacheTrajectory: raw && raw.cacheTrajectory && typeof raw.cacheTrajectory === "object" ? raw.cacheTrajectory : emptyCacheTrajectory(),
+    quotas: raw && raw.quotas && typeof raw.quotas === "object" ? raw.quotas : {},
+    planning: raw && raw.planning && typeof raw.planning === "object" ? raw.planning : { hits: 0, misses: 0, depthSum: 0 },
+    last: raw && raw.last && typeof raw.last === "object" ? raw.last : null,
+  };
+  if (w) w.pillar2State = state;
+  return state;
+}
+
+function savePillar2State(w, state) {
+  if (!w) return;
+  w.pillar2State = state;
+  try {
+    fs.mkdirSync(path.join(w.work, PILLAR2_STATE_DIR), { recursive: true });
+    atomicWrite(pillar2StatePath(w), JSON.stringify({
+      version: PILLAR2_VERSION,
+      ledger: state.ledger,
+      cacheTrajectory: state.cacheTrajectory,
+      quotas: state.quotas,
+      planning: state.planning,
+      last: state.last,
+    }));
+  } catch {}
+}
+
+function pillar2PolicyFor(body = {}, env = process.env) {
+  const requested = body && body.pillar2 && typeof body.pillar2 === "object" ? body.pillar2 : {};
+  const serverApply = String(env.WINKIT_PILLAR2 || "").toLowerCase() === "apply" || env.WINKIT_PILLAR2_ENABLED === "1";
+  // Apply is server-controlled. A browser can request shadow/off metadata but
+  // cannot silently turn on behavior-changing optimizations for a workspace.
+  return normalizePillar2Policy({ ...requested, apply: serverApply }, env);
+}
+
+function pillar2StateSnapshot(w) {
+  const state = loadPillar2State(w);
+  return {
+    version: PILLAR2_VERSION,
+    policy: w?.pillar2Policy || normalizePillar2Policy({}, process.env),
+    ledger: state.ledger,
+    cacheTrajectory: state.cacheTrajectory,
+    planning: state.planning,
+    last: state.last,
+  };
+}
+
+function recordPillar2Turn(w, {
+  candidate = {},
+  usage = {},
+  usageReported = false,
+  inputTokenSource = null,
+  outputTokenSource = null,
+  cacheReadTokenSource = null,
+  cacheWriteTokenSource = null,
+  contextTokens = 0,
+  outputText = "",
+  prefixDigest = null,
+  branchPrefixDigest = null,
+  branchId = null,
+  terminalStream = "completed",
+  verifiedValue = 0,
+} = {}) {
+  if (!w || !candidate) return null;
+  const state = loadPillar2State(w);
+  const routeKey = cacheProviderKey(candidate);
+  let host = "";
+  try { host = new URL(String(candidate.baseUrl || "")).hostname; } catch {}
+  const quota = state.quotas[host] || { requests: 0, dayRequests: 0, tokens: 0, day: new Date().toISOString().slice(0, 10), minute: "" };
+  const now = new Date();
+  const day = now.toISOString().slice(0, 10);
+  const minute = now.toISOString().slice(0, 16);
+  const nextQuota = quota.day === day
+    ? { ...quota }
+    : { requests: 0, dayRequests: 0, tokens: 0, day, minute };
+  if (nextQuota.minute !== minute) {
+    nextQuota.requests = 0;
+    nextQuota.minute = minute;
+  }
+  // `requests` is the current-minute count consumed by rpm pricing; the
+  // day-scoped count remains separate so we do not make scarcity climb forever
+  // simply because a workspace has a long-lived ledger.
+  nextQuota.requests = Math.max(0, Number(nextQuota.requests) || 0) + 1;
+  nextQuota.dayRequests = Math.max(0, Number(nextQuota.dayRequests) || 0) + 1;
+  nextQuota.tokens = Math.max(0, Number(nextQuota.tokens) || 0);
+  const inputSource = inputTokenSource === "provider-reported" || (usageReported && Number(usage.inputTokens) > 0) ? "provider-reported" : "estimated";
+  const outputSource = outputTokenSource === "provider-reported" || (usageReported && Number(usage.outputTokens) > 0) ? "provider-reported" : "estimated";
+  const cacheReadSource = cacheReadTokenSource === "provider-reported" || (usageReported && Number(usage.cacheReadTokens) > 0) ? "provider-reported" : "estimated";
+  const cacheWriteSource = cacheWriteTokenSource === "provider-reported" || (usageReported && Number(usage.cacheWriteTokens) > 0) ? "provider-reported" : "estimated";
+  const usageInput = {
+    inputTokens: inputSource === "provider-reported" ? usage.inputTokens : contextTokens,
+    outputTokens: outputSource === "provider-reported" ? usage.outputTokens : Math.ceil(String(outputText || "").length / 4),
+    cacheReadTokens: usage.cacheReadTokens || 0,
+    cacheWriteTokens: usage.cacheWriteTokens || 0,
+    inputTokenSource: inputSource,
+    outputTokenSource: outputSource,
+    cacheReadTokenSource: cacheReadSource,
+    cacheWriteTokenSource: cacheWriteSource,
+  };
+  const source = [inputSource, outputSource].includes("estimated") ? "estimated" : "provider-reported";
+  const normalized = normalizeTokenUsage(usageInput);
+  nextQuota.tokens += normalized.input.tokens + normalized.output.tokens;
+  state.quotas[host || "unknown"] = nextQuota;
+  const shadow = quotaNormalizedShadowPrice({ candidate, unitPriceUsd: candidate.unitPriceUsd ?? null, quota: { ...nextQuota, tokenSource: source } });
+  state.ledger = recordTokenLedger(state.ledger, usageInput, {
+    routeKey,
+    tokenSource: source,
+    shadowPrice: shadow.shadowUsdPerMillion,
+    priceKnown: shadow.priceKnown,
+    scarcity: shadow.scarcity,
+    costUsd: null,
+    verifiedValue,
+  });
+  state.cacheTrajectory = recordCacheTrajectory(state.cacheTrajectory, {
+    providerKey: routeKey,
+    prefixDigest,
+    branchPrefixDigest,
+    branchId,
+    cacheReadTokens: normalized.cacheRead.tokens,
+    cacheWriteTokens: normalized.cacheWrite.tokens,
+  });
+  state.last = {
+    at: Date.now(),
+    routeKey,
+    terminalStream,
+    tokenSource: source,
+    inputTokens: normalized.input.tokens,
+    outputTokens: normalized.output.tokens,
+    cacheReadTokens: normalized.cacheRead.tokens,
+    cacheWriteTokens: normalized.cacheWrite.tokens,
+    shadowPrice: shadow.shadowUsdPerMillion,
+    priceKnown: shadow.priceKnown,
+  };
+  savePillar2State(w, state);
+  return state.last;
+}
+
+function recordPillar2Verification(w, { routeKey = "unknown", passed = false, level = "deterministic", confidence = 0 } = {}) {
+  if (!w) return null;
+  const state = loadPillar2State(w);
+  state.ledger.byRoute ||= {};
+  const route = state.ledger.byRoute[routeKey] ||= { tokens: 0, providerReportedTokens: 0, estimatedTokens: 0, requests: 0, shadowPrice: null, shadowPriceKnown: false, scarcity: null, value: 0 };
+  route.value = Math.max(0, Number(route.value) || 0) + (passed ? 1 : 0);
+  route.verificationPasses = Math.max(0, Number(route.verificationPasses) || 0) + (passed ? 1 : 0);
+  route.lastVerification = { level, confidence: Number(confidence) || 0, passed: !!passed, at: Date.now() };
+  state.ledger.verifiedValue = Math.max(0, Number(state.ledger.verifiedValue) || 0) + (passed ? 1 : 0);
+  savePillar2State(w, state);
+  return route || null;
+}
 
 const state = {
   docker: false,
@@ -4185,6 +4376,13 @@ export function sanitizeRuntimePlan(raw) {
     } : null,
     hitl: { mode: ["strict", "guarded", "delegated", "autonomous"].includes(hitl.mode) ? hitl.mode : "guarded", approvalRequiredFor: approval, checkpointBeforeWrite: hitl.checkpointBeforeWrite !== false },
     context: sanitizePlanContext(raw.context),
+    pillar2: raw.pillar2 && typeof raw.pillar2 === "object" ? {
+      version: typeof raw.pillar2.version === "string" ? raw.pillar2.version.slice(0, 32) : PILLAR2_VERSION,
+      mode: ["shadow", "apply", "off"].includes(raw.pillar2.mode) ? raw.pillar2.mode : "shadow",
+      planningDepth: Math.round(num(raw.pillar2.planningDepth, 1, 5, 1)),
+      planCacheKey: typeof raw.pillar2.planCacheKey === "string" ? raw.pillar2.planCacheKey.slice(0, 80) : "",
+      planCacheHit: raw.pillar2.planCacheHit === true,
+    } : null,
     memory: {
       effectiveContextCap: Math.round(num(memory.effectiveContextCap, 1000, 2_000_000, 127000)),
       maxContextPerTurn: normalizeMaxContextTokens(memory.maxContextPerTurn) ?? undefined,
@@ -5656,12 +5854,33 @@ export function sanitizeBrainContext(raw) {
   const text = raw.text.replace(/<\/?winkit_brain_context[^>]*>/gi, "").trim().slice(0, BRAIN_CONTEXT_MAX_CHARS);
   if (!text) return null;
   const num = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  const retention = raw.retention && typeof raw.retention === "object" ? {
+    version: raw.retention.version === "retention-v1" ? "retention-v1" : "retention-v1",
+    protected: sanitizeNameList(raw.retention.protected, 120),
+    rederive: sanitizeNameList(raw.retention.rederive, 160),
+    volatile: sanitizeNameList(raw.retention.volatile, 160),
+    instructions: typeof raw.retention.instructions === "string" ? raw.retention.instructions.slice(0, 1200) : "Protected rules may persist; retrieved evidence and live turns must be re-derived or verified when stale.",
+  } : null;
+  const pillar2 = raw.pillar2 && typeof raw.pillar2 === "object" ? {
+    version: typeof raw.pillar2.version === "string" ? raw.pillar2.version.slice(0, 32) : PILLAR2_VERSION,
+    mode: ["shadow", "apply", "off"].includes(raw.pillar2.mode) ? raw.pillar2.mode : "shadow",
+    planningDepth: num(raw.pillar2.planningDepth),
+    planCacheKey: typeof raw.pillar2.planCacheKey === "string" ? raw.pillar2.planCacheKey.slice(0, 80) : "",
+    planCacheHit: raw.pillar2.planCacheHit === true,
+    speculation: raw.pillar2.speculation && typeof raw.pillar2.speculation === "object" ? {
+      allow: raw.pillar2.speculation.allow === true,
+      valuePerToken: Number.isFinite(Number(raw.pillar2.speculation.valuePerToken)) ? Number(raw.pillar2.speculation.valuePerToken) : 0,
+      reason: typeof raw.pillar2.speculation.reason === "string" ? raw.pillar2.speculation.reason.slice(0, 180) : "",
+    } : null,
+  } : null;
   return {
     text,
     budget: num(raw.budget),
     used: num(raw.used),
     memories: num(raw.memories),
     dedupedFiles: sanitizeNameList(raw.dedupedFiles, 32),
+    ...(retention ? { retention } : {}),
+    ...(pillar2 ? { pillar2 } : {}),
     receipt: sanitizeContextReceipt(raw.receipt, "compiled"),
   };
 }
@@ -5716,6 +5935,12 @@ export function assembleSystemPromptParts({ safeMcpServers = {}, purposes = {}, 
   runtimeBlocks.push({ id: "runtime:contexts-summary", bucket: "runtime", source: "daemon context summary", text: contexts });
   const brain = brainContextPromptBlock(brainContext);
   if (brain) systemPrompt += "\n\n" + brain;
+  if (brainContext && brainContext.retention) {
+    const retention = brainContext.retention;
+    const policyText = "<winkit_context_retention>\nRetention policy: protected items are turn-scoped pins; retrieved memories and summaries are evidence that must be re-derived or verified when stale; live turns are volatile and are not durable facts.\nProtected refs: " + (retention.protected || []).join(", ") + "\nRe-derive refs: " + (retention.rederive || []).join(", ") + "\nVolatile refs: " + (retention.volatile || []).join(", ") + "\n" + String(retention.instructions || "") + "\n</winkit_context_retention>";
+    systemPrompt += "\n\n" + policyText;
+    runtimeBlocks.push({ id: "runtime:context-retention", bucket: "runtime", source: "structured retention and rederivation policy", text: policyText });
+  }
   if (plan && plan.runtimePolicy) {
     systemPrompt += "\n\n" + plan.runtimePolicy;
     runtimeBlocks.push({ id: "runtime:policy", bucket: "runtime", source: "runtime policy + tool guidance", text: plan.runtimePolicy });
@@ -5912,8 +6137,9 @@ async function startRun(w, req, res, body, opts = {}) {
   const turnId = body.turnId && /^[\w-]{1,64}$/.test(String(body.turnId)) ? String(body.turnId) : "turn-" + Date.now().toString(36) + "-" + (++turnSeq);
   const runId = crypto.randomUUID();
   const plan = sanitizeRuntimePlan(body.runtimePlan);
+  const pillar2Policy = pillar2PolicyFor(body);
   const mode = computeModeFor(body);
-  const run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, isolation, mode, sessionId: body.sessionId || null, scoped: null, providerFingerprint: null, providerKey: providerRequestKey(body, plan) };
+  const run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false, isolation, mode, sessionId: body.sessionId || null, scoped: null, providerFingerprint: null, providerKey: providerRequestKey(body, plan), pillar2: pillar2Policy };
   const reserved = registry.reserve(run);
   if (!reserved.ok) return json(res, 409, { error: reserved.error, code: reserved.code, runCount: registry.size, maxConcurrentRuns: registry.cap });
   w.run = registry.primary();
@@ -5970,8 +6196,10 @@ async function startRun(w, req, res, body, opts = {}) {
   try {
     if (typeof opts.onReserved === "function") opts.onReserved(runId);
     scoped = resetRunScopedState(w, run);
+    w.pillar2Policy = pillar2Policy;
+    loadPillar2State(w);
     scoped.focusSupervisor.setForbidden(body.focusGraveyard);
-    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, model: body.provider && typeof body.provider.model === "string" ? body.provider.model.slice(0, 120) : null, providerKind: body.provider && typeof body.provider.kind === "string" ? body.provider.kind.slice(0, 40) : null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
+    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, model: body.provider && typeof body.provider.model === "string" ? body.provider.model.slice(0, 120) : null, providerKind: body.provider && typeof body.provider.kind === "string" ? body.provider.kind.slice(0, 40) : null, fingerprint: plan ? plan.fingerprint : null, pillar2: { version: PILLAR2_VERSION, mode: pillar2Policy.mode, techniques: pillar2Policy.techniques }, pid: process.pid, isolation: isolation.kind, cwd: isolation.cwd, label: isolation.label, mode } });
     journals.set(runId, journal);
     // App-adapter resolution for this run: prompt + explicit hints against
     // workspace adapters/policy/measured outcomes. Stamped onto every
@@ -6265,6 +6493,7 @@ async function startRun(w, req, res, body, opts = {}) {
       send({ type: "winkit", event: "stderr", text: "could not write contexts index: " + String(e && e.message ? e.message : e) });
     }
     send({ type: "winkit", event: "run:contexts", maxContextTokens, contexts: contextsIndex ? contextsIndex.contexts.map((c) => ({ id: c.id, name: c.name, kind: c.kind })) : [], toolSearch: env.ENABLE_TOOL_SEARCH });
+    send({ type: "winkit", event: "run:pillar2", version: PILLAR2_VERSION, mode: pillar2Policy.mode, enabled: pillar2Policy.enabled, techniques: pillar2Policy.techniques, tauStop: pillar2Policy.tauStop, earlyStop: pillar2Policy.earlyStop, valueFloor: pillar2Policy.valueFloor });
 
     // Compiled 4-tier context + cross-session memories from the client brain wiring.
     const brainContext = sanitizeBrainContext(body.brainContext);
@@ -6272,8 +6501,15 @@ async function startRun(w, req, res, body, opts = {}) {
       throw new HttpError(422, "compiled context receipt mismatch");
     }
     if (brainContext) {
-      send({ type: "winkit", event: "run:brain_context", budget: brainContext.budget, used: brainContext.used, memories: brainContext.memories, dedupedFiles: brainContext.dedupedFiles });
+      send({ type: "winkit", event: "run:brain_context", budget: brainContext.budget, used: brainContext.used, memories: brainContext.memories, dedupedFiles: brainContext.dedupedFiles, retention: brainContext.retention || null, pillar2: brainContext.pillar2 || null });
     }
+    const planningDepth = Math.min(5, Math.max(1, Number(brainContext?.pillar2?.planningDepth) || planningDepthStar({ complexity: String(body.prompt || "").length / 24, contextTokens: brainContext?.used || 0, maxDepth: 5 })));
+    const planningKey = planCacheKey({ task: body.prompt, contextDigest: brainContext?.receipt?.textDigest || "no-context", routeKey: run.providerKey || "unresolved", depth: planningDepth });
+    const planningState = loadPillar2State(w);
+    const planCacheHit = planningState.planning.lastKey === planningKey;
+    planningState.planning = { hits: Number(planningState.planning.hits || 0) + (planCacheHit ? 1 : 0), misses: Number(planningState.planning.misses || 0) + (planCacheHit ? 0 : 1), depthSum: Number(planningState.planning.depthSum || 0) + planningDepth, lastKey: planningKey, lastDepth: planningDepth };
+    savePillar2State(w, planningState);
+    send({ type: "winkit", event: "pillar2:planning", depth: planningDepth, cacheKey: planningKey, cacheHit: planCacheHit, speculation: speculationGate({ expectedValue: Math.max(0.01, planningDepth / 5), expectedTokens: planningDepth * 500, shadowPrice: 1, valueFloor: pillar2Policy.valueFloor }) });
     // Runtime policy and brain context are appended at the tail to preserve prompt-cache prefixes.
     const assembledParts = assembleSystemPromptParts({
       proxyPort: mode === "runner" ? runnerProxyPort : SECRET_BRIDGE_PORT,
@@ -6348,6 +6584,9 @@ async function startRun(w, req, res, body, opts = {}) {
     run.proc = proc;
     let buf = "";
     let assistantTurns = 0;
+    const verificationPlan = verificationLadder({ task: body.prompt, checks: [] });
+    const verificationObservations = [];
+    let verificationStopped = false;
     const onEvent = (ev) => {
       if (!ev || typeof ev !== "object") return;
       if (ev.type === "system" && ev.subtype === "init" && ev.session_id) journal.meta.sessionId = ev.session_id;
@@ -6407,6 +6646,19 @@ async function startRun(w, req, res, body, opts = {}) {
           const failed = !!b.is_error || !!(meta && (meta.error || meta.is_error));
           const testCommand = typeof call.input.command === "string" && /(?:^|\s)(?:npm test|npx (?:jest|vitest|tsc)|pytest|cargo test|go test|make test)(?:\s|$)/i.test(call.input.command);
           const verified = !!testCommand && !failed && /(?:\bpassed\b|\b[1-9]\d* passing\b|test result: ok)/i.test(text);
+          const checkLike = testCommand || /\b(?:check|verify|lint|typecheck|test|build)\b/i.test(String(call.name || "") + " " + String(call.input.command || ""));
+          if (checkLike) {
+            const level = /\b(?:security|auth|payment|production|migration|delete|irreversible)\b/i.test(String(call.input.command || "") + " " + text) ? "pro" : testCommand ? "grunt" : "deterministic";
+            const exitCode = meta.exit_code ?? meta.exitCode ?? meta.code;
+            const passed = failed ? false : (exitCode !== undefined ? Number(exitCode) === 0 : verified);
+            const observation = verificationObservation({ level, command: call.input.command || call.name, exitCode, passed, tokenSource: "estimated", tokens: Math.ceil(text.length / 4) });
+            verificationObservations.push(observation);
+            const decision = earlyStopDecision({ observations: verificationObservations, tauStop: run.pillar2?.tauStop || 0.9, highRisk: verificationPlan.highRisk, pendingTools: Math.max(0, Object.keys(scoped.pendingTools).length - 1), valuePerToken: 1, valueFloor: run.pillar2?.valueFloor || 0 });
+            verificationStopped = verificationStopped || decision.stop;
+            send({ type: "winkit", event: "pillar2:verification", ladder: verificationPlan, observation, decision, earlyStop: verificationStopped, mode: run.pillar2?.mode || "shadow" });
+            if (w.activeRoute) recordPillar2Verification(w, { routeKey: cacheProviderKey(w.activeRoute), passed: observation.passed, level: observation.level, confidence: observation.confidence });
+            if (decision.stop && run.pillar2?.earlyStop) queueRunNudge(w, runId, "Verification confidence crossed tau_stop; stop issuing tools and return the concise verified result unless a required acceptance item remains.");
+          }
           const focus = scoped.focusSupervisor.observe({ tool: call.name, input: call.input, failed, progress: verified, outcome: failed ? "failed" : verified ? "test passed" : "completed" });
           if (focus) {
             send({ type: "winkit", event: "focus:verdict", ...focus });
@@ -15548,7 +15800,10 @@ export const gatewayAdapters = {
           const upstreamError = upstreamErrorMessage(j);
           if (upstreamError) return [{ type: "error", message: upstreamError }];
           const out = [];
-          if (j.type === "message_start") out.push({ type: "start", id: j.message && j.message.id, inputTokens: (j.message && j.message.usage && j.message.usage.input_tokens) || 0 });
+          if (j.type === "message_start") {
+            const usage = (j.message && j.message.usage) || {};
+            out.push({ type: "start", id: j.message && j.message.id, inputTokens: usage.input_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheWriteTokens: usage.cache_creation_input_tokens || 0, usageReported: !!j.message?.usage });
+          }
           else if (j.type === "content_block_start" && j.content_block) {
             if (j.content_block.type === "tool_use") out.push({ type: "tool_start", index: j.index || 0, id: j.content_block.id, name: j.content_block.name });
             else if (j.content_block.type === "text" && j.content_block.text) out.push({ type: "text", text: j.content_block.text });
@@ -15559,7 +15814,7 @@ export const gatewayAdapters = {
             else if (d.type === "input_json_delta") out.push({ type: "tool_delta", index: j.index || 0, json: d.partial_json || "" });
           } else if (j.type === "content_block_stop") out.push({ type: "tool_end", index: j.index || 0 });
           else if (j.type === "message_delta") {
-            if (j.usage && j.usage.output_tokens !== undefined) out.push({ type: "usage", outputTokens: j.usage.output_tokens || 0 });
+            if (j.usage && (j.usage.output_tokens !== undefined || j.usage.cache_read_input_tokens !== undefined || j.usage.cache_creation_input_tokens !== undefined)) out.push({ type: "usage", outputTokens: j.usage.output_tokens || 0, cacheReadTokens: j.usage.cache_read_input_tokens || 0, cacheWriteTokens: j.usage.cache_creation_input_tokens || 0, usageReported: true });
             const sr = j.delta && j.delta.stop_reason;
             if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : "end_turn" });
           }
@@ -15569,7 +15824,8 @@ export const gatewayAdapters = {
       };
     },
     parseResponse(j) {
-      const out = [{ type: "start", id: j.id, inputTokens: (j.usage && j.usage.input_tokens) || 0 }];
+      const usage = j.usage || {};
+      const out = [{ type: "start", id: j.id, inputTokens: usage.input_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheWriteTokens: usage.cache_creation_input_tokens || 0, usageReported: !!j.usage }];
       let idx = 0;
       for (const c of j.content || []) {
         if (c.type === "text") out.push({ type: "text", text: c.text || "" });
@@ -15579,7 +15835,7 @@ export const gatewayAdapters = {
           idx++;
         }
       }
-      out.push({ type: "usage", outputTokens: (j.usage && j.usage.output_tokens) || 0 });
+      out.push({ type: "usage", outputTokens: usage.output_tokens || 0, cacheReadTokens: usage.cache_read_input_tokens || 0, cacheWriteTokens: usage.cache_creation_input_tokens || 0, usageReported: !!j.usage });
       out.push({ type: "stop", reason: j.stop_reason === "tool_use" ? "tool_use" : j.stop_reason === "max_tokens" ? "max_tokens" : "end_turn" });
       return out;
     },
@@ -15641,7 +15897,7 @@ export const gatewayAdapters = {
           const upstreamError = upstreamErrorMessage(j);
           if (upstreamError) return [{ type: "error", message: upstreamError }];
           const out = [];
-          if (j.usage) out.push({ type: "usage", inputTokens: j.usage.prompt_tokens || 0, outputTokens: j.usage.completion_tokens || 0, cacheReadTokens: cachedTokensFromUsage(j.usage) });
+          if (j.usage) out.push({ type: "usage", inputTokens: j.usage.prompt_tokens || 0, outputTokens: j.usage.completion_tokens || 0, cacheReadTokens: cachedTokensFromUsage(j.usage), usageReported: true });
           const ch = (j.choices && j.choices[0]) || {};
           const d = ch.delta || {};
           const reasoning = reasoningText(d.reasoning_content ?? d.reasoning ?? d.reasoning_details);
@@ -15677,7 +15933,7 @@ export const gatewayAdapters = {
         out.push({ type: "tool_start", index: i, id: tc.id || "call_" + i, name: (tc.function && tc.function.name) || "" }, { type: "tool_delta", index: i, json: (tc.function && tc.function.arguments) || "{}" }, { type: "tool_end", index: i });
         i++;
       }
-      out.push({ type: "usage", inputTokens: (j.usage && j.usage.prompt_tokens) || 0, outputTokens: (j.usage && j.usage.completion_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(j.usage) });
+      out.push({ type: "usage", inputTokens: (j.usage && j.usage.prompt_tokens) || 0, outputTokens: (j.usage && j.usage.completion_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(j.usage), usageReported: !!j.usage });
       out.push({ type: "stop", reason: i ? "tool_use" : stopFromOpenAI(ch.finish_reason) });
       return out;
     },
@@ -15747,7 +16003,7 @@ export const gatewayAdapters = {
             if (idx !== undefined) out.push({ type: "tool_end", index: idx });
           } else if (j.type === "response.completed" || j.type === "response.incomplete") {
             const u = (j.response && j.response.usage) || {};
-            out.push({ type: "usage", inputTokens: u.input_tokens || 0, outputTokens: u.output_tokens || 0, cacheReadTokens: cachedTokensFromUsage(u) });
+            out.push({ type: "usage", inputTokens: u.input_tokens || 0, outputTokens: u.output_tokens || 0, cacheReadTokens: cachedTokensFromUsage(u), usageReported: true });
             const incompleteReason = j.response?.incomplete_details?.reason;
             out.push({ type: "stop", reason: sawTool ? "tool_use" : j.type === "response.incomplete" ? (incompleteReason === "content_filter" ? "content_filter" : "max_tokens") : "end_turn" });
           }
@@ -15767,7 +16023,7 @@ export const gatewayAdapters = {
           i++;
         }
       }
-      out.push({ type: "usage", inputTokens: (j.usage && j.usage.input_tokens) || 0, outputTokens: (j.usage && j.usage.output_tokens) || 0 });
+      out.push({ type: "usage", inputTokens: (j.usage && j.usage.input_tokens) || 0, outputTokens: (j.usage && j.usage.output_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(j.usage), usageReported: !!j.usage });
       out.push({ type: "stop", reason: i ? "tool_use" : j.status === "incomplete" ? "max_tokens" : "end_turn" });
       return out;
     },
@@ -15842,7 +16098,7 @@ export const gatewayAdapters = {
           }
           if (cand.finishReason) finish = cand.finishReason;
           const u = j.usageMetadata;
-          if (u && (u.promptTokenCount !== undefined || u.candidatesTokenCount !== undefined)) usage = { type: "usage", inputTokens: u.promptTokenCount || 0, outputTokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0), cacheReadTokens: Number(u.cachedContentTokenCount) || 0 };
+          if (u && (u.promptTokenCount !== undefined || u.candidatesTokenCount !== undefined)) usage = { type: "usage", inputTokens: u.promptTokenCount || 0, outputTokens: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0), cacheReadTokens: Number(u.cachedContentTokenCount) || 0, usageReported: true };
           return out;
         },
         end() {
@@ -16002,12 +16258,16 @@ export function canonicalToAnthropicMessage(events, model) {
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
   let error = "";
   let stop = "end_turn";
   for (const ev of events) {
     if (ev.type === "error") { error = error || ev.message || "upstream error"; continue; }
-    if (ev.type === "start" && ev.inputTokens) inputTokens = ev.inputTokens;
-    else if (ev.type === "text" || ev.type === "thinking") {
+    if (ev.type === "start") {
+      if (ev.inputTokens !== undefined) inputTokens = ev.inputTokens;
+      if (ev.cacheReadTokens !== undefined) cacheReadTokens = ev.cacheReadTokens;
+      if (ev.cacheWriteTokens !== undefined) cacheWriteTokens = ev.cacheWriteTokens;
+    } else if (ev.type === "text" || ev.type === "thinking") {
       const last = content[content.length - 1];
       if (last && last.type === "text") last.text += ev.text;
       else content.push({ type: "text", text: ev.text });
@@ -16019,9 +16279,10 @@ export function canonicalToAnthropicMessage(events, model) {
       const t = tools.get(ev.index);
       if (t) t.json += ev.json;
     } else if (ev.type === "usage") {
-      if (ev.inputTokens) inputTokens = ev.inputTokens;
-      if (ev.outputTokens) outputTokens = ev.outputTokens;
-      if (ev.cacheReadTokens) cacheReadTokens = ev.cacheReadTokens;
+      if (ev.inputTokens !== undefined) inputTokens = ev.inputTokens;
+      if (ev.outputTokens !== undefined) outputTokens = ev.outputTokens;
+      if (ev.cacheReadTokens !== undefined) cacheReadTokens = ev.cacheReadTokens;
+      if (ev.cacheWriteTokens !== undefined) cacheWriteTokens = ev.cacheWriteTokens;
     } else if (ev.type === "stop") stop = ev.reason;
   }
   if (error) return { type: "error", error: { type: "api_error", message: error } };
@@ -16029,6 +16290,7 @@ export function canonicalToAnthropicMessage(events, model) {
   if (!content.length) content.push({ type: "text", text: "" });
   const usage = { input_tokens: inputTokens, output_tokens: outputTokens };
   if (cacheReadTokens) usage.cache_read_input_tokens = cacheReadTokens;
+  if (cacheWriteTokens) usage.cache_creation_input_tokens = cacheWriteTokens;
   return { id: "msg_" + rid(), type: "message", role: "assistant", model, content, stop_reason: tools.size ? "tool_use" : stop, stop_sequence: null, usage };
 }
 
@@ -16343,6 +16605,58 @@ function journalCompaction(runId, info) {
   if (journal) journal.append({ type: "winkit", event: "context:compacted", ...info });
 }
 
+/**
+ * Pillar 2 tool-result economy at the canonical boundary. Pairing is never
+ * changed: only the text/images inside an existing tool_result block can be
+ * replaced. Shadow mode returns the original request and records a safe
+ * counterfactual, so the frontier can be measured before enabling apply.
+ */
+function economizeCanonicalRequest(req, { mode = "shadow", maxTokens = Number(process.env.WINKIT_TOOL_RESULT_MAX_TOKENS) || 1200 } = {}) {
+  if (!req || !Array.isArray(req.messages) || mode === "off") return { req, changed: false, shadow: mode !== "apply", stats: { results: 0, applied: 0, shadow: 0, originalTokens: 0, returnedTokens: 0, savedTokens: 0, imageTokens: 0, imageGuarded: 0, fidelityFailures: 0 } };
+  const limit = Math.max(128, Math.min(8000, Math.round(Number(maxTokens) || 1200)));
+  const messages = req.messages.slice();
+  const stats = { results: 0, applied: 0, shadow: mode !== "apply" ? 0 : 0, originalTokens: 0, returnedTokens: 0, savedTokens: 0, imageTokens: 0, imageGuarded: 0, fidelityFailures: 0 };
+  let changed = false;
+  for (let i = 0; i < messages.length; i++) {
+    const content = messages[i].content || [];
+    for (let j = 0; j < content.length; j++) {
+      const block = content[j];
+      if (!block || block.type !== "tool_result") continue;
+      const images = Array.isArray(block.images) ? block.images : [];
+      const originalTokens = canonicalBlockTokens(block);
+      if (originalTokens <= limit && !images.length) continue;
+      const result = economizeToolResult({ text: block.text || "", isError: !!block.isError, maxTokens: limit, mode });
+      const imageTokens = images.length * IMAGE_TOKENS;
+      const counterText = result.counterfactual?.text || result.text || block.text || "";
+      const counterTokens = Math.ceil(String(counterText).length / 4) + (mode === "apply" ? 0 : imageTokens);
+      const allowImageElision = process.env.WINKIT_PILLAR2_IMAGE_ELIDE === "1";
+      const imageElided = images.length > 0 && allowImageElision;
+      const returnedTextTokens = mode === "apply" && result.applied ? Number(result.returnedTokens?.tokens || counterTokens) : Math.ceil(String(block.text || "").length / 4);
+      const returnedTokens = mode === "apply" ? returnedTextTokens + (imageElided ? 0 : imageTokens) : originalTokens;
+      stats.results++;
+      stats.originalTokens += originalTokens;
+      stats.returnedTokens += mode === "apply" ? returnedTokens : originalTokens;
+      stats.savedTokens += Math.max(0, originalTokens - (mode === "apply" ? returnedTokens : counterTokens));
+      stats.imageTokens += imageTokens;
+      if (images.length && !imageElided) stats.imageGuarded += imageTokens;
+      if (result.fidelity?.safe === false) stats.fidelityFailures++;
+      if (mode !== "apply") { stats.shadow++; continue; }
+      if (!result.applied && !imageElided) continue;
+      if (messages[i] === req.messages[i]) messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
+      const next = { ...messages[i].content[j] };
+      if (result.applied) next.text = result.text;
+      if (imageElided) {
+        next.text = String(next.text || "") + (next.text ? "\n" : "") + "[" + images.length + " screenshot(s) elided by tool-result economy; re-observe if visual evidence is required]";
+        next.images = [];
+      }
+      messages[i].content[j] = next;
+      stats.applied++;
+      changed = true;
+    }
+  }
+  return { req: changed ? { ...req, messages } : req, changed, shadow: mode !== "apply", stats };
+}
+
 
 /**
  * Route-outcome evidence (Worker 12): one terminal record per gateway attempt.
@@ -16399,17 +16713,35 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const nudges = drainNudgesForGateway(w);
     if (nudges.length) b = injectNudgesIntoMessages(b, nudges);
   }
-  const canonicalBase = fromAnthropicRequest(b, upstream.maxTokens || MAX_TOKENS);
+  const canonicalInput = fromAnthropicRequest(b, upstream.maxTokens || MAX_TOKENS);
+  const pillar2Policy = w?.pillar2Policy || normalizePillar2Policy({}, process.env);
+  const toolEconomyMode = pillar2Policy.techniques?.["tool-result-economy"] || "shadow";
+  const toolEconomy = economizeCanonicalRequest(canonicalInput, { mode: toolEconomyMode });
+  const canonicalBase = toolEconomy.req;
   // Capture ownership before awaiting any upstream attempt. Isolated worktrees
   // share a proxy: never verify a sibling's context against the primary run.
   let owner;
   try { owner = dispatchOwner(w, canonicalBase.system); }
   catch { return aerr(422, "ambiguous context receipt"); }
   const receipts = owner?.contextReceipts ?? w?.contextReceipts;
+  if (toolEconomy.stats.results) {
+    try { journals.get(owner?.runId)?.append({ type: "winkit", event: "pillar2:tool_result_economy", mode: toolEconomyMode, ...toolEconomy.stats }); } catch {}
+  }
   const hasImages = requestHasImages(canonicalBase);
   const tier = (w && w.runtimePlan && w.runtimePlan.tier && w.runtimePlan.tier.model) || (routing && routing.tier) || null;
   let candidates = routing && Array.isArray(routing.candidates) && routing.candidates.length ? routing.candidates : [upstream];
   if (routing) candidates = orderGatewayCandidates(candidates, routing, Date.now(), hasImages);
+  const pillar2State = loadPillar2State(w);
+  const cacheLayout = cachePrefixLayout({ system: canonicalBase.system, tools: canonicalBase.tools, messages: canonicalBase.messages });
+  const cacheTechnique = pillar2Policy.techniques?.["cache-aware-trajectory"] || "shadow";
+  const cacheOrdered = orderCacheAwareCandidates(candidates, pillar2State.cacheTrajectory, cacheLayout.branchPrefixDigest);
+  if (cacheTechnique === "apply") candidates = cacheOrdered;
+  const priceTechnique = pillar2Policy.techniques?.["token-ledger-shadow-price"] || "shadow";
+  const priceOrdered = orderByShadowPrice(candidates, { ledger: pillar2State.ledger, valueFloor: Number(pillar2Policy.valueFloor) || 0 });
+  if (priceTechnique === "apply") candidates = priceOrdered;
+  if (owner?.runId && (cacheTechnique !== "off" || priceTechnique !== "off")) {
+    try { journals.get(owner.runId)?.append({ type: "winkit", event: "pillar2:routing_shadow", cacheMode: cacheTechnique, priceMode: priceTechnique, cachePrefixDigest: cacheLayout.branchPrefixDigest, cacheOrder: cacheOrdered.map(cacheProviderKey), priceOrder: priceOrdered.map(cacheProviderKey) }); } catch {}
+  }
   // A concrete third-party model requested by the harness (main agent or a sub-agent using
   // CLAUDE_CODE_SUBAGENT_MODEL) is served by the candidate that owns it, ahead of vision rerouting.
   if (candidates.some((c) => candidateMatchesRequested(canonicalBase.model, c))) {
@@ -16464,14 +16796,35 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       model: (candidates[0] && candidates[0].model) || canonicalBase.model || "",
     });
   }
+  const servedCacheLayout = cachePrefixLayout({ system: canonicalReq.system, tools: canonicalReq.tools, messages: canonicalReq.messages });
 
   const gatewayRequestId = "gw_" + crypto.randomBytes(8).toString("hex");
   const adapterStamp = adapterOutcomeStamp(w);
   let accepted = null;
+  let acceptedPillar2 = null;
   const terminal = (terminalStream) => {
     if (!accepted) return;
+    const usage = acceptedPillar2?.usage || {};
+    const inputTokenSource = acceptedPillar2?.inputTokenSource || (Number(usage.inputTokens) > 0 ? "provider-reported" : "estimated");
+    const outputTokenSource = acceptedPillar2?.outputTokenSource || (Number(usage.outputTokens) > 0 ? "provider-reported" : "estimated");
+    const cacheReadTokenSource = acceptedPillar2?.cacheReadTokenSource || (Number(usage.cacheReadTokens) > 0 ? "provider-reported" : "estimated");
+    const cacheWriteTokenSource = acceptedPillar2?.cacheWriteTokenSource || (Number(usage.cacheWriteTokens) > 0 ? "provider-reported" : "estimated");
+    const inputTokens = inputTokenSource === "provider-reported" ? Number(usage.inputTokens) || 0 : Number(acceptedPillar2?.contextTokens) || 0;
+    const outputTokens = outputTokenSource === "provider-reported" ? Number(usage.outputTokens) || 0 : Math.ceil(String(acceptedPillar2?.outputText || "").length / 4);
+    const tokenSource = inputTokenSource === "estimated" || outputTokenSource === "estimated" ? "estimated" : "provider-reported";
     emitRouteOutcome(w, { ...accepted, terminalStream, latencyMs: Date.now() - accepted.at,
+      inputTokens,
+      outputTokens,
+      cacheReadTokens: Number(usage.cacheReadTokens) || 0,
+      cacheWriteTokens: Number(usage.cacheWriteTokens) || 0,
+      tokenSource,
+      inputTokenSource,
+      outputTokenSource,
       outcome: terminalStream === "aborted" ? "cancelled" : "unknown" });
+    if (acceptedPillar2) {
+      recordPillar2Turn(w, { ...acceptedPillar2, terminalStream, inputTokenSource, outputTokenSource, cacheReadTokenSource, cacheWriteTokenSource });
+      acceptedPillar2 = null;
+    }
     accepted = null;
   };
   let attemptSeq = 0;
@@ -16533,9 +16886,10 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       if (r.ok) {
         settle(r.status);
         accepted = emitRouteOutcome(w, { ...adapterStamp, at: t0, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
+        acceptedPillar2 = { candidate: cand, contextTokens, prefixDigest: servedCacheLayout.staticPrefixDigest, branchPrefixDigest: servedCacheLayout.branchPrefixDigest, branchId: owner?.runId || null, usage: {}, usageReported: false, inputTokenSource: null, outputTokenSource: null, cacheReadTokenSource: null, cacheWriteTokenSource: null, outputText: "" };
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: true, latencyMs: Date.now() - t0 });
         model = canonical.model || cand.model;
-        if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
+        if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), protocol, baseUrl: cand.baseUrl || "", model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
         break;
       }
       const text = (await r.text().catch(() => "")).slice(0, 2000);
@@ -16575,7 +16929,10 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     return aerr(status, isContextLengthError(status, last?.text) ? "context_length_exceeded" : safeFailure(status), retry);
   }
 
-  // Direct Anthropic pass-through keeps native thinking signatures intact.
+  // Direct Anthropic pass-through keeps native thinking signatures intact. It
+  // still observes the provider's usage frames locally so the canonical ledger
+  // does not downgrade a native route to an estimate merely because bytes were
+  // forwarded without translation.
   if (protocol === "anthropic") {
     const out = {};
     r.headers.forEach((v, k) => { if (!HOP_HEADERS.has(k) || k === "content-type") out[k] = v; });
@@ -16583,18 +16940,80 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     delete out["content-length"];
     res.writeHead(r.status, out);
     if (!r.body) { terminal("error"); return res.end(); }
+    const parser = adapter && typeof adapter.parser === "function" ? adapter.parser() : null;
+    const decode = new TextDecoder();
+    let wireBuf = "";
+    const captureEvents = (events) => {
+      for (const ev of events || []) {
+        if (ev.type === "text" || ev.type === "thinking") acceptedPillar2.outputText += String(ev.text || "");
+        if (ev.type === "start" && ev.usageReported === true) {
+          if (ev.inputTokens !== undefined) { acceptedPillar2.usage.inputTokens = Number(ev.inputTokens) || 0; acceptedPillar2.inputTokenSource = "provider-reported"; }
+          if (ev.cacheReadTokens !== undefined) { acceptedPillar2.usage.cacheReadTokens = Number(ev.cacheReadTokens) || 0; acceptedPillar2.cacheReadTokenSource = "provider-reported"; }
+          if (ev.cacheWriteTokens !== undefined) { acceptedPillar2.usage.cacheWriteTokens = Number(ev.cacheWriteTokens) || 0; acceptedPillar2.cacheWriteTokenSource = "provider-reported"; }
+        }
+        if (ev.type === "usage" && ev.usageReported === true) {
+          if (ev.inputTokens !== undefined) { acceptedPillar2.usage.inputTokens = Number(ev.inputTokens) || 0; acceptedPillar2.inputTokenSource = "provider-reported"; }
+          if (ev.outputTokens !== undefined) { acceptedPillar2.usage.outputTokens = Number(ev.outputTokens) || 0; acceptedPillar2.outputTokenSource = "provider-reported"; }
+          if (ev.cacheReadTokens !== undefined) { acceptedPillar2.usage.cacheReadTokens = Number(ev.cacheReadTokens) || 0; acceptedPillar2.cacheReadTokenSource = "provider-reported"; }
+          if (ev.cacheWriteTokens !== undefined) { acceptedPillar2.usage.cacheWriteTokens = Number(ev.cacheWriteTokens) || 0; acceptedPillar2.cacheWriteTokenSource = "provider-reported"; }
+        }
+      }
+      acceptedPillar2.usageReported = [acceptedPillar2.inputTokenSource, acceptedPillar2.outputTokenSource, acceptedPillar2.cacheReadTokenSource, acceptedPillar2.cacheWriteTokenSource].some((source) => source === "provider-reported");
+    };
+    const inspectSseText = (text) => {
+      if (!parser) return;
+      wireBuf += text;
+      let i;
+      while ((i = wireBuf.indexOf("\n")) >= 0) {
+        const lineText = wireBuf.slice(0, i).trim();
+        wireBuf = wireBuf.slice(i + 1);
+        const payload = lineText.startsWith("data:") ? lineText.slice(5).trim() : "";
+        if (payload) captureEvents(parser.push(payload));
+      }
+    };
     const reader = r.body.getReader();
     const onClose = () => { reader.cancel().catch(() => {}); };
     res.on("close", onClose);
-    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); } catch { terminal("error"); }
+    try {
+      if (!b.stream) {
+        const chunks = [];
+        for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); }
+        const bodyBytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+        if (parser && typeof adapter.parseResponse === "function") captureEvents(adapter.parseResponse(safeJson(bodyBytes.toString("utf8")) || {}));
+        terminal(ac.signal.aborted ? "aborted" : "completed");
+        res.end(bodyBytes);
+      } else {
+        for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); inspectSseText(decode.decode(value, { stream: true })); }
+        inspectSseText(decode.decode());
+        if (parser && wireBuf.trim()) {
+          const payload = wireBuf.trim().startsWith("data:") ? wireBuf.trim().slice(5).trim() : "";
+          if (payload) captureEvents(parser.push(payload));
+        }
+        if (parser && typeof parser.end === "function") captureEvents(parser.end());
+        terminal(ac.signal.aborted ? "aborted" : "completed");
+        res.end();
+      }
+    } catch { terminal("error"); res.end(); }
     res.removeListener("close", onClose);
-    return res.end();
+    return;
   }
 
   if (!b.stream) {
     const j = await r.json().catch(() => ({}));
-    const msg = canonicalToAnthropicMessage(adapter.parseResponse(j), model);
+    const responseEvents = adapter.parseResponse(j);
+    const msg = canonicalToAnthropicMessage(responseEvents, model);
     if (w && msg.usage) recordContextPressure(w, { lastInputTokens: msg.usage.input_tokens || 0, lastOutputTokens: msg.usage.output_tokens || 0, model });
+    if (acceptedPillar2 && msg.usage) {
+      const reported = responseEvents.some((event) => event && event.usageReported === true);
+      const hasField = (field) => responseEvents.some((event) => event && event.usageReported === true && event[field] !== undefined);
+      acceptedPillar2.usage = { inputTokens: msg.usage.input_tokens || 0, outputTokens: msg.usage.output_tokens || 0, cacheReadTokens: msg.usage.cache_read_input_tokens || 0, cacheWriteTokens: msg.usage.cache_creation_input_tokens || 0 };
+      acceptedPillar2.usageReported = reported;
+      acceptedPillar2.inputTokenSource = hasField("inputTokens") ? "provider-reported" : null;
+      acceptedPillar2.outputTokenSource = hasField("outputTokens") ? "provider-reported" : null;
+      acceptedPillar2.cacheReadTokenSource = hasField("cacheReadTokens") ? "provider-reported" : null;
+      acceptedPillar2.cacheWriteTokenSource = hasField("cacheWriteTokens") ? "provider-reported" : null;
+      acceptedPillar2.outputText = (msg.content || []).filter((c) => c.type === "text").map((c) => c.text || "").join("");
+    }
     if (msg.type === "error") { terminal("error"); return aerr(502, safeFailure(502)); }
     terminal("completed");
     return json(res, 200, msg);
@@ -16607,6 +17026,9 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
+  let streamUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  let streamUsageSeen = { input: false, output: false, cacheRead: false, cacheWrite: false };
+  let streamOutputText = "";
   const line = (l) => {
     const s = l.trim();
     if (aborted) return;
@@ -16614,8 +17036,21 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const payload = s.startsWith("data:") ? s.slice(5).trim() : s.startsWith("{") ? s : "";
     if (!payload) return;
     const events = parser.push(payload);
-    if (w) for (const ev of events) {
-      if (ev.type === "usage" || ev.type === "start") {
+    for (const ev of events) {
+      if (ev.type === "text" || ev.type === "thinking") streamOutputText += String(ev.text || "");
+      if (ev.type === "start" && ev.usageReported === true && ev.inputTokens !== undefined) {
+        streamUsageSeen.input = true;
+        if (ev.inputTokens) streamUsage.inputTokens = ev.inputTokens;
+        if (ev.cacheReadTokens !== undefined) { streamUsageSeen.cacheRead = true; if (ev.cacheReadTokens) streamUsage.cacheReadTokens = ev.cacheReadTokens; }
+        if (ev.cacheWriteTokens !== undefined) { streamUsageSeen.cacheWrite = true; if (ev.cacheWriteTokens) streamUsage.cacheWriteTokens = ev.cacheWriteTokens; }
+      }
+      if (ev.type === "usage" && ev.usageReported === true) {
+        if (ev.inputTokens !== undefined) { streamUsageSeen.input = true; if (ev.inputTokens) streamUsage.inputTokens = ev.inputTokens; }
+        if (ev.outputTokens !== undefined) { streamUsageSeen.output = true; if (ev.outputTokens) streamUsage.outputTokens = ev.outputTokens; }
+        if (ev.cacheReadTokens !== undefined) { streamUsageSeen.cacheRead = true; if (ev.cacheReadTokens) streamUsage.cacheReadTokens = ev.cacheReadTokens; }
+        if (ev.cacheWriteTokens !== undefined) { streamUsageSeen.cacheWrite = true; if (ev.cacheWriteTokens) streamUsage.cacheWriteTokens = ev.cacheWriteTokens; }
+      }
+      if (w && (ev.type === "usage" || ev.type === "start")) {
         recordContextPressure(w, {
           ...(ev.inputTokens ? { lastInputTokens: ev.inputTokens } : {}),
           ...(ev.outputTokens ? { lastOutputTokens: ev.outputTokens } : {}),
@@ -16648,6 +17083,15 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   }
   // Stream error is terminal: never append a success trailer after it.
   if (!aborted && !enc.errored) write(enc.end());
+  if (acceptedPillar2) {
+    acceptedPillar2.usage = streamUsage;
+    acceptedPillar2.usageReported = streamUsageSeen.input || streamUsageSeen.output || streamUsageSeen.cacheRead || streamUsageSeen.cacheWrite;
+    acceptedPillar2.inputTokenSource = streamUsageSeen.input ? "provider-reported" : null;
+    acceptedPillar2.outputTokenSource = streamUsageSeen.output ? "provider-reported" : null;
+    acceptedPillar2.cacheReadTokenSource = streamUsageSeen.cacheRead ? "provider-reported" : null;
+    acceptedPillar2.cacheWriteTokenSource = streamUsageSeen.cacheWrite ? "provider-reported" : null;
+    acceptedPillar2.outputText = streamOutputText;
+  }
   terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
   res.end();
 }
@@ -17062,6 +17506,7 @@ function daemonState(w) {
     dockerRuntime: dockerRuntimeState(),
     pool: poolStatus(),
     context: w.contextPressure || null,
+    pillar2: pillar2StateSnapshot(w),
     hosted: hostedSlotStatus(process.env, workspaces.values(), hostedClaims, w.id),
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),

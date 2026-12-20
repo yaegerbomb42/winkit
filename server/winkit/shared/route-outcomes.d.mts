@@ -7,6 +7,7 @@ export interface RouteOutcome {
   capabilityTier: string; contextBand: string; policyRevision: string; modelVersion: string | null;
   outcome: OutcomeKind; verificationSource: string | null; recoveries: number; humanCorrections: number;
   inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number;
+  tokenSource: "provider-reported" | "estimated"; inputTokenSource: "provider-reported" | "estimated" | null; outputTokenSource: "provider-reported" | "estimated" | null;
   latencyMs: number | null; timeToHeadersMs: number | null; costUsd: number | null;
   priceSource: PriceSource; baselineModel: string | null; baselineCostUsd: number | null;
   fallbackReason: string | null; status: number | null; terminalStream: string | null; attribution: "known" | "unknown"; adapterId: string | null; adapterSurface: "plugin" | "code" | "dom" | "gui" | null; at: number;
