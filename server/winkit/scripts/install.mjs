@@ -460,6 +460,7 @@ export async function runInstall(opts, deps = {}) {
       repo: plan.config.repo,
       ref: plan.config.ref,
       runner: plan.config.runner,
+      persist: !plan.config.runner,
       daemonUrl: `http://127.0.0.1:${plan.config.port}`,
       webUrl: plan.config.web ? `http://127.0.0.1:${plan.config.webPort}` : null,
       daemonPort: plan.config.port,

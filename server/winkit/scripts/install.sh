@@ -253,6 +253,8 @@ run_installer() {
       curl -fsSL "$base/helper.mjs" -o "$tmp/scripts/helper.mjs"
       # helper.mjs imports lib/helper.mjs (already fetched above) + shared/hardware.mjs (fetched above); no other modules.
       curl -fsSL "$base/lib/service-unit.mjs" -o "$tmp/scripts/lib/service-unit.mjs"
+      curl -fsSL "$base/lib/runtime.mjs" -o "$tmp/scripts/lib/runtime.mjs"
+      curl -fsSL "${base%/scripts}/shared/runtime-matrix.mjs" -o "$tmp/shared/runtime-matrix.mjs"
       curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
       break
     fi

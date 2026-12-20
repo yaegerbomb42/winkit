@@ -38,7 +38,7 @@ test("planHelper: ollama states and fail-closed installers", () => {
   assert.equal(online.ok, true);
   assert.equal(online.model.id, "qwen3:8b"); // shared/hardware tier for 16 GB
   assert.equal(online.steps.find((s) => s.id === "pull").status, "skip"); // idempotent
-  assert.match(online.steps.find((s) => s.id === "pair").detail, /yaegerbomb42\.github\.io\/#pair=/);
+  assert.match(online.steps.find((s) => s.id === "pair").detail, /winkit\.live\/#pair=/);
   // macOS/Linux install Ollama user-locally: no Homebrew requirement anymore
   const macFresh = planHelper({ platform: "darwin", hardware: hw, ollama: { binary: false, online: false, models: [] } });
   assert.equal(macFresh.ok, true);

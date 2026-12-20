@@ -36,8 +36,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { detectHardware, describeHardware, ensureOllama, writeHelperState as writeHelperStateFile } from "./lib/helper.mjs";
 import { recommendSetup } from "../shared/hardware.mjs";
+import { runtimeMatrix, clampRuntimeCaps } from "../shared/runtime-matrix.mjs";
 import { pairingLinkFromLog, validatePrefix, DEFAULT_PORT } from "./install.mjs";
 import { installKeepAlive, removeKeepAlive, serviceUnitPath } from "./lib/service-unit.mjs";
+import { snapshotRuntime } from "./lib/runtime.mjs";
 
 export const OLLAMA_HOST = "http://127.0.0.1:11434";
 /** The v2 bar lives on the hosted page; the daemon stays on this machine. */
@@ -56,7 +58,7 @@ export function parseHelperArgs(argv = []) {
     model: null, vm: true, open: true, dryRun: false, check: false,
     uninstall: false, purge: false, json: false, help: false,
     webUrl: process.env.WINKIT_WEB_URL || null, daemonUrl: null,
-    skipOllamaInstall: false, keepAlive: false,
+    skipOllamaInstall: false, keepAlive: false, events: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -77,6 +79,7 @@ export function parseHelperArgs(argv = []) {
     else if (a === "--purge") out.purge = true;
     else if (a === "--skip-ollama-install") out.skipOllamaInstall = true;
     else if (a === "--keep-alive") out.keepAlive = true;
+    else if (a === "--events") out.events = true;
     else if (a === "--json") out.json = true;
     else if (a === "--help" || a === "-h") out.help = true;
     else throw new Error(`unknown option ${a}`);
@@ -123,6 +126,26 @@ export function planHelper(input = {}) {
     setup.modelBasis === "custom" ? `${chosen.id} — ${setup.modelReason}` : `${chosen.id} — ${rec.reason}`);
   for (const w of rec.warnings) add("model-warning", "warn", "model", w);
 
+  // OS/runtime fallback matrix (only when the caller supplied tool probes;
+  // dry-run planning without probes must not guess Docker is missing).
+  const matrix = input.tools || input.hasDocker !== undefined || input.hasPodman !== undefined || input.hasWsl !== undefined
+    ? runtimeMatrix({
+        platform, arch: input.arch || process.arch, vm: input.vm !== false,
+        ...(input.tools || {}),
+        hasDocker: input.hasDocker, hasPodman: input.hasPodman, hasWsl: input.hasWsl,
+        hasColima: input.hasColima, hasOrbStack: input.hasOrbStack, hasDockerDesktop: input.hasDockerDesktop,
+        hasAgentCli: input.hasAgentCli,
+      })
+    : null;
+  let runtimeSelection = null;
+  if (matrix) {
+    runtimeSelection = matrix.selected;
+    add("runtime", matrix.ok && matrix.selected ? "ok" : matrix.ok ? "warn" : "fail", "runtime",
+      matrix.selected ? `${matrix.selected.label} (${matrix.selected.kind}) — ${matrix.selected.detail}` : `no runtime selected on ${matrix.os}`);
+    for (const e of matrix.errors) add("runtime-error", "fail", "runtime", `${e.message} — ${e.recovery}`);
+    for (const w of matrix.warnings) add("runtime-warning", "warn", "runtime", w);
+  }
+
   if (ollama.online) add("ollama", "ok", "ollama", `running at ${OLLAMA_HOST}`);
   else if (ollama.binary) add("ollama", "plan", "ollama", "installed but not responding; will start `ollama serve`");
   else if (input.skipOllamaInstall) add("ollama", "fail", "ollama", `not installed and --skip-ollama-install set; install from ${OLLAMA_INSTALL_URLS[platform] || "https://ollama.com"}`);
@@ -149,7 +172,7 @@ export function planHelper(input = {}) {
     if (hardware.diskFreeGb < needGb)
       add("disk", "warn", "disk", `only ${hardware.diskFreeGb}GB free; ${chosen.id} needs ~${needGb}GB — free space or pick a smaller --model, then re-run`);
   }
-  if (platform !== "win32" && input.vm !== false && input.hasDocker === false)
+  if (platform !== "win32" && input.vm !== false && (input.hasDocker === false || (matrix && matrix.selected && matrix.selected.kind === "native")) && !(matrix && matrix.selected && matrix.selected.kind !== "native"))
     add("vm-prereq", "warn", "vm", "Docker not found, and the VM needs it — install Docker Desktop (or Colima on macOS), or re-run with --no-vm for runner mode (needs the agent CLI on PATH)");
   if (platform !== "win32" && input.vm === false && input.hasAgentCli === false)
     add("agent-cli", "warn", "agent", "runner mode (--no-vm) runs the agent CLI on this machine and none was found on PATH — install Claude Code, set WINKIT_CLAUDE_BIN, or drop --no-vm to use the VM");
@@ -170,7 +193,7 @@ export function planHelper(input = {}) {
              : `keep-alive service unsupported on ${platform}`);
     }
   }
-  return { ok: !steps.some((s) => s.status === "fail"), platform, hardware: setup.hardware, recommendation: rec, vmSize, model: chosen, steps };
+  return { ok: !steps.some((s) => s.status === "fail"), platform, hardware: setup.hardware, recommendation: rec, vmSize, model: chosen, steps, runtime: matrix ? { os: matrix.os, selected: runtimeSelection, candidates: matrix.candidates, errors: matrix.errors, warnings: matrix.warnings } : null };
 }
 
 /** Deep link that pairs the web app with no manual copy. */
@@ -218,16 +241,38 @@ export async function runHelper(opts, deps = {}) {
   const platform = deps.platform || process.platform;
   const hardware = deps.hardware || detectHardware({ platform });
   const ollama = deps.ollama || (await ollamaStatus(fetchFn, exec));
+  const events = [];
+  const emitEvent = (ev) => {
+    const e = { at: Date.now(), ...ev };
+    events.push(e);
+    if (deps.onEvent) { try { deps.onEvent(e); } catch { /* progress best-effort */ } }
+    else if (opts.events) console.log(JSON.stringify(e));
+  };
+  // Tool probes: injected callers supply deps.tools/has* explicitly (tests);
+  // real runs probe the machine so the OS fallback matrix is truthful.
+  const realTools = deps.tools || (deps.exec ? null : {
+    hasDocker: (deps.hasDocker ?? exec("docker", ["--version"], { timeoutMs: 10_000 }).ok),
+    dockerUp: (deps.hasDocker ?? exec("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 10_000 }).ok),
+    hasPodman: exec("podman", ["--version"], { timeoutMs: 10_000 }).ok,
+    hasWsl: platform === "win32" ? exec("wsl.exe", ["--status"], { timeoutMs: 10_000 }).ok : false,
+    hasColima: exec("colima", ["--version"], { timeoutMs: 10_000 }).ok,
+    hasOrbStack: platform === "darwin" && (exec("orb", ["--version"], { timeoutMs: 10_000 }).ok || fs.existsSync("/Applications/OrbStack.app")),
+    hasDockerDesktop: platform === "darwin" ? fs.existsSync("/Applications/Docker.app") : false,
+    hasAgentCli: (deps.hasAgentCli ?? exec(process.env.WINKIT_CLAUDE_BIN || "claude", ["--version"], { timeoutMs: 10_000 }).ok),
+  });
   const plan = planHelper({
-    platform, hardware, ollama, model: opts.model, vm: opts.vm,
+    platform, arch: deps.arch || process.arch, hardware, ollama, model: opts.model, vm: opts.vm,
     keepAlive: opts.keepAlive,
+    tools: deps.tools || undefined,
     hasWinget: deps.hasWinget ?? exec("winget", ["--version"], { timeoutMs: 10_000 }).ok,
     // Injected-exec callers control their environment explicitly: only
     // probe prerequisites for real when running against the real machine.
-    hasDocker: deps.hasDocker ?? (deps.exec ? undefined : exec("docker", ["--version"], { timeoutMs: 10_000 }).ok),
-    hasAgentCli: deps.hasAgentCli ?? (deps.exec ? undefined : exec(process.env.WINKIT_CLAUDE_BIN || "claude", ["--version"], { timeoutMs: 10_000 }).ok),
+    ...(realTools || {}),
+    hasDocker: deps.hasDocker ?? realTools?.hasDocker,
+    hasAgentCli: deps.hasAgentCli ?? realTools?.hasAgentCli,
     skipOllamaInstall: opts.skipOllamaInstall,
   });
+  emitEvent({ type: "runtime", phase: "plan", model: plan.model.id, platform, runtime: plan.runtime?.selected?.id || null });
   log(`\nWinkit helper${opts.dryRun || opts.check ? " (dry run: no changes)" : ""}\n`);
   for (const s of plan.steps) log(`  [${s.status.padEnd(4)}] ${s.label.padEnd(8)} ${s.detail}`);
   log("");
@@ -261,7 +306,7 @@ export async function runHelper(opts, deps = {}) {
     // Preflight warnings become hard stops on a real run, before any
     // download: a stranger missing Docker/disk/agent-CLI learns it in
     // seconds with the fix named, not after pulling a model.
-    for (const id of ["disk", "vm-prereq", "agent-cli"]) {
+    for (const id of ["disk", "vm-prereq", "agent-cli", "runtime-error"]) {
       const warn = plan.steps.find((s) => s.id === id && s.status === "warn");
       if (warn) await step(id, "Checking prerequisites", () => { throw new Error(warn.detail); });
     }
@@ -294,6 +339,7 @@ export async function runHelper(opts, deps = {}) {
         const r = await ensure({
           prefix: opts.prefix, model: plan.model.id, platform,
           arch: deps.arch || process.arch, gpuVendor: plan.hardware.gpu?.vendor || "",
+          onEvent: (ev) => emitEvent({ ...ev, step: "ollama" }),
           deps: { exec, fetch: fetchFn, spawn: deps.spawn, quiet: opts.json },
         });
         ollamaInstalledByUs = !!r.installedByHelper;
@@ -335,6 +381,7 @@ export async function runHelper(opts, deps = {}) {
       await step("vm", `Creating/starting your ${plan.vmSize.preset.label} VM`, async () => {
         const token = readOperatorToken(opts.prefix);
         if (!token) throw new Error(`daemon operator token not found under ${opts.prefix}; is the daemon running? Try: ${path.join(opts.prefix, "bin", "winkit")} status`);
+        emitEvent({ type: "runtime", phase: "vm-start", cpus: plan.vmSize.preset.cpus, memGb: plan.vmSize.preset.memGb });
         const startVm = deps.startVm || (async () => {
           const res = await fetchFn(`${daemonUrl}/vm/start`, {
             method: "POST",
@@ -349,7 +396,10 @@ export async function runHelper(opts, deps = {}) {
           return lines.find((l) => l.type === "ready");
         });
         const ready = await startVm();
-        return `VM ${ready?.action || "ready"} (${plan.vmSize.preset.cpus} CPU, ${plan.vmSize.preset.memGb}GB RAM)`;
+        const caps = clampRuntimeCaps({ requested: plan.vmSize.preset, host: plan.hardware });
+        const vmDetail = `VM ${ready?.action || "ready"} (${caps.cpus} CPU, ${caps.memGb}GB RAM, ${caps.diskGb}GB disk)`;
+        emitEvent({ type: "runtime", phase: "vm-ready", action: ready?.action || "ready", caps });
+        return vmDetail;
       });
     } else results.push({ id: "vm", status: "skip", detail: "--no-vm" });
 
@@ -375,15 +425,20 @@ export async function runHelper(opts, deps = {}) {
       return opts.open ? "opened the web app already paired (code is one-time, ~2 min)" : `pairing link ready: ${deepLink}`;
     });
 
-    writeHelperState(opts.prefix, plan, { ollamaInstalledByUs, keepAlive: !!opts.keepAlive });
+    writeHelperState(opts.prefix, plan, { ollamaInstalledByUs, keepAlive: !!opts.keepAlive, persist: true });
+    try {
+      await snapshotRuntime({ prefix: opts.prefix, workspaceId: "default", model: plan.model.id, vm: plan.vmSize.preset || null, persist: true });
+    } catch { /* snapshot is resume metadata; setup already succeeded */ }
+    emitEvent({ type: "runtime", phase: "done", ok: true, model: plan.model.id });
     log(`\nDone. Winkit is running with ${plan.model.id} on your machine.`);
     log(`  web      ${webUrl}`);
     log(`  stop     ${path.join(opts.prefix, "bin", "winkit")} stop`);
     log(`  remove   node scripts/helper.mjs --uninstall   (keeps your data; --purge removes it)\n`);
-    const result = { ok: true, plan, results, next: { web: webUrl, daemon: daemonUrl, pairing: deepLink, model: plan.model.id } };
+    const result = { ok: true, plan, results, ...(opts.events ? { events } : {}), next: { web: webUrl, daemon: daemonUrl, pairing: deepLink, model: plan.model.id } };
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     return { code: 0, plan, result };
   } catch (e) {
+    emitEvent({ type: "runtime", phase: "error", step: e?.stepId || null, message: String(e?.message || e) });
     const result = { ok: false, plan, results, error: String(e?.message || e), failedStep: e?.stepId || null };
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     else log(`\nHelper stopped at "${result.failedStep || "setup"}": ${result.error}\nNothing is half-configured silently — fix the step above and re-run; completed steps are skipped.\n`);

@@ -55,6 +55,7 @@ import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../da
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
+import { buildRuntimeSnapshot, clampRuntimeCaps, detectOsHost, runtimeEgress, runtimeMatrix, runtimePill, validateRuntimeSnapshot } from "../shared/runtime-matrix.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
 export { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface };
 export { normalizeRouteOutcome, mergeRouteOutcomes };
@@ -3223,6 +3224,11 @@ export function createArgs(w, applied, gpu, hash, extraLabels = []) {
   args.push(...gpu.args);
   for (const [k, v] of Object.entries(gpu.env || {})) args.push("-e", k + "=" + v);
   args.push("--label", "com.winkit.workspace=" + w.id);
+  // Local one-click runtime: survive host reboot via Docker's restart policy
+  // (bind mounts keep /workspace and /home/winkit; explicit stop/idle-stop
+  // still stops the container). Opt-in by env so shared/hosted daemons keep
+  // the existing lifecycle; the local installer/helper sets this.
+  if (process.env.WINKIT_VM_PERSIST === "1") args.push("--restart", "unless-stopped");
   args.push("--label", "com.winkit.compute.immutable-hash=" + hash);
   args.push("--label", "com.winkit.compute.gpu-backend=" + gpu.backend);
   for (const label of extraLabels) args.push("--label", label);
@@ -6953,6 +6959,102 @@ export const presence = new PresenceTracker();
  * size picker consumes it via daemonHardware() and caches it to
  * localStorage winkit.helperProfile.v1. No secrets in helper.json. */
 let helperCache = { mtimeMs: -1, value: null };
+/* ───────────────────────── runtime status / snapshot / resume (one-click local) ───────────────────────── */
+
+/** Snapshot manifest path inside the daemon HOME (no secrets, mode 0600). */
+export function runtimeSnapshotPath(home = HOME) {
+  return path.join(home, "runtime", "snapshot.json");
+}
+
+export function readRuntimeSnapshotFile(home = HOME) {
+  try {
+    const file = runtimeSnapshotPath(home);
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    return validateRuntimeSnapshot(raw).ok ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeRuntimeSnapshotFile(home, snapshot) {
+  const dir = path.join(home, "runtime");
+  try { if (fs.lstatSync(dir).isSymbolicLink()) throw new Error("refusing symlinked runtime dir"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  ensurePrivateDir(dir);
+  atomicWrite(runtimeSnapshotPath(home), JSON.stringify(snapshot, null, 2) + "\n");
+  return runtimeSnapshotPath(home);
+}
+
+/**
+ * Runtime pill payload for GET /runtime/status and the UI health pill.
+ * Probes are injectable (fetchFn / env / w) so tests mock Docker, Ollama and
+ * Windows/macOS/Linux without touching the host.
+ */
+export async function runtimeStatusPayload({ w = null, env = process.env, fetchFn = fetch, now = Date.now, probe = null } = {}) {
+  const target = w || ws(DEFAULT_WORKSPACE);
+  const osInfo = detectOsHost({ platform: env.WINKIT_HOST_PLATFORM || process.platform, arch: process.arch });
+  const helper = readHelperProfile();
+  const dr = dockerRuntimeState();
+  const platform = osInfo.platform;
+  const hasDocker = probe ? !!probe.hasDocker : (dr.provider && dr.provider !== "unknown") || dr.status === "running" || !!findOnPath("docker");
+  const dockerUp = probe ? probe.dockerUp !== false : dr.status === "running" || state.docker === true;
+  const hasPodman = probe ? !!probe.hasPodman : !!findOnPath("podman");
+  const matrix = runtimeMatrix({
+    platform, arch: osInfo.arch, vm: true,
+    hasDocker, dockerUp,
+    hasPodman, podmanUp: probe ? probe.podmanUp !== false : true,
+    hasWsl: probe ? !!probe.hasWsl : (platform === "win32" ? !!findOnPath("wsl.exe") : false),
+    hasColima: probe ? !!probe.hasColima : !!findOnPath("colima"),
+    hasOrbStack: probe ? !!probe.hasOrbStack : (platform === "darwin" && (!!findOnPath("orb") || fs.existsSync("/Applications/OrbStack.app"))),
+    hasDockerDesktop: probe ? !!probe.hasDockerDesktop : (platform === "darwin" ? fs.existsSync("/Applications/Docker.app") : hasDocker),
+    hasAgentCli: probe ? probe.hasAgentCli !== false : !!findOnPath(env.WINKIT_CLAUDE_BIN || "claude"),
+  });
+  const model = helper?.model || null;
+  const ollamaHost = helper?.ollamaHost || env.WINKIT_OLLAMA_HOST || "http://127.0.0.1:11434";
+  let ollamaOnline = false;
+  let models = [];
+  try {
+    const res = await fetchFn(`${ollamaHost}/api/tags`, { signal: AbortSignal.timeout(1500) });
+    if (res.ok) {
+      ollamaOnline = true;
+      const j = await res.json().catch(() => ({}));
+      models = (j.models || []).map((m) => String(m.name || m.model || "")).filter(Boolean);
+    }
+  } catch { /* offline is a pill state, not an error */ }
+  const modelPulled = !!model && (models.includes(model) || models.includes(`${model}:latest`));
+  const vmState = target.busy === "build" ? "building" : target.vm;
+  const snapshot = probe && probe.snapshot !== undefined ? probe.snapshot : readRuntimeSnapshotFile(HOME);
+  const rec = computeRecommendedResources();
+  const caps = clampRuntimeCaps({
+    requested: (target.applied || helper?.vm || {}),
+    host: { platform, cores: rec.hostCores || os.cpus().length, memGb: rec.hostMemGb || Math.round((os.totalmem() / GIB) * 10) / 10, diskFreeGb: rec.hostDiskGb || 0 },
+  });
+  const error = state.vmError || (matrix.ok ? null : (matrix.errors[0]?.message || null));
+  const pill = runtimePill({ daemonUp: true, vm: vmState, ollamaOnline, modelPulled, runtime: matrix, error });
+  return {
+    ok: true,
+    t: now,
+    pill,
+    os: osInfo,
+    runtime: {
+      selected: matrix.selected ? { id: matrix.selected.id, kind: matrix.selected.kind, runtime: matrix.selected.runtime, label: matrix.selected.label, ready: matrix.selected.ready } : null,
+      candidates: matrix.candidates,
+      errors: matrix.errors,
+      warnings: matrix.warnings,
+    },
+    daemon: { up: true, url: null, version: VERSION, mode: runnerConfig().enabled ? "runner" : "vm", vm: vmState, workspaceId: target.id },
+    ollama: { host: ollamaHost, online: ollamaOnline, models, model, modelPulled },
+    vm: { state: vmState, workspaceId: target.id, caps: publicApplied(target) || caps },
+    hardware: { platform, arch: osInfo.arch, cores: rec.hostCores || os.cpus().length, ramGb: rec.hostMemGb || Math.round((os.totalmem() / GIB) * 10) / 10, diskFreeGb: rec.hostDiskGb || null },
+    helper: helper ? { installedAt: helper.installedAt || null, model: helper.model || null, vm: helper.vm || null } : null,
+    caps,
+    egress: runtimeEgress(env),
+    snapshot: snapshot ? { savedAt: snapshot.savedAt, workspaceId: snapshot.workspaceId, model: snapshot.model, compute: snapshot.compute, persist: snapshot.persist } : null,
+    recovery: [...matrix.errors.map((e) => e.recovery), ...(pill.recovery ? [pill.recovery] : [])].filter(Boolean),
+  };
+}
+
 export function readHelperProfile(home = HOME) {
   const file = path.join(home, "helper.json");
   try {
@@ -18643,6 +18745,53 @@ const server = http.createServer(async (req, res) => {
     const auth = authenticate(req);
     if (!auth) return json(res, 401, { error: "unauthorized" });
 
+    // One-click local runtime API: UI pill payload + snapshot/resume.
+    if (p === "/runtime/status" && req.method === "GET") {
+      const target = workspaceFrom(req, url, null, auth);
+      return json(res, 200, await runtimeStatusPayload({ w: target }));
+    }
+    if (p === "/runtime/snapshot" && req.method === "POST") {
+      const body = safeJson(await readBody(req, 64 * 1024)) || {};
+      const target = workspaceFrom(req, url, body, auth);
+      const helper = readHelperProfile();
+      const applied = target.applied || helper?.vm || null;
+      const compute = body.compute && typeof body.compute === "object" ? body.compute : (applied ? { cpus: applied.cpus, memGb: applied.memGb, diskGb: applied.diskGb } : null);
+      const snapshot = buildRuntimeSnapshot({
+        workspaceId: target.id,
+        model: body.model || helper?.model || null,
+        vm: helper?.vm || applied || null,
+        compute,
+        egress: runtimeEgress(process.env),
+        persist: process.env.WINKIT_VM_PERSIST !== "0",
+      });
+      const file = writeRuntimeSnapshotFile(HOME, snapshot);
+      return json(res, 200, { ok: true, file: path.basename(file), snapshot });
+    }
+    if (p === "/runtime/resume" && req.method === "POST") {
+      const body = safeJson(await readBody(req, 64 * 1024)) || {};
+      const target = workspaceFrom(req, url, body, auth);
+      const snapshot = readRuntimeSnapshotFile(HOME);
+      if (!snapshot) return json(res, 404, { ok: false, code: "NO_SNAPSHOT", error: "no runtime snapshot saved yet", recovery: "POST /runtime/snapshot first, or just POST /vm/start." });
+      if (snapshot.workspaceId !== target.id) return json(res, 409, { ok: false, code: "SNAPSHOT_WORKSPACE_MISMATCH", error: `snapshot belongs to workspace ${snapshot.workspaceId}, not ${target.id}`, recovery: "Save a snapshot for this workspace or resume the workspace named in the snapshot." });
+      let vmResult = { ok: true, skipped: true, detail: "snapshot has no VM" };
+      if (snapshot.vm) {
+        try {
+          const events = [];
+          const send = (ev) => { if (events.length < 200) events.push(ev); };
+          await vmLock.run(target.id, async () => {
+            await vmStart(target, send, { compute: snapshot.compute && snapshot.compute.cpus ? { auto: false, ...snapshot.compute } : {} });
+          });
+          vmResult = { ok: true, detail: `VM ${target.vm}`, state: target.vm, events };
+        } catch (e) {
+          const msg = String(e?.message || e);
+          vmResult = { ok: false, error: msg, code: e?.code || null, recovery: /docker|docker engine|not running/i.test(msg) ? "Start Docker Desktop / Colima / Podman, then POST /runtime/resume again." : "Check ~/.winkit/logs/daemon.log, fix the named error, then POST /runtime/resume again." };
+        }
+      }
+      return json(res, vmResult.ok ? 200 : 503, {
+        ok: vmResult.ok, snapshot, vm: vmResult,
+        ...(vmResult.ok ? {} : { error: vmResult.error, recovery: vmResult.recovery }),
+      });
+    }
     if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
       const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
       const r = await computerRoutes.handle({
