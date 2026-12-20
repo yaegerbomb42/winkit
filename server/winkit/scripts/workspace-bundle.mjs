@@ -22,6 +22,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
 
 export const BUNDLE_FORMAT = "winkit-workspace-bundle";
 export const BUNDLE_VERSION = 1;
@@ -601,9 +602,7 @@ export function applyImport(plan) {
       fs.renameSync(e.target, e.backup);
       backedUp++;
     }
-    const tmp = `${e.target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, e.text, { mode: 0o600 });
-    fs.renameSync(tmp, e.target);
+    writeFileAtomicSync(e.target, e.text, { mode: 0o600, dirMode: 0o700 });
     written++;
   }
   return { ok: true, written, backedUp, skipped };

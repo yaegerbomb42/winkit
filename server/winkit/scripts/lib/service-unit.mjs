@@ -14,6 +14,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSync } from "./atomic-write.mjs";
 
 export const SERVICE_LABEL = "com.winkit.daemon";
 
@@ -99,9 +100,7 @@ export function installKeepAlive({ prefix }, deps = {}) {
   try { if (fs.lstatSync(unitPath).isSymbolicLink()) throw new Error(`refusing symlinked service unit ${unitPath}`); } catch (e) { if (e.code !== "ENOENT") throw e; }
   fs.mkdirSync(path.dirname(unitPath), { recursive: true });
   const content = platform === "darwin" ? launchdPlist({ prefix }) : systemdUnit({ prefix });
-  const tmp = `${unitPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, content, { mode: 0o644 });
-  fs.renameSync(tmp, unitPath);
+  writeFileAtomicSync(unitPath, content, { mode: 0o644 });
   const cmds = serviceCommands(platform, unitPath);
   if (platform === "darwin") exec(...cmds.unload); // ignore: may not be loaded yet
   const load = exec(...cmds.load);
