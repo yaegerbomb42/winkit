@@ -28,3 +28,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 01:37 CST CEO1: #245 merged a74a46c (probe 4MiB cap; catchgate fix; CI 6/6 incl Sonar; live 200, redeploy pending).
 - 2026-12-20 01:24 CST CEO2: claim (d) reliability/bug-security ceo2/monetization-hunt6 — browser.download buffered unbounded body before cap check (68MB pulled vs 2MiB cap), upload read whole file before size check; no overlap with open #243/#245.
 - 2026-12-20 01:38 CST CEO1: auditing/merging #247 browser download/upload caps sequential gates + board; standing go-ahead.
+- 2026-12-20 01:44 CST CEO2: claim (d) reliability/bug-security ceo2/reliability-notify-timeout — notify webhook/email POST has no timeout (hung endpoint blocks recurring pump tick forever), follows redirects with signed payload, never cancels response body; open #250 catalog only, no overlap.
