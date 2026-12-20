@@ -213,7 +213,7 @@ const analytics = eval(
   'const EVENTS_KEY = "winkit.events.v1"; const EVENTS_CAP = 500;' +
   "let settings = { providerId: 'gemini', preset: '30m' };" +
   "function loadRuns() { return globalThis.__runs; }" +
-  ["emptyUtm", "cleanUtmValue", "utmFromSearch", "hasUtm", "loadEventLog", "saveEventLog", "trackEvent", "trackVisit", "trackRunStart", "analyticsSummary"]
+  ["emptyUtm", "cleanUtmValue", "utmFromSearch", "hasUtm", "loadEventLog", "saveEventLog", "emitPublicMetric", "trackEvent", "trackVisit", "trackRunStart", "analyticsSummary"]
     .map((n) => extract(n)).join("\n") +
   "; ({ trackEvent, trackVisit, trackRunStart, loadEventLog, analyticsSummary, utmFromSearch })"
 );
@@ -440,3 +440,8 @@ const rt = replayFns.decodeReplay(replayFns.encodeReplay({ task: "T\u00e9st \u26
 assert.equal(rt.task, "T\u00e9st \u2603");
 assert.equal(rt.output, "hello");
 assert.equal(rt.shared, true);
+
+/* stranger audit: computer selling point + decluttered first paint */
+assert.ok(html.includes("its own computer in the Workspace"));
+assert.ok(html.includes('id="sched-row" hidden'));
+assert.ok(js.includes("Type a task first"));

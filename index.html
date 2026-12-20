@@ -231,7 +231,7 @@
   <main>
     <section id="view-home">
       <h1>What should run?</h1>
-      <p class="sub">Describe a task, pick how long it may run, press Start. No account — connect a free model or local Ollama first; your key stays in this browser. One trajectory, one output.</p>
+      <p class="sub">Describe a task, pick how long it may run, press Start. Your agent gets its own computer in the Workspace — watch it work, take over anytime. No account — connect a free model or local Ollama first; your key stays in this browser.</p>
       <form class="bar" id="bar-form">
         <textarea id="task" rows="2" placeholder="Describe the task — e.g. “Research three launch angles and draft the best one”" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
         <div class="bar-row">
@@ -241,7 +241,7 @@
         </div>
       </form>
       <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
-      <div class="sched-row">
+      <div class="sched-row" id="sched-row" hidden>
         <label for="schedule-select">Repeat</label>
         <select id="schedule-select" aria-describedby="schedule-next">
           <option value="once">Once</option>
@@ -969,7 +969,10 @@ function renderPresets(keepFocus) {
     : "Runs up to " + cur.spoken + "; it may finish sooner.";
 }
 function refreshStart() {
-  $("start").disabled = !!active || starting || !$("task").value.trim();
+  const hasTask = !!$("task").value.trim();
+  $("start").disabled = !!active || starting || !hasTask;
+  $("start").title = hasTask ? "Start the run" : "Type a task first";
+  const sched = $("sched-row"); if (sched) sched.hidden = !hasTask;
 }
 function autoGrow() {
   const t = $("task");
