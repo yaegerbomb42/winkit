@@ -1,0 +1,299 @@
+// Approval queue for external actions: exactly-once dispatch, duplicate
+// refusal, UNCERTAIN never auto-resent.
+//
+// Lifecycle: pending → approved | denied → (dispatch) → succeeded | failed | uncertain
+// - enqueue refuses duplicate idempotency keys per user (returns the original).
+// - resolve only acts on pending; a second decision is refused.
+// - dispatch runs only on approved entries, persists a "dispatching" marker
+//   BEFORE the external call (so a crash is recoverable as UNCERTAIN), and
+//   never runs twice for succeeded/failed entries.
+// - uncertain is terminal: auto-dispatch is refused, even after reload.
+//   Only an explicit human re-authorization (confirm: true) returns it to
+//   approved for one more dispatch attempt.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { redactTelemetryString, redactTelemetryValue } from "../../shared/telemetry-events.mjs";
+
+export const APPROVAL_RETENTION_DEFAULT_MS = 30 * 24 * 60 * 60 * 1000;
+export const APPROVAL_ACTIONS_MAX = 80;
+const ID_RE = /^[0-9a-f]{16}$/;
+const USER_MAX = 200;
+const UNCERTAIN_CODES = new Set([
+  "ECONNRESET", "ETIMEDOUT", "ECONNABORTED", "EPIPE", "EAI_AGAIN", "ESOCKETTIMEDOUT",
+  "DOCKER_UNCERTAIN", "UNCERTAIN", "TRANSPORT_LOST", "LEDGER_UNCERTAIN",
+]);
+
+const userKey = (userId) => crypto.createHash("sha256").update(String(userId)).digest("hex").slice(0, 32);
+
+function codedError(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
+}
+
+function isUncertain(err) {
+  if (!err) return false;
+  if (err.uncertain === true || err.code === "UNCERTAIN" || UNCERTAIN_CODES.has(String(err.code || ""))) return true;
+  const msg = String(err.message || err);
+  return /\b(?:5\d\d|408|429)\b/.test(msg) || /timed?\s*out|timeout|socket hang up|network|connection reset|econnreset/i.test(msg);
+}
+
+function loadJson(file) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return parsed && typeof parsed === "object" && Array.isArray(parsed.entries) ? parsed : { v: 1, entries: [] };
+  } catch {
+    return { v: 1, entries: [] };
+  }
+}
+
+export class ApprovalQueue {
+  constructor({ dir, now = Date.now, retentionMs = APPROVAL_RETENTION_DEFAULT_MS, randomBytes = crypto.randomBytes } = {}) {
+    if (!dir) throw new Error("ApprovalQueue requires a dir");
+    this.dir = dir;
+    this.now = now;
+    this.retentionMs = retentionMs;
+    this.randomBytes = randomBytes;
+    this.inFlight = new Set();
+  }
+
+  fileFor(userId) {
+    if (typeof userId !== "string" || !userId || userId.length > USER_MAX) throw codedError("invalid_user", "userId is required");
+    return path.join(this.dir, userKey(userId) + ".json");
+  }
+
+  /**
+   * Read a user's queue. Any entry left in "dispatching" by a dead process is
+   * finalized as UNCERTAIN (the external side effect may or may not have
+   * happened; it is never auto-retried). A dispatch that is still in flight in
+   * THIS process is not recovered — it resolves normally when it settles.
+   */
+  readUser(userId) {
+    const file = this.fileFor(userId);
+    const data = loadJson(file);
+    const now = this.now();
+    let changed = false;
+    const entries = data.entries.map((entry) => {
+      if (entry?.status === "approved" && entry.dispatch?.status === "dispatching" && !this.inFlight.has(userKey(userId) + ":" + entry.id)) {
+        changed = true;
+        return {
+          ...entry,
+          status: "uncertain",
+          updatedAt: now,
+          dispatch: { ...entry.dispatch, status: "uncertain", completedAt: now, error: "interrupted mid-dispatch (daemon restarted)" },
+        };
+      }
+      return entry;
+    });
+    if (changed) this.writeUser(userId, entries);
+    return entries;
+  }
+
+  writeUser(userId, entries) {
+    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    writeFileAtomicSync(this.fileFor(userId), JSON.stringify({ v: 1, entries }));
+  }
+
+  list(userId) {
+    return this.readUser(userId);
+  }
+
+  get(userId, id) {
+    if (!ID_RE.test(String(id))) return null;
+    return this.readUser(userId).find((e) => e.id === id) || null;
+  }
+
+  enqueue(userId, input = {}) {
+    const key = typeof input.idempotencyKey === "string" ? input.idempotencyKey.trim() : "";
+    if (!key || key.length > 200) throw codedError("invalid_idempotency_key", "idempotencyKey is required");
+    const action = typeof input.action === "string" ? input.action.trim() : "";
+    if (!action || action.length > 120) throw codedError("invalid_action", "action is required");
+    const entries = this.readUser(userId);
+    const existing = entries.find((e) => e.idempotencyKey === key);
+    if (existing) return { duplicate: true, entry: existing };
+    const now = this.now();
+    const entry = {
+      id: this.randomBytes(8).toString("hex"),
+      idempotencyKey: key,
+      action,
+      connector: typeof input.connector === "string" ? input.connector.slice(0, 60) : null,
+      title: redactTelemetryString(String(input.title || action)).slice(0, 160),
+      detail: redactTelemetryString(String(input.detail || "")).slice(0, 600),
+      args: redactTelemetryValue(input.args && typeof input.args === "object" ? input.args : {}),
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+      resolvedAt: null,
+      approvedBy: null,
+      resolutionNote: null,
+      dispatch: null,
+    };
+    this.writeUser(userId, [...entries, entry]);
+    return { duplicate: false, entry };
+  }
+
+  resolve(userId, id, decision, { actor = null, note = "" } = {}) {
+    if (decision !== "approve" && decision !== "deny") throw codedError("invalid_decision", "decision must be approve or deny");
+    if (!ID_RE.test(String(id))) throw codedError("not_found", "approval not found");
+    const entries = this.readUser(userId);
+    const idx = entries.findIndex((e) => e.id === id);
+    if (idx < 0) throw codedError("not_found", "approval not found");
+    const current = entries[idx];
+    if (current.status !== "pending") throw codedError("already_resolved", "approval already " + current.status);
+    const now = this.now();
+    const next = {
+      ...current,
+      status: decision === "approve" ? "approved" : "denied",
+      resolvedAt: now,
+      updatedAt: now,
+      approvedBy: decision === "approve" ? String(actor || userId) : null,
+      resolutionNote: redactTelemetryString(String(note || "")).slice(0, 1000),
+    };
+    this.writeUser(userId, entries.map((e) => (e.id === id ? next : e)));
+    return next;
+  }
+
+  async dispatch(userId, id, executor) {
+    if (typeof executor !== "function") throw new TypeError("executor must be a function");
+    if (!ID_RE.test(String(id))) throw codedError("not_found", "approval not found");
+    const flightKey = userKey(userId) + ":" + id;
+    if (this.inFlight.has(flightKey)) throw codedError("dispatch_in_flight", "dispatch already in flight");
+    const entries = this.readUser(userId);
+    const idx = entries.findIndex((e) => e.id === id);
+    if (idx < 0) throw codedError("not_found", "approval not found");
+    const current = entries[idx];
+    const dispatchStatus = current.dispatch?.status;
+    if (dispatchStatus === "succeeded" || dispatchStatus === "failed") throw codedError("already_dispatched", "approval already dispatched (" + dispatchStatus + ")");
+    if (current.status === "uncertain") throw codedError("uncertain_no_auto_resend", "outcome was UNCERTAIN and is never auto-resent; re-authorize explicitly");
+    if (current.status !== "approved") throw codedError("not_approved", "approval is " + current.status);
+    if (dispatchStatus === "dispatching") throw codedError("already_dispatched", "approval dispatch is in progress");
+    this.inFlight.add(flightKey);
+
+    const now = this.now();
+    const attempts = (Number(current.dispatch?.attempts) || 0) + 1;
+    const previousDispatch = current.dispatch && typeof current.dispatch === "object" ? current.dispatch : null;
+    // Persist the in-flight marker BEFORE the external call: a crash from here
+    // on is indistinguishable from a sent-but-unacknowledged action → UNCERTAIN.
+    const dispatching = {
+      ...current,
+      updatedAt: now,
+      dispatch: { status: "dispatching", attempts, startedAt: now, completedAt: null, result: null, error: null, history: previousDispatch ? [...(previousDispatch.history || []), summarizeAttempt(previousDispatch)] : [] },
+    };
+    this.writeUser(userId, entries.map((e) => (e.id === id ? dispatching : e)));
+
+    let finalEntry;
+    try {
+      const result = await executor({ id: current.id, action: current.action, connector: current.connector, args: current.args, idempotencyKey: current.idempotencyKey, attempts });
+      const doneAt = this.now();
+      finalEntry = {
+        ...dispatching,
+        status: "succeeded",
+        updatedAt: doneAt,
+        dispatch: { ...dispatching.dispatch, status: "succeeded", completedAt: doneAt, result: redactTelemetryValue(result ?? null), error: null },
+      };
+      this.persistTerminal(userId, id, finalEntry);
+    } catch (err) {
+      const doneAt = this.now();
+      const uncertain = isUncertain(err);
+      finalEntry = {
+        ...dispatching,
+        status: uncertain ? "uncertain" : "failed",
+        updatedAt: doneAt,
+        dispatch: {
+          ...dispatching.dispatch,
+          status: uncertain ? "uncertain" : "failed",
+          completedAt: doneAt,
+          error: redactTelemetryString(String(err?.message || err || "dispatch failed")).slice(0, 400),
+        },
+      };
+      this.persistTerminal(userId, id, finalEntry);
+    } finally {
+      this.inFlight.delete(flightKey);
+    }
+    return finalEntry;
+  }
+
+  persistTerminal(userId, id, finalEntry) {
+    const entries = this.readUser(userId);
+    this.writeUser(userId, entries.map((e) => (e.id === id ? finalEntry : e)));
+  }
+
+  /** Explicit human re-authorization of an UNCERTAIN action (one more attempt). */
+  reauthorizeUncertain(userId, id, { confirm = false, actor = null, note = "" } = {}) {
+    if (!ID_RE.test(String(id))) throw codedError("not_found", "approval not found");
+    const entries = this.readUser(userId);
+    const idx = entries.findIndex((e) => e.id === id);
+    if (idx < 0) throw codedError("not_found", "approval not found");
+    const current = entries[idx];
+    if (current.status !== "uncertain") throw codedError("not_uncertain", "approval is " + current.status + ", not uncertain");
+    if (confirm !== true) throw codedError("confirm_required", "re-authorizing an UNCERTAIN action requires confirm: true");
+    const now = this.now();
+    const next = {
+      ...current,
+      status: "approved",
+      updatedAt: now,
+      resolvedAt: now,
+      approvedBy: String(actor || userId),
+      resolutionNote: redactTelemetryString(String(note || "")).slice(0, 1000),
+      reauthorizedAt: now,
+      dispatch: current.dispatch ? { ...current.dispatch, status: "reauthorized", reauthorizedAt: now } : null,
+    };
+    this.writeUser(userId, entries.map((e) => (e.id === id ? next : e)));
+    return next;
+  }
+
+  /** Drop old terminal entries (never pending/approved/uncertain-by-default? uncertain is terminal). */
+  prune() {
+    const cutoff = this.now() - this.retentionMs;
+    let pruned = 0;
+    let files = [];
+    try {
+      files = fs.readdirSync(this.dir).filter((f) => /^[0-9a-f]{32}\.json$/.test(f));
+    } catch {
+      return { pruned: 0 };
+    }
+    for (const name of files) {
+      const file = path.join(this.dir, name);
+      const data = loadJson(file);
+      const terminal = new Set(["succeeded", "failed", "denied"]);
+      const kept = data.entries.filter((e) => !terminal.has(e?.status) || Number(e.updatedAt || e.createdAt || 0) >= cutoff);
+      pruned += data.entries.length - kept.length;
+      if (kept.length !== data.entries.length) {
+        try {
+          writeFileAtomicSync(file, JSON.stringify({ v: 1, entries: kept }));
+        } catch {
+          /* retried next prune */
+        }
+      }
+    }
+    return { pruned };
+  }
+}
+
+function summarizeAttempt(dispatch) {
+  return { status: dispatch.status, attempts: dispatch.attempts, startedAt: dispatch.startedAt, completedAt: dispatch.completedAt, error: dispatch.error || null };
+}
+
+const NOTIFY_EVENTS = new Set(["requested", "resolved", "dispatch_failed", "uncertain"]);
+
+/** Pure notification payload for an approval lifecycle event (never sends). */
+export function approvalNotification(entry, event) {
+  if (!entry || typeof entry !== "object") throw new TypeError("entry is required");
+  if (!NOTIFY_EVENTS.has(event)) throw new TypeError("invalid approval notification event: " + JSON.stringify(event));
+  const title = redactTelemetryString(String(entry.title || entry.action || "action")).slice(0, 120);
+  const copy = {
+    requested: { title: "Approval needed", body: title + " is waiting for your decision." },
+    resolved: { title: "Approval " + (entry.status === "denied" ? "denied" : "approved"), body: title + " was " + (entry.status === "denied" ? "denied" : "approved") + "." },
+    dispatch_failed: { title: "Approval action failed", body: title + " did not complete. Review the error and decide whether to retry." },
+    uncertain: { title: "Approval action outcome uncertain", body: title + " may or may not have run. It is not retried automatically; verify, then re-authorize if needed." },
+  }[event];
+  return {
+    idempotencyKey: String(entry.idempotencyKey || entry.id || "") + ":" + event,
+    entryId: entry.id || null,
+    event,
+    ...copy,
+    url: "/?view=approvals",
+  };
+}

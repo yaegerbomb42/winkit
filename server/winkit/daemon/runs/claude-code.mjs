@@ -231,9 +231,13 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
  * GET /claude/state, POST /claude/run {prompt}, POST /claude/takeover
  * {action:pause|resume|stop}, GET /claude/replay (persisted journal).
  */
-export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn } = {}) {
+export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn, onRecord = null } = {}) {
   if (!store || !workspaceFor) return null;
   const live = new Map(); // userId -> run handle
+  const record = (userId, rec) => {
+    if (typeof onRecord !== "function") return;
+    try { onRecord({ userId, record: rec }); } catch { /* telemetry sink is best-effort */ }
+  };
   async function handle({ method, pathname, userId, body = {} }) {
     if (!pathname.startsWith("/claude/") && pathname !== "/claude") return null;
     if (!userId) return { status: 401, body: { error: "unauthorized" } };
@@ -250,7 +254,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const handleRun = runClaudeTask({
         prompt, workspaceDir, sessionId: session.claudeSessionId, env, spawnFn,
         timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || 0, 0), 86_400_000),
-        onTelemetry: (rec) => store.append(userId, [rec]),
+        onTelemetry: (rec) => { store.append(userId, [rec]); record(userId, rec); },
       });
       live.set(userId, handleRun);
       handleRun.promise.then((r) => {
