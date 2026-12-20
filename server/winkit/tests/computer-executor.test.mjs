@@ -43,8 +43,84 @@ test("egress allowlist: parse, wildcard match, default-deny filter", () => {
   assert.equal(hostAllowed(["*.npmjs.org"], "npmjs.org"), false);
   assert.equal(hostAllowed(["github.com"], "evilgithub.com"), false);
   const f = tinyproxyFilter(["github.com", "*.npmjs.org"]);
-  assert.match(f, /\^github\\\.com\$/m);
+  // POSIX ERE (FilterExtended): [0-9]+ for ports (no Perl-style class).
+  assert.match(f, /^\^\(https\?:\/\/\)\?github\\\.com\(:\[0-9\]\+\)\?\(\/\.\*\)\?\$$/m);
+  assert.match(f, /^\^\(https\?:\/\/\)\?\(\[a-z0-9-\]\+\\\.\)\*npmjs\\\.org\(:\[0-9\]\+\)\?\(\/\.\*\)\?\$$/m);
+  assert.ok(f.includes("[0-9]+"), "tinyproxy POSIX ERE port class");
+  assert.ok(!f.includes(String.fromCharCode(92) + "d"), "tinyproxy POSIX ERE has no Perl digit class");
   assert.throws(() => egressConfig({ WINKIT_COMPUTER_EGRESS: "allowlist", WINKIT_COMPUTER_EGRESS_ALLOWLIST: "" }), /non-empty/);
+});
+
+test("tinyproxyFilter: CONNECT host:port and http(s) URLs allowed, lookalikes denied", () => {
+  // tinyproxy 1.11.2 with FilterURLs + FilterExtended matches each filter
+  // line as a POSIX ERE against the CONNECT target (host:port) and against
+  // the full proxy request URL. The patterns emitted here are valid JS
+  // RegExp too, so simulate that matching directly.
+  const lines = tinyproxyFilter([
+    "github.com", "api.github.com", "registry.npmjs.org", "*.npmjs.org",
+  ]).trim().split("\n");
+  assert.deepEqual(lines, [
+    "^(https?://)?github\\.com(:[0-9]+)?(/.*)?$",
+    "^(https?://)?api\\.github\\.com(:[0-9]+)?(/.*)?$",
+    "^(https?://)?registry\\.npmjs\\.org(:[0-9]+)?(/.*)?$",
+    "^(https?://)?([a-z0-9-]+\\.)*npmjs\\.org(:[0-9]+)?(/.*)?$",
+  ]);
+  const res = lines.map((l) => new RegExp(l));
+  const filterAllows = (target) => res.some((re) => re.test(target));
+
+  const allow = [
+    // Plain host.
+    "github.com",
+    "api.github.com",
+    "registry.npmjs.org",
+    // HTTPS CONNECT targets (host:port).
+    "github.com:443",
+    "api.github.com:443",
+    "registry.npmjs.org:443",
+    // HTTP port.
+    "github.com:80",
+    "github.com:80/foo",
+    // Full proxy request URLs.
+    "http://github.com/foo",
+    "https://github.com/foo",
+    "http://github.com:80/foo",
+    "https://github.com:443/foo",
+    "https://api.github.com:443/repos/foo/bar?x=1",
+    "http://registry.npmjs.org/react",
+    "https://registry.npmjs.org:443/react",
+    // Wildcard *.npmjs.org subdomains (and the apex, matching the
+    // pre-existing ([a-z0-9-]+\.)* filter behaviour).
+    "npmjs.org",
+    "npmjs.org:443",
+    "api.npmjs.org",
+    "api.npmjs.org:443",
+    "a.b.npmjs.org:443",
+    "https://api.npmjs.org:443/react",
+    "http://deep.sub.npmjs.org/foo",
+  ];
+  for (const t of allow) assert.equal(filterAllows(t), true, `should allow ${t}`);
+
+  const deny = [
+    "example.com",
+    "example.com:443",
+    "example.com:80",
+    "http://example.com/foo",
+    "https://example.com:443/foo",
+    "github.com.evil.com:443",
+    "github.com.evil.com/foo",
+    "https://github.com.evil.com/foo",
+    "evilgithub.com:443",
+    "notgithub.com:443",
+    "notgithub.com",
+    "fakeapi.github.com:443",
+    "http://evil.com/github.com",
+    "https://evil.com/github.com:443",
+    "evilnpmjs.org:443",
+    "notnpmjs.org:443",
+    "npmjs.org.evil.com:443",
+    "api.npmjs.org.evil.com:443",
+  ];
+  for (const t of deny) assert.equal(filterAllows(t), false, `should deny ${t}`);
 });
 
 test("quota: measures files, ignores symlinks, flags over", () => {
