@@ -223,6 +223,74 @@ test("aggregator: live registry search is merged into the cached index", async (
   assert.equal(offline.entries.length, 0);
 });
 
+test("aggregator: upstream bodies are capped while streaming, repeated cursors stop pagination", async () => {
+  delete process.env.WINKIT_CATALOG_OFFLINE;
+  // A body that parses fine if buffered whole: one server with an 8 MiB description.
+  const chunk = 64 * 1024;
+  const streamingBody = (prefix, fillBytes, suffix, counter) => {
+    const enc = new TextEncoder();
+    let stage = 0;
+    let filled = 0;
+    return new ReadableStream({
+      pull(controller) {
+        if (stage === 0) {
+          stage = 1;
+          counter.bytes += prefix.length;
+          controller.enqueue(enc.encode(prefix));
+        } else if (filled < fillBytes) {
+          const n = Math.min(chunk, fillBytes - filled);
+          filled += n;
+          counter.bytes += n;
+          controller.enqueue(new Uint8Array(n).fill(0x61));
+        } else if (stage === 1) {
+          stage = 2;
+          counter.bytes += suffix.length;
+          controller.enqueue(enc.encode(suffix));
+        } else controller.close();
+      },
+    });
+  };
+  try {
+    // Search: oversized registry page must error honestly without pulling it whole.
+    const searchCounter = { bytes: 0 };
+    const hugeSearch = async () =>
+      new Response(
+        streamingBody('{"servers":[{"server":{"name":"acme/huge","description":"', 8 * 1024 * 1024, '","packages":[{"registryType":"npm","identifier":"huge"}]}}]}', searchCounter),
+        { status: 200 },
+      );
+    const live = await agg.searchRegistry("huge", hugeSearch);
+    assert.equal(live.status.status, "error");
+    assert.match(live.status.error, /exceeds/);
+    assert.ok(searchCounter.bytes <= 4 * 1024 * 1024 + 2 * chunk + 1024, `pulled ${searchCounter.bytes} bytes for an 8 MiB body`);
+
+    // Pagination: an upstream that repeats the same cursor must not burn all 50 pages.
+    let registryCalls = 0;
+    const looping = async (url) => {
+      if (String(url).includes("raw.githubusercontent.com")) return new Response("", { status: 200 });
+      registryCalls++;
+      return registryPage([srv("acme/loop")], "same-cursor");
+    };
+    const snap = await agg.aggregateCatalog(looping);
+    assert.ok(snap.entries.some((e) => e.name === "acme/loop"));
+    assert.ok(registryCalls <= 2, `repeated cursor fetched ${registryCalls} pages`);
+
+    // GitHub reference README: oversized body degrades to skipped, bounded pull.
+    const ghCounter = { bytes: 0 };
+    const hugeReadme = async (url) => {
+      if (String(url).includes("raw.githubusercontent.com"))
+        return new Response(streamingBody("[x](src/everything) ", 8 * 1024 * 1024, "", ghCounter), { status: 200 });
+      return registryPage([]);
+    };
+    const snap2 = await agg.aggregateCatalog(hugeReadme);
+    const gh = snap2.sources.find((s) => s.name === "github");
+    assert.equal(gh.status, "skipped");
+    assert.match(gh.error, /exceeds/);
+    assert.ok(ghCounter.bytes <= 2 * 1024 * 1024 + 2 * chunk + 1024, `pulled ${ghCounter.bytes} bytes for an 8 MiB README`);
+  } finally {
+    process.env.WINKIT_CATALOG_OFFLINE = "1";
+  }
+});
+
 test("catalog ordering: builtin → official → verified → community → blocked with popularity tie-break", () => {
   const entry = (name, trust, extra = {}) =>
     schema.CatalogEntrySchema.parse({
