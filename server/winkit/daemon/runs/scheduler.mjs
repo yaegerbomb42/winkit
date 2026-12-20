@@ -210,6 +210,12 @@ export function reconcileInterrupted(item, journalStatus = null) {
     return { status: journalStatus, error: item.error || null, reconciliationRequired: false, reconciled: true };
   }
   if (item.phase === "claimed" && !item.runId) {
+    // Attempts cap applies here too: a job that crashes the daemon after
+    // every claim (before reservation) would otherwise requeue forever,
+    // since each claim increments attempts but this return skipped the cap.
+    if ((item.attempts || 0) >= 3) {
+      return { status: "error", error: item.error || "interrupted by daemon restart", reconciliationRequired: false };
+    }
     return { status: "queued", error: "interrupted before reservation", reconciliationRequired: false };
   }
   if (item.keyed) {
