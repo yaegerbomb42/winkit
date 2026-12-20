@@ -12,6 +12,11 @@ import { jailPath } from "./coding.mjs";
 import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
 const MAX_BYTES = 16 * 1024 * 1024;
+// Decompressed budget for untrusted documents (estimate: real office XML
+// parts are far smaller; the compressed file is already capped above, so
+// this only stops expansion bombs, ~1000x measured on a 98 KB fixture).
+const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 4096;
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
 function readJailed(root, rel) {
@@ -22,12 +27,14 @@ function readJailed(root, rel) {
   return { path: p, buf: fs.readFileSync(p), rel };
 }
 
-/** Minimal ZIP reader: stored + deflate. */
+/** Minimal ZIP reader: stored + deflate, decompressed size bounded. */
 export function unzip(buf) {
   const files = new Map();
   let i = 0;
+  let total = 0;
   while (i + 30 <= buf.length) {
     if (buf.readUInt32LE(i) !== 0x04034b50) break;
+    if (files.size >= MAX_ZIP_ENTRIES) throw new Error(`zip has too many entries (>${MAX_ZIP_ENTRIES})`);
     const method = buf.readUInt16LE(i + 8);
     const comp = buf.readUInt32LE(i + 18);
     const uncomp = buf.readUInt32LE(i + 22);
@@ -35,12 +42,27 @@ export function unzip(buf) {
     const extraLen = buf.readUInt16LE(i + 28);
     const name = buf.subarray(i + 30, i + 30 + nameLen).toString("utf8");
     const start = i + 30 + nameLen + extraLen;
+    if (start > buf.length || comp > buf.length - start) throw new Error("truncated zip entry " + name);
+    if (files.has(name)) throw new Error("duplicate zip entry " + name);
+    // Declared size is a cheap pre-check; the inflate cap below is the
+    // real bound (headers can lie), sized to the remaining budget so a
+    // bomb is refused during inflation, not after allocating it whole.
+    const remaining = MAX_DECOMPRESSED_BYTES - total;
+    if (uncomp > remaining) throw new Error(`zip entry ${name} decompressed size exceeds ${MAX_DECOMPRESSED_BYTES} bytes`);
     const data = buf.subarray(start, start + comp);
     let out;
-    if (method === 0) out = Buffer.from(data);
-    else if (method === 8) out = zlib.inflateRawSync(data);
-    else throw new Error("unsupported zip method " + method + " in " + name);
-    if (uncomp && out.length !== uncomp && method === 0) { /* stored size mismatch tolerated if truncated zip64 absent */ }
+    if (method === 0) {
+      if (data.length > remaining) throw new Error(`zip entry ${name} decompressed size exceeds ${MAX_DECOMPRESSED_BYTES} bytes`);
+      out = Buffer.from(data);
+    } else if (method === 8) {
+      try {
+        out = zlib.inflateRawSync(data, { maxOutputLength: remaining });
+      } catch (e) {
+        if (e?.code === "ERR_BUFFER_TOO_LARGE") throw new Error(`zip entry ${name} decompressed size exceeds ${MAX_DECOMPRESSED_BYTES} bytes`);
+        throw e;
+      }
+    } else throw new Error("unsupported zip method " + method + " in " + name);
+    total += out.length;
     files.set(name, out);
     i = start + comp;
   }
@@ -142,7 +164,9 @@ export function parsePdf(buf) {
     const dictStart = raw.lastIndexOf("<<", m.index);
     const dict = dictStart >= 0 ? raw.slice(dictStart, m.index) : "";
     if (/\/FlateDecode/.test(dict)) {
-      try { body = zlib.inflateSync(Buffer.from(body, "latin1")).toString("latin1"); }
+      // Same decompressed budget as unzip: an oversized stream is skipped
+      // like a corrupt one instead of inflating whole into memory.
+      try { body = zlib.inflateSync(Buffer.from(body, "latin1"), { maxOutputLength: MAX_DECOMPRESSED_BYTES }).toString("latin1"); }
       catch { continue; }
     }
     const texts = [];
