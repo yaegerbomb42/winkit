@@ -14,7 +14,7 @@ export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }
       if (!waitlistEnabled(env)) return { status: 503, body: { error: "waitlist not enabled" } };
       const r = waitlist.join(body);
       return r.ok ? { status: 200, body: { ok: true, duplicate: r.duplicate } }
-        : { status: r.error === "rate limited" ? 429 : 400, body: { error: r.error } };
+        : { status: r.error === "rate limited" ? 429 : r.error === "storage unavailable" ? 503 : 400, body: { error: r.error } };
     }
     if (pathname === "/account/magic-link" && method === "POST") {
       if (!accountsEnabled(env)) return { status: 503, body: { error: "accounts not enabled" } };

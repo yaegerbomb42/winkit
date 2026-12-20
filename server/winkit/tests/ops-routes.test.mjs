@@ -46,3 +46,10 @@ test("mail stub never claims delivery without transport", async () => {
   assert.equal(JSON.stringify(m.outbox).includes("secret-token-body"), false);
   assert.equal(mailConfigured({}), false);
 });
+
+test("waitlist storage failure answers 503, not success", async () => {
+  const { Waitlist } = await import("../daemon/ops/waitlist.mjs");
+  const r = createOpsRoutes({ env: on, waitlist: new Waitlist({ append: () => { throw new Error("disk full"); } }) });
+  const res = await r("POST", "/waitlist", { email: "a@b.co" });
+  assert.equal(res.status, 503);
+});
