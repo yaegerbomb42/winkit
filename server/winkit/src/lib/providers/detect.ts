@@ -65,7 +65,7 @@ export function validateCatalog(entries: ProviderDefaults[]) {
   const ids = new Set<string>();
   for (const p of entries) {
     const invalid = p.models.some(m => !m || /\s/.test(m) ||
-      (p.id === "cerebras" && ["llama-3.3-70b", "qwen-3-32b"].includes(m)));
+      (p.id === "cerebras" && ["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b", "llama-3.1-8b"].includes(m)));
     if (ids.has(p.id) || invalid || new Set(p.models).size !== p.models.length ||
       (!p.local && p.id !== "custom" && (!p.models.includes(p.model) || new URL(p.baseUrl).protocol !== "https:"))) {
       throw new Error("Invalid provider catalog entry: " + p.id);

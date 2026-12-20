@@ -110,7 +110,7 @@ assert.ok(!js.includes("Set up a free model"), "setup wording unified");
 assert.ok(js.includes("emptyAnswer"), "empty answers are flagged for retry");
 assert.ok(js.includes("empty-answer retry"), "empty-answer retries are journaled");
 assert.ok(js.includes("fallbackCandidates"), "connected free-provider fallback exists");
-assert.ok(js.includes("falling back to connected free provider"), "fallback is journaled");
+assert.ok(js.includes("falling back to"), "fallback is journaled");
 assert.ok(js.includes("Still empty after"), "UNCERTAIN only after exhausting retries/fallback");
 assert.ok(!js.includes("verified-done outcomes"), "no fake verified-done claim");
 assert.ok(js.includes('verification: "unverified"'), "new runs start unverified");
@@ -128,5 +128,20 @@ for (const s of services.services) assert.ok(!s.healthUrl.includes("/api/health"
 const pkg = JSON.parse(read("server/winkit/package.json"));
 assert.equal(pkg.version, "0.3.0");
 assert.ok(read("server/winkit/public/winkit.mjs").includes('const VERSION = "0.3.0";'), "health endpoint version matches package.json");
+
+/* Capable-model preference, reasoning fallback, live catalog refresh. */
+assert.ok(js.includes("preferredModel") && js.includes("effectiveModel"), "model preference helpers");
+assert.ok(js.includes("router, may pick a tiny model"), "router honestly labelled");
+assert.ok(js.includes("reasoning_content") && js.includes("reasoning_details"), "reasoning-only answers extracted");
+assert.ok(js.includes("higher token limit"), "empty retries escalate max_tokens");
+assert.ok(js.includes("a different model on the same provider"), "same-provider model fallback journaled");
+assert.ok(!js.includes("/small|chat|instruct/"), "small models are never preferred");
+const modelScore = eval("(" + extract("modelScore").replace(/^function modelScore/, "function") + ")");
+assert.ok(modelScore("openai/gpt-oss-120b:free") > modelScore("inkling-2-small"), "capable beats small");
+assert.ok(modelScore("some/model-70b:free") > modelScore("openrouter/free"), "named free beats router");
+assert.ok(modelScore("gpt-oss-120b") > modelScore("llama3.1-8b"), "cerebras largest preferred");
+const messageText = eval("(" + extract("messageText").replace(/^function messageText/, "function") + ")");
+assert.equal(messageText([{ type: "text", text: "hi" }]), "hi");
+assert.equal(messageText(null), "");
 
 console.log("winkit-v2-ui: all checks passed");

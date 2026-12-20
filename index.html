@@ -269,7 +269,7 @@ const PROVIDERS = {
     base: "https://openrouter.ai/api/v1",
     keyUrl: "https://openrouter.ai/keys",
     keyHint: "Free key from OpenRouter. Only models ending in :free are offered.",
-    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup.",
+    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup. Winkit prefers a capable named :free model over the openrouter/free router, which can route to a tiny model that returns empty answers.",
     freeModels: ["openrouter/free"],
     defaultModel: "openrouter/free",
     paceMs: 3500,
@@ -304,7 +304,7 @@ const PROVIDERS = {
     base: "https://api.cerebras.ai/v1",
     keyUrl: "https://cloud.cerebras.ai/",
     keyHint: "Key from Cerebras Cloud. Trial credit needs a verified payment method.",
-    note: "Honest label (checked 2026-12-19): no permanent free tier. New accounts get $5 of trial credit for 30 days after adding a payment method. gpt-oss-120b is limited to 5 requests/minute on the trial.",
+    note: "Honest label (checked 2026-12-19): no permanent free tier. New accounts get $5 of trial credit for 30 days after adding a payment method. gpt-oss-120b is limited to 5 requests/minute on the trial. The model list is re-read live from Cerebras at validate time, so retired models (for example llama3.1-8b) drop out and the largest listed model is preferred over small ones.",
     freeModels: [],
     defaultModel: "gpt-oss-120b",
     paceMs: 3000,
@@ -449,6 +449,42 @@ async function providerFetch(id, key, path, options) {
   catch { throw new ProviderError(res.status, PROVIDERS[id].name + " answered with something that is not JSON, so Winkit cannot trust it. First bytes: " + redact(text.slice(0, 120), key)); }
 }
 
+/* Capable-model ranking for providers whose live list mixes tiny and
+   capable models (OpenRouter :free, Cerebras). The openrouter/free router
+   ranks last: live testing showed it routing to a 1.7B model that returned
+   empty answers 3/3 on a real task. Size hints in the id (120b, 70b, ...)
+   rank larger first; small/tiny/mini names are penalised, never preferred. */
+function modelScore(id) {
+  const s = String(id).toLowerCase();
+  if (s === "openrouter/free") return -1000;
+  const size = s.match(/(\d+(?:\.\d+)?)b\b/);
+  let score = size ? Math.min(Number(size[1]), 200) : 10;
+  if (/instruct|chat/.test(s)) score += 5;
+  if (/small|tiny|mini|nano|lite/.test(s)) score -= 40;
+  if (/:free$/.test(s)) score += 1;
+  return score;
+}
+function sortOffered(id, offered) {
+  if (id !== "openrouter" && id !== "cerebras") return offered;
+  return [...offered].sort((a, b) => modelScore(b) - modelScore(a));
+}
+function preferredModel(id, offered) {
+  if (!offered || !offered.length) return "";
+  if (id === "openrouter" || id === "cerebras") return sortOffered(id, offered)[0];
+  const p = PROVIDERS[id];
+  return offered.includes(p.defaultModel) ? p.defaultModel : offered[0];
+}
+/* The model a run should actually use: a saved openrouter/free router
+   choice is upgraded to the best named :free model read at validation. */
+function effectiveModel(id) {
+  const known = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
+  if (id === "openrouter" && settings.model === "openrouter/free") {
+    const named = known.filter((m) => m !== "openrouter/free");
+    if (named.length) return preferredModel(id, named);
+  }
+  return settings.model;
+}
+
 /* Validate a key against the provider's models endpoint and return the
    model ids Winkit is willing to offer (free-only where a free tier exists). */
 async function validateProvider(id, key) {
@@ -462,6 +498,7 @@ async function validateProvider(id, key) {
   else if (p.freeFilter) offered = list.filter((m) => m && typeof m.id === "string" && p.freeFilter(m.id, m)).map((m) => m.id);
   else if (p.freeModels.length) offered = p.freeModels.filter((m) => ids.includes(m));
   else offered = ids.slice(0, 60);
+  offered = sortOffered(id, offered);
   if (!offered.length) {
     throw new ProviderError(0, p.local
       ? "Ollama answered, but no models are pulled yet. Pull one first, for example: ollama pull qwen3:8b"
@@ -470,20 +507,44 @@ async function validateProvider(id, key) {
   return offered;
 }
 
-async function chatOnce(id, key, model, messages, signal) {
+function messageText(value) {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part.text === "string") return part.text;
+      if (part && typeof part.content === "string") return part.content;
+      if (part && typeof part.summary === "string") return part.summary;
+      return "";
+    }).filter(Boolean).join("\n");
+  }
+  return "";
+}
+async function chatOnce(id, key, model, messages, signal, opts) {
+  const o = opts || {};
   const data = await providerFetch(id, key, "/chat/completions", {
     method: "POST",
     signal,
-    body: { model, messages, temperature: 0.4, max_tokens: 2048 }
+    body: { model, messages, temperature: 0.4, max_tokens: o.maxTokens || 2048 }
   });
   const choice = data.choices && data.choices[0];
-  const content = choice && choice.message && choice.message.content;
-  if (typeof content !== "string" || !content.trim()) {
-    const e = new ProviderError(0, PROVIDERS[id].name + " returned an empty answer.");
-    e.emptyAnswer = true;
-    throw e;
+  const message = (choice && choice.message) || {};
+  const content = messageText(message.content);
+  if (content.trim()) return content;
+  /* Reasoning-only answers: some free models spend the whole reply in a
+     reasoning field and leave content empty. Use that text rather than
+     failing, and say so in the journal — it may be truncated. */
+  const reasoning = messageText(message.reasoning) || messageText(message.reasoning_content) ||
+    messageText(message.reasoning_details) || messageText(choice && choice.reasoning);
+  if (reasoning.trim()) {
+    if (o.onReasoningFallback) o.onReasoningFallback(choice && choice.finish_reason);
+    return reasoning;
   }
-  return content;
+  const e = new ProviderError(0, PROVIDERS[id].name + " returned an empty answer" +
+    (choice && choice.finish_reason ? " (finish_reason: " + choice.finish_reason + ")" : "") + ".");
+  e.emptyAnswer = true;
+  e.finishReason = (choice && choice.finish_reason) || null;
+  throw e;
 }
 
 /* ---------- views ---------- */
@@ -501,7 +562,7 @@ function hasUsableModel() {
 function refreshModelLink() {
   const id = settings.providerId;
   $("model-link").textContent = hasUsableModel()
-    ? PROVIDERS[id].name + " · " + settings.model + " — change"
+    ? PROVIDERS[id].name + " · " + effectiveModel(id) + (effectiveModel(id) !== settings.model ? " (preferred over " + settings.model + " router)" : "") + " — change"
     : "Connect a free model or local Ollama";
 }
 
@@ -558,19 +619,23 @@ function renderSetup() {
   const sel = $("model-select");
   sel.innerHTML = "";
   const known = settings.validated[setupProvider];
-  const models = Array.isArray(known) && known.length ? known : (p.freeModels.length ? p.freeModels : [p.defaultModel].filter(Boolean));
+  const models = sortOffered(setupProvider, Array.isArray(known) && known.length ? known : (p.freeModels.length ? p.freeModels : [p.defaultModel].filter(Boolean)));
   for (const m of models) {
     const o = document.createElement("option");
-    o.value = m; o.textContent = m;
+    o.value = m;
+    o.textContent = m + (m === "openrouter/free" ? " — router, may pick a tiny model" : "");
     sel.appendChild(o);
   }
-  if (settings.providerId === setupProvider && settings.model && models.includes(settings.model)) sel.value = settings.model;
-  else if (models.includes(p.defaultModel)) sel.value = p.defaultModel;
+  const saved = settings.providerId === setupProvider ? effectiveModel(setupProvider) : "";
+  if (saved && models.includes(saved)) sel.value = saved;
+  else sel.value = preferredModel(setupProvider, models);
   $("model-hint").textContent = p.local
     ? "Read from your machine when you validate."
     : p.notFree
       ? "Not a free tier — see the note above. The list is re-read from " + p.name + " when you validate."
-      : "Free models only. The list is re-read from " + p.name + " when you validate.";
+      : setupProvider === "openrouter"
+        ? "Free models only, read live from OpenRouter at validate. A capable named :free model is preferred over the openrouter/free router, which can route to a tiny model."
+        : "Free models only. The list is re-read from " + p.name + " when you validate.";
   $("setup-status").textContent = "";
   $("setup-status").className = "";
   refreshSetupSave();
@@ -595,9 +660,8 @@ async function saveSetup() {
     settings.providerId = setupProvider;
     settings.validated[setupProvider] = offered;
     const chosen = $("model-select").value;
-    settings.model = offered.includes(chosen) ? chosen
-      : offered.includes(p.defaultModel) ? p.defaultModel
-      : (offered.find((m) => /small|chat|instruct/i.test(m)) || offered[0]);
+    settings.model = offered.includes(chosen) && chosen !== "openrouter/free" ? chosen
+      : preferredModel(setupProvider, offered);
     if (!p.local) settings.keys[setupProvider] = key;
     const runner = $("runner-url").value.trim().replace(/\/+$/, "");
     settings.runnerUrl = runner;
@@ -1054,7 +1118,7 @@ function fallbackCandidates(primaryId) {
   for (const [cid, p] of Object.entries(PROVIDERS)) {
     if (cid === primaryId || p.notFree) continue;
     const known = Array.isArray(settings.validated[cid]) ? settings.validated[cid] : [];
-    const model = known.includes(p.defaultModel) ? p.defaultModel : (known[0] || (p.freeModels.includes(p.defaultModel) ? p.defaultModel : ""));
+    const model = known.length ? preferredModel(cid, known) : (p.freeModels.includes(p.defaultModel) ? p.defaultModel : "");
     if (p.local) { if (known.length && model) out.push({ id: cid, key: "", model }); }
     else if (settings.keys[cid] && model) out.push({ id: cid, key: settings.keys[cid], model });
     if (out.length >= 2) break;
@@ -1064,13 +1128,23 @@ function fallbackCandidates(primaryId) {
 async function chatWithRetries(id, key, model, messages, deadlineMs) {
   let attempt = 0;        /* 429/5xx retries, as before */
   let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
-  const candidates = [{ id, key, model }, ...fallbackCandidates(id)];
+  const knownHere = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
+  const altModel = sortOffered(id, knownHere.filter((m) => m !== model && m !== "openrouter/free"))[0];
+  const candidates = [{ id, key, model },
+    ...(altModel ? [{ id, key, model: altModel }] : []),
+    ...fallbackCandidates(id)];
   let ci = 0, emptyAttempts = 0;
   for (;;) {
     const cand = candidates[ci];
     try {
       active.inFlight = true;
-      const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal);
+      const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal, {
+        maxTokens: 2048 * Math.pow(2, Math.min(emptyRetries, 2)),
+        onReasoningFallback: (finishReason) => journal("reasoning",
+          PROVIDERS[cand.id].name + " (" + cand.model + ") returned reasoning with empty content" +
+          (finishReason ? " (finish_reason: " + finishReason + ")" : "") +
+          "; using the reasoning text as the answer. It may be truncated — treat it as unverified.")
+      });
       active.inFlight = false;
       if (ci > 0) {
         journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
@@ -1084,7 +1158,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
         emptyAttempts++;
         if (emptyRetries < 2) {
           emptyRetries++;
-          journal("retry", err.message + " Retrying the same model — empty-answer retry " + emptyRetries + " of 2 (attempt " + (emptyAttempts + 1) + "). Nothing was produced yet; Winkit will not invent an answer.");
+          journal("retry", err.message + " Retrying the same model with a higher token limit (" + (2048 * Math.pow(2, Math.min(emptyRetries, 2))) + ") — empty-answer retry " + emptyRetries + " of 2 (attempt " + (emptyAttempts + 1) + "). Nothing was produced yet; Winkit will not invent an answer.");
           setStep("Empty answer — retrying (" + emptyRetries + " of 2)…");
           await paceWait(Math.min(PROVIDERS[cand.id].paceMs || 1000, 7000));
           if (!active || active.killed) throw err;
@@ -1094,7 +1168,8 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
         if (ci + 1 < candidates.length) {
           ci++;
           const next = candidates[ci];
-          journal("fallback", err.message + " Empty-answer retries exhausted on " + PROVIDERS[cand.id].name + "; falling back to connected free provider " + PROVIDERS[next.id].name + " (" + next.model + ").");
+          journal("fallback", err.message + " Empty-answer retries exhausted on " + PROVIDERS[cand.id].name + " (" + cand.model + "); falling back to " +
+            (next.id === cand.id ? "a different model on the same provider: " + next.model : "connected free provider " + PROVIDERS[next.id].name + " (" + next.model + ")") + ".");
           setStep("Empty answers — falling back to " + PROVIDERS[next.id].name + "…");
           continue;
         }
@@ -1119,12 +1194,13 @@ async function runInBrowser(task, preset) {
   const id = settings.providerId;
   const p = PROVIDERS[id];
   const key = p.local ? "" : settings.keys[id];
-  const model = settings.model;
+  const model = effectiveModel(id);
   const run = newRun(task, preset, "this tab · " + p.name, model);
   active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: new AbortController(), inFlight: false, daemonBase: null, daemonId: null };
   beginRunView(run);
   const budget = preset.ms;
   const reserve = budget == null ? 0 : Math.min(Math.max(45000, budget * 0.1), budget / 3);
+  if (model !== settings.model) journal("model", "Saved model " + settings.model + " is a router that can pick a tiny model; using preferred named free model " + model + " instead.");
   journal("start", "Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
