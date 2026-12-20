@@ -1,6 +1,6 @@
 import { previewProxyUrl, rewriteHtmlForPreview, validateProxyTarget } from "@/lib/preview";
 import { jsonResponse, resolveOwner } from "@/lib/server/http";
-import { listeningPorts, previewWsTarget, proxyIntoVm, scopedWorkspaceId } from "../../../../_vm";
+import { MAX_PROXY_BYTES, declaredOversized, listeningPorts, previewWsTarget, proxyIntoVm, readStreamCapped, scopedWorkspaceId } from "../../../../_vm";
 
 /**
  * /api/preview/proxy/<workspaceId>/<port>/<path...> — same-origin reverse
@@ -52,7 +52,15 @@ async function handle(req: Request, ctx: { params: Promise<{ workspace: string; 
     const v = req.headers.get(name);
     if (v) headers[name] = v;
   }
-  const body = req.method === "GET" || req.method === "HEAD" ? Buffer.alloc(0) : Buffer.from(await req.arrayBuffer());
+  // Cap while streaming at the daemon's own 25 MiB preview-request limit:
+  // arrayBuffer() would buffer an unbounded body before the daemon's 413.
+  let body: Buffer = Buffer.alloc(0);
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    if (declaredOversized(req.headers, MAX_PROXY_BYTES)) return jsonResponse(413, { error: "preview request too large" });
+    const capped = await readStreamCapped(req.body, MAX_PROXY_BYTES);
+    if (!capped) return jsonResponse(413, { error: "preview request too large" });
+    body = capped;
+  }
   const url = new URL(req.url);
   const pathWithQuery = target.path + url.search;
 
