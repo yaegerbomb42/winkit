@@ -25,7 +25,9 @@ function harness(envOver = {}, runImpl) {
   const run = runImpl || (async (cmd, args) => {
     calls.push(args);
     if (args[0] === "port") return { stdout: "127.0.0.1:49152\n" };
-    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "running\n" };
+    if (args[0] === "inspect" && args[1] === "-f") {
+      return { stdout: args.includes("{{.State.Running}}") ? "true\n" : "running\n" };
+    }
     if (args[0] === "run") return { stdout: "abc123\n" };
     return { stdout: "" };
   });
@@ -95,6 +97,51 @@ test("routes: docker timeout parks session uncertain, quota blocks start", async
   fs.mkdirSync(ws, { recursive: true });
   fs.writeFileSync(path.join(ws, "big"), Buffer.alloc(4096));
   await assert.rejects(() => h2.executor.start({ userId: "u9", id: "cs-x" }), /disk quota/);
+});
+
+test("egress: WINKIT_COMPUTER_PROXY_IMAGE overrides the sidecar image", async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "inspect" && args[1] === "winkit-egress-proxy") {
+      throw Object.assign(new Error("no such container"), { stderr: "No such object" });
+    }
+    if (args[0] === "run") return { stdout: "abc123\n" };
+    return { stdout: "" };
+  };
+  const { executor } = harness({ WINKIT_COMPUTER_PROXY_IMAGE: "winkit/tinyproxy:local" }, run);
+  await executor.ensureEgress();
+  const runArgv = calls.find((a) => a[0] === "run" && a.includes("--name") && a[a.indexOf("--name") + 1] === "winkit-egress-proxy");
+  assert.ok(runArgv, "proxy run invoked");
+  assert.equal(runArgv.at(-1), "winkit/tinyproxy:local");
+});
+
+test("egress: keeps a running proxy container", async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "true\n" };
+    return { stdout: "" };
+  };
+  const { executor } = harness({}, run);
+  await executor.ensureEgress();
+  assert.ok(!calls.some((a) => a[0] === "rm"), "running proxy not removed");
+  assert.ok(!calls.some((a) => a[0] === "run"), "running proxy not recreated");
+});
+
+test("egress: recreates a stopped/exited proxy container", async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "false\n" };
+    if (args[0] === "run") return { stdout: "abc123\n" };
+    return { stdout: "" };
+  };
+  const { executor } = harness({}, run);
+  await executor.ensureEgress();
+  assert.ok(calls.some((a) => a[0] === "rm" && a[1] === "-f" && a[2] === "winkit-egress-proxy"), "stale proxy removed");
+  assert.ok(calls.some((a) => a[0] === "run" && a.includes("winkit-egress-proxy")), "proxy recreated");
+  assert.ok(calls.some((a) => a[0] === "network" && a[1] === "connect" && a[2] === "bridge"), "bridge reconnected");
 });
 
 test("executor: env file is 0600 and carries proxy + password", async () => {

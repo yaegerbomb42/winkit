@@ -1,0 +1,16 @@
+# Egress proxy sidecar for Winkit computer sessions (allowlist policy).
+# alpine:3.21 is multi-arch (amd64 + arm64), so this builds natively on the
+# Oracle Ampere aarch64 VPS. The daemon bind-mounts the generated config at
+# /etc/tinyproxy (readonly, files mode 0600) and runs the daemon as uid
+# 10001 (winkit), so the sidecar runs as the same non-root uid to read it.
+FROM alpine:3.21
+
+RUN apk add --no-cache tinyproxy \
+  && addgroup -g 10001 winkit \
+  && adduser -D -u 10001 -G winkit winkit \
+  && mkdir -p /run/tinyproxy /var/log/tinyproxy \
+  && chown -R winkit:winkit /run/tinyproxy /var/log/tinyproxy
+
+USER 10001
+EXPOSE 8888
+ENTRYPOINT ["tinyproxy", "-d", "-c", "/etc/tinyproxy/tinyproxy.conf"]

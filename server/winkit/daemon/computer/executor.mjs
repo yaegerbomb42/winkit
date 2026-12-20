@@ -51,10 +51,27 @@ export class ComputerExecutor {
     this.fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this.fs.writeFileSync(path.join(dir, "filter"), tinyproxyFilter(this.egress.allowlist), { mode: 0o600 });
     this.fs.writeFileSync(path.join(dir, "tinyproxy.conf"), tinyproxyConf({ port: this.egress.proxyPort }), { mode: 0o600 });
-    try { await this.#docker(["inspect", this.egress.proxyName]); }
-    catch {
+    const proxyName = this.egress.proxyName;
+    let proxyExists = false;
+    try { await this.#docker(["inspect", proxyName]); proxyExists = true; } catch {}
+    if (proxyExists) {
+      let running = false;
+      try {
+        const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Running}}", proxyName]);
+        running = String(stdout).trim() === "true";
+      } catch (e) {
+        if (e.code === "DOCKER_UNCERTAIN") throw e;
+      }
+      // A proxy left exited/stopped by an earlier crash cannot serve egress;
+      // remove it so it is recreated cleanly below.
+      if (!running) {
+        await this.#docker(["rm", "-f", proxyName]);
+        proxyExists = false;
+      }
+    }
+    if (!proxyExists) {
       await this.#docker([
-        "run", "--detach", "--name", this.egress.proxyName, "--restart", "unless-stopped",
+        "run", "--detach", "--name", proxyName, "--restart", "unless-stopped",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
         "--network", net,
         "--mount", `type=bind,src=${dir},dst=/etc/tinyproxy,readonly`,
@@ -62,7 +79,7 @@ export class ComputerExecutor {
         this.env.WINKIT_COMPUTER_PROXY_IMAGE || "tinyproxy/tinyproxy:latest",
       ]);
       // Second leg: bridge for actual outbound. Sessions never join it.
-      await this.#docker(["network", "connect", "bridge", this.egress.proxyName]);
+      await this.#docker(["network", "connect", "bridge", proxyName]);
     }
     return { policy: "allowlist", network: net, proxy: this.egress.proxyName, allowlist: this.egress.allowlist };
   }
