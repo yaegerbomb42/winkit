@@ -1894,10 +1894,20 @@ function renderWorkspace(runId) {
     renderNextActions(selected, "workspace-next");
   }
   if (!selected) { const wn = $("workspace-next"); if (wn) { wn.hidden = true; wn.innerHTML = ""; } }
-  $("chat-hint").textContent = "New messages start a fresh trajectory for " + currentPreset().spoken +
-    " (change the budget on the single task bar). Follow-up context is not carried yet \u2014 each run is one task, one output.";
+  renderChatHint();
   show("chat");
   refreshComputerPane();
+}
+function renderChatHint() {
+  $("chat-hint").textContent = "New messages start a fresh trajectory for " + currentPreset().spoken +
+    " (change the budget on the single task bar). Follow-up context is not carried yet \u2014 each run is one task, one output.";
+}
+/* The composer Start is disabled until there is text, like the task bar's
+   Start, and an empty submit says why instead of silently focusing. */
+function refreshChatSend() {
+  const has = !!$("chat-input").value.trim();
+  $("chat-send").disabled = !has;
+  $("chat-send").title = has ? "Start the run" : "Type a task first";
 }
 /* Agent computer (daemon micro-VM sessions). Real state only: controls appear
    only when the daemon is paired AND reports the computer enabled, and the
@@ -3027,7 +3037,7 @@ $("replay-play").addEventListener("click", () => {
 $("dashboard-link").addEventListener("click", renderDashboard);
 $("workspace-link").addEventListener("click", () => renderWorkspace());
 $("home-workspace-link").addEventListener("click", () => renderWorkspace());
-$("chat-new").addEventListener("click", () => { chatRunId = null; renderWorkspace(); $("chat-input").value = ""; $("chat-input").focus(); });
+$("chat-new").addEventListener("click", () => { chatRunId = null; renderWorkspace(); $("chat-input").value = ""; refreshChatSend(); $("chat-input").focus(); });
 $("chat-home").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("chat-dashboard").addEventListener("click", renderDashboard);
 $("computer-refresh").addEventListener("click", refreshComputerPane);
@@ -3064,9 +3074,14 @@ $("home-link").addEventListener("click", () => { show("home"); if (!active) $("t
 $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const task = $("chat-input").value.trim();
-  if (!task) { $("chat-input").focus(); return; }
+  if (!task) { $("chat-hint").textContent = "Type a task first."; $("chat-input").focus(); return; }
   $("chat-input").value = "";
+  refreshChatSend();
   startRun(task);
+});
+$("chat-input").addEventListener("input", () => {
+  refreshChatSend();
+  if ($("chat-hint").textContent === "Type a task first.") renderChatHint();
 });
 $("home-run-link").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
@@ -3475,6 +3490,7 @@ initNotify();
 refreshModelLink();
 autoGrow();
 refreshStart();
+refreshChatSend();
 refreshResultLink();
 probeDaemon();
 renderOnboarding();

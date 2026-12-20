@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover stranger scorecard
+.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover stranger scorecard verify-live release-proof rollback-release stranger-live demo funnel dead-buttons
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -66,3 +66,24 @@ stranger: ## headless stranger test + honest scorecard (wiring vs live)
 
 scorecard: ## weekly strategist scorecard (ARGS="--input metrics.json")
 	$(NODE) ops/scripts/weekly-scorecard.mjs $(ARGS)
+
+verify-live: ## verify live commit=main, llms.txt and VM/Claude routes (no deploy)
+	$(VPS) verify $(ARGS)
+
+release-proof: ## deploy site+daemon from main and verify it (operator approval required)
+	$(VPS) release $(ARGS)
+
+rollback-release: ## restore the previous recorded release (ARGS="--dry-run" to preview)
+	$(VPS) rollback $(ARGS)
+
+stranger-live: ## fresh-browser stranger walk (visit only unless ARGS="--submit")
+	$(NODE) ops/scripts/stranger-live.mjs $(ARGS)
+
+demo: ## record the demo (ARGS="--video demo.webm" or "--shots DIR")
+	$(NODE) ops/scripts/demo-record.mjs $(ARGS)
+
+funnel: ## read funnel visit/connect/first/second (ARGS="--file FILE" or "--url URL --token T")
+	$(NODE) ops/scripts/funnel.mjs $(ARGS)
+
+dead-buttons: ## sweep index.html for interactive elements with no handler
+	$(NODE) ops/scripts/dead-buttons.mjs --file index.html $(ARGS)
