@@ -37,6 +37,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 ## In progress
 - CEO1: ceo/famous-job-proof — GitHub->running app->change, deterministic recipes, eval run, demo prep
 - CEO1: muse/ui-polish-blocks — floating navbar, snap-in blocks, 3D prompt tilt, Lucide ISC icons
+- CEO1: muse/simple-vm-firstpaint — dead-simple first paint: bar+six choices left, VM screen visible right/below, auto free/local, advanced collapsed
 - CEO1: muse/zip-ui — uploaded UI zip audit, dark workspace visual + GitHub famous job on real routes
 - CEO1: muse/dead-simple-config — one bar + six choices (power/VM/contexts/oversight/tools/effort+fallback), wired run config, optional view toggles
 - CEO2: ceo2/ceo-comms (#195) comms+board

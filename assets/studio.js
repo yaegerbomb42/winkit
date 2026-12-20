@@ -70,13 +70,14 @@
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
   root.innerHTML = `<canvas id="sky" aria-hidden="true"></canvas>
 <div class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Task</button><button data-nav="v">VM</button><button data-nav="t">Telemetry</button><button data-nav="o">Output</button></nav><span class="spacer"></span><span class="live-dot" title="Local-first"></span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>Runs</span></button><span class="sep"></span>${square("preferences", "Settings (S)", "gear")}</div>
-<main id="landing"><img id="mascot" src="./assets/wink.svg" alt=""><h1>What should I work on?</h1>
+<main id="landing"><section id="task-col"><h1>Give AI a computer.</h1><p id="tagline">Type a task, press Start. No setup — free/local power is automatic; pair a machine only when you want the live VM.</p>
 <form id="compose"><textarea id="prompt" rows="3" placeholder="Describe a task for Winkit…" aria-label="Task" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
 <button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Local VM</span>${icon("down")}</button>
 <span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start ${icon("arrow")}</button></div></form>
-<div id="note" role="status"></div><div class="row"><button class="pill" id="choices-summary" type="button"></button></div><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><section id="blocks" aria-label="What Winkit can do">${[["pc","Watch the VM","See the agent computer live, take over anytime.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals first","Destructive or external actions ask you.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></main>
+<div id="note" role="status"></div><div id="landing-choices" aria-label="Six run choices"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Watch the VM","See the agent computer live, take over anytime.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals first","Destructive or external actions ask you.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></section>
+<aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">This is where your agent's computer appears — live, never faked. Start a task now; pair your machine anytime to watch it work here.</p></aside></main>
 <div id="deck" hidden><div class="row" id="statusline"><span id="readout" role="status"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
 <nav id="tabs" aria-label="Workspace panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
 <div id="grid">${keys.map((k) => `<article hidden class="pane" id="pane-${k}"><h3>${icon(tabs[k][1])}${tabs[k][0]}<span class="spacer"></span><button data-pane="${k}" aria-label="Close ${tabs[k][0]}">${icon("close")}</button></h3><div id="content-${k}"></div></article>`).join("")}</div></div>
@@ -158,7 +159,7 @@
   let panes = storage.get("panes", []).filter((k) => keys.includes(k)),
     focus = panes.at(-1),
     expanded = false;
-  let mode = storage.get("mode", "claude"),
+  let mode = storage.get("mode", "auto"),
     attachments = [],
     running = false,
     paused = false,
@@ -178,6 +179,7 @@
     localRun = null;
   const paired = () =>
     settings.daemonTokenBase && daemonTokenFor(settings.daemonTokenBase);
+  const effectiveMode = () => mode === "auto" ? (paired() ? "claude" : "tab") : mode;
   const note = (s) => {
     $("note").textContent = s;
   };
@@ -222,27 +224,30 @@
     root.classList.toggle("expanded", expanded);
     $("deck").hidden = $("new-task").hidden = !expanded;
     $("engine-label").textContent =
-      mode === "claude"
+      effectiveMode() === "claude"
         ? paired()
           ? mobile.matches
             ? "Claude"
             : "Claude Code"
           : "Local VM"
-        : PROVIDERS[settings.providerId].name;
+        : (mode === "auto" && !paired() ? "Auto · Free" : PROVIDERS[settings.providerId].name);
     settings.preset = runConfig().oversight;
     $("length-choice").value = settings.preset;
-    $("choices-summary").textContent = configSummaryText() + " — change";
-    if (!$("studio-choices").contains($("run-choices"))) $("studio-choices").append($("run-choices"));
+    $("choices-summary").textContent = configSummaryText() + " — settings";
+    if (!$("landing-choices").contains($("run-choices"))) $("landing-choices").append($("run-choices"));
+    $("vm-state").textContent = paired() ? "Paired · live" : "Not paired yet";
+    $("vm-dot").className = paired() ? "on" : "";
     $("length-label").textContent = duration[settings.preset] || settings.preset;
     for (const btn of root.querySelectorAll("nav button"))
       btn.setAttribute("aria-pressed", String(visible(btn.dataset.pane)));
     for (const k of keys) $("pane-" + k).hidden = !visible(k);
-    if (visible("v") && !$("vm-host").contains($("computer-screen"))) {
-      for (const id of vmNodes) $("vm-host").append($(id));
+    const vmHome = visible("v") ? $("vm-host") : (!expanded ? $("landing-vm-host") : null);
+    if (vmHome && !vmHome.contains($("computer-screen"))) {
+      for (const id of vmNodes) vmHome.append($(id));
       if (paired()) refreshComputerPane();
       else
         computerSetScreenText(
-          "VM offline. Pair your machine to request a computer.",
+          "Your VM screen will appear here. Pair your machine to power it — or just press Start and work without it.",
         );
     }
     if (!expanded) sky();
@@ -274,6 +279,7 @@
   listen("studio-return", home);
   listen("preferences", () => pane("s"));
   listen("choices-summary", () => pane("s", true));
+  listen("vm-open", () => pane("v", true));
   listen("studio-runs", () => {
     pane("t", true);
     void sync(true);
@@ -1099,15 +1105,14 @@
       $("prompt").focus();
       return;
     }
-    if (mode === "claude" && !paired()) {
+    if (effectiveMode() === "claude" && !paired()) {
       state = "Offline";
       pane("s", true);
-      note(
-        "Pair your machine or select a connected provider. Your task is still here.",
-      );
+      note("Pair your machine or pick Free keys / Local Ollama above. Your task is still here.");
       return;
     }
-    if (mode === "tab" && !hasUsableModel()) {
+    if (effectiveMode() === "tab" && !hasUsableModel()) {
+      note("One quick step: connect a free key or local Ollama — then Start works with no other setup. Your task is saved here.");
       openSetup();
       return;
     }
@@ -1125,8 +1130,9 @@
     localRun = null;
     state = "Starting…";
     pane("t", true);
+    if (runConfig().vm === "on") pane("v", true);
     try {
-      if (mode === "claude") {
+      if (effectiveMode() === "claude") {
         const opts = {};
         if ($("cc-model").value) opts.model = $("cc-model").value;
         if ($("cc-plan").checked) opts.planOnly = true;

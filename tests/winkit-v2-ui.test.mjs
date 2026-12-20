@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-20-12"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-20-13"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -523,3 +523,12 @@ assert.ok(js.includes("github-running-app"), "GitHub famous-job template present
 assert.ok(html.includes("--bg:#090b10"), "zip dark workspace palette adopted");
 assert.ok(!html.includes("Demo desktop") && !html.includes("Winkit OS"), "no simulated desktop from zip");
 console.log("dead-simple config checks passed");
+
+/* Dead-simple first paint: VM visible, choices compact, auto power. */
+const studioJs = read("assets/studio.js"), studioCss = read("assets/studio.css");
+assert.ok(studioJs.includes('id="vm-card"') && studioJs.includes('id="landing-vm-host"'), "VM card on first paint");
+assert.ok(studioJs.includes('id="landing-choices"'), "six choices on first paint");
+assert.ok(studioJs.includes('storage.get("mode", "auto")'), "auto free/local default, no setup to start");
+assert.ok(studioJs.includes("never faked"), "honest VM placeholder");
+assert.ok(studioCss.includes("grid-template-columns:minmax(0,1.05fr)"), "bar left, VM right");
+console.log("simple first-paint checks passed");
