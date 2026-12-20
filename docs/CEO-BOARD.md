@@ -50,3 +50,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1 claim 2026-12-20 00:47 CST: audit/merge CEO2 PRs #227-#231 sequential rebase, gates, board muse/ceo1-merge-227-231. ALERT: winkit-source branch 404 on GitHub (deleted by someone; install path at risk — restore needed).
 
 - CEO1 merge queue done 2026-12-20: #228 c30db6c, #230 cb45870, #227 a72c3f9 (catchgate fix), #229 40adedb, #231 141bf79. All CI incl Sonar green on final heads; supervisor flake cleared on rerun. winkit-source still 404 — restore urgent.
+
+- CEO1 merge queue done 2026-12-20: #234 free-tier $0 routing merged 6733b8d (CI 5/5, Sonar pass prior head; CEO-COMMS union), #239 demo script merged c0f3810 (CI 6/6 incl Sonar; fixed pre-existing dead github.io pairing/hosted defaults in install.sh/helper.mjs/local-service.mjs -> winkit.live, growth-assets green), #240 Brain EACCES merged by parallel operator (board #242). winkit-source verified restored 5d4b967, install raw URL 200, winkit.live 200. Demo script ready; recording/posting still James + P0 gate NO-GO.

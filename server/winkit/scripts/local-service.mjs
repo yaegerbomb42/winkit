@@ -63,7 +63,7 @@ export function serviceContext(opts = {}) {
     // default): the bar is hosted, so the daemon's own pairing link
     // (WINKIT_APP) must point there, not at a localhost port nothing serves.
     webUrl: cfg && cfg.webUrl === null
-      ? "https://yaegerbomb42.github.io"
+      ? "https://winkit.live"
       : cfg?.webUrl || `http://127.0.0.1:${Number(cfg?.webPort || process.env.PORT || DEFAULT_WEB_PORT)}`,
     runner: !!cfg?.runner,
     logDir: path.join(prefix, "logs"),

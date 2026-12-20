@@ -40,7 +40,7 @@ Helper options:
                    Winkit, create/start the VM, open the web app already paired.
                    Extra helper flags pass through (--model, --no-vm, --no-open,
                    --uninstall, --purge). --check/--dry-run stay read-only.
-                   Pairing opens https://yaegerbomb42.github.io/#pair=<code>
+                   Pairing opens https://winkit.live/#pair=<code>
                    (the hosted bar; the daemon + model stay on this machine).
                    Cold vs warm timing, honestly: docs/setup-timing.md.
 
