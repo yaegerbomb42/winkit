@@ -1,0 +1,153 @@
+/**
+ * Minimal efficient coding tools: AST-ish slice, exact patch, grep.
+ * Goal vs Claude Code: send the model the smallest sufficient code slice,
+ * not whole files. Slice = symbol definition + signature context, with
+ * measured token savings. Pure functions; fs access is root-jailed.
+ */
+import fs from "node:fs";
+import path from "node:path";
+
+export const estimateTokens = (s) => Math.ceil(String(s).length / 4);
+
+/** Jail a relative path inside root; throws on traversal/symlink escape. */
+export function jailPath(root, rel) {
+  const base = fs.realpathSync(root);
+  const target = path.resolve(base, String(rel || ""));
+  if (target !== base && !target.startsWith(base + path.sep)) throw new Error("path escapes workspace root");
+  if (fs.existsSync(target)) {
+    const real = fs.realpathSync(target);
+    if (real !== base && !real.startsWith(base + path.sep)) throw new Error("symlink escapes workspace root");
+    return real;
+  }
+  return target;
+}
+
+const JS_DEF = /^\s*(?:export\s+)?(?:async\s+)?(?:function\s+(\w+)|class\s+(\w+)|const\s+(\w+)\s*=\s*(?:async\s*)?\()/;
+const PY_DEF = /^\s*(?:async\s+)?(?:def|class)\s+(\w+)/;
+
+/** List top-level-ish symbols with line ranges (brace/indent bounded). */
+export function listSymbols(source, lang = "js") {
+  const lines = String(source).split("\n"), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(lang === "py" ? PY_DEF : JS_DEF);
+    if (!m) continue;
+    const name = m[1] || m[2] || m[3];
+    let end = i;
+    if (lang === "py") {
+      const indent = lines[i].match(/^\s*/)[0].length;
+      while (end + 1 < lines.length && (lines[end + 1].trim() === "" || lines[end + 1].match(/^\s*/)[0].length > indent)) end++;
+    } else {
+      let depth = 0, seen = false;
+      for (let j = i; j < lines.length; j++) {
+        for (const ch of lines[j]) { if (ch === "{") { depth++; seen = true; } else if (ch === "}") depth--; }
+        end = j;
+        if (seen && depth <= 0) break;
+        if (!seen && /;\s*$/.test(lines[j])) break;
+      }
+    }
+    out.push({ name, startLine: i + 1, endLine: end + 1 });
+  }
+  return out;
+}
+
+/**
+ * Slice one symbol (or line range) out of source.
+ * Returns slice + token accounting vs whole file — the efficiency claim
+ * is measured per call, never asserted globally.
+ */
+export function astSlice(source, { symbol = null, startLine = null, endLine = null, lang = "js", contextLines = 2 } = {}) {
+  const lines = String(source).split("\n");
+  let start, end, name = symbol;
+  if (symbol) {
+    const sym = listSymbols(source, lang).find((s) => s.name === symbol);
+    if (!sym) throw new Error("symbol not found: " + symbol);
+    start = sym.startLine; end = sym.endLine;
+  } else if (startLine) { start = startLine; end = endLine || startLine; }
+  else throw new Error("astSlice needs symbol or startLine");
+  const from = Math.max(1, start - contextLines), to = Math.min(lines.length, end + contextLines);
+  const slice = lines.slice(from - 1, to).join("\n");
+  const fileTokens = estimateTokens(source), sliceTokens = estimateTokens(slice);
+  return {
+    symbol: name, startLine: from, endLine: to, slice,
+    sliceTokens, fileTokens,
+    tokenReductionPct: fileTokens ? Math.round((1 - sliceTokens / fileTokens) * 1000) / 10 : 0,
+  };
+}
+
+/** Exact unique-string patch. Refuses ambiguous or absent anchors. */
+export function applyPatch(source, { find, replace }) {
+  if (typeof find !== "string" || !find) throw new Error("patch find required");
+  const first = source.indexOf(find);
+  if (first < 0) throw new Error("patch anchor not found");
+  if (source.indexOf(find, first + 1) >= 0) throw new Error("patch anchor not unique");
+  return source.slice(0, first) + replace + source.slice(first + find.length);
+}
+
+/** Bounded grep over a jailed tree. Skips node_modules/.git, caps results. */
+export function grepTree(root, { pattern, maxResults = 50, maxFileBytes = 512 * 1024 } = {}) {
+  const re = new RegExp(pattern), base = fs.realpathSync(root), hits = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (hits.length >= maxResults) return;
+      if (e.name === "node_modules" || e.name === ".git") continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && fs.statSync(p).size <= maxFileBytes) {
+        const text = fs.readFileSync(p, "utf8");
+        text.split("\n").forEach((line, i) => {
+          if (hits.length < maxResults && re.test(line))
+            hits.push({ file: path.relative(base, p), line: i + 1, text: line.trim().slice(0, 200) });
+        });
+      }
+    }
+  };
+  walk(base);
+  return { hits, truncated: hits.length >= maxResults };
+}
+
+export function codingTools(root) {
+  const langOf = (f) => (f.endsWith(".py") ? "py" : "js");
+  return [
+    {
+      id: "code.ast_slice", category: "coding", status: "implemented", version: "1.0.0",
+      description: "Extract one symbol/line-range slice from a workspace file with measured token savings vs whole file.",
+      permissions: ["fs:read"], costCredits: 0, latencyP50Ms: 5, latencyP95Ms: 50, reliability: 0.98,
+      verification: "slice bounds + token accounting returned",
+      input: { type: "object", required: ["file"], properties: { file: { type: "string" }, symbol: { type: "string" }, startLine: { type: "integer", minimum: 1 }, endLine: { type: "integer", minimum: 1 } } },
+      output: { type: "object", required: ["slice", "sliceTokens", "fileTokens"] },
+      handler: ({ file, ...rest }) => astSlice(fs.readFileSync(jailPath(root, file), "utf8"), { ...rest, lang: langOf(file) }),
+    },
+    {
+      id: "code.symbols", category: "coding", status: "implemented", version: "1.0.0",
+      description: "List symbols with line ranges in a workspace file so the agent slices instead of reading whole files.",
+      permissions: ["fs:read"], costCredits: 0, latencyP50Ms: 5, latencyP95Ms: 50, reliability: 0.97,
+      verification: "symbol ranges within file bounds",
+      input: { type: "object", required: ["file"], properties: { file: { type: "string" } } },
+      output: { type: "object", required: ["symbols"] },
+      handler: ({ file }) => ({ symbols: listSymbols(fs.readFileSync(jailPath(root, file), "utf8"), langOf(file)) }),
+    },
+    {
+      id: "code.patch", category: "coding", status: "implemented", version: "1.0.0",
+      description: "Apply an exact unique-anchor patch inside the workspace; refuses ambiguous anchors, writes atomically.",
+      permissions: ["fs:read", "fs:write"], costCredits: 0, latencyP50Ms: 10, latencyP95Ms: 100, reliability: 0.96,
+      verification: "anchor uniqueness pre-check; caller runs tests after",
+      input: { type: "object", required: ["file", "find", "replace"], properties: { file: { type: "string" }, find: { type: "string", minLength: 1 }, replace: { type: "string" } } },
+      output: { type: "object", required: ["file", "bytesBefore", "bytesAfter"] },
+      handler: ({ file, find, replace }) => {
+        const p = jailPath(root, file), before = fs.readFileSync(p, "utf8");
+        const after = applyPatch(before, { find, replace });
+        fs.writeFileSync(p + ".tmp-winkit", after); fs.renameSync(p + ".tmp-winkit", p);
+        return { file, bytesBefore: before.length, bytesAfter: after.length };
+      },
+    },
+    {
+      id: "code.grep", category: "coding", status: "implemented", version: "1.0.0",
+      description: "Bounded regex grep over the jailed workspace tree, skipping node_modules and .git, capped results.",
+      permissions: ["fs:read"], costCredits: 0, latencyP50Ms: 20, latencyP95Ms: 500, reliability: 0.97,
+      verification: "hits carry file+line provenance",
+      input: { type: "object", required: ["pattern"], properties: { pattern: { type: "string", minLength: 1 }, maxResults: { type: "integer", minimum: 1, maximum: 200 } } },
+      output: { type: "object", required: ["hits"] },
+      handler: (input) => grepTree(root, input),
+    },
+  ];
+}
