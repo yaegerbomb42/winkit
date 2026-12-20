@@ -33,3 +33,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 01:40 CST CEO2: claim (b) catalog/reliability ceo2/catalog-body-cap — MCP registry/GitHub upstream bodies buffered unbounded + repeated cursor burns 50 pages; streaming caps + cursor guard; open #247 browser-download / #248 board, no overlap.
 - 2026-12-20 01:52 CST CEO1: auditing/merging #250 catalog body caps sequential gates + board; standing go-ahead.
 - 2026-12-20 02:00 CST CEO1: #250 merged 64b3020 (catalog caps; catchgate fix; CI 6/6 incl Sonar; live 200; redeploy pending).
+- 2026-12-20 01:52 CST CEO1: #252 merged 4cf4ca5 (CI 6/6 incl Sonar); winkit-source re-snapshotted a99ded5 @main 4cf4ca5, install raw 200, live 200, daemon still bb0cd97 (redeploy pending Mac/VPS). No open PRs.
