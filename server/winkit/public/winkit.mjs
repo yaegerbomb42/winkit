@@ -18036,6 +18036,13 @@ function vncRoute(pathname) {
   return { id: m[1], rest: m[2] || "" };
 }
 
+/** Computer-session screen: /computer/sessions/:id/screen[/view|/ticket|/<asset>] */
+export function computerScreenRoute(pathname) {
+  const m = String(pathname || "").match(/^\/computer\/sessions\/([^/]+)\/screen(?:\/(.*))?$/);
+  if (!m) return null;
+  return { id: decodeURIComponent(m[1]), rest: m[2] || "" };
+}
+
 async function proxyStatic(w, rest, res) {
   if (!w.vncHostPort) {
     const ins = await inspectContainer(w.name);
@@ -18077,6 +18084,35 @@ async function handleUpgrade(req, socket, head) {
   const check = validateRequest(policy, req, { websocket: true, allowOpaqueOrigin: preview?.kind === "ws" });
   if (!check.ok) return rejectUpgrade(socket, check.status, "Forbidden");
   if (preview && preview.kind === "ws") return handlePreviewUpgrade(req, socket, head, preview, url);
+  const screen = computerScreenRoute(url.pathname);
+  if (screen && screen.rest === "" && computerRoutes) {
+    const target = computerRoutes.resolveScreenTicket(url.searchParams.get("ticket") || "", screen.id);
+    if (!target?.hostPort) return rejectUpgrade(socket, 401, "Unauthorized");
+    const upstream = net.connect(target.hostPort, "127.0.0.1");
+    upstream.setNoDelay(true);
+    socket.setNoDelay(true);
+    const fail = () => { upstream.destroy(); socket.destroy(); };
+    upstream.on("error", fail);
+    socket.on("error", fail);
+    upstream.on("connect", () => {
+      const lines = ["GET /websockify HTTP/1.1"];
+      for (let i = 0; i < req.rawHeaders.length; i += 2) {
+        const k = req.rawHeaders[i];
+        const lk = k.toLowerCase();
+        if (lk === "host" || lk === "origin" || lk === "cookie" || lk === "authorization") continue;
+        if (/[\r\n]/.test(k) || /[\r\n]/.test(String(req.rawHeaders[i + 1]))) continue;
+        lines.push(k + ": " + req.rawHeaders[i + 1]);
+      }
+      lines.push("Host: 127.0.0.1:" + target.hostPort);
+      upstream.write(lines.join("\r\n") + "\r\n\r\n");
+      if (head && head.length) upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    socket.on("close", () => upstream.destroy());
+    upstream.on("close", () => socket.destroy());
+    return;
+  }
   const route = vncRoute(url.pathname);
   if (!route || route.rest !== "" || !isValidWorkspaceId(route.id)) return rejectUpgrade(socket, 404, "Not Found");
   if (!tickets.consume(url.searchParams.get("ticket"), route.id)) return rejectUpgrade(socket, 401, "Unauthorized");
@@ -18476,17 +18512,42 @@ const server = http.createServer(async (req, res) => {
       if (!payload) return json(res, 404, { error: "shared run not found" });
       return json(res, 200, { ...payload, expiresAt: grant.expiresAt }, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
     }
-    // Computer screen proxy: ticket-scoped (iframes cannot send auth headers).
-    const screenMatch = p.match(/^\/computer\/sessions\/([^/]+)\/screen$/);
-    if (screenMatch && req.method === "GET" && computerRoutes) {
-      const target = computerRoutes.resolveScreenTicket(url.searchParams.get("ticket") || "", decodeURIComponent(screenMatch[1]));
-      if (!target?.hostPort) return json(res, 401, { error: "invalid or expired screen ticket" });
-      const upstream = http.request({ host: "127.0.0.1", port: target.hostPort, path: "/", method: "GET" }, (up) => {
-        res.writeHead(up.statusCode || 502, { ...up.headers, "cache-control": "no-store", "referrer-policy": "no-referrer" });
-        up.pipe(res);
-      });
-      upstream.on("error", () => { if (!res.headersSent) json(res, 502, { error: "computer screen unavailable" }); });
-      return upstream.end();
+    // Computer screen stream: same shape as workspace VNC. The viewer page
+    // is ticket-scoped (iframes cannot send auth headers), noVNC assets
+    // proxy from the session's websockify, and the display itself rides
+    // the ticket-gated WebSocket upgrade in handleUpgrade. Proxying only
+    // websockify "/" (the old code) could never stream: assets and the
+    // WS both 404ed.
+    const screenRoute = computerRoutes ? computerScreenRoute(p) : null;
+    if (screenRoute && req.method === "GET") {
+      const ticket = url.searchParams.get("ticket") || "";
+      if (screenRoute.rest === "") {
+        // Legacy novncPath: send the iframe to the viewer page.
+        res.writeHead(302, { location: p + "/view?ticket=" + encodeURIComponent(ticket), "cache-control": "no-store" });
+        return res.end();
+      }
+      if (screenRoute.rest === "view") {
+        const target = computerRoutes.resolveScreenTicket(ticket, screenRoute.id);
+        if (!target?.hostPort) return json(res, 401, { error: "invalid or expired screen ticket" });
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+        return res.end(VIEWER_HTML("/computer/sessions/" + screenRoute.id + "/screen", ticket, target.vncPassword || ""));
+      }
+      if (screenRoute.rest !== "ticket") {
+        const hostPort = computerRoutes.screenHostPort(screenRoute.id);
+        if (!hostPort) return json(res, 503, { error: "computer screen unavailable" });
+        const clean = sanitizeProxyPath("/" + screenRoute.rest);
+        if (clean === null) return json(res, 400, { error: "invalid path" });
+        try {
+          const r = await fetch("http://127.0.0.1:" + hostPort + clean, { redirect: "manual", signal: AbortSignal.timeout(10000) });
+          res.writeHead(r.status, {
+            "content-type": r.headers.get("content-type") || "application/octet-stream",
+            "cache-control": "no-cache", "x-content-type-options": "nosniff",
+          });
+          return res.end(Buffer.from(await r.arrayBuffer()));
+        } catch {
+          return json(res, 502, { error: "computer screen unreachable" });
+        }
+      }
     }
     if (p === "/waitlist" || p.startsWith("/account/")) {
       const body = req.method === "POST" ? safeJson(await readBody(req, 64 * 1024)) || {} : {};
@@ -18593,6 +18654,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true, expiresInMs: PAIR_TTL_MS });
     }
 
+    const screenTicketRoute = computerRoutes ? computerScreenRoute(p) : null;
+    if (screenTicketRoute && screenTicketRoute.rest === "ticket" && req.method === "POST") {
+      const refreshed = computerRoutes.refreshScreenTicket(auth.namespace || "operator", screenTicketRoute.id);
+      if (!refreshed) return json(res, 404, { error: "session not found" });
+      return json(res, 200, refreshed);
+    }
     if (vr && vr.rest === "ticket" && req.method === "POST") {
       if (!isValidWorkspaceId(vr.id)) throw new HttpError(400, "invalid workspace id");
       if (!namespaceAllows(auth.namespace, vr.id)) throw new HttpError(403, "workspace is not part of this session");
