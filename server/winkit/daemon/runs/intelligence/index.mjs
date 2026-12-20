@@ -18,7 +18,6 @@ export { ContextOS } from "../context-os.mjs";
 export { MemoryGraph } from "./memory-graph.mjs";
 export { VerifierSociety } from "./verifier-society.mjs";
 export * as compiler from "./trajectory-compiler.mjs";
-export * as mathCore from "./math-core.mjs";
 export * as strategyCore from "./strategy-core.mjs";
 
 const KIND_TO_TYPE = { reasoning: "think", code: "tool", writing: "think",
