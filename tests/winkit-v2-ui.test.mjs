@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-19-9"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-19-10"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -424,7 +424,7 @@ console.log("winkit-v2-ui: all checks passed");
 
 /* Sprint: onboarding, provider health, shareable replay, PWA install. */
 assert.match(html, /id="onboard"/, "first-run onboarding present");
-assert.ok(js.includes("First output in under 2 minutes") || html.includes("First output in under 2 minutes"));
+assert.ok(html.includes("once you have a free key"), "2-minute claim scoped to having a free key");
 assert.ok(js.includes("EXAMPLE_TASKS"), "example task chips");
 assert.ok(js.includes("recordHealth") && js.includes("providerHealth"), "provider health evidence");
 assert.ok(js.includes("health-recheck"), "provider health re-check");

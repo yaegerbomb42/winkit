@@ -4,7 +4,7 @@ This repo is the Winkit site plus its backends, in one tree:
 
 | Part | Path | What it is |
 |---|---|---|
-| Static site (primary) | `index.html`, `assets/`, `apps/winkit/` | Static site + Winkit Pages export, served at https://winkit.live (GitHub Pages mirror: https://yaegerbomb42.github.io) |
+| Static site (primary) | `index.html`, `assets/`, `apps/winkit/` | Static site + Winkit Pages export, served at https://winkit.live (the old yaegerbomb42.github.io mirror 404s since the repo rename — do not link it) |
 | Backend (VPS source of truth) | `server/winkit/` | The Winkit daemon — deployed to the Oracle VPS. (The former `server/yaeger-api/` backend was removed 2026-12-19, dead on the VPS and unused; git history preserves it — restore with `git checkout <pre-removal-sha> -- server/yaeger-api`.) |
 | Ops | `ops/` | **Read `ops/AGENTS.md` before any VPS/deploy work.** Service registry, deploy/doctor scripts, dated inventory |
 

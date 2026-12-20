@@ -15,7 +15,7 @@
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Winkit — give it a deadline, not a dial">
 <link rel="canonical" href="https://winkit.live/">
-<meta name="twitter:card" content="summary_large_card">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Winkit — the 24/7 agent harness">
 <meta name="twitter:description" content="One task, one time budget, one output. Free providers or your own compute; no account, keys stay in your browser.">
 <meta name="twitter:image" content="https://winkit.live/assets/og-card.png">
@@ -321,7 +321,7 @@
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
       <section class="onboard" id="onboard" aria-labelledby="onboard-title" hidden>
-        <h2 id="onboard-title">First output in under 2 minutes</h2>
+        <h2 id="onboard-title">First output in about 2 minutes, once you have a free key</h2>
         <p class="quiet" style="margin:0">Fastest path: pick an example (or type your own), connect a free model, press Start. No account.</p>
         <ol id="onboard-steps"></ol>
         <div class="chips" id="example-chips" role="group" aria-label="Example tasks"></div>
@@ -3304,7 +3304,7 @@ function renderOnboarding() {
   if (box.hidden) return;
   const steps = [
     [!!$("task").value.trim(), "Type a task, or tap an example below"],
-    [hasUsableModel(), hasUsableModel() ? "Model connected: " + PROVIDERS[settings.providerId].name : "Connect a free model (about a minute; key stays in this browser)"],
+    [hasUsableModel(), hasUsableModel() ? "Model connected: " + PROVIDERS[settings.providerId].name : "Connect a free model (key stays in this browser)"],
     [hasRuns, "Press Start and get your first output"]
   ];
   $("onboard-steps").innerHTML = steps.map(([done, label]) =>
