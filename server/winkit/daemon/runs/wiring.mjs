@@ -2,6 +2,10 @@
 // Pure helpers; the daemon monolith owns when they run. Every hook is
 // flag-gated by the caller (WINKIT_PILLAR1/2/3=off => legacy behavior).
 import { sliceToolResult, compileContext, estimateTokens } from "./pillar2.mjs";
+import { ContextOS, ContextSession, SwapStore, contextOsEnabled } from "./context-os.mjs";
+export { ContextOS, ContextSession, contextOsEnabled } from "./context-os.mjs";
+export { CONTEXT_OS_TOOLS, dispatchContextTool, joinContextChild }
+  from "./context-os-tools.mjs";
 
 export const pillarEnabled = (n, env = process.env) =>
   env[`WINKIT_PILLAR${n}`] !== "off";
@@ -120,4 +124,17 @@ export function providerPacingRates(pacer, models, { queued = 0 } = {}) {
     const rates = pacer.rates(dedup, { queued, horizonMs: 60_000 });
     return Object.fromEntries([...rates].map(([k, v]) => [k, Math.round(v * 1000) / 1000]));
   } catch { return null; }
+}
+
+// ---------- 6. Context OS session factory ----------
+// One address space per run. Frame budget defaults to a conservative
+// slice of the smallest free-tier window; callers with a known model
+// window pass budgetTokens. WINKIT_CONTEXT_OS=off => null (legacy
+// transcript context), matching the pillar flag convention.
+export function createContextSession({ runId = "run", budgetTokens = 32_000,
+  swapPath = null, env = process.env } = {}) {
+  if (!contextOsEnabled(env)) return null;
+  return new ContextSession({ runId,
+    os: new ContextOS({ frameBudgetTokens: budgetTokens, name: runId,
+      swap: new SwapStore({ path: swapPath }) }) });
 }
