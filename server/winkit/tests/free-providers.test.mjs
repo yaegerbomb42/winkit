@@ -182,7 +182,7 @@ test("validate: oversized model-list body is capped, not buffered whole", async 
 test("validate: redirects refused so key headers cannot leak to a redirect target", async () => {
   let seenOpts = null;
   const r = await validateProviderKey("gemini", KEY, {
-    fetch: async (url, opts) => { seenOpts = opts; return new Response('{"models":[]}', { status: 200 }); },
+    fetch: async (url, opts) => { seenOpts = opts; return new Response('{"models":[{"name":"models/gemini-3.8-flash"}]}', { status: 200 }); },
   });
   assert.equal(r.ok, true);
   assert.equal(seenOpts.redirect, "error");
@@ -215,4 +215,31 @@ test("validate: returned model list capped, free intersection still sees the tai
   assert.equal(r.ok, true);
   assert.ok(r.models.length <= 1000, `models ${r.models.length}`);
   assert.deepEqual(r.freeModels, ["openai/gpt-oss-120b"]);
+});
+
+test("validate: 200 JSON without a model list is not key accepted; openrouter/free never fabricated", async () => {
+  // A captive portal / proxy / misrouted endpoint can answer 200 with JSON
+  // that is not a model list. Shape-less or empty lists prove nothing about
+  // the key, and configureFreeProvider would save the profile as verified.
+  for (const body of [{}, { error: { message: "bad key" } }, { data: "nope" }, { data: [] }, [], { models: null }, { data: [{ id: "" }, {}] }]) {
+    const r = await validateProviderKey("groq", KEY, { fetch: okJson(body) });
+    assert.equal(r.ok, false, JSON.stringify(body));
+    assert.equal(r.status, 200);
+    assert.match(r.error, /not proven|no models/);
+    assert.ok(!JSON.stringify(r).includes(KEY));
+  }
+  const gem = await validateProviderKey("gemini", KEY, { fetch: okJson({ models: [] }) });
+  assert.equal(gem.ok, false);
+  const oll = await validateProviderKey("ollama", "", { fetch: okJson({ models: [] }) });
+  assert.equal(oll.ok, false);
+  assert.match(oll.error, /no models pulled/);
+  // No :free ids in the live list => no free models, alias included.
+  const or = await validateProviderKey("openrouter", KEY, { fetch: okJson({ data: [{ id: "openai/gpt-4o" }] }) });
+  assert.equal(or.ok, true);
+  assert.deepEqual(or.freeModels, []);
+  // Duplicate ids collapse, order preserved.
+  const dup = await validateProviderKey("groq", KEY, {
+    fetch: okJson({ data: [{ id: "openai/gpt-oss-120b" }, { id: "openai/gpt-oss-120b" }, { id: "x" }] }),
+  });
+  assert.deepEqual(dup.models, ["openai/gpt-oss-120b", "x"]);
 });
