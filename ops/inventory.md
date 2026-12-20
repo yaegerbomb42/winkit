@@ -11,7 +11,7 @@ Dated snapshot from read-only probes (`ops/scripts/vps.mjs inventory` / `doctor`
 | CPU / RAM | 4 cores / 23 GiB (idle load ~0.08) |
 | Disk | 193 GB root, 51 GB used, 143 GB free (27%) |
 | Uptime at probe | 145 days |
-| Public IP / DNS | `147.224.158.118`; wildcard-friendly `147-224-158-118.sslip.io` (Let's Encrypt, TLS 1.3) |
+| Public IP / DNS | `147.224.158.118`; canonical `winkit.live` + `www` + `api` (A records, Let's Encrypt), wildcard-friendly `147-224-158-118.sslip.io` (fallback origin) |
 | SSH | port 22, key-only. `ubuntu` (admin, passwordless sudo) via `~/.ssh/infra_vps_key`; `agent` (docker group, key-only, one named key per agent — `muse` registered at probe time) |
 | Extras | `fail2ban`, `unattended-upgrades`, Oracle Cloud Agent, unified monitoring; `tailscaled` installed but **logged out** (unused) |
 
@@ -43,6 +43,8 @@ NPM data lives in `~/puck-battle-arena/npm-data` (the dir name is legacy). The s
 
 Plus `npm-data/nginx/custom/server_proxy.conf`: injects `Access-Control-Allow-Origin: https://yaegerbomb42.github.io` (credentials, fixed header list) server-wide — this is what lets Pages call the API. Reload after manual edits: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`. NPM admin UI on `:81`.
 
+**2026-12-20 addition (winkit.live):** new file-managed hosts `60.conf` (`winkit.live`/`www` -> static `/data/site`, `/winkit/` -> daemon) and `61.conf` (`api.winkit.live` -> daemon), sources versioned in `ops/proxy/`. Cert is Let's Encrypt `winkit.live` (3 SANs, renew cron 03:27). `55.conf` was not modified (sha256 `b44e521b…e549102`); sslip remains the fallback origin.
+
 Operator note from 2026-12-15 cleanup (`~/services/README.md`): `~/services/{proxy,winkit,multiplayer}` are symlink/index dirs over the real dirs above; archive of that cleanup in `~/archive/2026-12-15-cleanup/`. This repo's `ops/` is now the canonical layer over the same layout.
 
 ## yaeger-api specifics
@@ -59,6 +61,7 @@ Operator note from 2026-12-15 cleanup (`~/services/README.md`): `~/services/{pro
 |---|---|
 | `*/5 * * * *` | `~/infra/scripts/watchdog.sh` → `~/infra/watchdog.log` |
 | `17 3 * * *` | certbot renew `sslip-50..54` + NPM reload |
+| `27 3 * * *` | certbot renew `winkit.live` + NPM reload |
 | `17 4 * * 0` | `~/services/backup.sh` → `~/backups/weekly` (weekly backups) |
 | `0 9,21 * *` | `~/infra/bots/harambe-facebook` run (owner's bot; untouched by ops work) |
 
