@@ -168,7 +168,13 @@ export class ComputerSessionManager {
     if (!s) throw Object.assign(new Error(`unknown session ${id}`), { code: "SESSION_UNKNOWN" });
     this.#transition(s, to, fields);
     if (TERMINAL.has(to) || to === "yielded") this.#tryAdmit();
-    if (TERMINAL.has(to)) this.#pruneTerminal();
+    if (TERMINAL.has(to)) {
+      // Retention window is by terminal recency, not request order: a
+      // long-lived session requested early stays in the evidence window.
+      this.sessions.delete(id);
+      this.sessions.set(id, s);
+      this.#pruneTerminal();
+    }
     return this.view(s);
   }
 

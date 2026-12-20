@@ -259,6 +259,11 @@ export class ComputerScheduler {
     task.done = true;
     task.success = !!success;
     if (success) this.successes++;
+    // Retention window is by completion recency, not enrollment: a
+    // long-lived task enrolled early must not prune itself (view() below
+    // would throw TASK_UNKNOWN) ahead of tasks that finished before it.
+    this.tasks.delete(taskId);
+    this.tasks.set(taskId, task);
     this.#pruneDone();
     this.#admitWaiters();
     this.#emit("complete", task, { success: task.success, occupancyMs: task.occupancyMs });

@@ -80,3 +80,19 @@ test("completed scheduler tasks pruned; taskId reusable after eviction", async (
   assert.equal(s.metrics().successes, 600, "success count survives pruning");
   assert.equal(s.enroll({ taskId: "t0", userId: "u0-again" }).ok, true, "evicted taskId reusable");
 });
+
+test("long-lived task completing late does not prune itself", async () => {
+  let t = 0;
+  const s = new ComputerScheduler({ slots: 1, now: () => t });
+  s.enroll({ taskId: "long", userId: "u" });
+  for (let i = 0; i < 300; i++) {
+    s.enroll({ taskId: `t${i}`, userId: `u${i}` });
+    await s.complete(`t${i}`, { success: true });
+    t += 1;
+  }
+  const r = await s.complete("long", { success: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.task.taskId, "long");
+  assert.equal(r.task.done, true);
+  assert.equal(s.view("long").done, true, "latest completion retained");
+});
