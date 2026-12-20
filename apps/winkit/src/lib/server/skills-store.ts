@@ -61,8 +61,17 @@ export function saveCustomSkill(
   fs.mkdirSync(target, { recursive: true });
   const file = path.join(target, "SKILL.md");
   const tmp = file + ".tmp-" + process.pid;
-  fs.writeFileSync(tmp, renderSkillMd(skill), { mode: 0o644 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, renderSkillMd(skill), { mode: 0o644 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (cleanup) {
+      if ((cleanup as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.error("winkit: could not remove temp file " + tmp + ":", cleanup);
+      }
+    }
+    throw e;
+  }
   if (opts.previousSlug && opts.previousSlug !== skill.slug && SLUG_RE.test(opts.previousSlug)) {
     fs.rmSync(path.join(dir, opts.previousSlug), { recursive: true, force: true });
   }

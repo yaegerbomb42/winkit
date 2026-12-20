@@ -34,8 +34,17 @@ function readJsonFile(file: string): unknown {
 function writeJsonAtomic(file: string, value: unknown): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
-  fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o644 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o644 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (cleanup) {
+      if ((cleanup as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.error("winkit: could not remove temp file " + tmp + ":", cleanup);
+      }
+    }
+    throw e;
+  }
 }
 
 export function loadArchive(workspaceId: string, home?: string): EvolutionArchive {
