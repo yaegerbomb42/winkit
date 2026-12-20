@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-20-11"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-20-12"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -22,7 +22,7 @@ const js = scripts[0];
 
 /* First paint is one bar with the required presets. */
 assert.match(html, /id="task"/);
-for (const label of ["10m", "30m", "1h", "4h", "12h", "24h", "Until done"]) {
+for (const label of ["10m", "1h", "Overnight", "Until done"]) {
   assert.ok(js.includes('label: "' + label + '"'), "preset " + label);
 }
 assert.match(html, /viewport-fit=cover/);
@@ -96,9 +96,9 @@ assert.ok(sw.includes('startsWith(BASE + "apps/")'), "service worker leaves othe
 /* Old Winkit UI restored at apps/winkit (VM screen), root workspace primary. */
 assert.ok(!redirect.includes('http-equiv="refresh"'), "apps/winkit is the real old UI, not a redirect stub");
 assert.match(redirect, /\/apps\/winkit\/_next\//, "old UI export assets wired");
-assert.match(html, /id="view-chat">/, "workspace/VM view is first paint");
-assert.match(html, /id="view-home" hidden/, "single task bar is secondary (#home)");
-assert.ok(js.includes("renderWorkspace();"), "workspace renders on load");
+assert.match(html, /id="view-home">/, "dead-simple task bar is first paint");
+assert.match(html, /id="view-chat" hidden/, "workspace/VM is an optional toggle view");
+assert.ok(js.includes('location.hash === "#workspace"'), "workspace reachable at #workspace");
 for (const id of ["claude-run","claude-pause","claude-resume","claude-stop"])
   assert.ok(html.includes('id="'+id+'"') && js.includes('$("'+id+'")'), id+" wired");
 assert.ok(js.includes('claudeCall("/claude/run"'), "Claude run route wired");
@@ -267,8 +267,8 @@ assert.equal(log.events.at(-1).event, "connect", "newest event kept at cap");
 assert.equal(log.events[0].t, 1, "oldest event dropped at cap");
 
 /* CEO cycle 2: stranger-friction fixes. */
-assert.match(html, /connect a free model or local Ollama first/, "first paint names the connect gate");
-assert.match(html, /id="run-for-label">Run for</, "visible preset label");
+assert.match(html, /One task bar\. Six choices\./, "first paint is dead simple");
+assert.ok(js.includes('label: "Run without oversight"'), "oversight choice labelled");
 assert.ok(js.includes('spoken: "until done, no time cap"'), "preset spoken labels");
 assert.ok(js.includes("Until done has no time cap"), "until-done quota warning");
 assert.match(html, /\.presets\{display:flex;flex-wrap:wrap/, "presets wrap instead of hidden horizontal scroll");
@@ -317,7 +317,7 @@ assert.match(html, /\.presets\{[^}]*flex-wrap:wrap/, "presets wrap instead of hi
 assert.ok(html.includes("#task::placeholder{color:#6f695d}"), "placeholder contrast meets WCAG AA (5.36:1 on surface)");
 assert.ok(js.includes('$("past-link").addEventListener("click", renderPast)'), "home Past runs link opens the past view");
 assert.ok(js.includes('$("output-past").addEventListener("click", renderPast)'), "output Past runs button opens the past view");
-assert.ok(js.includes("keepFocus && p.id === settings.preset") && js.includes("b.focus()"), "preset re-render keeps keyboard focus");
+assert.ok(js.includes("keepFocusKey === choice.key") && js.includes("b.focus()"), "choice re-render keeps keyboard focus");
 assert.ok(js.includes("keepProviderFocus && id === setupProvider"), "provider re-render keeps keyboard focus");
 assert.ok(js.includes('b.setAttribute("aria-controls", "dash-panel")'), "dashboard tabs reference their panel");
 assert.match(html, /id="dash-tabs" role="tablist"|role="tablist"[^>]*id="dash-tabs"/, "dashboard tab container is a tablist");
@@ -420,7 +420,7 @@ assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
 assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
 
 /* Restored old UI: workspace/VM first paint, single bar secondary. */
-assert.match(html, /id="view-chat">/, "workspace/VM visible at first paint");
+assert.match(html, /id="view-chat" hidden/, "workspace/VM optional, not first paint");
 assert.ok(html.indexOf('id="view-home"') < html.indexOf('id="view-chat"'), "single bar is first view");
 for (const id of ["chat-runs","chat-thread","chat-form","computer-screen","computer-rows","workspace-link"])
   assert.ok(html.includes('id="'+id+'"'), "workspace element "+id);
@@ -452,7 +452,7 @@ assert.equal(rt.output, "hello");
 assert.equal(rt.shared, true);
 
 /* stranger audit: computer selling point + decluttered first paint */
-assert.ok(html.includes("its own VM in the Workspace"));
+assert.ok(html.includes("watch the VM, telemetry, thinking, files, or output only if you want to"));
 assert.ok(html.includes('id="sched-row" hidden'));
 assert.ok(js.includes("Type a task first"));
 
@@ -478,3 +478,30 @@ assert.equal(trajFns.fmtTokens(1500), "1.5k");
 const tr = {}; trajFns.recordUsage(tr, { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 });
 trajFns.recordUsage(tr, null);
 assert.equal(tr.tokens.total, 150); assert.equal(tr.tokens.calls, 2);
+
+/* Dead-simple six choices: mirror of daemon run-config + wiring. */
+const runCfgSrc = read("server/winkit/daemon/runs/run-config.mjs");
+for (const v of ["free","ollama","paid","claude-sub","agent-managed","approve-each","primary-only","free-only","overnight"]) {
+  assert.ok(js.includes('"'+v+'"') && runCfgSrc.includes('"'+v+'"'), "config value mirrored: "+v);
+}
+for (const label of ["Power","Local VM","Contexts","Run without oversight","Tools & connectors","Effort","If a model fails"])
+  assert.ok(js.includes('label: "'+label+'"'), "choice label "+label);
+assert.ok(html.includes('id="run-choices"') && html.includes('id="advanced"'), "choices visible, advanced collapsed");
+assert.ok(html.indexOf('id="run-choices"') < html.indexOf('id="advanced"'), "choices before advanced");
+assert.ok(js.includes("settings.runConfig") && js.includes("normalizeRunConfig"), "config persisted in settings");
+assert.ok(js.includes('cfg.power === "claude-sub"'), "claude-sub power routes to daemon Claude Code");
+assert.ok(js.includes("maybeRequestVm"), "VM choice requests a real computer session");
+assert.ok(js.includes("config: normalizeRunConfig(runConfig())"), "config sent to daemon runs");
+assert.ok(js.includes("fallbackChain"), "fallback chain sent to daemon");
+assert.ok(js.includes('runConfig().fallback === "primary-only"'), "fallback choice wired in browser");
+assert.ok(js.includes('id="view-toggles"') || html.includes('id="view-toggles"'), "optional view toggles present");
+for (const v of ["VM","Telemetry","Thinking","Files","Output"])
+  assert.ok(js.includes('"'+v+'"'), "view toggle "+v);
+const normalizeRunConfig = new Function("RUN_CONFIG_OPTIONS", "RUN_CONFIG_DEFAULTS",
+  extract("normalizeRunConfig") + "\nreturn normalizeRunConfig;")(
+  { power:["free","ollama","paid","claude-sub"], vm:["on","off"], contexts:["one","many"], oversight:["10m","1h","overnight","until-done"], tools:["agent-managed","approve-each","off"], effort:["fast","balanced","max"], fallback:["auto","primary-only","free-only"] },
+  { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
+assert.deepEqual(normalizeRunConfig(null), { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
+assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).power, "free");
+assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).vm, "off");
+console.log("dead-simple config checks passed");

@@ -23,6 +23,7 @@ export function effectiveClaudeEnv(env = process.env) {
   return { ...env, ...ollamaClaudeEnv({ model: env.WINKIT_OLLAMA_MODEL,
     host: env.WINKIT_OLLAMA_HOST || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
 }
+import { normalizeRunConfig, runConfigPrompt, OVERSIGHT_MS } from "./run-config.mjs";
 
 export const CLAUDE_TELEMETRY_CAP = 2000;
 
@@ -256,17 +257,21 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       if (live.has(userId)) return { status: 409, body: { error: "already_running" } };
       const prompt = String(body.prompt || "").trim();
       if (!prompt) return { status: 400, body: { error: "prompt_required" } };
+      const config = normalizeRunConfig(body.config);
+      const oversightMs = OVERSIGHT_MS[config.oversight];
       const handleRun = runClaudeTask({
-        prompt, workspaceDir, sessionId: session.claudeSessionId, env, spawnFn,
-        timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || 0, 0), 86_400_000),
+        prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
+        workspaceDir, sessionId: session.claudeSessionId, env, spawnFn,
+        timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || oversightMs || 0, 0), 86_400_000),
         onTelemetry: (rec) => store.append(userId, [rec]),
       });
+      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: "claude-code", kind: "config", config }], { runConfig: config });
       live.set(userId, handleRun);
       handleRun.promise.then((r) => {
         live.delete(userId);
         store.append(userId, [], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome });
       }).catch(() => live.delete(userId));
-      return { status: 202, body: { ok: true, running: true, resumed: !!session.claudeSessionId } };
+      return { status: 202, body: { ok: true, running: true, resumed: !!session.claudeSessionId, config } };
     }
     if (pathname === "/claude/takeover" && method === "POST") {
       const run = live.get(userId);
