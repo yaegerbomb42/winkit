@@ -25,6 +25,8 @@ export function effectiveClaudeEnv(env = process.env) {
     host: env.WINKIT_OLLAMA_HOST || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
 }
 import { normalizeRunConfig, runConfigPrompt, OVERSIGHT_MS } from "./run-config.mjs";
+import { compileTrajectory, trajectoryPrompt, ResourceController, normalizeQuotas } from "./resource-controller.mjs";
+export { compileTrajectory, ResourceController, normalizeQuotas } from "./resource-controller.mjs";
 
 export const CLAUDE_TELEMETRY_CAP = 2000;
 
@@ -185,67 +187,124 @@ export function claudeAvailable(env = process.env, spawnFn = spawn) {
 }
 
 /**
- * Run one Claude Code task in the user's workspace, streaming telemetry.
- * Takeover: pause()/resume() SIGSTOP/SIGCONT the child (local power);
- * stop() terminates. Outcome is honest: spawn failure or nonzero exit is
- * reported, never dressed as success.
+ * Run one Claude Code task in the user's workspace, streaming telemetry,
+ * under a compiled trajectory envelope (resource-controller.mjs): hard
+ * deadline, token/cost/tool quotas, protected verification reserve, and
+ * stall recovery. Verify-window / stall transitions terminate the current
+ * attempt and resume the same Claude session with a verify/recovery prompt
+ * (the CLI cannot be steered mid-stream — resume is the honest mechanism).
+ * Takeover: pause()/resume() SIGSTOP/SIGCONT (resource clock freezes too);
+ * stop() terminates. SIGTERM escalates to SIGKILL after killGraceMs.
+ * Outcome is honest: deadline/quota/stalled/stopped are never dressed as done.
  */
-export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env) } = {}) {
+export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env), resourcePlan = null, quotas = null, effort = "balanced", tickMs = null, killGraceMs = 5000, now = () => Date.now() } = {}) {
   if (!prompt || !workspaceDir) throw new Error("prompt and workspaceDir required");
   fs.mkdirSync(workspaceDir, { recursive: true });
-  const started = Date.now();
+  const started = now();
+  const plan = resourcePlan || compileTrajectory({ deadlineMs: timeoutMs > 0 ? timeoutMs : null, effort, quotas: quotas || {} });
+  const controller = new ResourceController(plan, { startedAt: started });
   const records = [];
-  let child;
-  try {
-    const invocation = adapter.buildInvocation({ prompt, sessionId, extraArgs, env });
-    child = spawnFn(invocation.command, invocation.args, {
-      cwd: workspaceDir, env: effectiveClaudeEnv(invocation.env), stdio: ["ignore", "pipe", "pipe"],
-      detached: process.platform !== "win32",
-    });
-  } catch (e) {
-    return { promise: Promise.resolve({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records) }), pause() {}, resume() {}, stop() {} };
-  }
-  let buf = "", stderr = "", settled = false;
-  const timer = timeoutMs > 0 ? setTimeout(() => signalTask(child, "SIGTERM"), timeoutMs) : null;
-  const promise = new Promise((resolve) => {
-    const finish = (result) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(result);
-    };
-    child.stdout?.on("data", (chunk) => {
+  let child = null, buf = "", stderr = "", settled = false, attempt = 0;
+  let currentSessionId = sessionId, pendingTransition = null, stopReason = null, manualStop = false;
+  let tick = null, killTimer = null;
+  const emit = (rec) => { records.push(rec); onTelemetry(rec); };
+  emit({ at: started, elapsedMs: 0, engine: adapter.id, kind: "resource-plan", plan });
+  let resolvePromise;
+  const promise = new Promise((resolve) => { resolvePromise = resolve; });
+  const finish = (result) => {
+    if (settled) return;
+    settled = true;
+    if (tick) clearInterval(tick);
+    if (killTimer) clearTimeout(killTimer);
+    resolvePromise({ ...result, plan, resource: controller.snapshot(now()), decisions: controller.decisions });
+  };
+  const terminate = () => {
+    if (!child) return;
+    signalTask(child, "SIGTERM");
+    if (killTimer) clearTimeout(killTimer);
+    killTimer = setTimeout(() => { if (!settled && child) signalTask(child, "SIGKILL"); }, killGraceMs);
+    killTimer.unref?.();
+  };
+  const enforce = () => {
+    if (settled || !child || pendingTransition || stopReason) return;
+    const d = controller.check(now());
+    if (d.action === "continue") return;
+    emit({ at: now(), elapsedMs: now() - started, engine: adapter.id, kind: "resource-decision", action: d.action, reason: d.reason, phase: d.phase, tokensUsed: d.tokensUsed, toolCalls: d.toolCalls, recoveries: d.recoveries });
+    if (d.action === "stop") { stopReason = d.reason; terminate(); }
+    else { pendingTransition = d; terminate(); }
+  };
+  const spawnAttempt = (promptText, resumeId) => {
+    attempt += 1; buf = "";
+    let invocation;
+    try {
+      invocation = adapter.buildInvocation({ prompt: promptText, sessionId: resumeId, extraArgs, env });
+      child = spawnFn(invocation.command, invocation.args, {
+        cwd: workspaceDir, env: effectiveClaudeEnv(invocation.env), stdio: ["ignore", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+    } catch (e) {
+      finish({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records), sessionId: currentSessionId, attempts: attempt });
+      return;
+    }
+    const thisChild = child;
+    thisChild.stdout?.on("data", (chunk) => {
       buf += chunk;
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
         if (!line) continue;
         let ev; try { ev = JSON.parse(line); } catch { continue; }
-        for (const rec of telemetryFromClaudeEvent(ev, { elapsedMs: Date.now() - started, engine: adapter.id })) {
-          records.push(rec); onTelemetry(rec);
+        for (const rec of telemetryFromClaudeEvent(ev, { elapsedMs: now() - started, engine: adapter.id })) {
+          if (rec.sessionId) currentSessionId = rec.sessionId;
+          controller.observe(rec, now());
+          emit(rec);
         }
+        enforce(); // quota breaches stop immediately, not at next tick
       }
     });
-    child.stderr?.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
-    child.on("error", (e) => finish({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records) }));
-    child.on("close", (code) => {
+    thisChild.stderr?.on("data", (d) => { stderr = (stderr + d).slice(-4000); });
+    thisChild.on("error", (e) => {
+      if (thisChild !== child) return;
+      finish({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records), sessionId: currentSessionId, attempts: attempt });
+    });
+    thisChild.on("close", (code) => {
+      if (thisChild !== child || settled) return;
+      if (killTimer) clearTimeout(killTimer);
+      child = null;
+      if (pendingTransition && !manualStop) {
+        const d = pendingTransition; pendingTransition = null;
+        const text = d.action === "verify-now"
+          ? "Winkit: verification reserve reached. Stop implementing. Verify what exists (run the relevant tests/checks), fix only verification-blocking defects, then report what is verified, what is partial, and what remains — honestly."
+          : `Winkit: stall recovery ${controller.recoveries}/${plan.maxRecoveries}. You made no progress for ${Math.round(plan.stallMs / 1000)}s. State where you are stuck in one line, pick a different concrete next step, and continue the original task within the remaining envelope.`;
+        spawnAttempt(text, currentSessionId);
+        return;
+      }
       const result = [...records].reverse().find((r) => r.kind === "result");
       let outcome = "uncertain";
-      if (result) outcome = result.ok ? "done" : "failed";
+      if (stopReason) outcome = stopReason === "deadline" ? "deadline" : stopReason === "stalled" ? "stalled" : "quota";
+      else if (manualStop) outcome = "stopped";
+      else if (result) outcome = result.ok ? "done" : "failed";
       finish({
-        ok: code === 0 && !!result?.ok,
-        outcome,
-        exitCode: code, error: code === 0 ? null : (stderr.trim().slice(-500) || `claude exited ${code}`),
-        sessionId: result?.sessionId || records.find((r) => r.kind === "session")?.sessionId || sessionId,
-        records, summary: summarizeTelemetry(records),
+        ok: !stopReason && !manualStop && code === 0 && !!result?.ok,
+        outcome, exitCode: code,
+        error: stopReason ? `resource controller stopped run: ${stopReason}`
+          : code === 0 ? null : (stderr.trim().slice(-500) || `claude exited ${code}`),
+        sessionId: result?.sessionId || currentSessionId, records,
+        summary: summarizeTelemetry(records), attempts: attempt,
       });
     });
-  });
+  };
+  spawnAttempt(`${trajectoryPrompt(plan)}\n\n${prompt}`, sessionId);
+  if (!settled) {
+    const every = tickMs ?? Math.min(1000, Math.max(25, Math.floor(plan.stallMs / 4)));
+    tick = setInterval(enforce, every);
+    tick.unref?.();
+  }
   return {
-    promise,
-    pause() { signalTask(child, "SIGSTOP"); },
-    resume() { signalTask(child, "SIGCONT"); },
-    stop() { signalTask(child, "SIGTERM"); },
+    promise, plan, controller,
+    pause() { controller.pause(now()); if (child) signalTask(child, "SIGSTOP"); },
+    resume() { controller.resume(now()); if (child) signalTask(child, "SIGCONT"); },
+    stop() { manualStop = true; pendingTransition = null; terminate(); },
   };
 }
 
@@ -268,7 +327,7 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
     const session = store.ensure(userId, workspaceDir);
     if (pathname === "/claude/state" && method === "GET") {
       const probe = adapter.status ? await adapter.status({ env, spawnFn }) : await claudeAvailable(env, spawnFn);
-      return { status: 200, body: { ok: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), session: store.snapshot(userId) } };
+      return { status: 200, body: { ok: true, engine: adapter.id, localPowered: true, isolation: session.isolation, relay: session.relay, claude: probe, running: live.has(userId), resource: live.get(userId)?.controller?.snapshot() || null, session: store.snapshot(userId) } };
     }
     if (pathname === "/claude/run" && method === "POST") {
       if (live.has(userId)) return { status: 409, body: { error: "already_running" } };
@@ -276,19 +335,21 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       if (!prompt) return { status: 400, body: { error: "prompt_required" } };
       const config = normalizeRunConfig(body.config);
       const oversightMs = OVERSIGHT_MS[config.oversight];
+      const quotas = normalizeQuotas(body.quotas);
+      const deadlineMs = Math.min(Math.max(Number(body.timeoutMs) || oversightMs || 0, 0), 86_400_000);
+      const resourcePlan = compileTrajectory({ deadlineMs: deadlineMs || null, effort: config.effort, quotas });
       const handleRun = runClaudeTask({
         prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
-        workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter,
-        timeoutMs: Math.min(Math.max(Number(body.timeoutMs) || oversightMs || 0, 0), 86_400_000),
+        workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter, resourcePlan,
         onTelemetry: (rec) => { store.append(userId, [rec]); record(userId, rec); },
       });
       store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "config", config }], { runConfig: config });
       live.set(userId, handleRun);
       handleRun.promise.then((r) => {
         live.delete(userId);
-        store.append(userId, [], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome });
+        store.append(userId, [], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastResource: r.resource || null, lastPlan: r.plan || null });
       }).catch(() => live.delete(userId));
-      return { status: 202, body: { ok: true, running: true, resumed: !!session.claudeSessionId, config } };
+      return { status: 202, body: { ok: true, running: true, resumed: !!session.claudeSessionId, config, plan: resourcePlan } };
     }
     if (pathname === "/claude/takeover" && method === "POST") {
       const run = live.get(userId);

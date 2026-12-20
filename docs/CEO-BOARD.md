@@ -88,3 +88,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 
 - Agent OS mission UI (CEO1): launcher What would you like to accomplish, autonomy/time/start, six choices collapsed in settings, 3-col mission objective/plan | live stream+VM | telemetry/artifacts/approvals, direct instruction, history, verified/uncertain/failed. PR pending.
 - GROWTH claim 2026-12-20 muse/growth-st7-funnel: ST7 in aggregateMetrics+funnel readout, Pro $12 waitlist price consistency (select was $19/$49/$149), tester-funnel/Pro-readiness doc. NO posting, NO Stripe. Open #359 studio UI / #341 claude-merc no overlap.
+
+- 2026-12-20 17:00 CST CEO1 claim 8h sprint TRAJECTORY COMPILER + RESOURCE CONTROLLER muse/trajectory-resource — wire compiled deadline/quota/verification-reserve/stall-recovery into Claude Code adapter (library-only today), measurable tests, PR+merge gates.
