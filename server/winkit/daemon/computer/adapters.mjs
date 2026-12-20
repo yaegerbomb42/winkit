@@ -22,6 +22,6 @@ export function powerOnboarding({ollama=null,vmRuntime=null,hasKey=false,paired=
  steps.push(vmRuntime?{id:"vm",state:"ready",detail:`${vmRuntime} detected, start local VM`}:{id:"vm",state:"one-click",detail:"Install Podman/Colima/WSL2 runtime, start isolated workspace"});
  steps.push(hasKey?{id:"key",state:"ready",detail:"Key saved locally only"}:{id:"key",state:"optional",detail:"Paste free/paid key, stored browser/daemon vault 0600, never VPS"});
  steps.push(paired?{id:"pair",state:"ready",detail:"Daemon paired"}:{id:"pair",state:"one-click",detail:"Pair local daemon with winkit.live"});
- return{ready:steps.every(s=>s.state==="ready"||s.state==="optional"),steps,next:steps.find(s=>s.state!=="ready"&&s.state!=="optional")||null};
+ const next=steps.find(s=>s.state!=="ready"&&s.state!=="optional")||null; return{ready:!next,steps,next};
 }
 export function takeoverState(s="agent"){return{owner:s,agentInput:s==="agent",userInput:s==="user",resumeRequiresReobserve:s==="user"};}
