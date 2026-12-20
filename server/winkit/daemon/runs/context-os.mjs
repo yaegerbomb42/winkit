@@ -55,7 +55,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { deflateSync, inflateSync } from "node:zlib";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 
-export const CONTEXT_OS_VERSION = "1.0.0";
+export const CONTEXT_OS_VERSION = "1.1.0";
 export const contextOsEnabled = (env = process.env) =>
   env.WINKIT_CONTEXT_OS !== "off";
 
@@ -88,26 +88,96 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 // ---------------------------------------------------------------- pages
 export const PAGE_KINDS = Object.freeze([
   "goal", "constraint", "fact", "plan", "tool-result", "file", "code",
-  "verdict", "journal", "summary", "scratch", "system",
+  "verdict", "journal", "summary", "scratch", "system", "evidence",
 ]);
 // Kinds that are pinned by default: losing them loses the run.
 export const PINNED_KINDS = new Set(["goal", "constraint", "verdict", "system"]);
+// Constraint pages are protected: they cannot be unpinned or evicted.
+export const PROTECTED_KINDS = new Set(["constraint"]);
+// Five memories the OS pages independently of page kind.
+export const MEMORY_KINDS = Object.freeze([
+  "working", "project", "preferences", "evidence", "history",
+]);
+export const AUTH_SCOPES = Object.freeze([
+  "public", "run", "workspace", "user", "admin",
+]);
+export const AUTH_SCOPE_RANK = Object.freeze({
+  public: 0, run: 1, workspace: 2, user: 3, admin: 4,
+});
+const MEMORY_VALUE = Object.freeze({
+  working: 1, project: 1.4, preferences: 2, evidence: 1.8, history: 0.6,
+});
+const VALIDITY_STATUSES = new Set(["valid", "stale", "revoked"]);
+
+export function defaultMemoryFor(kind, memory) {
+  if (MEMORY_KINDS.includes(memory)) return memory;
+  if (kind === "evidence") return "evidence";
+  if (kind === "journal" || kind === "summary") return "history";
+  return "working";
+}
+
+export function normalizeProvenance(provenance, source) {
+  if (provenance && typeof provenance === "object") {
+    return {
+      source: provenance.source ?? source ?? null,
+      origin: provenance.origin ?? provenance.source ?? source ?? null,
+      capturedAt: provenance.capturedAt ?? now(),
+      derivedFrom: provenance.derivedFrom ?? null,
+      method: provenance.method ?? null,
+    };
+  }
+  return { source: source ?? null, origin: source ?? null,
+    capturedAt: now(), derivedFrom: null, method: null };
+}
+
+export function normalizeValidity(validity) {
+  if (validity == null) return { status: "valid", validUntil: null };
+  if (typeof validity === "boolean")
+    return { status: validity ? "valid" : "revoked", validUntil: null };
+  const status = VALIDITY_STATUSES.has(validity.status) ? validity.status : "valid";
+  const validUntil = validity.validUntil == null ? null : Number(validity.validUntil);
+  return { status, validUntil: Number.isFinite(validUntil) ? validUntil : null };
+}
+
+export function pageIsValid(page, at = now()) {
+  const v = page?.validity ?? { status: "valid", validUntil: null };
+  if (v.status === "revoked" || v.status === "stale") return false;
+  if (v.validUntil != null && v.validUntil < at) return false;
+  return true;
+}
+
+/** Hierarchical auth: caller rank must cover the page scope. Null = internal. */
+export function authAllows(pageScope, callerScopes) {
+  if (callerScopes == null) return true;
+  const held = Array.isArray(callerScopes) ? callerScopes : [callerScopes];
+  if (held.includes("admin")) return true;
+  const scope = AUTH_SCOPES.includes(pageScope) ? pageScope : "run";
+  if (scope === "public") return true;
+  const max = Math.max(-1, ...held.map((s) => AUTH_SCOPE_RANK[s] ?? -1));
+  return max >= (AUTH_SCOPE_RANK[scope] ?? AUTH_SCOPE_RANK.run);
+}
 
 let pageSeq = 0;
 export class Page {
   constructor({ id, kind = "fact", text = "", key = null, pinned = null,
     readOnly = false, reloadCost = null, value = 1, source = null,
-    parentId = null, generation = 0, capability = null } = {}) {
+    parentId = null, generation = 0, capability = null, memory = null,
+    provenance = null, validity = null, confidence = null, authScope = null,
+    protected: protectedFlag = null } = {}) {
     this.id = id ?? `pg-${++pageSeq}-${randomUUID().slice(0, 8)}`;
     if (!PAGE_KINDS.includes(kind))
       throw new ContextOSError("BAD_KIND", `unknown page kind ${kind}`);
     this.kind = kind;
+    this.memory = defaultMemoryFor(kind, memory);
     this.key = key;                    // semantic key for fault-by-name
     this.text = String(text ?? "");
     this.tokens = estimateTokens(this.text);
     this.hash = contentHash(this.text);
-    this.pinned = pinned ?? PINNED_KINDS.has(kind);
-    this.readOnly = readOnly;
+    this.protected = protectedFlag ?? PROTECTED_KINDS.has(kind);
+    const pinDefault = PINNED_KINDS.has(kind) || this.memory === "preferences"
+      || this.protected;
+    this.pinned = this.protected ? true : (pinned ?? pinDefault);
+    this.readOnly = readOnly || this.protected;
     this.dirty = false;                // written since last swap writeback
     this.referenced = true;            // CLOCK second-chance bit
     this.resident = true;
@@ -115,14 +185,22 @@ export class Page {
     this.refCount = 1;
     this.reloadCost = reloadCost ?? this.tokens; // tokens to re-derive
     this.value = value;                // caller-assessed worth multiplier
-    this.source = source;              // provenance (tool, file, run...)
+    this.provenance = normalizeProvenance(provenance, source);
+    this.source = this.provenance.source; // provenance (tool, file, run...)
+    this.validity = normalizeValidity(validity);
+    const conf = confidence == null
+      ? (this.memory === "evidence" ? 0.8 : 0.6) : Number(confidence);
+    this.confidence = clamp(Number.isFinite(conf) ? conf : 0.6, 0, 1);
+    this.authScope = AUTH_SCOPES.includes(authScope) ? authScope : "run";
     this.parentId = parentId;
     this.generation = generation;
     this.capability = capability;      // token required to share/export
     this.createdAt = now();
     this.lastAccessAt = this.createdAt;
     this.accessCount = 0;
+    this.reuseCount = 0;
     this.faultCount = 0;
+    this.refaultCount = 0;
     this.evictCount = 0;
     this.swapKey = null;               // content address in swap
     this.mmap = null;                  // {path, offset, length} if file-backed
@@ -136,7 +214,10 @@ export class Page {
     const recency = Math.exp(-ageMs / 600_000);          // 10-min half-ish
     const frequency = Math.log1p(this.accessCount);
     const pRefault = clamp(0.05 + 0.55 * recency + 0.1 * frequency, 0, 0.98);
-    return (pRefault * this.reloadCost * this.value) / Math.max(1, this.tokens);
+    const mem = MEMORY_VALUE[this.memory] ?? 1;
+    const conf = 0.25 + 0.75 * this.confidence;
+    return (pRefault * this.reloadCost * this.value * mem * conf) /
+      Math.max(1, this.tokens);
   }
   touch() {
     this.referenced = true;
@@ -144,7 +225,7 @@ export class Page {
     this.accessCount++;
   }
   write(text) {
-    if (this.readOnly)
+    if (this.readOnly || this.protected)
       throw new ContextOSError("PROTECTED", `page ${this.id} is read-only`);
     this.text = String(text ?? "");
     this.tokens = estimateTokens(this.text);
@@ -155,11 +236,15 @@ export class Page {
     return this;
   }
   descriptor() {
-    return { id: this.id, kind: this.kind, key: this.key, tokens: this.tokens,
-      hash: this.hash, pinned: this.pinned, resident: this.resident,
+    return { id: this.id, kind: this.kind, memory: this.memory, key: this.key,
+      tokens: this.tokens, hash: this.hash, pinned: this.pinned,
+      protected: this.protected, resident: this.resident,
       dirty: this.dirty, generation: this.generation,
-      accessCount: this.accessCount, faultCount: this.faultCount,
-      evictCount: this.evictCount, source: this.source };
+      accessCount: this.accessCount, reuseCount: this.reuseCount,
+      faultCount: this.faultCount, refaultCount: this.refaultCount,
+      evictCount: this.evictCount, source: this.source,
+      provenance: this.provenance, validity: this.validity,
+      confidence: this.confidence, authScope: this.authScope };
   }
 }
 
@@ -328,7 +413,8 @@ export class EvictionPolicy {
    * pinned pages remain — caller must report overcommit, not evict them.
    */
   chooseVictims(pages, needTokens) {
-    const resident = [...pages.values()].filter((p) => p.resident && !p.pinned);
+    const resident = [...pages.values()]
+      .filter((p) => p.resident && !p.pinned && !p.protected);
     if (!resident.length || needTokens <= 0) return [];
     const recentTokens = resident.filter((p) => this.recent.has(p.id))
       .reduce((a, p) => a + p.tokens, 0);
@@ -462,7 +548,8 @@ export class ContextOS {
     this.events = [];
     this.residentTokens = 0;
     this.stats_ = { faults: 0, evictions: 0, writebacks: 0, allocations: 0,
-      cowBreaks: 0, forks: 0, overcommits: 0, prefetches: 0 };
+      cowBreaks: 0, forks: 0, overcommits: 0, prefetches: 0,
+      refaults: 0, reuses: 0 };
     this.parent = null;                // set on COW fork
     this.createdAt = now();
   }
@@ -542,6 +629,10 @@ export class ContextOS {
     const cached = this.tlb.lookup(page.id);
     if (!cached) this.tlb.fill(page);
     if (page.resident) {
+      if (page.accessCount > 0) {
+        page.reuseCount++;
+        this.stats_.reuses++;
+      }
       page.touch();
       this.policy.access(page);
       this.ws.record(page, false);
@@ -565,7 +656,15 @@ export class ContextOS {
     page.faultCount++;
     this.residentTokens += page.tokens;
     this.stats_.faults++;
+    if (page.evictCount > 0) {
+      page.refaultCount++;
+      this.stats_.refaults++;
+    }
     if (!speculative) {
+      if (page.accessCount > 0) {
+        page.reuseCount++;
+        this.stats_.reuses++;
+      }
       page.touch();
       this.ws.record(page, true);
       this.prefetcher.observe(page.id);
@@ -622,11 +721,17 @@ export class ContextOS {
     return freed;
   }
   #evict(page) {
-    // Writeback before frame reuse: eviction is lossless, always.
+    if (page.pinned || page.protected)
+      throw new ContextOSError("PROTECTED",
+        `page ${page.id} is protected and cannot be evicted`);
+    // Dirty persist before evict: writeback the live body, then verify.
     if (page.dirty || page.swapKey == null) {
       page.swapKey = this.swap.put(page.text);
       this.stats_.writebacks++;
     }
+    if (contentHash(this.swap.get(page.swapKey)) !== page.hash)
+      throw new ContextOSError("SWAP_CORRUPT",
+        `dirty persist hash mismatch for ${page.id}`);
     const freed = page.tokens;
     page.text = "";
     page.resident = false;
@@ -644,7 +749,7 @@ export class ContextOS {
   pageOut(idOrKey) {
     const page = this.#resolve(idOrKey);
     if (!page) throw new ContextOSError("PAGE_FAULT_UNKNOWN", `no page ${idOrKey}`);
-    if (page.pinned)
+    if (page.pinned || page.protected)
       throw new ContextOSError("PROTECTED", `page ${page.id} is pinned`);
     return page.resident ? this.#evict(page) : 0;
   }
@@ -652,6 +757,9 @@ export class ContextOS {
   free(idOrKey) {
     const page = this.#resolve(idOrKey);
     if (!page) return false;
+    if (page.protected)
+      throw new ContextOSError("PROTECTED",
+        `page ${page.id} is protected and cannot be freed`);
     if (page.resident) this.residentTokens -= page.tokens;
     if (page.swapKey) this.swap.release(page.swapKey);
     if (page.key) this.byKey.delete(page.key);
@@ -681,9 +789,12 @@ export class ContextOS {
   pin(idOrKey, pinned = true) {
     const page = this.#resolve(idOrKey);
     if (!page) throw new ContextOSError("PAGE_FAULT_UNKNOWN", `no page ${idOrKey}`);
-    page.pinned = pinned;
-    page.stable = pinned || page.stable;
-    if (pinned && !page.resident) this.#faultIn(page, { prefetch: false });
+    if (page.protected && !pinned)
+      throw new ContextOSError("PROTECTED",
+        `page ${page.id} is a protected constraint and stays pinned`);
+    page.pinned = pinned || page.protected;
+    page.stable = page.pinned || page.stable;
+    if (page.pinned && !page.resident) this.#faultIn(page, { prefetch: false });
     return page;
   }
 
@@ -815,8 +926,10 @@ export class ContextOS {
    * key, instead of the system silently dropping it. Deterministic order
    * (compact()) keeps the provider cache prefix stable.
    */
-  assemble({ budgetTokens = this.budget, stubs = true, header = true } = {}) {
-    const order = this.compact().map((id) => this.pages.get(id));
+  assemble({ budgetTokens = this.budget, stubs = true, header = true,
+    authScopes = null, memories = null } = {}) {
+    const order = this.compact().map((id) => this.pages.get(id))
+      .filter((page) => this.#visible(page, { authScopes, memories }));
     const parts = [];
     let used = 0, included = 0, stubbed = 0;
     for (const page of order) {
@@ -833,49 +946,122 @@ export class ContextOS {
     if (stubs) {
       for (const page of this.pages.values()) {
         if (page.resident) continue;
+        if (!this.#visible(page, { authScopes, memories })) continue;
         parts.push(stubLine(page)); stubbed++;
       }
     }
     return { text: parts.join("\n\n"), tokens: used, included, stubbed,
       residentTokens: this.residentTokens, budgetTokens };
   }
+  /** Peek a page body for scoring without changing residency. */
+  #peek(page) {
+    if (page.resident) return page.text;
+    if (page.swapKey) return this.swap.get(page.swapKey);
+    return "";
+  }
+  #visible(page, { authScopes = null, memories = null } = {}) {
+    if (!authAllows(page.authScope, authScopes)) return false;
+    if (memories && !memories.includes(page.memory)) return false;
+    return true;
+  }
   /** Demand-load by semantic search over keys/kinds/sources (fault stub UI). */
-  find(query) {
+  find(query, { authScopes = null, memories = null } = {}) {
     const q = String(query ?? "").toLowerCase();
     return [...this.pages.values()]
-      .filter((p) => [p.id, p.key, p.kind, p.source]
+      .filter((p) => this.#visible(p, { authScopes, memories }))
+      .filter((p) => [p.id, p.key, p.kind, p.memory, p.source]
         .some((f) => f && String(f).toLowerCase().includes(q)))
       .map((p) => p.descriptor());
   }
 
   // ------------------------------------------- relevance query (unioned
   // from intelligence/context-os.mjs, deleted 2026-12-19: ONE canonical
-  // Context OS. Keyword-scored fault-in over page bodies/keys/kinds.)
-  query(text, { budgetTokens = 8000, limit = 12 } = {}) {
+  // Context OS. Auth filter runs before scoring; retrieval stays inside
+  // budgetTokens and penalizes redundant overlap with already-picked pages.)
+  query(text, { budgetTokens = 8000, limit = 12, authScopes = null,
+    memories = null } = {}) {
     const terms = extractKeywords(text, 24);
-    const scored = [...this.pages.values()].map((page) => {
-      const hay = `${page.key ?? ""} ${page.kind} ${page.text}`.toLowerCase();
-      const score = terms.reduce((a, term) =>
-        a + (hay.includes(term) ? 1 : 0), 0) + (page.pinned ? 100 : 0);
-      return { page, score };
-    }).filter((r) => r.score > 0)
-      .sort((a, b) => b.score - a.score || a.page.id.localeCompare(b.page.id));
-    const parts = []; let used = 0; const hits = [];
-    for (const { page, score } of scored.slice(0, limit)) {
-      if (!page.resident) { try { this.access(page.id); } catch { continue; } }
-      const cost = estimateTokens(page.text);
-      if (used + cost > budgetTokens && !page.pinned) continue;
-      parts.push(page.text); used += cost;
-      hits.push({ id: page.id, kind: page.kind, key: page.key, score });
+    const candidates = [];
+    for (const page of this.pages.values()) {
+      if (!this.#visible(page, { authScopes, memories })) continue;
+      if (page.validity?.status === "revoked") continue;
+      const body = this.#peek(page);
+      const hay = `${page.key ?? ""} ${page.kind} ${page.memory} ${body}`
+        .toLowerCase();
+      const overlap = terms.reduce((a, term) =>
+        a + (hay.includes(term) ? 1 : 0), 0);
+      if (overlap <= 0 && !page.pinned) continue;
+      const validity = pageIsValid(page) ? 1 : 0.35;
+      const score = (overlap + (page.pinned ? 100 : 0)) *
+        (0.25 + 0.75 * page.confidence) * validity *
+        (MEMORY_VALUE[page.memory] ?? 1);
+      candidates.push({ page, score, tokens: tokenSet(body) });
     }
-    return { text: parts.join("\n\n"), tokens: used, hits };
+    candidates.sort((a, b) => b.score - a.score ||
+      a.page.id.localeCompare(b.page.id));
+    const parts = []; let used = 0; const hits = [];
+    const picked = []; const seenHash = new Set();
+    let droppedRedundant = 0;
+    for (const cand of candidates) {
+      if (hits.length >= limit) break;
+      if (seenHash.has(cand.page.hash)) { droppedRedundant++; continue; }
+      let redundancy = 0;
+      for (const prev of picked)
+        redundancy = Math.max(redundancy, jaccard(cand.tokens, prev));
+      const adjusted = cand.score * (1 - 0.7 * redundancy);
+      if (picked.length && redundancy >= 0.85 && !cand.page.pinned) {
+        droppedRedundant++;
+        continue;
+      }
+      if (!cand.page.resident) {
+        try { this.access(cand.page.id); } catch { continue; }
+      }
+      const cost = estimateTokens(cand.page.text);
+      if (used + cost > budgetTokens && !cand.page.pinned) continue;
+      parts.push(cand.page.text); used += cost;
+      hits.push({ id: cand.page.id, kind: cand.page.kind, key: cand.page.key,
+        memory: cand.page.memory, score: +adjusted.toFixed(4),
+        redundancy: +redundancy.toFixed(4) });
+      picked.push(cand.tokens);
+      seenHash.add(cand.page.hash);
+    }
+    return { text: parts.join("\n\n"), tokens: used, hits, budgetTokens,
+      droppedRedundant };
+  }
+  /**
+   * Extractive summary that keeps the original page. The summary is a new
+   * history/derived page; the source stays in the table (and can swap).
+   */
+  summarizePage(idOrKey, { maxTokens = 200 } = {}) {
+    const original = this.access(idOrKey, { prefetch: false });
+    const summaryText = summarize(original.text, maxTokens);
+    const summary = this.alloc({
+      kind: "summary",
+      memory: original.memory === "working" ? "history" : original.memory,
+      text: summaryText,
+      key: original.key ? `${original.key}:summary` : null,
+      source: `summary:${original.id}`,
+      parentId: original.id,
+      provenance: { source: original.source, origin: original.provenance?.origin,
+        derivedFrom: original.id, method: "extractive" },
+      confidence: original.confidence * 0.8,
+      authScope: original.authScope,
+      value: original.value,
+      validity: original.validity,
+    });
+    this.#emit("summarize", { id: original.id, summary: summary.id });
+    return { summary, originalId: original.id, originalHash: original.hash,
+      originalResident: original.resident };
   }
   /** Compat alias (intelligence lane API): addPage({type,content,title,tags}). */
-  addPage({ type = "fact", content = "", title = null, tags = [] } = {}) {
+  addPage({ type = "fact", content = "", title = null, tags = [],
+    memory = null, authScope = null, confidence = null } = {}) {
     const kind = PAGE_KINDS.includes(type) ? type : "fact";
     return this.alloc({ kind, text: String(content),
       key: title ? String(title).slice(0, 120) : null,
-      value: tags.includes("verified") ? 3 : 1 });
+      value: tags.includes("verified") ? 3 : 1, memory, authScope,
+      confidence: confidence ?? (tags.includes("verified") ? 0.95 : null),
+      provenance: { source: "addPage", method: "compat" } });
   }
 
   // ------------------------------------------------------- admission/thrash
@@ -927,11 +1113,16 @@ export class ContextOS {
     return { version: CONTEXT_OS_VERSION, name: this.name,
       budget: this.budget, pageTokens: this.pageTokens, at: now(),
       pages: [...this.pages.values()].map((p) => ({
-        id: p.id, kind: p.kind, key: p.key, tokens: p.tokens, hash: p.hash,
-        pinned: p.pinned, readOnly: p.readOnly, resident: p.resident,
+        id: p.id, kind: p.kind, memory: p.memory, key: p.key, tokens: p.tokens,
+        hash: p.hash, pinned: p.pinned, protected: p.protected,
+        readOnly: p.readOnly, resident: p.resident,
         swapKey: p.swapKey, reloadCost: p.reloadCost, value: p.value,
-        source: p.source, parentId: p.parentId, generation: p.generation,
-        accessCount: p.accessCount, mmap: p.mmap, stable: p.stable })) };
+        source: p.source, provenance: p.provenance, validity: p.validity,
+        confidence: p.confidence, authScope: p.authScope,
+        parentId: p.parentId, generation: p.generation,
+        accessCount: p.accessCount, reuseCount: p.reuseCount,
+        faultCount: p.faultCount, refaultCount: p.refaultCount,
+        evictCount: p.evictCount, mmap: p.mmap, stable: p.stable })) };
   }
   static restore(snap, { swap = new SwapStore() } = {}) {
     const os = new ContextOS({ frameBudgetTokens: snap.budget, swap,
@@ -940,9 +1131,14 @@ export class ContextOS {
       const page = new Page({ id: rec.id, kind: rec.kind, key: rec.key,
         text: "", pinned: rec.pinned, readOnly: rec.readOnly,
         reloadCost: rec.reloadCost, value: rec.value, source: rec.source,
-        parentId: rec.parentId, generation: rec.generation });
+        parentId: rec.parentId, generation: rec.generation,
+        memory: rec.memory, provenance: rec.provenance, validity: rec.validity,
+        confidence: rec.confidence, authScope: rec.authScope,
+        protected: rec.protected });
       Object.assign(page, { tokens: rec.tokens, hash: rec.hash,
-        swapKey: rec.swapKey, accessCount: rec.accessCount,
+        swapKey: rec.swapKey, accessCount: rec.accessCount ?? 0,
+        reuseCount: rec.reuseCount ?? 0, faultCount: rec.faultCount ?? 0,
+        refaultCount: rec.refaultCount ?? 0, evictCount: rec.evictCount ?? 0,
         mmap: rec.mmap, stable: rec.stable, resident: false, text: "" });
       os.pages.set(page.id, page);
       if (page.key) os.byKey.set(page.key, page.id);
@@ -966,6 +1162,12 @@ export class ContextOS {
       }
       if (page.pinned && !page.resident)
         problems.push(`${page.id}: pinned page not resident`);
+      if (page.protected && !page.resident)
+        problems.push(`${page.id}: protected page not resident`);
+      if (page.protected && !page.pinned)
+        problems.push(`${page.id}: protected page is not pinned`);
+      if (!page.resident && page.dirty)
+        problems.push(`${page.id}: dirty page left frames without writeback`);
       if (page.key && this.byKey.get(page.key) !== page.id)
         problems.push(`${page.id}: key index broken`);
     }
@@ -989,7 +1191,16 @@ export class ContextOS {
       pages: pages.length,
       residentPages: pages.filter((p) => p.resident).length,
       pinnedPages: pages.filter((p) => p.pinned).length,
+      protectedPages: pages.filter((p) => p.protected).length,
       dirtyPages: pages.filter((p) => p.dirty).length,
+      memories: Object.fromEntries(MEMORY_KINDS.map((m) =>
+        [m, pages.filter((p) => p.memory === m).length])),
+      refaultRate: this.stats_.faults
+        ? +(this.stats_.refaults / this.stats_.faults).toFixed(4) : 0,
+      reuseRate: (() => {
+        const accesses = pages.reduce((a, p) => a + p.accessCount, 0);
+        return accesses ? +(this.stats_.reuses / accesses).toFixed(4) : 0;
+      })(),
       ...this.stats_,
       tlb: this.tlb.stats(), policy: this.policy.stats(),
       prefetcher: this.prefetcher.stats(),
@@ -1001,7 +1212,8 @@ export class ContextOS {
     return { name: s.name, residentTokens: s.residentTokens, budget: s.budget,
       utilization: s.utilization, pages: s.pages,
       residentPages: s.residentPages, faults: s.faults,
-      evictions: s.evictions, thrashing: s.workingSet.thrashing,
+      evictions: s.evictions, refaults: s.refaults, reuses: s.reuses,
+      thrashing: s.workingSet.thrashing,
       faultRate: s.workingSet.faultRate, tlbHitRate: s.tlb.hitRate,
       prefetchAccuracy: s.prefetcher.accuracy,
       topPages: [...this.pages.values()]
@@ -1046,6 +1258,13 @@ export function summarize(text, maxTokens = 200) {
 }
 export const tokenize = (text) =>
   String(text ?? "").toLowerCase().match(/[a-z0-9][a-z0-9_-]*/g) ?? [];
+const tokenSet = (text) => new Set(tokenize(text).filter((t) => t.length > 2));
+function jaccard(a, b) {
+  if (!a.size || !b.size) return 0;
+  let inter = 0;
+  for (const x of a) if (b.has(x)) inter++;
+  return inter / (a.size + b.size - inter);
+}
 
 /** Split text into ~pageTokens chunks on paragraph/line boundaries. */
 export function splitText(text, pageTokens) {

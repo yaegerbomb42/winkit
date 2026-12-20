@@ -24,7 +24,7 @@ per commit — see `git log -- server/winkit` for the full record.
   protected verification reserve, disagreement metrics, DecisionRecord
   routing, cheapest-under-LCB selection, drift/version estimators, and
   measured cascade s/f/q.
-
+- Context OS evidence + memory: five memories (working/project/preferences/evidence/history), page provenance/hash/validity/confidence/auth-scope, protected constraint pages, dirty persist before evict, summarization that retains the original, retrieval budget with redundancy penalty, refault/reuse telemetry, and auth filtering before scoring.
 ## [0.3.0] - 2026-12-19
 
 Pillars era: 24/7 operation, token efficiency, model routing, and the
