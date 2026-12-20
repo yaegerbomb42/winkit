@@ -7,15 +7,43 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-const NAME = process.env.CLAUDE_CC_NAME || 'claude-cc-bridge';
+const cleanLog = (v) => String(v ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
+const NAME = cleanLog(process.env.CLAUDE_CC_NAME || 'claude-cc-bridge');
 const BASE = (process.env.CLAUDE_CC_BASE_URL || '').replace(/\/$/, '');
 const MAX_TOKENS_CAP = Number(process.env.CLAUDE_CC_MAX_TOKENS || 16384);
 const DEBUG = !!process.env.CLAUDE_CC_DEBUG;
-const log = (...a) => { if (DEBUG) process.stderr.write(`[${NAME}] ` + a.join(' ') + '\n'); };
+const DEFAULT_MAX_BODY_BYTES = 32 * 1024 * 1024;
+const parsedMaxBody = Number(process.env.CLAUDE_CC_MAX_BODY_BYTES);
+const MAX_BODY_BYTES = Number.isSafeInteger(parsedMaxBody) && parsedMaxBody > 0
+  ? parsedMaxBody : DEFAULT_MAX_BODY_BYTES;
+// Token clients must present (Authorization: Bearer / x-api-key). Run mode
+// generates one per process and hands it to the spawned Claude Code via
+// ANTHROPIC_AUTH_TOKEN; serve mode requires the operator to set it.
+const BRIDGE_TOKEN = process.env.CLAUDE_CC_BRIDGE_TOKEN || randomBytes(32).toString('hex');
+const log = (...a) => { if (DEBUG) process.stderr.write(`[${NAME}] ` + a.map((x) => cleanLog(redact(x))).join(' ') + '\n'); };
+
+function isLoopbackHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
 
 if (!BASE) {
   console.error(`${NAME}: CLAUDE_CC_BASE_URL is required`);
+  process.exit(1);
+}
+{
+  let baseUrl = null;
+  try { baseUrl = new URL(BASE); } catch { /* handled below */ }
+  if (!baseUrl || baseUrl.username || baseUrl.password
+    || (baseUrl.protocol !== 'https:' && !(baseUrl.protocol === 'http:' && isLoopbackHost(baseUrl.hostname)))) {
+    console.error(`${NAME}: CLAUDE_CC_BASE_URL must be https (http only for loopback) with no embedded credentials`);
+    process.exit(1);
+  }
+}
+if (process.env.CLAUDE_CC_BRIDGE_TOKEN && process.env.CLAUDE_CC_BRIDGE_TOKEN.length < 16) {
+  console.error(`${NAME}: CLAUDE_CC_BRIDGE_TOKEN must be at least 16 characters`);
   process.exit(1);
 }
 
@@ -68,7 +96,10 @@ function parseEnvFile(file, nameRe) {
 }
 
 function loadKeys() {
-  const pat = process.env.CLAUDE_CC_KEY_REGEX || '^[A-Z0-9_]+_API_KEY(_[0-9]+)?$';
+  // Default: only this bridge's own key names. Never sweep every *_API_KEY
+  // in the environment/files into the rotation pool (other providers' keys
+  // would be sent to this upstream). Widen explicitly via CLAUDE_CC_KEY_REGEX.
+  const pat = process.env.CLAUDE_CC_KEY_REGEX || '^CLAUDE_CC_API_KEY(_[0-9]+)?$';
   let nameRe;
   try { nameRe = new RegExp(pat); }
   catch { console.error(`${NAME}: invalid CLAUDE_CC_KEY_REGEX`); process.exit(1); }
@@ -116,7 +147,12 @@ function pickOrder() {
 
 function redact(s) {
   if (s == null) return '';
-  return String(s)
+  let out = String(s);
+  // Exact loaded secrets first: an upstream that echoes our key back in an
+  // error body must not get it relayed to the client or the logs.
+  for (const k of keys) if (k.value) out = out.split(k.value).join('***');
+  if (BRIDGE_TOKEN) out = out.split(BRIDGE_TOKEN).join('***');
+  return out
     .replace(/(sk-|nvapi-|AIza|or-v1-|gsk_|Bearer\s+)[A-Za-z0-9_\-\.]{8,}/gi, '$1***')
     .slice(0, 2000);
 }
@@ -250,7 +286,17 @@ function estimateTokens(body) {
 function extraHeaders() {
   const raw = process.env.CLAUDE_CC_EXTRA_HEADERS;
   if (!raw) return {};
-  try { return JSON.parse(raw); } catch { return {}; }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return {}; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(parsed)) {
+    // Extra headers must never override the bridge's own credentials or
+    // framing headers, whatever case they are written in.
+    if (/^(authorization|x-api-key|content-type|content-length|host)$/i.test(k)) continue;
+    if (typeof v === 'string' || typeof v === 'number') out[k] = String(v);
+  }
+  return out;
 }
 
 async function upstream(payload) {
@@ -263,10 +309,10 @@ async function upstream(payload) {
       res = await fetch(BASE + '/chat/completions', {
         method: 'POST',
         headers: {
+          ...extraHeaders(),
           'content-type': 'application/json',
           authorization: `Bearer ${k.value}`,
           accept: 'text/event-stream',
-          ...extraHeaders(),
         },
         body: JSON.stringify(payload),
       });
@@ -392,12 +438,56 @@ async function translate(res, inTok, emit, modelName = model) {
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    const chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject);
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      const e = new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`);
+      e.status = 413;
+      req.pause();
+      reject(e);
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    req.on('data', (c) => {
+      if (settled) return;
+      total += c.length;
+      if (total > MAX_BODY_BYTES) {
+        settled = true;
+        const e = new Error(`request body exceeds ${MAX_BODY_BYTES} bytes`);
+        e.status = 413;
+        req.pause();
+        reject(e);
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => { if (!settled) { settled = true; resolve(Buffer.concat(chunks).toString('utf8')); } });
+    req.on('error', (e) => { if (!settled) { settled = true; reject(e); } });
   });
 }
+
+function hostAllowed(req) {
+  const host = String(req.headers.host || '').trim().toLowerCase();
+  if (!host) return false;
+  const hostname = host.startsWith('[')
+    ? host.slice(0, host.indexOf(']') + 1)
+    : host.split(':')[0];
+  return isLoopbackHost(hostname);
+}
+
+function tokenOk(req) {
+  const auth = String(req.headers.authorization || '');
+  const presented = /^Bearer\s+/i.test(auth) ? auth.replace(/^Bearer\s+/i, '') : String(req.headers['x-api-key'] || '');
+  if (!presented) return false;
+  const a = createHash('sha256').update(presented).digest();
+  const b = createHash('sha256').update(BRIDGE_TOKEN).digest();
+  return timingSafeEqual(a, b);
+}
+
 function sendJson(res, status, obj) { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); }
 function anthropicError(res, status, msg) {
-  const type = status === 429 ? 'rate_limit_error' : status === 400 ? 'invalid_request_error' : status === 401 || status === 403 ? 'authentication_error' : 'api_error';
+  const type = status === 429 ? 'rate_limit_error' : status === 400 || status === 413 ? 'invalid_request_error' : status === 401 || status === 403 ? 'authentication_error' : 'api_error';
   sendJson(res, status, { type: 'error', error: { type, message: redact(msg) } });
 }
 
@@ -405,6 +495,10 @@ function createServer() {
   return http.createServer(async (req, res) => {
     const url = (req.url || '').split('?')[0];
     try {
+      // Loopback bind alone does not stop DNS-rebinding / drive-by browser
+      // requests: require a loopback Host and the bridge token on every route.
+      if (!hostAllowed(req)) return anthropicError(res, 403, 'forbidden host');
+      if (!tokenOk(req)) return anthropicError(res, 401, 'missing or invalid bridge token');
       if (req.method === 'GET' && (url === '/health' || url === '/' || url === '/health/liveliness')) {
         return sendJson(res, 200, { ok: true, model, keys: keys.length, healthy: keys.filter((k) => !k.dead).length });
       }
@@ -435,6 +529,11 @@ function createServer() {
       sendJson(res, 404, { type: 'error', error: { type: 'not_found_error', message: 'not found' } });
     } catch (e) {
       log('handler error', e && e.message);
+      if (e && e.status === 413) {
+        if (!res.headersSent) anthropicError(res, 413, e.message);
+        res.on('finish', () => req.destroy());
+        return;
+      }
       if (!res.headersSent) anthropicError(res, 500, 'bridge error: ' + (e && e.message));
       else res.end();
     }
@@ -445,12 +544,14 @@ function claudeEnv(port) {
   const env = { ...process.env };
   delete env.ANTHROPIC_API_KEY;
   for (const k of Object.keys(env)) {
-    if (/API_KEY|AUTH_TOKEN|SECRET|PASSWORD/.test(k) && !k.startsWith('CLAUDE_CC_')) delete env[k];
+    // Strip every CLAUDE_CC_* var (upstream keys, bridge token config, key
+    // file paths) plus other credential-looking names: the child only needs
+    // the loopback bridge URL and its per-process bridge token below.
+    if (k.startsWith('CLAUDE_CC_') || /API_KEY|AUTH_TOKEN|SECRET|PASSWORD/.test(k)) delete env[k];
   }
-  // re-clear provider key names from child
   Object.assign(env, {
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
-    ANTHROPIC_AUTH_TOKEN: `${NAME}-local-bridge`,
+    ANTHROPIC_AUTH_TOKEN: BRIDGE_TOKEN,
     ANTHROPIC_API_KEY: '',
     ANTHROPIC_MODEL: model,
     ANTHROPIC_SMALL_FAST_MODEL: fastAlias || fastModel,
@@ -475,7 +576,7 @@ async function check() {
     try {
       const r = await fetch(BASE + '/chat/completions', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${k.value}`, ...extraHeaders() },
+        headers: { ...extraHeaders(), 'content-type': 'application/json', authorization: `Bearer ${k.value}` },
         body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Say OK' }], max_tokens: 16, stream: false, ...(process.env.CLAUDE_CC_REASONING_EFFORT ? { reasoning_effort: process.env.CLAUDE_CC_REASONING_EFFORT } : {}) }),
         signal: AbortSignal.timeout(60000),
       });
@@ -483,9 +584,9 @@ async function check() {
       return { name: k.name, status: r.ok ? 'OK' : String(r.status), ms: Date.now() - t };
     } catch { return { name: k.name, status: 'ERR', ms: Date.now() - t }; }
   }));
-  console.log(`model: ${model}`);
-  console.log(`base:  ${BASE}`);
-  for (const r of results) console.log(`${r.name.padEnd(28)} ${r.status.padEnd(4)} ${r.ms}ms`);
+  console.log(`model: ${cleanLog(model)}`);
+  console.log(`base:  ${cleanLog(BASE)}`);
+  for (const r of results) console.log(`${cleanLog(r.name).padEnd(28)} ${r.status.padEnd(4)} ${r.ms}ms`);
   const ok = results.filter((r) => r.status === 'OK').length;
   console.log(`${ok}/${results.length} keys working`);
   process.exit(ok ? 0 : 1);
@@ -493,14 +594,18 @@ async function check() {
 
 if (mode === 'check') await check();
 else if (!keys.length) {
-  console.error(`${NAME}: no keys found. Set CLAUDE_CC_KEYS_FILES and CLAUDE_CC_KEY_REGEX.`);
+  console.error(`${NAME}: no keys found. Set CLAUDE_CC_API_KEY (or CLAUDE_CC_KEYS_FILES / CLAUDE_CC_KEY_REGEX).`);
   process.exit(1);
 } else if (mode === 'serve') {
+  if (!process.env.CLAUDE_CC_BRIDGE_TOKEN) {
+    console.error(`${NAME}: CLAUDE_CC_BRIDGE_TOKEN is required in --cc-serve mode (clients send it as ANTHROPIC_AUTH_TOKEN)`);
+    process.exit(1);
+  }
   const port = servePort || 0;
   const srv = createServer();
   srv.listen(port, '127.0.0.1', () => {
     const p = srv.address().port;
-    console.log(`${NAME} bridge on http://127.0.0.1:${p} -> ${model} (${keys.length} keys)`);
+    console.log(`${NAME} bridge on http://127.0.0.1:${p} -> ${cleanLog(model)} (${keys.length} keys)`);
   });
 } else {
   const srv = createServer();
@@ -510,7 +615,7 @@ else if (!keys.length) {
     const child = spawn(bin, withModelFlag(passthrough), { stdio: 'inherit', env: claudeEnv(port) });
     process.on('SIGINT', () => {});
     process.on('SIGTERM', () => { try { child.kill('SIGTERM'); } catch {} });
-    child.on('error', (e) => { console.error(`${NAME}: failed to start claude:`, e.message); srv.close(); process.exit(127); });
+    child.on('error', (e) => { console.error(`${NAME}: failed to start claude:`, cleanLog(redact(e.message))); srv.close(); process.exit(127); });
     child.on('exit', (code, sig) => { srv.close(); process.exit(code ?? (sig ? 1 : 0)); });
   });
 }

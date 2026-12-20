@@ -62,8 +62,11 @@ CLAUDE_CC_MODEL=example-model \
 
 `bridge.mjs` reads keys from `CLAUDE_CC_KEYS_FILES` (dotenv-style files),
 `CLAUDE_CC_RAW_KEY_FILES` (one raw key per file), and matching exported env
-vars. Multiple keys are rotated with per-key cooldowns and benched on
-401/403/invalid-key responses.
+vars. By default only `CLAUDE_CC_API_KEY(_N)` names count, so other
+providers' `*_API_KEY` variables are never sent to this upstream; set
+`CLAUDE_CC_KEY_REGEX` to widen that deliberately. Multiple keys are rotated
+with per-key cooldowns and benched on 401/403/invalid-key responses.
+Upstream URLs must be `https://` (`http://` only for loopback, e.g. Ollama).
 
 ## Modes
 
@@ -90,9 +93,11 @@ The ones that matter most:
 | `CLAUDE_CC_FAST_MODEL` | `CLAUDE_CC_MODEL` | Cheap model for the fast tier |
 | `CLAUDE_CC_FAST_ALIAS` | – | Exact model id that routes to the fast model |
 | `CLAUDE_CC_KEYS_FILES` | – | `:`-separated env files to read keys from |
-| `CLAUDE_CC_KEY_REGEX` | `^[A-Z0-9_]+_API_KEY(_[0-9]+)?$` | Which key names count |
+| `CLAUDE_CC_KEY_REGEX` | `^CLAUDE_CC_API_KEY(_[0-9]+)?$` | Which key names count (default never sweeps other providers' `*_API_KEY` vars; widen explicitly) |
 | `CLAUDE_CC_RAW_KEY_FILES` | – | `:`-separated files containing one raw key |
 | `CLAUDE_CC_MAX_TOKENS` | `16384` | Cap on output tokens per response |
+| `CLAUDE_CC_BRIDGE_TOKEN` | *(generated in run mode; required in serve mode)* | Token clients present as `Authorization: Bearer` / `x-api-key` (≥16 chars) |
+| `CLAUDE_CC_MAX_BODY_BYTES` | `33554432` | Request body cap; larger bodies get `413` |
 | `CLAUDE_CC_MAX_TOOL_RESULT_CHARS` | `60000` | Truncate huge tool results |
 | `CLAUDE_CC_REASONING_EFFORT` | – | Static `reasoning_effort` sent upstream |
 | `CLAUDE_CC_FORWARD_EFFORT` | `0` | Map Claude Code's `output_config.effort` |
@@ -164,7 +169,10 @@ Each task starts a bridge on an ephemeral port, which spawns `claude` with
 Run one bridge as a managed child process, then hand its URL to every task:
 
 ```bash
-node server/winkit/claude-merc/bridge.mjs --cc-serve 8788
+CLAUDE_CC_BRIDGE_TOKEN=$(openssl rand -hex 32) \
+  node server/winkit/claude-merc/bridge.mjs --cc-serve 8788
+# serve mode refuses to start without CLAUDE_CC_BRIDGE_TOKEN; give the same
+# value to each task as ANTHROPIC_AUTH_TOKEN below.
 ```
 
 ```js
@@ -174,7 +182,7 @@ runClaudeTask({
     ...process.env,
     WINKIT_CLAUDE_BIN: "claude",
     ANTHROPIC_BASE_URL: "http://127.0.0.1:8788",
-    ANTHROPIC_AUTH_TOKEN: "claude-merc-local-bridge",
+    ANTHROPIC_AUTH_TOKEN: process.env.CLAUDE_CC_BRIDGE_TOKEN, // same token the bridge was started with
     ANTHROPIC_API_KEY: "",
     ANTHROPIC_MODEL: "claude-sonnet-4-5",           // mapped by the bridge
     ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-sonnet-4-5",
@@ -187,12 +195,19 @@ runClaudeTask({
 });
 ```
 
-Health check: `GET http://127.0.0.1:8788/health` →
-`{ ok, model, keys, healthy }`. One bridge means shared key rotation and
-cooldowns across tasks; run one process per user/tenant if you need isolation.
+Health check: `GET http://127.0.0.1:8788/health` with the bridge token
+(`Authorization: Bearer …`) → `{ ok, model, keys, healthy }`. One bridge
+means shared key rotation and cooldowns across tasks; run one process per
+user/tenant if you need isolation.
 
-The bridge binds `127.0.0.1` only and has no authentication of its own: treat
-it as a local trusted service, never expose the port.
+The bridge binds `127.0.0.1` only, requires the bridge token on every route
+(run mode generates one per process and passes it to the spawned Claude Code;
+serve mode requires `CLAUDE_CC_BRIDGE_TOKEN`), and rejects non-loopback
+`Host` headers (DNS-rebinding guard). Still treat it as a local service:
+never expose the port. The spawned Claude Code child env has every
+`CLAUDE_CC_*` variable stripped, extra upstream headers cannot override
+`authorization`, request bodies are capped (`CLAUDE_CC_MAX_BODY_BYTES`,
+`413` past it), and loaded keys are redacted from error responses/logs.
 
 ## What is translated
 
@@ -218,12 +233,15 @@ it as a local trusted service, never expose the port.
 ## Tests
 
 ```bash
-npm test              # 4 end-to-end tests against a mock upstream (no keys)
+npm test              # 10 end-to-end tests against a mock upstream (no keys)
 npm run smoke:ollama  # optional: real local Ollama, skips if not running
 ```
 
 The mock-upstream suite covers text streaming, tool calls + tool results,
-health/count_tokens/non-streaming, and key rotation past a 429. The Ollama
+health/count_tokens/non-streaming, key rotation past a 429, and the security
+guards (bridge token + Host allowlist, default key-name scope, body cap,
+extra-header override, key redaction, https-upstream rule, child-env
+stripping). The Ollama
 smoke runs a real completion (and thinking blocks, when the model emits them).
 
 ## Optional Stop hook
@@ -264,4 +282,5 @@ Disable per run with `CLAUDE_CC_STOP_CONTINUE=0`.
 - **Model behavior is the model's**: Claude Code's harness (tools, hooks,
   permissions, plan mode) still runs, but quality depends entirely on the
   upstream model's tool-calling ability.
-- **Local trusted proxy only**: bound to `127.0.0.1`, no auth, no TLS.
+- **Local trusted proxy only**: bound to `127.0.0.1` with bridge-token auth
+  and a loopback `Host` allowlist, but no TLS — never expose the port.

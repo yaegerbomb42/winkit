@@ -4,6 +4,11 @@
 //   OLLAMA_BASE_URL=http://127.0.0.1:11434 OLLAMA_MODEL=llama3.2 node tests/ollama-smoke.mjs
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+
+// Env/model/response text is untrusted in logs: strip CR/LF so it cannot
+// forge extra log lines (Sonar S5145).
+const cleanLog = (v) => String(v ?? '').replace(/[\r\n\u2028\u2029]+/g, ' ');
 
 const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
 const OLLAMA = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
@@ -54,13 +59,15 @@ function sseText(text) {
 
 const models = await getModels();
 if (!models.length) {
-  console.log(`skipped: no Ollama at ${OLLAMA} (start it with: ollama serve)`);
+  console.log(`skipped: no Ollama at ${cleanLog(OLLAMA)} (start it with: ollama serve)`);
   process.exit(0);
 }
 const model = process.env.OLLAMA_MODEL || models[0];
-console.log(`Ollama: ${OLLAMA}  model: ${model}`);
+console.log(`Ollama: ${cleanLog(OLLAMA)}  model: ${cleanLog(model)}`);
 
+const bridgeToken = randomBytes(32).toString('hex');
 const bridge = await startBridge({
+  CLAUDE_CC_BRIDGE_TOKEN: bridgeToken,
   CLAUDE_CC_NAME: 'claude-merc-ollama-smoke',
   CLAUDE_CC_BASE_URL: OLLAMA + '/v1',
   CLAUDE_CC_MODEL: model,
@@ -72,7 +79,7 @@ const bridge = await startBridge({
 try {
   const res = await fetch(bridge.url + '/v1/messages', {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${bridgeToken}` },
     body: JSON.stringify({
       model: 'claude-haiku-4-5',
       max_tokens: 256,
@@ -83,10 +90,10 @@ try {
   });
   const { text, thinking } = sseText(await res.text());
   if (res.ok && (text.trim() || thinking.trim())) {
-    console.log(`ok: text=${JSON.stringify(text.trim().slice(0, 120))} thinking=${thinking.length} chars`);
+    console.log(`ok: text=${cleanLog(JSON.stringify(text.trim().slice(0, 120)))} thinking=${thinking.length} chars`);
     process.exitCode = 0;
   } else {
-    console.error(`fail: HTTP ${res.status}, text=${JSON.stringify(text)}, thinking=${thinking.length}`);
+    console.error(`fail: HTTP ${res.status}, text=${cleanLog(JSON.stringify(text))}, thinking=${thinking.length}`);
     process.exitCode = 1;
   }
 } finally {

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const BRIDGE = fileURLToPath(new URL('../bridge.mjs', import.meta.url));
 const KEY = 'test-key-1234567890-abc';
+const TOKEN = 'test-bridge-token-1234567890';
 
 function startUpstream(handler) {
   return new Promise((resolve) => {
@@ -18,7 +19,7 @@ function startUpstream(handler) {
       req.on('end', () => {
         let json = null;
         try { json = JSON.parse(body || '{}'); } catch {}
-        requests.push({ url: req.url, auth: req.headers.authorization || '', body: json });
+        requests.push({ url: req.url, auth: req.headers.authorization || '', headers: req.headers, body: json });
         handler(req, res, json, requests.length);
       });
     });
@@ -61,7 +62,7 @@ function startBridge(env) {
 async function post(url, path, body) {
   const res = await fetch(url + path, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
     body: JSON.stringify(body),
   });
   return { status: res.status, text: await res.text(), headers: res.headers };
@@ -83,7 +84,11 @@ function parseSse(text) {
 const baseEnv = (upstreamUrl, extra = {}) => ({
   CLAUDE_CC_BASE_URL: upstreamUrl,
   CLAUDE_CC_MODEL: 'mock-model',
+  CLAUDE_CC_BRIDGE_TOKEN: TOKEN,
   CLAUDE_CC_KEY_REGEX: '^TEST_API_KEY$',
+  CLAUDE_CC_KEYS_FILES: '',
+  CLAUDE_CC_RAW_KEY_FILES: '',
+  CLAUDE_CC_EXTRA_HEADERS: '',
   TEST_API_KEY: KEY,
   ...extra,
 });
@@ -191,7 +196,7 @@ test('serves health, count_tokens and non-streaming messages', async () => {
   ]));
   const bridge = await startBridge(baseEnv(upstream.url));
   try {
-    const health = await fetch(bridge.url + '/health').then((r) => r.json());
+    const health = await fetch(bridge.url + '/health', { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => r.json());
     assert.equal(health.ok, true);
     assert.equal(health.model, 'mock-model');
     assert.equal(health.healthy, 1);
@@ -234,6 +239,10 @@ test('rotates past a rate-limited key', async () => {
   const bridge = await startBridge({
     CLAUDE_CC_BASE_URL: upstream.url,
     CLAUDE_CC_MODEL: 'mock-model',
+    CLAUDE_CC_BRIDGE_TOKEN: TOKEN,
+    CLAUDE_CC_KEYS_FILES: '',
+    CLAUDE_CC_RAW_KEY_FILES: '',
+    CLAUDE_CC_EXTRA_HEADERS: '',
     CLAUDE_CC_KEY_REGEX: '^TEST_API_KEY(_[0-9]+)?$',
     TEST_API_KEY_1: 'first-key-1234567890-abc',
     TEST_API_KEY_2: 'second-key-1234567890-abc',
@@ -252,6 +261,177 @@ test('rotates past a rate-limited key', async () => {
     assert.match(upstream.requests[1].auth, /second-key/);
   } finally {
     bridge.child.kill();
+    await upstream.close();
+  }
+});
+
+test('requires bridge token and loopback Host', async () => {
+  const upstream = await startUpstream((req, res) => sse(res, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]));
+  const bridge = await startBridge(baseEnv(upstream.url));
+  try {
+    const noToken = await fetch(bridge.url + '/health');
+    assert.equal(noToken.status, 401);
+    const wrong = await fetch(bridge.url + '/health', { headers: { authorization: 'Bearer wrong-token-1234567890' } });
+    assert.equal(wrong.status, 401);
+    const viaApiKey = await fetch(bridge.url + '/health', { headers: { 'x-api-key': TOKEN } });
+    assert.equal(viaApiKey.status, 200);
+    // Raw request: fetch forbids overriding Host.
+    const badHost = await new Promise((resolve, reject) => {
+      const u = new URL(bridge.url);
+      const req = http.request({
+        hostname: u.hostname, port: u.port, path: '/health', method: 'GET',
+        headers: { host: 'evil.example.com', authorization: `Bearer ${TOKEN}` },
+      }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', reject);
+      req.end();
+    });
+    assert.equal(badHost, 403);
+  } finally {
+    bridge.child.kill();
+    await upstream.close();
+  }
+});
+
+test('default key regex only loads CLAUDE_CC_API_KEY(_N)', async () => {
+  const upstream = await startUpstream((req, res) => sse(res, [
+    { choices: [{ delta: { content: 'ok' } }] },
+    { choices: [{ delta: {}, finish_reason: 'stop' }] },
+  ]));
+  const bridge = await startBridge(baseEnv(upstream.url, {
+    CLAUDE_CC_KEY_REGEX: '',
+    TEST_API_KEY: '',
+    CLAUDE_CC_API_KEY: 'own-key-1234567890-abc',
+    OTHER_PROVIDER_API_KEY: 'other-key-1234567890-abc',
+  }));
+  try {
+    const health = await fetch(bridge.url + '/health', { headers: { authorization: `Bearer ${TOKEN}` } }).then((r) => r.json());
+    assert.equal(health.keys, 1, 'other *_API_KEY vars are not swept into the pool');
+    const r = await post(bridge.url, '/v1/messages', {
+      model: 'claude-sonnet-4-5', max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }], stream: false,
+    });
+    assert.equal(r.status, 200);
+    assert.equal(upstream.requests[0].auth, 'Bearer own-key-1234567890-abc');
+  } finally {
+    bridge.child.kill();
+    await upstream.close();
+  }
+});
+
+test('rejects oversized bodies with 413', async () => {
+  const upstream = await startUpstream((req, res) => sse(res, [
+    { choices: [{ delta: { content: 'ok' } }] },
+  ]));
+  const bridge = await startBridge(baseEnv(upstream.url, { CLAUDE_CC_MAX_BODY_BYTES: '1024' }));
+  try {
+    const r = await post(bridge.url, '/v1/messages', {
+      model: 'claude-sonnet-4-5', max_tokens: 16,
+      messages: [{ role: 'user', content: 'x'.repeat(4096) }], stream: false,
+    });
+    assert.equal(r.status, 413);
+    assert.equal(upstream.requests.length, 0);
+    // Chunked (no content-length) bodies are capped while streaming too.
+    const chunked = await new Promise((resolve, reject) => {
+      const u = new URL(bridge.url);
+      const req = http.request({
+        hostname: u.hostname, port: u.port, path: '/v1/messages', method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
+      }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', reject);
+      req.write('x'.repeat(2048));
+      req.end();
+    });
+    assert.equal(chunked, 413);
+    assert.equal(upstream.requests.length, 0);
+  } finally {
+    bridge.child.kill();
+    await upstream.close();
+  }
+});
+
+test('extra headers cannot override authorization; loaded keys are redacted from errors', async () => {
+  const upstream = await startUpstream((req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: `bad request echoing ${KEY} and ${TOKEN}` }));
+  });
+  const bridge = await startBridge(baseEnv(upstream.url, {
+    CLAUDE_CC_EXTRA_HEADERS: JSON.stringify({
+      authorization: 'Bearer evil-override', 'X-Api-Key': 'evil', 'x-test': 'kept',
+    }),
+  }));
+  try {
+    const r = await post(bridge.url, '/v1/messages', {
+      model: 'claude-sonnet-4-5', max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }], stream: false,
+    });
+    assert.equal(r.status, 400);
+    assert.equal(upstream.requests[0].auth, `Bearer ${KEY}`);
+    assert.equal(upstream.requests[0].headers['x-api-key'], undefined);
+    assert.equal(upstream.requests[0].headers['x-test'], 'kept');
+    assert.ok(!r.text.includes(KEY), 'loaded key redacted from upstream error');
+    assert.ok(!r.text.includes(TOKEN), 'bridge token redacted from upstream error');
+    assert.ok(r.text.includes('***'));
+  } finally {
+    bridge.child.kill();
+    await upstream.close();
+  }
+});
+
+function runBridgeExpectExit(env, args = ['--cc-serve', '0']) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [BRIDGE, ...args], {
+      env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error(`bridge did not exit:\n${out}`)); }, 10000);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('error', reject);
+    child.on('exit', (code) => { clearTimeout(timer); resolve({ code, out }); });
+  });
+}
+
+test('refuses non-loopback http upstream and serve mode without a token', async () => {
+  const httpUpstream = await runBridgeExpectExit(baseEnv('http://api.example.com/v1'));
+  assert.notEqual(httpUpstream.code, 0);
+  assert.match(httpUpstream.out, /must be https/);
+  const noToken = await runBridgeExpectExit(baseEnv('https://api.example.com/v1', { CLAUDE_CC_BRIDGE_TOKEN: '' }));
+  assert.notEqual(noToken.code, 0);
+  assert.match(noToken.out, /CLAUDE_CC_BRIDGE_TOKEN is required/);
+});
+
+test('run mode strips CLAUDE_CC_* from the spawned child env', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'claude-merc-test-'));
+  const fakeClaude = join(dir, 'fake-claude');
+  writeFileSync(fakeClaude, `#!/usr/bin/env node
+const leaked = Object.keys(process.env).filter((k) => k.startsWith('CLAUDE_CC_'));
+console.log(JSON.stringify({
+  leaked,
+  authToken: process.env.ANTHROPIC_AUTH_TOKEN || '',
+  baseUrl: process.env.ANTHROPIC_BASE_URL || '',
+}));
+`);
+  chmodSync(fakeClaude, 0o755);
+  const upstream = await startUpstream((req, res) => sse(res, [
+    { choices: [{ delta: { content: 'ok' } }] },
+  ]));
+  try {
+    const r = await runBridgeExpectExit(baseEnv(upstream.url, {
+      CLAUDE_BIN: fakeClaude,
+      CLAUDE_CC_API_KEY: 'own-key-1234567890-abc',
+    }), []);
+    assert.equal(r.code, 0, r.out);
+    const childEnv = JSON.parse(r.out.trim().split('\n').pop());
+    assert.deepEqual(childEnv.leaked, []);
+    assert.equal(childEnv.authToken, TOKEN);
+    assert.match(childEnv.baseUrl, /^http:\/\/127\.0\.0\.1:\d+$/);
+  } finally {
     await upstream.close();
   }
 });
