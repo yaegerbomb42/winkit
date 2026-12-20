@@ -185,6 +185,12 @@
         <input id="runner-url" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:7311">
         <p class="hint">If a Winkit daemon is paired, runs go to it and keep going with the tab closed. Without one, the trajectory runs in this tab against your provider — closing the tab stops it.</p>
       </div>
+      <div class="field">
+        <label for="daemon-pair">Daemon pairing code <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
+        <input id="daemon-pair" type="password" autocomplete="off" spellcheck="false" placeholder="Fresh code from the daemon pairing link, or its operator token">
+        <p class="hint">One-time code from the daemon pairing link (valid ~2 minutes), or the operator token from the daemon machine. Pairing exchanges it for a scoped session token kept only in this browser; health checks are public, but runs require the session. Never paste a provider API key here.</p>
+        <button class="ghost" id="daemon-pair-btn" type="button">Pair daemon</button>
+      </div>
       <div class="setup-actions">
         <button class="primary" id="setup-save" type="button">Validate &amp; save</button>
         <button class="ghost" id="setup-back" type="button">Back</button>
@@ -348,10 +354,12 @@ function loadSettings() {
       keys: (s.keys && typeof s.keys === "object") ? s.keys : {},
       ollamaUrl: typeof s.ollamaUrl === "string" && s.ollamaUrl ? s.ollamaUrl : PROVIDERS.ollama.base,
       runnerUrl: typeof s.runnerUrl === "string" ? s.runnerUrl : "",
+      daemonToken: typeof s.daemonToken === "string" ? s.daemonToken : "",
+      daemonTokenBase: typeof s.daemonTokenBase === "string" ? s.daemonTokenBase.replace(/\/+$/, "") : "",
       preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
       validated: (s.validated && typeof s.validated === "object") ? s.validated : {}
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", preset: "30m", validated: {} }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {} }; }
 }
 let settings = loadSettings();
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
@@ -970,7 +978,8 @@ async function probeDaemon() {
         const res = await fetchWithTimeout(base + path, { method: "GET" }, 1200);
         if (res.ok) {
           daemonBase = base;
-          $("daemon-state").textContent = "daemon paired · " + base.replace(/^https?:\/\//, "");
+          const paired = !!daemonTokenFor(base);
+          $("daemon-state").textContent = (paired ? "daemon paired · " : "daemon reachable · ") + base.replace(/^https?:\/\//, "") + (paired ? "" : " (pairing needed for runs)");
           return base;
         }
       } catch { /* not paired there; try the next candidate */ }
@@ -980,9 +989,52 @@ async function probeDaemon() {
   $("daemon-state").textContent = "";
   return null;
 }
+function daemonTokenFor(base) {
+  const b = String(base || "").replace(/\/+$/, "");
+  return b && settings.daemonToken && settings.daemonTokenBase === b ? settings.daemonToken : "";
+}
+/* Exchange a one-time pairing code (or the daemon operator token) for a scoped
+   session token, mirroring the full app (/auth/pair). The code/token value is
+   never logged, journaled, or echoed in errors; only the issued session token
+   is stored, scoped to the daemon base it was issued for. */
+async function claimPairing(base, code) {
+  const b = String(base || "").replace(/\/+$/, "");
+  const value = String(code || "").trim();
+  if (!b) return { ok: false, error: "Set the daemon address first, then pair." };
+  if (!value) return { ok: false, error: "Paste a pairing code or operator token first." };
+  let res;
+  try {
+    res = await fetchWithTimeout(b + "/auth/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ code: value })
+    }, 15000);
+  } catch { return { ok: false, error: "Daemon unreachable at " + b + " — check the address and that Winkit is running, then pair again." }; }
+  const text = await res.text().catch(() => "");
+  let data = null;
+  try { data = JSON.parse(text); } catch { /* leave null */ }
+  if (res.status === 404) {
+    /* Reachable daemon predates /auth/pair (legacy): mirror the full app and treat the value itself as the token. */
+    settings.daemonToken = value; settings.daemonTokenBase = b; saveSettings();
+    return { ok: true, legacy: true };
+  }
+  if (!res.ok || !data || !data.token) {
+    const errText = data && data.error ? String(data.error) : ("pairing failed (HTTP " + res.status + ")");
+    const ra = Number(res.headers.get("retry-after"));
+    const retry = res.status === 429 && isFinite(ra) && ra > 0 ? "; retry in " + ra + "s" : "";
+    return { ok: false, error: redact(errText + retry, value) };
+  }
+  settings.daemonToken = String(data.token); settings.daemonTokenBase = b; saveSettings();
+  return { ok: true, legacy: false };
+}
 async function daemonJson(base, path, options) {
-  const res = await fetchWithTimeout(base + path, Object.assign(
-    { headers: { "Content-Type": "application/json" } }, options || {}), 15000);
+  const headers = Object.assign({ "Content-Type": "application/json" }, (options && options.headers) || {});
+  const tok = daemonTokenFor(base);
+  if (tok) headers.Authorization = "Bearer " + tok;
+  const opts = Object.assign({}, options || {}, { headers });
+  if (!opts.credentials) opts.credentials = "include";
+  const res = await fetchWithTimeout(base + path, opts, 15000);
   const text = await res.text().catch(() => "");
   let data = null;
   try { data = JSON.parse(text); } catch { /* plain-text daemon answers are kept as text */ }
@@ -1016,7 +1068,10 @@ async function runViaDaemon(base, task, preset) {
   if (!started.ok) {
     const msg = (started.data && (started.data.error || started.data.message)) || started.text.slice(0, 200);
     journal("error", "Daemon refused the run (HTTP " + started.status + "): " + msg);
-    finishRun("failed", "The paired daemon refused this run (HTTP " + started.status + "): " + msg + "\n\nFix that, or clear the daemon address in setup to run in this tab instead.");
+    const extra = started.status === 401
+      ? "\n\nThis needs daemon pairing: in setup, paste a fresh pairing code (or the daemon operator token) next to the daemon address and click Pair daemon, then try again."
+      : "\n\nFix that, or clear the daemon address in setup to run in this tab instead.";
+    finishRun("failed", "The paired daemon refused this run (HTTP " + started.status + "): " + msg + extra);
     return;
   }
   const d = started.data || {};
@@ -1052,7 +1107,7 @@ async function runViaDaemon(base, task, preset) {
       continue;
     }
     pollFailures = 0;
-    if (!st.ok || !st.data) { journal("error", "Daemon status check returned HTTP " + st.status + ". Still polling."); continue; }
+    if (!st.ok || !st.data) { journal("error", "Daemon status check returned HTTP " + st.status + ". Still polling." + (st.status === 401 ? " Pairing may have expired — re-pair in setup; Winkit will not start a duplicate." : "")); continue; }
     const s = st.data;
     const stepText = s.step || s.currentStep || s.phase || s.status;
     if (stepText) setStep(String(stepText).slice(0, 200));
@@ -1312,6 +1367,23 @@ $("api-key").addEventListener("input", refreshSetupSave);
 $("past-back").addEventListener("click", () => show("home"));
 $("setup-back").addEventListener("click", () => { pendingTask = null; show("home"); });
 $("setup-save").addEventListener("click", saveSetup);
+$("daemon-pair-btn").addEventListener("click", async () => {
+  const status = $("setup-status");
+  const base = $("runner-url").value.trim().replace(/\/+$/, "") || DEFAULT_RUNNER;
+  status.className = "";
+  status.textContent = "Pairing with the daemon…";
+  const r = await claimPairing(base, $("daemon-pair").value);
+  $("daemon-pair").value = "";
+  if (r.ok) {
+    settings.runnerUrl = base; saveSettings();
+    status.className = "ok";
+    status.textContent = "Daemon paired at " + base.replace(/^https?:\/\//, "") + ". Runs will go to it and keep going with the tab closed.";
+    await probeDaemon();
+  } else {
+    status.className = "err";
+    status.textContent = "Pairing failed: " + r.error;
+  }
+});
 $("setup-remove").addEventListener("click", () => {
   delete settings.keys[setupProvider];
   delete settings.validated[setupProvider];
@@ -1411,10 +1483,30 @@ refreshModelLink();
 autoGrow();
 probeDaemon();
 if (location.hash.startsWith("#pair=")) {
-  /* Pairing links land here; the code itself is never logged or stored. */
+  /* Pairing links land here; claim the one-time code once, then it is gone
+     from the URL. The code itself is never logged or stored — only the
+     scoped session token issued for it is kept. */
+  const pairCode = decodeURIComponent(location.hash.slice("#pair=".length).split("&")[0] || "");
   openSetup();
-  $("setup-status").textContent = "Pairing link received. Confirm the daemon address below, then validate a model — runs will go to the daemon once it answers.";
+  $("setup-status").textContent = "Pairing link received — claiming it with the daemon…";
   history.replaceState(null, "", location.pathname + location.search);
+  (async () => {
+    const candidates = [];
+    if (settings.runnerUrl) candidates.push(settings.runnerUrl.replace(/\/+$/, ""));
+    if (!candidates.includes(DEFAULT_RUNNER)) candidates.push(DEFAULT_RUNNER);
+    for (const base of candidates) {
+      const r = await claimPairing(base, pairCode);
+      if (r.ok) {
+        settings.runnerUrl = base; saveSettings();
+        await probeDaemon();
+        $("setup-status").className = "ok";
+        $("setup-status").textContent = "Daemon paired via link at " + base.replace(/^https?:\/\//, "") + ". Runs will go to it once it answers.";
+        return;
+      }
+    }
+    $("setup-status").className = "err";
+    $("setup-status").textContent = "Pairing link was not claimed (expired, already used, or daemon unreachable). Confirm the daemon address below, paste a fresh code from the daemon, and click Pair daemon.";
+  })();
 } else {
   $("task").focus();
 }
