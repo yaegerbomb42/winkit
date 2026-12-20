@@ -95,3 +95,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - 2026-12-20 17:00 CST CEO1 claim 8h sprint TRAJECTORY COMPILER + RESOURCE CONTROLLER muse/trajectory-resource — wire compiled deadline/quota/verification-reserve/stall-recovery into Claude Code adapter (library-only today), measurable tests, PR+merge gates.
 
 - 2026-12-20 17:05 CST CEO1 done TRAJECTORY+RESOURCE #371 merged 11944282 (head cbff605b, CI checks/smoke/ui-smoke/verify/export-check pass, targeted 49/49): compiled deadline/quota/verify-reserve/stall-recovery enforced live in Claude adapter. Real-Claude + redeploy proof pending Mac/VPS; P0 NO-GO.
+
+- CEO1 claim/done-pending 2026-12-20: PRODUCT UI mission/VM muse/product-ui-mission-vm PR #363 — VM pinned always-visible deck, mobile bar->VM->choices, screenshots desktop/mobile; merge on CI green, live-unverified redeploy/paired VM/stranger.

@@ -695,3 +695,11 @@ body:has(#studio:not([hidden])) :is(.wrap, footer) {
 @media(max-width:1000px){#mission-shell{grid-template-columns:1fr}}
 
 #studio .choice-group{grid-column:1/-1;font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--sub);margin-top:6px}#studio .preset-bar{grid-column:1/-1}
+
+/* Mission deck union: VM pinned first/always visible; mobile bar->VM->choices. */
+#studio #pane-v{order:-1}
+#studio #pane-v h3 button{display:none}
+#studio #landing{grid-template-areas:"task vm" "choices vm" "advanced vm"}
+#studio #task-col{grid-area:task}#studio #vm-card{grid-area:vm}#studio #landing-choices{grid-area:choices;margin-top:0}#studio #advanced{grid-area:advanced;margin-top:0}
+@media(max-width:700px){#studio #pane-v{height:42svh;min-height:220px}}
+@media(max-width:900px){#studio #landing{grid-template-areas:"task" "vm" "choices" "advanced"}}
