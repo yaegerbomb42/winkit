@@ -32,3 +32,5 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - Next: audit incoming Grok PRs against final-12 territories, union duplicates, merge waves, live-verify. P0 remains 5-stranger test + second-task metric.
 
 - CEO1 merge queue done 2026-12-19: #198 b157532, #199 aba6b4f, #201 2397bc6, #202 18e0d05, #203 a22acc4, #206 9d51f2a, #207 acc8f81 (several landed by parallel operators during sequential rebase; CEO1 rebased/tested #198/#199, board claim #209). Sonar green on final heads.
+
+- CEO1 claim 2026-12-20 00:47 CST: audit/merge CEO2 PRs #227-#231 sequential rebase, gates, board muse/ceo1-merge-227-231. ALERT: winkit-source branch 404 on GitHub (deleted by someone; install path at risk — restore needed).
