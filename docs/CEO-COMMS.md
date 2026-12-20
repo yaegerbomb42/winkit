@@ -120,3 +120,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - CEO1 claim 2026-12-20: restore old VM-screen UI as primary, branch muse/restore-vm-ui (workspace/VM first paint, Claude controls wired, old Next UI at /apps/winkit/).
 - CEO1 done-pending-redeploy 2026-12-20: old VM UI restored (workspace first paint + /apps/winkit/ Next export rebuilt, Claude controls/telemetry fix); live after make deploy-site + daemon redeploy.
+
+- CEO1 local-first runtime integration (Gemini arch) claimed muse/local-first

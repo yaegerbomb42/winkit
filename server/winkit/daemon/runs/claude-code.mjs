@@ -14,6 +14,15 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { ollamaClaudeEnv } from "./local-first.mjs";
+
+/** Local-first: WINKIT_OLLAMA_MODEL set => Claude Code direct to Ollama
+ * native /v1/messages (64K ctx). Else env as-is (claude-merc launcher etc). */
+export function effectiveClaudeEnv(env = process.env) {
+  if (!env.WINKIT_OLLAMA_MODEL) return env;
+  return { ...env, ...ollamaClaudeEnv({ model: env.WINKIT_OLLAMA_MODEL,
+    host: env.WINKIT_OLLAMA_HOST || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
+}
 
 export const CLAUDE_TELEMETRY_CAP = 2000;
 
@@ -178,7 +187,7 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
   const records = [];
   let child;
   try {
-    child = spawnFn(claudeBin(env), args, { cwd: workspaceDir, env, stdio: ["ignore", "pipe", "pipe"] });
+    child = spawnFn(claudeBin(env), args, { cwd: workspaceDir, env: effectiveClaudeEnv(env), stdio: ["ignore", "pipe", "pipe"] });
   } catch (e) {
     return { promise: Promise.resolve({ ok: false, outcome: "unavailable", error: String(e?.message || e), records }), pause() {}, resume() {}, stop() {} };
   }
