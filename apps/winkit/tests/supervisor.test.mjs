@@ -257,13 +257,18 @@ test(
         { timeoutMs: 5000 },
       );
 
-      // 4th incarnation stays alive with a stable pid.
+      // 4th incarnation stays alive with a stable pid. Require the 4th
+      // start (counter >= 4) and 3 recorded restarts: status "running"
+      // alone can catch crash incarnation 1-3 before its exit is
+      // processed, and the pid then changes under the stability assert
+      // (recurring CI flake, 2026-12-20).
       const running = await waitFor(
         "fixture 4th incarnation to be running",
         async () => {
+          const lines = fs.existsSync(counterFile) ? fs.readFileSync(counterFile, "utf8").trim().split("\n").filter(Boolean) : [];
           const h = await getJson(healthUrl).catch(() => null);
           const c = h && h.body && h.body.children[0];
-          return c && c.status === "running" && c.pid ? c : null;
+          return lines.length >= 4 && c && c.status === "running" && c.pid && c.restarts >= 3 ? c : null;
         },
         { timeoutMs: 15000 },
       );
