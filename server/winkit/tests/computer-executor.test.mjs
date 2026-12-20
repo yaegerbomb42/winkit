@@ -43,8 +43,84 @@ test("egress allowlist: parse, wildcard match, default-deny filter", () => {
   assert.equal(hostAllowed(["*.npmjs.org"], "npmjs.org"), false);
   assert.equal(hostAllowed(["github.com"], "evilgithub.com"), false);
   const f = tinyproxyFilter(["github.com", "*.npmjs.org"]);
-  assert.match(f, /\^github\\\.com\$/m);
+  // POSIX ERE (FilterExtended): [0-9]+ for ports (no Perl-style class).
+  assert.match(f, /^\^\(https\?:\/\/\)\?github\\\.com\(:\[0-9\]\+\)\?\(\/\.\*\)\?\$$/m);
+  assert.match(f, /^\^\(https\?:\/\/\)\?\(\[a-z0-9-\]\+\\\.\)\*npmjs\\\.org\(:\[0-9\]\+\)\?\(\/\.\*\)\?\$$/m);
+  assert.ok(f.includes("[0-9]+"), "tinyproxy POSIX ERE port class");
+  assert.ok(!f.includes(String.fromCharCode(92) + "d"), "tinyproxy POSIX ERE has no Perl digit class");
   assert.throws(() => egressConfig({ WINKIT_COMPUTER_EGRESS: "allowlist", WINKIT_COMPUTER_EGRESS_ALLOWLIST: "" }), /non-empty/);
+});
+
+test("tinyproxyFilter: CONNECT host:port and http(s) URLs allowed, lookalikes denied", () => {
+  // tinyproxy 1.11.2 with FilterURLs + FilterExtended matches each filter
+  // line as a POSIX ERE against the CONNECT target (host:port) and against
+  // the full proxy request URL. The patterns emitted here are valid JS
+  // RegExp too, so simulate that matching directly.
+  const lines = tinyproxyFilter([
+    "github.com", "api.github.com", "registry.npmjs.org", "*.npmjs.org",
+  ]).trim().split("\n");
+  assert.deepEqual(lines, [
+    "^(https?://)?github\\.com(:[0-9]+)?(/.*)?$",
+    "^(https?://)?api\\.github\\.com(:[0-9]+)?(/.*)?$",
+    "^(https?://)?registry\\.npmjs\\.org(:[0-9]+)?(/.*)?$",
+    "^(https?://)?([a-z0-9-]+\\.)*npmjs\\.org(:[0-9]+)?(/.*)?$",
+  ]);
+  const res = lines.map((l) => new RegExp(l));
+  const filterAllows = (target) => res.some((re) => re.test(target));
+
+  const allow = [
+    // Plain host.
+    "github.com",
+    "api.github.com",
+    "registry.npmjs.org",
+    // HTTPS CONNECT targets (host:port).
+    "github.com:443",
+    "api.github.com:443",
+    "registry.npmjs.org:443",
+    // HTTP port.
+    "github.com:80",
+    "github.com:80/foo",
+    // Full proxy request URLs.
+    "http://github.com/foo",
+    "https://github.com/foo",
+    "http://github.com:80/foo",
+    "https://github.com:443/foo",
+    "https://api.github.com:443/repos/foo/bar?x=1",
+    "http://registry.npmjs.org/react",
+    "https://registry.npmjs.org:443/react",
+    // Wildcard *.npmjs.org subdomains (and the apex, matching the
+    // pre-existing ([a-z0-9-]+\.)* filter behaviour).
+    "npmjs.org",
+    "npmjs.org:443",
+    "api.npmjs.org",
+    "api.npmjs.org:443",
+    "a.b.npmjs.org:443",
+    "https://api.npmjs.org:443/react",
+    "http://deep.sub.npmjs.org/foo",
+  ];
+  for (const t of allow) assert.equal(filterAllows(t), true, `should allow ${t}`);
+
+  const deny = [
+    "example.com",
+    "example.com:443",
+    "example.com:80",
+    "http://example.com/foo",
+    "https://example.com:443/foo",
+    "github.com.evil.com:443",
+    "github.com.evil.com/foo",
+    "https://github.com.evil.com/foo",
+    "evilgithub.com:443",
+    "notgithub.com:443",
+    "notgithub.com",
+    "fakeapi.github.com:443",
+    "http://evil.com/github.com",
+    "https://evil.com/github.com:443",
+    "evilnpmjs.org:443",
+    "notnpmjs.org:443",
+    "npmjs.org.evil.com:443",
+    "api.npmjs.org.evil.com:443",
+  ];
+  for (const t of deny) assert.equal(filterAllows(t), false, `should deny ${t}`);
 });
 
 test("quota: measures files, ignores symlinks, flags over", () => {
@@ -56,6 +132,50 @@ test("quota: measures files, ignores symlinks, flags over", () => {
   assert.equal(measureDir(dir).bytes, 1500);
   assert.equal(quotaStatus(dir, 1000).over, true);
   assert.equal(quotaStatus(dir, 2000).remainingBytes, 500);
+});
+
+test("quota: truncated measurement fails closed, never reports remaining", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-trunc-"));
+  for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(dir, `f${i}`), Buffer.alloc(100));
+  // True total is 1000 > 500 limit, but the entry cap stops the walk at 300.
+  const q = quotaStatus(dir, 500, { maxEntries: 3 });
+  assert.equal(q.truncated, true);
+  assert.equal(q.complete, false);
+  assert.equal(q.over, true);
+  assert.equal(q.reason, "truncated");
+  assert.equal(q.remainingBytes, 0);
+});
+
+test("quota: unreadable subdir/stat failures fail closed; missing root is empty", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-err-"));
+  fs.mkdirSync(path.join(dir, "sub"));
+  fs.writeFileSync(path.join(dir, "sub", "big.bin"), Buffer.alloc(10_000));
+  const fsImpl = {
+    readdirSync: (p, o) => {
+      if (String(p).endsWith("sub")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return fs.readdirSync(p, o);
+    },
+    statSync: (p) => fs.statSync(p),
+  };
+  const q = quotaStatus(dir, 500, { fsImpl });
+  assert.equal(q.errors, 1);
+  assert.equal(q.complete, false);
+  assert.equal(q.over, true);
+  assert.equal(q.reason, "unreadable");
+  const missing = quotaStatus(path.join(dir, "does-not-exist"), 500);
+  assert.deepEqual(
+    { bytes: missing.bytes, complete: missing.complete, over: missing.over, reason: missing.reason },
+    { bytes: 0, complete: true, over: false, reason: null },
+  );
+});
+
+test("quota: hardlinks counted once, not per link", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-link-"));
+  fs.writeFileSync(path.join(dir, "a.bin"), Buffer.alloc(1000));
+  fs.linkSync(path.join(dir, "a.bin"), path.join(dir, "b.bin"));
+  assert.equal(measureDir(dir).bytes, 1000);
+  assert.equal(quotaStatus(dir, 1500).over, false);
+  assert.equal(quotaStatus(dir, 1500).reason, null);
 });
 
 test("routes: request admits, starts container on internal egress net, state/stop work", async () => {

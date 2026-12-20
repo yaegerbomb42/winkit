@@ -28,7 +28,7 @@ export function createComputerRoutes({ service, executor } = {}) {
     screen: s.state === "running" || s.state === "paused"
       ? { novncPath: `/computer/sessions/${s.id}/screen?ticket=${issueTicket(s)}`, hostPort: executor.live.get(s.id)?.hostPort ?? null }
       : null,
-    quota: (() => { try { const q = executor.quota(s); return { bytes: q.bytes, limitBytes: q.limitBytes, over: q.over }; } catch { return null; } })(),
+    quota: (() => { try { const q = executor.quota(s); return { bytes: q.bytes, limitBytes: q.limitBytes, over: q.over, complete: q.complete, reason: q.reason }; } catch { return null; } })(),
   });
 
   const mine = (userId, id) => {

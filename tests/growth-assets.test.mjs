@@ -65,6 +65,11 @@ console.log("growth-assets: ok");
    (verified 2026-12-19); no growth surface may advertise it. Historical
    docs/archives and the AGENTS.md do-not-link warning are out of scope — only what strangers/shares see. */
 for (const f of ["README.md", "assets/og-card.svg",
+                 "apps/winkit/src/lib/machines.ts",
+                 "server/winkit/src/lib/machines.ts",
+                 "server/winkit/scripts/install.sh",
+                 "server/winkit/scripts/install.ps1",
+                 "server/winkit/scripts/helper.mjs",
                  "assets/make-og-card.py", "docs/launch.md", "llms.txt",
                  "index.html", "robots.txt", "sitemap.xml"]) {
   assert.ok(!read(f).includes("yaegerbomb42.github.io"),

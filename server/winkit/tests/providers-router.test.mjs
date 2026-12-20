@@ -132,6 +132,98 @@ test("openai/gemini adapters harden the request: merged turns, cleaned tools, ma
   assert.deepEqual(jsResp.body, resp.body, "daemon responses body matches the TS adapter");
 });
 
+test("gemini-native sanitizes Claude-Code-style JSON Schemas into the Gemini Schema subset", () => {
+  const claudeCodeStyle = {
+    $schema: "http://json-schema.org/draft-07/schema#",
+    type: "object",
+    additionalProperties: false,
+    $defs: {
+      location: {
+        type: "object",
+        additionalProperties: false,
+        properties: { path: { type: "string", format: "uri" } },
+        required: ["path"],
+      },
+    },
+    properties: {
+      path: { type: ["string", "null"], format: "uri", minLength: 1, pattern: "^/", exclusiveMinimum: 0, description: "target" },
+      count: { type: "integer", format: "int64", minimum: 0, maximum: 10, default: 1 },
+      mode: { const: "fast" },
+      choice: { oneOf: [{ type: "string" }, { type: "null" }] },
+      nested: { type: "object", properties: {} },
+      files: { type: "array" },
+      loc: { $ref: "#/$defs/location" },
+      tags: { type: "array", items: { type: "string", format: "email" }, uniqueItems: true },
+      when: { type: "string", format: "date-time" },
+    },
+    required: ["path", "count", "missing"],
+  };
+  const ALLOWED = new Set(["type", "format", "title", "description", "nullable", "enum", "maxItems", "minItems", "properties", "required", "items", "minimum", "maximum", "anyOf"]);
+  const assertAllowed = (s) => {
+    if (!s || typeof s !== "object") return;
+    for (const k of Object.keys(s)) assert.ok(ALLOWED.has(k), "unexpected Gemini Schema key " + k);
+    for (const v of Object.values(s.properties || {})) assertAllowed(v);
+    if (s.items) assertAllowed(s.items);
+    for (const v of s.anyOf || []) assertAllowed(v);
+  };
+  for (const impl of [adapters, daemon]) {
+    const out = impl.cleanGeminiToolParameters(claudeCodeStyle);
+    assertAllowed(out);
+    assert.equal(out.type, "object");
+    assert.equal(out.$schema, undefined);
+    assert.equal(out.additionalProperties, undefined);
+    assert.equal(out.$defs, undefined);
+    assert.deepEqual(out.properties.path, { type: "string", nullable: true, description: "target" });
+    assert.deepEqual(out.properties.count, { type: "integer", format: "int64", minimum: 0, maximum: 10 });
+    assert.deepEqual(out.properties.mode, { type: "string", enum: ["fast"] });
+    assert.deepEqual(out.properties.choice, { type: "string", nullable: true }, "oneOf [T, null] collapses to T + nullable");
+    assert.deepEqual(out.properties.nested, { type: "object" }, "empty OBJECT properties are omitted");
+    assert.deepEqual(out.properties.files, { type: "array", items: { type: "string" } });
+    assert.deepEqual(out.properties.loc, { type: "object", properties: { path: { type: "string" } }, required: ["path"] }, "$ref is inlined");
+    assert.deepEqual(out.properties.tags, { type: "array", items: { type: "string" } });
+    assert.deepEqual(out.properties.when, { type: "string", format: "date-time" });
+    assert.deepEqual(out.required, ["path", "count"], "required only lists existing properties");
+  }
+  assert.deepEqual(daemon.cleanGeminiToolParameters(claudeCodeStyle), adapters.cleanGeminiToolParameters(claudeCodeStyle));
+});
+
+test("gemini-native omits empty OBJECT parameters, guards cyclic $refs and keeps functionCall args plain", () => {
+  const cyclic = {
+    type: "object",
+    $defs: { node: { type: "object", properties: { child: { $ref: "#/$defs/node" }, name: { type: "string" } } } },
+    properties: { root: { $ref: "#/$defs/node" } },
+    additionalProperties: false,
+  };
+  for (const impl of [adapters, daemon]) {
+    const out = impl.cleanGeminiToolParameters(cyclic);
+    assert.deepEqual(out.properties.root.properties.child, { type: "object" }, "cyclic $ref falls back safely");
+    assert.deepEqual(out.properties.root.properties.name, { type: "string" });
+  }
+
+  const body = {
+    model: "gemini-2.5-flash",
+    max_tokens: 64,
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "bash", input: [1, 2] }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] },
+    ],
+    tools: [
+      { name: "noop", description: "no args", input_schema: { type: "object", additionalProperties: false } },
+      { name: "nested", description: "d", input_schema: { $schema: "s", type: "object", properties: { x: { type: ["string", "null"] } }, required: ["x", "gone"], additionalProperties: false } },
+    ],
+    tool_choice: { type: "tool", name: "nested" },
+  };
+  const tsProfile = { baseUrl: "https://generativelanguage.googleapis.com/v1beta", apiKey: "k", authScheme: "header", model: "m" };
+  const ts = adapters.geminiNativeAdapter.buildRequest(adapters.fromAnthropicRequest(body), tsProfile);
+  const js = daemon.gatewayAdapters["gemini-native"].buildRequest(daemon.fromAnthropicRequest(body), tsProfile, null);
+
+  assert.equal(ts.body.tools[0].functionDeclarations[0].parameters, undefined, "empty OBJECT parameters are omitted");
+  assert.deepEqual(ts.body.tools[0].functionDeclarations[1].parameters, { type: "object", properties: { x: { type: "string", nullable: true } }, required: ["x"] });
+  assert.deepEqual(ts.body.toolConfig.functionCallingConfig, { mode: "AUTO", allowedFunctionNames: ["nested"] });
+  assert.deepEqual(ts.body.contents[0].parts[0].functionCall.args, {}, "non-object tool input becomes {}");
+  assert.deepEqual(js.body, ts.body, "daemon gemini body matches the TS adapter");
+});
+
 test("claude model aliases map to the configured model, tier hints and [1m] variants", () => {
   const p = { model: "mercury-2", tierModels: { fast: "gemini-2.5-flash", frontier: "gpt-5" } };
   const cases = [

@@ -64,6 +64,34 @@ test("isFreeModel: ollama/lmstudio/localhost/:free detected, paid not", () => {
   assert.equal(mr.isFreeModel({ profileId: "p", model: "deepseek-chat" }, { providerId: "deepseek", baseUrl: "https://api.deepseek.com" }), false);
 });
 
+test("isFreeModel: catalog free-tier models are $0, trial/paid lookalikes are not", () => {
+  // FREE_TIER status "free" + model listed in freeModels (shared/providers.mjs).
+  for (const [providerId, model] of [
+    ["gemini", "gemini-3.5-flash-lite"],
+    ["groq", "openai/gpt-oss-120b"],
+    ["groq", "qwen/qwen3.8-27b"],
+    ["zai", "glm-4.7-flash"],
+    ["cloudflare", "@cf/openai/gpt-oss-120b"],
+    ["nvidia", "meta/llama-3.3-70b-instruct"],
+  ]) assert.equal(mr.isFreeModel({ profileId: "p", model }, { providerId }), true, `${providerId}/${model}`);
+  // Same model on a paid provider, trial credit, and non-free models stay priced/unknown.
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "openai/gpt-oss-120b" }, { providerId: "together" }), false);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "gpt-oss-120b" }, { providerId: "cerebras" }), false);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "gemini-2.5-pro" }, { providerId: "gemini" }), false);
+  assert.equal(mr.isFreeModel({ profileId: "p", model: "glm-5.3-flash" }, { providerId: "zai" }), false);
+  // A free-tier provider id pointed at a foreign (paid proxy) host is not free.
+  assert.equal(mr.isFreeModel(
+    { profileId: "p", model: "gemini-3.5-flash-lite" },
+    { providerId: "gemini", baseUrl: "https://proxy.example.com/v1" },
+  ), false);
+  assert.equal(mr.isFreeModel(
+    { profileId: "p", model: "gemini-3.5-flash-lite" },
+    { providerId: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta" },
+  ), true);
+  // Router estimate: free-tier lane costs exactly $0, never unknown/Infinity.
+  assert.equal(mr.routeEstimate({ profileId: "p", model: "openai/gpt-oss-120b" }, { providerId: "groq" }, "grunt").cost, 0);
+});
+
 test("ledger cap evictions are counted, not silent", () => {
   mr.clearUsageTurns();
   const batch = Array.from({ length: mr.USAGE_LEDGER_MAX + 7 }, (_, i) => ({

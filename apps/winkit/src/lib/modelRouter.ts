@@ -36,6 +36,7 @@ import {
 export { bucketPosteriors, contextBand, mergeRouteOutcomes, outcomeBucketKey, selectMeasured, shadowDecision, summarizeEconomics, tierOutcomeReport };
 export type { PriceSource, RouteOutcome };
 import { ollamaCapabilityScore, routingTierForOllamaModel, type MeasuredScore } from "../../shared/ollama-catalog.mjs";
+import { FREE_TIER, providerById } from "../../shared/providers.mjs";
 
 export { roleForModelTier };
 export type { MeasuredScore };
@@ -1031,15 +1032,34 @@ export async function classifyWithModel(
 
 /* ── tier → model mapping over the user's available models ── */
 
-/** True for models that cost the user nothing (local, :free variants, free tiers). */
+/**
+ * True for models that cost the user nothing (local, :free variants, and
+ * catalog free-tier models). Free-tier truth is shared/providers.mjs
+ * FREE_TIER: only status "free"/"local" with the exact model listed in
+ * freeModels counts — trial credit (cerebras) and not-free lookalikes stay
+ * priced/unknown, and a free provider id pointed at a foreign host (paid
+ * proxy) is not free. Without this, groq/zai/cloudflare free lanes priced
+ * as unknown (router deprioritised them behind paid lanes) and gemini/
+ * nvidia free turns were ledgered at list price.
+ */
 export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; baseUrl?: string }): boolean {
-  const model = String(ref.model ?? "").toLowerCase();
+  const model = String(ref.model ?? "").trim().toLowerCase();
   if (model.endsWith(":free") || model === "openrouter/free") return true;
-  const pid = String(profile?.providerId ?? "").toLowerCase();
+  const pid = String(profile?.providerId ?? "").trim().toLowerCase();
   if (pid === "ollama" || pid === "lmstudio" || pid === "local") return true;
   const base = String(profile?.baseUrl ?? "");
-  if (!base) return false;
-  try { return ["localhost", "127.0.0.1", "[::1]"].includes(new URL(base).hostname); } catch { return false; }
+  let host = "";
+  if (base) {
+    try { host = new URL(base).hostname.toLowerCase(); } catch { return false; }
+    if (["localhost", "127.0.0.1", "[::1]"].includes(host)) return true;
+  }
+  const tier = FREE_TIER[pid];
+  if (!tier || (tier.status !== "free" && tier.status !== "local")) return false;
+  if (!tier.freeModels.some((m) => m.toLowerCase() === model)) return false;
+  if (!host) return true;
+  const catalogBase = providerById(pid)?.baseUrl ?? "";
+  try { return host === new URL(catalogBase.replace("{account_id}", "x")).hostname.toLowerCase(); }
+  catch { return false; }
 }
 
 /**

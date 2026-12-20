@@ -7,7 +7,12 @@ exists yet, checkout is a disabled stub
 The FSM below is implemented and tested as the seam the future webhook
 endpoint will call (`server/winkit/daemon/billing/entitlements.mjs`:
 idempotent `applyBillingEvent`, `verifyWebhookSignature` for Stripe/Paddle
-HMAC formats, atomic `EntitlementStore`) — deliberately not wired to any
+HMAC formats, atomic `EntitlementStore`; payload translation in
+`server/winkit/daemon/billing/webhook-events.mjs`:
+`normalizeWebhookEvent` maps verified Stripe/Paddle payloads to FSM
+events, tier resolved from the subscription's price id via the same
+per-tier price env vars, unknown/ambiguous prices ignored with a
+reason, never guessed) — deliberately not wired to any
 route until a provider account exists.
 Source spec: `docs/research/2026-12-monetization-spec.md` (§A). Where this document
 and the spec disagree, the spec's pricing/kill criteria win until both are updated
@@ -111,7 +116,13 @@ don't guess.)
 2. Provider webhook (`subscription.created` / checkout completed) hits a
    signature-verified endpoint. **Verify the signature before parsing trust**;
    reject unsigned/replayed events; dedupe on provider event id (webhooks retry —
-   provisioning must be idempotent).
+   provisioning must be idempotent). Then `normalizeWebhookEvent`
+   translates the verified payload (tier from price id, account from
+   server-set metadata/custom_data, period end unit-validated);
+   `{ignored: reason}` results are logged and 200'd, never provisioned.
+   A Stripe dispute names neither account nor subscription, so the
+   endpoint retrieves/expands the charge to supply the customer id
+   the store matches on (unique match only).
 3. Create/update the entitlement record (`status: active`), then provision:
    one rootless container per seat (non-root UID, read-only rootfs,
    `no-new-privileges`, `--cap-drop=ALL`, seccomp default, no Docker socket),

@@ -3,7 +3,7 @@
 ## The one command
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/yaegerbomb42.github.io/winkit-source/scripts/install.sh | bash -s -- --helper
+curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --helper
 ```
 
 That single command, in order, idempotently (re-running skips finished steps):

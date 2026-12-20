@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { ResourceLedger, providerQuotaKey } from "../daemon/core/resource-ledger.mjs";
 import { openDaemonLedger, closeDaemonLedger } from "../daemon/core/daemon-ledger.mjs";
-import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../daemon/core/gateway-ledger.mjs";
+import { dispatchThroughLedger, extractUsage, LedgerAdmissionError, resourcesForKnownQuota } from "../daemon/core/gateway-ledger.mjs";
 import { resolveProviderQuota, limitsFromHeaders } from "../daemon/core/provider-quota-config.mjs";
 import { createToolRegistry, dispatchRegisteredTool, plannedToolIds } from "../daemon/tools/index.mjs";
 import { IntelligenceCore, compileExecutionContract } from "../daemon/runs/intelligence/brain.mjs";
@@ -174,6 +174,156 @@ test("prepareRun compiles contract before dispatch and lists tools", async () =>
   assert.equal(prep.state.contract.version, 1);
   assert.equal(validateExecutionContract(prep.state.contract).valid, true);
   assert.ok(prep.state.tools > 0);
+});
+
+const groqCand = { providerId: "groq", baseUrl: "https://api.groq.com/openai/v1" };
+const groqModel = "openai/gpt-oss-120b";
+const FIXED_NOW = () => 1_000_000;
+
+async function freshLedger(t, prefix) {
+  const dir = tmp(prefix);
+  const ledger = new ResourceLedger({ dir, now: FIXED_NOW });
+  t.after(async () => { await ledger.close().catch(() => {}); });
+  return { ledger, dir };
+}
+
+const ndjsonTypes = (dir) => fs.readFileSync(path.join(dir, "resource-ledger.ndjson"), "utf8")
+  .split("\n").filter(Boolean).map((l) => JSON.parse(l).type);
+
+test("clamped TPM reservation admits groq-free when max output exceeds documented TPM", async (t) => {
+  const { ledger, dir } = await freshLedger(t, "winkit-fw-groq-clamp-");
+  let fetched = false;
+  const hold = await dispatchThroughLedger(ledger, {
+    candidate: groqCand, model: groqModel, runId: "groq-clamp",
+    idempotencyKey: "groq-clamp:0", estimatedInputTokens: 500,
+    maximumOutputTokens: 16384, now: FIXED_NOW,
+  }, async () => {
+    fetched = true;
+    return { ok: true, headers: { get: () => null } };
+  });
+  assert.equal(fetched, true, "small prompt must not be false-rejected by the 16384 default");
+  const tpm = hold.resources.find((r) => r.key.endsWith(":tpm"));
+  assert.equal(tpm.amount, 8000, "reserved TPM is clamped to the documented groq-free limit");
+  assert.equal(ledger.getReservation(hold.reservationId).status, "DISPATCHED");
+
+  await hold.finish({ usage: { inputTokens: 321, outputTokens: 123 } });
+  assert.equal(ledger.getReservation(hold.reservationId).status, "SETTLED");
+  assert.equal(ledger.availability(providerQuotaKey("groq-free", "tpm")).used, 444,
+    "settlement charges actual input+output, not the clamped reservation");
+  assert.equal(ledger.availability(providerQuotaKey("groq-free", "rpm")).used, 1);
+
+  const types = ndjsonTypes(dir);
+  const reserve = types.indexOf("RESERVE");
+  const dispatch = types.indexOf("DISPATCH");
+  const settle = types.indexOf("SETTLE");
+  assert.ok(reserve >= 0 && dispatch > reserve && settle > dispatch,
+    `NDJSON must record RESERVE/DISPATCH/SETTLE in order, got ${types.join(",")}`);
+});
+
+test("oversized estimated input against groq-free TPM is rejected honestly", async (t) => {
+  const { ledger } = await freshLedger(t, "winkit-fw-groq-oversized-");
+  await ledger.configureProvider("groq-free", {
+    rpm: 30, rpd: 1000, tpm: 8000, safetyFraction: 0, now: 1_000_000,
+  });
+  const resources = resourcesForKnownQuota(ledger, "groq-free", {
+    estimatedInputTokens: 9000, maximumOutputTokens: 16384,
+  });
+  const tpm = resources.find((r) => r.key.endsWith(":tpm"));
+  assert.ok(tpm.amount >= 9000,
+    "an input that alone exceeds the limit must never be clamped below the estimate");
+
+  let fetched = false;
+  await assert.rejects(dispatchThroughLedger(ledger, {
+    candidate: groqCand, model: groqModel, runId: "groq-oversized",
+    idempotencyKey: "groq-oversized:0", estimatedInputTokens: 9000,
+    maximumOutputTokens: 16384, now: FIXED_NOW,
+  }, async () => {
+    fetched = true;
+    return { ok: true, headers: { get: () => null } };
+  }), (err) => {
+    assert.ok(err instanceof LedgerAdmissionError);
+    assert.match(err.message, /QUOTA_EXCEEDED/);
+    return true;
+  });
+  assert.equal(fetched, false, "rejected admission must never dispatch to the provider");
+});
+
+test("parser.end() usage is captured into streamUsage and settled in gatewayMessages", async (t) => {
+  const src = fs.readFileSync(new URL("../public/winkit.mjs", import.meta.url), "utf8");
+  assert.ok(!src.includes("write(enc.push(parser.end()))"),
+    "parser.end() events must not be discarded before settlement");
+  const endIdx = src.indexOf("const endEvents = parser.end();");
+  assert.ok(endIdx >= 0, "gatewayMessages must capture parser.end() events");
+  const finishIdx = src.indexOf(
+    "ledgerHold?.finish?.({ usage: streamUsage, ambiguous: streamAmbiguous })", endIdx);
+  assert.ok(finishIdx > endIdx, "end() usage capture happens before ledgerHold.finish()");
+  const between = src.slice(endIdx, finishIdx);
+  assert.match(between, /ev\.type === "usage" \|\| ev\.type === "start"/);
+  assert.match(between, /streamUsage\s*=/);
+  assert.match(between, /recordContextPressure/);
+  assert.match(between, /write\(enc\.push\(endEvents\)\)/);
+
+  // Behavioural: the real gemini-native parser emits its only usage event from end().
+  const daemon = await import("../public/winkit.mjs");
+  const parser = daemon.gatewayAdapters["gemini-native"].parser();
+  const pushed = parser.push(JSON.stringify({
+    candidates: [{ content: { parts: [{ text: "hi" }] }, finishReason: "STOP" }],
+    usageMetadata: { promptTokenCount: 123, candidatesTokenCount: 45, thoughtsTokenCount: 5 },
+  }));
+  assert.ok(!pushed.some((ev) => ev.type === "usage"),
+    "gemini-native defers its usage event to end(), not push()");
+  const usageEvent = parser.end().find((ev) => ev.type === "usage" || ev.type === "start");
+  assert.deepEqual(
+    { inputTokens: usageEvent.inputTokens, outputTokens: usageEvent.outputTokens },
+    { inputTokens: 123, outputTokens: 50 });
+
+  const { ledger } = await freshLedger(t, "winkit-fw-parser-end-");
+  const hold = await dispatchThroughLedger(ledger, {
+    candidate: groqCand, model: groqModel, runId: "parser-end",
+    idempotencyKey: "parser-end:0", estimatedInputTokens: 123,
+    maximumOutputTokens: 16384, now: FIXED_NOW,
+  }, async () => ({ ok: true, headers: { get: () => null } }));
+  await hold.finish({ usage: { inputTokens: usageEvent.inputTokens, outputTokens: usageEvent.outputTokens } });
+  assert.equal(ledger.getReservation(hold.reservationId).status, "SETTLED");
+  assert.equal(ledger.availability(providerQuotaKey("groq-free", "tpm")).used, 173,
+    "actuals from parser.end() settle the TPM reservation");
+});
+
+test("header reconciliation ledgers a provider that had no catalog quota", async (t) => {
+  const { ledger, dir } = await freshLedger(t, "winkit-fw-header-reconcile-");
+  const candidate = { providerId: "header-only", baseUrl: "https://header-only.example/v1" };
+  const headerMap = {
+    "x-ratelimit-limit-requests": "10",
+    "x-ratelimit-limit-tokens": "5000",
+  };
+  const first = await dispatchThroughLedger(ledger, {
+    candidate, model: "some-model", runId: "header-1",
+    idempotencyKey: "header-1:0", estimatedInputTokens: 100,
+    maximumOutputTokens: 200, now: FIXED_NOW,
+  }, async () => ({ ok: true, headers: { get: (n) => headerMap[n] ?? null } }));
+  assert.equal(first.ledgered, false, "no quota is known before the first response");
+  assert.equal(first.reservationId, null);
+  assert.ok(ledger.quotas.has(providerQuotaKey("header-only", "rpm")));
+  assert.ok(ledger.quotas.has(providerQuotaKey("header-only", "tpm")));
+  assert.ok(ndjsonTypes(dir).includes("QUOTA_SET"),
+    "observed headers reconcile into the ledger as QUOTA_SET");
+
+  let fetched = false;
+  const second = await dispatchThroughLedger(ledger, {
+    candidate, model: "some-model", runId: "header-2",
+    idempotencyKey: "header-2:0", estimatedInputTokens: 100,
+    maximumOutputTokens: 200, now: FIXED_NOW,
+  }, async () => {
+    fetched = true;
+    return { ok: true, headers: { get: () => null } };
+  });
+  assert.equal(fetched, true);
+  assert.equal(second.ledgered, true, "next call reserves through the reconciled quota");
+  assert.equal(ledger.getReservation(second.reservationId).status, "DISPATCHED");
+  await second.finish({ usage: { inputTokens: 80, outputTokens: 20 } });
+  assert.equal(ledger.getReservation(second.reservationId).status, "SETTLED");
+  assert.equal(ledger.availability(providerQuotaKey("header-only", "tpm")).used, 100);
+  assert.equal(ledger.availability(providerQuotaKey("header-only", "rpm")).used, 1);
 });
 
 test("calibration persist keeps unverified honest", () => {

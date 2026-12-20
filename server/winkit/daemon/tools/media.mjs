@@ -117,24 +117,48 @@ function provenance({ kind, provider, model, prompt, parents = [], bytes, extra 
 
 export function createMediaLibrary({ root, now = () => Date.now() } = {}) {
   if (!root) throw new Error("media library needs a workspace root");
-  fs.mkdirSync(root, { recursive: true });
-  const dir = jailPath(root, "media-library");
-  const realRoot = fs.realpathSync(root); // match jailPath's realpath base (macOS /var -> /private/var)
-  fs.mkdirSync(dir, { recursive: true });
-  const indexFile = path.join(dir, "index.json");
+  // Lazy by design: construction must never write to disk. In production the
+  // daemon cwd (/opt/winkit) is read-only/root-owned, so eager mkdirSync here
+  // threw EACCES during Brain init even when no media tool was ever called.
+  // Directories are created only by ensureDir(), on the first write/record;
+  // reads (load/list/get) tolerate a not-yet-created library.
+  let ensuredDir = null;
+  let ensuredRealRoot = null;
+  const currentDir = () => {
+    if (ensuredDir) return ensuredDir;
+    try { return jailPath(root, "media-library"); }
+    catch { return path.resolve(String(root), "media-library"); }
+  };
+  const currentRealRoot = () => {
+    if (ensuredRealRoot) return ensuredRealRoot;
+    // match jailPath's realpath base (macOS /var -> /private/var)
+    try { return fs.realpathSync(root); }
+    catch { return path.resolve(String(root)); }
+  };
+  const ensureDir = () => {
+    if (ensuredDir && fs.existsSync(ensuredDir)) return ensuredDir;
+    fs.mkdirSync(root, { recursive: true });
+    const d = jailPath(root, "media-library");
+    fs.mkdirSync(d, { recursive: true });
+    ensuredDir = d;
+    ensuredRealRoot = fs.realpathSync(root);
+    return d;
+  };
   const load = () => {
+    const indexFile = path.join(currentDir(), "index.json");
     if (!fs.existsSync(indexFile)) return { items: [] };
     return JSON.parse(fs.readFileSync(indexFile, "utf8"));
   };
   const save = (idx) => {
+    const indexFile = path.join(ensureDir(), "index.json");
     const tmp = indexFile + ".tmp";
     fs.writeFileSync(tmp, JSON.stringify(idx, null, 2));
     fs.renameSync(tmp, indexFile);
   };
   const writeArtifact = (id, ext, bytes) => {
-    const file = path.join(dir, id + ext);
+    const file = path.join(ensureDir(), id + ext);
     fs.writeFileSync(file, bytes);
-    return path.relative(realRoot, file);
+    return path.relative(currentRealRoot(), file);
   };
 
   const record = (item) => {
@@ -146,7 +170,7 @@ export function createMediaLibrary({ root, now = () => Date.now() } = {}) {
   };
 
   return {
-    dir,
+    get dir() { return currentDir(); },
     list() { return load().items.map((x) => ({ ...x })); },
     get(id) { return load().items.find((x) => x.id === id) || null; },
     put(item) { return record(item); },
@@ -224,7 +248,7 @@ export function createMediaLibrary({ root, now = () => Date.now() } = {}) {
       const { wav, durationMs, sampleRate } = synthesizeWav(text);
       const id = "tts-" + sha256(wav).slice(0, 12);
       const rel = writeArtifact(id, ".wav", wav);
-      fs.writeFileSync(path.join(dir, id + ".txt"), String(text));
+      fs.writeFileSync(path.join(ensureDir(), id + ".txt"), String(text));
       return record({
         id, kind: "tts", path: rel, mime: "audio/wav", durationMs, sampleRate, text: String(text),
         provenance: provenance({ kind: "tts", provider: "local", model: "pcm-wav", prompt: text, bytes: wav, extra: { createdAt: now() } }),

@@ -409,3 +409,53 @@ test("packaged runner image copies every directory the daemon imports", () => {
   assert.ok(fs.existsSync(path.join(root, "daemon/channels/telegram.mjs")));
   assert.equal(daemonSrc.includes("src/lib/channels"), false, "no unpackaged channel imports remain");
 });
+
+test("telegramCall timeout covers the response body, not just headers", async () => {
+  const fetchImpl = async () => ({
+    ok: true, status: 200,
+    text: () => new Promise((resolve) => setTimeout(() => resolve(JSON.stringify({ ok: true, result: 1 })), 3000)),
+  });
+  const started = Date.now();
+  await assert.rejects(
+    telegramCall({ fetchImpl, token: TOKEN, method: "getMe", timeoutMs: 150 }),
+    /timed out|aborted/i,
+  );
+  assert.ok(Date.now() - started < 2000, "slow body must not outlive timeoutMs");
+});
+
+test("telegramCall rejects an oversized response body instead of buffering it whole", async () => {
+  const big = JSON.stringify({ ok: true, result: "x".repeat(5_000_000) });
+  const fetchImpl = async () => ({ ok: true, status: 200, text: async () => big });
+  await assert.rejects(
+    telegramCall({ fetchImpl, token: TOKEN, method: "getMe" }),
+    /too large/i,
+  );
+});
+
+test("telegramCall caller abort during body read rejects promptly", async () => {
+  const ctrl = new AbortController();
+  const fetchImpl = async () => ({
+    ok: true, status: 200,
+    text: () => new Promise((resolve) => setTimeout(() => resolve(JSON.stringify({ ok: true, result: 1 })), 3000)),
+  });
+  const pending = telegramCall({ fetchImpl, token: TOKEN, method: "getMe", signal: ctrl.signal, timeoutMs: 30_000 });
+  setTimeout(() => ctrl.abort(), 50);
+  const started = Date.now();
+  await assert.rejects(pending, /timed out|aborted/i);
+  assert.ok(Date.now() - started < 2000, "caller abort must interrupt the body read");
+});
+
+test("telegramCall streams a real Response body and caps it mid-stream", async () => {
+  const ok = await telegramCall({
+    fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: { id: 7 } }), { status: 200 }),
+    token: TOKEN, method: "getMe",
+  });
+  assert.deepEqual(ok, { id: 7 });
+  await assert.rejects(
+    telegramCall({
+      fetchImpl: async () => new Response(JSON.stringify({ ok: true, result: "x".repeat(100_000) }), { status: 200 }),
+      token: TOKEN, method: "getMe", maxBodyBytes: 10_000,
+    }),
+    /too large/i,
+  );
+});
