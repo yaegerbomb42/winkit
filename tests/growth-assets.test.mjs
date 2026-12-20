@@ -179,3 +179,35 @@ for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i,
   assert.ok(!banned.test(faqText), `FAQ must not claim ${banned}`);
 assert.ok(llms.includes("https://winkit.live/#faq"), "llms.txt links FAQ");
 console.log("growth-assets: faq ok");
+
+/* Community health: GitHub only surfaces SECURITY.md / CONTRIBUTING.md from
+   the repo root, docs/, or .github/ — the daemon policy nested at
+   server/winkit/SECURITY.md is invisible to the Security tab and community
+   profile. Root files must exist, agree with security.txt + issue templates
+   on the private-reporting URL, and keep the honest no-SLA / pre-1.0 labels. */
+const advisory = "https://github.com/yaegerbomb42/winkit/security/advisories/new";
+const secRoot = read("SECURITY.md");
+const contrib = read("CONTRIBUTING.md");
+for (const [name, text] of [["SECURITY.md", secRoot], ["CONTRIBUTING.md", contrib]]) {
+  assert.ok(!text.includes("yaegerbomb42.github.io"),
+            `${name} must not advertise the dead github.io domain`);
+  for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i])
+    assert.ok(!banned.test(text), `${name} must not claim ${banned}`);
+}
+assert.ok(secRoot.includes(advisory), "root SECURITY.md carries private advisory URL");
+assert.match(secRoot, /do not open a public issue/i, "SECURITY.md routes vulns private");
+assert.match(secRoot, /no guaranteed response-time SLA/i, "SECURITY.md keeps no-SLA honesty");
+assert.match(secRoot, /pre-1\.0/, "SECURITY.md keeps pre-1.0 supported-version label");
+assert.ok(secRoot.includes("server/winkit/SECURITY.md"),
+          "root SECURITY.md links the detailed daemon policy");
+assert.ok(read(".well-known/security.txt").includes(
+            "Policy: https://github.com/yaegerbomb42/winkit/blob/main/SECURITY.md"),
+          "security.txt Policy points at root SECURITY.md");
+assert.ok(read(".github/ISSUE_TEMPLATE/config.yml").includes("SECURITY.md"),
+          "issue config references SECURITY.md");
+for (const fact of [/pull request/i, /never push (to )?main/i, /npm test/,
+                    /no secrets/i, /measured/i, /UNCERTAIN/])
+  assert.match(contrib, fact, `CONTRIBUTING.md states: ${fact}`);
+assert.ok(contrib.includes(advisory),
+          "CONTRIBUTING.md routes security reports private, not public issues");
+console.log("growth-assets: community health ok");

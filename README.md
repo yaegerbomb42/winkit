@@ -63,3 +63,6 @@ tests/              site/UI guard tests
 
 Zero secrets live in this repo. Provider keys stay in the user's browser or
 on their own machine.
+
+Contributing: see [`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports:
+see [`SECURITY.md`](SECURITY.md) — privately, never as a public issue.
