@@ -111,7 +111,7 @@ function candidate(
     model: overrides.model || d.model,
     confidence,
     source,
-    needsEndpoint: providerId === "custom" && !baseUrl,
+    needsEndpoint: (providerId === "custom" && !baseUrl) || baseUrl.includes("{account_id}"),
   };
 }
 
@@ -196,17 +196,25 @@ export function detectByoKeys(input: string, opts: ByoDetectOptions = {}): ByoDe
 
   const candidates = parsed.map((k) =>
     candidate(k.providerId, k.apiKey, k.source === "local" ? "prefix" : k.source, k.confidence, {
+      // A separately supplied endpoint resolves a single candidate (e.g. a
+      // Cloudflare token whose catalog base is an {account_id} template).
+      baseUrl: endpoint && parsed.length === 1 ? endpoint : undefined,
       model: opts.model?.trim() || undefined,
     }),
   );
   const connectable = candidates.filter((c) => !c.needsEndpoint);
   if (!connectable.length) {
+    const needsAccountId = candidates.some((c) => c.baseUrl.includes("{account_id}"));
     return {
       candidates,
       error: {
         kind: "unknown-provider",
-        title: "That key's format doesn't name a provider we recognize.",
-        action: "Add the provider's endpoint URL (e.g. https://api.mistral.ai/v1) and connect again — or pick the provider from the list.",
+        title: needsAccountId
+          ? "That token also needs your Cloudflare account id."
+          : "That key's format doesn't name a provider we recognize.",
+        action: needsAccountId
+          ? "Pick Cloudflare from the provider list and paste the account id too — it goes in the URL path. Nothing was saved."
+          : "Add the provider's endpoint URL (e.g. https://api.mistral.ai/v1) and connect again — or pick the provider from the list.",
         verdict: "Invalid",
         save: false,
       },
