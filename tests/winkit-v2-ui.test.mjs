@@ -430,6 +430,19 @@ assert.ok(js.includes('"/brain/state"'), "computer pane asks daemon Brain state"
 assert.ok(js.includes("never fakes a desktop"), "computer placeholder is honest");
 assert.ok(js.includes('e.key === "w"'), "w opens workspace");
 
+/* VM screen visible by default beside agent activity (old workspace layout):
+   run view has a wide VM slot, pane node moves there, no hunting/toggle hunt. */
+assert.ok(html.includes('id="run-shell"') && html.includes('id="run-vm-slot"'), "run view VM slot beside activity");
+assert.ok(html.indexOf('id="run-journal"') < html.indexOf('id="run-vm-slot"'), "VM slot in run shell with trajectory");
+assert.match(html, /\.run-shell\{display:grid;grid-template-columns:minmax\(0,1fr\) minmax\(420px,1\.15fr\)/, "wide VM column beside activity");
+assert.match(html, /@media \(max-width:900px\)\{\.run-shell\{grid-template-columns:1fr\}#run-vm-slot\{order:-1/, "mobile VM first");
+assert.ok(js.includes("function placeComputerPane") && js.includes("function vmShouldShow"), "VM placement logic");
+assert.ok(js.includes('runConfig().vm === "on" || !!active'), "VM shown when VM on or run active");
+assert.ok(js.includes('settings.viewToggles.vm = true'), "run start defaults VM visible");
+assert.ok(js.includes("slot.appendChild(pane)"), "single pane node moved into run view, not duplicated");
+assert.ok(!js.includes('key === "vm" && !settings.viewToggles.vm'), "VM toggle no longer jumps away to workspace");
+assert.equal((html.match(/id="computer-screen"/g) || []).length, 1, "exactly one VM screen element");
+
 console.log("winkit-v2-ui: all checks passed");
 
 /* Sprint: onboarding, provider health, shareable replay, PWA install. */

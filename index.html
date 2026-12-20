@@ -255,6 +255,14 @@
   .health-dot.ok{background:var(--green)}.health-dot.bad{background:var(--danger)}.health-dot.warn{background:#c98a00}
   .shared-banner{background:var(--green-soft);border:1.5px solid var(--green);border-radius:12px;padding:12px 14px;font-size:14.5px;margin-bottom:18px}
   .wrap.chat-wide{max-width:1180px}
+  .wrap.run-wide{max-width:1380px}
+  .run-shell{display:grid;grid-template-columns:minmax(0,1fr) minmax(420px,1.15fr);gap:16px;align-items:start}
+  .run-shell.vm-hidden{grid-template-columns:minmax(0,1fr)}
+  .run-main{min-width:0}
+  #run-vm-slot{min-width:0;position:sticky;top:14px}
+  #run-vm-slot .computer-pane{padding:16px}
+  #run-vm-slot .screen{aspect-ratio:16/10;min-height:300px}
+  @media (max-width:900px){.run-shell{grid-template-columns:1fr}#run-vm-slot{order:-1;position:static}#run-vm-slot .screen{min-height:220px}}
   #view-chat{padding-top:18px}
   .chat-shell{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(400px,1.2fr);gap:14px;align-items:start}
   .chat-side,.chat-main,.computer-pane{background:var(--surface);box-shadow:0 14px 40px #0006;border:1px solid var(--line);border-radius:var(--radius);padding:14px}
@@ -444,6 +452,8 @@
     </section>
 
     <section id="view-run" hidden>
+     <div class="run-shell" id="run-shell">
+      <div class="run-main">
       <p class="run-task view-title" id="run-task" data-focus></p>
       <p class="clock" id="run-clock"></p>
       <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
@@ -468,6 +478,9 @@
       <div class="timeline" id="run-journal" aria-live="off"></div>
       <div class="pane-box" id="run-files" hidden><h3>Files</h3><div id="run-files-body">No files reported yet.</div></div>
       <div class="pane-box" id="run-output-pane" hidden><h3>Output so far</h3><div id="run-output-body">Nothing yet.</div></div>
+      </div>
+      <div id="run-vm-slot" aria-label="VM screen beside agent activity"></div>
+     </div>
     </section>
 
     <section id="view-output" hidden>
@@ -1118,6 +1131,8 @@ let currentView = "home";
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   document.querySelector(".wrap").classList.toggle("chat-wide", view === "chat");
+  document.querySelector(".wrap").classList.toggle("run-wide", view === "run");
+  placeComputerPane(view);
   window.scrollTo(0, 0);
   if (currentView !== view) {
     currentView = view;
@@ -1847,7 +1862,6 @@ function renderViewToggles() {
     b.textContent = label;
     b.setAttribute("aria-pressed", String(!!settings.viewToggles[key]));
     b.addEventListener("click", () => {
-      if (key === "vm" && !settings.viewToggles.vm) { settings.viewToggles.vm = true; saveSettings(); renderWorkspace(); return; }
       settings.viewToggles[key] = !settings.viewToggles[key];
       saveSettings();
       renderViewToggles();
@@ -1855,6 +1869,27 @@ function renderViewToggles() {
     });
     box.appendChild(b);
   }
+}
+/* Old workspace layout: the VM screen lives beside agent activity.
+   One pane node (one noVNC iframe) is moved between the run view slot
+   and the workspace shell — never duplicated, never buried behind a
+   hunt: visible by default whenever VM is on or a run is active. */
+function vmShouldShow() {
+  return settings.viewToggles.vm !== false && (runConfig().vm === "on" || !!active);
+}
+function placeComputerPane(view) {
+  const pane = document.querySelector(".computer-pane");
+  if (!pane) return;
+  const slot = $("run-vm-slot");
+  const shell = document.querySelector(".chat-shell");
+  if (view === "run" && vmShouldShow() && slot) {
+    if (pane.parentNode !== slot) slot.appendChild(pane);
+    pane.hidden = false;
+  } else if (shell && pane.parentNode !== shell) {
+    shell.appendChild(pane);
+  }
+  const runShell = $("run-shell");
+  if (runShell) runShell.classList.toggle("vm-hidden", !(view === "run" && vmShouldShow()));
 }
 function applyViewToggles() {
   const t = settings.viewToggles;
@@ -1865,8 +1900,9 @@ function applyViewToggles() {
   document.querySelector(".traj-head").hidden = !t.thinking;
   $("run-files").hidden = !t.files;
   $("run-output-pane").hidden = !t.output;
+  placeComputerPane(currentView);
   const pane = document.querySelector(".computer-pane");
-  if (pane) pane.hidden = !t.vm;
+  if (pane) pane.hidden = currentView === "run" ? !vmShouldShow() : !t.vm;
   renderRunPanes();
 }
 function renderRunPanes() {
@@ -2074,8 +2110,8 @@ function renderWorkspace(runId) {
   $("chat-hint").textContent = "New messages start a fresh trajectory (" + configSummaryText() +
     "). Change the six choices on the task bar. Follow-up context is not carried yet \u2014 each run is one task, one output.";
   renderRunChoices();
-  applyViewToggles();
   show("chat");
+  applyViewToggles();
   refreshComputerPane();
 }
 /* Agent computer (daemon micro-VM sessions). Real state only: controls appear
@@ -2166,7 +2202,7 @@ function computerScheduleTimers() {
     } catch { /* next poll reports the real state; a missed heartbeat is not hidden there */ }
   }, 30000);
   computerPollTimer = setTimeout(() => {
-    if (!$("view-chat").hidden) refreshComputerPane();
+    if (!$("view-chat").hidden || !$("view-run").hidden) refreshComputerPane();
     else computerScheduleTimers();
   }, 10000);
 }
@@ -2633,9 +2669,11 @@ function beginRunView(run) {
   $("traj-follow").textContent = "Following live";
   $("traj-follow").setAttribute("aria-pressed", "true");
   if ($("home-run-link")) $("home-run-link").hidden = false;
+  if (runConfig().vm === "on") settings.viewToggles.vm = true;
   show("run");
   renderViewToggles();
   applyViewToggles();
+  if (vmShouldShow()) refreshComputerPane();
   startClock();
   renderClock();
 }
