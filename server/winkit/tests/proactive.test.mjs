@@ -10,7 +10,7 @@ const {
   enqueueScheduleRun, claimNextQueueItem, finishQueueItem, jobCapsExceeded,
   normalizeProactiveSettings, inQuietHours, normalizeWatcherInput, evaluateWatcher,
   applyWatcherObservation, scoreboardObservation, buildBrief, recordBrief,
-  followThroughDue, proactiveSnapshot, createWatcher, updateProactiveSettings,
+  followThroughDue, proactiveSnapshot, createWatcher, updateProactiveSettings, observeWatcher,
   generateBriefNow, ackBrief,
 } = daemon;
 
@@ -115,6 +115,59 @@ test("watcher input validation: traversal, metadata URL, kinds", () => {
   const ok = normalizeWatcherInput({ kind: "file", target: "docs/plan.md", prompt: "summarize the change" });
   assert.equal(ok.tier, "grunt");
   assert.equal(ok.cooldownMinutes, 60);
+});
+
+test("url watcher: private/metadata/credential targets refused, observe never fetches them, body capped", async () => {
+  // The old check blocked only the literal 169.254.169.254 / metadata.google.internal
+  // hostnames: loopback, LAN, IPv6-mapped metadata, trailing-dot metadata, CGNAT
+  // metadata and credential-bearing URLs were all accepted (10/12 measured), and
+  // observeWatcher then fetched them from the daemon, buffering the whole body
+  // (~131MB pulled measured) before slicing to 64KiB.
+  const bad = [
+    "http://127.0.0.1:8787/admin", "http://localhost:3000/", "http://10.0.0.5/",
+    "http://192.168.1.1/", "http://[::1]/", "http://[::ffff:169.254.169.254]/latest/meta-data/",
+    "http://metadata.google.internal./", "http://100.100.100.200/latest/meta-data/",
+    "https://user:secretpass@example.com/feed", "http://example.com.evil.internal/",
+  ];
+  for (const target of bad) {
+    assert.throws(() => normalizeWatcherInput({ kind: "url", target, prompt: "x" }), /blocked/, target);
+  }
+  const ok = normalizeWatcherInput({ kind: "url", target: "https://example.com/feed", prompt: "x" });
+  assert.equal(ok.target, "https://example.com/feed");
+  // A persisted/tampered watcher is re-checked at observe time: no fetch at all.
+  let fetches = 0;
+  const countingFetch = async () => { fetches++; return new Response("nope", { status: 200 }); };
+  const store = emptyStore();
+  const refused = await observeWatcher(
+    { kind: "url", target: "http://127.0.0.1:8787/admin", workspaceId: "default" },
+    store, { fetchImpl: countingFetch },
+  );
+  assert.equal(fetches, 0);
+  assert.equal(refused.fingerprint, null);
+  assert.match(refused.error, /blocked/);
+  // A public name resolving to a private address is refused before fetching.
+  const rebound = await observeWatcher(
+    { kind: "url", target: "https://rebind.example/feed", workspaceId: "default" },
+    store, { fetchImpl: countingFetch, resolveHost: async () => ["169.254.169.254"] },
+  );
+  assert.equal(fetches, 0);
+  assert.equal(rebound.fingerprint, null);
+  assert.match(rebound.error, /blocked/);
+  // Body reads stop at the 64KiB fingerprint cap instead of buffering whole.
+  let pulled = 0;
+  const big = new ReadableStream({
+    pull(controller) {
+      pulled++;
+      if (pulled > 2000) { controller.close(); return; }
+      controller.enqueue(new Uint8Array(65_536).fill(97));
+    },
+  });
+  const observed = await observeWatcher(
+    { kind: "url", target: "https://example.com/feed", workspaceId: "default" },
+    store, { fetchImpl: async () => new Response(big, { status: 200 }) },
+  );
+  assert.match(observed.fingerprint, /^200:[0-9a-f]{32}$/);
+  assert.ok(pulled <= 3, `pulled ${pulled} chunks, cap should stop at ~1`);
 });
 
 test("watcher fires only on change, with baseline + cooldown + dedupe", () => {

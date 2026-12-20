@@ -32,7 +32,7 @@ import { promises as dnsPromises } from "node:dns";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
-import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
+import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
@@ -12150,11 +12150,14 @@ export function normalizeWatcherInput(input = {}) {
     target = target.replace(/\\/g, "/").replace(/^\.\//, "");
     if (!target || target.startsWith("/") || target.split("/").includes("..")) throw new HttpError(400, "file watcher target must be a workspace-relative path");
   } else if (kind === "url") {
-    let u;
-    try { u = new URL(target); } catch { throw new HttpError(400, "url watcher target must be a valid URL"); }
-    if (u.protocol !== "http:" && u.protocol !== "https:") throw new HttpError(400, "url watcher target must be http(s)");
-    if (u.hostname === "169.254.169.254" || u.hostname === "metadata.google.internal") throw new HttpError(400, "url watcher target is blocked");
-    target = u.toString().slice(0, 500);
+    // Same SSRF policy as web.fetch / monitor: public http(s) only, no
+    // credentials in the URL (they would persist in the store and echo into
+    // the fired run's prompt), no private/loopback/link-local/metadata host
+    // in any spelling. The 500-char store cap is enforced up front instead
+    // of silently truncating a longer URL into a different target.
+    const checked = validateWebUrl(target, { maxLength: 500 });
+    if (!checked.ok) throw new HttpError(400, "url watcher target is blocked: must be a public http(s) URL without credentials (" + checked.reason + ")");
+    target = checked.url;
   } else if (kind === "job") {
     if (!SCHEDULER_ID_RE.test(target)) throw new HttpError(400, "job watcher target must be a schedule or queue id");
   } else {
@@ -12517,8 +12520,35 @@ export function ackBrief(workspaceId, id, now = Date.now()) {
   });
 }
 
+const WATCHER_URL_BODY_CAP = 65_536;
+
+/** Reads at most `cap` bytes of a response body, cancelling the rest. */
+async function readWatcherBodyCapped(res, cap) {
+  const body = res && res.body;
+  if (body && typeof body[Symbol.asyncIterator] === "function") {
+    const chunks = [];
+    let total = 0;
+    for await (const raw of body) {
+      const chunk = typeof raw === "string" ? new TextEncoder().encode(raw) : raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      if (total + chunk.length > cap) {
+        if (cap > total) chunks.push(chunk.subarray(0, cap - total));
+        // Breaking out of the iteration cancels the underlying stream.
+        break;
+      }
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total >= cap) break;
+    }
+    const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+    let offset = 0;
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+    return new TextDecoder().decode(out);
+  }
+  return String(res && typeof res.text === "function" ? await res.text() : "").slice(0, cap);
+}
+
 /** Observes one watcher target. Never throws; errors become observations. */
-export async function observeWatcher(watcher, store, { fetchImpl = fetch } = {}) {
+export async function observeWatcher(watcher, store, { fetchImpl = fetch, resolveHost = null } = {}) {
   try {
     if (watcher.kind === "job") {
       const item = store.queue.find((q) => q.id === watcher.target);
@@ -12542,13 +12572,38 @@ export async function observeWatcher(watcher, store, { fetchImpl = fetch } = {})
         detail: watcher.target + " changed (" + text.length + " bytes)",
       };
     }
-    // url
-    const res = await fetchImpl(watcher.target, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
-    const body = (await res.text()).slice(0, 65_536);
-    return {
-      fingerprint: res.status + ":" + (res.headers.get("etag") || crypto.createHash("sha256").update(body).digest("hex").slice(0, 32)),
-      detail: watcher.target + " responded " + res.status,
-    };
+    // url — re-validate at observe time: a persisted watcher may predate
+    // the normalize-time policy or have been tampered with in the store.
+    // Redirects stay manual (never followed into a private target), and a
+    // public name resolving to a private address is refused pre-fetch,
+    // mirroring web.fetch. Residual: DNS answers are checked, not pinned.
+    const checked = validateWebUrl(String(watcher.target || ""), { maxLength: 500 });
+    if (!checked.ok) return { fingerprint: null, error: "url watcher target is blocked (" + checked.reason + ")" };
+    const resolve = typeof resolveHost === "function"
+      ? resolveHost
+      : fetchImpl === fetch
+        ? async (host) => (await dnsPromises.lookup(host, { all: true })).map((row) => row.address)
+        : null;
+    if (resolve && !isIpLiteralHost(checked.hostname)) {
+      const addresses = await resolve(checked.hostname);
+      const list = Array.isArray(addresses) ? addresses : addresses == null ? [] : [addresses];
+      if (!list.length) return { fingerprint: null, error: "url watcher host could not be resolved" };
+      const reason = resolvedAddressBlockReason(list);
+      if (reason) return { fingerprint: null, error: "url watcher target is blocked (resolved " + reason + ")" };
+    }
+    const res = await fetchImpl(checked.url, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(10_000) });
+    const etag = res.headers.get("etag");
+    let fingerprint;
+    if (etag) {
+      fingerprint = res.status + ":" + etag;
+      if (res.body && typeof res.body.cancel === "function") {
+        try { await res.body.cancel(); } catch (e) { void e; /* body already closed */ }
+      }
+    } else {
+      const body = await readWatcherBodyCapped(res, WATCHER_URL_BODY_CAP);
+      fingerprint = res.status + ":" + crypto.createHash("sha256").update(body).digest("hex").slice(0, 32);
+    }
+    return { fingerprint, detail: checked.url + " responded " + res.status };
   } catch (e) {
     return { fingerprint: null, error: String(e && e.message ? e.message : e).slice(0, 200) };
   }
