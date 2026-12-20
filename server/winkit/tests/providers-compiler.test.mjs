@@ -300,3 +300,51 @@ test("compileAgentConfig is deterministic and keeps the safety floor", () => {
   assert.equal(plan.limits.maxTurns, b.limits.maxTurns);
   assert.ok(plan.hitl.approvalRequiredFor.includes("destructive_or_external"));
 });
+
+test("provider refusals/blocks stop as content_filter with refusal text, never empty end_turn", () => {
+  const stop = (evs) => evs.find((e) => e.type === "stop")?.reason;
+  const text = (evs) => evs.filter((e) => e.type === "text").map((e) => e.text).join("");
+  // TS adapters + daemon gateway mirror must agree on every shape.
+  const suites = [
+    ["ts", {
+      anthropic: adapters.anthropicAdapter, chat: adapters.openaiChatAdapter,
+      responses: adapters.openaiResponsesAdapter, gemini: adapters.geminiNativeAdapter,
+      parser: (a) => a.createStreamParser(),
+    }],
+    ["daemon", {
+      anthropic: daemon.gatewayAdapters.anthropic, chat: daemon.gatewayAdapters["openai-chat"],
+      responses: daemon.gatewayAdapters["openai-responses"], gemini: daemon.gatewayAdapters["gemini-native"],
+      parser: (a) => a.parser(),
+    }],
+  ];
+  for (const [label, s] of suites) {
+    // Gemini prompt block: no candidates, only promptFeedback.blockReason.
+    const blocked = s.gemini.parseResponse({ promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: 5 } });
+    assert.equal(stop(blocked), "content_filter", label + " gemini prompt block");
+    const gp = s.parser(s.gemini);
+    assert.equal(stop([...gp.push(JSON.stringify({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" } })), ...gp.end()]), "content_filter", label + " gemini prompt block stream");
+    // Anthropic refusal stop_reason.
+    assert.equal(stop(s.anthropic.parseResponse({ id: "m", content: [], stop_reason: "refusal", usage: { input_tokens: 5, output_tokens: 0 } })), "content_filter", label + " anthropic refusal");
+    const ap = s.parser(s.anthropic);
+    assert.equal(stop(ap.push(JSON.stringify({ type: "message_delta", delta: { stop_reason: "refusal" }, usage: { output_tokens: 0 } }))), "content_filter", label + " anthropic refusal stream");
+    // OpenAI chat refusal field (content is null when refusing).
+    const chatRefusal = s.chat.parseResponse({ choices: [{ message: { content: null, refusal: "I can't help with that." }, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 3 } });
+    assert.equal(stop(chatRefusal), "content_filter", label + " chat refusal");
+    assert.equal(text(chatRefusal), "I can't help with that.", label + " chat refusal text surfaced");
+    const cp = s.parser(s.chat);
+    const chatStream = [...cp.push(JSON.stringify({ choices: [{ delta: { refusal: "Nope." } }] })), ...cp.push(JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })), ...cp.end()];
+    assert.equal(stop(chatStream), "content_filter", label + " chat refusal stream");
+    assert.equal(text(chatStream), "Nope.", label + " chat refusal stream text");
+    // OpenAI responses refusal content + incomplete content_filter (non-stream parity with stream).
+    const respRefusal = s.responses.parseResponse({ id: "r", status: "incomplete", incomplete_details: { reason: "content_filter" }, output: [{ type: "message", content: [{ type: "refusal", refusal: "No." }] }], usage: { input_tokens: 5, output_tokens: 1 } });
+    assert.equal(stop(respRefusal), "content_filter", label + " responses refusal");
+    assert.equal(text(respRefusal), "No.", label + " responses refusal text surfaced");
+    const rp = s.parser(s.responses);
+    const respStream = [...rp.push(JSON.stringify({ type: "response.refusal.delta", delta: "Nope." })), ...rp.push(JSON.stringify({ type: "response.completed", response: { usage: { input_tokens: 1, output_tokens: 1 } } }))];
+    assert.equal(stop(respStream), "content_filter", label + " responses refusal stream");
+    assert.equal(text(respStream), "Nope.", label + " responses refusal stream text");
+    // Normal completions are untouched.
+    assert.equal(stop(s.gemini.parseResponse({ candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }] })), "end_turn", label + " gemini normal");
+    assert.equal(stop(s.chat.parseResponse({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: {} })), "end_turn", label + " chat normal");
+  }
+});
