@@ -82,3 +82,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 
 - CEO1 claim 2026-12-20: computer-control adapters agent/computer-control-adapters — Cua Driver/Browser Use MIT audit, native AX/DOM grounding verify takeover, power onboarding.
 - CEO1 merge done 2026-12-20: #343 claude-merc engine adapter merged ffe240c (rebased union with Ollama local-first + run-config, multiline-prompt test fix; CI 6/6 incl Sonar; full suite 2122/2201 pass, 78 fail identical on main baseline in no-deps VM = pre-existing; #341 claude-merc bridge still open Sonar red, runtime needs its launcher installed; live 200, redeploy pending).
+
+- Agent OS mission UI (CEO1): launcher What would you like to accomplish, autonomy/time/start, six choices collapsed in settings, 3-col mission objective/plan | live stream+VM | telemetry/artifacts/approvals, direct instruction, history, verified/uncertain/failed. PR pending.
