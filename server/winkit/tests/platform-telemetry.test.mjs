@@ -213,3 +213,34 @@ test("share links: token hashed at rest, scoped to owner, redacted, expiring, re
   assert.equal(shares.resolve(made2.token), null);
   assert.equal(shares.resolve("wkt_" + "z".repeat(43)), null, "uniform null for unknown token");
 });
+
+test("telemetry journal: duplicate id refused, corrupt toggle fails closed, bloated file rewritten", () => {
+  const dir = tmp("winkit-telemetry-exactlyonce-");
+  const j = new TelemetryJournal({ dir, now: () => 1_700_000_000_000 });
+  const event = { id: "evt_dup1", ts: 1_700_000_000_000, type: "message", actor: "agent", title: "hi" };
+  assert.equal(j.append("alice", event).appended, true);
+  const again = j.append("alice", event);
+  assert.equal(again.appended, false);
+  assert.equal(again.reason, "duplicate");
+  assert.equal(j.list("alice").length, 1, "retried append does not duplicate history");
+
+  j.setEnabled("alice", false);
+  fs.writeFileSync(j.stateFileFor("alice"), "{corrupt");
+  assert.equal(j.isEnabled("alice"), false, "corrupt toggle state fails closed, never silently resumes");
+
+  const dir2 = tmp("winkit-telemetry-bloat-");
+  const j2 = new TelemetryJournal({ dir: dir2, now: () => 1_700_000_000_000, maxBytes: 256 * 1024 });
+  fs.mkdirSync(dir2, { recursive: true });
+  fs.writeFileSync(j2.fileFor("alice"), "x".repeat(2_000_000) + "\n");
+  j2.append("alice", event);
+  assert.ok(fs.statSync(j2.fileFor("alice")).size < 256 * 1024, "append rewrites bloated/corrupt file under cap");
+  assert.equal(j2.list("alice").length, 1);
+});
+
+test("redaction: bare token/auth keys and windows/root homes", () => {
+  assert.ok(!redactTelemetryString("token: abcdefghijklmnop").includes("abcdefghijklmnop"));
+  assert.ok(!redactTelemetryString("auth=abcdefghijklmnop").includes("abcdefghijklmnop"));
+  assert.ok(!redactTelemetryString("C:\\Users\\alice\\proj").includes("alice"));
+  assert.ok(!redactTelemetryString("/root/.winkit/vault.enc").includes("/root"));
+  assert.equal(redactTelemetryString("tokens used: 5"), "tokens used: 5", "usage counts are not secrets");
+});

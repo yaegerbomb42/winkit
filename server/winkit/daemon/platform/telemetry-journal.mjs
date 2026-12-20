@@ -57,12 +57,21 @@ export class TelemetryJournal {
   }
 
   isEnabled(userId) {
+    let raw;
     try {
-      const state = JSON.parse(fs.readFileSync(this.stateFileFor(userId), "utf8"));
-      return state?.enabled !== false;
+      raw = fs.readFileSync(this.stateFileFor(userId), "utf8");
     } catch {
-      return true;
+      return true; // no state file yet: default on
     }
+    try {
+      const state = JSON.parse(raw);
+      if (typeof state?.enabled === "boolean") return state.enabled;
+    } catch {
+      /* corrupt state below */
+    }
+    // A state file exists but is unreadable: the user may have turned
+    // telemetry OFF. Fail closed instead of silently resuming collection.
+    return false;
   }
 
   setEnabled(userId, enabled) {
@@ -109,11 +118,23 @@ export class TelemetryJournal {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const file = this.fileFor(userId);
     const existing = this.list(userId);
+    // Exactly-once journal: a retried append of the same event id (e.g. a
+    // batch POST retried after a partial failure) must not duplicate history.
+    const duplicate = existing.find((e) => e.id === event.id);
+    if (duplicate) return { appended: false, reason: "duplicate", event: duplicate };
     const next = appendCapped(existing, event, { maxEvents: this.maxEvents, maxBytes: this.maxBytes });
     // Fast path: plain append when the cap is not yet reached.
     const line = JSON.stringify(event) + "\n";
     const overCount = existing.length + 1 > this.maxEvents;
-    const overBytes = utf8Bytes(JSON.stringify(next)) >= this.maxBytes;
+    let fileBytes = 0;
+    try {
+      fileBytes = fs.statSync(file).size;
+    } catch {
+      /* absent */
+    }
+    // A bloated/corrupt on-disk file (list() shows only the capped view)
+    // must be rewritten, not appended to forever past the byte cap.
+    const overBytes = utf8Bytes(JSON.stringify(next)) >= this.maxBytes || fileBytes > this.maxBytes;
     if (!overCount && !overBytes) {
       try {
         fs.appendFileSync(file, line, { mode: 0o600 });

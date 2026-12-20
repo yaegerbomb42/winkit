@@ -82,10 +82,21 @@ export function createPlatformRoutes({
     }
   }
 
-  function appendTelemetry(userId, input, source = "api") {
-    const event = makeTelemetryEvent(input, { now });
-    const res = telemetryJournal.append(userId, event);
-    return { ...res, event: res.appended ? res.event : event };
+  // Lifecycle telemetry is best-effort: it must never fail a primary op that
+  // already persisted/executed (enqueue/resolve/dispatch/connect), or the
+  // client sees an error for an action that DID happen and retries into a
+  // duplicate/already-resolved wall. Only the client telemetry POST is
+  // strict (invalid client events are a 400 there).
+  function appendTelemetry(userId, input, { strict = false } = {}) {
+    try {
+      const safe = strict ? input : { ...input, route: typeof input?.route === "string" && /^[A-Za-z0-9_.:/-]{1,80}$/.test(input.route) ? input.route : null };
+      const event = makeTelemetryEvent(safe, { now });
+      const res = telemetryJournal.append(userId, event);
+      return { ...res, event: res.event || event };
+    } catch (e) {
+      if (strict) throw e;
+      return { appended: false, reason: "telemetry_error", event: null };
+    }
   }
 
   // Public share read: token is the credential, payload is redacted + read-only.
@@ -126,8 +137,12 @@ export function createPlatformRoutes({
       const raw = Array.isArray(body?.events) ? body.events : [body];
       const events = [];
       try {
-        for (const item of raw.slice(0, 100)) {
-          const res = appendTelemetry(userId, item);
+        // Validate the whole batch before appending any of it: a mid-batch
+        // 400 after partial appends makes a client retry duplicate history
+        // (journal id-dedupe is the second line of defense).
+        const validated = raw.slice(0, 100).map((item) => makeTelemetryEvent(item, { now }));
+        for (const event of validated) {
+          const res = telemetryJournal.append(userId, event);
           if (res.appended) events.push(res.event);
         }
       } catch (e) {
@@ -304,6 +319,7 @@ function statusForApprovalError(e) {
   switch (e?.code) {
     case "not_found":
       return 404;
+    case "queue_full":
     case "already_resolved":
     case "not_approved":
     case "already_dispatched":

@@ -76,7 +76,7 @@ const SECRET_PATTERNS = [
   /(\bAuthorization\s*:\s*(?:Basic|Bearer|Token)\s+)[A-Za-z0-9._~+/-]+=*/gi,
   /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
   /([?&](?:api[_-]?key|key|token|secret|password|auth)=)[^&\s"']+/gi,
-  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
+  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
 ];
 
 export function redactTelemetryString(value) {
@@ -86,6 +86,8 @@ export function redactTelemetryString(value) {
   }
   // Host home paths leak the owner's username; keep the shape, drop the name.
   out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");
+  out = out.replace(/\/root(?=\/|$)/g, "~");
+  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "~");
   return out;
 }
 
