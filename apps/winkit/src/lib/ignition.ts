@@ -15,7 +15,7 @@
  */
 
 import { normalizeScoreboard, type Scoreboard } from "./gradient";
-import { FREE_PATHS as SHARED_FREE_PATHS } from "../../shared/providers.mjs";
+import { FREE_PATHS as SHARED_FREE_PATHS, PROVIDER_ENV_KEYS } from "../../shared/providers.mjs";
 import {
   preParseProviderInput,
   providerDefaults,
@@ -156,31 +156,34 @@ export type ParsedKey = {
   confidence: "high" | "medium" | "low";
 };
 
-/** Env var names people actually paste from .env files. */
-const ENV_PROVIDER: Record<string, BuiltInProviderId> = {
-  ANTHROPIC_API_KEY: "anthropic",
-  OPENAI_API_KEY: "openai",
-  GEMINI_API_KEY: "gemini",
-  GOOGLE_API_KEY: "gemini",
-  GOOGLE_GENERATIVE_AI_API_KEY: "gemini",
-  OPENROUTER_API_KEY: "openrouter",
-  XAI_API_KEY: "xai",
+/**
+ * Env var names people actually paste from .env files. Derived from the
+ * shared catalog (PROVIDER_ENV_KEYS, the same table import-provider-keys
+ * reads) so a provider added there is paste-detectable here with no second
+ * hand list to drift — the old hand list missed 14 of 31 catalog names
+ * (ZAI_*, SILICONFLOW_*, CLOUDFLARE_*, every *_1 variant), so a Z.AI free
+ * path key pasted as an env line landed as unknown/custom. Aliases below
+ * are paste-only names the catalog does not import from.
+ */
+const ENV_ALIASES: Record<string, BuiltInProviderId> = {
   GROK_API_KEY: "xai",
-  DEEPSEEK_API_KEY: "deepseek",
-  GROQ_API_KEY: "groq",
-  CEREBRAS_API_KEY: "cerebras",
-  NVIDIA_API_KEY: "nvidia",
   NIM_API_KEY: "nvidia",
-  MISTRAL_API_KEY: "mistral",
-  TOGETHER_API_KEY: "together",
   TOGETHER_AI_API_KEY: "together",
-  FIREWORKS_API_KEY: "fireworks",
-  COHERE_API_KEY: "cohere",
   VERCEL_AI_GATEWAY_API_KEY: "vercel",
-  AI_GATEWAY_API_KEY: "vercel",
   MERCURY_API_KEY: "mercury",
-  INCEPTION_API_KEY: "mercury",
 };
+const ENV_PROVIDER: Record<string, BuiltInProviderId> = {
+  ...Object.fromEntries(
+    Object.entries(PROVIDER_ENV_KEYS).flatMap(([id, names]) =>
+      names.map((name) => [name, id as BuiltInProviderId])),
+  ),
+  ...ENV_ALIASES,
+};
+/** Catalog order is preference order (canonical name before *_1 variants). */
+const ENV_PREFERENCE: Record<string, number> = Object.fromEntries([
+  ...Object.values(PROVIDER_ENV_KEYS).flatMap((names) => names.map((name, i) => [name, i] as const)),
+  ...Object.keys(ENV_ALIASES).map((name) => [name, 99] as const),
+]);
 
 /** Values that look like placeholders, not keys — never offer to save these. */
 const PLACEHOLDER_RE = /^(your[-_ ]|xxx+|placeholder|changeme|replace|example|sk-\.\.\.|<.*>|\$\{.*\}|process\.env)/i;
@@ -199,16 +202,33 @@ export function parsePastedKeys(input: string): ParsedKey[] {
   if (!text.trim()) return [];
   const out: ParsedKey[] = [];
   const seen = new Set<string>();
+  const seenProviders = new Set<string>();
   const push = (k: ParsedKey) => {
-    if (!looksLikeKey(k.apiKey) || seen.has(k.apiKey)) return;
+    // One key per provider: a second key for the same provider would only
+    // probe twice and overwrite the first profile on save (never pooling).
+    if (!looksLikeKey(k.apiKey) || seen.has(k.apiKey) || seenProviders.has(k.providerId)) return;
     seen.add(k.apiKey);
+    seenProviders.add(k.providerId);
     out.push(k);
   };
 
-  // 1) .env assignments: NAME=value, export NAME="value", NAME='value'
-  for (const m of text.matchAll(/^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})\s*=\s*["']?([^\s"'#]+)["']?\s*$/gm)) {
-    const providerId = ENV_PROVIDER[m[1].toUpperCase()];
-    if (providerId) push({ providerId, apiKey: m[2].trim(), source: "env", confidence: "high" });
+  // 1) .env assignments: NAME=value, export NAME="value", NAME='value',
+  // lowercase names and trailing "# comment" included (dotenv allows both).
+  // When several names for one provider are pasted (GROQ_API_KEY_1 before
+  // GROQ_API_KEY), the catalog-preferred name wins regardless of paste order.
+  const envBest = new Map<BuiltInProviderId, { name: string; value: string }>();
+  for (const m of text.matchAll(/^\s*(?:export\s+)?([A-Za-z][A-Za-z0-9_]{2,})\s*=\s*(?:"([^"\s#]+)"|'([^'\s#]+)'|([^\s"'#]+))\s*(?:#.*)?$/gm)) {
+    const name = m[1].toUpperCase();
+    const providerId = ENV_PROVIDER[name];
+    if (!providerId) continue;
+    const value = (m[2] ?? m[3] ?? m[4]).trim();
+    const prev = envBest.get(providerId);
+    if (!prev || (ENV_PREFERENCE[name] ?? 99) < (ENV_PREFERENCE[prev.name] ?? 99)) {
+      envBest.set(providerId, { name, value });
+    }
+  }
+  for (const [providerId, { value }] of envBest) {
+    push({ providerId, apiKey: value, source: "env", confidence: "high" });
   }
 
   // 2) Bare keys / curl examples via the shared deterministic pre-parser.
@@ -223,6 +243,12 @@ export function parsePastedKeys(input: string): ParsedKey[] {
       source: "prefix",
       confidence: single.draft.providerId === "custom" ? "low" : "high",
     });
+  }
+
+  // An unidentified secret next to named provider keys is an unrelated
+  // env var (SOME_OTHER_SECRET=…), not a custom provider to connect.
+  if (out.some((k) => k.providerId !== "custom")) {
+    for (let i = out.length - 1; i >= 0; i--) if (out[i].providerId === "custom") out.splice(i, 1);
   }
 
   // 3) A lone unknown token with no structure: offer it as custom, low confidence,
