@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { validateWebUrl, extractHtmlText, WEB_FETCH_LIMITS } from "../../shared/web-tools.mjs";
 import { jailPath } from "./coding.mjs";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
 const CRED_KEY = /^(password|passwd|pass|pwd|secret|token|api[_-]?key|credential|authorization|cookie|session|set-cookie)$/i;
 const CRED_FIELD = /pass(word)?|secret|token|otp|2fa|mfa/i;
@@ -289,8 +290,9 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
           bytes = await readDownloadCapped(res, MAX_DOWNLOAD_BYTES); contentType = res.headers?.get?.("content-type") || contentType;
         }
         if (bytes.length > MAX_DOWNLOAD_BYTES) throw new Error("download exceeds byte cap");
-        fs.mkdirSync(path.dirname(dest), { recursive: true });
-        fs.writeFileSync(dest + ".tmp-winkit", bytes); fs.renameSync(dest + ".tmp-winkit", dest);
+        // Exclusive-create random temp: a planted "<dest>.tmp-winkit"
+        // symlink must not redirect this jailed write outside the workspace.
+        writeFileAtomicSync(dest, bytes, { mode: 0o644 });
         return { file, bytes: bytes.length, contentType, url: checked.url };
       },
     }),

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { jailPath } from "./coding.mjs";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 import { parseCsv } from "./docs.mjs";
 
 const MAX_ROWS = 10_000;
@@ -213,10 +214,9 @@ function escapeXml(s) {
 
 export function writeArtifact(root, rel, content) {
   const dest = jailPath(root, rel);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  const tmp = dest + ".tmp-winkit";
-  fs.writeFileSync(tmp, content);
-  fs.renameSync(tmp, dest);
+  // Exclusive-create random temp: a planted "<dest>.tmp-winkit" symlink
+  // must not redirect this jailed write outside the workspace.
+  writeFileAtomicSync(dest, content, { mode: 0o644 });
   const buf = fs.readFileSync(dest);
   return { file: rel, bytes: buf.length, sha256: sha256(buf) };
 }
