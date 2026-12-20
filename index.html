@@ -106,7 +106,31 @@
   #setup-status{font-size:14px;margin-top:14px;white-space:pre-wrap}
   #setup-status.ok{color:var(--green-dark)}
   #setup-status.err{color:var(--danger)}
-  #view-run{padding-top:10dvh}
+  #view-run{padding-top:4dvh}
+  .traj-hud{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:8px;margin:16px 0 10px}
+  .traj-hud .card b{font-size:18px}
+  .budget-bar{height:10px;border:1px solid var(--line);border-radius:999px;background:var(--surface);overflow:hidden;position:relative;margin:6px 0 4px}
+  .budget-fill{height:100%;background:var(--green);width:0%;transition:width .3s linear}
+  .budget-reserve{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(45deg,transparent 0 5px,rgba(23,114,69,.25) 5px 10px)}
+  .traj-head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:22px 0 4px}
+  .traj-head h2{font-size:16px;margin:0;letter-spacing:-.01em}
+  .traj-filters{display:flex;flex-wrap:wrap;gap:6px}
+  .traj-filter{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;min-height:34px;font-size:12.5px}
+  .traj-filter[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+  .timeline{position:relative;margin:10px 0 0;padding-left:26px;display:flex;flex-direction:column;gap:10px;max-height:56dvh;overflow:auto}
+  .timeline::before{content:"";position:absolute;left:8px;top:6px;bottom:6px;width:2px;background:var(--line)}
+  .tnode{position:relative;background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:10px 14px}
+  .tnode::before{content:"";position:absolute;left:-24px;top:16px;width:10px;height:10px;border-radius:50%;background:var(--surface);border:2.5px solid var(--muted)}
+  .tnode.step::before{border-color:var(--green);background:var(--green-soft)}
+  .tnode.error{border-color:var(--danger)} .tnode.error::before{border-color:var(--danger);background:#fdecea}
+  .tnode.routing::before{border-color:#8a5a00;background:#fdf0d5}
+  .tnode .meta{display:flex;flex-wrap:wrap;gap:4px 10px;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+  .tnode .kind{font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green-dark)}
+  .tnode.error .kind{color:var(--danger)}
+  .tnode .body{white-space:pre-wrap;word-break:break-word;margin-top:4px;font-size:14px}
+  .tnode details{margin-top:6px} .tnode summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
+  .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;animation:pulse 1.6s ease-in-out infinite}
+  @media (prefers-reduced-motion:reduce){.live-dot{animation:none}.budget-fill{transition:none}}
   .run-task{font-size:20px;font-weight:600;letter-spacing:-.015em;margin:0 0 4px;white-space:pre-wrap;word-break:break-word}
   .clock{font-variant-numeric:tabular-nums;color:var(--muted);font-size:15px;margin-bottom:22px}
   .clock b{color:var(--ink);font-weight:600}
@@ -352,21 +376,31 @@
       <p class="run-task view-title" id="run-task" data-focus></p>
       <p class="clock" id="run-clock"></p>
       <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
+      <div class="traj-hud" id="traj-hud" aria-label="Live trajectory metrics"></div>
+      <div class="budget-bar" role="progressbar" aria-label="Time budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budget-bar"><div class="budget-fill" id="budget-fill"></div><div class="budget-reserve" id="budget-reserve" hidden></div></div>
+      <p class="quiet" id="budget-note"></p>
       <div class="run-controls">
         <button class="ghost" id="run-pause" type="button">Pause</button>
         <button class="ghost danger" id="run-kill" type="button">Kill run</button>
+        <button class="ghost" id="traj-follow" type="button" aria-pressed="true">Following live</button>
       </div>
-      <details class="log" id="run-log-wrap">
-        <summary>Trajectory log</summary>
-        <div class="journal" id="run-journal"></div>
-      </details>
+      <div class="traj-head">
+        <h2><span class="live-dot" aria-hidden="true"></span>Live trajectory — everything the agent does</h2>
+        <div class="traj-filters" role="group" aria-label="Filter trajectory">
+          <button class="traj-filter" type="button" data-traj-filter="all" aria-pressed="true">All</button>
+          <button class="traj-filter" type="button" data-traj-filter="step" aria-pressed="false">Steps</button>
+          <button class="traj-filter" type="button" data-traj-filter="routing" aria-pressed="false">Routing</button>
+          <button class="traj-filter" type="button" data-traj-filter="error" aria-pressed="false">Errors</button>
+        </div>
+      </div>
+      <div class="timeline" id="run-journal" aria-live="off"></div>
     </section>
 
     <section id="view-output" hidden>
       <p class="shared-banner" id="shared-banner" hidden></p>
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
-      <p class="output-meta" id="output-meta"></p>
+      <div class="traj-hud" id="output-hud" aria-label="Trajectory metrics"></div><p class="output-meta" id="output-meta"></p>
       <div class="output-actions">
         <button class="primary" id="output-new" type="button">New task</button>
         <button class="ghost" id="output-copy" type="button">Copy output</button>
@@ -375,10 +409,8 @@
         <button class="ghost" id="output-import" type="button" hidden>Save to my runs</button>
         <button class="ghost" id="output-past" type="button">Past runs</button>
       </div>
-      <details class="log" id="output-log-wrap">
-        <summary>Trajectory replay</summary>
-        <div class="journal" id="output-journal"></div>
-      </details>
+      <div class="traj-head"><h2>Trajectory replay — everything the agent did</h2></div>
+      <div class="timeline" id="output-journal" style="max-height:none"></div>
     </section>
 
     <section id="view-past" hidden>
@@ -897,6 +929,7 @@ async function chatOnce(id, key, model, messages, signal, opts) {
     signal,
     body: { model, messages, temperature: 0.4, max_tokens: o.maxTokens || 2048 }
   });
+  chatOnce.lastUsage = (data && data.usage) || null;
   const choice = data.choices && data.choices[0];
   const message = (choice && choice.message) || {};
   const content = messageText(message.content);
@@ -1243,13 +1276,101 @@ function verificationNote(run) {
 }
 
 /* ---------- journal / output rendering ---------- */
+/* ---------- live trajectory UI ----------
+   Chat UIs hide the work. Winkit shows it: every step, routing choice,
+   retry and error as a timeline node, with time/token burn up top so the
+   deadline and the token economy are visible while the agent runs. */
+let trajFilter = "all";
+let trajFollow = true;
+function trajKindClass(kind) {
+  const k = String(kind || "").toLowerCase();
+  if (k.includes("error") || k.includes("uncertain")) return "error";
+  if (/^(step|output|verification)/.test(k)) return "step";
+  if (/model|fallback|retry|routing|brain|society|daemon|reasoning/.test(k)) return "routing";
+  return "";
+}
+function trajMatches(kind) {
+  if (trajFilter === "all") return true;
+  return trajKindClass(kind) === trajFilter;
+}
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1000000) return (v / 1000000).toFixed(2) + "M";
+  if (v >= 1000) return (v / 1000).toFixed(1) + "k";
+  return String(Math.round(v));
+}
+function runTokens(run) {
+  const t = (run && run.tokens) || {};
+  return { prompt: t.prompt || 0, completion: t.completion || 0,
+    total: t.total || ((t.prompt || 0) + (t.completion || 0)), calls: t.calls || 0 };
+}
+function recordUsage(run, usage) {
+  if (!run) return;
+  run.tokens = runTokens(run);
+  run.tokens.calls += 1;
+  if (usage) {
+    run.tokens.prompt += Number(usage.prompt_tokens || usage.input_tokens || 0) || 0;
+    run.tokens.completion += Number(usage.completion_tokens || usage.output_tokens || 0) || 0;
+    run.tokens.total += Number(usage.total_tokens || 0) ||
+      ((Number(usage.prompt_tokens || usage.input_tokens || 0) || 0) +
+       (Number(usage.completion_tokens || usage.output_tokens || 0) || 0));
+  }
+}
+function trajHudHtml(run, elapsedMs) {
+  const t = runTokens(run);
+  const steps = (run.journal || []).filter((e) => /^step/.test(e.kind || "")).length;
+  const mins = Math.max(elapsedMs / 60000, 0.01);
+  const burn = t.total ? Math.round(t.total / mins) : 0;
+  const left = run.budgetMs == null ? "until done" : fmtDuration(Math.max(0, run.budgetMs - elapsedMs));
+  const card = (b, label) => '<div class="card"><b>' + esc(b) + "</b><span>" + esc(label) + "</span></div>";
+  return card(fmtDuration(elapsedMs), "elapsed · " + left + " left of " + (run.presetLabel || "budget")) +
+    card(t.total ? fmtTokens(t.total) : "—", t.total ? "tokens spent (" + fmtTokens(t.prompt) + " in · " + fmtTokens(t.completion) + " out)" : "tokens — provider has not reported usage yet") +
+    card(burn ? fmtTokens(burn) + "/min" : "—", "token burn rate") +
+    card(String(steps), "steps taken · " + t.calls + " model calls") +
+    card(run.model || "—", "model route · " + (run.engine || ""));
+}
+function renderTrajHud() {
+  if (!active) return;
+  $("traj-hud").innerHTML = trajHudHtml(active.run, active.elapsedMs);
+  const budget = active.run.budgetMs;
+  const pct = budget ? Math.min(100, Math.round(100 * active.elapsedMs / budget)) : 0;
+  $("budget-fill").style.width = pct + "%";
+  $("budget-bar").setAttribute("aria-valuenow", String(pct));
+  const reserveEl = $("budget-reserve");
+  if (budget) {
+    const reserve = Math.min(Math.max(45000, budget * 0.1), budget / 3);
+    reserveEl.hidden = false;
+    reserveEl.style.left = (100 - 100 * reserve / budget) + "%";
+    reserveEl.style.right = "0";
+    $("budget-note").textContent = pct + "% of the " + active.run.presetLabel +
+      " budget burned; hatched slice is reserved to write the output. Optimizing for time-to-done and tokens spent, not for looking busy.";
+  } else {
+    reserveEl.hidden = true;
+    $("budget-note").textContent = "No fixed budget — runs until verifiably done, step limit, or you kill it.";
+  }
+}
+
 function journalHtml(journal) {
-  if (!journal || !journal.length) return '<p class="quiet">No journal entries.</p>';
-  return journal.map((e) =>
-    '<div class="entry' + (e.kind === "error" ? " error" : "") + '">' +
-    '<div class="meta">' + esc(fmtDuration(e.atMs)) + " · " + esc(e.kind) + "</div>" +
-    '<div class="body">' + esc(e.text) + "</div></div>"
-  ).join("");
+  if (!journal || !journal.length) return '<p class="quiet">No trajectory entries yet — the first step lands here live.</p>';
+  const shown = journal.filter((e) => trajMatches(e.kind));
+  if (!shown.length) return '<p class="quiet">Nothing in this filter yet.</p>';
+  return shown.map((e) => {
+    const text = String(e.text || "");
+    const head = text.split("\n")[0].slice(0, 240);
+    const rest = text.slice(head.length).trim();
+    return '<div class="tnode ' + trajKindClass(e.kind) + '">' +
+      '<div class="meta"><span class="kind">' + esc(e.kind) + "</span><span>+" +
+      esc(fmtDuration(e.atMs)) + "</span></div>" +
+      '<div class="body">' + esc(head) + "</div>" +
+      (rest ? "<details><summary>Full step detail</summary><div class=\"body\">" + esc(rest.slice(0, 6000)) + "</div></details>" : "") +
+      "</div>";
+  }).join("");
+}
+function renderRunJournal() {
+  if (!active) return;
+  const el = $("run-journal");
+  el.innerHTML = journalHtml(active.run.journal);
+  if (trajFollow) el.scrollTop = el.scrollHeight;
 }
 /* Tiny safe markdown subset: escape first, then format. */
 function renderMarkdown(text) {
@@ -1296,6 +1417,8 @@ function showOutput(run) {
     "Started " + new Date(run.startedAt).toLocaleString()
   ];
   $("output-meta").textContent = bits.join("\n");
+  trajFilter = "all";
+  $("output-hud").innerHTML = trajHudHtml(run, run.elapsedMs || 0);
   $("output-journal").innerHTML = journalHtml(run.journal);
   show("output");
 }
@@ -1855,7 +1978,7 @@ function newRun(task, preset, engine, model) {
     task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
     status: "running", engine, model: model || "", output: "", journal: [],
-    verification: "unverified", daemonId: null, daemonBase: null
+    verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 }
   };
 }
 function journal(kind, text) {
@@ -1864,7 +1987,8 @@ function journal(kind, text) {
   run.journal.push({ atMs: Math.round(active.elapsedMs), kind, text: String(text).slice(0, 8000) });
   if (run.journal.length > 600) run.journal.splice(0, run.journal.length - 600);
   run.elapsedMs = Math.round(active.elapsedMs);
-  $("run-journal").innerHTML = journalHtml(run.journal);
+  renderRunJournal();
+  renderTrajHud();
   saveRun(run);
 }
 function setStep(text) { $("run-step").textContent = text; }
@@ -1888,6 +2012,7 @@ function startClock() {
     if (!active.paused) active.elapsedMs += Math.min(now - active.lastTick, 2000);
     active.lastTick = now;
     renderClock();
+    renderTrajHud();
   }, 250);
 }
 function beginRunView(run) {
@@ -1898,6 +2023,11 @@ function beginRunView(run) {
   $("run-kill").textContent = "Kill run";
   $("run-pulse").className = "pulse";
   setStep("Starting…");
+  trajFilter = "all"; trajFollow = true;
+  document.querySelectorAll("[data-traj-filter]").forEach((b) =>
+    b.setAttribute("aria-pressed", String(b.dataset.trajFilter === "all")));
+  $("traj-follow").textContent = "Following live";
+  $("traj-follow").setAttribute("aria-pressed", "true");
   if ($("home-run-link")) $("home-run-link").hidden = false;
   show("run");
   startClock();
@@ -2442,6 +2572,19 @@ $("chat-form").addEventListener("submit", (e) => {
 });
 $("home-run-link").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
+document.querySelectorAll("[data-traj-filter]").forEach((b) =>
+  b.addEventListener("click", () => {
+    trajFilter = b.dataset.trajFilter;
+    document.querySelectorAll("[data-traj-filter]").forEach((x) =>
+      x.setAttribute("aria-pressed", String(x === b)));
+    renderRunJournal();
+  }));
+$("traj-follow").addEventListener("click", () => {
+  trajFollow = !trajFollow;
+  $("traj-follow").textContent = trajFollow ? "Following live" : "Follow live";
+  $("traj-follow").setAttribute("aria-pressed", String(trajFollow));
+  if (trajFollow) renderRunJournal();
+});
 $("dash-back").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("api-key").addEventListener("input", refreshSetupSave);
 $("account-id").addEventListener("input", refreshSetupSave);

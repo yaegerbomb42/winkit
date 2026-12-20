@@ -445,3 +445,22 @@ assert.equal(rt.shared, true);
 assert.ok(html.includes("its own computer in the Workspace"));
 assert.ok(html.includes('id="sched-row" hidden'));
 assert.ok(js.includes("Type a task first"));
+
+/* Live trajectory UI: HUD + visible timeline, tokens measured from usage. */
+for (const id of ["traj-hud","budget-bar","budget-fill","traj-follow","output-hud"])
+  assert.ok(html.includes('id="'+id+'"'), "trajectory element "+id);
+assert.ok(html.includes("Live trajectory — everything the agent does"), "trajectory is visible, not hidden in a log");
+assert.ok(!html.includes('id="run-log-wrap"'), "run journal no longer collapsed");
+assert.ok(js.includes("function trajHudHtml") && js.includes("function recordUsage"), "trajectory HUD + usage accounting");
+assert.ok(js.includes("chatOnce.lastUsage"), "provider usage captured");
+assert.ok(js.includes("token burn rate"), "burn rate shown");
+assert.ok(js.includes("data-traj-filter"), "trajectory filters wired");
+const trajSrc = extract("trajKindClass") + "\n" + extract("fmtTokens") + "\n" + extract("runTokens") + "\n" + extract("recordUsage");
+const trajFns = eval("(() => { " + trajSrc + "; return { trajKindClass, fmtTokens, recordUsage }; })()");
+assert.equal(trajFns.trajKindClass("step 3"), "step");
+assert.equal(trajFns.trajKindClass("fallback"), "routing");
+assert.equal(trajFns.trajKindClass("error"), "error");
+assert.equal(trajFns.fmtTokens(1500), "1.5k");
+const tr = {}; trajFns.recordUsage(tr, { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150 });
+trajFns.recordUsage(tr, null);
+assert.equal(tr.tokens.total, 150); assert.equal(tr.tokens.calls, 2);
