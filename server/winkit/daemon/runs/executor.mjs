@@ -17,7 +17,8 @@
 //   WINKIT_CONTEXT_OS=off -> skip context session only
 // Any failure inside the layer falls back to the legacy prompt and is
 // journaled as brain:fallback — integration can never break a run.
-import { createIntelligenceCore } from "./intelligence/index.mjs";
+import { createIntelligenceCore, compileExecutionContract } from "./intelligence/index.mjs";
+import { validateExecutionContract } from "./intelligence/strategy-core.mjs";
 import { AgentSociety, deliberate, societyEnabled } from "./society.mjs";
 import { createContextSession } from "./wiring.mjs";
 
@@ -52,6 +53,15 @@ export async function prepareRun({ task, runId = "run", budgetMs = null,
     const core = createIntelligenceCore({ models, seed, tokenBudget,
       deadlineMs: budgetMs ?? 30 * 60_000,
       contextConfig: { frameBudgetTokens: 32_000, name: runId } });
+    const contract = compileExecutionContract(text, {
+      tokenBudget, deadlineMs: budgetMs ?? 30 * 60_000, taskClass: "daemon-run",
+    });
+    const contractCheck = validateExecutionContract(contract);
+    if (!contractCheck.valid) {
+      return { mode: "legacy", promptSuffix: "",
+        state: { mode: "legacy", reason: "invalid-contract",
+          contractErrors: contractCheck.errors, contract } };
+    }
     const plan = core.plan(text);
     const steps = plan.steps ?? plan.nodes ?? [];
     const allocations = core.market?.allocate?.(plan, tokenBudget) ?? null;
@@ -100,7 +110,8 @@ export async function prepareRun({ task, runId = "run", budgetMs = null,
       state: { mode: "brain", runId, at: Date.now(),
         compiler: { steps: steps.length,
           report: plan.compileReport ?? null, allocations },
-        society: societyState, context: contextState,
+        contract, society: societyState, context: contextState,
+        tools: core.organs?.tools?.list?.()?.length ?? 0,
         brain: core.explain() } };
   } catch (e) {
     return { mode: "legacy", promptSuffix: "",

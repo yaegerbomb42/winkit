@@ -13,6 +13,13 @@ per commit — see `git log -- server/winkit` for the full record.
 
 ## [Unreleased]
 
+### Added
+
+- Foundation wiring: Brain compiles a versioned execution contract and
+  dispatches tools through `createToolRegistry`; the live gateway admits
+  provider calls through the durable resource ledger with catalog/header
+  quotas only; calibration records persist under `WINKIT_HOME`.
+
 ## [0.3.0] - 2026-12-19
 
 Pillars era: 24/7 operation, token efficiency, model routing, and the

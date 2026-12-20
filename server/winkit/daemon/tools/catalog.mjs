@@ -21,6 +21,11 @@ const base = (id, category, description, permissions, extra = {}) => ({
   ...(extra.handler ? { handler: extra.handler } : {}),
 });
 
+/** Catalog ids whose status is planned — Brain dispatch must refuse these. */
+export function plannedToolIds(catalog = builtinCatalog()) {
+  return catalog.filter((t) => t.status === "planned").map((t) => t.id);
+}
+
 export function builtinCatalog({ root = process.cwd(), searchSources = {} } = {}) {
   return [
     ...codingTools(root), ...searchTools({ sources: searchSources }), ...computerTools(),

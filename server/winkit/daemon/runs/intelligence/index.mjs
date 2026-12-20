@@ -2,6 +2,7 @@
 // real adapters (not duck-typed hopes): ContextOS paging, trajectory
 // compiler + token market, memory graph, verifier society, routing brain.
 import { IntelligenceCore } from "./brain.mjs";
+import { createToolRegistry } from "../../tools/index.mjs";
 // ONE canonical Context OS (union 2026-12-19): lane-B implementation;
 // the intelligence-lane duplicate was deleted, its query/summarize ported.
 import { ContextOS } from "../context-os.mjs";
@@ -10,7 +11,8 @@ import { MemoryGraph } from "./memory-graph.mjs";
 import { VerifierSociety, schemaVerifier, arithmeticVerifier,
   citationVerifier, consistencyVerifier } from "./verifier-society.mjs";
 
-export { IntelligenceCore } from "./brain.mjs";
+export { IntelligenceCore, compileExecutionContract, EXECUTION_CONTRACT_VERSION } from "./brain.mjs";
+export { persistCalibrationRecord, readCalibrationRecords } from "./calibration-store.mjs";
 export { RoutingBrain } from "./routing-brain.mjs";
 export * as mathCore from "./math-core.mjs";
 export { CentralController, INVARIANTS, MILESTONES } from "./controller.mjs";
@@ -25,7 +27,9 @@ const KIND_TO_TYPE = { reasoning: "think", code: "tool", writing: "think",
 
 export function createIntelligenceCore({ models = [], executor = null,
   seed = 42, tokenBudget = 200_000, deadlineMs = 30 * 60_000,
-  contextConfig = {}, knownFacts = [], sources = {} } = {}) {
+  contextConfig = {}, knownFacts = [], sources = {},
+  toolRegistry = null, toolRoot = process.cwd(), calibrationHome = null,
+  grantedPermissions = [], journal = null } = {}) {
   const contextOS = new ContextOS({ frameBudgetTokens: 32_000, ...contextConfig });
   const memory = new MemoryGraph();
   const society = new VerifierSociety();
@@ -108,9 +112,11 @@ export function createIntelligenceCore({ models = [], executor = null,
       return { verdict: r.verdict, confidence: r.confidence ?? r.margin ?? 0, raw: r };
     },
   };
+  const registry = toolRegistry ?? createToolRegistry({ root: toolRoot, journal });
   const core = new IntelligenceCore({ models, executor, seed, tokenBudget,
     deadlineMs, contextOS: contextAdapter, compiler, memory: memoryAdapter,
-    verifiers: verifierAdapter, market });
-  core.organs = { contextOS, memory, society };
+    verifiers: verifierAdapter, market, toolRegistry: registry,
+    calibrationHome, grantedPermissions });
+  core.organs = { contextOS, memory, society, tools: registry };
   return core;
 }

@@ -15,8 +15,39 @@
 import { RoutingBrain } from "./routing-brain.mjs";
 import { BarrierGovernor, StallDetector } from "../pillar1.mjs";
 import { estimateTokens } from "../pillar2.mjs";
+import { validateExecutionContract, choosePolicy, calibrationRecord,
+  EXECUTION_POLICIES } from "./strategy-core.mjs";
+import { persistCalibrationRecord } from "./calibration-store.mjs";
 
 export const BRAIN_VERSION = 1;
+export const EXECUTION_CONTRACT_VERSION = 1;
+
+/** Compile a versioned execution contract before any dispatch. */
+export function compileExecutionContract(task, opts = {}) {
+  const tokenBudget = opts.tokenBudget ?? 200_000;
+  const deadlineMs = opts.deadlineMs ?? 30 * 60_000;
+  const policy = EXECUTION_POLICIES.some((p) => p.id === opts.policy) ? opts.policy : "P2";
+  return {
+    version: EXECUTION_CONTRACT_VERSION,
+    objective: String(task ?? ""),
+    taskClass: opts.taskClass ?? "general",
+    inputs: Array.isArray(opts.inputs) && opts.inputs.length ? opts.inputs : ["task"],
+    deliverables: Array.isArray(opts.deliverables) && opts.deliverables.length ? opts.deliverables : ["result"],
+    successConditions: Array.isArray(opts.successConditions) && opts.successConditions.length
+      ? opts.successConditions : ["verified outcome or honest UNCERTAIN"],
+    constraints: {
+      maxCredits: opts.maxCredits ?? Math.max(1, Math.ceil(tokenBudget / 1000)),
+      maxWallSeconds: opts.maxWallSeconds ?? Math.max(1, Math.ceil(deadlineMs / 1000)),
+    },
+    permissions: {
+      read: opts.read ?? [],
+      write: opts.write ?? [],
+      externalActions: opts.externalActions === true,
+    },
+    executionPolicy: { initialRoute: policy, compiler: "ocec-p0-p4" },
+    verification: { method: opts.verificationMethod ?? "verifier-society" },
+  };
+}
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 
 export class IntelligenceCore {
@@ -31,15 +62,20 @@ export class IntelligenceCore {
    */
   constructor({ models = [], executor = null, contextOS = null, compiler = null,
     memory = null, verifiers = null, market = null, seed = 42,
-    tokenBudget = 200_000, deadlineMs = 30 * 60_000, now = Date.now } = {}) {
+    tokenBudget = 200_000, deadlineMs = 30 * 60_000, now = Date.now,
+    toolRegistry = null, calibrationHome = null, grantedPermissions = [] } = {}) {
     this.routing = new RoutingBrain({ models, seed });
     this.governor = new BarrierGovernor({});
     this.stall = new StallDetector({});
     this.executor = executor; this.contextOS = contextOS;
     this.compiler = compiler; this.memory = memory;
     this.verifiers = verifiers; this.market = market;
+    this.toolRegistry = toolRegistry;
+    this.calibrationHome = calibrationHome;
+    this.grantedPermissions = grantedPermissions;
     this.tokenBudget = tokenBudget; this.deadlineMs = deadlineMs;
     this.now = now; this.journal = []; this.runs = 0;
+    this.lastContract = null;
     this.totals = { steps: 0, verified: 0, unverified: 0, uncertain: 0,
       tokensSpent: 0, replans: 0, stalls: 0 };
   }
@@ -71,10 +107,27 @@ export class IntelligenceCore {
    * failures are 'uncertain' and trigger replan, not silent retry-as-done.
    */
   async run(task, opts = {}) {
-    if (!this.executor) throw new Error("IntelligenceCore needs an executor");
+    if (!this.executor && !this.toolRegistry) throw new Error("IntelligenceCore needs an executor");
     const started = this.now();
     const deadline = started + (opts.deadlineMs ?? this.deadlineMs);
     const budget = opts.tokenBudget ?? this.tokenBudget;
+    const contract = compileExecutionContract(task, {
+      tokenBudget: budget, deadlineMs: opts.deadlineMs ?? this.deadlineMs, ...opts.contract,
+    });
+    const contractCheck = validateExecutionContract(contract);
+    this.lastContract = contract;
+    this._log("contract.compiled", { version: contract.version, valid: contractCheck.valid,
+      errors: contractCheck.errors });
+    if (!contractCheck.valid) {
+      this._log("run.end", { status: "uncertain", reason: "invalid-contract" });
+      return { status: "uncertain", outputs: [], spent: 0, elapsedMs: this.now() - started,
+        journal: this.journal.slice(), totals: { ...this.totals }, contract,
+        reason: "invalid-contract", contractErrors: contractCheck.errors };
+    }
+    const policyPick = choosePolicy(opts.policyCandidates ?? [
+      { policy: contract.executionPolicy.initialRoute, predictedCostUsd: 0.05, successLcb: 0.5 },
+    ], { minSuccessProb: 0, maxCostUsd: contract.constraints.maxCredits / 100 });
+    this._log("policy.chosen", { policy: policyPick?.policy ?? contract.executionPolicy.initialRoute });
     let plan = this.plan(task, opts);
     const allocations = this.market?.allocate?.(plan, budget) ?? null;
     const recalled = this.memory?.recall?.(String(task), 8) ?? [];
@@ -107,9 +160,31 @@ export class IntelligenceCore {
       const t0 = this.now();
       let result;
       try {
-        result = await this.executor(step, { model: choice.model, context,
-          recalled, budgetLeft: budget - spent, deadlineMs: remainingMs,
-          priorOutputs: outputs });
+        if (step.tool && this.toolRegistry) {
+          const env = await this.toolRegistry.invoke(step.tool, step.input ?? {}, {
+            granted: opts.grantedPermissions ?? this.grantedPermissions,
+            approval: opts.approval === true, runId: opts.runId ?? null,
+          });
+          this._log("tool.invoked", { step: step.id, toolId: step.tool,
+            outcome: env.outcome, invocationId: env.invocationId });
+          if (env.outcome !== "ok") {
+            this.totals.uncertain++;
+            this._log("step.uncertain", { step: step.id, error: String(env.error ?? env.outcome).slice(0, 200),
+              honest: env.honest === true || env.outcome === "denied" });
+            done.set(step.id, { status: "uncertain", tool: env });
+            if (this.compiler?.replan) {
+              plan = this.compiler.replan(plan, { type: "uncertain", stepId: step.id });
+              this.totals.replans++; this._log("plan.replan", { step: step.id });
+            }
+            continue;
+          }
+          result = { output: env.result, success: true, tokens: 0, evidence: [env] };
+        } else {
+          if (!this.executor) throw new Error("IntelligenceCore needs an executor");
+          result = await this.executor(step, { model: choice.model, context,
+            recalled, budgetLeft: budget - spent, deadlineMs: remainingMs,
+            priorOutputs: outputs });
+        }
       } catch (e) {
         // Ambiguous failure: mark UNCERTAIN, replan around it, never claim.
         this.totals.uncertain++;
@@ -159,8 +234,20 @@ export class IntelligenceCore {
         ? "verified-done"
         : done.size >= all.length ? "done-unverified" : "partial";
     this._log("run.end", { status, spent, elapsedMs: this.now() - started });
+    const calibration = calibrationRecord({
+      taskClass: contract.taskClass, policy: policyPick?.policy ?? contract.executionPolicy.initialRoute,
+      compilerVersion: contract.version, estimatedSuccess: status === "verified-done" ? 1 : 0.5,
+      verificationType: contract.verification.method,
+      verifiedSuccess: status === "verified-done",
+      wallSeconds: (this.now() - started) / 1000, attempts: 1,
+    });
+    if (this.calibrationHome) {
+      try { persistCalibrationRecord(this.calibrationHome, { ...calibration, runId: opts.runId ?? null,
+        contractVersion: contract.version }); }
+      catch (e) { this._log("calibration.persist_failed", { error: String(e?.message ?? e).slice(0, 200) }); }
+    }
     return { status, outputs, spent, elapsedMs: this.now() - started,
-      journal: this.journal.slice(), totals: { ...this.totals } };
+      journal: this.journal.slice(), totals: { ...this.totals }, contract, calibration };
   }
   /** Explainability surface for the dashboard. */
   explain(kind = "reasoning") {

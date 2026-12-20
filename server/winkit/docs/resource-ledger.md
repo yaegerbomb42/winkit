@@ -253,8 +253,10 @@ records overruns in full. `daemon/core/resource-ledger-dispatch.mjs`
 wiring adapter: reserve -> durable dispatch marker -> network ->
 settle(actuals) / UNCERTAIN on ambiguous failure.
 
-Not yet wired into the monolith gateway (`public/winkit.mjs`
-`reserveProvider` / ProviderHealth): that needs per-provider known quota
-config (only OpenRouter-free limits + `quotaOverrides` exist today),
-usage extraction at stream end, and a ledger dir/lifecycle in daemon
-startup. Do not invent provider limits to force the wiring.
+Wired into the monolith gateway (`public/winkit.mjs`): daemon startup
+opens `<WINKIT_HOME>/resource-ledger`, configures only catalog/override
+quotas (OpenRouter-free, Groq-free documented limits, `WINKIT_PROVIDER_LIMITS`),
+and each provider attempt goes reserve → dispatch marker → fetch →
+settle(stream/json usage) or UNCERTAIN. Header observations may add
+dimensions. Unknown providers stay unledgered rather than receiving
+invented limits.

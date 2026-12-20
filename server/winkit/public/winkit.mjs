@@ -50,6 +50,9 @@ import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
 import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
 import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure } from "../shared/provider-health.mjs";
+import { openDaemonLedger, closeDaemonLedger, defaultLedgerDir } from "../daemon/core/daemon-ledger.mjs";
+import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../daemon/core/gateway-ledger.mjs";
+import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
 import { freeProvider, freeProviderCatalog, validateProviderKey } from "../shared/free-providers.mjs";
 import { normalizeRouteOutcome, mergeRouteOutcomes, capabilityTierOf } from "../shared/route-outcomes.mjs";
 import { adapterApprovalGate, adapterAuditEvent, createAdapterRegistry, parseAdapterManifest, parseAdapterPolicy, resolveAdapter, resolveAdapterSurface, validateAdapterManifest } from "../shared/app-adapters.mjs";
@@ -107,6 +110,28 @@ const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";
 const NO_OPEN = process.argv.includes("--no-open");
 const HOME = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
+const quotaLimits = quotaOverrides(process.env.WINKIT_PROVIDER_LIMITS);
+let daemonLedger = null;
+let daemonLedgerBoot = null;
+function resourceLedgerDir() {
+  if (IS_MAIN || process.env.WINKIT_HOME) return defaultLedgerDir(HOME);
+  return path.join(os.tmpdir(), "winkit-resource-ledger-" + process.pid);
+}
+export async function ensureDaemonLedger() {
+  if (daemonLedger) return daemonLedger;
+  if (!daemonLedgerBoot) {
+    daemonLedgerBoot = openDaemonLedger({ dir: resourceLedgerDir(), overrides: quotaLimits })
+      .then((opened) => { daemonLedger = opened.ledger; return daemonLedger; })
+      .catch((err) => { daemonLedgerBoot = null; throw err; });
+  }
+  return daemonLedgerBoot;
+}
+export async function shutdownDaemonLedger() {
+  const ledger = daemonLedger;
+  daemonLedger = null; daemonLedgerBoot = null;
+  await closeDaemonLedger(ledger);
+}
+export function daemonLedgerConfigured() { return !!daemonLedger; }
 const CTX = path.join(HOME, "image");
 const WORKSPACES = path.join(HOME, "workspaces");
 const LEGACY_WORK = path.join(HOME, "workspace");
@@ -6609,6 +6634,17 @@ async function startRun(w, req, res, body, opts = {}) {
       if (routingHealth && Object.keys(routingHealth).length) send({ type: "winkit", event: "routing_health", health: routingHealth });
     } catch {}
     journal.finish(stopped ? "stopped" : exitCode === 0 ? "completed" : "error", { exitCode, sessionId: journal.meta.sessionId });
+    try {
+      const contract = w.brainState?.contract;
+      if (contract) persistCalibrationRecord(HOME, {
+        taskClass: contract.taskClass, policy: contract.executionPolicy?.initialRoute,
+        compilerVersion: contract.version, contractVersion: contract.version, runId,
+        verificationType: contract.verification?.method,
+        verifiedSuccess: false, // run completion is not verification
+        wallSeconds: Math.max(0, (Date.now() - (w.brainState.at || Date.now())) / 1000),
+        estimatedSuccess: null,
+      });
+    } catch (e) { send({ type: "winkit", event: "stderr", text: "calibration persist failed: " + String(e && e.message ? e.message : e) }); }
     notifyRunEvent({ kind: "run-finished", workspaceId: w.id, runId, status: journal.meta.status, title: journal.meta.status === "completed" ? "Run finished" : "Run " + journal.meta.status, body: String(body.prompt || "").slice(0, 200) });
     releaseFinishedJournals();
     // Gateway routing config lives until the last concurrent run releases it
@@ -16787,7 +16823,6 @@ export function emitRouteOutcome(w, raw) {
   }
   return rec;
 }
-const quotaLimits = quotaOverrides(process.env.WINKIT_PROVIDER_LIMITS);
 const sharedQuotas = new ProviderHealth(quotaLimits);
 const workspaceCircuits = new WeakMap();
 function reserveProvider(w, cand, model) {
@@ -16914,6 +16949,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const gatewayRequestId = "gw_" + crypto.randomBytes(8).toString("hex");
   const adapterStamp = adapterOutcomeStamp(w);
   let accepted = null;
+  let acceptedLedger = null;
   const terminal = (terminalStream) => {
     if (!accepted) return;
     emitRouteOutcome(w, { ...accepted, terminalStream, latencyMs: Date.now() - accepted.at,
@@ -16960,10 +16996,25 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       if (ac.signal.aborted) attemptAc.abort();
       else ac.signal.addEventListener("abort", onClientAbort, { once: true });
       const headerTimer = setTimeout(() => attemptAc.abort(Object.assign(new Error("upstream header timeout"), { name: "TimeoutError" })), Math.max(1000, Number(process.env.WINKIT_GATEWAY_HEADER_TIMEOUT_MS) || 90_000));
+      let ledgerHold = null;
       try {
-        r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal });
+        const ledger = await ensureDaemonLedger();
+        ledgerHold = await dispatchThroughLedger(ledger, {
+          candidate: cand, model: canonical.model || cand.model || "",
+          runId: owner?.runId || gatewayRequestId, idempotencyKey: attemptId,
+          estimatedInputTokens: contextTokens,
+          maximumOutputTokens: Number(canonical.max_tokens || canonical.maxTokens || MAX_TOKENS) || 0,
+          overrides: quotaLimits,
+        }, () => fetch(spec.url, { method: "POST", headers: spec.headers, body: wireBody, redirect: "manual", signal: attemptAc.signal }));
+        r = ledgerHold.response;
         confirmDispatch();
       } catch (e) {
+        if (e instanceof LedgerAdmissionError) {
+          settle(429);
+          clearTimeout(headerTimer);
+          ac.signal.removeEventListener("abort", onClientAbort);
+          skipped = true; last ??= { status: 429, text: "" }; r = null; continue;
+        }
         settle(ac.signal.aborted ? 499 : 0);
         clearTimeout(headerTimer);
         ac.signal.removeEventListener("abort", onClientAbort);
@@ -16983,9 +17034,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         model = canonical.model || cand.model;
         if (w) w.lastGatewayCandidate = cand;
         if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
+        acceptedLedger = ledgerHold;
         break;
       }
       const text = (await r.text().catch(() => "")).slice(0, 2000);
+      try { await ledgerHold?.finish?.({ usage: extractUsage(safeJson(text) || {}) }); } catch {}
       const ra = retryDelay(r.headers.get("retry-after"), Date.now());
       const modelRejected = rejectedModel(r.status, text);
       const status = r.status >= 300 && r.status < 400 ? 502 : r.status;
@@ -16998,10 +17051,10 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       // Model-id rejections (invalid/unknown model, 404) also fail over so one bad route cannot kill the turn.
       if (![401, 402, 403, 408, 425, 429].includes(status) && status < 500 && !modelRejected) break;
     }
-    return { r, adapter, model, protocol, last, requestedModel: baseReq.model || "", normalizedModel: model, servedModel: model };
+    return { r, adapter, model, protocol, last, requestedModel: baseReq.model || "", normalizedModel: model, servedModel: model, ledgerHold: acceptedLedger };
   };
 
-  let { r, adapter, model, protocol, last, aborted: attemptAborted } = await attempt(canonicalReq);
+  let { r, adapter, model, protocol, last, aborted: attemptAborted, ledgerHold } = await attempt(canonicalReq);
   if (attemptAborted) return;
   // Reactive recovery: prompt-too-long from the upstream -> aggressive compaction + one retry.
   if (!r && compactCfg.enabled && last && isContextLengthError(last.status, last.text)) {
@@ -17009,7 +17062,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     if (recovered.compacted) {
       const retryReq = applyCompaction(recovered, "context-length-retry");
       if (w) recordContextPressure(w, { estimatedTokens: recovered.after });
-      ({ r, adapter, model, protocol, last, aborted: attemptAborted } = await attempt(retryReq));
+      ({ r, adapter, model, protocol, last, aborted: attemptAborted, ledgerHold } = await attempt(retryReq));
       if (attemptAborted) return;
     }
   }
@@ -17029,11 +17082,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     delete out["content-encoding"];
     delete out["content-length"];
     res.writeHead(r.status, out);
-    if (!r.body) { terminal("error"); return res.end(); }
+    if (!r.body) { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); return res.end(); }
     const reader = r.body.getReader();
     const onClose = () => { reader.cancel().catch(() => {}); };
     res.on("close", onClose);
-    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); } catch { terminal("error"); }
+    try { for (;;) { const { done, value } = await reader.read(); if (done) break; res.write(value); } terminal(ac.signal.aborted ? "aborted" : "completed"); try { await ledgerHold?.finish?.({ ambiguous: ac.signal.aborted, usage: null }); } catch {} } catch { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); }
     res.removeListener("close", onClose);
     return res.end();
   }
@@ -17042,6 +17095,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const j = await r.json().catch(() => ({}));
     const msg = canonicalToAnthropicMessage(adapter.parseResponse(j), model);
     if (w && msg.usage) recordContextPressure(w, { lastInputTokens: msg.usage.input_tokens || 0, lastOutputTokens: msg.usage.output_tokens || 0, model });
+    try { await ledgerHold?.finish?.({ usage: extractUsage(j) || extractUsage(msg) }); } catch {}
     if (msg.type === "error") { terminal("error"); return aerr(502, safeFailure(502)); }
     terminal("completed");
     return json(res, 200, msg);
@@ -17054,6 +17108,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const dec = new TextDecoder();
   let buf = "";
   let aborted = false;
+  let streamUsage = null;
   const line = (l) => {
     const s = l.trim();
     if (aborted) return;
@@ -17061,9 +17116,13 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     const payload = s.startsWith("data:") ? s.slice(5).trim() : s.startsWith("{") ? s : "";
     if (!payload) return;
     const events = parser.push(payload);
-    if (w) for (const ev of events) {
+    for (const ev of events) {
       if (ev.type === "usage" || ev.type === "start") {
-        recordContextPressure(w, {
+        streamUsage = {
+          inputTokens: ev.inputTokens ?? streamUsage?.inputTokens ?? 0,
+          outputTokens: ev.outputTokens ?? streamUsage?.outputTokens ?? 0,
+        };
+        if (w) recordContextPressure(w, {
           ...(ev.inputTokens ? { lastInputTokens: ev.inputTokens } : {}),
           ...(ev.outputTokens ? { lastOutputTokens: ev.outputTokens } : {}),
           model,
@@ -17083,11 +17142,12 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     }
     if (aborted) {
       try { await reader.cancel(); } catch {}
+      try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {}
       terminal("error");
       return res.end();
     }
     if (buf.trim()) line(buf);
-    if (aborted) { terminal("error"); return res.end(); }
+    if (aborted) { try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {} terminal("error"); return res.end(); }
     if (!aborted) write(enc.push(parser.end()));
   } catch {
     aborted = true;
@@ -17095,6 +17155,8 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   }
   // Stream error is terminal: never append a success trailer after it.
   if (!aborted && !enc.errored) write(enc.end());
+  const streamAmbiguous = ac.signal.aborted || aborted || enc.errored;
+  try { await ledgerHold?.finish?.({ usage: streamUsage, ambiguous: streamAmbiguous }); } catch {}
   terminal(ac.signal.aborted ? "aborted" : aborted || enc.errored ? "error" : "completed");
   res.end();
 }
@@ -19383,6 +19445,11 @@ function loadOperatorToken() {
 
 export function startDaemon() {
   for (const d of [HOME, CTX, RUN_DIR, CHECKPOINTS, WORKSPACES, RUNS_DIR]) ensurePrivateDir(d);
+  ensurePrivateDir(resourceLedgerDir());
+  void ensureDaemonLedger().catch((e) => {
+    console.error("winkit: resource ledger failed to open:", e && e.message ? e.message : e);
+  });
+  setInterval(() => { void daemonLedger?.sweepExpired?.().catch(() => {}); }, 30_000).unref();
   pruneRunJournals();
   setInterval(() => pruneRunJournals(), 6 * 60 * 60 * 1000).unref();
   TOKEN = loadOperatorToken();
