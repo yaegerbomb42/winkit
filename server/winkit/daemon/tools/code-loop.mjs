@@ -31,8 +31,14 @@ function walkFiles(root, { maxFiles = 400 } = {}) {
   return out;
 }
 
+// Fixed system locations only — never inherit the caller's PATH.
+const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+const GIT_BIN = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git"].find((p) => fs.existsSync(p)) || "git";
+
 function git(root, args, { allowFail = false } = {}) {
-  const r = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  const r = spawnSync(GIT_BIN, args, {
+    cwd: root, encoding: "utf8", env: { PATH: SYSTEM_PATH, HOME: process.env.HOME || "", LANG: "C" },
+  });
   if (r.status !== 0 && !allowFail) throw new Error((r.stderr || r.stdout || "git failed").trim());
   return r;
 }
@@ -161,7 +167,10 @@ export function gitRollback(root, checkpoint) {
   git(root, ["reset", "--hard", checkpoint.head]);
   git(root, ["clean", "-fd"]);
   if (checkpoint.diff) {
-    const r = spawnSync("git", ["apply", "--whitespace=nowarn"], { cwd: root, encoding: "utf8", input: checkpoint.diff });
+    const r = spawnSync(GIT_BIN, ["apply", "--whitespace=nowarn"], {
+      cwd: root, encoding: "utf8", input: checkpoint.diff,
+      env: { PATH: SYSTEM_PATH, HOME: process.env.HOME || "", LANG: "C" },
+    });
     if (r.status !== 0) throw new Error((r.stderr || "git apply failed").trim());
   }
   for (const [rel, buf] of Object.entries(checkpoint.untracked || {})) {
