@@ -139,3 +139,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - CEO1 claim 2026-12-20 16:47 CST: BACKEND telemetry/approvals/persistence muse/backend-telemetry-approvals — event journal exactly-once, approvals dispatch, per-user VPS relay persistence, connector scopes, redaction; open #359 UI / #341 claude-merc no overlap.
 
 - CEO1 done 2026-12-20: browser/computer #366 merged 5c9b2ed, CI 6/6 incl Sonar. Screen stream + grounding + adapters live in code; redeploy + real session proof still Mac/VPS-blocked, P0 NO-GO unchanged.
+- 2026-12-20 17:10 CST CEO1 lane muse/tests-evals-famous: #370 merged c5c2518 (eval 10/10, CI wiring); follow-up fixes #372 telemetry test stale pending>=1 assertion + board done line. Stranger wiring PASS live UNCERTAIN; paired-machine real-repo proof still open.
