@@ -1,6 +1,6 @@
 # VPS inventory — snapshot 2026-12-16
 
-Dated snapshot from read-only probes (`ops/scripts/vps.mjs inventory` / `doctor` reproduce the live version). **This file drifts** — trust `make doctor` for current state. Winkit-only pivot (2026-12-19): former game services were removed from the repo and `ops/services.json`; any such containers still on the VPS are pending owner teardown and are no longer tracked here.
+Dated snapshot from read-only probes (`ops/scripts/vps.mjs inventory` / `doctor` reproduce the live version). **This file drifts** — trust `make doctor` for current state. Winkit-only pivot (2026-12-19): former game services were removed from the repo and `ops/services.json`; any such containers still on the VPS are pending owner teardown and are no longer tracked here. The `yaeger-api` backend below was likewise removed from the VPS and from the repo (`server/yaeger-api/`, 2026-12-19; git history preserves it) — its rows/sections in this snapshot are historical only.
 
 ## Host
 

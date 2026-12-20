@@ -1,13 +1,12 @@
-// Check 5: server/yaeger-api integrity (syntax only — never imported, so a
-// missing dependency install cannot break this suite) and ops/scripts syntax.
+// Check 4: ops/scripts syntax, and the removed backend stays removed
+// (server/yaeger-api was deleted 2026-12-19 — dead on the VPS, unused;
+// git history preserves it). Syntax only — nothing here is imported.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { REPO_ROOT, readText, toRelPosix, walkFiles } from "./lib/repo.mjs";
-
-const API_DIR = join(REPO_ROOT, "server", "yaeger-api");
+import { REPO_ROOT, toRelPosix, walkFiles } from "./lib/repo.mjs";
 
 /** Run `node --check <absPath>`; returns the assert-ready result. */
 function nodeCheck(absPath) {
@@ -27,29 +26,11 @@ function assertNodeCheckOk(absPath) {
   );
 }
 
-for (const name of ["server.mjs"]) {
-  test(`server/yaeger-api/${name} passes node --check`, () => {
-    const abs = join(API_DIR, name);
-    assert.ok(existsSync(abs), `${toRelPosix(abs)} is missing`);
-    assertNodeCheckOk(abs);
-  });
-}
-
-test("server/yaeger-api/package.json is valid JSON with type=module", () => {
-  const abs = join(API_DIR, "package.json");
-  assert.ok(existsSync(abs), "server/yaeger-api/package.json is missing");
-  let pkg;
-  try {
-    pkg = JSON.parse(readText(abs));
-  } catch (err) {
-    assert.fail(`server/yaeger-api/package.json is not valid JSON: ${err.message}`);
-  }
-  assert.equal(pkg.type, "module", 'server/yaeger-api/package.json must set "type": "module"');
-});
-
-test("server/yaeger-api/docker-compose.yml exists", () => {
-  const abs = join(API_DIR, "docker-compose.yml");
-  assert.ok(existsSync(abs), "server/yaeger-api/docker-compose.yml is missing");
+test("removed backend server/yaeger-api stays removed", () => {
+  assert.ok(
+    !existsSync(join(REPO_ROOT, "server", "yaeger-api")),
+    "server/yaeger-api must not come back (restore from git history only by deliberate decision)",
+  );
 });
 
 test("every .mjs/.js file under ops/scripts/ passes node --check", () => {

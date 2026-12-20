@@ -4,8 +4,7 @@ name: repo-checks
 # Runs the same checks as `make check`:
 #   1. YAEGER_API_BRIDGE integrity across staged apps (ops/scripts/check-bridge.mjs)
 #   2. env-parity + secret tripwire (ops/scripts/audit-env.mjs)
-#   3. yaeger-api route-map drift (ops/scripts/api-routes.mjs --check)
-#   4. persistence touchpoint scan (informational; ops/scripts/audit-storage.mjs)
+#   3. persistence touchpoint scan (informational; ops/scripts/audit-storage.mjs)
 on:
   push:
     branches: [main]
@@ -30,7 +29,5 @@ jobs:
         run: node ops/scripts/check-bridge.mjs
       - name: Env parity + secret tripwire
         run: node ops/scripts/audit-env.mjs
-      - name: API route map drift
-        run: node ops/scripts/api-routes.mjs --check
       - name: Storage scan (informational)
         run: node ops/scripts/audit-storage.mjs

@@ -1,8 +1,7 @@
 # MASTER-TODO — Winkit
 
-The site is Winkit-only: one app (`apps/winkit/`), its daemon
-(`server/winkit/`, branch `winkit-source`), and the yaeger-api backend
-(`server/yaeger-api/`), operated via `ops/`.
+The site is Winkit-only: one app (`apps/winkit/`) and its daemon
+(`server/winkit/`, branch `winkit-source`), operated via `ops/`.
 
 ## Now
 
@@ -15,7 +14,6 @@ The site is Winkit-only: one app (`apps/winkit/`), its daemon
 
 - [ ] Unify Winkit deploy: daemon from `main:server/winkit` only; retire the
       `winkit-source` branch flow as one deliberate change with rollback.
-- [ ] Decide litellm: run it properly or remove from compose.
 - [ ] Migrate `55.conf` routing into the NPM DB, or version the file in
       `ops/proxy/` with a restore script. Never recreate the sslip host in
       the NPM UI.

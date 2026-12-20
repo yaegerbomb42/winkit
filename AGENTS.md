@@ -5,7 +5,7 @@ This repo is the Winkit site plus its backends, in one tree:
 | Part | Path | What it is |
 |---|---|---|
 | GitHub Pages site (live) | `index.html`, `assets/`, `apps/winkit/` | Static site + Winkit Pages export, served at https://yaegerbomb42.github.io |
-| Backends (VPS source of truth) | `server/` | `yaeger-api` and the Winkit daemon — deployed to the Oracle VPS |
+| Backend (VPS source of truth) | `server/winkit/` | The Winkit daemon — deployed to the Oracle VPS. (The former `server/yaeger-api/` backend was removed 2026-12-19, dead on the VPS and unused; git history preserves it — restore with `git checkout <pre-removal-sha> -- server/yaeger-api`.) |
 | Ops | `ops/` | **Read `ops/AGENTS.md` before any VPS/deploy work.** Service registry, deploy/doctor scripts, dated inventory |
 
 ## Hard rules
@@ -22,16 +22,14 @@ This repo is the Winkit site plus its backends, in one tree:
 make doctor            # live health of every service (HTTPS + SSH + TLS)
 make status            # docker ps on the VPS via ssh alias `yaeger-vps`
 make inventory         # read-only VPS inventory probe
-make deploy-api        # deploy yaeger-api from server/yaeger-api
 make deploy-winkit     # deploy winkit daemon (branch flow)
-make logs S=yaeger-api # last 100 log lines of a service
-make check             # offline repo checks (app audit, env+secrets, API-route drift, storage scan)
+make logs S=winkit    # last 100 log lines of a service
+make check             # offline repo checks (app audit, env+secrets, storage scan)
 ```
 
 Repo tooling (offline, no VPS needed): `node ops/scripts/repo.mjs help` —
-`list | check | api <filter> | storage`, plus passthrough to every `vps.mjs`
-command. Generated API contract: `ops/API-ROUTES.md` (+ `ops/api-routes.json`);
-persistence map: `ops/STORAGE-MAP.md`.
+`list | check | storage`, plus passthrough to every `vps.mjs` command.
+Persistence map: `ops/STORAGE-MAP.md`.
 
 First time on a new machine: add the SSH alias from `ops/ssh-config.snippet` to `~/.ssh/config`, then `ssh yaeger-vps` must work password-free.
 
