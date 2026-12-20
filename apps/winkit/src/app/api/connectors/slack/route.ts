@@ -16,7 +16,7 @@ import {
   type SlackTask,
 } from "@/lib/connectors/slack";
 import { bridgeWorkspaceId, localDaemon, localDaemonRequest } from "@/lib/connectors/mcpBridgeServer";
-import { jsonResponse, readTextCapped, resolveOwner } from "@/lib/server/http";
+import { jsonResponse, readResponseJsonCapped, readTextCapped, resolveOwner } from "@/lib/server/http";
 import { getVault, winkitHome, writePrivateFile } from "@/lib/server/vault";
 
 /**
@@ -90,7 +90,9 @@ async function postSlack(creds: SlackCredentials, channelId: string, threadTs: s
         signal: AbortSignal.timeout(10_000),
         redirect: "error",
       });
-      const j = (await r.json().catch(() => ({}))) as { ok?: boolean };
+      // Ack echoes one <=2800-char chunk plus metadata; 64KiB is a generous
+      // estimate. Never buffer whole: a bad upstream could buffer unbounded.
+      const j = (await readResponseJsonCapped(r, 64 * 1024)) as { ok?: boolean };
       delivered = delivered || (r.ok && j.ok === true);
       if (r.status === 401 || r.status === 403) return delivered;
     } catch {

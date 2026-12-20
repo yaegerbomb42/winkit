@@ -107,6 +107,27 @@ test("ollama discovery fails closed: invalid host never fetches, redirects and m
   assert.match(oversized.error, /malformed/);
 });
 
+test("ollama discovery caps the body while streaming, not after buffering it whole", async () => {
+  // A hostile/misconfigured endpoint must not make discovery pull an
+  // unbounded body into memory before the size check runs.
+  let pulled = 0;
+  const chunk = new Uint8Array(64 * 1024).fill(120);
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulled += chunk.byteLength;
+      if (pulled > 64 * 1024 * 1024) controller.close();
+      else controller.enqueue(chunk);
+    },
+  });
+  const res = await ollama.discoverOllama({
+    host: "127.0.0.1:11434",
+    fetchImpl: async () => new Response(stream, { status: 200, headers: { "content-type": "application/json" } }),
+  });
+  assert.equal(res.online, false);
+  assert.match(res.error, /malformed/);
+  assert.ok(pulled <= 4 * 1024 * 1024, `pulled ${pulled} bytes before the cap stopped the read`);
+});
+
 test("ollama route rejects SSRF hosts before discovery", async () => {
   for (const host of ["http://169.254.169.254:11434", "http://user:pass@127.0.0.1:11434", "http://ollama.example.com:11434"]) {
     const res = await ollamaRoute.GET(new Request("http://localhost/api/connectors/ollama?host=" + encodeURIComponent(host)));

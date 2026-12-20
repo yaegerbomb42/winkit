@@ -69,3 +69,34 @@ test("readTextCapped stops a chunked body at the cap and returns text at/under i
   assert.equal(await http.readTextCapped(post("hello"), 5), "hello");
   assert.equal(await http.readTextCapped(post(""), 5), "");
 });
+
+test("readBytesCapped stops a chunked binary body at the cap and returns exact bytes under it", async () => {
+  const { stream, state } = chunkedBody(64 * 1024, 1024);
+  const req = post(stream);
+  await assert.rejects(() => http.readBytesCapped(req, 25 * 1024 * 1024), /request too large/);
+  // 401 chunks crosses 25 MiB; the remaining ~623 chunks (39 MiB) never pulled.
+  assert.ok(state.pulls <= 401, `pulled ${state.pulls} chunks; expected stop at cap`);
+
+  const bytes = new Uint8Array([0, 1, 2, 250, 255]);
+  const ok = await http.readBytesCapped(post(bytes), bytes.byteLength);
+  assert.deepEqual([...ok], [...bytes]);
+  assert.equal((await http.readBytesCapped(post(""), 5)).byteLength, 0);
+});
+
+test("readBytesCapped rejects oversized declared Content-Length without reading", async () => {
+  const { stream } = chunkedBody(1024, 10);
+  const req = post(stream, { "content-length": String(64 * 1024 * 1024) });
+  let opened = 0;
+  const getReader = req.body.getReader.bind(req.body);
+  req.body.getReader = (...args) => { opened++; return getReader(...args); };
+  await assert.rejects(() => http.readBytesCapped(req, 25 * 1024 * 1024), /request too large/);
+  assert.equal(opened, 0, "rejected on declared length without opening the body");
+});
+
+test("vps proxy route caps the forwarded body instead of buffering it whole", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../src/app/api/compute/vps/[...path]/route.ts", import.meta.url), "utf8");
+  assert.ok(!src.includes("await req.arrayBuffer()"), "route must not buffer the request body unbounded");
+  assert.ok(src.includes("readBytesCapped(req, MAX_PROXY_BODY_BYTES)"));
+  assert.ok(src.includes("413"));
+});

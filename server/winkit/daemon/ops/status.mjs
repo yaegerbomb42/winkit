@@ -12,6 +12,10 @@ export function summarizeStatus(checks = []) {
 export async function probe(name, url, fetchFn = fetch, timeoutMs = 5000) {
   try {
     const r = await fetchFn(url, { signal: AbortSignal.timeout(timeoutMs) });
+    // Status alone judges the probe; cancel the unread body so the
+    // connection is released now, not at timeout/GC. Best-effort: an
+    // already-errored stream needs no cancel, verdict stands either way.
+    if (r.body) await r.body.cancel().then(() => true, () => false);
     return { name, state: r.ok ? "operational" : "degraded", detail: `HTTP ${r.status}` };
   } catch { return { name, state: "down", detail: "unreachable" }; }
 }
