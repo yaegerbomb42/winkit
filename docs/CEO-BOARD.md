@@ -45,6 +45,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1: muse/zip-ui — uploaded UI zip audit, dark workspace visual + GitHub famous job on real routes
 - CEO1: muse/dead-simple-config — one bar + six choices (power/VM/contexts/oversight/tools/effort+fallback), wired run config, optional view toggles
 - CEO2: ceo2/ceo-comms (#195) comms+board
+- CEO1: muse/telemetry-benchmarks — tokens/verified-success benchmark + famous-job scorecard + HUD accuracy fix (recordUsage was dead: HUD never showed usage); no fake claims, UNCERTAIN until paired-machine runs record tokens
 ## Done
 - 2026-12-20 #364 bug/security hunt: restored silently-lost 85da6af5 fix (unauth /brain/state task-objective leak, VNC cross-namespace vncPassword, approval-gate equivalents, attachment symlink, queue accounting; 13/13 tests, was 0/13) + CI gate for server security file, merged 8f02babd CI 6/6 incl Sonar; daemon redeploy pending Mac/VPS. Flags: #341 key-rotation pool vs one-key rule; platform approvals/shares unbounded = next hunt
 - 2026-12-20 #354 distribution prep pack docs/distribution/ (HN/Reddit/PH scaffolds James rewrites/posts, 10-tester template, ST7 SQL query, launch NO-GO gates; nothing posted)

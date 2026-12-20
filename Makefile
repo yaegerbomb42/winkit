@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover stranger scorecard verify-live release-proof rollback-release stranger-live demo funnel dead-buttons
+.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover stranger scorecard verify-live release-proof rollback-release stranger-live demo funnel dead-buttons benchmark
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -66,6 +66,9 @@ stranger: ## headless stranger test + honest scorecard (wiring vs live)
 
 scorecard: ## weekly strategist scorecard (ARGS="--input metrics.json")
 	$(NODE) ops/scripts/weekly-scorecard.mjs $(ARGS)
+
+benchmark: ## token-efficiency benchmark (famous-job scorecard; ARGS="--input runs.json --target-success 0.8")
+	$(NODE) evals/telemetry/run.mjs $(ARGS)
 
 verify-live: ## verify live commit=main, llms.txt and VM/Claude routes (no deploy)
 	$(VPS) verify $(ARGS)
