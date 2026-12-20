@@ -227,6 +227,9 @@ export function providerQuotaSpecs(providerId, {
 function lockOwnerIsLive(owner, hostname) {
   if (!owner || owner.hostname !== hostname || !pidIsAlive(owner.pid)) return false;
   const currentStart = procStartTicks(owner.pid);
+  // On Linux the kernel start time disambiguates a recycled PID. This matters
+  // most inside a container, where every generation's init is PID 1: a
+  // different start time means a different container, so the old lock is dead.
   if (owner.processStartTicks && currentStart && owner.processStartTicks !== currentStart) return false;
   return true;
 }
@@ -245,6 +248,7 @@ export class ResourceLedger {
     reservationTtlMs = DEFAULT_RESERVATION_TTL_MS,
     uncertainAfterMs = DEFAULT_UNCERTAIN_AFTER_MS,
     terminalRetentionMs = DEFAULT_TERMINAL_RETENTION_MS,
+    allowDockerHostReclaim = process.env.WINKIT_RUNNER === "1" || fs.existsSync("/.dockerenv"),
   } = {}) {
     if (!dir) throw new Error("ResourceLedger requires dir");
     if (typeof now !== "function") throw new TypeError("now must be a function");
@@ -259,6 +263,7 @@ export class ResourceLedger {
     this.reservationTtlMs = reservationTtlMs;
     this.uncertainAfterMs = uncertainAfterMs;
     this.terminalRetentionMs = terminalRetentionMs;
+    this.allowDockerHostReclaim = allowDockerHostReclaim === true;
     this.hostname = os.hostname();
     this.nonce = crypto.randomUUID();
     this.lockFd = null;
@@ -326,9 +331,17 @@ export class ResourceLedger {
         try { existing = safeReadJson(this.lockFile); }
         catch { throw new Error("RESOURCE_LEDGER_LOCK_CORRUPT: inspect lock file and confirm no live writer before removal"); }
         if (existing.hostname !== this.hostname) {
-          throw new Error(`RESOURCE_LEDGER_LOCKED_REMOTE: owner host ${existing.hostname}`);
-        }
-        if (lockOwnerIsLive(existing, this.hostname)) {
+          // A recreated Docker container gets a fresh hostname and runs the
+          // daemon as PID 1, so the previous container's lock can look
+          // "remote" even though it is a dead generation on this same volume.
+          // Only reclaim that narrow shape, and only when explicitly allowed.
+          const reclaimable = this.allowDockerHostReclaim &&
+            /^[0-9a-f]{12}$/.test(String(existing.hostname || "")) &&
+            existing.pid === 1;
+          if (!reclaimable) {
+            throw new Error(`RESOURCE_LEDGER_LOCKED_REMOTE: owner host ${existing.hostname}`);
+          }
+        } else if (lockOwnerIsLive(existing, this.hostname)) {
           throw new Error(`RESOURCE_LEDGER_ALREADY_LOCKED: pid ${existing.pid}`);
         }
         // Serialize stale-lock reclamation. Without this second O_EXCL lock,

@@ -16,6 +16,9 @@ services:
       dockerfile: deploy/runner/Dockerfile
     image: winkit-runner:latest
     container_name: winkit-runner
+    # Stable hostname so a recreated container is recognizable as the same
+    # runner host instead of a random 12-hex container id.
+    hostname: winkit-runner
     restart: unless-stopped
     env_file:
       - .env

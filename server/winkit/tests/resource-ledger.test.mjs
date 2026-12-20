@@ -469,3 +469,51 @@ test("invalid quota/resource values and unconfigured dimensions fail closed", as
     metadata: { [Symbol("hidden")]: 1 },
   }), /plain JSON/);
 });
+
+function writeLockOwner(dir, owner) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "resource-ledger.lock"), JSON.stringify(owner));
+}
+
+function dockerContainerHostname() {
+  // Ensure the fake container host differs from this process's hostname.
+  return os.hostname() === "0123456789ab" ? "0123456789ac" : "0123456789ab";
+}
+
+test("a non-Docker remote lock owner is never reclaimed, even when Docker reclaim is allowed", () => {
+  const dir = tempDir();
+  writeLockOwner(dir, {
+    pid: 1, hostname: "another-runner.example", nonce: "remote-nonce",
+    processStartTicks: null, startedAtMs: 1,
+  });
+  assert.throws(
+    () => new ResourceLedger({ dir, allowDockerHostReclaim: true }),
+    /RESOURCE_LEDGER_LOCKED_REMOTE: owner host another-runner\.example/,
+  );
+});
+
+test("a stale 12-hex PID-1 container lock is reclaimed when Docker reclaim is allowed", async () => {
+  const dir = tempDir();
+  writeLockOwner(dir, {
+    pid: 1, hostname: dockerContainerHostname(), nonce: "dead-container-nonce",
+    processStartTicks: null, startedAtMs: 1,
+  });
+  const ledger = new ResourceLedger({ dir, allowDockerHostReclaim: true });
+  const owner = JSON.parse(fs.readFileSync(path.join(dir, "resource-ledger.lock"), "utf8"));
+  assert.equal(owner.pid, process.pid);
+  assert.notEqual(owner.nonce, "dead-container-nonce");
+  await ledger.close();
+  assert.equal(fs.existsSync(path.join(dir, "resource-ledger.lock")), false);
+});
+
+test("a 12-hex PID-1 container lock still blocks when Docker reclaim is disabled", () => {
+  const dir = tempDir();
+  writeLockOwner(dir, {
+    pid: 1, hostname: dockerContainerHostname(), nonce: "dead-container-nonce",
+    processStartTicks: null, startedAtMs: 1,
+  });
+  assert.throws(
+    () => new ResourceLedger({ dir, allowDockerHostReclaim: false }),
+    /RESOURCE_LEDGER_LOCKED_REMOTE/,
+  );
+});
