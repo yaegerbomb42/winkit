@@ -12,8 +12,8 @@ ARG INSTALL_BLENDER=0
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-       xvfb x11vnc novnc websockify fluxbox chromium xterm \
-       fonts-dejavu-core ca-certificates curl procps \
+       ca-certificates chromium curl fluxbox fonts-dejavu-core novnc \
+       procps websockify x11vnc xterm xvfb \
   && if [ "$INSTALL_BLENDER" = "1" ]; then \
        apt-get install -y --no-install-recommends blender; \
      fi \

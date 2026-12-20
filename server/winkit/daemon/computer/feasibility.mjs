@@ -23,10 +23,35 @@ export function capacitySlots({ cpus, memGiB, profile = SESSION_PROFILE } = {}) 
   return Math.max(0, Math.min(MAX_SLOTS, byCpu, byMem));
 }
 
+const FIXED_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 function defaultWhich(name) {
   try {
-    return execFileSync("sh", ["-c", 'command -v "$1"', "sh", name], { encoding: "utf8", timeout: 2000 }).trim() || null;
+    return execFileSync("/bin/sh", ["-c", 'command -v "$1"', "sh", name], { encoding: "utf8", timeout: 2000, env: { PATH: FIXED_PATH } }).trim() || null;
   } catch { return null; }
+}
+function cgroupVersionOf(exists) {
+  if (exists("/sys/fs/cgroup/cgroup.controllers")) return 2;
+  if (exists("/sys/fs/cgroup")) return 1;
+  return 0;
+}
+function microvmAssessment(probe) {
+  const reasons = [];
+  if (probe.platform !== "linux") reasons.push(`platform ${probe.platform} is not linux`);
+  if (!probe.kvm.present) reasons.push("/dev/kvm absent (no nested virtualization — expected on OCI VM shapes)");
+  else if (!probe.kvm.usable) reasons.push("/dev/kvm present but not read/write usable by the daemon user");
+  const vmm = probe.runtimes.firecracker || probe.runtimes.cloudHypervisor || probe.runtimes.kata;
+  if (!vmm) reasons.push("no firecracker/cloud-hypervisor/kata binary on PATH");
+  return { feasible: reasons.length === 0, reasons };
+}
+function containerAssessment(probe) {
+  const reasons = [];
+  if (probe.platform !== "linux") reasons.push(`platform ${probe.platform} is not linux`);
+  if (!probe.runtimes.docker && !probe.runtimes.podman) reasons.push("neither docker nor podman on PATH");
+  if (probe.cgroupVersion === 0) reasons.push("no cgroup hierarchy found; cpu/mem/pids limits cannot be enforced");
+  let runtime = null;
+  if (probe.runtimes.docker) runtime = "docker";
+  else if (probe.runtimes.podman) runtime = "podman";
+  return { feasible: reasons.length === 0, reasons, runtime, isolation: probe.runtimes.gvisor ? "gvisor" : "runc" };
 }
 
 /**
@@ -43,7 +68,7 @@ export function probeHost({ fsImpl = fs, which = defaultWhich, platform = proces
     cpus,
     memGiB: Math.round(memGiB * 10) / 10,
     kvm: { present: exists("/dev/kvm"), usable: exists("/dev/kvm") && usable("/dev/kvm") },
-    cgroupVersion: exists("/sys/fs/cgroup/cgroup.controllers") ? 2 : exists("/sys/fs/cgroup") ? 1 : 0,
+    cgroupVersion: cgroupVersionOf(exists),
     runtimes: {
       docker: !!which("docker"),
       podman: !!which("podman"),
@@ -63,33 +88,17 @@ export function probeHost({ fsImpl = fs, which = defaultWhich, platform = proces
  */
 export function assessFeasibility(probe) {
   const reasons = [];
-  const microReasons = [];
-  if (probe.platform !== "linux") microReasons.push(`platform ${probe.platform} is not linux`);
-  if (!probe.kvm.present) microReasons.push("/dev/kvm absent (no nested virtualization — expected on OCI VM shapes)");
-  else if (!probe.kvm.usable) microReasons.push("/dev/kvm present but not read/write usable by the daemon user");
-  const vmm = probe.runtimes.firecracker || probe.runtimes.cloudHypervisor || probe.runtimes.kata;
-  if (!vmm) microReasons.push("no firecracker/cloud-hypervisor/kata binary on PATH");
-  const microvm = { feasible: microReasons.length === 0, reasons: microReasons };
-
-  const containerReasons = [];
-  if (probe.platform !== "linux") containerReasons.push(`platform ${probe.platform} is not linux`);
-  if (!probe.runtimes.docker && !probe.runtimes.podman) containerReasons.push("neither docker nor podman on PATH");
-  if (probe.cgroupVersion === 0) containerReasons.push("no cgroup hierarchy found; cpu/mem/pids limits cannot be enforced");
-  const container = {
-    feasible: containerReasons.length === 0,
-    reasons: containerReasons,
-    runtime: probe.runtimes.docker ? "docker" : probe.runtimes.podman ? "podman" : null,
-    isolation: probe.runtimes.gvisor ? "gvisor" : "runc",
-  };
+  const microvm = microvmAssessment(probe);
+  const container = containerAssessment(probe);
   if (container.feasible && container.isolation === "runc") {
     reasons.push("gVisor (runsc) not present: container shares the host kernel (weaker boundary than microVM/gVisor)");
   }
-
   const slots = capacitySlots(probe);
   const heavySlots = capacitySlots({ ...probe, profile: HEAVY_PROFILE });
   if (slots === 0) reasons.push(`host ${probe.cpus} vCPU / ${probe.memGiB} GiB fits 0 sessions after the ${HOST_RESERVE.cpus} vCPU / ${HOST_RESERVE.memGiB} GiB host reserve`);
-
-  const verdict = microvm.feasible ? "microvm" : container.feasible && slots > 0 ? "container" : "unavailable";
+  let verdict = "unavailable";
+  if (microvm.feasible) verdict = "microvm";
+  else if (container.feasible && slots > 0) verdict = "container";
   return { verdict, microvm, container, capacity: { slots, heavySlots, profile: SESSION_PROFILE, heavyProfile: HEAVY_PROFILE, reserve: HOST_RESERVE }, reasons, probe };
 }
 

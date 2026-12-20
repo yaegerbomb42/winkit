@@ -166,15 +166,18 @@ export class ComputerSessionManager {
    * Expire stale sessions: queued past queueTtl, active past ttl (from
    * admission) or idle. Returns expired ids. Caller stops the containers.
    */
+  #expiryReason(s, at) {
+    if (s.state === "queued" && at - s.requestedAt > this.queueTtlMs) return "queue_ttl";
+    if (s.admittedAt && at - s.admittedAt > this.ttlMs) return "ttl";
+    if (SLOT_HOLDING.has(s.state) && at - s.lastActivityAt > this.idleMs) return "idle";
+    return null;
+  }
+
   sweep(at = this.now()) {
     const expired = [];
     for (const s of this.sessions.values()) {
       if (TERMINAL.has(s.state) || s.state === "uncertain") continue; // uncertain needs reconciliation, not expiry
-      const reason =
-        s.state === "queued" && at - s.requestedAt > this.queueTtlMs ? "queue_ttl"
-        : s.admittedAt && at - s.admittedAt > this.ttlMs ? "ttl"
-        : SLOT_HOLDING.has(s.state) && at - s.lastActivityAt > this.idleMs ? "idle"
-        : null;
+      const reason = this.#expiryReason(s, at);
       if (reason) {
         this.#transition(s, "stopped", { endReason: reason });
         expired.push(s.id);
