@@ -59,3 +59,13 @@ test("readJson counts bytes, not UTF-16 code units, so multibyte bodies cannot s
   const ok = await http.readJson(post(payload), bytes);
   assert.equal(ok.s, "é".repeat(10));
 });
+
+test("readTextCapped stops a chunked body at the cap and returns text at/under it", async () => {
+  const { stream, state } = chunkedBody(64 * 1024, 128);
+  const req = post(stream, { "content-type": "application/json" });
+  await assert.rejects(() => http.readTextCapped(req, 1_000_000), /request too large/);
+  // 16 chunks = 1,048,576 bytes crosses 1,000,000; the other 112 must never be pulled.
+  assert.ok(state.pulls <= 17, `pulled ${state.pulls} chunks; expected the reader to stop at the cap`);
+  assert.equal(await http.readTextCapped(post("hello"), 5), "hello");
+  assert.equal(await http.readTextCapped(post(""), 5), "");
+});
