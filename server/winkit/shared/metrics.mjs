@@ -26,6 +26,11 @@ export const FUNNEL_STAGES = ["visit", "connect", "first_run", "second_task", "r
 
 export const RUN_OUTCOMES = ["success", "uncertain", "error", "stopped"];
 
+/** Event types accepted on the PUBLIC anonymous ingestion route. Funnel-only:
+ * run outcomes/feedback/paid stay on the authenticated route so anonymous
+ * traffic cannot spoof success rates or revenue. */
+export const PUBLIC_METRIC_EVENT_TYPES = ["visit", "connect", "first_run", "second_task", "landing_vote", "waitlist"];
+
 const ANON_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 // UTM values: short slugs only. Anything with spaces, slashes, @, or length
 // beyond a campaign slug is treated as poisoned/PII and dropped.
@@ -98,6 +103,20 @@ export function sanitizeMetricBatch(input, now = Date.now(), maxBatch = 100) {
     const event = sanitizeMetricEvent(raw, now);
     if (event) accepted.push(event);
     else rejected += 1;
+  }
+  return { accepted, rejected };
+}
+
+/** Public batch: funnel types only, small cap. Non-public types are rejected
+ * (counted), never silently downgraded. */
+export function sanitizePublicMetricBatch(input, now = Date.now(), maxBatch = 10) {
+  const list = Array.isArray(input) ? input.slice(0, maxBatch) : [];
+  let rejected = Array.isArray(input) ? Math.max(0, input.length - maxBatch) : 0;
+  const accepted = [];
+  for (const raw of list) {
+    if (!raw || !PUBLIC_METRIC_EVENT_TYPES.includes(raw.type)) { rejected += 1; continue; }
+    const event = sanitizeMetricEvent(raw, now);
+    if (event) accepted.push(event); else rejected += 1;
   }
   return { accepted, rejected };
 }

@@ -31,7 +31,7 @@ import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
-import { aggregateMetrics, sanitizeMetricBatch } from "../shared/metrics.mjs";
+import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 
@@ -1688,6 +1688,7 @@ const pairing = new PairingCodes();
 const sessions = new SessionStore({ file: path.join(HOME, "sessions.json") });
 const tickets = new TicketStore();
 const pairLimiter = new RateLimiter({ limit: 10, windowMs: MINUTE });
+const publicMetricsLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
 const vmLock = new KeyedMutex();
 
 /** Per-workspace runtime record. */
@@ -8861,6 +8862,9 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
 export const METRICS_FILE = path.join(HOME, "metrics.json");
 export const METRICS_MAX_EVENTS = 50_000;
 export const metricsEnabled = (env = process.env) => env.WINKIT_METRICS === "1";
+/** Public anonymous ingestion is a separate opt-in on top of metrics:
+ * WINKIT_METRICS=1 AND WINKIT_METRICS_PUBLIC=1. Default off. */
+export const metricsPublicEnabled = (env = process.env) => metricsEnabled(env) && env.WINKIT_METRICS_PUBLIC === "1";
 
 export function readMetricsStore(file = METRICS_FILE) {
   let raw;
@@ -8884,6 +8888,17 @@ export function readMetricsStore(file = METRICS_FILE) {
 
 export function appendMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
   const { accepted, rejected } = sanitizeMetricBatch(input, now);
+  if (accepted.length) {
+    const store = readMetricsStore(file);
+    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
+    ensurePrivateDir(path.dirname(file));
+    atomicWrite(file, JSON.stringify(store));
+  }
+  return { accepted: accepted.length, rejected };
+}
+
+export function appendPublicMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
+  const { accepted, rejected } = sanitizePublicMetricBatch(input, now);
   if (accepted.length) {
     const store = readMetricsStore(file);
     store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
@@ -13488,6 +13503,17 @@ const server = http.createServer(async (req, res) => {
   try {
     if (p === "/ping") return json(res, 200, { winkit: true, version: VERSION });
     if (p === "/health" && req.method === "GET") { const h = buildHealth(daemonHealthSnapshot()); return json(res, healthHttpStatus(h), { ...h, version: VERSION, uptimeMs: Math.floor(process.uptime() * 1000) }); }
+    // Public anonymous funnel ingestion (visit/connect/first_run/second_task/
+    // landing_vote/waitlist only). Opt-in flags, per-address rate limit,
+    // 16KB body cap, allowlist sanitizer; address is a limiter key only and
+    // is never stored. Host/Origin policy above still applies.
+    if (p === "/metrics/public/events" && req.method === "POST") {
+      if (!metricsPublicEnabled()) return json(res, 404, { error: "public metrics disabled", enabled: false });
+      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 16 * 1024)) || {};
+      return json(res, 202, { enabled: true, ...appendPublicMetricEvents(body?.events ?? body) });
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 

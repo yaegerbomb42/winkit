@@ -49,8 +49,14 @@ export type MetricsSummary = {
 export declare const METRIC_EVENT_TYPES: MetricEventType[];
 export declare const FUNNEL_STAGES: string[];
 export declare const RUN_OUTCOMES: RunOutcome[];
+export declare const PUBLIC_METRIC_EVENT_TYPES: MetricEventType[];
 export declare function sanitizeMetricEvent(input: unknown, now?: number): MetricEvent | null;
 export declare function sanitizeMetricBatch(
+  input: unknown,
+  now?: number,
+  maxBatch?: number,
+): { accepted: MetricEvent[]; rejected: number };
+export declare function sanitizePublicMetricBatch(
   input: unknown,
   now?: number,
   maxBatch?: number,

@@ -54,7 +54,7 @@ import { updateSettings } from "@/lib/settings";
 import type { Link } from "@/lib/daemon";
 import type { Settings } from "@/lib/settings";
 import { LANDING_EXPERIMENT_ID, LANDING_VARIANTS, assignLandingVariant, landingVote, recordLandingVote, type LandingVariantId } from "@/lib/experiments";
-import { emitMetric } from "@/lib/metricsClient";
+import { emitPublicMetric } from "@/lib/metricsClient";
 
 export type OnboardingProps = {
   signals: FunnelSignals;
@@ -116,7 +116,7 @@ export function Onboarding(props: OnboardingProps) {
   const [variant] = useState<LandingVariantId>(() => assignLandingVariant());
   const [voted, setVoted] = useState<LandingVariantId | null>(() => landingVote());
   useEffect(() => {
-    if (props.settings) emitMetric(props.settings, link, "visit", { experiment: LANDING_EXPERIMENT_ID, variant });
+    if (props.settings) emitPublicMetric(props.settings, "visit", { experiment: LANDING_EXPERIMENT_ID, variant });
     // once per mount: variant is sticky, link/settings identity churn must not re-count visits
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -384,7 +384,7 @@ export function Onboarding(props: OnboardingProps) {
                     onClick={() => {
                       recordLandingVote(id);
                       setVoted(id);
-                      if (props.settings) emitMetric(props.settings, link, "landing_vote", { experiment: LANDING_EXPERIMENT_ID, variant: id });
+                      if (props.settings) emitPublicMetric(props.settings, "landing_vote", { experiment: LANDING_EXPERIMENT_ID, variant: id });
                     }}
                   >
                     {LANDING_VARIANTS[id].label}
