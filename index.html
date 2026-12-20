@@ -1117,6 +1117,7 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 /* ---------- views ---------- */
 const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
 let currentView = "home";
+window.markStudioView = () => { currentView = "studio"; };
 function show(view) {
   if (window.leaveStudio) window.leaveStudio(view);
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
@@ -3734,7 +3735,7 @@ if (location.hash === "#workspace" || location.hash === "#vm") {
   renderWorkspace();
 } else if (location.hash === "#home" || location.hash === "#task") {
   show("home");
-} else if (!location.hash) {
+} else if (!location.hash || location.hash === "#studio") {
   $("studio").hidden = false;
   currentView = "studio";
 } else if (location.hash === "#dashboard") {
@@ -3767,8 +3768,7 @@ if (location.hash === "#workspace" || location.hash === "#vm") {
     $("setup-status").textContent = "Pairing link was not claimed (expired, already used, or daemon unreachable). Confirm the daemon address below, paste a fresh code from the daemon, and click Pair daemon.";
   })();
 } else {
-  $("studio").hidden = false;
-  currentView = "studio";
+  show("home");
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

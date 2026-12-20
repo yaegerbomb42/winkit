@@ -212,7 +212,7 @@
     }
   });
   function home() {
-    currentView = "studio";
+    window.markStudioView();
     root.hidden = false;
     layout();
     sky();
@@ -262,7 +262,7 @@
     storage.set("panes", panes);
     layout();
     if (visible(k)) $("pane-" + k).scrollIntoView({ block: "nearest" });
-    if (visible(k) && !force) sync();
+    if (visible(k) && !force) void sync();
   }
   function openDialog(title, body) {
     $("pop-title").textContent = title;
@@ -276,7 +276,7 @@
   listen("choices-summary", () => pane("s", true));
   listen("studio-runs", () => {
     pane("t", true);
-    sync(true);
+    void sync(true);
   });
   listen("brand", () => {
     expanded = false;
@@ -427,12 +427,12 @@
   root.ondrop = (e) => {
     e.preventDefault();
     root.ondragleave();
-    addFiles(e.dataTransfer.files);
+    void addFiles(e.dataTransfer.files);
   };
   root.onpaste = (e) => {
     if (e.clipboardData.files.length) {
       e.preventDefault();
-      addFiles(e.clipboardData.files);
+      void addFiles(e.clipboardData.files);
     }
   };
   const put = (id, html) => {
@@ -1153,7 +1153,7 @@
     } finally {
       submitting = false;
       render();
-      if (!localRun) sync();
+      if (!localRun) void sync();
     }
   };
   setInterval(() => {
@@ -1163,7 +1163,7 @@
     if (visible("v")) render();
   }, 1000);
   setInterval(() => {
-    if (!document.hidden) sync();
+    if (!document.hidden) void sync();
   }, 3000);
   $("prompt").oninput = () => {
     const el = $("prompt");
