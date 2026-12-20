@@ -52,7 +52,7 @@ def main():
                             outline=GREEN if active else LINE, width=2)
         d.text((x + (pw - tw) / 2, 482), label, font=f, fill="#ffffff" if active else MUTED)
         x += pw + 12
-    d.text((84, 564), "yaegerbomb42.github.io", font=font(23), fill=MUTED)
+    d.text((84, 564), "winkit.live", font=font(23), fill=MUTED)
     right = "No account · Keys stay in your browser"
     d.text((1116 - d.textlength(right, font=font(23)), 564), right, font=font(23), fill=MUTED)
     out = Path(__file__).with_name("og-card.png")

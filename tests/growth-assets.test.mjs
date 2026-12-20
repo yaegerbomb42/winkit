@@ -19,7 +19,7 @@ const svg = read("assets/og-card.svg");
 const gen = read("assets/make-og-card.py");
 assert.match(svg, /viewBox="0 0 1200 630"/);
 for (const copy of ["Give it a deadline,", "not a dial.", "10m to 24h",
-                    "No account", "Keys stay in your browser", "yaegerbomb42.github.io"]) {
+                    "No account", "Keys stay in your browser", "winkit.live"]) {
   assert.ok(svg.includes(copy), `svg copy: ${copy}`);
   assert.ok(gen.includes(copy), `generator copy: ${copy}`);
 }
@@ -51,3 +51,28 @@ const vps = read("ops/scripts/vps.mjs");
 assert.match(vps, /SITE_PATHS = \[[\s\S]*?"assets"/, "deploy-site SITE_PATHS includes assets/");
 
 console.log("growth-assets: ok");
+
+/* Dead-domain guard: yaegerbomb42.github.io 404s since the repo rename
+   (verified 2026-12-19); no growth surface may advertise it. Historical
+   docs/archives are out of scope — only what strangers/shares see. */
+for (const f of ["README.md", "AGENTS.md", "assets/og-card.svg",
+                 "assets/make-og-card.py", "docs/launch.md", "llms.txt",
+                 "index.html", "robots.txt", "sitemap.xml"]) {
+  assert.ok(!read(f).includes("yaegerbomb42.github.io"),
+            `${f} must not advertise the dead github.io domain`);
+}
+
+/* llms.txt: AI-crawler summary exists, carries the honest-labels facts,
+   and is in the deploy SITE_PATHS (a missing entry is a live 404). */
+const llms = read("llms.txt");
+for (const fact of ["https://winkit.live/", "No account",
+                    "keys stay in the user's browser", "UNCERTAIN",
+                    "synthetic/simulation", "github.com/yaegerbomb42/winkit"]) {
+  assert.ok(llms.includes(fact), `llms.txt fact: ${fact}`);
+}
+for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i]) {
+  assert.ok(!banned.test(llms), `llms.txt must not claim ${banned}`);
+}
+assert.match(vps, /SITE_PATHS = \[[\s\S]*?"llms\.txt"/,
+             "deploy-site SITE_PATHS includes llms.txt");
+console.log("growth-assets: domain+llms ok");
