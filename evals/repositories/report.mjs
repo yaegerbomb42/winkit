@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import {readFileSync} from "node:fs";
 const corpus=JSON.parse(readFileSync(new URL("./corpus.json",import.meta.url),"utf8"));
-const resultsPath=process.argv[2];
+const resultsName=(process.argv[2]||"").split(/[\\/]/).pop();
+const resultsPath=resultsName&&/^[a-z0-9._-]+$/i.test(resultsName)?new URL(resultsName,import.meta.url):null;
 let results=[];
 if(resultsPath){results=JSON.parse(readFileSync(resultsPath,"utf8"));}
 const byId=new Map(results.map(r=>[r.id,r]));
