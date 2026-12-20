@@ -4,10 +4,13 @@ import { userNamespace, workspaceInNamespace } from "../vps-proxy";
 export const jsonResponse = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers } });
 
-export async function readJson(req: Request, limit = 1024 * 1024): Promise<Record<string, unknown>> {
-  // Enforce the cap while streaming. req.text() would buffer the whole body
-  // first, so an oversized (possibly unauthenticated) request could exhaust
-  // memory before the size check ever ran.
+/**
+ * Reads a request body as text, enforcing the byte cap while streaming.
+ * req.text() would buffer the whole body first, so an oversized (possibly
+ * unauthenticated, chunked — no Content-Length to pre-check) request could
+ * exhaust memory before any size check ran. Throws "request too large".
+ */
+export async function readTextCapped(req: Request, limit: number): Promise<string> {
   const declared = Number(req.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) throw new Error("request too large");
   let text = "";
@@ -21,7 +24,7 @@ export async function readJson(req: Request, limit = 1024 * 1024): Promise<Recor
         if (done) break;
         received += value.byteLength;
         if (received > limit) {
-          await reader.cancel().catch(() => {});
+          await reader.cancel().catch((cancelErr: unknown) => { void cancelErr; /* stream already errored; cap verdict stands */ });
           throw new Error("request too large");
         }
         text += decoder.decode(value, { stream: true });
@@ -30,9 +33,17 @@ export async function readJson(req: Request, limit = 1024 * 1024): Promise<Recor
     } finally {
       try {
         reader.releaseLock();
-      } catch {}
+      } catch (err) {
+        // Lock already released (e.g. after cancel); body is fully handled.
+        void err;
+      }
     }
   }
+  return text;
+}
+
+export async function readJson(req: Request, limit = 1024 * 1024): Promise<Record<string, unknown>> {
+  const text = await readTextCapped(req, limit);
   if (!text.trim()) return {};
   const j = JSON.parse(text);
   return j && typeof j === "object" ? (j as Record<string, unknown>) : {};

@@ -401,3 +401,32 @@ test("hook approval: guest-notifying calendar creates ask, plain creates and rea
   assert.equal(hook.classify("mcp__winkit-connectors__email_send", { to: "a@b.c" }).decision, "ask");
   assert.equal(hook.classify("mcp__winkit-connectors__email_search", { query: "x" }).decision, "allow");
 });
+
+test("slack webhook caps a chunked body while streaming, before signature check", async () => {
+  process.env.WINKIT_HOME = tmp("winkit-slack-chunked-");
+  process.env.SLACK_SIGNING_SECRET = "chunked-signing-secret";
+  try {
+    let pulls = 0;
+    const stream = new ReadableStream({
+      pull(controller) {
+        if (pulls >= 128) return controller.close();
+        pulls++;
+        controller.enqueue(new Uint8Array(64 * 1024).fill(0x61));
+      },
+    });
+    // No Content-Length (chunked): the declared-length check cannot fire, so
+    // the 1,000,000-byte cap must be enforced while reading, pre-auth.
+    const res = await slackRoute.POST(
+      new Request("http://localhost/api/connectors/slack", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: stream,
+        duplex: "half",
+      }),
+    );
+    assert.equal(res.status, 413);
+    assert.ok(pulls <= 17, `pulled ${pulls}/128 chunks (8MiB offered); expected stop near the 1,000,000-byte cap`);
+  } finally {
+    delete process.env.SLACK_SIGNING_SECRET;
+  }
+});
