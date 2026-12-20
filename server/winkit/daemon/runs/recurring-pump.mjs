@@ -1,0 +1,123 @@
+/* Daemon recurring pump: turns due recurring tasks (recurring.mjs) into
+ * real queued runs, tracks them to a terminal state, and notifies.
+ *
+ * The pump owns no run execution: `enqueue(task, decision)` is injected
+ * by the daemon (it enqueues into the durable scheduler queue) and must
+ * return a run/queue id, or null when the queue refused (full/duplicate)
+ * — a refusal does NOT consume the occurrence; the task stays due and
+ * the next tick retries within the missed-policy rules.
+ * `pollRun(runId)` is injected too and returns a status string
+ * ("queued"|"running"|"completed"|"failed"|"uncertain"|...) or null
+ * when unknown. Unknown is treated as still-running, never as done.
+ *
+ * Persistence: caller supplies load()/save(store); file helpers below
+ * give an atomic JSON store. A corrupt store fails closed (pump does
+ * not start) rather than silently dropping schedules.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import {
+  evaluateTask, applyDecision, recordRunStart, recordRunFinish,
+  serializeStore, deserializeStore, createStore,
+} from "./recurring.mjs";
+import { buildNotificationEvent, notifyTypeForStatus } from "./notify.mjs";
+
+export function loadRecurringStoreFile(file) {
+  if (!fs.existsSync(file)) return createStore();
+  return deserializeStore(fs.readFileSync(file, "utf8")); // throws on corrupt: fail closed
+}
+
+export function saveRecurringStoreFile(file, store) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, serializeStore(store), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+const TERMINAL = new Set(["completed", "done", "failed", "error", "stopped", "cancelled", "canceled", "uncertain", "interrupted", "unknown-outcome"]);
+
+export function createRecurringPump({
+  load, save, enqueue, pollRun,
+  notify = null, // async (event) => result; null = notifications off
+  now = () => Date.now(),
+  graceMs = undefined,
+  log = () => {},
+} = {}) {
+  if (typeof load !== "function" || typeof save !== "function") throw new Error("recurring pump requires load/save");
+  if (typeof enqueue !== "function") throw new Error("recurring pump requires enqueue(task, decision)");
+  if (typeof pollRun !== "function") throw new Error("recurring pump requires pollRun(runId)");
+  let store = null;
+  let ticking = false;
+
+  function ensureStore() {
+    if (!store) store = load();
+    return store;
+  }
+
+  async function finishTask(task, status, nowMs) {
+    const runId = task.runningRunId;
+    recordRunFinish(task, { nowMs });
+    log({ event: "recurring:finished", taskId: task.id, runId, status });
+    if (notify && runId && notifyTypeForStatus(status)) {
+      try {
+        await notify(buildNotificationEvent({
+          runId, status, taskTitle: task.title, endedAt: nowMs,
+          summary: `Recurring task "${task.title}" ${status}.`,
+        }));
+      } catch (e) { log({ event: "recurring:notify-failed", taskId: task.id, error: String(e?.message || e) }); }
+    }
+  }
+
+  /** One pump pass. Returns a summary; safe to call on an interval. */
+  async function tick(nowMs = now()) {
+    if (ticking) return { skipped: "tick-in-flight" };
+    ticking = true;
+    const summary = { started: [], skipped: [], completed: [], finished: [], refused: [] };
+    try {
+      const s = ensureStore();
+      let dirty = false;
+      for (const task of s.tasks) {
+        // Reap finished runs first so overlap never blocks a due task
+        // whose previous run already ended.
+        if (task.runningRunId) {
+          const status = await pollRun(task.runningRunId, task);
+          if (status && TERMINAL.has(String(status).toLowerCase())) {
+            await finishTask(task, String(status).toLowerCase(), nowMs);
+            summary.finished.push(task.id);
+            dirty = true;
+          }
+        }
+        const decision = evaluateTask(task, nowMs, graceMs != null ? { graceMs } : {});
+        if (decision.action === "run") {
+          let runId = null;
+          try { runId = await enqueue(task, decision); }
+          catch (e) { log({ event: "recurring:enqueue-failed", taskId: task.id, error: String(e?.message || e) }); }
+          if (!runId) { summary.refused.push(task.id); continue; } // stays due; retry next tick
+          recordRunStart(task, { nowMs, runId, scheduledFor: decision.scheduledFor });
+          summary.started.push({ taskId: task.id, runId, reason: decision.reason });
+          dirty = true;
+        } else if (decision.action === "skip" || decision.action === "complete") {
+          applyDecision(task, decision);
+          summary[decision.action === "skip" ? "skipped" : "completed"].push(task.id);
+          dirty = true;
+        }
+      }
+      if (dirty) save(s);
+      return summary;
+    } finally { ticking = false; }
+  }
+
+  return {
+    tick,
+    store: ensureStore,
+    /** Reload from disk (after external edits / route mutations). */
+    reload() { store = load(); return store; },
+    save() { if (store) save(store); },
+    start(intervalMs = 15_000) {
+      const timer = setInterval(() => { void tick().catch((e) => log({ event: "recurring:tick-failed", error: String(e?.message || e) })); }, Math.max(1000, intervalMs));
+      timer.unref?.();
+      void tick().catch(() => {});
+      return timer;
+    },
+  };
+}
