@@ -378,9 +378,7 @@
           <div class="waitlist-row">
             <input id="waitlist-email" type="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="you@example.com" aria-describedby="waitlist-hint waitlist-status">
             <select id="waitlist-tier" aria-label="Tier of interest">
-              <option value="always-on">Always-On $19</option>
-              <option value="pro">Pro $49</option>
-              <option value="team">Team $149</option>
+              <option value="pro">Pro $12/mo test — waitlist only</option>
             </select>
             <button class="primary" type="submit">Join waitlist</button>
           </div>
@@ -3545,7 +3543,7 @@ function joinWaitlist(email, tier) {
   const clean = String(email || "").trim().toLowerCase();
   if (!validEmail(clean)) return { ok: false, error: "That does not look like an email address. Check it and try again." };
   const list = loadWaitlist().filter((e) => e && e.email !== clean);
-  const entry = { email: clean, tier: ["always-on", "pro", "team"].includes(tier) ? tier : "always-on", joinedAt: new Date().toISOString() };
+  const entry = { email: clean, tier: "pro", joinedAt: new Date().toISOString() };
   list.push(entry);
   try { localStorage.setItem(WAITLIST_KEY, JSON.stringify(list)); }
   catch { return { ok: false, error: "This browser refused local storage, so the entry was not saved. Copy or export your entry instead — there is no public waitlist inbox yet." }; }

@@ -1,0 +1,51 @@
+# Pro $12 readiness — waitlist only, NO Stripe/checkout yet
+
+Status 2026-12-20: landing sells nothing. Free = unlimited local execution
+on user hardware/own key. Pro = **$12/mo test price, waitlist only, not
+yet available** (continuity/convenience: encrypted cross-device history,
+bounded artifact backup, multiple devices, scheduled local tasks — never
+model quota, never pooled keys). This doc is the checklist between
+waitlist signal and charging; nothing here authorizes a payment account,
+price creation, or spend — those are James taps.
+
+## Signal required before building checkout
+- [ ] P0 stranger gate green (5 unassisted first+second task, live-verified)
+- [ ] ST7 mature cohort measured (`make funnel`, docs/distribution/metrics-st7.md):
+      target ≥30%; <15% mature = reconsider wedge before charging anyone
+- [ ] Waitlist entries actually reachable: publish a monitored inbox or
+      signup endpoint (today entries are browser-local only — funnel
+      `waitlist` counts intent, not contacts; do not quote it as signups)
+- [ ] ≥10 testers asked the $12 question directly; record yes/no + why
+      (willingness-to-pay interview, not a checkout)
+
+## Build order when signal exists (each step gated)
+1. Entitlement shape for $12 Pro only (one tier; retire $19/$49/$149
+   hosted tables in plans.ts/entitlements.md in the same PR — one price
+   everywhere, guarded like tests/growth-assets.test.mjs pricing check).
+2. Provider decision memo: Paddle (MoR, VAT handled) vs Stripe direct
+   (tax/filing on us) — James picks; product described as continuity/
+   hosting service, not AI access/credits.
+3. Legal: ToS/AUP/refund (14-day) + privacy update naming the processor;
+   core-free promise unchanged and visible.
+4. Checkout + verified-webhook entitlement FSM (existing seam:
+   daemon/billing/*) wired only after 1–3; idempotent provisioning,
+   grace/cancel/suspend states tested; kill switch + export/delete path.
+5. Invite-only paid pilot (10 seats, docs/pilot-plan.md adapted to $12)
+   before any public buy button; support load measured per seat/week.
+
+## Unit-economics honesty (fill with measured numbers, not hopes)
+$12/mo must cover: sync/backup storage + bandwidth per user, support
+minutes/seat, processor fee + tax handling, refund/chargeback rate.
+Unknown today = write UNCERTAIN; do not backfill from the old
+$19/$49/$149 contribution model. Kill/pause: support >1h/seat/week
+sustained, contribution <40% with no path to 60%, any cross-tenant
+data/key exposure (one strike), ST7 <15% mature cohort.
+
+## Tester funnel (feeds the signal above)
+10 private testers (docs/distribution/tester-invites.md) → log per tester:
+invited → installed → connect → first task ✓ (time-to-first-output) →
+second distinct task ✓ within 7d (= ST7 numerator) → $12 yes/no.
+Friction fixes only until 5 complete unassisted; no public post, demo
+posting, or recruiting blast without James's per-post go-ahead and the
+launch-checklist P0 gates green. Demo prep: docs/demo-script.md
+(record rehearsal anytime; post only after gate + James tap).

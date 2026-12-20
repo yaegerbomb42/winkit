@@ -376,9 +376,9 @@ const wl = eval(
 );
 assert.equal(wl.joinWaitlist("bad", "pro").ok, false, "invalid email rejected");
 assert.equal(wl.joinWaitlist("Person@Example.com", "pro").ok, true);
-assert.equal(wl.joinWaitlist("person@example.com", "team").ok, true, "re-join updates tier");
+assert.equal(wl.joinWaitlist("person@example.com", "team").ok, true, "re-join dedupes; legacy tier coerced to pro $12 offer");
 assert.equal(wl.loadWaitlist().length, 1, "waitlist deduped by email");
-assert.equal(wl.loadWaitlist()[0].tier, "team");
+assert.equal(wl.loadWaitlist()[0].tier, "pro");
 assert.ok(wl.waitlistMailto(wl.loadWaitlist()[0]).startsWith("mailto:?subject="), "mailto fallback built");
 assert.ok(wl.tracked.every((e) => e.event === "waitlist_join" && !JSON.stringify(e).includes("@")),
   "analytics waitlist_join carries no email/PII");
