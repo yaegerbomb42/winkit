@@ -6414,7 +6414,7 @@ async function startRun(w, req, res, body, opts = {}) {
     // token market + society deliberation + canonical Context OS.
     // WINKIT_BRAIN=off or any internal failure => legacy prompt untouched.
     const brainPrep = await prepareRun({ task: body.prompt, runId,
-      budgetMs: Number(body.budgetMs) || null,
+      budgetMs: Number(body.budgetMs) || null, toolRoot: w.work || w.runDir,
       models: model ? [{ id: model }] : [] });
     prompt += brainPrep.promptSuffix;
     w.brainState = brainPrep.state;

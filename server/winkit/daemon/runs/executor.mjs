@@ -44,14 +44,15 @@ export function createSociety(seed = 42) {
  * mode. state is dashboard-shaped (no bodies/secrets beyond task plan).
  */
 export async function prepareRun({ task, runId = "run", budgetMs = null,
-  tokenBudget = 200_000, models = [], env = process.env, seed = 42 } = {}) {
+  tokenBudget = 200_000, models = [], env = process.env, seed = 42,
+  toolRoot = null, calibrationHome = null } = {}) {
   const text = String(task ?? "");
   if (!brainEnabled(env))
     return { mode: "legacy", promptSuffix: "",
       state: { mode: "legacy", reason: "WINKIT_BRAIN=off" } };
   try {
     const core = createIntelligenceCore({ models, seed, tokenBudget,
-      deadlineMs: budgetMs ?? 30 * 60_000,
+      deadlineMs: budgetMs ?? 30 * 60_000, toolRoot, calibrationHome, env,
       contextConfig: { frameBudgetTokens: 32_000, name: runId } });
     const contract = compileExecutionContract(text, {
       tokenBudget, deadlineMs: budgetMs ?? 30 * 60_000, taskClass: "daemon-run",
