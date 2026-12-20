@@ -514,3 +514,35 @@ test("winkit-models MCP lists state and queues valid commands, refusing when not
   assert.throws(() => modelsMcp.switchModel({ profileId: "p1", model: "m1" }), /not agent-managed/);
   assert.throws(() => modelsMcp.setProviderKey({ apiKey: "sk-" + "x".repeat(24) }), /not agent-managed/);
 });
+
+test("adapters: negative/absurd upstream usage reads as unmeasured, never negative or huge", () => {
+  const usageOf = (events) => events.find((e) => e.type === "usage");
+  // OpenAI-chat shape: -5000 in, 1e20 out previously passed through verbatim.
+  assert.deepEqual(
+    usageOf(adapters.openaiChatAdapter.parseResponse({
+      choices: [{ message: { content: "hi" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: -5000, completion_tokens: 1e20 },
+    })),
+    { type: "usage", inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+  );
+  // Gemini shape: negative thoughts previously made output negative (-95).
+  assert.deepEqual(
+    usageOf(adapters.geminiNativeAdapter.parseResponse({
+      candidates: [{ content: { parts: [{ text: "hi" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: -9, candidatesTokenCount: 5, thoughtsTokenCount: -100, cachedContentTokenCount: -3 },
+    })),
+    { type: "usage", inputTokens: 0, outputTokens: 5, cacheReadTokens: 0 },
+  );
+  // Plausible counts survive (floored); the Anthropic-format encoder also
+  // refuses implausible canonical usage from any other source.
+  assert.equal(adapters.usageTokens(1200.9), 1200);
+  assert.equal(adapters.usageTokens(adapters.MAX_USAGE_TOKENS), adapters.MAX_USAGE_TOKENS);
+  assert.equal(adapters.usageTokens(adapters.MAX_USAGE_TOKENS + 1), 0);
+  assert.deepEqual(
+    adapters.canonicalToAnthropicMessage(
+      [{ type: "text", text: "hi" }, { type: "usage", inputTokens: -5, outputTokens: 1e20 }],
+      "m",
+    ).usage,
+    { input_tokens: 0, output_tokens: 0 },
+  );
+});

@@ -152,11 +152,17 @@ export function aggregateMetrics(events, now = Date.now()) {
   const channels = new Map();
   const cohorts = new Map();
   const outcomes = Object.fromEntries(RUN_OUTCOMES.map((o) => [o, 0]));
-  const variantStats = {}; // experiment -> variant -> {stage: Set, votes: Set}
+  // Null-prototype maps: experiment/variant/category are caller-supplied
+  // slugs, and "constructor" is a legal one. On a plain object it resolves
+  // to the inherited Object constructor, so the bucket was never created
+  // (variant) / was written onto the global Object (experiment) / counted
+  // as string concatenation (category) — one stored public landing_vote
+  // crashed every later summary. Stored events stay readable after this.
+  const variantStats = Object.create(null); // experiment -> variant -> {stage: Set, votes: Set}
   const feedbackRatings = [];
-  const feedbackCategories = {};
+  const feedbackCategories = Object.create(null);
   const variantBucket = (exp, variant) => {
-    variantStats[exp] ??= {};
+    variantStats[exp] ??= Object.create(null);
     variantStats[exp][variant] ??= { stages: Object.fromEntries(FUNNEL_STAGES.map((st) => [st, new Set()])), votes: new Set() };
     return variantStats[exp][variant];
   };
@@ -264,7 +270,7 @@ export function aggregateMetrics(events, now = Date.now()) {
       averageRating: feedbackRatings.length
         ? Math.round((feedbackRatings.reduce((a, b) => a + b, 0) / feedbackRatings.length) * 100) / 100
         : null,
-      categories: feedbackCategories,
+      categories: { ...feedbackCategories },
     },
     runs: {
       total: runCount,

@@ -267,3 +267,25 @@ test("public ingestion: funnel-only types, small batch, spoofed outcomes rejecte
   assert.equal(summary.funnel.find((r) => r.stage === "visit").users, 1);
   assert.equal(summary.funnel.find((r) => r.stage === "paid").users, 0);
 });
+
+test("aggregate: 'constructor' experiment/variant/category slugs cannot crash or vanish", async () => {
+  const { sanitizePublicMetricBatch } = await import("../shared/metrics.mjs");
+  // cleanUtm lowercases slugs, so "constructor" is the one slug that collides
+  // with an inherited Object.prototype member. It is a legal public
+  // landing_vote (unauthenticated route), so one stored event must not
+  // permanently poison every later metrics summary.
+  const batch = sanitizePublicMetricBatch([
+    ev("landing_vote", "anon-aaaaaaaa", NOW, { experiment: "hero", variant: "constructor" }),
+    ev("landing_vote", "anon-bbbbbbbb", NOW, { experiment: "constructor", variant: "hunt43variant" }),
+  ], NOW);
+  assert.equal(batch.accepted.length, 2);
+  const feedback = sanitizeMetricEvent(
+    ev("feedback", "anon-aaaaaaaa", NOW, { rating: 5, category: "constructor" }), NOW,
+  );
+  const s = aggregateMetrics([...batch.accepted, feedback], NOW);
+  assert.equal(s.experiments.hero.constructor.votes, 1);
+  assert.equal(s.experiments.constructor.hunt43variant.votes, 1);
+  assert.equal(s.feedback.categories.constructor, 1);
+  // Aggregation must not write buckets onto the global Object constructor.
+  assert.equal(Object.prototype.hasOwnProperty.call(Object, "hunt43variant"), false);
+});
