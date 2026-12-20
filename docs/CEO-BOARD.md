@@ -35,6 +35,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1: muse/token-economy — TOKEN ECONOMY lane: context paging/cache/compression/routing audit, duplicate elision + slice memo + line collapse, benchmark tokens saved
 - CEO1: ceo/famous-job-proof — GitHub->running app->change, deterministic recipes, eval run, demo prep
 - CEO1: muse/ui-polish-blocks — floating navbar, snap-in blocks, 3D prompt tilt, Lucide ISC icons
 - CEO1: muse/simple-vm-firstpaint — dead-simple first paint: bar+six choices left, VM screen visible right/below, auto free/local, advanced collapsed

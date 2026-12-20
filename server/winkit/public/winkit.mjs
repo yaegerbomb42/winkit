@@ -17436,10 +17436,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       const query = (lastUser?.content || []).filter((b) => b.type === "text")
         .map((b) => b.text).join(" ").slice(0, 200);
       const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
-      if (sliced.sliced) {
+      if (sliced.sliced || sliced.deduped) {
         canonicalReq = sliced.req;
         journalCompaction(owner?.runId, { reason: "pillar2-slice",
-          toolResults: sliced.sliced, savedTokens: sliced.savedTokens });
+          toolResults: sliced.sliced, deduped: sliced.deduped || 0,
+          savedTokens: sliced.savedTokens });
       }
     } catch { canonicalReq = canonicalBase; }
   }
@@ -17573,7 +17574,10 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   if (attemptAborted) return;
   // Reactive recovery: prompt-too-long from the upstream -> aggressive compaction + one retry.
   if (!r && compactCfg.enabled && last && isContextLengthError(last.status, last.text)) {
-    const recovered = compactCanonicalRequest(canonicalBase, { budget, keepRecent: compactCfg.keepRecent, aggressive: true });
+    // Compact the economized request (pillar2-sliced/deduped + threshold
+    // compaction), not the raw base: retrying with more tokens than the
+    // rejected attempt can never fix a context-length rejection.
+    const recovered = compactCanonicalRequest(canonicalReq, { budget, keepRecent: compactCfg.keepRecent, aggressive: true });
     if (recovered.compacted) {
       const retryReq = applyCompaction(recovered, "context-length-retry");
       if (w) recordContextPressure(w, { estimatedTokens: recovered.after });
