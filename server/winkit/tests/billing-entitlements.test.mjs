@@ -177,3 +177,68 @@ test("store persists atomically and dedupes across reloads", () => {
   assert.equal(reloaded.get("nope"), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("suspension survives cancel: re-checkout cannot bypass operator review", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  ({ record } = applyBillingEvent(record, { id: "evt_d", type: "dispute_opened" }, days(2)));
+  ({ record } = applyBillingEvent(record, { id: "evt_del", type: "subscription_deleted" }, days(3)));
+  assert.equal(record.status, "canceled");
+  const sneak = applyBillingEvent(record, created({ id: "evt_new" }), days(4));
+  assert.equal(sneak.applied, false);
+  assert.match(sneak.reason, /suspend|operator/i);
+  assert.equal(canStartRun(sneak.record, { activeRuns: 0, now: days(4) }).allowed, false);
+  // Operator review lifts the hold; the (deleted) subscription stays
+  // canceled, but a fresh checkout may now provision.
+  ({ record } = applyBillingEvent(record, { id: "op_2", type: "operator_reinstate" }, days(5)));
+  assert.equal(record.status, "canceled");
+  const back = applyBillingEvent(record, created({ id: "evt_new2" }), days(6));
+  assert.equal(back.applied, true);
+  assert.equal(back.record.status, "active");
+});
+
+test("webhook signatures: unknown provider never verifies as stripe", () => {
+  const body = JSON.stringify({ id: "evt_1" });
+  const secret = "whsec_fixture";
+  const t = Math.floor(T0.getTime() / 1000);
+  const sig = crypto.createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+  for (const provider of ["evil", undefined, null, "", "STRIPE", "paddle "]) {
+    assert.equal(verifyWebhookSignature({
+      provider, rawBody: body, secret, now: T0,
+      signatureHeader: `t=${t},v1=${sig}`,
+    }), false, `provider=${String(provider)}`);
+  }
+  // A non-finite tolerance must not disable the replay window.
+  assert.equal(verifyWebhookSignature({
+    provider: "stripe", rawBody: body, secret, now: days(1), toleranceSec: NaN,
+    signatureHeader: `t=${t},v1=${sig}`,
+  }), false);
+});
+
+test("store: prototype-named account ids persist like any other", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-entitle-"));
+  const file = path.join(dir, "entitlements.json");
+  const store = new EntitlementStore(file);
+  assert.equal(store.get("__proto__"), null);
+  assert.equal(store.get("constructor"), null);
+  const r = store.applyEvent(created({ accountId: "__proto__" }), T0);
+  assert.equal(r.applied, true);
+  const reloaded = new EntitlementStore(file);
+  assert.equal(reloaded.get("__proto__").status, "active");
+  assert.equal(reloaded.get("__proto__").accountId, "__proto__");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("store: failed persist rolls back in-memory state so a retry can heal", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-entitle-"));
+  const blocker = path.join(dir, "blocker");
+  fs.writeFileSync(blocker, "x");
+  const store = new EntitlementStore(path.join(dir, "entitlements.json"));
+  store.file = path.join(blocker, "entitlements.json"); // unwritable: parent is a file
+  assert.throws(() => store.applyEvent(created(), T0));
+  assert.equal(store.get("acct_1"), null); // not applied in memory either
+  store.file = path.join(dir, "entitlements.json");
+  const retry = store.applyEvent(created(), T0); // same event id: must not dedupe
+  assert.equal(retry.applied, true);
+  assert.equal(new EntitlementStore(store.file).get("acct_1").status, "active");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
