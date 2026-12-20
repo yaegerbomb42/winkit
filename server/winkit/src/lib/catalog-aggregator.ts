@@ -14,6 +14,38 @@ const PAGE_LIMIT = 100;
 /** 50 pages × 100 entries = 5,000 servers before the ceiling kicks in. */
 const DEFAULT_MAX_PAGES = 50;
 const HARD_MAX_PAGES = 500;
+/** Upstream body ceilings, enforced while streaming (never buffer-then-check). A 100-entry
+ * registry page is far below 4 MiB in practice; the GitHub reference README is ~100 KB. */
+const MAX_REGISTRY_PAGE_BYTES = 4 * 1024 * 1024;
+const MAX_GITHUB_README_BYTES = 2 * 1024 * 1024;
+
+/** Read a response body with a hard byte ceiling; cancels the stream past the cap. */
+async function readCappedText(r: Response, maxBytes: number, label: string): Promise<string> {
+  const declared = Number(r.headers?.get?.("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await r.body?.cancel().catch(() => {});
+    throw new Error(`${label} body exceeds ${maxBytes} bytes (declared ${declared})`);
+  }
+  if (!r.body?.getReader) {
+    const text = await r.text();
+    if (text.length > maxBytes) throw new Error(`${label} body exceeds ${maxBytes} bytes`);
+    return text;
+  }
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`${label} body exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks.map((c) => Buffer.from(c))));
+}
 
 /** Page ceiling for a full registry sync. Read per call so tests/config can change it. */
 export function maxRegistryPages(): number {
@@ -113,6 +145,7 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
   const byName = new Map<string, CatalogEntry>();
   const maxPages = maxRegistryPages();
   let cursor: string | undefined;
+  const seenCursors = new Set<string>();
   let error: string | undefined;
   try {
     for (let page = 0; page < maxPages; page++) {
@@ -122,7 +155,7 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
       if (cursor) params.set("cursor", cursor);
       const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(12_000), headers: { accept: "application/json" } });
       if (!r.ok) throw new Error("registry HTTP " + r.status);
-      const j = (await r.json()) as { servers?: RegistryServer[]; metadata?: { nextCursor?: string } };
+      const j = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry page")) as { servers?: RegistryServer[]; metadata?: { nextCursor?: string } };
       for (const item of j.servers ?? []) {
         const e = registryServerToEntry(item);
         if (!e) continue;
@@ -130,7 +163,10 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
         if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
       }
       cursor = j.metadata?.nextCursor;
-      if (!cursor) break;
+      // A repeating cursor would re-fetch the same page until the page ceiling;
+      // keep what we have instead of burning the whole sync budget on duplicates.
+      if (!cursor || seenCursors.has(cursor)) break;
+      seenCursors.add(cursor);
     }
   } catch (e) {
     error = (e as Error).message;
@@ -174,7 +210,7 @@ export async function searchRegistry(query: string, fetchImpl: typeof fetch = fe
     const params = new URLSearchParams({ limit: String(PAGE_LIMIT), version: "latest", search: q });
     const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });
     if (!r.ok) throw new Error("registry search HTTP " + r.status);
-    const j = (await r.json()) as { servers?: RegistryServer[] };
+    const j = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry search")) as { servers?: RegistryServer[] };
     const byName = new Map<string, CatalogEntry>();
     for (const item of j.servers ?? []) {
       const e = registryServerToEntry(item);
@@ -210,7 +246,7 @@ async function fetchGithubReference(fetchImpl: typeof fetch): Promise<{ names: S
   try {
     const r = await fetchImpl("https://raw.githubusercontent.com/modelcontextprotocol/servers/main/README.md", { signal: AbortSignal.timeout(10_000) });
     if (!r.ok) throw new Error("github HTTP " + r.status);
-    const text = await r.text();
+    const text = await readCappedText(r, MAX_GITHUB_README_BYTES, "github reference");
     const names = new Set<string>();
     // The reference README links servers relatively, e.g. "](src/filesystem)".
     for (const m of text.matchAll(/\]\((?:https:\/\/github\.com\/modelcontextprotocol\/servers\/(?:tree|blob)\/[^\s)]*?\/)?(?:\.\/)?src\/([a-z0-9-]+)\/?\)/gi)) names.add(m[1].toLowerCase());
