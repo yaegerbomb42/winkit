@@ -53,8 +53,17 @@ function saveCapabilityStore(workspaceId: string, store: StoreFile, home?: strin
   const file = capabilitiesFile(workspaceId, home);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + ".tmp-" + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o644 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), { mode: 0o644 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (cleanup) {
+      if ((cleanup as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.error("winkit: could not remove temp file " + tmp + ":", cleanup);
+      }
+    }
+    throw e;
+  }
 }
 
 export const capabilityCatalogFor = (store: StoreFile): CapabilityListing[] => [

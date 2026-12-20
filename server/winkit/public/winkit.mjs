@@ -13592,10 +13592,17 @@ export function appendJsonlCapped(file, text, { maxBytes = 1024 * 1024, keepLine
   } catch { return false; }
 }
 
-function atomicWrite(file, data) {
+// Exported for tests (atomic-files-chaos): a failed write/rename must not
+// leave the temp file behind — retries on a full disk would pile up copies.
+export function atomicWrite(file, data) {
   const tmp = file + "." + process.pid + ".tmp";
-  fs.writeFileSync(tmp, data, { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, data, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 
 function readJsonFile(file) {
@@ -14171,8 +14178,13 @@ export function readMcpLock(w) {
 function writeMcpLock(w, lock) {
   const file = mcpLockPath(w);
   const tmp = file + ".tmp-" + crypto.randomBytes(4).toString("hex");
-  fs.writeFileSync(tmp, JSON.stringify(lock, null, 2));
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(lock, null, 2));
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
 }
 
 /** MCP servers recorded in winkit-mcp.lock.json that are safe to start (allowlisted command, not blocked). */
