@@ -21,6 +21,7 @@ export { MemoryGraph } from "./memory-graph.mjs";
 export { VerifierSociety } from "./verifier-society.mjs";
 export * as compiler from "./trajectory-compiler.mjs";
 export * as strategyCore from "./strategy-core.mjs";
+export * as credits from "./credits.mjs";
 
 const KIND_TO_TYPE = { reasoning: "think", code: "tool", writing: "think",
   tool: "tool", verify: "verify", plan: "think" };
