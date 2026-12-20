@@ -20,13 +20,15 @@ const EXPECTED = [
   ["fireworks", "Fireworks"],
   ["cohere", "Cohere"],
   ["vercel", "Vercel AI Gateway"],
+  ["zai", "Z.AI (GLM)"],
+  ["cloudflare", "Cloudflare Workers AI"],
   ["ollama", "Ollama (Local)"],
   ["custom", "Custom OpenAI-Compatible"],
 ];
 
-test("catalog has all 16 providers with valid endpoints and auth", () => {
+test("catalog has all 18 providers with valid endpoints and auth", () => {
   const catalog = catalogProviders();
-  assert.equal(catalog.length, 16);
+  assert.equal(catalog.length, 18);
   assert.deepEqual(catalog.map((p) => [p.id, p.label]), EXPECTED);
   for (const p of catalog) {
     assert.ok(["anthropic", "openai-chat", "openai-responses", "gemini-native"].includes(p.protocol), p.id);
@@ -39,7 +41,7 @@ test("catalog has all 16 providers with valid endpoints and auth", () => {
 });
 
 test("catalog search filters by label and id", () => {
-  assert.deepEqual(searchProviders("").length, 16);
+  assert.deepEqual(searchProviders("").length, 18);
   assert.deepEqual(searchProviders("grok").map((p) => p.id), ["xai"]);
   assert.deepEqual(searchProviders("NVIDIA").map((p) => p.id), ["nvidia"]);
   assert.deepEqual(searchProviders("zzz"), []);
@@ -55,13 +57,13 @@ test("key entry validation: key required except local, custom needs URL + model"
 });
 
 test("save payload carries catalog defaults, probed models, and the key exactly once", () => {
-  const payload = catalogSavePayload("cerebras", { apiKey: " csk-secret " }, ["llama-3.3-70b", "qwen-3-32b"]);
+  const payload = catalogSavePayload("cerebras", { apiKey: " csk-secret " }, ["gpt-oss-120b", "qwen-3.8-27b"]);
   assert.equal(payload.providerId, "cerebras");
   assert.equal(payload.protocol, "openai-chat");
   assert.equal(payload.authScheme, "bearer");
   assert.equal(payload.baseUrl, "https://api.cerebras.ai/v1");
-  assert.equal(payload.model, "llama-3.3-70b");
-  assert.deepEqual(payload.models, ["llama-3.3-70b", "qwen-3-32b"]);
+  assert.equal(payload.model, "gpt-oss-120b");
+  assert.deepEqual(payload.models, ["gpt-oss-120b", "qwen-3.8-27b"]);
   assert.equal(payload.apiKey, "csk-secret");
   assert.equal(payload.activate, true);
 

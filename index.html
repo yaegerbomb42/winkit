@@ -300,7 +300,7 @@ const PROVIDERS = {
     base: "https://openrouter.ai/api/v1",
     keyUrl: "https://openrouter.ai/keys",
     keyHint: "Free key from OpenRouter. Only models ending in :free are offered.",
-    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup. Winkit prefers a capable named :free model over the openrouter/free router, which can route to a tiny model that returns empty answers.",
+    note: "Free models (checked 2026-12-19): 20 requests/minute and 50/day, rising to 1,000/day after buying about $10 of credits once. The free list changes often, so it is read live from OpenRouter at setup. Winkit prefers a capable named :free model over the openrouter/free router, which can route to a tiny model that returns empty answers.",
     freeModels: ["openrouter/free"],
     defaultModel: "openrouter/free",
     paceMs: 3500,
@@ -312,7 +312,7 @@ const PROVIDERS = {
     base: "https://api.groq.com/openai/v1",
     keyUrl: "https://console.groq.com/keys",
     keyHint: "Free key from GroqCloud. No payment method needed for the Free plan.",
-    note: "Free plan (checked 2026-12-19): 10 requests/minute, 100/day, 8,000 tokens/minute per model. Winkit paces requests and keeps prompts small to stay inside that; a long run can still hit the daily cap, and it will say so plainly.",
+    note: "Free plan (checked 2026-12-19/20): request caps are reported inconsistently (10/minute + 100/day and 30/minute + 1,000/day in dated reads), 8,000 tokens/minute per model. Winkit paces requests and keeps prompts small to stay inside that; a long run can still hit the daily cap, and it will say so plainly.",
     freeModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
     defaultModel: "openai/gpt-oss-120b",
     paceMs: 7000
@@ -323,7 +323,7 @@ const PROVIDERS = {
     base: "https://api.mistral.ai/v1",
     keyUrl: "https://console.mistral.ai/api-keys",
     keyHint: "Key from Mistral Studio. Prepaid credits required for API calls.",
-    note: "Honest label (checked 2026-12-19): Mistral removed its free API tier in November 2026. A key without prepaid credits or a paid plan will fail with a payment error (402). It is listed because you may already have credits; it is not a free option.",
+    note: "Honest label (checked 2026-12-19): Mistral removed its free API tier in November 2026. A key without prepaid credits or a paid plan will fail with a payment error (402), and Mistral's API terms are business-customers only. It is listed because you may already have credits; it is not a free option.",
     freeModels: [],
     defaultModel: "mistral-small-latest",
     paceMs: 1200,
@@ -340,6 +340,17 @@ const PROVIDERS = {
     defaultModel: "gpt-oss-120b",
     paceMs: 3000,
     notFree: true
+  },
+  zai: {
+    name: "Z.AI (GLM)",
+    tagline: "Free GLM Flash, no card",
+    base: "https://api.z.ai/api/paas/v4",
+    keyUrl: "https://z.ai/manage-apikey/apikey-list",
+    keyHint: "Free key from Z.AI (email signup, no card). glm-4.7-flash is $0; glm-5.3-flash is paid despite the name.",
+    note: "Free lane (checked 2026-12-20): glm-4.7-flash costs $0 with a 200K context window. Limits are concurrency-based and unpublished (reported about 1 concurrent request), so Winkit paces it and does not fire parallel turns. The model list is re-read live at setup and intersected with the known-free list.",
+    freeModels: ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash"],
+    defaultModel: "glm-4.7-flash",
+    paceMs: 3000
   },
   ollama: {
     name: "Ollama local",

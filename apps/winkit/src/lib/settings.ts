@@ -17,8 +17,8 @@ export type Provider = {
 export const PROVIDERS: Provider[] = [
   { id: "anthropic", label: "Anthropic", kind: "anthropic", baseUrl: "", model: "claude-sonnet-4-5", models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"] },
   { id: "openai", label: "OpenAI", kind: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", models: ["gpt-4.1", "gpt-5", "gpt-4o", "o4-mini"] },
-  { id: "openrouter", label: "OpenRouter", kind: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", models: ["openrouter/free", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1", "qwen/qwen3-coder", "moonshotai/kimi-k2"] },
-  { id: "gemini", label: "Gemini", kind: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-pro", models: ["gemini-2.5-pro", "gemini-2.5-flash"] },
+  { id: "openrouter", label: "OpenRouter", kind: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", models: ["openrouter/free"] },
+  { id: "gemini", label: "Gemini", kind: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.8-flash", models: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"] },
   { id: "xai", label: "xAI", kind: "openai", baseUrl: "https://api.x.ai/v1", model: "grok-4", models: ["grok-4", "grok-code-fast-1"] },
   { id: "custom", label: "Custom", kind: "openai", baseUrl: "http://localhost:11434/v1", model: "qwen2.5-coder", models: [] },
 ];

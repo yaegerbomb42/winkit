@@ -248,11 +248,14 @@ export type FreePath = {
  * time-to-first-token. No paid Anthropic assumption anywhere in first run.
  */
 export const FREE_PATHS: FreePath[] = [
-  { providerId: "groq", label: "Groq", note: "Free tier, very fast open models", getKey: "console.groq.com/keys" },
-  { providerId: "gemini", label: "Google Gemini", note: "Free tier with generous daily limits", getKey: "aistudio.google.com/apikey" },
-  { providerId: "cerebras", label: "Cerebras", note: "Free tier, fastest inference", getKey: "cloud.cerebras.ai" },
-  { providerId: "openrouter", label: "OpenRouter", note: "Free models with a :free suffix", getKey: "openrouter.ai/keys" },
   { providerId: "ollama", label: "Ollama (Local)", note: "No key, no account — runs on your machine", getKey: "ollama.com/download" },
+  { providerId: "groq", label: "Groq", note: "Free plan, no card, very fast open models", getKey: "console.groq.com/keys" },
+  { providerId: "gemini", label: "Google Gemini", note: "Free tier, no card; daily limits per project", getKey: "aistudio.google.com/apikey" },
+  { providerId: "zai", label: "Z.AI (GLM)", note: "Free glm-4.7-flash, 200K context, email-only signup", getKey: "z.ai/manage-apikey/apikey-list" },
+  { providerId: "cloudflare", label: "Cloudflare Workers AI", note: "10,000 Neurons/day free, no card; needs your account id in the URL", getKey: "dash.cloudflare.com/profile/api-tokens" },
+  { providerId: "openrouter", label: "OpenRouter", note: "Free models with a :free suffix, 50 requests/day", getKey: "openrouter.ai/keys" },
+  // Cerebras is deliberately absent: no permanent free tier, only a $5
+  // 30-day trial that requires a verified payment method (checked 2026-12-20).
 ];
 
 export const isFreePath = (id: string): boolean => FREE_PATHS.some((f) => f.providerId === id);

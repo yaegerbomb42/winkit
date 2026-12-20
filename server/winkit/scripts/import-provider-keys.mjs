@@ -59,17 +59,17 @@ const lookup = (name) => process.env[name] || fileVars[name] || "";
 const PROVIDERS = [
   { id: "anthropic", label: "Anthropic", protocol: "anthropic", authScheme: "header", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", envs: ["ANTHROPIC_API_KEY"] },
   { id: "openai", label: "OpenAI", protocol: "openai-responses", authScheme: "bearer", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", envs: ["OPENAI_API_KEY"] },
-  { id: "gemini", label: "Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-pro", envs: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY_1"] },
-  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", envs: ["OPENROUTER_API_KEY_PAID", "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_1"] },
-  { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", envs: ["GROQ_API_KEY", "GROQ_API_KEY_1"] },
+  { id: "gemini", label: "Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-flash", envs: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY", "GEMINI_API_KEY_1"] },
+  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", envs: ["OPENROUTER_API_KEY_PAID", "OPENROUTER_API_KEY", "OPENROUTER_API_KEY_1"] },
+  { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", envs: ["GROQ_API_KEY", "GROQ_API_KEY_1"] },
   { id: "xai", label: "xAI", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.x.ai/v1", model: "grok-4", envs: ["XAI_API_KEY"] },
-  { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "nvidia/llama-3.3-nemotron-super-49b-v1", envs: ["NVIDIA_API_KEY", "NVIDIA_API_KEY_1"] },
+  { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.3-70b-instruct", envs: ["NVIDIA_API_KEY", "NVIDIA_API_KEY_1"] },
   { id: "inception", label: "Inception Mercury", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.inceptionlabs.ai/v1", model: "mercury-coder-small", envs: ["INCEPTION_API_KEY", "INCEPTION_API_KEY_1", "INCEPTION_API_KEY_2"] },
-  { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", envs: ["MISTRAL_API_KEY", "MISTRAL_API_KEY_1"] },
-  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "llama-3.3-70b", envs: ["CEREBRAS_API_KEY", "CEREBRAS_API_KEY_1"] },
-  { id: "cohere", label: "Cohere", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cohere.ai/compatibility/v1", model: "command-a-03-2025", envs: ["COHERE_API_KEY"] },
-  { id: "together", label: "Together AI", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", envs: ["TOGETHER_API_KEY"] },
-  { id: "siliconflow", label: "SiliconFlow", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.siliconflow.com/v1", model: "deepseek-ai/DeepSeek-V3", envs: ["SILICONFLOW_API_KEY"] },
+  { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-small-latest", envs: ["MISTRAL_API_KEY", "MISTRAL_API_KEY_1"] },
+  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "gpt-oss-120b", envs: ["CEREBRAS_API_KEY", "CEREBRAS_API_KEY_1"] },
+  { id: "cohere", label: "Cohere", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cohere.com/compatibility/v1", model: "command-a-03-2025", envs: ["COHERE_API_KEY"] },
+  { id: "together", label: "Together AI", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "openai/gpt-oss-120b", envs: ["TOGETHER_API_KEY"] },
+  { id: "siliconflow", label: "SiliconFlow", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.siliconflow.com/v1", model: "Qwen/Qwen3-8B", envs: ["SILICONFLOW_API_KEY"] },
 ];
 
 const home = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));

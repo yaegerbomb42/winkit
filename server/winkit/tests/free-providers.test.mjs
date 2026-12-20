@@ -12,9 +12,9 @@ const KEY = "test-key-fixture-not-real-1234567890";
 const okJson = (body) => async () => ({ ok: true, status: 200, json: async () => body });
 const errStatus = (status) => async () => ({ ok: false, status, json: async () => ({}) });
 
-test("catalog: six providers, honest free status labels", () => {
+test("catalog: eight providers, honest free status labels", () => {
   const { providers, verifiedAt } = freeProviderCatalog();
-  assert.deepEqual(providers.map((p) => p.id), ["gemini", "openrouter", "groq", "mistral", "cerebras", "ollama"]);
+  assert.deepEqual(providers.map((p) => p.id), ["gemini", "openrouter", "groq", "mistral", "cerebras", "zai", "cloudflare", "ollama"]);
   assert.match(verifiedAt, /^\d{4}-\d{2}-\d{2}$/);
   const byId = Object.fromEntries(providers.map((p) => [p.id, p]));
   assert.equal(byId.gemini.freeStatus, "free");
@@ -23,6 +23,10 @@ test("catalog: six providers, honest free status labels", () => {
   assert.equal(byId.cerebras.freeStatus, "trial"); // $5/30-day trial, NOT a free tier
   assert.equal(byId.mistral.freeStatus, "not-free"); // Free mode has no API usage
   assert.equal(byId.ollama.freeStatus, "local");
+  assert.equal(byId.zai.freeStatus, "free");
+  assert.equal(byId.cloudflare.freeStatus, "free");
+  assert.ok(byId.zai.freeModels.includes("glm-4.7-flash"));
+  assert.ok(!byId.zai.freeModels.includes("glm-5.3-flash"), "glm-5.3-flash is paid despite the name");
   assert.deepEqual(byId.mistral.freeModels, []);
   assert.deepEqual(byId.cerebras.freeModels, []);
   // dead defaults from the old catalog must not come back

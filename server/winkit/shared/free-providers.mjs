@@ -3,7 +3,7 @@
  *
  * One catalog for the six model-supply routes the v2 bar offers inline:
  * Gemini, OpenRouter, Groq, Mistral, Cerebras, Ollama (local). Free terms
- * were checked against provider docs via secondary sources on 2026-12-19;
+ * were checked against provider docs on 2026-12-19/20 (PR #153 verification);
  * anything not confirmed on the provider's own page is labeled as reported,
  * and limits that providers only show per-account are never invented here.
  *
@@ -15,6 +15,11 @@
  *    HTTP 402 until pay-as-you-go/paid plan. Labeled "not-free"; a paid key
  *    still configures fine.
  *  - ollama: local, no key, no quota; cost is your hardware + download.
+ *  - zai / cloudflare: real no-card free lanes (glm-4.7-flash $0;
+ *    10,000 Neurons/day). Cloudflare needs the account id in the URL.
+ *  - huggingface / together: NOT free (HF free inference credits removed
+ *    2026-10-15; Together has no free tier, $15 minimum) — deliberately
+ *    absent from this catalog rather than mislabeled.
  *
  * Validation hits each provider's model-list endpoint with the key in a
  * header (never in a URL, never logged, never echoed in errors) and reports
@@ -23,7 +28,7 @@
  * time is still possible and is translated by the gateway, not hidden here.
  */
 
-export const FREE_PROVIDERS_VERIFIED_AT = "2026-12-19";
+export const FREE_PROVIDERS_VERIFIED_AT = "2026-12-20";
 
 export const FREE_PROVIDERS = [
   {
@@ -34,7 +39,7 @@ export const FREE_PROVIDERS = [
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     freeStatus: "free",
     defaultModel: "gemini-3.8-flash",
-    freeModels: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"],
+    freeModels: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"],
     limitsNote:
       "Free tier per Google Cloud project (not per key), no billing card needed. Google does not publish fixed free limits; your project's RPM/TPM/RPD are shown in AI Studio (developer reports ~20 requests/day on the main Flash model, ~500/day on Flash-Lite — reported, unverified). Free-tier prompts may be used to improve Google products.",
     keyHint: "AIza…",
@@ -51,7 +56,7 @@ export const FREE_PROVIDERS = [
     // response for :free ids instead of trusting this snapshot.
     freeModels: ["openrouter/free"],
     limitsNote:
-      "Models ending in :free cost $0/token, capped at 20 requests/min and 50 requests/day (1,000/day once the account has bought $10 of credits, ever). Daily counter resets 00:00 UTC; failed attempts count.",
+      "Models ending in :free cost $0/token, capped at 20 requests/min and 50 requests/day (1,000/day once the account has bought about $10 of credits, ever; granted from 9 credits). Daily counter resets 00:00 UTC; failed attempts count.",
     keyHint: "sk-or-…",
   },
   {
@@ -64,7 +69,7 @@ export const FREE_PROVIDERS = [
     defaultModel: "openai/gpt-oss-120b",
     freeModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
     limitsNote:
-      "Free plan, per organization: each chat model 10 requests/min, 100 requests/day, 8K tokens/min, 200K tokens/day (Groq rate-limits page read 2026-12-15; limits were cut from 30/min + 1,000/day earlier in December, so expect change). Llama chat models left the free plan in 2026.",
+      "Free plan, per organization, 8K tokens/min and 200K tokens/day per chat model. Dated reads of Groq's rate-limits page disagree on request caps (30/min + 1,000/day read 2026-12-14; 10/min + 100/day read 2026-12-15) — treat either as reported, expect change, and let a 429 be the truth. Llama chat models left the free plan in 2026 (shut down 2026-08-16).",
     keyHint: "gsk_…",
   },
   {
@@ -77,7 +82,7 @@ export const FREE_PROVIDERS = [
     defaultModel: "mistral-large-latest",
     freeModels: [],
     limitsNote:
-      "No free API usage as of 2026-11: Free mode covers browser products only, and API keys return HTTP 402 until pay-as-you-go credits or a paid plan are added. A paid Mistral key works here; do not plan on it being free.",
+      "No free API usage as of 2026-11: Free mode covers browser products only, and API keys return HTTP 402 until pay-as-you-go credits or a paid plan are added. Mistral's API terms are also business-customers only, so a personal project is outside them. A paid Mistral key works here; do not plan on it being free.",
     keyHint: "",
   },
   {
@@ -93,6 +98,32 @@ export const FREE_PROVIDERS = [
     limitsNote:
       "No permanent free tier: new accounts get a one-time $5 trial credit (payment method required) that expires after 30 days, then access pauses until credits are bought. Trial rate limits are tight (gpt-oss-120b: 5 requests/min, 1M tokens/day).",
     keyHint: "csk-…",
+  },
+  {
+    id: "zai",
+    label: "Z.AI (GLM)",
+    protocol: "openai-chat",
+    authScheme: "bearer",
+    baseUrl: "https://api.z.ai/api/paas/v4",
+    freeStatus: "free",
+    defaultModel: "glm-4.7-flash",
+    freeModels: ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash"],
+    limitsNote:
+      "glm-4.7-flash is $0 with a 200K context window; email-only signup, no card (checked 2026-12-20). Limits are concurrency-based and unpublished (reported ~1 concurrent request), so Winkit must not fire parallel turns at it. glm-5.3-flash is paid despite the name.",
+    keyHint: "",
+  },
+  {
+    id: "cloudflare",
+    label: "Cloudflare Workers AI",
+    protocol: "openai-chat",
+    authScheme: "bearer",
+    baseUrl: "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+    freeStatus: "free",
+    defaultModel: "@cf/openai/gpt-oss-120b",
+    freeModels: ["@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/zai-org/glm-4.7-flash", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+    limitsNote:
+      "10,000 Neurons/day free on the Workers Free plan, no card, resets 00:00 UTC; over the limit requests fail (error 3036) rather than billing (checked 2026-12-20). The base URL needs your Cloudflare account id in place of {account_id}; the free-model list changes, so validation re-reads it live.",
+    keyHint: "",
   },
   {
     id: "ollama",
@@ -133,7 +164,10 @@ export function freeProviderCatalog() {
   };
 }
 
-function modelsRequest(provider, apiKey) {
+function modelsRequest(provider, apiKey, accountId) {
+  if (provider.id === "cloudflare") {
+    return { url: `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/models`, headers: { authorization: `Bearer ${apiKey}` } };
+  }
   if (provider.id === "gemini") {
     return { url: `${provider.baseUrl}/models`, headers: { "x-goog-api-key": apiKey } };
   }
@@ -190,8 +224,11 @@ export async function validateProviderKey(providerId, apiKey, deps = {}) {
   if (provider.authScheme !== "none" && !key) {
     return { ok: false, providerId: provider.id, freeStatus: provider.freeStatus, status: 0, models: [], freeModels: [], error: `${provider.label} needs an API key to validate` };
   }
+  if (provider.id === "cloudflare" && !String(deps.accountId || "").trim()) {
+    return { ok: false, providerId: provider.id, freeStatus: provider.freeStatus, status: 0, models: [], freeModels: [], error: "Cloudflare needs your account id as well as the API token (it goes in the base URL path)" };
+  }
   const fetchFn = deps.fetch || fetch;
-  const { url, headers } = modelsRequest(provider, key);
+  const { url, headers } = modelsRequest(provider, key, String(deps.accountId || "").trim());
   let res;
   try {
     res = await fetchFn(url, { headers, signal: AbortSignal.timeout(deps.timeoutMs ?? 15_000) });

@@ -1,4 +1,4 @@
 version: 0.2.0
-source: server/winkit main 4b3ba0af + muse/night-audit-activitylog (audit events in ActivityLog)
-export-built: 2026-12-18
+source: server/winkit ceo2/provider-catalog-fixes (provider catalog accuracy, PR #153 corrections)
+export-built: 2026-12-19
 basePath: /apps/winkit
