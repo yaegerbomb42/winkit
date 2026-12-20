@@ -162,6 +162,16 @@
   .waitlist-row input:focus,.waitlist-row select:focus{border-color:var(--green)}
   #waitlist-status{font-size:14px;margin-top:10px;white-space:pre-wrap}
   #waitlist-status.ok{color:var(--green-dark)}#waitlist-status.err{color:var(--danger)}
+  .onboard{margin-top:22px;background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .onboard h2{font-size:17px;margin:0 0 4px;letter-spacing:-.01em}
+  .onboard ol{margin:10px 0;padding-left:22px;color:var(--muted);font-size:14.5px}
+  .onboard li{margin:4px 0}.onboard li.done{color:var(--green-dark);font-weight:600}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+  .chip{border:1px solid var(--line);background:transparent;border-radius:999px;padding:7px 13px;min-height:38px;font-size:13.5px;color:var(--ink);text-align:left}
+  .chip:hover{border-color:var(--green);color:var(--green-dark)}
+  .health-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px;background:var(--muted)}
+  .health-dot.ok{background:var(--green)}.health-dot.bad{background:var(--danger)}.health-dot.warn{background:#c98a00}
+  .shared-banner{background:var(--green-soft);border:1.5px solid var(--green);border-radius:12px;padding:12px 14px;font-size:14.5px;margin-bottom:18px}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   @media (max-width:560px){
     body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
@@ -197,6 +207,18 @@
         <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
+      <section class="onboard" id="onboard" aria-labelledby="onboard-title" hidden>
+        <h2 id="onboard-title">First output in under 2 minutes</h2>
+        <p class="quiet" style="margin:0">Fastest path: pick an example (or type your own), connect a free model, press Start. No account.</p>
+        <ol id="onboard-steps"></ol>
+        <div class="chips" id="example-chips" role="group" aria-label="Example tasks"></div>
+        <div class="setup-actions" style="margin-top:14px">
+          <button class="primary" id="onboard-connect" type="button">Connect a free model</button>
+          <button class="ghost" id="install-btn" type="button" hidden>Install Winkit</button>
+          <button class="ghost" id="onboard-dismiss" type="button">Dismiss</button>
+        </div>
+        <p class="hint" id="install-hint"></p>
+      </section>
       <section class="pricing" id="pricing" aria-labelledby="pricing-title">
         <h2 id="pricing-title">Pricing</h2>
         <p class="sub" style="margin-bottom:0">The core is free and stays free. A hosted Always-On tier is planned but <strong>not yet available</strong> — the waitlist below is the only way to sign up today, and joining it charges nothing. Hosted would sell uptime and isolation, not model quota: you bring your own provider keys (BYO keys), and your inference stays billed to your own provider account. No ads.</p>
@@ -289,6 +311,7 @@
     </section>
 
     <section id="view-output" hidden>
+      <p class="shared-banner" id="shared-banner" hidden></p>
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <p class="output-meta" id="output-meta"></p>
@@ -296,6 +319,8 @@
         <button class="primary" id="output-new" type="button">New task</button>
         <button class="ghost" id="output-copy" type="button">Copy output</button>
         <button class="ghost" id="output-download" type="button">Download journal</button>
+        <button class="ghost" id="output-share" type="button">Share replay link</button>
+        <button class="ghost" id="output-import" type="button" hidden>Save to my runs</button>
         <button class="ghost" id="output-past" type="button">Past runs</button>
       </div>
       <details class="log" id="output-log-wrap">
@@ -463,13 +488,37 @@ function loadSettings() {
       daemonTokenBase: typeof s.daemonTokenBase === "string" ? s.daemonTokenBase.replace(/\/+$/, "") : "",
       preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
       validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
-      cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : ""
+      cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : "",
+      health: (s.health && typeof s.health === "object") ? s.health : {},
+      onboardDismissed: !!s.onboardDismissed
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "" }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
 }
 let settings = loadSettings();
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
 
+/* Provider health: evidence from this browser only — validation and run
+   outcomes with timestamps/latency. No provider balance is claimed. */
+function recordHealth(id, ok, latencyMs, errorText) {
+  if (!PROVIDERS[id]) return;
+  const h = settings.health[id] || {};
+  const now = Date.now();
+  if (ok) { h.lastOkAt = now; h.lastError = ""; }
+  else { h.lastErrorAt = now; h.lastError = String(errorText || "failed").slice(0, 240); }
+  if (isFinite(latencyMs)) h.lastLatencyMs = Math.round(latencyMs);
+  settings.health[id] = h;
+  saveSettings();
+}
+function providerHealth(id) {
+  const p = PROVIDERS[id];
+  const connected = p.local ? !!settings.validated[id] : !!settings.keys[id];
+  const h = settings.health[id] || {};
+  if (!connected) return { state: "off", label: "Not connected" };
+  if (h.lastErrorAt && (!h.lastOkAt || h.lastErrorAt > h.lastOkAt))
+    return { state: "bad", label: "Last check failed " + new Date(h.lastErrorAt).toLocaleString() + (h.lastError ? " — " + h.lastError : "") };
+  if (h.lastOkAt) return { state: "ok", label: "Healthy — answered " + new Date(h.lastOkAt).toLocaleString() + (h.lastLatencyMs != null ? " in " + h.lastLatencyMs + "ms" : "") };
+  return { state: "warn", label: "Connected, not health-checked yet on this browser" };
+}
 function loadRuns() {
   try { const r = JSON.parse(localStorage.getItem(RUNS_KEY) || "[]"); return Array.isArray(r) ? r : []; }
   catch { return []; }
@@ -923,7 +972,9 @@ async function saveSetup() {
       settings.cloudflareAccountId = $("account-id").value.trim();
       if (!settings.cloudflareAccountId) throw new ProviderError(0, "Paste your Cloudflare account id too — it goes in the URL path, alongside the API token.");
     }
+    const healthT0 = performance.now();
     const offered = await validateProvider(setupProvider, key);
+    recordHealth(setupProvider, true, performance.now() - healthT0);
     settings.providerId = setupProvider;
     settings.validated[setupProvider] = offered;
     const chosen = $("model-select").value;
@@ -938,6 +989,7 @@ async function saveSetup() {
     status.className = "ok";
     status.textContent = p.name + " answered. Using " + settings.model + ". Key saved only in this browser.";
     refreshModelLink();
+    renderOnboarding();
     probeDaemon();
     if (pendingTask) {
       const t = pendingTask; pendingTask = null;
@@ -945,6 +997,7 @@ async function saveSetup() {
       startRun(t);
     }
   } catch (err) {
+    recordHealth(setupProvider, false, null, err && err.message);
     status.className = "err";
     status.textContent = err && err.message ? err.message : "Setup failed for an unknown reason.";
   } finally { refreshSetupSave(); }
@@ -1005,6 +1058,10 @@ function renderMarkdown(text) {
 let shownRun = null;
 function showOutput(run) {
   shownRun = run;
+  const banner = $("shared-banner");
+  banner.hidden = !run.shared;
+  if (run.shared) banner.textContent = "Shared replay — read-only, carried in the link itself; nothing was uploaded." + (run.truncated ? " Long output/journal was truncated to fit the link." : "");
+  $("output-import").hidden = !run.shared;
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
   const vTag = $("output-verification");
   vTag.textContent = runVerification(run);
@@ -1113,7 +1170,9 @@ function renderDashboard(keepTabFocus) {
       const connected = p.local ? !!settings.validated[id] : !!settings.keys[id];
       const models = Array.isArray(settings.validated[id]) ? settings.validated[id].length : 0;
       const active = settings.providerId === id && hasUsableModel();
-      return "<li><b>" + esc(p.name) + "</b>" + (active ? '<span class="tag">active</span>' : "") +
+      const health = providerHealth(id);
+      return "<li><span class=\"health-dot " + health.state + "\" aria-hidden=\"true\"></span><b>" + esc(p.name) + "</b>" + (active ? '<span class="tag">active</span>' : "") +
+        '<div class="m">' + esc(health.label) + "</div>" +
         '<div class="m">' + (connected ? "Key saved on this browser" : "Not connected") +
         (models ? " · " + models + " models read at validation" : "") +
         (active && settings.model ? " · using " + esc(settings.model) : "") + "</div>" +
@@ -1123,7 +1182,24 @@ function renderDashboard(keepTabFocus) {
       [daemonBase ? "Paired" : "Not paired", "local daemon (runs continue with tab closed)"],
       [hasUsableModel() ? PROVIDERS[settings.providerId].name : "None", "active provider on this browser"]
     ]) + '<h3>Providers &amp; free-tier quota notes</h3><ul class="rows">' + rows + "</ul>" +
-      '<p class="hint">Quota figures are provider notes checked 2026-12-19, not live balances — free tiers change without notice and providers do not expose remaining quota to this page.</p>';
+      '<div class="setup-actions"><button class="ghost" id="health-recheck" type="button">Re-check connected providers</button></div>' +
+      '<p class="hint" id="health-status" aria-live="polite">Health is evidence from this browser (validation + run outcomes). Quota figures are provider notes, not live balances — providers do not expose remaining quota to this page. Re-check reads each connected provider\'s models list only; it spends no chat quota.</p>';
+    $("health-recheck").addEventListener("click", async () => {
+      const btn = $("health-recheck"); btn.disabled = true;
+      let checked = 0;
+      for (const [pid, pp] of Object.entries(PROVIDERS)) {
+        const connected = pp.local ? !!settings.validated[pid] : !!settings.keys[pid];
+        if (!connected) continue;
+        const t0 = performance.now();
+        try { settings.validated[pid] = await validateProvider(pid, pp.local ? "" : settings.keys[pid]); recordHealth(pid, true, performance.now() - t0); }
+        catch (err) { recordHealth(pid, false, performance.now() - t0, err && err.message); }
+        checked++;
+      }
+      saveSettings();
+      renderDashboard();
+      const st = $("health-status");
+      if (st) st.textContent = checked ? "Re-checked " + checked + " connected provider(s) just now." : "No connected providers to check — connect a free model first.";
+    });
   } else if (dashTab === "ledger") {
     const done = runs.filter(r => r.status === "done").length;
     const failed = runs.filter(r => ["failed","interrupted","killed"].includes(r.status)).length;
@@ -1630,6 +1706,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
     const cand = candidates[ci];
     try {
       active.inFlight = true;
+      const chatT0 = performance.now();
       const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal, {
         maxTokens: 2048 * Math.pow(2, Math.min(emptyRetries, 2)),
         onReasoningFallback: (finishReason) => journal("reasoning",
@@ -1638,6 +1715,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
           "; using the reasoning text as the answer. It may be truncated — treat it as unverified.")
       });
       active.inFlight = false;
+      recordHealth(cand.id, true, performance.now() - chatT0);
       if (ci > 0) {
         journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
         active.run.model = cand.model;
@@ -1800,7 +1878,7 @@ $("bar-form").addEventListener("submit", (e) => {
 $("task").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("bar-form").requestSubmit(); }
 });
-$("task").addEventListener("input", () => { autoGrow(); refreshStart(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
+$("task").addEventListener("input", () => { autoGrow(); refreshStart(); renderOnboarding(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
 $("model-link").addEventListener("click", openSetup);
 $("past-link").addEventListener("click", renderPast);
 $("dashboard-link").addEventListener("click", renderDashboard);
@@ -2011,6 +2089,124 @@ $("waitlist-export").addEventListener("click", () => {
 });
 refreshWaitlistUi();
 
+/* ---------- shareable replay links ----------
+   A replay link carries the run in the URL hash (#replay=...), so it works
+   on static hosting with no server and nothing uploaded. It contains task,
+   output, and journal text the user chooses to share — never keys, settings,
+   or analytics. Long runs are truncated and labelled as truncated. */
+function encodeReplay(run) {
+  const payload = {
+    v: 1, task: String(run.task || "").slice(0, 2000),
+    status: run.status, presetLabel: run.presetLabel, elapsedMs: run.elapsedMs,
+    engine: run.engine, model: run.model || "", verification: runVerification(run),
+    startedAt: run.startedAt, output: String(run.output || "").slice(0, 12000),
+    journal: (run.journal || []).slice(-60).map((e) => ({ atMs: e.atMs, kind: e.kind, text: String(e.text || "").slice(0, 1200) })),
+    truncated: String(run.output || "").length > 12000 || (run.journal || []).length > 60
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function decodeReplay(code) {
+  const b64 = String(code || "").replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const p = JSON.parse(new TextDecoder().decode(bytes));
+  if (!p || p.v !== 1 || typeof p.task !== "string") throw new Error("not a Winkit replay");
+  return {
+    id: "shared-" + Date.now().toString(36), task: p.task, status: String(p.status || "done"),
+    presetLabel: String(p.presetLabel || ""), elapsedMs: Number(p.elapsedMs) || 0,
+    engine: String(p.engine || "shared replay"), model: String(p.model || ""),
+    verification: p.verification === "verified" ? "verified" : "unverified",
+    startedAt: Number(p.startedAt) || Date.now(), output: String(p.output || ""),
+    journal: Array.isArray(p.journal) ? p.journal.filter((e) => e && typeof e.text === "string") : [],
+    shared: true, truncated: !!p.truncated
+  };
+}
+function replayUrl(run) {
+  return location.origin + location.pathname + "#replay=" + encodeReplay(run);
+}
+$("output-share").addEventListener("click", async () => {
+  if (!shownRun) return;
+  const btn = $("output-share");
+  const url = replayUrl(shownRun);
+  try {
+    if (navigator.share) { await navigator.share({ title: "Winkit run", text: shownRun.task, url }); btn.textContent = "Shared"; }
+    else { await navigator.clipboard.writeText(url); btn.textContent = "Replay link copied"; }
+  } catch { btn.textContent = "Share cancelled"; }
+  setTimeout(() => { btn.textContent = "Share replay link"; }, 2500);
+});
+$("output-import").addEventListener("click", () => {
+  if (!shownRun || !shownRun.shared) return;
+  const run = Object.assign({}, shownRun, { id: "run-" + Date.now().toString(36) + "-imported", shared: false });
+  saveRun(run);
+  $("output-import").hidden = true;
+  $("shared-banner").textContent = "Saved to your runs on this browser.";
+});
+
+/* ---------- onboarding + install ---------- */
+const EXAMPLE_TASKS = [
+  "Research three launch angles for a small tool and draft the best one",
+  "Explain a hard topic simply, with a worked example and a checklist",
+  "Draft a 7-day plan to learn a new skill, 30 minutes a day",
+  "Compare two options I am torn between and recommend one with reasons"
+];
+let deferredInstall = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  const btn = $("install-btn");
+  if (btn) btn.hidden = false;
+});
+function renderOnboarding() {
+  const box = $("onboard");
+  if (!box) return;
+  const hasRuns = loadRuns().length > 0;
+  box.hidden = settings.onboardDismissed || (hasUsableModel() && hasRuns);
+  if (box.hidden) return;
+  const steps = [
+    [!!$("task").value.trim(), "Type a task, or tap an example below"],
+    [hasUsableModel(), hasUsableModel() ? "Model connected: " + PROVIDERS[settings.providerId].name : "Connect a free model (about a minute; key stays in this browser)"],
+    [hasRuns, "Press Start and get your first output"]
+  ];
+  $("onboard-steps").innerHTML = steps.map(([done, label]) =>
+    '<li class="' + (done ? "done" : "") + '">' + (done ? "Done — " : "") + esc(label) + "</li>").join("");
+  const chips = $("example-chips");
+  chips.innerHTML = "";
+  for (const ex of EXAMPLE_TASKS) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.textContent = ex;
+    b.addEventListener("click", () => {
+      $("task").value = ex;
+      settings.preset = "10m"; saveSettings();
+      renderPresets(); autoGrow(); refreshStart(); renderOnboarding();
+      $("task").focus();
+    });
+    chips.appendChild(b);
+  }
+  $("onboard-connect").hidden = hasUsableModel();
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  $("install-hint").textContent = standalone ? "Installed — Winkit is running as an app."
+    : deferredInstall ? "Install Winkit for a home-screen icon and offline shell."
+    : isIos ? "On iPhone/iPad: Share → Add to Home Screen installs Winkit."
+    : "";
+  if (deferredInstall && !standalone) $("install-btn").hidden = false;
+}
+$("onboard-connect").addEventListener("click", openSetup);
+$("onboard-dismiss").addEventListener("click", () => {
+  settings.onboardDismissed = true; saveSettings(); renderOnboarding();
+});
+$("install-btn").addEventListener("click", async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  await deferredInstall.userChoice.catch(() => null);
+  deferredInstall = null;
+  $("install-btn").hidden = true;
+  renderOnboarding();
+});
+
 /* ---------- init ---------- */
 /* Leave-and-return: a run saved as running may still be alive on the paired
    daemon (it outlives the tab). Reconcile against daemon truth first: still
@@ -2069,7 +2265,13 @@ refreshModelLink();
 autoGrow();
 refreshStart();
 probeDaemon();
-if (location.hash.startsWith("#pair=")) {
+renderOnboarding();
+if (location.hash === "#dashboard") {
+  renderDashboard();
+} else if (location.hash.startsWith("#replay=")) {
+  try { showOutput(decodeReplay(location.hash.slice("#replay=".length))); }
+  catch { $("home-notice").textContent = "That replay link could not be read — it may be truncated. Ask for a fresh link."; }
+} else if (location.hash.startsWith("#pair=")) {
   /* Pairing links land here; claim the one-time code once, then it is gone
      from the URL. The code itself is never logged or stored — only the
      scoped session token issued for it is kept. */
