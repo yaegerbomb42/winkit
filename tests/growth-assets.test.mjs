@@ -225,3 +225,49 @@ assert.ok(stub.includes('<link rel="canonical" href="https://winkit.live/">'),
 assert.ok(stub.includes("location.hash"),
           "stub still preserves #pair= deep links");
 console.log("growth-assets: redirect stub ok");
+
+/* Doctor coverage: ops doctor siteChecks probed only root + apps/*, so it
+   stayed green while live llms.txt 404'd and the live sitemap was a stale
+   228B copy vs 434B in repo (measured 2026-12-20). Every public growth
+   surface must be a strict-200 doctor target, and the fallback site base
+   must not be the dead github.io domain. */
+const probeBlock = vps.match(/SITE_PUBLIC_PATHS = \[([\s\S]*?)\];/);
+assert.ok(probeBlock, "vps.mjs declares SITE_PUBLIC_PATHS doctor targets");
+for (const p of ["llms.txt", "robots.txt", "sitemap.xml", "status.html",
+                 "legal/privacy.html", "legal/terms.html", "legal/aup.html",
+                 "assets/og-card.png", "manifest.webmanifest",
+                 ".well-known/security.txt"]) {
+  assert.ok(probeBlock[1].includes(`"${p}"`),
+            `doctor siteChecks must probe ${p}`);
+}
+assert.match(vps, /SITE_PUBLIC_PATHS\.map/,
+             "siteChecks actually probes SITE_PUBLIC_PATHS");
+assert.ok(!vps.includes('"https://yaegerbomb42.github.io"'),
+          "doctor fallback base must not be the dead github.io domain");
+console.log("growth-assets: doctor coverage ok");
+
+/* Privacy/README disclosure must match behavior: index.html sends anonymous
+   funnel counts (event type + random anon id + UTM slugs) to Winkit's own
+   daemon on winkit.live, while the waitlist is browser-local and sends
+   nothing. Claiming the reverse (analytics local-only, waitlist stored by
+   us) misstates both directions of data flow at the trust decision point. */
+assert.ok(index.includes("/winkit/metrics/public/events"),
+          "landing still emits anonymous funnel counts (disclosure anchor)");
+const privacy = read("legal/privacy.html");
+assert.ok(!/analytics are local-only/i.test(privacy),
+          "privacy must not claim analytics are local-only");
+assert.ok(!/we store email/i.test(privacy),
+          "privacy must not claim we store waitlist email (browser-local today)");
+for (const fact of [/anonymous funnel/i, /random anonymous id/i, /UTM/i,
+                    /no third-party tracker/i, /waitlist[^<]*only in (your|this) browser/i,
+                    /nothing is sent/i, /no task text, keys, or email/i])
+  assert.match(privacy, fact, `privacy discloses: ${fact}`);
+assert.ok(!/analytics stay in this browser/i.test(readme),
+          "README must not claim analytics stay in this browser");
+assert.ok(!/no paid tier/i.test(readme),
+          "README must not claim no paid tier (hosted is waitlist-only)");
+assert.match(readme, /anonymous funnel/i, "README discloses anonymous funnel counts");
+assert.match(readme, /waitlist-only/i, "README labels hosted tier waitlist-only");
+assert.ok(!index.includes("Winkit local-only analytics"),
+          "analytics export note must not claim local-only");
+console.log("growth-assets: privacy disclosure ok");

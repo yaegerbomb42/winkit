@@ -182,6 +182,48 @@ test("shared payload redacts secrets/keys/home paths and drops host internals", 
   assert.deepEqual(redacted, { api_key: "[redacted]", max_tokens: 100, nested: { password: "[redacted]", keep: "z" } });
 });
 
+test("share redaction covers camelCase keys, common secret shapes, and deep nesting", () => {
+  // camelCase credential keys (workspace-bundle already treats these as secret).
+  const keys = redactForShare({
+    accessToken: "v1", clientSecret: "v2", secretKey: "v3", dbPassword: "v4",
+    // Accounting / innocuous keys survive: plural tokens and token counts are not credentials.
+    maxTokens: 100, inputTokens: 10, tokenCount: 15, tokensUsed: 15, monkey: "banana", keyboard: "us",
+  });
+  assert.deepEqual(keys, {
+    accessToken: "[redacted]", clientSecret: "[redacted]", secretKey: "[redacted]", dbPassword: "[redacted]",
+    maxTokens: 100, inputTokens: 10, tokenCount: 15, tokensUsed: 15, monkey: "banana", keyboard: "us",
+  });
+
+  // Secret shapes that appear verbatim in tool inputs/outputs (curl lines, env dumps, clone URLs).
+  const shapes = [
+    "Authorization: Basic " + "dXNlcjpwYXNzd29yZA==",
+    "git clone https://user:" + "hunter2pass" + "@github.com/x/y.git",
+    "STRIPE=" + "sk_" + "live_" + "x".repeat(24),
+    "hook " + "whsec_" + "x".repeat(24),
+    "groq " + "gsk_" + "x".repeat(30),
+    "google " + "AIza" + "x".repeat(30),
+    "hf " + "hf_" + "x".repeat(30),
+    "npm " + "npm_" + "x".repeat(30),
+    "xai " + "xai-" + "x".repeat(30),
+    "export MY_API_KEY=" + "plainsecretvalue123",
+    "\"password\": \"" + "hunter2hunter2" + "\"",
+    "bot " + "123456789:" + "AA" + "x".repeat(33),
+    "https://hooks.slack.com/services/T00000000/B00000000/" + "x".repeat(24),
+    "https://discord.com/api/webhooks/123456789/" + "x".repeat(40),
+  ];
+  for (const shape of shapes) {
+    const out = redactForShare({ detail: shape }).detail;
+    const secretPart = shape.split(/[\s=:"/]+/).sort((a, b) => b.length - a.length)[0];
+    assert.ok(!out.includes(secretPart), "leaked shape: " + shape.slice(0, 24) + "… -> " + out);
+    assert.ok(out.includes("[redacted]"), "no redaction marker for: " + shape.slice(0, 24));
+  }
+
+  // Nesting past the depth cap must not return the raw subtree.
+  let deep = { apiKey: "deepsecretvalue" };
+  for (let i = 0; i < 14; i++) deep = { a: deep };
+  assert.ok(!JSON.stringify(redactForShare(deep)).includes("deepsecretvalue"), "deep subtree leaked raw");
+});
+
 test("client helpers: duration, share url round-trip, param validation, cursor clamp", () => {
   assert.equal(formatDuration(42_000), "42s");
   assert.equal(formatDuration(192_000), "3m 12s");
