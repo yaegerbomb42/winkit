@@ -49,7 +49,7 @@ import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mj
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
 import { buildContextReceipt, matchesContextBytes, sanitizeContextReceipt, sha256Hex } from "../shared/context-receipt.mjs";
-import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure } from "../shared/provider-health.mjs";
+import { ProviderHealth, quotaOverrides, rejectedModel, retryDelay, safeFailure, readProviderBodyCapped, PROVIDER_ERROR_BODY_BYTES, PROVIDER_COMPLETION_BODY_BYTES, PROVIDER_SSE_LINE_CHARS } from "../shared/provider-health.mjs";
 import { openDaemonLedger, closeDaemonLedger, defaultLedgerDir } from "../daemon/core/daemon-ledger.mjs";
 import { dispatchThroughLedger, extractUsage, LedgerAdmissionError } from "../daemon/core/gateway-ledger.mjs";
 import { persistCalibrationRecord } from "../daemon/runs/intelligence/calibration-store.mjs";
@@ -17288,7 +17288,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         acceptedLedger = ledgerHold;
         break;
       }
-      const text = (await r.text().catch(() => "")).slice(0, 2000);
+      const text = (await readProviderBodyCapped(r, PROVIDER_ERROR_BODY_BYTES).then((c) => c.text, () => "")).slice(0, 2000);
       try { await ledgerHold?.finish?.({ usage: extractUsage(safeJson(text) || {}) }); } catch {}
       const ra = retryDelay(r.headers.get("retry-after"), Date.now());
       const modelRejected = rejectedModel(r.status, text);
@@ -17343,7 +17343,13 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   }
 
   if (!b.stream) {
-    const j = await r.json().catch(() => ({}));
+    const capped = await readProviderBodyCapped(r, PROVIDER_COMPLETION_BODY_BYTES).then((c) => c, () => null);
+    if (!capped || capped.truncated) {
+      try { await ledgerHold?.finish?.({ ambiguous: true }); } catch {}
+      terminal("error");
+      return aerr(502, safeFailure(502));
+    }
+    const j = safeJson(capped.text) || {};
     const msg = canonicalToAnthropicMessage(adapter.parseResponse(j), model);
     if (w && msg.usage) recordContextPressure(w, { lastInputTokens: msg.usage.input_tokens || 0, lastOutputTokens: msg.usage.output_tokens || 0, model });
     try { await ledgerHold?.finish?.({ usage: extractUsage(j) || extractUsage(msg) }); } catch {}
@@ -17389,7 +17395,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
       if (done || aborted) break;
       buf += dec.decode(value, { stream: true });
       let i;
+      // One SSE frame is one line: a provider that never sends a newline
+      // must not grow this buffer without bound.
+      if (((i = buf.indexOf("\n")) < 0 ? buf.length : i) > PROVIDER_SSE_LINE_CHARS) throw new Error("provider SSE line too large");
       while ((i = buf.indexOf("\n")) >= 0) { line(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      if (buf.length > PROVIDER_SSE_LINE_CHARS) throw new Error("provider SSE line too large");
     }
     if (aborted) {
       try { await reader.cancel(); } catch {}
@@ -17418,6 +17428,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     }
   } catch {
     aborted = true;
+    await reader.cancel().then(() => true, () => false);
     if (!ac.signal.aborted) res.write("event: error\ndata: " + JSON.stringify({ type: "error", error: { type: "api_error", message: safeFailure(502) } }) + "\n\n");
   }
   // Stream error is terminal: never append a success trailer after it.

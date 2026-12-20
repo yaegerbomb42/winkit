@@ -76,3 +76,57 @@ export class ProviderHealth {
     };
   }
 }
+
+// Gateway upstream body bounds. Provider baseUrls are user-configured
+// (custom endpoints, proxies), so response bodies are untrusted input:
+// an error body is only read for a short prefix, a non-stream completion
+// is one JSON document, and an SSE frame is one line. Caps are estimates
+// with wide headroom over real provider payloads (error JSON is a few
+// hundred bytes; completions are bounded by max_tokens).
+export const PROVIDER_ERROR_BODY_BYTES = 64 * 1024;
+export const PROVIDER_COMPLETION_BODY_BYTES = 16 * 1024 * 1024;
+export const PROVIDER_SSE_LINE_CHARS = 4 * 1024 * 1024;
+
+/**
+ * Read a provider response body with a hard byte cap, keeping the prefix
+ * (error classification reads the head) and cancelling the stream past
+ * the cap. Returns { text, truncated }. Body-less test doubles fall back
+ * to text()/json() with the same cap applied to the result.
+ */
+export async function readProviderBodyCapped(res, maxBytes) {
+  const cap = Math.max(0, Math.floor(Number(maxBytes) || 0));
+  const body = res && res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    let text = '';
+    if (res && typeof res.text === 'function') text = String(await res.text());
+    if (!text && res && typeof res.json === 'function') text = JSON.stringify(await res.json());
+    return { text: text.slice(0, cap), truncated: text.length > cap };
+  }
+  const reader = body.getReader();
+  const chunks = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+      if (total + chunk.length > cap) {
+        const keep = cap - total;
+        if (keep > 0) chunks.push(chunk.subarray(0, keep));
+        total = cap;
+        truncated = true;
+        await reader.cancel().then(() => true, () => false);
+        break;
+      }
+      chunks.push(chunk);
+      total += chunk.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+  return { text: new TextDecoder().decode(bytes), truncated };
+}
