@@ -271,3 +271,38 @@ assert.match(readme, /waitlist-only/i, "README labels hosted tier waitlist-only"
 assert.ok(!index.includes("Winkit local-only analytics"),
           "analytics export note must not claim local-only");
 console.log("growth-assets: privacy disclosure ok");
+
+/* Public-surface hygiene (hunt27, measured 2026-12-20): the post-ready
+   Show HN draft listed Cerebras among "free providers" — it is a $5/30-day
+   trial (index.html catalog note), and every other surface labels it so;
+   a launch post repeating the draft would break the honest-label rule.
+   The 4 public subpages (legal x3 + status) carried description+canonical
+   but 0 favicon/theme-color/og/twitter tags, so shared links rendered bare
+   and tabs showed no icon, unlike index.html. The 404 page sent its two
+   "Open Winkit" links through the apps/winkit meta-refresh stub instead
+   of straight to the app at /. */
+const freeList = launch.match(/free providers\s*\(([^)]*)\)/);
+assert.ok(freeList, "launch draft names its free providers");
+assert.ok(!freeList[1].includes("Cerebras") || /trial/i.test(freeList[1]),
+          "launch draft must not list Cerebras (trial) as a free provider");
+assert.match(launch, /Cerebras[^.\n]*trial/i,
+             "launch draft labels Cerebras a trial");
+for (const [url, file] of PUBLIC_PAGES.slice(1)) {
+  const html = read(file);
+  const title = html.match(/<title>([^<]+)<\/title>/)[1];
+  const desc = html.match(/<meta name="description" content="([^"]+)">/)[1];
+  for (const tag of [
+    '<link rel="icon" href="/favicon.svg" type="image/svg+xml">',
+    '<link rel="apple-touch-icon" href="/apple-touch-icon.png">',
+    '<meta name="theme-color" content="#faf8f3">',
+    `<meta property="og:title" content="${title}">`,
+    `<meta property="og:description" content="${desc}">`,
+    `<meta property="og:url" content="${url}">`,
+    '<meta property="og:image" content="https://winkit.live/assets/og-card.png">',
+    '<meta name="twitter:card" content="summary_large_image">',
+  ]) assert.ok(html.includes(tag), `${file} share/tab metadata: ${tag}`);
+}
+const notFound = read("404.html");
+assert.ok(!notFound.includes('href="/apps/winkit/"'),
+          "404 links go straight to / , not via the apps/winkit redirect stub");
+console.log("growth-assets: public-surface hygiene ok");
