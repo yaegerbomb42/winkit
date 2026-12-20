@@ -288,3 +288,41 @@ test("subscription events without a subscription id are ignored, never provision
       /no subscription id/, type);
   }
 });
+
+test("inherited-property price ids are unknown prices, never a guessed tier", () => {
+  // priceToTier was a plain object: "toString"/"constructor"/"__proto__"
+  // resolved through Object.prototype, bypassed the unknown-price guard,
+  // and produced an event whose tier was a function/object — which then
+  // threw in applyBillingEvent instead of being ignored with a reason.
+  for (const priceId of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"]) {
+    const p = stripeSub("customer.subscription.created",
+      { items: { data: [{ price: { id: priceId } }] } });
+    const r = normalizeWebhookEvent({ provider: "stripe", payload: p, env: ENV });
+    assert.match(r.ignored, /unknown price id/, priceId);
+    assert.equal(r.event, undefined, priceId);
+  }
+  const paddle = normalizeWebhookEvent({ provider: "paddle", env: ENV, payload: {
+    event_id: "evt_proto", event_type: "subscription.created",
+    data: { id: "sub_1", status: "active", customer_id: "ctm_1",
+      custom_data: { accountId: "acct_1" },
+      items: [{ price: { id: "toString" } }] } } });
+  assert.match(paddle.ignored, /unknown price id/);
+});
+
+test("a configured __proto__ price id maps to its tier instead of vanishing", () => {
+  // Assigning map["__proto__"] on a plain object sets the prototype, so
+  // the configured price silently dropped while checkout reported the
+  // config enabled — a paid checkout would never provision.
+  const map = priceTierMap("stripe", { STRIPE_PRICE_PRO: "__proto__" });
+  assert.equal(Object.hasOwn(map, "__proto__"), true);
+  assert.equal(map["__proto__"], "pro");
+  const p = stripeSub("customer.subscription.created",
+    { items: { data: [{ price: { id: "__proto__" } }] } });
+  const r = normalizeWebhookEvent({ provider: "stripe", payload: p,
+    env: { STRIPE_PRICE_PRO: "__proto__" } });
+  assert.equal(r.event?.tier, "pro");
+  // Same id on two tiers is still ambiguous and dropped.
+  const dup = priceTierMap("stripe",
+    { STRIPE_PRICE_PRO: "__proto__", STRIPE_PRICE_TEAM: "__proto__" });
+  assert.equal(Object.hasOwn(dup, "__proto__"), false);
+});
