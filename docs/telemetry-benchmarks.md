@@ -21,13 +21,14 @@ names are cleared; it is never rounded up.
 
 ## Current state (2026-12-20, measured by the command above)
 
-- Famous-job corpus: **2 attempted** (static-html, node-http fixtures,
-  both pass their deterministic recipe checks), **8 pending** kinds
-  never run against real repos on a paired machine.
+- Famous-job corpus: **10/10 kinds attempted** as local fixtures
+  (tests-evals lane, 2026-12-20), all passing their deterministic
+  recipe checks; **0 pending**. These are fixture repos, not yet
+  real GitHub repos on a paired machine.
 - **Token coverage 0%**: no usage was recorded for the fixtures, so
   tokens/verified success is `—`, not a number. There is today **no
   measured token-efficiency claim** for Winkit. The success-rate 95%
-  CI on n=2 is 0.34–1.0, which is the honest width of that evidence.
+  CI on n=10 is 0.72–1.0, which is the honest width of that evidence.
 - `evals/telemetry/sample-runs.json` is a labelled synthetic fixture
   for exercising the CLI. Never quote it as a result.
 
@@ -80,7 +81,7 @@ so the two cannot silently drift apart.
 
 ## To turn UNCERTAIN into a claim
 
-1. Paired-machine famous-job runs for the 8 pending kinds, with usage
+1. Paired-machine famous-job runs against real GitHub repos, with usage
    recorded per run (daemon journal accounting or provider usage).
 2. ≥5 attempts per kind; targets set before looking at results
    (suggested starting gate: verified success ≥0.6 — the famous-job
