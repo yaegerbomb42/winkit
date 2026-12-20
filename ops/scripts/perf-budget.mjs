@@ -93,6 +93,9 @@ function measureApp(slug) {
       : normalize(join(fromDir, clean));
     if (existsSync(abs) && statSync(abs).isFile()) {
       if (!seen.has(abs)) queue.push(abs);
+    } else if (existsSync(abs) && statSync(abs).isDirectory()) {
+      /* Directory link (for example rel="canonical" href="../../" on the redirect
+         page): a valid navigation target, not a missing asset. */
     } else if (!result.missing.includes(relative(ROOT, abs))) {
       result.missing.push(relative(ROOT, abs));
     }
