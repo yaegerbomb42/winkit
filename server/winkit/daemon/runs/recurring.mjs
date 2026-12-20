@@ -8,10 +8,11 @@
  *   { kind: "daily",    time: "HH:MM", tzOffsetMinutes }
  *   { kind: "weekly",   time: "HH:MM", daysOfWeek: [0..6] (0 = Sunday), tzOffsetMinutes }
  *   { kind: "interval", intervalMs, anchorMs }
- * tzOffsetMinutes is minutes EAST of UTC (local = UTC + offset), so US
- * Central standard time is -360 and Berlin winter is +60. It is a fixed
- * offset on purpose: no DST rules are modelled, so a daily 09:00 at -360
- * stays 15:00 UTC all year. Callers who need DST update the offset.
+ * tzOffsetMinutes is minutes EAST of UTC (fixed offset, legacy).
+ * Prefer timeZone: an IANA name ("America/Chicago") — daily/weekly wall
+ * times then follow DST: spring-forward gap times are skipped that day
+ * (never fired shifted), fall-back ambiguous times fire once, at the
+ * first occurrence. When both are present, timeZone wins.
  *
  * Task state:
  *   { id, title, prompt, templateId, schedule, missedPolicy, overlapPolicy,
@@ -28,6 +29,46 @@ const MAX_MISSED_SCAN = 10_000;
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
+/** Canonical IANA timezone name, or null when invalid/absent. */
+export function canonicalTimeZone(tz) {
+  const raw = String(tz ?? "").trim();
+  if (!raw) return null;
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: raw }).resolvedOptions().timeZone || null; }
+  catch { return null; }
+}
+
+function tzOffsetMs(tz, ms) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).formatToParts(new Date(ms));
+  const get = (t) => Number(parts.find((x) => x.type === t)?.value);
+  const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+  return asUtc - Math.floor(ms / 1000) * 1000;
+}
+
+/** Wall-clock fields of an instant in tz. */
+export function wallClockInZone(tz, ms) {
+  const shifted = new Date(ms + tzOffsetMs(tz, ms));
+  return {
+    year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate(),
+    hour: shifted.getUTCHours(), minute: shifted.getUTCMinutes(), dayOfWeek: shifted.getUTCDay(),
+  };
+}
+
+/** UTC ms for a wall time in tz, or null when it falls in a DST gap.
+ *  Ambiguous (fall-back) wall times resolve to the FIRST occurrence. */
+export function wallTimeToUtcMs(tz, { year, month, day, hour, minute }) {
+  const guess = Date.UTC(year, month - 1, day, hour, minute);
+  // Both offsets around a transition are candidates; keep exact round-trips.
+  const offsets = new Set([tzOffsetMs(tz, guess - 3 * 3600_000), tzOffsetMs(tz, guess), tzOffsetMs(tz, guess + 3 * 3600_000)]);
+  const exact = [...offsets].map((off) => guess - off).filter((utc) => {
+    const back = wallClockInZone(tz, utc);
+    return back.year === year && back.month === month && back.day === day && back.hour === hour && back.minute === minute;
+  });
+  return exact.length ? Math.min(...exact) : null;
+}
+
 export function parseTimeOfDay(time) {
   const m = TIME_RE.exec(String(time ?? ""));
   if (!m) return null;
@@ -40,6 +81,9 @@ export function validateSchedule(spec) {
   if (!SCHEDULE_KINDS.includes(spec.kind)) errors.push(`kind must be one of ${SCHEDULE_KINDS.join(", ")}`);
   if (spec.kind === "daily" || spec.kind === "weekly") {
     if (!parseTimeOfDay(spec.time)) errors.push('time must be "HH:MM" (24-hour)');
+    if (spec.timeZone != null && !canonicalTimeZone(spec.timeZone)) {
+      errors.push("timeZone must be an IANA timezone name");
+    }
     const off = spec.tzOffsetMinutes ?? 0;
     if (!Number.isInteger(off) || off < -14 * 60 || off > 14 * 60) {
       errors.push("tzOffsetMinutes must be an integer in [-840, 840]");
@@ -68,6 +112,8 @@ export function normalizeSchedule(spec, nowMs = 0) {
     return { kind: "interval", intervalMs: spec.intervalMs, anchorMs: spec.anchorMs ?? nowMs };
   }
   const base = { kind: spec.kind, time: spec.time, tzOffsetMinutes: spec.tzOffsetMinutes ?? 0 };
+  const tz = canonicalTimeZone(spec.timeZone);
+  if (tz) base.timeZone = tz;
   if (spec.kind === "weekly") base.daysOfWeek = [...new Set(spec.daysOfWeek)].sort((a, b) => a - b);
   return base;
 }
@@ -100,6 +146,18 @@ export function nextRun(spec, fromMs, { inclusive = false } = {}) {
     return s.anchorMs + Math.max(k, 0) * s.intervalMs;
   }
   const { hour, minute } = parseTimeOfDay(s.time);
+  if (s.timeZone) {
+    const wall = wallClockInZone(s.timeZone, fromMs);
+    for (let add = 0; add <= 9; add++) {
+      const date = new Date(Date.UTC(wall.year, wall.month - 1, wall.day + add));
+      const candWall = { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), hour, minute };
+      if (s.kind === "weekly" && !s.daysOfWeek.includes(date.getUTCDay())) continue;
+      const cand = wallTimeToUtcMs(s.timeZone, candWall);
+      if (cand == null || !after(cand)) continue; // DST gap: skip, never shift
+      return cand;
+    }
+    return null;
+  }
   const maxDays = s.kind === "daily" ? 2 : 9;
   for (let add = 0; add <= maxDays; add++) {
     const cand = localCandidateUtcMs(fromMs, s.tzOffsetMinutes, hour, minute, add);
@@ -122,7 +180,7 @@ export function occurrencesBetween(spec, fromMs, toMs, cap = MAX_MISSED_SCAN) {
 }
 
 export function createRecurringTask({
-  id, title, prompt, templateId = null, schedule,
+  id, title, prompt, templateId = null, schedule, workspaceId = null,
   missedPolicy = "skip", overlapPolicy = "skip",
   maxRuns = null, endAt = null, createdAt,
 } = {}) {
@@ -139,6 +197,7 @@ export function createRecurringTask({
   const exhausted = (endAt != null && first > endAt);
   return {
     id: String(id), title: String(title), prompt: String(prompt), templateId,
+    workspaceId: workspaceId ? String(workspaceId) : null,
     schedule: normalized, missedPolicy, overlapPolicy,
     status: exhausted ? "completed" : "active",
     createdAt, nextRunAt: exhausted ? null : first,

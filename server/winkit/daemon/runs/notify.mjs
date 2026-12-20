@@ -211,16 +211,33 @@ function minutesOfDay(time) {
 }
 
 /**
- * quietHours: { start: "22:00", end: "07:00", tzOffsetMinutes } — may wrap
- * midnight. start === end means quiet all day. tzOffsetMinutes is minutes
- * east of UTC (same convention as recurring.mjs).
+ * quietHours: { start: "22:00", end: "07:00", timeZone } — may wrap
+ * midnight. start === end means quiet all day. timeZone is an IANA name
+ * (DST-aware, preferred); tzOffsetMinutes (fixed, minutes east of UTC)
+ * remains for legacy callers.
  */
+function quietOffsetMs(nowMs, quietHours) {
+  const tz = quietHours.timeZone;
+  if (tz) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+        hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+      }).formatToParts(new Date(nowMs));
+      const get = (t) => Number(parts.find((x) => x.type === t)?.value);
+      const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour") % 24, get("minute"), get("second"));
+      return asUtc - Math.floor(nowMs / 1000) * 1000;
+    } catch { /* invalid zone: fall through to fixed offset */ }
+  }
+  return (quietHours.tzOffsetMinutes ?? 0) * 60_000;
+}
+
 export function isQuietHours(nowMs, quietHours) {
   if (!quietHours) return false;
   const start = minutesOfDay(quietHours.start);
   const end = minutesOfDay(quietHours.end);
   if (start === end) return true;
-  const local = new Date(nowMs + (quietHours.tzOffsetMinutes ?? 0) * 60_000);
+  const local = new Date(nowMs + quietOffsetMs(nowMs, quietHours));
   const mins = local.getUTCHours() * 60 + local.getUTCMinutes();
   return start < end ? mins >= start && mins < end : mins >= start || mins < end;
 }
@@ -228,12 +245,21 @@ export function isQuietHours(nowMs, quietHours) {
 /** Epoch ms when quiet hours next end, or nowMs if not currently quiet. */
 export function nextAllowedTime(nowMs, quietHours) {
   if (!isQuietHours(nowMs, quietHours)) return nowMs;
-  const offset = quietHours.tzOffsetMinutes ?? 0;
   const end = minutesOfDay(quietHours.end);
-  const local = new Date(nowMs + offset * 60_000);
-  let candLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), Math.floor(end / 60), end % 60);
-  if (candLocal <= nowMs + offset * 60_000) candLocal += 86_400_000;
-  return candLocal - offset * 60_000;
+  // Offset can change across a DST boundary before quiet hours end, so
+  // resolve iteratively against the candidate instant, not just nowMs.
+  let offset = quietOffsetMs(nowMs, quietHours);
+  for (let i = 0; i < 3; i++) {
+    const local = new Date(nowMs + offset);
+    let candLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), Math.floor(end / 60), end % 60);
+    if (candLocal <= nowMs + offset) candLocal += 86_400_000;
+    const candUtc = candLocal - offset;
+    const nextOffset = quietOffsetMs(candUtc, quietHours);
+    if (nextOffset === offset) return candUtc;
+    offset = nextOffset;
+    if (i === 2) return candLocal - offset;
+  }
+  return nowMs;
 }
 
 /* ---- retry backoff ---- */

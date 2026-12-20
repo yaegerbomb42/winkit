@@ -90,6 +90,9 @@ export { PersistentGovernor };
 export { PersistentRunEngine };
 export { normalizePersistentSpec, reducePersistentEvents };
 import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/scheduler.mjs";
+import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
+import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
+import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
 export { resolveModelCapabilities, perceptionTier };
@@ -12758,6 +12761,48 @@ export function schedulerBoot({ tickMs = SCHEDULER_TICK_MS } = {}) {
   return schedulerRuntime.timer;
 }
 
+
+/* ── recurring pump: template recurring tasks -> scheduler queue ──
+ * Tasks persist in ~/.winkit/recurring.json; due tasks enqueue through
+ * the durable scheduler queue (same caps/pause-all), finish states are
+ * polled back, and done/failed/uncertain notifications send only when
+ * WINKIT_NOTIFY_* config is present (default off). Pump runs unless
+ * WINKIT_RECURRING=off; with no tasks it is a no-op. */
+export const RECURRING_FILE = path.join(HOME, "recurring.json");
+const recurringDedupe = createDedupeStore();
+let recurringPumpInstance = null;
+export function recurringPump() {
+  if (recurringPumpInstance) return recurringPumpInstance;
+  const notifyConfig = notifySenderConfig();
+  recurringPumpInstance = createRecurringPump({
+    load: () => loadRecurringStoreFile(RECURRING_FILE),
+    save: (store) => saveRecurringStoreFile(RECURRING_FILE, store),
+    enqueue: (task) => {
+      const workspaceId = task.workspaceId || "default";
+      const item = updateSchedulerStore((store) => enqueueScheduleRun(store, {
+        id: "s-recurring-" + task.id.replace(/[^A-Za-z0-9-]/g, "-").slice(0, 40),
+        workspaceId, prompt: task.prompt, name: task.title, tier: "grunt",
+      }, Date.now(), { advance: false }));
+      if (!item) return null;
+      void pumpWorkspaceQueue(ws(workspaceId)).catch(() => {});
+      return item.id;
+    },
+    pollRun: (queueId) => {
+      const item = readSchedulerStore().queue.find((q) => q.id === queueId);
+      return item ? item.status : null;
+    },
+    notify: notifySenderEnabled(notifyConfig)
+      ? (event) => sendNotification(event, { config: notifyConfig, dedupe: recurringDedupe })
+      : null,
+  });
+  return recurringPumpInstance;
+}
+export function recurringBoot() {
+  if (process.env.WINKIT_RECURRING === "off" || process.env.WINKIT_DISABLE_SCHEDULER === "1") return null;
+  try { return recurringPump().start(SCHEDULER_TICK_MS); }
+  catch { return null; } // corrupt store fails closed; routes surface the error
+}
+
 /* ───────────────────────── goals, tracking & reminders ─────────────────────────
  * Durable personal-agent-OS state persisted to ~/.winkit/goals.json (atomic
  * writes, survives daemon restart): goals with subgoals/activity/links,
@@ -18419,6 +18464,46 @@ const server = http.createServer(async (req, res) => {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, schedulerSnapshot(readSchedulerStore(), target.id));
     }
+
+    if (sub === "/recurring" && req.method === "GET") {
+      const target = w || workspaceFrom(req, url, null, auth);
+      const store = recurringPump().reload();
+      return json(res, 200, { tasks: store.tasks.filter((t) => !t.workspaceId || t.workspaceId === target.id), notifyEnabled: notifySenderEnabled(notifySenderConfig()) });
+    }
+    if (sub === "/recurring" && req.method === "POST") {
+      const body = await bodyFor();
+      const target = w || workspaceFrom(req, url, body, auth);
+      const pump = recurringPump();
+      const store = pump.reload();
+      let task;
+      try {
+        task = createRecurringTask({
+          id: body.id || ("rec-" + crypto.randomBytes(6).toString("hex")),
+          title: body.title, prompt: body.prompt, templateId: body.templateId || null,
+          schedule: body.schedule, missedPolicy: body.missedPolicy || "skip",
+          maxRuns: body.maxRuns ?? null, endAt: body.endAt ?? null,
+          workspaceId: target.id, createdAt: Date.now(),
+        });
+        addRecurringTask(store, task);
+      } catch (e) { return json(res, 400, { error: String(e?.message || e) }); }
+      pump.save();
+      void pump.tick().catch(() => {});
+      return json(res, 201, { task });
+    }
+    const rcm = sub.match(/^\/recurring\/([A-Za-z0-9-]{1,64})(?:\/(pause|resume))?$/);
+    if (rcm) {
+      const pump = recurringPump();
+      const store = pump.reload();
+      const task = getRecurringTask(store, rcm[1]);
+      if (!task) return json(res, 404, { error: "recurring task not found" });
+      if (rcm[2] === "pause" && req.method === "POST") pauseRecurringTask(task);
+      else if (rcm[2] === "resume" && req.method === "POST") resumeRecurringTask(task, Date.now());
+      else if (!rcm[2] && req.method === "DELETE") removeRecurringTask(store, rcm[1]);
+      else if (!rcm[2] && req.method === "GET") return json(res, 200, { task });
+      else return json(res, 405, { error: "method not allowed" });
+      pump.save();
+      return json(res, 200, { task });
+    }
     if (sub === "/schedules" && req.method === "POST") {
       const body = await bodyFor();
       const target = w || workspaceFrom(req, url, body, auth);
@@ -19332,6 +19417,7 @@ export function startDaemon() {
     autonomousBoot(); // resume 24/7 supervisors that were active when the daemon last died
     persistentBoot(); // resume persistent runs checkpointed in their journals
     schedulerBoot(); // resume durable run schedules + queued runs
+    recurringBoot(); // recurring template tasks -> scheduler queue + notify
     channelBoot(); // telegram long-poll; no-ops until a vault token is saved
     thermalPoll();
     issuePairingCode("");
