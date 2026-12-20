@@ -7,6 +7,9 @@ provider keys or your own compute, routes each step to the right model, and
 says UNCERTAIN instead of inventing output.
 
 ## Demo script (60–90s)
+Record-ready shot list, setup, honesty rules, fallback takes:
+[`docs/demo-script.md`](demo-script.md) (gated NO-GO until P0 launch gate
+is green; UI labels guarded by tests/growth-assets.test.mjs). Sketch:
 1. First paint: one bar. Type a real task, pick 30m, Start.
 2. Connect gate: paste free OpenRouter key, validated live, free models only.
 3. Run view: elapsed/remaining, one-line step, expand trajectory.
