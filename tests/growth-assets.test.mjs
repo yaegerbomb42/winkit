@@ -98,7 +98,6 @@ console.log("growth-assets: domain+llms ok");
 import { existsSync } from "node:fs";
 const PUBLIC_PAGES = [
   ["https://winkit.live/", "index.html"],
-  ["https://winkit.live/apps/winkit/", "apps/winkit/index.html"],
   ["https://winkit.live/legal/privacy.html", "legal/privacy.html"],
   ["https://winkit.live/legal/terms.html", "legal/terms.html"],
   ["https://winkit.live/legal/aup.html", "legal/aup.html"],
@@ -127,7 +126,7 @@ for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i
   assert.ok(!banned.test(app.description), `JSON-LD must not claim ${banned}`);
 assert.ok(graph.some((n) => n["@type"] === "WebSite"), "JSON-LD WebSite node");
 
-for (const [url, file] of PUBLIC_PAGES.slice(2)) {
+for (const [url, file] of PUBLIC_PAGES.slice(1)) {
   const html = read(file);
   assert.match(html, /<meta name=["']?description["']? content=["'][^"']{20,}["']/,
                `${file} meta description`);
@@ -211,3 +210,18 @@ for (const fact of [/pull request/i, /never push (to )?main/i, /npm test/,
 assert.ok(contrib.includes(advisory),
           "CONTRIBUTING.md routes security reports private, not public issues");
 console.log("growth-assets: community health ok");
+
+/* Redirect stub hygiene: apps/winkit/index.html is a 976-byte JS/meta-refresh
+   stub to the root (pairing links preserved), not an indexable page. Listing
+   it in the sitemap asks crawlers to index a redirect whose canonical points
+   elsewhere; its canonical must also be the absolute root URL, not a relative
+   "../../" that only resolves when served from exactly that path. */
+const stub = read("apps/winkit/index.html");
+assert.match(stub, /http-equiv="refresh"/, "apps/winkit stub is a redirect");
+assert.ok(!locs.includes("https://winkit.live/apps/winkit/"),
+          "sitemap must not list the apps/winkit redirect stub");
+assert.ok(stub.includes('<link rel="canonical" href="https://winkit.live/">'),
+          "stub canonical is the absolute root URL");
+assert.ok(stub.includes("location.hash"),
+          "stub still preserves #pair= deep links");
+console.log("growth-assets: redirect stub ok");
