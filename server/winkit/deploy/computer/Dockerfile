@@ -13,9 +13,9 @@ ARG INSTALL_BLENDER=0
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
        ca-certificates chromium curl fluxbox fonts-dejavu-core novnc \
-       procps websockify x11vnc xterm xvfb \
+       procps tigervnc-tools websockify x11vnc xterm xvfb \
   && if [ "$INSTALL_BLENDER" = "1" ]; then \
-       apt-get install -y --no-install-recommends blender; \
+       apt-get install -y --no-install-recommends blender libegl1 libgl1-mesa-dri; \
      fi \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --create-home --uid 10001 winkit \
