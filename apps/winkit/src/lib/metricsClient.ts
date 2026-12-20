@@ -1,0 +1,174 @@
+/**
+ * Business metrics client (CEO lane). Talks to the daemon's flag-gated
+ * /metrics endpoints. Events are allowlisted server-side (shared/metrics.mjs):
+ * type + anonymous id + optional UTM slugs + run outcome class. No task text,
+ * keys, or PII ever leave through here. When the daemon has metrics off,
+ * emit() is a silent no-op and fetchSummary() reports enabled:false so the
+ * dashboard can show an honest empty state instead of invented numbers.
+ */
+import { daemonBase, daemonHeaders, type Link } from "./daemon";
+import type { Settings } from "./settings";
+
+export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback";
+
+export type MetricsSummary = {
+  enabled: boolean;
+  note?: string;
+  generatedAt: number;
+  empty: boolean;
+  eventCount: number;
+  uniqueUsers: number;
+  northStar: { metric: string; users: number; rateFromFirstRun: number | null; rateFromVisit: number | null };
+  funnel: { stage: string; users: number; conversionFromVisit: number | null }[];
+  channels: ({ source: string; secondTaskRate: number | null } & Record<string, number | string | null>)[];
+  cohorts: {
+    day: string;
+    size: number;
+    d1Rate: number | null;
+    d7Rate: number | null;
+    d30Rate: number | null;
+  }[];
+  experiments: Record<string, Record<string, Record<string, number>>>;
+  feedback: { count: number; averageRating: number | null; categories: Record<string, number> };
+  runs: {
+    total: number;
+    outcomes: Record<string, number>;
+    successRate: number | null;
+    uncertainRate: number | null;
+    medianTimeToFirstOutputMs: number | null;
+  };
+};
+
+const ANON_KEY = "winkit-metrics-anon-id";
+const UTM_KEY = "winkit-metrics-utm";
+
+/** Stable per-browser anonymous id; random, rotatable by clearing storage. */
+export function metricsAnonId(): string {
+  try {
+    const existing = localStorage.getItem(ANON_KEY);
+    if (existing && /^[A-Za-z0-9_-]{8,64}$/.test(existing)) return existing;
+    const id = "anon-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+    localStorage.setItem(ANON_KEY, id);
+    return id;
+  } catch {
+    return "anon-ephemeral";
+  }
+}
+
+/** First-touch UTM capture from the landing URL; slugs only, stored locally. */
+export function captureUtm(search: string = typeof location !== "undefined" ? location.search : ""): {
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+} {
+  try {
+    const stored = localStorage.getItem(UTM_KEY);
+    if (stored) return JSON.parse(stored) as ReturnType<typeof captureUtm>;
+    const q = new URLSearchParams(search);
+    const slug = (v: string | null) => (v && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v) ? v.toLowerCase() : undefined);
+    const utm = { utmSource: slug(q.get("utm_source")), utmMedium: slug(q.get("utm_medium")), utmCampaign: slug(q.get("utm_campaign")) };
+    if (utm.utmSource || utm.utmMedium || utm.utmCampaign) localStorage.setItem(UTM_KEY, JSON.stringify(utm));
+    return utm;
+  } catch {
+    return {};
+  }
+}
+
+/** Fire-and-forget funnel event. No-op offline; daemon drops it when disabled. */
+export function emitMetric(
+  s: Settings,
+  link: Link,
+  type: MetricEventType,
+  extra: { outcome?: string; durationMs?: number; timeToFirstOutputMs?: number; experiment?: string; variant?: string; rating?: number; category?: string } = {},
+): void {
+  if (link !== "online") return;
+  const event = { type, anonId: metricsAnonId(), ts: Date.now(), ...captureUtm(), ...extra };
+  fetch(`${daemonBase(s)}/metrics/events`, {
+    method: "POST",
+    headers: daemonHeaders(s),
+    credentials: "include",
+    body: JSON.stringify({ events: [event] }),
+  }).catch((e) => console.warn("[winkit:metrics] emit failed (best-effort)", e instanceof Error ? e.message : e));
+}
+
+export type PublicMetricEventType = "visit" | "connect" | "first_run" | "second_task" | "landing_vote" | "waitlist";
+
+/** Anonymous funnel emit for pre-connect traffic (visit/vote). No auth
+ * headers, no credentials; daemon only accepts it when the operator opted
+ * into WINKIT_METRICS_PUBLIC=1, otherwise it 404s and is dropped. */
+export function emitPublicMetric(
+  s: Settings,
+  type: PublicMetricEventType,
+  extra: { experiment?: string; variant?: string } = {},
+): void {
+  const event = { type, anonId: metricsAnonId(), ts: Date.now(), ...captureUtm(), ...extra };
+  fetch(`${daemonBase(s)}/metrics/public/events`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ events: [event] }),
+    keepalive: true,
+  }).catch((e) => console.warn("[winkit:metrics] public emit failed (best-effort)", e instanceof Error ? e.message : e));
+}
+
+const TASK_START_KEY = "winkit-metrics-task-starts";
+
+/** Returns first_run/second_task for the first two dispatched tasks, else
+ * null. Local counter only; the event itself carries no task content. */
+export function nextTaskStartMetric(): "first_run" | "second_task" | null {
+  try {
+    const next = (Number(localStorage.getItem(TASK_START_KEY)) || 0) + 1;
+    localStorage.setItem(TASK_START_KEY, String(next));
+    return next === 1 ? "first_run" : next === 2 ? "second_task" : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchMetricsSummary(s: Settings): Promise<MetricsSummary> {
+  const r = await fetch(`${daemonBase(s)}/metrics/summary`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
+  if (!r.ok) throw new Error(`metrics summary failed (${r.status})`);
+  return (await r.json()) as MetricsSummary;
+}
+
+export function metricsExportUrl(s: Settings): string {
+  return `${daemonBase(s)}/metrics/export`;
+}
+
+const TASK_COUNT_KEY = "winkit-metrics-task-count";
+
+/** Local-only task counter: drives the post-second-task interview prompt. */
+export function recordTaskCompleted(): number {
+  try {
+    const next = (Number(localStorage.getItem(TASK_COUNT_KEY)) || 0) + 1;
+    localStorage.setItem(TASK_COUNT_KEY, String(next));
+    return next;
+  } catch {
+    return 0;
+  }
+}
+
+export function secondTaskDone(): boolean {
+  try {
+    return (Number(localStorage.getItem(TASK_COUNT_KEY)) || 0) >= 2;
+  } catch {
+    return false;
+  }
+}
+
+export type ExperimentResult = {
+  id: string;
+  flag: string;
+  status: string;
+  hypothesis: string;
+  primaryMetric: string;
+  killCriteria: { minFirstRunsPerVariant: number; killIfSecondTaskRateBelow: number; winnerMargin: number };
+  variants: { id: string; label: string; visit: number; firstRun: number; secondTask: number; votes: number; secondTaskRate: number | null; verdict: string }[];
+  winner: string | null;
+  state: string;
+};
+
+export async function fetchExperiments(s: Settings): Promise<{ enabled: boolean; experiments: ExperimentResult[] }> {
+  const r = await fetch(`${daemonBase(s)}/experiments`, { headers: daemonHeaders(s), credentials: "include", cache: "no-store" });
+  if (!r.ok) throw new Error(`experiments failed (${r.status})`);
+  return (await r.json()) as { enabled: boolean; experiments: ExperimentResult[] };
+}

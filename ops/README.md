@@ -9,14 +9,15 @@ read `AGENTS.md` here first.
 ```
                         Internet
                            │
-   yaegerbomb42.github.io  │  147-224-158-118.sslip.io  (Let's Encrypt, NPM)
-   (GitHub Pages, static)  │        │
+   winkit.live (primary)   │  147-224-158-118.sslip.io  (Let's Encrypt, NPM)
+   github.io (Pages mirror)│        │
         │                  ▼        │
         │        ┌──────────────────────────────┐
         └───────►│ traffic-controller           │  Nginx Proxy Manager (OpenResty)
                  │  ~/puck-battle-arena/npm-data│  :80/:81/:443 public
-                 │  sslip host = hand-written   │
-                 │  55.conf  (fragile — see ops)│
+                 │  file-managed hosts:        │
+                 │  55.conf + 60/61.conf       │
+                 │  (fragile — see ops/proxy/) │
                  └──────────────┬───────────────┘
                        172.17.0.1 bind
                        ┌────────▼─────────┐
@@ -85,4 +86,4 @@ node ops/scripts/audit-storage.mjs      # persistence touchpoint scan (see ops/S
 - [ ] Unify Winkit: deploy daemon from `main:server/winkit` only; retire `winkit-source` branch flow.
 - [ ] Migrate `55.conf` routing into NPM DB (or version the file in `ops/proxy/` with a restore script).
 - [ ] Set GitHub repo secrets for `deploy-vps.yml`; consider branch protection on `winkit-source`.
-- [ ] Pages serves the whole repo tree, so `ops/` and `server/` are publicly readable at yaegerbomb42.github.io (everything committed is scanned public-safe). If that stops being acceptable, publish Pages from a `docs/` root or a separate repo — deliberate migration, not a quick toggle.
+- [ ] The GitHub Pages mirror serves the whole repo tree, so `ops/` and `server/` are publicly readable at yaegerbomb42.github.io (everything committed is scanned public-safe). If that stops being acceptable, publish Pages from a `docs/` root or a separate repo — deliberate migration, not a quick toggle.

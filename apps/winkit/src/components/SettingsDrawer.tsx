@@ -15,6 +15,8 @@ import { ComputePanel } from "./ComputePanel";
 import { ComputeModeToggle } from "./ComputeModeToggle";
 import { ProviderProfilesPanel } from "./ProviderProfilesPanel";
 import { SchedulerPanel } from "./SchedulerPanel";
+import { BusinessPanel } from "./BusinessPanel";
+import { FeedbackPanel } from "./FeedbackPanel";
 import { GenomePanel } from "./GenomePanel";
 import { CampaignStudio } from "./CampaignStudio";
 import { SkillPackRunner } from "./SkillPackRunner";
@@ -209,6 +211,12 @@ function ComputeTab({ s, link, state, refresh }: { s: Settings; link: Link; stat
       </Section>
       <Section title="Scheduled runs" hint={link === "online" ? "unattended" : undefined}>
         <SchedulerPanel s={s} link={link} />
+      </Section>
+      <Section title="Business metrics" hint="funnel · cohorts">
+        <BusinessPanel s={s} link={link} />
+      </Section>
+      <Section title="Help improve Winkit" hint="opt-in">
+        <FeedbackPanel s={s} link={link} />
       </Section>
     </div>
   );

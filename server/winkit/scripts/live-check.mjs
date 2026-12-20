@@ -16,8 +16,8 @@
 
 import { fileURLToPath } from "node:url";
 
-export const DEFAULT_PAGES_URL = "https://yaegerbomb42.github.io/apps/winkit/";
-export const DEFAULT_RUNNER_URL = "https://147-224-158-118.sslip.io/winkit/health";
+export const DEFAULT_PAGES_URL = "https://winkit.live/apps/winkit/";
+export const DEFAULT_RUNNER_URL = "https://api.winkit.live/health";
 export const DEFAULT_OLLAMA_HOST = "http://127.0.0.1:11434";
 export const DEFAULT_TIMEOUT_MS = 5000;
 

@@ -69,6 +69,14 @@
   #start:hover{background:var(--green-dark)}
   #start:disabled{opacity:.45;cursor:not-allowed}
   .underbar{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;align-items:baseline}
+  .tpl-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+  .tpl-label{font-size:13px;color:var(--muted);font-weight:600;margin-right:2px}
+  .tpl-chip{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
+  .tpl-chip:hover{border-color:var(--green);color:var(--green-dark)}
+  .sched-row{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;align-items:center}
+  .sched-row label{font-size:13px;color:var(--muted);font-weight:600}
+  .sched-row select{font:inherit;font-size:14px;min-height:38px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
+  .sched-row select:focus{border-color:var(--green)}
   .notice{margin-top:16px;font-size:14px;color:var(--danger);white-space:pre-wrap}
   .notice:empty{display:none}
   #view-setup{padding-top:8dvh}
@@ -162,6 +170,48 @@
   .waitlist-row input:focus,.waitlist-row select:focus{border-color:var(--green)}
   #waitlist-status{font-size:14px;margin-top:10px;white-space:pre-wrap}
   #waitlist-status.ok{color:var(--green-dark)}#waitlist-status.err{color:var(--danger)}
+  .onboard{margin-top:22px;background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:16px 18px}
+  .onboard h2{font-size:17px;margin:0 0 4px;letter-spacing:-.01em}
+  .onboard ol{margin:10px 0;padding-left:22px;color:var(--muted);font-size:14.5px}
+  .onboard li{margin:4px 0}.onboard li.done{color:var(--green-dark);font-weight:600}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+  .chip{border:1px solid var(--line);background:transparent;border-radius:999px;padding:7px 13px;min-height:38px;font-size:13.5px;color:var(--ink);text-align:left}
+  .chip:hover{border-color:var(--green);color:var(--green-dark)}
+  .health-dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px;background:var(--muted)}
+  .health-dot.ok{background:var(--green)}.health-dot.bad{background:var(--danger)}.health-dot.warn{background:#c98a00}
+  .shared-banner{background:var(--green-soft);border:1.5px solid var(--green);border-radius:12px;padding:12px 14px;font-size:14.5px;margin-bottom:18px}
+  .wrap.chat-wide{max-width:1180px}
+  #view-chat{padding-top:18px}
+  .chat-shell{display:grid;grid-template-columns:240px minmax(0,1fr) 300px;gap:14px;align-items:start}
+  .chat-side,.chat-main,.computer-pane{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px}
+  .chat-side h2,.computer-pane h2{font-size:15px;margin:0 0 10px;letter-spacing:-.01em}
+  .chat-runs{list-style:none;margin:10px 0;padding:0;max-height:52dvh;overflow:auto}
+  .chat-runs li{border-top:1px solid var(--line)}
+  .chat-runs button{width:100%;text-align:left;background:none;border:0;padding:10px 4px;color:var(--ink);min-height:44px}
+  .chat-runs button[aria-current="true"]{background:var(--green-soft);border-radius:8px}
+  .chat-runs .t{display:block;font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .chat-runs .m{display:block;color:var(--muted);font-size:12px}
+  .thread{display:flex;flex-direction:column;gap:12px;min-height:320px;max-height:62dvh;overflow:auto;padding:4px 2px}
+  .msg{max-width:88%;border-radius:14px;padding:11px 14px;white-space:pre-wrap;word-break:break-word;font-size:15px}
+  .msg.user{align-self:flex-end;background:var(--green);color:#fff}
+  .msg.assistant{align-self:flex-start;background:var(--bg);border:1px solid var(--line)}
+  .msg.system{align-self:stretch;max-width:100%;background:transparent;border:1px dashed var(--line);color:var(--muted);font-size:13px}
+  .msg .who{display:block;font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;opacity:.75;margin-bottom:4px}
+  .composer{display:flex;gap:8px;margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+  .composer textarea{flex:1;min-width:0;font:inherit;font-size:16px;border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg);color:var(--ink);resize:none}
+  .screen{aspect-ratio:16/10;background:#1c1a17;color:#e7f2ea;border-radius:10px;display:flex;align-items:center;justify-content:center;text-align:center;padding:16px;font-size:13px;line-height:1.5}
+  .pane-rows{list-style:none;margin:12px 0;padding:0;font-size:13px}
+  .pane-rows li{border-top:1px solid var(--line);padding:8px 2px;overflow-wrap:anywhere}
+  .pane-rows .m{color:var(--muted)}
+  .screen.has-frame{padding:0;overflow:hidden}
+  .screen iframe{width:100%;height:100%;border:0;display:block;background:#1c1a17}
+  .computer-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+  .computer-controls label{font-size:13px;font-weight:600}
+  .computer-controls select{font:inherit;font-size:14px;border:1.5px solid var(--line);border-radius:999px;padding:8px 12px;min-height:44px;background:var(--bg);color:var(--ink)}
+  .computer-controls .primary,.computer-controls .ghost{flex:1 1 auto}
+  #computer-status{font-size:13px;margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+  #computer-status.err{color:var(--danger)}#computer-status.ok{color:var(--green-dark)}
+  @media (max-width:900px){.chat-shell{grid-template-columns:1fr}.chat-runs{max-height:180px}.thread{max-height:none}}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   @media (max-width:560px){
     body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
@@ -176,7 +226,7 @@
 <div class="wrap">
   <header>
     <div class="wordmark">winkit<span class="dot">.</span></div>
-    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button></div>
+    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)">Workspace</button> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button></div>
   </header>
   <main>
     <section id="view-home">
@@ -190,13 +240,37 @@
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
+      <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
+      <div class="sched-row">
+        <label for="schedule-select">Repeat</label>
+        <select id="schedule-select" aria-describedby="schedule-next">
+          <option value="once">Once</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+        </select>
+        <span class="quiet" id="schedule-next" aria-live="polite"></span>
+        <button class="linkish" id="notify-btn" type="button">Notify me when a run finishes</button>
+      </div>
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
         <button class="linkish" id="past-link" type="button">Past runs</button>
+        <button class="linkish" id="home-workspace-link" type="button">Workspace (chat + computer)</button>
         <button class="linkish" id="home-run-link" type="button" hidden>Run in progress — back to it</button>
         <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
+      <section class="onboard" id="onboard" aria-labelledby="onboard-title" hidden>
+        <h2 id="onboard-title">First output in under 2 minutes</h2>
+        <p class="quiet" style="margin:0">Fastest path: pick an example (or type your own), connect a free model, press Start. No account.</p>
+        <ol id="onboard-steps"></ol>
+        <div class="chips" id="example-chips" role="group" aria-label="Example tasks"></div>
+        <div class="setup-actions" style="margin-top:14px">
+          <button class="primary" id="onboard-connect" type="button">Connect a free model</button>
+          <button class="ghost" id="install-btn" type="button" hidden>Install Winkit</button>
+          <button class="ghost" id="onboard-dismiss" type="button">Dismiss</button>
+        </div>
+        <p class="hint" id="install-hint"></p>
+      </section>
       <section class="pricing" id="pricing" aria-labelledby="pricing-title">
         <h2 id="pricing-title">Pricing</h2>
         <p class="sub" style="margin-bottom:0">The core is free and stays free. A hosted Always-On tier is planned but <strong>not yet available</strong> — the waitlist below is the only way to sign up today, and joining it charges nothing. Hosted would sell uptime and isolation, not model quota: you bring your own provider keys (BYO keys), and your inference stays billed to your own provider account. No ads.</p>
@@ -289,6 +363,7 @@
     </section>
 
     <section id="view-output" hidden>
+      <p class="shared-banner" id="shared-banner" hidden></p>
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <p class="output-meta" id="output-meta"></p>
@@ -296,6 +371,8 @@
         <button class="primary" id="output-new" type="button">New task</button>
         <button class="ghost" id="output-copy" type="button">Copy output</button>
         <button class="ghost" id="output-download" type="button">Download journal</button>
+        <button class="ghost" id="output-share" type="button">Share replay link</button>
+        <button class="ghost" id="output-import" type="button" hidden>Save to my runs</button>
         <button class="ghost" id="output-past" type="button">Past runs</button>
       </div>
       <details class="log" id="output-log-wrap">
@@ -310,6 +387,44 @@
       <p class="quiet" id="past-empty" hidden>No runs yet on this browser. Start one from the task bar and it will land here with its output and replay.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
     </section>
+    <section id="view-chat" hidden>
+      <div class="chat-shell">
+        <aside class="chat-side" aria-label="Runs">
+          <h2 tabindex="-1" data-focus>Workspace</h2>
+          <button class="primary" id="chat-new" type="button" style="width:100%">New task</button>
+          <ul class="chat-runs" id="chat-runs"></ul>
+          <p class="quiet" id="chat-runs-empty" hidden>No runs yet. Start one below or from the task bar.</p>
+          <button class="linkish" id="chat-dashboard" type="button">Dashboard</button>
+          <button class="linkish" id="chat-home" type="button">Single task bar</button>
+        </aside>
+        <div class="chat-main">
+          <div class="thread" id="chat-thread" aria-live="polite"></div>
+          <form class="composer" id="chat-form">
+            <textarea id="chat-input" rows="2" placeholder="Message Winkit — a new task runs for the selected time budget" aria-label="New task message"></textarea>
+            <button class="primary" id="chat-send" type="submit">Start</button>
+          </form>
+          <p class="hint" id="chat-hint"></p>
+        </div>
+        <aside class="computer-pane" aria-label="Agent computer">
+          <h2>Agent computer</h2>
+          <div class="screen" id="computer-screen" aria-label="Agent computer screen">No live screen yet.<br>This panel shows real daemon state only — nothing is faked, and no screen appears until a real session is running.</div>
+          <ul class="pane-rows" id="computer-rows"></ul>
+          <div class="computer-controls" id="computer-controls" hidden>
+            <label for="computer-tier" id="computer-tier-label">Tier</label>
+            <select id="computer-tier" aria-label="Computer session tier">
+              <option value="free">Free</option>
+              <option value="paid">Paid</option>
+            </select>
+            <button class="primary" id="computer-request" type="button" aria-label="Request an agent computer session">Request computer</button>
+            <button class="ghost" id="computer-pause" type="button" aria-label="Pause the agent computer session" hidden>Pause</button>
+            <button class="ghost danger" id="computer-stop" type="button" aria-label="Stop the agent computer session" hidden>Stop</button>
+          </div>
+          <p id="computer-status" aria-live="polite"></p>
+          <button class="ghost" id="computer-refresh" type="button">Refresh daemon state</button>
+          <button class="linkish" id="computer-setup" type="button">Pair / connect</button>
+        </aside>
+      </div>
+    </section>
     <section id="view-dashboard" hidden>
       <h2 tabindex="-1" data-focus>Dashboard</h2>
       <p class="sub" style="margin-bottom:0">Everything Winkit knows on this browser: runs, providers, ledger, routing, pillars, analytics. Measured means counted here; fixture means an estimate; empty means empty. Runs without a verify pass are tagged unverified.</p>
@@ -322,7 +437,7 @@
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a hosted Always-On tier is planned, waitlist only, and not yet available — no third-party tracker — analytics stay in this browser (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, h = home, outside text fields.</footer>
+  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a hosted Always-On tier is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only, no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a></footer>
 </div>
 <script>
 "use strict";
@@ -463,13 +578,37 @@ function loadSettings() {
       daemonTokenBase: typeof s.daemonTokenBase === "string" ? s.daemonTokenBase.replace(/\/+$/, "") : "",
       preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
       validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
-      cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : ""
+      cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : "",
+      health: (s.health && typeof s.health === "object") ? s.health : {},
+      onboardDismissed: !!s.onboardDismissed
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "" }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
 }
 let settings = loadSettings();
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
 
+/* Provider health: evidence from this browser only — validation and run
+   outcomes with timestamps/latency. No provider balance is claimed. */
+function recordHealth(id, ok, latencyMs, errorText) {
+  if (!PROVIDERS[id]) return;
+  const h = settings.health[id] || {};
+  const now = Date.now();
+  if (ok) { h.lastOkAt = now; h.lastError = ""; }
+  else { h.lastErrorAt = now; h.lastError = String(errorText || "failed").slice(0, 240); }
+  if (isFinite(latencyMs)) h.lastLatencyMs = Math.round(latencyMs);
+  settings.health[id] = h;
+  saveSettings();
+}
+function providerHealth(id) {
+  const p = PROVIDERS[id];
+  const connected = p.local ? !!settings.validated[id] : !!settings.keys[id];
+  const h = settings.health[id] || {};
+  if (!connected) return { state: "off", label: "Not connected" };
+  if (h.lastErrorAt && (!h.lastOkAt || h.lastErrorAt > h.lastOkAt))
+    return { state: "bad", label: "Last check failed " + new Date(h.lastErrorAt).toLocaleString() + (h.lastError ? " — " + h.lastError : "") };
+  if (h.lastOkAt) return { state: "ok", label: "Healthy — answered " + new Date(h.lastOkAt).toLocaleString() + (h.lastLatencyMs != null ? " in " + h.lastLatencyMs + "ms" : "") };
+  return { state: "warn", label: "Connected, not health-checked yet on this browser" };
+}
 function loadRuns() {
   try { const r = JSON.parse(localStorage.getItem(RUNS_KEY) || "[]"); return Array.isArray(r) ? r : []; }
   catch { return []; }
@@ -481,9 +620,12 @@ function saveRun(run) {
     try { localStorage.setItem(RUNS_KEY, JSON.stringify([run])); } catch { /* give up quietly, output is on screen */ } }
 }
 
-/* ---------- local-only analytics ----------
-   No third-party tracker, and none is sent anywhere: events live only in
-   this browser under winkit.events.v1 (capped at 500). Each event is
+/* ---------- analytics (local log + anonymous funnel counts) ----------
+   No third-party tracker. Events live in this browser under
+   winkit.events.v1 (capped at 500); on winkit.live only, funnel events
+   (visit/connect/first_run/second_task/waitlist) are also sent as anonymous
+   counts to our own daemon (random anon id + UTM slugs, nothing else).
+   Each event is
    {t, event, utm:{source,medium,campaign,content}} plus, where relevant,
    provider / engine / budget / status from a fixed allowlist. Task text,
    keys, and other PII are never recorded — trackEvent drops every field
@@ -529,7 +671,32 @@ function trackEvent(event, extra) {
   }
   log.events.push(entry);
   saveEventLog(log);
+  emitPublicMetric(entry);
   return entry;
+}
+/* Anonymous funnel emit to our own daemon, winkit.live only. Allowlisted
+   server-side; dropped unless the operator enabled public metrics. */
+const PUBLIC_METRIC_EVENTS = { visit: "visit", connect: "connect", first_run: "first_run", second_task: "second_task", waitlist_join: "waitlist" };
+function metricsAnonId() {
+  try {
+    let id = localStorage.getItem("winkit.metrics.anon.v1");
+    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+      id = "anon-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      localStorage.setItem("winkit.metrics.anon.v1", id);
+    }
+    return id;
+  } catch { return "anon-ephemeral"; }
+}
+function emitPublicMetric(entry) {
+  try {
+    const publicType = PUBLIC_METRIC_EVENTS[entry.event];
+    if (!publicType) return;
+    if (location.hostname !== "winkit.live" && location.hostname !== "www.winkit.live") return;
+    const utm = entry.utm || {};
+    const body = JSON.stringify({ events: [{ type: publicType, anonId: metricsAnonId(), ts: entry.t,
+      utmSource: utm.source || undefined, utmMedium: utm.medium || undefined, utmCampaign: utm.campaign || undefined }] });
+    fetch("/winkit/metrics/public/events", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
+  } catch { /* analytics never break a run */ }
 }
 function trackVisit() {
   const log = loadEventLog();
@@ -751,10 +918,11 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 }
 
 /* ---------- views ---------- */
-const VIEWS = ["home", "setup", "run", "output", "past", "dashboard"];
+const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
 let currentView = "home";
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
+  document.querySelector(".wrap").classList.toggle("chat-wide", view === "chat");
   window.scrollTo(0, 0);
   if (currentView !== view) {
     currentView = view;
@@ -807,6 +975,106 @@ function autoGrow() {
   const t = $("task");
   t.style.height = "auto";
   t.style.height = Math.min(t.scrollHeight, innerHeight * 0.38) + "px";
+}
+
+/* ---------- templates, repeat preference, notifications ----------
+   Chips mirror server/winkit/daemon/runs/templates.mjs (same ids/presets);
+   the prompt is filled with [bracketed] blanks for the user to replace.
+   Repeat is a preference saved in this browser only: repeats do not
+   auto-start yet (no daemon wiring), and the copy says so. */
+const TASK_TEMPLATES = [
+  { id: "research-report", title: "Research report", preset: "1h", prompt: "Research [topic] and write a report that answers: [question]. Short answer first, then evidence for and against with a source per factual claim, then what is still unknown. Say plainly where you could not verify something." },
+  { id: "monitoring-watch", title: "Monitoring watch", preset: "10m", prompt: "Check [source] for changes about [what to watch]. Report only what is new or different, with dates; if nothing material changed, say exactly that in one line." },
+  { id: "overnight-coding", title: "Overnight coding", preset: "12h", prompt: "Work on [repo or project]: [goal]. Small verified steps, run the relevant tests and record real exit codes, never claim a test passed without running it. Finish with a handoff note: what changed, what was verified, what remains unverified." },
+  { id: "content-pipeline", title: "Content pipeline", preset: "30m", prompt: "Turn this material into [5] [short posts] about [topic]: [paste material]. Plain, specific voice, concrete hook each, flag any claim you could not verify instead of repeating it as fact." },
+  { id: "daily-brief", title: "Daily brief", preset: "10m", prompt: "Write today's brief covering [topics]. Lead with the three things that most affect today's decisions, date every item, and say when a topic has no news instead of padding it." },
+  { id: "competitor-watch", title: "Competitor watch", preset: "30m", prompt: "Check what [competitors] have shipped, announced, or changed since the last check, focusing on product, pricing, and positioning. Date and source each move, separate facts from rumours, end with the single move most worth reacting to — or say none is." },
+  { id: "inbox-calendar-digest", title: "Inbox & calendar digest", preset: "10m", prompt: "Digest my inbox and calendar for [today and tomorrow]: mail grouped into needs-a-reply (one-line suggested reply each), needs-a-decision, and FYI; events with conflicts and prep flags. Never invent a sender, time, or commitment not in the source data." },
+  { id: "data-cleanup", title: "Data cleanup", preset: "1h", prompt: "Clean [dataset]: [goal]. Profile first with counts, change a copy never the original, audit-log every change class with before/after counts, and quarantine rows you cannot fix confidently instead of guessing values." }
+];
+function renderTemplateChips() {
+  const row = $("tpl-row");
+  for (const t of TASK_TEMPLATES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tpl-chip";
+    b.textContent = t.title;
+    b.title = "Fill the task bar with the " + t.title + " template (" + t.preset + ")";
+    b.addEventListener("click", () => {
+      const task = $("task");
+      task.value = t.prompt;
+      settings.preset = t.preset;
+      saveSettings();
+      renderPresets();
+      autoGrow();
+      refreshStart();
+      $("home-notice").textContent = "";
+      task.focus();
+      const blank = t.prompt.match(/\[[^\]]+\]/);
+      if (blank) task.setSelectionRange(blank.index, blank.index + blank[0].length);
+    });
+    row.appendChild(b);
+  }
+}
+const SCHEDULE_KEY = "winkit.v2.schedule";
+const SCHEDULE_PERIOD_MS = { daily: 24 * 3600e3, weekly: 7 * 24 * 3600e3 };
+function loadSchedule() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SCHEDULE_KEY) || "{}");
+    return { kind: ["once", "daily", "weekly"].includes(s.kind) ? s.kind : "once",
+             nextRunAt: Number.isFinite(s.nextRunAt) ? s.nextRunAt : null,
+             task: typeof s.task === "string" ? s.task : "" };
+  } catch { return { kind: "once", nextRunAt: null, task: "" }; }
+}
+function saveSchedule(sched) {
+  try { localStorage.setItem(SCHEDULE_KEY, JSON.stringify(sched)); } catch { /* blocked storage: preference just won't persist */ }
+}
+function renderSchedule() {
+  const sched = loadSchedule();
+  $("schedule-select").value = sched.kind;
+  if (sched.kind === "once" || !sched.nextRunAt) {
+    $("schedule-next").textContent = "";
+    return;
+  }
+  let next = sched.nextRunAt;
+  const period = SCHEDULE_PERIOD_MS[sched.kind];
+  while (next <= Date.now()) next += period;
+  if (next !== sched.nextRunAt) saveSchedule({ ...sched, nextRunAt: next });
+  $("schedule-next").textContent = "Next would be " + new Date(next).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    + ". Saved in this browser only — repeats don't auto-start yet.";
+}
+function initSchedule() {
+  renderSchedule();
+  $("schedule-select").addEventListener("change", (e) => {
+    const kind = e.target.value;
+    saveSchedule({ kind, task: $("task").value.trim(),
+                   nextRunAt: kind === "once" ? null : Date.now() + SCHEDULE_PERIOD_MS[kind] });
+    renderSchedule();
+  });
+}
+function refreshNotifyBtn() {
+  const btn = $("notify-btn");
+  if (!("Notification" in window)) { btn.textContent = "Notifications aren't supported in this browser"; btn.disabled = true; return; }
+  if (Notification.permission === "granted") { btn.textContent = "Run notifications on"; btn.disabled = true; }
+  else if (Notification.permission === "denied") { btn.textContent = "Notifications blocked in browser settings"; btn.disabled = true; }
+  else { btn.textContent = "Notify me when a run finishes"; btn.disabled = false; }
+}
+function initNotify() {
+  refreshNotifyBtn();
+  $("notify-btn").addEventListener("click", async () => {
+    try { await Notification.requestPermission(); } catch { /* older browsers: callback form */ }
+    refreshNotifyBtn();
+  });
+}
+function notifyRunFinished(run, status) {
+  const type = ["done", "time-up", "step-limit"].includes(status) ? "done"
+    : status === "failed" ? "failed" : status === "uncertain" ? "uncertain" : null;
+  if (!type || !("Notification" in window) || Notification.permission !== "granted") return;
+  const title = type === "done" ? "Winkit run done" : type === "failed" ? "Winkit run failed" : "Winkit run outcome uncertain";
+  try {
+    const n = new Notification(title, { body: String(run.task || "").slice(0, 140), tag: run.id });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch { /* notification construction can throw on some mobile browsers; the output is on screen anyway */ }
 }
 
 /* ---------- setup ---------- */
@@ -923,7 +1191,9 @@ async function saveSetup() {
       settings.cloudflareAccountId = $("account-id").value.trim();
       if (!settings.cloudflareAccountId) throw new ProviderError(0, "Paste your Cloudflare account id too — it goes in the URL path, alongside the API token.");
     }
+    const healthT0 = performance.now();
     const offered = await validateProvider(setupProvider, key);
+    recordHealth(setupProvider, true, performance.now() - healthT0);
     settings.providerId = setupProvider;
     settings.validated[setupProvider] = offered;
     const chosen = $("model-select").value;
@@ -938,6 +1208,7 @@ async function saveSetup() {
     status.className = "ok";
     status.textContent = p.name + " answered. Using " + settings.model + ". Key saved only in this browser.";
     refreshModelLink();
+    renderOnboarding();
     probeDaemon();
     if (pendingTask) {
       const t = pendingTask; pendingTask = null;
@@ -945,6 +1216,7 @@ async function saveSetup() {
       startRun(t);
     }
   } catch (err) {
+    recordHealth(setupProvider, false, null, err && err.message);
     status.className = "err";
     status.textContent = err && err.message ? err.message : "Setup failed for an unknown reason.";
   } finally { refreshSetupSave(); }
@@ -1005,6 +1277,10 @@ function renderMarkdown(text) {
 let shownRun = null;
 function showOutput(run) {
   shownRun = run;
+  const banner = $("shared-banner");
+  banner.hidden = !run.shared;
+  if (run.shared) banner.textContent = "Shared replay — read-only, carried in the link itself; nothing was uploaded." + (run.truncated ? " Long output/journal was truncated to fit the link." : "");
+  $("output-import").hidden = !run.shared;
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
   const vTag = $("output-verification");
   vTag.textContent = runVerification(run);
@@ -1038,6 +1314,323 @@ function renderPast() {
   show("past");
 }
 
+/* ---------- workspace (chat + computer) ---------- */
+let chatRunId = null;
+function chatRuns() {
+  const runs = loadRuns().slice();
+  if (active && !runs.some((r) => r.id === active.run.id)) runs.unshift(active.run);
+  return runs;
+}
+function renderWorkspace(runId) {
+  const runs = chatRuns();
+  const selected = runs.find((r) => r.id === (runId || chatRunId)) || runs[0] || null;
+  chatRunId = selected ? selected.id : null;
+  const list = $("chat-runs"); list.innerHTML = "";
+  $("chat-runs-empty").hidden = runs.length > 0;
+  for (const run of runs) {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.type = "button";
+    if (selected && run.id === selected.id) b.setAttribute("aria-current", "true");
+    b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+      esc(run.status) + " \u00b7 " + esc(run.presetLabel || "") + " \u00b7 " +
+      esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
+    b.addEventListener("click", () => renderWorkspace(run.id));
+    li.appendChild(b); list.appendChild(li);
+  }
+  const thread = $("chat-thread"); thread.innerHTML = "";
+  const addMsg = (cls, who, text) => {
+    const d = document.createElement("div");
+    d.className = "msg " + cls;
+    d.innerHTML = '<span class="who">' + esc(who) + "</span>" + esc(text);
+    thread.appendChild(d);
+  };
+  if (!selected) {
+    addMsg("assistant", "Winkit", "Give me a task and a deadline. I run one trajectory on a free model, local Ollama, or your paired daemon \u2014 and say UNCERTAIN instead of inventing output.");
+  } else {
+    addMsg("user", "You \u00b7 " + (selected.presetLabel || ""), selected.task);
+    for (const e of (selected.journal || []).slice(-30)) {
+      addMsg("system", e.kind + " \u00b7 " + fmtDuration(e.atMs), e.text);
+    }
+    if (selected.output) addMsg("assistant", "Winkit \u00b7 " + selected.status + " \u00b7 " + runVerification(selected), selected.output);
+    else if (selected.status === "running") addMsg("assistant", "Winkit", "Running\u2026 open the run view for the live clock and controls.");
+  }
+  $("chat-hint").textContent = "New messages start a fresh trajectory for " + currentPreset().spoken +
+    " (change the budget on the single task bar). Follow-up context is not carried yet \u2014 each run is one task, one output.";
+  show("chat");
+  refreshComputerPane();
+}
+/* Agent computer (daemon micro-VM sessions). Real state only: controls appear
+   only when the daemon is paired AND reports the computer enabled, and the
+   screen iframe exists only for a running session whose daemon reported a
+   real noVNC path. Everything else is plain-words state, never a fake desktop. */
+let computerBase = null;
+let computerSession = null;
+let computerBusy = false;
+let computerPollTimer = null;
+let computerHeartbeatTimer = null;
+let computerScreenSrc = "";
+const COMPUTER_LIVE_STATES = ["queued", "starting", "running", "paused"];
+function computerSetStatus(text, cls) {
+  const el = $("computer-status");
+  el.textContent = text || "";
+  el.className = cls || "";
+}
+function computerSetScreenText(text) {
+  const screen = $("computer-screen");
+  if (computerScreenSrc) { screen.innerHTML = ""; computerScreenSrc = ""; }
+  screen.classList.remove("has-frame");
+  screen.textContent = text;
+}
+function computerSetScreenFrame(src) {
+  if (computerScreenSrc === src) return; /* keep the live noVNC frame across polls */
+  const screen = $("computer-screen");
+  screen.innerHTML = "";
+  const frame = document.createElement("iframe");
+  frame.src = src;
+  frame.title = "Live agent computer screen (noVNC)";
+  frame.setAttribute("aria-label", "Live agent computer screen");
+  frame.referrerPolicy = "no-referrer";
+  screen.appendChild(frame);
+  screen.classList.add("has-frame");
+  computerScreenSrc = src;
+}
+function computerShowControls(show) {
+  $("computer-controls").hidden = !show;
+  if (!show) {
+    $("computer-request").hidden = true;
+    $("computer-pause").hidden = true;
+    $("computer-stop").hidden = true;
+    $("computer-tier").hidden = true;
+    $("computer-tier-label").hidden = true;
+  }
+}
+function computerSyncButtons() {
+  const s = computerSession;
+  const live = !!(s && COMPUTER_LIVE_STATES.includes(String(s.state || "").toLowerCase()));
+  $("computer-request").hidden = live;
+  $("computer-tier").hidden = live;
+  $("computer-tier-label").hidden = live;
+  const pauseBtn = $("computer-pause");
+  const state = s ? String(s.state || "").toLowerCase() : "";
+  pauseBtn.hidden = !(state === "running" || state === "paused");
+  pauseBtn.textContent = state === "paused" ? "Resume" : "Pause";
+  pauseBtn.setAttribute("aria-label", state === "paused"
+    ? "Resume the agent computer session" : "Pause the agent computer session");
+  $("computer-stop").hidden = !live;
+  for (const id of ["computer-request", "computer-pause", "computer-stop", "computer-tier", "computer-refresh"]) {
+    $(id).disabled = computerBusy;
+  }
+}
+function computerFmtBytes(n) {
+  const v = Number(n);
+  if (!isFinite(v) || v < 0) return "?";
+  if (v < 1024) return v + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let x = v / 1024, i = 0;
+  while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
+  return (x >= 100 ? Math.round(x) : x.toFixed(1)) + " " + units[i];
+}
+function computerStopTimers() {
+  if (computerPollTimer) { clearTimeout(computerPollTimer); computerPollTimer = null; }
+  if (computerHeartbeatTimer) { clearInterval(computerHeartbeatTimer); computerHeartbeatTimer = null; }
+}
+function computerScheduleTimers() {
+  computerStopTimers();
+  const s = computerSession;
+  if (!computerBase || !s || !COMPUTER_LIVE_STATES.includes(String(s.state || "").toLowerCase())) return;
+  const base = computerBase, id = String(s.id);
+  computerHeartbeatTimer = setInterval(async () => {
+    try {
+      const r = await daemonJson(base, "/computer/sessions/" + encodeURIComponent(id) + "/heartbeat",
+        { method: "POST", body: "{}" });
+      if (!r.ok) refreshComputerPane();
+    } catch { /* next poll reports the real state; a missed heartbeat is not hidden there */ }
+  }, 30000);
+  computerPollTimer = setTimeout(() => {
+    if (!$("view-chat").hidden) refreshComputerPane();
+    else computerScheduleTimers();
+  }, 10000);
+}
+async function computerAction(kind) {
+  if (computerBusy || !computerBase) return;
+  const base = computerBase;
+  const s = computerSession;
+  let path, options, verb;
+  if (kind === "request") {
+    path = "/computer/sessions";
+    options = { method: "POST", body: JSON.stringify({ tier: $("computer-tier").value }) };
+    verb = "Requesting a computer";
+  } else if (!s || !s.id) {
+    computerSetStatus("No computer session to " + kind + " — refresh daemon state first.", "err");
+    return;
+  } else if (kind === "stop") {
+    path = "/computer/sessions/" + encodeURIComponent(String(s.id));
+    options = { method: "DELETE" };
+    verb = "Stopping the computer";
+  } else {
+    path = "/computer/sessions/" + encodeURIComponent(String(s.id)) + "/" + kind;
+    options = { method: "POST", body: "{}" };
+    verb = kind === "pause" ? "Pausing the computer" : "Resuming the computer";
+  }
+  computerBusy = true;
+  computerSyncButtons();
+  computerSetStatus(verb + "…");
+  try {
+    const r = await daemonJson(base, path, options);
+    if (!r.ok) {
+      const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
+      computerSetStatus(verb + " failed: " + detail + ". State below is re-read from the daemon.", "err");
+    } else {
+      computerSetStatus(verb + " — done. State below is re-read from the daemon.", "ok");
+    }
+  } catch {
+    computerSetStatus(verb + " failed: daemon unreachable, so the outcome is UNCERTAIN. Refresh to see the real state.", "err");
+  } finally {
+    computerBusy = false;
+  }
+  await refreshComputerPane();
+}
+async function refreshComputerPane() {
+  const rows = $("computer-rows");
+  const render = (items) => { rows.innerHTML = items.map(([k, v]) =>
+    "<li><b>" + esc(k) + "</b><br><span class=\"m\">" + esc(v) + "</span></li>").join(""); };
+  if (computerPollTimer) { clearTimeout(computerPollTimer); computerPollTimer = null; }
+  render([["Daemon", "Checking…"]]);
+  const base = await probeDaemon();
+  if (!base) {
+    computerBase = null; computerSession = null; computerStopTimers();
+    computerShowControls(false);
+    render([
+      ["Daemon", "Not reachable — runs execute in this tab against your provider."],
+      ["Computer", "Not enabled here: no daemon is paired, so there is no agent computer to request. Pair a daemon to give the agent its own machine."],
+      ["Model", hasUsableModel() ? PROVIDERS[settings.providerId].name + " · " + effectiveModel(settings.providerId) : "None connected yet"]
+    ]);
+    computerSetScreenText("No live screen: no daemon computer is paired. This placeholder never fakes a desktop.");
+    return;
+  }
+  computerBase = base;
+  const paired = !!daemonTokenFor(base);
+  let health = "reachable";
+  try {
+    const res = await fetchWithTimeout(base + "/health", { method: "GET" }, 2000);
+    if (res.ok) { const h = await res.json(); health = "ok · version " + (h.version || "?") + " · mode " + (h.mode || "?") + " · vmAttach " + String(!!h.vmAttach); }
+  } catch { health = "health check failed"; }
+  const items = [
+    ["Daemon", base.replace(/^https?:\/\//, "") + (paired ? " · paired" : " · pairing needed for runs")],
+    ["Health", health],
+    ["Active run", active ? active.run.task + " (" + active.run.status + ")" : "None in this tab"]
+  ];
+  if (!paired) {
+    computerSession = null; computerStopTimers();
+    computerShowControls(false);
+    items.push(["Computer", "Daemon reachable but not paired — pair it to see whether its computer is enabled and to request a session."]);
+    render(items);
+    computerSetScreenText("Daemon reachable but not paired. Pair it to run tasks on that computer; no screen is shown until a real one exists.");
+    return;
+  }
+  try {
+    const r = await daemonJson(base, "/brain/state", { method: "GET" });
+    items.push(["Brain", r.ok ? "compiler/society/Context OS state available at /brain/state" : "no /brain/state yet (HTTP " + r.status + ") — redeploy daemon from current main"]);
+  } catch { items.push(["Brain", "could not ask daemon; state UNCERTAIN"]); }
+  let state = null;
+  try {
+    const r = await daemonJson(base, "/computer/state", { method: "GET" });
+    if (r.status === 404) {
+      computerSession = null; computerStopTimers();
+      computerShowControls(false);
+      items.push(["Computer", "Not enabled on this daemon: it has no /computer/state route yet — redeploy the daemon from current main to get computer sessions."]);
+      render(items);
+      computerSetScreenText("No live screen: this daemon does not offer computer sessions yet. Nothing is faked.");
+      return;
+    }
+    if (!r.ok || !r.data) {
+      computerSession = null; computerStopTimers();
+      computerShowControls(false);
+      const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
+      items.push(["Computer", "Could not read computer state (" + detail + ") — state UNCERTAIN, so no controls are offered."]);
+      render(items);
+      computerSetScreenText("No live screen: computer state could not be read from the daemon (UNCERTAIN). Nothing is faked.");
+      return;
+    }
+    state = r.data;
+  } catch {
+    computerSession = null; computerStopTimers();
+    computerShowControls(false);
+    items.push(["Computer", "Could not ask the daemon for computer state — state UNCERTAIN, so no controls are offered."]);
+    render(items);
+    computerSetScreenText("No live screen: computer state is UNCERTAIN. Nothing is faked.");
+    return;
+  }
+  const feasibility = state.feasibility || {};
+  const stats = state.stats || {};
+  const egress = state.egress || {};
+  const session = state.session || null;
+  const quota = (session && session.quota) || state.quota || {};
+  computerSession = session;
+  items.push(["Computer", state.enabled
+    ? "Enabled on this daemon" + (feasibility.verdict ? " · feasibility " + feasibility.verdict : "") +
+      (feasibility.isolation ? " · isolation " + feasibility.isolation : "")
+    : "Not enabled on this daemon" + (feasibility.verdict ? " · feasibility " + feasibility.verdict : "") +
+      (feasibility.isolation ? " · isolation " + feasibility.isolation : "") +
+      " — the operator has not turned computer sessions on, so there is nothing to request yet."]);
+  if (stats.slots != null || stats.active != null || stats.queued != null) {
+    items.push(["Capacity", (stats.active != null ? stats.active : "?") + " active · " +
+      (stats.queued != null ? stats.queued : "?") + " queued · " +
+      (stats.slots != null ? stats.slots : "?") + " slot" + (Number(stats.slots) === 1 ? "" : "s")]);
+  }
+  if (egress.policy || (Array.isArray(egress.allowlist) && egress.allowlist.length)) {
+    items.push(["Egress", (egress.policy || "policy not reported") +
+      (Array.isArray(egress.allowlist) && egress.allowlist.length
+        ? " · allowlist: " + egress.allowlist.join(", ") : "")]);
+  }
+  if (quota.bytes != null || quota.limitBytes != null) {
+    items.push(["Quota", (quota.bytes != null ? computerFmtBytes(quota.bytes) + " used of " : "limit ") +
+      (quota.limitBytes != null ? computerFmtBytes(quota.limitBytes) : "no reported limit") +
+      (quota.over ? " · OVER LIMIT" : "")]);
+  }
+  if (!state.enabled && Array.isArray(feasibility.reasons) && feasibility.reasons.length) {
+    items.push(["Why not", feasibility.reasons.join("; ")]);
+  }
+  if (!state.enabled) {
+    computerStopTimers();
+    computerShowControls(false);
+    render(items);
+    computerSetScreenText("No live screen: the computer is not enabled on this daemon. Nothing is faked.");
+    return;
+  }
+  computerShowControls(true);
+  if (!session) {
+    items.push(["Session", "None yet — request a computer and it will queue or start on the daemon."]);
+    render(items);
+    computerSetScreenText("No live screen yet: no computer session. Request one and the real screen appears here only once it is running.");
+  } else {
+    const sState = String(session.state || "unknown").toLowerCase();
+    const bits = ["state " + sState];
+    if (session.tier) bits.push("tier " + session.tier);
+    if (sState === "queued" && session.position != null) bits.push("queue position " + session.position);
+    if (session.startedAt) bits.push("started " + new Date(session.startedAt).toLocaleString());
+    items.push(["Session", bits.join(" · ")]);
+    render(items);
+    if (sState === "running" && session.screen && session.screen.novncPath) {
+      const p = String(session.screen.novncPath);
+      computerSetScreenFrame(/^https?:\/\//.test(p) ? p : base + (p.startsWith("/") ? p : "/" + p));
+    } else if (sState === "running") {
+      computerSetScreenText("Computer is running, but the daemon reported no screen endpoint — so no picture is shown rather than a faked one.");
+    } else if (sState === "queued") {
+      computerSetScreenText("Queued" + (session.position != null ? " — position " + session.position : "") +
+        ". No screen until the session is actually running; nothing is faked while you wait.");
+    } else if (sState === "paused") {
+      computerSetScreenText("Computer paused. Resume it to get the live screen back; no stale picture is shown.");
+    } else if (sState === "starting") {
+      computerSetScreenText("Computer starting… no screen until it is running.");
+    } else {
+      computerSetScreenText("Session " + sState + ". No live screen; request a computer to start a new session.");
+    }
+  }
+  computerSyncButtons();
+  computerScheduleTimers();
+}
 /* ---------- dashboard ---------- */
 const DASH_TABS = [["runs","Runs"],["brain","Brain"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"],["analytics","Analytics"]];
 let dashTab = "runs";
@@ -1113,7 +1706,9 @@ function renderDashboard(keepTabFocus) {
       const connected = p.local ? !!settings.validated[id] : !!settings.keys[id];
       const models = Array.isArray(settings.validated[id]) ? settings.validated[id].length : 0;
       const active = settings.providerId === id && hasUsableModel();
-      return "<li><b>" + esc(p.name) + "</b>" + (active ? '<span class="tag">active</span>' : "") +
+      const health = providerHealth(id);
+      return "<li><span class=\"health-dot " + health.state + "\" aria-hidden=\"true\"></span><b>" + esc(p.name) + "</b>" + (active ? '<span class="tag">active</span>' : "") +
+        '<div class="m">' + esc(health.label) + "</div>" +
         '<div class="m">' + (connected ? "Key saved on this browser" : "Not connected") +
         (models ? " · " + models + " models read at validation" : "") +
         (active && settings.model ? " · using " + esc(settings.model) : "") + "</div>" +
@@ -1123,7 +1718,24 @@ function renderDashboard(keepTabFocus) {
       [daemonBase ? "Paired" : "Not paired", "local daemon (runs continue with tab closed)"],
       [hasUsableModel() ? PROVIDERS[settings.providerId].name : "None", "active provider on this browser"]
     ]) + '<h3>Providers &amp; free-tier quota notes</h3><ul class="rows">' + rows + "</ul>" +
-      '<p class="hint">Quota figures are provider notes checked 2026-12-19, not live balances — free tiers change without notice and providers do not expose remaining quota to this page.</p>';
+      '<div class="setup-actions"><button class="ghost" id="health-recheck" type="button">Re-check connected providers</button></div>' +
+      '<p class="hint" id="health-status" aria-live="polite">Health is evidence from this browser (validation + run outcomes). Quota figures are provider notes, not live balances — providers do not expose remaining quota to this page. Re-check reads each connected provider\'s models list only; it spends no chat quota.</p>';
+    $("health-recheck").addEventListener("click", async () => {
+      const btn = $("health-recheck"); btn.disabled = true;
+      let checked = 0;
+      for (const [pid, pp] of Object.entries(PROVIDERS)) {
+        const connected = pp.local ? !!settings.validated[pid] : !!settings.keys[pid];
+        if (!connected) continue;
+        const t0 = performance.now();
+        try { settings.validated[pid] = await validateProvider(pid, pp.local ? "" : settings.keys[pid]); recordHealth(pid, true, performance.now() - t0); }
+        catch (err) { recordHealth(pid, false, performance.now() - t0, err && err.message); }
+        checked++;
+      }
+      saveSettings();
+      renderDashboard();
+      const st = $("health-status");
+      if (st) st.textContent = checked ? "Re-checked " + checked + " connected provider(s) just now." : "No connected providers to check — connect a free model first.";
+    });
   } else if (dashTab === "ledger") {
     const done = runs.filter(r => r.status === "done").length;
     const failed = runs.filter(r => ["failed","interrupted","killed"].includes(r.status)).length;
@@ -1168,7 +1780,7 @@ function renderDashboard(keepTabFocus) {
         '<div class="m">' + (c.visit || 0) + " visits · " + (c.connect || 0) + " connects · " +
         (c.first_run || 0) + " first runs · " + (c.second_task || 0) + " second tasks</div></li>").join("");
     panel.innerHTML =
-      '<p class="hint">Local-only: analytics stay in this browser. There is no third-party tracker and nothing is sent anywhere. ' +
+      '<p class="hint">No third-party tracker. This log stays in this browser; on winkit.live, anonymous funnel counts (random id + UTM) also go to our own daemon. No task text, keys, or PII. ' +
       "Events record only the step, time, first-touch utm_* tags, and provider/engine/budget where relevant — never task text, keys, or other personal data. " +
       "Counts are events on this browser, not people; clearing below resets them. Capped at the newest " + EVENTS_CAP + " events.</p>" +
       dashCards([
@@ -1305,6 +1917,7 @@ function finishRun(status, output) {
       { provider: settings.providerId, engine: run.engine, budget: run.preset, status });
   }
   active = null;
+  notifyRunFinished(run, status);
   saveRun(run);
   if ($("home-run-link")) $("home-run-link").hidden = true;
   if ($("dash-running")) $("dash-running").hidden = true;
@@ -1630,6 +2243,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
     const cand = candidates[ci];
     try {
       active.inFlight = true;
+      const chatT0 = performance.now();
       const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal, {
         maxTokens: 2048 * Math.pow(2, Math.min(emptyRetries, 2)),
         onReasoningFallback: (finishReason) => journal("reasoning",
@@ -1638,6 +2252,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
           "; using the reasoning text as the answer. It may be truncated — treat it as unverified.")
       });
       active.inFlight = false;
+      recordHealth(cand.id, true, performance.now() - chatT0);
       if (ci > 0) {
         journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
         active.run.model = cand.model;
@@ -1800,10 +2415,28 @@ $("bar-form").addEventListener("submit", (e) => {
 $("task").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("bar-form").requestSubmit(); }
 });
-$("task").addEventListener("input", () => { autoGrow(); refreshStart(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
+$("task").addEventListener("input", () => { autoGrow(); refreshStart(); renderOnboarding(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
 $("model-link").addEventListener("click", openSetup);
 $("past-link").addEventListener("click", renderPast);
 $("dashboard-link").addEventListener("click", renderDashboard);
+$("workspace-link").addEventListener("click", () => renderWorkspace());
+$("home-workspace-link").addEventListener("click", () => renderWorkspace());
+$("chat-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); refreshStart(); $("task").focus(); });
+$("chat-home").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
+$("chat-dashboard").addEventListener("click", renderDashboard);
+$("computer-refresh").addEventListener("click", refreshComputerPane);
+$("computer-setup").addEventListener("click", openSetup);
+$("computer-request").addEventListener("click", () => computerAction("request"));
+$("computer-stop").addEventListener("click", () => computerAction("stop"));
+$("computer-pause").addEventListener("click", () =>
+  computerAction(computerSession && String(computerSession.state || "").toLowerCase() === "paused" ? "resume" : "pause"));
+$("chat-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const task = $("chat-input").value.trim();
+  if (!task) { $("chat-input").focus(); return; }
+  $("chat-input").value = "";
+  startRun(task);
+});
 $("home-run-link").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-back").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
@@ -1938,6 +2571,7 @@ document.addEventListener("keydown", (e) => {
   const t = e.target;
   if (e.metaKey || e.ctrlKey || e.altKey || (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName))) return;
   if (e.key === "d") renderDashboard();
+  else if (e.key === "w") renderWorkspace();
   else if (e.key === "h") { show(active ? "run" : "home"); if (!active) $("task").focus(); }
 });
 window.addEventListener("beforeunload", (e) => {
@@ -2011,6 +2645,124 @@ $("waitlist-export").addEventListener("click", () => {
 });
 refreshWaitlistUi();
 
+/* ---------- shareable replay links ----------
+   A replay link carries the run in the URL hash (#replay=...), so it works
+   on static hosting with no server and nothing uploaded. It contains task,
+   output, and journal text the user chooses to share — never keys, settings,
+   or analytics. Long runs are truncated and labelled as truncated. */
+function encodeReplay(run) {
+  const payload = {
+    v: 1, task: String(run.task || "").slice(0, 2000),
+    status: run.status, presetLabel: run.presetLabel, elapsedMs: run.elapsedMs,
+    engine: run.engine, model: run.model || "", verification: runVerification(run),
+    startedAt: run.startedAt, output: String(run.output || "").slice(0, 12000),
+    journal: (run.journal || []).slice(-60).map((e) => ({ atMs: e.atMs, kind: e.kind, text: String(e.text || "").slice(0, 1200) })),
+    truncated: String(run.output || "").length > 12000 || (run.journal || []).length > 60
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function decodeReplay(code) {
+  const b64 = String(code || "").replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
+  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  const p = JSON.parse(new TextDecoder().decode(bytes));
+  if (!p || p.v !== 1 || typeof p.task !== "string") throw new Error("not a Winkit replay");
+  return {
+    id: "shared-" + Date.now().toString(36), task: p.task, status: String(p.status || "done"),
+    presetLabel: String(p.presetLabel || ""), elapsedMs: Number(p.elapsedMs) || 0,
+    engine: String(p.engine || "shared replay"), model: String(p.model || ""),
+    verification: p.verification === "verified" ? "verified" : "unverified",
+    startedAt: Number(p.startedAt) || Date.now(), output: String(p.output || ""),
+    journal: Array.isArray(p.journal) ? p.journal.filter((e) => e && typeof e.text === "string") : [],
+    shared: true, truncated: !!p.truncated
+  };
+}
+function replayUrl(run) {
+  return location.origin + location.pathname + "#replay=" + encodeReplay(run);
+}
+$("output-share").addEventListener("click", async () => {
+  if (!shownRun) return;
+  const btn = $("output-share");
+  const url = replayUrl(shownRun);
+  try {
+    if (navigator.share) { await navigator.share({ title: "Winkit run", text: shownRun.task, url }); btn.textContent = "Shared"; }
+    else { await navigator.clipboard.writeText(url); btn.textContent = "Replay link copied"; }
+  } catch { btn.textContent = "Share cancelled"; }
+  setTimeout(() => { btn.textContent = "Share replay link"; }, 2500);
+});
+$("output-import").addEventListener("click", () => {
+  if (!shownRun || !shownRun.shared) return;
+  const run = Object.assign({}, shownRun, { id: "run-" + Date.now().toString(36) + "-imported", shared: false });
+  saveRun(run);
+  $("output-import").hidden = true;
+  $("shared-banner").textContent = "Saved to your runs on this browser.";
+});
+
+/* ---------- onboarding + install ---------- */
+const EXAMPLE_TASKS = [
+  "Research three launch angles for a small tool and draft the best one",
+  "Explain a hard topic simply, with a worked example and a checklist",
+  "Draft a 7-day plan to learn a new skill, 30 minutes a day",
+  "Compare two options I am torn between and recommend one with reasons"
+];
+let deferredInstall = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstall = e;
+  const btn = $("install-btn");
+  if (btn) btn.hidden = false;
+});
+function renderOnboarding() {
+  const box = $("onboard");
+  if (!box) return;
+  const hasRuns = loadRuns().length > 0;
+  box.hidden = settings.onboardDismissed || (hasUsableModel() && hasRuns);
+  if (box.hidden) return;
+  const steps = [
+    [!!$("task").value.trim(), "Type a task, or tap an example below"],
+    [hasUsableModel(), hasUsableModel() ? "Model connected: " + PROVIDERS[settings.providerId].name : "Connect a free model (about a minute; key stays in this browser)"],
+    [hasRuns, "Press Start and get your first output"]
+  ];
+  $("onboard-steps").innerHTML = steps.map(([done, label]) =>
+    '<li class="' + (done ? "done" : "") + '">' + (done ? "Done — " : "") + esc(label) + "</li>").join("");
+  const chips = $("example-chips");
+  chips.innerHTML = "";
+  for (const ex of EXAMPLE_TASKS) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.textContent = ex;
+    b.addEventListener("click", () => {
+      $("task").value = ex;
+      settings.preset = "10m"; saveSettings();
+      renderPresets(); autoGrow(); refreshStart(); renderOnboarding();
+      $("task").focus();
+    });
+    chips.appendChild(b);
+  }
+  $("onboard-connect").hidden = hasUsableModel();
+  const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  $("install-hint").textContent = standalone ? "Installed — Winkit is running as an app."
+    : deferredInstall ? "Install Winkit for a home-screen icon and offline shell."
+    : isIos ? "On iPhone/iPad: Share → Add to Home Screen installs Winkit."
+    : "";
+  if (deferredInstall && !standalone) $("install-btn").hidden = false;
+}
+$("onboard-connect").addEventListener("click", openSetup);
+$("onboard-dismiss").addEventListener("click", () => {
+  settings.onboardDismissed = true; saveSettings(); renderOnboarding();
+});
+$("install-btn").addEventListener("click", async () => {
+  if (!deferredInstall) return;
+  deferredInstall.prompt();
+  await deferredInstall.userChoice.catch(() => null);
+  deferredInstall = null;
+  $("install-btn").hidden = true;
+  renderOnboarding();
+});
+
 /* ---------- init ---------- */
 /* Leave-and-return: a run saved as running may still be alive on the paired
    daemon (it outlives the tab). Reconcile against daemon truth first: still
@@ -2065,11 +2817,20 @@ function renderPastIfVisible() {
 reconcileStaleRuns();
 trackVisit();
 renderPresets();
+renderTemplateChips();
+initSchedule();
+initNotify();
 refreshModelLink();
 autoGrow();
 refreshStart();
 probeDaemon();
-if (location.hash.startsWith("#pair=")) {
+renderOnboarding();
+if (location.hash === "#dashboard") {
+  renderDashboard();
+} else if (location.hash.startsWith("#replay=")) {
+  try { showOutput(decodeReplay(location.hash.slice("#replay=".length))); }
+  catch { $("home-notice").textContent = "That replay link could not be read — it may be truncated. Ask for a fresh link."; }
+} else if (location.hash.startsWith("#pair=")) {
   /* Pairing links land here; claim the one-time code once, then it is gone
      from the URL. The code itself is never logged or stored — only the
      scoped session token issued for it is kept. */

@@ -1,0 +1,64 @@
+export type MetricEventType = "visit" | "connect" | "first_run" | "second_task" | "run_finished" | "waitlist" | "paid" | "landing_vote" | "feedback";
+export type RunOutcome = "success" | "uncertain" | "error" | "stopped";
+export type MetricEvent = {
+  type: MetricEventType;
+  anonId: string;
+  ts: number;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  outcome?: RunOutcome;
+  durationMs?: number;
+  timeToFirstOutputMs?: number;
+  experiment?: string;
+  variant?: string;
+  rating?: number;
+  category?: string;
+};
+export type FunnelRow = { stage: string; users: number; conversionFromVisit: number | null };
+export type ChannelRow = { source: string; secondTaskRate: number | null } & Record<string, number | string | null>;
+export type CohortRow = {
+  day: string;
+  size: number;
+  d1: number | null;
+  d1Rate: number | null;
+  d7: number | null;
+  d7Rate: number | null;
+  d30: number | null;
+  d30Rate: number | null;
+};
+export type MetricsSummary = {
+  generatedAt: number;
+  empty: boolean;
+  eventCount: number;
+  uniqueUsers: number;
+  northStar: { metric: string; users: number; rateFromFirstRun: number | null; rateFromVisit: number | null };
+  funnel: FunnelRow[];
+  channels: ChannelRow[];
+  cohorts: CohortRow[];
+  experiments: Record<string, Record<string, Record<string, number>>>;
+  feedback: { count: number; averageRating: number | null; categories: Record<string, number> };
+  runs: {
+    total: number;
+    outcomes: Record<RunOutcome, number>;
+    successRate: number | null;
+    uncertainRate: number | null;
+    medianTimeToFirstOutputMs: number | null;
+  };
+};
+export declare const METRIC_EVENT_TYPES: MetricEventType[];
+export declare const FUNNEL_STAGES: string[];
+export declare const RUN_OUTCOMES: RunOutcome[];
+export declare const PUBLIC_METRIC_EVENT_TYPES: MetricEventType[];
+export declare function sanitizeMetricEvent(input: unknown, now?: number): MetricEvent | null;
+export declare function sanitizeMetricBatch(
+  input: unknown,
+  now?: number,
+  maxBatch?: number,
+): { accepted: MetricEvent[]; rejected: number };
+export declare function sanitizePublicMetricBatch(
+  input: unknown,
+  now?: number,
+  maxBatch?: number,
+): { accepted: MetricEvent[]; rejected: number };
+export declare function aggregateMetrics(events: MetricEvent[], now?: number): MetricsSummary;
