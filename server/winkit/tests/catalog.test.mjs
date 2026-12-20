@@ -418,19 +418,55 @@ test("stdio command policy: allowlist, no npx -y, exact pins only", () => {
 
 test("digest pinning resolves exact npm versions and rejects mismatches and floating versions", async () => {
   const realFetch = globalThis.fetch;
+  const seenUrls = [];
   globalThis.fetch = async (url) => {
-    assert.match(String(url), /^https:\/\/registry\.npmjs\.org\//);
-    return new Response(JSON.stringify({ "dist-tags": { latest: "2.1.0" }, versions: { "2.1.0": { dist: { integrity: SHA512 } }, "2.0.0": { dist: { integrity: SHA512 } } } }), { status: 200 });
+    seenUrls.push(String(url));
+    // Single-version manifest only: the full packument is 16.1MB for
+    // typescript (measured) vs 5.2KB for /<pkg>/latest.
+    assert.match(String(url), /^https:\/\/registry\.npmjs\.org\/@scope%2Fpkg\/(latest|2\.0\.0)$/);
+    const version = String(url).endsWith("/latest") ? "2.1.0" : "2.0.0";
+    return new Response(JSON.stringify({ name: "@scope/pkg", version, dist: { integrity: SHA512 } }), { status: 200 });
   };
   try {
     const latest = await sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", args: [] });
     assert.equal(latest.version, "2.1.0");
+    assert.ok(seenUrls[0].endsWith("/latest"), seenUrls[0]);
     assert.equal(latest.digest, SHA512);
     const pinned = await sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "2.0.0", digest: SHA512, args: [] });
     assert.equal(pinned.version, "2.0.0");
     await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "2.0.0", digest: "sha512-" + Buffer.alloc(64, 1).toString("base64"), args: [] }), /mismatch/);
     await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "^2.0.0", args: [] }), /floating/);
     await assert.rejects(sec.resolvePackageDigest({ registry: "oci", identifier: "ghcr.io/x/y", args: [] }), /sha256/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("digest resolution: registry bodies are capped, error bodies cancelled, garbage rejected honestly", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    // Oversized streaming body: must stop at the cap, not pull it whole.
+    let pulled = 0;
+    const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      pull(c) { pulled += chunk.byteLength; if (pulled > 64 * 1024 * 1024) c.close(); else c.enqueue(chunk); },
+    }), { status: 200 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /too large/);
+    assert.ok(pulled <= 10 * 1024 * 1024, "pulled " + pulled);
+    // Declared content-length past the cap: refused before reading.
+    globalThis.fetch = async () => new Response("{}", { status: 200, headers: { "content-length": String(64 * 1024 * 1024) } });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /too large/);
+    // Error body is cancelled, not left holding the connection.
+    let cancelled = false;
+    globalThis.fetch = async () => new Response(new ReadableStream({ pull() {}, cancel() { cancelled = true; } }), { status: 503 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /HTTP 503/);
+    assert.equal(cancelled, true);
+    // Garbage 200 is an honest registry error, not a raw parse throw.
+    globalThis.fetch = async () => new Response("<html>nope</html>", { status: 200 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /invalid JSON from pypi\.org/);
+    // Pinned npm version whose manifest reports a different version: refuse.
+    globalThis.fetch = async () => new Response(JSON.stringify({ name: "pkg", version: "9.9.9", dist: { integrity: SHA512 } }), { status: 200 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "pkg", version: "2.0.0", args: [] }), /version mismatch/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -495,7 +531,7 @@ test("POST /api/vm/mcp/install: stdio plan is digest-pinned in-VM install; remot
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     if (String(url).startsWith("https://registry.npmjs.org/")) {
-      return new Response(JSON.stringify({ "dist-tags": { latest: "3.4.5" }, versions: { "3.4.5": { dist: { integrity: SHA512 } } } }), { status: 200 });
+      return new Response(JSON.stringify({ version: "3.4.5", dist: { integrity: SHA512 } }), { status: 200 });
     }
     return realFetch(url);
   };

@@ -78,20 +78,63 @@ export function checkRemoteUrl(raw: string): { ok: true; url: URL } | { ok: fals
 
 export type ResolvedPackage = CatalogPackage & { version: string; digest: string; filename?: string };
 
+// Registry metadata cap. Measured 2026-12-20: npm single-version manifest
+// 5.2KB (typescript/latest), PyPI full JSON 3.4MB (boto3, all releases).
+// 8MiB is ~2.4x the largest measured legitimate body (estimate headroom);
+// anything past it is a broken/hostile registry, not metadata we need.
+export const MAX_REGISTRY_JSON_BYTES = 8 * 1024 * 1024;
+
 async function fetchJson(url: string, timeoutMs = 10_000): Promise<unknown> {
+  const host = new URL(url).host;
   const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" }, redirect: "error" });
-  if (!r.ok) throw new Error("HTTP " + r.status + " from " + new URL(url).host);
-  return r.json();
+  if (!r.ok) {
+    try { await r.body?.cancel(); } catch { /* already closed */ }
+    throw new Error("HTTP " + r.status + " from " + host);
+  }
+  const declared = Number(r.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_REGISTRY_JSON_BYTES) {
+    try { await r.body?.cancel(); } catch { /* already closed */ }
+    throw new Error("registry response too large from " + host);
+  }
+  let text: string;
+  const reader = r.body && typeof r.body.getReader === "function" ? r.body.getReader() : null;
+  if (reader) {
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_REGISTRY_JSON_BYTES) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        throw new Error("registry response too large from " + host);
+      }
+      chunks.push(value);
+    }
+    text = new TextDecoder().decode(Buffer.concat(chunks, total));
+  } else {
+    // Non-streaming fakes/legacy fetch: cap still checked on the result.
+    text = await r.text();
+    if (text.length > MAX_REGISTRY_JSON_BYTES) throw new Error("registry response too large from " + host);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error("invalid JSON from " + host);
+  }
 }
 
 /** Resolves an exact version (latest when absent) and its integrity digest from the package registry. */
 export async function resolvePackageDigest(pkg: CatalogPackage): Promise<ResolvedPackage> {
   if (pkg.version && !isExactVersion(pkg.version) && pkg.registry !== "oci") throw new Error("floating version '" + pkg.version + "' is not allowed");
   if (pkg.registry === "npm") {
-    const meta = (await fetchJson("https://registry.npmjs.org/" + pkg.identifier.replace("/", "%2F"))) as { "dist-tags"?: { latest?: string }; versions?: Record<string, { dist?: { integrity?: string } }> };
-    const version = pkg.version ?? meta["dist-tags"]?.latest ?? "";
+    // Single-version manifest, never the full packument: measured
+    // typescript packument 16.1MB vs 5.2KB for /<pkg>/latest (~3080x).
+    const manifest = (await fetchJson("https://registry.npmjs.org/" + pkg.identifier.replace("/", "%2F") + "/" + (pkg.version ?? "latest"))) as { version?: string; dist?: { integrity?: string } };
+    const version = manifest.version ?? "";
     if (!isExactVersion(version)) throw new Error("could not resolve an exact npm version");
-    const integrity = meta.versions?.[version]?.dist?.integrity;
+    if (pkg.version && version !== pkg.version) throw new Error("npm version mismatch: pinned " + pkg.version + ", registry returned " + version);
+    const integrity = manifest.dist?.integrity;
     if (!integrity || !integrity.startsWith("sha512-")) throw new Error("npm package has no sha512 integrity");
     if (pkg.digest && pkg.digest !== integrity) throw new Error("npm integrity mismatch for pinned digest");
     return { ...pkg, version, digest: integrity };
