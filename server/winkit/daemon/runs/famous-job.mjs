@@ -19,7 +19,11 @@ export function detectProject(dir) {
   if (has("requirements.txt") && /flask/i.test(readFileSync(join(dir, "requirements.txt"), "utf8"))) return { kind: "flask", recipe: "flask" };
   if (has("server.js") || has("index.js") || pkg?.main) return { kind: "node", recipe: "node-entry" };
   if (has("index.html")) return { kind: "static", recipe: "static" };
-  return { kind: "unsupported", recipe: null, reason: "no recognized stack (package.json/index.html/server entry)" };
+  // Docs site: the runnable site lives under docs/ (GitHub Pages layout).
+  // Markdown-only docs (mkdocs/docusaurus source) need their generator and
+  // stay unsupported here rather than serving raw .md as a fake preview.
+  if (has(join("docs", "index.html"))) return { kind: "docs", recipe: "static", root: "docs" };
+  return { kind: "unsupported", recipe: null, reason: "no recognized stack (package.json/index.html/docs/index.html/server entry)" };
 }
 
 export const RECIPES = {
@@ -28,11 +32,40 @@ export const RECIPES = {
   vite: { install: "npm install --ignore-scripts --no-audit --no-fund", start: ["npx", "vite", "--port", "{port}", "--strictPort", "--host", "127.0.0.1"] },
   next: { install: "npm install --ignore-scripts --no-audit --no-fund", start: ["npx", "next", "dev", "-p", "{port}", "-H", "127.0.0.1"] },
   astro: { install: "npm install --ignore-scripts --no-audit --no-fund", start: ["npx", "astro", "dev", "--port", "{port}", "--host", "127.0.0.1"] },
-  flask: { install: "python3 -m pip install -r requirements.txt", start: ["python3", "-m", "flask", "run", "--port", "{port}", "--host", "127.0.0.1"], env: { FLASK_APP: "app.py" } },
+  // venv, never system pip: stock Debian/Ubuntu python is PEP 668
+  // externally-managed, so `pip install -r requirements.txt` fails on a
+  // stranger's machine (measured 2026-12-20). Install steps are argv arrays.
+  flask: {
+    install: [["python3", "-m", "venv", ".winkit-venv"], [".winkit-venv/bin/python", "-m", "pip", "install", "-r", "requirements.txt"]],
+    start: [".winkit-venv/bin/python", "-m", "flask", "run", "--port", "{port}", "--host", "127.0.0.1"],
+    env: { FLASK_APP: "app.py" },
+  },
 };
 
 function freePort() {
   return new Promise((res, rej) => { const s = createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => res(p)); }); s.on("error", rej); });
+}
+
+// Marker evidence = served HTML plus its same-origin script modules.
+// A React/Vue/Svelte heading lives in the transformed JS module, not in /
+// (measured: vite-react follow-up change never verified against / alone).
+// This proves the preview delivers the changed code; DOM rendering in a
+// real browser remains paired-machine proof, not claimed here.
+async function previewBody(port) {
+  const r = await fetch(`http://127.0.0.1:${port}/`);
+  let body = await r.text();
+  if (!r.ok) return { ok: false, status: r.status, body };
+  const srcs = [...body.matchAll(/<script[^>]+src=["']([^"']+)["']/g)]
+    .map((m) => m[1])
+    .filter((u) => u.startsWith("/") && !u.startsWith("//"))
+    .slice(0, 8);
+  for (const src of srcs) {
+    try {
+      const sr = await fetch(`http://127.0.0.1:${port}${src}`);
+      if (sr.ok) body += "\n" + (await sr.text()).slice(0, 200000);
+    } catch { /* module fetch is evidence-gathering, not a gate */ }
+  }
+  return { ok: true, status: r.status, body };
 }
 
 async function waitPreview(port, timeoutMs, marker) {
@@ -40,10 +73,9 @@ async function waitPreview(port, timeoutMs, marker) {
   let last = "";
   while (Date.now() < deadline) {
     try {
-      const r = await fetch(`http://127.0.0.1:${port}/`);
-      const body = await r.text();
-      if (r.ok && (!marker || body.includes(marker))) return { ok: true, status: r.status, body: body.slice(0, 2000) };
-      last = `status ${r.status}`;
+      const p = await previewBody(port);
+      if (p.ok && (!marker || p.body.includes(marker))) return { ok: true, status: p.status, body: p.body.slice(0, 2000) };
+      last = p.ok ? `marker not in served HTML/scripts (status ${p.status})` : `status ${p.status}`;
     } catch (e) { last = String(e.cause?.code || e.message); }
     await new Promise((r) => setTimeout(r, 250));
   }
@@ -61,10 +93,19 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
   checks.push("imported", "supported-detected");
   const recipe = RECIPES[det.recipe];
   if (recipe.install && !skipInstall) {
-    ev("install", recipe.install);
-    const [cmd, ...args] = recipe.install.split(" ");
-    const code = await new Promise((res) => { const p = spawn(cmd, args, { cwd: dir, stdio: "ignore" }); p.on("close", res); p.on("error", () => res(-1)); });
-    if (code !== 0) return { success: false, failureCategory: "install", checks, events, durationMs: Date.now() - started };
+    const steps = Array.isArray(recipe.install) ? recipe.install : [recipe.install.split(" ")];
+    for (const [cmd, ...args] of steps) {
+      ev("install", [cmd, ...args].join(" "));
+      const { code, tail } = await new Promise((res) => {
+        const p = spawn(cmd, args, { cwd: dir });
+        let tail = "";
+        p.stderr?.on("data", (d) => { tail = (tail + d).slice(-500); });
+        p.stdout?.on("data", () => {});
+        p.on("close", (code) => res({ code, tail: tail.trim() }));
+        p.on("error", (e) => res({ code: -1, tail: String(e.message) }));
+      });
+      if (code !== 0) return { success: false, failureCategory: "install", reason: `${cmd} exited ${code}: ${tail.split("\n").pop() || "no stderr"}`, checks, events, durationMs: Date.now() - started };
+    }
   }
   checks.push("setup-complete");
   const port = await freePort();
@@ -72,7 +113,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
   const stop = () => { if (server) { server.close(); server = null; } if (proc) { try { process.kill(-proc.pid, "SIGTERM"); } catch { try { proc.kill("SIGTERM"); } catch { /* gone */ } } proc = null; } };
   const start = async () => {
     if (det.recipe === "static") {
-      server = createServer((req, res) => { try { res.end(readFileSync(join(dir, "index.html"))); } catch { res.statusCode = 404; res.end("not found"); } });
+      server = createServer((req, res) => { try { res.end(readFileSync(join(dir, det.root || ".", "index.html"))); } catch { res.statusCode = 404; res.end("not found"); } });
       await new Promise((r) => server.listen(port, "127.0.0.1", r));
     } else {
       const entry = ["server.js", "index.js", "app.js"].find((f) => existsSync(join(dir, f))) || "index.js";
