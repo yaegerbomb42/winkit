@@ -1643,28 +1643,49 @@ function fmtTokens(n) {
   if (v >= 1000) return (v / 1000).toFixed(1) + "k";
   return String(Math.round(v));
 }
+/* Token accounting must agree with daemon journal accounting
+   (journal.mjs) and evals/telemetry/benchmark.mjs: negative/absurd
+   upstream counts never enter; Anthropic cache tokens sit OUTSIDE
+   input_tokens and are added, OpenAI/Gemini cached tokens are a subset
+   of the prompt count and are not; a reported total above in+out
+   (reasoning/thought tokens) is real spend and is never undercounted. */
+function tokCount(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n <= 100000000 ? Math.floor(n) : 0;
+}
 function runTokens(run) {
   const t = (run && run.tokens) || {};
-  return { prompt: t.prompt || 0, completion: t.completion || 0,
-    total: t.total || ((t.prompt || 0) + (t.completion || 0)), calls: t.calls || 0 };
+  const prompt = tokCount(t.prompt), completion = tokCount(t.completion);
+  return { prompt, completion,
+    total: Math.max(tokCount(t.total), prompt + completion), calls: tokCount(t.calls) };
 }
 function recordUsage(run, usage) {
   if (!run) return;
   run.tokens = runTokens(run);
   run.tokens.calls += 1;
-  if (usage) {
-    run.tokens.prompt += Number(usage.prompt_tokens || usage.input_tokens || 0) || 0;
-    run.tokens.completion += Number(usage.completion_tokens || usage.output_tokens || 0) || 0;
-    run.tokens.total += Number(usage.total_tokens || 0) ||
-      ((Number(usage.prompt_tokens || usage.input_tokens || 0) || 0) +
-       (Number(usage.completion_tokens || usage.output_tokens || 0) || 0));
+  if (!usage || typeof usage !== "object") return;
+  const g = usage.usageMetadata && typeof usage.usageMetadata === "object" ? usage.usageMetadata : null;
+  let prompt, completion, reported;
+  if (g) {
+    prompt = tokCount(g.promptTokenCount);
+    completion = tokCount(g.candidatesTokenCount) + tokCount(g.thoughtsTokenCount);
+    reported = tokCount(g.totalTokenCount);
+  } else {
+    prompt = tokCount(usage.prompt_tokens != null ? usage.prompt_tokens : usage.input_tokens)
+      + tokCount(usage.cache_read_input_tokens) + tokCount(usage.cache_creation_input_tokens);
+    completion = tokCount(usage.completion_tokens != null ? usage.completion_tokens : usage.output_tokens);
+    reported = tokCount(usage.total_tokens);
   }
+  run.tokens.prompt += prompt;
+  run.tokens.completion += completion;
+  run.tokens.total += Math.max(reported, prompt + completion);
 }
 function trajHudHtml(run, elapsedMs) {
   const t = runTokens(run);
   const steps = (run.journal || []).filter((e) => /^step/.test(e.kind || "")).length;
-  const mins = Math.max(elapsedMs / 60000, 0.01);
-  const burn = t.total ? Math.round(t.total / mins) : 0;
+  /* No /min rate before 30s: the average is then dominated by the first
+     call landing and reads as measurement when it is noise. */
+  const burn = t.total && elapsedMs >= 30000 ? Math.round(t.total / (elapsedMs / 60000)) : 0;
   const left = run.budgetMs == null ? "until done" : fmtDuration(Math.max(0, run.budgetMs - elapsedMs));
   const card = (b, label) => '<div class="card"><b>' + esc(b) + "</b><span>" + esc(label) + "</span></div>";
   return card(fmtDuration(elapsedMs), "elapsed · " + left + " left of " + (run.presetLabel || "budget")) +
@@ -3088,6 +3109,10 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
           "; using the reasoning text as the answer. It may be truncated — treat it as unverified.")
       });
       active.inFlight = false;
+      /* HUD telemetry: charge this call's reported usage exactly once.
+         (recordUsage existed but was never called, so the HUD always
+         claimed the provider had not reported usage.) */
+      if (active && active.run) recordUsage(active.run, chatOnce.lastUsage);
       recordHealth(cand.id, true, performance.now() - chatT0);
       if (ci > 0) {
         journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
@@ -3098,6 +3123,11 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
       active.inFlight = false;
       if (!active || active.killed || (err && err.name === "AbortError")) throw err;
       if (err instanceof ProviderError && err.emptyAnswer) {
+        /* An empty answer still spent tokens: chatOnce set lastUsage
+           before throwing. Charge it once, before retry/fallback.
+           Other errors never reach a usage report, so nothing is
+           charged for them (lastUsage would be stale). */
+        if (active && active.run) recordUsage(active.run, chatOnce.lastUsage);
         emptyAttempts++;
         if (emptyRetries < 2) {
           emptyRetries++;
