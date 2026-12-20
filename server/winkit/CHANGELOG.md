@@ -25,6 +25,10 @@ per commit — see `git log -- server/winkit` for the full record.
   routing, cheapest-under-LCB selection, drift/version estimators, and
   measured cascade s/f/q.
 - Context OS evidence + memory: five memories (working/project/preferences/evidence/history), page provenance/hash/validity/confidence/auth-scope, protected constraint pages, dirty persist before evict, summarization that retains the original, retrieval budget with redundancy penalty, refault/reuse telemetry, and auth filtering before scoring.
+- Media, comms, calendar, and monitor tools: local/free-routed image gen/edit,
+  chunked transcribe, TTS, library provenance; approval-gated exactly-once
+  email/message sends with timezone scheduling; price/news/site watchers with
+  diff evidence, deadline daemon runs, and a kill switch.
 ## [0.3.0] - 2026-12-19
 
 Pillars era: 24/7 operation, token efficiency, model routing, and the

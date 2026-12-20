@@ -2,12 +2,20 @@ export * from "./registry.mjs";
 export * from "./coding.mjs";
 export * from "./search.mjs";
 export * from "./computer.mjs";
+export * from "./media.mjs";
+export * from "./comms.mjs";
+export * from "./calendar.mjs";
+export * from "./monitor.mjs";
 export { builtinCatalog, plannedToolIds } from "./catalog.mjs";
 import { ToolRegistry, validateToolContract } from "./registry.mjs";
 import { builtinCatalog } from "./catalog.mjs";
 /** Registry preloaded with the full builtin catalog. */
 export function createToolRegistry(opts = {}) {
-  const catalog = builtinCatalog({ root: opts.root, searchSources: opts.searchSources });
+  const catalog = builtinCatalog({
+    root: opts.root, searchSources: opts.searchSources,
+    mediaLibrary: opts.mediaLibrary, commsHub: opts.commsHub,
+    calendar: opts.calendar, monitor: opts.monitor,
+  });
   for (const contract of catalog) {
     const err = validateToolContract(contract);
     if (err) throw new Error(`catalog contract ${contract?.id}: ${err}`);
