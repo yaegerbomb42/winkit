@@ -443,3 +443,57 @@ test("tracked VM sources contain no forbidden product names", () => {
     for (const term of forbidden) assert.equal(source.includes(term), false, path.basename(file) + " contains a forbidden term");
   }
 });
+
+/* ── snapshot diffing: re-snapshot after an action sends only the delta ── */
+function fixturePage(mutate) {
+  const els = [];
+  const roles = ["link", "button", "textbox", "checkbox", "combobox"];
+  for (let i = 0; i < 120; i++) {
+    els.push({ ref: "e" + (i + 1), tag: "a", role: roles[i % 5], name: "Item " + i + " navigation entry",
+      value: i % 5 === 2 ? "value-" + i : null, state: {}, rect: { x: 10 + i, y: 20 + i * 3, w: 180, h: 32 } });
+  }
+  if (mutate) mutate(els);
+  return { url: "https://example.com/app", title: "App", viewport: { width: 1280, height: 800 }, total: els.length, elements: els };
+}
+
+test("diffCompactSnapshots: unchanged page diffs to a stub", () => {
+  const a = formatCompactSnapshot(fixturePage());
+  const b = formatCompactSnapshot(fixturePage());
+  const d = fast.diffCompactSnapshots(a, b);
+  assert.equal(d.changed, 0);
+  assert.ok(d.text.length < a.text.length * 0.05, d.text.length + " vs " + a.text.length);
+});
+
+test("diffCompactSnapshots: one value change + one add + one remove", () => {
+  const a = formatCompactSnapshot(fixturePage());
+  const b = formatCompactSnapshot(fixturePage((els) => {
+    els[2].value = "typed text";
+    els.splice(10, 1);
+    els.push({ ref: "e121", tag: "button", role: "button", name: "Submit order", value: null, state: {}, rect: { x: 5, y: 5, w: 120, h: 40 } });
+  }));
+  const d = fast.diffCompactSnapshots(a, b);
+  assert.match(d.text, /~ .*typed text/);
+  assert.match(d.text, /\+ .*Submit order/);
+  assert.match(d.text, /- .*Item 10/);
+  assert.ok(d.text.length < b.text.length * 0.15, d.text.length + " vs " + b.text.length);
+});
+
+test("diffCompactSnapshots: different URL refuses to diff", () => {
+  const a = formatCompactSnapshot(fixturePage());
+  const raw = fixturePage(); raw.url = "https://example.com/other";
+  const d = fast.diffCompactSnapshots(a, formatCompactSnapshot(raw));
+  assert.equal(d.diffable, false);
+});
+
+test("benchmark: 10-action session, full vs diff tokens (chars/4 estimate)", () => {
+  let prev = formatCompactSnapshot(fixturePage());
+  let fullChars = prev.text.length, diffChars = prev.text.length;
+  for (let step = 1; step <= 10; step++) {
+    const next = formatCompactSnapshot(fixturePage((els) => { els[2].value = "step " + step; els[7].state = { expanded: step % 2 === 0 }; }));
+    fullChars += next.text.length;
+    diffChars += fast.diffCompactSnapshots(prev, next).text.length;
+    prev = next;
+  }
+  console.log("BENCH full=" + fullChars + "ch (~" + Math.round(fullChars / 4) + " tok) diff=" + diffChars + "ch (~" + Math.round(diffChars / 4) + " tok) saved=" + Math.round((1 - diffChars / fullChars) * 100) + "%");
+  assert.ok(diffChars < fullChars * 0.25);
+});

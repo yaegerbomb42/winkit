@@ -11,6 +11,7 @@ let fast = null;
 try { fast = require("./browser-fast.cjs"); } catch (e) { fast = null; }
 // Ref map from the latest compact snapshot; batch steps resolve @eN through it.
 let lastRefMap = null;
+let lastSnapshot = null;
 
 async function pageTarget() {
   const list = await (await fetch(CDP + "/json/list")).json();
@@ -140,7 +141,7 @@ const STEP_SCHEMA = {
 
 // Only advertise the fast tools when browser-fast.cjs is available in this install.
 const FAST_TOOLS = [
-  { name: "browser_compact_snapshot", description: "Compact semantic snapshot of the VM Chromium tab: visible interactive elements get short refs (@e1, @e2...) with role, accessible label, value/state and rounded bounding boxes. Far fewer tokens than raw HTML; reuse refs with browser_click, browser_type or batch_browser_steps.", inputSchema: { type: "object", properties: { maxElements: { type: "integer" }, maxLabel: { type: "integer" }, maxValue: { type: "integer" } } } },
+  { name: "browser_compact_snapshot", description: "Compact semantic snapshot of the VM Chromium tab: visible interactive elements get short refs (@e1, @e2...) with role, accessible label, value/state and rounded bounding boxes. Far fewer tokens than raw HTML; reuse refs with browser_click, browser_type or batch_browser_steps.", inputSchema: { type: "object", properties: { maxElements: { type: "integer" }, maxLabel: { type: "integer" }, maxValue: { type: "integer" }, diff: { type: "boolean", description: "true: return only changes vs the previous snapshot of the same URL (far fewer tokens); falls back to full snapshot on URL change." } } } },
   { name: "batch_browser_steps", description: "Run several browser steps in one call: fill, click, press, select, wait_for_selector, wait_ms. Targets are @eN refs from browser_compact_snapshot or CSS selectors. Returns per-step results and aborts on the first error by default.", inputSchema: { type: "object", properties: { steps: { type: "array", items: STEP_SCHEMA, minItems: 1, maxItems: 25 }, abortOnError: { type: "boolean", description: "false keeps going after a failed step (default true)." } }, required: ["steps"] } },
   { name: "extract_structured_content", description: "Extract clean readable text, tables (headers + rows) and links from the VM Chromium tab under a strict character budget, with explicit truncation markers.", inputSchema: { type: "object", properties: { maxChars: { type: "integer" }, maxTables: { type: "integer" }, maxTableRows: { type: "integer" }, maxLinks: { type: "integer" } } } },
 ];
@@ -175,6 +176,12 @@ async function call(name, a) {
     return withPage(async (send) => {
       const snap = await fast.buildCompactDomSnapshot({ evaluate: (expr) => evaluate(send, expr) }, a);
       lastRefMap = snap.refMap;
+      const prev = lastSnapshot;
+      lastSnapshot = snap;
+      if (a && a.diff && prev && typeof fast.diffCompactSnapshots === "function") {
+        const d = fast.diffCompactSnapshots(prev, snap);
+        if (d.diffable && d.text.length < snap.text.length) return { url: snap.url, title: snap.title, count: snap.count, total: snap.total, diff: true, changed: d.changed, added: d.added, removed: d.removed, unchanged: d.unchanged, text: d.text, refMap: snap.refMap };
+      }
       return snap;
     });
   }
