@@ -134,3 +134,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 17:00 CST CEO1 claim muse/trajectory-resource (trajectory compiler + resource controller -> Claude adapter). No overlap open #360/#363/#365/#366/#368/#369.
 
 - 2026-12-20 17:05 CST CEO1 done #371 trajectory/resource merged 11944282, CI pass, targeted 49/49. Live proof pending redeploy.
+- CEO1 claim 2026-12-20: browser/computer territory, branch muse/browser-computer-grounding (adapters, grounding, act/verify/takeover, VM screen stream). No overlap with #359/#341.

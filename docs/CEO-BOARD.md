@@ -37,6 +37,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 ## In progress
 - CEO1: muse/bug-hunt-security — bug/security hunt + dead/fake UI + open PR audit (#341/#336), fix highest severity; avoid #359 studio.* and #341 claude-merc files
 - CEO1: muse/control-options — control your agent not surprised, presets/Random/Agent-decides, deep organized options wired run config
+- CEO1: muse/browser-computer-grounding — browser/computer territory: Browser Use/Cua adapters, AX>DOM>CDP>screenshot grounding, act/verify/takeover, VM screen stream fix
 - CEO1: ceo/famous-job-proof — GitHub->running app->change, deterministic recipes, eval run, demo prep
 - CEO1: muse/ui-polish-blocks — floating navbar, snap-in blocks, 3D prompt tilt, Lucide ISC icons
 - CEO1: muse/simple-vm-firstpaint — dead-simple first paint: bar+six choices left, VM screen visible right/below, auto free/local, advanced collapsed

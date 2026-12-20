@@ -8,9 +8,9 @@
 // socket only exists while the workspace VM is actually running.
 //
 // SceneV1 is assembled host-side from the controller's AX/OCR evidence with
-// the same scene.cjs the in-VM shim uses. DOM evidence requires in-VM CDP, so
-// attached-runner scenes honestly report dom:"unavailable" (the in-VM shim
-// path still merges DOM for VM runs).
+// the same scene.cjs the in-VM shim uses. DOM/CDP evidence is passed through
+// when the controller supplies it (browser-mcp CDP); when it does not, scenes
+// honestly report dom:"unavailable" instead of faking an empty DOM.
 import net from "node:net";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -77,12 +77,18 @@ export function createVmTransport(w, { call = vmSocketCall } = {}) {
         foreground: sources.foreground || null,
         sources: {
           ax: (sources.ax && sources.ax.elements) || [],
-          dom: [],
+          // DOM outranks CDP in grounding order; CDP-only evidence still
+          // grounds, tagged so the loop knows its confidence ceiling.
+          dom: [
+            ...((sources.dom && sources.dom.elements) || []),
+            ...((sources.cdp && sources.cdp.elements) || []).map((e) => ({ ...e, source: "cdp" })),
+          ],
           ocr: (sources.ocr && sources.ocr.elements) || [],
         },
         sourceStatus: {
           ax: sources.ax && sources.ax.status,
-          dom: "unavailable", // CDP DOM evidence is in-VM only; never faked host-side
+          dom: (sources.dom && sources.dom.status)
+            || (sources.cdp && sources.cdp.elements?.length ? "cdp" : "unavailable"),
           ocr: sources.ocr && sources.ocr.status,
         },
         frame: { dhash: result.dhash },

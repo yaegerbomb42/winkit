@@ -3,6 +3,7 @@
 // Pure-ish: returns {status, body} or null when the path is not ours,
 // so the daemon router stays a one-line mount and tests need no socket.
 import crypto from "node:crypto";
+import { detectAdapters, publicAdapters } from "./adapters.mjs";
 
 export function createComputerRoutes({ service, executor } = {}) {
   if (!service || !executor) return null;
@@ -12,11 +13,18 @@ export function createComputerRoutes({ service, executor } = {}) {
   // prune expired on issue and evict oldest past the cap (estimate: 512
   // covers many concurrent sessions polling within the 5-minute TTL).
   const TICKET_CAP = 512;
-  const issueTicket = (s) => {
+  const ticketBySession = new Map(); // sessionId -> ticket (stable across polls)
+  const issueTicket = (s, { fresh = false } = {}) => {
     const now = Date.now();
     for (const [k, v] of tickets) if (v.expiresAt < now) tickets.delete(k);
+    // Reuse the session's live ticket: minting per state poll changed the
+    // iframe src every 10s and tore down the noVNC stream each time.
+    const existing = ticketBySession.get(s.id);
+    if (!fresh && existing && tickets.has(existing)
+      && tickets.get(existing).expiresAt - now > 60_000) return existing;
     const t = crypto.randomBytes(24).toString("base64url");
     tickets.set(t, { sessionId: s.id, userId: s.userId, expiresAt: now + 5 * 60_000 });
+    ticketBySession.set(s.id, t);
     while (tickets.size > TICKET_CAP) tickets.delete(tickets.keys().next().value);
     return t;
   };
@@ -29,13 +37,38 @@ export function createComputerRoutes({ service, executor } = {}) {
     if (t.sessionId !== sessionId) return null;
     const s = manager.get(sessionId);
     if (!s || s.userId !== t.userId || s.state !== "running") return null;
-    return { hostPort: executor.live.get(sessionId)?.hostPort ?? null };
+    const live = executor.live.get(sessionId);
+    return { hostPort: live?.hostPort ?? null, vncPassword: live?.vncPassword ?? null };
+  };
+  // Authenticated ticket refresh for the viewer's reconnect path; the
+  // session must belong to the caller and still be running.
+  const refreshScreenTicket = (userId, sessionId) => {
+    const s = mine(userId, sessionId);
+    if (!s || s.state !== "running") return null;
+    const ticket = issueTicket(s, { fresh: true });
+    return { ticket, novncPath: `/computer/sessions/${s.id}/screen/view?ticket=${ticket}` };
+  };
+  // noVNC static assets are not sensitive (same posture as workspace VNC),
+  // but only proxy while that session is actually running.
+  const screenHostPort = (sessionId) => {
+    const s = manager.get(sessionId);
+    if (!s || s.state !== "running") return null;
+    return executor.live.get(sessionId)?.hostPort ?? null;
+  };
+  let adapterCache = { at: 0, value: null };
+  const adapters = () => {
+    if (Date.now() - adapterCache.at > 30_000) {
+      adapterCache = { at: Date.now(), value: publicAdapters(detectAdapters()) };
+    }
+    return adapterCache.value;
   };
 
   const view = (s) => s && ({
     ...s,
-    screen: s.state === "running" || s.state === "paused"
-      ? { novncPath: `/computer/sessions/${s.id}/screen?ticket=${issueTicket(s)}`, hostPort: executor.live.get(s.id)?.hostPort ?? null }
+    // Running only: a paused container's stream would hang, and the UI
+    // honestly says resume. hostPort is loopback-internal, never leaked.
+    screen: s.state === "running"
+      ? { novncPath: `/computer/sessions/${s.id}/screen/view?ticket=${issueTicket(s)}` }
       : null,
     quota: (() => { try { const q = executor.quota(s); return { bytes: q.bytes, limitBytes: q.limitBytes, over: q.over, complete: q.complete, reason: q.reason }; } catch { return null; } })(),
   });
@@ -90,6 +123,7 @@ export function createComputerRoutes({ service, executor } = {}) {
         stats: manager.stats(),
         egress: { policy: executor.egress.policy, allowlist: executor.egress.allowlist },
         quota: { limitBytes: executor.quotaLimit },
+        adapters: adapters(),
         session: session ? view(session) : null,
       } };
     }
@@ -144,5 +178,5 @@ export function createComputerRoutes({ service, executor } = {}) {
     return { status: 404, body: { error: "not found" } };
   }
 
-  return { handle, sweep, view, resolveScreenTicket };
+  return { handle, sweep, view, resolveScreenTicket, refreshScreenTicket, screenHostPort };
 }

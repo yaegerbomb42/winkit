@@ -109,9 +109,12 @@ export class ComputerExecutor {
       const portOut = await this.#docker(["port", spec.containerName, "6080/tcp"]);
       hostPort = Number(String(portOut.stdout).trim().split(":").pop()) || null;
     } catch {}
-    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, containerId: String(stdout).trim() };
+    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, containerId: String(stdout).trim(), vncPassword: password };
     this.live.set(session.id, live);
-    return { ...live, warnings: spec.warnings, egress: this.egress.policy, quota: q };
+    // vncPassword stays in the live map (server-side viewer injection only);
+    // it must never ride a session/state response to the client.
+    const { vncPassword: _secret, ...publicLive } = live;
+    return { ...publicLive, warnings: spec.warnings, egress: this.egress.policy, quota: q };
   }
 
   async #act(session, verb, args) {
