@@ -283,4 +283,24 @@ assert.match(html, /data-focus/, "view changes move focus for keyboard/screen-re
 assert.match(html, /id="run-step" aria-live="polite"/, "run step announced");
 assert.ok(!js.includes('setAttribute("role","tab")'), "dashboard tabs are honest toggle buttons, not fake tabs");
 
+/* Leave-and-return reconciliation + full output from the journal stream. */
+assert.ok(js.includes("async function reconcileStaleRuns"), "return reconciles against the daemon");
+assert.ok(js.includes("daemonId: null, daemonBase: null"), "daemon run id persisted on the run record");
+assert.ok(js.includes("daemonOutputText"), "full output read from the journal stream");
+assert.ok(js.includes('"/stream?after=0"'), "stream replay from seq 0");
+const sseFramesText = eval("(" + extract("sseFramesText").replace(/^function sseFramesText/, "function") + ")");
+const sse = [
+  'data: {"type":"assistant","message":{"content":[{"type":"text","text":"partial draft"}]}}',
+  'data: {"type":"result","result":""}',
+  'event: end',
+  'data: {"status":"completed","lastSeq":9}',
+].join("\n");
+assert.equal(sseFramesText(sse), "partial draft", "assistant text when result frame is empty");
+const sse2 = [
+  'data: {"type":"assistant","message":{"content":[{"type":"text","text":"thinking out loud"}]}}',
+  'data: {"type":"result","result":"the final answer"}',
+].join("\n");
+assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
+assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
+
 console.log("winkit-v2-ui: all checks passed");
