@@ -82,3 +82,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 
 - CEO1 claim 2026-12-20: computer-control adapters agent/computer-control-adapters — Cua Driver/Browser Use MIT audit, native AX/DOM grounding verify takeover, power onboarding.
 - CEO1 merge done 2026-12-20: #343 claude-merc engine adapter merged ffe240c (rebased union with Ollama local-first + run-config, multiline-prompt test fix; CI 6/6 incl Sonar; full suite 2122/2201 pass, 78 fail identical on main baseline in no-deps VM = pre-existing; #341 claude-merc bridge still open Sonar red, runtime needs its launcher installed; live 200, redeploy pending).
+
+- CEO1 claim 2026-12-20: RUNTIME local/Ollama/Claude muse/runtime-local — one-click VM/container guidance, Ollama auto model 64K (catalog-real, derived num_ctx model), Claude Code/claude-merc adapter hardening, session resume/takeover. #341 claude-merc bridge merged 95615268 first (CI green).
