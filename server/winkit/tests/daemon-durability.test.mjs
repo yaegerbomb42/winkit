@@ -119,3 +119,13 @@ test('torn first record still produces a deterministic gap and end', t => {
   assert.equal(seen[0].truncatedTail,true);
   assert.equal(seen[1],'end');
 });
+
+test('journal accounting: negative/absurd result usage and negative cost never persist', (t) => {
+  const dir = temp(t);
+  const journal = new RunJournal('usage-guard', { dir });
+  journal.append({
+    type: 'result', total_cost_usd: -4.5,
+    usage: { input_tokens: -5000, output_tokens: 1e20, cache_read_input_tokens: -3, cache_creation_input_tokens: 40 },
+  });
+  assert.deepEqual(journal.meta.accounting, { cacheTokens: 40, tokensUsed: 40, costKnown: false, costUsd: 0 });
+});

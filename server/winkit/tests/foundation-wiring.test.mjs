@@ -335,3 +335,20 @@ test("calibration persist keeps unverified honest", () => {
   assert.equal(rec.verifiedSuccess, false);
   assert.equal(readCalibrationRecords(home)[0].runId, "r");
 });
+
+test("extractUsage: absurd upstream counts read as unreported so settle cannot throw or poison TPM", async (t) => {
+  // 1e20 previously passed extractUsage and settle() threw on its
+  // safe-integer check (swallowed by the gateway caller), leaving the
+  // reservation unsettled; 9e15 settled and poisoned the TPM window.
+  assert.equal(extractUsage({ usage: { prompt_tokens: 1e20, completion_tokens: 9e15 } }), null);
+  assert.equal(extractUsage({ usage: { prompt_tokens: -1, completion_tokens: -2 } }), null);
+  assert.deepEqual(extractUsage({ usage: { prompt_tokens: 8, completion_tokens: 4 } }),
+    { inputTokens: 8, outputTokens: 4 });
+  const ledger = await ledgerWithOpenRouter(t);
+  const hold = await dispatchThroughLedger(ledger, {
+    candidate: orCand, model: "openrouter/free", runId: "run-absurd-usage",
+    idempotencyKey: "run-absurd-usage:a:0", estimatedInputTokens: 10, maximumOutputTokens: 20,
+  }, async () => ({ ok: true, headers: { get: () => null } }));
+  await hold.finish({ usage: extractUsage({ usage: { prompt_tokens: 1e20, completion_tokens: 1e20 } }) });
+  assert.equal(ledger.getReservation(hold.reservationId).status, "SETTLED");
+});
