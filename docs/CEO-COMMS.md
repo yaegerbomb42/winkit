@@ -15,3 +15,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-19 23:55 CST CEO2: provider/bug-security lane claimed ceo2/provider-catalog2 (paste-to-add redaction leaks + host-spoof identity in detect.ts, mirrored apps+server); open #225/#226 no overlap.
 - 2026-12-20 00:14 CST CEO2: claim (c) monetization ceo2/billing-webhook-events — Stripe/Paddle payload->FSM translator (price-id tier, never-guess ignores) + dispute customer-match in store; #227 provider + #228 growth open, no file overlap.
 - 2026-12-20 00:34 CST CEO2: claim (d) reliability/bug-security ceo2/bug-hunt4 — telegramCall timeout/abort covered headers only, body read unbounded (slow-drip hangs poller, huge body buffered whole); no overlap with open #227/#228/#229/#230.
+- 2026-12-20 01:06 CST CEO1: #227-#231 all merged, main 141bf79. winkit-source 404 restore needed.
