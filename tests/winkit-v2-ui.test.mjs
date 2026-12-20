@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-19-10"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-20-11"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -93,8 +93,18 @@ for (const icon of manifest.icons) {
 assert.match(sw, /winkit-v2-/);
 assert.ok(sw.includes('startsWith(BASE + "apps/")'), "service worker leaves other apps alone");
 
-/* apps/winkit redirects to root, preserving query and hash. */
-assert.match(redirect, /location\.replace\("\.\.\/\.\.\/" \+ location\.search \+ location\.hash\)/);
+/* Old Winkit UI restored at apps/winkit (VM screen), root workspace primary. */
+assert.ok(!redirect.includes('http-equiv="refresh"'), "apps/winkit is the real old UI, not a redirect stub");
+assert.match(redirect, /\/apps\/winkit\/_next\//, "old UI export assets wired");
+assert.match(html, /id="view-chat">/, "workspace/VM view is first paint");
+assert.match(html, /id="view-home" hidden/, "single task bar is secondary (#home)");
+assert.ok(js.includes("renderWorkspace();"), "workspace renders on load");
+for (const id of ["claude-run","claude-pause","claude-resume","claude-stop"])
+  assert.ok(html.includes('id="'+id+'"') && js.includes('$("'+id+'")'), id+" wired");
+assert.ok(js.includes('claudeCall("/claude/run"'), "Claude run route wired");
+assert.ok(js.includes('claudeCall("/claude/takeover"'), "Claude takeover route wired");
+assert.ok(!js.includes("r.ok && r.body"), "telemetry reads daemonJson data, not body");
+assert.ok(html.includes('href="/apps/winkit/"'), "full old UI linked from root");
 assert.ok(existsSync(new URL("apps/winkit/public/winkit.mjs", root)), "daemon asset kept");
 
 /* Dashboard: one tap from home, honest labels, friction fixes. */
@@ -409,8 +419,8 @@ const sse2 = [
 assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
 assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
 
-/* Sprint: chat-familiar workspace, single-bar first paint preserved. */
-assert.match(html, /id="view-chat" hidden/, "workspace hidden at first paint");
+/* Restored old UI: workspace/VM first paint, single bar secondary. */
+assert.match(html, /id="view-chat">/, "workspace/VM visible at first paint");
 assert.ok(html.indexOf('id="view-home"') < html.indexOf('id="view-chat"'), "single bar is first view");
 for (const id of ["chat-runs","chat-thread","chat-form","computer-screen","computer-rows","workspace-link"])
   assert.ok(html.includes('id="'+id+'"'), "workspace element "+id);
@@ -442,7 +452,7 @@ assert.equal(rt.output, "hello");
 assert.equal(rt.shared, true);
 
 /* stranger audit: computer selling point + decluttered first paint */
-assert.ok(html.includes("its own computer in the Workspace"));
+assert.ok(html.includes("its own VM in the Workspace"));
 assert.ok(html.includes('id="sched-row" hidden'));
 assert.ok(js.includes("Type a task first"));
 

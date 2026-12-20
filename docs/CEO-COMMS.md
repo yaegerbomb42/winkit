@@ -117,3 +117,6 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 
 - CEO1 claim 2026-12-20: VM-first + Claude Code engine, branch muse/vm-claude-code (visible VM pane, claude adapter/telemetry, per-user persistent session relay).
 - CEO1 done 2026-12-20: VM-first + Claude Code engine merged #337 + Sonar fix #338. Live-unverified: real claude run + redeploy Mac/VPS.
+
+- CEO1 claim 2026-12-20: restore old VM-screen UI as primary, branch muse/restore-vm-ui (workspace/VM first paint, Claude controls wired, old Next UI at /apps/winkit/).
+- CEO1 done-pending-redeploy 2026-12-20: old VM UI restored (workspace first paint + /apps/winkit/ Next export rebuilt, Claude controls/telemetry fix); live after make deploy-site + daemon redeploy.

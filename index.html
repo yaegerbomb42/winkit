@@ -288,13 +288,13 @@
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="wrap chat-wide">
   <header>
     <div class="wordmark">winkit<span class="dot">.</span></div>
-    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)">Workspace</button> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button></div>
+    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="workspace-link" type="button" title="Workspace (w)"><b>Workspace / VM</b></button> <a class="linkish" href="/apps/winkit/" title="Full old Winkit UI with VM screen">Full UI</a> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button> <button class="linkish" id="home-link" type="button" title="Single task bar (h)">Task bar</button></div>
   </header>
   <main>
-    <section id="view-home">
+    <section id="view-home" hidden>
       <h1>What should run?</h1>
       <p class="sub">Describe a task, pick how long it may run, press Start. Your agent gets its own VM in the Workspace, powered by Claude Code on your machine — watch it work live, take over anytime. No account — connect a free model or local Ollama first; your key stays in this browser.</p>
       <form class="bar" id="bar-form">
@@ -508,7 +508,7 @@
       <p class="quiet" id="past-empty" hidden>No runs yet on this browser. Start one from the task bar and it will land here with its output and replay.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
     </section>
-    <section id="view-chat" hidden>
+    <section id="view-chat">
       <div class="chat-shell">
         <aside class="chat-side" aria-label="Runs">
           <h2 tabindex="-1" data-focus>Workspace</h2>
@@ -518,6 +518,7 @@
           <div class="next-actions" id="workspace-next" hidden></div>
           <button class="linkish" id="chat-dashboard" type="button">Dashboard</button>
           <button class="linkish" id="chat-home" type="button">Single task bar</button>
+          <a class="linkish" href="/apps/winkit/">Full old UI (VM screen)</a>
         </aside>
         <div class="chat-main">
           <div class="thread" id="chat-thread" aria-live="polite"></div>
@@ -529,6 +530,13 @@
         </div>
         <aside class="computer-pane" aria-label="Agent computer">
           <h2><span class="live-dot" aria-hidden="true"></span>Your VM — live</h2><p class="hint" style="margin:0 0 8px">Engine: Claude Code on your own machine (local-powered, can do anything you can). Your workspace + session persist through the VPS relay; the screen is your local VM/container — no fake frames.</p><div class="traj-hud" id="claude-telemetry" aria-label="Claude Code telemetry"></div><ul class="pane-rows" id="claude-events"></ul>
+          <div class="computer-controls" id="claude-controls">
+            <button class="primary" id="claude-run" type="button">Run with Claude Code</button>
+            <button class="ghost" id="claude-pause" type="button">Pause</button>
+            <button class="ghost" id="claude-resume" type="button">Resume</button>
+            <button class="ghost danger" id="claude-stop" type="button">Stop</button>
+          </div>
+          <p class="hint" id="claude-status" aria-live="polite">Claude Code runs the task in the composer on your paired machine. Pair/connect first if controls report no daemon.</p>
           <div class="screen" id="computer-screen" aria-label="Agent computer screen">No live screen yet.<br>This panel shows real daemon state only — nothing is faked, and no screen appears until a real session is running.</div>
           <ul class="pane-rows" id="computer-rows"></ul>
           <div class="computer-controls" id="computer-controls" hidden>
@@ -1048,7 +1056,7 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 
 /* ---------- views ---------- */
 const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
-let currentView = "home";
+let currentView = "chat";
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   document.querySelector(".wrap").classList.toggle("chat-wide", view === "chat");
@@ -2067,8 +2075,8 @@ async function refreshComputerPane() {
   try {
     const r = await daemonJson(base, "/claude/state", { method: "GET" });
     const hud = $("claude-telemetry"), ev = $("claude-events");
-    if (r.ok && r.body) {
-      const c = r.body, sum = (c.session && c.session.summary) || {};
+    if (r.ok && r.data) {
+      const c = r.data, sum = (c.session && c.session.summary) || {};
       items.push(["Engine", "Claude Code (local-powered)" + (c.claude && c.claude.available ? " · " + (c.claude.version || "available") : " · NOT installed on daemon machine — install Claude Code there") + (c.running ? " · RUNNING" : "")]);
       if (hud) hud.innerHTML = [["tools", sum.toolCalls || 0], ["commands", sum.commands || 0], ["files", (sum.filesTouched || []).length], ["tokens in/out", (sum.inputTokens || 0) + "/" + (sum.outputTokens || 0)], ["cost", sum.costUsd == null ? "—" : "$" + Number(sum.costUsd).toFixed(4)], ["outcome", sum.outcome || "—"]].map(([k, v]) => "<span><b>" + esc(String(v)) + "</b> " + esc(k) + "</span>").join("");
       const journal = (c.session && c.session.journal) || [];
@@ -2514,10 +2522,13 @@ function daemonCandidates() {
   const out = [];
   const add = (u) => { const v = String(u || "").replace(/\/+$/, ""); if (v && !out.includes(v)) out.push(v); };
   if (settings.runnerUrl) add(settings.runnerUrl);
+  if (location.protocol === "https:") {
+    /* Hosted page: same-origin daemon first (localhost is mixed-content here). */
+    add(location.origin + "/winkit");
+    add(location.origin);
+  }
   add(DEFAULT_RUNNER);
-  if (location.protocol === "http:" || location.protocol === "https:") {
-    /* A daemon behind the same reverse proxy as this page (/winkit/) or at the
-       page origin itself (daemon-served app). Probed only after explicit candidates. */
+  if (location.protocol === "http:") {
     add(location.origin + "/winkit");
     add(location.origin);
   }
@@ -3016,7 +3027,7 @@ $("replay-play").addEventListener("click", () => {
 $("dashboard-link").addEventListener("click", renderDashboard);
 $("workspace-link").addEventListener("click", () => renderWorkspace());
 $("home-workspace-link").addEventListener("click", () => renderWorkspace());
-$("chat-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); refreshStart(); $("task").focus(); });
+$("chat-new").addEventListener("click", () => { chatRunId = null; renderWorkspace(); $("chat-input").value = ""; $("chat-input").focus(); });
 $("chat-home").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("chat-dashboard").addEventListener("click", renderDashboard);
 $("computer-refresh").addEventListener("click", refreshComputerPane);
@@ -3025,6 +3036,31 @@ $("computer-request").addEventListener("click", () => computerAction("request"))
 $("computer-stop").addEventListener("click", () => computerAction("stop"));
 $("computer-pause").addEventListener("click", () =>
   computerAction(computerSession && String(computerSession.state || "").toLowerCase() === "paused" ? "resume" : "pause"));
+/* Claude Code engine controls: real daemon routes, honest errors. */
+async function claudeCall(path, body, verb) {
+  const status = $("claude-status");
+  status.textContent = verb + "…";
+  const base = computerBase || await probeDaemon();
+  if (!base) { status.textContent = verb + " failed: no daemon reachable. Pair/connect your machine first (Pair / connect below)."; return; }
+  if (!daemonTokenFor(base)) { status.textContent = verb + " failed: daemon reachable but not paired. Use Pair / connect, then retry."; return; }
+  try {
+    const r = await daemonJson(base, path, { method: "POST", body: JSON.stringify(body) });
+    if (!r.ok) {
+      const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
+      status.textContent = verb + " failed: " + detail + (r.status === 401 ? " — pairing/session expired, pair again." : "");
+    } else status.textContent = verb + " — accepted by daemon. Telemetry below updates on refresh/poll.";
+  } catch { status.textContent = verb + " outcome UNCERTAIN: daemon unreachable mid-request. Refresh daemon state before retrying."; }
+  refreshComputerPane();
+}
+$("claude-run").addEventListener("click", () => {
+  const prompt = $("chat-input").value.trim() || $("task").value.trim();
+  if (!prompt) { $("claude-status").textContent = "Type the task in the composer first, then Run with Claude Code."; $("chat-input").focus(); return; }
+  claudeCall("/claude/run", { prompt }, "Starting Claude Code");
+});
+$("claude-pause").addEventListener("click", () => claudeCall("/claude/takeover", { action: "pause" }, "Pausing Claude Code"));
+$("claude-resume").addEventListener("click", () => claudeCall("/claude/takeover", { action: "resume" }, "Resuming Claude Code"));
+$("claude-stop").addEventListener("click", () => claudeCall("/claude/takeover", { action: "stop" }, "Stopping Claude Code"));
+$("home-link").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const task = $("chat-input").value.trim();
@@ -3442,7 +3478,9 @@ refreshStart();
 refreshResultLink();
 probeDaemon();
 renderOnboarding();
-if (location.hash === "#dashboard") {
+if (location.hash === "#home" || location.hash === "#task") {
+  show("home");
+} else if (location.hash === "#dashboard") {
   renderDashboard();
 } else if (location.hash.startsWith("#replay=")) {
   try { showOutput(decodeReplay(location.hash.slice("#replay=".length))); }
@@ -3472,7 +3510,9 @@ if (location.hash === "#dashboard") {
     $("setup-status").textContent = "Pairing link was not claimed (expired, already used, or daemon unreachable). Confirm the daemon address below, paste a fresh code from the daemon, and click Pair daemon.";
   })();
 } else {
-  $("task").focus();
+  /* Old Winkit workspace (VM screen + runs + composer) is primary again;
+     the single task bar lives at #home. */
+  renderWorkspace();
 }
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

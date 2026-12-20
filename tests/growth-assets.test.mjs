@@ -211,20 +211,15 @@ assert.ok(contrib.includes(advisory),
           "CONTRIBUTING.md routes security reports private, not public issues");
 console.log("growth-assets: community health ok");
 
-/* Redirect stub hygiene: apps/winkit/index.html is a 976-byte JS/meta-refresh
-   stub to the root (pairing links preserved), not an indexable page. Listing
-   it in the sitemap asks crawlers to index a redirect whose canonical points
-   elsewhere; its canonical must also be the absolute root URL, not a relative
-   "../../" that only resolves when served from exactly that path. */
+/* Old UI restored: apps/winkit/index.html is the real Next export (VM
+   screen workspace), not a redirect stub. It stays out of the sitemap
+   (root is canonical) but must reference its export assets. */
 const stub = read("apps/winkit/index.html");
-assert.match(stub, /http-equiv="refresh"/, "apps/winkit stub is a redirect");
+assert.ok(!stub.includes('http-equiv="refresh"'), "apps/winkit is not a redirect stub");
+assert.match(stub, /\/apps\/winkit\/_next\//, "old UI export assets referenced");
 assert.ok(!locs.includes("https://winkit.live/apps/winkit/"),
-          "sitemap must not list the apps/winkit redirect stub");
-assert.ok(stub.includes('<link rel="canonical" href="https://winkit.live/">'),
-          "stub canonical is the absolute root URL");
-assert.ok(stub.includes("location.hash"),
-          "stub still preserves #pair= deep links");
-console.log("growth-assets: redirect stub ok");
+          "sitemap lists root canonical, not the app shell");
+console.log("growth-assets: old UI restored ok");
 
 /* Doctor coverage: ops doctor siteChecks probed only root + apps/*, so it
    stayed green while live llms.txt 404'd and the live sitemap was a stale
