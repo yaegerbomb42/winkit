@@ -9,6 +9,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
 import { jailPath } from "./coding.mjs";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
@@ -372,9 +373,9 @@ export function generateDoc(root, { file, kind = null, content = "", rows = null
   else if (ext === "xlsx") buf = buildXlsx(rows || String(content).split(/\n/).map((l) => l.split(",")));
   else if (ext === "csv") buf = Buffer.from((rows || []).map((r) => r.map(csvEscape).join(",")).join("\n") + "\n", "utf8");
   else buf = Buffer.from(String(content), "utf8");
-  const tmp = dest + ".tmp-winkit";
-  fs.writeFileSync(tmp, buf);
-  fs.renameSync(tmp, dest);
+  // Exclusive-create random temp: a planted "<dest>.tmp-winkit" symlink
+  // must not redirect this jailed write outside the workspace.
+  writeFileAtomicSync(dest, buf, { mode: 0o644 });
   const reopened = parseDocument(fs.readFileSync(dest), dest);
   const verified = reopened.pages >= 1 && typeof reopened.text === "string";
   if (!verified) throw new Error("generated document failed reopen parse");

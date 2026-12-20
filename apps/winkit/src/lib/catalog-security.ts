@@ -84,16 +84,26 @@ export type ResolvedPackage = CatalogPackage & { version: string; digest: string
 // anything past it is a broken/hostile registry, not metadata we need.
 export const MAX_REGISTRY_JSON_BYTES = 8 * 1024 * 1024;
 
+/** Best-effort stream cancel; failure never changes the verdict. */
+async function cancelQuietly(cancel: () => Promise<void>): Promise<boolean> {
+  try {
+    await cancel();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function fetchJson(url: string, timeoutMs = 10_000): Promise<unknown> {
   const host = new URL(url).host;
   const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" }, redirect: "error" });
   if (!r.ok) {
-    try { await r.body?.cancel(); } catch { /* already closed */ }
+    await cancelQuietly(() => r.body!.cancel());
     throw new Error("HTTP " + r.status + " from " + host);
   }
   const declared = Number(r.headers?.get?.("content-length"));
   if (Number.isFinite(declared) && declared > MAX_REGISTRY_JSON_BYTES) {
-    try { await r.body?.cancel(); } catch { /* already closed */ }
+    await cancelQuietly(() => r.body!.cancel());
     throw new Error("registry response too large from " + host);
   }
   let text: string;
@@ -106,7 +116,7 @@ async function fetchJson(url: string, timeoutMs = 10_000): Promise<unknown> {
       if (done) break;
       total += value.byteLength;
       if (total > MAX_REGISTRY_JSON_BYTES) {
-        try { await reader.cancel(); } catch { /* already closed */ }
+        await cancelQuietly(() => reader.cancel());
         throw new Error("registry response too large from " + host);
       }
       chunks.push(value);
