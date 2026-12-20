@@ -1123,17 +1123,33 @@ export async function classifyWithModel(
  * as unknown (router deprioritised them behind paid lanes) and gemini/
  * nvidia free turns were ledgered at list price.
  */
+/** Loopback / LAN hosts: the user's own hardware, $0 per token whoever the profile claims to be. */
+function isLocalHost(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h === "::1" || h === "0.0.0.0") return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(h) || /^10\.\d+\.\d+\.\d+$/.test(h) || /^192\.168\.\d+\.\d+$/.test(h)) return true;
+  const m = /^172\.(\d+)\.\d+\.\d+$/.exec(h);
+  if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return true;
+  return /^f[cd][0-9a-f]{2}:/i.test(h); // IPv6 unique-local
+}
+
 export function isFreeModel(ref: ModelRef, profile?: { providerId?: string; baseUrl?: string }): boolean {
   const model = String(ref.model ?? "").trim().toLowerCase();
-  if (model.endsWith(":free") || model === "openrouter/free") return true;
   const pid = String(profile?.providerId ?? "").trim().toLowerCase();
-  if (pid === "ollama" || pid === "lmstudio" || pid === "local") return true;
   const base = String(profile?.baseUrl ?? "");
   let host = "";
   if (base) {
     try { host = new URL(base).hostname.toLowerCase(); } catch { return false; }
-    if (["localhost", "127.0.0.1", "[::1]"].includes(host)) return true;
+    if (isLocalHost(host)) return true;
   }
+  // Foreign-host guard applies to every free claim, not just FREE_TIER: a
+  // paid proxy/cloud endpoint is not $0 because the profile is labelled
+  // ollama/lmstudio/local or the model id ends in :free (OpenRouter's
+  // convention, honoured only on OpenRouter itself / unlabelled profiles).
+  if (model.endsWith(":free") || model === "openrouter/free") {
+    return host === "openrouter.ai" || (!host && (pid === "openrouter" || pid === ""));
+  }
+  if (pid === "ollama" || pid === "lmstudio" || pid === "local") return !host;
   const tier = FREE_TIER[pid];
   if (!tier || (tier.status !== "free" && tier.status !== "local")) return false;
   if (!tier.freeModels.some((m) => m.toLowerCase() === model)) return false;
