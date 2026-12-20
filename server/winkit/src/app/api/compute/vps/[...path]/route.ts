@@ -84,3 +84,4 @@ async function forward(req: Request, ctx: { params: Promise<{ path: string[] }> 
 
 export const GET = forward;
 export const POST = forward;
+export const DELETE = forward;

@@ -17,7 +17,10 @@
 export const PRESENCE_KINDS = ["tab", "machine"];
 export const MACHINE_TTL_MS = 45_000; // helper heartbeats ~15s; 3 misses = asleep/gone
 export const TAB_TTL_MS = 90_000;
-export const NOTIFICATION_KINDS = ["run-finished", "approval-pending", "run-paused", "run-resumed"];
+export const NOTIFICATION_KINDS = [
+  "run-finished", "approval-pending", "run-paused", "run-resumed",
+  "approval-resolved", "approval-failed", "approval-uncertain",
+];
 
 const cleanId = (v, max = 80) => String(v ?? "").replace(/[^\w.:-]/g, "").slice(0, max);
 
