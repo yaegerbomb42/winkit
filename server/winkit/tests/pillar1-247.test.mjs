@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector,
   checkpointInterval, thinCheckpointSeqs, ucbBranchSelect, vocDecision,
-  argsHash } from "../daemon/runs/pillar1.mjs";
+  argsHash, canonicalJson, idempotencyKey, ActiveClock } from "../daemon/runs/pillar1.mjs";
 import { RunJournal } from "../daemon/runs/journal.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "pillar1-"));
@@ -116,4 +116,95 @@ test("checkpoint economics + thinning + UCB + VoC", () => {
   assert.equal(picked[0].id, "a");
   assert.equal(vocDecision({ currentValue: 1, horizons: [{ k: 1, expectedValue: 1, cost: 10 }], progress: 1, minProgress: 1 }).action, "STOP_DELIVER");
   assert.equal(vocDecision({ currentValue: 0, horizons: [{ k: 8, expectedValue: 10, epistemicVar: 4, cost: 2 }] }).action, "CONTINUE");
+});
+
+// --- Ported from coding-LLM zip audit (2026-12-19) ---
+test("zip: canonical JSON is recursive+strict; nested payloads don't collide", () => {
+  assert.equal(canonicalJson({ b: 1, a: { y: 2, x: 1 } }), '{"a":{"x":1,"y":2},"b":1}');
+  assert.notEqual(idempotencyKey("r", "s", { amt: { v: 5 } }), idempotencyKey("r", "s", { amt: { v: 999 } }));
+  assert.notEqual(argsHash({ a: { x: 1 } }), argsHash({ a: { x: 2 } }));
+  assert.throws(() => canonicalJson({ a: undefined }), /plain JSON/);
+  assert.throws(() => canonicalJson({ a: NaN }), /plain JSON/);
+  assert.throws(() => canonicalJson(-0), /plain JSON/);
+});
+
+test("zip: crash after DISPATCHED recovers UNCERTAIN; concurrent dup never re-invokes", async () => {
+  const dir = tmp();
+  const l = new HonestyLedger({ dir, sleep: noSleep });
+  let release; const slow = () => new Promise((r) => { release = () => r({ confirmedSuccess: true }); });
+  const p1 = l.execute({ runId: "r", stepId: "s", payload: { op: "x" }, invoke: slow });
+  const dup = await l.execute({ runId: "r", stepId: "s", payload: { op: "x" },
+    invoke: async () => { throw new Error("must not run"); } });
+  assert.equal(dup.state, "DISPATCHED");
+  // simulate crash: new instance over same dir while DISPATCHED persisted
+  const l2 = new HonestyLedger({ dir, sleep: noSleep });
+  assert.equal(l2.get(dup.key).state, "UNCERTAIN");
+  release(); await p1;
+});
+
+test("zip: ledger load fails closed on malformed complete line / tamper; torn tail truncated", async () => {
+  const dir = tmp();
+  const l = new HonestyLedger({ dir, sleep: noSleep });
+  await l.execute({ runId: "r", stepId: "s", payload: {}, invoke: async () => ({ confirmedSuccess: true }) });
+  const file = path.join(dir, "honesty-ledger.jsonl");
+  const good = fs.readFileSync(file, "utf8");
+  fs.appendFileSync(file, Buffer.from([123, 34, 240])); // torn tail, no LF
+  assert.ok(new HonestyLedger({ dir, sleep: noSleep })); // truncated, loads
+  assert.equal(fs.readFileSync(file, "utf8"), good);
+  fs.writeFileSync(file, good.replace("COMMITTED", "ABORTED!!"));
+  assert.throws(() => new HonestyLedger({ dir, sleep: noSleep }), /hash chain|invalid|malformed/);
+  fs.writeFileSync(file, good + "not json\n");
+  assert.throws(() => new HonestyLedger({ dir, sleep: noSleep }), /malformed/);
+});
+
+test("zip: unverified receipt claim stays UNCERTAIN when verifier configured", async () => {
+  const ledger = new HonestyLedger({ dir: tmp(), sleep: noSleep,
+    verifyReceipt: (r) => r?.evidence === "verified" });
+  const bad = await ledger.execute({ runId: "r", stepId: "s1", payload: {},
+    invoke: async () => ({ confirmedSuccess: true, receipt: { evidence: "forged" } }) });
+  assert.equal(bad.state, "UNCERTAIN");
+  const ok = await ledger.execute({ runId: "r", stepId: "s2", payload: {},
+    invoke: async () => ({ confirmedSuccess: true, receipt: { evidence: "verified" } }) });
+  assert.equal(ok.state, "COMMITTED");
+});
+
+test("zip: pacer honors Retry-After cooldown, clock offset, water-filling rates", () => {
+  let now = 1_000_000;
+  const pacer = new QuotaPacer({ now: () => now });
+  pacer.record429("g", { retryAfterMs: 60_000 });
+  assert.equal(pacer.tryAcquire("g", 1), false, "cooldown blocks dispatch");
+  now += 61_000;
+  assert.equal(pacer.tryAcquire("g", 1), true);
+  assert.equal(pacer.observeClock("a", now + 10_000, now), 10_000);
+  const rates = pacer.rates([
+    { id: "a", capacityPerSec: 20, remaining: 2, resetAtMs: now + 10_000 + 10_000 },
+    { id: "b", capacityPerSec: 10 },
+  ], { queued: 10, horizonMs: 10_000 });
+  assert.ok(Math.abs(rates.get("a") - 0.2) < 1e-9, "sustainable cap remaining/time");
+  assert.ok(Math.abs(rates.get("b") - 0.8) < 1e-9, "capped demand redistributed");
+  const idle = pacer.rates([{ id: "b", capacityPerSec: 10 }], { queued: 0, horizonMs: 10_000 });
+  assert.equal(idle.get("b"), 0, "never create work to spend quota");
+});
+
+test("zip: governor phases must fit headroom, ranked gain/sec; ActiveClock discards suspend", () => {
+  const g = new BarrierGovernor({ tauOutMs: 1000, tauVerifyMinMs: 500 });
+  assert.equal(g.step({ remainingMs: 10_000, gains: { huge: { gain: 100, secondsMs: 999_999 } } }),
+    "VERIFY_AND_COMMIT_BEST");
+  assert.equal(g.step({ remainingMs: 20_000, gains: {
+    slow: { gain: 4, secondsMs: 5000 }, fast: { gain: 3, secondsMs: 2000 } } }), "fast");
+  let t = 0; const clock = new ActiveClock({ maxGapMs: 5000, elapsedMs: 10_000, now: () => t });
+  t += 1000; clock.sleep(); t += 3000; clock.wake(); t += 86_400_000;
+  assert.equal(clock.tick(), 11_000, "sleep+suspend excluded from active budget");
+  t += 1000; assert.equal(clock.tick(), 12_000);
+});
+
+test("zip: stall revisit is windowed; UCB unseen branch first", () => {
+  const d = new StallDetector();
+  for (let i = 0; i < 100; i++) d.observe({ action: "a" + i, stateHash: "h" + i, progress: i, rho: 1 });
+  assert.equal(d.observe({ action: "z", stateHash: "h0", progress: 101, rho: 1 }).revisit, false);
+  const picked = ucbBranchSelect([
+    { id: "known", meanGain: 100, n: 100, tauEstMs: 1000 },
+    { id: "new", meanGain: 0, n: 0, tauEstMs: 1000 },
+  ], { budgetMs: 1000 });
+  assert.equal(picked[0].id, "new");
 });
