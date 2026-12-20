@@ -94,6 +94,27 @@ test("detect: explicit provider pick validates format and custom requirements", 
   assert.equal(ok.error, null);
 });
 
+
+test("detect: catalog env names without a key prefix connect (Z.AI free path)", () => {
+  const r = detectByoKeys("ZAI_API_KEY=" + OPAQUE);
+  assert.equal(r.error, null);
+  assert.equal(r.candidates[0].providerId, "zai");
+  assert.ok(r.candidates[0].baseUrl.startsWith("https://api.z.ai/"));
+});
+
+test("detect: Cloudflare token alone needs the account-id endpoint, never a template save", () => {
+  const alone = detectByoKeys("CLOUDFLARE_API_TOKEN=" + OPAQUE);
+  assert.equal(alone.candidates[0].providerId, "cloudflare");
+  assert.equal(alone.candidates[0].needsEndpoint, true);
+  assert.equal(alone.error.kind, "unknown-provider");
+  const resolved = detectByoKeys("CLOUDFLARE_API_TOKEN=" + OPAQUE, {
+    endpoint: "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1",
+  });
+  assert.equal(resolved.error, null);
+  assert.equal(resolved.candidates[0].providerId, "cloudflare");
+  assert.equal(resolved.candidates[0].needsEndpoint, false);
+});
+
 /* ── error mapping ── */
 
 test("classify: 401/402 reject unsaved, 429/unreachable save unchecked", () => {
