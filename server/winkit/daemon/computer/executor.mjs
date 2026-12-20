@@ -91,7 +91,7 @@ export class ComputerExecutor {
     const dir = this.sessionDir(session);
     this.fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
     const q = this.quota(session);
-    if (q.over) throw Object.assign(new Error(`workspace over disk quota (${q.bytes} > ${q.limitBytes} bytes)`), { code: "DISK_QUOTA" });
+    if (q.over) throw Object.assign(new Error(`workspace over disk quota (${q.reason === "bytes" ? `${q.bytes} > ${q.limitBytes} bytes` : `measurement ${q.reason}: ${q.entries} entries, ${q.bytes} bytes seen of ${q.limitBytes} limit`})`), { code: "DISK_QUOTA" });
     await this.ensureEgress();
     const envFile = path.join(dir, "session.env");
     const password = crypto.randomBytes(6).toString("base64url").slice(0, 8); // DES: 8 chars effective

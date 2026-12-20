@@ -58,6 +58,50 @@ test("quota: measures files, ignores symlinks, flags over", () => {
   assert.equal(quotaStatus(dir, 2000).remainingBytes, 500);
 });
 
+test("quota: truncated measurement fails closed, never reports remaining", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-trunc-"));
+  for (let i = 0; i < 10; i++) fs.writeFileSync(path.join(dir, `f${i}`), Buffer.alloc(100));
+  // True total is 1000 > 500 limit, but the entry cap stops the walk at 300.
+  const q = quotaStatus(dir, 500, { maxEntries: 3 });
+  assert.equal(q.truncated, true);
+  assert.equal(q.complete, false);
+  assert.equal(q.over, true);
+  assert.equal(q.reason, "truncated");
+  assert.equal(q.remainingBytes, 0);
+});
+
+test("quota: unreadable subdir/stat failures fail closed; missing root is empty", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-err-"));
+  fs.mkdirSync(path.join(dir, "sub"));
+  fs.writeFileSync(path.join(dir, "sub", "big.bin"), Buffer.alloc(10_000));
+  const fsImpl = {
+    readdirSync: (p, o) => {
+      if (String(p).endsWith("sub")) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      return fs.readdirSync(p, o);
+    },
+    statSync: (p) => fs.statSync(p),
+  };
+  const q = quotaStatus(dir, 500, { fsImpl });
+  assert.equal(q.errors, 1);
+  assert.equal(q.complete, false);
+  assert.equal(q.over, true);
+  assert.equal(q.reason, "unreadable");
+  const missing = quotaStatus(path.join(dir, "does-not-exist"), 500);
+  assert.deepEqual(
+    { bytes: missing.bytes, complete: missing.complete, over: missing.over, reason: missing.reason },
+    { bytes: 0, complete: true, over: false, reason: null },
+  );
+});
+
+test("quota: hardlinks counted once, not per link", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-link-"));
+  fs.writeFileSync(path.join(dir, "a.bin"), Buffer.alloc(1000));
+  fs.linkSync(path.join(dir, "a.bin"), path.join(dir, "b.bin"));
+  assert.equal(measureDir(dir).bytes, 1000);
+  assert.equal(quotaStatus(dir, 1500).over, false);
+  assert.equal(quotaStatus(dir, 1500).reason, null);
+});
+
 test("routes: request admits, starts container on internal egress net, state/stop work", async () => {
   const { routes, calls } = harness();
   const state = await routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
