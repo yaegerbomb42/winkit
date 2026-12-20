@@ -15,6 +15,7 @@ import { monitorTools } from "./monitor.mjs";
 import { docsTools } from "./docs.mjs";
 import { dataTools } from "./data.mjs";
 import { terminalTools } from "./terminal.mjs";
+import { browserTools } from "./browser.mjs";
 
 const base = (id, category, description, permissions, extra = {}) => ({
   id, category, description, permissions, version: "1.0.0",
@@ -36,6 +37,7 @@ export function plannedToolIds(catalog = builtinCatalog()) {
 export function builtinCatalog({
   root = process.cwd(), searchSources = {},
   mediaLibrary = null, commsHub = null, calendar = null, monitor = null,
+  browserDriver = null, browserMemory = undefined, fetchImpl = undefined,
 } = {}) {
   return [
     ...codingTools(root), ...searchTools({ sources: searchSources }), ...computerTools(),
@@ -44,6 +46,7 @@ export function builtinCatalog({
     ...calendarTools({ calendar }),
     ...monitorTools({ daemon: monitor }),
     ...docsTools(root), ...dataTools(root), ...terminalTools(root),
+    ...browserTools({ driver: browserDriver, root, memory: browserMemory, fetchImpl }),
     // coding (adapter: host runner / git)
     base("code.test", "coding", "Run the repo test suite in sandbox and return pass/fail counts with failing test names.", ["exec", "fs:read"], { adapter: "daemon/computer executor", verification: "exit code + test counts", latencyP50Ms: 5000, latencyP95Ms: 120000 }),
     base("code.git", "coding", "Git status/diff/branch/commit/PR operations; destructive git requires approval gate.", ["exec", "fs:write"], { adapter: "host git", verification: "git status after op" }),
