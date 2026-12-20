@@ -395,14 +395,36 @@ export class EntitlementStore {
     // neither (a dispute names only the customer) — a unique customer
     // match. Two records under one customer is ambiguous: never guess
     // which account a dispute suspends.
-    let accountId = event?.accountId
-      ?? Object.values(this.records).find(
-        (r) => event?.providerSubscriptionId
-          && r.providerSubscriptionId === event.providerSubscriptionId)?.accountId;
+    // Provider ids are provider-scoped namespaces: a paddle id string
+    // that equals a stripe record's id is a collision, not a match.
+    // One provider subscription is one entitlement: an event naming a
+    // subscription already owned by a different account is refused for
+    // operator review instead of provisioning a second account off the
+    // same paid subscription (later account-less events would then hit
+    // whichever duplicate came first, leaving the other active).
+    const sameProvider = (r) => !event?.provider || !r.provider
+      || r.provider === event.provider;
+    let accountId = event?.accountId;
+    if (event?.providerSubscriptionId) {
+      const owners = Object.entries(this.records)
+        .filter(([, r]) => r.providerSubscriptionId === event.providerSubscriptionId
+          && sameProvider(r))
+        .map(([id]) => id);
+      if (owners.length > 1) {
+        return { record: null, applied: false, reason: "event subscription matches multiple accounts; operator review required" };
+      }
+      if (owners.length === 1) {
+        if (accountId && accountId !== owners[0]) {
+          return { record: null, applied: false, reason: "event subscription already belongs to a different account; operator review required" };
+        }
+        accountId = owners[0];
+      }
+    }
     if (!accountId && event?.providerCustomerId) {
-      const byCustomer = Object.values(this.records).filter(
-        (r) => r.providerCustomerId === event.providerCustomerId);
-      if (byCustomer.length === 1) accountId = byCustomer[0].accountId;
+      const byCustomer = Object.entries(this.records)
+        .filter(([, r]) => r.providerCustomerId === event.providerCustomerId
+          && sameProvider(r));
+      if (byCustomer.length === 1) accountId = byCustomer[0][0];
       else if (byCustomer.length > 1) {
         return { record: null, applied: false, reason: "event customer matches multiple accounts; operator review required" };
       }
