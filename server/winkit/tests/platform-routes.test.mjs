@@ -152,7 +152,7 @@ test("daemon: platform routes mounted behind auth; public share route works; cro
   const port = await freePort();
   const base = "http://127.0.0.1:" + port;
   const child = spawn(process.execPath, ["public/winkit.mjs", "http://localhost:3000", "--no-open"], {
-    env: { ...process.env, WINKIT_HOME: home, WINKIT_PORT: String(port), WINKIT_NO_AUTO_DOCKER: "1" },
+    env: { ...process.env, WINKIT_HOME: home, WINKIT_PORT: String(port), WINKIT_NO_AUTO_DOCKER: "1", WINKIT_RELAY_MINT: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let code = "";
@@ -229,6 +229,18 @@ test("daemon: platform routes mounted behind auth; public share route works; cro
     assert.equal(dup.duplicate, true);
     assert.equal(dup.approval.id, enq.approval.id);
     assert.equal((await fetch(base + "/platform/approvals/" + enq.approval.id + "/resolve", { method: "POST", headers: authFor(bobTok), body: JSON.stringify({ decision: "approve" }) })).status, 404);
+
+    // Relay mounts before the pairing auth gate with its own bearer identity:
+    // no relay token → 401; minting is opt-in (env off by default) → 403 even
+    // with the operator token (gate stays closed unless the owner enables it).
+    assert.equal((await fetch(base + "/platform/relay/sessions", { headers: origin })).status, 401);
+    const operator = fs.readFileSync(path.join(home, "token"), "utf8").trim();
+    const mint = await fetch(base + "/platform/relay/users", {
+      method: "POST",
+      headers: { ...origin, authorization: "Bearer " + operator, "content-type": "application/json" },
+      body: JSON.stringify({ email: "alice@example.com" }),
+    });
+    assert.equal(mint.status, 403);
   } finally {
     child.kill("SIGTERM");
   }
