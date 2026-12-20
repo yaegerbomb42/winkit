@@ -332,9 +332,13 @@ export function renderTemplate(idOrTemplate, vars = {}, list = TEMPLATES) {
   if (!check.ok) throw new Error(`invalid template ${t.id}: ${check.errors.join("; ")}`);
   const values = vars && typeof vars === "object" ? vars : {};
   const missing = [];
-  const resolved = {};
+  // Null-prototype + own-property reads: "constructor"/"toString" are legal
+  // variable names, and on plain objects they resolve through
+  // Object.prototype — a missing required variable rendered the native
+  // function source into the prompt instead of throwing.
+  const resolved = Object.create(null);
   for (const v of t.variables) {
-    const raw = values[v.name];
+    const raw = Object.hasOwn(values, v.name) ? values[v.name] : undefined;
     const text = raw == null ? "" : String(raw).trim();
     if (text) resolved[v.name] = text;
     else if (v.default != null && String(v.default).trim()) resolved[v.name] = String(v.default).trim();
@@ -342,7 +346,7 @@ export function renderTemplate(idOrTemplate, vars = {}, list = TEMPLATES) {
     else resolved[v.name] = "";
   }
   if (missing.length) throw new MissingVariablesError(t.id, missing);
-  const prompt = t.prompt.replace(VAR_RE, (_, name) => resolved[name] ?? "");
+  const prompt = t.prompt.replace(VAR_RE, (_, name) => (Object.hasOwn(resolved, name) ? resolved[name] : ""));
   const declared = new Set(t.variables.map((v) => v.name));
   return {
     templateId: t.id,

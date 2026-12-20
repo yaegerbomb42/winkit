@@ -201,9 +201,13 @@ export class RunJournal {
     const frame = { ...payload, seq: this.seq + 1, t: this.now(), journalPrev: this.meta.head || genesis };
     if (event.type === "result") {
       const u = event.usage || {};
-      const cacheTokens = (Number(u.cache_read_input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0);
-      const tokensUsed = (Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0) + cacheTokens;
-      const costKnown = event.total_cost_usd != null && Number.isFinite(Number(event.total_cost_usd));
+      // Result-event usage is upstream-reported: negative/absurd counts
+      // (and negative cost) must not persist into run accounting.
+      // Cap estimate matches adapters.ts MAX_USAGE_TOKENS.
+      const tok = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n <= 100_000_000 ? Math.floor(n) : 0; };
+      const cacheTokens = tok(u.cache_read_input_tokens) + tok(u.cache_creation_input_tokens);
+      const tokensUsed = tok(u.input_tokens) + tok(u.output_tokens) + cacheTokens;
+      const costKnown = event.total_cost_usd != null && Number.isFinite(Number(event.total_cost_usd)) && Number(event.total_cost_usd) >= 0;
       this.meta.accounting = { cacheTokens, tokensUsed, costKnown, costUsd: costKnown ? Number(event.total_cost_usd) : 0 };
     }
     frame.journalHash = hashFrame(this.runId, frame);

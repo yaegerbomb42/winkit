@@ -200,11 +200,24 @@ export function reasoningText(v: unknown): string {
   return "";
 }
 
+/**
+ * Upstream usage counts are untrusted (user-configured baseUrls/proxies):
+ * a negative or absurd count must never reach receipts, ledgers or the
+ * Anthropic-format usage we emit. Implausible reads as 0 = unmeasured,
+ * never as a fabricated number. Cap is an estimate with wide headroom
+ * (largest context windows are ~10M tokens; one turn cannot use 100M).
+ */
+export const MAX_USAGE_TOKENS = 100_000_000;
+export function usageTokens(v: unknown): number {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 && n <= MAX_USAGE_TOKENS ? Math.floor(n) : 0;
+}
+
 /** Cached prompt tokens reported by OpenAI-compatible (and similar) usage objects. */
 export function cachedTokensFromUsage(u: unknown): number {
   const o = rec(u);
   const v = rec(o.prompt_tokens_details).cached_tokens ?? rec(o.input_tokens_details).cached_tokens ?? o.cache_read_input_tokens ?? o.cached_tokens ?? o.prompt_cache_hit_tokens;
-  return Number(v) > 0 ? Number(v) : 0;
+  return usageTokens(v);
 }
 
 /** An upstream error delivered inside an HTTP 200 body/SSE frame. */
@@ -514,7 +527,7 @@ export const anthropicAdapter: ProviderAdapter = {
         const out: CanonicalStreamEvent[] = [];
         if (j.type === "message_start") {
           const msg = rec(j.message);
-          out.push({ type: "start", id: str(msg.id), inputTokens: Number(rec(msg.usage).input_tokens) || 0 });
+          out.push({ type: "start", id: str(msg.id), inputTokens: usageTokens(rec(msg.usage).input_tokens) });
         } else if (j.type === "content_block_start") {
           const cb = rec(j.content_block);
           if (cb.type === "tool_use") out.push({ type: "tool_start", index: Number(j.index) || 0, id: str(cb.id), name: str(cb.name) });
@@ -528,7 +541,7 @@ export const anthropicAdapter: ProviderAdapter = {
           out.push({ type: "tool_end", index: Number(j.index) || 0 });
         } else if (j.type === "message_delta") {
           const u = rec(j.usage);
-          if (u.output_tokens !== undefined) out.push({ type: "usage", outputTokens: Number(u.output_tokens) || 0 });
+          if (u.output_tokens !== undefined) out.push({ type: "usage", outputTokens: usageTokens(u.output_tokens) });
           const sr = rec(j.delta).stop_reason;
           if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" });
         }
@@ -539,7 +552,7 @@ export const anthropicAdapter: ProviderAdapter = {
   },
   parseResponse(json) {
     const j = rec(json);
-    const out: CanonicalStreamEvent[] = [{ type: "start", id: str(j.id), inputTokens: Number(rec(j.usage).input_tokens) || 0 }];
+    const out: CanonicalStreamEvent[] = [{ type: "start", id: str(j.id), inputTokens: usageTokens(rec(j.usage).input_tokens) }];
     let idx = 0;
     for (const raw of arr(j.content)) {
       const c = rec(raw);
@@ -552,7 +565,7 @@ export const anthropicAdapter: ProviderAdapter = {
         idx++;
       }
     }
-    out.push({ type: "usage", outputTokens: Number(rec(j.usage).output_tokens) || 0 });
+    out.push({ type: "usage", outputTokens: usageTokens(rec(j.usage).output_tokens) });
     const sr = j.stop_reason;
     out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "refusal" ? "content_filter" : "end_turn" });
     return out;
@@ -626,7 +639,7 @@ export const openaiChatAdapter: ProviderAdapter = {
         if (upstreamError) return [{ type: "error", message: upstreamError }];
         const out: CanonicalStreamEvent[] = [];
         const usage = rec(j.usage);
-        if (usage.prompt_tokens !== undefined || usage.completion_tokens !== undefined) out.push({ type: "usage", inputTokens: Number(usage.prompt_tokens) || 0, outputTokens: Number(usage.completion_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(usage) });
+        if (usage.prompt_tokens !== undefined || usage.completion_tokens !== undefined) out.push({ type: "usage", inputTokens: usageTokens(usage.prompt_tokens), outputTokens: usageTokens(usage.completion_tokens), cacheReadTokens: cachedTokensFromUsage(usage) });
         const ch = rec(arr(j.choices)[0]);
         const d = rec(ch.delta);
         const reasoning = reasoningText(d.reasoning_content ?? d.reasoning ?? d.reasoning_details);
@@ -674,7 +687,7 @@ export const openaiChatAdapter: ProviderAdapter = {
       i++;
     }
     const u = rec(j.usage);
-    out.push({ type: "usage", inputTokens: Number(u.prompt_tokens) || 0, outputTokens: Number(u.completion_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(u) });
+    out.push({ type: "usage", inputTokens: usageTokens(u.prompt_tokens), outputTokens: usageTokens(u.completion_tokens), cacheReadTokens: cachedTokensFromUsage(u) });
     out.push({ type: "stop", reason: i ? "tool_use" : refusal ? "content_filter" : stopFromOpenAI(ch.finish_reason) });
     return out;
   },
@@ -779,7 +792,7 @@ export const openaiResponsesAdapter: ProviderAdapter = {
             const r = rec(j.response);
             const u = rec(r.usage);
             if (j.type === "response.incomplete") incomplete = true;
-            out.push({ type: "usage", inputTokens: Number(u.input_tokens) || 0, outputTokens: Number(u.output_tokens) || 0, cacheReadTokens: cachedTokensFromUsage(u) });
+            out.push({ type: "usage", inputTokens: usageTokens(u.input_tokens), outputTokens: usageTokens(u.output_tokens), cacheReadTokens: cachedTokensFromUsage(u) });
             const filtered = rec(r.incomplete_details).reason === "content_filter";
             out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal || (incomplete && filtered) ? "content_filter" : incomplete ? "max_tokens" : "end_turn" });
             break;
@@ -816,7 +829,7 @@ export const openaiResponsesAdapter: ProviderAdapter = {
       }
     }
     const u = rec(j.usage);
-    out.push({ type: "usage", inputTokens: Number(u.input_tokens) || 0, outputTokens: Number(u.output_tokens) || 0 });
+    out.push({ type: "usage", inputTokens: usageTokens(u.input_tokens), outputTokens: usageTokens(u.output_tokens) });
     out.push({ type: "stop", reason: i ? "tool_use" : sawRefusal || rec(j.incomplete_details).reason === "content_filter" ? "content_filter" : j.status === "incomplete" ? "max_tokens" : "end_turn" });
     return out;
   },
@@ -915,7 +928,7 @@ export const geminiNativeAdapter: ProviderAdapter = {
         }
         if (cand.finishReason) finish = str(cand.finishReason);
         const u = rec(j.usageMetadata);
-        if (u.promptTokenCount !== undefined || u.candidatesTokenCount !== undefined) usage = { type: "usage", inputTokens: Number(u.promptTokenCount) || 0, outputTokens: (Number(u.candidatesTokenCount) || 0) + (Number(u.thoughtsTokenCount) || 0), cacheReadTokens: Number(u.cachedContentTokenCount) || 0 };
+        if (u.promptTokenCount !== undefined || u.candidatesTokenCount !== undefined) usage = { type: "usage", inputTokens: usageTokens(u.promptTokenCount), outputTokens: (usageTokens(u.candidatesTokenCount)) + (usageTokens(u.thoughtsTokenCount)), cacheReadTokens: usageTokens(u.cachedContentTokenCount) };
         return out;
       },
       end() {
@@ -1038,7 +1051,7 @@ export function createAnthropicSSEEncoder(model: string) {
       const out: AnthropicSSE[] = [];
       for (const ev of events) {
         if (ev.type === "start") {
-          if (ev.inputTokens) inputTokens = ev.inputTokens;
+          if (usageTokens(ev.inputTokens)) inputTokens = usageTokens(ev.inputTokens);
           start(out);
           continue;
         }
@@ -1067,9 +1080,9 @@ export function createAnthropicSSEEncoder(model: string) {
             pump(out);
           }
         } else if (ev.type === "usage") {
-          if (ev.inputTokens) inputTokens = ev.inputTokens;
-          if (ev.outputTokens) outputTokens = ev.outputTokens;
-          if (ev.cacheReadTokens) cacheReadTokens = ev.cacheReadTokens;
+          if (usageTokens(ev.inputTokens)) inputTokens = usageTokens(ev.inputTokens);
+          if (usageTokens(ev.outputTokens)) outputTokens = usageTokens(ev.outputTokens);
+          if (usageTokens(ev.cacheReadTokens)) cacheReadTokens = usageTokens(ev.cacheReadTokens);
         } else if (ev.type === "stop") {
           stop = ev.reason;
         } else if (ev.type === "error" && !error) {
@@ -1121,7 +1134,7 @@ export function canonicalToAnthropicMessage(events: CanonicalStreamEvent[], mode
   let stop: CanonicalStopReason = "end_turn";
   for (const ev of events) {
     if (ev.type === "error") error = error || ev.message || "upstream error";
-    else if (ev.type === "start" && ev.inputTokens) inputTokens = ev.inputTokens;
+    else if (ev.type === "start" && usageTokens(ev.inputTokens)) inputTokens = usageTokens(ev.inputTokens);
     else if (ev.type === "text" || ev.type === "thinking") {
       const last = content[content.length - 1];
       if (last && last.type === "text") last.text = str(last.text) + ev.text;
@@ -1134,9 +1147,9 @@ export function canonicalToAnthropicMessage(events: CanonicalStreamEvent[], mode
       const t = tools.get(ev.index);
       if (t) t.json += ev.json;
     } else if (ev.type === "usage") {
-      if (ev.inputTokens) inputTokens = ev.inputTokens;
-      if (ev.outputTokens) outputTokens = ev.outputTokens;
-      if (ev.cacheReadTokens) cacheReadTokens = ev.cacheReadTokens;
+      if (usageTokens(ev.inputTokens)) inputTokens = usageTokens(ev.inputTokens);
+      if (usageTokens(ev.outputTokens)) outputTokens = usageTokens(ev.outputTokens);
+      if (usageTokens(ev.cacheReadTokens)) cacheReadTokens = usageTokens(ev.cacheReadTokens);
     } else if (ev.type === "stop") stop = ev.reason;
   }
   if (error) return { type: "error", error: { type: "api_error", message: error } };
