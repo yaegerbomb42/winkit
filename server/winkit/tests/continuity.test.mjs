@@ -195,3 +195,36 @@ test("http: heartbeat, snapshot, notifications, resume-404 behind pairing auth",
     child.kill("SIGTERM");
   }
 });
+
+test("presence: rotating deviceIds are capped per workspace+kind, live machine survives", () => {
+  let now = 1_000_000;
+  const p = new PresenceTracker({ now: () => now, maxDevicesPerKind: 8 });
+  p.heartbeat({ workspaceId: "ws1", deviceId: "laptop", kind: "machine" });
+  for (let i = 0; i < 500; i++) {
+    p.heartbeat({ workspaceId: "ws1", deviceId: "tab" + i, kind: "tab" });
+    if (i % 50 === 0) p.heartbeat({ workspaceId: "ws1", deviceId: "laptop", kind: "machine" });
+  }
+  const listed = p.list("ws1");
+  assert.ok(listed.filter((r) => r.kind === "tab").length <= 8, "tab records capped");
+  assert.equal(p.machineState("ws1"), "present", "heartbeating machine not evicted");
+  // Another workspace's records are not evicted by ws1 churn.
+  p.heartbeat({ workspaceId: "ws2", deviceId: "phone", kind: "tab" });
+  for (let i = 0; i < 500; i++) p.heartbeat({ workspaceId: "ws1", deviceId: "tabx" + i, kind: "tab" });
+  assert.deepEqual(p.list("ws2").map((r) => r.deviceId), ["phone"]);
+  // Loss + return under a new deviceId still signals after churn.
+  now += 60_000;
+  p.sweep(now);
+  assert.equal(p.machineState("ws1"), "lost");
+  assert.equal(p.heartbeat({ workspaceId: "ws1", deviceId: "laptop-new", kind: "machine" }).returned, true);
+});
+
+test("notifications: quiet-deferred queue and history are bounded even with bad caps", () => {
+  const hub = new NotificationHub({ now: () => 1000, inQuiet: () => true, deferredCap: 10 });
+  for (let i = 0; i < 500; i++) hub.publish({ kind: "run-finished", workspaceId: "ws1", runId: "r" + i });
+  assert.ok(hub.deferred.length <= 10, "deferred capped");
+  assert.equal(hub.deferredDropped, 490);
+  assert.equal(hub.deferred[hub.deferred.length - 1].runId, "r499", "newest kept");
+  const bad = new NotificationHub({ now: () => 1000, historyCap: NaN });
+  for (let i = 0; i < 500; i++) bad.publish({ kind: "run-finished", workspaceId: "ws1", runId: "r" + i });
+  assert.ok(bad.history.length <= 100, "NaN historyCap falls back to bounded default");
+});
