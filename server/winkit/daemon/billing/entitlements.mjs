@@ -302,10 +302,22 @@ export class EntitlementStore {
   }
 
   applyEvent(event, now = new Date()) {
-    const accountId = event?.accountId
+    // Match by account, then subscription, then — for events that carry
+    // neither (a dispute names only the customer) — a unique customer
+    // match. Two records under one customer is ambiguous: never guess
+    // which account a dispute suspends.
+    let accountId = event?.accountId
       ?? Object.values(this.records).find(
         (r) => event?.providerSubscriptionId
           && r.providerSubscriptionId === event.providerSubscriptionId)?.accountId;
+    if (!accountId && event?.providerCustomerId) {
+      const byCustomer = Object.values(this.records).filter(
+        (r) => r.providerCustomerId === event.providerCustomerId);
+      if (byCustomer.length === 1) accountId = byCustomer[0].accountId;
+      else if (byCustomer.length > 1) {
+        return { record: null, applied: false, reason: "event customer matches multiple accounts; operator review required" };
+      }
+    }
     if (!accountId) {
       return { record: null, applied: false, reason: "event carries no accountId and matches no subscription" };
     }
