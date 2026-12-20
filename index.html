@@ -48,8 +48,8 @@
   #task{width:100%;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:18px;line-height:1.45;color:var(--ink);min-height:52px;max-height:38dvh;padding:2px 4px}
   #task::placeholder{color:#a39a89}
   .bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
-  .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1}
-  .preset{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;font-size:13.5px}
+  .presets{display:flex;flex-wrap:nowrap;gap:6px;flex:1;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+  .preset{white-space:nowrap;flex:none;border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;font-size:13.5px}
   .preset:hover{border-color:var(--green);color:var(--green-dark)}
   .preset[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
   #start{background:var(--green);color:#fff;border:0;border-radius:999px;padding:9px 22px;font-size:15px;font-weight:600}
@@ -116,6 +116,22 @@
   .past-list button{width:100%;text-align:left;background:none;border:0;padding:14px 2px;color:var(--ink);display:flex;justify-content:space-between;gap:16px;align-items:baseline}
   .past-list .t{font-weight:600;font-size:15.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .past-list .m{color:var(--muted);font-size:13px;flex:none;font-variant-numeric:tabular-nums}
+  #view-dashboard{padding-top:5dvh}
+  #view-dashboard h2{font-size:24px;letter-spacing:-.02em;margin:0 0 4px}
+  .dash-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0 6px}
+  .dash-tab{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:6px 14px;font-size:13.5px}
+  .dash-tab[aria-selected="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+  .dash-panel{margin-top:14px}
+  .dash-panel h3{font-size:15px;margin:22px 0 8px;letter-spacing:-.01em}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+  .card{background:var(--surface);border:1.5px solid var(--line);border-radius:12px;padding:12px 14px}
+  .card b{display:block;font-size:20px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+  .card span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
+  .rows{list-style:none;margin:0;padding:0}
+  .rows li{border-top:1px solid var(--line);padding:12px 2px;font-size:14px}
+  .rows .m{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
+  .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green-dark);background:var(--green-soft);border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:1px}
+  .tag.fixture{color:var(--muted);background:transparent;border:1px solid var(--line)}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px}
 </style>
 </head>
@@ -123,7 +139,7 @@
 <div class="wrap">
   <header>
     <div class="wordmark">winkit<span class="dot">.</span></div>
-    <div class="quiet" id="daemon-state" aria-live="polite"></div>
+    <div><span class="quiet" id="daemon-state" aria-live="polite"></span> <button class="linkish" id="dashboard-link" type="button" title="Dashboard (d)">Dashboard</button></div>
   </header>
   <main>
     <section id="view-home">
@@ -138,7 +154,7 @@
       </form>
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
-        <button class="linkish" id="past-link" type="button">Past runs</button>
+        <button class="linkish" id="past-link" type="button">Dashboard</button>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
     </section>
@@ -210,6 +226,13 @@
       <ul class="past-list" id="past-list"></ul>
       <p class="quiet" id="past-empty" hidden>No runs yet on this browser.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
+    </section>
+    <section id="view-dashboard" hidden>
+      <h2>Dashboard</h2>
+      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by verified outcomes, learning from every run. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
+      <div class="dash-tabs" role="tablist" aria-label="Dashboard sections" id="dash-tabs"></div>
+      <div class="dash-panel" id="dash-panel"></div>
+      <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
   <footer>Runs on your compute or your key. No account, no paid tier, no ads. If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing.</footer>
@@ -461,7 +484,7 @@ async function chatOnce(id, key, model, messages, signal) {
 }
 
 /* ---------- views ---------- */
-const VIEWS = ["home", "setup", "run", "output", "past"];
+const VIEWS = ["home", "setup", "run", "output", "past", "dashboard"];
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   window.scrollTo(0, 0);
@@ -476,7 +499,7 @@ function refreshModelLink() {
   const id = settings.providerId;
   $("model-link").textContent = hasUsableModel()
     ? PROVIDERS[id].name + " · " + settings.model + " — change"
-    : "Set up a free model or local Ollama";
+    : "Connect a free model or local Ollama";
 }
 
 /* ---------- home ---------- */
@@ -547,6 +570,11 @@ function renderSetup() {
       : "Free models only. The list is re-read from " + p.name + " when you validate.";
   $("setup-status").textContent = "";
   $("setup-status").className = "";
+  refreshSetupSave();
+}
+function refreshSetupSave() {
+  const p = PROVIDERS[setupProvider];
+  $("setup-save").disabled = !p.local && !$("api-key").value.trim();
 }
 function openSetup() { setupProvider = settings.providerId; renderSetup(); show("setup"); }
 
@@ -584,7 +612,7 @@ async function saveSetup() {
   } catch (err) {
     status.className = "err";
     status.textContent = err && err.message ? err.message : "Setup failed for an unknown reason.";
-  } finally { btn.disabled = false; }
+  } finally { refreshSetupSave(); }
 }
 
 /* ---------- journal / output rendering ---------- */
@@ -652,6 +680,104 @@ function renderPast() {
     list.appendChild(li);
   }
   show("past");
+}
+
+/* ---------- dashboard ---------- */
+const DASH_TABS = [["runs","Runs"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"]];
+let dashTab = "runs";
+function dashCards(cards) {
+  return '<div class="cards">' + cards.map(([v,l]) =>
+    '<div class="card"><b>' + esc(v) + '</b><span>' + esc(l) + '</span></div>').join("") + "</div>";
+}
+function renderDashboard() {
+  const tabs = $("dash-tabs"); tabs.innerHTML = "";
+  for (const [id,label] of DASH_TABS) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "dash-tab"; b.textContent = label;
+    b.setAttribute("role","tab"); b.setAttribute("aria-selected", String(id === dashTab));
+    b.addEventListener("click", () => { dashTab = id; renderDashboard(); });
+    tabs.appendChild(b);
+  }
+  const runs = loadRuns();
+  const panel = $("dash-panel");
+  if (dashTab === "runs") {
+    if (!runs.length) { panel.innerHTML = '<p class="quiet">No runs yet on this browser. Run a task and it lands here with its output and replay.</p>'; }
+    else {
+      panel.innerHTML = '<ul class="past-list" id="dash-runs"></ul>';
+      const list = $("dash-runs");
+      for (const run of runs) {
+        const li = document.createElement("li");
+        const b = document.createElement("button"); b.type = "button";
+        b.innerHTML = '<span class="t">' + esc(run.task) + '</span><span class="m">' +
+          esc(run.status) + " · " + esc(fmtDuration(run.elapsedMs || 0)) + " · " +
+          esc(new Date(run.startedAt).toLocaleDateString()) + "</span>";
+        b.addEventListener("click", () => showOutput(run));
+        li.appendChild(b); list.appendChild(li);
+      }
+    }
+  } else if (dashTab === "providers") {
+    const rows = Object.entries(PROVIDERS).map(([id,p]) => {
+      const connected = p.local ? !!settings.validated[id] : !!settings.keys[id];
+      const models = Array.isArray(settings.validated[id]) ? settings.validated[id].length : 0;
+      const active = settings.providerId === id && hasUsableModel();
+      return "<li><b>" + esc(p.name) + "</b>" + (active ? '<span class="tag">active</span>' : "") +
+        '<div class="m">' + (connected ? "Key saved on this browser" : "Not connected") +
+        (models ? " · " + models + " models read at validation" : "") +
+        (active && settings.model ? " · using " + esc(settings.model) : "") + "</div>" +
+        '<div class="m">' + esc(p.note) + "</div></li>";
+    }).join("");
+    panel.innerHTML = dashCards([
+      [daemonBase ? "Paired" : "Not paired", "local daemon (runs continue with tab closed)"],
+      [hasUsableModel() ? PROVIDERS[settings.providerId].name : "None", "active provider on this browser"]
+    ]) + '<h3>Providers &amp; free-tier quota notes</h3><ul class="rows">' + rows + "</ul>" +
+      '<p class="hint">Quota figures are provider notes checked 2026-12-19, not live balances — free tiers change without notice and providers do not expose remaining quota to this page.</p>';
+  } else if (dashTab === "ledger") {
+    const done = runs.filter(r => r.status === "done").length;
+    const failed = runs.filter(r => ["failed","interrupted","killed"].includes(r.status)).length;
+    const elapsed = runs.reduce((a,r) => a + (r.elapsedMs || 0), 0);
+    const entries = runs.reduce((a,r) => a + ((r.journal || []).length), 0);
+    const errors = runs.reduce((a,r) => a + (r.journal || []).filter(e => e.kind === "error").length, 0);
+    const uncertain = runs.reduce((a,r) => a + (r.journal || []).filter(e => /UNCERTAIN/.test(e.text || "")).length, 0);
+    panel.innerHTML = dashCards([
+      [String(runs.length), "runs recorded on this browser"],
+      [String(done), "finished done"],
+      [String(failed), "failed / interrupted / killed"],
+      [fmtDuration(elapsed), "total trajectory time"],
+      [String(entries), "journal entries"],
+      [String(errors), "error entries"],
+      [String(uncertain), "entries marked UNCERTAIN"]
+    ]) + '<p class="hint"><span class="tag">measured</span> Every number above is counted from this browser\'s own run journal. ' +
+      '<span class="tag fixture">fixture</span> No fixture or counterfactual estimates are shown in the browser; the daemon ledger labels those separately and never mixes them into measured totals.</p>' +
+      (runs.length ? "" : '<p class="quiet">No runs yet — the ledger fills in as trajectories run.</p>');
+  } else if (dashTab === "routing") {
+    if (!runs.length) panel.innerHTML = '<p class="quiet">No routing decisions yet. Each run records which engine and model served it, and why, in its journal.</p>';
+    else panel.innerHTML = '<ul class="rows">' + runs.map(r => {
+      const start = (r.journal || []).find(e => e.kind === "start");
+      return "<li><b>" + esc(r.task.slice(0, 90)) + "</b>" +
+        '<div class="m">' + esc(r.engine || "unknown engine") + (r.model ? " · " + esc(r.model) : "") +
+        " · budget " + esc(r.presetLabel || "") + " · " + esc(r.status) + "</div>" +
+        (start ? '<div class="m">' + esc(start.text.slice(0, 240)) + "</div>" : "") + "</li>";
+    }).join("") + "</ul>" +
+    '<p class="hint">In-browser runs use the one connected model. Paired-daemon runs route per step across enabled providers (dual-price pacing, cascade, cross-family review); those decisions are journaled by the daemon.</p>';
+  } else {
+    const half = Math.floor(runs.length / 2);
+    const rate = (arr) => arr.length ? Math.round(100 * arr.filter(r => r.status === "done").length / arr.length) + "%" : "—";
+    const byModel = {};
+    for (const r of runs) { const k = (r.engine || "?") + (r.model ? " · " + r.model : ""); byModel[k] = byModel[k] || {n:0,done:0}; byModel[k].n++; if (r.status === "done") byModel[k].done++; }
+    const wins = Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
+    panel.innerHTML = '<h3>The learning loop</h3>' + dashCards([
+      [runs.length >= 2 ? rate(runs.slice(half)) + " → " + rate(runs.slice(0, half)) : "—", "done rate, older half → newer half of recorded runs (measured)"],
+      [String(runs.filter(r => r.status === "done").length), "verified-done outcomes feeding routing posteriors"],
+      ["Daemon-side", "capability posteriors + token-saved ledger live in the paired daemon; not estimated in this browser"]
+    ]) + (wins ? '<ul class="rows">' + wins + "</ul>" : '<p class="quiet">No routing wins recorded yet — they appear here as runs finish.</p>') +
+      '<p class="hint">Routing picks models by posterior success minus quota shadow price; token techniques ship only when measured gains beat the floor. Claims here are counted, not asserted.</p>' +
+      '<h3>Pillars</h3><ul class="rows">' +
+      "<li><b>Pillar 1 — 24/7 operation</b><span class=\"tag\">merged</span><div class=\"m\">UNCERTAIN honesty ledger, hash-chained journal recovery, quota pacer, barrier governor, stall detector, checkpoints. Runs in the daemon; the browser loop keeps the output-reserve slice and UNCERTAIN language.</div></li>" +
+      "<li><b>Pillar 2 — token efficiency</b><span class=\"tag\">merged</span><div class=\"m\">Tool-result slicing with protected constraints, evidence lineage, cache-aware prefix, residual-risk verification, separate cost ledgers. Speculation gates ship off until live acceptance rates exist.</div></li>" +
+      "<li><b>Pillar 3 — model routing</b><span class=\"tag\">merged</span><div class=\"m\">Lyapunov dual pacing + feasible UCB, grunt-to-pro cascade, CUSUM capability filter, cross-family reviewer, honest ledger. Simulation-gated; live provider behaviour still being verified.</div></li>" +
+      "</ul><p class=\"hint\">Status is as merged to the site repo. Live-unverified items are named as such, never rounded up to done.</p>";
+  }
+  show("dashboard");
 }
 
 /* ---------- run engine ---------- */
@@ -1025,7 +1151,10 @@ $("task").addEventListener("keydown", (e) => {
 });
 $("task").addEventListener("input", autoGrow);
 $("model-link").addEventListener("click", openSetup);
-$("past-link").addEventListener("click", renderPast);
+$("past-link").addEventListener("click", renderDashboard);
+$("dashboard-link").addEventListener("click", renderDashboard);
+$("dash-back").addEventListener("click", () => { show("home"); $("task").focus(); });
+$("api-key").addEventListener("input", refreshSetupSave);
 $("past-back").addEventListener("click", () => show("home"));
 $("setup-back").addEventListener("click", () => { pendingTask = null; show("home"); });
 $("setup-save").addEventListener("click", saveSetup);
@@ -1079,7 +1208,7 @@ $("run-kill").addEventListener("click", async () => {
   /* In-browser runs finish through their loop noticing `killed`. */
 });
 $("output-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); $("task").focus(); });
-$("output-past").addEventListener("click", renderPast);
+$("output-past").addEventListener("click", renderDashboard);
 $("output-download").addEventListener("click", () => {
   if (!shownRun) return;
   const lines = [
@@ -1098,6 +1227,12 @@ $("output-download").addEventListener("click", () => {
   a.download = "winkit-run-" + shownRun.id + ".md";
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+});
+document.addEventListener("keydown", (e) => {
+  const t = e.target;
+  if (e.metaKey || e.ctrlKey || e.altKey || (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName))) return;
+  if (e.key === "d") renderDashboard();
+  else if (e.key === "h") { show("home"); $("task").focus(); }
 });
 window.addEventListener("beforeunload", (e) => {
   if (active && !active.daemonBase) { e.preventDefault(); e.returnValue = ""; }

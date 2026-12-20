@@ -95,4 +95,15 @@ assert.ok(sw.includes('startsWith(BASE + "apps/")'), "service worker leaves othe
 assert.match(redirect, /location\.replace\("\.\.\/\.\.\/" \+ location\.search \+ location\.hash\)/);
 assert.ok(existsSync(new URL("apps/winkit/public/winkit.mjs", root)), "daemon asset kept");
 
+/* Dashboard: one tap from home, honest labels, friction fixes. */
+assert.match(html, /id="view-dashboard"/);
+assert.match(html, /id="dashboard-link"/);
+for (const tab of ["Runs","Providers","Ledger","Routing","Pillars"]) assert.ok(js.includes('"'+tab+'"'), "dash tab "+tab);
+assert.ok(js.includes("measured") && js.includes("fixture"), "ledger provenance labels");
+assert.ok(js.includes("No runs yet"), "honest empty state");
+assert.match(html, /\.preset\{white-space:nowrap/);
+assert.ok(js.includes("refreshSetupSave"), "validate disabled with empty key");
+assert.equal((html.match(/Connect a model/g)||[]).length, 1, "single setup heading");
+assert.ok(!js.includes("Set up a free model"), "setup wording unified");
+
 console.log("winkit-v2-ui: all checks passed");
