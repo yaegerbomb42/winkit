@@ -18,6 +18,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
   VERDICT, PROOF_DEADLINE_MS, DEFAULT_STALE_RUN_MS,
@@ -426,7 +427,9 @@ async function cmdRun(opts) {
   const deadline = createDeadline({
     deadlineMs: Number.isFinite(deadlineMin) && deadlineMin > 0 ? deadlineMin * 60_000 : PROOF_DEADLINE_MS,
   });
-  const nonce = `proof-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  // Unpredictable enough that a stale replay can never collide with this
+  // run's evidence; crypto keeps Sonar's weak-PRNG rule honest too.
+  const nonce = `proof-${Date.now().toString(36)}-${crypto.randomBytes(4).toString("hex")}`;
   const ctx = {
     opts, deadline, nonce, target,
     baseUrl: target.baseUrl,
