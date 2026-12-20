@@ -109,3 +109,28 @@ test("zai + cloudflare are free catalog entries; cloudflare needs account id", (
   assert.equal(preParseProviderInput("curl https://api.z.ai/api/paas/v4/chat/completions").draft.providerId, "zai");
   assert.equal(preParseProviderInput("curl https://api.cloudflare.com/client/v4/accounts/x/ai/v1/chat/completions").draft.providerId, "cloudflare");
 });
+
+test("base URL normalization never stores URL credentials or query secrets", () => {
+  const { normalizeBaseUrl } = detect;
+  // Paste path strips these (preParse), but the catalog/custom entry path
+  // (catalogSavePayload -> saveProfile) goes through normalizeBaseUrl only:
+  // a credentialed or ?key= base URL must not persist in the profile, where
+  // it is shown back in the edit form and breaks path appending.
+  for (const [input, expected] of [
+    ["https://user:SECRET1@proxy.example.com/v1", "https://proxy.example.com/v1"],
+    ["https://proxy.example.com/v1?api_key=SECRET2", "https://proxy.example.com/v1"],
+    ["https://proxy.example.com/v1/chat/completions?key=SECRET3#frag", "https://proxy.example.com/v1"],
+    ["https://proxy.example.com/v1/models?key=SECRET4", "https://proxy.example.com/v1"],
+  ]) {
+    const out = normalizeBaseUrl(input);
+    assert.equal(out, expected, input);
+    assert.ok(!out.includes("SECRET"), `secret stripped: ${input}`);
+  }
+  const payload = catalogSavePayload("custom", { apiKey: "k", baseUrl: "https://user:SECRET5@proxy.example.com/v1?key=SECRET6", model: "m1" });
+  assert.equal(payload.baseUrl, "https://proxy.example.com/v1");
+  // Cloudflare template placeholder survives normalization unresolved.
+  assert.equal(
+    normalizeBaseUrl("https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"),
+    "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+  );
+});
