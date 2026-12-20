@@ -17,7 +17,7 @@
 // Overrides: VPS_SSH_TARGET=user@host (CI), VPS_SSH_KEY=/path/to/key.
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, existsSync, readdirSync, realpathSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import tls from "node:tls";
@@ -55,6 +55,18 @@ function print(cmdline, r) {
   if (r.status !== 0) console.error((r.stderr || "").trim().split("\n").slice(-5).join("\n"));
 }
 const dry = (argv) => argv.includes("--dry-run");
+
+// Static site root (served by traffic-controller at https://winkit.live).
+// Explicit list on purpose: never rsync server/, ops/, tests/ or dotfiles that
+// are not public Pages assets.
+const SITE_PATHS = [
+  "index.html", "404.html", ".nojekyll", ".well-known", "apps", "assets",
+  "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
+  "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
+  "robots.txt", "sitemap.xml", "sw.js",
+];
+const SITE_STAGE = "~/winkit-site";
+const SITE_WEB_ROOT = "~/puck-battle-arena/npm-data/site";
 
 // Doctor result states: pass | warn | fail | skip. Exit nonzero only on fail.
 const check = (id, state, detail, extra = {}) => ({ id, state, ok: state === "pass" ? true : state === "fail" ? false : null, detail, ...extra });
@@ -203,7 +215,22 @@ function deployOne(id, opts) {
   const dryRun = opts.dry;
   const step = (label, fn) => { console.log(`\n== deploy ${id}: ${label} ==`); if (dryRun) { console.log(`(dry-run) ${label}`); return { status: 0, stdout: "" }; } const r = fn(); print(label, r); if (r.status !== 0) { console.error(`deploy ${id} FAILED at: ${label}`); process.exit(1); } return r; };
   if (svc.deploy === "manual") fail(`${id} is manual (proxy config) — see ops/README.md, refusing to automate`);
-  if (id === "winkit") {
+  if (id === "site") {
+    step("rsync static site to staging", () => {
+      const prep = ssh(`rm -rf ${SITE_STAGE} && mkdir -p ${SITE_STAGE}`);
+      if (prep.status !== 0) return prep;
+      for (const p of SITE_PATHS) {
+        const local = join(REPO_ROOT, p);
+        if (!existsSync(local)) continue;
+        const isDir = statSync(local).isDirectory();
+        const r = rsync(local + (isDir ? "/" : ""), `${SITE_STAGE}/${p}${isDir ? "/" : ""}`);
+        if (r.status !== 0) return r;
+      }
+      return { status: 0, stdout: `staged ${SITE_PATHS.length} static paths` };
+    });
+    step("publish to NPM /data/site", () => ssh(`sudo rsync -a --delete ${SITE_STAGE}/ ${SITE_WEB_ROOT}/ && sudo chmod -R a+rX ${SITE_WEB_ROOT}`));
+    step("nginx config test", () => ssh("docker exec traffic-controller nginx -t"));
+  } else if (id === "winkit") {
     if ((opts.mode || "branch") === "repo") {
       step("rsync server/winkit (excludes .git/.next)", () => rsync(join(REPO_ROOT, "server/winkit") + "/", "~/winkit-runner-src/", [".git", "node_modules", ".next", "out"]));
       step("compose up --build winkit-runner", () => ssh("cd ~/winkit-runner-src/deploy/runner && docker compose up -d --build"));
