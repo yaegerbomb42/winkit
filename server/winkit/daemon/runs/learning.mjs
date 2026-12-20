@@ -8,7 +8,7 @@
 // offline eval gate below, with the decision recorded in state.
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
 export const LEARNING_STATE_VERSION = 1;
 export const LEARNING_FILE = "state.json";
@@ -84,10 +84,8 @@ export class LearningStore {
   save() {
     if (!this.file) return false;
     this.state.updatedAt = new Date().toISOString();
-    fs.mkdirSync(this.dir, { recursive: true });
-    const tmp = this.file + ".tmp-" + crypto.randomBytes(4).toString("hex");
-    fs.writeFileSync(tmp, JSON.stringify(this.state, null, 1));
-    fs.renameSync(tmp, this.file); // atomic on same filesystem
+    // Shared atomic writer: fsync before rename, temp cleaned up on failure.
+    writeFileAtomicSync(this.file, JSON.stringify(this.state, null, 1));
     return true;
   }
   /**
