@@ -218,10 +218,32 @@ export function applyBillingEvent(record, event, now = new Date()) {
           currentPeriodEnd: periodEnd,
         });
       }
-      // Downgrade: paid-for limits hold until the period they paid for ends.
+      // Downgrade: paid-for limits hold until the period they paid for
+      // ends. But a downgrade already pending keeps its earliest
+      // effective date: the renewal subscription.updated carries the
+      // new price AND the new period end, and re-pending to that date
+      // would extend the higher tier another period on every renewal
+      // (applyDueChanges only runs on read, so an idle account's
+      // downgrade would never land). Already due — including paused
+      // across the effective date, then resumed — applies now.
+      const pendingMs = record.pendingTier
+        ? Date.parse(record.pendingTierEffectiveAt ?? "") : NaN;
+      if (record.pendingTier
+          && (!Number.isFinite(pendingMs) || pendingMs <= now.getTime())) {
+        return done({
+          ...record, ...resumed, tier: event.tier, ...tierLimits(event.tier),
+          pendingTier: null, pendingTierEffectiveAt: null,
+          currentPeriodEnd: periodEnd,
+        });
+      }
+      const periodMs = Date.parse(periodEnd ?? "");
+      const effectiveAt = Number.isFinite(pendingMs)
+        ? iso(Math.min(pendingMs,
+            Number.isFinite(periodMs) ? periodMs : pendingMs))
+        : periodEnd;
       return done({
         ...record, ...resumed, pendingTier: event.tier,
-        pendingTierEffectiveAt: periodEnd, currentPeriodEnd: periodEnd,
+        pendingTierEffectiveAt: effectiveAt, currentPeriodEnd: periodEnd,
       });
     }
     case "subscription_paused": {

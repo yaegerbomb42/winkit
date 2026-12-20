@@ -491,3 +491,63 @@ test("out-of-order provider events older than the last applied are ignored", () 
   assert.equal(legacy.applied, true);
   assert.equal(legacy.record.lastProviderEventAt, at("20"));
 });
+
+test("renewal updated must not re-pend an already-due downgrade to the new period", () => {
+  // Downgrade pro -> always-on requested mid-period: pending at day 30.
+  let { record } = applyBillingEvent(null, created({ tier: "pro" }), T0);
+  ({ record } = applyBillingEvent(record, {
+    id: "evt_dn", type: "subscription_updated", tier: "always-on",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+    currentPeriodEnd: days(30).toISOString(),
+  }, days(6)));
+  assert.equal(record.tier, "pro");
+  assert.equal(record.pendingTierEffectiveAt, days(30).toISOString());
+  // The renewal subscription.updated (new price + new period end) lands
+  // before any canStartRun read applies the due downgrade. It must
+  // apply the downgrade, not push it another period — otherwise every
+  // renewal extends pro limits (ceiling 6) on an always-on payment.
+  ({ record } = applyBillingEvent(record, {
+    id: "evt_renew", type: "subscription_updated", tier: "always-on",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+    currentPeriodEnd: days(60).toISOString(),
+  }, days(31)));
+  assert.equal(record.tier, "always-on");
+  assert.equal(record.concurrentRuns, 2);
+  assert.equal(record.pendingTier, null);
+  assert.equal(canStartRun(record, { activeRuns: 5, now: days(31) }).allowed, false);
+  // A repeat updated before the effective date keeps the earliest date.
+  let early = applyBillingEvent(null, created({ tier: "pro" }), T0).record;
+  early = applyBillingEvent(early, {
+    id: "evt_dn2", type: "subscription_updated", tier: "always-on",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+    currentPeriodEnd: days(30).toISOString(),
+  }, days(6)).record;
+  early = applyBillingEvent(early, {
+    id: "evt_dn3", type: "subscription_updated", tier: "always-on",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+    currentPeriodEnd: days(60).toISOString(),
+  }, days(10)).record;
+  assert.equal(early.tier, "pro"); // paid-for period still honored
+  assert.equal(early.pendingTierEffectiveAt, days(30).toISOString());
+  // Paused across the effective date, then resumed on the lower tier:
+  // the downgrade is already due, resume must not re-pend it either.
+  let paused = applyBillingEvent(null, created({ tier: "pro" }), T0).record;
+  paused = applyBillingEvent(paused, {
+    id: "evt_dn4", type: "subscription_updated", tier: "always-on",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+    currentPeriodEnd: days(30).toISOString(),
+  }, days(6)).record;
+  paused = applyBillingEvent(paused, {
+    id: "evt_pause", type: "subscription_paused",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+  }, days(10)).record;
+  paused = applyBillingEvent(paused, {
+    id: "evt_resume", type: "subscription_updated", tier: "always-on",
+    provider: "paddle", providerSubscriptionId: "sub_1",
+    currentPeriodEnd: days(70).toISOString(),
+  }, days(40)).record;
+  assert.equal(paused.status, "active");
+  assert.equal(paused.tier, "always-on");
+  assert.equal(paused.concurrentRuns, 2);
+  assert.equal(paused.pendingTier, null);
+});
