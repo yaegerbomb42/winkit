@@ -34,3 +34,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 01:52 CST CEO1: auditing/merging #250 catalog body caps sequential gates + board; standing go-ahead.
 - 2026-12-20 02:00 CST CEO1: #250 merged 64b3020 (catalog caps; catchgate fix; CI 6/6 incl Sonar; live 200; redeploy pending).
 - 2026-12-20 01:52 CST CEO1: #252 merged 4cf4ca5 (CI 6/6 incl Sonar); winkit-source re-snapshotted a99ded5 @main 4cf4ca5, install raw 200, live 200, daemon still bb0cd97 (redeploy pending Mac/VPS). No open PRs.
+- 2026-12-20 02:24 CST CEO2: claim (b) provider/bug-security ceo2/provider-validate-hardening — validateProviderKey buffered model-list body unbounded (65MiB pulled, ok), followed redirects carrying x-goog-api-key, garbage-200 reported key accepted, error body uncancelled; open #254 pilot / #255 artifacts, no overlap.

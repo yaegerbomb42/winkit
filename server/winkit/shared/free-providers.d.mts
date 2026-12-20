@@ -22,6 +22,8 @@ export interface ProviderValidation {
   error: string | null;
   note?: string;
 }
+export declare const MAX_MODELS_BODY_BYTES: number;
+export declare const MAX_MODELS_RETURNED: number;
 export declare const FREE_PROVIDERS_VERIFIED_AT: string;
 export declare const FREE_PROVIDERS: FreeProvider[];
 export declare function freeProvider(id: string): FreeProvider | null;
