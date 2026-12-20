@@ -424,7 +424,7 @@ console.log("winkit-v2-ui: all checks passed");
 
 /* Sprint: onboarding, provider health, shareable replay, PWA install. */
 assert.match(html, /id="onboard"/, "first-run onboarding present");
-assert.ok(js.includes("First output in under 2 minutes") || html.includes("First output in under 2 minutes"));
+assert.ok(html.includes("once you have a free key"), "2-minute claim scoped to having a free key");
 assert.ok(js.includes("EXAMPLE_TASKS"), "example task chips");
 assert.ok(js.includes("recordHealth") && js.includes("providerHealth"), "provider health evidence");
 assert.ok(js.includes("health-recheck"), "provider health re-check");
