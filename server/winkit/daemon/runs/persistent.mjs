@@ -69,6 +69,7 @@ export class PersistentRunEngine {
     this.governor = deps.governor || null; // PersistentGovernor (optional envelope)
     this.stallDetector = deps.stallDetector || null; // Pillar 1 multi-signal detector
     this.barrierGovernor = deps.barrierGovernor || null; // Pillar 1 output-reserve barrier
+    this.onLearningOutcome = deps.onLearningOutcome || null; // learning loop sink
     this.activeClock = deps.activeClock || null; // Pillar 1 ActiveClock (optional)
     this._governorFinish = null;
     this.onCheckpoint = deps.onCheckpoint || null;
@@ -357,6 +358,7 @@ export class PersistentRunEngine {
       });
       this.phase = "plan";
       this._abort = new AbortController();
+      const chainStartedAt = Date.now();
       this._beginSegment();
       let result;
       try {
@@ -424,6 +426,12 @@ export class PersistentRunEngine {
         artifacts: Array.isArray(result.artifacts) && result.artifacts.length ? result.artifacts : this.handoff.artifacts,
         contextRefs: this.spec.contextRefs,
       });
+      // Learning loop: chain duration calibrates governor jump reserve.
+      try {
+        const chainMs = Date.now() - chainStartedAt;
+        this.barrierGovernor?.recordStepCost(chainMs);
+        this.onLearningOutcome?.({ chainMs });
+      } catch {}
       this._checkpoint(); // chain-boundary checkpoint: exact resume point
       if (this.stallDetector) {
         try {
@@ -437,6 +445,7 @@ export class PersistentRunEngine {
           if (sig.trigger) {
             this.handoff = normalizeHandoff({ ...this.handoff,
               nextStep: "Stall detected: abandon the current approach, backtrack to the last verified checkpoint, and replan with a different strategy. " + (this.handoff.nextStep || "") });
+            try { this.onLearningOutcome?.({ stall: { trigger: true } }); } catch {}
             this._emit({ type: "winkit", event: "persistent:stall-replan", persistentId: this.persistentId, chainIndex, llr: sig.llr, thresh: sig.thresh });
             this._checkpoint();
           }
