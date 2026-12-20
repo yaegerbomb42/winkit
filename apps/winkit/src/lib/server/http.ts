@@ -42,6 +42,46 @@ export async function readTextCapped(req: Request, limit: number): Promise<strin
   return text;
 }
 
+/**
+ * Binary sibling of readTextCapped for proxy routes that must forward the
+ * exact bytes: enforces the cap while streaming (declared Content-Length
+ * pre-check, then cancel past the cap) instead of req.arrayBuffer(), which
+ * buffers an arbitrarily large body whole before any check can run.
+ * Throws "request too large".
+ */
+export async function readBytesCapped(req: Request, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) throw new Error("request too large");
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  if (req.body) {
+    const reader = req.body.getReader();
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        if (received > limit) {
+          await reader.cancel().catch((cancelErr: unknown) => { void cancelErr; /* stream already errored; cap verdict stands */ });
+          throw new Error("request too large");
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (err) {
+        // Lock already released (e.g. after cancel); body is fully handled.
+        void err;
+      }
+    }
+  }
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
+  return out;
+}
+
 export async function readJson(req: Request, limit = 1024 * 1024): Promise<Record<string, unknown>> {
   const text = await readTextCapped(req, limit);
   if (!text.trim()) return {};
