@@ -28,7 +28,9 @@
             "type": "image/svg+xml"
         }
     ],
+    "dir": "ltr",
     "id": "./",
+    "lang": "en",
     "name": "Winkit",
     "orientation": "any",
     "scope": "./",
@@ -42,6 +44,22 @@
     "categories": [
         "productivity",
         "utilities"
+    ],
+    "screenshots": [
+        {
+            "form_factor": "wide",
+            "label": "Winkit home: describe the task, pick how long it may run, press Start",
+            "sizes": "1280x720",
+            "src": "./assets/screenshot-wide.png",
+            "type": "image/png"
+        },
+        {
+            "form_factor": "narrow",
+            "label": "Winkit on a phone: one task bar, run-for presets, connect a free provider",
+            "sizes": "390x844",
+            "src": "./assets/screenshot-narrow.png",
+            "type": "image/png"
+        }
     ],
     "shortcuts": [
         {

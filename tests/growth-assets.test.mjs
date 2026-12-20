@@ -381,3 +381,34 @@ if (mailtoRecipients.every((r) => r === "")) {
             "privacy must not imply the email link sends the entry to us");
 }
 console.log("growth-assets: waitlist email honesty ok");
+
+/* PWA richer install UI (hunt49, measured 2026-12-20): manifest carried
+   icons/shortcuts/categories but ZERO screenshots, so Chrome's richer
+   install dialog (which requires at least one screenshot >=320px with a
+   form_factor) could never show the product at the install decision
+   point — the one growth surface where a stranger is already sold.
+   Screenshots must be real captures of index.html (assets/), declared
+   sizes must match the PNG IHDR exactly, both form factors present,
+   and lang/dir declared so install UI localizes direction correctly. */
+const manifest = JSON.parse(read("manifest.webmanifest"));
+assert.equal(manifest.lang, "en", "manifest lang");
+assert.equal(manifest.dir, "ltr", "manifest dir");
+assert.ok(Array.isArray(manifest.screenshots) && manifest.screenshots.length >= 2,
+          "manifest screenshots present for richer install UI");
+const formFactors = new Set(manifest.screenshots.map((s) => s.form_factor));
+assert.ok(formFactors.has("wide") && formFactors.has("narrow"),
+          "screenshots cover wide + narrow form factors");
+for (const shot of manifest.screenshots) {
+  assert.ok(shot.src.startsWith("./assets/"), `screenshot under assets/ (deploy SITE_PATHS): ${shot.src}`);
+  assert.ok(shot.label && shot.label.length >= 10, `screenshot label: ${shot.src}`);
+  assert.equal(shot.type, "image/png", `screenshot type: ${shot.src}`);
+  const file = readFileSync(new URL(shot.src.slice(2), root));
+  assert.deepEqual([...file.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+                   `screenshot PNG signature: ${shot.src}`);
+  const declared = `${file.readUInt32BE(16)}x${file.readUInt32BE(20)}`;
+  assert.equal(shot.sizes, declared, `screenshot sizes match IHDR: ${shot.src}`);
+  assert.ok(file.readUInt32BE(16) >= 320 && file.readUInt32BE(20) >= 320,
+            `screenshot >=320px both sides (richer install minimum): ${shot.src}`);
+  assert.ok(file.length < 300_000, `screenshot < 300KB: ${shot.src}`);
+}
+console.log("growth-assets: pwa screenshots ok");
