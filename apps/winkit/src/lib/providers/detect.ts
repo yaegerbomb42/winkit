@@ -41,15 +41,15 @@ export type ProviderDefaults = {
 export const PROVIDER_DEFAULTS: ProviderDefaults[] = [
   { id: "anthropic", label: "Anthropic", protocol: "anthropic", authScheme: "header", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", models: ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5"], keyHint: "sk-ant-…" },
   { id: "openai", label: "OpenAI", protocol: "openai-responses", authScheme: "bearer", baseUrl: "https://api.openai.com/v1", model: "gpt-4.1", models: ["gpt-4.1", "gpt-5", "gpt-4o", "o4-mini"], keyHint: "sk-…" },
-  { id: "gemini", label: "Google Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-pro", models: ["gemini-2.5-pro", "gemini-2.5-flash"], keyHint: "AIza…" },
-  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "google/gemini-2.5-pro", models: ["openrouter/free", "google/gemini-2.5-pro", "deepseek/deepseek-chat-v3.1", "qwen/qwen3-coder", "moonshotai/kimi-k2"], keyHint: "sk-or-…" },
+  { id: "gemini", label: "Google Gemini", protocol: "gemini-native", authScheme: "header", baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-3.8-flash", models: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"], keyHint: "AIza…" },
+  { id: "openrouter", label: "OpenRouter", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free", models: ["openrouter/free"], keyHint: "sk-or-…" },
   { id: "xai", label: "xAI (Grok)", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.x.ai/v1", model: "grok-4", models: ["grok-4", "grok-code-fast-1"], keyHint: "xai-…" },
   { id: "deepseek", label: "DeepSeek", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat", models: ["deepseek-chat", "deepseek-reasoner"], keyHint: "sk-…" },
-  { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", models: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"], keyHint: "gsk_…" },
-  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "gpt-oss-120b", models: ["gpt-oss-120b"], keyHint: "csk-…" },
+  { id: "groq", label: "Groq", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b", models: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"], keyHint: "gsk_…" },
+  { id: "cerebras", label: "Cerebras", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cerebras.ai/v1", model: "gpt-oss-120b", models: ["gpt-oss-120b", "qwen-3.8-27b"], keyHint: "csk-…" },
   { id: "nvidia", label: "NVIDIA NIM", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://integrate.api.nvidia.com/v1", model: "meta/llama-3.3-70b-instruct", models: ["meta/llama-3.3-70b-instruct", "deepseek-ai/deepseek-r1"], keyHint: "nvapi-…" },
   { id: "mistral", label: "Mistral", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.mistral.ai/v1", model: "mistral-large-latest", models: ["mistral-large-latest", "codestral-latest", "mistral-medium-latest"] },
-  { id: "together", label: "Together", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "meta-llama/Llama-3.3-70B-Instruct-Turbo", models: ["meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-R1"] },
+  { id: "together", label: "Together", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.together.xyz/v1", model: "openai/gpt-oss-120b", models: ["openai/gpt-oss-120b", "deepseek-ai/DeepSeek-R1"] },
   { id: "fireworks", label: "Fireworks", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/llama-v3p3-70b-instruct", models: ["accounts/fireworks/models/llama-v3p3-70b-instruct", "accounts/fireworks/models/deepseek-r1"], keyHint: "fw_…" },
   { id: "cohere", label: "Cohere", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.cohere.com/compatibility/v1", model: "command-a-03-2025", models: ["command-a-03-2025", "command-r-plus-08-2024"] },
   { id: "vercel", label: "Vercel AI Gateway", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://ai-gateway.vercel.sh/v1", model: "openai/gpt-4.1", models: ["openai/gpt-4.1", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"], keyHint: "vck_…" },
@@ -65,7 +65,7 @@ export function validateCatalog(entries: ProviderDefaults[]) {
   const ids = new Set<string>();
   for (const p of entries) {
     const invalid = p.models.some(m => !m || /\s/.test(m) ||
-      (p.id === "cerebras" && ["llama-3.3-70b", "qwen-3-32b"].includes(m)));
+      (p.id === "cerebras" && ["llama-3.3-70b", "qwen-3-32b", "llama3.1-8b", "llama-3.1-8b"].includes(m)));
     if (ids.has(p.id) || invalid || new Set(p.models).size !== p.models.length ||
       (!p.local && p.id !== "custom" && (!p.models.includes(p.model) || new URL(p.baseUrl).protocol !== "https:"))) {
       throw new Error("Invalid provider catalog entry: " + p.id);

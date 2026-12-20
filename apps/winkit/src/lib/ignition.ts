@@ -250,7 +250,7 @@ export type FreePath = {
 export const FREE_PATHS: FreePath[] = [
   { providerId: "groq", label: "Groq", note: "Free tier, very fast open models", getKey: "console.groq.com/keys" },
   { providerId: "gemini", label: "Google Gemini", note: "Free tier with generous daily limits", getKey: "aistudio.google.com/apikey" },
-  { providerId: "cerebras", label: "Cerebras", note: "Free tier, fastest inference", getKey: "cloud.cerebras.ai" },
+  /* Cerebras is deliberately not a free path: no permanent free tier, only a $5/30-day trial requiring a verified payment method (checked 2026-12-20). It stays in the provider catalog as a paid/trial option. */
   { providerId: "openrouter", label: "OpenRouter", note: "Free models with a :free suffix", getKey: "openrouter.ai/keys" },
   { providerId: "ollama", label: "Ollama (Local)", note: "No key, no account — runs on your machine", getKey: "ollama.com/download" },
 ];

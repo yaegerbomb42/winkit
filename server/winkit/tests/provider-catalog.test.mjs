@@ -55,13 +55,13 @@ test("key entry validation: key required except local, custom needs URL + model"
 });
 
 test("save payload carries catalog defaults, probed models, and the key exactly once", () => {
-  const payload = catalogSavePayload("cerebras", { apiKey: " csk-secret " }, ["llama-3.3-70b", "qwen-3-32b"]);
+  const payload = catalogSavePayload("cerebras", { apiKey: " csk-secret " }, ["gpt-oss-120b", "qwen-3.8-27b"]);
   assert.equal(payload.providerId, "cerebras");
   assert.equal(payload.protocol, "openai-chat");
   assert.equal(payload.authScheme, "bearer");
   assert.equal(payload.baseUrl, "https://api.cerebras.ai/v1");
-  assert.equal(payload.model, "llama-3.3-70b");
-  assert.deepEqual(payload.models, ["llama-3.3-70b", "qwen-3-32b"]);
+  assert.equal(payload.model, "gpt-oss-120b");
+  assert.deepEqual(payload.models, ["gpt-oss-120b", "qwen-3.8-27b"]);
   assert.equal(payload.apiKey, "csk-secret");
   assert.equal(payload.activate, true);
 
