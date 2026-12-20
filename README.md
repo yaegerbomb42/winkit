@@ -34,10 +34,13 @@ learning loop, and shipped defaults change only through an offline eval gate.
 3. Connect a free model when asked — Gemini, OpenRouter `:free`, or Groq
    (paste key → validated live → free models only), or local Ollama.
    Your key stays in your browser's local storage and goes only to the
-   provider you pick. No account, no paid tier, no ads.
+   provider you pick. No account and no ads; a hosted Always-On tier is
+   planned but waitlist-only today, so nothing is charged.
 4. Watch the trajectory, get the output. Dashboard (one tap, or `d` key):
-   Runs / Providers / Ledger / Routing / Pillars / Analytics (local-only;
-   analytics stay in this browser, no tracker).
+   Runs / Providers / Ledger / Routing / Pillars / Analytics. No
+   third-party tracker: on winkit.live, anonymous funnel counts (random
+   anonymous id + UTM slugs, no task text, keys, or email) go to Winkit's
+   own daemon; see the privacy policy.
 
 Honest labels: Mistral's free web tier includes no API usage; Cerebras is a
 trial. Winkit says so in the UI rather than pretending everything is free.
