@@ -1,0 +1,91 @@
+// Egress allowlist for computer sessions.
+//
+// Enforcement model (honest): session containers attach ONLY to an
+// internal docker network (no direct internet). The single way out is a
+// tinyproxy sidecar on that network + a bridge network, configured with
+// a default-deny filter file generated here. Sessions get http(s)_proxy
+// env pointing at it. Apps that ignore proxy env simply have no route
+// out — that is the point. Hosts not on the allowlist get 403 from the
+// proxy; DNS is resolved by the proxy, so DNS-rebinding to private IPs
+// is additionally blocked by FilterURLs + the private-range deny rules
+// below (tinyproxy checks the resolved address against deny entries when
+// FilterDefaultDeny is on and the filter lists IP ranges).
+export const DEFAULT_ALLOWLIST = Object.freeze([
+  "github.com", "api.github.com", "raw.githubusercontent.com",
+  "registry.npmjs.org", "pypi.org", "files.pythonhosted.org",
+  "deb.debian.org", "security.debian.org",
+  "openrouter.ai", "generativelanguage.googleapis.com",
+  "api.groq.com", "api.cerebras.ai", "api.z.ai",
+]);
+
+const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+
+export function parseAllowlist(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || "").split(/[,\s]+/);
+  const out = [];
+  for (const h of list) {
+    const host = String(h).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+    if (!host) continue;
+    if (!HOST_RE.test(host)) throw new Error(`invalid egress allowlist host: ${h}`);
+    if (!out.includes(host)) out.push(host);
+  }
+  return out;
+}
+
+export function egressConfig(env = process.env) {
+  const policy = String(env.WINKIT_COMPUTER_EGRESS || "allowlist").trim().toLowerCase();
+  if (!["none", "allowlist", "open"].includes(policy)) throw new Error("WINKIT_COMPUTER_EGRESS must be none|allowlist|open");
+  const allowlist = policy === "allowlist"
+    ? parseAllowlist(env.WINKIT_COMPUTER_EGRESS_ALLOWLIST ?? DEFAULT_ALLOWLIST.join(","))
+    : [];
+  if (policy === "allowlist" && !allowlist.length) throw new Error("egress=allowlist needs a non-empty allowlist (or use egress=none)");
+  return {
+    policy,
+    allowlist,
+    network: env.WINKIT_COMPUTER_NETWORK || "winkit-egress",
+    proxyName: env.WINKIT_COMPUTER_PROXY || "winkit-egress-proxy",
+    proxyPort: 8888,
+  };
+}
+
+/** Is `host` allowed? Exact or *.suffix wildcard entries. */
+export function hostAllowed(allowlist, host) {
+  const h = String(host || "").toLowerCase().replace(/:\d+$/, "");
+  return allowlist.some((e) => e.startsWith("*.") ? h.endsWith(e.slice(1)) && h !== e.slice(2) : h === e);
+}
+
+/** tinyproxy filter file: default-deny, one anchored regex per host. */
+export function tinyproxyFilter(allowlist) {
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const lines = allowlist.map((e) => e.startsWith("*.")
+    ? `^([a-z0-9-]+\\.)*${esc(e.slice(2))}$`
+    : `^${esc(e)}$`);
+  return lines.join("\n") + "\n";
+}
+
+export function tinyproxyConf({ port = 8888, filterPath = "/etc/tinyproxy/filter" } = {}) {
+  return [
+    `Port ${port}`,
+    "Listen 0.0.0.0",
+    "Timeout 30",
+    "MaxClients 64",
+    "StartServers 2",
+    "MinSpareServers 1",
+    "MaxSpareServers 4",
+    `Filter "${filterPath}"`,
+    "FilterURLs On",
+    "FilterDefaultDeny Yes",
+    "FilterExtended On",
+    "DisableViaHeader Yes",
+    "ConnectPort 443",
+    "ConnectPort 80",
+    "",
+  ].join("\n");
+}
+
+/** Proxy env injected into session containers (allowlist policy only). */
+export function proxyEnv(cfg) {
+  if (cfg.policy !== "allowlist") return {};
+  const url = `http://${cfg.proxyName}:${cfg.proxyPort}`;
+  return { http_proxy: url, https_proxy: url, HTTP_PROXY: url, HTTPS_PROXY: url, no_proxy: "localhost,127.0.0.1" };
+}

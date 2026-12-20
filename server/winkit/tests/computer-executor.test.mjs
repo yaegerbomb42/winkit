@@ -1,0 +1,109 @@
+// Computer executor + routes + egress allowlist + disk quota.
+// Injected docker runner + tmp dirs only — no docker/network.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { createComputerService } from "../daemon/computer/session-manager.mjs";
+import { ComputerExecutor } from "../daemon/computer/executor.mjs";
+import { createComputerRoutes } from "../daemon/computer/routes.mjs";
+import { egressConfig, hostAllowed, parseAllowlist, tinyproxyFilter } from "../daemon/computer/egress.mjs";
+import { measureDir, quotaStatus } from "../daemon/computer/quota.mjs";
+
+const probe = () => ({
+  platform: "linux", arch: "arm64", cpus: 4, memGiB: 23,
+  kvm: { present: false, usable: false }, cgroupVersion: 2,
+  runtimes: { docker: true, podman: false, gvisor: false, firecracker: false, cloudHypervisor: false, kata: false },
+});
+
+function harness(envOver = {}, runImpl) {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-computer-"));
+  const env = { WINKIT_COMPUTER: "on", ...envOver };
+  const service = createComputerService({ env, probe });
+  const calls = [];
+  const run = runImpl || (async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "port") return { stdout: "127.0.0.1:49152\n" };
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "running\n" };
+    if (args[0] === "run") return { stdout: "abc123\n" };
+    return { stdout: "" };
+  });
+  const executor = new ComputerExecutor({ service, env, run, rootDir });
+  const routes = createComputerRoutes({ service, executor });
+  return { rootDir, service, executor, routes, calls };
+}
+
+test("egress allowlist: parse, wildcard match, default-deny filter", () => {
+  assert.deepEqual(parseAllowlist("github.com, *.npmjs.org"), ["github.com", "*.npmjs.org"]);
+  assert.throws(() => parseAllowlist("not a host!"), /invalid/);
+  assert.equal(hostAllowed(["github.com", "*.npmjs.org"], "api.npmjs.org"), true);
+  assert.equal(hostAllowed(["*.npmjs.org"], "npmjs.org"), false);
+  assert.equal(hostAllowed(["github.com"], "evilgithub.com"), false);
+  const f = tinyproxyFilter(["github.com", "*.npmjs.org"]);
+  assert.match(f, /\^github\\\.com\$/m);
+  assert.throws(() => egressConfig({ WINKIT_COMPUTER_EGRESS: "allowlist", WINKIT_COMPUTER_EGRESS_ALLOWLIST: "" }), /non-empty/);
+});
+
+test("quota: measures files, ignores symlinks, flags over", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-quota-"));
+  fs.writeFileSync(path.join(dir, "a.bin"), Buffer.alloc(1000));
+  fs.mkdirSync(path.join(dir, "sub"));
+  fs.writeFileSync(path.join(dir, "sub", "b.bin"), Buffer.alloc(500));
+  fs.symlinkSync("/etc/hosts", path.join(dir, "link"));
+  assert.equal(measureDir(dir).bytes, 1500);
+  assert.equal(quotaStatus(dir, 1000).over, true);
+  assert.equal(quotaStatus(dir, 2000).remainingBytes, 500);
+});
+
+test("routes: request admits, starts container on internal egress net, state/stop work", async () => {
+  const { routes, calls } = harness();
+  const state = await routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
+  assert.equal(state.body.enabled, true);
+  assert.equal(state.body.egress.policy, "allowlist");
+  const r = await routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.session.state, "running");
+  assert.equal(r.body.session.screen.hostPort, 49152);
+  const runArgv = calls.find((a) => a[0] === "run" && a.includes("--name") && String(a[a.indexOf("--name") + 1]).startsWith("winkit-computer-"));
+  assert.ok(runArgv.includes("--network") && runArgv.includes("winkit-egress"));
+  assert.ok(!runArgv.some((a) => /VNC_PASSWORD=/.test(a)), "password never in argv");
+  // Other user cannot see/stop it; duplicate request conflicts.
+  assert.equal((await routes.handle({ method: "GET", pathname: `/computer/sessions/${r.body.session.id}`, userId: "u2" })).status, 404);
+  assert.equal((await routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} })).status, 409);
+  const del = await routes.handle({ method: "DELETE", pathname: `/computer/sessions/${r.body.session.id}`, userId: "u1" });
+  assert.equal(del.body.session.state, "stopped");
+  assert.equal(await routes.handle({ method: "GET", pathname: "/other", userId: "u1" }), null);
+});
+
+test("routes: docker timeout parks session uncertain, quota blocks start", async () => {
+  const timeout = async (cmd, args) => {
+    if (args[0] === "run" && String(args[args.indexOf("--name") + 1] || "").startsWith("winkit-computer-")) {
+      throw Object.assign(new Error("timeout"), { code: "DOCKER_UNCERTAIN" });
+    }
+    return { stdout: "" };
+  };
+  const h1 = harness({}, timeout);
+  const r = await h1.routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  assert.equal(r.body.session.state, "uncertain");
+
+  const h2 = harness({ WINKIT_COMPUTER_DISK_GIB: "0.0000001" });
+  const q = await h2.routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  // Empty workspace is under even a tiny quota; fill it then retry as u2 path:
+  assert.ok([201, 507].includes(q.status));
+  const ws = h2.executor.workspaceDir({ userId: "u9", id: "cs-x" });
+  fs.mkdirSync(ws, { recursive: true });
+  fs.writeFileSync(path.join(ws, "big"), Buffer.alloc(4096));
+  await assert.rejects(() => h2.executor.start({ userId: "u9", id: "cs-x" }), /disk quota/);
+});
+
+test("executor: env file is 0600 and carries proxy + password", async () => {
+  const { executor, service } = harness();
+  const req = service.manager.request({ userId: "u1" });
+  const live = await executor.start(req.session);
+  const mode = fs.statSync(live.envFile).mode & 0o777;
+  assert.equal(mode, 0o600);
+  const envText = fs.readFileSync(live.envFile, "utf8");
+  assert.match(envText, /VNC_PASSWORD=.{8}/);
+  assert.match(envText, /https_proxy=http:\/\/winkit-egress-proxy:8888/);
+});

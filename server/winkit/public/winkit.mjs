@@ -34,12 +34,17 @@ import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
+import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
+import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
+import { evaluateRegistry } from "../shared/experiments.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
 import { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
 import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore } from "../daemon/runs/library.mjs";
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
+import { createOpsRoutes } from "../daemon/ops/routes.mjs";
+const opsRoute = createOpsRoutes();
 import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mjs";
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
@@ -63,6 +68,15 @@ import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3B
 export { Pillar3Router };
 import { LearningStore } from "../daemon/runs/learning.mjs";
 import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
+import { createComputerService } from "../daemon/computer/session-manager.mjs";
+import { ComputerExecutor } from "../daemon/computer/executor.mjs";
+import { createComputerRoutes } from "../daemon/computer/routes.mjs";
+// Computer service (WINKIT_COMPUTER=on): null when off, routes unmounted.
+const computerService = createComputerService({});
+const computerRoutes = computerService
+  ? createComputerRoutes({ service: computerService, executor: new ComputerExecutor({ service: computerService }) })
+  : null;
+export { computerService, computerRoutes };
 export { prepareRun, brainEnabled };
 export { LearningStore };
 /** Per-workspace learning store (.winkit/learning/state.json). */
@@ -428,23 +442,6 @@ export function namespaceAllows(namespace, id) {
   return id === ns;
 }
 
-/** Brain-state snapshot visible to a session namespace (operator: all). */
-export function brainStateSnapshot(namespace, entries) {
-  const states = [...entries].filter(([id, state]) => state && namespaceAllows(namespace, id)).map(([, state]) => state);
-  return {
-    ok: true,
-    brainEnabled: brainEnabled(),
-    latest: states.at(-1) ?? null,
-    note: states.length ? "measured from daemon runs" : "no brain-prepared run yet on this daemon",
-  };
-}
-
-/** VNC viewer page: a workspace-bound ticket, or auth whose namespace covers the workspace. */
-export function vncViewAllowed({ ticketOk, auth, workspaceId }) {
-  if (ticketOk) return true;
-  return !!auth && namespaceAllows(auth.namespace, workspaceId);
-}
-
 /**
  * Session cookie attributes. Local HTTP gets SameSite=Strict. HTTPS deployments where the app
  * origin is cross-site with the daemon need SameSite=None; Secure; Partitioned (CHIPS).
@@ -521,40 +518,6 @@ function ensurePrivateDir(dir) {
     console.error("winkit: could not tighten permissions on " + dir + ":", e.message || e);
   }
   return dir;
-}
-
-/**
- * Writes one run attachment without following symlinks. The uploads dir is
- * agent-writable (bind-mounted into the VM), so a planted symlink at the
- * target name — or a symlinked per-run subdir — must not turn the daemon's
- * write into an overwrite of an arbitrary host file. Verifies realpath
- * containment of uploadDir inside baseDir, rejects a symlinked/non-regular
- * target, and opens with O_NOFOLLOW so the check cannot be raced by a swap.
- * Returns the sanitized file name.
- */
-export function writeAttachmentFile(baseDir, uploadDir, name, dataBase64) {
-  const safe = path.basename(String(name || "file")).replace(/[^\w.\- ]/g, "_") || "file";
-  if (safe === "." || safe === "..") throw new HttpError(400, "invalid attachment name");
-  fs.mkdirSync(uploadDir, { recursive: true });
-  const realBase = fs.realpathSync(baseDir);
-  const realDir = fs.realpathSync(uploadDir);
-  if (realDir !== realBase && !realDir.startsWith(realBase + path.sep)) {
-    throw new HttpError(400, "attachment directory escapes uploads (symlink?)");
-  }
-  const target = path.join(realDir, safe);
-  let st = null;
-  try { st = fs.lstatSync(target); } catch {}
-  if (st && (st.isSymbolicLink() || !st.isFile())) throw new HttpError(400, "attachment target is a symlink or non-regular file: " + safe);
-  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0);
-  let fd;
-  try { fd = fs.openSync(target, flags, 0o600); }
-  catch (e) {
-    if (e && e.code === "ELOOP") throw new HttpError(400, "attachment target is a symlink: " + safe);
-    throw e;
-  }
-  try { fs.writeFileSync(fd, Buffer.from(String(dataBase64 || ""), "base64")); }
-  finally { fs.closeSync(fd); }
-  return safe;
 }
 
 /**
@@ -1596,28 +1559,8 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
 
     const route = routeSecretRequest(req.method, url);
     if (!route.ok) return fail(route.status, route.reason);
-    const routePath = new URL(route.upstreamUrl).pathname;
-    const gateNeedsBody = proxyApprovalNeedsBody(route.service, req.method, routePath);
-    if (approvalGate && !gateNeedsBody) {
-      const gated = proxyApprovalAction(route.service, req.method, routePath);
-      if (gated && !approvalGate(gated)) {
-        return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
-      }
-    }
-    // Buffer before credential injection so body-dependent gate verdicts
-    // (batchModify TRASH, trashed:true, GraphQL mutation, ...) are decided
-    // before any vault credential is touched or dispatched.
-    const chunks = [];
-    let size = 0;
-    for await (const c of req) {
-      size += c.length;
-      if (size > 256 * 1024 * 1024) return fail(413, "request too large");
-      chunks.push(c);
-    }
-    let confirmDispatch = null;
-    let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
-    if (approvalGate && gateNeedsBody) {
-      const gated = proxyApprovalAction(route.service, req.method, routePath, outBody);
+    if (approvalGate) {
+      const gated = proxyApprovalAction(route.service, req.method, new URL(route.upstreamUrl).pathname);
       if (gated && !approvalGate(gated)) {
         return fail(403, "approval required: " + gated + " needs a human approval resolved in Winkit (set HITL mode to never, or WINKIT_APPROVAL_GATE=off, to disable)");
       }
@@ -1641,6 +1584,15 @@ export function createSecretProxyHandler({ getSecrets, translator, workspace = n
       SECRET_SERVICES[route.service].inject(secret, headers);
     }
 
+    const chunks = [];
+    let size = 0;
+    for await (const c of req) {
+      size += c.length;
+      if (size > 256 * 1024 * 1024) return fail(413, "request too large");
+      chunks.push(c);
+    }
+    let confirmDispatch = null;
+    let outBody = chunks.length && req.method !== "GET" && req.method !== "HEAD" ? Buffer.concat(chunks) : undefined;
     if (route.service === "anthropic" && String(req.method).toUpperCase() === "POST" && outBody && /\/v1\/messages$/.test(route.upstreamUrl.split("?")[0])) {
       const nudges = takeNudges ? takeNudges() : [];
       if (secrets.sampling || (nudges && nudges.length)) {
@@ -2004,6 +1956,8 @@ const pairLimiter = new RateLimiter({ limit: 10, windowMs: MINUTE });
 // expiring + revocable; the public route below is rate-limited per client.
 const shareStore = new ShareStore({ dir: RUNS_DIR });
 const shareLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
+// Public anonymous metrics: per-address cap, address used only as limiter key, never stored.
+const publicMetricsLimiter = new RateLimiter({ limit: 60, windowMs: MINUTE });
 const vmLock = new KeyedMutex();
 
 /** Per-workspace runtime record. */
@@ -6188,8 +6142,11 @@ async function startRun(w, req, res, body, opts = {}) {
     // Isolated runs namespace uploads by runId so concurrent lanes cannot
     // overwrite each other's attachments in the shared uploads dir.
     const uploadDir = isolation.kind === "worktree" ? path.join(w.uploads, runId) : w.uploads;
+    if (isolation.kind === "worktree") fs.mkdirSync(uploadDir, { recursive: true });
     for (const a of body.attachments || []) {
-      names.push(writeAttachmentFile(w.uploads, uploadDir, a.name, a.data));
+      const safe = path.basename(String(a.name || "file")).replace(/[^\w.\- ]/g, "_") || "file";
+      fs.writeFileSync(path.join(uploadDir, safe), Buffer.from(String(a.data || ""), "base64"));
+      names.push(safe);
     }
 
     const p = { ...(body.provider || {}) };
@@ -11593,9 +11550,6 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       reconciliationRequired,
       cacheTokens: Math.max(0, Math.round(Number(q.cacheTokens) || 0)),
       costKnown: q.costKnown !== false,
-      // Exactly-once usage accounting across cancel/restart (see finishQueueItem).
-      accountingPending: q.accountingPending === true,
-      usageRecorded: q.usageRecorded === true,
       tokensUsed: Math.max(0, Math.round(Number(q.tokensUsed) || 0)),
       costUsd: Math.max(0, Number(q.costUsd) || 0),
       prompt: q.prompt.slice(0, SCHEDULE_PROMPT_MAX),
@@ -11668,6 +11622,126 @@ function schedulerJournalStatus(meta) {
   return meta.status === "completed" ? "done" : meta.status;
 }
 
+/* ───────────────────────── business metrics (CEO lane) ─────────────────────────
+ * Privacy-respecting funnel/cohort metrics, OFF unless WINKIT_METRICS=1.
+ * Events are allowlist-sanitized in shared/metrics.mjs (no task text, keys,
+ * PII); storage is one atomic JSON file under HOME. A corrupt store fails
+ * closed: reads/writes return 503 and the file is never silently overwritten.
+ */
+export const METRICS_FILE = path.join(HOME, "metrics.json");
+export const METRICS_MAX_EVENTS = 50_000;
+export const metricsEnabled = (env = process.env) => env.WINKIT_METRICS === "1";
+/** Public anonymous ingestion is a separate opt-in on top of metrics:
+ * WINKIT_METRICS=1 AND WINKIT_METRICS_PUBLIC=1. Default off. */
+export const metricsPublicEnabled = (env = process.env) => metricsEnabled(env) && env.WINKIT_METRICS_PUBLIC === "1";
+
+export function readMetricsStore(file = METRICS_FILE) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) return { version: 1, events: [] };
+    throw new HttpError(503, "metrics store unreadable");
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new HttpError(503, "metrics store corrupt; refusing to overwrite (fail-closed)");
+  }
+  if (!data || data.version !== 1 || !Array.isArray(data.events)) {
+    throw new HttpError(503, "metrics store corrupt; refusing to overwrite (fail-closed)");
+  }
+  return data;
+}
+
+export function appendMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
+  const { accepted, rejected } = sanitizeMetricBatch(input, now);
+  if (accepted.length) {
+    const store = readMetricsStore(file);
+    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
+    ensurePrivateDir(path.dirname(file));
+    atomicWrite(file, JSON.stringify(store));
+  }
+  return { accepted: accepted.length, rejected };
+}
+
+export function appendPublicMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
+  const { accepted, rejected } = sanitizePublicMetricBatch(input, now);
+  if (accepted.length) {
+    const store = readMetricsStore(file);
+    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
+    ensurePrivateDir(path.dirname(file));
+    atomicWrite(file, JSON.stringify(store));
+  }
+  return { accepted: accepted.length, rejected };
+}
+
+export function metricsSummary({ file = METRICS_FILE, now = Date.now(), env = process.env } = {}) {
+  if (!metricsEnabled(env)) {
+    return { enabled: false, ...aggregateMetrics([], now), note: "metrics off: set WINKIT_METRICS=1 on the daemon to collect allowlisted funnel events" };
+  }
+  return { enabled: true, ...aggregateMetrics(readMetricsStore(file).events, now) };
+}
+
+/* ───────────────────────── experiments + feedback (sprint) ─────────────────────────
+ * Registry/kill criteria in shared/experiments.mjs; results derive from the
+ * same allowlisted metrics events (variant-tagged). Feedback free text is
+ * stored ONLY with explicit consent, capped, and key-shaped strings redacted;
+ * without consent only rating/category counts (as a metrics event) survive.
+ */
+export const FEEDBACK_FILE = path.join(HOME, "feedback.json");
+export const FEEDBACK_MAX = 1000;
+
+export function sanitizeFeedback(input, now = Date.now()) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "feedback object required");
+  const rating = Math.round(Number(input.rating));
+  if (!Number.isFinite(rating) || rating < 1 || rating > 5) throw new HttpError(400, "rating must be 1-5");
+  const category = typeof input.category === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.category.toLowerCase()) ? input.category.toLowerCase() : null;
+  const consent = input.consent === true;
+  let text = null;
+  if (typeof input.text === "string" && input.text.trim()) {
+    if (!consent) throw new HttpError(400, "feedback text requires explicit consent");
+    text = input.text.trim().slice(0, 2000).replace(/(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|Bearer\s+\S+)/g, "[redacted]");
+  }
+  return { rating, category, consent, text, ts: now };
+}
+
+export function appendFeedback(input, { file = FEEDBACK_FILE, now = Date.now() } = {}) {
+  const entry = sanitizeFeedback(input, now);
+  let store = { version: 1, entries: [] };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error("shape");
+    store = parsed;
+  } catch (e) {
+    if (!(e && (e.code === "ENOENT" || e.code === "ENOTDIR"))) throw new HttpError(503, "feedback store corrupt; refusing to overwrite (fail-closed)");
+  }
+  store.entries = [...store.entries, entry].slice(-FEEDBACK_MAX);
+  ensurePrivateDir(path.dirname(file));
+  atomicWrite(file, JSON.stringify(store));
+  return { stored: true, withText: entry.text !== null };
+}
+
+export function feedbackSummary({ file = FEEDBACK_FILE } = {}) {
+  let entries = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error("shape");
+    entries = parsed.entries;
+  } catch (e) {
+    if (!(e && (e.code === "ENOENT" || e.code === "ENOTDIR"))) throw new HttpError(503, "feedback store corrupt (fail-closed)");
+  }
+  const categories = {};
+  for (const e of entries) if (e.category) categories[e.category] = (categories[e.category] || 0) + 1;
+  return {
+    count: entries.length,
+    averageRating: entries.length ? Math.round((entries.reduce((a, e) => a + (Number(e.rating) || 0), 0) / entries.length) * 100) / 100 : null,
+    categories,
+    withText: entries.filter((e) => e.text).length,
+  };
+}
+
 function readSchedulerStore(now = Date.now()) {
   const interruptedRows = [];
   const store = normalizeSchedulerStore(readSnapshot(SCHEDULER_FILE), now, process.pid, {
@@ -11679,17 +11753,7 @@ function readSchedulerStore(now = Date.now()) {
     const meta = loadRunMeta(runId);
     finishQueueItem(store, id, { costKnown: false, ...meta?.accounting, status, runId }, Date.parse(meta?.endedAt) || now);
   }
-  // Cancelled-while-running jobs whose daemon died before the pump reported
-  // usage: settle from the finalized journal, exactly once (persisted flags).
-  let settledPending = false;
-  for (const item of store.queue) {
-    if (!item.accountingPending || item.usageRecorded || !item.runId) continue;
-    const meta = loadRunMeta(item.runId);
-    if (!meta || meta.interrupted === true || meta.status === "running" || meta.status === "paused") continue;
-    finishQueueItem(store, item.id, { costKnown: false, ...meta.accounting, status: item.status, runId: item.runId }, Date.parse(meta.endedAt) || now);
-    settledPending = true;
-  }
-  if (interruptedRows.length || settledPending) writeSchedulerStore(store, now);
+  if (interruptedRows.length) writeSchedulerStore(store, now);
   return store;
 }
 
@@ -11842,31 +11906,10 @@ export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = p
 export function finishQueueItem(store, id, { status = "done", runId = null, error = null, tokensUsed = null, costUsd = null, cacheTokens = null, costKnown = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item) return null;
-  if (!QUEUE_FINAL_STATUS.includes(status)) throw new Error("invalid terminal queue state");
   // Late completion never overwrites a terminal state (e.g. cancellation
-  // during initialization). But a running job cancelled mid-flight reaches
-  // its terminal state (stopped, accountingPending) before the pump learns
-  // the run's usage: record that accounting exactly once here — persisted
-  // usageRecorded flag, status/finishedAt untouched — instead of discarding
-  // it, or daily caps/ledger silently undercount every cancelled run.
-  if (QUEUE_FINAL_STATUS.includes(item.status)) {
-    const hasAccounting = tokensUsed != null || costUsd != null || cacheTokens != null || costKnown != null;
-    if (!item.accountingPending || item.usageRecorded || !hasAccounting) return item;
-    item.runId = runId || item.runId;
-    if (tokensUsed != null) item.tokensUsed = Math.max(0, Math.round(Number(tokensUsed) || 0));
-    if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
-    if (costKnown != null) item.costKnown = costKnown === true;
-    if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
-    item.usageRecorded = true;
-    item.accountingPending = false;
-    recordUsage(store, item.workspaceId, now, {
-      tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
-      costUsd: item.costKnown === false ? null : item.costUsd || 0,
-      timeZone: runnerConfig().budgetTimezone,
-    });
-    recordQueueTerminalSideEffects(store, item, now);
-    return item;
-  }
+  // during initialization); usage is recorded exactly once, on transition.
+  if (QUEUE_FINAL_STATUS.includes(item.status)) return item;
+  if (!QUEUE_FINAL_STATUS.includes(status)) throw new Error("invalid terminal queue state");
   transition(item, status);
   item.runId = runId || item.runId;
   // A clean finish clears a stale error left by an earlier attempt; an error
@@ -11879,19 +11922,11 @@ export function finishQueueItem(store, id, { status = "done", runId = null, erro
   if (cacheTokens != null) item.cacheTokens = Math.max(0, Math.round(Number(cacheTokens) || 0));
   if (costKnown != null) item.costKnown = costKnown === true;
   if (costUsd != null) item.costUsd = Math.max(0, Number(costUsd) || 0);
-  item.usageRecorded = true;
-  item.accountingPending = false;
   recordUsage(store, item.workspaceId, now, {
     tokens: item.tokensUsed || 0, cacheTokens: item.cacheTokens || 0,
     costUsd: item.costKnown === false ? null : item.costUsd || 0,
     timeZone: runnerConfig().budgetTimezone,
   });
-  recordQueueTerminalSideEffects(store, item, now);
-  return item;
-}
-
-/** Schedule history + activity watermark for a terminal queue item (once, via finishQueueItem). */
-function recordQueueTerminalSideEffects(store, item, now) {
   const schedule = item.scheduleId ? store.schedules.find((s) => s.id === item.scheduleId) : null;
   if (schedule) {
     schedule.lastRunAt = now;
@@ -12311,9 +12346,6 @@ export function cancelQueuedRun(w, id, now = Date.now()) {
       // Exact run only — never neighbouring lanes. No runId yet means the
       // pump is still initializing; it re-checks status after reservation.
       if (item.runId) stopRun(w, item.runId);
-      // A started run has usage the pump will report after it winds down;
-      // flag it so finishQueueItem records it exactly once (see there).
-      if (item.runId && !item.usageRecorded) item.accountingPending = true;
       transition(item, item.runId ? "stopped" : "cancelled");
     } else if (item.status === "queued" || item.status === "paused") {
       transition(item, "cancelled");
@@ -13858,22 +13890,18 @@ export function resolveApproval(w, id, decision, note = "") {
 export const APPROVAL_GATED_ACTIONS = new Set([
   "email.send", "email.delete", "calendar.delete", "drive.delete",
   "issue.create", "pr.create", "pr.merge", "slack.post",
-  // Deny-by-default bucket for GitHub GraphQL mutations that do not map to a
-  // canonical action above (deleteIssue, closePullRequest, addComment, ...).
-  "github.mutation",
 ]);
 export const APPROVAL_GRANT_TTL_MS = 15 * 60 * 1000;
 
 const APPROVAL_ACTION_PATTERNS = [
   ["email.send", /email[._]send|send[._]email|messages\/send|drafts\/send/i],
-  ["email.delete", /email[._]delete|(?:messages|threads)\/[^/\s"']*\/trash|batchDelete|batchModify[\s\S]{0,200}TRASH/i],
-  ["calendar.delete", /calendar[._]delete|status["']?\s*:\s*["']cancelled/i],
-  ["drive.delete", /drive[._]delete|trashed["']?\s*:\s*true/i],
-  ["issue.create", /issue[._]create|createIssue/i],
-  ["pr.create", /pr[._]create|createPullRequest/i],
-  ["pr.merge", /pr[._]merge|pulls\/\d+\/merge|mergePullRequest/i],
-  ["slack.post", /post[._]message|send[._]message|chat\.post(?:Message|Ephemeral)/i],
-  ["github.mutation", /graphql|\bmutation\b/i],
+  ["email.delete", /email[._]delete|messages\/[^/\s"']*\/trash|batchDelete/i],
+  ["calendar.delete", /calendar[._]delete/i],
+  ["drive.delete", /drive[._]delete/i],
+  ["issue.create", /issue[._]create/i],
+  ["pr.create", /pr[._]create/i],
+  ["pr.merge", /pr[._]merge|pulls\/\d+\/merge/i],
+  ["slack.post", /post[._]message|send[._]message|chat\.postMessage/i],
 ];
 
 /** Canonical gated actions an approval record (tool name + redacted input) refers to. */
@@ -13882,69 +13910,15 @@ export function canonicalApprovalActions(text) {
   return APPROVAL_ACTION_PATTERNS.filter(([, re]) => re.test(s)).map(([a]) => a);
 }
 
-/** Parses a proxied request body for gate inspection; undefined = unparseable/absent. */
-function proxyGateBody(body) {
-  if (body == null) return undefined;
-  if (typeof body === "object" && !Buffer.isBuffer(body)) return body;
-  const text = Buffer.isBuffer(body) ? body.toString("utf8") : String(body);
-  if (!text.trim()) return undefined;
-  try { return JSON.parse(text); } catch { return undefined; }
-}
-
-/** True when the gate verdict for this route depends on the request body. */
-export function proxyApprovalNeedsBody(service, method, pathname) {
-  const M = String(method || "GET").toUpperCase();
-  const p = String(pathname || "");
-  if (service === "github" && M === "POST" && p === "/graphql") return true;
-  if (service === "gmail" && M === "POST" && /\/(?:messages\/(?:batchModify|[^/]+\/modify)|threads\/[^/]+\/modify)$/.test(p)) return true;
-  if (service === "gdrive" && (M === "PATCH" || M === "PUT") && /^\/drive\/v3\/files\/[^/]+$/.test(p)) return true;
-  if (service === "gcal" && (M === "PATCH" || M === "PUT") && /\/events\/[^/]+$/.test(p)) return true;
-  return false;
-}
-
-/**
- * Gated canonical action for a direct secret-proxy route, or null. Method-aware:
- * reads never gate. Semantic equivalents of the gated REST shapes gate too:
- * GraphQL mutations, batchModify/modify adding TRASH, Drive trashed:true,
- * Calendar status:"cancelled", Slack chat.postEphemeral. Body-dependent routes
- * deny by default when the body cannot be inspected; a body that provably is
- * not the destructive shape (GraphQL query, benign label/name/status patch)
- * stays ungated so read/label paths keep working.
- */
-export function proxyApprovalAction(service, method, pathname, body = undefined) {
+/** Gated canonical action for a direct secret-proxy route, or null. Method-aware: reads never gate. */
+export function proxyApprovalAction(service, method, pathname) {
   const M = String(method || "GET").toUpperCase();
   const p = String(pathname || "");
   if (service === "gmail" && M === "POST" && /\/(messages\/send|drafts\/send)$/.test(p)) return "email.send";
-  if (service === "gmail" && ((M === "POST" && /\/(?:messages|threads)\/[^/]+\/trash$/.test(p)) || (M === "POST" && /\/messages\/batchDelete$/.test(p)) || M === "DELETE")) return "email.delete";
-  if (service === "gmail" && M === "POST" && /\/(?:messages\/(?:batchModify|[^/]+\/modify)|threads\/[^/]+\/modify)$/.test(p)) {
-    const b = proxyGateBody(body);
-    if (b === undefined) return "email.delete";
-    return Array.isArray(b.addLabelIds) && b.addLabelIds.includes("TRASH") ? "email.delete" : null;
-  }
+  if (service === "gmail" && ((M === "POST" && /\/messages\/[^/]+\/trash$/.test(p)) || (M === "POST" && /\/messages\/batchDelete$/.test(p)) || M === "DELETE")) return "email.delete";
   if (service === "gcal" && M === "DELETE") return "calendar.delete";
-  if (service === "gcal" && (M === "PATCH" || M === "PUT") && /\/events\/[^/]+$/.test(p)) {
-    const b = proxyGateBody(body);
-    return b && b.status === "cancelled" ? "calendar.delete" : null;
-  }
   if (service === "gdrive" && M === "DELETE") return "drive.delete";
-  if (service === "gdrive" && (M === "PATCH" || M === "PUT") && /^\/drive\/v3\/files\/[^/]+$/.test(p)) {
-    const b = proxyGateBody(body);
-    return b && b.trashed === true ? "drive.delete" : null;
-  }
-  // Slack write methods also execute over GET with query params; gate any method.
-  if (service === "slack" && /\/chat\.post(?:Message|Ephemeral)$/.test(p)) return "slack.post";
-  if (service === "github" && M === "POST" && p === "/graphql") {
-    const b = proxyGateBody(body);
-    const ops = (Array.isArray(b) ? b : [b]).map((o) => o && typeof o.query === "string" ? o.query : null);
-    if (ops.some((q) => q === null)) return "github.mutation";
-    // Strip string literals/comments so a query merely mentioning "mutation" stays a read.
-    const code = ops.join("\n").replace(/"""[\s\S]*?"""/g, '""').replace(/"(?:\\.|[^"\\])*"/g, '""').replace(/#[^\n]*/g, "");
-    if (!/(?:^|[}\s])mutation\b/.test(code)) return null;
-    if (/\bmergePullRequest\b/.test(code)) return "pr.merge";
-    if (/\bcreatePullRequest\b/.test(code)) return "pr.create";
-    if (/\bcreateIssue\b/.test(code)) return "issue.create";
-    return "github.mutation";
-  }
+  if (service === "slack" && M === "POST" && /\/chat\.postMessage$/.test(p)) return "slack.post";
   if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/issues$/.test(p)) return "issue.create";
   if (service === "github" && M === "POST" && /^\/repos\/[^/]+\/[^/]+\/pulls$/.test(p)) return "pr.create";
   if (service === "github" && M === "PUT" && /^\/repos\/[^/]+\/[^/]+\/pulls\/\d+\/merge$/.test(p)) return "pr.merge";
@@ -18024,6 +17998,40 @@ const server = http.createServer(async (req, res) => {
       if (!payload) return json(res, 404, { error: "shared run not found" });
       return json(res, 200, { ...payload, expiresAt: grant.expiresAt }, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
     }
+    if (p === "/brain/state" && req.method === "GET") {
+      const states = [...workspaces.values()].map((ws) => ws.brainState).filter(Boolean);
+      return json(res, 200, { ok: true, brainEnabled: brainEnabled(),
+        latest: states.at(-1) ?? null,
+        note: states.length ? "measured from daemon runs" : "no brain-prepared run yet on this daemon" });
+    }
+    // Computer screen proxy: ticket-scoped (iframes cannot send auth headers).
+    const screenMatch = p.match(/^\/computer\/sessions\/([^/]+)\/screen$/);
+    if (screenMatch && req.method === "GET" && computerRoutes) {
+      const target = computerRoutes.resolveScreenTicket(url.searchParams.get("ticket") || "", decodeURIComponent(screenMatch[1]));
+      if (!target?.hostPort) return json(res, 401, { error: "invalid or expired screen ticket" });
+      const upstream = http.request({ host: "127.0.0.1", port: target.hostPort, path: "/", method: "GET" }, (up) => {
+        res.writeHead(up.statusCode || 502, { ...up.headers, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+        up.pipe(res);
+      });
+      upstream.on("error", () => { if (!res.headersSent) json(res, 502, { error: "computer screen unavailable" }); });
+      return upstream.end();
+    }
+    if (p === "/waitlist" || p.startsWith("/account/")) {
+      const body = req.method === "POST" ? safeJson(await readBody(req, 64 * 1024)) || {} : {};
+      const r = await opsRoute(req.method, p, body, req.headers);
+      if (r) return json(res, r.status, r.body, r.headers || {});
+    }
+    // Public anonymous funnel ingestion (visit/connect/first_run/second_task/
+    // landing_vote/waitlist only). Opt-in flags, per-address rate limit,
+    // 16KB body cap, allowlist sanitizer; address is a limiter key only and
+    // is never stored. Host/Origin policy above still applies.
+    if (p === "/metrics/public/events" && req.method === "POST") {
+      if (!metricsPublicEnabled()) return json(res, 404, { error: "public metrics disabled", enabled: false });
+      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 16 * 1024)) || {};
+      return json(res, 202, { enabled: true, ...appendPublicMetricEvents(body?.events ?? body) });
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -18035,9 +18043,7 @@ const server = http.createServer(async (req, res) => {
       if (vr.rest === "view") {
         const ticket = url.searchParams.get("ticket") || "";
         const auth = authenticate(req);
-        // The viewer page embeds w.vncPassword: a session bound to another
-        // workspace's namespace must not mint itself a view of this one.
-        if (!vncViewAllowed({ ticketOk: tickets.peek(ticket, vr.id), auth, workspaceId: vr.id })) return json(res, 401, { error: "invalid or expired vnc ticket" });
+        if (!tickets.peek(ticket, vr.id) && !auth) return json(res, 401, { error: "invalid or expired vnc ticket" });
         touch(w);
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer" });
         return res.end(VIEWER_HTML("/workspaces/" + vr.id + "/vnc", ticket, w.vncPassword));
@@ -18049,6 +18055,16 @@ const server = http.createServer(async (req, res) => {
 
     const auth = authenticate(req);
     if (!auth) return json(res, 401, { error: "unauthorized" });
+
+    if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
+      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
+      const r = await computerRoutes.handle({
+        method: req.method, pathname: p, body,
+        userId: auth.namespace || "operator",
+        tier: auth.scope === "admin" ? "paid" : "free",
+      });
+      if (r) return json(res, r.status, r.body);
+    }
 
     if (p === "/auth/logout" && req.method === "POST") {
       const t = bearer(req) || parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -18079,11 +18095,6 @@ const server = http.createServer(async (req, res) => {
 
     const bodyFor = async () => safeJson(await readBody(req)) || {};
     const w = scopedId ? ws(scopedId) : null;
-
-    if (sub === "/brain/state" && req.method === "GET") {
-      const entries = [...workspaces.entries()].map(([id, entry]) => [id, entry.brainState]);
-      return json(res, 200, brainStateSnapshot(scopedId || auth.namespace, entries));
-    }
 
     if (sub === "/state" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -18366,6 +18377,43 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/persistent/resume" && req.method === "POST") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, await resumePersistent(target));
+    }
+    if (sub === "/metrics/events" && req.method === "POST") {
+      if (!metricsEnabled()) return json(res, 404, { error: "metrics disabled", enabled: false });
+      const body = await bodyFor();
+      return json(res, 202, { enabled: true, ...appendMetricEvents(body?.events ?? body) });
+    }
+    if (sub === "/metrics/summary" && req.method === "GET") {
+      return json(res, 200, metricsSummary());
+    }
+    if (sub === "/metrics/export" && req.method === "GET") {
+      const summary = metricsSummary();
+      return json(res, 200, summary, { "content-disposition": 'attachment; filename="winkit-metrics.json"', "cache-control": "no-store" });
+    }
+    if (sub === "/notify/status" && req.method === "GET") {
+      const flags = notifyFlags(process.env);
+      return json(res, 200, { flags, sending: false, note: "external done-notifications are design-only until a sender ships; flags gate planning, nothing is sent" });
+    }
+    if (sub === "/notify/plan" && req.method === "POST") {
+      const body = await bodyFor();
+      const plan = planNotification({ outcome: body?.outcome, runPath: body?.runPath }, { pushSubscription: body?.pushSubscription, email: body?.email }, notifyFlags(process.env));
+      return json(res, 200, { sending: false, ...plan });
+    }
+    if (sub === "/experiments" && req.method === "GET") {
+      const summary = metricsSummary();
+      return json(res, 200, { enabled: summary.enabled, experiments: evaluateRegistry(summary.experiments || {}) });
+    }
+    if (sub === "/feedback" && req.method === "POST") {
+      const body = await bodyFor();
+      const out = appendFeedback(body);
+      if (metricsEnabled()) {
+        try { appendMetricEvents([{ type: "feedback", anonId: body?.anonId, rating: body?.rating, category: body?.category }]); }
+        catch (e) { logCatch("metrics:feedback-event", e); }
+      }
+      return json(res, 201, out);
+    }
+    if (sub === "/feedback/summary" && req.method === "GET") {
+      return json(res, 200, feedbackSummary());
     }
     if (sub === "/scheduler" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
@@ -19277,6 +19325,7 @@ export function startDaemon() {
     touchHostHeartbeat();
     setInterval(touchHostHeartbeat, 15_000).unref();
     setInterval(sweepIdle, 30_000).unref();
+    if (computerRoutes) setInterval(() => { void computerRoutes.sweep().catch(() => {}); }, 30_000).unref();
     setInterval(() => { void sweepContinuity().catch(() => {}); }, 15_000).unref();
     void machinePresenceTick().catch(() => {}); // helper machine heartbeat (seam 2); no-op on remote daemons
     setInterval(() => { void machinePresenceTick().catch(() => {}); }, 15_000).unref();

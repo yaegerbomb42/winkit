@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-19-6"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-19-7"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -125,7 +125,7 @@ assert.equal(runVerification({ verification: "done" }), "unverified", "only an e
 
 /* Ops registry + daemon version stay consistent after the follow-ups. */
 const services = JSON.parse(read("ops/services.json"));
-assert.deepEqual(services.services.map((s) => s.id), ["proxy", "winkit"], "removed services stay removed");
+assert.deepEqual(services.services.map((s) => s.id), ["proxy", "site", "winkit"], "only proxy+site+winkit services (winkit.live hosting)");
 for (const s of services.services) assert.ok(!s.healthUrl.includes("/api/health"), s.id + " health URL is live");
 const pkg = JSON.parse(read("server/winkit/package.json"));
 assert.equal(pkg.version, "0.3.0");
@@ -188,7 +188,9 @@ for (const tracker of ["google-analytics", "googletagmanager", "gtag(", "plausib
 }
 assert.ok(js.includes('const EVENTS_KEY = "winkit.events.v1"'), "analytics storage key");
 assert.ok(js.includes("const EVENTS_CAP = 500"), "analytics cap 500");
-assert.ok(html.includes("analytics stay in this browser"), "visible local-only note");
+assert.ok(html.includes("anonymous funnel counts only"), "visible analytics disclosure");
+assert.ok(js.includes("/winkit/metrics/public/events"), "public anonymous funnel emit wired");
+assert.ok(js.includes('location.hostname !== "winkit.live"'), "public emit only on winkit.live");
 for (const ev of ["visit", "connect", "first_run", "second_task", "run_done", "run_failed"]) {
   assert.ok(js.includes('"' + ev + '"'), "analytics event " + ev);
 }
@@ -407,4 +409,34 @@ const sse2 = [
 assert.equal(sseFramesText(sse2), "the final answer", "result frame wins");
 assert.equal(sseFramesText("garbage\nnot sse"), "", "garbage yields empty, never throws");
 
+/* Sprint: chat-familiar workspace, single-bar first paint preserved. */
+assert.match(html, /id="view-chat" hidden/, "workspace hidden at first paint");
+assert.ok(html.indexOf('id="view-home"') < html.indexOf('id="view-chat"'), "single bar is first view");
+for (const id of ["chat-runs","chat-thread","chat-form","computer-screen","computer-rows","workspace-link"])
+  assert.ok(html.includes('id="'+id+'"'), "workspace element "+id);
+assert.ok(js.includes("function renderWorkspace"), "workspace renderer");
+assert.ok(js.includes("async function refreshComputerPane"), "computer pane wired to daemon state");
+assert.ok(js.includes('"/brain/state"'), "computer pane asks daemon Brain state");
+assert.ok(js.includes("never fakes a desktop"), "computer placeholder is honest");
+assert.ok(js.includes('e.key === "w"'), "w opens workspace");
+
 console.log("winkit-v2-ui: all checks passed");
+
+/* Sprint: onboarding, provider health, shareable replay, PWA install. */
+assert.match(html, /id="onboard"/, "first-run onboarding present");
+assert.ok(js.includes("First output in under 2 minutes") || html.includes("First output in under 2 minutes"));
+assert.ok(js.includes("EXAMPLE_TASKS"), "example task chips");
+assert.ok(js.includes("recordHealth") && js.includes("providerHealth"), "provider health evidence");
+assert.ok(js.includes("health-recheck"), "provider health re-check");
+assert.ok(js.includes("encodeReplay") && js.includes("decodeReplay"), "shareable replay links");
+assert.ok(js.includes("#replay="), "replay hash route");
+assert.ok(!/encodeReplay[\s\S]{0,900}settings\.keys/.test(js), "replay payload never includes keys");
+assert.ok(js.includes("beforeinstallprompt"), "PWA install prompt captured");
+assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, "manifest shortcuts");
+/* Replay round-trip via extracted helpers with stubbed globals. */
+const replaySrc = extract("encodeReplay") + "\n" + extract("decodeReplay");
+const replayFns = eval("(() => { const runVerification = (r) => r.verification === 'verified' ? 'verified' : 'unverified'; " + replaySrc + "; return { encodeReplay, decodeReplay }; })()");
+const rt = replayFns.decodeReplay(replayFns.encodeReplay({ task: "T\u00e9st \u2603", status: "done", presetLabel: "10m", elapsedMs: 1000, engine: "this tab", model: "m", verification: "unverified", startedAt: 1, output: "hello", journal: [{ atMs: 0, kind: "start", text: "go" }] }));
+assert.equal(rt.task, "T\u00e9st \u2603");
+assert.equal(rt.output, "hello");
+assert.equal(rt.shared, true);

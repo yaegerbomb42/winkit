@@ -52,6 +52,9 @@ import { discoverOllama, ollamaChatModels, ollamaOpenAiBase, ollamaProfilePayloa
 import { connectByoKey, refreshProfiles, saveProfile } from "@/lib/settingsV2";
 import { updateSettings } from "@/lib/settings";
 import type { Link } from "@/lib/daemon";
+import type { Settings } from "@/lib/settings";
+import { LANDING_EXPERIMENT_ID, LANDING_VARIANTS, assignLandingVariant, landingVote, recordLandingVote, type LandingVariantId } from "@/lib/experiments";
+import { emitMetric } from "@/lib/metricsClient";
 
 export type OnboardingProps = {
   signals: FunnelSignals;
@@ -76,6 +79,8 @@ export type OnboardingProps = {
   persistentControls?: ReactNode;
   /** Reflects their toggle in progress copy only. */
   persistentBudgetMinutes?: number | null;
+  /** Settings for flag-gated funnel emission (landing variant/vote); optional. */
+  settings?: Settings;
 };
 
 const loadFunnel = (): FunnelState => {
@@ -108,6 +113,13 @@ export function Onboarding(props: OnboardingProps) {
   const [lane, setLane] = useState<ModelLane>("ollama");
   const [task, setTask] = useState("");
   const [queued, setQueued] = useState(false);
+  const [variant] = useState<LandingVariantId>(() => assignLandingVariant());
+  const [voted, setVoted] = useState<LandingVariantId | null>(() => landingVote());
+  useEffect(() => {
+    if (props.settings) emitMetric(props.settings, link, "visit", { experiment: LANDING_EXPERIMENT_ID, variant });
+    // once per mount: variant is sticky, link/settings identity churn must not re-count visits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [paste, setPaste] = useState("");
   const [endpoint, setEndpoint] = useState("");
   const [busy, setBusy] = useState(false);
@@ -359,11 +371,29 @@ export function Onboarding(props: OnboardingProps) {
         <div className="flex items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2 text-[15px] font-medium text-white/90">
-              <Rocket size={15} className="text-teal-200/80" /> What should your agent do first?
+              <Rocket size={15} className="text-teal-200/80" /> {LANDING_VARIANTS[variant].headline}
             </div>
-            <p className="mt-1 text-[12px] leading-relaxed text-white/40">
-              Winkit runs an agent on your own machine — your model, your VM, your work saved. Two clicks to a first task.
-            </p>
+            <p className="mt-1 text-[12px] leading-relaxed text-white/40">{LANDING_VARIANTS[variant].sub}</p>
+            {voted === null ? (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-white/35">
+                <span>Which sounds most useful?</span>
+                {(Object.keys(LANDING_VARIANTS) as LandingVariantId[]).map((id) => (
+                  <button
+                    key={id}
+                    className="chip transition hover:border-white/[0.2]"
+                    onClick={() => {
+                      recordLandingVote(id);
+                      setVoted(id);
+                      if (props.settings) emitMetric(props.settings, link, "landing_vote", { experiment: LANDING_EXPERIMENT_ID, variant: id });
+                    }}
+                  >
+                    {LANDING_VARIANTS[id].label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="mt-2 text-[11px] text-white/35">Thanks for voting — {LANDING_VARIANTS[voted].label} noted.</p>
+            )}
           </div>
           <button
             className="neo-btn flex h-7 w-7 flex-none items-center justify-center rounded-full"

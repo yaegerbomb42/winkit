@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-winkit logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo
+.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -27,6 +27,9 @@ shell: ## ssh yaeger-vps (AGENT=1 for the agent user)
 
 deploy-winkit: ## deploy winkit daemon (branch flow; MODE=repo for rsync path)
 	$(VPS) deploy winkit $(if $(MODE),--mode $(MODE))
+
+deploy-site: ## deploy static site to the VPS (served at winkit.live)
+	$(VPS) deploy site --mode repo
 
 winkit-local: ## start Winkit locally on host (daemon :7777 + web :3000, VM on demand), open browser
 	node server/winkit/scripts/local-up.mjs $(EXTRA)

@@ -10,8 +10,9 @@
     "keyHint": "~/.ssh/infra_vps_key (never commit private keys)"
   },
   "site": {
-    "publicBase": "https://yaegerbomb42.github.io",
-    "notes": "GitHub Pages site for Winkit (apps/winkit); doctor derives app list from apps/ dirs and requires HTTP 200 for the site root + each app."
+    "publicBase": "https://winkit.live",
+    "mirrorBase": "https://yaegerbomb42.github.io",
+    "notes": "Primary site is https://winkit.live served by traffic-controller from npm-data/site (deploy: vps.mjs deploy site --mode repo). GitHub Pages stays as mirror/fallback. Doctor derives the app list from apps/ dirs and requires HTTP 200 for the site root + each app."
   },
   "services": [
     {
@@ -25,7 +26,19 @@
       "publicPath": "https://147-224-158-118.sslip.io/ (TLS terminator)",
       "healthUrl": "https://147-224-158-118.sslip.io/winkit/health",
       "deploy": "manual",
-      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload. Health URL probes /winkit/health through the proxy (yaeger-api + litellm removed from the VPS 2026-12-19; /api/health 502 is expected)."
+      "notes": "sslip host is hand-written npm-data/nginx/proxy_host/55.conf (not in NPM DB). Never recreate in UI. winkit.live hosts are file-managed too: ops/proxy/winkit.live.conf -> 60.conf, ops/proxy/api.winkit.live.conf -> 61.conf. Reload: docker exec traffic-controller nginx -t && ... nginx -s reload. Health URL probes /winkit/health through the proxy (yaeger-api + litellm removed from the VPS 2026-12-19; /api/health 502 is expected)."
+    },
+    {
+      "id": "site",
+      "name": "Winkit static site (served by traffic-controller)",
+      "repoPath": ".",
+      "vpsDir": "~/puck-battle-arena/npm-data/site",
+      "container": "traffic-controller",
+      "bind": "no extra port (same nginx as proxy)",
+      "publicPath": "https://winkit.live/",
+      "healthUrl": "https://winkit.live/",
+      "deploy": "rsync",
+      "notes": "deploy site --mode repo rsyncs the static root to ~/winkit-site then publishes to npm-data/site, which traffic-controller serves at winkit.live. Proxy host configs are versioned in ops/proxy/ (60.conf + 61.conf). GitHub Pages remains a mirror."
     },
     {
       "id": "winkit",

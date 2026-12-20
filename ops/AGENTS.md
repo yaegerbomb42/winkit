@@ -49,20 +49,23 @@ node ops/scripts/audit-env.mjs --strict       # env parity as a hard gate (defau
 
 Registry of truth: `services.json`. Summary:
 
-| Service | Repo source | VPS dir | Container | Public route (sslip.io) |
+| Service | Repo source | VPS dir | Container | Public route (canonical / fallback) |
 |---|---|---|---|---|
-| proxy (NPM) | — (config on VPS) | `~/puck-battle-arena` (npm-data) | `traffic-controller` | terminates TLS; host config is hand-written `55.conf` |
-| winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `/winkit/` |
+| proxy (NPM) | — (config on VPS) | `~/puck-battle-arena` (npm-data) | `traffic-controller` | terminates TLS; host configs are file-managed `55.conf` (sslip) + `60/61.conf` (winkit.live, sources in `ops/proxy/`) |
+| site (static) | repo root (explicit static paths) | `~/puck-battle-arena/npm-data/site` | `traffic-controller` (no extra port) | `https://winkit.live/` / mirror `https://yaegerbomb42.github.io/` |
+| winkit daemon | `server/winkit` (= branch `winkit-source`) | `~/winkit-runner-src` | `winkit-runner` (:7777) | `https://winkit.live/winkit/`, `https://api.winkit.live/` / fallback `/winkit/` on sslip |
+
+Canonical public base is `https://winkit.live`; the sslip.io origin and GitHub Pages remain direct fallbacks.
 
 ## Guardrails
 
 - **Read-only first.** `status`/`inventory`/`doctor` before changing anything. State what you will change before running a deploy.
-- **Never edit NPM's sslip host in the UI** and never overwrite `npm-data/.../55.conf` from this repo without reading `inventory.md` §Proxy first. To reload proxy after a manual edit: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`.
+- **Never edit NPM's sslip host in the UI** and never overwrite `npm-data/.../55.conf` from this repo without reading `inventory.md` §Proxy first. The winkit.live hosts are file-managed too: restore them from `ops/proxy/` (`60.conf`, `61.conf`). To reload proxy after a manual edit: `docker exec traffic-controller nginx -t && docker exec traffic-controller nginx -s reload`.
 - **Never commit** `.env`, `*.pem`, keys, `server.mjs.bak.*`, `node_modules`, `dist`. The deploy rsync excludes `.env` on purpose — any VPS `.env` stays only on the VPS. `node ops/scripts/audit-env.mjs` runs a secret tripwire over the tree if you want a pre-push check.
 - **Removed backend:** `server/yaeger-api/` (and its litellm sidecar) was removed from the VPS and then from this repo on 2026-12-19 — dead and unused. Git history preserves it; restore only by deliberate decision (`git checkout <pre-removal-sha> -- server/yaeger-api`). `/api/health` answering 502 through the proxy is expected.
 - **winkit:** `deploy winkit` (default) does the proven branch flow on the VPS: `git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && docker compose up -d --build` in `deploy/runner`. `--mode repo` rsyncs `server/winkit/` instead (the from-`main` path). `apps/winkit` on `main` is only the Pages export — never deploy the daemon from an export build.
 - Rollback: re-run deploy at the previous git state.
-- Backups already scheduled: weekly Sun 04:17 `~/services/backup.sh` → `~/backups/weekly`; cert renewal nightly 03:17. Don't add competing cron jobs without reading `inventory.md` §Cron.
+- Backups already scheduled: weekly Sun 04:17 `~/services/backup.sh` → `~/backups/weekly`; cert renewal nightly 03:17 (sslip) + 03:27 (winkit.live). Don't add competing cron jobs without reading `inventory.md` §Cron.
 
 ## When something is down
 
