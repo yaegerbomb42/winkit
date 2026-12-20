@@ -35,7 +35,6 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
-- CEO1: muse/bug-hunt-security — bug/security hunt + dead/fake UI + open PR audit (#341/#336), fix highest severity; avoid #359 studio.* and #341 claude-merc files
 - CEO1: ceo/famous-job-proof — GitHub->running app->change, deterministic recipes, eval run, demo prep
 - CEO1: muse/ui-polish-blocks — floating navbar, snap-in blocks, 3D prompt tilt, Lucide ISC icons
 - CEO1: muse/simple-vm-firstpaint — dead-simple first paint: bar+six choices left, VM screen visible right/below, auto free/local, advanced collapsed
@@ -43,6 +42,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1: muse/dead-simple-config — one bar + six choices (power/VM/contexts/oversight/tools/effort+fallback), wired run config, optional view toggles
 - CEO2: ceo2/ceo-comms (#195) comms+board
 ## Done
+- 2026-12-20 #364 bug/security hunt: restored silently-lost 85da6af5 fix (unauth /brain/state task-objective leak, VNC cross-namespace vncPassword, approval-gate equivalents, attachment symlink, queue accounting; 13/13 tests, was 0/13) + CI gate for server security file, merged 8f02babd CI 6/6 incl Sonar; daemon redeploy pending Mac/VPS. Flags: #341 key-rotation pool vs one-key rule; platform approvals/shares unbounded = next hunt
 - 2026-12-20 #354 distribution prep pack docs/distribution/ (HN/Reddit/PH scaffolds James rewrites/posts, 10-tester template, ST7 SQL query, launch NO-GO gates; nothing posted)
 - 2026-12-20 #352 VM screen visible by default beside agent activity in run view (wide right pane, mobile first, single noVNC node moved) merged 282ee3e CI 6/6 incl Sonar; site redeploy pending Mac/VPS operator (live 200, run-vm-slot not yet live)
 - 2026-12-19 #174 workflow test, #181 bug/security, #182 monetization MVP, #185 entitlements FSM
