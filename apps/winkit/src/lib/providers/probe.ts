@@ -157,7 +157,8 @@ async function readBodyCapped(r: Response, maxBytes = MAX_PROBE_BODY_BYTES): Pro
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {});
+        // Best-effort: an already-errored stream needs no cancel; cap verdict stands.
+        await reader.cancel().then(() => true, () => false);
         return null;
       }
       chunks.push(value);
@@ -166,6 +167,17 @@ async function readBodyCapped(r: Response, maxBytes = MAX_PROBE_BODY_BYTES): Pro
     reader.releaseLock();
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+// Best-effort bounded drain: releases the connection; failure to drain
+// never changes the caller's verdict (status already judged the ping).
+async function drainCapped(r: Response): Promise<boolean> {
+  try {
+    await readBodyCapped(r);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function readJsonCapped(r: Response): Promise<{ json: unknown; oversized: boolean }> {
@@ -230,7 +242,7 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
       downgraded = true;
     }
     // Drain (bounded) so the connection is released; status alone judges the ping.
-    await readBodyCapped(r).catch(() => null);
+    await drainCapped(r);
     if (r.ok) return { ok: true, protocol, authScheme, baseUrl: normalizeBaseUrl(baseUrl, protocol), models: [model], method: "completion", downgraded, status: r.status, latencyMs: Date.now() - t0 };
     if (r.status === 401 || r.status === 403) return fail("credential rejected by provider", r.status);
     if (r.status === 402) return fail("payment required by provider", r.status);
@@ -314,7 +326,7 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
       const r = await timedFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body) }, timeoutMs, fetchImpl);
       const latencyMs = Date.now() - t;
       // Drain the body (bounded) so the connection is released.
-      await readBodyCapped(r).catch(() => null);
+      await drainCapped(r);
       results[i] = { id, ok: r.ok, latencyMs, status: r.status, error: r.ok ? undefined : "HTTP " + r.status };
     } catch (e) {
       results[i] = { id, ok: false, latencyMs: Date.now() - t, error: (e as Error).name === "TimeoutError" ? "timeout" : "network error" };
