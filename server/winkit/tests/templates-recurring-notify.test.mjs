@@ -457,3 +457,25 @@ test("planDelivery: ok, duplicate, quiet-hours deferral, urgent bypass", () => {
   assert.throws(() => planDelivery(event, { channels: ["sms"], nowMs: MON_NOON }), /unknown notify channel/);
   assert.throws(() => planDelivery(event, {}), /nowMs is required/);
 });
+
+test("renderTemplate: Object.prototype-named variables are missing, not native code", () => {
+  const t = {
+    id: "proto-vars", title: "Proto vars", category: "ops", expectedOutput: "text",
+    prompt: "Hi {{constructor}} and {{toString}}",
+    variables: [
+      { name: "constructor", label: "C", required: true },
+      { name: "toString", label: "T", required: false },
+    ],
+  };
+  assert.equal(validateTemplate(t).ok, true);
+  // No values: the required variable is missing (previously the inherited
+  // Object constructor was stringified into the prompt), optional is blank.
+  assert.throws(
+    () => renderTemplate(t, {}),
+    (err) => err instanceof MissingVariablesError && err.missing.includes("constructor"),
+  );
+  const r = renderTemplate(t, { constructor: "B" });
+  assert.equal(r.prompt, "Hi B and ");
+  assert.equal(r.used.constructor, "B");
+  assert.equal(r.used.toString, "");
+});
