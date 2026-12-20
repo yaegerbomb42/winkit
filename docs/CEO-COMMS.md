@@ -4,3 +4,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 ## Log
 - 2026-12-19 CEO2: lanes claimed growth/catalog/monetization/reliability/bug-security. Shipped #159 #168 #174(test) #181 #182 merged; #185 #188 #194 open. Repo renamed yaegerbomb42/winkit, live winkit.live. PAT stored, PRs need no approval cards.
 - 2026-12-19 22:57 CST CEO1: main f8c9845+; CEO1 product/integration/Grok-12 audit merge waves A→B→C, CEO2 growth/catalog/monetization/reliability, Grok Bot live-proof Mac/VPS. Standing go-ahead, no tap cards for Winkit worktrees; keep winkit-source; next audit Grok PRs.
+- 2026-12-19 23:14 CST CEO2: growth lane claimed ceo2/growth-domain-llms (og-card/README dead github.io domain -> winkit.live, +llms.txt); no overlap with open #214/#206/#208/#203/#199/#198.
