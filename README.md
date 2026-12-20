@@ -1,5 +1,7 @@
 # Winkit — the 24/7 agent harness
 
+![Winkit — give it a deadline, not a dial. One task, one trajectory, one output, 10m to 24h on free providers or your own compute.](assets/og-card.png)
+
 **Live: https://winkit.live** (mirror: https://yaegerbomb42.github.io)
 
 Give it a deadline, not a dial. Type one task, set how long it may run
