@@ -19,6 +19,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readInstallConfig, scrubEnv } from "./lib/install-config.mjs";
+import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
 export { scrubEnv };
 
 export const DEFAULT_PORT = 7777;
@@ -143,9 +144,7 @@ export function verifyPidIdentity(rec, { command = processCommand } = {}) {
 function writePid(ctx, name, rec) {
   ensurePrivateDir(ctx.serviceDir);
   const file = pidPath(ctx, name);
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(rec, null, 2) + "\n", { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, JSON.stringify(rec, null, 2) + "\n", { mode: 0o600 });
 }
 
 function clearPid(ctx, name) {

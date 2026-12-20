@@ -6,6 +6,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
 import { fileURLToPath } from "node:url";
 const IS_MAIN = (() => { try { return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
 
@@ -67,11 +68,7 @@ if (IS_MAIN) {
       action = "created";
     }
     Object.assign(user, { passwordHash: hashPassword(password), role: "admin", tier: "paid", computeMode: user.computeMode === "vps" ? "vps" : "local", updatedAt: now });
-    fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-    const tmp = file + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-    fs.chmodSync(file, 0o600);
+    writeFileAtomicSync(file, JSON.stringify(data, null, 2), { mode: 0o600, dirMode: 0o700 });
     return { action, store: "file" };
   }
 

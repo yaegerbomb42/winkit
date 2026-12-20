@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { writeFileAtomicSync } from "./atomic-write.mjs";
 import {
   OLLAMA_DEFAULT_HOST,
   normalizeHardware,
@@ -311,11 +312,7 @@ export async function startVmViaDaemon({ prefix, daemonUrl, vm, deps = {} }) {
 /** <prefix>/helper.json — the contract other lanes/UI read. No secrets. */
 export function writeHelperState(prefix, state) {
   const file = path.join(prefix, "helper.json");
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.mkdirSync(prefix, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(tmp, JSON.stringify({ format: HELPER_FORMAT, version: HELPER_VERSION, ...state }, null, 2) + "\n", { mode: 0o600 });
-  fs.chmodSync(tmp, 0o600);
-  fs.renameSync(tmp, file);
+  writeFileAtomicSync(file, JSON.stringify({ format: HELPER_FORMAT, version: HELPER_VERSION, ...state }, null, 2) + "\n", { mode: 0o600, dirMode: 0o700 });
   return file;
 }
 
