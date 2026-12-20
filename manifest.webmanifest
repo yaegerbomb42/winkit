@@ -49,7 +49,7 @@
         {
             "form_factor": "wide",
             "label": "Winkit home: describe the task, pick how long it may run, press Start",
-            "sizes": "1280x720",
+            "sizes": "1000x694",
             "src": "./assets/screenshot-wide.png",
             "type": "image/png"
         },

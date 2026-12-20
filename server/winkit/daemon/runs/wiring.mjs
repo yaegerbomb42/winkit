@@ -1,7 +1,9 @@
 // Pillar wiring (2026-12-19): live call-site glue for pillars 1-3.
 // Pure helpers; the daemon monolith owns when they run. Every hook is
 // flag-gated by the caller (WINKIT_PILLAR1/2/3=off => legacy behavior).
-import { sliceToolResult, compileContext, estimateTokens } from "./pillar2.mjs";
+import crypto from "node:crypto";
+import { sliceToolResult, compileContext, estimateTokens, isProtectedLine,
+  SliceMemo, sliceMemoKey, PILLAR2_CONSTANTS } from "./pillar2.mjs";
 import { ContextOS, ContextSession, SwapStore, contextOsEnabled } from "./context-os.mjs";
 export { ContextOS, ContextSession, contextOsEnabled } from "./context-os.mjs";
 export { CONTEXT_OS_TOOLS, dispatchContextTool, joinContextChild }
@@ -75,30 +77,78 @@ export async function executeViaLedger({ ledger, service, action, args = {},
 }
 
 // ---------- 2. Pillar 2 slicer / context compiler in the chain path ----------
-// Deterministic per-tool-result slicing of oversized results before the
-// request reaches the provider. Same input => same output, so the
-// cached prefix stays byte-stable across turns. Protected constraint
-// lines (errors, exit codes, test totals) survive verbatim.
+// Per-tool-result economy before the request reaches the provider:
+// lossless duplicate elision, then deterministic slicing of oversized
+// results. Slice results are memoized by content hash, so the same
+// history reslices to identical bytes even as the user query changes —
+// the cached prefix stays byte-stable across turns. Protected
+// constraint lines (errors, exit codes, test totals) survive verbatim.
+// Stateless-path memo (no workspace economy): same byte-stability
+// guarantee as ToolEconomy.slice — first query wins per content hash.
+const statelessMemo = new SliceMemo();
+const sha256 = (t) => crypto.createHash("sha256").update(t).digest("hex");
+
 export function sliceRequestToolResults(req, { economy = null, query = "",
-  thresholdTokens = 8000 } = {}) {
-  if (!req || !Array.isArray(req.messages)) return { req, sliced: 0, savedTokens: 0 };
-  let sliced = 0, savedTokens = 0, messages = null;
+  thresholdTokens = Number(process.env.WINKIT_SLICE_THRESHOLD_TOKENS) > 0
+    ? Number(process.env.WINKIT_SLICE_THRESHOLD_TOKENS) : 4000,
+  dedupeMinTokens = 256 } = {}) {
+  if (!req || !Array.isArray(req.messages)) return { req, sliced: 0, deduped: 0, savedTokens: 0 };
+  let sliced = 0, deduped = 0, savedTokens = 0, messages = null;
+  const replaceBlock = (i, j, text) => {
+    if (!messages) messages = req.messages.slice();
+    if (messages[i] === req.messages[i])
+      messages[i] = { ...req.messages[i], content: req.messages[i].content.slice() };
+    messages[i].content[j] = { ...req.messages[i].content[j], text };
+  };
+  // 1. Lossless duplicate elision: agents re-read the same file / re-run
+  // the same command and history resends every copy every turn. Keep the
+  // LATEST copy verbatim (compaction elides oldest-first and protects
+  // recent turns, so the retained copy is the one compaction keeps);
+  // earlier copies become a stub carrying their protected lines verbatim.
+  const latestAt = new Map(); // hash -> {i, j}
+  req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+    if (b.type === "tool_result" && typeof b.text === "string"
+      && estimateTokens(b.text) >= dedupeMinTokens) latestAt.set(sha256(b.text), { i, j });
+  }));
+  const elided = new Set();
+  req.messages.forEach((m, i) => (m.content || []).forEach((b, j) => {
+    if (b.type !== "tool_result" || typeof b.text !== "string") return;
+    const rawTokens = estimateTokens(b.text);
+    if (rawTokens < dedupeMinTokens) return;
+    const hash = sha256(b.text), latest = latestAt.get(hash);
+    if (!latest || (latest.i === i && latest.j === j)) return;
+    const protectedLines = [...new Set(b.text.split("\n").filter(isProtectedLine))];
+    const stub = `[pillar2 duplicate elided: identical tool result (~${rawTokens} tokens, `
+      + `sha256:${hash.slice(0, 12)}) retained later in this request]`
+      + (protectedLines.length ? "\n" + protectedLines.join("\n") : "");
+    if (estimateTokens(stub) >= rawTokens / 2) return; // stub must pay for itself
+    replaceBlock(i, j, stub);
+    elided.add(`${i}:${j}`);
+    deduped++; savedTokens += rawTokens - estimateTokens(stub);
+  }));
+  // 2. Slice oversized results. Threshold 4000 (was 8000): a 7.9k-token
+  // result previously rode every turn unsliced forever; the slicer cap
+  // (min(1500, 20%)) + protected lines + omission marker bound the loss,
+  // and the tool can be re-run for the raw bytes.
   req.messages.forEach((m, i) => {
     (m.content || []).forEach((b, j) => {
       if (b.type !== "tool_result" || typeof b.text !== "string") return;
+      if (elided.has(`${i}:${j}`)) return;
       if (estimateTokens(b.text) <= thresholdTokens) return;
-      const r = economy ? economy.slice(b.text, { query })
-        : sliceToolResult(b.text, { query });
+      let r;
+      if (economy) r = economy.slice(b.text, { query });
+      else {
+        const key = sliceMemoKey(b.text, PILLAR2_CONSTANTS.toolGamma, false);
+        r = statelessMemo.get(key)
+          ?? statelessMemo.put(key, sliceToolResult(b.text, { query }));
+      }
       if (!r || r.complete || r.saved <= 0) return;
-      if (!messages) messages = req.messages.slice();
-      if (messages[i] === req.messages[i])
-        messages[i] = { ...m, content: m.content.slice() };
-      messages[i].content[j] = { ...b, text: r.text +
-        `\n[pillar2 sliced: ${r.rawTokens} -> ${r.tokens} tokens, protected lines kept verbatim]` };
+      replaceBlock(i, j, r.text +
+        `\n[pillar2 sliced: ${r.rawTokens} -> ${r.tokens} tokens, protected lines kept verbatim]`);
       sliced++; savedTokens += r.saved;
     });
   });
-  return { req: messages ? { ...req, messages } : req, sliced, savedTokens };
+  return { req: messages ? { ...req, messages } : req, sliced, deduped, savedTokens };
 }
 /** Session-state context selection via compileContext (pointer vs full). */
 export function compileSessionContext({ goal = "", facts = [], budgetTokens = 2000 } = {}) {

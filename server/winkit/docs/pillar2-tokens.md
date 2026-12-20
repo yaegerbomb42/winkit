@@ -49,6 +49,33 @@ Tests: `tests/pillar2-tokens.test.mjs` (CI subset, labeled).
    B0/B1/A1-A7, factorial 2^3, anti-gaming (trivial exit=0, format
    AST check, local floor in normalization only). Not run in CI.
 
+## Token-economy lane (2026-12-20)
+Audit found the live slicer was a near no-op on real output: the errno
+alternative `E[A-Z]{3,}` sat inside the case-insensitive protected-line
+regex, reading as "e + any 3 letters" — nearly every code/prose line
+(export, resource, processed) counted as protected and was kept
+verbatim. Synthetic noise-line tests stayed green. Fixed by splitting
+the errno pattern case-sensitive; regression tests in
+`tests/token-economy.test.mjs`. Also landed: lossless duplicate
+tool-result elision (latest copy kept, earlier copies stubbed with
+protected lines verbatim), exact-duplicate line collapse (protected
+lines never collapse), slice memoization by content hash so resent
+history stays byte-stable for provider prefix caching despite changing
+user queries, slice threshold 8000 -> 4000 tokens
+(`WINKIT_SLICE_THRESHOLD_TOKENS` overrides), long-line chunking
+(minified JSON keeps a head slice instead of dropping whole), reactive
+context-length recovery now compacts the economized request instead of
+the raw base, and `compileContext` packing is O(n) via a running total.
+CachePrefix remains library-level; byte-stability is the live cache
+lever. Measured (`scripts/bench-token-economy.mjs`, deterministic
+30-turn session, history resent each turn, query changing per turn):
+raw 3,499,190 tok; before lane 1,657,168 sent (bytes unstable across
+queries, 0 duplicates elided); after lane 128,870 sent (96.3% saved,
+120 duplicate blocks elided, protected recall 100%, bytes stable).
+Synthetic bench only — live provider/trajectory gains unverified;
+`WINKIT_PILLAR2=off` is the escape hatch, sufficiency breaker adapts
+gamma on chain failure.
+
 ## Measured (CI harness, deterministic synthetic tasks)
 24 tasks, planted protected constraints in ~8.5k-token tool outputs:
 baseline cost 204,624 tok vs candidate 35,943 tok (5.7x fewer),
