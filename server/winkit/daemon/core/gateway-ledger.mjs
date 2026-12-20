@@ -29,8 +29,23 @@ export function resourcesForKnownQuota(ledger, providerId, {
     const key = providerQuotaKey(providerId, metric);
     if (!ledger.quotas?.has(key)) continue;
     if (metric === "tpm") {
-      const tpm = Math.ceil(Number(estimatedInputTokens || 0) + Number(maximumOutputTokens || 0));
+      const estimated = Number(estimatedInputTokens || 0);
+      let tpm = Math.ceil(estimated + Number(maximumOutputTokens || 0));
       if (!(tpm > 0)) continue;
+      // The default maximum output (e.g. 16384) must not false-reject a
+      // small prompt against a smaller documented TPM (e.g. groq-free
+      // 8,000/min). When the estimated input itself fits the limit, clamp
+      // the reservation to the limit and settle with actual usage. When
+      // the estimated input alone exceeds the limit, leave tpm unclamped
+      // (it stays >= estimated) so reserveAtomic rejects honestly.
+      // Real quota specs store the limit as `capacity`; accept `limit`
+      // too for lightweight/fake ledger quota maps.
+      const spec = ledger.quotas.get(key);
+      const limitRaw = spec?.capacity ?? spec?.limit;
+      const limit = Number(limitRaw);
+      if (estimated > 0 && Number.isFinite(limit) && limit > 0 && estimated <= limit) {
+        tpm = Math.ceil(Math.min(tpm, limit));
+      }
       resources.push({ key, amount: tpm });
     } else {
       resources.push({ key, amount: 1 });
@@ -79,7 +94,9 @@ export async function dispatchThroughLedger(ledger, {
     const headerQuota = resolveProviderQuota({
       candidate, model, overrides, headers: response?.headers, now: now(),
     });
-    if (headerQuota.known.length) await applyObservedQuota(ledger, headerQuota, { now: now() });
+    if (headerQuota.known.length) {
+      try { await applyObservedQuota(ledger, headerQuota, { now: now() }); } catch { /* keep serving unledgered */ }
+    }
     return { response, reservationId: null, ledgered: false,
       finish: async () => ({ settled: false, reason: "NO_KNOWN_QUOTA" }) };
   }
