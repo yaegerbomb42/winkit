@@ -1,0 +1,5 @@
+# Custom computer control
+No Freedive/Skyfall/Freefall product found; likely OpenAI CUA/Operator (proprietary model, screenshot loop) — do not copy. License-compatible building blocks: trycua/cua Cua Driver MIT (exclude Spaces FSL-1.1-MIT, cua-som AGPL), browser-use/browser-use MIT library (cloud paid separate, pin exact), Playwright/CDP, AX/DOM grounding.
+Winkit custom loop: observe screenshot+AX+DOM/CDP -> ground exact element (vision fallback) -> policy/approval -> act click/type/key/scroll -> verify state diff (UNCERTAIN if none) -> journal telemetry -> takeover pause/user/resume re-observe. Claude Code engine via local Ollama /v1/messages, free keys, or paid BYO; adapters exposed MCP where available (`cua-driver mcp`).
+Onboarding easiest: website detects paired daemon/Ollama models/VM runtime; one-click install/start missing; model auto hardware tier; key paste optional stored browser localStorage or daemon vault 0600, never VPS/logs. VM guest isolated, host desktop denied default, egress default-deny.
+Live-unverified: cua-driver/browser-use binaries on user Mac, real VM session.
