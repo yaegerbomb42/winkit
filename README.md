@@ -2,6 +2,11 @@
 
 ![Winkit — give it a deadline, not a dial. One task, one trajectory, one output, 10m to 24h on free providers or your own compute.](assets/og-card.png)
 
+[![winkit-ci](https://github.com/yaegerbomb42/winkit/actions/workflows/winkit-ci.yml/badge.svg)](https://github.com/yaegerbomb42/winkit/actions/workflows/winkit-ci.yml)
+[![quality-ci](https://github.com/yaegerbomb42/winkit/actions/workflows/quality-ci.yml/badge.svg)](https://github.com/yaegerbomb42/winkit/actions/workflows/quality-ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Live: winkit.live](https://img.shields.io/badge/live-winkit.live-green.svg)](https://winkit.live)
+
 **Live: https://winkit.live**
 
 Give it a deadline, not a dial. Type one task, set how long it may run
