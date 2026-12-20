@@ -225,3 +225,23 @@ assert.ok(stub.includes('<link rel="canonical" href="https://winkit.live/">'),
 assert.ok(stub.includes("location.hash"),
           "stub still preserves #pair= deep links");
 console.log("growth-assets: redirect stub ok");
+
+/* Doctor coverage: ops doctor siteChecks probed only root + apps/*, so it
+   stayed green while live llms.txt 404'd and the live sitemap was a stale
+   228B copy vs 434B in repo (measured 2026-12-20). Every public growth
+   surface must be a strict-200 doctor target, and the fallback site base
+   must not be the dead github.io domain. */
+const probeBlock = vps.match(/SITE_PUBLIC_PATHS = \[([\s\S]*?)\];/);
+assert.ok(probeBlock, "vps.mjs declares SITE_PUBLIC_PATHS doctor targets");
+for (const p of ["llms.txt", "robots.txt", "sitemap.xml", "status.html",
+                 "legal/privacy.html", "legal/terms.html", "legal/aup.html",
+                 "assets/og-card.png", "manifest.webmanifest",
+                 ".well-known/security.txt"]) {
+  assert.ok(probeBlock[1].includes(`"${p}"`),
+            `doctor siteChecks must probe ${p}`);
+}
+assert.match(vps, /SITE_PUBLIC_PATHS\.map/,
+             "siteChecks actually probes SITE_PUBLIC_PATHS");
+assert.ok(!vps.includes('"https://yaegerbomb42.github.io"'),
+          "doctor fallback base must not be the dead github.io domain");
+console.log("growth-assets: doctor coverage ok");
