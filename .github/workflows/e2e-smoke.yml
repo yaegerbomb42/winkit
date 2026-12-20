@@ -16,3 +16,10 @@ jobs:
         with:
           node-version: 22
       - run: node --test tests/e2e/
+      - name: Root tests (previously unrun in CI)
+        run: node --test tests/*.test.mjs
+      - name: Famous-job eval, fast fixtures (heavy installs run locally, results merged with ranAt)
+        run: |
+          node evals/repositories/run.mjs static-html node-http docs-site
+          node evals/repositories/report.mjs results.json
+          node server/winkit/tests/famous-job.test.mjs
