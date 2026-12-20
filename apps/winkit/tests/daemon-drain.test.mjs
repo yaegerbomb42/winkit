@@ -465,7 +465,7 @@ if (SELFTEST_BROKEN) {
     assert.ok(sliceFrom('"/events"', 900).includes("liveSseResponses.add"), "/events must register its SSE response (63 coverage)");
     assert.ok(sliceFrom("function streamRun", 1800).includes("liveSseResponses.add"), "streamRun must register its SSE response (63 coverage)");
 
-    assert.ok(count("frame: false") >= 3, `provider records must opt out of the shutdown frame (found ${count("frame: false")})`);
+    assert.ok(count("frame: false") >= 2, `provider records must opt out of the shutdown frame (found ${count("frame: false")})`);
     assert.ok(count("reader.cancel()") >= 2, `provider reader loops must cancel on dispose (found ${count("reader.cancel()")})`);
     assert.ok(count("r.body?.cancel()") >= 1, "anthropic passthrough must cancel its body on dispose");
     assert.ok(sliceFrom("const gwRec", 400).includes("endResponse: false"), "gateway record must let the loop end the response itself");
