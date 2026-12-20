@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-20-13"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-20-14"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -541,3 +541,12 @@ assert.ok(studioJs.includes('id="vm-card"') && studioJs.includes('id="landing-ch
 assert.ok(studioJs.includes("live steering is not available yet"), "direct form honest: queue-next, not fake steering");
 assert.ok(studioCss.includes("#mission-shell"), "mission shell grid");
 console.log("mission workspace checks passed");
+
+/* Mission/VM union: VM pinned, shell artifacts/approvals/history, mobile VM-first. */
+const studioJs2 = read("assets/studio.js"), studioCss2 = read("assets/studio.css");
+assert.ok(studioJs2.includes('id="mission-shell"') && studioJs2.includes('id="mission-artifacts"') && studioJs2.includes('id="mission-approvals"') && studioJs2.includes('id="mission-history"'), "mission shell artifacts/approvals/history");
+assert.ok(studioJs2.includes('k === "v" || (panes.includes(k)'), "VM always visible in deck");
+assert.ok(studioJs2.includes('if (k === "v" && !force && visible(k))'), "VM pane cannot be closed away");
+assert.ok(studioJs2.indexOf('id="vm-card"') < studioJs2.indexOf('id="landing-choices"'), "mobile: VM screen before six choices");
+assert.ok(studioCss2.includes("#studio #pane-v{order:-1}"), "VM first in deck");
+console.log("mission/VM union checks passed");

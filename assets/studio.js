@@ -76,8 +76,7 @@
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
 <button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Autonomous · Local VM</span>${icon("down")}</button>
 <span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start mission ${icon("arrow")}</button></div></form>
-<div id="note" role="status"></div><div id="landing-choices" aria-label="Control your agent options"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Watch the VM","See the agent computer live, take over anytime.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals first","Destructive or external actions ask you.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></section>
-<aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">This is where your agent's computer appears — live, never faked. Start a task now; pair your machine anytime to watch it work here.</p></aside></main>
+<div id="note" role="status"></div></section><aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">This is where your agent's computer appears — live, never faked. Start a task now; pair your machine anytime to watch it work here.</p></aside><div id="landing-choices" aria-label="Control your agent options"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Watch the VM","See the agent computer live, take over anytime.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals first","Destructive or external actions ask you.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></main>
 <div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">MISSION</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
 <div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No mission yet.</p><h3>Plan</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved missions</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Queue the next instruction…" aria-label="Direct instruction"><button>Queue next</button></form>
 <nav id="tabs" aria-label="Workspace panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
@@ -188,8 +187,7 @@
   const visible = (k) =>
     expanded &&
     !root.hidden &&
-    panes.includes(k) &&
-    (!mobile.matches || focus === k);
+    (k === "v" || (panes.includes(k) && (!mobile.matches || focus === k)));
   window.studioVM = () => visible("v");
   const vmNodes = [
     "computer-screen",
@@ -256,6 +254,7 @@
   }
   function pane(k, force = false) {
     if (!keys.includes(k)) return;
+    if (k === "v" && !force && visible(k)) { focus = k; layout(); return; }
     if (!force && visible(k)) {
       panes = panes.filter((v) => v !== k);
       focus = panes.at(-1);
