@@ -16,7 +16,7 @@ import {
   type SlackTask,
 } from "@/lib/connectors/slack";
 import { bridgeWorkspaceId, localDaemon, localDaemonRequest } from "@/lib/connectors/mcpBridgeServer";
-import { jsonResponse, resolveOwner } from "@/lib/server/http";
+import { jsonResponse, readTextCapped, resolveOwner } from "@/lib/server/http";
 import { getVault, winkitHome, writePrivateFile } from "@/lib/server/vault";
 
 /**
@@ -210,10 +210,16 @@ export async function POST(req: Request) {
   if (!creds.signingSecret) {
     return jsonResponse(503, { error: "The Slack connector is not configured: add the signing secret in Winkit → Settings → Tools → Connectors." });
   }
-  const declared = Number(req.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > 1_000_000) return jsonResponse(413, { error: "payload too large" });
-  const raw = await req.text();
-  if (raw.length > 1_000_000) return jsonResponse(413, { error: "payload too large" });
+  // Cap enforced while streaming: this body is read before the signature
+  // check, and a chunked request carries no Content-Length to pre-check, so
+  // req.text() + a length check afterwards would buffer it whole pre-auth.
+  let raw: string;
+  try {
+    raw = await readTextCapped(req, 1_000_000);
+  } catch (err) {
+    if (err instanceof Error && err.message === "request too large") return jsonResponse(413, { error: "payload too large" });
+    throw err;
+  }
 
   const verified = await verifySlackRequest({
     signingSecret: creds.signingSecret,
