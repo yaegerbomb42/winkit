@@ -18,6 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { countUsers } from "./auth";
 import { crossSiteBlocked, currentUser } from "./http";
+import { readBodyCapped } from "../providers/probe";
 
 export const LOCAL_PAIR_FILE = "local-pair";
 
@@ -120,7 +121,14 @@ export async function exchangeLocalPairSecret(secret: string, port = localDaemon
   } catch {
     return { error: "local daemon unreachable", unreachable: true };
   }
-  const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
+  // Capped streaming read (64 KiB estimate: token/error only) — a broken or
+  // hostile loopback responder must not buffer unbounded bytes into the server.
+  const text = await readBodyCapped(r, 64 * 1024).then((t) => t, () => null);
+  let j: { token?: string; error?: string } = {};
+  if (text) {
+    try { j = JSON.parse(text) as { token?: string; error?: string }; }
+    catch (err) { void err; /* invalid JSON: same verdict as the old parse-failure path */ }
+  }
   if (!r.ok || !j.token) return { error: j.error || "local auto-pair failed (" + r.status + ")" };
   return { token: j.token };
 }
