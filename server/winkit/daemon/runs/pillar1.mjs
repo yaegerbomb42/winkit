@@ -42,9 +42,27 @@ export const PILLAR1_CONSTANTS = Object.freeze({
 });
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
-export const canonicalJson = (v) => JSON.stringify(v, Object.keys(v ?? {}).sort());
+// Strict recursive canonical JSON (ported from coding-LLM zip audit,
+// 2026-12-19): the previous JSON.stringify replacer-array form silently
+// dropped nested keys, so payloads differing only in nested fields
+// collided to one idempotency key / approval hash. Reject lossy values
+// (undefined, functions, non-finite, -0, sparse arrays, class instances)
+// rather than approving different wire data than was hashed.
+export function canonicalJson(v) {
+  if (v === null || typeof v === "boolean" || typeof v === "string" ||
+      (typeof v === "number" && Number.isFinite(v) && !Object.is(v, -0)))
+    return JSON.stringify(v);
+  if (Array.isArray(v) && Object.keys(v).length === v.length)
+    return "[" + Array.from(v, canonicalJson).join(",") + "]";
+  if (typeof v === "object" && v !== null && !Array.isArray(v) &&
+      Object.getPrototypeOf(v) === Object.prototype &&
+      !Object.getOwnPropertySymbols(v).length)
+    return "{" + Object.keys(v).sort()
+      .map((k) => JSON.stringify(k) + ":" + canonicalJson(v[k])).join(",") + "}";
+  throw new Error("canonicalJson: expected plain JSON value");
+}
 export const idempotencyKey = (runId, stepId, payload) =>
-  sha256([runId, stepId, canonicalJson(payload)].join("\n"));
+  sha256(JSON.stringify([String(runId), String(stepId)]) + canonicalJson(payload));
 export const argsHash = (args) => sha256(canonicalJson(args));
 
 export const LEDGER_STATES = Object.freeze([
@@ -71,12 +89,14 @@ export const canLedgerTransition = (from, to) => (TRANSITIONS[from] ?? []).inclu
  *  - Same idempotency key never re-executes (duplicate-effect audit = 0).
  */
 export class HonestyLedger {
-  constructor({ dir, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), rng = Math.random, constants = {} } = {}) {
+  constructor({ dir, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), rng = Math.random, constants = {}, verifyReceipt = null } = {}) {
+    this.verifyReceipt = verifyReceipt; // optional (receipt, key, outcome) => bool; unverified claims stay UNCERTAIN
     if (!dir) throw new Error("HonestyLedger needs dir");
     this.dir = dir; this.now = now; this.sleep = sleep; this.rng = rng;
     this.c = { ...PILLAR1_CONSTANTS, ...constants };
     this.file = path.join(dir, "honesty-ledger.jsonl");
-    this.txs = new Map();
+    this.txs = new Map(); this._head = "0".repeat(64);
+    this.epoch = 1; this._inFlight = new Set();
     this.muRec = this.c.probeBaseMs; this.varRec = 0;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     this._load();
@@ -86,22 +106,46 @@ export class HonestyLedger {
     this.epoch = 1 + Math.max(0, ...[...this.txs.values()].map((r) => r.executionEpoch ?? 0));
   }
   _load() {
-    let raw = "";
-    try { raw = fs.readFileSync(this.file, "utf8"); } catch { return; }
-    for (const line of raw.split("\n")) {
-      if (!line.trim()) continue;
-      try {
-        const rec = JSON.parse(line);
-        if (rec && rec.key) this.txs.set(rec.key, rec);
-      } catch { /* torn tail line: ignore, prior records stand */ }
+    let raw;
+    try { raw = fs.readFileSync(this.file); } catch { return; }
+    // Only an unterminated tail is uncommitted (torn write): truncate it.
+    // A malformed *complete* line fails closed — silently dropping ledger
+    // state could re-execute an external effect. Hash chain (records
+    // written since the zip audit) detects tampering/corruption; legacy
+    // records without chain fields are accepted once and chained after.
+    const end = raw.lastIndexOf(10) + 1;
+    if (end < raw.length) fs.truncateSync(this.file, end);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(raw.subarray(0, end));
+    for (const line of text.split("\n")) {
+      if (!line) continue;
+      let rec;
+      try { rec = JSON.parse(line); } catch { throw new Error("honesty ledger: malformed complete record (fail closed)"); }
+      if (!rec?.key || !LEDGER_STATES.includes(rec.state))
+        throw new Error("honesty ledger: invalid record (fail closed)");
+      if (rec.chainHash != null) {
+        const { chainHash, ...rest } = rec;
+        if (rec.prevHash !== this._head || chainHash !== sha256(this._head + canonicalJson(rest)))
+          throw new Error("honesty ledger: broken hash chain (fail closed)");
+        this._head = chainHash;
+      }
+      this.txs.set(rec.key, rec);
     }
+    // Crash between durable DISPATCHED and receipt is indistinguishable
+    // from a lost response: conservatively UNCERTAIN, never re-dispatch.
+    for (const rec of [...this.txs.values()])
+      if (rec.state === "DISPATCHED")
+        this._transition(rec, "UNCERTAIN", { reason: "recovered after crash mid-dispatch" });
   }
   _persist(rec) {
+    const { chainHash: _drop, prevHash: _drop2, ...rest } = rec;
+    const chained = { ...rest, prevHash: this._head };
+    chained.chainHash = sha256(this._head + canonicalJson(chained));
     const fd = fs.openSync(this.file, "a", 0o600);
-    try { fs.writeSync(fd, JSON.stringify(rec) + "\n"); fs.fsyncSync(fd); }
+    try { fs.writeSync(fd, JSON.stringify(chained) + "\n"); fs.fsyncSync(fd); }
     finally { fs.closeSync(fd); }
-    this.txs.set(rec.key, rec);
-    return rec;
+    this._head = chained.chainHash;
+    this.txs.set(chained.key, chained);
+    return chained;
   }
   _transition(rec, to, extra = {}) {
     if (!canLedgerTransition(rec.state, to)) {
@@ -186,19 +230,25 @@ export class HonestyLedger {
       rec = this._transition(rec, "PRE_COMMITTED");
     }
     if (rec.state === "DISPATCHED") {
+      if (this._inFlight.has(key)) return rec; // concurrent duplicate: never re-invoke
       // Interrupted after durable dispatch authorization: outcome unknown.
       rec = this._transition(rec, "UNCERTAIN", { reason: "recovered DISPATCHED; outcome unknown" });
     }
     if (rec.state === "UNCERTAIN" || rec.state === "PROBING") {
       return this.reconcile(key, probe);
     }
+    if (rec.state === "DISPATCHED") return rec; // in-flight duplicate: never re-invoke
     rec = this._transition(rec, "DISPATCHED", { dispatchedAt: this.now() });
     let resp;
+    this._inFlight.add(key);
     try { resp = await invoke(key); } catch (e) { resp = { unknown: true, error: String(e?.message ?? e).slice(0, 200) }; }
-    if (resp?.confirmedSuccess) {
-      return this._transition(rec, "COMMITTED", { receiptHash: resp.receipt ? sha256(String(resp.receipt)) : null });
+    finally { this._inFlight.delete(key); }
+    const verified = (outcome) => !this.verifyReceipt ||
+      (resp?.receipt != null && this.verifyReceipt(resp.receipt, key, outcome) === true);
+    if (resp?.confirmedSuccess && verified("positive")) {
+      return this._transition(rec, "COMMITTED", { receiptHash: resp.receipt ? sha256(canonicalJson(resp.receipt)) : null });
     }
-    if (resp?.confirmedRejectedBeforeEffect) {
+    if (resp?.confirmedRejectedBeforeEffect && verified("negative")) {
       return this._transition(rec, "ABORTED", { reason: "confirmed rejected before effect" });
     }
     rec = this._transition(rec, "UNCERTAIN", { reason: resp?.error ?? "outcome unknown" });
@@ -247,8 +297,9 @@ export class QuotaPacer {
       lane = { buckets: new Array(this.c.pacerSlices).fill(0),
         recoveryBuckets: new Array(this.c.pacerSlices).fill(0), bucketStart: this.now(),
         limit: 10_000, variance: 1, quotaRem: null, resetAt: null, wasted: 0, dispatched: 0,
-        margin: this.c.pacerSafetyMargin, cooldownUntil: 0, lastThrottleAt: -Infinity,
-        probeAvailable: false, dims: null, dimUsage: new Map(), reservations: new Map() };
+        margin: this.c.pacerSafetyMargin, cooldownUntil: 0, clockOffsetMs: 0,
+        lastThrottleAt: -Infinity, probeAvailable: false,
+        dims: null, dimUsage: new Map(), reservations: new Map() };
       this.providers.set(id, lane);
     }
     return lane;
@@ -269,7 +320,7 @@ export class QuotaPacer {
   targetRate(id, { demand = 0, resetVerified = false, valuePositive = false } = {}) {
     const lane = this._lane(id);
     if (lane.quotaRem == null || lane.resetAt == null) return lane.limit;
-    const dtSec = Math.max(1, (lane.resetAt - this.now()) / 1000);
+    const dtSec = Math.max(1, (lane.resetAt - lane.clockOffsetMs - this.now()) / 1000);
     let rate = lane.quotaRem / dtSec;
     // Drain-before-reset only with verified fixed-reset semantics and
     // independently positive-value work; capped fraction/horizon.
@@ -279,15 +330,19 @@ export class QuotaPacer {
         Math.max(0, lane.quotaRem - demand) / dtSec);
     return Math.min(lane.limit, rate);
   }
+  /** EWMA server-clock offset (zip): reset epochs are provider-clock. */
+  observeClock(id, serverMs, localMidpointMs) {
+    const lane = this._lane(id), sample = serverMs - localMidpointMs;
+    if (!Number.isFinite(sample)) throw new RangeError("observeClock: bad sample");
+    lane.clockOffsetMs = lane.clockOffsetMs === 0 ? sample : 0.8 * lane.clockOffsetMs + 0.2 * sample;
+    return lane.clockOffsetMs;
+  }
   tryAcquire(id, cost = 1, { demand = 0, lane: kind = "productive", resetVerified = false, valuePositive = false } = {}) {
     const lane = this._lane(id); this._roll(lane);
-    // Mandatory cooldown: no productive dispatch; recovery gets one probe
-    // only after cooldown expiry (Retry-After takes precedence).
+    // Mandatory cooldown: no dispatch until Retry-After expiry; first
+    // post-cooldown dispatch is the single controlled probe.
     if (this.now() < lane.cooldownUntil) return false;
-    if (lane.probeAvailable && kind === "productive") {
-      // first post-cooldown dispatch is the single controlled probe
-      lane.probeAvailable = false;
-    }
+    if (lane.probeAvailable && kind === "productive") lane.probeAvailable = false;
     const cap = Math.min(lane.limit, this.targetRate(id, { demand, resetVerified, valuePositive }) * (this.c.pacerWindowMs / 1000) || lane.limit);
     const safeCap = cap * (1 - lane.margin);
     // Recovery reservation partition: productive work cannot consume the
@@ -365,6 +420,43 @@ export class QuotaPacer {
     if (retryAfterMs != null) lane.resetAt = this.now() + retryAfterMs;
     return lane.limit;
   }
+  /**
+   * Multi-provider max-min water filling (zip): allocate queued demand
+   * across providers, expiring quota first (earliest reset inside the
+   * horizon), never creating work to spend tokens (queued=0 => all 0).
+   * providers: [{id, capacityPerSec, remaining?, resetAtMs?}]; returns
+   * Map id -> rate/sec. Cooldown lanes get 0.
+   */
+  rates(providers, { queued = 0, horizonMs = 60_000 } = {}) {
+    if (!Number.isFinite(queued) || queued < 0 || !(horizonMs > 0)) throw new RangeError("rates: bad demand");
+    if (new Set(providers.map((p) => p.id)).size !== providers.length) throw new RangeError("rates: duplicate provider");
+    let backlog = queued;
+    const caps = providers.map((p) => {
+      if (!Number.isFinite(p.capacityPerSec) || p.capacityPerSec < 0) throw new RangeError("rates: bad capacity");
+      const lane = this._lane(p.id);
+      const leftMs = p.resetAtMs != null ? p.resetAtMs - lane.clockOffsetMs - this.now() : Infinity;
+      let cap = p.capacityPerSec;
+      if (!queued || this.now() < lane.cooldownUntil) cap = 0;
+      else if (p.remaining != null && leftMs > 0 && Number.isFinite(leftMs))
+        cap = Math.min(cap, p.remaining / (leftMs / 1000));
+      else if (p.remaining == null) cap = Math.min(cap, lane.limit);
+      return { id: p.id, cap, deadlineMs: p.remaining != null && leftMs > 0 ? leftMs : Infinity };
+    }).sort((a, b) => a.deadlineMs - b.deadlineMs);
+    const out = new Map();
+    for (const c of caps) {
+      if (c.deadlineMs >= horizonMs) continue;
+      const r = Math.min(c.cap, backlog / (c.deadlineMs / 1000));
+      out.set(c.id, r);
+      backlog = Math.max(0, backlog - r * (c.deadlineMs / 1000));
+    }
+    const pool = caps.filter((c) => !out.has(c.id)).sort((a, b) => a.cap - b.cap);
+    let demand = backlog / (horizonMs / 1000);
+    pool.forEach((c, i) => {
+      const r = Math.min(c.cap, Math.max(0, demand) / (pool.length - i));
+      demand -= r; out.set(c.id, r);
+    });
+    return out;
+  }
   snapshot(id) {
     const lane = this._lane(id);
     return { limit: lane.limit, occupancy: this.occupancy(id), quotaRem: lane.quotaRem,
@@ -419,14 +511,45 @@ export class BarrierGovernor {
     if (remainingMs <= this.reserveMs({ sigmaRemMs })) return "VERIFY_AND_COMMIT_BEST";
     if (!anyProviderFeasible) return "SLEEP_UNTIL_NEXT_WINDOW";
     if (gains) {
-      let best = "execute", bestGain = -Infinity;
-      for (const [phase, gain] of Object.entries(gains)) {
-        if (Number.isFinite(gain) && gain > bestGain) { bestGain = gain; best = phase; }
+      // Phase must fit inside the barrier headroom h and have positive
+      // gain; rank by gain per second when durations are supplied (zip).
+      const h = remainingMs - this.reserveMs({ sigmaRemMs });
+      let best = null, bestScore = -Infinity;
+      for (const [phase, g] of Object.entries(gains)) {
+        const gain = typeof g === "number" ? g : g?.gain;
+        const secs = typeof g === "number" ? null : g?.secondsMs;
+        if (!Number.isFinite(gain) || gain <= 0) continue;
+        if (secs != null && (!Number.isFinite(secs) || secs <= 0 || secs > h)) continue;
+        const score = secs != null ? gain / secs : gain;
+        if (score > bestScore) { bestScore = score; best = phase; }
       }
-      return best;
+      return best ?? "VERIFY_AND_COMMIT_BEST";
     }
     return "execute";
   }
+}
+
+/**
+ * Active-time clock (zip): budget is active time, not wall deadline.
+ * Heartbeat tick() at least every maxGapMs; longer gaps (suspend,
+ * sleep, event-loop starvation) are discarded, explicit sleep()/wake()
+ * covers shorter scheduled pauses. Persist elapsedMs across restarts.
+ */
+export class ActiveClock {
+  constructor({ maxGapMs = 5000, elapsedMs = 0, now = () => performance.now() } = {}) {
+    if (!(maxGapMs > 0) || !(elapsedMs >= 0)) throw new RangeError("ActiveClock: bad args");
+    this.maxGapMs = maxGapMs; this.elapsedMs = elapsedMs; this.now = now;
+    this.sleeping = false; this.last = now();
+  }
+  tick() {
+    const t = this.now(), dt = t - this.last;
+    if (!Number.isFinite(dt) || dt < 0) throw new RangeError("ActiveClock: clock went backwards");
+    if (!this.sleeping && dt <= this.maxGapMs) this.elapsedMs += dt;
+    this.last = t;
+    return this.elapsedMs;
+  }
+  sleep() { this.tick(); this.sleeping = true; }
+  wake() { this.tick(); this.sleeping = false; }
 }
 
 /** Multi-signal stall detector: CUSUM + revisit + entropy LLR + martingale. */
@@ -462,18 +585,31 @@ export class StallDetector {
     this.prevProgress = progress;
     this.cusum = Math.max(0, this.cusum + (this.deltaMin - deltaY));
     // Revisit is suspicious only without verified progress since last visit
-    // (inspect->modify->test legitimately revisits while improving).
+    // (inspect->modify->test legitimately revisits while improving);
+    // memory bounded to the detector window (zip).
     const revisit = stateHash && this.seen.has(stateHash) &&
       progress - (this.seenProgress.get(stateHash) ?? progress) <= 0 ? 1 : 0;
-    if (stateHash) { this.seen.set(stateHash, this.t); if (!this.seenProgress.has(stateHash)) this.seenProgress.set(stateHash, progress); }
+    if (stateHash) {
+      if (!this.seenProgress.has(stateHash)) this.seenProgress.set(stateHash, progress);
+      this.seen.delete(stateHash); this.seen.set(stateHash, this.t);
+      while (this.seen.size > this.window) {
+        const oldest = this.seen.keys().next().value;
+        this.seen.delete(oldest); this.seenProgress.delete(oldest);
+      }
+    }
     this.actions.push(String(action));
     if (this.actions.length > this.window) this.actions.shift();
     const counts = new Map();
     for (const a of this.actions) counts.set(a, (counts.get(a) ?? 0) + 1);
     let entropy = 0;
     for (const n of counts.values()) { const p = n / this.actions.length; entropy -= p * Math.log(p); }
+    entropy /= Math.log(Math.max(2, this.actions.length)); // normalized 0..1 (zip)
     const lowEntropy = this.actions.length >= 8 && entropy < 0.5 ? 1 : 0;
-    const increment = (deltaY <= 0 ? 0.7 : -0.7) + revisit * 1.2 + lowEntropy * 0.8;
+    // Bernoulli LLR (zip): stall-vs-productive probs (.8,.7,.7) vs
+    // (.2,.3,.3) for nonpositive gain / revisit / low entropy; absent
+    // features are negative evidence, not zero.
+    const increment = (deltaY <= 0 ? 1 : -1) * Math.log(4) +
+      ((revisit ? 1 : -1) + (lowEntropy ? 1 : -1)) * Math.log(7 / 3);
     this.llr = Math.max(0, this.llr + increment);
     this.martingale *= Math.exp(0.5 * increment - 0.125);
     const thresh = this.threshold(rho);
@@ -515,7 +651,7 @@ export function ucbBranchSelect(branches, { budgetMs = Infinity, cUcb = 1 } = {}
   const scored = branches
     .filter((b) => !(b.ucbValue != null && b.bestVerified != null && b.ucbValue < b.bestVerified))
     .map((b) => ({ ...b, score: ((b.meanGain ?? 0) + cUcb * Math.sqrt(Math.log(total + 2) / ((b.n ?? 0) + 1))) / Math.max(1, b.tauEstMs ?? 1) }))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => ((a.n ?? 0) === 0) !== ((b.n ?? 0) === 0) ? ((a.n ?? 0) === 0 ? -1 : 1) : b.score - a.score); // unseen branches first (UCB1)
   const picked = []; let spent = 0;
   for (const b of scored) {
     if (spent + (b.tauEstMs ?? 0) > budgetMs) continue;

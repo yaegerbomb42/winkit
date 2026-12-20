@@ -35,8 +35,8 @@ test("ledger: crash-recovered DISPATCHED -> UNCERTAIN, never re-invoked; fencing
   const crafted = { key: "k1", runId: "r", stepId: "s", state: "DISPATCHED", probes: 0, providerId: "p1" };
   fs.appendFileSync(path.join(dir2, "honesty-ledger.jsonl"), JSON.stringify(crafted) + "\n");
   const l4 = new HonestyLedger({ dir: dir2, sleep: noSleep });
-  const recovered = l4.recoverInterrupted();
-  assert.equal(recovered[0].state, "UNCERTAIN");
+  assert.equal(l4.get("k1").state, "UNCERTAIN", "load recovers DISPATCHED as UNCERTAIN");
+  assert.deepEqual(l4.recoverInterrupted(), []);
   assert.equal(l4.unresolved({ providerId: "p1" }).length, 1);
   assert.equal(l4.obligations()[0].w.requests, 5);
 });
