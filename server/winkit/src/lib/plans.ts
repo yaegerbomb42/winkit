@@ -18,6 +18,8 @@ export interface Plan {
   name: string;
   /** USD/month. 0 = free forever. */
   priceUsdMo: number;
+  /** Internal accounting allocation; not provider quota or a payment balance. */
+  includedCredits: number;
   seats: number | null; // null = your hardware, unbounded by us
   concurrentRuns: number | null;
   workspaceGb: number | null;
@@ -32,6 +34,7 @@ export const PLANS: Plan[] = [
     id: "free",
     name: "Free (self-host)",
     priceUsdMo: 0,
+    includedCredits: 100,
     seats: null,
     concurrentRuns: null,
     workspaceGb: null,
@@ -43,6 +46,7 @@ export const PLANS: Plan[] = [
     id: "always-on",
     name: "Always-On",
     priceUsdMo: 19,
+    includedCredits: 1500,
     seats: 1,
     concurrentRuns: 2,
     workspaceGb: 20,
@@ -54,6 +58,7 @@ export const PLANS: Plan[] = [
     id: "pro",
     name: "Always-On Pro",
     priceUsdMo: 49,
+    includedCredits: 4000,
     seats: 3,
     concurrentRuns: 6,
     workspaceGb: 100,
@@ -65,6 +70,7 @@ export const PLANS: Plan[] = [
     id: "team",
     name: "Team",
     priceUsdMo: 149,
+    includedCredits: 12000,
     seats: 10,
     concurrentRuns: 12,
     workspaceGb: 300,

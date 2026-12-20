@@ -4,7 +4,7 @@ Invention lane B, 2026-12-19. Code: `daemon/runs/context-os.mjs`,
 agent tools: `daemon/runs/context-os-tools.mjs`, wiring:
 `createContextSession()` in `daemon/runs/wiring.mjs`
 (`WINKIT_CONTEXT_OS=off` => legacy transcript context).
-Tests: `tests/context-os.test.mjs` (18).
+Tests: `tests/context-os.test.mjs`, `tests/context-os-evidence.test.mjs`.
 
 ## Why
 
@@ -29,7 +29,9 @@ a scarce fast tier over slower cheap tiers — and gives it an OS.
 | Working set | Denning estimate; thrash detection + admission control |
 | fork/COW | Subagents share pages free until written; merge reports conflicts |
 | mmap | File pages fault in lazily, never wholly resident by default |
-| Protection | Pinned (goal/constraint/verdict/system) never evicted; read-only faults |
+| Protection | Pinned (goal/constraint/verdict/system) never evicted; constraint pages protected; read-only faults |
+| Memories | working / project / preferences / evidence / history |
+| Evidence | provenance, hash, validity, confidence, auth-scope on every page |
 | Huge pages | Split oversized, coalesce cold; compaction = cache-stable order |
 
 ## Key properties
@@ -46,6 +48,15 @@ a scarce fast tier over slower cheap tiers — and gives it an OS.
   every run degrade into fault-per-token collapse.
 - **Subagents share one brain.** COW fork costs zero tokens until a
   write; merge adopts child pages and reports write/write conflicts.
+- **Dirty persist before evict.** A written page is hashed into swap
+  before the frame is reused; reload returns the dirty body.
+- **Summaries keep the source.** `summarizePage` writes a derived page
+  and leaves the original in the table.
+- **Retrieval is gated then scored.** Auth-scope filters first; then
+  keyword score, confidence, validity, retrieval budget, and a
+  redundancy penalty against pages already picked.
+- **Refault and reuse are counted.** Dashboard stats expose refaults
+  after eviction and reuse of already-touched pages.
 
 ## Agent tools
 
@@ -57,8 +68,9 @@ demand-load does.
 ## Invariants (assertInvariants)
 
 Resident ≤ budget unless only pinned pages remain (loud overcommit);
-pinned always resident; no non-resident page without a swap slot;
-resident hashes match; key index coherent; accounting exact.
+pinned and protected always resident; no non-resident page without a
+swap slot; dirty pages never leave frames; resident hashes match; key
+index coherent; accounting exact.
 
 ## Not yet
 

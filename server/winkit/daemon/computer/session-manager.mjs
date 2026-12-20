@@ -11,19 +11,22 @@ import { probeFeasibility, MAX_SLOTS } from "./feasibility.mjs";
 import { buildContainerSpec } from "./container-spec.mjs";
 
 export const SESSION_STATES = Object.freeze([
-  "queued", "starting", "running", "paused", "snapshotting", "stopped", "failed", "uncertain",
+  "queued", "starting", "running", "paused", "snapshotting", "yielded", "stopped", "failed", "uncertain",
 ]);
 const TERMINAL = new Set(["stopped", "failed"]);
 const SLOT_HOLDING = new Set(["starting", "running", "paused", "snapshotting", "uncertain"]);
 // "uncertain" = a lifecycle action's effect is unknown (e.g. docker timeout
 // mid-start). It keeps holding its slot until reconciled to stopped/failed:
 // admitting another session on a maybe-live container would oversubscribe.
+// "yielded" = occupancy released after snapshot; the session is live for the
+// user but does not hold a compute slot until it re-queues for a computer op.
 export const TRANSITIONS = Object.freeze({
   queued: ["starting", "stopped", "failed"],
   starting: ["running", "failed", "uncertain", "stopped"],
-  running: ["paused", "snapshotting", "stopped", "failed", "uncertain"],
+  running: ["paused", "snapshotting", "yielded", "stopped", "failed", "uncertain"],
   paused: ["running", "snapshotting", "stopped", "failed", "uncertain"],
-  snapshotting: ["running", "paused", "stopped", "failed", "uncertain"],
+  snapshotting: ["running", "paused", "yielded", "stopped", "failed", "uncertain"],
+  yielded: ["queued", "stopped", "failed"],
   uncertain: ["running", "stopped", "failed"],
   stopped: [],
   failed: [],
@@ -134,12 +137,27 @@ export class ComputerSessionManager {
     return s;
   }
 
-  /** Public state change; frees/admits slots after terminal transitions. */
+  /** Public state change; frees/admits slots after terminal or yield. */
   transition(id, to, fields = {}) {
     const s = this.sessions.get(id);
     if (!s) throw Object.assign(new Error(`unknown session ${id}`), { code: "SESSION_UNKNOWN" });
     this.#transition(s, to, fields);
-    if (TERMINAL.has(to)) this.#tryAdmit();
+    if (TERMINAL.has(to) || to === "yielded") this.#tryAdmit();
+    return this.view(s);
+  }
+
+  /**
+   * Re-enter the fair queue after occupancy release. Aging and queue TTL
+   * restart so a just-yielded task does not jump waiters that arrived later.
+   */
+  requeueYielded(id) {
+    const s = this.sessions.get(id);
+    if (!s) throw Object.assign(new Error(`unknown session ${id}`), { code: "SESSION_UNKNOWN" });
+    if (s.state !== "yielded") {
+      throw Object.assign(new Error(`requeue requires yielded, got ${s.state}`), { code: "INVALID_TRANSITION", from: s.state, to: "queued" });
+    }
+    this.#transition(s, "queued", { requestedAt: this.now(), lastActivityAt: this.now() });
+    this.#tryAdmit();
     return this.view(s);
   }
 
@@ -169,7 +187,7 @@ export class ComputerSessionManager {
   #expiryReason(s, at) {
     if (s.state === "queued" && at - s.requestedAt > this.queueTtlMs) return "queue_ttl";
     if (s.admittedAt && at - s.admittedAt > this.ttlMs) return "ttl";
-    if (SLOT_HOLDING.has(s.state) && at - s.lastActivityAt > this.idleMs) return "idle";
+    if ((SLOT_HOLDING.has(s.state) || s.state === "yielded") && at - s.lastActivityAt > this.idleMs) return "idle";
     return null;
   }
 

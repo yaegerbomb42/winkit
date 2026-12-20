@@ -38,3 +38,19 @@ Unassisted, screen-recorded with consent: open site -> connect free model ->
 first task output -> second task. Record time-to-first-output, every
 hesitation, connect failures by provider. Success = second real task.
 Fix friction only; no new features until 5 complete.
+
+## Social card (ready, two wiring steps left)
+`assets/og-card.png` (1200×630, hand-built; SVG source `assets/og-card.svg`,
+regenerate PNG with `python3 assets/make-og-card.py`). Copy is measured-only
+(deadline range, no-account, keys-in-browser) and guarded by
+`tests/growth-assets.test.mjs`. Before this, shares of the site/repo had no
+image at all (no `og:image` in `index.html`, no GitHub social preview).
+Remaining wiring, deliberately not in the asset PR (`index.html` is owned by
+the site lane). `index.html` already carries `og:url` and the canonical
+`https://winkit.live/`; the card adds:
+1. Next `index.html` touch: add to `<head>` —
+   `<meta property="og:image" content="https://winkit.live/assets/og-card.png">`
+   plus `og:image:width` 1200, `og:image:height` 630,
+   `twitter:image` same URL, and `twitter:card` → `summary_large_image`.
+2. Owner tap (GitHub Settings → Social preview): upload `assets/og-card.png`
+   — the repo share image cannot be set from a PR.

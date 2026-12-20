@@ -21,6 +21,7 @@ test("plans match spec §A.2 pricing", () => {
       ["team", 149, 10, 12, 300],
     ],
   );
+  assert.deepEqual(PLANS.map((p) => p.includedCredits), [100, 1500, 4000, 12000]);
   assert.equal(pricePerSeatUsd(planById("pro")), 16.33);
   assert.equal(pricePerSeatUsd(planById("team")), 14.9);
   assert.equal(pricePerSeatUsd(planById("free")), null);

@@ -1,0 +1,179 @@
+// Entitlement FSM per docs/entitlements.md: webhook-driven transitions,
+// idempotent on provider event id, 7-day grace, 30-day retention,
+// downgrade at period end, signature verification before trust.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  GRACE_DAYS, RETENTION_DAYS,
+  applyBillingEvent, applyDueChanges, canStartRun,
+  verifyWebhookSignature, EntitlementStore,
+} from "../daemon/billing/entitlements.mjs";
+
+const T0 = new Date("2027-01-01T00:00:00Z");
+const days = (n) => new Date(T0.getTime() + n * 86400e3);
+const created = (over = {}) => ({
+  id: "evt_1", type: "subscription_created", accountId: "acct_1",
+  tier: "always-on", provider: "paddle",
+  providerCustomerId: "ctm_1", providerSubscriptionId: "sub_1",
+  currentPeriodEnd: days(30).toISOString(), ...over,
+});
+
+test("subscription_created provisions active record with tier limits copied", () => {
+  const { record, applied } = applyBillingEvent(null, created(), T0);
+  assert.equal(applied, true);
+  assert.equal(record.status, "active");
+  assert.deepEqual(
+    [record.seats, record.concurrentRuns, record.workspaceGb], [1, 2, 20]);
+  assert.equal(record.graceUntil, null);
+});
+
+test("duplicate provider event id is a no-op (webhook retry safety)", () => {
+  const first = applyBillingEvent(null, created(), T0);
+  const again = applyBillingEvent(first.record, created(), days(1));
+  assert.equal(again.applied, false);
+  assert.equal(again.duplicate, true);
+  assert.equal(again.record.updatedAt, first.record.updatedAt);
+});
+
+test("payment_failed -> past_due with 7-day grace; runs still allowed in grace", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  ({ record } = applyBillingEvent(record, { id: "evt_2", type: "payment_failed" }, days(30)));
+  assert.equal(record.status, "past_due");
+  assert.equal(record.graceUntil, new Date(days(30).getTime() + GRACE_DAYS * 86400e3).toISOString());
+  assert.equal(canStartRun(record, { activeRuns: 0, now: days(33) }).allowed, true);
+  // Grace expiry is a due change, not a guess: after graceUntil, canceled.
+  const after = applyDueChanges(record, days(38));
+  assert.equal(after.status, "canceled");
+  assert.equal(canStartRun(after, { activeRuns: 0, now: days(38) }).allowed, false);
+});
+
+test("payment_succeeded within grace restores active and clears grace", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  ({ record } = applyBillingEvent(record, { id: "evt_2", type: "payment_failed" }, days(30)));
+  ({ record } = applyBillingEvent(record, {
+    id: "evt_3", type: "payment_succeeded", currentPeriodEnd: days(60).toISOString(),
+  }, days(32)));
+  assert.equal(record.status, "active");
+  assert.equal(record.graceUntil, null);
+  assert.equal(record.currentPeriodEnd, days(60).toISOString());
+});
+
+test("subscription_deleted -> canceled with 30-day retention; no new runs", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  ({ record } = applyBillingEvent(record, { id: "evt_9", type: "subscription_deleted" }, days(10)));
+  assert.equal(record.status, "canceled");
+  assert.equal(record.retentionUntil,
+    new Date(days(10).getTime() + RETENTION_DAYS * 86400e3).toISOString());
+  assert.equal(canStartRun(record, { activeRuns: 0, now: days(11) }).allowed, false);
+  // Reactivation inside retention restores the same record.
+  const back = applyBillingEvent(record, created({ id: "evt_10" }), days(20));
+  assert.equal(back.record.status, "active");
+  assert.equal(back.record.retentionUntil, null);
+});
+
+test("dispute suspends immediately; operator reinstate/terminate", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  ({ record } = applyBillingEvent(record, { id: "evt_d", type: "dispute_opened" }, days(2)));
+  assert.equal(record.status, "suspended");
+  assert.equal(canStartRun(record, { activeRuns: 0, now: days(2) }).allowed, false);
+  // A payment success must not silently un-suspend (operator review only).
+  const sneak = applyBillingEvent(record, { id: "evt_p", type: "payment_succeeded" }, days(3));
+  assert.equal(sneak.applied, false);
+  assert.equal(sneak.record.status, "suspended");
+  ({ record } = applyBillingEvent(record, { id: "op_1", type: "operator_reinstate" }, days(4)));
+  assert.equal(record.status, "active");
+});
+
+test("upgrade applies immediately; downgrade waits for period end", () => {
+  let { record } = applyBillingEvent(null, created(), T0);
+  ({ record } = applyBillingEvent(record, {
+    id: "evt_u", type: "subscription_updated", tier: "pro",
+    currentPeriodEnd: days(30).toISOString(),
+  }, days(5)));
+  assert.equal(record.tier, "pro");
+  assert.equal(record.concurrentRuns, 6);
+  ({ record } = applyBillingEvent(record, {
+    id: "evt_dn", type: "subscription_updated", tier: "always-on",
+    currentPeriodEnd: days(30).toISOString(),
+  }, days(6)));
+  assert.equal(record.tier, "pro"); // not yet
+  assert.equal(record.pendingTier, "always-on");
+  const due = applyDueChanges(record, days(31));
+  assert.equal(due.tier, "always-on");
+  assert.equal(due.concurrentRuns, 2);
+  assert.equal(due.pendingTier, null);
+});
+
+test("canStartRun enforces the concurrent ceiling; unknown record denied", () => {
+  const { record } = applyBillingEvent(null, created(), T0);
+  assert.equal(canStartRun(record, { activeRuns: 1, now: T0 }).allowed, true);
+  const full = canStartRun(record, { activeRuns: 2, now: T0 });
+  assert.equal(full.allowed, false);
+  assert.match(full.reason, /ceiling|queue/i);
+  assert.equal(canStartRun(null, { activeRuns: 0, now: T0 }).allowed, false);
+});
+
+test("illegal/unknown transitions are ignored with a reason, never guessed", () => {
+  const noRecord = applyBillingEvent(null, { id: "e1", type: "payment_failed" }, T0);
+  assert.equal(noRecord.applied, false);
+  assert.equal(noRecord.record, null);
+  const { record } = applyBillingEvent(null, created(), T0);
+  const weird = applyBillingEvent(record, { id: "e2", type: "invoice.voided" }, T0);
+  assert.equal(weird.applied, false);
+  assert.ok(weird.reason);
+  assert.throws(() => applyBillingEvent(record, { type: "payment_failed" }, T0), TypeError);
+  assert.throws(() => applyBillingEvent(null, created({ tier: "enterprise" }), T0), TypeError);
+});
+
+test("webhook signatures: stripe + paddle formats, tamper and replay rejected", () => {
+  const body = JSON.stringify({ id: "evt_1" });
+  const secret = "whsec_fixture";
+  const t = Math.floor(T0.getTime() / 1000);
+  const stripeSig = crypto.createHmac("sha256", secret).update(`${t}.${body}`).digest("hex");
+  assert.equal(verifyWebhookSignature({
+    provider: "stripe", rawBody: body, secret, now: T0,
+    signatureHeader: `t=${t},v1=${stripeSig}`,
+  }), true);
+  assert.equal(verifyWebhookSignature({
+    provider: "stripe", rawBody: body + " ", secret, now: T0,
+    signatureHeader: `t=${t},v1=${stripeSig}`,
+  }), false);
+  // Replay: valid signature, timestamp outside tolerance.
+  assert.equal(verifyWebhookSignature({
+    provider: "stripe", rawBody: body, secret, now: days(1),
+    signatureHeader: `t=${t},v1=${stripeSig}`,
+  }), false);
+  const paddleSig = crypto.createHmac("sha256", secret).update(`${t}:${body}`).digest("hex");
+  assert.equal(verifyWebhookSignature({
+    provider: "paddle", rawBody: body, secret, now: T0,
+    signatureHeader: `ts=${t};h1=${paddleSig}`,
+  }), true);
+  for (const bad of ["", "garbage", `t=${t},v1=zz`, null]) {
+    assert.equal(verifyWebhookSignature({
+      provider: "stripe", rawBody: body, secret, now: T0, signatureHeader: bad,
+    }), false);
+  }
+  assert.equal(verifyWebhookSignature({
+    provider: "stripe", rawBody: body, secret: "", now: T0,
+    signatureHeader: `t=${t},v1=${stripeSig}`,
+  }), false);
+});
+
+test("store persists atomically and dedupes across reloads", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-entitle-"));
+  const file = path.join(dir, "entitlements.json");
+  const store = new EntitlementStore(file);
+  const r1 = store.applyEvent(created(), T0);
+  assert.equal(r1.applied, true);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const reloaded = new EntitlementStore(file);
+  assert.equal(reloaded.get("acct_1").status, "active");
+  const dup = reloaded.applyEvent(created(), days(1));
+  assert.equal(dup.duplicate, true);
+  assert.equal(reloaded.get("nope"), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

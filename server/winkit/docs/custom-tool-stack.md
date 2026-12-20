@@ -44,9 +44,9 @@ for credentials) covers builtin and installed tools identically.
   monitoring/memory/verification:** catalogued with contracts; adapter where
   a Winkit subsystem already executes (web-tools, computer executor,
   recurring pump, Context OS, verifier society), planned where not yet
-  built (docs extract/generate, data query/chart, media, comms, calendar).
-  Build order by second-task value: docs.extract → data.query →
-  calendar/comms (credential-gated) → media.
+  built (media, comms, calendar). docs.extract/generate, data.query/chart/
+  reconcile, and terminal.sandbox are implemented in daemon/tools.
+  Next: calendar/comms (credential-gated) → media.
 
 ## Rules
 Reserve-before-dispatch and verification reserve apply to tools too.

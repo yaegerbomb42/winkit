@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo
+.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover stranger scorecard
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -54,3 +54,15 @@ storage-scan: ## scan server/ + assets/ for persistence touchpoints
 
 repo: ## unified CLI: make repo CMD="check" (list|check|storage|doctor|...)
 	$(NODE) ops/scripts/repo.mjs $(CMD)
+
+proof: ## live end-to-end proof (ARGS="--target vps" or "--target local --computer")
+	$(NODE) ops/scripts/proof.mjs run $(ARGS)
+
+proof-recover: ## reconcile interrupted runs (ARGS="--input runs.json" or "--target vps")
+	$(NODE) ops/scripts/proof.mjs recover $(ARGS)
+
+stranger: ## headless stranger test + honest scorecard (wiring vs live)
+	$(NODE) ops/scripts/stranger-score.mjs $(ARGS)
+
+scorecard: ## weekly strategist scorecard (ARGS="--input metrics.json")
+	$(NODE) ops/scripts/weekly-scorecard.mjs $(ARGS)

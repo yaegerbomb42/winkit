@@ -86,7 +86,9 @@ export function dispatchContextTool(session, name, args = {}, children = new Map
           resident: page.resident };
       }
       case "context_find":
-        return { ok: true, pages: session.os.find(args.query) };
+        return { ok: true, pages: session.os.find(args.query, {
+          authScopes: args.authScopes ?? null,
+          memories: args.memories ?? null }) };
       case "context_admit":
         return { ok: true, ...session.os.admit({
           extraTokens: Number(args.extraTokens ?? 0) }) };

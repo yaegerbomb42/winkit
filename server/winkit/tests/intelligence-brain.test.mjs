@@ -60,3 +60,21 @@ test("no verifier => done-unverified, honestly labeled", async () => {
   const r = await core.run("t", { steps: [{ id: "a" }] });
   assert.equal(r.status, "done-unverified");
 });
+test("empty or failed executor answers are uncertain, never recorded as done", async () => {
+  for (const executor of [
+    async () => ({ output: "", success: true, tokens: 1 }),
+    async () => ({ output: "partial", success: false, tokens: 1 }),
+  ]) {
+    const core = new IntelligenceCore({ models, executor });
+    const r = await core.run("task", { steps: [{ id: "a" }] });
+    assert.equal(r.status, "uncertain");
+    assert.equal(r.outputs.length, 0);
+    assert.ok(core.totals.uncertain > 0);
+  }
+});
+test("routing treats missing tool capability metadata as unknown, not incapable", () => {
+  const bare = new RoutingBrain({ models: [{ id: "bare" }] });
+  assert.equal(bare.choose({ kind: "reasoning", tokens: 100, tools: true }).model.id, "bare");
+  const capped = new RoutingBrain({ models: [{ id: "no-tools", capabilities: { tool: 0 } }] });
+  assert.equal(capped.choose({ kind: "reasoning", tokens: 100, tools: true }), null);
+});

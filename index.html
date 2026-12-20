@@ -9,8 +9,17 @@
 <meta property="og:description" content="One task, one time budget, one output. Free providers or your own compute; no account, keys stay in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://winkit.live/">
+<meta property="og:image" content="https://winkit.live/assets/og-card.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Winkit — give it a deadline, not a dial">
 <link rel="canonical" href="https://winkit.live/">
-<meta name="twitter:card" content="summary">
+<meta name="twitter:card" content="summary_large_card">
+<meta name="twitter:title" content="Winkit — the 24/7 agent harness">
+<meta name="twitter:description" content="One task, one time budget, one output. Free providers or your own compute; no account, keys stay in your browser.">
+<meta name="twitter:image" content="https://winkit.live/assets/og-card.png">
+<meta name="twitter:image:alt" content="Winkit — give it a deadline, not a dial">
 <meta name="theme-color" content="#faf8f3">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -70,9 +79,15 @@
   #start:disabled{opacity:.45;cursor:not-allowed}
   .underbar{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;align-items:baseline}
   .tpl-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+  fieldset.tpl-row{border:0;padding:0;min-inline-size:0}
+  fieldset.tpl-row legend{float:none;width:auto;padding:0}
   .tpl-label{font-size:13px;color:var(--muted);font-weight:600;margin-right:2px}
   .tpl-chip{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
   .tpl-chip:hover{border-color:var(--green);color:var(--green-dark)}
+  .connect-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+  .feedback-card{margin-top:18px;padding:14px;border:1.5px solid var(--line);border-radius:12px;background:var(--surface)}
+  .feedback-card label{font-size:14px}
+  .feedback-card textarea{width:100%;min-height:72px;margin-top:8px;font:inherit;font-size:16px;padding:10px;border-radius:10px;border:1.5px solid var(--line)}
   .sched-row{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;align-items:center}
   .sched-row label{font-size:13px;color:var(--muted);font-weight:600}
   .sched-row select{font:inherit;font-size:14px;min-height:38px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
@@ -129,6 +144,18 @@
   .tnode.error .kind{color:var(--danger)}
   .tnode .body{white-space:pre-wrap;word-break:break-word;margin-top:4px;font-size:14px}
   .tnode details{margin-top:6px} .tnode summary{cursor:pointer;font-size:12.5px;color:var(--muted)}
+  .tnode.current{border-color:var(--green);box-shadow:0 0 0 2px var(--green-soft)}
+  .tnode.ahead{opacity:.38}
+  .replay-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0 4px;padding:10px 12px;border:1.5px solid var(--line);border-radius:12px;background:var(--surface)}
+  .replay-bar input[type=range]{flex:1 1 160px;min-width:0;min-height:44px;accent-color:var(--green);touch-action:manipulation}
+  .replay-bar .ghost{min-height:44px;min-width:44px;padding:8px 14px}
+  .replay-bar .replay-pos{font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted);flex:1 1 100%}
+  .next-actions{margin:18px 0 8px;padding:14px;border:1.5px solid var(--line);border-radius:12px;background:var(--surface)}
+  .next-actions h2{font-size:16px;margin:0 0 8px}
+  .next-actions ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+  .next-actions li{font-size:14.5px}
+  .next-actions button{margin-top:4px}
+  .allowance-note{font-size:13.5px;color:var(--muted);margin:8px 0 0}
   .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:6px;animation:pulse 1.6s ease-in-out infinite}
   @media (prefers-reduced-motion:reduce){.live-dot{animation:none}.budget-fill{transition:none}}
   .run-task{font-size:20px;font-weight:600;letter-spacing:-.015em;margin:0 0 4px;white-space:pre-wrap;word-break:break-word}
@@ -243,6 +270,8 @@
     #start{flex:1} .run-for{flex-basis:100%}
     .setup-actions .primary,.setup-actions .ghost{flex:1}
     .output-actions .primary,.output-actions .ghost,.run-controls .ghost{flex:1}
+    .replay-bar{position:sticky;bottom:calc(8px + var(--sab));z-index:2}
+    .replay-bar .ghost{flex:1}
   }
 </style>
 </head>
@@ -264,7 +293,13 @@
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
+      <fieldset class="tpl-row" id="first-task-row"><legend class="tpl-label">Try now</legend></fieldset>
       <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
+      <div class="connect-row" id="connect-row">
+        <button class="ghost" id="connect-free" type="button">Connect a free provider</button>
+        <button class="ghost" id="connect-local" type="button">Use local Ollama</button>
+        <span class="quiet" id="connect-hint">Two clicks: pick a path, paste a free key or validate Ollama. No account.</span>
+      </div>
       <div class="sched-row" id="sched-row" hidden>
         <label for="schedule-select">Repeat</label>
         <select id="schedule-select" aria-describedby="schedule-next">
@@ -278,7 +313,9 @@
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
         <button class="linkish" id="past-link" type="button">Past runs</button>
+        <button class="linkish" id="home-result-link" type="button" hidden>Last result</button>
         <button class="linkish" id="home-workspace-link" type="button">Workspace (chat + computer)</button>
+        <span class="quiet" id="allowance-home" hidden></span>
         <button class="linkish" id="home-run-link" type="button" hidden>Run in progress — back to it</button>
         <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
@@ -401,6 +438,8 @@
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <div class="traj-hud" id="output-hud" aria-label="Trajectory metrics"></div><p class="output-meta" id="output-meta"></p>
+      <div class="next-actions" id="output-next" hidden></div>
+      <p class="allowance-note" id="output-allowance" hidden></p>
       <div class="output-actions">
         <button class="primary" id="output-new" type="button">New task</button>
         <button class="ghost" id="output-copy" type="button">Copy output</button>
@@ -410,7 +449,36 @@
         <button class="ghost" id="output-past" type="button">Past runs</button>
       </div>
       <div class="traj-head"><h2>Trajectory replay — everything the agent did</h2></div>
+      <div class="replay-bar" id="replay-bar" role="group" aria-label="Scrub trajectory replay">
+        <button class="ghost" id="replay-prev" type="button" aria-label="Previous step">Prev</button>
+        <button class="ghost" id="replay-play" type="button" aria-pressed="false">Play</button>
+        <button class="ghost" id="replay-next" type="button" aria-label="Next step">Next</button>
+        <input id="replay-scrub" type="range" min="0" max="0" value="0" step="1" aria-label="Replay position">
+        <span class="replay-pos" id="replay-pos" aria-live="polite"></span>
+      </div>
       <div class="timeline" id="output-journal" style="max-height:none"></div>
+      <section class="feedback-card" id="feedback-card" aria-labelledby="feedback-title">
+        <h2 id="feedback-title" style="font-size:16px;margin:0 0 8px">Optional review</h2>
+        <label for="feedback-optin"><input type="checkbox" id="feedback-optin"> Help improve Winkit — store a rating in this browser only</label>
+        <div id="feedback-fields" hidden>
+          <p class="hint">Nothing is sent unless you opt in. Keys are stripped. This is not required to run a task.</p>
+          <label for="feedback-rating">Rating</label>
+          <select id="feedback-rating">
+            <option value="">Choose</option>
+            <option value="5">5 — ran a real task</option>
+            <option value="4">4</option>
+            <option value="3">3</option>
+            <option value="2">2</option>
+            <option value="1">1 — blocked</option>
+          </select>
+          <label for="feedback-text">Comments</label>
+          <textarea id="feedback-text" maxlength="500" placeholder="What should be better? (optional)"></textarea>
+          <div class="setup-actions">
+            <button class="primary" id="feedback-save" type="button">Save review</button>
+          </div>
+          <p class="hint" id="feedback-status" aria-live="polite"></p>
+        </div>
+      </section>
     </section>
 
     <section id="view-past" hidden>
@@ -426,6 +494,7 @@
           <button class="primary" id="chat-new" type="button" style="width:100%">New task</button>
           <ul class="chat-runs" id="chat-runs"></ul>
           <p class="quiet" id="chat-runs-empty" hidden>No runs yet. Start one below or from the task bar.</p>
+          <div class="next-actions" id="workspace-next" hidden></div>
           <button class="linkish" id="chat-dashboard" type="button">Dashboard</button>
           <button class="linkish" id="chat-home" type="button">Single task bar</button>
         </aside>
@@ -617,6 +686,7 @@ function loadSettings() {
   } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
 }
 let settings = loadSettings();
+let strangerAssignment = { experiment: "", variant: "" };
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
 
 /* Provider health: evidence from this browser only — validation and run
@@ -698,8 +768,12 @@ function trackEvent(event, extra) {
   const log = loadEventLog();
   const entry = { t: Date.now(), event: String(event), utm: Object.assign(emptyUtm(), log.firstTouch) };
   const src = extra || {};
-  for (const k of ["provider", "engine", "budget", "status"]) {
+  for (const k of ["provider", "engine", "budget", "status", "taskId", "experiment", "variant"]) {
     if (src[k] != null && src[k] !== "") entry[k] = String(src[k]).slice(0, 80);
+  }
+  if (!entry.experiment && typeof strangerAssignment !== "undefined" && strangerAssignment.experiment) {
+    entry.experiment = strangerAssignment.experiment;
+    entry.variant = strangerAssignment.variant;
   }
   log.events.push(entry);
   saveEventLog(log);
@@ -726,7 +800,8 @@ function emitPublicMetric(entry) {
     if (location.hostname !== "winkit.live" && location.hostname !== "www.winkit.live") return;
     const utm = entry.utm || {};
     const body = JSON.stringify({ events: [{ type: publicType, anonId: metricsAnonId(), ts: entry.t,
-      utmSource: utm.source || undefined, utmMedium: utm.medium || undefined, utmCampaign: utm.campaign || undefined }] });
+      utmSource: utm.source || undefined, utmMedium: utm.medium || undefined, utmCampaign: utm.campaign || undefined,
+      experiment: entry.experiment || undefined, variant: entry.variant || undefined }] });
     fetch("/winkit/metrics/public/events", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
   } catch { /* analytics never break a run */ }
 }
@@ -1028,6 +1103,103 @@ const TASK_TEMPLATES = [
   { id: "inbox-calendar-digest", title: "Inbox & calendar digest", preset: "10m", prompt: "Digest my inbox and calendar for [today and tomorrow]: mail grouped into needs-a-reply (one-line suggested reply each), needs-a-decision, and FYI; events with conflicts and prep flags. Never invent a sender, time, or commitment not in the source data." },
   { id: "data-cleanup", title: "Data cleanup", preset: "1h", prompt: "Clean [dataset]: [goal]. Profile first with counts, change a copy never the original, audit-log every change class with before/after counts, and quarantine rows you cannot fix confidently instead of guessing values." }
 ];
+/* Runnable first tasks: complete prompts, Start-ready, no signup. */
+const FIRST_TASK_TEMPLATES = [
+  { id: "hello-brief", title: "5-bullet local LLM brief", preset: "10m", prompt: "Write a 5-bullet brief on what a local LLM can do on a typical laptop today. Lead with the short answer, keep each bullet concrete, and say plainly what you could not verify." },
+  { id: "landing-outline", title: "One-page landing outline", preset: "10m", prompt: "Draft a one-page landing outline for a small local-first tool: headline, three sections, and a single call to action. No signup wall. Plain language." },
+  { id: "pr-checklist", title: "PR review checklist", preset: "10m", prompt: "List 8 concrete checks for reviewing a pull request, then apply them to a tiny invented diff. Mark each check pass, fail, or unknown. Do not claim a test ran unless you actually ran it." }
+];
+const STRANGER_EXPERIMENT_ID = "stranger-connect";
+const STRANGER_VARIANTS = ["free-provider", "local-ollama"];
+function hashString(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.codePointAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+function assignStrangerVariant() {
+  const key = "winkit-exp-" + STRANGER_EXPERIMENT_ID;
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored && STRANGER_VARIANTS.includes(stored)) return stored;
+  } catch { /* storage unavailable: assign for this session only */ }
+  const variant = STRANGER_VARIANTS[hashString(STRANGER_EXPERIMENT_ID + ":" + metricsAnonId()) % STRANGER_VARIANTS.length];
+  try { localStorage.setItem(key, variant); } catch { /* storage unavailable: assignment still used this session */ }
+  return variant;
+}
+function fillTaskPrompt(prompt, preset) {
+  const task = $("task");
+  task.value = prompt;
+  if (preset) { settings.preset = preset; saveSettings(); renderPresets(); }
+  autoGrow();
+  refreshStart();
+  $("home-notice").textContent = "";
+  task.focus();
+}
+function renderFirstTaskChips() {
+  const row = $("first-task-row");
+  for (const t of FIRST_TASK_TEMPLATES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tpl-chip";
+    b.textContent = t.title;
+    b.title = "Fill a runnable first task (" + t.preset + ")";
+    b.addEventListener("click", () => fillTaskPrompt(t.prompt, t.preset));
+    row.appendChild(b);
+  }
+}
+function freeProviderId() {
+  const current = PROVIDERS[settings.providerId];
+  if (current && !current.local) return settings.providerId;
+  return "gemini";
+}
+function openConnectPath(kind) {
+  pendingTask = $("task").value.trim() || pendingTask;
+  setupProvider = kind === "local-ollama" ? "ollama" : freeProviderId();
+  renderSetup();
+  show("setup");
+}
+function applyStrangerConnect() {
+  strangerAssignment = { experiment: STRANGER_EXPERIMENT_ID, variant: assignStrangerVariant() };
+  const localFirst = strangerAssignment.variant === "local-ollama";
+  $("connect-free").className = localFirst ? "ghost" : "primary";
+  $("connect-local").className = localFirst ? "primary" : "ghost";
+  $("connect-hint").textContent = localFirst
+    ? "This visit highlights local Ollama. Free provider keys still work. No account."
+    : "This visit highlights a free provider key. Local Ollama still works. No account.";
+}
+const FEEDBACK_CONSENT_KEY = "winkit.feedback.consent.v1";
+const FEEDBACK_STORE_KEY = "winkit.feedback.reviews.v1";
+function feedbackConsentOn() {
+  try { return localStorage.getItem(FEEDBACK_CONSENT_KEY) === "1"; } catch { return false; }
+}
+function redactFeedback(text) {
+  return String(text || "").replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g, "[redacted]");
+}
+function initFeedback() {
+  const box = $("feedback-optin");
+  const fields = $("feedback-fields");
+  if (!box || !fields) return;
+  box.checked = feedbackConsentOn();
+  fields.hidden = !box.checked;
+  box.addEventListener("change", () => {
+    try { localStorage.setItem(FEEDBACK_CONSENT_KEY, box.checked ? "1" : "0"); } catch { /* consent stays in-memory this session */ }
+    fields.hidden = !box.checked;
+  });
+  $("feedback-save").addEventListener("click", () => {
+    const status = $("feedback-status");
+    if (!box.checked) { status.textContent = "Opt in first — reviews stay off by default."; return; }
+    const rating = Number($("feedback-rating").value);
+    if (!(rating >= 1 && rating <= 5)) { status.textContent = "Pick a rating from 1 to 5."; return; }
+    let list = [];
+    try { const raw = JSON.parse(localStorage.getItem(FEEDBACK_STORE_KEY) || "[]"); if (Array.isArray(raw)) list = raw; } catch { /* unreadable store: start a fresh list */ }
+    list.push({ rating, text: redactFeedback($("feedback-text").value).slice(0, 500), at: Date.now() });
+    try { localStorage.setItem(FEEDBACK_STORE_KEY, JSON.stringify(list.slice(-50))); } catch { status.textContent = "Could not save the review in this browser."; return; }
+    status.textContent = "Review saved in this browser. Thank you.";
+  });
+}
 function renderTemplateChips() {
   const row = $("tpl-row");
   for (const t of TASK_TEMPLATES) {
@@ -1206,6 +1378,8 @@ function validHttpUrl(value) {
   } catch { return false; }
 }
 function openSetup() { setupProvider = settings.providerId; renderSetup(); show("setup"); }
+$("connect-free").addEventListener("click", () => openConnectPath("free-provider"));
+$("connect-local").addEventListener("click", () => openConnectPath("local-ollama"));
 
 async function saveSetup() {
   const p = PROVIDERS[setupProvider];
@@ -1350,21 +1524,157 @@ function renderTrajHud() {
   }
 }
 
-function journalHtml(journal) {
-  if (!journal || !journal.length) return '<p class="quiet">No trajectory entries yet — the first step lands here live.</p>';
-  const shown = journal.filter((e) => trajMatches(e.kind));
+function normalizeJournalEntry(e, i) {
+  if (!e || typeof e !== "object") return null;
+  const kind = String(e.kind || e.type || "event").slice(0, 80);
+  const text = String(e.text || e.detail || e.title || e.message || "").slice(0, 8000);
+  const atRaw = e.atMs != null ? e.atMs : e.offsetMs;
+  const atMs = Number(atRaw);
+  const seq = Number.isSafeInteger(e.seq) ? e.seq : (Number(i) || 0) + 1;
+  if (!kind && !text) return null;
+  return { atMs: Number.isFinite(atMs) ? Math.max(0, atMs) : 0, kind: kind || "event", text: text || kind, seq };
+}
+function normalizeJournal(journal) {
+  return (Array.isArray(journal) ? journal : []).map(normalizeJournalEntry).filter(Boolean);
+}
+function registryStepsToJournal(steps) {
+  return normalizeJournal((Array.isArray(steps) ? steps : []).map((s) => ({
+    atMs: s && (s.offsetMs != null ? s.offsetMs : s.atMs),
+    kind: s && s.kind,
+    text: s ? [s.title, s.detail].filter(Boolean).join("\n") : "",
+    seq: s && s.seq
+  })));
+}
+function runJournal(run) {
+  if (!run) return [];
+  if (Array.isArray(run.registryJournal) && run.registryJournal.length) return normalizeJournal(run.registryJournal);
+  return normalizeJournal(run.journal);
+}
+function reconstructReplay(run, cursor) {
+  const journal = runJournal(run);
+  const n = journal.length;
+  if (!n) return { cursor: -1, length: 0, journal: [], fullJournal: [], elapsedMs: 0, current: null, tokens: runTokens(run) };
+  const i = Math.max(0, Math.min(n - 1, Math.trunc(Number(cursor) || 0)));
+  const slice = journal.slice(0, i + 1);
+  return {
+    cursor: i, length: n, journal: slice, fullJournal: journal,
+    elapsedMs: slice[slice.length - 1].atMs || 0,
+    current: slice[slice.length - 1],
+    tokens: runTokens(run)
+  };
+}
+function journalHtml(journal, cursor) {
+  const list = normalizeJournal(journal);
+  if (!list.length) return '<p class="quiet">No trajectory entries yet — the first step lands here live.</p>';
+  const shown = list.filter((e) => trajMatches(e.kind));
   if (!shown.length) return '<p class="quiet">Nothing in this filter yet.</p>';
-  return shown.map((e) => {
+  const cur = cursor == null ? null : Math.trunc(Number(cursor));
+  return shown.map((e, idx) => {
     const text = String(e.text || "");
     const head = text.split("\n")[0].slice(0, 240);
     const rest = text.slice(head.length).trim();
-    return '<div class="tnode ' + trajKindClass(e.kind) + '">' +
+    const fullIdx = list.indexOf(e);
+    const mark = cur == null ? "" : (fullIdx === cur ? " current" : (fullIdx > cur ? " ahead" : ""));
+    return '<div class="tnode ' + trajKindClass(e.kind) + mark + '" data-replay-idx="' + fullIdx + '">' +
       '<div class="meta"><span class="kind">' + esc(e.kind) + "</span><span>+" +
-      esc(fmtDuration(e.atMs)) + "</span></div>" +
+      esc(fmtDuration(e.atMs)) + "</span>" + (e.seq ? "<span>#" + esc(String(e.seq)) + "</span>" : "") + "</div>" +
       '<div class="body">' + esc(head) + "</div>" +
       (rest ? "<details><summary>Full step detail</summary><div class=\"body\">" + esc(rest.slice(0, 6000)) + "</div></details>" : "") +
       "</div>";
   }).join("");
+}
+
+/* ---------- qualified tasks, free allowance, ranked next action ----------
+   North star: a distinct, user-initiated, observable, completion-checked
+   task. Retries, clarifications, subagents and split fragments never
+   qualify and never consume the 2-task free allowance. Next actions are
+   offered, never auto-executed. */
+const FREE_TASK_ALLOWANCE = 2;
+const QUALIFIED_KEY = "winkit.qualified.v1";
+const RESULT_KEY = "winkit.result.v1";
+function newTaskId() {
+  return "qt-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+function normalizeTaskText(task) {
+  return String(task || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+function isQualifiedTask(t) {
+  t = t || {};
+  return Boolean(t.distinctObjective && t.userInitiated && t.observableOutcome
+    && t.completionCheckPassed && !t.isRetry && !t.isClarification
+    && !t.isSubagent && !t.isSplitFragment);
+}
+function classifyTaskAttempt(task, priorRuns, flags) {
+  flags = flags || {};
+  const prior = Array.isArray(priorRuns) ? priorRuns : [];
+  const norm = normalizeTaskText(task);
+  const last = prior[0] || null;
+  const sameAsLast = !!(last && normalizeTaskText(last.task) === norm);
+  const lastFailed = !!(last && !["done", "time-up", "step-limit"].includes(last.status));
+  const isRetry = flags.isRetry === true || (sameAsLast && lastFailed);
+  const alreadyQualified = prior.some((r) => r && r.qualified && normalizeTaskText(r.task) === norm);
+  return {
+    distinctObjective: flags.distinctObjective != null ? !!flags.distinctObjective : (!!norm && !alreadyQualified && !isRetry),
+    userInitiated: flags.userInitiated !== false,
+    isRetry,
+    isClarification: flags.isClarification === true,
+    isSubagent: flags.isSubagent === true,
+    isSplitFragment: flags.isSplitFragment === true
+  };
+}
+function completionCheckPassed(run) {
+  return !!(run && ["done", "time-up", "step-limit"].includes(run.status) && String(run.output || "").trim());
+}
+function qualifyFinishedRun(run, priorRuns) {
+  const flags = classifyTaskAttempt(run && run.task, priorRuns, run && run.attemptFlags);
+  flags.observableOutcome = !!(run && String(run.output || "").trim());
+  flags.completionCheckPassed = completionCheckPassed(run);
+  return { flags, qualified: isQualifiedTask(flags) };
+}
+function loadQualifiedIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(QUALIFIED_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((x) => x && typeof x.taskId === "string") : [];
+  } catch { return []; }
+}
+function saveQualifiedIds(list) {
+  try { localStorage.setItem(QUALIFIED_KEY, JSON.stringify((list || []).slice(0, 50))); } catch { /* quota: allowance falls back to in-memory runs */ }
+}
+function freeAllowance(qualifiedCount) {
+  const used = Math.max(0, Math.trunc(Number(qualifiedCount) || 0));
+  return { limit: FREE_TASK_ALLOWANCE, used, remaining: Math.max(0, FREE_TASK_ALLOWANCE - used), exhausted: used >= FREE_TASK_ALLOWANCE };
+}
+function rankNextActions(candidates) {
+  const fin = (v, d) => Number.isFinite(Number(v)) ? Number(v) : (d || 0);
+  const clamp01 = (v) => Math.min(1, Math.max(0, fin(v)));
+  return (Array.isArray(candidates) ? candidates : []).map((c) => Object.assign({}, c, {
+    value: clamp01(c.acceptProb) * clamp01(c.successProb) * fin(c.userValueUsd)
+      - fin(c.costUsd) - fin(c.interruptionWeight, 1) * fin(c.interruptionCostUsd)
+  })).sort((a, b) => b.value - a.value);
+}
+function curatedNextActions(run, allowance) {
+  const status = run && run.status;
+  const failed = status === "failed" || status === "killed" || status === "uncertain";
+  const unverified = !run || run.verification !== "verified";
+  const remaining = allowance ? allowance.remaining : FREE_TASK_ALLOWANCE;
+  const actions = [];
+  if (failed) actions.push({ id: "recover", title: "Recover this run", prompt: run.task, acceptProb: 0.85, successProb: 0.6, userValueUsd: 1.6, costUsd: 0.05, interruptionWeight: 1, interruptionCostUsd: 0.01, consumesAllowance: false });
+  if (!failed && unverified) actions.push({ id: "tighten", title: "Tighten the unverified output", prompt: "Review this output for gaps and produce a corrected version. Say UNCERTAIN where you cannot verify.\n\nOriginal task:\n" + (run.task || ""), acceptProb: 0.55, successProb: 0.6, userValueUsd: 0.9, costUsd: 0.06, interruptionWeight: 1, interruptionCostUsd: 0.03, consumesAllowance: true });
+  actions.push({ id: "second-distinct", title: remaining > 0 ? "Start a distinct second task" : "Start another task on your key", prompt: "", acceptProb: remaining > 0 ? 0.62 : 0.35, successProb: 0.7, userValueUsd: 1.4, costUsd: 0.08, interruptionWeight: 1, interruptionCostUsd: 0.04, consumesAllowance: true });
+  actions.push({ id: "share-replay", title: "Share the replay link", prompt: "", acceptProb: 0.28, successProb: 0.95, userValueUsd: 0.4, costUsd: 0, interruptionWeight: 1, interruptionCostUsd: 0.01, consumesAllowance: false });
+  if (allowance && allowance.exhausted) actions.push({ id: "waitlist", title: "Join the hosted waitlist", prompt: "", acceptProb: 0.22, successProb: 1, userValueUsd: 0.8, costUsd: 0, interruptionWeight: 1, interruptionCostUsd: 0.02, consumesAllowance: false });
+  return rankNextActions(actions);
+}
+function persistResultWorkspace(run) {
+  if (!run || run.shared) return;
+  try { localStorage.setItem(RESULT_KEY, JSON.stringify({ id: run.id, savedAt: Date.now() })); } catch { /* last result stays in the runs list */ }
+}
+function loadResultWorkspace() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RESULT_KEY) || "null");
+    if (!raw || typeof raw.id !== "string") return null;
+    return loadRuns().find((r) => r.id === raw.id) || null;
+  } catch { return null; }
 }
 function renderRunJournal() {
   if (!active) return;
@@ -1418,9 +1728,81 @@ function showOutput(run) {
   ];
   $("output-meta").textContent = bits.join("\n");
   trajFilter = "all";
-  $("output-hud").innerHTML = trajHudHtml(run, run.elapsedMs || 0);
-  $("output-journal").innerHTML = journalHtml(run.journal);
+  persistResultWorkspace(run);
+  renderReplay(run, runJournal(run).length ? runJournal(run).length - 1 : 0);
+  renderNextActions(run, "output-next");
+  renderAllowanceNote("output-allowance");
+  refreshResultLink();
   show("output");
+}
+let replayCursor = 0;
+let replayTimer = null;
+function stopReplayPlay() {
+  if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+  const btn = $("replay-play");
+  if (btn) { btn.textContent = "Play"; btn.setAttribute("aria-pressed", "false"); }
+}
+function renderReplay(run, cursor) {
+  const snap = reconstructReplay(run, cursor);
+  replayCursor = snap.cursor < 0 ? 0 : snap.cursor;
+  $("output-hud").innerHTML = trajHudHtml(run, snap.elapsedMs || run.elapsedMs || 0);
+  $("output-journal").innerHTML = journalHtml(snap.fullJournal, snap.cursor);
+  const scrub = $("replay-scrub");
+  scrub.max = String(Math.max(0, snap.length - 1));
+  scrub.value = String(replayCursor);
+  scrub.disabled = snap.length < 2;
+  const cur = snap.current;
+  $("replay-pos").textContent = snap.length
+    ? ("Step " + (snap.cursor + 1) + " of " + snap.length + (cur ? " · " + cur.kind + " · +" + fmtDuration(cur.atMs) : ""))
+    : "No trajectory entries to replay.";
+  const node = $("output-journal").querySelector(".tnode.current");
+  if (node && node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
+}
+function renderNextActions(run, elId) {
+  const el = $(elId);
+  if (!el) return;
+  const allowance = freeAllowance(loadQualifiedIds().length);
+  const ranked = curatedNextActions(run, allowance);
+  if (!ranked.length) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  el.innerHTML = "<h2>Suggested next action</h2><ol>" + ranked.map((a) =>
+    "<li><b>" + esc(a.title) + "</b> <span class=\"quiet\">score " + esc(a.value.toFixed(2)) +
+    "</span><br><button class=\"ghost\" type=\"button\" data-next-action=\"" + esc(a.id) + "\">Offer this</button></li>"
+  ).join("") + "</ol><p class=\"quiet\">Offered only — Winkit never starts the next task by itself.</p>";
+  el.querySelectorAll("[data-next-action]").forEach((btn) => {
+    btn.addEventListener("click", () => applyNextAction(btn.getAttribute("data-next-action"), run));
+  });
+}
+function applyNextAction(id, run) {
+  const ranked = curatedNextActions(run, freeAllowance(loadQualifiedIds().length));
+  const action = ranked.find((a) => a.id === id);
+  if (!action) return;
+  trackEvent("next_action_accepted", { taskId: run && run.taskId, status: id });
+  if (id === "share-replay") { $("output-share").click(); return; }
+  if (id === "waitlist") { show("dashboard"); return; }
+  show("home");
+  $("task").value = action.prompt || "";
+  autoGrow(); refreshStart(); $("task").focus();
+}
+function renderAllowanceNote(elId) {
+  const el = $(elId);
+  if (!el) return;
+  const a = freeAllowance(loadQualifiedIds().length);
+  el.hidden = false;
+  el.textContent = a.exhausted
+    ? "Free allowance used: 2 qualified tasks. Retries and recoveries still do not count. Your key can keep running; hosted Always-On is waitlist only."
+    : ("Free allowance: " + a.remaining + " of " + a.limit + " qualified tasks left. Retries, clarifications, subagents and split fragments do not count.");
+}
+function refreshResultLink() {
+  const last = loadResultWorkspace();
+  const link = $("home-result-link");
+  if (link) link.hidden = !last;
+  const homeAllow = $("allowance-home");
+  if (homeAllow) {
+    const a = freeAllowance(loadQualifiedIds().length);
+    homeAllow.hidden = a.used === 0;
+    homeAllow.textContent = a.exhausted ? "Free allowance used (2 tasks)" : (a.remaining + " free task" + (a.remaining === 1 ? "" : "s") + " left");
+  }
 }
 function renderPast() {
   const runs = loadRuns();
@@ -1475,12 +1857,14 @@ function renderWorkspace(runId) {
     addMsg("assistant", "Winkit", "Give me a task and a deadline. I run one trajectory on a free model, local Ollama, or your paired daemon \u2014 and say UNCERTAIN instead of inventing output.");
   } else {
     addMsg("user", "You \u00b7 " + (selected.presetLabel || ""), selected.task);
-    for (const e of (selected.journal || []).slice(-30)) {
+    for (const e of runJournal(selected).slice(-30)) {
       addMsg("system", e.kind + " \u00b7 " + fmtDuration(e.atMs), e.text);
     }
     if (selected.output) addMsg("assistant", "Winkit \u00b7 " + selected.status + " \u00b7 " + runVerification(selected), selected.output);
     else if (selected.status === "running") addMsg("assistant", "Winkit", "Running\u2026 open the run view for the live clock and controls.");
+    renderNextActions(selected, "workspace-next");
   }
+  if (!selected) { const wn = $("workspace-next"); if (wn) { wn.hidden = true; wn.innerHTML = ""; } }
   $("chat-hint").textContent = "New messages start a fresh trajectory for " + currentPreset().spoken +
     " (change the budget on the single task bar). Follow-up context is not carried yet \u2014 each run is one task, one output.";
   show("chat");
@@ -1978,7 +2362,8 @@ function newRun(task, preset, engine, model) {
     task, preset: preset.id, presetLabel: preset.label, budgetMs: preset.ms,
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
     status: "running", engine, model: model || "", output: "", journal: [],
-    verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 }
+    verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 },
+    taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: []
   };
 }
 function journal(kind, text) {
@@ -2051,10 +2436,26 @@ function finishRun(status, output) {
   }
   active = null;
   notifyRunFinished(run, status);
+  const prior = loadRuns().filter((r) => r.id !== run.id);
+  const q = qualifyFinishedRun(run, prior);
+  run.attemptFlags = q.flags;
+  run.qualified = q.qualified;
+  if (q.qualified) {
+    const ids = loadQualifiedIds();
+    if (!ids.some((x) => x.taskId === run.taskId)) ids.unshift({ taskId: run.taskId, t: Date.now() });
+    saveQualifiedIds(ids);
+    trackEvent("qualified_task", { taskId: run.taskId, provider: settings.providerId, engine: run.engine, budget: run.preset, status });
+    const first = ids[ids.length - 1];
+    if (ids.length === 2 && first && (Date.now() - first.t) <= 7 * 24 * 3600 * 1000) {
+      trackEvent("second_task_qualified", { taskId: run.taskId, provider: settings.providerId, engine: run.engine, budget: run.preset, status });
+    }
+  }
   saveRun(run);
+  persistResultWorkspace(run);
   if ($("home-run-link")) $("home-run-link").hidden = true;
   if ($("dash-running")) $("dash-running").hidden = true;
   refreshStart();
+  refreshResultLink();
   showOutput(run);
 }
 async function waitWhilePaused() {
@@ -2209,6 +2610,18 @@ function sseFramesText(raw) {
   }
   return result || assistant.join("\n\n");
 }
+async function attachRegistryJournal(base, id) {
+  if (!active || !id) return;
+  try {
+    const r = await daemonJson(base, "/runs/" + encodeURIComponent(id) + "/replay", { method: "GET" });
+    const steps = r && r.data && (r.data.steps || r.data.journal);
+    const mapped = registryStepsToJournal(Array.isArray(steps) ? steps : []);
+    if (mapped.length) {
+      active.run.registryJournal = mapped;
+      active.run.journal = mapped;
+    }
+  } catch { /* local poll journal remains the fallback timeline */ }
+}
 async function daemonOutputText(base, id) {
   try {
     const headers = { Accept: "text/event-stream" };
@@ -2303,11 +2716,13 @@ async function runViaDaemon(base, task, preset) {
     if (DAEMON_DONE.includes(status)) {
       if (s.verification === "verified" || s.verified === true) active.run.verification = "verified";
       const replayText = await daemonOutputText(base, active.daemonId);
+      await attachRegistryJournal(base, active.daemonId);
       finishRun("done", replayText || String(s.output || s.result || "(the daemon reported done but returned no output)"));
       return;
     }
     if (DAEMON_FAILED.includes(status)) {
       const replayText = await daemonOutputText(base, active.daemonId);
+      await attachRegistryJournal(base, active.daemonId);
       finishRun(status === "killed" || status === "stopped" ? "killed" : "failed",
         replayText || String(s.output || s.result || s.error || ("The daemon reported this run as " + status + " and returned no output.")));
       return;
@@ -2551,6 +2966,21 @@ $("task").addEventListener("keydown", (e) => {
 $("task").addEventListener("input", () => { autoGrow(); refreshStart(); renderOnboarding(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
 $("model-link").addEventListener("click", openSetup);
 $("past-link").addEventListener("click", renderPast);
+$("home-result-link").addEventListener("click", () => { const last = loadResultWorkspace(); if (last) showOutput(last); });
+$("replay-scrub").addEventListener("input", () => { if (shownRun) { stopReplayPlay(); renderReplay(shownRun, Number($("replay-scrub").value)); } });
+$("replay-prev").addEventListener("click", () => { if (shownRun) { stopReplayPlay(); renderReplay(shownRun, replayCursor - 1); } });
+$("replay-next").addEventListener("click", () => { if (shownRun) { stopReplayPlay(); renderReplay(shownRun, replayCursor + 1); } });
+$("replay-play").addEventListener("click", () => {
+  if (!shownRun) return;
+  if (replayTimer) { stopReplayPlay(); return; }
+  const btn = $("replay-play");
+  btn.textContent = "Pause"; btn.setAttribute("aria-pressed", "true");
+  replayTimer = setInterval(() => {
+    const n = runJournal(shownRun).length;
+    if (replayCursor >= n - 1) { stopReplayPlay(); return; }
+    renderReplay(shownRun, replayCursor + 1);
+  }, 700);
+});
 $("dashboard-link").addEventListener("click", renderDashboard);
 $("workspace-link").addEventListener("click", () => renderWorkspace());
 $("home-workspace-link").addEventListener("click", () => renderWorkspace());
@@ -2797,13 +3227,16 @@ refreshWaitlistUi();
    output, and journal text the user chooses to share — never keys, settings,
    or analytics. Long runs are truncated and labelled as truncated. */
 function encodeReplay(run) {
+  const journal = runJournal(run);
   const payload = {
-    v: 1, task: String(run.task || "").slice(0, 2000),
+    v: 2, task: String(run.task || "").slice(0, 2000),
     status: run.status, presetLabel: run.presetLabel, elapsedMs: run.elapsedMs,
     engine: run.engine, model: run.model || "", verification: runVerification(run),
     startedAt: run.startedAt, output: String(run.output || "").slice(0, 12000),
-    journal: (run.journal || []).slice(-60).map((e) => ({ atMs: e.atMs, kind: e.kind, text: String(e.text || "").slice(0, 1200) })),
-    truncated: String(run.output || "").length > 12000 || (run.journal || []).length > 60
+    taskId: String(run.taskId || "").slice(0, 80),
+    tokens: runTokens(run),
+    journal: journal.slice(-80).map((e) => ({ atMs: e.atMs, kind: e.kind, text: String(e.text || "").slice(0, 1200), seq: e.seq })),
+    truncated: String(run.output || "").length > 12000 || journal.length > 80
   };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let bin = "";
@@ -2815,14 +3248,16 @@ function decodeReplay(code) {
   const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
   const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
   const p = JSON.parse(new TextDecoder().decode(bytes));
-  if (!p || p.v !== 1 || typeof p.task !== "string") throw new Error("not a Winkit replay");
+  if (!p || (p.v !== 1 && p.v !== 2) || typeof p.task !== "string") throw new Error("not a Winkit replay");
+  const journal = normalizeJournal(p.journal);
   return {
     id: "shared-" + Date.now().toString(36), task: p.task, status: String(p.status || "done"),
     presetLabel: String(p.presetLabel || ""), elapsedMs: Number(p.elapsedMs) || 0,
     engine: String(p.engine || "shared replay"), model: String(p.model || ""),
     verification: p.verification === "verified" ? "verified" : "unverified",
     startedAt: Number(p.startedAt) || Date.now(), output: String(p.output || ""),
-    journal: Array.isArray(p.journal) ? p.journal.filter((e) => e && typeof e.text === "string") : [],
+    journal, registryJournal: journal, taskId: String(p.taskId || ""),
+    tokens: p.tokens && typeof p.tokens === "object" ? p.tokens : { prompt: 0, completion: 0, total: 0, calls: 0 },
     shared: true, truncated: !!p.truncated
   };
 }
@@ -2961,14 +3396,18 @@ function renderPastIfVisible() {
   if (!$("view-past").hidden) renderPast();
 }
 reconcileStaleRuns();
+applyStrangerConnect();
 trackVisit();
 renderPresets();
+renderFirstTaskChips();
 renderTemplateChips();
+initFeedback();
 initSchedule();
 initNotify();
 refreshModelLink();
 autoGrow();
 refreshStart();
+refreshResultLink();
 probeDaemon();
 renderOnboarding();
 if (location.hash === "#dashboard") {

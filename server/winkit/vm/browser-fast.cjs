@@ -352,6 +352,43 @@ function formatCompactSnapshot(raw, options) {
   };
 }
 
+
+/**
+ * Diff two compact snapshots of the SAME url. Agents re-snapshot after every
+ * action; resending 100+ unchanged element lines is the dominant token cost
+ * of browser operation. Identity is role+name+occurrence (refs are positional
+ * and shift when elements come/go); value/state/rect changes are "~" lines
+ * carrying the NEW ref so the agent can act on them immediately.
+ * Returns { diffable, changed, added, removed, text }.
+ */
+function diffCompactSnapshots(prev, next) {
+  if (!prev || !next || prev.url !== next.url) return { diffable: false, changed: 0, added: 0, removed: 0, text: "" };
+  function keyed(elements) {
+    var seen = {}, map = {};
+    (elements || []).forEach(function (e) {
+      var base = e.role + "\u0000" + e.name;
+      var n = seen[base] = (seen[base] || 0) + 1;
+      map[base + "\u0000" + n] = e;
+    });
+    return map;
+  }
+  function sig(e) {
+    return JSON.stringify([e.value, formatStateTokens(e.state), e.rect]);
+  }
+  var before = keyed(prev.elements), after = keyed(next.elements);
+  var lines = [], added = 0, removed = 0, changed = 0, unchanged = 0;
+  Object.keys(after).forEach(function (k) {
+    if (!before[k]) { added++; lines.push("+ " + formatElementLine(after[k])); }
+    else if (sig(before[k]) !== sig(after[k])) { changed++; lines.push("~ " + formatElementLine(after[k])); }
+    else unchanged++;
+  });
+  Object.keys(before).forEach(function (k) {
+    if (!after[k]) { removed++; lines.push("- " + before[k].role + (before[k].name ? " " + quote(before[k].name) : "")); }
+  });
+  var header = "diff vs previous snapshot: " + unchanged + " unchanged, " + changed + " changed, " + added + " added, " + removed + " removed (refs are current)";
+  return { diffable: true, changed: changed, added: added, removed: removed, unchanged: unchanged, text: [header].concat(lines).join("\n") };
+}
+
 /**
  * Resolve a step target: "@e3"/"e3" via the last ref map, anything else is CSS.
  * With a populated map an unknown ref is an error (the page moved on); without
@@ -740,6 +777,7 @@ module.exports = {
   formatCompactSnapshot,
   buildCompactDomSnapshot,
   buildRefMap,
+  diffCompactSnapshots,
   normalizeRef,
   resolveTarget,
   collectStructuredContent,

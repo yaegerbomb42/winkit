@@ -126,6 +126,7 @@ const HOST_HINTS: { re: RegExp; providerId: BuiltInProviderId }[] = [
   { re: /api\.cohere\.com/i, providerId: "cohere" },
   { re: /ai-gateway\.vercel\.sh/i, providerId: "vercel" },
   { re: /inceptionlabs/i, providerId: "mercury" },
+  { re: /api\.siliconflow\.com/i, providerId: "siliconflow" },
   { re: /:11434\b/, providerId: "ollama" },
   { re: /:1234\b/, providerId: "lmstudio" },
 ];

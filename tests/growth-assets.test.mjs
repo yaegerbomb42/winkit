@@ -1,0 +1,53 @@
+/* Growth-asset guards: social card twins stay in sync and referenced.
+   Run: node tests/growth-assets.test.mjs */
+import { readFileSync, statSync } from "node:fs";
+import assert from "node:assert/strict";
+
+const root = new URL("../", import.meta.url);
+const read = (p) => readFileSync(new URL(p, root), "utf8");
+
+/* PNG twin: real PNG, exactly 1200x630 (og:image / GitHub social preview),
+   small enough to serve from Pages without hurting first paint. */
+const png = readFileSync(new URL("assets/og-card.png", root));
+assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "PNG signature");
+assert.equal(png.readUInt32BE(16), 1200, "og-card.png width");
+assert.equal(png.readUInt32BE(20), 630, "og-card.png height");
+assert.ok(statSync(new URL("assets/og-card.png", root)).size < 200_000, "og-card.png < 200KB");
+
+/* SVG source: same canvas, same measured copy as the PNG generator. */
+const svg = read("assets/og-card.svg");
+const gen = read("assets/make-og-card.py");
+assert.match(svg, /viewBox="0 0 1200 630"/);
+for (const copy of ["Give it a deadline,", "not a dial.", "10m to 24h",
+                    "No account", "Keys stay in your browser", "yaegerbomb42.github.io"]) {
+  assert.ok(svg.includes(copy), `svg copy: ${copy}`);
+  assert.ok(gen.includes(copy), `generator copy: ${copy}`);
+}
+/* Honest-claims guard: no unmeasured superlatives on the card. */
+for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /#1\b/, /unlimited/i]) {
+  assert.ok(!banned.test(svg), `card must not claim ${banned}`);
+}
+
+/* README shows the card (GitHub landing) and launch doc names the asset
+   plus the two owner/CEO-1 wiring steps that cannot happen in this PR. */
+assert.ok(read("README.md").includes("assets/og-card.png"), "README banner references og-card.png");
+const launch = read("docs/launch.md");
+assert.ok(launch.includes("assets/og-card.png"), "launch doc references og-card.png");
+assert.ok(launch.includes("og:image"), "launch doc carries the og:image wiring snippet");
+
+
+/* Live wiring: index.html must actually reference the card (absolute URL,
+   summary_large_card), and the site deploy must publish assets/ — a missing
+   SITE_PATHS entry is a 404 on winkit.live even though the file is in repo. */
+const index = read("index.html");
+for (const meta of [
+  'property="og:image" content="https://winkit.live/assets/og-card.png"',
+  'property="og:image:width" content="1200"',
+  'property="og:image:height" content="630"',
+  'name="twitter:card" content="summary_large_card"',
+  'name="twitter:image" content="https://winkit.live/assets/og-card.png"',
+]) assert.ok(index.includes(meta), `index.html meta: ${meta}`);
+const vps = read("ops/scripts/vps.mjs");
+assert.match(vps, /SITE_PATHS = \[[\s\S]*?"assets"/, "deploy-site SITE_PATHS includes assets/");
+
+console.log("growth-assets: ok");
