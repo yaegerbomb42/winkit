@@ -111,3 +111,37 @@ test("cloudflare account-id resolution", () => {
   assert.equal(shared.resolveProviderBaseUrl(shared.providerById("groq"), {}),
     "https://api.groq.com/openai/v1");
 });
+
+test("catalog completeness: every keyed provider is env-importable and paste-detectable", () => {
+  for (const p of shared.PROVIDER_DEFAULTS) {
+    if (p.id === "custom") continue;
+    if (p.authScheme !== "none") {
+      assert.ok(shared.PROVIDER_ENV_KEYS[p.id]?.length,
+        `${p.id} has no PROVIDER_ENV_KEYS entry — import-provider-keys silently skips it`);
+    }
+    // Pasting the provider's own endpoint must identify the provider,
+    // not fall through to "custom" (which loses protocol/auth defaults).
+    const probe = p.baseUrl.replace("{account_id}", "acct123");
+    const r = detect.preParseProviderInput(`curl ${probe}/chat/completions`);
+    assert.equal(r.draft.providerId, p.id, `paste of ${probe} detected as ${r.draft.providerId}`);
+  }
+  for (const id of Object.keys(shared.PROVIDER_ENV_KEYS)) {
+    assert.ok(shared.providerById(id), `PROVIDER_ENV_KEYS.${id} is not a catalog provider`);
+  }
+});
+
+test("catalog completeness: free models are offered models; local providers labeled local", () => {
+  for (const [id, facts] of Object.entries(shared.FREE_TIER)) {
+    const p = shared.providerById(id);
+    assert.ok(p, `FREE_TIER.${id} is not a catalog provider`);
+    for (const m of facts.freeModels) {
+      assert.ok(p.models.includes(m), `${id} free model ${m} missing from defaults.models (picker cannot offer it)`);
+    }
+    if (facts.status !== "free" && facts.status !== "local") {
+      assert.deepEqual(facts.freeModels, [], `${id} is ${facts.status} but lists free models`);
+    }
+  }
+  for (const p of shared.PROVIDER_DEFAULTS) {
+    if (p.local) assert.equal(shared.FREE_TIER[p.id]?.status, "local", `${p.id} is local but FREE_TIER says ${shared.FREE_TIER[p.id]?.status}`);
+  }
+});
