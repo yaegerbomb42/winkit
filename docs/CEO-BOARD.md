@@ -101,3 +101,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 
 - CEO1 claim/done-pending 2026-12-20: PRODUCT UI mission/VM muse/product-ui-mission-vm PR #363 — VM pinned always-visible deck, mobile bar->VM->choices, screenshots desktop/mobile; merge on CI green, live-unverified redeploy/paired VM/stranger.
 - CEO1 done 2026-12-20: PRODUCT UI mission/VM merged #363 db5961dc (head 568fcb54, CI 5/5 checks/smoke/ui-smoke/verify/export-check; Sonar pass on first head, not reported on rebased heads — quality-ci workflow fails 0s on main too). VM pinned always-visible, mobile bar->VM->choices, mission shell artifacts/approvals/history, screenshots desktop/mobile. No daemon change, no winkit-source re-snapshot. Live-unverified: redeploy, paired VM, stranger; P0 NO-GO.
+
+- 2026-12-20 CEO1 claim muse/walkaway-agent — positioning/product: no human watching required; walk-away copy + enforced check-ins/notifications/consequential approvals/recovery reporting/verified delivery in Claude routes. Avoid #360/#365 runtime files.

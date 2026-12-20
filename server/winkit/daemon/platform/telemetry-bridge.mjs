@@ -46,6 +46,19 @@ export function claudeRecordToTelemetry(rec, ctx = {}) {
         status: rec.ok === false ? "failed" : "ok",
       };
     }
+    case "walkaway-plan":
+      return { ...base, type: "run.started", actor: "system", title: "Walk-away plan set", detail: "No human watching required: check-ins, consequential-only approvals, recovery, verified-or-uncertain delivery.", status: "running" };
+    case "checkin":
+      return { ...base, type: "notification", actor: "system", title: "Check-in — still working without you", detail: str(rec.summary), status: "running" };
+    case "approval-needed":
+      return { ...base, type: "approval.requested", title: "Consequential action flagged", detail: str(rec.summary), status: "pending" };
+    case "recovery":
+      return { ...base, type: "session.resumed", actor: "system", title: "Recovered without a human", detail: str(rec.summary), status: "running" };
+    case "delivery":
+      return { ...base, type: rec.delivery === "failed" ? "error" : "run.finished", actor: "system",
+        title: rec.delivery === "verified" ? "Delivered — verified" : rec.delivery === "unverified" ? "Delivered — unverified" : rec.delivery === "uncertain" ? "Outcome uncertain" : "Not delivered",
+        detail: str(rec.summary), files: Array.isArray(rec.filesTouched) ? rec.filesTouched.slice(0, 32) : [],
+        status: rec.delivery === "verified" || rec.delivery === "unverified" ? "success" : rec.delivery === "uncertain" ? "uncertain" : "failed" };
     default:
       return null;
   }

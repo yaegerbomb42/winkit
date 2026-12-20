@@ -25,6 +25,8 @@ export function effectiveClaudeEnv(env = process.env) {
     host: env.WINKIT_OLLAMA_HOST || undefined, version: env.WINKIT_OLLAMA_VERSION }) };
 }
 import { normalizeRunConfig, runConfigPrompt, OVERSIGHT_MS } from "./run-config.mjs";
+import { walkawayPlan, createWalkawayTracker, shouldNotify, deliveryReceipt } from "./walkaway.mjs";
+export { walkawayPlan, createWalkawayTracker, shouldNotify, deliveryReceipt } from "./walkaway.mjs";
 import { compileTrajectory, trajectoryPrompt, ResourceController, normalizeQuotas } from "./resource-controller.mjs";
 export { compileTrajectory, ResourceController, normalizeQuotas } from "./resource-controller.mjs";
 
@@ -313,12 +315,17 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
  * GET /claude/state, POST /claude/run {prompt}, POST /claude/takeover
  * {action:pause|resume|stop}, GET /claude/replay (persisted journal).
  */
-export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn, adapter = createClaudeEngineAdapter(env), onRecord = null } = {}) {
+export function createClaudeRoutes({ store, workspaceFor, env = process.env, spawnFn = spawn, adapter = createClaudeEngineAdapter(env), onRecord = null, onNotification = null, now = () => Date.now() } = {}) {
   if (!store || !workspaceFor) return null;
   const live = new Map(); // userId -> run handle
   const record = (userId, rec) => {
     if (typeof onRecord !== "function") return;
     try { onRecord({ userId, record: rec }); } catch { /* telemetry sink is best-effort */ }
+  };
+  // Walk-away notifications: only what the run's config allows pinging for.
+  const notify = (userId, config, event, note) => {
+    if (typeof onNotification !== "function" || !shouldNotify(config, event)) return;
+    try { onNotification({ userId, event, ...note }); } catch { /* notification sink is best-effort */ }
   };
   async function handle({ method, pathname, userId, body = {} }) {
     if (!pathname.startsWith("/claude/") && pathname !== "/claude") return null;
@@ -338,18 +345,45 @@ export function createClaudeRoutes({ store, workspaceFor, env = process.env, spa
       const quotas = normalizeQuotas(body.quotas);
       const deadlineMs = Math.min(Math.max(Number(body.timeoutMs) || oversightMs || 0, 0), 86_400_000);
       const resourcePlan = compileTrajectory({ deadlineMs: deadlineMs || null, effort: config.effort, quotas });
+      const runId = "claude-" + crypto.randomUUID();
+      const plan = walkawayPlan(config);
+      const tracker = createWalkawayTracker(config, { startedAt: now(), now, runId });
+      const seen = [];
+      const emitDerived = (derived) => {
+        for (const d of derived) {
+          const rec = { engine: adapter.id, ...d };
+          seen.push(rec);
+          store.append(userId, [rec]); record(userId, rec);
+          if (d.kind === "checkin") notify(userId, config, "checkin", { kind: "run-checkin", notificationId: `${runId}:checkin:${d.checkinSeq}`, title: "Winkit check-in — still working without you", body: d.summary });
+          else if (d.kind === "approval-needed") notify(userId, config, "approval", { kind: "approval-pending", approvalId: `${runId}:approval:${d.approvalSeq}`, notificationId: `${runId}:approval:${d.approvalSeq}`, title: "Approval needed — consequential action", body: d.summary });
+          else if (d.kind === "recovery") notify(userId, config, "recovery", { kind: "run-resumed", notificationId: `${runId}:recovery:${d.recoveries}`, title: "Winkit recovered on its own", body: d.summary });
+        }
+      };
       const handleRun = runClaudeTask({
         prompt: runConfigPrompt(config) + "\n\nTask: " + prompt,
         workspaceDir, sessionId: session.claudeSessionId, env, spawnFn, adapter, resourcePlan,
-        onTelemetry: (rec) => { store.append(userId, [rec]); record(userId, rec); },
+        onTelemetry: (rec) => { seen.push(rec); store.append(userId, [rec]); record(userId, rec); emitDerived(tracker.observe(rec)); },
       });
-      store.append(userId, [{ at: Date.now(), elapsedMs: 0, engine: adapter.id, kind: "config", config }], { runConfig: config });
+      store.append(userId, [
+        { at: now(), elapsedMs: 0, engine: adapter.id, kind: "config", config },
+        { at: now(), elapsedMs: 0, engine: adapter.id, kind: "walkaway-plan", runId, plan },
+      ], { runConfig: config, walkawayPlan: plan, lastRunId: runId });
       live.set(userId, handleRun);
       handleRun.promise.then((r) => {
         live.delete(userId);
-        store.append(userId, [], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastResource: r.resource || null, lastPlan: r.plan || null });
+        emitDerived(tracker.finish());
+        const receipt = { at: now(), elapsedMs: r.summary?.elapsedMs || 0, engine: adapter.id, runId, ...deliveryReceipt(r, seen, tracker.stats) };
+        store.append(userId, [receipt], { claudeSessionId: r.sessionId || session.claudeSessionId, runs: (store.load(userId)?.runs || 0) + 1, lastOutcome: r.outcome, lastDelivery: receipt, lastResource: r.resource || null, lastPlan: r.plan || null });
+        record(userId, receipt);
+        notify(userId, config, receipt.delivery === "uncertain" ? "uncertain" : "finish", {
+          kind: "run-finished", notificationId: `${runId}:finish`, status: r.outcome,
+          title: receipt.delivery === "verified" ? "Winkit delivered — verified"
+            : receipt.delivery === "unverified" ? "Winkit delivered — unverified"
+            : receipt.delivery === "uncertain" ? "Winkit outcome uncertain" : "Winkit run did not deliver",
+          body: receipt.summary,
+        });
       }).catch(() => live.delete(userId));
-      return { status: 202, body: { ok: true, running: true, resumed: !!session.claudeSessionId, config, plan: resourcePlan } };
+      return { status: 202, body: { ok: true, running: true, runId, resumed: !!session.claudeSessionId, config, plan: resourcePlan, walkaway: plan } };
     }
     if (pathname === "/claude/takeover" && method === "POST") {
       const run = live.get(userId);

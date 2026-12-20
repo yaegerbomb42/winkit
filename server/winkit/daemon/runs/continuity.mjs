@@ -20,6 +20,7 @@ export const TAB_TTL_MS = 90_000;
 export const NOTIFICATION_KINDS = [
   "run-finished", "approval-pending", "run-paused", "run-resumed",
   "approval-resolved", "approval-failed", "approval-uncertain",
+  "run-checkin",
 ];
 
 const cleanId = (v, max = 80) => String(v ?? "").replace(/[^\w.:-]/g, "").slice(0, max);
@@ -137,7 +138,7 @@ export class NotificationHub {
     this.channelErrors = 0;
   }
   subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
-  dedupeKey(n) { return [n.kind, n.workspaceId, n.runId || "", n.approvalId || ""].join("\0"); }
+  dedupeKey(n) { return [n.kind, n.workspaceId, n.notificationId || n.runId || "", n.approvalId || ""].join("\0"); }
   publish(input = {}) {
     if (!NOTIFICATION_KINDS.includes(input.kind) || !cleanId(input.workspaceId)) return null;
     const note = {
@@ -145,6 +146,7 @@ export class NotificationHub {
       workspaceId: cleanId(input.workspaceId),
       runId: cleanId(input.runId) || null,
       approvalId: cleanId(input.approvalId) || null,
+      notificationId: cleanId(input.notificationId, 160) || null,
       status: cleanId(input.status, 32) || null,
       title: String(input.title || "").slice(0, 160),
       body: String(input.body || "").slice(0, 500),
@@ -169,7 +171,7 @@ export class NotificationHub {
       // Evicting the oldest key only risks re-notifying a very old run.
       while (this.seen.size > 1000) this.seen.delete(this.seen.values().next().value);
     }
-    if (note.kind === "run-finished" && this.inQuiet(note.workspaceId)) {
+    if ((note.kind === "run-finished" || note.kind === "run-checkin") && this.inQuiet(note.workspaceId)) {
       this.deferred.push(note);
       // Bounded like history/seen: a workspace stuck in quiet hours must
       // not grow this queue forever. Oldest deferred drop first (counted,

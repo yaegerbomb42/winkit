@@ -229,6 +229,20 @@ const claudeRoutes = createClaudeRoutes({
       if (input) platformRoutes.telemetryJournal.append(userId, input);
     } catch {}
   },
+  // Walk-away: check-ins / consequential approvals / verified delivery
+  // reach the human through the same notification hub (quiet-hours aware,
+  // cursor-replayable) instead of requiring them to watch the run.
+  onNotification: (note) => {
+    notifyRunEvent({
+      kind: note.kind,
+      workspaceId: platformWorkspaceFor(note.userId, null),
+      approvalId: note.approvalId || null,
+      notificationId: note.notificationId || null,
+      status: note.status || null,
+      title: note.title,
+      body: note.body,
+    });
+  },
 });
 export { claudeRoutes };
 
