@@ -13,3 +13,6 @@ Thompson routing + CUSUM drift + quota shadow (routing-brain), cascade gate (pil
 - Exact DP knapsack for large n: greedy density used, labeled heuristic.
 - Distributed quota ledger, learned success curves: need telemetry/calibration data first.
 Invariant: never spend resources required to prove completion before completion is proven.
+
+## Controller Spec v1 (executable)
+`daemon/runs/intelligence/controller.mjs`: single central controller, invariants I1-I10 (reserve-before-dispatch, hard quotas, protected verify reserve/context, replay events, deterministic replay, UNCERTAIN honesty, feasible exploration, bounded shadow prices, settle exactly once), router plan enumeration (direct/cascade/race/hedge), discrete token allocation, context pager DP, unified loop, event schema + acceptance tests `tests/controller.test.mjs`. Milestones: ledger -> deterministic-router -> token-market -> context-pager -> calibration -> learning -> rollout. Adapted to JS daemon, not TS copy-paste.
