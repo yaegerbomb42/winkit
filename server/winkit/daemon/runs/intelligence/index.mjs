@@ -12,6 +12,7 @@ import { VerifierSociety, schemaVerifier, arithmeticVerifier,
 
 export { IntelligenceCore } from "./brain.mjs";
 export { RoutingBrain } from "./routing-brain.mjs";
+export * as mathCore from "./math-core.mjs";
 export { ContextOS } from "../context-os.mjs";
 export { MemoryGraph } from "./memory-graph.mjs";
 export { VerifierSociety } from "./verifier-society.mjs";
