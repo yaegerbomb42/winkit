@@ -45,15 +45,15 @@ test("scanText finds token shapes and redacts the matched value", () => {
 
 test("badFilenameReason flags secret-shaped filenames and allows .env.example", () => {
   assert.equal(badFilenameReason(".env.example"), null);
-  assert.equal(badFilenameReason("server/yaeger-api/.env.example"), null);
+  assert.equal(badFilenameReason("server/winkit/.env.example"), null);
   assert.ok(badFilenameReason(".env"));
-  assert.ok(badFilenameReason("server/yaeger-api/.env"));
+  assert.ok(badFilenameReason("server/winkit/.env"));
   assert.ok(badFilenameReason("apps/x/.env.production"));
   assert.ok(badFilenameReason("certs/server.pem"));
   assert.ok(badFilenameReason("keys/deploy.key"));
   assert.ok(badFilenameReason("home/id_rsa"));
   assert.ok(badFilenameReason("home/id_rsa_deploy"));
-  assert.ok(badFilenameReason("server/yaeger-api/server.mjs.bak.2026-01-01"));
+  assert.ok(badFilenameReason("server/winkit/server.mjs.bak.2026-01-01"));
   assert.equal(badFilenameReason("apps/winkit/index.html"), null);
   assert.equal(badFilenameReason("docs/keyboard-guide.md"), null);
 });

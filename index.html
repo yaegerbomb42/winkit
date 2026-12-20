@@ -36,12 +36,16 @@
     padding:calc(14px + var(--sat)) calc(20px + var(--sar)) calc(20px + var(--sab)) calc(20px + var(--sal));
   }
   .wrap{max-width:760px;margin:0 auto}
-  header{display:flex;align-items:baseline;justify-content:space-between;gap:16px}
+  header{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
+  #daemon-state{overflow-wrap:anywhere}
+  button,a,summary{-webkit-tap-highlight-color:transparent}
+  :focus-visible{outline:2.5px solid var(--green);outline-offset:2px;border-radius:6px}
+  [tabindex="-1"]:focus{outline:none}
   .wordmark{font-size:17px;font-weight:700;letter-spacing:-.02em}
   .wordmark .dot{color:var(--green)}
   .quiet{font-size:13px;color:var(--muted)}
   button{font:inherit;cursor:pointer}
-  .linkish{background:none;border:0;padding:2px 0;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px}
+  .linkish{background:none;border:0;padding:6px 2px;min-height:36px;text-align:left;overflow-wrap:anywhere;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px}
   .linkish:hover{color:var(--green-dark)}
   [hidden]{display:none !important}
   #view-home{padding-top:16dvh}
@@ -50,15 +54,16 @@
   .bar{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
   .bar:focus-within{border-color:var(--green)}
   #task{width:100%;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:18px;line-height:1.45;color:var(--ink);min-height:52px;max-height:38dvh;padding:2px 4px}
-  #task::placeholder{color:#a39a89}
+  #task::placeholder{color:#857d6d}
   .bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
-  .presets{display:flex;flex-wrap:nowrap;gap:6px;flex:1;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
-  .preset{white-space:nowrap;flex:none;border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:5px 12px;font-size:13.5px}
+  .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:min(100%,220px)}
+  .run-for{font-size:13px;color:var(--muted);font-weight:600}
+  .preset{white-space:nowrap;flex:none;border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
   .preset:hover{border-color:var(--green);color:var(--green-dark)}
   .preset[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
-  #start{background:var(--green);color:#fff;border:0;border-radius:999px;padding:9px 22px;font-size:15px;font-weight:600}
+  #start{background:var(--green);color:#fff;border:0;border-radius:999px;padding:10px 24px;min-height:44px;font-size:15px;font-weight:600}
   #start:hover{background:var(--green-dark)}
-  #start:disabled{opacity:.45;cursor:default}
+  #start:disabled{opacity:.45;cursor:not-allowed}
   .underbar{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;align-items:baseline}
   .notice{margin-top:16px;font-size:14px;color:var(--danger);white-space:pre-wrap}
   .notice:empty{display:none}
@@ -69,17 +74,21 @@
   .provider b{display:block;font-size:15px}
   .provider span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
   .provider[aria-pressed="true"]{border-color:var(--green);background:var(--green-soft)}
+  .provider[aria-pressed="true"] b::after{content:" \2713";color:var(--green-dark)}
   .field{margin-top:16px}
   .field label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
-  .field input,.field select{width:100%;font:inherit;font-size:15px;padding:11px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);outline:0}
+  .field input,.field select{width:100%;font:inherit;font-size:16px;min-height:46px;padding:11px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);outline:0}
   .field input:focus,.field select:focus{border-color:var(--green)}
-  .hint{font-size:13px;color:var(--muted);margin-top:6px}
+  .hint{font-size:13px;color:var(--muted);margin-top:6px;overflow-wrap:anywhere}
+  .key-row{display:flex;gap:8px}.key-row input{flex:1;min-width:0}
+  .setup-pending{background:var(--green-soft);border:1.5px solid var(--green);border-radius:12px;padding:12px 14px;font-size:14.5px;margin:16px 0 0;overflow-wrap:anywhere}
   .hint a{color:var(--green-dark)}
   .setup-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px;align-items:center}
-  .primary{background:var(--green);color:#fff;border:0;border-radius:999px;padding:10px 22px;font-weight:600;font-size:15px}
+  .primary{background:var(--green);color:#fff;border:0;border-radius:999px;padding:10px 22px;min-height:44px;font-weight:600;font-size:15px}
   .primary:hover{background:var(--green-dark)}
-  .primary:disabled{opacity:.45;cursor:default}
-  .ghost{background:transparent;border:1px solid var(--line);border-radius:999px;padding:9px 18px;font-size:14px;color:var(--ink)}
+  .primary:disabled{opacity:.45;cursor:not-allowed}
+  .ghost:disabled{opacity:.45;cursor:not-allowed}
+  .ghost{background:transparent;border:1px solid var(--line);border-radius:999px;padding:9px 18px;min-height:44px;font-size:14px;color:var(--ink)}
   .ghost:hover{border-color:var(--green);color:var(--green-dark)}
   .ghost.danger:hover{border-color:var(--danger);color:var(--danger)}
   #setup-status{font-size:14px;margin-top:14px;white-space:pre-wrap}
@@ -117,14 +126,14 @@
   #view-past h2{font-size:24px;letter-spacing:-.02em;margin:0 0 16px}
   .past-list{list-style:none;margin:0;padding:0}
   .past-list li{border-top:1px solid var(--line)}
-  .past-list button{width:100%;text-align:left;background:none;border:0;padding:14px 2px;color:var(--ink);display:flex;justify-content:space-between;gap:16px;align-items:baseline}
-  .past-list .t{font-weight:600;font-size:15.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .past-list button{width:100%;text-align:left;background:none;border:0;padding:14px 2px;color:var(--ink);display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:baseline;min-height:48px}
+  .past-list .t{font-weight:600;font-size:15.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:min(100%,180px)}
   .past-list .m{color:var(--muted);font-size:13px;flex:none;font-variant-numeric:tabular-nums}
   #view-dashboard{padding-top:5dvh}
   #view-dashboard h2{font-size:24px;letter-spacing:-.02em;margin:0 0 4px}
   .dash-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:18px 0 6px}
-  .dash-tab{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:6px 14px;font-size:13.5px}
-  .dash-tab[aria-selected="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
+  .dash-tab{border:1px solid var(--line);background:transparent;color:var(--muted);border-radius:999px;padding:7px 15px;min-height:38px;font-size:13.5px}
+  .dash-tab[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:#fff;font-weight:600}
   .dash-panel{margin-top:14px}
   .dash-panel h3{font-size:15px;margin:22px 0 8px;letter-spacing:-.01em}
   .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
@@ -132,12 +141,19 @@
   .card b{display:block;font-size:20px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
   .card span{display:block;font-size:12.5px;color:var(--muted);margin-top:2px;line-height:1.4}
   .rows{list-style:none;margin:0;padding:0}
-  .rows li{border-top:1px solid var(--line);padding:12px 2px;font-size:14px}
+  .rows li{border-top:1px solid var(--line);padding:12px 2px;font-size:14px;overflow-wrap:anywhere}
   .rows .m{color:var(--muted);font-size:12.5px;font-variant-numeric:tabular-nums}
   .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--green-dark);background:var(--green-soft);border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:1px}
   .tag.fixture{color:var(--muted);background:transparent;border:1px solid var(--line)}
   .tag.unverified{color:#8a5a00;background:#fdf0d5;border:1px solid #e3c878}
-  footer{margin-top:56px;color:var(--muted);font-size:12.5px}
+  footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
+  @media (max-width:560px){
+    body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
+    #view-home{padding-top:6dvh} #view-setup,#view-run{padding-top:4dvh}
+    #start{flex:1} .run-for{flex-basis:100%}
+    .setup-actions .primary,.setup-actions .ghost{flex:1}
+    .output-actions .primary,.output-actions .ghost,.run-controls .ghost{flex:1}
+  }
 </style>
 </head>
 <body>
@@ -149,29 +165,32 @@
   <main>
     <section id="view-home">
       <h1>What should run?</h1>
-      <p class="sub">Type a task, set how long it may run, press enter. One trajectory, on your own model or key, and you get the output.</p>
+      <p class="sub">Describe a task, pick how long it may run, press Start. No account — connect a free model or local Ollama first; your key stays in this browser. One trajectory, one output.</p>
       <form class="bar" id="bar-form">
-        <textarea id="task" rows="2" placeholder="Describe the task…" autocomplete="off" aria-label="Task"></textarea>
+        <textarea id="task" rows="2" placeholder="Describe the task — e.g. “Research three launch angles and draft the best one”" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
         <div class="bar-row">
-          <div class="presets" id="presets" role="group" aria-label="How long it may run"></div>
-          <button type="submit" id="start">Start</button>
+          <span class="run-for" id="run-for-label">Run for</span>
+          <div class="presets" id="presets" role="group" aria-labelledby="run-for-label"></div>
+          <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
-        <button class="linkish" id="past-link" type="button">Dashboard</button>
+        <button class="linkish" id="past-link" type="button">Past runs</button>
+        <span class="quiet" id="preset-hint" aria-live="polite"></span>
       </div>
       <p class="notice" id="home-notice" role="alert"></p>
     </section>
 
     <section id="view-setup" hidden>
-      <h2>Connect a model</h2>
-      <p class="sub" style="margin-bottom:0">Free tiers and local models by default. Your key stays in this browser's local storage and is sent only to the provider you pick. It is never logged.</p>
+      <h2 tabindex="-1" data-focus>Connect a model</h2>
+      <p class="sub" style="margin-bottom:0">1. Pick a provider. 2. Paste its free key — or choose Ollama local, no key. 3. Validate &amp; save. Your key stays in this browser's local storage, is sent only to the provider you pick, and is never logged.</p>
+      <p class="setup-pending" id="setup-pending" hidden></p>
       <div class="providers" id="providers" role="group" aria-label="Provider"></div>
       <p class="hint" id="provider-note"></p>
       <div class="field" id="key-field">
         <label for="api-key" id="key-label">API key</label>
-        <input id="api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+        <div class="key-row"><input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key"><button class="ghost" id="key-toggle" type="button" aria-pressed="false">Show</button></div>
         <p class="hint" id="key-hint"></p>
       </div>
       <div class="field" id="ollama-field" hidden>
@@ -193,20 +212,21 @@
         <label for="daemon-pair">Daemon pairing code <span style="font-weight:400;color:var(--muted)">(optional)</span></label>
         <input id="daemon-pair" type="password" autocomplete="off" spellcheck="false" placeholder="Fresh code from the daemon pairing link, or its operator token">
         <p class="hint">One-time code from the daemon pairing link (valid ~2 minutes), or the operator token from the daemon machine. Pairing exchanges it for a scoped session token kept only in this browser; health checks are public, but runs require the session. Never paste a provider API key here.</p>
-        <button class="ghost" id="daemon-pair-btn" type="button">Pair daemon</button>
+        <button class="ghost" id="daemon-pair-btn" type="button" disabled>Pair daemon</button>
       </div>
       <div class="setup-actions">
         <button class="primary" id="setup-save" type="button">Validate &amp; save</button>
         <button class="ghost" id="setup-back" type="button">Back</button>
         <button class="ghost danger" id="setup-remove" type="button" hidden>Remove saved key</button>
       </div>
+      <p class="hint" id="setup-save-hint"></p>
       <p id="setup-status" aria-live="polite"></p>
     </section>
 
     <section id="view-run" hidden>
-      <p class="run-task" id="run-task"></p>
+      <p class="run-task" id="run-task" tabindex="-1" data-focus></p>
       <p class="clock" id="run-clock"></p>
-      <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step">Starting…</span></div>
+      <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
       <div class="run-controls">
         <button class="ghost" id="run-pause" type="button">Pause</button>
         <button class="ghost danger" id="run-kill" type="button">Kill run</button>
@@ -218,11 +238,12 @@
     </section>
 
     <section id="view-output" hidden>
-      <p class="output-label">Output<span class="tag unverified" id="output-verification">unverified</span></p>
+      <p class="output-label" tabindex="-1" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <p class="output-meta" id="output-meta"></p>
       <div class="output-actions">
         <button class="primary" id="output-new" type="button">New task</button>
+        <button class="ghost" id="output-copy" type="button">Copy output</button>
         <button class="ghost" id="output-download" type="button">Download journal</button>
         <button class="ghost" id="output-past" type="button">Past runs</button>
       </div>
@@ -233,20 +254,20 @@
     </section>
 
     <section id="view-past" hidden>
-      <h2>Past runs</h2>
+      <h2 tabindex="-1" data-focus>Past runs</h2>
       <ul class="past-list" id="past-list"></ul>
-      <p class="quiet" id="past-empty" hidden>No runs yet on this browser.</p>
+      <p class="quiet" id="past-empty" hidden>No runs yet on this browser. Start one from the task bar and it will land here with its output and replay.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
     </section>
     <section id="view-dashboard" hidden>
-      <h2>Dashboard</h2>
-      <p class="sub" style="margin-bottom:0">Winkit is a 24/7 agent harness: routing and token efficiency steered by recorded outcomes, learning from every run. Runs without a verify pass are tagged unverified. Everything it knows on this browser is below. Measured numbers are labelled measured; estimates are labelled fixture. Nothing is invented — empty means empty.</p>
-      <div class="dash-tabs" role="tablist" aria-label="Dashboard sections" id="dash-tabs"></div>
+      <h2 tabindex="-1" data-focus>Dashboard</h2>
+      <p class="sub" style="margin-bottom:0">Everything Winkit knows on this browser: runs, providers, ledger, routing, pillars, analytics. Measured means counted here; fixture means an estimate; empty means empty. Runs without a verify pass are tagged unverified.</p>
+      <div class="dash-tabs" role="group" aria-label="Dashboard sections" id="dash-tabs"></div>
       <div class="dash-panel" id="dash-panel"></div>
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account, no paid tier, no ads. If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing.</footer>
+  <footer>Runs on your compute or your key. No account, no paid tier, no ads, no third-party tracker — analytics stay in this browser (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, h = home, outside text fields.</footer>
 </div>
 <script>
 "use strict";
@@ -333,13 +354,13 @@ const PROVIDERS = {
   }
 };
 const PRESETS = [
-  { id: "10m", label: "10m", ms: 10 * 60e3 },
-  { id: "30m", label: "30m", ms: 30 * 60e3 },
-  { id: "1h", label: "1h", ms: 60 * 60e3 },
-  { id: "4h", label: "4h", ms: 4 * 60 * 60e3 },
-  { id: "12h", label: "12h", ms: 12 * 60 * 60e3 },
-  { id: "24h", label: "24h", ms: 24 * 60 * 60e3 },
-  { id: "until-done", label: "Until done", ms: null }
+  { id: "10m", label: "10m", spoken: "10 minutes", ms: 10 * 60e3 },
+  { id: "30m", label: "30m", spoken: "30 minutes", ms: 30 * 60e3 },
+  { id: "1h", label: "1h", spoken: "1 hour", ms: 60 * 60e3 },
+  { id: "4h", label: "4h", spoken: "4 hours", ms: 4 * 60 * 60e3 },
+  { id: "12h", label: "12h", spoken: "12 hours", ms: 12 * 60 * 60e3 },
+  { id: "24h", label: "24h", spoken: "24 hours", ms: 24 * 60 * 60e3 },
+  { id: "until-done", label: "Until done", spoken: "until done, no time cap", ms: null }
 ];
 const SETTINGS_KEY = "winkit.v2.settings";
 const RUNS_KEY = "winkit.v2.runs";
@@ -377,6 +398,89 @@ function saveRun(run) {
   runs.unshift(run);
   try { localStorage.setItem(RUNS_KEY, JSON.stringify(runs.slice(0, 20))); } catch { /* journal too large: keep the newest run only */
     try { localStorage.setItem(RUNS_KEY, JSON.stringify([run])); } catch { /* give up quietly, output is on screen */ } }
+}
+
+/* ---------- local-only analytics ----------
+   No third-party tracker, and none is sent anywhere: events live only in
+   this browser under winkit.events.v1 (capped at 500). Each event is
+   {t, event, utm:{source,medium,campaign,content}} plus, where relevant,
+   provider / engine / budget / status from a fixed allowlist. Task text,
+   keys, and other PII are never recorded — trackEvent drops every field
+   outside the allowlist, whatever the caller passes. UTM is first-touch:
+   the first non-empty utm_* set seen on a visit is persisted and stamped
+   on later events; later campaigns do not overwrite it. */
+const EVENTS_KEY = "winkit.events.v1";
+const EVENTS_CAP = 500;
+function emptyUtm() { return { source: "", medium: "", campaign: "", content: "" }; }
+function cleanUtmValue(v) { return String(v == null ? "" : v).trim().slice(0, 80); }
+function utmFromSearch(search) {
+  const q = new URLSearchParams(String(search || ""));
+  return {
+    source: cleanUtmValue(q.get("utm_source")),
+    medium: cleanUtmValue(q.get("utm_medium")),
+    campaign: cleanUtmValue(q.get("utm_campaign")),
+    content: cleanUtmValue(q.get("utm_content"))
+  };
+}
+function hasUtm(utm) { return !!(utm && (utm.source || utm.medium || utm.campaign || utm.content)); }
+function loadEventLog() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(EVENTS_KEY) || "null");
+    if (Array.isArray(raw)) return { firstTouch: emptyUtm(), events: raw };
+    if (raw && Array.isArray(raw.events)) {
+      const ft = raw.firstTouch || {};
+      return { firstTouch: { source: cleanUtmValue(ft.source), medium: cleanUtmValue(ft.medium), campaign: cleanUtmValue(ft.campaign), content: cleanUtmValue(ft.content) }, events: raw.events };
+    }
+  } catch { /* corrupted/blocked storage: start a fresh log */ }
+  return { firstTouch: emptyUtm(), events: [] };
+}
+function saveEventLog(log) {
+  const events = (log.events || []).slice(-EVENTS_CAP);
+  try { localStorage.setItem(EVENTS_KEY, JSON.stringify({ firstTouch: log.firstTouch || emptyUtm(), events })); } catch { /* storage full/blocked: analytics never break a run */ }
+  return events;
+}
+function trackEvent(event, extra) {
+  const log = loadEventLog();
+  const entry = { t: Date.now(), event: String(event), utm: Object.assign(emptyUtm(), log.firstTouch) };
+  const src = extra || {};
+  for (const k of ["provider", "engine", "budget", "status"]) {
+    if (src[k] != null && src[k] !== "") entry[k] = String(src[k]).slice(0, 80);
+  }
+  log.events.push(entry);
+  saveEventLog(log);
+  return entry;
+}
+function trackVisit() {
+  const log = loadEventLog();
+  const utm = utmFromSearch(location.search);
+  if (!hasUtm(log.firstTouch) && hasUtm(utm)) { log.firstTouch = utm; saveEventLog(log); }
+  return trackEvent("visit");
+}
+/* first_run = first run start by this browser, second_task = the second
+   distinct run start. Prior starts are counted from the event log and
+   from saved runs, so clearing analytics (or arriving with runs from
+   before analytics existed) cannot relabel a later run as the first. */
+function trackRunStart(engine) {
+  const events = loadEventLog().events;
+  const seen = (events.some((e) => e.event === "first_run") ? 1 : 0) + (events.some((e) => e.event === "second_task") ? 1 : 0);
+  const prior = Math.max(seen, Math.min(loadRuns().length, 2));
+  if (prior === 0) return trackEvent("first_run", { provider: settings.providerId, engine, budget: settings.preset });
+  if (prior === 1) return trackEvent("second_task", { provider: settings.providerId, engine, budget: settings.preset });
+  return null;
+}
+function analyticsSummary(events) {
+  const list = Array.isArray(events) ? events : [];
+  const counts = {};
+  const bySource = {};
+  for (const e of list) {
+    if (!e || typeof e.event !== "string") continue;
+    counts[e.event] = (counts[e.event] || 0) + 1;
+    const source = (e.utm && e.utm.source) || "(direct / none)";
+    if (!bySource[source]) bySource[source] = {};
+    bySource[source][e.event] = (bySource[source][e.event] || 0) + 1;
+  }
+  const funnel = ["visit", "connect", "first_run", "second_task"].map((event) => ({ event, count: counts[event] || 0 }));
+  return { total: list.length, counts, funnel, bySource };
 }
 
 function fmtDuration(ms) {
@@ -564,6 +668,8 @@ const VIEWS = ["home", "setup", "run", "output", "past", "dashboard"];
 function show(view) {
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
   window.scrollTo(0, 0);
+  const target = document.querySelector("#view-" + view + " [data-focus]");
+  if (target) target.focus({ preventScroll: true });
 }
 function currentPreset() { return PRESETS.find((p) => p.id === settings.preset) || PRESETS[1]; }
 function hasUsableModel() {
@@ -575,7 +681,7 @@ function refreshModelLink() {
   const id = settings.providerId;
   $("model-link").textContent = hasUsableModel()
     ? PROVIDERS[id].name + " · " + effectiveModel(id) + (effectiveModel(id) !== settings.model ? " (preferred over " + settings.model + " router)" : "") + " — change"
-    : "Connect a free model or local Ollama";
+    : "Connect a free model first — or local Ollama";
 }
 
 /* ---------- home ---------- */
@@ -587,10 +693,19 @@ function renderPresets() {
     b.type = "button";
     b.className = "preset";
     b.textContent = p.label;
+    b.setAttribute("aria-label", "Run for " + p.spoken);
+    b.title = "Run for " + p.spoken;
     b.setAttribute("aria-pressed", String(p.id === settings.preset));
     b.addEventListener("click", () => { settings.preset = p.id; saveSettings(); renderPresets(); });
     box.appendChild(b);
   }
+  const cur = currentPreset();
+  $("preset-hint").textContent = cur.ms == null
+    ? "Until done has no time cap: it stops when the model says done, at the step limit, or when you kill it. Free-tier quota still applies."
+    : "Runs up to " + cur.spoken + "; it may finish sooner.";
+}
+function refreshStart() {
+  $("start").disabled = !!active || starting || !$("task").value.trim();
 }
 function autoGrow() {
   const t = $("task");
@@ -628,10 +743,22 @@ function renderSetup() {
     $("key-hint").innerHTML = esc(p.keyHint) + (p.keyUrl ? ' <a href="' + esc(p.keyUrl) + '" target="_blank" rel="noopener noreferrer">Get a key</a>' : "");
   }
   $("setup-remove").hidden = !(settings.keys[setupProvider] || settings.validated[setupProvider]);
+  $("api-key").type = "password";
+  $("key-toggle").textContent = "Show";
+  $("key-toggle").setAttribute("aria-pressed", "false");
+  const pend = $("setup-pending");
+  pend.hidden = !pendingTask;
+  if (pendingTask) pend.textContent = "Your task is saved and starts right after you connect: \u201c" + pendingTask.slice(0, 160) + "\u201d (" + currentPreset().label + "). Nothing has run yet.";
   const sel = $("model-select");
   sel.innerHTML = "";
   const known = settings.validated[setupProvider];
   const models = sortOffered(setupProvider, Array.isArray(known) && known.length ? known : (p.freeModels.length ? p.freeModels : [p.defaultModel].filter(Boolean)));
+  if (!models.length) {
+    const o = document.createElement("option");
+    o.value = ""; o.disabled = true; o.selected = true;
+    o.textContent = p.local ? "Validate to load models from your machine" : "Validate to load the current model list";
+    sel.appendChild(o);
+  }
   for (const m of models) {
     const o = document.createElement("option");
     o.value = m;
@@ -651,10 +778,24 @@ function renderSetup() {
   $("setup-status").textContent = "";
   $("setup-status").className = "";
   refreshSetupSave();
+  refreshPairBtn();
 }
 function refreshSetupSave() {
   const p = PROVIDERS[setupProvider];
-  $("setup-save").disabled = !p.local && !$("api-key").value.trim();
+  const missingKey = !p.local && !$("api-key").value.trim();
+  $("setup-save").disabled = missingKey;
+  $("setup-save-hint").textContent = missingKey
+    ? "Paste a " + p.name + " key to enable Validate & save — or choose Ollama local above, which needs no key."
+    : p.local ? "No key needed. Validate reads the models already pulled on your machine." : "";
+}
+function refreshPairBtn() {
+  $("daemon-pair-btn").disabled = !$("daemon-pair").value.trim();
+}
+function validHttpUrl(value) {
+  try {
+    const u = new URL(String(value || "").trim());
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch { return false; }
 }
 function openSetup() { setupProvider = settings.providerId; renderSetup(); show("setup"); }
 
@@ -665,7 +806,13 @@ async function saveSetup() {
   status.className = ""; status.textContent = "Checking with " + p.name + "…";
   btn.disabled = true;
   try {
-    if (p.local) settings.ollamaUrl = $("ollama-url").value.trim().replace(/\/+$/, "") || PROVIDERS.ollama.base;
+    if (p.local) {
+      const ollama = $("ollama-url").value.trim() || PROVIDERS.ollama.base;
+      if (!validHttpUrl(ollama)) throw new ProviderError(0, "That Ollama address is not a valid http(s) URL. It usually looks like http://localhost:11434/v1 — fix it and validate again.");
+      settings.ollamaUrl = ollama.replace(/\/+$/, "");
+    }
+    const runnerCheck = $("runner-url").value.trim();
+    if (runnerCheck && !validHttpUrl(runnerCheck)) throw new ProviderError(0, "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7311 — fix it, or clear the field to run in this tab.");
     const key = p.local ? "" : $("api-key").value.trim();
     if (!p.local && !key) throw new ProviderError(0, "Paste a " + p.name + " key first, or pick Ollama local if you run models on this machine.");
     const offered = await validateProvider(setupProvider, key);
@@ -678,6 +825,7 @@ async function saveSetup() {
     const runner = $("runner-url").value.trim().replace(/\/+$/, "");
     settings.runnerUrl = runner;
     saveSettings();
+    trackEvent("connect", { provider: setupProvider, engine: p.local ? "ollama local" : "provider", budget: settings.preset });
     renderSetup();
     status.className = "ok";
     status.textContent = p.name + " answered. Using " + settings.model + ". Key saved only in this browser.";
@@ -783,7 +931,7 @@ function renderPast() {
 }
 
 /* ---------- dashboard ---------- */
-const DASH_TABS = [["runs","Runs"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"]];
+const DASH_TABS = [["runs","Runs"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"],["analytics","Analytics"]];
 let dashTab = "runs";
 function dashCards(cards) {
   return '<div class="cards">' + cards.map(([v,l]) =>
@@ -794,7 +942,7 @@ function renderDashboard() {
   for (const [id,label] of DASH_TABS) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "dash-tab"; b.textContent = label;
-    b.setAttribute("role","tab"); b.setAttribute("aria-selected", String(id === dashTab));
+    b.setAttribute("aria-pressed", String(id === dashTab));
     b.addEventListener("click", () => { dashTab = id; renderDashboard(); });
     tabs.appendChild(b);
   }
@@ -860,6 +1008,59 @@ function renderDashboard() {
         (start ? '<div class="m">' + esc(start.text.slice(0, 240)) + "</div>" : "") + "</li>";
     }).join("") + "</ul>" +
     '<p class="hint">In-browser runs use the one connected model. Paired-daemon runs route per step across enabled providers (dual-price pacing, cascade, cross-family review); those decisions are journaled by the daemon.</p>';
+  } else if (dashTab === "analytics") {
+    const log = loadEventLog();
+    const sum = analyticsSummary(log.events);
+    const label = { visit: "Visits", connect: "Connected a model", first_run: "First run started", second_task: "Second task started", run_done: "Runs finished", run_failed: "Runs failed" };
+    const funnelRows = sum.funnel.map((f, i) => {
+      const prev = i ? sum.funnel[i - 1].count : 0;
+      const pct = i && prev ? " · " + Math.round(100 * f.count / prev) + "% of previous step" : "";
+      return "<li><b>" + esc(label[f.event]) + "</b> — " + f.count + '<div class="m">' + esc(f.event) + pct + "</div></li>";
+    }).join("");
+    const sourceRows = Object.entries(sum.bySource)
+      .sort((a, b) => (b[1].visit || 0) - (a[1].visit || 0))
+      .map(([source, c]) => "<li><b>" + esc(source) + "</b>" +
+        '<div class="m">' + (c.visit || 0) + " visits · " + (c.connect || 0) + " connects · " +
+        (c.first_run || 0) + " first runs · " + (c.second_task || 0) + " second tasks</div></li>").join("");
+    panel.innerHTML =
+      '<p class="hint">Local-only: analytics stay in this browser. There is no third-party tracker and nothing is sent anywhere. ' +
+      "Events record only the step, time, first-touch utm_* tags, and provider/engine/budget where relevant — never task text, keys, or other personal data. " +
+      "Counts are events on this browser, not people; clearing below resets them. Capped at the newest " + EVENTS_CAP + " events.</p>" +
+      dashCards([
+        [String(sum.counts.visit || 0), "visits recorded"],
+        [String(sum.counts.connect || 0), "model connections"],
+        [String(sum.counts.first_run || 0), "first runs started"],
+        [String(sum.counts.second_task || 0), "second tasks started"],
+        [String(sum.counts.run_done || 0), "runs finished (done / time-up / step-limit)"],
+        [String(sum.counts.run_failed || 0), "runs failed"],
+        [String(sum.total), "events stored (cap " + EVENTS_CAP + ")"],
+        [hasUtm(log.firstTouch) ? (log.firstTouch.source || "(no source)") : "(direct / none)", "first-touch utm_source"]
+      ]) +
+      "<h3>Funnel</h3>" +
+      (sum.total ? '<ul class="rows">' + funnelRows + "</ul>"
+        : '<p class="quiet">No analytics events yet on this browser. A visit is recorded when the page loads; connect a model and start a task to fill the funnel.</p>') +
+      "<h3>By utm_source</h3>" +
+      (sourceRows ? '<ul class="rows">' + sourceRows + "</ul>" : '<p class="quiet">Nothing to break down yet.</p>') +
+      '<div class="setup-actions">' +
+      '<button class="ghost" id="analytics-export" type="button">Export JSON</button>' +
+      '<button class="ghost danger" id="analytics-clear" type="button">Clear analytics</button></div>' +
+      '<p class="hint" id="analytics-status" aria-live="polite"></p>';
+    $("analytics-export").addEventListener("click", () => {
+      const fresh = loadEventLog();
+      const payload = { exportedAt: new Date().toISOString(), note: "Winkit local-only analytics. No task text, keys, or PII.", firstTouch: fresh.firstTouch, events: fresh.events };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "winkit-events.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      $("analytics-status").textContent = "Exported " + fresh.events.length + " event(s) as winkit-events.json.";
+    });
+    $("analytics-clear").addEventListener("click", () => {
+      if (!confirm("Clear all analytics events stored in this browser? Runs and saved keys are not touched.")) return;
+      try { localStorage.removeItem(EVENTS_KEY); } catch { /* ignore */ }
+      renderDashboard();
+    });
   } else {
     const half = Math.floor(runs.length / 2);
     const rate = (arr) => arr.length ? Math.round(100 * arr.filter(r => r.status === "done").length / arr.length) + "%" : "—";
@@ -883,6 +1084,8 @@ function renderDashboard() {
 
 /* ---------- run engine ---------- */
 let active = null;
+let starting = false;
+let killArmed = false;
 let daemonBase = null;
 
 function newRun(task, preset, engine, model) {
@@ -930,6 +1133,8 @@ function beginRunView(run) {
   $("run-task").textContent = run.task;
   $("run-journal").innerHTML = "";
   $("run-pause").textContent = "Pause";
+  killArmed = false;
+  $("run-kill").textContent = "Kill run";
   $("run-pulse").className = "pulse";
   setStep("Starting…");
   show("run");
@@ -947,9 +1152,14 @@ function finishRun(status, output) {
   run.output = output || "";
   run.elapsedMs = Math.round(active.elapsedMs);
   run.endedAt = Date.now();
+  const doneLike = ["done", "time-up", "step-limit"].includes(status);
+  if (doneLike || status === "failed") {
+    trackEvent(doneLike ? "run_done" : "run_failed",
+      { provider: settings.providerId, engine: run.engine, budget: run.preset, status });
+  }
   active = null;
   saveRun(run);
-  $("start").disabled = false;
+  refreshStart();
   showOutput(run);
 }
 async function waitWhilePaused() {
@@ -1365,20 +1575,25 @@ async function runInBrowser(task, preset) {
 
 /* ---------- start / controls ---------- */
 async function startRun(task) {
-  if (active) return;
+  if (active || starting) return;
+  starting = true;
   const preset = currentPreset();
   $("home-notice").textContent = "";
-  $("start").disabled = true;
-  setStepSafe("Checking for a paired daemon…");
-  const base = await probeDaemon();
-  if (base) { await runViaDaemon(base, task, preset); return; }
-  if (hasUsableModel()) { await runInBrowser(task, preset); return; }
-  $("start").disabled = false;
-  pendingTask = task;
-  openSetup();
-  const status = $("setup-status");
-  status.className = "";
-  status.textContent = "One step first: connect a free model or local Ollama, and this task starts right after — \"" + task.slice(0, 120) + "\" (" + preset.label + ").";
+  refreshStart();
+  try {
+    setStepSafe("Checking for a paired daemon…");
+    const base = await probeDaemon();
+    if (base) { trackRunStart("local daemon"); await runViaDaemon(base, task, preset); return; }
+    if (hasUsableModel()) { trackRunStart("this tab"); await runInBrowser(task, preset); return; }
+    pendingTask = task;
+    openSetup();
+    const status = $("setup-status");
+    status.className = "";
+    status.textContent = "One step first: connect a free model or local Ollama, and this task starts right after.";
+  } finally {
+    starting = false;
+    refreshStart();
+  }
 }
 function setStepSafe(text) { if (!$("view-run").hidden) setStep(text); }
 
@@ -1391,22 +1606,37 @@ $("bar-form").addEventListener("submit", (e) => {
 $("task").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("bar-form").requestSubmit(); }
 });
-$("task").addEventListener("input", autoGrow);
+$("task").addEventListener("input", () => { autoGrow(); refreshStart(); if ($("task").value.trim()) $("home-notice").textContent = ""; });
 $("model-link").addEventListener("click", openSetup);
-$("past-link").addEventListener("click", renderDashboard);
+$("past-link").addEventListener("click", renderPast);
 $("dashboard-link").addEventListener("click", renderDashboard);
 $("dash-back").addEventListener("click", () => { show("home"); $("task").focus(); });
 $("api-key").addEventListener("input", refreshSetupSave);
+$("key-toggle").addEventListener("click", () => {
+  const input = $("api-key");
+  const showKey = input.type === "password";
+  input.type = showKey ? "text" : "password";
+  $("key-toggle").textContent = showKey ? "Hide" : "Show";
+  $("key-toggle").setAttribute("aria-pressed", String(showKey));
+  input.focus();
+});
+$("daemon-pair").addEventListener("input", refreshPairBtn);
 $("past-back").addEventListener("click", () => show("home"));
 $("setup-back").addEventListener("click", () => { pendingTask = null; show("home"); });
 $("setup-save").addEventListener("click", saveSetup);
 $("daemon-pair-btn").addEventListener("click", async () => {
   const status = $("setup-status");
   const base = $("runner-url").value.trim().replace(/\/+$/, "") || DEFAULT_RUNNER;
+  if (!validHttpUrl(base)) {
+    status.className = "err";
+    status.textContent = "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7311 — fix it and pair again.";
+    return;
+  }
   status.className = "";
   status.textContent = "Pairing with the daemon…";
   const r = await claimPairing(base, $("daemon-pair").value);
   $("daemon-pair").value = "";
+  refreshPairBtn();
   if (r.ok) {
     settings.runnerUrl = base; saveSettings();
     status.className = "ok";
@@ -1447,6 +1677,14 @@ $("run-pause").addEventListener("click", async () => {
 });
 $("run-kill").addEventListener("click", async () => {
   if (!active) return;
+  if (!killArmed) {
+    killArmed = true;
+    $("run-kill").textContent = "Tap again to kill";
+    setTimeout(() => { if (killArmed) { killArmed = false; $("run-kill").textContent = "Kill run"; } }, 4000);
+    return;
+  }
+  killArmed = false;
+  $("run-kill").textContent = "Kill run";
   const wasInFlight = active.inFlight;
   active.killedInFlight = wasInFlight;
   active.killed = true;
@@ -1466,8 +1704,19 @@ $("run-kill").addEventListener("click", async () => {
   }
   /* In-browser runs finish through their loop noticing `killed`. */
 });
-$("output-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); $("task").focus(); });
-$("output-past").addEventListener("click", renderDashboard);
+$("output-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); refreshStart(); $("task").focus(); });
+$("output-past").addEventListener("click", renderPast);
+$("output-copy").addEventListener("click", async () => {
+  if (!shownRun) return;
+  const btn = $("output-copy");
+  try {
+    await navigator.clipboard.writeText(shownRun.output || "");
+    btn.textContent = "Copied";
+  } catch {
+    btn.textContent = "Copy failed — use Download";
+  }
+  setTimeout(() => { btn.textContent = "Copy output"; }, 2500);
+});
 $("output-download").addEventListener("click", () => {
   if (!shownRun) return;
   const lines = [
@@ -1511,9 +1760,11 @@ window.addEventListener("beforeunload", (e) => {
   }
   if (changed) { try { localStorage.setItem(RUNS_KEY, JSON.stringify(runs)); } catch { /* ignore */ } }
 })();
+trackVisit();
 renderPresets();
 refreshModelLink();
 autoGrow();
+refreshStart();
 probeDaemon();
 if (location.hash.startsWith("#pair=")) {
   /* Pairing links land here; claim the one-time code once, then it is gone

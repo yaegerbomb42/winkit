@@ -4,6 +4,8 @@ Phase 1/2 output of the VPS reliability mission, keyless edition: public
 doctor checks (live, below) + this proposal built from `inventory.md`
 (2026-12-16 snapshot), `services.json`, and `DEPLOY-VNEXT.md`.
 
+> **Update 2026-12-19:** yaeger-api and litellm were removed from the VPS and the repo; proposal rows about them (D8/U2/U7 in part) are historical and no longer actionable.
+>
 > **Nothing in Phase 3 executes without (1) owner approval of this plan,
 > (2) SSH access (`yaeger-vps` break-glass or a named `yaeger-agent` key),
 > (3) a fresh read-only inventory (`make inventory` + `make doctor`), and

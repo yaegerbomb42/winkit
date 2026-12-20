@@ -180,4 +180,107 @@ assert.equal(replayOutputText({ steps: [{ kind: "error", detail: "10 turns\nboom
 assert.equal(replayOutputText({ steps: [] }), "");
 assert.equal(replayOutputText(null), "");
 
+/* CEO cycle 2: local-only analytics, no third-party tracker. */
+for (const tracker of ["google-analytics", "googletagmanager", "gtag(", "plausible", "posthog", "mixpanel", "hotjar", "fathom", "umami"]) {
+  assert.ok(!html.toLowerCase().includes(tracker), "no third-party tracker: " + tracker);
+}
+assert.ok(js.includes('const EVENTS_KEY = "winkit.events.v1"'), "analytics storage key");
+assert.ok(js.includes("const EVENTS_CAP = 500"), "analytics cap 500");
+assert.ok(html.includes("analytics stay in this browser"), "visible local-only note");
+for (const ev of ["visit", "connect", "first_run", "second_task", "run_done", "run_failed"]) {
+  assert.ok(js.includes('"' + ev + '"'), "analytics event " + ev);
+}
+assert.ok(js.includes('"Analytics"'), "analytics dashboard tab");
+assert.ok(js.includes('id="analytics-export"') && js.includes("Export JSON"), "analytics export button");
+assert.ok(js.includes('id="analytics-clear"') && js.includes("Clear analytics"), "analytics clear button");
+assert.ok(js.includes("By utm_source") && js.includes("Funnel"), "funnel + utm_source breakdown");
+assert.ok(js.includes("winkit-events.json"), "export filename");
+
+/* Analytics behaviour with a stubbed localStorage/location/settings. */
+const store = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (store.has(k) ? store.get(k) : null),
+  setItem: (k, v) => store.set(k, String(v)),
+  removeItem: (k) => store.delete(k)
+};
+globalThis.location = { search: "?utm_source=hn&utm_medium=social&utm_campaign=launch&utm_content=post1" };
+globalThis.__runs = [];
+const analytics = eval(
+  'const EVENTS_KEY = "winkit.events.v1"; const EVENTS_CAP = 500;' +
+  "let settings = { providerId: 'gemini', preset: '30m' };" +
+  "function loadRuns() { return globalThis.__runs; }" +
+  ["emptyUtm", "cleanUtmValue", "utmFromSearch", "hasUtm", "loadEventLog", "saveEventLog", "trackEvent", "trackVisit", "trackRunStart", "analyticsSummary"]
+    .map((n) => extract(n)).join("\n") +
+  "; ({ trackEvent, trackVisit, trackRunStart, loadEventLog, analyticsSummary, utmFromSearch })"
+);
+assert.deepEqual(analytics.utmFromSearch("?utm_source=a&utm_campaign=b"),
+  { source: "a", medium: "", campaign: "b", content: "" });
+analytics.trackVisit();
+globalThis.location = { search: "?utm_source=other&utm_campaign=later" };
+analytics.trackVisit();
+let log = analytics.loadEventLog();
+assert.equal(log.events.length, 2, "two visits recorded");
+assert.equal(log.firstTouch.source, "hn", "first-touch utm persisted");
+assert.ok(log.events.every((e) => e.utm.source === "hn" && e.utm.campaign === "launch"),
+  "later campaign does not overwrite first-touch");
+/* Privacy allowlist: task text / keys passed by a buggy caller are dropped. */
+analytics.trackEvent("connect", { provider: "gemini", engine: "provider", budget: "30m", task: "SECRET TASK", key: "sk-secret-999", apiKey: "sk-secret-999" });
+const rawLog = store.get("winkit.events.v1");
+assert.ok(!rawLog.includes("SECRET TASK") && !rawLog.includes("sk-secret-999"), "no task text or keys in analytics");
+const connectEv = analytics.loadEventLog().events.at(-1);
+assert.deepEqual(Object.keys(connectEv).sort(), ["budget", "engine", "event", "provider", "t", "utm"]);
+/* first_run / second_task are the first two distinct run starts only. */
+analytics.trackRunStart("this tab");
+globalThis.__runs = [{ id: "r1" }];
+analytics.trackRunStart("this tab");
+globalThis.__runs = [{ id: "r2" }, { id: "r1" }];
+assert.equal(analytics.trackRunStart("this tab"), null, "third run start emits neither first nor second");
+log = analytics.loadEventLog();
+assert.equal(log.events.filter((e) => e.event === "first_run").length, 1);
+assert.equal(log.events.filter((e) => e.event === "second_task").length, 1);
+const sum = analytics.analyticsSummary(log.events);
+assert.deepEqual(sum.funnel.map((f) => [f.event, f.count]),
+  [["visit", 2], ["connect", 1], ["first_run", 1], ["second_task", 1]]);
+assert.equal(sum.bySource.hn.visit, 2, "by utm_source grouping");
+assert.equal(analytics.analyticsSummary([]).funnel[0].count, 0, "empty summary is honest zero");
+/* Cap: newest 500 kept. */
+store.set("winkit.events.v1", JSON.stringify({ firstTouch: { source: "hn", medium: "", campaign: "", content: "" },
+  events: Array.from({ length: 500 }, (_, i) => ({ t: i, event: "visit", utm: { source: "hn", medium: "", campaign: "", content: "" } })) }));
+analytics.trackEvent("connect", { provider: "groq" });
+log = analytics.loadEventLog();
+assert.equal(log.events.length, 500, "event log capped at 500");
+assert.equal(log.events.at(-1).event, "connect", "newest event kept at cap");
+assert.equal(log.events[0].t, 1, "oldest event dropped at cap");
+
+/* CEO cycle 2: stranger-friction fixes. */
+assert.match(html, /connect a free model or local Ollama first/, "first paint names the connect gate");
+assert.match(html, /id="run-for-label">Run for</, "visible preset label");
+assert.ok(js.includes('spoken: "until done, no time cap"'), "preset spoken labels");
+assert.ok(js.includes("Until done has no time cap"), "until-done quota warning");
+assert.match(html, /\.presets\{display:flex;flex-wrap:wrap/, "presets wrap instead of hidden horizontal scroll");
+assert.match(html, /@media \(max-width:560px\)/, "mobile layout rules");
+assert.match(html, /:focus-visible\{outline:/, "visible keyboard focus");
+assert.match(html, /\.field input,\.field select\{[^}]*font-size:16px/, "16px inputs prevent iOS focus zoom");
+assert.ok(js.includes("refreshStart"), "Start disabled until a task is typed");
+assert.match(html, /id="start" disabled/, "Start starts disabled with empty task");
+assert.match(html, /id="past-link"[^>]*>Past runs</, "past-runs link labelled literally, not duplicate Dashboard");
+assert.ok(js.includes('$("past-link").addEventListener("click", renderPast)'), "past-runs link opens past runs");
+assert.match(html, /id="setup-pending"/, "pending-task banner in setup");
+assert.ok(js.includes("Your task is saved and starts right after you connect"), "connect gate explains saved task");
+assert.match(html, /id="setup-save-hint"/, "disabled validate explains itself");
+assert.ok(js.includes("to enable Validate & save"), "validate hint copy");
+assert.match(html, /id="key-toggle"/, "show/hide key toggle");
+assert.ok(js.includes("Validate to load models from your machine"), "empty model select placeholder");
+assert.ok(js.includes("refreshPairBtn"), "pair button disabled until a code is pasted");
+const validHttpUrl = eval("(" + extract("validHttpUrl").replace(/^function validHttpUrl/, "function") + ")");
+assert.equal(validHttpUrl("http://localhost:7311"), true);
+assert.equal(validHttpUrl("localhost:7311"), false, "scheme-less daemon address rejected with plain copy");
+assert.equal(validHttpUrl("javascript:alert(1)"), false);
+assert.match(html, /id="output-copy"/, "copy-output button");
+assert.ok(js.includes("Tap again to kill"), "kill is two-step, no accidental tap");
+assert.ok(js.includes("if (active || starting) return"), "double-submit guard while probing daemon");
+assert.match(html, /data-focus/, "view changes move focus for keyboard/screen-reader users");
+assert.match(html, /id="run-step" aria-live="polite"/, "run step announced");
+assert.ok(!js.includes('setAttribute("role","tab")'), "dashboard tabs are honest toggle buttons, not fake tabs");
+
 console.log("winkit-v2-ui: all checks passed");

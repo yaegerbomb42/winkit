@@ -8,7 +8,6 @@
 //   node ops/scripts/repo.mjs help
 //   node ops/scripts/repo.mjs list              # service registry
 //   node ops/scripts/repo.mjs check             # offline repo checks
-//   node ops/scripts/repo.mjs api [filter]      # API route map lookup
 //   node ops/scripts/repo.mjs storage           # persistence scan
 //   node ops/scripts/repo.mjs doctor|health|status|inventory|backup|
 //        logs|restart|deploy|shell [...args]           # -> vps.mjs
@@ -16,7 +15,7 @@
 // Zero dependencies (Node >= 20 builtins).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -28,7 +27,6 @@ const REPO_ROOT = resolve(OPS_DIR, "..");
 const CHECKS = [
   ["bridge-integrity", ["check-bridge.mjs"]],
   ["env+secrets-audit", ["audit-env.mjs"]],
-  ["api-route-drift", ["api-routes.mjs", "--check"]],
   ["storage-scan", ["audit-storage.mjs"]],
 ];
 
@@ -53,36 +51,18 @@ function cmdList() {
   console.log("\nlive truth: make doctor");
 }
 
-function cmdApi(filter) {
-  const file = join(OPS_DIR, "api-routes.json");
-  if (!existsSync(file)) {
-    console.error("error: ops/api-routes.json is missing - run: node ops/scripts/api-routes.mjs --write");
-    process.exit(2);
-  }
-  const art = JSON.parse(readFileSync(file, "utf8"));
-  const q = (filter || "").toLowerCase();
-  const rows = art.routes.filter((r) => !q || r.pattern.toLowerCase().includes(q));
-  for (const r of rows) {
-    console.log(r.pattern.padEnd(36) + " " + r.match.padEnd(7) + " " + (r.methods.join(",") || "n/a").padEnd(16) + " L" + r.lines.join(",L"));
-  }
-  console.log("");
-  console.log(rows.length + " of " + art.routes.length + " routes" + (q ? ' matching "' + q + '"' : "") + " - full doc: ops/API-ROUTES.md");
-}
-
 function cmdHelp() {
   console.log(
     "repo - unified repo CLI\n" +
     "\n" +
     "  repo list                 service registry (ops/services.json)\n" +
-    "  repo check                offline repo checks (bridge, env+secrets, route drift, storage)\n" +
-    "  repo api [filter]         yaeger-api route map (ops/API-ROUTES.md)\n" +
+    "  repo check                offline repo checks (bridge, env+secrets, storage)\n" +
     "  repo storage              persistence touchpoint scan\n" +
     "  repo <vps-cmd> [args]     passthrough to ops/scripts/vps.mjs:\n" +
     "                                   " + [...VPS_COMMANDS].join(" ") + "\n" +
     "\n" +
     "examples:\n" +
     "  node ops/scripts/repo.mjs check\n" +
-    "  node ops/scripts/repo.mjs api health\n" +
     "  node ops/scripts/repo.mjs logs winkit 200\n" +
     "  make check                       same as 'check' via Makefile\n"
   );
@@ -94,7 +74,6 @@ if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
   process.exit(0);
 }
 if (cmd === "list") { cmdList(); process.exit(0); }
-if (cmd === "api") { cmdApi(rest[0]); process.exit(0); }
 if (cmd === "check") {
   console.log("repo check - offline repo checks\n");
   const failed = [];
