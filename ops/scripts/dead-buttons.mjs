@@ -38,9 +38,9 @@ function parseArgs(argv) {
 function attrsOf(tag) {
   const attrs = {};
   const body = tag.replace(/^<[a-z0-9-]+/i, "").replace(/\/?>$/, "");
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)(?:\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>`]+)))?/g;
+  const re = /([a-zA-Z_:][-\w:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>`]+)))?/g;
   let m;
-  while ((m = re.exec(body))) attrs[m[1].toLowerCase()] = m[3] ?? m[4] ?? m[5] ?? "";
+  while ((m = re.exec(body))) attrs[m[1].toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
   return attrs;
 }
 
@@ -79,29 +79,33 @@ export function scriptText(html, fileDir) {
 }
 
 const refPatterns = (id) => [
-  new RegExp(`getElementById\\(\\s*["']${escapeRe(id)}["']`),
-  new RegExp(`\\$\\(\\s*["']#?${escapeRe(id)}["']`),
-  new RegExp(`querySelector(?:All)?\\(\\s*["'][^"']*#${escapeRe(id)}["']`),
+  new RegExp(String.raw`getElementById\(\s*["']${escapeRe(id)}["']`),
+  new RegExp(String.raw`\$\(\s*["']#?${escapeRe(id)}["']`),
+  new RegExp(String.raw`querySelector(?:All)?\(\s*["'][^"']*#${escapeRe(id)}["']`),
   new RegExp(`["']#${escapeRe(id)}["']`),
-  new RegExp(`\\b${escapeRe(id)}\\b`),
+  new RegExp(String.raw`\b${escapeRe(id)}\b`),
 ];
-const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+
+const INLINE_HANDLERS = ["onclick", "oninput", "onchange", "onkeydown"];
+const hasInlineHandler = (a) => INLINE_HANDLERS.some((k) => a[k]);
+const hasRealHref = (a) => a.href && a.href !== "#" && !/^javascript:/i.test(a.href);
+const isSubmitLike = (a) => a.type === "submit" || a.type === "reset";
+const idReferenced = (a, script) => Boolean(a.id) && refPatterns(a.id).some((re) => re.test(script));
+const dataHooksOf = (a) => Object.keys(a).filter((k) => k.startsWith("data-") && k !== "data-testid");
+const hookReferenced = (hooks, script) => hooks.some((k) => script.includes(k) || script.includes(`[${k}`));
+const hasAriaHook = (a) => a.role || a["aria-controls"] || a["aria-expanded"];
 
 export function classify(element, script) {
   const a = element.attrs;
   if (a.disabled !== undefined || a["aria-disabled"] === "true") return "disabled";
-  if (a.onclick || a.oninput || a.onchange || a.onkeydown) return "handled";
-  if (a.href && a.href !== "#" && !/^javascript:/i.test(a.href)) return "handled";
-  if (a.type === "submit" || a.type === "reset") return "handled";
-  const id = a.id || "";
-  if (id && refPatterns(id).some((re) => re.test(script))) return "handled";
-  const dataHooks = Object.keys(a).filter((k) => k.startsWith("data-") && k !== "data-testid");
+  if (hasInlineHandler(a) || hasRealHref(a) || isSubmitLike(a) || idReferenced(a, script)) return "handled";
+  const dataHooks = dataHooksOf(a);
   if (dataHooks.length) {
     // A data hook counts as handled only when the script actually mentions it.
-    if (dataHooks.some((k) => script.includes(k) || script.includes(`[${k}`))) return "handled";
-    return "review";
+    return hookReferenced(dataHooks, script) ? "handled" : "review";
   }
-  if (a.role || a["aria-controls"] || a["aria-expanded"]) return "review";
+  if (hasAriaHook(a)) return "review";
   return "suspect";
 }
 

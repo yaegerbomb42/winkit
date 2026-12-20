@@ -101,3 +101,15 @@ test("release records validate and rollback refuses to guess", () => {
   assert.equal(bad.ok, false);
   assert.equal(bad.steps.length, 0);
 });
+
+test("untrusted record/plan values are never echoed into errors or shell commands", () => {
+  const secretish = "sk-live-do-not-print";
+  const v = validateReleaseRecord({ expectedCommit: "936e9ca16810", mode: secretish });
+  assert.equal(v.ok, false);
+  assert.equal(v.errors.join(" ").includes(secretish), false);
+  const plan = planRelease({ mode: `repo'; rm -rf /; echo '`, expectedCommit: "junk; rm -rf /" });
+  const text = plan.map((s) => s.command).join("\n");
+  assert.equal(text.includes("rm -rf /;"), false);
+  assert.match(plan.find((s) => s.id === "deploy-daemon").command, /--mode repo/);
+  assert.match(plan.find((s) => s.id === "verify").command, /<main-sha>/);
+});

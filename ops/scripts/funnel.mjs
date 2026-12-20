@@ -25,6 +25,17 @@ function argValue(argv, name) {
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : undefined;
 }
 
+function stripTrailingSlashes(s) {
+  let out = String(s);
+  while (out.endsWith("/")) out = out.slice(0, -1);
+  return out;
+}
+// Remote/file summaries are untrusted: counts must be numbers and labels
+// must not smuggle newlines/control chars into the printed table.
+const asCount = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const asRate = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+const cleanLabel = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ");
+
 async function load(argv) {
   const file = argValue(argv, "--file");
   if (file) {
@@ -38,7 +49,7 @@ async function load(argv) {
     if (raw.funnel) return { summary: raw, source: file };
     throw new Error(`${file}: expected an event array, {events}, or a summary with .funnel`);
   }
-  const url = (argValue(argv, "--url") || "http://127.0.0.1:7777").replace(/\/+$/, "");
+  const url = stripTrailingSlashes(argValue(argv, "--url") || "http://127.0.0.1:7777");
   const token = argValue(argv, "--token") || process.env.WINKIT_TOKEN;
   if (!token) throw new Error("--url needs a token: pass --token or set WINKIT_TOKEN");
   const res = await fetch(`${url}/metrics/summary`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
@@ -49,22 +60,23 @@ async function load(argv) {
 }
 
 function table(summary, source) {
-  const byStage = Object.fromEntries((summary.funnel || []).map((f) => [f.stage, f.users]));
+  const byStage = Object.fromEntries((summary.funnel || []).map((f) => [f.stage, asCount(f.users)]));
   const visit = byStage.visit || 0;
   const lines = [
-    `funnel (${source})${summary.empty ? " [empty]" : ""}`,
+    `funnel (${cleanLabel(source)})${summary.empty ? " [empty]" : ""}`,
     `  ${"stage".padEnd(12)} ${"users".padStart(6)}  ${"of visit".padStart(8)}  drop-off`,
   ];
   let prev = null;
   for (const s of STAGES) {
     const n = byStage[s.id] || 0;
     const pct = visit ? `${Math.round((n / visit) * 100)}%` : "n/a";
-    const drop = prev == null ? "" : prev > 0 ? `-${prev - n}` : "";
+    let drop = "";
+    if (prev != null && prev > 0) drop = `-${prev - n}`;
     lines.push(`  ${s.label.padEnd(12)} ${String(n).padStart(6)}  ${pct.padStart(8)}  ${drop}`);
     prev = n;
   }
   const ns = summary.northStar || {};
-  lines.push(`  north star: second_task ${ns.users ?? 0} (${Math.round((ns.rateFromVisit ?? 0) * 100)}% of visits, ${Math.round((ns.rateFromFirstRun ?? 0) * 100)}% of first tasks)`);
+  lines.push(`  north star: second_task ${asCount(ns.users)} (${Math.round(asRate(ns.rateFromVisit) * 100)}% of visits, ${Math.round(asRate(ns.rateFromFirstRun) * 100)}% of first tasks)`);
   if (summary.empty) lines.push("  no events measured yet: the funnel is empty, not zero-converting");
   return lines.join("\n");
 }
@@ -73,13 +85,13 @@ try {
   const { events, summary, source, rejected } = await load(process.argv.slice(2));
   const computed = summary || aggregateMetrics(events);
   if (process.argv.includes("--json")) {
-    const out = { source, rejected: rejected || 0, funnel: STAGES.map((s) => ({ stage: s.id, users: (computed.funnel || []).find((f) => f.stage === s.id)?.users ?? 0 })), northStar: computed.northStar || null, empty: !!computed.empty };
+    const out = { source: cleanLabel(source), rejected: asCount(rejected), funnel: STAGES.map((s) => ({ stage: s.id, users: asCount((computed.funnel || []).find((f) => f.stage === s.id)?.users) })), northStar: computed.northStar ? { users: asCount(computed.northStar.users), rateFromVisit: asRate(computed.northStar.rateFromVisit), rateFromFirstRun: asRate(computed.northStar.rateFromFirstRun) } : null, empty: !!computed.empty };
     console.log(JSON.stringify(out, null, 2));
   } else {
-    console.log(table(computed, source) + (rejected ? `\n  ${rejected} event(s) rejected by the allowlist sanitizer` : ""));
+    console.log(table(computed, source) + (rejected ? `\n  ${asCount(rejected)} event(s) rejected by the allowlist sanitizer` : ""));
   }
   process.exitCode = computed.empty ? 2 : 0;
 } catch (e) {
-  console.error(`funnel: ${e.message}`);
+  console.error(`funnel: ${cleanLabel(e.message)}`);
   process.exitCode = 1;
 }

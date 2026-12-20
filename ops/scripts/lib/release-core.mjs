@@ -127,15 +127,17 @@ export function formatReleaseChecklist(result = {}) {
  * --dry-run` prints and what the docs quote; it never runs anything.
  */
 export function planRelease({ mode = "repo", expectedCommit = "<main-sha>", autoRollback = false, site = true, daemon = true, healthUrl = "https://api.winkit.live/health" } = {}) {
-  const sha = normalizeCommit(expectedCommit) || String(expectedCommit);
+  // Only allowlisted values are interpolated into printed shell commands.
+  const safeMode = mode === "branch" ? "branch" : "repo";
+  const sha = normalizeCommit(expectedCommit) || "<main-sha>";
   const steps = [
     { id: "preflight", command: "git fetch origin main && git rev-parse origin/main", why: "resolve the commit that must be live" },
     { id: "baseline", command: `curl -fsS ${healthUrl}`, why: "record the currently deployed commit for rollback" },
     { id: "snapshot-site", command: "ssh yaeger-vps 'sudo rm -rf ~/winkit-site-prev && sudo cp -a ~/puck-battle-arena/npm-data/site ~/winkit-site-prev'", why: "keep the previous static site" },
-    { id: "record", command: `ssh yaeger-vps 'mkdir -p ~/winkit-release && cat > ~/winkit-release/last.json <<JSON\n{\"expectedCommit\":\"${sha}\",\"mode\":\"${mode}\",\"sitePrev\":\"~/winkit-site-prev\"}\nJSON'`, why: "persist what this release expects" },
+    { id: "record", command: `ssh yaeger-vps 'mkdir -p ~/winkit-release && cat > ~/winkit-release/last.json <<JSON\n{"expectedCommit":"${sha}","mode":"${safeMode}","sitePrev":"~/winkit-site-prev"}\nJSON'`, why: "persist what this release expects" },
   ];
   if (site) steps.push({ id: "deploy-site", command: "node ops/scripts/vps.mjs deploy site --mode repo", why: "publish the static site" });
-  if (daemon) steps.push({ id: "deploy-daemon", command: `node ops/scripts/vps.mjs deploy winkit --mode ${mode}`, why: `rebuild the daemon (${mode} flow)` });
+  if (daemon) steps.push({ id: "deploy-daemon", command: `node ops/scripts/vps.mjs deploy winkit --mode ${safeMode}`, why: `rebuild the daemon (${safeMode} flow)` });
   steps.push({ id: "verify", command: `node ops/scripts/vps.mjs verify --expect-commit ${sha}`, why: "health commit, llms.txt, VM/Claude routes" });
   if (autoRollback) steps.push({ id: "rollback-on-fail", command: "node ops/scripts/vps.mjs rollback", why: "restore the recorded previous state if verify fails" });
   return steps;
@@ -147,7 +149,9 @@ export function validateReleaseRecord(record) {
   else {
     if (!normalizeCommit(record.previousCommit) && record.previousCommit != null) errors.push("previousCommit is not a commit sha");
     if (!normalizeCommit(record.expectedCommit)) errors.push("expectedCommit is missing or not a commit sha");
-    if (record.mode && !["repo", "branch"].includes(record.mode)) errors.push(`unknown mode ${JSON.stringify(record.mode)}`);
+    // Never echo the record's mode value: a record file is untrusted input
+    // and could carry a secret pasted into the wrong field.
+    if (record.mode && !["repo", "branch"].includes(record.mode)) errors.push("unknown mode (expected repo or branch)");
   }
   return { ok: errors.length === 0, errors };
 }
@@ -161,10 +165,12 @@ export function planRollback(record) {
     { id: "restore-site", command: "ssh yaeger-vps 'sudo rsync -a --delete ~/winkit-site-prev/ ~/puck-battle-arena/npm-data/site/ && sudo chmod -R a+rX ~/puck-battle-arena/npm-data/site'", why: "put the previous static site back" },
   ];
   if (prev) {
-    steps.push(record.mode === "branch"
-      ? { id: "restore-daemon", command: `ssh yaeger-vps 'cd ~/winkit-runner-src && git checkout ${prev} && cd deploy/runner && docker compose up -d --build'`, why: `rebuild daemon at previous commit ${prev.slice(0, 12)}` }
-      : { id: "restore-daemon", command: `git archive ${prev} server/winkit | tar -x -C /tmp/winkit-prev && node ops/scripts/vps.mjs deploy winkit --mode repo --from /tmp/winkit-prev`, why: `rebuild daemon from previous commit ${prev.slice(0, 12)}` });
-    steps.push({ id: "verify-rollback", command: `node ops/scripts/vps.mjs verify --expect-commit ${prev}`, why: "prove the rollback actually landed" });
+    steps.push(
+      record.mode === "branch"
+        ? { id: "restore-daemon", command: `ssh yaeger-vps 'cd ~/winkit-runner-src && git checkout ${prev} && cd deploy/runner && docker compose up -d --build'`, why: `rebuild daemon at previous commit ${prev.slice(0, 12)}` }
+        : { id: "restore-daemon", command: `git archive ${prev} server/winkit | tar -x -C /tmp/winkit-prev && node ops/scripts/vps.mjs deploy winkit --mode repo --from /tmp/winkit-prev`, why: `rebuild daemon from previous commit ${prev.slice(0, 12)}` },
+      { id: "verify-rollback", command: `node ops/scripts/vps.mjs verify --expect-commit ${prev}`, why: "prove the rollback actually landed" },
+    );
   } else {
     steps.push({ id: "restore-daemon", command: "# MANUAL: no previous commit recorded; redeploy the last known good winkit-source commit", why: "cannot roll back what was never recorded" });
   }

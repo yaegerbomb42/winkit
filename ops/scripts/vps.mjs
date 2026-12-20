@@ -68,8 +68,13 @@ const argValue = (argv, name) => {
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : undefined;
 };
 const EXIT = { [VERDICT.PASS]: 0, [VERDICT.FAIL]: 1, [VERDICT.UNCERTAIN]: 2, [VERDICT.SKIP]: 2 };
-const daemonBase = () => (byId.winkit?.healthUrl || "").replace(/\/health$/, "").replace(/\/+$/, "");
-const siteBase = () => (REG.site?.publicBase || "https://winkit.live").replace(/\/+$/, "");
+function stripTrailingSlashes(v) {
+  let out = String(v);
+  while (out.endsWith("/")) out = out.slice(0, -1);
+  return out;
+}
+const daemonBase = () => stripTrailingSlashes((byId.winkit?.healthUrl || "").replace(/\/health$/, ""));
+const siteBase = () => stripTrailingSlashes(REG.site?.publicBase || "https://winkit.live");
 
 /** One HTTP probe. Returns null on transport failure (never a fake status). */
 async function probe(url, { token, timeoutMs = 12000 } = {}) {
@@ -382,8 +387,8 @@ async function cmdVerify(argv) {
   const result = await verifyRelease({
     expectedCommit: expected,
     token: tokenFrom(argv),
-    daemonUrl: (argValue(argv, "--url") || daemonBase()).replace(/\/+$/, ""),
-    siteUrl: (argValue(argv, "--site") || siteBase()).replace(/\/+$/, ""),
+    daemonUrl: stripTrailingSlashes(argValue(argv, "--url") || daemonBase()),
+    siteUrl: stripTrailingSlashes(argValue(argv, "--site") || siteBase()),
   });
   if (argv.includes("--json")) console.log(JSON.stringify(result, null, 2));
   else console.log(formatReleaseChecklist(result));
@@ -394,10 +399,13 @@ async function cmdVerify(argv) {
 // an explicit rollback path. It refuses to lie: the deployed commit must match
 // the checkout (or --allow-mismatch pins the real HEAD), and a failed verify is
 // never reported as a release.
-async function cmdRelease(argv) {
-  const dryRun = dry(argv);
+function releaseMode(argv) {
   const mode = argValue(argv, "--mode") || "repo";
-  const autoRollback = argv.includes("--auto-rollback");
+  if (mode !== "repo" && mode !== "branch") fail("release --mode must be repo or branch");
+  return mode;
+}
+
+function resolveDeploySha(argv, dryRun) {
   if (!dryRun) {
     const fetched = run("git", ["-C", REPO_ROOT, "fetch", "origin", "main"]);
     if (fetched.status !== 0) fail(`git fetch origin main failed: ${(fetched.stderr || "").trim().slice(-300)}`);
@@ -408,16 +416,16 @@ async function cmdRelease(argv) {
   if (!commitsMatch(expected, head) && !argv.includes("--allow-mismatch")) {
     fail(`local HEAD ${head ? head.slice(0, 12) : "?"} != expected ${expected.slice(0, 12)}; checkout main first (or --allow-mismatch to pin the deployed tree to its real HEAD)`);
   }
-  const deploySha = argv.includes("--allow-mismatch") && head ? head : expected;
-  const plan = planRelease({ mode, expectedCommit: deploySha, autoRollback, healthUrl: `${daemonBase()}/health` });
-  if (dryRun) {
-    console.log(`release plan (NOT run): site + winkit, mode ${mode}, expected ${deploySha}`);
-    for (const s of plan) console.log(`  ${s.id.padEnd(15)} ${s.command}\n  ${"".padEnd(15)}   # ${s.why}`);
-    console.log("\ndry-run: nothing was deployed or verified.");
-    process.exitCode = EXIT[VERDICT.UNCERTAIN];
-    return;
-  }
+  return argv.includes("--allow-mismatch") && head ? head : expected;
+}
 
+function printReleasePlan(plan, mode, deploySha) {
+  console.log(`release plan (NOT run): site + winkit, mode ${mode}, expected ${deploySha}`);
+  for (const s of plan) console.log(`  ${s.id.padEnd(15)} ${s.command}\n  ${"".padEnd(15)}   # ${s.why}`);
+  console.log("\ndry-run: nothing was deployed or verified.");
+}
+
+async function snapshotAndRecord(deploySha, mode) {
   const before = await probe(`${daemonBase()}/health`);
   const previousCommit = normalizeCommit(before?.json?.commit);
   const record = { at: new Date().toISOString(), expectedCommit: deploySha, previousCommit, mode, sitePrev: "~/winkit-site-prev" };
@@ -427,43 +435,96 @@ async function cmdRelease(argv) {
   r = ssh(`mkdir -p ~/winkit-release && cat > ~/winkit-release/last.json <<'JSON'\n${JSON.stringify(record, null, 2)}\nJSON`);
   print("record release baseline", r);
   if (r.status !== 0) fail("cannot write the release record on the VPS");
+  return record;
+}
 
-  await deployOne("site", { dry: false, soft: true });
-  await deployOne("winkit", { dry: false, soft: true, mode, sha: deploySha });
-
-  const result = await verifyRelease({ expectedCommit: deploySha, token: tokenFrom(argv) });
-  console.log("\n" + formatReleaseChecklist(result));
+function recordReleaseOutcome(record, result, deploySha) {
   const outcome = { ...record, verdict: result.verdict, checks: result.checks, at: new Date().toISOString() };
   const localRecord = join(tmpdir(), "winkit-release-last.json");
   try { writeFileSync(localRecord, JSON.stringify(outcome, null, 2) + "\n"); } catch { /* local record is a convenience */ }
-  ssh(`cat > ~/winkit-release/last-run.json <<'JSON'\n${JSON.stringify({ verdict: result.verdict, expectedCommit: deploySha, previousCommit, at: outcome.at }, null, 2)}\nJSON`);
+  const lastRun = { verdict: result.verdict, expectedCommit: deploySha, previousCommit: record.previousCommit, at: outcome.at };
+  ssh(`cat > ~/winkit-release/last-run.json <<'JSON'\n${JSON.stringify(lastRun, null, 2)}\nJSON`);
+  return localRecord;
+}
 
-  if (result.verdict !== VERDICT.PASS) {
-    console.error(`release NOT proven: ${result.verdict}`);
-    if (autoRollback) {
-      console.error("auto-rollback requested; restoring the previous state...");
-      await cmdRollback(["--record", localRecord]);
-    } else {
-      console.error("rollback with: node ops/scripts/vps.mjs rollback");
-    }
-    process.exitCode = EXIT[result.verdict] ?? EXIT[VERDICT.FAIL];
+async function finishRelease(argv, record, result, deploySha, autoRollback) {
+  const localRecord = recordReleaseOutcome(record, result, deploySha);
+  if (result.verdict === VERDICT.PASS) {
+    console.log(`release proven: site + daemon live at ${deploySha.slice(0, 12)}`);
+    process.exitCode = EXIT[VERDICT.PASS];
     return;
   }
-  console.log(`release proven: site + daemon live at ${deploySha.slice(0, 12)}`);
-  process.exitCode = EXIT[VERDICT.PASS];
+  console.error(`release NOT proven: ${result.verdict}`);
+  if (autoRollback) {
+    console.error("auto-rollback requested; restoring the previous state...");
+    await cmdRollback(["--record", localRecord]);
+  } else {
+    console.error("rollback with: node ops/scripts/vps.mjs rollback");
+  }
+  process.exitCode = EXIT[result.verdict] ?? EXIT[VERDICT.FAIL];
+}
+
+async function cmdRelease(argv) {
+  const dryRun = dry(argv);
+  const mode = releaseMode(argv);
+  const autoRollback = argv.includes("--auto-rollback");
+  const deploySha = resolveDeploySha(argv, dryRun);
+  const plan = planRelease({ mode, expectedCommit: deploySha, autoRollback, healthUrl: `${daemonBase()}/health` });
+  if (dryRun) {
+    printReleasePlan(plan, mode, deploySha);
+    process.exitCode = EXIT[VERDICT.UNCERTAIN];
+    return;
+  }
+  const record = await snapshotAndRecord(deploySha, mode);
+  await deployOne("site", { dry: false, soft: true });
+  await deployOne("winkit", { dry: false, soft: true, mode, sha: deploySha });
+  const result = await verifyRelease({ expectedCommit: deploySha, token: tokenFrom(argv) });
+  console.log("\n" + formatReleaseChecklist(result));
+  await finishRelease(argv, record, result, deploySha, autoRollback);
+}
+
+function loadReleaseRecord(argv) {
+  const file = argValue(argv, "--record");
+  if (file) {
+    try { return JSON.parse(readFileSync(file, "utf8")); }
+    catch (e) { fail(`cannot read release record ${file}: ${e.message}`); }
+  }
+  const r = ssh("cat ~/winkit-release/last.json 2>/dev/null");
+  if (r.status !== 0 || !r.stdout.trim()) fail("no release record on the VPS (~/winkit-release/last.json); pass --record FILE");
+  try { return JSON.parse(r.stdout); } catch (e) { fail(`VPS release record is not JSON: ${e.message}`); }
+}
+
+async function restoreDaemonFromArchive(prev) {
+  const tmp = mkdtempSync(join(tmpdir(), "winkit-prev-"));
+  try {
+    const tar = join(tmp, "src.tar");
+    const arch = run("git", ["-C", REPO_ROOT, "archive", "--format=tar", "-o", tar, prev, "server/winkit"]);
+    if (arch.status !== 0) fail(`cannot archive ${prev} locally (fetch the commit first)`);
+    const untar = run("tar", ["-xf", tar, "-C", tmp]);
+    if (untar.status !== 0) fail("cannot unpack previous source");
+    const c = await deployOne("winkit", { dry: false, soft: true, mode: "repo", from: join(tmp, "server/winkit"), sha: prev });
+    if (c.ok === false) fail("daemon rollback deploy failed");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+async function restoreDaemon(record, prev) {
+  if (!prev) {
+    console.error("no previous commit recorded; daemon not rolled back (site was restored)");
+    return;
+  }
+  if (record.mode !== "branch") {
+    await restoreDaemonFromArchive(prev);
+    return;
+  }
+  const r = ssh(`cd ~/winkit-runner-src && git checkout ${prev} && cd deploy/runner && docker compose up -d --build`);
+  print(`restore daemon at ${prev.slice(0, 12)} (branch)`, r);
+  if (r.status !== 0) fail("daemon rollback failed");
 }
 
 async function cmdRollback(argv) {
-  let record;
-  const file = argValue(argv, "--record");
-  if (file) {
-    try { record = JSON.parse(readFileSync(file, "utf8")); }
-    catch (e) { fail(`cannot read release record ${file}: ${e.message}`); }
-  } else {
-    const r = ssh("cat ~/winkit-release/last.json 2>/dev/null");
-    if (r.status !== 0 || !r.stdout.trim()) fail("no release record on the VPS (~/winkit-release/last.json); pass --record FILE");
-    try { record = JSON.parse(r.stdout); } catch (e) { fail(`VPS release record is not JSON: ${e.message}`); }
-  }
+  const record = loadReleaseRecord(argv);
   const plan = planRollback(record);
   if (!plan.ok) fail(`release record is unusable: ${plan.errors.join("; ")}`);
   if (dry(argv)) {
@@ -472,35 +533,11 @@ async function cmdRollback(argv) {
     process.exitCode = EXIT[VERDICT.UNCERTAIN];
     return;
   }
-
-  let r = ssh(`sudo rsync -a --delete ~/winkit-site-prev/ ${SITE_WEB_ROOT}/ && sudo chmod -R a+rX ${SITE_WEB_ROOT}`);
+  const r = ssh(`sudo rsync -a --delete ~/winkit-site-prev/ ${SITE_WEB_ROOT}/ && sudo chmod -R a+rX ${SITE_WEB_ROOT}`);
   print("restore previous site", r);
   if (r.status !== 0) fail("site restore failed");
-
   const prev = normalizeCommit(record.previousCommit);
-  if (prev) {
-    if (record.mode === "branch") {
-      r = ssh(`cd ~/winkit-runner-src && git checkout ${prev} && cd deploy/runner && docker compose up -d --build`);
-      print(`restore daemon at ${prev.slice(0, 12)} (branch)`, r);
-      if (r.status !== 0) fail("daemon rollback failed");
-    } else {
-      const tmp = mkdtempSync(join(tmpdir(), "winkit-prev-"));
-      try {
-        const tar = join(tmp, "src.tar");
-        const arch = run("git", ["-C", REPO_ROOT, "archive", "--format=tar", "-o", tar, prev, "server/winkit"]);
-        if (arch.status !== 0) fail(`cannot archive ${prev} locally (fetch the commit first)`);
-        const untar = run("tar", ["-xf", tar, "-C", tmp]);
-        if (untar.status !== 0) fail("cannot unpack previous source");
-        const c = await deployOne("winkit", { dry: false, soft: true, mode: "repo", from: join(tmp, "server/winkit"), sha: prev });
-        if (c.ok === false) fail("daemon rollback deploy failed");
-      } finally {
-        rmSync(tmp, { recursive: true, force: true });
-      }
-    }
-  } else {
-    console.error("no previous commit recorded; daemon not rolled back (site was restored)");
-  }
-
+  await restoreDaemon(record, prev);
   const result = await verifyRelease({ expectedCommit: prev, token: tokenFrom(argv) });
   console.log(formatReleaseChecklist(result));
   process.exitCode = result.verdict === VERDICT.PASS ? 0 : (EXIT[result.verdict] ?? EXIT[VERDICT.FAIL]);

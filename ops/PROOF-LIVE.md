@@ -43,6 +43,13 @@ make dead-buttons       # interactive elements with no handler
 Overall: **NOT PROVEN LIVE.** The site and funnel entry work; the deployed
 daemon is not on `main`, and no deploy was authorized.
 
+> **Merge update (PR #347 fix):** merged current `main` (simple bar + six
+> choices + VM-visible UI) into this proof lane, unioning the composer
+> Start-disabled fix onto the new `configSummaryText()` hint. Dead-button
+> sweep on the merged `index.html`: 70 interactive, 68 handled, 2 disabled,
+> 0 review, 0 suspect. No deploy or live verification was run in the fix
+> session, so live state remains **UNCERTAIN** until `make verify-live`.
+
 ### Friction fix in this PR
 
 The workspace composer's **Start** button was always enabled and an empty

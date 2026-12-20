@@ -141,7 +141,9 @@ await main();
 
 const anyFail = checks.some((c) => c.verdict === "FAIL");
 const allPass = ["visit", "connect", "first_run", "second_task"].every((id) => checks.some((c) => c.id === id && c.verdict === "PASS"));
-const verdict = anyFail ? "FAIL" : allPass ? "PASS" : "UNCERTAIN";
+let verdict = "UNCERTAIN";
+if (anyFail) verdict = "FAIL";
+else if (allPass) verdict = "PASS";
 const report = { kind: "winkit-stranger-live", at: new Date().toISOString(), url: opts.url, submit: opts.submit, verdict, checks, out: outDir };
 if (opts.json) console.log(JSON.stringify(report, null, 2));
 else {

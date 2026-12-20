@@ -58,3 +58,21 @@ test("unreadable file is a real error (exit 1), not a silent empty funnel", () =
   assert.equal(r.status, 1);
   assert.match(r.stderr, /funnel:/);
 });
+
+test("poisoned summary counts cannot inject lines into the table", () => {
+  const file = fixture("summary-poison.json", {
+    funnel: [
+      { stage: "visit", users: "3\nFAKE visit 999" },
+      { stage: "connect", users: 1 },
+      { stage: "first_run", users: 1 },
+      { stage: "second_task", users: 0 },
+    ],
+    northStar: { users: "0\nFAKE north", rateFromVisit: "x", rateFromFirstRun: 0 },
+    empty: false,
+  });
+  const r = run(file);
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout.includes("FAKE"), false);
+  assert.match(r.stdout, /visit\s+0/);
+  assert.match(r.stdout, /connect\s+1/);
+});

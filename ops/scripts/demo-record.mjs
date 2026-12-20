@@ -9,7 +9,6 @@
 // Enter, so it cannot start a real run or spend a key. Missing browser or
 // recorder -> UNCERTAIN (exit 2), never a silent no-op video.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { browserAvailable, browserCmd, createBrowser, freshSessionName } from "./lib/browser.mjs";
 
