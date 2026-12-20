@@ -1,7 +1,12 @@
 import { acquireVpsSlot, decideComputeMode, vpsConfig } from "@/lib/server/compute";
-import { crossSiteBlocked, currentUser, jsonResponse } from "@/lib/server/http";
+import { crossSiteBlocked, currentUser, jsonResponse, readBytesCapped } from "@/lib/server/http";
 import { WORKSPACE_ID_RE, buildUpstreamPath, foreignWorkspaceId, forwardedHostHeaders, proxyPathAllowed, userNamespace } from "@/lib/vps-proxy";
 
+
+// Parity with the preview proxy cap (25 MiB): run payloads with attachments
+// fit, but an oversized body is refused while streaming instead of being
+// buffered whole by req.arrayBuffer() before any check could run.
+const MAX_PROXY_BODY_BYTES = 25 * 1024 * 1024;
 
 const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "host", "content-length", "cookie", "authorization", "accept-encoding", "origin", "referer"]);
 
@@ -35,7 +40,15 @@ async function forward(req: Request, ctx: { params: Promise<{ path: string[] }> 
     if (!slot.ok) return jsonResponse(429, { error: slot.reason, used: slot.used, limit: slot.limit });
   }
 
-  const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+  let body: Uint8Array<ArrayBuffer> | undefined;
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    try {
+      body = await readBytesCapped(req, MAX_PROXY_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof Error && err.message === "request too large") return jsonResponse(413, { error: "payload too large" });
+      throw err;
+    }
+  }
   if (body && body.byteLength && /json/i.test(req.headers.get("content-type") || "")) {
     try {
       const parsed = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown> | null;

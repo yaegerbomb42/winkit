@@ -75,6 +75,6 @@ test("compute/mode, mcp/install and local-pair read upstream bodies through the 
   ]) {
     const src = fs.readFileSync(path.join(root, rel), "utf8");
     assert.ok(!/\.json\(\)/.test(src), `${rel} still buffers an upstream body via .json()`);
-    assert.match(src, /readBodyCapped/, `${rel} must use the streaming capped reader`);
+    assert.match(src, /readBodyCapped|readResponseJsonCapped/, `${rel} must use a streaming capped reader`);
   }
 });

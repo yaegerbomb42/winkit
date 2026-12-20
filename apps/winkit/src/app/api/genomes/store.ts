@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { workspaceMountDir } from "@/lib/catalog-security";
+import { writeFileAtomicSync } from "@/lib/server/atomic-write";
 import { createArchive, deserializeArchive, serializeArchive, type EvolutionArchive } from "@/lib/evolutionArchive";
 import type { GenomeRuntimePlan } from "@/lib/agentConfigCompiler";
 
@@ -32,19 +33,9 @@ function readJsonFile(file: string): unknown {
 }
 
 function writeJsonAtomic(file: string, value: unknown): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp-" + process.pid + "-" + Math.random().toString(36).slice(2, 8);
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(value), { mode: 0o644 });
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch (cleanup) {
-      if ((cleanup as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        console.error("winkit: could not remove temp file " + tmp + ":", cleanup);
-      }
-    }
-    throw e;
-  }
+  // Exclusive-create random temp (was Math.random-named, non-exclusive):
+  // a planted symlink at the temp name must not be followed.
+  writeFileAtomicSync(file, JSON.stringify(value), { mode: 0o644 });
 }
 
 export function loadArchive(workspaceId: string, home?: string): EvolutionArchive {
