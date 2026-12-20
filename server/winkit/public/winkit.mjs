@@ -57,6 +57,8 @@ import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, ActiveClock 
 export { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, ActiveClock };
 import { TokenLedger, ToolEconomy, sliceToolResult, pillar2Enabled } from "../daemon/runs/pillar2.mjs";
 export { TokenLedger, ToolEconomy, sliceToolResult };
+import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3Breaker } from "../daemon/runs/pillar3.mjs";
+export { Pillar3Router };
 import { PersistentGovernor } from "../shared/persistent-governor.mjs";
 export { PersistentGovernor };
 export { PersistentRunEngine };
@@ -16056,6 +16058,70 @@ export function canonicalToAnthropicMessage(events, model) {
  * Reorders routed candidates for one request: strategy cursor, agent override, vision preference,
  * then cooldown demotion (cooling models go last, soonest-ready first).
  */
+/**
+ * Pillar 3 ordering for strategy "auto" without an agent override:
+ * feasible-UCB score (quality prior - quota shadow price - resource
+ * price - latency) over the already-resolved candidates. Ordering
+ * only — ProviderHealth still owns hard quota/circuit reservation in
+ * the attempt loop, and failover order below the head is preserved.
+ * Capability beliefs learn only from verified outcomes fed through
+ * pillar3Observe(); transport success never teaches quality.
+ */
+const pillar3Models = new Map();
+const pillar3Router = new Pillar3Router([]);
+function pillar3ModelFor(cand, now) {
+  const key = routeKey(cand);
+  let m = pillar3Models.get(key);
+  if (m) return m;
+  const model = String(cand.model || "");
+  const host = (() => { try { return new URL(cand.baseUrl).host; } catch { return ""; } })();
+  const family = /gemini/i.test(model) ? "gemini" : /qwen/i.test(model) ? "qwen"
+    : /llama/i.test(model) ? "llama" : /mistral|mixtral|codestral/i.test(model) ? "mistral"
+    : /gpt-oss/i.test(model) ? "gptoss" : /deepseek/i.test(model) ? "deepseek" : "other";
+  const local = host.startsWith("127.0.0.1") || host.startsWith("localhost");
+  const pro = /opus|sonnet|gpt-5|gemini.*pro|large|120b|405b|70b/i.test(model);
+  const limits = host === "openrouter.ai" && (model === "openrouter/free" || model.endsWith(":free"))
+    ? { RPM: 20, RPD: 50, TPM: 200_000, TPD: 5_000_000 }
+    : host === "api.groq.com"
+    ? { RPM: 10, RPD: 100, TPM: 8_000, TPD: 200_000 }
+    : { RPM: 600, RPD: 100_000, TPM: 10_000_000, TPD: 1_000_000_000 };
+  m = {
+    id: key, provider: host || cand.providerId || "unknown", family,
+    tier: pro ? "pro" : "grunt", context: contextWindowForModel(model) || 128_000,
+    tools: true, latencyMs: local ? 800 : 400,
+    unitCost: local ? 0.5 : pro ? 10 : 2,
+    priorMean: pro ? 0.90 : 0.85, priorStrength: 4,
+    pacer: new Pillar3Pacer(limits, now), breaker: new Pillar3Breaker(),
+    cand,
+  };
+  pillar3Models.set(key, m);
+  return m;
+}
+export function pillar3OrderCandidates(candidates, now = Date.now(), tokens = 4000) {
+  if (!Array.isArray(candidates) || candidates.length < 2) return candidates;
+  try {
+    const models = candidates.map((c) => pillar3ModelFor(c, now));
+    for (const m of models) pillar3Router.addModel(m);
+    const router = pillar3Router;
+    const all = router.models;
+    router.models = models;
+    let ranked;
+    try { ranked = router.rank({ now, end: now + 86_400_000, steps: 100, tokens, task: "code", tools: true }); }
+    finally { router.models = all; }
+    if (!ranked.length) return candidates;
+    const head = ranked.map((x) => x.model.cand);
+    const rest = candidates.filter((c) => !head.includes(c));
+    return [...head, ...rest];
+  } catch { return candidates; }
+}
+/** Feed a verified outcome into routing beliefs (weight by evidence source). */
+export function pillar3Observe(cand, success, weight = 1) {
+  const m = pillar3Models.get(routeKey(cand));
+  if (!m) return "ignored";
+  pillar3Router.addModel(m);
+  return pillar3Router.observe(m, "code", success, { weight });
+}
+
 export function orderGatewayCandidates(candidates, routing, now = Date.now(), hasImages = false) {
   let list = [...candidates];
   const strategy = routing.strategy || "priority";
@@ -16430,6 +16496,8 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   const tier = (w && w.runtimePlan && w.runtimePlan.tier && w.runtimePlan.tier.model) || (routing && routing.tier) || null;
   let candidates = routing && Array.isArray(routing.candidates) && routing.candidates.length ? routing.candidates : [upstream];
   if (routing) candidates = orderGatewayCandidates(candidates, routing, Date.now(), hasImages);
+  if (routing && routing.strategy === "auto" && !routing.agentOverride && !hasImages)
+    candidates = pillar3OrderCandidates(candidates);
   // A concrete third-party model requested by the harness (main agent or a sub-agent using
   // CLAUDE_CODE_SUBAGENT_MODEL) is served by the candidate that owns it, ahead of vision rerouting.
   if (candidates.some((c) => candidateMatchesRequested(canonicalBase.model, c))) {
