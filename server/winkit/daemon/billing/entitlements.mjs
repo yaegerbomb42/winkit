@@ -123,6 +123,10 @@ export function applyBillingEvent(record, event, now = new Date()) {
       if (!record) return ignore("no entitlement record");
       if (record.status === "suspended") return ignore("suspended: operator review required");
       if (record.status === "canceled") return ignore("canceled: needs a new subscription");
+      // Unknown status is never guessed into active by a payment.
+      if (record.status !== "active" && record.status !== "past_due") {
+        return ignore(`payment_succeeded does not apply from unknown status ${String(record.status)}`);
+      }
       return done({
         ...record, status: "active", graceUntil: null,
         currentPeriodEnd: event.currentPeriodEnd ?? record.currentPeriodEnd,
@@ -135,6 +139,14 @@ export function applyBillingEvent(record, event, now = new Date()) {
       }
       if (record.status === "canceled" || record.status === "suspended") {
         return ignore(`subscription_updated does not apply from ${record.status}`);
+      }
+      if (record.status !== "active" && record.status !== "past_due") {
+        return ignore(`subscription_updated does not apply from unknown status ${String(record.status)}`);
+      }
+      // A legacy/corrupt record tier has no price to compare against;
+      // ignore with a reason instead of crashing the webhook path.
+      if (!Object.hasOwn(TIERS, record.tier ?? "")) {
+        return ignore(`unknown record tier: ${String(record.tier)}; operator review required`);
       }
       const periodEnd = event.currentPeriodEnd ?? record.currentPeriodEnd;
       const isUpgrade = TIERS[event.tier].priceUsdMonthly > TIERS[record.tier].priceUsdMonthly;
@@ -208,38 +220,68 @@ export function applyDueChanges(record, now = new Date()) {
       updatedAt: iso(now),
     };
   }
-  if (next.pendingTier && next.pendingTierEffectiveAt
-      && now >= new Date(next.pendingTierEffectiveAt)
-      && (next.status === "active" || next.status === "past_due")) {
-    next = {
-      ...next, tier: next.pendingTier, ...tierLimits(next.pendingTier),
-      pendingTier: null, pendingTierEffectiveAt: null, updatedAt: iso(now),
-    };
+  if (next.pendingTier && (next.status === "active" || next.status === "past_due")) {
+    if (!Object.hasOwn(TIERS, next.pendingTier)) {
+      // Corrupt pending tier: clear it rather than crash every read.
+      next = { ...next, pendingTier: null, pendingTierEffectiveAt: null, updatedAt: iso(now) };
+    } else {
+      const effectiveAt = new Date(next.pendingTierEffectiveAt ?? NaN);
+      // A missing/invalid effective date must not keep the higher
+      // tier forever: the downgrade was already requested, apply it.
+      if (!Number.isFinite(effectiveAt.getTime()) || now >= effectiveAt) {
+        next = {
+          ...next, tier: next.pendingTier, ...tierLimits(next.pendingTier),
+          pendingTier: null, pendingTierEffectiveAt: null, updatedAt: iso(now),
+        };
+      }
+    }
   }
   return next;
 }
 
+const KNOWN_STATUSES = new Set(["active", "past_due", "canceled", "suspended"]);
+
 /** May a new run start? Ceiling is account-level; over it, runs queue. */
-export function canStartRun(record, { activeRuns = 0, now = new Date() } = {}) {
+export function canStartRun(record, { activeRuns, now = new Date() } = {}) {
   if (!record) return { allowed: false, reason: "no entitlement record", ceiling: 0 };
   const current = applyDueChanges(record, now);
+  // A missing/corrupt ceiling is 0, never unlimited.
+  const ceiling = Number.isFinite(current.concurrentRuns) && current.concurrentRuns >= 0
+    ? current.concurrentRuns : 0;
   if (current.status === "suspended" || current.suspensionHold) {
-    return { allowed: false, reason: "suspended pending operator review", ceiling: current.concurrentRuns };
+    return { allowed: false, reason: "suspended pending operator review", ceiling };
   }
   if (current.status === "canceled") {
-    return { allowed: false, reason: "subscription canceled", ceiling: current.concurrentRuns };
+    return { allowed: false, reason: "subscription canceled", ceiling };
   }
-  if (current.status === "past_due" && current.graceUntil && now > new Date(current.graceUntil)) {
-    return { allowed: false, reason: "payment grace period expired", ceiling: current.concurrentRuns };
+  // Unknown state is said out loud and denied, never allowed by fallthrough.
+  if (!KNOWN_STATUSES.has(current.status)) {
+    return { allowed: false, reason: `unknown entitlement status: ${String(current.status)}`, ceiling };
   }
-  if (activeRuns >= current.concurrentRuns) {
+  if (current.status === "past_due") {
+    const graceUntil = new Date(current.graceUntil ?? NaN);
+    if (!Number.isFinite(graceUntil.getTime())) {
+      return { allowed: false, reason: "payment grace deadline unknown; operator review required", ceiling };
+    }
+    if (now > graceUntil) {
+      return { allowed: false, reason: "payment grace period expired", ceiling };
+    }
+  }
+  if (ceiling !== current.concurrentRuns) {
+    return { allowed: false, reason: "concurrent-run ceiling unknown; operator review required", ceiling };
+  }
+  // An unknown run count cannot prove headroom under the ceiling.
+  if (!Number.isFinite(activeRuns) || activeRuns < 0) {
+    return { allowed: false, reason: "active run count unknown; run queues", ceiling };
+  }
+  if (activeRuns >= ceiling) {
     return {
       allowed: false,
-      reason: `concurrent-run ceiling reached (${current.concurrentRuns}); run queues`,
-      ceiling: current.concurrentRuns,
+      reason: `concurrent-run ceiling reached (${ceiling}); run queues`,
+      ceiling,
     };
   }
-  return { allowed: true, reason: current.status, ceiling: current.concurrentRuns };
+  return { allowed: true, reason: current.status, ceiling };
 }
 
 /**
