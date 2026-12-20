@@ -1,6 +1,6 @@
 import { canUseVps, toPublicUser, updateUser, type ComputeMode } from "@/lib/server/auth";
 import { HOSTED_ADMIN_ONLY_REASON, acquireVpsSlot, decideComputeMode, releaseVpsSlot, vpsConfig, vpsSlotUsage } from "@/lib/server/compute";
-import { crossSiteBlocked, currentUser, jsonResponse, readJson } from "@/lib/server/http";
+import { cancelUnreadBody, crossSiteBlocked, currentUser, jsonResponse, readJson, readResponseJsonCapped } from "@/lib/server/http";
 
 
 /** Best-effort warm-pool + hosted status from the hosted daemon (admin only). */
@@ -12,8 +12,13 @@ async function vpsDaemonStatus(): Promise<{ pool?: unknown; hosted?: unknown }> 
       headers: { authorization: "Bearer " + vps.token },
       signal: AbortSignal.timeout(2500),
     });
-    if (!r.ok) return {};
-    const state = (await r.json()) as { pool?: unknown; hosted?: unknown };
+    if (!r.ok) {
+      await cancelUnreadBody(r);
+      return {};
+    }
+    // pool/hosted state is small JSON; 256KiB is a generous estimate.
+    // Never buffer whole: a bad daemon reply could buffer unbounded.
+    const state = (await readResponseJsonCapped(r, 256 * 1024)) as { pool?: unknown; hosted?: unknown };
     return { pool: state.pool, hosted: state.hosted };
   } catch {
     return {};
