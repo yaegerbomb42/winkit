@@ -11,6 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
+assert.ok(sw.includes("winkit-v2-2026-12-19-5"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -44,8 +45,9 @@ for (const base of [
   "https://api.mistral.ai/v1",
   "https://api.cerebras.ai/v1",
   "http://localhost:11434/v1",
-  "http://localhost:7311"
+  "http://localhost:7777"
 ]) assert.ok(js.includes(base), "endpoint " + base);
+assert.ok(!js.includes("localhost:7311"), "stale daemon port 7311 is gone (daemon default is 7777)");
 assert.ok(js.includes('defaultModel: "gemini-3.5-flash-lite"'));
 assert.ok(js.includes('defaultModel: "openrouter/free"'));
 assert.ok(js.includes('defaultModel: "openai/gpt-oss-120b"'));
@@ -281,6 +283,52 @@ assert.ok(js.includes("Tap again to kill"), "kill is two-step, no accidental tap
 assert.ok(js.includes("if (active || starting) return"), "double-submit guard while probing daemon");
 assert.match(html, /data-focus/, "view changes move focus for keyboard/screen-reader users");
 assert.match(html, /id="run-step" aria-live="polite"/, "run step announced");
-assert.ok(!js.includes('setAttribute("role","tab")'), "dashboard tabs are honest toggle buttons, not fake tabs");
+/* Dashboard tabs now implement the full ARIA tab pattern (roving tabindex,
+   arrow/Home/End keys, aria-controls, tabpanel) rather than only claiming it. */
+assert.ok(!js.includes('setAttribute("role","tab")') || /setAttribute\("role", "tab"\)/.test(js), "dashboard tabs are real tabs, not bare role claims");
+assert.ok(js.includes('b.setAttribute("tabindex", id === dashTab ? "0" : "-1")'), "dashboard tabs use roving tabindex");
+assert.ok(js.includes('panel.setAttribute("aria-labelledby", "dash-tab-" + dashTab)'), "dashboard panel is labelled by its active tab");
+
+/* Stranger-friction sweep (worker-friction): daemon port, Gemini auth, states, a11y. */
+assert.ok(!/authHeader:\s*"x-goog-api-key"/.test(js), "Gemini OpenAI-compat uses Bearer, not x-goog-api-key");
+assert.ok(js.includes('h["Authorization"] = "Bearer " + key'), "provider keys go in Authorization: Bearer by default");
+assert.match(html, /id="runner-url"[^>]*placeholder="http:\/\/localhost:7777"/, "daemon address placeholder matches the daemon default port");
+assert.ok(js.includes("daemonCandidates"), "daemon probe builds candidate list");
+assert.ok(js.includes('add(location.origin + "/winkit")') && js.includes("add(location.origin)"), "daemon probe includes same-origin candidates");
+assert.ok(html.includes("/#pair=…"), "setup explains how to pair a daemon from the link it prints");
+assert.ok(js.includes('status === 401 || status === 403'), "daemon 401/403 refusal explains pairing");
+assert.ok(html.includes("dash-running-back"), "dashboard offers a way back to a running task");
+assert.ok(html.includes("home-run-link"), "home offers a way back to a running task");
+assert.ok(js.includes('$("home-run-link").hidden = false') && js.includes('$("home-run-link").hidden = true'), "home run-in-progress link shows only during a run");
+assert.ok(js.includes('if (e.key === "h") { show(active ? "run" : "home")'), "h returns to the running task, not the home bar");
+assert.match(html, /\.presets\{[^}]*flex-wrap:wrap/, "presets wrap instead of hiding Until done off-screen");
+assert.ok(html.includes("#task::placeholder{color:#6f695d}"), "placeholder contrast meets WCAG AA (5.36:1 on surface)");
+assert.ok(js.includes('$("past-link").addEventListener("click", renderPast)'), "home Past runs link opens the past view");
+assert.ok(js.includes('$("output-past").addEventListener("click", renderPast)'), "output Past runs button opens the past view");
+assert.ok(js.includes("keepFocus && p.id === settings.preset") && js.includes("b.focus()"), "preset re-render keeps keyboard focus");
+assert.ok(js.includes("keepProviderFocus && id === setupProvider"), "provider re-render keeps keyboard focus");
+assert.ok(js.includes('b.setAttribute("aria-controls", "dash-panel")'), "dashboard tabs reference their panel");
+assert.match(html, /id="dash-tabs" role="tablist"|role="tablist"[^>]*id="dash-tabs"/, "dashboard tab container is a tablist");
+assert.ok(js.includes('b.setAttribute("role", "tab")') && js.includes('b.setAttribute("aria-selected"'), "dashboard tabs use real tab semantics");
+assert.ok(js.includes('e.key === "ArrowRight"') && js.includes('e.key === "ArrowLeft"'), "dashboard tabs support arrow keys");
+assert.ok(js.includes('e.key === "Home"') && js.includes('e.key === "End"'), "dashboard tabs support Home/End");
+assert.ok(js.includes('panel.setAttribute("role", "tabpanel")'), "dashboard panel has tabpanel semantics");
+assert.ok(js.includes('const target = document.querySelector("#view-" + view + " [data-focus]")'), "view changes move focus to the view heading/title");
+assert.ok(js.includes('$("setup-status").textContent = pendingTask'), "setup keeps the pending-task note when switching provider");
+assert.ok(html.includes('class="run-task view-title"') && html.includes('class="output-label view-title"'), "run and output titles are focusable view headings");
+assert.ok(html.includes(".view-title:focus{outline:none}"), "focusable view titles do not flash an outline");
+
+const plainHttpError = new Function("redact", "PROVIDERS", "ProviderError",
+  extract("plainHttpError").replace(/^function plainHttpError/, "function plainHttpError") + "\nreturn plainHttpError;"
+)((t) => String(t), { gemini: { name: "Gemini" } },
+class extends Error { constructor(status, message, retryAfterMs) { super(message); this.status = status; this.retryAfterMs = retryAfterMs || null; } });
+{
+  const e400 = plainHttpError("gemini", 400, JSON.stringify({ error: { message: "API key not valid. Please pass a valid API key." } }), "k");
+  assert.match(e400.message, /rejected the key \(400\)/, "Gemini's 400 invalid-key becomes a clear rejected-key message");
+  const e404 = plainHttpError("gemini", 404, JSON.stringify({ error: { message: "Requested entity was not found." } }), "k");
+  assert.match(e404.message, /could not find that model \(404\)/, "genuine 404 model error unchanged");
+  const e429 = plainHttpError("gemini", 429, "{}", "k");
+  assert.match(e429.message, /rate limit hit \(429\)/, "429 copy unchanged");
+}
 
 console.log("winkit-v2-ui: all checks passed");
