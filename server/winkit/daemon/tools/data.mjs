@@ -107,8 +107,10 @@ export function analyzeTable(table, { groupBy = null, metrics = null } = {}) {
   return { groups: out, numericColumns: numeric, rowCount: table.rowCount };
 }
 
+const cmpText = (a, b) => String(a).localeCompare(String(b));
+
 export function canonicalRows(rows, { key = null, columns = null } = {}) {
-  const cols = columns || [...new Set(rows.flatMap((r) => Object.keys(r)))].sort();
+  const cols = columns || [...new Set(rows.flatMap((r) => Object.keys(r)))].sort(cmpText);
   const canon = rows.map((r) => cols.map((c) => String(r[c] ?? "")).join("\u001f"));
   if (key) {
     const keyed = rows.map((r, i) => ({ k: String(r[key] ?? ""), line: canon[i] }));
@@ -130,7 +132,7 @@ export function tableHash(rows, opts = {}) {
 export function reconcileTables(left, right, { key = null } = {}) {
   const lRows = left.rows || left;
   const rRows = right.rows || right;
-  const columns = [...new Set([...(left.columns || []), ...(right.columns || []), ...lRows.flatMap((r) => Object.keys(r)), ...rRows.flatMap((r) => Object.keys(r))])].sort();
+  const columns = [...new Set([...(left.columns || []), ...(right.columns || []), ...lRows.flatMap((r) => Object.keys(r)), ...rRows.flatMap((r) => Object.keys(r))])].sort(cmpText);
   const lh = tableHash(lRows, { key, columns });
   const rh = tableHash(rRows, { key, columns });
   const missing = [], extra = [], changed = [];

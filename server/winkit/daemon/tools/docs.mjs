@@ -202,7 +202,7 @@ export function parseXlsx(buf) {
   const siRe = /<si[\s\S]*?<\/si>/g;
   let m;
   while ((m = siRe.exec(ssXml))) strings.push(xmlTexts(m[0], "t").join(""));
-  const sheets = [...files.keys()].filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort();
+  const sheets = [...files.keys()].filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).sort((a, b) => Number(a.match(/sheet(\d+)/)[1]) - Number(b.match(/sheet(\d+)/)[1]));
   if (!sheets.length) throw new Error("xlsx has no sheets");
   const units = sheets.map((name, idx) => {
     const xml = files.get(name).toString("utf8");

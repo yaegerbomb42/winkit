@@ -138,13 +138,29 @@ function copyTree(src, dest) {
   }
 }
 
+// Fixed, non-writable system locations only — never resolve helpers via PATH.
+const SYSTEM_BIN = ["/usr/bin", "/bin"];
+const SAFE_PATH = [...SYSTEM_BIN, "/usr/sbin", "/sbin"].join(":");
+
+function findSystemBinary(name, extraDirs = []) {
+  for (const dir of [...extraDirs, ...SYSTEM_BIN]) {
+    const candidate = path.join(dir, name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 function which(bin) {
-  const r = spawnSync("which", [bin], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim() : null;
+  const found = findSystemBinary(bin, ["/usr/local/bin"]);
+  return found ? path.resolve(found) : null;
 }
 
 function canUnshare() {
-  const r = spawnSync("unshare", ["--mount", "--map-root-user", "true"], { encoding: "utf8" });
+  const unshare = findSystemBinary("unshare");
+  if (!unshare) return false;
+  const r = spawnSync(unshare, ["--mount", "--map-root-user", "true"], {
+    encoding: "utf8", env: { PATH: SAFE_PATH },
+  });
   return r.status === 0;
 }
 
