@@ -43,6 +43,8 @@ import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseL
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore } from "../daemon/runs/library.mjs";
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
+import { createOpsRoutes } from "../daemon/ops/routes.mjs";
+const opsRoute = createOpsRoutes();
 import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mjs";
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
@@ -17997,6 +17999,11 @@ const server = http.createServer(async (req, res) => {
       });
       upstream.on("error", () => { if (!res.headersSent) json(res, 502, { error: "computer screen unavailable" }); });
       return upstream.end();
+    }
+    if (p === "/waitlist" || p.startsWith("/account/")) {
+      const body = req.method === "POST" ? safeJson(await readBody(req, 64 * 1024)) || {} : {};
+      const r = await opsRoute(req.method, p, body, req.headers);
+      if (r) return json(res, r.status, r.body, r.headers || {});
     }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
