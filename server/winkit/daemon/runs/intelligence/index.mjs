@@ -61,7 +61,7 @@ export function createIntelligenceCore({ models = [], executor = null,
     replan(plan, event) {
       try {
         const next = replan(plan, event.type === "uncertain"
-          ? { type: "fail", nodeId: event.stepId } : event);
+          ? { type: "failure", nodeId: event.stepId } : event);
         const p = next.plan ?? next;
         return { ...p, steps: (p.nodes ?? []).map((n) => ({
           id: n.id, deps: n.deps, kind: n.meta?.kind ?? "reasoning",
@@ -106,10 +106,11 @@ export function createIntelligenceCore({ models = [], executor = null,
   };
   const verifierAdapter = {
     judge: async (claim, evidence) => {
-      const r = await society.verify(
-        typeof claim?.claim === "string" ? claim.claim : claim,
-        { evidence });
-      return { verdict: r.verdict, confidence: r.confidence ?? r.margin ?? 0, raw: r };
+      const payload = claim?.claim ?? claim;
+      const r = await society.verify(payload, { evidence });
+      const verdict = r.decision === "accept" ? "accept"
+        : r.decision === "reject" ? "reject" : "unverified";
+      return { verdict, confidence: Math.min(1, Math.abs(Number(r.margin) || 0)), raw: r };
     },
   };
   const registry = toolRegistry ?? createToolRegistry({ root: toolRoot, journal });

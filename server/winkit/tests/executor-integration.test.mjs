@@ -58,3 +58,30 @@ test("intelligence core runs on canonical context adapter", async () => {
   assert.ok(out.outputs.length >= 1);
   assert.ok(core.explain().context.pages >= 1);
 });
+
+test("uncertain step replans into a retry instead of ending empty", async () => {
+  let calls = 0;
+  const core = createIntelligenceCore({ models: [{ id: "m1" }],
+    executor: async () => {
+      calls++;
+      if (calls === 1) throw new Error("socket reset");
+      return { output: "recovered", tokens: 7 };
+    } });
+  const r = await core.run("task", { steps: [{ id: "a" }] });
+  assert.equal(r.outputs.length, 1);
+  assert.equal(r.outputs[0].output, "recovered");
+  assert.equal(core.totals.replans, 1);
+  assert.notEqual(r.status, "uncertain");
+});
+
+test("society decision reaches the brain: accepts verify, rejects do not", async () => {
+  const making = (output) => createIntelligenceCore({ models: [{ id: "m1" }],
+    executor: async () => ({ output, tokens: 10 }) });
+  const good = await making({ assertions: [{ expression: "12 * 9", expected: 108 }] }).run("check 12*9");
+  assert.equal(good.outputs[0].status, "verified");
+  assert.equal(good.status, "verified-done");
+  const wrong = await making({ assertions: [{ expression: "12 * 9", expected: 100 }] }).run("check 12*9");
+  assert.equal(wrong.outputs[0].status, "unverified");
+  assert.equal(wrong.status, "done-unverified");
+  assert.ok(!Number.isNaN(wrong.outputs[0].confidence) && wrong.outputs[0].confidence >= 0);
+});

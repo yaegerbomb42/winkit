@@ -184,6 +184,16 @@ export class IntelligenceCore {
           result = await this.executor(step, { model: choice.model, context,
             recalled, budgetLeft: budget - spent, deadlineMs: remainingMs,
             priorOutputs: outputs });
+          const emptyAnswer = result.output == null ||
+            (typeof result.output === "string" && !result.output.trim()) ||
+            (typeof result.output === "object" && !result.evidence?.length &&
+              Object.keys(result.output).length === 0);
+          if (result.success === false || (emptyAnswer && !(result.evidence?.length))) {
+            const e = new Error(result.success === false
+              ? "executor reported failure" : "executor returned an empty answer");
+            e.code = result.success === false ? "EXECUTOR_FAILED" : "EMPTY_ANSWER";
+            throw e;
+          }
         }
       } catch (e) {
         // Ambiguous failure: mark UNCERTAIN, replan around it, never claim.
