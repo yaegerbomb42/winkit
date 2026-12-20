@@ -1,0 +1,128 @@
+/* CEO2 reliability: recurring pump fault isolation.
+ * One task's failure must not starve the others, a failed save must be
+ * retried (not forgotten until the next unrelated change), and the store
+ * file write must not follow a pre-planted predictable temp symlink. */
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { createRecurringTask, createStore, addTask } from "../daemon/runs/recurring.mjs";
+import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
+
+const T0 = Date.UTC(2026, 0, 5, 0); // interval anchor; first run at T0 (inclusive)
+const DUE = T0 + 60_000; // one interval later, inside grace
+
+function intervalTask(id) {
+  return createRecurringTask({
+    id, title: id, prompt: "do it",
+    schedule: { kind: "interval", intervalMs: 3600_000, anchorMs: T0 },
+    createdAt: T0,
+  });
+}
+
+test("pump: pollRun throwing for one task neither starves others nor consumes its occurrence", async () => {
+  const store = createStore();
+  const stuck = addTask(store, intervalTask("stuck"));
+  stuck.runningRunId = "q-stuck"; // previous run; status unknown (poll throws)
+  stuck.nextRunAt = T0; // due now
+  addTask(store, intervalTask("healthy"));
+  const enqueued = [];
+  const pump = createRecurringPump({
+    load: () => store,
+    save: () => {},
+    enqueue: async (task) => { enqueued.push(task.id); return `q-${task.id}`; },
+    pollRun: async () => { throw new Error("scheduler store unreadable"); },
+  });
+  const s = await pump.tick(DUE);
+  assert.deepEqual(enqueued, ["healthy"], "healthy due task still enqueues");
+  assert.equal(s.errors.length, 1);
+  assert.equal(s.errors[0].taskId, "stuck");
+  // Unknown status is still-running, never done — and the due occurrence
+  // must survive for the next tick, not be overlap-skipped on a guess.
+  assert.equal(stuck.nextRunAt, T0);
+  assert.equal(stuck.runningRunId, "q-stuck");
+});
+
+test("pump: a poison task (evaluate throws) does not block later tasks", async () => {
+  const store = createStore();
+  const poison = addTask(store, intervalTask("poison"));
+  poison.schedule = { kind: "bogus" }; // in-memory corruption / bad route mutation
+  addTask(store, intervalTask("healthy"));
+  const pump = createRecurringPump({
+    load: () => store,
+    save: () => {},
+    enqueue: async (task) => `q-${task.id}`,
+    pollRun: async () => "running",
+  });
+  const s = await pump.tick(DUE);
+  assert.deepEqual(s.started.map((x) => x.taskId), ["healthy"]);
+  assert.deepEqual(s.errors.map((x) => x.taskId), ["poison"]);
+});
+
+test("pump: failed save is retried next tick; occurrence enqueued exactly once", async () => {
+  const store = createStore();
+  addTask(store, intervalTask("only"));
+  let saveCalls = 0;
+  const persisted = [];
+  let enqueueCalls = 0;
+  const pump = createRecurringPump({
+    load: () => store,
+    save: (s) => {
+      saveCalls++;
+      if (saveCalls === 1) throw new Error("ENOSPC: no space left on device");
+      persisted.push(JSON.parse(JSON.stringify(s)));
+    },
+    enqueue: async () => { enqueueCalls++; return "q-1"; },
+    pollRun: async () => "running",
+  });
+  const s1 = await pump.tick(DUE);
+  assert.equal(s1.started.length, 1);
+  assert.match(String(s1.saveError), /ENOSPC/);
+  // Next tick changes nothing (run still running, next occurrence future),
+  // but the unsaved start record must still be flushed — otherwise a
+  // restart replays the occurrence and enqueues a duplicate run.
+  const s2 = await pump.tick(DUE + 60_000);
+  assert.equal(s2.saveError, null);
+  assert.equal(saveCalls, 2);
+  assert.equal(enqueueCalls, 1);
+  assert.equal(persisted.at(-1).tasks[0].runningRunId, "q-1");
+  assert.equal(persisted.at(-1).tasks[0].runCount, 1);
+});
+
+test("pump: reload refuses to discard unsaved changes when flush fails", async () => {
+  const store = createStore();
+  addTask(store, intervalTask("only"));
+  const pump = createRecurringPump({
+    load: () => store,
+    save: () => { throw new Error("ENOSPC"); },
+    enqueue: async () => "q-1",
+    pollRun: async () => "running",
+  });
+  await pump.tick(DUE);
+  assert.throws(() => pump.reload(), /ENOSPC/);
+  assert.equal(pump.store().tasks[0].runningRunId, "q-1", "in-memory state kept");
+});
+
+test("store file: pre-planted predictable temp symlink is not followed", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-recurring-faults-"));
+  try {
+    const file = path.join(dir, "recurring.json");
+    const victim = path.join(dir, "victim.txt");
+    fs.writeFileSync(victim, "do not overwrite");
+    // The old writer used exactly this predictable temp name.
+    fs.symlinkSync(victim, `${file}.tmp-${process.pid}`);
+    const store = createStore();
+    addTask(store, intervalTask("t1"));
+    saveRecurringStoreFile(file, store);
+    assert.equal(fs.readFileSync(victim, "utf8"), "do not overwrite");
+    assert.equal(fs.lstatSync(file).isSymbolicLink(), false);
+    assert.equal(loadRecurringStoreFile(file).tasks[0].id, "t1");
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    const leftovers = fs.readdirSync(dir).filter((n) => n.startsWith(".tmp-"));
+    assert.deepEqual(leftovers, [], "no temp files leaked");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
