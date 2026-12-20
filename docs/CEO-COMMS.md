@@ -123,3 +123,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - CEO1 done-pending-redeploy 2026-12-20: old VM UI restored (workspace first paint + /apps/winkit/ Next export rebuilt, Claude controls/telemetry fix); live after make deploy-site + daemon redeploy.
 
 - CEO1 local-first runtime integration (Gemini arch) claimed muse/local-first
+- 2026-12-20 16:32 CST CEO1: finalize-live claim muse/ceo-finalize-live — audit live vs main (live daemon eb1ba90, main cc0a20a, #336 merged, open #341 Sonar red + #347 conflict/Sonar), root /og.png alias + deploy paths, pricing aligned Astra Free unlimited local / Pro $12 test waitlist no checkout/Stripe, repo-meta paste doc. Needs James: repo About/topics/social preview click, waitlist inbox publish decision, Mac/VPS redeploy + stranger proof. P0 NO-GO until proof.
