@@ -15,6 +15,7 @@
  */
 
 import { normalizeScoreboard, type Scoreboard } from "./gradient";
+import { FREE_PATHS as SHARED_FREE_PATHS } from "../../shared/providers.mjs";
 import {
   preParseProviderInput,
   providerDefaults,
@@ -247,13 +248,7 @@ export type FreePath = {
  * Paths a user with no paid account can actually finish. Ordered by
  * time-to-first-token. No paid Anthropic assumption anywhere in first run.
  */
-export const FREE_PATHS: FreePath[] = [
-  { providerId: "groq", label: "Groq", note: "Free tier, very fast open models", getKey: "console.groq.com/keys" },
-  { providerId: "gemini", label: "Google Gemini", note: "Free tier with generous daily limits", getKey: "aistudio.google.com/apikey" },
-  /* Cerebras is deliberately not a free path: no permanent free tier, only a $5/30-day trial requiring a verified payment method (checked 2026-12-20). It stays in the provider catalog as a paid/trial option. */
-  { providerId: "openrouter", label: "OpenRouter", note: "Free models with a :free suffix", getKey: "openrouter.ai/keys" },
-  { providerId: "ollama", label: "Ollama (Local)", note: "No key, no account — runs on your machine", getKey: "ollama.com/download" },
-];
+export const FREE_PATHS = SHARED_FREE_PATHS as FreePath[];
 
 export const isFreePath = (id: string): boolean => FREE_PATHS.some((f) => f.providerId === id);
 

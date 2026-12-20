@@ -237,6 +237,11 @@
         <div class="key-row"><input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key"><button class="ghost" id="key-toggle" type="button" aria-pressed="false">Show</button></div>
         <p class="hint" id="key-hint"></p>
       </div>
+      <div class="field" id="account-field" hidden>
+        <label for="account-id">Cloudflare account id</label>
+        <input id="account-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Your Cloudflare account id">
+        <p class="hint">Cloudflare needs two credentials: the API token above plus this account id, which goes in the URL path. Find it on your Cloudflare dashboard overview. It is stored only in this browser, like your key.</p>
+      </div>
       <div class="field" id="ollama-field" hidden>
         <label for="ollama-url">Ollama address</label>
         <input id="ollama-url" type="url" autocomplete="off" spellcheck="false" value="http://localhost:11434/v1">
@@ -324,7 +329,10 @@
    Nothing here fakes a run: every step is a real provider or daemon call,
    and failures are reported in plain words. */
 
-/* Provider facts checked 2026-12-19 against provider docs and dated
+/* Provider facts mirror shared/providers.mjs (single source of truth;
+   this single-file client cannot import it, so tests/winkit-v2-ui.test.mjs
+   asserts notes/models/pace here match FREE_TIER there).
+   Checked 2026-12-20 against provider docs and dated
    third-party reads of them. Free tiers change without notice, so the
    model list is re-read from the provider's models endpoint at setup
    and intersected with the known-free list below. Anything not
@@ -363,6 +371,29 @@ const PROVIDERS = {
     freeModels: ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"],
     defaultModel: "openai/gpt-oss-120b",
     paceMs: 2000
+  },
+  zai: {
+    name: "Z.AI",
+    tagline: "Free GLM Flash, no card",
+    base: "https://api.z.ai/api/paas/v4",
+    keyUrl: "https://z.ai/manage-apikey/apikey-list",
+    keyHint: "Free key from Z.AI (email signup, no card). Only the free Flash models below are offered.",
+    note: "Free tier (checked 2026-12-20): glm-4.7-flash is free with a 200K context window. Limits are concurrency-based and unpublished (roughly 1 concurrent request reported), so Winkit paces requests and never runs parallel turns on it. glm-5.3-flash is paid despite the name and is not offered.",
+    freeModels: ["glm-4.7-flash", "glm-4.5-flash", "glm-4.6v-flash"],
+    defaultModel: "glm-4.7-flash",
+    paceMs: 3000
+  },
+  cloudflare: {
+    name: "Cloudflare Workers AI",
+    tagline: "10,000 free Neurons/day, no card",
+    base: "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+    keyUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    keyHint: "API token from Cloudflare (Workers AI permission). You also need your account id below.",
+    note: "Free allocation (checked 2026-12-20): 10,000 Neurons/day on the Workers Free plan, no card, resetting 00:00 UTC; further calls fail until reset. Needs two credentials — API token plus account id (in the URL path). The free-eligible model list changes, so it is re-read from Cloudflare and intersected with the known-free list when you validate.",
+    freeModels: ["@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/zai-org/glm-4.7-flash", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"],
+    defaultModel: "@cf/openai/gpt-oss-120b",
+    paceMs: 1000,
+    requiresAccountId: true
   },
   mistral: {
     name: "Mistral",
@@ -429,9 +460,10 @@ function loadSettings() {
       daemonToken: typeof s.daemonToken === "string" ? s.daemonToken : "",
       daemonTokenBase: typeof s.daemonTokenBase === "string" ? s.daemonTokenBase.replace(/\/+$/, "") : "",
       preset: PRESETS.some((p) => p.id === s.preset) ? s.preset : "30m",
-      validated: (s.validated && typeof s.validated === "object") ? s.validated : {}
+      validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
+      cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : ""
     };
-  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {} }; }
+  } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "" }; }
 }
 let settings = loadSettings();
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
@@ -540,6 +572,9 @@ function fmtDuration(ms) {
 }
 function providerBase(id) {
   if (id === "ollama") return (settings.ollamaUrl || PROVIDERS.ollama.base).replace(/\/+$/, "");
+  if (PROVIDERS[id].requiresAccountId) {
+    return PROVIDERS[id].base.replace("{account_id}", encodeURIComponent(settings.cloudflareAccountId || ""));
+  }
   return PROVIDERS[id].base;
 }
 function authHeaders(id, key) {
@@ -792,6 +827,8 @@ function renderSetup(keepProviderFocus) {
   const p = PROVIDERS[setupProvider];
   $("provider-note").textContent = p.note;
   $("key-field").hidden = !!p.local;
+  $("account-field").hidden = !p.requiresAccountId;
+  if (p.requiresAccountId) $("account-id").value = settings.cloudflareAccountId || "";
   $("ollama-field").hidden = !p.local;
   $("ollama-origins").textContent = "OLLAMA_ORIGINS=" + location.origin + " ollama serve";
   $("ollama-url").value = settings.ollamaUrl || PROVIDERS.ollama.base;
@@ -845,10 +882,13 @@ function renderSetup(keepProviderFocus) {
 function refreshSetupSave() {
   const p = PROVIDERS[setupProvider];
   const missingKey = !p.local && !$("api-key").value.trim();
-  $("setup-save").disabled = missingKey;
+  const missingAccount = !!p.requiresAccountId && !$("account-id").value.trim();
+  $("setup-save").disabled = missingKey || missingAccount;
   $("setup-save-hint").textContent = missingKey
     ? "Paste a " + p.name + " key to enable Validate & save — or choose Ollama local above, which needs no key."
-    : p.local ? "No key needed. Validate reads the models already pulled on your machine." : "";
+    : missingAccount
+      ? "Paste your Cloudflare account id too — Cloudflare needs it in the URL path, alongside the API token."
+      : p.local ? "No key needed. Validate reads the models already pulled on your machine." : "";
 }
 function refreshPairBtn() {
   $("daemon-pair-btn").disabled = !$("daemon-pair").value.trim();
@@ -877,6 +917,10 @@ async function saveSetup() {
     if (runnerCheck && !validHttpUrl(runnerCheck)) throw new ProviderError(0, "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7777 — fix it, or clear the field to run in this tab.");
     const key = p.local ? "" : $("api-key").value.trim();
     if (!p.local && !key) throw new ProviderError(0, "Paste a " + p.name + " key first, or pick Ollama local if you run models on this machine.");
+    if (p.requiresAccountId) {
+      settings.cloudflareAccountId = $("account-id").value.trim();
+      if (!settings.cloudflareAccountId) throw new ProviderError(0, "Paste your Cloudflare account id too — it goes in the URL path, alongside the API token.");
+    }
     const offered = await validateProvider(setupProvider, key);
     settings.providerId = setupProvider;
     settings.validated[setupProvider] = offered;
@@ -1713,6 +1757,7 @@ $("home-run-link").addEventListener("click", () => { if (active) show("run"); el
 $("dash-running-back").addEventListener("click", () => { if (active) show("run"); else show("home"); });
 $("dash-back").addEventListener("click", () => { show("home"); if (!active) $("task").focus(); });
 $("api-key").addEventListener("input", refreshSetupSave);
+$("account-id").addEventListener("input", refreshSetupSave);
 $("key-toggle").addEventListener("click", () => {
   const input = $("api-key");
   const showKey = input.type === "password";

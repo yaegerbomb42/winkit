@@ -14950,15 +14950,23 @@ export function listDaemonProfiles() {
  * first unless explicitly skipped; a failed validation saves nothing.
  * Idempotent: reconfiguring the same provider replaces its profile + key.
  */
-export async function configureFreeProvider({ providerId, apiKey = "", model = "", owner = "local", validate = true } = {}, deps = {}) {
+export async function configureFreeProvider({ providerId, apiKey = "", model = "", owner = "local", validate = true, accountId = "" } = {}, deps = {}) {
   const provider = freeProvider(providerId);
   if (!provider) throw new HttpError(400, `unknown provider "${String(providerId || "")}"`);
   const home = deps.home || HOME;
   const key = String(apiKey || "").trim();
   if (provider.authScheme !== "none" && !key) throw new HttpError(400, `${provider.label} needs an API key`);
+  // Cloudflare: account id is a second credential, substituted into the URL
+  // path. The stored profile carries the resolved base URL, never the template.
+  const resolvedBaseUrl = provider.requiresAccountId
+    ? (String(accountId || deps.accountId || "").trim()
+        ? provider.baseUrl.replace("{account_id}", encodeURIComponent(String(accountId || deps.accountId).trim()))
+        : null)
+    : provider.baseUrl;
+  if (!resolvedBaseUrl) throw new HttpError(400, `${provider.label} needs your Cloudflare account id as well as the API token`);
   let validation = null;
   if (validate) {
-    validation = await validateProviderKey(provider.id, key, deps);
+    validation = await validateProviderKey(provider.id, key, { ...deps, accountId: accountId || deps.accountId });
     if (!validation.ok) throw new HttpError(422, validation.error || `${provider.label} key validation failed`);
   }
   const chosenModel = String(model || "").trim()
@@ -14972,14 +14980,14 @@ export async function configureFreeProvider({ providerId, apiKey = "", model = "
   const data = readProfilesFile(home);
   data.profiles[id] = {
     id, owner, label: provider.label, providerId: provider.id,
-    protocol: provider.protocol, authScheme: provider.authScheme, baseUrl: provider.baseUrl,
+    protocol: provider.protocol, authScheme: provider.authScheme, baseUrl: resolvedBaseUrl,
     model: chosenModel, models, tierModels: {}, enabled: true,
   };
   data.active[owner] = id;
   writeProfilesFile(data, home);
   if (key) vaultSet(owner, "profile:" + id, key, home);
   return {
-    profile: { id, label: provider.label, providerId: provider.id, protocol: provider.protocol, baseUrl: provider.baseUrl, model: chosenModel, models, freeStatus: provider.freeStatus },
+    profile: { id, label: provider.label, providerId: provider.id, protocol: provider.protocol, baseUrl: resolvedBaseUrl, model: chosenModel, models, freeStatus: provider.freeStatus },
     validation: validation ? { ok: validation.ok, status: validation.status, freeModels: validation.freeModels, note: validation.note } : null,
   };
 }
@@ -18105,14 +18113,14 @@ const server = http.createServer(async (req, res) => {
     }
     if (sub === "/providers/validate" && req.method === "POST") {
       const body = await bodyFor();
-      const result = await validateProviderKey(body.providerId, body.apiKey);
+      const result = await validateProviderKey(body.providerId, body.apiKey, { accountId: body.accountId });
       return json(res, result.ok ? 200 : 422, result);
     }
     if (sub === "/providers/configure" && req.method === "POST") {
       const body = await bodyFor();
       try {
         const result = await configureFreeProvider({
-          providerId: body.providerId, apiKey: body.apiKey, model: body.model,
+          providerId: body.providerId, apiKey: body.apiKey, model: body.model, accountId: body.accountId,
           validate: body.validate !== false,
         });
         return json(res, 200, { ok: true, ...result });

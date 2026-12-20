@@ -375,4 +375,17 @@ assert.ok(/groq: \{[\s\S]*?paceMs: 2000/.test(js), "Groq paceMs ~2000 (D7)");
 assert.ok(js.includes("about $10 of credits"), "OpenRouter about $10 (D15)");
 assert.ok(js.includes('"gemini-4-hydrogen"') && js.includes('"gemini-3.6-flash"'), "Gemini free list completed (D16)");
 
+
+/* CEO cycle 3b: Z.AI + Cloudflare free providers, account-id field. */
+for (const s of ["https://api.z.ai/api/paas/v4", "glm-4.7-flash",
+  "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+  "@cf/openai/gpt-oss-120b", "10,000 Neurons/day", "requiresAccountId: true"]) {
+  assert.ok(js.includes(s), "free provider in root client: " + s);
+}
+assert.match(html, /id="account-id"/, "Cloudflare account-id second credential field");
+assert.ok(js.includes("cloudflareAccountId"), "account id persisted in settings");
+assert.ok(js.includes('PROVIDERS[id].base.replace("{account_id}"'), "account id substituted into URL path");
+assert.ok(js.includes("Paste your Cloudflare account id too"), "missing account id explained plainly");
+assert.ok(!/freeModels: \[[^\]]*glm-5\.3-flash/.test(js), "paid glm-5.3-flash not in any free list");
+
 console.log("winkit-v2-ui: all checks passed");

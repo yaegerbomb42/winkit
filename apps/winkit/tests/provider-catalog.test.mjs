@@ -13,6 +13,8 @@ const EXPECTED = [
   ["xai", "xAI (Grok)"],
   ["deepseek", "DeepSeek"],
   ["groq", "Groq"],
+  ["zai", "Z.AI"],
+  ["cloudflare", "Cloudflare Workers AI"],
   ["cerebras", "Cerebras"],
   ["nvidia", "NVIDIA NIM"],
   ["mistral", "Mistral"],
@@ -24,9 +26,9 @@ const EXPECTED = [
   ["custom", "Custom OpenAI-Compatible"],
 ];
 
-test("catalog has all 16 providers with valid endpoints and auth", () => {
+test("catalog has all 18 providers with valid endpoints and auth", () => {
   const catalog = catalogProviders();
-  assert.equal(catalog.length, 16);
+  assert.equal(catalog.length, 18);
   assert.deepEqual(catalog.map((p) => [p.id, p.label]), EXPECTED);
   for (const p of catalog) {
     assert.ok(["anthropic", "openai-chat", "openai-responses", "gemini-native"].includes(p.protocol), p.id);
@@ -39,7 +41,7 @@ test("catalog has all 16 providers with valid endpoints and auth", () => {
 });
 
 test("catalog search filters by label and id", () => {
-  assert.deepEqual(searchProviders("").length, 16);
+  assert.deepEqual(searchProviders("").length, 18);
   assert.deepEqual(searchProviders("grok").map((p) => p.id), ["xai"]);
   assert.deepEqual(searchProviders("NVIDIA").map((p) => p.id), ["nvidia"]);
   assert.deepEqual(searchProviders("zzz"), []);
@@ -90,4 +92,20 @@ test("paste detection recognizes new provider keys and hosts, redacting secrets"
     assert.equal(r.draft.providerId, id, paste);
     assert.ok(!r.redactedInput.includes("abcdefghijklmnopqrstuvwx"), `secret redacted: ${paste}`);
   }
+});
+
+test("zai + cloudflare are free catalog entries; cloudflare needs account id", () => {
+  const zai = catalogProviders().find((p) => p.id === "zai");
+  assert.equal(zai.model, "glm-4.7-flash");
+  assert.equal(zai.baseUrl, "https://api.z.ai/api/paas/v4");
+  assert.equal(validateKeyEntry("zai", { apiKey: "k" }), null);
+  assert.match(validateKeyEntry("cloudflare", { apiKey: "k" }), /account id/);
+  assert.equal(validateKeyEntry("cloudflare", { apiKey: "k", accountId: "acct123" }), null);
+  const payload = catalogSavePayload("cloudflare", { apiKey: "k", accountId: "acct123" });
+  assert.equal(payload.baseUrl, "https://api.cloudflare.com/client/v4/accounts/acct123/ai/v1");
+  assert.ok(!payload.baseUrl.includes("{account_id}"), "template never stored unresolved");
+  assert.equal(payload.model, "@cf/openai/gpt-oss-120b");
+  // paste detection by host
+  assert.equal(preParseProviderInput("curl https://api.z.ai/api/paas/v4/chat/completions").draft.providerId, "zai");
+  assert.equal(preParseProviderInput("curl https://api.cloudflare.com/client/v4/accounts/x/ai/v1/chat/completions").draft.providerId, "cloudflare");
 });
