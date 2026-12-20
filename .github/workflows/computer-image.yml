@@ -70,7 +70,7 @@ jobs:
         if: matrix.variant == 'blender'
         run: |
           set -eu
-          mkdir -p /tmp/blender-proof
+          mkdir -p /tmp/blender-proof && chmod 0777 /tmp/blender-proof
           docker run --rm \
             -v "$PWD/server/winkit/deploy/computer/blender-proof.py:/proof/blender-proof.py:ro" \
             -v /tmp/blender-proof:/proof/out \
