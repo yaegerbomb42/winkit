@@ -75,6 +75,9 @@ import { createComputerService } from "../daemon/computer/session-manager.mjs";
 import { ComputerExecutor } from "../daemon/computer/executor.mjs";
 import { createComputerRoutes } from "../daemon/computer/routes.mjs";
 import { createClaudeRoutes, UserSessionStore } from "../daemon/runs/claude-code.mjs";
+import { createPlatformRoutes, platformUserId, platformUserForWorkspace } from "../daemon/platform/routes.mjs";
+import { executeApprovalAction, connectorConnectBody } from "../daemon/platform/executor.mjs";
+import { claudeRecordToTelemetry, runStreamEventToTelemetry } from "../daemon/platform/telemetry-bridge.mjs";
 // Computer service (WINKIT_COMPUTER=on): null when off, routes unmounted.
 const computerService = createComputerService({});
 const computerRoutes = computerService
@@ -135,12 +138,85 @@ const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";
 const NO_OPEN = process.argv.includes("--no-open");
 const HOME = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
+// Platform lane: typed telemetry journal, approval queue (exactly-once
+// external actions), connector registry routes, per-user relay metadata and
+// read-only share links. State persists under HOME/platform so a user's
+// telemetry/approvals/session metadata survives daemon restarts and rides the
+// VPS relay while compute stays local.
+const platformRoutes = createPlatformRoutes({
+  home: HOME,
+  env: process.env,
+  dispatchAction: async ({ userId, approval, workspaceId }) => {
+    const w = ws(platformWorkspaceFor(userId, workspaceId));
+    return executeApprovalAction({
+      approval,
+      secrets: resolveServiceSecrets(w.id),
+      executeConnectorAction,
+      ledger: connectorLedgerFor(w.work),
+      audit: (entry) => {
+        try {
+          const dir = path.join(w.work, ".winkit");
+          fs.mkdirSync(dir, { recursive: true });
+          fs.appendFileSync(path.join(dir, "connector-audit.jsonl"), JSON.stringify(entry) + "\n", { mode: 0o600 });
+        } catch {}
+      },
+    });
+  },
+  connectConnector: async ({ userId, connectorId, payload, workspaceId }) => {
+    const w = ws(platformWorkspaceFor(userId, workspaceId));
+    const mapped = connectorConnectBody(connectorId, payload);
+    if (!mapped) return { ok: false, error: "unsupported connector" };
+    if (mapped.local) return { ok: true, connectorId, connected: true, local: true };
+    saveConnectorItem(w.id, { id: mapped.id, secrets: mapped.secrets, enabled: true });
+    return { ok: true, connectorId, connected: true, itemId: mapped.id };
+  },
+  notify: (note) => {
+    const kind = note.event === "resolved" ? "approval-resolved"
+      : note.event === "uncertain" ? "approval-uncertain"
+        : note.event === "dispatch_failed" ? "approval-failed"
+          : "approval-pending";
+    notifyRunEvent({
+      kind,
+      workspaceId: note.workspaceId || platformWorkspaceFor(note.userId, null),
+      approvalId: note.entryId,
+      title: note.title,
+      body: note.body,
+    });
+  },
+});
+// Workspace whose vault/ledger holds one platform user's connector credentials.
+// Header-hinted scoped workspace ids ("u…-<bare>") are used when they belong to
+// the same namespace; bare ids and the operator use the default workspace.
+function platformWorkspaceFor(userId, hinted) {
+  const h = typeof hinted === "string" ? hinted : "";
+  if (h && isValidWorkspaceId(h) && userId && namespaceAllows(userId, h)) return h;
+  if (userId && userId !== "operator" && isValidWorkspaceId(userId)) return userId;
+  return DEFAULT_WORKSPACE;
+}
+
 // Claude Code engine (local-powered): routes always mounted; state reports
 // honestly when the claude CLI is absent on this machine. Per-user session
 // journal persists under HOME so the VPS relay can resume it anywhere.
+// Every Claude telemetry record also lands in the typed platform journal.
+function recordRunTelemetry(workspaceId, ev) {
+  try {
+    const inputs = runStreamEventToTelemetry(ev);
+    if (!inputs.length) return;
+    const userId = platformUserForWorkspace(workspaceId);
+    for (const input of inputs) platformRoutes.telemetryJournal.append(userId, input);
+  } catch {
+    /* telemetry is best-effort and must never break a run stream */
+  }
+}
 const claudeRoutes = createClaudeRoutes({
   store: new UserSessionStore(path.join(HOME, "claude-sessions")),
   workspaceFor: (userId) => path.join(HOME, "workspaces", String(userId).replace(/[^A-Za-z0-9_-]/g, "_"), "work"),
+  onRecord: ({ userId, record }) => {
+    try {
+      const input = claudeRecordToTelemetry(record);
+      if (input) platformRoutes.telemetryJournal.append(userId, input);
+    } catch {}
+  },
 });
 export { claudeRoutes };
 
@@ -6099,7 +6175,7 @@ async function startRun(w, req, res, body, opts = {}) {
   let responseStarted = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   // Attached NDJSON carries the journal-assigned seq/t, identical to replay.
-  const send = (o) => { attributeRunEvent(o, runId); if (journal) journal.append(o); else rawSend(o); };
+  const send = (o) => { attributeRunEvent(o, runId); if (journal) journal.append(o); else rawSend(o); recordRunTelemetry(w.id, o); };
   if (attached && res && typeof res.on === "function") {
     // A stop/disconnect during setup must prevent spawn (H2), not just kill
     // a process that may not exist yet.
@@ -18275,6 +18351,28 @@ const server = http.createServer(async (req, res) => {
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
+    // Platform public share link: the token is the credential; payload is
+    // redacted + read-only (daemon/platform/shares.mjs). Host/Origin policy
+    // above still applies, and unknown/expired/revoked tokens are uniform 404.
+    if (p.startsWith("/platform/shared/")) {
+      const rl = shareLimiter.hit(req.socket.remoteAddress || "unknown");
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const r = await platformRoutes.handlePublic({ method: req.method, pathname: p });
+      if (r) return json(res, r.status, r.body, r.headers || {});
+    }
+    // Platform relay: per-user bearer tokens (wkr_…) are its own identity
+    // system, so relay routes mount before the daemon pairing auth gate. User
+    // minting additionally requires the operator/admin credential + env opt-in.
+    if (p.startsWith("/platform/relay/")) {
+      const preAuth = authenticate(req);
+      const body = req.method === "POST" ? (safeJson(await readBody(req, 64 * 1024)) || {}) : {};
+      const r = await platformRoutes.handle({
+        method: req.method, pathname: p, body, headers: req.headers,
+        auth: { operator: preAuth ? (preAuth.kind === "operator" || preAuth.scope === "admin") : false },
+      });
+      if (r) return json(res, r.status, r.body);
+    }
+
     // VNC viewer page: authorized by a ticket (iframes cannot send Authorization headers).
     const vr = vncRoute(p);
     if (vr && req.method === "GET") {
@@ -18310,6 +18408,21 @@ const server = http.createServer(async (req, res) => {
       const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
       const r = await claudeRoutes.handle({ method: req.method, pathname: p, body, userId: auth.namespace || "operator" });
       if (r) return json(res, r.status, r.body);
+    }
+
+    // Platform lane routes (telemetry, approvals, connectors). userId is
+    // derived from the authenticated session (never the body); on the hosted
+    // VPS the proxy's account-scoped x-winkit-workspace carries the namespace.
+    if (p === "/platform" || p.startsWith("/platform/")) {
+      const body = req.method === "GET" || req.method === "HEAD" ? {} : (safeJson(await readBody(req, 256 * 1024)) || {});
+      const userId = platformUserId(auth, req.headers);
+      const hinted = typeof req.headers["x-winkit-workspace"] === "string" ? req.headers["x-winkit-workspace"] : null;
+      const r = await platformRoutes.handle({
+        method: req.method, pathname: p, body, userId, headers: req.headers,
+        workspaceId: hinted && namespaceAllows(userId, hinted) ? hinted : null,
+        auth: { operator: auth.kind === "operator" || auth.scope === "admin" },
+      });
+      if (r) return json(res, r.status, r.body, r.headers || {});
     }
 
     if (p === "/auth/logout" && req.method === "POST") {
