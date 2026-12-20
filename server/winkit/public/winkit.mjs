@@ -56,6 +56,8 @@ import { PersistentRunEngine } from "../daemon/runs/persistent.mjs";
 import { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock } from "../daemon/runs/pillar1.mjs";
 export { HonestyLedger, QuotaPacer, BarrierGovernor, StallDetector, RecoveryDebtBarrier, ActiveClock };
 import { TokenLedger, ToolEconomy, sliceToolResult, pillar2Enabled } from "../daemon/runs/pillar2.mjs";
+import { pillarEnabled, executeViaLedger, connectorVerifyReceipt, sliceRequestToolResults, compileSessionContext, providerPacingRates } from "../daemon/runs/wiring.mjs";
+export { executeViaLedger, sliceRequestToolResults };
 export { TokenLedger, ToolEconomy, sliceToolResult };
 import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3Breaker } from "../daemon/runs/pillar3.mjs";
 export { Pillar3Router };
@@ -2279,6 +2281,9 @@ const secretHandlerFor = (w) =>
         connector: payload && payload.connector,
         action: payload && payload.action,
         args: (payload && payload.args) || {},
+        ledger: connectorLedgerFor(w.work),
+        stepId: payload && typeof payload.stepId === "string" ? payload.stepId.slice(0, 200) : null,
+        runId: w.run ? w.run.runId : null,
         audit: (entry) => {
           // Trajectory-visible + durable audit log; entry is pre-redacted (no bodies/secrets).
           emitWorkspace(w, { type: "winkit", event: "connector-action", ...entry });
@@ -5566,7 +5571,24 @@ async function webAction(action, args, { fetchImpl = fetch, bundle = {} } = {}) 
  * output; `audit(entry)` receives the redacted entry (trajectory + audit log). Throws on error
  * after auditing the failure.
  */
-export async function executeConnectorAction({ secrets = {}, connector, action, args = {}, audit = () => {}, fetchImpl = fetch } = {}) {
+const connectorLedgers = new Map();
+/** Per-workspace HonestyLedger for connector mutations (pillar 1 wiring).
+ * Dir under .winkit/honesty; verifyReceipt bound per service+action via
+ * a fresh ledger view is unnecessary — receipt shape carries both. */
+export function connectorLedgerFor(workDir) {
+  if (!workDir || !pillarEnabled(1)) return null;
+  let l = connectorLedgers.get(workDir);
+  if (!l) {
+    try {
+      l = new HonestyLedger({ dir: path.join(workDir, ".winkit", "honesty"),
+        verifyReceipt: (receipt, key, outcome) =>
+          connectorVerifyReceipt(receipt?.service, receipt?.action)(receipt, key, outcome) });
+    } catch { return null; }
+    connectorLedgers.set(workDir, l);
+  }
+  return l;
+}
+export async function executeConnectorAction({ secrets = {}, connector, action, args = {}, audit = () => {}, fetchImpl = fetch, ledger = null, stepId = null, runId = null } = {}) {
   const started = Date.now();
   const service = serviceForConnectorId(connector) || String(connector || "");
   try {
@@ -5575,13 +5597,23 @@ export async function executeConnectorAction({ secrets = {}, connector, action, 
     // web.fetch is keyless; web.search fails closed inside webAction when the key is absent.
     if (!bundleRaw && service !== "web") throw new Error(SERVICE_CONNECTORS[service] ? SERVICE_CONNECTORS[service].label + " is not connected" : "unknown connector " + connector);
     const bundle = service === "web" ? normalizeWebSecrets(bundleRaw) : parseBundle(bundleRaw);
-    let result;
-    if (service === "web") result = await webAction(action, args, { fetchImpl, bundle });
-    else if (service === "gmail" || service === "gcal" || service === "gdrive") result = await googleAction(service, bundle, action, args, { fetchImpl });
-    else if (service === "imap") result = await imapAction(bundle, action, args);
-    else if (service === "caldav") result = await caldavAction(bundle, action, args, { fetchImpl });
-    else if (service === "github") result = await githubAction(bundleRaw, action, args, { fetchImpl });
-    else throw new Error("connector " + service + " has no action API");
+    const dispatch = async () => {
+      if (service === "web") return webAction(action, args, { fetchImpl, bundle });
+      if (service === "gmail" || service === "gcal" || service === "gdrive") return googleAction(service, bundle, action, args, { fetchImpl });
+      if (service === "imap") return imapAction(bundle, action, args);
+      if (service === "caldav") return caldavAction(bundle, action, args, { fetchImpl });
+      if (service === "github") return githubAction(bundleRaw, action, args, { fetchImpl });
+      throw new Error("connector " + service + " has no action API");
+    };
+    // Pillar 1: approval-gated mutations go through the HonestyLedger
+    // (fsync reservation before wire, UNCERTAIN on ambiguous failure,
+    // dedupe on caller-supplied stepId). Reads stay direct.
+    const result = ledger && CONNECTOR_APPROVAL_ACTIONS.has(action)
+      ? await executeViaLedger({ ledger, service, action, args,
+          runId: runId || "connector",
+          stepId: stepId || `${action}:${Date.now()}:${crypto.randomBytes(4).toString("hex")}`,
+          invoke: dispatch })
+      : await dispatch();
     audit(connectorAuditEntry(service, action, args, result, null, Date.now() - started));
     return result;
   } catch (e) {
@@ -10343,8 +10375,15 @@ function gradientDepsFor(w, runBody = null) {
       for (const cmd of commands) {
         const shell = [cmd.command, ...cmd.args].join(" ");
         const r = await execScoreboardCommandInVm(w, shell, 600_000, mode);
-        if (!r.ok) return { status: "failed", failure: { label: cmd.label, output: trimVerifyTrace(r.output) } };
+        if (!r.ok) {
+          // Pillar 3: real verified outcome (repo checks) teaches routing.
+          if (pillarEnabled(3) && w.lastGatewayCandidate)
+            try { pillar3Observe(w.lastGatewayCandidate, false, 1); } catch {}
+          return { status: "failed", failure: { label: cmd.label, output: trimVerifyTrace(r.output) } };
+        }
       }
+      if (pillarEnabled(3) && w.lastGatewayCandidate)
+        try { pillar3Observe(w.lastGatewayCandidate, true, 1); } catch {}
       return { status: "passed" };
     },
     checkpoint: async (label) => (await w.checkpoints.snapshot(label)).sha,
@@ -10686,6 +10725,9 @@ function launchPersistent(w, { spec, runBody, restored = null, persistentId = nu
     governor,
     stallDetector: new StallDetector(),
     barrierGovernor: new BarrierGovernor(),
+    activeClock: pillarEnabled(1) ? new ActiveClock({
+      maxGapMs: Math.max(1000, (spec.budget.heartbeatMs || 5000) * 3),
+      elapsedMs: restored?.usage?.elapsedMs || 0, now: Date.now }) : null,
     executeChain: persistentExecuteChain(w, runBody),
     onEvent: (frame) => emitWorkspace(w, frame),
     onCheckpoint: (cp) => persistPersistentSnapshot(w.id, cp),
@@ -16091,7 +16133,7 @@ function pillar3ModelFor(cand, now) {
     tools: true, latencyMs: local ? 800 : 400,
     unitCost: local ? 0.5 : pro ? 10 : 2,
     priorMean: pro ? 0.90 : 0.85, priorStrength: 4,
-    pacer: new Pillar3Pacer(limits, now), breaker: new Pillar3Breaker(),
+    pacer: new Pillar3Pacer(limits, now), breaker: new Pillar3Breaker(), limits,
     cand,
   };
   pillar3Models.set(key, m);
@@ -16394,6 +16436,18 @@ export function buildSessionStateSummary({ messages = [], before = 0, after = 0,
     f.lastAssistantNote || "(none captured)",
     "",
   ];
+  // Pillar 2 context compiler: bound the fact pool (asks+files) to a
+  // token budget; dropped facts become pointers, never silent loss.
+  if (pillar2Enabled()) {
+    try {
+      const facts = [...f.recentAsks.map((a) => "ask: " + a),
+        ...f.files.map((x) => "file: " + x)];
+      const compiled = compileSessionContext({ goal: f.goal || "", facts, budgetTokens: 1000 });
+      if (compiled.pointers.length)
+        lines.push("## Compiled facts (pillar2, pointers = elided)",
+          compiled.text, "");
+    } catch {}
+  }
   return lines.join("\n");
 }
 
@@ -16535,9 +16589,27 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     return result.req;
   };
   let canonicalReq = canonicalBase;
+  // Pillar 2: deterministic per-tool-result slicing of oversized results
+  // (protected lines verbatim, byte-stable across turns for cache prefix).
+  if (pillar2Enabled()) {
+    try {
+      if (!w) { /* no workspace economy; stateless slicer below */ }
+      const economy = w ? (w.toolEconomy ??= new ToolEconomy()) : null;
+      const lastUser = [...(canonicalBase.messages || [])].reverse()
+        .find((m) => m.role === "user");
+      const query = (lastUser?.content || []).filter((b) => b.type === "text")
+        .map((b) => b.text).join(" ").slice(0, 200);
+      const sliced = sliceRequestToolResults(canonicalBase, { economy, query });
+      if (sliced.sliced) {
+        canonicalReq = sliced.req;
+        journalCompaction(owner?.runId, { reason: "pillar2-slice",
+          toolResults: sliced.sliced, savedTokens: sliced.savedTokens });
+      }
+    } catch { canonicalReq = canonicalBase; }
+  }
   let pressureTokens = null;
   if (compactCfg.enabled) {
-    const result = compactCanonicalRequest(canonicalBase, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent });
+    const result = compactCanonicalRequest(canonicalReq, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent });
     canonicalReq = applyCompaction(result, "threshold");
     // `result.after` is exactly estimateCanonicalTokens(result.req) (property-tested
     // in compaction.test.mjs) — the reactive-recovery path below already trusts it.
@@ -16623,6 +16695,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
         accepted = emitRouteOutcome(w, { ...adapterStamp, at: t0, contextTokens, attemptId, requestId: gatewayRequestId, runId: owner?.runId ?? null, attribution: owner ? "known" : "unknown", profileId: cand.profileId || null, model: canonical.model || cand.model, requestedModel, normalizedModel: canonical.model || "", servedModel: canonical.model || cand.model, outcome: "unknown", status: r.status, terminalStream: "headers", timeToHeadersMs: Date.now() - t0, capabilityTier: capabilityTierOf(caps), fallbackReason: skipped ? "circuit-open" : attemptIndex ? "failover" : null });
         if (routing) recordRouteOutcome(routing.health, routeKey(cand), { ok: true, latencyMs: Date.now() - t0 });
         model = canonical.model || cand.model;
+        if (w) w.lastGatewayCandidate = cand;
         if (w) w.activeRoute = { profileId: cand.profileId || null, provider: cand.providerId || cand.label || providerLabelFromBaseUrl(cand.baseUrl), model, requestedModel, normalizedModel: canonical.model || "", servedModel: model, capabilities: caps, perceptionTier: perceptionTier(caps) };
         break;
       }
@@ -17150,6 +17223,11 @@ function daemonState(w) {
     dockerRuntime: dockerRuntimeState(),
     pool: poolStatus(),
     context: w.contextPressure || null,
+    pacing: pillarEnabled(1) ? providerPacingRates(
+      w.quotaPacer ??= new QuotaPacer(),
+      [...pillar3Models.values()].map((m) => ({ provider: m.provider,
+        limits: m.pacer?.limits || null })),
+      { queued: w.run ? 1 : 0 }) : null,
     hosted: hostedSlotStatus(process.env, workspaces.values(), hostedClaims, w.id),
     idle: { idleMs: Date.now() - w.lastActivity, pauseAfterMs: IDLE_PAUSE_MS, stopAfterMs: IDLE_STOP_MS },
     autonomous: autonomousStatus(w),
