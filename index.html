@@ -69,6 +69,14 @@
   #start:hover{background:var(--green-dark)}
   #start:disabled{opacity:.45;cursor:not-allowed}
   .underbar{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;align-items:baseline}
+  .tpl-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;align-items:center}
+  .tpl-label{font-size:13px;color:var(--muted);font-weight:600;margin-right:2px}
+  .tpl-chip{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
+  .tpl-chip:hover{border-color:var(--green);color:var(--green-dark)}
+  .sched-row{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;align-items:center}
+  .sched-row label{font-size:13px;color:var(--muted);font-weight:600}
+  .sched-row select{font:inherit;font-size:14px;min-height:38px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
+  .sched-row select:focus{border-color:var(--green)}
   .notice{margin-top:16px;font-size:14px;color:var(--danger);white-space:pre-wrap}
   .notice:empty{display:none}
   #view-setup{padding-top:8dvh}
@@ -190,6 +198,17 @@
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
+      <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
+      <div class="sched-row">
+        <label for="schedule-select">Repeat</label>
+        <select id="schedule-select" aria-describedby="schedule-next">
+          <option value="once">Once</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+        </select>
+        <span class="quiet" id="schedule-next" aria-live="polite"></span>
+        <button class="linkish" id="notify-btn" type="button">Notify me when a run finishes</button>
+      </div>
       <div class="underbar">
         <button class="linkish" id="model-link" type="button"></button>
         <button class="linkish" id="past-link" type="button">Past runs</button>
@@ -809,6 +828,106 @@ function autoGrow() {
   t.style.height = Math.min(t.scrollHeight, innerHeight * 0.38) + "px";
 }
 
+/* ---------- templates, repeat preference, notifications ----------
+   Chips mirror server/winkit/daemon/runs/templates.mjs (same ids/presets);
+   the prompt is filled with [bracketed] blanks for the user to replace.
+   Repeat is a preference saved in this browser only: repeats do not
+   auto-start yet (no daemon wiring), and the copy says so. */
+const TASK_TEMPLATES = [
+  { id: "research-report", title: "Research report", preset: "1h", prompt: "Research [topic] and write a report that answers: [question]. Short answer first, then evidence for and against with a source per factual claim, then what is still unknown. Say plainly where you could not verify something." },
+  { id: "monitoring-watch", title: "Monitoring watch", preset: "10m", prompt: "Check [source] for changes about [what to watch]. Report only what is new or different, with dates; if nothing material changed, say exactly that in one line." },
+  { id: "overnight-coding", title: "Overnight coding", preset: "12h", prompt: "Work on [repo or project]: [goal]. Small verified steps, run the relevant tests and record real exit codes, never claim a test passed without running it. Finish with a handoff note: what changed, what was verified, what remains unverified." },
+  { id: "content-pipeline", title: "Content pipeline", preset: "30m", prompt: "Turn this material into [5] [short posts] about [topic]: [paste material]. Plain, specific voice, concrete hook each, flag any claim you could not verify instead of repeating it as fact." },
+  { id: "daily-brief", title: "Daily brief", preset: "10m", prompt: "Write today's brief covering [topics]. Lead with the three things that most affect today's decisions, date every item, and say when a topic has no news instead of padding it." },
+  { id: "competitor-watch", title: "Competitor watch", preset: "30m", prompt: "Check what [competitors] have shipped, announced, or changed since the last check, focusing on product, pricing, and positioning. Date and source each move, separate facts from rumours, end with the single move most worth reacting to — or say none is." },
+  { id: "inbox-calendar-digest", title: "Inbox & calendar digest", preset: "10m", prompt: "Digest my inbox and calendar for [today and tomorrow]: mail grouped into needs-a-reply (one-line suggested reply each), needs-a-decision, and FYI; events with conflicts and prep flags. Never invent a sender, time, or commitment not in the source data." },
+  { id: "data-cleanup", title: "Data cleanup", preset: "1h", prompt: "Clean [dataset]: [goal]. Profile first with counts, change a copy never the original, audit-log every change class with before/after counts, and quarantine rows you cannot fix confidently instead of guessing values." }
+];
+function renderTemplateChips() {
+  const row = $("tpl-row");
+  for (const t of TASK_TEMPLATES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tpl-chip";
+    b.textContent = t.title;
+    b.title = "Fill the task bar with the " + t.title + " template (" + t.preset + ")";
+    b.addEventListener("click", () => {
+      const task = $("task");
+      task.value = t.prompt;
+      settings.preset = t.preset;
+      saveSettings();
+      renderPresets();
+      autoGrow();
+      refreshStart();
+      $("home-notice").textContent = "";
+      task.focus();
+      const blank = t.prompt.match(/\[[^\]]+\]/);
+      if (blank) task.setSelectionRange(blank.index, blank.index + blank[0].length);
+    });
+    row.appendChild(b);
+  }
+}
+const SCHEDULE_KEY = "winkit.v2.schedule";
+const SCHEDULE_PERIOD_MS = { daily: 24 * 3600e3, weekly: 7 * 24 * 3600e3 };
+function loadSchedule() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SCHEDULE_KEY) || "{}");
+    return { kind: ["once", "daily", "weekly"].includes(s.kind) ? s.kind : "once",
+             nextRunAt: Number.isFinite(s.nextRunAt) ? s.nextRunAt : null,
+             task: typeof s.task === "string" ? s.task : "" };
+  } catch { return { kind: "once", nextRunAt: null, task: "" }; }
+}
+function saveSchedule(sched) {
+  try { localStorage.setItem(SCHEDULE_KEY, JSON.stringify(sched)); } catch { /* blocked storage: preference just won't persist */ }
+}
+function renderSchedule() {
+  const sched = loadSchedule();
+  $("schedule-select").value = sched.kind;
+  if (sched.kind === "once" || !sched.nextRunAt) {
+    $("schedule-next").textContent = "";
+    return;
+  }
+  let next = sched.nextRunAt;
+  const period = SCHEDULE_PERIOD_MS[sched.kind];
+  while (next <= Date.now()) next += period;
+  if (next !== sched.nextRunAt) saveSchedule({ ...sched, nextRunAt: next });
+  $("schedule-next").textContent = "Next would be " + new Date(next).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    + ". Saved in this browser only — repeats don't auto-start yet.";
+}
+function initSchedule() {
+  renderSchedule();
+  $("schedule-select").addEventListener("change", (e) => {
+    const kind = e.target.value;
+    saveSchedule({ kind, task: $("task").value.trim(),
+                   nextRunAt: kind === "once" ? null : Date.now() + SCHEDULE_PERIOD_MS[kind] });
+    renderSchedule();
+  });
+}
+function refreshNotifyBtn() {
+  const btn = $("notify-btn");
+  if (!("Notification" in window)) { btn.textContent = "Notifications aren't supported in this browser"; btn.disabled = true; return; }
+  if (Notification.permission === "granted") { btn.textContent = "Run notifications on"; btn.disabled = true; }
+  else if (Notification.permission === "denied") { btn.textContent = "Notifications blocked in browser settings"; btn.disabled = true; }
+  else { btn.textContent = "Notify me when a run finishes"; btn.disabled = false; }
+}
+function initNotify() {
+  refreshNotifyBtn();
+  $("notify-btn").addEventListener("click", async () => {
+    try { await Notification.requestPermission(); } catch { /* older browsers: callback form */ }
+    refreshNotifyBtn();
+  });
+}
+function notifyRunFinished(run, status) {
+  const type = ["done", "time-up", "step-limit"].includes(status) ? "done"
+    : status === "failed" ? "failed" : status === "uncertain" ? "uncertain" : null;
+  if (!type || !("Notification" in window) || Notification.permission !== "granted") return;
+  const title = type === "done" ? "Winkit run done" : type === "failed" ? "Winkit run failed" : "Winkit run outcome uncertain";
+  try {
+    const n = new Notification(title, { body: String(run.task || "").slice(0, 140), tag: run.id });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch { /* notification construction can throw on some mobile browsers; the output is on screen anyway */ }
+}
+
 /* ---------- setup ---------- */
 let setupProvider = settings.providerId;
 let pendingTask = null; /* task waiting on setup, started right after save */
@@ -1305,6 +1424,7 @@ function finishRun(status, output) {
       { provider: settings.providerId, engine: run.engine, budget: run.preset, status });
   }
   active = null;
+  notifyRunFinished(run, status);
   saveRun(run);
   if ($("home-run-link")) $("home-run-link").hidden = true;
   if ($("dash-running")) $("dash-running").hidden = true;
@@ -2065,6 +2185,9 @@ function renderPastIfVisible() {
 reconcileStaleRuns();
 trackVisit();
 renderPresets();
+renderTemplateChips();
+initSchedule();
+initNotify();
 refreshModelLink();
 autoGrow();
 refreshStart();
