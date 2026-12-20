@@ -139,6 +139,45 @@ async function timedFetch(url: string, init: RequestInit, ms = 12_000, fetchImpl
   return fetchImpl(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(ms) });
 }
 
+/**
+ * Provider baseUrls are user-supplied, so response bodies are untrusted:
+ * never buffer one without bound. Reads at most maxBytes, cancelling the
+ * stream past the cap. Returns null when the body exceeds the cap.
+ */
+export const MAX_PROBE_BODY_BYTES = 4 * 1024 * 1024;
+
+async function readBodyCapped(r: Response, maxBytes = MAX_PROBE_BODY_BYTES): Promise<string | null> {
+  if (!r.body) return "";
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJsonCapped(r: Response): Promise<{ json: unknown; oversized: boolean }> {
+  const text = await readBodyCapped(r).catch(() => "");
+  if (text === null) return { json: null, oversized: true };
+  try {
+    return { json: JSON.parse(text), oversized: false };
+  } catch {
+    return { json: null, oversized: false };
+  }
+}
+
 export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: FetchLike } = {}): Promise<ProbeResult> {
   const t0 = Date.now();
   let protocol: WireProtocol = PROTOCOLS.includes(input.protocol as WireProtocol) ? (input.protocol as WireProtocol) : "openai-chat";
@@ -158,7 +197,8 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
     const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers }, 12_000, opts.fetchImpl);
     status = r.status;
     if (r.ok) {
-      const j = await r.json().catch(() => null);
+      const { json: j, oversized } = await readJsonCapped(r);
+      if (oversized) return fail("provider returned an oversized model list", r.status);
       const models = /:11434(\/|$)/.test(baseUrl) && j && Array.isArray((j as { models?: unknown[] }).models) ? ((j as { models: { name?: string }[] }).models.map((m) => String(m.name ?? "")).filter(Boolean)) : adapter.parseModels(j);
       return { ok: true, protocol, authScheme, baseUrl, models: models.slice(0, 500), method: "models", status, latencyMs: Date.now() - t0 };
     }
@@ -189,6 +229,8 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
       r = await attempt(protocol);
       downgraded = true;
     }
+    // Drain (bounded) so the connection is released; status alone judges the ping.
+    await readBodyCapped(r).catch(() => null);
     if (r.ok) return { ok: true, protocol, authScheme, baseUrl: normalizeBaseUrl(baseUrl, protocol), models: [model], method: "completion", downgraded, status: r.status, latencyMs: Date.now() - t0 };
     if (r.status === 401 || r.status === 403) return fail("credential rejected by provider", r.status);
     if (r.status === 402) return fail("payment required by provider", r.status);
@@ -247,7 +289,8 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
   try {
     const spec = adapter.listModelsRequest(profile);
     const r = await timedFetch(spec.url, { method: "GET", headers: spec.headers }, Math.min(timeoutMs, 12_000), fetchImpl);
-    if (r.ok) listed = adapter.parseModels(await r.json().catch(() => null));
+    // An oversized listing is treated like an unsupported one: hinted models still ping.
+    if (r.ok) listed = adapter.parseModels((await readJsonCapped(r)).json);
     else if (r.status === 401 || r.status === 403) return fail("credential rejected by provider");
   } catch (e) {
     if ((e as Error).name === "TimeoutError") return fail("provider timed out while listing models");
@@ -270,8 +313,8 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
       );
       const r = await timedFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body) }, timeoutMs, fetchImpl);
       const latencyMs = Date.now() - t;
-      // Drain the body so the connection is released.
-      await r.text().catch(() => "");
+      // Drain the body (bounded) so the connection is released.
+      await readBodyCapped(r).catch(() => null);
       results[i] = { id, ok: r.ok, latencyMs, status: r.status, error: r.ok ? undefined : "HTTP " + r.status };
     } catch (e) {
       results[i] = { id, ok: false, latencyMs: Date.now() - t, error: (e as Error).name === "TimeoutError" ? "timeout" : "network error" };
