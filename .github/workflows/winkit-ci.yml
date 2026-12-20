@@ -39,6 +39,11 @@ jobs:
         run: node scripts/check-pins.mjs check
       - name: Test suite (live-Postgres suite skips without TEST_DATABASE_URL — expected)
         run: npm test
+      # server/winkit is the deployed daemon; its security regression file must
+      # gate too (a prior fix was silently lost in a monolith merge because
+      # only apps/winkit tests ran in CI).
+      - name: Server daemon security regressions
+        run: node --test ../../server/winkit/tests/security-bughunt-ceo2.test.mjs
   export-check:
     needs: verify
     runs-on: ubuntu-latest
