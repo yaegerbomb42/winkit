@@ -1,0 +1,239 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { tmp } from "./helpers.mjs";
+import { aggregateMetrics, sanitizeMetricBatch, sanitizeMetricEvent } from "../shared/metrics.mjs";
+import { notifyFlags, planNotification, validateNotifyEmail, validatePushSubscription } from "../shared/notify-hooks.mjs";
+
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.parse("2026-12-19T12:00:00Z");
+const ev = (type, anonId, ts, extra = {}) => ({ type, anonId, ts, ...extra });
+
+test("sanitize: allowlist only — task text, keys, PII, unknown fields stripped", () => {
+  const clean = sanitizeMetricEvent(
+    {
+      type: "visit",
+      anonId: "anon-12345678",
+      ts: NOW,
+      utmSource: "HackerNews",
+      prompt: "my secret task text",
+      apiKey: "sk-live-123",
+      email: "user@example.com",
+      ip: "203.0.113.7",
+      userAgent: "Mozilla/5.0",
+      nested: { evil: true },
+    },
+    NOW,
+  );
+  assert.deepEqual(clean, { type: "visit", anonId: "anon-12345678", ts: NOW, utmSource: "hackernews" });
+});
+
+test("sanitize: poisoned inputs rejected", () => {
+  const bad = [
+    null,
+    "visit",
+    [ev("visit", "anon-12345678", NOW)],
+    ev("drop_table", "anon-12345678", NOW),
+    ev("visit", "x", NOW), // anon id too short
+    ev("visit", "user@example.com", NOW), // PII-shaped id
+    ev("visit", "anon-12345678", NOW + DAY), // future
+    ev("visit", "anon-12345678", NOW - 401 * DAY), // too old
+    ev("visit", "anon-12345678", "not-a-number"),
+    ev("run_finished", "anon-12345678", NOW, { outcome: "great" }),
+    ev("run_finished", "anon-12345678", NOW), // missing outcome
+  ];
+  for (const input of bad) assert.equal(sanitizeMetricEvent(input, NOW), null, JSON.stringify(input));
+  // Poisoned UTM is dropped, event survives without it.
+  const utm = sanitizeMetricEvent(ev("visit", "anon-12345678", NOW, { utmSource: "a b/c@d", utmCampaign: "x".repeat(200) }), NOW);
+  assert.deepEqual(utm, { type: "visit", anonId: "anon-12345678", ts: NOW });
+  // Durations clamped, negatives dropped.
+  const run = sanitizeMetricEvent(
+    ev("run_finished", "anon-12345678", NOW, { outcome: "success", durationMs: 10 ** 15, timeToFirstOutputMs: -5 }),
+    NOW,
+  );
+  assert.equal(run.durationMs, 7 * DAY);
+  assert.equal("timeToFirstOutputMs" in run, false);
+});
+
+test("batch: caps size and counts rejections honestly", () => {
+  const many = Array.from({ length: 150 }, (_, i) => ev("visit", "anon-" + String(i).padStart(8, "0"), NOW));
+  const { accepted, rejected } = sanitizeMetricBatch(many, NOW);
+  assert.equal(accepted.length, 100);
+  assert.equal(rejected, 50);
+  assert.deepEqual(sanitizeMetricBatch("nope", NOW), { accepted: [], rejected: 0 });
+});
+
+test("aggregate: empty input is honest zeros, never fake numbers", () => {
+  const s = aggregateMetrics([], NOW);
+  assert.equal(s.empty, true);
+  assert.equal(s.eventCount, 0);
+  assert.equal(s.northStar.users, 0);
+  assert.equal(s.northStar.rateFromVisit, null);
+  assert.ok(s.funnel.every((r) => r.users === 0 && r.conversionFromVisit === null));
+  assert.deepEqual(s.channels, []);
+  assert.deepEqual(s.cohorts, []);
+  assert.equal(s.runs.medianTimeToFirstOutputMs, null);
+});
+
+test("aggregate: funnel, north star, channels, outcomes, ttfo median", () => {
+  const t0 = NOW - 10 * DAY;
+  const events = [
+    ev("visit", "anon-aaaaaaaa", t0, { utmSource: "hn" }),
+    ev("connect", "anon-aaaaaaaa", t0 + 1000),
+    ev("first_run", "anon-aaaaaaaa", t0 + 2000),
+    ev("second_task", "anon-aaaaaaaa", t0 + 8 * DAY),
+    ev("run_finished", "anon-aaaaaaaa", t0 + 3000, { outcome: "success", timeToFirstOutputMs: 2000 }),
+    ev("run_finished", "anon-aaaaaaaa", t0 + 8 * DAY, { outcome: "uncertain", timeToFirstOutputMs: 4000 }),
+    ev("visit", "anon-bbbbbbbb", t0, { utmSource: "hn" }),
+    ev("connect", "anon-bbbbbbbb", t0 + 1000),
+    ev("visit", "anon-cccccccc", t0, { utmSource: "reddit" }),
+    ev("waitlist", "anon-cccccccc", t0 + 1000),
+  ];
+  const s = aggregateMetrics(events, NOW);
+  const stage = Object.fromEntries(s.funnel.map((r) => [r.stage, r]));
+  assert.equal(stage.visit.users, 3);
+  assert.equal(stage.connect.users, 2);
+  assert.equal(stage.first_run.users, 1);
+  assert.equal(stage.second_task.users, 1);
+  assert.equal(stage.retained_7d.users, 1);
+  assert.equal(stage.waitlist.users, 1);
+  assert.equal(stage.paid.users, 0);
+  assert.equal(s.northStar.rateFromFirstRun, 1);
+  assert.equal(s.channels[0].source, "hn");
+  assert.equal(s.channels[0].visit, 2);
+  assert.equal(s.channels[0].secondTaskRate, 0.5);
+  assert.equal(s.runs.total, 2);
+  assert.equal(s.runs.successRate, 0.5);
+  assert.equal(s.runs.uncertainRate, 0.5);
+  assert.equal(s.runs.medianTimeToFirstOutputMs, 3000);
+});
+
+test("aggregate: cohort D1/D7/D30 with unelapsed windows as null", () => {
+  const cohortDay = Date.parse("2026-11-01T00:00:00Z");
+  const events = [
+    ev("visit", "anon-aaaaaaaa", cohortDay + 3600e3),
+    ev("visit", "anon-aaaaaaaa", cohortDay + 1 * DAY + 3600e3), // D1
+    ev("visit", "anon-aaaaaaaa", cohortDay + 7 * DAY + 3600e3), // D7
+    ev("visit", "anon-bbbbbbbb", cohortDay + 3600e3), // never returns
+    ev("visit", "anon-cccccccc", NOW - 3600e3), // young cohort
+  ];
+  const s = aggregateMetrics(events, NOW);
+  const old = s.cohorts.find((c) => c.day === "2026-11-01");
+  assert.equal(old.size, 2);
+  assert.equal(old.d1, 1);
+  assert.equal(old.d1Rate, 0.5);
+  assert.equal(old.d7Rate, 0.5);
+  assert.equal(old.d30, 0); // window elapsed (Dec 1), nobody returned
+  const young = s.cohorts.at(-1);
+  assert.equal(young.d1, null);
+  assert.equal(young.d30Rate, null);
+});
+
+test("daemon store: append/summary round-trip, corrupt file fails closed", async () => {
+  const daemon = await import("../public/winkit.mjs");
+  const dir = tmp("winkit-metrics-");
+  const file = path.join(dir, "metrics.json");
+  // Disabled by default: summary says so, with honest empty aggregate.
+  const off = daemon.metricsSummary({ file, now: NOW, env: {} });
+  assert.equal(off.enabled, false);
+  assert.equal(off.empty, true);
+  const res = daemon.appendMetricEvents(
+    [ev("visit", "anon-aaaaaaaa", NOW, { utmSource: "hn", prompt: "strip me" }), { type: "bogus" }],
+    { file, now: NOW },
+  );
+  assert.deepEqual(res, { accepted: 1, rejected: 1 });
+  const on = daemon.metricsSummary({ file, now: NOW, env: { WINKIT_METRICS: "1" } });
+  assert.equal(on.enabled, true);
+  assert.equal(on.eventCount, 1);
+  assert.equal(fs.readFileSync(file, "utf8").includes("strip me"), false);
+  // Corrupt store: fail closed, never silently overwritten.
+  fs.writeFileSync(file, "{not json");
+  assert.throws(() => daemon.readMetricsStore(file), /fail-closed/);
+  assert.throws(() => daemon.appendMetricEvents([ev("visit", "anon-aaaaaaaa", NOW)], { file, now: NOW }), /fail-closed/);
+  assert.equal(fs.readFileSync(file, "utf8"), "{not json");
+});
+
+test("notify hooks: flags off by default, plan sends nothing, payload has no task text", () => {
+  assert.deepEqual(notifyFlags({}), { push: false, email: false });
+  const prefs = {
+    pushSubscription: { endpoint: "https://fcm.googleapis.com/fcm/send/abc", keys: { p256dh: "k", auth: "a" } },
+    email: "User@Example.com",
+  };
+  const off = planNotification({ outcome: "finished", runPath: "/runs/1" }, prefs, notifyFlags({}));
+  assert.deepEqual(off.deliveries, []);
+  assert.deepEqual(off.skipped, ["push-flag-off", "email-flag-off"]);
+  const on = planNotification({ outcome: "ended", runPath: "/runs/1" }, prefs, { push: true, email: true });
+  assert.equal(on.deliveries.length, 2);
+  assert.match(on.deliveries[0].payload.title, /ended/); // UNCERTAIN never says finished
+  assert.equal(JSON.stringify(on).includes("task text"), false);
+  // Poisoned targets dropped.
+  assert.equal(validatePushSubscription({ endpoint: "https://evil.example.com/x", keys: { p256dh: "k", auth: "a" } }), null);
+  assert.equal(validatePushSubscription({ endpoint: "http://fcm.googleapis.com/x", keys: { p256dh: "k", auth: "a" } }), null);
+  assert.equal(validateNotifyEmail("not-an-email"), null);
+  assert.equal(validateNotifyEmail("a@b.co"), "a@b.co");
+  const badPath = planNotification({ outcome: "finished", runPath: "https://evil.example.com" }, prefs, { push: true, email: false });
+  assert.equal(badPath.deliveries[0].payload.url, "/");
+});
+
+test("experiments: sticky assignment is deterministic and spreads variants", async () => {
+  const { EXPERIMENT_REGISTRY, assignVariant, evaluateExperiment } = await import("../shared/experiments.mjs");
+  const exp = EXPERIMENT_REGISTRY[0];
+  assert.equal(exp.id, "landing-abc");
+  assert.deepEqual(exp.variants.map((v) => v.id), ["deadline", "free-local", "brain"]);
+  assert.ok(exp.killCriteria.minFirstRunsPerVariant >= 100);
+  const first = assignVariant(exp, "anon-aaaaaaaa");
+  for (let i = 0; i < 5; i++) assert.equal(assignVariant(exp, "anon-aaaaaaaa"), first);
+  const seen = new Set(Array.from({ length: 300 }, (_, i) => assignVariant(exp, "anon-" + i)));
+  assert.equal(seen.size, 3);
+  // Insufficient data is never a winner or a kill.
+  const young = evaluateExperiment(exp, { deadline: { visit: 10, first_run: 5, second_task: 5, votes: 3 } });
+  assert.equal(young.state, "insufficient-data");
+  assert.equal(young.winner, null);
+  // Kill criteria + winner margin at/above minimum sample.
+  const mature = evaluateExperiment(exp, {
+    deadline: { visit: 500, first_run: 200, second_task: 60, votes: 90 },
+    "free-local": { visit: 500, first_run: 200, second_task: 20, votes: 40 },
+    brain: { visit: 500, first_run: 200, second_task: 10, votes: 20 },
+  });
+  assert.equal(mature.variants.find((v) => v.id === "brain").verdict, "kill"); // 5% < 10%
+  assert.equal(mature.winner, "deadline"); // 30% vs 10%, margin >= 5pts
+});
+
+test("aggregate: variant attribution, votes, feedback ratings (no text)", () => {
+  const t0 = NOW - DAY;
+  const events = [
+    ev("visit", "anon-aaaaaaaa", t0, { experiment: "landing-abc", variant: "deadline" }),
+    ev("first_run", "anon-aaaaaaaa", t0 + 1000),
+    ev("second_task", "anon-aaaaaaaa", t0 + 2000),
+    ev("landing_vote", "anon-aaaaaaaa", t0 + 500, { experiment: "landing-abc", variant: "brain" }),
+    ev("feedback", "anon-aaaaaaaa", t0 + 3000, { rating: 5, category: "speed" }),
+    ev("feedback", "anon-bbbbbbbb", t0 + 3000, { rating: 3, category: "speed" }),
+  ];
+  const s = aggregateMetrics(events, NOW);
+  assert.equal(s.experiments["landing-abc"].deadline.visit, 1);
+  assert.equal(s.experiments["landing-abc"].deadline.second_task, 1);
+  assert.equal(s.experiments["landing-abc"].brain.votes, 1);
+  assert.equal(s.feedback.count, 2);
+  assert.equal(s.feedback.averageRating, 4);
+  assert.equal(s.feedback.categories.speed, 2);
+  // Feedback text / vote without variant never enters metrics.
+  assert.equal(sanitizeMetricEvent(ev("feedback", "anon-aaaaaaaa", NOW, { rating: 5, text: "hi" }), NOW).text, undefined);
+  assert.equal(sanitizeMetricEvent(ev("landing_vote", "anon-aaaaaaaa", NOW, {}), NOW), null);
+  assert.equal(sanitizeMetricEvent(ev("feedback", "anon-aaaaaaaa", NOW, { rating: 9 }), NOW), null);
+});
+
+test("daemon feedback: text requires consent, keys redacted, corrupt fails closed", async () => {
+  const daemon = await import("../public/winkit.mjs");
+  const dir = tmp("winkit-feedback-");
+  const file = path.join(dir, "feedback.json");
+  assert.throws(() => daemon.appendFeedback({ rating: 5, text: "no consent" }, { file, now: NOW }), /consent/);
+  const out = daemon.appendFeedback({ rating: 4, category: "Speed", consent: true, text: "great, key sk-1234567890abcdef" }, { file, now: NOW });
+  assert.deepEqual(out, { stored: true, withText: true });
+  assert.equal(fs.readFileSync(file, "utf8").includes("sk-1234567890"), false);
+  const summary = daemon.feedbackSummary({ file });
+  assert.equal(summary.count, 1);
+  assert.equal(summary.averageRating, 4);
+  fs.writeFileSync(file, "junk");
+  assert.throws(() => daemon.appendFeedback({ rating: 5 }, { file, now: NOW }), /fail-closed/);
+});

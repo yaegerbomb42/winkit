@@ -34,6 +34,9 @@ import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { webFetch, webSearch, normalizeWebSecrets } from "../shared/web-tools.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
+import { aggregateMetrics, sanitizeMetricBatch } from "../shared/metrics.mjs";
+import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
+import { evaluateRegistry } from "../shared/experiments.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
 import { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
 import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
@@ -11606,6 +11609,112 @@ function schedulerJournalStatus(meta) {
   return meta.status === "completed" ? "done" : meta.status;
 }
 
+/* ───────────────────────── business metrics (CEO lane) ─────────────────────────
+ * Privacy-respecting funnel/cohort metrics, OFF unless WINKIT_METRICS=1.
+ * Events are allowlist-sanitized in shared/metrics.mjs (no task text, keys,
+ * PII); storage is one atomic JSON file under HOME. A corrupt store fails
+ * closed: reads/writes return 503 and the file is never silently overwritten.
+ */
+export const METRICS_FILE = path.join(HOME, "metrics.json");
+export const METRICS_MAX_EVENTS = 50_000;
+export const metricsEnabled = (env = process.env) => env.WINKIT_METRICS === "1";
+
+export function readMetricsStore(file = METRICS_FILE) {
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e && (e.code === "ENOENT" || e.code === "ENOTDIR")) return { version: 1, events: [] };
+    throw new HttpError(503, "metrics store unreadable");
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new HttpError(503, "metrics store corrupt; refusing to overwrite (fail-closed)");
+  }
+  if (!data || data.version !== 1 || !Array.isArray(data.events)) {
+    throw new HttpError(503, "metrics store corrupt; refusing to overwrite (fail-closed)");
+  }
+  return data;
+}
+
+export function appendMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
+  const { accepted, rejected } = sanitizeMetricBatch(input, now);
+  if (accepted.length) {
+    const store = readMetricsStore(file);
+    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
+    ensurePrivateDir(path.dirname(file));
+    atomicWrite(file, JSON.stringify(store));
+  }
+  return { accepted: accepted.length, rejected };
+}
+
+export function metricsSummary({ file = METRICS_FILE, now = Date.now(), env = process.env } = {}) {
+  if (!metricsEnabled(env)) {
+    return { enabled: false, ...aggregateMetrics([], now), note: "metrics off: set WINKIT_METRICS=1 on the daemon to collect allowlisted funnel events" };
+  }
+  return { enabled: true, ...aggregateMetrics(readMetricsStore(file).events, now) };
+}
+
+/* ───────────────────────── experiments + feedback (sprint) ─────────────────────────
+ * Registry/kill criteria in shared/experiments.mjs; results derive from the
+ * same allowlisted metrics events (variant-tagged). Feedback free text is
+ * stored ONLY with explicit consent, capped, and key-shaped strings redacted;
+ * without consent only rating/category counts (as a metrics event) survive.
+ */
+export const FEEDBACK_FILE = path.join(HOME, "feedback.json");
+export const FEEDBACK_MAX = 1000;
+
+export function sanitizeFeedback(input, now = Date.now()) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpError(400, "feedback object required");
+  const rating = Math.round(Number(input.rating));
+  if (!Number.isFinite(rating) || rating < 1 || rating > 5) throw new HttpError(400, "rating must be 1-5");
+  const category = typeof input.category === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.category.toLowerCase()) ? input.category.toLowerCase() : null;
+  const consent = input.consent === true;
+  let text = null;
+  if (typeof input.text === "string" && input.text.trim()) {
+    if (!consent) throw new HttpError(400, "feedback text requires explicit consent");
+    text = input.text.trim().slice(0, 2000).replace(/(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|Bearer\s+\S+)/g, "[redacted]");
+  }
+  return { rating, category, consent, text, ts: now };
+}
+
+export function appendFeedback(input, { file = FEEDBACK_FILE, now = Date.now() } = {}) {
+  const entry = sanitizeFeedback(input, now);
+  let store = { version: 1, entries: [] };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error("shape");
+    store = parsed;
+  } catch (e) {
+    if (!(e && (e.code === "ENOENT" || e.code === "ENOTDIR"))) throw new HttpError(503, "feedback store corrupt; refusing to overwrite (fail-closed)");
+  }
+  store.entries = [...store.entries, entry].slice(-FEEDBACK_MAX);
+  ensurePrivateDir(path.dirname(file));
+  atomicWrite(file, JSON.stringify(store));
+  return { stored: true, withText: entry.text !== null };
+}
+
+export function feedbackSummary({ file = FEEDBACK_FILE } = {}) {
+  let entries = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.entries)) throw new Error("shape");
+    entries = parsed.entries;
+  } catch (e) {
+    if (!(e && (e.code === "ENOENT" || e.code === "ENOTDIR"))) throw new HttpError(503, "feedback store corrupt (fail-closed)");
+  }
+  const categories = {};
+  for (const e of entries) if (e.category) categories[e.category] = (categories[e.category] || 0) + 1;
+  return {
+    count: entries.length,
+    averageRating: entries.length ? Math.round((entries.reduce((a, e) => a + (Number(e.rating) || 0), 0) / entries.length) * 100) / 100 : null,
+    categories,
+    withText: entries.filter((e) => e.text).length,
+  };
+}
+
 function readSchedulerStore(now = Date.now()) {
   const interruptedRows = [];
   const store = normalizeSchedulerStore(readSnapshot(SCHEDULER_FILE), now, process.pid, {
@@ -18203,6 +18312,43 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/persistent/resume" && req.method === "POST") {
       const target = w || workspaceFrom(req, url, null, auth);
       return json(res, 200, await resumePersistent(target));
+    }
+    if (sub === "/metrics/events" && req.method === "POST") {
+      if (!metricsEnabled()) return json(res, 404, { error: "metrics disabled", enabled: false });
+      const body = await bodyFor();
+      return json(res, 202, { enabled: true, ...appendMetricEvents(body?.events ?? body) });
+    }
+    if (sub === "/metrics/summary" && req.method === "GET") {
+      return json(res, 200, metricsSummary());
+    }
+    if (sub === "/metrics/export" && req.method === "GET") {
+      const summary = metricsSummary();
+      return json(res, 200, summary, { "content-disposition": 'attachment; filename="winkit-metrics.json"', "cache-control": "no-store" });
+    }
+    if (sub === "/notify/status" && req.method === "GET") {
+      const flags = notifyFlags(process.env);
+      return json(res, 200, { flags, sending: false, note: "external done-notifications are design-only until a sender ships; flags gate planning, nothing is sent" });
+    }
+    if (sub === "/notify/plan" && req.method === "POST") {
+      const body = await bodyFor();
+      const plan = planNotification({ outcome: body?.outcome, runPath: body?.runPath }, { pushSubscription: body?.pushSubscription, email: body?.email }, notifyFlags(process.env));
+      return json(res, 200, { sending: false, ...plan });
+    }
+    if (sub === "/experiments" && req.method === "GET") {
+      const summary = metricsSummary();
+      return json(res, 200, { enabled: summary.enabled, experiments: evaluateRegistry(summary.experiments || {}) });
+    }
+    if (sub === "/feedback" && req.method === "POST") {
+      const body = await bodyFor();
+      const out = appendFeedback(body);
+      if (metricsEnabled()) {
+        try { appendMetricEvents([{ type: "feedback", anonId: body?.anonId, rating: body?.rating, category: body?.category }]); }
+        catch (e) { logCatch("metrics:feedback-event", e); }
+      }
+      return json(res, 201, out);
+    }
+    if (sub === "/feedback/summary" && req.method === "GET") {
+      return json(res, 200, feedbackSummary());
     }
     if (sub === "/scheduler" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);

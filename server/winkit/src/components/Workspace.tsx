@@ -951,6 +951,7 @@ export default function Workspace() {
             if (prompt) void onSend(prompt, atts);
           }}
           onOpenCompute={() => setTab("compute")}
+          settings={s}
         />
         {tab && <SettingsDrawer s={s} tab={tab} setTab={setTab} onClose={() => setTab(null)} link={link} state={state} refresh={refresh} used={agent.used} onPlaybookLaunch={onPlaybookLaunch} />}
       </div>
