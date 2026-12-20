@@ -12,10 +12,13 @@
  *
  * Persistence: caller supplies load()/save(store); file helpers below
  * give an atomic JSON store. A corrupt store fails closed (pump does
- * not start) rather than silently dropping schedules.
+ * not start) rather than silently dropping schedules. Fault isolation:
+ * one task's poll/evaluate failure never blocks the others, and a
+ * failed save is retried on every later tick (summary.saveError) until
+ * it lands — in-memory state is never silently ahead of disk.
  */
 import fs from "node:fs";
-import path from "node:path";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 import {
   evaluateTask, applyDecision, recordRunStart, recordRunFinish,
   serializeStore, deserializeStore, createStore,
@@ -28,10 +31,9 @@ export function loadRecurringStoreFile(file) {
 }
 
 export function saveRecurringStoreFile(file, store) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, serializeStore(store), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  // Shared hardened writer: exclusive-create random temp (never follows a
+  // pre-planted predictable symlink), fsync, cleanup on every failure.
+  writeFileAtomicSync(file, serializeStore(store), { mode: 0o600 });
 }
 
 const TERMINAL = new Set(["completed", "done", "failed", "error", "stopped", "cancelled", "canceled", "uncertain", "interrupted", "unknown-outcome"]);
@@ -48,6 +50,15 @@ export function createRecurringPump({
   if (typeof pollRun !== "function") throw new Error("recurring pump requires pollRun(runId)");
   let store = null;
   let ticking = false;
+  // Mutations happened but save() failed (e.g. ENOSPC). The in-memory store
+  // is ahead of disk; every later tick retries the flush even when nothing
+  // new changed, so a restart cannot replay an already-enqueued occurrence.
+  let unsaved = false;
+
+  function flush(s) {
+    save(s);
+    unsaved = false;
+  }
 
   function ensureStore() {
     if (!store) store = load();
@@ -72,37 +83,60 @@ export function createRecurringPump({
   async function tick(nowMs = now()) {
     if (ticking) return { skipped: "tick-in-flight" };
     ticking = true;
-    const summary = { started: [], skipped: [], completed: [], finished: [], refused: [] };
+    const summary = { started: [], skipped: [], completed: [], finished: [], refused: [], errors: [], saveError: null };
     try {
       const s = ensureStore();
       let dirty = false;
       for (const task of s.tasks) {
-        // Reap finished runs first so overlap never blocks a due task
-        // whose previous run already ended.
-        if (task.runningRunId) {
-          const status = await pollRun(task.runningRunId, task);
-          if (status && TERMINAL.has(String(status).toLowerCase())) {
-            await finishTask(task, String(status).toLowerCase(), nowMs);
-            summary.finished.push(task.id);
+        // Fault isolation: one task's failure (poll throw, poison schedule)
+        // is logged and skipped; it must never starve every later task.
+        try {
+          // Reap finished runs first so overlap never blocks a due task
+          // whose previous run already ended.
+          if (task.runningRunId) {
+            let status;
+            try { status = await pollRun(task.runningRunId, task); }
+            catch (e) {
+              // Unknown status = still running, never done — and do not
+              // evaluate: overlap-skipping on a guess would consume a due
+              // occurrence whose previous run may already have finished.
+              log({ event: "recurring:poll-failed", taskId: task.id, error: String(e?.message || e) });
+              summary.errors.push({ taskId: task.id, error: String(e?.message || e) });
+              continue;
+            }
+            if (status && TERMINAL.has(String(status).toLowerCase())) {
+              await finishTask(task, String(status).toLowerCase(), nowMs);
+              summary.finished.push(task.id);
+              dirty = true;
+            }
+          }
+          const decision = evaluateTask(task, nowMs, graceMs != null ? { graceMs } : {});
+          if (decision.action === "run") {
+            let runId = null;
+            try { runId = await enqueue(task, decision); }
+            catch (e) { log({ event: "recurring:enqueue-failed", taskId: task.id, error: String(e?.message || e) }); }
+            if (!runId) { summary.refused.push(task.id); continue; } // stays due; retry next tick
+            recordRunStart(task, { nowMs, runId, scheduledFor: decision.scheduledFor });
+            summary.started.push({ taskId: task.id, runId, reason: decision.reason });
+            dirty = true;
+          } else if (decision.action === "skip" || decision.action === "complete") {
+            applyDecision(task, decision);
+            summary[decision.action === "skip" ? "skipped" : "completed"].push(task.id);
             dirty = true;
           }
-        }
-        const decision = evaluateTask(task, nowMs, graceMs != null ? { graceMs } : {});
-        if (decision.action === "run") {
-          let runId = null;
-          try { runId = await enqueue(task, decision); }
-          catch (e) { log({ event: "recurring:enqueue-failed", taskId: task.id, error: String(e?.message || e) }); }
-          if (!runId) { summary.refused.push(task.id); continue; } // stays due; retry next tick
-          recordRunStart(task, { nowMs, runId, scheduledFor: decision.scheduledFor });
-          summary.started.push({ taskId: task.id, runId, reason: decision.reason });
-          dirty = true;
-        } else if (decision.action === "skip" || decision.action === "complete") {
-          applyDecision(task, decision);
-          summary[decision.action === "skip" ? "skipped" : "completed"].push(task.id);
-          dirty = true;
+        } catch (e) {
+          log({ event: "recurring:task-failed", taskId: task.id, error: String(e?.message || e) });
+          summary.errors.push({ taskId: task.id, error: String(e?.message || e) });
         }
       }
-      if (dirty) save(s);
+      if (dirty || unsaved) {
+        try { flush(s); }
+        catch (e) {
+          unsaved = true;
+          summary.saveError = String(e?.message || e);
+          log({ event: "recurring:save-failed", error: summary.saveError });
+        }
+      }
       return summary;
     } finally { ticking = false; }
   }
@@ -110,9 +144,15 @@ export function createRecurringPump({
   return {
     tick,
     store: ensureStore,
-    /** Reload from disk (after external edits / route mutations). */
-    reload() { store = load(); return store; },
-    save() { if (store) save(store); },
+    /** Reload from disk (after external edits / route mutations).
+     *  Unsaved in-memory mutations are flushed first; if that fails the
+     *  reload is refused rather than silently discarding them. */
+    reload() {
+      if (store && unsaved) flush(store);
+      store = load();
+      return store;
+    },
+    save() { if (store) flush(store); },
     start(intervalMs = 15_000) {
       const timer = setInterval(() => { void tick().catch((e) => log({ event: "recurring:tick-failed", error: String(e?.message || e) })); }, Math.max(1000, intervalMs));
       timer.unref?.();
