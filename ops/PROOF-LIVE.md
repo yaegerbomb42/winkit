@@ -15,6 +15,13 @@ make dead-buttons       # interactive elements with no handler
 
 ## 1. Proof run 2026-12-20 (this session)
 
+> **Update:** after this table was first written, the operator explicitly
+> authorized a deploy. It ran from a clean worktree at `origin/main`
+> (`ca21264b`) with `make deploy-site` + `vps.mjs deploy winkit --mode repo`.
+> Re-verification: **PASS 5/5** (`health commit ca21264b`, site root, llms.txt,
+> VM route 401, Claude route 401). The "Daemon commit == main" row below is
+> therefore resolved; the other UNCERTAIN/SKIP rows still stand.
+
 | Check | Verdict | Evidence |
 |---|---|---|
 | Daemon commit == `main` | **FAIL** | `vps.mjs verify --expect-commit main`: deployed `41b7907aee26` ≠ expected `936e9ca16810` |
