@@ -284,7 +284,7 @@ export function orderModelPool(pool: ModelRef[], style: RotationStyle, opts: Poo
   const clean = dedupeRefs(pool ?? []);
   const length = clean.length;
   if (!length) return { order: [], cursor: 0 };
-  const start = Math.max(0, Math.floor(opts.cursor ?? 0));
+  const start = Math.max(0, Math.floor(typeof opts.cursor === "number" && Number.isFinite(opts.cursor) ? opts.cursor : 0));
   let order: ModelRef[];
   let cursor = start % length;
   switch (style) {
@@ -297,7 +297,8 @@ export function orderModelPool(pool: ModelRef[], style: RotationStyle, opts: Poo
       const random = opts.random ?? Math.random;
       order = [...clean];
       for (let i = order.length - 1; i > 0; i--) {
-        const j = Math.floor(random() * (i + 1));
+        const roll = random();
+        const j = Math.min(i, Math.max(0, Math.floor((typeof roll === "number" && Number.isFinite(roll) ? roll : 0) * (i + 1))));
         [order[i], order[j]] = [order[j], order[i]];
       }
       cursor = (cursor + 1) % length;
@@ -311,8 +312,14 @@ export function orderModelPool(pool: ModelRef[], style: RotationStyle, opts: Poo
         if (/:free$/i.test(m) || m.includes("-free")) return { input: 0, output: 0 };
         return listPriceForModel(m) ?? { input: Infinity, output: Infinity };
       });
+      // NaN/negative prices rank as unknown (last, like the Infinity
+      // sentinel), never as cheapest-by-pool-position.
+      const sanePrice = (p: ModelPrice): ModelPrice => ({
+        input: typeof p?.input === "number" && !Number.isNaN(p.input) && p.input >= 0 ? p.input : Infinity,
+        output: typeof p?.output === "number" && !Number.isNaN(p.output) && p.output >= 0 ? p.output : Infinity,
+      });
       order = clean
-        .map((ref, index) => ({ ref, index, price: price(ref) }))
+        .map((ref, index) => ({ ref, index, price: sanePrice(price(ref)) }))
         .sort((a, b) => a.price.output - b.price.output || a.price.input - b.price.input || a.index - b.index)
         .map((x) => x.ref);
       break;
@@ -322,10 +329,14 @@ export function orderModelPool(pool: ModelRef[], style: RotationStyle, opts: Poo
       order = [...clean];
       break;
   }
-  const now = opts.now ?? Date.now();
-  const cooling = (ref: ModelRef) => (opts.health?.[routeKey(ref)]?.cooldownUntil ?? 0) > now;
+  const now = typeof opts.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now();
+  const cooldownUntil = (ref: ModelRef) => {
+    const v = opts.health?.[routeKey(ref)]?.cooldownUntil;
+    return typeof v === "number" && Number.isFinite(v) ? v : 0;
+  };
+  const cooling = (ref: ModelRef) => cooldownUntil(ref) > now;
   const ready = order.filter((ref) => !cooling(ref));
-  const cooled = order.filter(cooling).sort((a, b) => (opts.health?.[routeKey(a)]?.cooldownUntil ?? 0) - (opts.health?.[routeKey(b)]?.cooldownUntil ?? 0));
+  const cooled = order.filter(cooling).sort((a, b) => cooldownUntil(a) - cooldownUntil(b));
   return { order: [...ready, ...cooled], cursor };
 }
 
@@ -384,12 +395,18 @@ export function retryableStatus(status: number | undefined): boolean {
   return status === 401 || status === 402 || status === 403 || status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
+const finiteCooldown = (health: RoutingHealth | undefined, key: string): number => {
+  const v = health?.[key]?.cooldownUntil;
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+};
+const finiteNow = (now: number): number => (typeof now === "number" && Number.isFinite(now) ? now : Date.now());
+
 export function circuitOpen(health: RoutingHealth | undefined, key: string, now = Date.now()): boolean {
-  return (health?.[key]?.cooldownUntil ?? 0) > now;
+  return finiteCooldown(health, key) > finiteNow(now);
 }
 
 export function cooldownRemainingMs(health: RoutingHealth | undefined, key: string, now = Date.now()): number {
-  return Math.max(0, (health?.[key]?.cooldownUntil ?? 0) - now);
+  return Math.max(0, finiteCooldown(health, key) - finiteNow(now));
 }
 
 function dedupeRefs(refs: ModelRef[]): ModelRef[] {
@@ -432,7 +449,12 @@ export async function runWithFailover<T>(candidates: ModelRef[], attempt: (ref: 
   const ready = unique.filter((r) => !circuitOpen(health, routeKey(r), t));
   const pool = ready.length ? ready : unique.filter(r => ![402, 429].includes(health[routeKey(r)]?.lastStatus ?? 0)).sort((a, b) => cooldownRemainingMs(health, routeKey(a), t) - cooldownRemainingMs(health, routeKey(b), t));
   if (!pool.length) return { ok: false, health, attempts, error: "Provider quota exhausted", status: 429 };
-  const maxAttempts = Math.max(1, Math.min(opts.maxAttempts ?? pool.length, pool.length, 5));
+  // NaN maxAttempts would make every cap comparison false and try the
+  // whole pool; non-finite values fall back to the default cap.
+  const requestedAttempts = typeof opts.maxAttempts === "number" && Number.isFinite(opts.maxAttempts)
+    ? Math.floor(opts.maxAttempts)
+    : pool.length;
+  const maxAttempts = Math.max(1, Math.min(requestedAttempts, pool.length, 5));
   let last: FailoverAttempt | null = null;
   const exhausted = new Set<string>();
   for (const ref of pool) {
@@ -443,7 +465,7 @@ export async function runWithFailover<T>(candidates: ModelRef[], attempt: (ref: 
     const t0 = now();
     try {
       const value = await attempt(ref, attempts.length);
-      const latencyMs = now() - t0;
+      const latencyMs = Math.max(0, finiteNow(now()) - finiteNow(t0));
       health = recordRouteOutcome(health, key, { ok: true, latencyMs, now: now() });
       const info: FailoverAttempt = { ref, key, status: 200, ok: true, latencyMs };
       attempts.push(info);
@@ -451,8 +473,8 @@ export async function runWithFailover<T>(candidates: ModelRef[], attempt: (ref: 
       return { ok: true, ref, value, health, attempts };
     } catch (e) {
       const err = e as (Error & { status?: number; retryAfterMs?: number }) | undefined;
-      const status = typeof err?.status === "number" ? err.status : 0;
-      const latencyMs = now() - t0;
+      const status = typeof err?.status === "number" && Number.isFinite(err.status) ? Math.floor(err.status) : 0;
+      const latencyMs = Math.max(0, finiteNow(now()) - finiteNow(t0));
       health = recordRouteOutcome(health, key, { ok: false, status, retryAfterMs: err?.retryAfterMs, latencyMs, now: now() });
       const info: FailoverAttempt = { ref, key, status, ok: false, error: `Provider request failed (${status})`, latencyMs };
       attempts.push(info);

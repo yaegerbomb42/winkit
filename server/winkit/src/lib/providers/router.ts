@@ -206,16 +206,25 @@ function dedupe(refs: ModelRef[]): ModelRef[] {
   return out;
 }
 
+// Routing numerics come from persisted/browser-supplied config, where JSON
+// 1e999 parses to Infinity and corrupt imports carry strings/NaN. A
+// non-finite cursor must restart rotation, never wedge it on NaN forever.
+const finiteOr = (v: unknown, fallback: number): number =>
+  typeof v === "number" && Number.isFinite(v) ? v : fallback;
+
 function rotate<T>(list: T[], by: number): T[] {
   if (!list.length) return list;
-  const n = ((by % list.length) + list.length) % list.length;
+  const safe = Math.floor(finiteOr(by, 0));
+  const n = ((safe % list.length) + list.length) % list.length;
   return [...list.slice(n), ...list.slice(0, n)];
 }
 
 function shuffle<T>(list: T[], random: () => number): T[] {
   const out = [...list];
   for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(random() * (i + 1));
+    // Clamp the RNG into [0, i]: an out-of-contract value (>=1, NaN,
+    // negative) would swap undefined into the candidate list.
+    const j = Math.min(i, Math.max(0, Math.floor(finiteOr(random(), 0) * (i + 1))));
     [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
@@ -227,7 +236,9 @@ function shuffle<T>(list: T[], random: () => number): T[] {
  * request can still succeed when everything is cooling down (the least-recently-failed comes first).
  */
 export function orderModelRefs(input: OrderInput): { order: ModelRef[]; cursor: number } {
-  const { active, strategy, health = {}, now = Date.now() } = input;
+  const { active, strategy } = input;
+  const health: RoutingHealth = input.health && typeof input.health === "object" ? input.health : {};
+  const now = finiteOr(input.now, Date.now());
   const all = dedupe(active);
   const inActive = (r: ModelRef) => all.some((a) => routeKey(a) === routeKey(r));
   const priority = dedupe(input.priority ?? []).filter(inActive);
@@ -236,7 +247,7 @@ export function orderModelRefs(input: OrderInput): { order: ModelRef[]; cursor: 
   const rest = all.filter((r) => !claimed.has(routeKey(r)));
 
   let base: ModelRef[];
-  let cursor = input.cursor ?? 0;
+  let cursor = Math.floor(finiteOr(input.cursor, 0));
   switch (strategy) {
     case "fallback": {
       const primary = priority[0] ?? all[0];
@@ -268,9 +279,12 @@ export function orderModelRefs(input: OrderInput): { order: ModelRef[]; cursor: 
     base = [...base.filter(vision), ...base.filter((r) => !vision(r))];
   }
 
-  const cooling = (r: ModelRef) => (health[routeKey(r)]?.cooldownUntil ?? 0) > now;
+  // Only a finite cooldownUntil demotes: Infinity/string values from corrupt
+  // persisted health would otherwise park a route behind ready ones forever.
+  const cooldownUntil = (r: ModelRef) => finiteOr(health[routeKey(r)]?.cooldownUntil, 0);
+  const cooling = (r: ModelRef) => cooldownUntil(r) > now;
   const ready = base.filter((r) => !cooling(r));
-  const coolingRefs = base.filter(cooling).sort((a, b) => (health[routeKey(a)]?.cooldownUntil ?? 0) - (health[routeKey(b)]?.cooldownUntil ?? 0));
+  const coolingRefs = base.filter(cooling).sort((a, b) => cooldownUntil(a) - cooldownUntil(b));
   return { order: [...ready, ...coolingRefs], cursor };
 }
 
@@ -284,16 +298,22 @@ export function recordRouteOutcome(
   key: string,
   outcome: { ok: boolean; status?: number; latencyMs?: number; retryAfterMs?: number; now?: number; error?: string },
 ): RoutingHealth {
-  const now = outcome.now ?? Date.now();
-  const prev = health[key] ?? { status: "unknown" as const };
+  const now = finiteOr(outcome.now, Date.now());
+  const rawPrev = Object.prototype.hasOwnProperty.call(health, key) ? health[key] : undefined;
+  const prev: RouteHealth = rawPrev && typeof rawPrev === "object" ? rawPrev : { status: "unknown" };
+  const latencyMs = outcome.latencyMs !== undefined && finiteOr(outcome.latencyMs, -1) >= 0
+    ? outcome.latencyMs
+    : finiteOr(prev.latencyMs, -1) >= 0 ? prev.latencyMs : undefined;
   if (outcome.ok) {
-    return { ...health, [key]: { status: "ok", latencyMs: outcome.latencyMs ?? prev.latencyMs, checkedAt: now, cooldownUntil: 0, failures: 0 } };
+    return { ...health, [key]: { status: "ok", latencyMs, checkedAt: now, cooldownUntil: 0, failures: 0 } };
   }
-  const failures = (prev.failures ?? 0) + 1;
-  const status = outcome.status ?? 0;
+  // Corrupt persisted failures (NaN/string/Infinity) restart the count;
+  // NaN would otherwise poison cooldownUntil and disable the circuit.
+  const failures = Math.max(0, Math.floor(finiteOr(prev.failures, 0))) + 1;
+  const status = Math.floor(finiteOr(outcome.status, 0));
   let base = 0;
   if (status === 402) base = 300_000;
-  else if (status === 429) base = outcome.retryAfterMs && outcome.retryAfterMs > 0 ? outcome.retryAfterMs : 15_000;
+  else if (status === 429) base = finiteOr(outcome.retryAfterMs, 0) > 0 ? finiteOr(outcome.retryAfterMs, 0) : 15_000;
   else if (status >= 500) base = 5_000;
   else if (status === 401 || status === 403) base = 60_000;
   else if (!status) base = 5_000; // network error / timeout
@@ -301,7 +321,7 @@ export function recordRouteOutcome(
   const cooldown = Math.min(base * Math.min(failures, 4), 5 * 60_000);
   return {
     ...health,
-    [key]: { ...prev, status: "error", lastStatus: status || undefined, failures, cooldownUntil: now + cooldown, checkedAt: now, latencyMs: outcome.latencyMs ?? prev.latencyMs },
+    [key]: { ...prev, status: "error", lastStatus: status || undefined, failures, cooldownUntil: now + cooldown, checkedAt: now, latencyMs },
   };
 }
 
