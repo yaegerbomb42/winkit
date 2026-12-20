@@ -203,6 +203,14 @@
   .pane-rows{list-style:none;margin:12px 0;padding:0;font-size:13px}
   .pane-rows li{border-top:1px solid var(--line);padding:8px 2px;overflow-wrap:anywhere}
   .pane-rows .m{color:var(--muted)}
+  .screen.has-frame{padding:0;overflow:hidden}
+  .screen iframe{width:100%;height:100%;border:0;display:block;background:#1c1a17}
+  .computer-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+  .computer-controls label{font-size:13px;font-weight:600}
+  .computer-controls select{font:inherit;font-size:14px;border:1.5px solid var(--line);border-radius:999px;padding:8px 12px;min-height:44px;background:var(--bg);color:var(--ink)}
+  .computer-controls .primary,.computer-controls .ghost{flex:1 1 auto}
+  #computer-status{font-size:13px;margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+  #computer-status.err{color:var(--danger)}#computer-status.ok{color:var(--green-dark)}
   @media (max-width:900px){.chat-shell{grid-template-columns:1fr}.chat-runs{max-height:180px}.thread{max-height:none}}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   @media (max-width:560px){
@@ -399,8 +407,19 @@
         </div>
         <aside class="computer-pane" aria-label="Agent computer">
           <h2>Agent computer</h2>
-          <div class="screen" id="computer-screen">No live screen yet.<br>The micro-VM computer pane lands here; today this panel shows real daemon state only — nothing is faked.</div>
+          <div class="screen" id="computer-screen" aria-label="Agent computer screen">No live screen yet.<br>This panel shows real daemon state only — nothing is faked, and no screen appears until a real session is running.</div>
           <ul class="pane-rows" id="computer-rows"></ul>
+          <div class="computer-controls" id="computer-controls" hidden>
+            <label for="computer-tier" id="computer-tier-label">Tier</label>
+            <select id="computer-tier" aria-label="Computer session tier">
+              <option value="free">Free</option>
+              <option value="paid">Paid</option>
+            </select>
+            <button class="primary" id="computer-request" type="button" aria-label="Request an agent computer session">Request computer</button>
+            <button class="ghost" id="computer-pause" type="button" aria-label="Pause the agent computer session" hidden>Pause</button>
+            <button class="ghost danger" id="computer-stop" type="button" aria-label="Stop the agent computer session" hidden>Stop</button>
+          </div>
+          <p id="computer-status" aria-live="polite"></p>
           <button class="ghost" id="computer-refresh" type="button">Refresh daemon state</button>
           <button class="linkish" id="computer-setup" type="button">Pair / connect</button>
         </aside>
@@ -1313,44 +1332,277 @@ function renderWorkspace(runId) {
   show("chat");
   refreshComputerPane();
 }
+/* Agent computer (daemon micro-VM sessions). Real state only: controls appear
+   only when the daemon is paired AND reports the computer enabled, and the
+   screen iframe exists only for a running session whose daemon reported a
+   real noVNC path. Everything else is plain-words state, never a fake desktop. */
+let computerBase = null;
+let computerSession = null;
+let computerBusy = false;
+let computerPollTimer = null;
+let computerHeartbeatTimer = null;
+let computerScreenSrc = "";
+const COMPUTER_LIVE_STATES = ["queued", "starting", "running", "paused"];
+function computerSetStatus(text, cls) {
+  const el = $("computer-status");
+  el.textContent = text || "";
+  el.className = cls || "";
+}
+function computerSetScreenText(text) {
+  const screen = $("computer-screen");
+  if (computerScreenSrc) { screen.innerHTML = ""; computerScreenSrc = ""; }
+  screen.classList.remove("has-frame");
+  screen.textContent = text;
+}
+function computerSetScreenFrame(src) {
+  if (computerScreenSrc === src) return; /* keep the live noVNC frame across polls */
+  const screen = $("computer-screen");
+  screen.innerHTML = "";
+  const frame = document.createElement("iframe");
+  frame.src = src;
+  frame.title = "Live agent computer screen (noVNC)";
+  frame.setAttribute("aria-label", "Live agent computer screen");
+  frame.referrerPolicy = "no-referrer";
+  screen.appendChild(frame);
+  screen.classList.add("has-frame");
+  computerScreenSrc = src;
+}
+function computerShowControls(show) {
+  $("computer-controls").hidden = !show;
+  if (!show) {
+    $("computer-request").hidden = true;
+    $("computer-pause").hidden = true;
+    $("computer-stop").hidden = true;
+    $("computer-tier").hidden = true;
+    $("computer-tier-label").hidden = true;
+  }
+}
+function computerSyncButtons() {
+  const s = computerSession;
+  const live = !!(s && COMPUTER_LIVE_STATES.includes(String(s.state || "").toLowerCase()));
+  $("computer-request").hidden = live;
+  $("computer-tier").hidden = live;
+  $("computer-tier-label").hidden = live;
+  const pauseBtn = $("computer-pause");
+  const state = s ? String(s.state || "").toLowerCase() : "";
+  pauseBtn.hidden = !(state === "running" || state === "paused");
+  pauseBtn.textContent = state === "paused" ? "Resume" : "Pause";
+  pauseBtn.setAttribute("aria-label", state === "paused"
+    ? "Resume the agent computer session" : "Pause the agent computer session");
+  $("computer-stop").hidden = !live;
+  for (const id of ["computer-request", "computer-pause", "computer-stop", "computer-tier", "computer-refresh"]) {
+    $(id).disabled = computerBusy;
+  }
+}
+function computerFmtBytes(n) {
+  const v = Number(n);
+  if (!isFinite(v) || v < 0) return "?";
+  if (v < 1024) return v + " B";
+  const units = ["KB", "MB", "GB", "TB"];
+  let x = v / 1024, i = 0;
+  while (x >= 1024 && i < units.length - 1) { x /= 1024; i++; }
+  return (x >= 100 ? Math.round(x) : x.toFixed(1)) + " " + units[i];
+}
+function computerStopTimers() {
+  if (computerPollTimer) { clearTimeout(computerPollTimer); computerPollTimer = null; }
+  if (computerHeartbeatTimer) { clearInterval(computerHeartbeatTimer); computerHeartbeatTimer = null; }
+}
+function computerScheduleTimers() {
+  computerStopTimers();
+  const s = computerSession;
+  if (!computerBase || !s || !COMPUTER_LIVE_STATES.includes(String(s.state || "").toLowerCase())) return;
+  const base = computerBase, id = String(s.id);
+  computerHeartbeatTimer = setInterval(async () => {
+    try {
+      const r = await daemonJson(base, "/computer/sessions/" + encodeURIComponent(id) + "/heartbeat",
+        { method: "POST", body: "{}" });
+      if (!r.ok) refreshComputerPane();
+    } catch { /* next poll reports the real state; a missed heartbeat is not hidden there */ }
+  }, 30000);
+  computerPollTimer = setTimeout(() => {
+    if (!$("view-chat").hidden) refreshComputerPane();
+    else computerScheduleTimers();
+  }, 10000);
+}
+async function computerAction(kind) {
+  if (computerBusy || !computerBase) return;
+  const base = computerBase;
+  const s = computerSession;
+  let path, options, verb;
+  if (kind === "request") {
+    path = "/computer/sessions";
+    options = { method: "POST", body: JSON.stringify({ tier: $("computer-tier").value }) };
+    verb = "Requesting a computer";
+  } else if (!s || !s.id) {
+    computerSetStatus("No computer session to " + kind + " — refresh daemon state first.", "err");
+    return;
+  } else if (kind === "stop") {
+    path = "/computer/sessions/" + encodeURIComponent(String(s.id));
+    options = { method: "DELETE" };
+    verb = "Stopping the computer";
+  } else {
+    path = "/computer/sessions/" + encodeURIComponent(String(s.id)) + "/" + kind;
+    options = { method: "POST", body: "{}" };
+    verb = kind === "pause" ? "Pausing the computer" : "Resuming the computer";
+  }
+  computerBusy = true;
+  computerSyncButtons();
+  computerSetStatus(verb + "…");
+  try {
+    const r = await daemonJson(base, path, options);
+    if (!r.ok) {
+      const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
+      computerSetStatus(verb + " failed: " + detail + ". State below is re-read from the daemon.", "err");
+    } else {
+      computerSetStatus(verb + " — done. State below is re-read from the daemon.", "ok");
+    }
+  } catch {
+    computerSetStatus(verb + " failed: daemon unreachable, so the outcome is UNCERTAIN. Refresh to see the real state.", "err");
+  } finally {
+    computerBusy = false;
+  }
+  await refreshComputerPane();
+}
 async function refreshComputerPane() {
   const rows = $("computer-rows");
   const render = (items) => { rows.innerHTML = items.map(([k, v]) =>
     "<li><b>" + esc(k) + "</b><br><span class=\"m\">" + esc(v) + "</span></li>").join(""); };
-  render([["Daemon", "Checking\u2026"]]);
+  if (computerPollTimer) { clearTimeout(computerPollTimer); computerPollTimer = null; }
+  render([["Daemon", "Checking…"]]);
   const base = await probeDaemon();
   if (!base) {
+    computerBase = null; computerSession = null; computerStopTimers();
+    computerShowControls(false);
     render([
-      ["Daemon", "Not reachable \u2014 runs execute in this tab against your provider."],
-      ["Computer", "No VM attached. Pair a daemon to give the agent its own machine."],
-      ["Model", hasUsableModel() ? PROVIDERS[settings.providerId].name + " \u00b7 " + effectiveModel(settings.providerId) : "None connected yet"]
+      ["Daemon", "Not reachable — runs execute in this tab against your provider."],
+      ["Computer", "Not enabled here: no daemon is paired, so there is no agent computer to request. Pair a daemon to give the agent its own machine."],
+      ["Model", hasUsableModel() ? PROVIDERS[settings.providerId].name + " · " + effectiveModel(settings.providerId) : "None connected yet"]
     ]);
-    $("computer-screen").textContent = "No live screen: no daemon computer is paired. This placeholder never fakes a desktop.";
+    computerSetScreenText("No live screen: no daemon computer is paired. This placeholder never fakes a desktop.");
     return;
   }
+  computerBase = base;
   const paired = !!daemonTokenFor(base);
   let health = "reachable";
   try {
     const res = await fetchWithTimeout(base + "/health", { method: "GET" }, 2000);
-    if (res.ok) { const h = await res.json(); health = "ok \u00b7 version " + (h.version || "?") + " \u00b7 mode " + (h.mode || "?") + " \u00b7 vmAttach " + String(!!h.vmAttach); }
+    if (res.ok) { const h = await res.json(); health = "ok · version " + (h.version || "?") + " · mode " + (h.mode || "?") + " · vmAttach " + String(!!h.vmAttach); }
   } catch { health = "health check failed"; }
   const items = [
-    ["Daemon", base.replace(/^https?:\/\//, "") + (paired ? " \u00b7 paired" : " \u00b7 pairing needed for runs")],
+    ["Daemon", base.replace(/^https?:\/\//, "") + (paired ? " · paired" : " · pairing needed for runs")],
     ["Health", health],
     ["Active run", active ? active.run.task + " (" + active.run.status + ")" : "None in this tab"]
   ];
-  if (paired) {
-    try {
-      const r = await daemonJson(base, "/brain/state", { method: "GET" });
-      items.push(["Brain", r.ok ? "compiler/society/Context OS state available at /brain/state" : "no /brain/state yet (HTTP " + r.status + ") \u2014 redeploy daemon from current main"]);
-    } catch { items.push(["Brain", "could not ask daemon; state UNCERTAIN"]); }
+  if (!paired) {
+    computerSession = null; computerStopTimers();
+    computerShowControls(false);
+    items.push(["Computer", "Daemon reachable but not paired — pair it to see whether its computer is enabled and to request a session."]);
+    render(items);
+    computerSetScreenText("Daemon reachable but not paired. Pair it to run tasks on that computer; no screen is shown until a real one exists.");
+    return;
   }
-  render(items);
-  $("computer-screen").textContent = paired
-    ? "Daemon paired. Live VM screen streaming is not built yet \u2014 trajectory, journal and Brain state are real; the desktop picture is not faked."
-    : "Daemon reachable but not paired. Pair it to run tasks on that computer; no screen is shown until a real one exists.";
+  try {
+    const r = await daemonJson(base, "/brain/state", { method: "GET" });
+    items.push(["Brain", r.ok ? "compiler/society/Context OS state available at /brain/state" : "no /brain/state yet (HTTP " + r.status + ") — redeploy daemon from current main"]);
+  } catch { items.push(["Brain", "could not ask daemon; state UNCERTAIN"]); }
+  let state = null;
+  try {
+    const r = await daemonJson(base, "/computer/state", { method: "GET" });
+    if (r.status === 404) {
+      computerSession = null; computerStopTimers();
+      computerShowControls(false);
+      items.push(["Computer", "Not enabled on this daemon: it has no /computer/state route yet — redeploy the daemon from current main to get computer sessions."]);
+      render(items);
+      computerSetScreenText("No live screen: this daemon does not offer computer sessions yet. Nothing is faked.");
+      return;
+    }
+    if (!r.ok || !r.data) {
+      computerSession = null; computerStopTimers();
+      computerShowControls(false);
+      const detail = r.data && r.data.error ? String(r.data.error) : "HTTP " + r.status;
+      items.push(["Computer", "Could not read computer state (" + detail + ") — state UNCERTAIN, so no controls are offered."]);
+      render(items);
+      computerSetScreenText("No live screen: computer state could not be read from the daemon (UNCERTAIN). Nothing is faked.");
+      return;
+    }
+    state = r.data;
+  } catch {
+    computerSession = null; computerStopTimers();
+    computerShowControls(false);
+    items.push(["Computer", "Could not ask the daemon for computer state — state UNCERTAIN, so no controls are offered."]);
+    render(items);
+    computerSetScreenText("No live screen: computer state is UNCERTAIN. Nothing is faked.");
+    return;
+  }
+  const feasibility = state.feasibility || {};
+  const stats = state.stats || {};
+  const egress = state.egress || {};
+  const session = state.session || null;
+  const quota = (session && session.quota) || state.quota || {};
+  computerSession = session;
+  items.push(["Computer", state.enabled
+    ? "Enabled on this daemon" + (feasibility.verdict ? " · feasibility " + feasibility.verdict : "") +
+      (feasibility.isolation ? " · isolation " + feasibility.isolation : "")
+    : "Not enabled on this daemon" + (feasibility.verdict ? " · feasibility " + feasibility.verdict : "") +
+      (feasibility.isolation ? " · isolation " + feasibility.isolation : "") +
+      " — the operator has not turned computer sessions on, so there is nothing to request yet."]);
+  if (stats.slots != null || stats.active != null || stats.queued != null) {
+    items.push(["Capacity", (stats.active != null ? stats.active : "?") + " active · " +
+      (stats.queued != null ? stats.queued : "?") + " queued · " +
+      (stats.slots != null ? stats.slots : "?") + " slot" + (Number(stats.slots) === 1 ? "" : "s")]);
+  }
+  if (egress.policy || (Array.isArray(egress.allowlist) && egress.allowlist.length)) {
+    items.push(["Egress", (egress.policy || "policy not reported") +
+      (Array.isArray(egress.allowlist) && egress.allowlist.length
+        ? " · allowlist: " + egress.allowlist.join(", ") : "")]);
+  }
+  if (quota.bytes != null || quota.limitBytes != null) {
+    items.push(["Quota", (quota.bytes != null ? computerFmtBytes(quota.bytes) + " used of " : "limit ") +
+      (quota.limitBytes != null ? computerFmtBytes(quota.limitBytes) : "no reported limit") +
+      (quota.over ? " · OVER LIMIT" : "")]);
+  }
+  if (!state.enabled && Array.isArray(feasibility.reasons) && feasibility.reasons.length) {
+    items.push(["Why not", feasibility.reasons.join("; ")]);
+  }
+  if (!state.enabled) {
+    computerStopTimers();
+    computerShowControls(false);
+    render(items);
+    computerSetScreenText("No live screen: the computer is not enabled on this daemon. Nothing is faked.");
+    return;
+  }
+  computerShowControls(true);
+  if (!session) {
+    items.push(["Session", "None yet — request a computer and it will queue or start on the daemon."]);
+    render(items);
+    computerSetScreenText("No live screen yet: no computer session. Request one and the real screen appears here only once it is running.");
+  } else {
+    const sState = String(session.state || "unknown").toLowerCase();
+    const bits = ["state " + sState];
+    if (session.tier) bits.push("tier " + session.tier);
+    if (sState === "queued" && session.position != null) bits.push("queue position " + session.position);
+    if (session.startedAt) bits.push("started " + new Date(session.startedAt).toLocaleString());
+    items.push(["Session", bits.join(" · ")]);
+    render(items);
+    if (sState === "running" && session.screen && session.screen.novncPath) {
+      const p = String(session.screen.novncPath);
+      computerSetScreenFrame(/^https?:\/\//.test(p) ? p : base + (p.startsWith("/") ? p : "/" + p));
+    } else if (sState === "running") {
+      computerSetScreenText("Computer is running, but the daemon reported no screen endpoint — so no picture is shown rather than a faked one.");
+    } else if (sState === "queued") {
+      computerSetScreenText("Queued" + (session.position != null ? " — position " + session.position : "") +
+        ". No screen until the session is actually running; nothing is faked while you wait.");
+    } else if (sState === "paused") {
+      computerSetScreenText("Computer paused. Resume it to get the live screen back; no stale picture is shown.");
+    } else if (sState === "starting") {
+      computerSetScreenText("Computer starting… no screen until it is running.");
+    } else {
+      computerSetScreenText("Session " + sState + ". No live screen; request a computer to start a new session.");
+    }
+  }
+  computerSyncButtons();
+  computerScheduleTimers();
 }
-
 /* ---------- dashboard ---------- */
 const DASH_TABS = [["runs","Runs"],["brain","Brain"],["providers","Providers"],["ledger","Ledger"],["routing","Routing"],["pillars","Pillars"],["analytics","Analytics"]];
 let dashTab = "runs";
@@ -2146,6 +2398,10 @@ $("chat-home").addEventListener("click", () => { show("home"); if (!active) $("t
 $("chat-dashboard").addEventListener("click", renderDashboard);
 $("computer-refresh").addEventListener("click", refreshComputerPane);
 $("computer-setup").addEventListener("click", openSetup);
+$("computer-request").addEventListener("click", () => computerAction("request"));
+$("computer-stop").addEventListener("click", () => computerAction("stop"));
+$("computer-pause").addEventListener("click", () =>
+  computerAction(computerSession && String(computerSession.state || "").toLowerCase() === "paused" ? "resume" : "pause"));
 $("chat-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const task = $("chat-input").value.trim();

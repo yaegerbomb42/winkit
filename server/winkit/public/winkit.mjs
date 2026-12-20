@@ -66,6 +66,15 @@ import { Router as Pillar3Router, DualPacer as Pillar3Pacer, Breaker as Pillar3B
 export { Pillar3Router };
 import { LearningStore } from "../daemon/runs/learning.mjs";
 import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
+import { createComputerService } from "../daemon/computer/session-manager.mjs";
+import { ComputerExecutor } from "../daemon/computer/executor.mjs";
+import { createComputerRoutes } from "../daemon/computer/routes.mjs";
+// Computer service (WINKIT_COMPUTER=on): null when off, routes unmounted.
+const computerService = createComputerService({});
+const computerRoutes = computerService
+  ? createComputerRoutes({ service: computerService, executor: new ComputerExecutor({ service: computerService }) })
+  : null;
+export { computerService, computerRoutes };
 export { prepareRun, brainEnabled };
 export { LearningStore };
 /** Per-workspace learning store (.winkit/learning/state.json). */
@@ -17977,6 +17986,18 @@ const server = http.createServer(async (req, res) => {
         latest: states.at(-1) ?? null,
         note: states.length ? "measured from daemon runs" : "no brain-prepared run yet on this daemon" });
     }
+    // Computer screen proxy: ticket-scoped (iframes cannot send auth headers).
+    const screenMatch = p.match(/^\/computer\/sessions\/([^/]+)\/screen$/);
+    if (screenMatch && req.method === "GET" && computerRoutes) {
+      const target = computerRoutes.resolveScreenTicket(url.searchParams.get("ticket") || "", decodeURIComponent(screenMatch[1]));
+      if (!target?.hostPort) return json(res, 401, { error: "invalid or expired screen ticket" });
+      const upstream = http.request({ host: "127.0.0.1", port: target.hostPort, path: "/", method: "GET" }, (up) => {
+        res.writeHead(up.statusCode || 502, { ...up.headers, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+        up.pipe(res);
+      });
+      upstream.on("error", () => { if (!res.headersSent) json(res, 502, { error: "computer screen unavailable" }); });
+      return upstream.end();
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -18000,6 +18021,16 @@ const server = http.createServer(async (req, res) => {
 
     const auth = authenticate(req);
     if (!auth) return json(res, 401, { error: "unauthorized" });
+
+    if (computerRoutes && (p === "/computer" || p.startsWith("/computer/"))) {
+      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
+      const r = await computerRoutes.handle({
+        method: req.method, pathname: p, body,
+        userId: auth.namespace || "operator",
+        tier: auth.scope === "admin" ? "paid" : "free",
+      });
+      if (r) return json(res, r.status, r.body);
+    }
 
     if (p === "/auth/logout" && req.method === "POST") {
       const t = bearer(req) || parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -19260,6 +19291,7 @@ export function startDaemon() {
     touchHostHeartbeat();
     setInterval(touchHostHeartbeat, 15_000).unref();
     setInterval(sweepIdle, 30_000).unref();
+    if (computerRoutes) setInterval(() => { void computerRoutes.sweep().catch(() => {}); }, 30_000).unref();
     setInterval(() => { void sweepContinuity().catch(() => {}); }, 15_000).unref();
     void machinePresenceTick().catch(() => {}); // helper machine heartbeat (seam 2); no-op on remote daemons
     setInterval(() => { void machinePresenceTick().catch(() => {}); }, 15_000).unref();
