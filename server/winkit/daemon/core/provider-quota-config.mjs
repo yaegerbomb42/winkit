@@ -16,7 +16,6 @@ const HEADER_DIMS = [
   ] },
   { dim: "rpd", names: [
     "x-ratelimit-limit-requests-day", "x-ratelimit-limit-day",
-    "anthropic-ratelimit-requests-remaining-day",
   ] },
   { dim: "tpm", names: [
     "x-ratelimit-limit-tokens", "x-ratelimit-limit-tokens-minute",
