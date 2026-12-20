@@ -178,7 +178,47 @@ finally:
     conn.close()
 `;
 
-const MAX_PROXY_BYTES = 25 * 1024 * 1024;
+export const MAX_PROXY_BYTES = 25 * 1024 * 1024;
+
+/** True when a declared Content-Length already exceeds the cap (no read needed). */
+export function declaredOversized(headers: Headers, maxBytes: number): boolean {
+  const declared = Number(headers.get("content-length"));
+  return Number.isFinite(declared) && declared > maxBytes;
+}
+
+/**
+ * Read a body stream with a hard byte cap, cancelling the source as soon
+ * as the cap is exceeded. Returns null when oversized. Buffering whole
+ * first (arrayBuffer()) would pull and hold an unbounded body before any
+ * size check — the daemon caps preview requests at the same 25 MiB while
+ * streaming, and the docker transport below caps its response the same way.
+ */
+export async function readStreamCapped(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Buffer | null> {
+  if (!body) return Buffer.alloc(0);
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().then(() => true, () => false);
+        return null;
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch (e) {
+      // Lock already released after cancel; nothing to clean up.
+      void e;
+    }
+  }
+  return Buffer.concat(chunks);
+}
 
 export type ProxiedResponse = { status: number; headers: [string, string][]; body: Buffer };
 
@@ -261,8 +301,12 @@ async function proxyViaDaemon(
     headers: forward,
     body: method === "GET" || method === "HEAD" ? undefined : new Uint8Array(body),
   });
-  const buf = Buffer.from(await r.arrayBuffer());
-  if (buf.length > MAX_PROXY_BYTES) throw new Error("preview response too large");
+  if (declaredOversized(r.headers, MAX_PROXY_BYTES)) {
+    await r.body?.cancel().then(() => true, () => false);
+    throw new Error("preview response too large");
+  }
+  const buf = await readStreamCapped(r.body, MAX_PROXY_BYTES);
+  if (!buf) throw new Error("preview response too large");
   const responseHeaders: [string, string][] = [];
   r.headers.forEach((v, k) => responseHeaders.push([k, v]));
   return { status: r.status, headers: responseHeaders, body: buf };

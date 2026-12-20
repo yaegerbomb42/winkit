@@ -6,4 +6,4 @@ Contact: https://github.com/yaegerbomb42/winkit/issues
 Expires: 2027-12-31T23:59:59Z
 Preferred-Languages: en
 Canonical: https://winkit.live/.well-known/security.txt
-Policy: https://github.com/yaegerbomb42/winkit
+Policy: https://github.com/yaegerbomb42/winkit/blob/main/SECURITY.md
