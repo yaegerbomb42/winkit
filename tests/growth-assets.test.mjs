@@ -154,3 +154,28 @@ for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i, /unlimited/i
 assert.ok(read("docs/launch.md").includes("demo-script.md"),
           "launch doc links the demo script");
 console.log("growth-assets: demo script ok");
+
+/* FAQ: visible answers and FAQPage JSON-LD must stay in sync (structured
+   data that says more than the page is a search-policy and honesty bug),
+   carry the honest free/hosted labels, and make no unmeasured claims. */
+const faqSection = index.match(/<section class="faq" id="faq"[\s\S]*?<\/section>/);
+assert.ok(faqSection, "index.html carries a visible FAQ section");
+const visibleFaq = [...faqSection[0].matchAll(
+  /<details><summary>([^<]+)<\/summary><p>([^<]+)<\/p><\/details>/g)]
+  .map((m) => ({ q: m[1].trim(), a: m[2].trim() }));
+assert.ok(visibleFaq.length >= 5, `FAQ has >=5 questions (got ${visibleFaq.length})`);
+const faqNode = graph.find((n) => n["@type"] === "FAQPage");
+assert.ok(faqNode, "JSON-LD FAQPage node");
+assert.deepEqual(
+  faqNode.mainEntity.map((e) => ({ q: e.name, a: e.acceptedAnswer.text })),
+  visibleFaq, "FAQPage JSON-LD exactly matches visible FAQ");
+const faqText = visibleFaq.map((e) => `${e.q} ${e.a}`).join("\n");
+for (const fact of [/no account/i, /key stays in (this|your) browser/i,
+                    /Mistral/, /Cerebras is a trial/i, /UNCERTAIN/,
+                    /not yet available/i, /10 minutes to 24 hours/i])
+  assert.match(faqText, fact, `FAQ states: ${fact}`);
+for (const banned of [/exactly-once/i, /\bbest\b/i, /\bfastest\b/i,
+                      /unlimited/i, /guarantee/i])
+  assert.ok(!banned.test(faqText), `FAQ must not claim ${banned}`);
+assert.ok(llms.includes("https://winkit.live/#faq"), "llms.txt links FAQ");
+console.log("growth-assets: faq ok");
