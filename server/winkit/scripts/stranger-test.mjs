@@ -148,8 +148,15 @@ export async function runStrangerTest(opts = {}) {
       if (r.status !== 0) throw new Error(`helper --check exited ${r.status}: ${(r.stderr || r.stdout || "").slice(-600)}`);
       const j = JSON.parse(r.stdout);
       if (!j.plan?.model?.id) throw new Error("helper plan has no recommended model");
-      if (!j.plan?.vmSize?.preset?.id) throw new Error("helper plan has no VM size recommendation");
-      return { model: j.plan.model.id, vmPreset: j.plan.vmSize.preset.id, plan: j.plan, detail: `${j.plan.hardware.ramGb}GB RAM -> ${j.plan.model.id}, VM ${j.plan.vmSize.preset.id}` };
+      // This harness passes --no-vm on purpose (no Docker in CI), so a null
+      // preset is correct there — but only when the plan explains why. A
+      // silent null would hide a broken recommendation.
+      const preset = j.plan?.vmSize?.preset;
+      if (!preset?.id && !/no.?vm|skipped/i.test(String(j.plan?.vmSize?.reason || ""))) {
+        throw new Error("helper plan has neither a VM size recommendation nor a reason");
+      }
+      const vmPreset = preset?.id || "none";
+      return { model: j.plan.model.id, vmPreset, plan: j.plan, detail: `${j.plan.hardware.ramGb}GB RAM -> ${j.plan.model.id}, VM ${vmPreset}` };
     });
     steps[steps.length - 1].detail = plan.detail;
 
