@@ -220,16 +220,21 @@ export class TerminalSandbox {
     extraBinds = [],
   } = {}) {
     if (!jailRoot) throw new Error("jailRoot required");
-    fs.mkdirSync(jailRoot, { recursive: true, mode: 0o700 });
-    this.jailRoot = fs.realpathSync(jailRoot);
+    // Lazy store creation: construction must not write to disk (see
+    // ensureStore). The builtin catalog constructs a sandbox for every
+    // Brain init, and the production tool root can be read-only — eager
+    // mkdirSync of .winkit-sandbox threw EACCES before any tool ran.
+    // Resolve the realpath only when the jail already exists; ensureStore
+    // re-resolves after creating it (macOS /var -> /private/var).
+    this._storeDirExplicit = Boolean(storeDir);
+    try { this.jailRoot = fs.realpathSync(jailRoot); }
+    catch { this.jailRoot = path.resolve(String(jailRoot)); }
     this.storeDir = storeDir || path.join(this.jailRoot, ".winkit-sandbox");
-    fs.mkdirSync(this.storeDir, { recursive: true, mode: 0o700 });
     this.runtimeDir = path.join(this.storeDir, "runtime");
     this.ckptDir = path.join(this.storeDir, "checkpoints");
     this.jobDir = path.join(this.storeDir, "jobs");
     this.journalFile = path.join(this.storeDir, "journal.ndjson");
-    fs.mkdirSync(this.ckptDir, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(this.jobDir, { recursive: true, mode: 0o700 });
+    this._storeReady = false;
     this.limits = clampSandboxLimits(limits);
     this.network = network === "allowlist" ? "allowlist" : "none";
     this.allowlist = this.network === "allowlist" ? parseHostAllowlist(allowlist) : [];
@@ -244,7 +249,31 @@ export class TerminalSandbox {
     this._unshare = which("unshare");
   }
 
+  /** Create jail + store dirs on first actual use (never at construction). */
+  ensureStore() {
+    if (this._storeReady) return;
+    fs.mkdirSync(this.jailRoot, { recursive: true, mode: 0o700 });
+    try {
+      const real = fs.realpathSync(this.jailRoot);
+      if (real !== this.jailRoot) {
+        this.jailRoot = real;
+        if (!this._storeDirExplicit) {
+          this.storeDir = path.join(this.jailRoot, ".winkit-sandbox");
+          this.runtimeDir = path.join(this.storeDir, "runtime");
+          this.ckptDir = path.join(this.storeDir, "checkpoints");
+          this.jobDir = path.join(this.storeDir, "jobs");
+          this.journalFile = path.join(this.storeDir, "journal.ndjson");
+        }
+      }
+    } catch { /* keep the unresolved jailRoot; mkdir above already succeeded */ }
+    fs.mkdirSync(this.storeDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.ckptDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.jobDir, { recursive: true, mode: 0o700 });
+    this._storeReady = true;
+  }
+
   journal(event) {
+    this.ensureStore();
     const row = { ts: Date.now(), ...event };
     fs.appendFileSync(this.journalFile, JSON.stringify(row) + "\n");
     try { this.journalSink?.append?.(row); this.journalSink?.push?.(row); } catch { /* journal never blocks */ }
@@ -266,6 +295,7 @@ export class TerminalSandbox {
   }
 
   prepareRuntime() {
+    this.ensureStore();
     const rt = this.runtimeDir;
     fs.mkdirSync(rt, { recursive: true, mode: 0o700 });
     for (const d of ["bin", "usr", "lib", "lib64", "sbin", "dev", "proc", "tmp", "workspace", "opt", "exec-daemon"]) {
@@ -357,6 +387,7 @@ export class TerminalSandbox {
    * Returns { exitCode, signal, stdout, stderr, timedOut, killed, durationMs }.
    */
   async run({ command = null, argv = null, cwd = ".", timeoutMs = null, env = {}, network = null } = {}) {
+    this.ensureStore();
     this.assertDisk();
     const args = Array.isArray(argv) && argv.length ? argv.map(String)
       : command ? ["/bin/bash", "-lc", String(command)]
@@ -439,6 +470,7 @@ export class TerminalSandbox {
   }
 
   checkpoint(label = "checkpoint") {
+    this.ensureStore();
     this.assertDisk();
     const id = `ckpt-${++this.seq}-${Date.now().toString(36)}`;
     const dest = path.join(this.ckptDir, id);
@@ -523,6 +555,7 @@ export class TerminalSandbox {
   }
 
   startJob({ command = null, argv = null, cwd = ".", timeoutMs = null } = {}) {
+    this.ensureStore();
     const id = `job-${++this.seq}-${Date.now().toString(36)}`;
     const logFile = path.join(this.jobDir, id + ".log");
     fs.writeFileSync(logFile, "");
@@ -554,6 +587,7 @@ export class TerminalSandbox {
   }
 
   async runStreaming({ command, argv, cwd, timeoutMs, onStdout, onStderr }) {
+    this.ensureStore();
     this.assertDisk();
     const args = Array.isArray(argv) && argv.length ? argv.map(String)
       : command ? ["/bin/bash", "-lc", String(command)]
