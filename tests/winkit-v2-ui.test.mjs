@@ -267,7 +267,7 @@ assert.equal(log.events.at(-1).event, "connect", "newest event kept at cap");
 assert.equal(log.events[0].t, 1, "oldest event dropped at cap");
 
 /* CEO cycle 2: stranger-friction fixes. */
-assert.match(html, /One task bar\. Six choices\./, "first paint is dead simple");
+assert.match(html, /No human has to watch while work gets done/, "first paint is dead simple");
 assert.ok(js.includes('label: "Run without oversight"'), "oversight choice labelled");
 assert.ok(js.includes('spoken: "until done, no time cap"'), "preset spoken labels");
 assert.ok(js.includes("Until done has no time cap"), "until-done quota warning");
@@ -466,7 +466,7 @@ assert.equal(rt.output, "hello");
 assert.equal(rt.shared, true);
 
 /* stranger audit: computer selling point + decluttered first paint */
-assert.ok(html.includes("watch the VM, telemetry, thinking, files, or output only if you want to"));
+assert.ok(html.includes("Watch the VM, telemetry, thinking, files, or output only if you want to"));
 assert.ok(html.includes('id="sched-row" hidden'));
 assert.ok(js.includes("Type a task first"));
 
@@ -518,7 +518,9 @@ const normalizeRunConfig = new Function("RUN_CONFIG_OPTIONS", "RUN_CONFIG_DEFAUL
 assert.deepEqual(normalizeRunConfig(null), { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).power, "free");
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).vm, "off");
-assert.ok(html.includes("Control your agent. Not be surprised."), "control hero adopted");
+assert.ok(html.includes("Start the work. Walk away."), "walk-away hero adopted");
+assert.ok(html.includes("No human has to watch while work gets done"), "walk-away promise on first paint");
+assert.ok(html.includes("asks only for consequential actions"), "consequential-only approvals copy");
 for (const v of ["agent-decides","random","shipping","verification","RUN_PRESETS","Agent decides","Random"]) assert.ok(js.includes(v), "control option "+v);
 assert.ok(js.includes("github-running-app"), "GitHub famous-job template present");
 assert.ok(html.includes("--bg:#090b10"), "zip dark workspace palette adopted");

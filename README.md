@@ -9,9 +9,15 @@
 
 **Live: https://winkit.live**
 
-Give it a deadline, not a dial. Type one task, set how long it may run
-(10 minutes to 24 hours, or until done), press enter. Winkit runs one long
-trajectory on a free provider key or your own compute and gives you the output.
+**Start the work. Walk away.** No human has to watch while work gets done.
+Type one task, set how long it may run (10 minutes, overnight, or until
+done), the effort, and what you are shipping, then press enter. Winkit
+runs unattended on a free provider key or your own compute, checks in on
+your schedule, asks only for consequential actions (destructive / external
+/ send / spend), recovers from stalls, and delivers verified — or says
+UNCERTAIN instead of inventing output. Watching the VM/telemetry is
+optional, never required. Honest limit: browser/local runs need your
+machine awake today.
 
 Winkit is not another chat clone. It is an agent harness built around three
 systems, each learned from verified outcomes rather than vibes:
@@ -42,7 +48,7 @@ learning loop, and shipped defaults change only through an offline eval gate.
    provider you pick. No account and no ads; Pro continuity ($12/mo test
    price) is planned but waitlist-only today, so nothing is charged and no
    checkout exists yet.
-4. Watch the trajectory, get the output. Dashboard (one tap, or `d` key):
+4. Walk away. Get check-ins and the verified (or honestly UNCERTAIN) output; watch the trajectory only if you want to. Dashboard (one tap, or `d` key):
    Runs / Providers / Ledger / Routing / Pillars / Analytics. No
    third-party tracker: on winkit.live, anonymous funnel counts (random
    anonymous id + UTM slugs, no task text, keys, or email) go to Winkit's
