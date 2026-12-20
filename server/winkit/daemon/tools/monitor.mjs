@@ -98,12 +98,18 @@ export function createMonitorDaemon({
     addWatcher({ kind, target, intervalMs = 60_000, priceAbs = 0, pricePct = 0 } = {}) {
       if (!WATCH_KINDS.includes(kind)) throw new Error("kind must be price|news|site");
       if (!String(target || "").trim()) throw new Error("watcher target required");
+      // A NaN interval poisons nextCheckAt to NaN, which is never > nowMs,
+      // so the watcher refetched on every tick; NaN thresholds silently
+      // suppressed every price alert. Reject non-finite scheduling inputs.
+      if (!Number.isFinite(intervalMs) || intervalMs <= 0) throw new Error("intervalMs must be a positive finite number");
+      if (!Number.isFinite(priceAbs) || priceAbs < 0) throw new Error("priceAbs must be a non-negative finite number");
+      if (!Number.isFinite(pricePct) || pricePct < 0) throw new Error("pricePct must be a non-negative finite number");
       if (kind === "site") {
         const check = validateWebUrl(target);
         if (!check.ok) throw new Error("site watch refused " + check.reason);
       }
       const id = `wat-${++seq}`;
-      const w = { id, kind, target: String(target), intervalMs, priceAbs, pricePct, lastSnapshot: null, lastDiff: null, lastCheckAt: 0, nextCheckAt: now() };
+      const w = { id, kind, target: String(target), intervalMs, priceAbs, pricePct, lastSnapshot: null, lastDiff: null, lastError: null, lastCheckAt: 0, nextCheckAt: now() };
       watchers.set(id, w);
       return { ...w };
     },
@@ -125,25 +131,33 @@ export function createMonitorDaemon({
     listAlerts() { return alerts.map((a) => ({ ...a })); },
     listRuns() { return runs.map((r) => ({ ...r })); },
     async tick(nowMs = now()) {
-      if (killed) return { killed: true, alerts: [], runs: [], skipped: "kill-switch" };
+      if (killed) return { killed: true, alerts: [], runs: [], errors: [], skipped: "kill-switch" };
       const firedAlerts = [];
       const firedRuns = [];
+      const errors = [];
       for (const w of watchers.values()) {
         if (w.nextCheckAt > nowMs) continue;
-        const snap = await takeSnapshot(w);
-        const diff = diffSnapshots(w.lastSnapshot, snap);
-        const material = isMaterialChange(diff, { priceAbs: w.priceAbs, pricePct: w.pricePct });
-        w.lastDiff = diff;
-        w.lastSnapshot = snap;
+        // Fault isolation: one watcher's fetch failure must not starve
+        // every later watcher or the deadlines below, and must back off
+        // to its interval instead of retrying (and re-throwing) per tick.
+        try {
+          const snap = await takeSnapshot(w);
+          const diff = diffSnapshots(w.lastSnapshot, snap);
+          const material = isMaterialChange(diff, { priceAbs: w.priceAbs, pricePct: w.pricePct });
+          w.lastDiff = diff;
+          w.lastSnapshot = snap;
+          w.lastError = null;
+          if (material && !diff.first) {
+            const alert = { watcherId: w.id, kind: w.kind, at: nowMs, diff };
+            alerts.push(alert);
+            firedAlerts.push(alert);
+          } // else first snapshot is baseline; no alert
+        } catch (e) {
+          w.lastError = String(e?.message || e);
+          errors.push({ watcherId: w.id, error: w.lastError });
+        }
         w.lastCheckAt = nowMs;
         w.nextCheckAt = nowMs + w.intervalMs;
-        if (material && !diff.first) {
-          const alert = { watcherId: w.id, kind: w.kind, at: nowMs, diff };
-          alerts.push(alert);
-          firedAlerts.push(alert);
-        } else if (diff.first) {
-          // baseline stored; no alert on first snapshot
-        }
       }
       for (const d of deadlines.values()) {
         if (d.status !== "pending" || d.dueAt > nowMs) continue;
@@ -153,7 +167,7 @@ export function createMonitorDaemon({
         runs.push(run);
         firedRuns.push(run);
       }
-      return { killed: false, alerts: firedAlerts, runs: firedRuns };
+      return { killed: false, alerts: firedAlerts, runs: firedRuns, errors };
     },
   };
 }

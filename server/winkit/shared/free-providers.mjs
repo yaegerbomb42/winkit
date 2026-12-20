@@ -88,18 +88,26 @@ function modelsRequest(provider, apiKey, accountId) {
   return { url: `${base}/models`, headers: { authorization: `Bearer ${apiKey}` } };
 }
 
-function extractModelIds(provider, json) {
-  if (!json || typeof json !== "object") return [];
-  if (provider.id === "ollama") {
-    return (Array.isArray(json.models) ? json.models : []).map((m) => String(m?.name || m?.model || "")).filter(Boolean);
+/** The model-list rows for this provider's shape, or null when the body
+ *  carries no recognizable list ({} / {error:…} / {data:"…"} from a captive
+ *  portal, proxy, or misrouted endpoint proves nothing about the key). */
+function modelListRows(provider, json) {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+  if (provider.id === "ollama" || provider.id === "gemini") {
+    return Array.isArray(json.models) ? json.models : null;
   }
-  if (provider.id === "gemini") {
-    return (Array.isArray(json.models) ? json.models : [])
-      .map((m) => String(m?.name || "").replace(/^models\//, ""))
-      .filter(Boolean);
-  }
-  const rows = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
-  return rows.map((m) => String(m?.id || m?.name || "")).filter(Boolean);
+  if (Array.isArray(json.data)) return json.data;
+  if (Array.isArray(json.models)) return json.models;
+  return null;
+}
+
+function extractModelIds(provider, rows) {
+  const raw = provider.id === "ollama"
+    ? rows.map((m) => String(m?.name || m?.model || ""))
+    : provider.id === "gemini"
+      ? rows.map((m) => String(m?.name || "").replace(/^models\//, ""))
+      : rows.map((m) => String(m?.id || m?.name || ""));
+  return [...new Set(raw.filter(Boolean))];
 }
 
 /** Which of the provider's models are free for this key, from the live list. */
@@ -107,6 +115,10 @@ export function freeModelsFromList(provider, modelIds) {
   const ids = [...new Set(modelIds || [])];
   if (provider.id === "openrouter") {
     const free = ids.filter((id) => id.endsWith(":free"));
+    // The openrouter/free router alias is only real when the live list
+    // actually carries free models — never fabricate it from an empty or
+    // paid-only list.
+    if (!free.length && !ids.includes("openrouter/free")) return [];
     return ["openrouter/free", ...free.filter((id) => id !== "openrouter/free")];
   }
   if (provider.id === "ollama") return ids; // everything pulled locally is free to run
@@ -236,7 +248,23 @@ export async function validateProviderKey(providerId, apiKey, deps = {}) {
       error: `${provider.label} answered HTTP ${res.status} but not with a model list — the key was not proven accepted; check the connection and retry`,
     };
   }
-  const allModels = extractModelIds(provider, json).filter((id) => id.length <= MAX_MODEL_ID_CHARS);
+  const rows = modelListRows(provider, json);
+  const allModels = rows
+    ? extractModelIds(provider, rows).filter((id) => id.length <= MAX_MODEL_ID_CHARS)
+    : [];
+  if (!allModels.length) {
+    // 200 + JSON is not enough: a shape-less body ({}, {error:…}) or an
+    // empty list does not prove the key was accepted, and saving the
+    // profile as verified strands the first run. Ollama answering with
+    // zero pulled models is its own honest state.
+    return {
+      ok: false, providerId: provider.id, freeStatus: provider.freeStatus, status: res.status,
+      models: [], freeModels: [],
+      error: provider.id === "ollama" && rows
+        ? "Ollama answered but has no models pulled yet — pull one first (e.g. `ollama pull qwen3:8b`), then connect again"
+        : `${provider.label} answered HTTP ${res.status} but listed no models — the key was not proven accepted; check the connection and retry`,
+    };
+  }
   const freeModels = freeModelsFromList(provider, allModels).slice(0, MAX_MODELS_RETURNED);
   const models = allModels.slice(0, MAX_MODELS_RETURNED);
   return {
