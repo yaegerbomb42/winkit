@@ -22,7 +22,6 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] Merge #188 (CEO 1)
 ## In progress
 - CEO2: ceo2/ceo-comms (#195) comms+board
-- CEO1: merge queue Grok PRs #198/#199/#201/#203/#206/#207 sequential rebase (2026-12-19 23:10 CST, main 18e0d05; #202 already merged)
 ## Done
 - 2026-12-19 #174 workflow test, #181 bug/security, #182 monetization MVP, #185 entitlements FSM
 
@@ -31,3 +30,5 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - Standing go-ahead: no tap cards for Winkit worktrees/branches/tests/builds/PR merges behind gates — proceed citing James's plain-words approval. Tap only for spend, posting as James, Stripe/accounts, destructive production deletion.
 - Keep `winkit-source` branch (install one-liner resolves through it); inspect arena/* before any branch cleanup.
 - Next: audit incoming Grok PRs against final-12 territories, union duplicates, merge waves, live-verify. P0 remains 5-stranger test + second-task metric.
+
+- CEO1 merge queue done 2026-12-19: #198 b157532, #199 aba6b4f, #201 2397bc6, #202 18e0d05, #203 a22acc4, #206 9d51f2a, #207 acc8f81 (several landed by parallel operators during sequential rebase; CEO1 rebased/tested #198/#199, board claim #209). Sonar green on final heads.
