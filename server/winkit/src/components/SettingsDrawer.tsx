@@ -27,6 +27,7 @@ import { AdaptersPanel } from "./AdaptersPanel";
 import { CapabilitiesPanel } from "./CapabilitiesPanel";
 import { HealthStatus } from "./HealthStatus";
 import { TransferBundlePanel } from "./TransferBundlePanel";
+import { PricingPanel } from "./PricingPanel";
 
 const TABS: { id: SettingsTab; label: string; icon: typeof KeyRound }[] = [
   { id: "model", label: "Providers", icon: KeyRound },
@@ -230,6 +231,9 @@ function AccountTab({ link, state }: { link: Link; state: DaemonState | null }) 
       </Section>
       <Section title="Workspace">
         <Row label="ID" value={state?.workspaceId ?? "default"} mono />
+      </Section>
+      <Section title="Always-On hosting" hint="core stays free">
+        <PricingPanel />
       </Section>
       <Section title="Backup & transfer" hint="secret-free">
         <TransferBundlePanel />
