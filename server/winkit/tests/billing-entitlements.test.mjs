@@ -386,3 +386,66 @@ test("subscription_paused blocks new runs until resumed; stale pause ignored", (
   assert.equal(rep.applied, false);
   assert.equal(rep.record.status, "canceled");
 });
+
+test("store: one provider subscription cannot provision a second account", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-entitle-"));
+  const store = new EntitlementStore(path.join(dir, "entitlements.json"));
+  assert.equal(store.applyEvent(created({ tier: "team" }), T0).applied, true);
+  // Same subscription, different account metadata: one paid subscription
+  // is one entitlement, never two. Refused for operator review, and the
+  // second account is not created.
+  const dupe = store.applyEvent(
+    created({ id: "evt_2", accountId: "acct_2", tier: "team" }), days(1));
+  assert.equal(dupe.applied, false);
+  assert.match(dupe.reason, /different account|operator/i);
+  assert.equal(store.get("acct_2"), null);
+  // A later account-less event for that subscription reaches the sole
+  // owner (previously it hit whichever duplicate came first).
+  const failed = store.applyEvent({ id: "evt_3", type: "payment_failed",
+    provider: "paddle", providerSubscriptionId: "sub_1" }, days(2));
+  assert.equal(failed.applied, true);
+  assert.equal(store.get("acct_1").status, "past_due");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("store: provider id collisions across providers never match", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-entitle-"));
+  const store = new EntitlementStore(path.join(dir, "entitlements.json"));
+  assert.equal(store.applyEvent(created({ provider: "stripe" }), T0).applied, true);
+  // Paddle ids live in a different namespace: a paddle dispute whose
+  // customer/subscription id string equals the stripe record's must not
+  // suspend the stripe account.
+  for (const ev of [
+    { id: "evt_p1", type: "dispute_opened", provider: "paddle",
+      providerCustomerId: "ctm_1" },
+    { id: "evt_p2", type: "dispute_opened", provider: "paddle",
+      providerSubscriptionId: "sub_1" },
+  ]) {
+    const r = store.applyEvent(ev, days(1));
+    assert.equal(r.applied, false, ev.id);
+    assert.equal(store.get("acct_1").status, "active");
+  }
+  // Control: the same dispute from the record's own provider matches.
+  const own = store.applyEvent({ id: "evt_s1", type: "dispute_opened",
+    provider: "stripe", providerCustomerId: "ctm_1" }, days(2));
+  assert.equal(own.applied, true);
+  assert.equal(store.get("acct_1").status, "suspended");
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("store: pre-existing duplicate subscription owners are ambiguous, never guessed", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-entitle-"));
+  const file = path.join(dir, "entitlements.json");
+  const rec = (accountId) => ({ accountId, tier: "pro", status: "active",
+    provider: "stripe", providerCustomerId: "cus_1",
+    providerSubscriptionId: "sub_1", concurrentRuns: 6, seenEventIds: [] });
+  fs.writeFileSync(file, JSON.stringify({ acct_1: rec("acct_1"), acct_2: rec("acct_2") }));
+  const store = new EntitlementStore(file);
+  const r = store.applyEvent({ id: "evt_9", type: "payment_failed",
+    provider: "stripe", providerSubscriptionId: "sub_1" }, T0);
+  assert.equal(r.applied, false);
+  assert.match(r.reason, /multiple|operator/i);
+  assert.equal(store.get("acct_1").status, "active");
+  assert.equal(store.get("acct_2").status, "active");
+  fs.rmSync(dir, { recursive: true, force: true });
+});

@@ -8,16 +8,25 @@ export function createComputerRoutes({ service, executor } = {}) {
   if (!service || !executor) return null;
   const { manager } = service;
   const tickets = new Map(); // ticket -> {sessionId, userId, expiresAt}
+  // view() mints a ticket on every state poll, so the map must be bounded:
+  // prune expired on issue and evict oldest past the cap (estimate: 512
+  // covers many concurrent sessions polling within the 5-minute TTL).
+  const TICKET_CAP = 512;
   const issueTicket = (s) => {
+    const now = Date.now();
+    for (const [k, v] of tickets) if (v.expiresAt < now) tickets.delete(k);
     const t = crypto.randomBytes(24).toString("base64url");
-    tickets.set(t, { sessionId: s.id, userId: s.userId, expiresAt: Date.now() + 5 * 60_000 });
+    tickets.set(t, { sessionId: s.id, userId: s.userId, expiresAt: now + 5 * 60_000 });
+    while (tickets.size > TICKET_CAP) tickets.delete(tickets.keys().next().value);
     return t;
   };
   // Iframe cannot send Authorization: screen access is ticket-scoped to
   // one session/user, 5 min, resolved by the daemon proxy mount.
   const resolveScreenTicket = (ticket, sessionId) => {
     const t = tickets.get(ticket);
-    if (!t || t.sessionId !== sessionId || t.expiresAt < Date.now()) return null;
+    if (!t) return null;
+    if (t.expiresAt < Date.now()) { tickets.delete(ticket); return null; }
+    if (t.sessionId !== sessionId) return null;
     const s = manager.get(sessionId);
     if (!s || s.userId !== t.userId || s.state !== "running") return null;
     return { hostPort: executor.live.get(sessionId)?.hostPort ?? null };

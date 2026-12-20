@@ -37,6 +37,8 @@
 //     Paddle transaction without subscription_id is ignored, so paying
 //     or failing an unrelated one-off charge can neither clear a
 //     past_due grace, start one, nor provision a tier.
+//   - A subscription event without a subscription id is ignored: the
+//     record it would provision could never be matched or stale-guarded.
 //   - Period ends are validated, not trusted: Stripe unix seconds
 //     outside 2000..2100 (e.g. a millisecond value) are rejected
 //     instead of stored as a far-future date.
@@ -138,6 +140,11 @@ function normalizeStripe(payload, env, livemode) {
       providerCustomerId: refId(obj.customer),
       providerSubscriptionId: refId(obj.id),
     };
+    // No subscription id: the record could never be matched by later
+    // events or stale-guarded. Real payloads always carry it.
+    if (!common.providerSubscriptionId) {
+      return ignored("subscription event carries no subscription id");
+    }
     if (type === "customer.subscription.deleted" || obj.status === "canceled"
         || obj.status === "incomplete_expired") {
       return event({ ...common, type: "subscription_deleted" });
@@ -248,6 +255,9 @@ function normalizePaddle(payload, env) {
       providerCustomerId: refId(data.customer_id),
       providerSubscriptionId: refId(data.id),
     };
+    if (!common.providerSubscriptionId) {
+      return ignored("subscription event carries no subscription id");
+    }
     if (type === "subscription.canceled" || data.status === "canceled") {
       return event({ ...common, type: "subscription_deleted" });
     }

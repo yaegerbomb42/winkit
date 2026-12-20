@@ -274,3 +274,19 @@ test("executor: env file is 0600 and carries proxy + password", async () => {
   assert.match(envText, /VNC_PASSWORD=.{8}/);
   assert.match(envText, /https_proxy=http:\/\/winkit-egress-proxy:8888/);
 });
+
+test("screen tickets: view() minting is bounded, oldest evicted, newest resolves", async () => {
+  const { service, executor, routes } = harness();
+  const req = service.manager.request({ userId: "u1" });
+  await executor.start(req.session);
+  service.manager.transition(req.session.id, "running");
+  const tickets = [];
+  for (let i = 0; i < 2000; i++) {
+    const v = routes.view(service.manager.get(req.session.id));
+    tickets.push(new URLSearchParams(v.screen.novncPath.split("?")[1]).get("ticket"));
+  }
+  const live = tickets.filter((t) => routes.resolveScreenTicket(t, req.session.id));
+  assert.ok(live.length <= 512, `live tickets bounded, got ${live.length}`);
+  assert.equal(routes.resolveScreenTicket(tickets[0], req.session.id), null, "oldest evicted");
+  assert.ok(routes.resolveScreenTicket(tickets.at(-1), req.session.id), "newest resolves");
+});
