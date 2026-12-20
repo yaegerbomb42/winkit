@@ -195,6 +195,44 @@ test("end to end: normalized events drive EntitlementStore, dispute finds by cus
   assert.equal(store.get("acct_1").status, "suspended");
 });
 
+test("non-subscription payment events never drive the entitlement FSM", () => {
+  // A one-off/manual Stripe invoice carries no subscription id: paying it
+  // must not clear a past_due grace, and failing it must not start one.
+  // (Paddle transaction.completed already had this guard; its
+  // payment_failed sibling and the Stripe invoice/checkout paths did not.)
+  for (const type of ["invoice.paid", "invoice.payment_succeeded", "invoice.payment_failed"]) {
+    const r = normalizeWebhookEvent({ provider: "stripe", env: ENV, payload: {
+      id: "evt_oneoff", type,
+      data: { object: { id: "in_oneoff", customer: "cus_1", billing_reason: "manual",
+        lines: { data: [{ period: { end: PERIOD_END_SEC } }] } } } } });
+    assert.equal(r.event, undefined, type);
+    assert.match(r.ignored, /not a subscription/, type);
+  }
+  // Paddle one-off transaction failure: no subscription_id, no FSM event.
+  const paddleFail = normalizeWebhookEvent({ provider: "paddle", env: ENV, payload: {
+    event_id: "evt_p_oneoff", event_type: "transaction.payment_failed",
+    data: { id: "txn_oneoff", customer_id: "ctm_1", custom_data: { accountId: "acct_1" } } } });
+  assert.equal(paddleFail.event, undefined);
+  assert.match(paddleFail.ignored, /not a subscription/);
+  // Stripe one-off checkout (mode=payment, no subscription) must not
+  // provision a hosted tier, even with server-set tier metadata.
+  const checkout = normalizeWebhookEvent({ provider: "stripe", env: ENV, payload: {
+    id: "evt_cs_oneoff", type: "checkout.session.completed",
+    data: { object: { id: "cs_oneoff", mode: "payment", customer: "cus_9",
+      payment_status: "paid", client_reference_id: "acct_9",
+      metadata: { tier: "team" } } } } });
+  assert.equal(checkout.event, undefined);
+  assert.match(checkout.ignored, /not a subscription/);
+  // Subscription-linked variants still flow (new-API parent shape included).
+  const linked = normalizeWebhookEvent({ provider: "stripe", env: ENV, payload: {
+    id: "evt_linked", type: "invoice.paid",
+    data: { object: { id: "in_3", customer: "cus_1",
+      parent: { subscription_details: { subscription: "sub_1" } },
+      lines: { data: [{ period: { end: PERIOD_END_SEC } }] } } } } });
+  assert.equal(linked.event.type, "payment_succeeded");
+  assert.equal(linked.event.providerSubscriptionId, "sub_1");
+});
+
 test("priceTierMap trims padded price env values so they match webhook payload ids", () => {
   assert.deepEqual(
     priceTierMap("stripe", { STRIPE_PRICE_ALWAYS_ON: " price_ao\n", STRIPE_PRICE_PRO: "price_pro" }),
