@@ -14,6 +14,9 @@
 //     idempotent). A duplicate is a no-op, not an error.
 //   - past_due gets a 7-day grace; existing runs finish, new runs may
 //     start during grace. No silent cutoff.
+//   - paused (provider pause: Paddle subscription.paused, Stripe
+//     status=paused) blocks new runs until the subscription resumes;
+//     billing is paused too, so no grace clock runs underneath it.
 //   - canceled retains the workspace 30 days for export/reactivation.
 //   - suspended (AUP/abuse/dispute) blocks new runs immediately and is
 //     lifted only by operator review — a payment success must not
@@ -104,7 +107,7 @@ export function applyBillingEvent(record, event, now = new Date()) {
   // and fall through to the per-type guards below.
   const SUBSCRIPTION_SCOPED = new Set([
     "payment_failed", "payment_succeeded",
-    "subscription_updated", "subscription_deleted",
+    "subscription_updated", "subscription_deleted", "subscription_paused",
   ]);
   if (record && SUBSCRIPTION_SCOPED.has(event.type)
       && event.providerSubscriptionId && record.providerSubscriptionId
@@ -124,10 +127,11 @@ export function applyBillingEvent(record, event, now = new Date()) {
       if (record?.status === "suspended" || record?.suspensionHold) {
         return ignore("suspended: operator review required");
       }
-      if (record?.status === "active" && record.providerSubscriptionId
+      if ((record?.status === "active" || record?.status === "paused")
+          && record.providerSubscriptionId
           && event.providerSubscriptionId
           && record.providerSubscriptionId !== event.providerSubscriptionId) {
-        return ignore("already active under a different subscription");
+        return ignore(`already ${record.status} under a different subscription`);
       }
       return done(provision(event, now, record));
     }
@@ -146,6 +150,7 @@ export function applyBillingEvent(record, event, now = new Date()) {
       if (!record) return ignore("no entitlement record");
       if (record.status === "suspended") return ignore("suspended: operator review required");
       if (record.status === "canceled") return ignore("canceled: needs a new subscription");
+      if (record.status === "paused") return ignore("paused: subscription resume required");
       // Unknown status is never guessed into active by a payment.
       if (record.status !== "active" && record.status !== "past_due") {
         return ignore(`payment_succeeded does not apply from unknown status ${String(record.status)}`);
@@ -163,7 +168,8 @@ export function applyBillingEvent(record, event, now = new Date()) {
       if (record.status === "canceled" || record.status === "suspended") {
         return ignore(`subscription_updated does not apply from ${record.status}`);
       }
-      if (record.status !== "active" && record.status !== "past_due") {
+      if (record.status !== "active" && record.status !== "past_due"
+          && record.status !== "paused") {
         return ignore(`subscription_updated does not apply from unknown status ${String(record.status)}`);
       }
       // A legacy/corrupt record tier has no price to compare against;
@@ -172,19 +178,34 @@ export function applyBillingEvent(record, event, now = new Date()) {
         return ignore(`unknown record tier: ${String(record.tier)}; operator review required`);
       }
       const periodEnd = event.currentPeriodEnd ?? record.currentPeriodEnd;
+      // Resume (Paddle subscription.resumed, Stripe updated back to
+      // active) arrives as subscription_updated: a paused record
+      // returns to active; past_due still needs payment_succeeded.
+      const resumed = record.status === "paused"
+        ? { status: "active", graceUntil: null } : {};
       const isUpgrade = TIERS[event.tier].priceUsdMonthly > TIERS[record.tier].priceUsdMonthly;
       if (isUpgrade || event.tier === record.tier) {
         return done({
-          ...record, tier: event.tier, ...tierLimits(event.tier),
+          ...record, ...resumed, tier: event.tier, ...tierLimits(event.tier),
           pendingTier: null, pendingTierEffectiveAt: null,
           currentPeriodEnd: periodEnd,
         });
       }
       // Downgrade: paid-for limits hold until the period they paid for ends.
       return done({
-        ...record, pendingTier: event.tier,
+        ...record, ...resumed, pendingTier: event.tier,
         pendingTierEffectiveAt: periodEnd, currentPeriodEnd: periodEnd,
       });
+    }
+    case "subscription_paused": {
+      if (!record) return ignore("no entitlement record");
+      if (record.status === "paused") return ignore("already paused");
+      if (record.status !== "active" && record.status !== "past_due") {
+        return ignore(`subscription_paused does not apply from ${record.status}`);
+      }
+      // Grace clock stops with billing: resume re-derives state from
+      // the provider instead of inheriting a stale grace deadline.
+      return done({ ...record, status: "paused", graceUntil: null });
     }
     case "subscription_deleted": {
       if (!record) return ignore("no entitlement record");
@@ -262,7 +283,7 @@ export function applyDueChanges(record, now = new Date()) {
   return next;
 }
 
-const KNOWN_STATUSES = new Set(["active", "past_due", "canceled", "suspended"]);
+const KNOWN_STATUSES = new Set(["active", "past_due", "canceled", "suspended", "paused"]);
 
 /** May a new run start? Ceiling is account-level; over it, runs queue. */
 export function canStartRun(record, { activeRuns, now = new Date() } = {}) {
@@ -276,6 +297,9 @@ export function canStartRun(record, { activeRuns, now = new Date() } = {}) {
   }
   if (current.status === "canceled") {
     return { allowed: false, reason: "subscription canceled", ceiling };
+  }
+  if (current.status === "paused") {
+    return { allowed: false, reason: "subscription paused", ceiling };
   }
   // Unknown state is said out loud and denied, never allowed by fallthrough.
   if (!KNOWN_STATUSES.has(current.status)) {

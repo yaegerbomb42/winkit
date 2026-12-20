@@ -92,6 +92,11 @@ Downgrades apply at `currentPeriodEnd`, not immediately.
 - **canceled** — subscription ended (user cancel, grace expiry, or termination).
   No new runs. Workspace retained **30 days** for export, then deleted; the
   deletion is logged. Reactivation within retention restores the workspace.
+- **paused** — provider pause (Paddle `subscription.paused`, Stripe
+  `status=paused`). No new runs and no billing/grace clock until the
+  subscription resumes (`subscription.resumed` / updated back to active),
+  which returns the record to **active** at the reported tier. Workspace
+  retained while paused.
 - **suspended** — operator action for AUP/abuse/chargeback dispute. New runs
   blocked immediately; a running run is stopped via the kill switch if the abuse
   is live, otherwise allowed to finish. Data retained 30 days pending review.
@@ -137,7 +142,7 @@ don't guess.)
 5. `subscription.updated` (plan change) ⇒ update tier/limits (upgrade immediate,
    downgrade at period end). `payment_failed` ⇒ `past_due` + grace.
    `subscription.deleted` ⇒ `canceled` + retention clock. Dispute opened ⇒
-   `suspended`.
+   `suspended`. Paused ⇒ `paused` (no new runs) until resumed.
 
 Seat cap discipline from the spec: do not sell seat 11 until the five most common
 support issues each have a one-page self-serve answer. Support, not infra

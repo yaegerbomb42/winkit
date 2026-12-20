@@ -239,3 +239,30 @@ test("priceTierMap trims padded price env values so they match webhook payload i
     { price_ao: "always-on", price_pro: "pro" },
   );
 });
+
+test("paused subscriptions normalize to subscription_paused, resumed to updated", () => {
+  // Paddle: dedicated subscription.paused event, and status=paused on updated.
+  for (const [event_type, id] of [["subscription.paused", "evt_pp"], ["subscription.updated", "evt_pu"]]) {
+    const r = normalizeWebhookEvent({ provider: "paddle", env: ENV, payload: {
+      event_id: id, event_type,
+      data: { id: "sub_1", status: "paused", customer_id: "ctm_1",
+        custom_data: { accountId: "acct_1" },
+        items: [{ price: { id: "pri_pro" } }] } } });
+    assert.equal(r.event?.type, "subscription_paused", event_type);
+    assert.equal(r.event.providerSubscriptionId, "sub_1");
+  }
+  // Stripe: status=paused on subscription.updated.
+  const s = normalizeWebhookEvent({ provider: "stripe", env: ENV,
+    payload: stripeSub("customer.subscription.updated", { status: "paused" }) });
+  assert.equal(s.event?.type, "subscription_paused");
+  // Paddle resume: subscription.resumed with active status re-provisions
+  // the tier from the price id like subscription.updated.
+  const resumed = normalizeWebhookEvent({ provider: "paddle", env: ENV, payload: {
+    event_id: "evt_pr", event_type: "subscription.resumed",
+    data: { id: "sub_1", status: "active", customer_id: "ctm_1",
+      custom_data: { accountId: "acct_1" },
+      current_billing_period: { ends_at: "2027-02-01T00:00:00Z" },
+      items: [{ price: { id: "pri_pro" } }] } } });
+  assert.equal(resumed.event?.type, "subscription_updated");
+  assert.equal(resumed.event.tier, "pro");
+});
