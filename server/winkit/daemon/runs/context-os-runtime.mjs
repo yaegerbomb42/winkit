@@ -120,24 +120,26 @@ export class TieredMemory {
       if (this.temperature(page) < 1) break;
       this.os.access(page.id, { prefetch: false }); up++;
     }
-    if (this.archive) {
-      for (const page of pages) {
-        if (page.resident || !page.swapKey) continue;
-        if (this.tierOf(page) === "L3-archive") continue;
-        if (this.temperature(page) > 0.01) continue;
-        const text = this.os.swap.get(page.swapKey);
-        const key = this.archive.put(text);
-        this.os.swap.release(page.swapKey);
-        page.swapKey = key;
-        page.mmap = null;
-        this.placements.set(page.id, "L3-archive");
-        archived++;
-      }
-    }
+    archived = this.#archiveCold(pages);
     this.migrations.down += down; this.migrations.up += up;
     return { down, up, archived,
       tiers: Object.fromEntries(TIERS.map((t) =>
         [t, pages.filter((p) => this.tierOf(p) === t).length])) };
+  }
+  #archiveCold(pages) {
+    if (!this.archive) return 0;
+    let archived = 0;
+    for (const page of pages) {
+      if (page.resident || !page.swapKey) continue;
+      if (this.tierOf(page) === "L3-archive") continue;
+      if (this.temperature(page) > 0.01) continue;
+      const key = this.archive.put(this.os.swap.get(page.swapKey));
+      this.os.swap.release(page.swapKey);
+      page.swapKey = key; page.mmap = null;
+      this.placements.set(page.id, "L3-archive");
+      archived++;
+    }
+    return archived;
   }
   stats() { return { migrations: this.migrations,
     archived: [...this.placements.values()]
@@ -158,13 +160,13 @@ export function migrateSession(session, { budgetTokens, name = null } = {}) {
     throw new ContextOSError("BAD_BUDGET", "budgetTokens must be positive");
   const before = session.os.stats();
   const pinnedBefore = [...session.os.pages.values()]
-    .filter((p) => p.pinned).map((p) => `${p.id}:${p.hash}`).sort().join(",");
+    .filter((p) => p.pinned).map((p) => `${p.id}:${p.hash}`).sort((a,b)=>a.localeCompare(b)).join(",");
   const snap = session.os.snapshot();
   snap.budget = budgetTokens;
   if (name) snap.name = name;
   const os = ContextOS.restore(snap, { swap: session.os.swap });
   const pinnedAfter = [...os.pages.values()]
-    .filter((p) => p.pinned).map((p) => `${p.id}:${p.hash}`).sort().join(",");
+    .filter((p) => p.pinned).map((p) => `${p.id}:${p.hash}`).sort((a,b)=>a.localeCompare(b)).join(",");
   if (pinnedBefore !== pinnedAfter)
     throw new ContextOSError("MIGRATION_LOSS",
       "pinned set changed during migration; original session untouched");
