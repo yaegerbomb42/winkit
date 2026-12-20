@@ -88,11 +88,14 @@ export function sliceToolResult(raw, {
   // Chunk pieces are non-protected by construction (only non-protected
   // lines chunk): a piece starting with "-"/"+" must not inherit the
   // diff-line protection meant for whole lines.
-  const lines = (raw.match(/[^\n]*\n|[^\n]+$/g) ?? []).flatMap((line) =>
-    line.length > 2400 && !isProtectedLine(line)
-      ? (line.match(/[\s\S]{1,1200}/g) ?? [line])
-          .map((text) => ({ text, chunked: true }))
-      : [{ text: line, chunked: false }]);
+  const lines = (raw.match(/[^\n]*\n|[^\n]+$/g) ?? []).flatMap((line) => {
+    if (line.length <= 2400 || isProtectedLine(line))
+      return [{ text: line, chunked: false }];
+    const pieces = [];
+    for (let at = 0; at < line.length; at += 1200)
+      pieces.push({ text: line.slice(at, at + 1200), chunked: true });
+    return pieces;
+  });
   if (rawTokens <= cap && !headTailOnly) {
     return { text: raw, tokens: rawTokens, rawTokens, saved: 0, complete: true,
       exhaustive: true, l0Id, pointers: [],
