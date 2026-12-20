@@ -32,6 +32,18 @@ export const TRANSITIONS = Object.freeze({
   failed: [],
 });
 
+// Bounded retention (estimates): a 24h run transitions/snapshots per LLM
+// wait, and view() copies these arrays per op — unbounded growth made cycle
+// cost quadratic in run length. Totals stay exact; only the window is kept.
+export const MAX_SESSION_HISTORY = 256;
+export const MAX_SESSION_SNAPSHOTS = 128;
+export const MAX_TERMINAL_SESSIONS = 256;
+
+function pushCapped(arr, item, cap) {
+  arr.push(item);
+  if (arr.length > cap) arr.splice(0, arr.length - cap);
+}
+
 export const TIER_BASE = Object.freeze({ free: 0, paid: 6 });
 export const DEFAULTS = Object.freeze({
   slots: 2,
@@ -108,7 +120,7 @@ export class ComputerSessionManager {
       seq, userId, tier, state: "queued",
       requestedAt: this.now(), admittedAt: null, startedAt: null,
       lastActivityAt: this.now(), endedAt: null, endReason: null,
-      snapshots: [], history: [{ state: "queued", at: this.now() }],
+      snapshots: [], snapshotsTotal: 0, history: [{ state: "queued", at: this.now() }], historyTotal: 1,
     };
     this.sessions.set(s.id, s);
     this.#emit("session.queued", s, { tier, position: this.position(s.id) });
@@ -132,9 +144,22 @@ export class ComputerSessionManager {
     Object.assign(s, fields, { state: to });
     if (to === "running" && !s.startedAt) s.startedAt = this.now();
     if (TERMINAL.has(to)) s.endedAt = this.now();
-    s.history.push({ state: to, at: this.now(), ...(fields.endReason ? { reason: fields.endReason } : {}) });
+    s.historyTotal++;
+    pushCapped(s.history, { state: to, at: this.now(), ...(fields.endReason ? { reason: fields.endReason } : {}) }, MAX_SESSION_HISTORY);
     this.#emit("session.state", s, { from, to, ...(fields.endReason ? { reason: fields.endReason } : {}) });
     return s;
+  }
+
+  // Terminal sessions are evidence, not live state: keep the latest window
+  // so request()/stats() scans stay bounded over daemon lifetime.
+  #pruneTerminal() {
+    let terminal = 0;
+    for (const s of this.sessions.values()) if (TERMINAL.has(s.state)) terminal++;
+    if (terminal <= MAX_TERMINAL_SESSIONS) return;
+    for (const [id, s] of this.sessions) {
+      if (terminal <= MAX_TERMINAL_SESSIONS) break;
+      if (TERMINAL.has(s.state)) { this.sessions.delete(id); terminal--; }
+    }
   }
 
   /** Public state change; frees/admits slots after terminal or yield. */
@@ -143,6 +168,7 @@ export class ComputerSessionManager {
     if (!s) throw Object.assign(new Error(`unknown session ${id}`), { code: "SESSION_UNKNOWN" });
     this.#transition(s, to, fields);
     if (TERMINAL.has(to) || to === "yielded") this.#tryAdmit();
+    if (TERMINAL.has(to)) this.#pruneTerminal();
     return this.view(s);
   }
 
@@ -175,7 +201,8 @@ export class ComputerSessionManager {
     if (!s) throw Object.assign(new Error(`unknown session ${id}`), { code: "SESSION_UNKNOWN" });
     if (!snapshotId) throw new Error("snapshotId required");
     const meta = { snapshotId, bytes, location, createdAt: this.now(), stateAtSnapshot: s.state };
-    s.snapshots.push(meta);
+    s.snapshotsTotal++;
+    pushCapped(s.snapshots, meta, MAX_SESSION_SNAPSHOTS);
     this.#emit("session.snapshot", s, { snapshotId, bytes });
     return meta;
   }
@@ -201,7 +228,7 @@ export class ComputerSessionManager {
         expired.push(s.id);
       }
     }
-    if (expired.length) this.#tryAdmit();
+    if (expired.length) { this.#tryAdmit(); this.#pruneTerminal(); }
     return expired;
   }
 
