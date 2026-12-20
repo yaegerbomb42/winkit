@@ -220,26 +220,33 @@ export function preParseProviderInput(input: string): PreParseResult {
     });
   }
 
-    // Credential query/fragment params (?token=, ?auth=, ?access_key=, #key=):
+  // Credential query/fragment params (?token=, ?auth=, ?access_key=, #key=):
   // run before assignments so the value stops at & instead of swallowing
   // the rest of the query string. Session ids are removed, not captured.
+  const QUERY_CREDENTIAL_NAMES = new Set([
+    "key", "api_key", "apikey", "access_key", "accesskey",
+    "access_token", "accesstoken", "auth_token", "authtoken",
+    "token", "auth", "secret", "password", "session_id", "sessionid", "session",
+  ]);
   let queryCredential = false;
-  for (const q of [...redacted.matchAll(/[?&#;](key|api[_-]?key|apikey|access[_-]?key|access[_-]?token|auth[_-]?token|token|auth|secret|password|session[_-]?id|session)=([^&\s"'#]+)/gi)]) {
+  for (const q of redacted.matchAll(/[?&#;]([\w-]{1,64})=([^&\s"'#]+)/g)) {
+    const name = q[1].toLowerCase().replace(/-/g, "_");
+    if (!QUERY_CREDENTIAL_NAMES.has(name)) continue;
     if (looksLikePlaceholder(q[2]) || q[2].length < 8) continue;
-    if (/^session/i.test(q[1])) { redactOnly(q[2]); continue; }
+    if (name.startsWith("session")) { redactOnly(q[2]); continue; }
     queryCredential = true;
     const ref = redactAll(q[2]);
     if (!assignedSecretRef) assignedSecretRef = ref;
   }
 
-// Named assignments with unknown key formats: GROQ_API_KEY=…, "apiKey": "…",
-  // x-api-key: … — redacted and captured, and a known env name identifies
-  // the provider even when the key format does not. MAX_TOKENS-style names
-  // (plural, budgets) deliberately do not match.
-  const ASSIGN_RE =
-    /(api[_-]?key|access[_-]?token|auth[_-]?token|apiKey|accessToken|authToken|token|secret|password|API_KEY|APIKEY|ACCESS_TOKEN|AUTH_TOKEN|TOKEN|SECRET|PASSWORD|[A-Za-z][A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password)|[A-Z][A-Z0-9_]*(?:_API_KEY|_APIKEY|_TOKEN|_SECRET|_PASSWORD))["']?\s*[:=]\s*["']?([^\s"',}\]]{8,})/g;
-  for (const m of [...redacted.matchAll(ASSIGN_RE)]) {
+  // Named assignments with unknown key formats: GROQ_API_KEY=...,
+  // x-api-key: ... -- the name identifies the provider even when the key
+  // format does not. A name qualifies when it ends in api-key / token /
+  // secret / password (access_token and auth_token end in token);
+  // MAX_TOKENS-style names (plural, budgets) deliberately do not match.
+  for (const m of redacted.matchAll(/\b([A-Za-z][\w-]{0,63})["']?\s*[:=]\s*["']?([^\s"',}\]]{8,})/g)) {
     const [, name, value] = m;
+    if (!/(?:api[_-]?key|token|secret|password)$/i.test(name)) continue;
     if (looksLikePlaceholder(value)) continue;
     const ref = redactAll(value);
     if (!assignedSecretRef) assignedSecretRef = ref;
@@ -256,13 +263,13 @@ export function preParseProviderInput(input: string): PreParseResult {
   // URL userinfo passwords, bare Basic auth and Cookie headers carry
   // credentials none of the passes above see; all would otherwise reach
   // Stage B verbatim in redactedInput.
-  for (const m of [...redacted.matchAll(/\bhttps?:\/\/[^\s/@:"']+:([^\s/@:"']+)@/gi)]) {
+  for (const m of redacted.matchAll(/\bhttps?:\/\/[^\s/@:"']+:([^\s/@:"']+)@/gi)) {
     if (!looksLikePlaceholder(m[1])) redactOnly(m[1]);
   }
-  for (const m of [...redacted.matchAll(/\bBasic\s+(?=[A-Za-z0-9+/=]*[0-9+/=])([A-Za-z0-9+/]{12,}={0,2})/g)]) {
+  for (const m of redacted.matchAll(/\bBasic\s+(?=[A-Za-z0-9+/=]*[0-9+/=])([A-Za-z0-9+/]{12,}={0,2})/g)) {
     redactOnly(m[1]);
   }
-  for (const m of [...redacted.matchAll(/\b(?:Set-)?Cookie\s*:\s*["']?([^\r\n"']+)/gi)]) {
+  for (const m of redacted.matchAll(/\b(?:Set-)?Cookie\s*:\s*["']?([^\r\n"']+)/gi)) {
     redactOnly(m[1].trim());
   }
 
