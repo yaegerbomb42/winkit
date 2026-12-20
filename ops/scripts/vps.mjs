@@ -105,6 +105,22 @@ async function healthCheck(svc, timeoutMs = 10000) {
   return fetchCheck(svc.id, svc.healthUrl, { timeoutMs });
 }
 
+// Right after a restart the container can still be starting (502 / connection
+// refused). Deploy waits it out instead of reporting a false FAIL.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function deployHealthCheck(svc, attempts = 6, delayMs = 5000) {
+  let c;
+  for (let i = 1; i <= attempts; i++) {
+    c = await healthCheck(svc);
+    if (c.ok !== false) return c;
+    if (i < attempts) {
+      console.log(`health not ready yet (${c.status ?? c.error ?? "fail"}), retry ${i}/${attempts - 1} in ${delayMs / 1000}s...`);
+      await sleep(delayMs);
+    }
+  }
+  return c;
+}
+
 // Ports that are public on purpose (proxy/TLS + NPM admin). Any other
 // 0.0.0.0 bind in the registry is flagged WARN — it bypasses the proxy.
 const PUBLIC_OK_PORTS = new Set([80, 81, 443]);
@@ -265,7 +281,7 @@ function deployOne(id, opts) {
     }
   }
   console.log(`\ndeploy ${id}: restarting done, health check...`);
-  return healthCheck(svc);
+  return deployHealthCheck(svc);
 }
 
 async function main(argv) {
