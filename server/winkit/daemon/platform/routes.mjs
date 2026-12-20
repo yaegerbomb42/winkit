@@ -1,0 +1,326 @@
+// Daemon HTTP routes for the platform lane (typed telemetry, approvals,
+// connectors, relay, share links). Mounted after the daemon's auth gate for
+// everything except the public read-only share route.
+//
+// userId comes from the authenticated session namespace (never the body):
+// `auth.namespace || "operator"` — same convention as /claude and /computer.
+import path from "node:path";
+import { TelemetryJournal } from "./telemetry-journal.mjs";
+import { PlatformShareStore, SHARE_PATH_PREFIX } from "./shares.mjs";
+import { ApprovalQueue, approvalNotification } from "./approvals.mjs";
+import { createRelayRoutes, RelayStore } from "./relay.mjs";
+import {
+  CONNECTOR_REGISTRY,
+  connectorActionRisk,
+  connectorById,
+  connectorConnectPlan,
+  connectorScopeSummary,
+  validateConnectRequest,
+} from "../../shared/connector-registry.mjs";
+import { makeTelemetryEvent } from "../../shared/telemetry-events.mjs";
+
+const ID_RE = /^[0-9a-f]{16}$/;
+
+// Per-account workspace namespace prefix (mirrors userNamespace() in
+// src/lib/vps-proxy.ts: "u" + up to 12 [a-z0-9] chars + "-").
+const SCOPED_NS_RE = /^(u[a-z0-9]{0,12}-)/;
+
+/**
+ * Platform identity for an authenticated daemon request:
+ * - paired sessions use their bound workspace namespace;
+ * - the hosted VPS proxy forwards the operator token plus the account-scoped
+ *   workspace ("u…-<bare>"), which carries the namespace prefix;
+ * - everything else is the local operator.
+ */
+export function platformUserId(auth, headers = {}) {
+  const ns = typeof auth?.namespace === "string" && auth.namespace ? auth.namespace : null;
+  if (ns) return ns;
+  const hinted = String(headers?.["x-winkit-workspace"] || "").trim().toLowerCase();
+  const m = SCOPED_NS_RE.exec(hinted);
+  return m ? m[1] : "operator";
+}
+
+/** Owner key for run-stream telemetry recorded against a workspace id. */
+export function platformUserForWorkspace(workspaceId) {
+  const id = String(workspaceId || "").toLowerCase();
+  const m = SCOPED_NS_RE.exec(id);
+  if (m) return m[1];
+  return !id || id === "default" ? "operator" : id;
+}
+
+export function createPlatformRoutes({
+  home,
+  env = process.env,
+  now = Date.now,
+  telemetry = null,
+  shares = null,
+  approvals = null,
+  relay = null,
+  // Executes one approved external action. Returns the connector result.
+  dispatchAction = async () => {
+    throw Object.assign(new Error("connector dispatch is not configured on this daemon"), { code: "NOT_CONFIGURED" });
+  },
+  // Saves connector credentials for the authenticated user's workspace.
+  connectConnector = null,
+  notify = null,
+  // Relay user minting is opt-in: on a reachable VPS it must not be anonymous.
+  relayMintEnabled = () => String(env?.WINKIT_RELAY_MINT || "").toLowerCase() === "on",
+} = {}) {
+  const base = home ? path.join(home, "platform") : null;
+  const telemetryJournal = telemetry || (base ? new TelemetryJournal({ dir: path.join(base, "telemetry"), now }) : null);
+  const shareStore = shares || (base ? new PlatformShareStore({ dir: path.join(base, "shares"), now }) : null);
+  const approvalQueue = approvals || (base ? new ApprovalQueue({ dir: path.join(base, "approvals"), now }) : null);
+  const relayStore = relay || (base ? new RelayStore({ dir: path.join(base, "relay"), now }) : null);
+  const relayRoutes = relayStore ? createRelayRoutes({ store: relayStore, mintEnabled: relayMintEnabled }) : null;
+
+  function emit(event, entry, ctx = {}) {
+    if (typeof notify !== "function" || !entry) return;
+    try {
+      notify({ ...approvalNotification(entry, event), userId: ctx.userId || null, workspaceId: ctx.workspaceId || null });
+    } catch {
+      /* notification is best-effort; approval state is the source of truth */
+    }
+  }
+
+  function appendTelemetry(userId, input, source = "api") {
+    const event = makeTelemetryEvent(input, { now });
+    const res = telemetryJournal.append(userId, event);
+    return { ...res, event: res.appended ? res.event : event };
+  }
+
+  // Public share read: token is the credential, payload is redacted + read-only.
+  async function handlePublic({ method, pathname }) {
+    if (!pathname.startsWith(SHARE_PATH_PREFIX)) return null;
+    if (method !== "GET") return { status: 405, body: { error: "method not allowed" } };
+    const token = pathname.slice(SHARE_PATH_PREFIX.length);
+    const payload = shareStore ? shareStore.resolve(token) : null;
+    if (!payload) return { status: 404, body: { error: "shared replay not found" } };
+    return { status: 200, body: payload, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } };
+  }
+
+  async function handle({ method, pathname, body = {}, userId = null, workspaceId = null, headers = null, auth = null } = {}) {
+    if (relayRoutes && pathname.startsWith("/platform/relay/")) {
+      // The relay has its own per-user bearer tokens (a separate identity
+      // system from the daemon pairing session). Minting a new relay user is
+      // an owner/admin action: it requires both the env opt-in and the
+      // daemon's operator/admin credential.
+      if (pathname === "/platform/relay/users") {
+        if (!relayMintEnabled() || !auth?.operator) return { status: 403, body: { error: "relay user minting is disabled" } };
+      }
+      const requestHeaders = headers || auth?.rawHeaders || {};
+      return relayRoutes.handle({ method, pathname, headers: requestHeaders, body });
+    }
+    if (!pathname.startsWith("/platform/")) return null;
+    if (!userId) return { status: 401, body: { error: "unauthorized" } };
+
+    /* ── telemetry ── */
+    if (pathname === "/platform/telemetry" && method === "GET") {
+      return { status: 200, body: {
+        ok: true,
+        enabled: telemetryJournal.isEnabled(userId),
+        events: telemetryJournal.list(userId),
+        summary: telemetryJournal.replay(userId).summary,
+      } };
+    }
+    if (pathname === "/platform/telemetry" && method === "POST") {
+      const raw = Array.isArray(body?.events) ? body.events : [body];
+      const events = [];
+      try {
+        for (const item of raw.slice(0, 100)) {
+          const res = appendTelemetry(userId, item);
+          if (res.appended) events.push(res.event);
+        }
+      } catch (e) {
+        return { status: 400, body: { error: String(e.message || e) } };
+      }
+      return { status: events.length ? 201 : 202, body: { ok: true, appended: events.length, events } };
+    }
+    if (pathname === "/platform/telemetry" && method === "DELETE") {
+      return { status: 200, body: { ok: true, ...telemetryJournal.erase(userId) } };
+    }
+    if (pathname === "/platform/telemetry/toggle" && method === "POST") {
+      if (typeof body?.enabled !== "boolean") return { status: 400, body: { error: "enabled must be a boolean" } };
+      return { status: 200, body: { ok: true, ...telemetryJournal.setEnabled(userId, body.enabled) } };
+    }
+    if (pathname === "/platform/telemetry/replay" && method === "GET") {
+      return { status: 200, body: { ok: true, ...telemetryJournal.replay(userId) } };
+    }
+    if (pathname === "/platform/telemetry/shares" && method === "GET") {
+      return { status: 200, body: { ok: true, shares: shareStore.list(userId) } };
+    }
+    if (pathname === "/platform/telemetry/share" && method === "POST") {
+      const events = telemetryJournal.list(userId);
+      const grant = shareStore.create(userId, { sessionId: body?.sessionId || null, events, ttlMs: body?.ttlMs });
+      return { status: 201, body: { ok: true, ...grant } };
+    }
+    const shareDel = pathname.match(/^\/platform\/telemetry\/shares\/([A-Za-z0-9_-]{1,40})$/);
+    if (shareDel && method === "DELETE") {
+      return shareStore.revoke(userId, shareDel[1])
+        ? { status: 200, body: { ok: true, revoked: shareDel[1] } }
+        : { status: 404, body: { error: "share not found" } };
+    }
+
+    /* ── approvals ── */
+    if (pathname === "/platform/approvals" && method === "GET") {
+      return { status: 200, body: { ok: true, approvals: approvalQueue.list(userId) } };
+    }
+    if (pathname === "/platform/approvals" && method === "POST") {
+      try {
+        const res = approvalQueue.enqueue(userId, body || {});
+        if (!res.duplicate) {
+          appendTelemetry(userId, {
+            type: "approval.requested",
+            actor: "connector",
+            title: res.entry.title,
+            detail: res.entry.action,
+            route: res.entry.connector,
+            tokens: 0,
+            cost: null,
+            files: [],
+            status: "pending",
+          });
+          emit("requested", res.entry, { userId, workspaceId });
+        }
+        return { status: res.duplicate ? 200 : 201, body: { ok: true, duplicate: res.duplicate, approval: res.entry } };
+      } catch (e) {
+        return { status: 400, body: { error: String(e.message || e) } };
+      }
+    }
+    const ap = pathname.match(/^\/platform\/approvals\/([0-9a-f]{16})(?:\/(resolve|dispatch|reauthorize))?$/);
+    if (ap) {
+      const [, id, action] = ap;
+      if (!action && method === "GET") {
+        const entry = approvalQueue.get(userId, id);
+        return entry ? { status: 200, body: { ok: true, approval: entry } } : { status: 404, body: { error: "approval not found" } };
+      }
+      if (action === "resolve" && method === "POST") {
+        try {
+          const entry = approvalQueue.resolve(userId, id, body?.decision, { actor: userId, note: body?.note });
+          appendTelemetry(userId, {
+            type: "approval.resolved",
+            actor: "user",
+            title: entry.title,
+            detail: body?.decision === "approve" ? "approved" : "denied",
+            route: entry.connector,
+            tokens: 0,
+            cost: null,
+            files: [],
+            status: entry.status === "approved" ? "success" : "denied",
+          });
+          emit("resolved", entry, { userId, workspaceId });
+          return { status: 200, body: { ok: true, approval: entry } };
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
+      }
+      if (action === "dispatch" && method === "POST") {
+        try {
+          const entry = await approvalQueue.dispatch(userId, id, async (approval) => {
+            const result = await dispatchAction({ userId, approval, workspaceId });
+            return result;
+          });
+          appendTelemetry(userId, {
+            type: "connector.action",
+            actor: "connector",
+            title: entry.title,
+            detail: entry.action,
+            route: entry.connector,
+            tokens: 0,
+            cost: null,
+            files: [],
+            status: entry.status === "succeeded" ? "success" : entry.status === "uncertain" ? "uncertain" : "failed",
+          });
+          if (entry.status === "uncertain") emit("uncertain", entry, { userId, workspaceId });
+          else if (entry.status === "failed") emit("dispatch_failed", entry, { userId, workspaceId });
+          return { status: 200, body: { ok: entry.status === "succeeded", approval: entry } };
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
+      }
+      if (action === "reauthorize" && method === "POST") {
+        try {
+          const entry = approvalQueue.reauthorizeUncertain(userId, id, { confirm: body?.confirm === true, actor: userId, note: body?.note });
+          return { status: 200, body: { ok: true, approval: entry } };
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
+      }
+      return { status: 405, body: { error: "method not allowed" } };
+    }
+
+    /* ── connectors ── */
+    if (pathname === "/platform/connectors" && method === "GET") {
+      return { status: 200, body: { ok: true, connectors: CONNECTOR_REGISTRY, scopes: connectorScopeSummary() } };
+    }
+    const conn = pathname.match(/^\/platform\/connectors\/([a-z0-9_-]{1,40})(?:\/(connect-plan|connect|risk))?$/);
+    if (conn) {
+      const [, id, action] = conn;
+      if (!connectorById(id)) return { status: 404, body: { error: "connector not found" } };
+      if (!action && method === "GET") {
+        const def = connectorById(id);
+        return { status: 200, body: { ok: true, connector: def, connectPlan: connectorConnectPlan(id) } };
+      }
+      if (action === "connect-plan" && method === "GET") {
+        return { status: 200, body: { ok: true, plan: connectorConnectPlan(id) } };
+      }
+      if (action === "risk" && method === "POST") {
+        return { status: 200, body: { ok: true, connector: id, action: String(body?.action || ""), risk: connectorActionRisk(id, body?.action) } };
+      }
+      if (action === "connect" && method === "POST") {
+        const valid = validateConnectRequest(id, body);
+        if (!valid.ok) return { status: 400, body: { error: "missing required fields", missing: valid.missing } };
+        const saved = connectConnector ? await connectConnector({ userId, connectorId: id, payload: body || {}, workspaceId }) : { ok: false, error: "connector connect is not configured on this daemon" };
+        if (saved?.ok) {
+          appendTelemetry(userId, {
+            type: "connector.connect",
+            actor: "user",
+            title: connectorById(id).name,
+            detail: "connected",
+            route: id,
+            tokens: 0,
+            cost: null,
+            files: [],
+            status: "success",
+          });
+        }
+        return { status: saved?.ok ? 200 : 400, body: saved || { error: "connect failed" } };
+      }
+    }
+    return { status: 404, body: { error: "not found" } };
+  }
+
+  return {
+    handle,
+    handlePublic,
+    telemetryJournal,
+    shareStore,
+    approvalQueue,
+    relayStore,
+    dispatchApproval: (userId, id, executor) => approvalQueue.dispatch(userId, id, executor),
+  };
+}
+
+function statusForApprovalError(e) {
+  switch (e?.code) {
+    case "not_found":
+      return 404;
+    case "already_resolved":
+    case "not_approved":
+    case "already_dispatched":
+    case "dispatch_in_flight":
+    case "uncertain_no_auto_resend":
+    case "not_uncertain":
+      return 409;
+    case "confirm_required":
+      return 428;
+    case "invalid_decision":
+    case "invalid_idempotency_key":
+    case "invalid_action":
+    case "invalid_user":
+      return 400;
+    default:
+      return 500;
+  }
+}
+
+export { ID_RE };

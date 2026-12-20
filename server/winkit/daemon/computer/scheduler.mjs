@@ -10,6 +10,19 @@ export const COMPUTER_OPS = Object.freeze([
   "screenshot", "observe", "act", "input", "snapshot", "resume", "ground",
 ]);
 
+// Bounded retention (estimates): metric samples and per-task snapshots are
+// pushed per reserve/release cycle of a run that may last 24h, and view()
+// copies snapshots per op — unbounded growth made cycle cost quadratic in
+// run length. Totals stay exact; mean/p95 cover the retained window.
+export const MAX_METRIC_SAMPLES = 1024;
+export const MAX_TASK_SNAPSHOTS = 128;
+export const MAX_DONE_TASKS = 256;
+
+function pushCapped(arr, item, cap) {
+  arr.push(item);
+  if (arr.length > cap) arr.splice(0, arr.length - cap);
+}
+
 const WAIT_SET = new Set(WAIT_REASONS);
 const OP_SET = new Set(COMPUTER_OPS);
 
@@ -42,10 +55,13 @@ export class ComputerScheduler {
     this.startFn = start || ((session) => { this.manager.transition(session.id, "running"); });
     this.tasks = new Map(); // taskId -> task
     this.queueWaitsMs = [];
+    this.queueWaitsTotal = 0;
     this.successes = 0;
     this.occupancyMsTotal = 0;
     this.snapshotOverheadMs = [];
+    this.snapshotOverheadTotal = 0;
     this.resumeOverheadMs = [];
+    this.resumeOverheadTotal = 0;
   }
 
   #emit(event, task, fields = {}) {
@@ -77,7 +93,8 @@ export class ComputerScheduler {
       task.holdStartedAt = this.now();
       if (task.waitStartedAt != null) {
         const waitMs = Math.max(0, this.now() - task.waitStartedAt);
-        this.queueWaitsMs.push(waitMs);
+        this.queueWaitsTotal++;
+        pushCapped(this.queueWaitsMs, waitMs, MAX_METRIC_SAMPLES);
         task.lastWaitMs = waitMs;
         task.waitStartedAt = null;
       }
@@ -157,7 +174,8 @@ export class ComputerScheduler {
       const t0 = this.now();
       await this.resumeFn(task);
       const resumeMs = Math.max(0, this.now() - t0);
-      this.resumeOverheadMs.push(resumeMs);
+      this.resumeOverheadTotal++;
+      pushCapped(this.resumeOverheadMs, resumeMs, MAX_METRIC_SAMPLES);
       task.lastResumeMs = resumeMs;
       task.needsResume = false;
     }
@@ -195,10 +213,11 @@ export class ComputerScheduler {
       return { ok: false, code: "SNAPSHOT_FAILED", error: String(e && e.message || e) };
     }
     const snapshotMs = Math.max(0, this.now() - t0);
-    this.snapshotOverheadMs.push(snapshotMs);
+    this.snapshotOverheadTotal++;
+    pushCapped(this.snapshotOverheadMs, snapshotMs, MAX_METRIC_SAMPLES);
     const snapshotId = meta?.snapshotId || `snap-${task.taskId}`;
     this.manager.recordSnapshot(task.sessionId, { snapshotId, bytes: meta?.bytes ?? null, location: meta?.location ?? null });
-    task.snapshots.push({ snapshotId, snapshotMs, at: this.now() });
+    pushCapped(task.snapshots, { snapshotId, snapshotMs, at: this.now() }, MAX_TASK_SNAPSHOTS);
     this.manager.transition(task.sessionId, "yielded", { lastActivityAt: this.now() });
     this.#releaseHoldClock(task);
     task.yielded = true;
@@ -240,9 +259,27 @@ export class ComputerScheduler {
     task.done = true;
     task.success = !!success;
     if (success) this.successes++;
+    // Retention window is by completion recency, not enrollment: a
+    // long-lived task enrolled early must not prune itself (view() below
+    // would throw TASK_UNKNOWN) ahead of tasks that finished before it.
+    this.tasks.delete(taskId);
+    this.tasks.set(taskId, task);
+    this.#pruneDone();
     this.#admitWaiters();
     this.#emit("complete", task, { success: task.success, occupancyMs: task.occupancyMs });
     return { ok: true, task: this.view(taskId) };
+  }
+
+  // Done tasks are evidence, not live state: keep the latest window so
+  // enroll/#admitWaiters scans stay bounded over daemon lifetime.
+  #pruneDone() {
+    let done = 0;
+    for (const t of this.tasks.values()) if (t.done) done++;
+    if (done <= MAX_DONE_TASKS) return;
+    for (const [id, t] of this.tasks) {
+      if (done <= MAX_DONE_TASKS) break;
+      if (t.done) { this.tasks.delete(id); done--; }
+    }
   }
 
   /** Run `fn` while holding the slot for `op`, then release for `wait`. */
@@ -283,9 +320,10 @@ export class ComputerScheduler {
       occupancyMsTotal: this.occupancyMsTotal,
       occupancySecPerSuccess,
       queueWaitP95Ms: percentile(this.queueWaitsMs, 95),
-      queueWaits: this.queueWaitsMs.length,
-      snapshotOverheadMs: { n: snap.length, mean: mean(snap), p95: percentile(snap, 95), last: snap.at(-1) ?? null },
-      resumeOverheadMs: { n: resume.length, mean: mean(resume), p95: percentile(resume, 95), last: resume.at(-1) ?? null },
+      queueWaits: this.queueWaitsTotal,
+      queueWaitsWindow: this.queueWaitsMs.length,
+      snapshotOverheadMs: { n: this.snapshotOverheadTotal, window: snap.length, mean: mean(snap), p95: percentile(snap, 95), last: snap.at(-1) ?? null },
+      resumeOverheadMs: { n: this.resumeOverheadTotal, window: resume.length, mean: mean(resume), p95: percentile(resume, 95), last: resume.at(-1) ?? null },
     };
   }
 }

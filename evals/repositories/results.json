@@ -1,0 +1,34 @@
+[
+  {
+    "id": "static-html",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 42
+  },
+  {
+    "id": "node-http",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 847
+  }
+]

@@ -23,6 +23,39 @@ test("proxyPathAllowed enforces the route allowlist and workspace ownership", ()
   assert.equal(route.proxyPathAllowed("/workspaces/%zz/state", "u123-"), false, "malformed encoding");
 });
 
+test("platform routes are proxied; relay and public shares never are", () => {
+  for (const ok of [
+    "/platform/telemetry",
+    "/platform/telemetry/toggle",
+    "/platform/telemetry/replay",
+    "/platform/telemetry/shares",
+    "/platform/telemetry/shares/abc_DEF-123",
+    "/platform/telemetry/share",
+    "/platform/approvals",
+    "/platform/approvals/0123456789abcdef",
+    "/platform/approvals/0123456789abcdef/resolve",
+    "/platform/approvals/0123456789abcdef/dispatch",
+    "/platform/approvals/0123456789abcdef/reauthorize",
+    "/platform/connectors",
+    "/platform/connectors/github",
+    "/platform/connectors/gmail/connect-plan",
+    "/platform/connectors/gmail/connect",
+    "/platform/connectors/gmail/risk",
+  ]) {
+    assert.equal(route.proxyPathAllowed(ok), true, ok);
+  }
+  for (const no of [
+    "/platform/relay/users",
+    "/platform/relay/sessions",
+    "/platform/shared/wkt_" + "a".repeat(43),
+    "/platform/approvals/not-an-id/resolve",
+    "/platform/approvals/0123456789abcdef/other",
+    "/platform/telemetry/../../state",
+  ]) {
+    assert.equal(route.proxyPathAllowed(no), false, no);
+  }
+});
+
 test("foreign workspace ids in query/body are detected for two tenants", () => {
   const alice = route.userNamespace("alice");
   const bob = route.userNamespace("bob");
