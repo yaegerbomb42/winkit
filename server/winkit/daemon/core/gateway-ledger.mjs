@@ -16,9 +16,15 @@ export function extractUsage(payload = {}) {
   return { inputTokens: input ?? 0, outputTokens: output ?? 0 };
 }
 
+// Upstream usage is untrusted: an absurd count (buggy/hostile endpoint)
+// must read as unreported, not settle. 1e20 previously passed here and
+// settle() threw on the safe-integer check, leaving the reservation
+// unsettled; 9e15 settled and poisoned the TPM window. Cap is an
+// estimate matching adapters.ts MAX_USAGE_TOKENS (~10x largest context).
+const MAX_USAGE_TOKENS = 100_000_000;
 function num(v) {
   const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? Math.ceil(n) : null;
+  return Number.isFinite(n) && n >= 0 && n <= MAX_USAGE_TOKENS ? Math.ceil(n) : null;
 }
 
 export function resourcesForKnownQuota(ledger, providerId, {
