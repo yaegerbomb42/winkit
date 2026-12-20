@@ -32,7 +32,7 @@ export class GarbageCollector {
     const cutoff = Date.now() - this.recentWindowMs;
     const roots = new Set();
     for (const page of this.os.pages.values()) {
-      if (page.pinned || page.key || page.lastAccessAt >= cutoff)
+      if (page.pinned || page.protected || page.key || page.lastAccessAt >= cutoff)
         roots.add(page.id);
       if (page.parentId) roots.add(page.parentId);
     }
@@ -65,7 +65,8 @@ export class GarbageCollector {
     let pagedOut = 0, freed = 0;
     for (const page of [...this.os.pages.values()]) {
       if (live.has(page.id)) continue;
-      if (["goal", "constraint", "verdict", "system"].includes(page.kind))
+      if (page.protected ||
+          ["goal", "constraint", "verdict", "system"].includes(page.kind))
         continue;
       if (page.resident) { this.os.pageOut(page.id); pagedOut++; }
       else if (freeCold && page.lastAccessAt < cutoff &&

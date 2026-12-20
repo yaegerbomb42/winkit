@@ -35,4 +35,19 @@ const launch = read("docs/launch.md");
 assert.ok(launch.includes("assets/og-card.png"), "launch doc references og-card.png");
 assert.ok(launch.includes("og:image"), "launch doc carries the og:image wiring snippet");
 
+
+/* Live wiring: index.html must actually reference the card (absolute URL,
+   summary_large_card), and the site deploy must publish assets/ — a missing
+   SITE_PATHS entry is a 404 on winkit.live even though the file is in repo. */
+const index = read("index.html");
+for (const meta of [
+  'property="og:image" content="https://winkit.live/assets/og-card.png"',
+  'property="og:image:width" content="1200"',
+  'property="og:image:height" content="630"',
+  'name="twitter:card" content="summary_large_card"',
+  'name="twitter:image" content="https://winkit.live/assets/og-card.png"',
+]) assert.ok(index.includes(meta), `index.html meta: ${meta}`);
+const vps = read("ops/scripts/vps.mjs");
+assert.match(vps, /SITE_PATHS = \[[\s\S]*?"assets"/, "deploy-site SITE_PATHS includes assets/");
+
 console.log("growth-assets: ok");

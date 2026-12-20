@@ -12,15 +12,25 @@
 //
 // Decision flow: vote -> if margin is thin or a heavyweight dissents, run
 // adversarial challenge rounds (verifiers see each other's reasons and may
-// flip; designated challengers attack the leading verdict) -> escalate up
-// the ladder [auto, challenge, jury, human] when stakes or uncertainty
-// demand it. Every verdict lands in an append-only ledger; false accepts
-// are accounted explicitly once truth is known.
+// flip; designated challengers attack the leading verdict) -> live
+// hierarchy deterministic>tool>reconcile>user>independent-model>self-report
+// -> k_eff SPRT on independent-model ballots -> escalate up the ladder
+// [auto, challenge, jury, human] when stakes or uncertainty demand it.
+// Self-report never accepts. A protected verification reserve is held
+// until verify completes. Every verdict lands in an append-only ledger;
+// false accepts, false rejects, and disagreement are accounted explicitly.
 //
 // Pure JS ESM, no dependencies. Clock injectable; verifiers may be async.
 
+import { sprtDecision, verificationReserve } from "./math-core.mjs";
+import {
+  DETERMINISTIC_KINDS, tierOf, applyHierarchy, disagreementMetrics,
+  registerTaskClassVerifiers,
+} from "./verifiers/index.mjs";
+
 export const VERIFIER_SOCIETY_VERSION = 1;
 export const VERDICTS = Object.freeze(["accept", "reject", "abstain", "escalate"]);
+export { DETERMINISTIC_KINDS, registerTaskClassVerifiers };
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
@@ -394,6 +404,59 @@ export class VerifierSociety {
     this.verifiers = new Map(); // id -> { verifier, adversarial, record }
     this.ledger = [];           // append-only verdict entries
     this.seq = 0;
+    this.reserve = { held: false, tokens: 0, budgetTokens: 0, spentVerify: 0, spentGen: 0 };
+    this.disagreementSum = 0;
+    this.disagreementCount = 0;
+  }
+
+  /**
+   * Hold a protected verification reserve. Generation spend cannot consume
+   * these tokens until releaseReserve() after verification completes.
+   */
+  holdReserve({ budgetTokens = 0, samples = [], epsilon = 0.01, tokens = null } = {}) {
+    const computed = verificationReserve(samples, { epsilon });
+    const held = tokens != null ? Math.max(0, Number(tokens) || 0) : computed.reserve;
+    this.reserve = {
+      held: true, tokens: held, budgetTokens: Math.max(0, Number(budgetTokens) || 0),
+      spentVerify: 0, spentGen: 0, quantile: computed.quantile, n: computed.n,
+    };
+    return { ...this.reserve };
+  }
+
+  spendGeneration(tokens) {
+    const n = Math.max(0, Number(tokens) || 0);
+    if (!this.reserve.held) {
+      this.reserve.spentGen += n;
+      return { ok: true, spentGen: this.reserve.spentGen, reserveHeld: 0 };
+    }
+    const flexible = Math.max(0, this.reserve.budgetTokens - this.reserve.tokens);
+    if (this.reserve.spentGen + n > flexible) {
+      return { ok: false, reason: "verification-reserve-protected",
+        flexible, spentGen: this.reserve.spentGen, requested: n, reserve: this.reserve.tokens };
+    }
+    this.reserve.spentGen += n;
+    return { ok: true, spentGen: this.reserve.spentGen, flexible, reserveHeld: this.reserve.tokens };
+  }
+
+  spendVerification(tokens) {
+    const n = Math.max(0, Number(tokens) || 0);
+    if (this.reserve.held && this.reserve.spentVerify + n > this.reserve.tokens
+      && this.reserve.tokens > 0) {
+      return { ok: false, reason: "verification-reserve-exhausted",
+        spentVerify: this.reserve.spentVerify, reserve: this.reserve.tokens, requested: n };
+    }
+    this.reserve.spentVerify += n;
+    return { ok: true, spentVerify: this.reserve.spentVerify, reserveHeld: this.reserve.held };
+  }
+
+  releaseReserve() {
+    const prev = { ...this.reserve };
+    this.reserve = { ...this.reserve, held: false };
+    return prev;
+  }
+
+  registerTaskClasses(opts = {}) {
+    return registerTaskClassVerifiers(this, opts);
   }
 
   /**
@@ -457,7 +520,7 @@ export class VerifierSociety {
       const verdict = VERDICTS.includes(result?.verdict) && result.verdict !== "escalate"
         ? result.verdict : "abstain";
       return {
-        ...base, verdict,
+        ...base, verdict, tier: tierOf(verifier.kind),
         confidence: clamp(finite(result?.confidence) ? result.confidence : 0.5, 0, 1),
         weight: this.weightOf(verifier.id),
         reasons: result?.reasons ?? [],
@@ -467,7 +530,8 @@ export class VerifierSociety {
       // A crashing verifier abstains and is charged an error; it never
       // takes the whole verdict down with it.
       entry.record.errors++;
-      return { ...base, verdict: "abstain", confidence: 0, weight: this.weightOf(verifier.id),
+      return { ...base, verdict: "abstain", tier: tierOf(verifier.kind),
+        confidence: 0, weight: this.weightOf(verifier.id),
         reasons: [`verifier error: ${err.message}`], evidence: [] };
     }
   }
@@ -559,10 +623,24 @@ export class VerifierSociety {
     // Deterministic verifiers cannot be outvoted: a schema type error or a
     // wrong sum at full confidence is a fact, not an opinion. Their reject
     // is a hard veto (configurable via opts.vetoKinds; [] disables).
-    const vetoKinds = opts.vetoKinds ?? ["schema", "arithmetic"];
+    const vetoKinds = opts.vetoKinds ?? [...DETERMINISTIC_KINDS];
     const veto = votes.find((v) =>
       vetoKinds.includes(v.kind) && v.verdict === "reject" && v.confidence >= 0.99) ?? null;
     const challenged = rounds.length > 1;
+    const hierarchy = applyHierarchy(votes);
+    const disagreement = disagreementMetrics(votes, hierarchy);
+    this.disagreementSum += disagreement.rate;
+    this.disagreementCount++;
+
+    const modelVotes = votes.filter((v) => v.tier === "independent-model"
+      && (v.verdict === "accept" || v.verdict === "reject"));
+    const sprt = modelVotes.length
+      ? sprtDecision(modelVotes.map((v) => ({
+        approve: v.verdict === "accept",
+        sensitivity: clamp(this.accuracyOf(v.verifierId), 0.01, 0.99),
+        falsePositive: clamp(1 - this.accuracyOf(v.verifierId), 0.01, 0.99),
+      })), { rhoBar: opts.rhoBar ?? 0, kMax: opts.kMax ?? Math.max(5, modelVotes.length) })
+      : null;
 
     // Escalation ladder. Higher stakes demand a wider margin to act
     // automatically; critical claims always get human eyes.
@@ -575,22 +653,52 @@ export class VerifierSociety {
     } else if (stakes === 3) {
       level = 3;
       reason = "critical stakes always require human review";
-    } else if (Math.abs(margin) < requiredMargin) {
+    } else if (hierarchy.applied && hierarchy.tier === "self-report") {
+      level = 2;
+      reason = hierarchy.reason;
+    } else if (hierarchy.applied && hierarchy.decision === "escalate") {
+      level = juryVoted ? 3 : 2;
+      reason = hierarchy.reason;
+    } else if (hierarchy.applied && (hierarchy.tier === "deterministic"
+      || hierarchy.tier === "tool" || hierarchy.tier === "reconcile"
+      || hierarchy.tier === "user")) {
+      level = 0;
+      reason = hierarchy.reason;
+    } else if (sprt && sprt.decision === "UNCERTAIN") {
+      level = juryVoted ? 3 : 2;
+      reason = `SPRT uncertain (k_eff=${sprt.kEff.toFixed(2)})`;
+    } else if (!hierarchy.applied && Math.abs(margin) < requiredMargin) {
       if (!challenged) { level = 1; reason = "thin margin, challenge round not yet run"; }
       else if (!juryVoted) { level = 2; reason = "thin margin after challenge; jury has not weighed in"; }
       else { level = 3; reason = "thin margin after challenge and jury"; }
+    } else if (hierarchy.applied && hierarchy.tier === "independent-model") {
+      level = 0;
+      reason = sprt ? `SPRT ${sprt.decision} (k_eff=${sprt.kEff.toFixed(2)})` : hierarchy.reason;
     }
     if (veto && stakes < 3) {
       level = 0;
       reason = `deterministic veto by ${veto.verifierId} (${veto.kind}): ${veto.reasons[0] ?? "hard reject"}`;
     }
-    const decision = veto && stakes < 3 ? "reject" : level === 0 ? lean : "escalate";
+
+    let decision;
+    if (veto && stakes < 3) decision = "reject";
+    else if (stakes === 3) decision = "escalate";
+    else if (hierarchy.applied && hierarchy.tier === "self-report") decision = "escalate";
+    else if (hierarchy.applied && hierarchy.decision !== "escalate" && level === 0) {
+      decision = hierarchy.decision;
+    } else if (sprt && level === 0 && sprt.decision === "ACCEPT") decision = "accept";
+    else if (sprt && level === 0 && sprt.decision === "REJECT") decision = "reject";
+    else decision = level === 0 ? lean : "escalate";
 
     const entry = {
       id: `verdict-${++this.seq}`,
       claimHash: claimHash(claim),
-      decision, lean, margin, score, stakes,
+      decision, lean: hierarchy.applied ? (hierarchy.lean ?? lean) : lean,
+      margin, score, stakes,
       veto: veto ? { verifierId: veto.verifierId, kind: veto.kind } : null,
+      hierarchy: hierarchy.applied ? hierarchy : null,
+      sprt,
+      disagreement,
       votes: structuredClone(votes),
       rounds: rounds.map(({ round, phase, flips, margin: m }) => ({ round, phase, flips: flips ?? 0, margin: m })),
       escalation: { ...ESCALATION_LADDER[level], reason },
@@ -664,6 +772,8 @@ export class VerifierSociety {
       // Of the accepts we later learned the truth about, how many were wrong.
       falseAcceptRate: acceptedWithTruth.length ? falseAccepts / acceptedWithTruth.length : null,
       falseRejectRate: rejectedWithTruth.length ? falseRejects / rejectedWithTruth.length : null,
+      disagreementRate: this.disagreementCount ? this.disagreementSum / this.disagreementCount : 0,
+      reserve: { ...this.reserve },
       verifiers,
     };
   }
@@ -676,6 +786,9 @@ export class VerifierSociety {
       records: Object.fromEntries(
         [...this.verifiers.entries()].map(([id, e]) => [id, { ...e.record, adversarial: e.adversarial }])),
       ledger: structuredClone(this.ledger),
+      reserve: { ...this.reserve },
+      disagreementSum: this.disagreementSum,
+      disagreementCount: this.disagreementCount,
     };
   }
 
@@ -689,6 +802,9 @@ export class VerifierSociety {
     }
     this.seq = finite(data.seq) ? data.seq : data.ledger.length;
     this.ledger = structuredClone(data.ledger);
+    if (data.reserve && typeof data.reserve === "object") this.reserve = { ...this.reserve, ...data.reserve };
+    if (finite(data.disagreementSum)) this.disagreementSum = data.disagreementSum;
+    if (finite(data.disagreementCount)) this.disagreementCount = data.disagreementCount;
     for (const [id, record] of Object.entries(data.records)) {
       const entry = this.verifiers.get(id);
       if (entry) {
