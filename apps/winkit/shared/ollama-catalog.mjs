@@ -25,6 +25,31 @@ export const OLLAMA_CATALOG_VERSION = 1;
 export const DEFAULT_RESERVE_GB = 4;
 
 /**
+ * Hardware/reserve/measured inputs arrive from probes, persisted records and
+ * harness results, so they are validated against their documented contract
+ * before they can move a recommendation or a routing tier:
+ * - a non-finite or non-positive GB figure is unknown hardware (0), never an
+ *   infinite machine; absurd finite figures clamp to a workstation ceiling
+ *   (estimate: 8TB) so copy never claims more than that;
+ * - a negative/NaN reserve is invalid and falls back to the default reserve
+ *   (an explicit 0 stays honoured) — it must never make an oversized model
+ *   "fit" a small machine;
+ * - a measured score outside 0..1 (e.g. a percent-shaped 85) or a non-finite
+ *   task count is corrupt data and reads as unmeasured: it can neither earn
+ *   "pro" nor demote a model.
+ */
+const MAX_PLAUSIBLE_GB = 8192;
+const saneGb = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, MAX_PLAUSIBLE_GB) : 0;
+};
+const saneReserveGb = (v) => {
+  if (v == null || v === "") return DEFAULT_RESERVE_GB;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.min(n, MAX_PLAUSIBLE_GB) : DEFAULT_RESERVE_GB;
+};
+
+/**
  * Catalog entries, smallest first. `minRamGB` = total system RAM at which
  * the model runs comfortably on CPU/unified memory (before the Winkit VM
  * reserve); `minVramGB` = VRAM for full GPU offload. `contextWindow` is the
@@ -93,9 +118,9 @@ export function sizeClass(entry) {
  */
 export function fitLevel(entry, hardware, { reserveGB = DEFAULT_RESERVE_GB } = {}) {
   if (!entry || !hardware) return "too-big";
-  const ram = Number(hardware.ramGB) || 0;
-  const vram = hardware.unifiedMemory ? ram : Number(hardware.vramGB) || 0;
-  const ramFits = ram >= entry.minRamGB + reserveGB;
+  const ram = saneGb(hardware.ramGB);
+  const vram = hardware.unifiedMemory ? ram : saneGb(hardware.vramGB);
+  const ramFits = ram >= entry.minRamGB + saneReserveGb(reserveGB);
   if (vram >= entry.minVramGB && (hardware.unifiedMemory ? ramFits : ram >= 8)) return "gpu";
   if (ramFits) return vram > 0 && vram < entry.minVramGB ? "partial" : "ram";
   return "too-big";
@@ -119,8 +144,10 @@ function catalogRank(a, b) {
  * Returns { primary, alternatives, fit, warnings, copy } — primary is a
  * catalog entry or null; copy is honest user-facing text.
  */
-export function recommendOllamaModel(hardware, { reserveGB = DEFAULT_RESERVE_GB, requireTools = true, installed = null } = {}) {
-  const ram = Number(hardware?.ramGB) || 0;
+export function recommendOllamaModel(hardware, { reserveGB: reserveInput = DEFAULT_RESERVE_GB, requireTools = true, installed = null } = {}) {
+  const reserveGB = saneReserveGb(reserveInput);
+  const ram = saneGb(hardware?.ramGB);
+  const vram = saneGb(hardware?.vramGB);
   const warnings = [];
   const pool = OLLAMA_CATALOG.filter((e) => !requireTools || e.toolCalling !== "none");
   const fitted = pool
@@ -133,7 +160,7 @@ export function recommendOllamaModel(hardware, { reserveGB = DEFAULT_RESERVE_GB,
       copy: "This machine is too small for a local agent model. The free cloud quota lane or a bigger machine will work better.",
     };
   }
-  const hasGpu = (Number(hardware?.vramGB) || 0) > 0 || !!hardware?.unifiedMemory;
+  const hasGpu = vram > 0 || !!hardware?.unifiedMemory;
   // Rank by size proxy discounted for how it fits: a model that fully
   // offloads to the GPU beats a somewhat larger one spilling to CPU, but a
   // much larger partial-offload model still wins over a tiny full fit.
@@ -160,7 +187,7 @@ export function recommendOllamaModel(hardware, { reserveGB = DEFAULT_RESERVE_GB,
     fit: top.fit,
     warnings,
     copy: `Recommended: ${top.entry.id} (${sizeClass(top.entry)}, ~${top.entry.sizeGB}GB download) for ${ram}GB RAM`
-      + (hardware?.vramGB ? ` and ${hardware.vramGB}GB VRAM` : "")
+      + (vram ? ` and ${vram}GB VRAM` : "")
       + `. Keeps ${reserveGB}GB free for your system and the Winkit VM.`,
   };
 }
@@ -216,7 +243,7 @@ const REASON_COPY = {
  */
 export function planOllamaFallback({ current, reason = "unknown", tried = [], hardware = null, installed = null, reserveGB = DEFAULT_RESERVE_GB } = {}) {
   const triedSet = new Set([...tried, current].map((m) => String(m || "").toLowerCase()));
-  const why = REASON_COPY[reason] ?? REASON_COPY.unknown;
+  const why = Object.hasOwn(REASON_COPY, reason) ? REASON_COPY[reason] : REASON_COPY.unknown;
   if (reason === "unreachable") {
     return { action: "give-up", model: null, reason, message: `Ollama ${why}. Start Ollama and try again — switching models won't help while it's unreachable.` };
   }
@@ -240,6 +267,11 @@ export function planOllamaFallback({ current, reason = "unknown", tried = [], ha
 /** Minimum harness tasks before a measured score may move a tier. */
 export const MEASURED_MIN_TASKS = 8;
 
+const validMeasured = (measured) =>
+  !!measured && !measured.simulated &&
+  Number.isFinite(measured.score) && measured.score >= 0 && measured.score <= 1 &&
+  Number.isFinite(measured.tasks) && measured.tasks >= MEASURED_MIN_TASKS;
+
 /**
  * Routing tier ("pro" | "standard" | "grunt" | "compactor" | null) for a
  * catalog model. `measured` is a harness result { score: 0..1, tasks: n }
@@ -255,8 +287,7 @@ export function routingTierForOllamaModel(modelId, measured = null) {
   const entry = catalogEntry(modelId);
   if (!entry) return null;
   if (entry.toolCalling === "none") return null;
-  const hasMeasured = measured && !measured.simulated && Number.isFinite(measured.score) && (measured.tasks ?? 0) >= MEASURED_MIN_TASKS;
-  if (hasMeasured) {
+  if (measured && validMeasured(measured)) {
     const s = measured.score;
     if (s >= 0.85 && entry.paramsB >= 24 && entry.toolCalling === "native") return "pro";
     if (s >= 0.7 && entry.paramsB >= 12) return "standard";
@@ -281,7 +312,7 @@ export function ollamaCapabilityScore(modelId, measured = null) {
   let base = p >= 90 ? 88 : p >= 50 ? 85 : p >= 28 ? 78 : p >= 18 ? 72 : p >= 10 ? 65 : p >= 6 ? 55 : p >= 3.5 ? 42 : p >= 2 ? 35 : 25;
   if (entry.toolCalling === "none") base -= 10;
   else if (entry.toolCalling === "partial") base -= 5;
-  if (measured && !measured.simulated && Number.isFinite(measured.score) && (measured.tasks ?? 0) >= MEASURED_MIN_TASKS) {
+  if (measured && validMeasured(measured)) {
     base = Math.max(base, Math.round(measured.score * 95));
     // Same bar as routingTierForOllamaModel's "pro": measured ≥0.85 on a
     // 24B+ native-tool model meets the routing engine's pro floor (90).
