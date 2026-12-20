@@ -195,3 +195,40 @@ test("captured merge keeps local on id collision", () => {
 test("filename carries the export date", () => {
   assert.equal(b.transferBundleFilename("2026-12-18T19:00:00.000Z"), "winkit-transfer-2026-12-18.json");
 });
+
+test("bundle settings never carry baseUrl secrets, unsafe opt-in, or absurd limits", () => {
+  // Query/fragment secrets and whitespace-obfuscated credentials must not
+  // travel in an exported bundle or land from an imported one; non-http(s)
+  // schemes are not provider endpoints.
+  for (const baseUrl of [
+    "https://api.example.com/v1?api_key=sk-query-secret",
+    "https://api.example.com/v1#token=sk-fragment-secret",
+    " https://user:pass@api.example.com/v1",
+    "https://user:pass\t@api.example.com/v1",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+  ]) {
+    const { settings, dropped } = b.pickTransferableSettings({ baseUrl });
+    assert.equal(settings.baseUrl, undefined, baseUrl);
+    assert.ok(dropped.includes("baseUrl"), baseUrl);
+  }
+  assert.equal(
+    b.pickTransferableSettings({ baseUrl: "https://api.example.com/v1" }).settings.baseUrl,
+    "https://api.example.com/v1",
+  );
+  // allowUnsafeLimits raises daemon compute ceilings to host max; a bundle
+  // must not silently opt the importing machine into it.
+  const unsafe = b.pickTransferableSettings({ allowUnsafeLimits: true });
+  assert.equal(unsafe.settings.allowUnsafeLimits, undefined);
+  assert.ok(unsafe.dropped.includes("allowUnsafeLimits"));
+  assert.equal(b.pickTransferableSettings({ allowUnsafeLimits: false }).settings.allowUnsafeLimits, false);
+  // Absurd numeric limits are dropped (and reported), sane ones kept.
+  const huge = b.pickTransferableSettings({
+    cpus: 100000, memGb: 100000, diskGb: 1000000, swapGb: 100000,
+    sidecarMemReserveGb: 100000, maxTokens: 1e12, maxContextTokens: 1e12, shmMb: 1e12,
+  });
+  assert.deepEqual(huge.settings, {});
+  assert.equal(huge.dropped.length, 8);
+  const sane = b.pickTransferableSettings({ cpus: 8, memGb: 16, maxTokens: 16384, maxContextTokens: 128000, shmMb: null });
+  assert.deepEqual(sane.settings, { cpus: 8, memGb: 16, maxTokens: 16384, maxContextTokens: 128000, shmMb: null });
+});
