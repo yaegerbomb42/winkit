@@ -33,6 +33,38 @@ export function assertNoRawCredentials(input, path = "$") {
   }
 }
 
+/**
+ * Read a download body with the byte cap enforced while streaming, not
+ * after buffering: a hostile/broken public URL must not be able to make
+ * the daemon pull an unbounded body into memory before the cap check.
+ * Binary-safe (unlike the text-oriented shared readCappedBody).
+ */
+async function readDownloadCapped(res, cap) {
+  const declared = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declared) && declared > cap) throw new Error("download exceeds byte cap");
+  const body = res.body;
+  if (body && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > cap) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        throw new Error("download exceeds byte cap");
+      }
+      chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total);
+  }
+  // Non-streaming fakes/legacy fetch: cap still checked on the result.
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > cap) throw new Error("download exceeds byte cap");
+  return buf;
+}
+
 /** SSRF gate: public http(s) only, no credentials in URL, no private hosts. */
 export function assertPublicUrl(raw) {
   const checked = validateWebUrl(raw);
@@ -254,8 +286,7 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
           const res = await fetchImpl(checked.url, { method: "GET", redirect: "manual" });
           if (res.status >= 300 && res.status < 400) throw new Error("browser.download refused redirect; re-validate hop");
           if (!res.ok) throw new Error("browser.download HTTP " + res.status);
-          const buf = Buffer.from(await res.arrayBuffer());
-          bytes = buf; contentType = res.headers?.get?.("content-type") || contentType;
+          bytes = await readDownloadCapped(res, MAX_DOWNLOAD_BYTES); contentType = res.headers?.get?.("content-type") || contentType;
         }
         if (bytes.length > MAX_DOWNLOAD_BYTES) throw new Error("download exceeds byte cap");
         fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -269,6 +300,11 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
       output: { type: "object", required: ["file", "bytes", "evidence"] },
       handler: async ({ file, selector }) => {
         const src = jailPath(root, file);
+        // Stat before reading: a huge workspace file must be refused by
+        // size, not buffered whole and only then measured.
+        const st = fs.statSync(src);
+        if (!st.isFile()) throw new Error("upload source is not a file");
+        if (st.size > MAX_UPLOAD_BYTES) throw new Error("upload exceeds byte cap");
         const bytes = fs.readFileSync(src);
         if (bytes.length > MAX_UPLOAD_BYTES) throw new Error("upload exceeds byte cap");
         const uploadDriver = needDriver(driver, "upload");
