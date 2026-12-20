@@ -245,7 +245,7 @@
   .shared-banner{background:var(--green-soft);border:1.5px solid var(--green);border-radius:12px;padding:12px 14px;font-size:14.5px;margin-bottom:18px}
   .wrap.chat-wide{max-width:1180px}
   #view-chat{padding-top:18px}
-  .chat-shell{display:grid;grid-template-columns:240px minmax(0,1fr) 300px;gap:14px;align-items:start}
+  .chat-shell{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(400px,1.2fr);gap:14px;align-items:start}
   .chat-side,.chat-main,.computer-pane{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px}
   .chat-side h2,.computer-pane h2{font-size:15px;margin:0 0 10px;letter-spacing:-.01em}
   .chat-runs{list-style:none;margin:10px 0;padding:0;max-height:52dvh;overflow:auto}
@@ -274,7 +274,7 @@
   .computer-controls .primary,.computer-controls .ghost{flex:1 1 auto}
   #computer-status{font-size:13px;margin:10px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
   #computer-status.err{color:var(--danger)}#computer-status.ok{color:var(--green-dark)}
-  @media (max-width:900px){.chat-shell{grid-template-columns:1fr}.chat-runs{max-height:180px}.thread{max-height:none}}
+  @media (max-width:900px){.chat-shell{grid-template-columns:1fr}.computer-pane{order:-1}.chat-runs{max-height:180px}.thread{max-height:none}}
   footer{margin-top:56px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere}
   @media (max-width:560px){
     body{padding-left:calc(16px + var(--sal));padding-right:calc(16px + var(--sar))}
@@ -296,7 +296,7 @@
   <main>
     <section id="view-home">
       <h1>What should run?</h1>
-      <p class="sub">Describe a task, pick how long it may run, press Start. Your agent gets its own computer in the Workspace — watch it work, take over anytime. No account — connect a free model or local Ollama first; your key stays in this browser.</p>
+      <p class="sub">Describe a task, pick how long it may run, press Start. Your agent gets its own VM in the Workspace, powered by Claude Code on your machine — watch it work live, take over anytime. No account — connect a free model or local Ollama first; your key stays in this browser.</p>
       <form class="bar" id="bar-form">
         <textarea id="task" rows="2" placeholder="Describe the task — e.g. “Research three launch angles and draft the best one”" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
         <div class="bar-row">
@@ -528,7 +528,7 @@
           <p class="hint" id="chat-hint"></p>
         </div>
         <aside class="computer-pane" aria-label="Agent computer">
-          <h2>Agent computer</h2>
+          <h2><span class="live-dot" aria-hidden="true"></span>Your VM — live</h2><p class="hint" style="margin:0 0 8px">Engine: Claude Code on your own machine (local-powered, can do anything you can). Your workspace + session persist through the VPS relay; the screen is your local VM/container — no fake frames.</p><div class="traj-hud" id="claude-telemetry" aria-label="Claude Code telemetry"></div><ul class="pane-rows" id="claude-events"></ul>
           <div class="screen" id="computer-screen" aria-label="Agent computer screen">No live screen yet.<br>This panel shows real daemon state only — nothing is faked, and no screen appears until a real session is running.</div>
           <ul class="pane-rows" id="computer-rows"></ul>
           <div class="computer-controls" id="computer-controls" hidden>
@@ -2064,6 +2064,17 @@ async function refreshComputerPane() {
     const r = await daemonJson(base, "/brain/state", { method: "GET" });
     items.push(["Brain", r.ok ? "compiler/society/Context OS state available at /brain/state" : "no /brain/state yet (HTTP " + r.status + ") — redeploy daemon from current main"]);
   } catch { items.push(["Brain", "could not ask daemon; state UNCERTAIN"]); }
+  try {
+    const r = await daemonJson(base, "/claude/state", { method: "GET" });
+    const hud = $("claude-telemetry"), ev = $("claude-events");
+    if (r.ok && r.body) {
+      const c = r.body, sum = (c.session && c.session.summary) || {};
+      items.push(["Engine", "Claude Code (local-powered)" + (c.claude && c.claude.available ? " · " + (c.claude.version || "available") : " · NOT installed on daemon machine — install Claude Code there") + (c.running ? " · RUNNING" : "")]);
+      if (hud) hud.innerHTML = [["tools", sum.toolCalls || 0], ["commands", sum.commands || 0], ["files", (sum.filesTouched || []).length], ["tokens in/out", (sum.inputTokens || 0) + "/" + (sum.outputTokens || 0)], ["cost", sum.costUsd == null ? "—" : "$" + Number(sum.costUsd).toFixed(4)], ["outcome", sum.outcome || "—"]].map(([k, v]) => "<span><b>" + esc(String(v)) + "</b> " + esc(k) + "</span>").join("");
+      const journal = (c.session && c.session.journal) || [];
+      if (ev) ev.innerHTML = journal.slice(-12).reverse().map((j) => "<li><b>" + esc(j.kind) + "</b> <span class=\"m\">" + esc(j.tool || j.command || j.file || j.text || j.action || "") + "</span></li>").join("");
+    } else if (hud) hud.textContent = "Claude Code telemetry unavailable on this daemon (redeploy from current main).";
+  } catch { items.push(["Engine", "Claude Code state UNCERTAIN"]); }
   let state = null;
   try {
     const r = await daemonJson(base, "/computer/state", { method: "GET" });

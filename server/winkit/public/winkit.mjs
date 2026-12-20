@@ -74,6 +74,7 @@ import { prepareRun, brainEnabled } from "../daemon/runs/executor.mjs";
 import { createComputerService } from "../daemon/computer/session-manager.mjs";
 import { ComputerExecutor } from "../daemon/computer/executor.mjs";
 import { createComputerRoutes } from "../daemon/computer/routes.mjs";
+import { createClaudeRoutes, UserSessionStore } from "../daemon/runs/claude-code.mjs";
 // Computer service (WINKIT_COMPUTER=on): null when off, routes unmounted.
 const computerService = createComputerService({});
 const computerRoutes = computerService
@@ -134,6 +135,15 @@ const HOST = process.env.WINKIT_HOST || "127.0.0.1";
 const APP = (process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : process.env.WINKIT_APP) || "http://localhost:3000";
 const NO_OPEN = process.argv.includes("--no-open");
 const HOME = path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit"));
+// Claude Code engine (local-powered): routes always mounted; state reports
+// honestly when the claude CLI is absent on this machine. Per-user session
+// journal persists under HOME so the VPS relay can resume it anywhere.
+const claudeRoutes = createClaudeRoutes({
+  store: new UserSessionStore(path.join(HOME, "claude-sessions")),
+  workspaceFor: (userId) => path.join(HOME, "workspaces", String(userId).replace(/[^A-Za-z0-9_-]/g, "_"), "work"),
+});
+export { claudeRoutes };
+
 const quotaLimits = quotaOverrides(process.env.WINKIT_PROVIDER_LIMITS);
 let daemonLedger = null;
 let daemonLedgerBoot = null;
@@ -18293,6 +18303,12 @@ const server = http.createServer(async (req, res) => {
         userId: auth.namespace || "operator",
         tier: auth.scope === "admin" ? "paid" : "free",
       });
+      if (r) return json(res, r.status, r.body);
+    }
+
+    if (claudeRoutes && (p === "/claude" || p.startsWith("/claude/"))) {
+      const body = req.method === "POST" ? (safeJson(await readBody(req)) || {}) : {};
+      const r = await claudeRoutes.handle({ method: req.method, pathname: p, body, userId: auth.namespace || "operator" });
       if (r) return json(res, r.status, r.body);
     }
 
