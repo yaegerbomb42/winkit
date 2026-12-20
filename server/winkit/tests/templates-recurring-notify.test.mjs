@@ -431,6 +431,11 @@ test("planDelivery: ok, duplicate, quiet-hours deferral, urgent bypass", () => {
   assert.equal(ok.deliver, true);
   assert.ok(ok.payloads.browser && ok.payloads.webhook && ok.payloads.email);
 
+  // Planning alone must not consume dedupe (deferral/failure retries rely
+  // on it); the sender marks on success, after which repeats are duplicates.
+  const replanned = planDelivery(event, { dedupe, nowMs: MON_NOON + 1000 });
+  assert.equal(replanned.deliver, true);
+  dedupe.mark(event, MON_NOON);
   const dup = planDelivery(event, { dedupe, nowMs: MON_NOON + 1000 });
   assert.equal(dup.deliver, false);
   assert.equal(dup.reason, "duplicate");
