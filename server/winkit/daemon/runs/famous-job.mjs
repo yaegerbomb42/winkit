@@ -55,14 +55,21 @@ async function previewBody(port) {
   const r = await fetch(`http://127.0.0.1:${port}/`);
   let body = await r.text();
   if (!r.ok) return { ok: false, status: r.status, body };
-  const srcs = [...body.matchAll(/<script[^>]+src=["']([^"']+)["']/g)]
-    .map((m) => m[1])
-    .filter((u) => u.startsWith("/") && !u.startsWith("//"))
-    .slice(0, 8);
-  for (const src of srcs) {
+  // Follow same-origin script modules transitively (bounded): a Svelte
+  // heading lives in App.svelte, imported by main.js, absent from both /
+  // and the entry module (measured 2026-12-20, svelte-vite preview fail).
+  const queue = [...body.matchAll(/<script[^>]+src=["']([^"']+)["']/g)].map((m) => m[1]);
+  const seen = new Set();
+  while (queue.length && seen.size < 16) {
+    const src = queue.shift();
+    if (!src.startsWith("/") || src.startsWith("//") || seen.has(src)) continue;
+    seen.add(src);
     try {
       const sr = await fetch(`http://127.0.0.1:${port}${src}`);
-      if (sr.ok) body += "\n" + (await sr.text()).slice(0, 200000);
+      if (!sr.ok) continue;
+      const text = (await sr.text()).slice(0, 200000);
+      body += "\n" + text;
+      for (const m of text.matchAll(/(?:from\s*|import\s*\(?\s*)["'](\/[^"']+)["']/g)) queue.push(m[1]);
     } catch { /* module fetch is evidence-gathering, not a gate */ }
   }
   return { ok: true, status: r.status, body };

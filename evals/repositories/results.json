@@ -13,7 +13,8 @@
       "workspace-reusable",
       "followup-change-verified"
     ],
-    "durationMs": 42
+    "durationMs": 391,
+    "ranAt": "2026-12-20T22:52:48.409Z"
   },
   {
     "id": "node-http",
@@ -29,6 +30,143 @@
       "workspace-reusable",
       "followup-change-verified"
     ],
-    "durationMs": 847
+    "durationMs": 2191,
+    "ranAt": "2026-12-20T22:52:50.604Z"
+  },
+  {
+    "id": "docs-site",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 118,
+    "ranAt": "2026-12-20T22:52:50.724Z"
+  },
+  {
+    "id": "express-hello",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 9087,
+    "ranAt": "2026-12-20T22:52:59.813Z"
+  },
+  {
+    "id": "python-flask",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 44816,
+    "ranAt": "2026-12-20T22:53:44.726Z"
+  },
+  {
+    "id": "vite-react-hello",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 57480,
+    "ranAt": "2026-12-20T22:54:43.018Z"
+  },
+  {
+    "id": "vue-vite",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 58164,
+    "ranAt": "2026-12-20T22:55:54.503Z"
+  },
+  {
+    "id": "svelte-vite",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 13466,
+    "ranAt": "2026-12-20T22:59:30.114Z"
+  },
+  {
+    "id": "astro-static",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 44943,
+    "ranAt": "2026-12-20T22:58:33.439Z"
+  },
+  {
+    "id": "next-static",
+    "success": true,
+    "checks": [
+      "imported",
+      "supported-detected",
+      "setup-complete",
+      "process-started",
+      "preview-reachable",
+      "browser-rendered",
+      "preview-delivered",
+      "workspace-reusable",
+      "followup-change-verified"
+    ],
+    "durationMs": 37158,
+    "ranAt": "2026-12-20T22:59:11.499Z"
   }
 ]
