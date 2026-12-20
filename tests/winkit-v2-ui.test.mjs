@@ -518,7 +518,8 @@ const normalizeRunConfig = new Function("RUN_CONFIG_OPTIONS", "RUN_CONFIG_DEFAUL
 assert.deepEqual(normalizeRunConfig(null), { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).power, "free");
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).vm, "off");
-assert.ok(html.includes("Give AI a computer."), "zip UI hero adopted");
+assert.ok(html.includes("Control your agent. Not be surprised."), "control hero adopted");
+for (const v of ["agent-decides","random","shipping","verification","RUN_PRESETS","Agent decides","Random"]) assert.ok(js.includes(v), "control option "+v);
 assert.ok(js.includes("github-running-app"), "GitHub famous-job template present");
 assert.ok(html.includes("--bg:#090b10"), "zip dark workspace palette adopted");
 assert.ok(!html.includes("Demo desktop") && !html.includes("Winkit OS"), "no simulated desktop from zip");

@@ -71,7 +71,7 @@
   .choice{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
   .choice-label{flex:0 0 128px;font-size:13px;font-weight:700;color:var(--muted)}
   .choice .preset[aria-pressed="true"]{background:var(--green);color:#fff}
-  .choice-note{flex-basis:100%;font-size:12.5px;color:var(--muted);margin-left:134px}
+  .choice-group{grid-column:1/-1;font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-top:8px}.preset-bar{grid-column:1/-1}.choice-note{flex-basis:100%;font-size:12.5px;color:var(--muted);margin-left:134px}
   @media (max-width:560px){.choice-label{flex-basis:100%}.choice-note{margin-left:0}}
   .advanced{margin-top:26px;border-top:1px solid var(--line);padding-top:14px}
   .advanced>summary{cursor:pointer;color:var(--muted);font-size:14px;font-weight:600;min-height:36px}
@@ -316,7 +316,7 @@
   </header>
   <main>
     <section id="view-home">
-      <h1>Give AI a computer.</h1>
+      <h1>Control your agent. Not be surprised.</h1>
       <p class="sub">One task bar. Six choices. Paste a GitHub link or describe a task, press Start, watch the VM, telemetry, thinking, files, or output only if you want to.</p>
       <form class="bar" id="bar-form">
         <textarea id="task" rows="2" placeholder="Paste a GitHub repo link to run it — or describe any task" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
@@ -726,9 +726,32 @@ const RUN_CONFIG_OPTIONS = {
   oversight: ["10m", "1h", "overnight", "until-done"],
   tools: ["agent-managed", "approve-each", "off"],
   effort: ["fast", "balanced", "max"],
-  fallback: ["auto", "primary-only", "free-only"]
+  fallback: ["auto", "primary-only", "free-only"],
+  mode: ["manual", "agent-decides", "random"],
+  shipping: ["answer", "report", "app", "repo-pr", "files", "campaign", "plan", "artifact"],
+  autonomy: ["supervised", "balanced", "autonomous", "overnight"],
+  verification: ["basic", "tests", "evidence", "adversarial"],
+  budget: ["free", "capped", "flexible", "max-quality"],
+  notifications: ["silent", "milestones", "approvals", "frequent"],
+  style: ["concise", "detailed", "visual", "technical"],
+  research: ["none", "light", "deep", "exhaustive"],
+  risk: ["safe", "balanced", "bold"],
+  memory: ["task", "project", "persistent", "private"],
+  checkins: ["end", "milestones", "hourly", "frequent"],
+  creativity: ["precise", "balanced", "inventive", "wild"],
+  privacy: ["local", "balanced", "cloud-ok"],
+  output: ["summary", "artifact", "both", "raw"]
 };
-const RUN_CONFIG_DEFAULTS = { power: "free", vm: "on", contexts: "one", oversight: "1h", tools: "agent-managed", effort: "balanced", fallback: "auto" };
+const RUN_CONFIG_DEFAULTS = { power: "free", vm: "on", contexts: "one", oversight: "1h", tools: "agent-managed", effort: "balanced", fallback: "auto", mode: "manual", shipping: "artifact", autonomy: "balanced", verification: "evidence", budget: "free", notifications: "milestones", style: "detailed", research: "light", risk: "safe", memory: "project", checkins: "milestones", creativity: "balanced", privacy: "local", output: "both", seed: "" };
+const RUN_PRESETS = [
+  ["ship-app","Ship an app",{shipping:"app",effort:"max",verification:"tests",autonomy:"autonomous"}],
+  ["deep-research","Deep research",{shipping:"report",effort:"max",verification:"evidence",research:"exhaustive",contexts:"many"}],
+  ["overnight-builder","Overnight builder",{shipping:"repo-pr",oversight:"overnight",autonomy:"overnight",effort:"max",verification:"tests"}],
+  ["safe-assistant","Safe assistant",{autonomy:"supervised",tools:"approve-each",risk:"safe",privacy:"local"}],
+  ["wild-explorer","Wild explorer",{creativity:"wild",research:"deep",contexts:"many",risk:"bold",style:"visual"}],
+  ["agent-decides","Agent decides",{mode:"agent-decides"}],
+  ["random","Random",{mode:"random"}]
+];
 const RUN_CHOICES = [
   { key: "power", label: "Power", options: [["free", "Free keys"], ["ollama", "Local Ollama"], ["paid", "Paid / BYO key"], ["claude-sub", "Claude subscription"]],
     note: "Free keys and Ollama cost $0. Paid uses your own key. Claude subscription runs Claude Code on your paired machine." },
@@ -743,7 +766,21 @@ const RUN_CHOICES = [
   { key: "effort", label: "Effort", options: [["fast", "Fast"], ["balanced", "Balanced"], ["max", "Max"]],
     note: "More effort = more steps, bigger answers, deeper verification." },
   { key: "fallback", label: "If a model fails", options: [["auto", "Fallback chain"], ["primary-only", "Primary only"], ["free-only", "Free models only"]],
-    note: "Fallback chain tries another connected model instead of giving up." }
+    note: "Fallback chain tries another connected model instead of giving up." },
+  { key:"mode",label:"Who decides",group:"Control",options:[["manual","I choose"],["agent-decides","Agent decides"],["random","Random"]],note:"Control your agent, not be surprised — or let it decide within guardrails." },
+  { key:"shipping",label:"What you're shipping",group:"Control",options:[["answer","Answer"],["report","Report"],["app","App"],["repo-pr","Repo PR"],["files","Files"],["campaign","Campaign"],["plan","Plan"],["artifact","Artifact"]],note:"The deliverable the agent must produce." },
+  { key:"autonomy",label:"Autonomy",group:"Control",options:[["supervised","Supervised"],["balanced","Balanced"],["autonomous","Autonomous"],["overnight","Overnight"]],note:"How independently it works between check-ins." },
+  { key:"verification",label:"Verification",group:"Trust",options:[["basic","Basic"],["tests","Tests"],["evidence","Evidence"],["adversarial","Adversarial"]],note:"Proof required before it can say done." },
+  { key:"budget",label:"Budget",group:"Trust",options:[["free","Free"],["capped","Capped"],["flexible","Flexible"],["max-quality","Max quality"]],note:"Spend guardrail; free/local never silently spends." },
+  { key:"notifications",label:"Notifications",group:"Trust",options:[["silent","Silent"],["milestones","Milestones"],["approvals","Approvals"],["frequent","Frequent"]],note:"When Winkit pings you." },
+  { key:"style",label:"Style",group:"Output",options:[["concise","Concise"],["detailed","Detailed"],["visual","Visual"],["technical","Technical"]],note:"How results are presented." },
+  { key:"research",label:"Research",group:"Output",options:[["none","None"],["light","Light"],["deep","Deep"],["exhaustive","Exhaustive"]],note:"How much evidence gathering before acting." },
+  { key:"risk",label:"Risk",group:"Trust",options:[["safe","Safe"],["balanced","Balanced"],["bold","Bold"]],note:"Risk appetite within approval gates." },
+  { key:"memory",label:"Memory",group:"Output",options:[["task","Task"],["project","Project"],["persistent","Persistent"],["private","Private"]],note:"What context is retained." },
+  { key:"checkins",label:"Check-ins",group:"Control",options:[["end","At end"],["milestones","Milestones"],["hourly","Hourly"],["frequent","Frequent"]],note:"How often it reports back." },
+  { key:"creativity",label:"Creativity",group:"Output",options:[["precise","Precise"],["balanced","Balanced"],["inventive","Inventive"],["wild","Wild"]],note:"Exploration versus precision." },
+  { key:"privacy",label:"Privacy",group:"Trust",options:[["local","Local"],["balanced","Balanced"],["cloud-ok","Cloud OK"]],note:"Where work/data may go." },
+  { key:"output",label:"Output",group:"Output",options:[["summary","Summary"],["artifact","Artifact"],["both","Both"],["raw","Raw"]],note:"Final deliverable format." }
 ];
 function normalizeRunConfig(raw) {
   const out = Object.assign({}, RUN_CONFIG_DEFAULTS);
@@ -751,6 +788,7 @@ function normalizeRunConfig(raw) {
     for (const key of Object.keys(RUN_CONFIG_OPTIONS)) {
       if (RUN_CONFIG_OPTIONS[key].includes(raw[key])) out[key] = raw[key];
     }
+    if (typeof raw.seed === "string" && /^[A-Za-z0-9_-]{0,32}$/.test(raw.seed)) out.seed = raw.seed;
   }
   return out;
 }
@@ -1156,7 +1194,7 @@ function configSummaryText() {
   const label = (key) => { const ch = RUN_CHOICES.find((x) => x.key === key);
     const o = ch && ch.options.find(([v]) => v === c[key]); return o ? o[1] : c[key]; };
   return [label("power"), "VM " + c.vm, c.contexts + " context" + (c.contexts === "many" ? "s" : ""),
-    label("oversight"), label("tools"), label("effort") + " effort", label("fallback")].join(" · ");
+    label("oversight"), label("tools"), label("effort") + " effort", label("fallback"), label("mode"), "ship " + label("shipping"), label("verification") + " verification"].join(" · ");
 }
 /* Power choice drives which provider setup/run routing uses. */
 function applyPowerChoice() {
@@ -1194,7 +1232,30 @@ function renderRunChoices(keepFocusKey) {
   const c = runConfig();
   const box = $("run-choices");
   box.innerHTML = "";
+  const presetBar = document.createElement("div");
+  presetBar.className = "choice preset-bar";
+  presetBar.setAttribute("aria-label", "Control presets");
+  const pl = document.createElement("span"); pl.className="choice-label"; pl.textContent="Presets — control your agent, not be surprised"; presetBar.appendChild(pl);
+  for (const [id,label,preset] of RUN_PRESETS) {
+    const b=document.createElement("button"); b.type="button"; b.className="preset"; b.textContent=label; b.dataset.preset=id;
+    b.addEventListener("click", () => {
+      let next = Object.assign({}, runConfig(), preset);
+      if (id === "random") {
+        const seed = Math.random().toString(36).slice(2,10);
+        let h=2166136261; for (const ch of seed) h=Math.imul(h^ch.charCodeAt(0),16777619);
+        const rnd=()=>{h=Math.imul(h^h>>>15,2246822519); return ((h>>>0)/4294967296);};
+        for (const k of ["contexts","oversight","tools","effort","fallback","shipping","autonomy","verification","style","research","risk","memory","checkins","creativity","output"]) next[k]=RUN_CONFIG_OPTIONS[k][Math.floor(rnd()*RUN_CONFIG_OPTIONS[k].length)];
+        next.seed=seed; next.budget="free"; next.privacy="local";
+      } else next.seed="";
+      settings.runConfig=normalizeRunConfig(next); settings.preset=settings.runConfig.oversight; applyPowerChoice(); saveSettings(); renderRunChoices(); refreshModelLink();
+    });
+    presetBar.appendChild(b);
+  }
+  box.appendChild(presetBar);
+  let lastGroup="";
   for (const choice of RUN_CHOICES) {
+    const group = choice.group || "Essentials";
+    if (group !== lastGroup) { lastGroup=group; const h=document.createElement("div"); h.className="choice-group"; h.textContent=group; box.appendChild(h); }
     const row = document.createElement("div");
     row.className = "choice";
     row.setAttribute("role", "group");
