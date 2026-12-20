@@ -17,7 +17,9 @@
 //   - canceled retains the workspace 30 days for export/reactivation.
 //   - suspended (AUP/abuse/dispute) blocks new runs immediately and is
 //     lifted only by operator review — a payment success must not
-//     silently un-suspend.
+//     silently un-suspend, and neither may cancel + re-checkout: the
+//     suspensionHold flag survives subscription_deleted until an
+//     operator_reinstate clears it.
 //   - Tier limits are copied onto the record at provisioning/upgrade, so
 //     a later tier-table change never rewrites a paying customer.
 //     Upgrades apply immediately; downgrades at currentPeriodEnd.
@@ -60,6 +62,7 @@ function provision(event, now, previous) {
     retentionUntil: null,
     pendingTier: null,
     pendingTierEffectiveAt: null,
+    suspensionHold: false,
     createdAt: previous?.createdAt ?? iso(now),
     updatedAt: iso(now),
     seenEventIds: previous?.seenEventIds ?? [],
@@ -95,7 +98,9 @@ export function applyBillingEvent(record, event, now = new Date()) {
       // Fresh provision, or reactivation of a canceled record still in
       // retention. A suspended record is NOT reactivated by checkout —
       // operator review only.
-      if (record?.status === "suspended") return ignore("suspended: operator review required");
+      if (record?.status === "suspended" || record?.suspensionHold) {
+        return ignore("suspended: operator review required");
+      }
       if (record?.status === "active" && record.providerSubscriptionId
           && event.providerSubscriptionId
           && record.providerSubscriptionId !== event.providerSubscriptionId) {
@@ -158,13 +163,20 @@ export function applyBillingEvent(record, event, now = new Date()) {
     case "dispute_opened":
     case "operator_suspend": {
       if (!record) return ignore("no entitlement record");
-      if (record.status === "canceled") return ignore("already canceled");
-      return done({ ...record, status: "suspended" });
+      // A dispute landing after cancellation still holds the account:
+      // status stays canceled, but re-checkout needs operator review.
+      if (record.status === "canceled") return done({ ...record, suspensionHold: true });
+      return done({ ...record, status: "suspended", suspensionHold: true });
     }
     case "operator_reinstate": {
       if (!record) return ignore("no entitlement record");
-      if (record.status !== "suspended") return ignore(`not suspended (${record.status})`);
-      return done({ ...record, status: "active" });
+      if (record.status === "suspended") {
+        return done({ ...record, status: "active", suspensionHold: false });
+      }
+      // Hold on a canceled record: lift the hold only — there is no
+      // live subscription to restore, a fresh checkout provisions anew.
+      if (record.suspensionHold) return done({ ...record, suspensionHold: false });
+      return ignore(`not suspended (${record.status})`);
     }
     case "operator_terminate": {
       if (!record) return ignore("no entitlement record");
@@ -211,7 +223,7 @@ export function applyDueChanges(record, now = new Date()) {
 export function canStartRun(record, { activeRuns = 0, now = new Date() } = {}) {
   if (!record) return { allowed: false, reason: "no entitlement record", ceiling: 0 };
   const current = applyDueChanges(record, now);
-  if (current.status === "suspended") {
+  if (current.status === "suspended" || current.suspensionHold) {
     return { allowed: false, reason: "suspended pending operator review", ceiling: current.concurrentRuns };
   }
   if (current.status === "canceled") {
@@ -241,6 +253,10 @@ export function verifyWebhookSignature({
   provider, rawBody, signatureHeader, secret,
   now = new Date(), toleranceSec = 300,
 } = {}) {
+  // Exact provider match: anything else must not fall through to the
+  // Stripe format and verify under the wrong scheme.
+  if (provider !== "stripe" && provider !== "paddle") return false;
+  if (!Number.isFinite(toleranceSec) || toleranceSec < 0) return false;
   if (!secret || typeof rawBody !== "string" || typeof signatureHeader !== "string") return false;
   const sep = provider === "paddle" ? ";" : ",";
   const fields = {};
@@ -268,18 +284,21 @@ export function verifyWebhookSignature({
 export class EntitlementStore {
   constructor(file) {
     this.file = file;
-    this.records = {};
+    // Null-prototype map: account ids are provider-controlled strings,
+    // and "__proto__"/"constructor" must persist like any other id
+    // instead of mutating the prototype and vanishing from the JSON.
+    this.records = Object.create(null);
     if (fs.existsSync(file)) {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error(`Entitlement store ${file} is not a JSON object; refusing to reset billing state.`);
       }
-      this.records = parsed;
+      this.records = Object.assign(Object.create(null), parsed);
     }
   }
 
   get(accountId) {
-    return this.records[accountId] ?? null;
+    return Object.hasOwn(this.records, accountId) ? this.records[accountId] : null;
   }
 
   applyEvent(event, now = new Date()) {
@@ -293,8 +312,20 @@ export class EntitlementStore {
     const result = applyBillingEvent(this.records[accountId] ?? null,
       { ...event, accountId }, now);
     if (result.applied) {
+      const previous = Object.hasOwn(this.records, accountId)
+        ? this.records[accountId] : undefined;
       this.records[accountId] = result.record;
-      writeFileAtomicSync(this.file, JSON.stringify(this.records, null, 2) + "\n");
+      try {
+        writeFileAtomicSync(this.file, JSON.stringify(this.records, null, 2) + "\n");
+      } catch (err) {
+        // Roll back: an event applied only in memory would dedupe the
+        // provider's retry and never reach disk, losing the record on
+        // restart. Throwing lets the webhook endpoint return non-2xx
+        // so the provider retries against clean state.
+        if (previous === undefined) delete this.records[accountId];
+        else this.records[accountId] = previous;
+        throw err;
+      }
     }
     return result;
   }
