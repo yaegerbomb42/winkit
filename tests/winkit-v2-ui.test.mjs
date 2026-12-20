@@ -160,4 +160,24 @@ assert.equal(daemonTokenFor("https://example.test/winkit/"), "tok123", "trailing
 assert.equal(daemonTokenFor("https://other.test/winkit"), "", "token never sent to a different daemon");
 assert.equal(daemonTokenFor(""), "", "no token without a base");
 
+/* Daemon run contract: full prompt+provider shape, output via replay. */
+assert.ok(js.includes("prompt: task"), "daemon runs send the prompt field the daemon reads");
+assert.ok(js.includes('protocol: "openai-chat"'), "daemon provider translator shape sent");
+assert.ok(js.includes("daemonReplayText"), "terminal output fetched via replay helper");
+assert.ok(js.includes('"/replay"'), "replay endpoint used for terminal text");
+assert.ok(js.includes("not written to the run journal"), "provider key handling stated honestly");
+const replayOutputText = eval("(" + extract("replayOutputText").replace(/^function replayOutputText/, "function") + ")");
+assert.equal(
+  replayOutputText({ steps: [
+    { kind: "assistant", detail: "draft" },
+    { kind: "result", detail: "2 turns · $0.0000\nfinal answer" },
+  ] }),
+  "final answer",
+  "result text preferred, stats line stripped",
+);
+assert.equal(replayOutputText({ steps: [{ kind: "assistant", detail: "only assistant" }] }), "only assistant");
+assert.equal(replayOutputText({ steps: [{ kind: "error", detail: "10 turns\nboom" }] }), "boom");
+assert.equal(replayOutputText({ steps: [] }), "");
+assert.equal(replayOutputText(null), "");
+
 console.log("winkit-v2-ui: all checks passed");

@@ -5946,10 +5946,49 @@ export function assertRunNotStopped(run, attached = false, clientGone = false) {
 }
 
 /**
+ * Normalize a run request body to the daemon contract: { prompt, provider: { kind, protocol, baseUrl, apiKey, model } }.
+ * The Pages bar (and other thin clients) historically sent { task, provider: "<id>", model } —
+ * without this, the prompt was silently dropped (empty run) and the provider fell through to the
+ * Anthropic default path. Known free-provider kinds gain translator defaults; a daemon-env key
+ * (runner .env) is used only when the body carries no key and no vault profile is requested.
+ * Pure except for the env-key fallback lookup; never logs values.
+ */
+export function normalizeRunBody(body) {
+  const b = body && typeof body === "object" ? body : {};
+  const prompt = typeof b.prompt === "string" && b.prompt.trim() ? b.prompt
+    : typeof b.task === "string" ? b.task
+    : typeof b.prompt === "string" ? b.prompt : "";
+  let provider = (b.provider && typeof b.provider === "object") ? { ...b.provider } : {};
+  if (typeof b.provider === "string" && b.provider.trim()) provider = { ...provider, kind: b.provider.trim() };
+  if (typeof b.model === "string" && b.model && !provider.model) provider.model = b.model;
+  const KIND_DEFAULTS = {
+    openrouter: { protocol: "openai-chat", baseUrl: "https://openrouter.ai/api/v1", envKey: "OPENROUTER_API_KEY" },
+    groq: { protocol: "openai-chat", baseUrl: "https://api.groq.com/openai/v1", envKey: "GROQ_API_KEY" },
+    cerebras: { protocol: "openai-chat", baseUrl: "https://api.cerebras.ai/v1", envKey: "CEREBRAS_API_KEY" },
+    gemini: { protocol: "openai-chat", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", envKey: "GEMINI_API_KEY" },
+    mistral: { protocol: "openai-chat", baseUrl: "https://api.mistral.ai/v1", envKey: "MISTRAL_API_KEY" },
+    xai: { protocol: "openai-chat", baseUrl: "https://api.x.ai/v1", envKey: "XAI_API_KEY" },
+    openai: { protocol: "openai-chat", baseUrl: "https://api.openai.com/v1", envKey: "OPENAI_API_KEY" },
+  };
+  const kind = String(provider.kind || "").toLowerCase();
+  const def = KIND_DEFAULTS[kind];
+  if (def) {
+    if (!provider.protocol) provider.protocol = def.protocol;
+    if (!provider.baseUrl) provider.baseUrl = def.baseUrl;
+    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && process.env[def.envKey]) provider.apiKey = process.env[def.envKey];
+    provider.providerId = kind;
+    provider.kind = "openai";
+  }
+  return { ...b, prompt, provider };
+}
+
+/**
  * Runs the agent. When opts.detached is true the run is independent of the HTTP socket:
  * the caller gets { runId } immediately and follows /runs/:id/stream.
  */
 async function startRun(w, req, res, body, opts = {}) {
+  body = normalizeRunBody(body);
+  if (!String(body.prompt || "").trim()) return json(res, 400, { error: "prompt required" });
   // Reserve synchronously in the run registry so concurrent requests cannot
   // both pass the checks below (load-bearing invariant, generalized: a
   // workspace-scope run is exclusive; worktree-isolated runs may coexist).
