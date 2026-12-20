@@ -119,6 +119,7 @@ export function createMediaLibrary({ root, now = () => Date.now() } = {}) {
   if (!root) throw new Error("media library needs a workspace root");
   fs.mkdirSync(root, { recursive: true });
   const dir = jailPath(root, "media-library");
+  const realRoot = fs.realpathSync(root); // match jailPath's realpath base (macOS /var -> /private/var)
   fs.mkdirSync(dir, { recursive: true });
   const indexFile = path.join(dir, "index.json");
   const load = () => {
@@ -133,7 +134,7 @@ export function createMediaLibrary({ root, now = () => Date.now() } = {}) {
   const writeArtifact = (id, ext, bytes) => {
     const file = path.join(dir, id + ext);
     fs.writeFileSync(file, bytes);
-    return path.relative(root, file);
+    return path.relative(realRoot, file);
   };
 
   const record = (item) => {
