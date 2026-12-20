@@ -40,6 +40,8 @@ test("quota config uses catalog/headers only and invents no limits", () => {
   assert.deepEqual(unknown.known, []);
   const headers = { get: (n) => (n === "x-ratelimit-limit-requests" ? "12" : n === "x-ratelimit-limit-tokens" ? "9000" : null) };
   assert.deepEqual(limitsFromHeaders(headers), { source: "headers", rpm: 12, tpm: 9000 });
+  const remaining = { get: (n) => (n === "anthropic-ratelimit-requests-remaining-day" || n === "x-ratelimit-remaining-requests" ? "3" : null) };
+  assert.equal(limitsFromHeaders(remaining), null, "remaining counts are not capacity limits");
   const merged = resolveProviderQuota({ candidate: orCand, model: "openrouter/free", headers });
   assert.equal(merged.rpm, 12);
   assert.equal(merged.tpm, 9000);
