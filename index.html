@@ -2335,7 +2335,7 @@ function renderDashboard(keepTabFocus) {
       '<p class="hint" id="analytics-status" aria-live="polite"></p>';
     $("analytics-export").addEventListener("click", () => {
       const fresh = loadEventLog();
-      const payload = { exportedAt: new Date().toISOString(), note: "Winkit local-only analytics. No task text, keys, or PII.", firstTouch: fresh.firstTouch, events: fresh.events };
+      const payload = { exportedAt: new Date().toISOString(), note: "Winkit analytics events stored in this browser. No task text, keys, or email. On winkit.live, anonymous funnel counts are also sent to Winkit's own daemon (see Privacy).", firstTouch: fresh.firstTouch, events: fresh.events };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
