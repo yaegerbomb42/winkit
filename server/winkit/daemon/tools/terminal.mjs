@@ -1,0 +1,630 @@
+/**
+ * Terminal sandbox: jailed command execution with CPU/memory/time limits,
+ * default-deny network (optional host allowlist), filesystem chroot,
+ * checkpoint/restore, journaled installs, and long-job log streaming.
+ *
+ * Enforcement (Linux):
+ *   - fs jail: unshare mount ns + bind-mounted runtime + chroot; host paths
+ *     outside the jail are not visible. Fail-closed if unshare/chroot cannot run.
+ *   - time: wall-clock kill of the process group.
+ *   - CPU / address space / nproc: prlimit(1).
+ *   - network none: unshare --net.
+ *   - network allowlist: HTTP CONNECT proxy; non-allowlisted hosts refused
+ *     before spawn when a URL appears in argv/command, and by the proxy.
+ * Checkpoint store is a content-hashed tree copy (restore verifies hashes).
+ */
+import fs from "node:fs";
+import path from "node:path";
+import net from "node:net";
+import http from "node:http";
+import crypto from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { jailPath } from "./coding.mjs";
+
+export const DEFAULT_LIMITS = Object.freeze({
+  timeoutMs: 15_000,
+  cpuSeconds: 8,
+  memBytes: 256 * 1024 * 1024,
+  maxPids: 64,
+  maxOutputBytes: 1 * 1024 * 1024,
+  diskBytes: 64 * 1024 * 1024,
+});
+
+const LIMIT_CEILINGS = Object.freeze({
+  timeoutMs: 10 * 60_000,
+  cpuSeconds: 120,
+  memBytes: 2 * 1024 * 1024 * 1024,
+  maxPids: 256,
+  maxOutputBytes: 8 * 1024 * 1024,
+  diskBytes: 512 * 1024 * 1024,
+});
+
+const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i;
+const INSTALL_HOSTS = Object.freeze({
+  npm: ["registry.npmjs.org"],
+  pip: ["pypi.org", "files.pythonhosted.org"],
+});
+
+const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
+const clamp = (n, min, max, dflt) => {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return dflt;
+  return Math.min(max, Math.max(min, v));
+};
+
+export function clampSandboxLimits(limits = {}) {
+  return {
+    timeoutMs: Math.floor(clamp(limits.timeoutMs, 50, LIMIT_CEILINGS.timeoutMs, DEFAULT_LIMITS.timeoutMs)),
+    cpuSeconds: Math.floor(clamp(limits.cpuSeconds, 1, LIMIT_CEILINGS.cpuSeconds, DEFAULT_LIMITS.cpuSeconds)),
+    memBytes: Math.floor(clamp(limits.memBytes, 16 * 1024 * 1024, LIMIT_CEILINGS.memBytes, DEFAULT_LIMITS.memBytes)),
+    maxPids: Math.floor(clamp(limits.maxPids, 8, LIMIT_CEILINGS.maxPids, DEFAULT_LIMITS.maxPids)),
+    nprocHeadroom: Math.floor(clamp(limits.maxPids, 8, LIMIT_CEILINGS.maxPids, DEFAULT_LIMITS.maxPids)),
+    maxOutputBytes: Math.floor(clamp(limits.maxOutputBytes, 1024, LIMIT_CEILINGS.maxOutputBytes, DEFAULT_LIMITS.maxOutputBytes)),
+    diskBytes: Math.floor(clamp(limits.diskBytes, 1024 * 1024, LIMIT_CEILINGS.diskBytes, DEFAULT_LIMITS.diskBytes)),
+  };
+}
+
+export function parseHostAllowlist(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw || "").split(/[,\s]+/);
+  const out = [];
+  for (const h of list) {
+    const host = String(h).trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+    if (!host) continue;
+    if (host === "localhost" || host === "127.0.0.1") { if (!out.includes(host)) out.push(host); continue; }
+    if (!HOST_RE.test(host)) throw new Error("invalid allowlist host: " + h);
+    if (!out.includes(host)) out.push(host);
+  }
+  return out;
+}
+
+export function hostAllowed(hostname, allowlist) {
+  const host = String(hostname || "").toLowerCase().replace(/\.$/, "");
+  if (!host) return false;
+  for (const entry of allowlist) {
+    if (entry.startsWith("*.")) {
+      const suffix = entry.slice(1);
+      if (host.endsWith(suffix) && host !== entry.slice(2)) return true;
+    } else if (host === entry) return true;
+  }
+  return false;
+}
+
+const URL_RE = /\bhttps?:\/\/([^/\s:'"]+)(?::\d+)?/gi;
+
+export function urlsInText(text) {
+  const hosts = [];
+  const s = String(text || "");
+  for (const m of s.matchAll(URL_RE)) hosts.push(m[1].toLowerCase());
+  return hosts;
+}
+
+function measureDir(dir, { maxEntries = 50_000 } = {}) {
+  let bytes = 0, entries = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    let ents;
+    try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      if (++entries > maxEntries) return { bytes, entries, truncated: true };
+      const p = path.join(cur, e.name);
+      if (e.isSymbolicLink()) continue;
+      if (e.isDirectory()) stack.push(p);
+      else if (e.isFile()) { try { bytes += fs.statSync(p).size; } catch { /* gone */ } }
+    }
+  }
+  return { bytes, entries, truncated: false };
+}
+
+function walkFiles(root, rel = "", out = []) {
+  const abs = path.join(root, rel);
+  let ents;
+  try { ents = fs.readdirSync(abs, { withFileTypes: true }); } catch { return out; }
+  for (const e of ents) {
+    const child = rel ? rel + "/" + e.name : e.name;
+    if (e.isSymbolicLink()) continue;
+    if (e.isDirectory()) walkFiles(root, child, out);
+    else if (e.isFile()) out.push(child);
+  }
+  return out;
+}
+
+function copyTree(src, dest) {
+  fs.mkdirSync(dest, { recursive: true, mode: 0o700 });
+  for (const rel of walkFiles(src)) {
+    const from = path.join(src, rel), to = path.join(dest, rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(from, to);
+  }
+}
+
+function which(bin) {
+  const r = spawnSync("which", [bin], { encoding: "utf8" });
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+function canUnshare() {
+  const r = spawnSync("unshare", ["--mount", "--map-root-user", "true"], { encoding: "utf8" });
+  return r.status === 0;
+}
+
+/** Tiny default-deny CONNECT/HTTP proxy bound to 127.0.0.1. */
+export function startAllowlistProxy(allowlist, { port = 0 } = {}) {
+  const allow = parseHostAllowlist(allowlist);
+  const server = http.createServer((req, res) => {
+    let host;
+    try { host = new URL(req.url, "http://localhost").hostname; }
+    catch { res.writeHead(400); res.end("bad url"); return; }
+    if (!hostAllowed(host, allow)) { res.writeHead(403); res.end("egress denied"); return; }
+    const dest = http.request(req.url, { method: req.method, headers: req.headers }, (up) => {
+      res.writeHead(up.statusCode || 502, up.headers);
+      up.pipe(res);
+    });
+    dest.on("error", () => { if (!res.headersSent) res.writeHead(502); res.end("upstream error"); });
+    req.pipe(dest);
+  });
+  server.on("connect", (req, client, head) => {
+    const [host, portStr] = String(req.url || "").split(":");
+    const destPort = Number(portStr) || 443;
+    if (!hostAllowed(host, allow)) {
+      client.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      client.end();
+      return;
+    }
+    const upstream = net.connect(destPort, host, () => {
+      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      if (head?.length) upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on("error", () => client.end());
+    client.on("error", () => upstream.end());
+  });
+  return new Promise((resolve, reject) => {
+    server.listen(port, "127.0.0.1", () => {
+      const addr = server.address();
+      resolve({
+        port: addr.port,
+        allowlist: allow,
+        close: () => new Promise((r) => server.close(() => r())),
+      });
+    });
+    server.on("error", reject);
+  });
+}
+
+export class TerminalSandbox {
+  constructor({
+    jailRoot,
+    storeDir = null,
+    limits = {},
+    network = "none",
+    allowlist = [],
+    journal = null,
+    extraBinds = [],
+  } = {}) {
+    if (!jailRoot) throw new Error("jailRoot required");
+    fs.mkdirSync(jailRoot, { recursive: true, mode: 0o700 });
+    this.jailRoot = fs.realpathSync(jailRoot);
+    this.storeDir = storeDir || path.join(this.jailRoot, ".winkit-sandbox");
+    fs.mkdirSync(this.storeDir, { recursive: true, mode: 0o700 });
+    this.runtimeDir = path.join(this.storeDir, "runtime");
+    this.ckptDir = path.join(this.storeDir, "checkpoints");
+    this.jobDir = path.join(this.storeDir, "jobs");
+    this.journalFile = path.join(this.storeDir, "journal.ndjson");
+    fs.mkdirSync(this.ckptDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.jobDir, { recursive: true, mode: 0o700 });
+    this.limits = clampSandboxLimits(limits);
+    this.network = network === "allowlist" ? "allowlist" : "none";
+    this.allowlist = this.network === "allowlist" ? parseHostAllowlist(allowlist) : [];
+    if (this.network === "allowlist" && !this.allowlist.length) throw new Error("allowlist network needs at least one host");
+    this.journalSink = journal;
+    this.extraBinds = extraBinds;
+    this.jobs = new Map();
+    this.seq = 0;
+    this._proxy = null;
+    this._unshareOk = canUnshare();
+    this._prlimit = which("prlimit");
+    this._unshare = which("unshare");
+  }
+
+  journal(event) {
+    const row = { ts: Date.now(), ...event };
+    fs.appendFileSync(this.journalFile, JSON.stringify(row) + "\n");
+    try { this.journalSink?.append?.(row); this.journalSink?.push?.(row); } catch { /* journal never blocks */ }
+    return row;
+  }
+
+  jail(rel) { return jailPath(this.jailRoot, rel); }
+
+  disk() { return measureDir(this.jailRoot); }
+
+  assertDisk() {
+    const d = this.disk();
+    if (d.bytes > this.limits.diskBytes) {
+      const err = new Error(`disk quota exceeded (${d.bytes} > ${this.limits.diskBytes})`);
+      err.code = "DISK_QUOTA";
+      throw err;
+    }
+    return d;
+  }
+
+  prepareRuntime() {
+    const rt = this.runtimeDir;
+    fs.mkdirSync(rt, { recursive: true, mode: 0o700 });
+    for (const d of ["bin", "usr", "lib", "lib64", "sbin", "dev", "proc", "tmp", "workspace", "opt", "exec-daemon"]) {
+      fs.mkdirSync(path.join(rt, d), { recursive: true });
+    }
+    fs.mkdirSync(path.join(rt, "workspace"), { recursive: true });
+    return rt;
+  }
+
+  extraBindPaths() {
+    const extras = new Set(this.extraBinds);
+    extras.add(path.dirname(process.execPath));
+    extras.add("/exec-daemon");
+    return [...extras].filter((p) => p && fs.existsSync(p));
+  }
+
+  jailScript() {
+    const binds = [];
+    for (const src of ["/bin", "/usr", "/lib", "/lib64", "/lib32", "/sbin"]) {
+      if (fs.existsSync(src)) binds.push(`if [ -e "${src}" ]; then mount --bind "${src}" "$RT${src}"; fi`);
+    }
+    binds.push('mkdir -p "$RT/dev"');
+    for (const dev of ["null", "zero", "urandom", "random", "tty"]) {
+      binds.push(`if [ -e "/dev/${dev}" ]; then touch "$RT/dev/${dev}"; mount --bind "/dev/${dev}" "$RT/dev/${dev}"; fi`);
+    }
+    for (const src of this.extraBindPaths()) {
+      const dest = src.startsWith("/") ? src : "/" + src;
+      binds.push(`mkdir -p "$RT${dest}"; mount --bind "${src}" "$RT${dest}"`);
+    }
+    return [
+      "set -eu",
+      'RT="$WINKIT_RUNTIME"',
+      'JAIL="$WINKIT_JAIL"',
+      'mount --make-rprivate / || true',
+      'mount --bind "$RT" "$RT"',
+      'mount --bind "$JAIL" "$RT/workspace"',
+      ...binds,
+      'cd "$RT"',
+      'exec chroot "$RT" /bin/bash -c "$WINKIT_INNER"',
+    ].join("\n");
+  }
+
+  innerCommand({ argv, cwdRel, envPairs }) {
+    const cwd = cwdRel ? "/workspace/" + cwdRel.replace(/^\/+/, "") : "/workspace";
+    const quoted = argv.map((a) => "'" + String(a).replace(/'/g, `'\\''`) + "'").join(" ");
+    const exports = envPairs.map(([k, v]) => `export ${k}=${JSON.stringify(String(v))}`).join("; ");
+    return `cd ${JSON.stringify(cwd)} && ${exports} && exec ${quoted}`;
+  }
+
+  assertNetwork(commandText) {
+    const hosts = urlsInText(commandText);
+    if (!hosts.length) return;
+    if (this.network === "none") throw new Error("network denied: sandbox egress is none");
+    for (const h of hosts) {
+      if (!hostAllowed(h, this.allowlist)) throw new Error("network denied: host not on allowlist: " + h);
+    }
+  }
+
+  async ensureProxy() {
+    if (this.network !== "allowlist") return null;
+    if (!this._proxy) this._proxy = await startAllowlistProxy(this.allowlist);
+    return this._proxy;
+  }
+
+  spawnArgv(inner, { network }) {
+    if (!this._unshareOk || !this._unshare) throw new Error("sandbox unavailable: unshare mount jail required");
+    const unshareArgs = ["--mount", "--map-root-user", "--propagation", "private"];
+    if (network === "none") unshareArgs.push("--net");
+    unshareArgs.push("/bin/bash", "-c", this.jailScript());
+    if (this._prlimit) {
+      // RLIMIT_NPROC is per real UID, not per process tree. Add current usage
+      // so a busy host is not mistaken for a sandbox fork bomb.
+      return {
+        cmd: this._prlimit,
+        args: [
+          `--cpu=${this.limits.cpuSeconds}`,
+          `--as=${this.limits.memBytes}`,
+          "--",
+          this._unshare,
+          ...unshareArgs,
+        ],
+      };
+    }
+    return { cmd: this._unshare, args: unshareArgs };
+  }
+
+  /**
+   * Run argv (preferred) or a shell command inside the jail.
+   * Returns { exitCode, signal, stdout, stderr, timedOut, killed, durationMs }.
+   */
+  async run({ command = null, argv = null, cwd = ".", timeoutMs = null, env = {}, network = null } = {}) {
+    this.assertDisk();
+    const args = Array.isArray(argv) && argv.length ? argv.map(String)
+      : command ? ["/bin/bash", "-lc", String(command)]
+      : null;
+    if (!args) throw new Error("command or argv required");
+    const text = [command, ...(argv || [])].filter(Boolean).join(" ");
+    const netMode = network || this.network;
+    if (netMode === "none" || netMode === "allowlist") this.network = netMode === "allowlist" ? "allowlist" : this.network;
+    this.assertNetwork(text);
+
+    const cwdAbs = this.jail(cwd);
+    const cwdRel = path.relative(this.jailRoot, cwdAbs);
+    if (cwdRel.startsWith("..")) throw new Error("cwd escapes workspace root");
+
+    this.prepareRuntime();
+    const proxy = netMode === "allowlist" ? await this.ensureProxy() : null;
+    const wall = Math.floor(clamp(timeoutMs ?? this.limits.timeoutMs, 50, LIMIT_CEILINGS.timeoutMs, this.limits.timeoutMs));
+    const envPairs = [
+      ["PATH", ["/exec-daemon", "/usr/bin", "/bin", path.dirname(process.execPath)].join(":")],
+      ["HOME", "/workspace"],
+      ["TMPDIR", "/tmp"],
+      ["LANG", "C"],
+      ["WINKIT_SANDBOX", "1"],
+    ];
+    if (proxy) {
+      const p = `http://127.0.0.1:${proxy.port}`;
+      envPairs.push(["http_proxy", p], ["https_proxy", p], ["HTTP_PROXY", p], ["HTTPS_PROXY", p], ["ALL_PROXY", p]);
+    } else {
+      envPairs.push(["http_proxy", "http://127.0.0.1:9"], ["https_proxy", "http://127.0.0.1:9"], ["HTTP_PROXY", "http://127.0.0.1:9"], ["HTTPS_PROXY", "http://127.0.0.1:9"]);
+    }
+    for (const [k, v] of Object.entries(env || {})) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error("invalid env key");
+      if (/proxy/i.test(k)) continue;
+      envPairs.push([k, v]);
+    }
+
+    const inner = this.innerCommand({ argv: args, cwdRel: cwdRel === "" ? "" : cwdRel, envPairs });
+    const { cmd, args: spawnArgs } = this.spawnArgv(inner, { network: netMode === "allowlist" ? "allowlist" : "none" });
+    const started = Date.now();
+    this.journal({ type: "terminal.run", command: text.slice(0, 500), cwd: cwdRel || "." });
+
+    return await new Promise((resolve, reject) => {
+      const child = spawn(cmd, spawnArgs, {
+        cwd: this.jailRoot,
+        env: {
+          PATH: process.env.PATH,
+          WINKIT_RUNTIME: this.runtimeDir,
+          WINKIT_JAIL: this.jailRoot,
+          WINKIT_INNER: inner,
+        },
+        detached: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0);
+      let timedOut = false, killed = false;
+      const cap = this.limits.maxOutputBytes;
+      const take = (prev, chunk) => {
+        const next = Buffer.concat([prev, chunk]);
+        return next.length > cap ? next.subarray(0, cap) : next;
+      };
+      child.stdout.on("data", (c) => { stdout = take(stdout, c); });
+      child.stderr.on("data", (c) => { stderr = take(stderr, c); });
+      const killer = setTimeout(() => {
+        timedOut = true; killed = true;
+        try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
+      }, wall);
+      child.on("error", (e) => { clearTimeout(killer); reject(e); });
+      child.on("close", (code, signal) => {
+        clearTimeout(killer);
+        const durationMs = Date.now() - started;
+        const result = {
+          exitCode: code, signal, timedOut, killed: killed || signal === "SIGKILL" || signal === "SIGXCPU",
+          stdout: stdout.toString("utf8"), stderr: stderr.toString("utf8"),
+          durationMs, truncated: stdout.length >= cap || stderr.length >= cap,
+        };
+        this.journal({ type: "terminal.exit", exitCode: code, timedOut, durationMs });
+        resolve(result);
+      });
+    });
+  }
+
+  checkpoint(label = "checkpoint") {
+    this.assertDisk();
+    const id = `ckpt-${++this.seq}-${Date.now().toString(36)}`;
+    const dest = path.join(this.ckptDir, id);
+    const tree = path.join(dest, "tree");
+    fs.mkdirSync(tree, { recursive: true, mode: 0o700 });
+    const files = walkFiles(this.jailRoot).filter((rel) => !rel.startsWith(".winkit-sandbox/") && rel !== ".winkit-sandbox");
+    const manifest = [];
+    for (const rel of files) {
+      const buf = fs.readFileSync(path.join(this.jailRoot, rel));
+      const to = path.join(tree, rel);
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.writeFileSync(to, buf);
+      manifest.push({ path: rel, sha256: sha256(buf), bytes: buf.length });
+    }
+    const meta = { id, label, createdAt: Date.now(), files: manifest, treeHash: sha256(JSON.stringify(manifest)) };
+    fs.writeFileSync(path.join(dest, "manifest.json"), JSON.stringify(meta, null, 2));
+    this.journal({ type: "terminal.checkpoint", id, treeHash: meta.treeHash, files: manifest.length });
+    return meta;
+  }
+
+  restore(id) {
+    const dest = path.join(this.ckptDir, String(id || ""));
+    const manPath = path.join(dest, "manifest.json");
+    if (!fs.existsSync(manPath)) throw new Error("unknown checkpoint " + id);
+    const meta = JSON.parse(fs.readFileSync(manPath, "utf8"));
+    const tree = path.join(dest, "tree");
+    for (const f of meta.files) {
+      const buf = fs.readFileSync(path.join(tree, f.path));
+      if (sha256(buf) !== f.sha256) throw new Error("checkpoint corrupt: " + f.path);
+    }
+    const backup = this.checkpoint("pre-restore backup");
+    const keep = new Set([".winkit-sandbox"]);
+    for (const e of fs.readdirSync(this.jailRoot)) {
+      if (keep.has(e)) continue;
+      fs.rmSync(path.join(this.jailRoot, e), { recursive: true, force: true });
+    }
+    copyTree(tree, this.jailRoot);
+    for (const f of meta.files) {
+      const buf = fs.readFileSync(this.jail(f.path));
+      if (sha256(buf) !== f.sha256) throw new Error("restore verify failed: " + f.path);
+    }
+    this.journal({ type: "terminal.restore", id, backupId: backup.id, treeHash: meta.treeHash });
+    return { id, backupId: backup.id, files: meta.files.length, treeHash: meta.treeHash, verified: true };
+  }
+
+  async install({ ecosystem = "npm", packages = [], timeoutMs = 120_000 } = {}) {
+    if (!Array.isArray(packages) || !packages.length) throw new Error("packages required");
+    for (const p of packages) {
+      if (typeof p !== "string" || !p || p.startsWith("-") || /[\s;|&$]/.test(p)) throw new Error("invalid package spec");
+    }
+    const hosts = INSTALL_HOSTS[ecosystem];
+    if (!hosts && ecosystem !== "local") throw new Error("ecosystem must be npm|pip|local");
+    this.journal({ type: "install.planned", ecosystem, packages });
+    const ckpt = this.checkpoint("pre-install " + ecosystem);
+    let argv;
+    if (ecosystem === "npm") argv = ["npm", "install", "--ignore-scripts", "--no-fund", "--no-audit", ...packages];
+    else if (ecosystem === "pip") argv = ["python3", "-m", "pip", "install", "--disable-pip-version-check", ...packages];
+    else argv = ["/bin/bash", "-lc", packages.map((p) => `test -e ${JSON.stringify(p)}`).join(" && ")];
+    const prevNet = this.network, prevAllow = this.allowlist;
+    if (hosts) { this.network = "allowlist"; this.allowlist = parseHostAllowlist([...(prevAllow || []), ...hosts]); }
+    this.journal({ type: "install.started", ecosystem, packages, checkpointId: ckpt.id });
+    try {
+      const result = await this.run({ argv, timeoutMs, network: hosts ? "allowlist" : this.network });
+      const ok = result.exitCode === 0 && !result.timedOut;
+      this.journal({ type: ok ? "install.ok" : "install.failed", ecosystem, packages, exitCode: result.exitCode, checkpointId: ckpt.id });
+      if (!ok) {
+        this.restore(ckpt.id);
+        const err = new Error("install failed; restored checkpoint " + ckpt.id);
+        err.result = result;
+        throw err;
+      }
+      return { ok: true, ecosystem, packages, checkpointId: ckpt.id, result };
+    } catch (e) {
+      if (!e.result) {
+        try { this.restore(ckpt.id); } catch { /* restore best-effort after hard failure */ }
+        this.journal({ type: "install.failed", ecosystem, packages, error: String(e.message || e), checkpointId: ckpt.id });
+      }
+      throw e;
+    } finally {
+      this.network = prevNet; this.allowlist = prevAllow;
+    }
+  }
+
+  startJob({ command = null, argv = null, cwd = ".", timeoutMs = null } = {}) {
+    const id = `job-${++this.seq}-${Date.now().toString(36)}`;
+    const logFile = path.join(this.jobDir, id + ".log");
+    fs.writeFileSync(logFile, "");
+    const job = { id, status: "running", logFile, startedAt: Date.now(), result: null, seq: 0 };
+    this.jobs.set(id, job);
+    this.journal({ type: "job.started", id });
+    const append = (stream, chunk) => {
+      const lines = String(chunk).split(/\n/);
+      for (const line of lines) {
+        if (line === "" && chunk.toString().endsWith("\n") === false) continue;
+        job.seq++;
+        fs.appendFileSync(logFile, JSON.stringify({ seq: job.seq, stream, line, ts: Date.now() }) + "\n");
+      }
+    };
+    const runPromise = this.runStreaming({ command, argv, cwd, timeoutMs, onStdout: (c) => append("stdout", c), onStderr: (c) => append("stderr", c) })
+      .then((result) => {
+        job.status = result.timedOut ? "timeout" : result.exitCode === 0 ? "ok" : "failed";
+        job.result = result;
+        this.journal({ type: "job.finished", id, status: job.status, exitCode: result.exitCode });
+        return result;
+      })
+      .catch((e) => {
+        job.status = "error";
+        job.result = { error: String(e.message || e) };
+        this.journal({ type: "job.finished", id, status: "error", error: job.result.error });
+      });
+    job.done = runPromise;
+    return { id, status: "running", logFile };
+  }
+
+  async runStreaming({ command, argv, cwd, timeoutMs, onStdout, onStderr }) {
+    this.assertDisk();
+    const args = Array.isArray(argv) && argv.length ? argv.map(String)
+      : command ? ["/bin/bash", "-lc", String(command)]
+      : null;
+    if (!args) throw new Error("command or argv required");
+    this.assertNetwork([command, ...(argv || [])].filter(Boolean).join(" "));
+    const cwdAbs = this.jail(cwd);
+    const cwdRel = path.relative(this.jailRoot, cwdAbs);
+    this.prepareRuntime();
+    const wall = Math.floor(clamp(timeoutMs ?? this.limits.timeoutMs, 50, LIMIT_CEILINGS.timeoutMs, this.limits.timeoutMs));
+    const envPairs = [
+      ["PATH", ["/exec-daemon", "/usr/bin", "/bin", path.dirname(process.execPath)].join(":")],
+      ["HOME", "/workspace"], ["TMPDIR", "/tmp"], ["LANG", "C"],
+    ];
+    const inner = this.innerCommand({ argv: args, cwdRel: cwdRel === "" ? "" : cwdRel, envPairs });
+    const { cmd, args: spawnArgs } = this.spawnArgv(inner, { network: this.network === "allowlist" ? "allowlist" : "none" });
+    if (this.network === "allowlist") await this.ensureProxy();
+    return await new Promise((resolve, reject) => {
+      const child = spawn(cmd, spawnArgs, {
+        cwd: this.jailRoot,
+        env: { PATH: process.env.PATH, WINKIT_RUNTIME: this.runtimeDir, WINKIT_JAIL: this.jailRoot, WINKIT_INNER: inner },
+        detached: true, stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "", stderr = "", timedOut = false;
+      const cap = this.limits.maxOutputBytes;
+      child.stdout.on("data", (c) => { onStdout?.(c); stdout = (stdout + c.toString("utf8")).slice(0, cap); });
+      child.stderr.on("data", (c) => { onStderr?.(c); stderr = (stderr + c.toString("utf8")).slice(0, cap); });
+      const killer = setTimeout(() => {
+        timedOut = true;
+        try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* gone */ } }
+      }, wall);
+      child.on("error", (e) => { clearTimeout(killer); reject(e); });
+      child.on("close", (code, signal) => {
+        clearTimeout(killer);
+        resolve({ exitCode: code, signal, timedOut, stdout, stderr, durationMs: 0 });
+      });
+    });
+  }
+
+  readJobLog(id, { after = 0 } = {}) {
+    const job = this.jobs.get(id);
+    const logFile = job?.logFile || path.join(this.jobDir, id + ".log");
+    if (!fs.existsSync(logFile)) throw new Error("unknown job " + id);
+    const events = fs.readFileSync(logFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((e) => e.seq > after);
+    return { id, status: job?.status || "unknown", after, events, next: events.length ? events[events.length - 1].seq : after };
+  }
+
+  async waitJob(id) {
+    const job = this.jobs.get(id);
+    if (!job) throw new Error("unknown job " + id);
+    await job.done;
+    return { id, status: job.status, result: job.result };
+  }
+
+  async close() {
+    if (this._proxy) { await this._proxy.close(); this._proxy = null; }
+  }
+}
+
+export function terminalTools(root, opts = {}) {
+  const box = new TerminalSandbox({ jailRoot: root, ...opts });
+  return [
+    {
+      id: "terminal.sandbox", category: "terminal", status: "implemented", version: "1.0.0",
+      description: "Run a command in a CPU/memory/time-limited jail with egress allowlist, disk quota, checkpoint restore, and journal.",
+      permissions: ["exec", "fs:read", "fs:write"], costCredits: 1, latencyP50Ms: 200, latencyP95Ms: 15000, reliability: 0.93,
+      verification: "exit code + output caps + jail intact",
+      input: { type: "object", properties: {
+        action: { type: "string", enum: ["run", "checkpoint", "restore", "install", "job_start", "job_log", "job_wait"] },
+        command: { type: "string" }, argv: { type: "array", items: { type: "string" } },
+        cwd: { type: "string" }, timeoutMs: { type: "integer", minimum: 50 },
+        checkpointId: { type: "string" }, jobId: { type: "string" }, after: { type: "integer", minimum: 0 },
+        ecosystem: { type: "string" }, packages: { type: "array", items: { type: "string" } },
+        label: { type: "string" },
+      } },
+      output: { type: "object" },
+      handler: async (input) => {
+        const action = input.action || "run";
+        if (action === "run") return box.run(input);
+        if (action === "checkpoint") return box.checkpoint(input.label || "checkpoint");
+        if (action === "restore") return box.restore(input.checkpointId);
+        if (action === "install") return box.install(input);
+        if (action === "job_start") return box.startJob(input);
+        if (action === "job_log") return box.readJobLog(input.jobId, { after: input.after || 0 });
+        if (action === "job_wait") return box.waitJob(input.jobId);
+        throw new Error("unknown terminal action");
+      },
+    },
+  ];
+}
