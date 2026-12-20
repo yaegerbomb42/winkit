@@ -51,3 +51,17 @@ test("waitlist dedupe survives restart via existing JSONL seed", () => {
   assert.equal(w2.join({ email: "b@example.com" }).duplicate, true);
   assert.equal(lines.length, 1);
 });
+
+test("status probe cancels the response body instead of holding the connection", async () => {
+  const { probe } = await import("../daemon/ops/status.mjs");
+  let cancelled = false;
+  const body = new ReadableStream({
+    pull(c) { c.enqueue(new Uint8Array(65536).fill(0x78)); },
+    cancel() { cancelled = true; },
+  });
+  const out = await probe("x", "http://127.0.0.1/", async () => new Response(body, { status: 200 }));
+  assert.deepEqual(out, { name: "x", state: "operational", detail: "HTTP 200" });
+  assert.equal(cancelled, true);
+  const degraded = await probe("y", "http://127.0.0.1/", async () => new Response("no", { status: 503 }));
+  assert.equal(degraded.state, "degraded");
+});

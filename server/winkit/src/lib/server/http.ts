@@ -10,7 +10,7 @@ export const jsonResponse = (status: number, body: unknown, headers: Record<stri
  * unauthenticated, chunked — no Content-Length to pre-check) request could
  * exhaust memory before any size check ran. Throws "request too large".
  */
-export async function readTextCapped(req: Request, limit: number): Promise<string> {
+export async function readTextCapped(req: Pick<Request, "headers" | "body">, limit: number): Promise<string> {
   const declared = Number(req.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) throw new Error("request too large");
   let text = "";
@@ -40,6 +40,35 @@ export async function readTextCapped(req: Request, limit: number): Promise<strin
     }
   }
   return text;
+}
+
+/** Best-effort cancel of an unread upstream body; false if it already errored. */
+export async function cancelUnreadBody(r: Response): Promise<boolean> {
+  if (!r.body) return true;
+  return r.body.cancel().then(() => true, () => false);
+}
+
+/**
+ * Capped JSON read for small upstream acks/state (Slack chat.postMessage,
+ * daemon /state): buffering via .json() would pull the whole body, so a compromised or
+ * misbehaving upstream could exhaust memory with one reply. Oversized,
+ * invalid, or unreadable bodies yield {} — the same verdict callers already
+ * gave a parse failure. The stream is cancelled past the cap.
+ */
+export async function readResponseJsonCapped(r: Response, limit: number): Promise<Record<string, unknown>> {
+  // On failure (oversized/invalid stream) release the body explicitly:
+  // the declared-length refusal throws before any read or cancel.
+  const text = await readTextCapped(r, limit).then((t) => t, async () => {
+    await cancelUnreadBody(r);
+    return "";
+  });
+  if (!text.trim()) return {};
+  try {
+    const j: unknown = JSON.parse(text);
+    return j && typeof j === "object" ? (j as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export async function readJson(req: Request, limit = 1024 * 1024): Promise<Record<string, unknown>> {
