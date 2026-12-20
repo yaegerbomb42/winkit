@@ -27,7 +27,7 @@
 <meta name="twitter:description" content="One task, one time budget, one output. Free providers or your own compute; no account, keys stay in your browser.">
 <meta name="twitter:image" content="https://winkit.live/assets/og-card.png">
 <meta name="twitter:image:alt" content="Winkit — give it a deadline, not a dial">
-<meta name="theme-color" content="#faf8f3">
+<meta name="theme-color" content="#090b10">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Winkit">
@@ -38,9 +38,9 @@
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <style>
   :root{
-    --bg:#faf8f3; --surface:#fffdf8; --ink:#1c1a17; --muted:#716b5f;
-    --line:#e2dccc; --green:#177245; --green-dark:#0f5a35; --green-soft:#e7f2ea;
-    --danger:#b3261e; --radius:16px;
+    --bg:#090b10; --surface:#11141b; --ink:#f2f4fb; --muted:#979faf;
+    --line:#292d36; --green:#346efa; --green-dark:#5b8cff; --green-soft:#182441;
+    --danger:#ff8a80; --radius:17px; color-scheme:dark;
     --sat:env(safe-area-inset-top,0px); --sab:env(safe-area-inset-bottom,0px);
     --sal:env(safe-area-inset-left,0px); --sar:env(safe-area-inset-right,0px);
   }
@@ -80,10 +80,10 @@
   .pane-box h3{margin:0 0 6px;font-size:14px}
   h1{font-size:clamp(26px,5vw,38px);line-height:1.15;letter-spacing:-.025em;margin:0 0 8px;font-weight:700}
   .sub{color:var(--muted);margin:0 0 26px;font-size:16px;max-width:34em}
-  .bar{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
+  .bar{background:var(--surface);box-shadow:0 18px 50px #0008,inset 0 1px #ffffff14;border:1px solid var(--line);border-radius:var(--radius);padding:14px 14px 10px;transition:border-color .15s}
   .bar:focus-within{border-color:var(--green)}
   #task{width:100%;border:0;outline:0;background:transparent;resize:none;font:inherit;font-size:18px;line-height:1.45;color:var(--ink);min-height:52px;max-height:38dvh;padding:2px 4px}
-  #task::placeholder{color:#6f695d}
+  #task::placeholder{color:#a7b0bf}
   .bar-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
   .presets{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 240px;min-width:0}
   .presets:empty{display:none}
@@ -257,7 +257,7 @@
   .wrap.chat-wide{max-width:1180px}
   #view-chat{padding-top:18px}
   .chat-shell{display:grid;grid-template-columns:220px minmax(0,1fr) minmax(400px,1.2fr);gap:14px;align-items:start}
-  .chat-side,.chat-main,.computer-pane{background:var(--surface);border:1.5px solid var(--line);border-radius:var(--radius);padding:14px}
+  .chat-side,.chat-main,.computer-pane{background:var(--surface);box-shadow:0 14px 40px #0006;border:1px solid var(--line);border-radius:var(--radius);padding:14px}
   .chat-side h2,.computer-pane h2{font-size:15px;margin:0 0 10px;letter-spacing:-.01em}
   .chat-runs{list-style:none;margin:10px 0;padding:0;max-height:52dvh;overflow:auto}
   .chat-runs li{border-top:1px solid var(--line)}
@@ -306,10 +306,10 @@
   </header>
   <main>
     <section id="view-home">
-      <h1>What should run?</h1>
-      <p class="sub">One task bar. Six choices. Press Start — then watch the VM, telemetry, thinking, files, or output only if you want to. Your key stays in this browser.</p>
+      <h1>Give AI a computer.</h1>
+      <p class="sub">One task bar. Six choices. Paste a GitHub link or describe a task, press Start, watch the VM, telemetry, thinking, files, or output only if you want to.</p>
       <form class="bar" id="bar-form">
-        <textarea id="task" rows="2" placeholder="Describe the task — e.g. “Research three launch angles and draft the best one”" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
+        <textarea id="task" rows="2" placeholder="Paste a GitHub repo link to run it — or describe any task" autocomplete="off" aria-label="Task" aria-describedby="preset-hint home-notice"></textarea>
         <div class="bar-row">
           <span class="quiet" id="config-summary" aria-live="polite"></span>
           <button type="submit" id="start" disabled>Start</button>
@@ -1249,6 +1249,7 @@ const TASK_TEMPLATES = [
 ];
 /* Runnable first tasks: complete prompts, Start-ready, no signup. */
 const FIRST_TASK_TEMPLATES = [
+  { id: "github-running-app", title: "GitHub repo → running app", preset: "1h", prompt: "Run this GitHub repository and show me the working app: https://github.com/OWNER/REPO — replace OWNER/REPO first. Clone it in the workspace, read its setup instructions, install dependencies, start it, open it in the browser, verify the homepage renders, explain how it works, and leave the workspace ready so I can ask for a change next. If you cannot actually run or verify it, say UNCERTAIN and name the exact blocker — never claim it is running without evidence." },
   { id: "hello-brief", title: "5-bullet local LLM brief", preset: "10m", prompt: "Write a 5-bullet brief on what a local LLM can do on a typical laptop today. Lead with the short answer, keep each bullet concrete, and say plainly what you could not verify." },
   { id: "landing-outline", title: "One-page landing outline", preset: "10m", prompt: "Draft a one-page landing outline for a small local-first tool: headline, three sections, and a single call to action. No signup wall. Plain language." },
   { id: "pr-checklist", title: "PR review checklist", preset: "10m", prompt: "List 8 concrete checks for reviewing a pull request, then apply them to a tiny invented diff. Mark each check pass, fail, or unknown. Do not claim a test ran unless you actually ran it." }

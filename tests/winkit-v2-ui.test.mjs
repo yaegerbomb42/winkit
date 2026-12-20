@@ -314,7 +314,7 @@ assert.ok(html.includes("home-run-link"), "home offers a way back to a running t
 assert.ok(js.includes('$("home-run-link").hidden = false') && js.includes('$("home-run-link").hidden = true'), "home run-in-progress link shows only during a run");
 assert.ok(js.includes('if (e.key === "h") { show(active ? "run" : "home")'), "h returns to the running task, not the home bar");
 assert.match(html, /\.presets\{[^}]*flex-wrap:wrap/, "presets wrap instead of hiding Until done off-screen");
-assert.ok(html.includes("#task::placeholder{color:#6f695d}"), "placeholder contrast meets WCAG AA (5.36:1 on surface)");
+assert.ok(html.includes("#task::placeholder{color:#a7b0bf}"), "placeholder contrast meets WCAG AA on dark surface");
 assert.ok(js.includes('$("past-link").addEventListener("click", renderPast)'), "home Past runs link opens the past view");
 assert.ok(js.includes('$("output-past").addEventListener("click", renderPast)'), "output Past runs button opens the past view");
 assert.ok(js.includes("keepFocusKey === choice.key") && js.includes("b.focus()"), "choice re-render keeps keyboard focus");
@@ -504,4 +504,8 @@ const normalizeRunConfig = new Function("RUN_CONFIG_OPTIONS", "RUN_CONFIG_DEFAUL
 assert.deepEqual(normalizeRunConfig(null), { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).power, "free");
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).vm, "off");
+assert.ok(html.includes("Give AI a computer."), "zip UI hero adopted");
+assert.ok(js.includes("github-running-app"), "GitHub famous-job template present");
+assert.ok(html.includes("--bg:#090b10"), "zip dark workspace palette adopted");
+assert.ok(!html.includes("Demo desktop") && !html.includes("Winkit OS"), "no simulated desktop from zip");
 console.log("dead-simple config checks passed");
