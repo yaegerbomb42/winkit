@@ -146,8 +146,29 @@ async function timedFetch(url: string, init: RequestInit, ms = 12_000, fetchImpl
  */
 export const MAX_PROBE_BODY_BYTES = 4 * 1024 * 1024;
 
-async function readBodyCapped(r: Response, maxBytes = MAX_PROBE_BODY_BYTES): Promise<string | null> {
+/** Best-effort cancel of an unread response body; false if it already errored. */
+export async function cancelResponseBody(r: Response): Promise<boolean> {
+  if (!r.body) return true;
+  return r.body.cancel().then(() => true, () => false);
+}
+
+/**
+ * Streaming capped body read for untrusted provider responses. Returns null
+ * past the cap (stream cancelled), or the bounded prefix when truncate is set
+ * (error-detail reads). A declared Content-Length over the cap is refused
+ * without pulling the body, unless truncating.
+ */
+export async function readBodyCapped(
+  r: Response,
+  maxBytes = MAX_PROBE_BODY_BYTES,
+  opts: { truncate?: boolean } = {},
+): Promise<string | null> {
   if (!r.body) return "";
+  const declared = Number(r.headers.get("content-length"));
+  if (!opts.truncate && Number.isFinite(declared) && declared > maxBytes) {
+    await cancelResponseBody(r);
+    return null;
+  }
   const reader = r.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -159,7 +180,9 @@ async function readBodyCapped(r: Response, maxBytes = MAX_PROBE_BODY_BYTES): Pro
       if (total > maxBytes) {
         // Best-effort: an already-errored stream needs no cancel; cap verdict stands.
         await reader.cancel().then(() => true, () => false);
-        return null;
+        if (!opts.truncate) return null;
+        chunks.push(value.subarray(0, Math.max(0, value.byteLength - (total - maxBytes))));
+        break;
       }
       chunks.push(value);
     }
@@ -180,13 +203,13 @@ async function drainCapped(r: Response): Promise<boolean> {
   }
 }
 
-async function readJsonCapped(r: Response): Promise<{ json: unknown; oversized: boolean }> {
-  const text = await readBodyCapped(r).catch(() => "");
-  if (text === null) return { json: null, oversized: true };
+export async function readJsonCapped(r: Response): Promise<{ json: unknown; oversized: boolean; invalid: boolean }> {
+  const text = await readBodyCapped(r).then((t) => t, () => "");
+  if (text === null) return { json: null, oversized: true, invalid: false };
   try {
-    return { json: JSON.parse(text), oversized: false };
+    return { json: JSON.parse(text), oversized: false, invalid: false };
   } catch {
-    return { json: null, oversized: false };
+    return { json: null, oversized: false, invalid: true };
   }
 }
 
