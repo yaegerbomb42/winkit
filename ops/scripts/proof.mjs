@@ -362,8 +362,6 @@ function buildRunChecks(ctx) {
 
   // The unused helper keeps `blocked()` honest for future checks; it is not
   // a check itself. (No-op reference avoids exporting dead code.)
-  void blocked;
-
   return [health, auth, task, replay, computer, quota, deadlineCheck];
 }
 
