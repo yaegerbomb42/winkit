@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { jailPath } from "./coding.mjs";
+import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 import { FREE_PROVIDERS } from "../../shared/free-providers.mjs";
 
 export const MEDIA_KINDS = Object.freeze(["image", "audio", "transcript", "tts"]);
@@ -151,9 +152,9 @@ export function createMediaLibrary({ root, now = () => Date.now() } = {}) {
   };
   const save = (idx) => {
     const indexFile = path.join(ensureDir(), "index.json");
-    const tmp = indexFile + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(idx, null, 2));
-    fs.renameSync(tmp, indexFile);
+    // Exclusive-create random temp: a planted "index.json.tmp" symlink
+    // must not redirect this jailed write outside the workspace.
+    writeFileAtomicSync(indexFile, JSON.stringify(idx, null, 2), { mode: 0o644 });
   };
   const writeArtifact = (id, ext, bytes) => {
     const file = path.join(ensureDir(), id + ext);
