@@ -28,6 +28,11 @@
 //     subscription — EntitlementStore falls back to a unique customer
 //     match; a real Stripe dispute object has no customer field, so
 //     the endpoint must retrieve/expand the charge to supply it).
+//   - Only subscription-linked payment events drive the FSM: a one-off
+//     Stripe invoice/checkout (mode=payment, no subscription id) or a
+//     Paddle transaction without subscription_id is ignored, so paying
+//     or failing an unrelated one-off charge can neither clear a
+//     past_due grace, start one, nor provision a tier.
 //   - Period ends are validated, not trusted: Stripe unix seconds
 //     outside 2000..2100 (e.g. a millisecond value) are rejected
 //     instead of stored as a far-future date.
@@ -172,6 +177,12 @@ function normalizeStripe(payload, env, livemode) {
       if (!Object.hasOwn(TIERS, obj.metadata?.tier ?? "")) {
         return ignored(`checkout session metadata tier is not a known tier: ${String(obj.metadata?.tier)}`);
       }
+      // A one-off checkout (mode=payment) is not a subscription: it must
+      // not provision a hosted tier. Subscription checkouts carry the
+      // subscription id (and subscription.created re-provisions anyway).
+      if (!refId(obj.subscription)) {
+        return ignored("checkout session is not a subscription checkout (no subscription id)");
+      }
       return event({
         ...base, type: "checkout_completed",
         accountId: fromRef ?? fromMeta, tier: obj.metadata.tier,
@@ -182,6 +193,15 @@ function normalizeStripe(payload, env, livemode) {
     case "invoice.payment_failed":
     case "invoice.paid":
     case "invoice.payment_succeeded": {
+      // A one-off/manual invoice is not a subscription renewal: paying
+      // it must not clear a past_due grace, failing it must not start
+      // one. Only subscription-linked invoices drive the FSM (the
+      // Paddle transaction.completed guard, applied symmetrically).
+      const providerSubscriptionId = refId(obj.subscription)
+        ?? refId(obj.parent?.subscription_details?.subscription);
+      if (!providerSubscriptionId) {
+        return ignored(`${type} is not a subscription invoice (no subscription id)`);
+      }
       const currentPeriodEnd = periodEndFromUnixSec(obj.lines?.data?.[0]?.period?.end);
       if (currentPeriodEnd === null) return ignored("invalid invoice period end");
       return event({
@@ -189,8 +209,7 @@ function normalizeStripe(payload, env, livemode) {
         type: type === "invoice.payment_failed" ? "payment_failed" : "payment_succeeded",
         accountId: accountId(obj.metadata?.accountId),
         providerCustomerId: refId(obj.customer),
-        providerSubscriptionId: refId(obj.subscription)
-          ?? refId(obj.parent?.subscription_details?.subscription),
+        providerSubscriptionId,
         currentPeriodEnd: type === "invoice.payment_failed" ? undefined : currentPeriodEnd,
       });
     }
@@ -249,6 +268,11 @@ function normalizePaddle(payload, env) {
 
   switch (type) {
     case "transaction.payment_failed":
+      // Same guard as transaction.completed below: a one-off purchase
+      // failing is not a subscription payment failure.
+      if (!refId(data.subscription_id)) {
+        return ignored("transaction.payment_failed without subscription_id is not a subscription payment failure");
+      }
       return event({
         ...base, type: "payment_failed",
         accountId: accountId(data.custom_data?.accountId),
