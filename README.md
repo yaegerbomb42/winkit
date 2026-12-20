@@ -27,12 +27,12 @@ systems, each learned from verified outcomes rather than vibes:
 Every run teaches the router: only measured, verified outcomes update the
 learning loop, and shipped defaults change only through an offline eval gate.
 
-## Try it in 2 minutes
+## Try it — about 2 minutes once you have a free key
 
 1. Open https://winkit.live
 2. Type a task, pick a time budget.
-3. Connect a free model when asked — Gemini, OpenRouter `:free`, Groq, or
-   Cerebras (paste key → validated live → free models only), or local Ollama.
+3. Connect a free model when asked — Gemini, OpenRouter `:free`, or Groq
+   (paste key → validated live → free models only), or local Ollama.
    Your key stays in your browser's local storage and goes only to the
    provider you pick. No account, no paid tier, no ads.
 4. Watch the trajectory, get the output. Dashboard (one tap, or `d` key):

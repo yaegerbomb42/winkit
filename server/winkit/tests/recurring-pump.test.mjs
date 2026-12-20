@@ -7,7 +7,7 @@ import path from "node:path";
 import { nextRun, validateSchedule, createRecurringTask, createStore, addTask } from "../daemon/runs/recurring.mjs";
 import { isQuietHours, nextAllowedTime, buildNotificationEvent } from "../daemon/runs/notify.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
-import { sendNotification, notifySenderConfig, notifySenderEnabled } from "../daemon/runs/notify-sender.mjs";
+import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
 
 /* ---- DST (IANA timeZone) ---- */
 
@@ -178,4 +178,67 @@ test("sender: quiet hours defer, dedupe blocks repeats", async () => {
   });
   assert.deepEqual(out.skipped, ["quiet-hours"]);
   assert.equal(new Date(out.deferredUntil).toISOString(), "2026-01-05T13:00:00.000Z");
+});
+
+test("sender: quiet-hours deferral does not consume dedupe — retry at deferredUntil delivers", async () => {
+  const config = notifySenderConfig({ WINKIT_NOTIFY_WEBHOOK_URL: "https://example.com/hook" });
+  const quiet = { start: "22:00", end: "07:00", timeZone: "America/Chicago" };
+  const dedupe = createDedupeStore();
+  let fetches = 0;
+  const fetchImpl = async () => { fetches++; return { status: 200 }; };
+  const deferred = await sendNotification(event(), {
+    config, quietHours: quiet, dedupe, nowMs: Date.UTC(2026, 0, 5, 6), fetchImpl,
+  });
+  assert.deepEqual(deferred.skipped, ["quiet-hours"]);
+  assert.equal(fetches, 0);
+  const retry = await sendNotification(event(), {
+    config, quietHours: quiet, dedupe, nowMs: deferred.deferredUntil, fetchImpl,
+  });
+  assert.equal(retry.delivered.webhook.ok, true);
+  assert.equal(fetches, 1);
+  const again = await sendNotification(event(), {
+    config, quietHours: quiet, dedupe, nowMs: deferred.deferredUntil + 60_000, fetchImpl,
+  });
+  assert.deepEqual(again.skipped, ["duplicate"]);
+  assert.equal(fetches, 1);
+});
+
+test("sender: all-retries-failed does not consume dedupe — later healthy retry delivers", async () => {
+  const config = notifySenderConfig({ WINKIT_NOTIFY_WEBHOOK_URL: "https://example.com/hook" });
+  const dedupe = createDedupeStore();
+  const nowMs = 1_700_000_000_000;
+  const failed = await sendNotification(event(), {
+    config, dedupe, nowMs, sleep: async () => {}, fetchImpl: async () => ({ status: 503 }),
+  });
+  assert.equal(failed.delivered.webhook.ok, false);
+  let fetches = 0;
+  const retry = await sendNotification(event(), {
+    config, dedupe, nowMs: nowMs + 600_000, sleep: async () => {},
+    fetchImpl: async () => { fetches++; return { status: 200 }; },
+  });
+  assert.equal(retry.delivered.webhook.ok, true);
+  assert.equal(fetches, 1);
+});
+
+test("sender: partial delivery retries only the failed channel", async () => {
+  const config = notifySenderConfig({
+    WINKIT_NOTIFY_WEBHOOK_URL: "https://example.com/hook",
+    WINKIT_NOTIFY_EMAIL_TO: "james@example.com",
+    WINKIT_NOTIFY_EMAIL_ENDPOINT: "https://mail.example.com/send",
+  });
+  const dedupe = createDedupeStore();
+  const nowMs = 1_700_000_000_000;
+  const counts = { hook: 0, mail: 0 };
+  let mailStatus = 503;
+  const fetchImpl = async (url) => {
+    if (url.includes("mail.")) { counts.mail++; return { status: mailStatus }; }
+    counts.hook++; return { status: 200 };
+  };
+  const first = await sendNotification(event(), { config, dedupe, nowMs, sleep: async () => {}, fetchImpl });
+  assert.equal(first.delivered.webhook.ok, true);
+  assert.equal(first.delivered.email.ok, false);
+  mailStatus = 202;
+  const retry = await sendNotification(event(), { config, dedupe, nowMs: nowMs + 600_000, sleep: async () => {}, fetchImpl });
+  assert.equal(retry.delivered.email.ok, true);
+  assert.equal(counts.hook, 1); // webhook not re-sent
 });

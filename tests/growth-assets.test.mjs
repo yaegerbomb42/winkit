@@ -37,25 +37,34 @@ assert.ok(launch.includes("og:image"), "launch doc carries the og:image wiring s
 
 
 /* Live wiring: index.html must actually reference the card (absolute URL,
-   summary_large_card), and the site deploy must publish assets/ — a missing
+   summary_large_image), and the site deploy must publish assets/ — a missing
    SITE_PATHS entry is a 404 on winkit.live even though the file is in repo. */
 const index = read("index.html");
 for (const meta of [
   'property="og:image" content="https://winkit.live/assets/og-card.png"',
   'property="og:image:width" content="1200"',
   'property="og:image:height" content="630"',
-  'name="twitter:card" content="summary_large_card"',
+  'name="twitter:card" content="summary_large_image"',
   'name="twitter:image" content="https://winkit.live/assets/og-card.png"',
 ]) assert.ok(index.includes(meta), `index.html meta: ${meta}`);
 const vps = read("ops/scripts/vps.mjs");
 assert.match(vps, /SITE_PATHS = \[[\s\S]*?"assets"/, "deploy-site SITE_PATHS includes assets/");
 
+/* Stranger-path guards: OG card wired into index.html; dead mirror and
+   card-gated trial never presented as free/live. */
+assert.ok(index.includes('property="og:image" content="https://winkit.live/assets/og-card.png"'), "og:image wired");
+assert.ok(index.includes('name="twitter:card" content="summary_large_image"'), "twitter large card");
+assert.ok(index.includes('name="twitter:image"'), "twitter:image wired");
+const readme = read("README.md");
+assert.ok(!readme.includes("yaegerbomb42.github.io"), "README must not link dead mirror");
+assert.ok(!/Cerebras \(paste key/.test(readme), "Cerebras trial not in free connect list");
+
 console.log("growth-assets: ok");
 
 /* Dead-domain guard: yaegerbomb42.github.io 404s since the repo rename
    (verified 2026-12-19); no growth surface may advertise it. Historical
-   docs/archives are out of scope — only what strangers/shares see. */
-for (const f of ["README.md", "AGENTS.md", "assets/og-card.svg",
+   docs/archives and the AGENTS.md do-not-link warning are out of scope — only what strangers/shares see. */
+for (const f of ["README.md", "assets/og-card.svg",
                  "assets/make-og-card.py", "docs/launch.md", "llms.txt",
                  "index.html", "robots.txt", "sitemap.xml"]) {
   assert.ok(!read(f).includes("yaegerbomb42.github.io"),

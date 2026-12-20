@@ -22,6 +22,13 @@ node ops/scripts/vps.mjs doctor --public   # network only; no SSH key needed
 make doctor                               # full doctor (SSH, containers, disk, TLS)
 ```
 
+## Live proof and scorecards
+
+`make proof`, `make stranger` and `make scorecard` exercise a real daemon and
+generate honest PASS/FAIL/UNCERTAIN reports (a missing signal is never a pass).
+See [LIVE-PROOF.md](LIVE-PROOF.md) for targets, verdict semantics, crash
+recovery and quota reconciliation.
+
 ## CI workflows
 
 | Workflow | Trigger | What it does |

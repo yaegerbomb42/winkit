@@ -29,6 +29,14 @@ per commit — see `git log -- server/winkit` for the full record.
   chunked transcribe, TTS, library provenance; approval-gated exactly-once
   email/message sends with timezone scheduling; price/news/site watchers with
   diff evidence, deadline daemon runs, and a kill switch.
+- Terminal sandbox (`daemon/tools/terminal.mjs`): CPU/memory/time limits, default-deny network with host allowlist, chroot fs jail, checkpoint/restore, journaled installs, and long-job log streaming.
+- Docs and data tools (`docs.mjs`, `data.mjs`): PDF/DOCX/XLSX/PPTX/CSV parse-transform, chart artifacts, and deterministic table reconciliation that fails closed on mismatch.
+- Search agent: query decomposition, contradiction detection, source-quality
+  scoring, deadline-bounded deep research, and a citation gate that requires
+  every claim sentence to cite a merged result.
+- Browser agent: SSRF-gated navigate, forms, structured extraction,
+  jailed download/upload, credential-free login handoff, anti-flake retries
+  with screenshot evidence, and origin-scoped site memory.
 ## [0.3.0] - 2026-12-19
 
 Pillars era: 24/7 operation, token efficiency, model routing, and the
