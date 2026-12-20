@@ -266,3 +266,25 @@ test("paused subscriptions normalize to subscription_paused, resumed to updated"
   assert.equal(resumed.event?.type, "subscription_updated");
   assert.equal(resumed.event.tier, "pro");
 });
+
+test("subscription events without a subscription id are ignored, never provisioned", () => {
+  // Without the id the record can never be matched by later events or
+  // stale-guarded; real provider payloads always carry it.
+  const stripeCreated = stripeSub("customer.subscription.created", { id: undefined });
+  assert.match(normalizeWebhookEvent(
+    { provider: "stripe", payload: stripeCreated, env: ENV }).ignored,
+    /no subscription id/);
+  const stripeDeleted = stripeSub("customer.subscription.deleted", { id: undefined });
+  assert.match(normalizeWebhookEvent(
+    { provider: "stripe", payload: stripeDeleted, env: ENV }).ignored,
+    /no subscription id/);
+  const paddle = (event_type) => ({ event_id: "evt_p9", event_type, data: {
+    status: "active", customer_id: "ctm_1",
+    custom_data: { accountId: "acct_1" },
+    items: [{ price: { id: "pri_pro" } }] } });
+  for (const type of ["subscription.created", "subscription.canceled"]) {
+    assert.match(normalizeWebhookEvent(
+      { provider: "paddle", payload: paddle(type), env: ENV }).ignored,
+      /no subscription id/, type);
+  }
+});
