@@ -242,3 +242,56 @@ test("store: failed persist rolls back in-memory state so a retry can heal", () 
   assert.equal(new EntitlementStore(store.file).get("acct_1").status, "active");
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("unknown/corrupt entitlement state fails closed, never unlimited", () => {
+  const { record } = applyBillingEvent(null, created(), T0);
+  // Unknown status (legacy/corrupt record): not silently allowed.
+  for (const status of ["trialing", "???", undefined]) {
+    const r = canStartRun({ ...record, status }, { activeRuns: 0, now: T0 });
+    assert.equal(r.allowed, false, String(status));
+    assert.match(r.reason, /unknown entitlement status/);
+  }
+  // Missing/NaN ceiling is not an unlimited ceiling.
+  for (const concurrentRuns of [undefined, NaN, -1, "2"]) {
+    const r = canStartRun({ ...record, concurrentRuns }, { activeRuns: 9999, now: T0 });
+    assert.equal(r.allowed, false, String(concurrentRuns));
+    assert.equal(r.ceiling, 0);
+  }
+  // Unknown run count cannot prove headroom.
+  for (const activeRuns of [NaN, -1, undefined, "0"]) {
+    assert.equal(canStartRun(record, { activeRuns, now: T0 }).allowed, false, String(activeRuns));
+  }
+  // past_due with a missing/invalid grace deadline never expires on its
+  // own; it must deny, not allow forever.
+  for (const graceUntil of [null, "not-a-date"]) {
+    const r = canStartRun(
+      { ...record, status: "past_due", graceUntil },
+      { activeRuns: 0, now: days(3650) });
+    assert.equal(r.allowed, false, String(graceUntil));
+    assert.match(r.reason, /grace/);
+  }
+  // A payment success does not activate an unknown-status record.
+  const pay = applyBillingEvent(
+    { ...record, status: "???" },
+    { id: "evt_pay_unknown", type: "payment_succeeded" }, T0);
+  assert.equal(pay.applied, false);
+  assert.equal(pay.record.status, "???");
+  // subscription_updated against a legacy/unknown record tier is
+  // ignored with a reason, not a crash.
+  const upd = applyBillingEvent(
+    { ...record, tier: "legacy-x" },
+    { id: "evt_upd_legacy", type: "subscription_updated", tier: "pro" }, T0);
+  assert.equal(upd.applied, false);
+  assert.match(upd.reason, /unknown.*tier/i);
+  // Unknown pending tier / invalid pending date: read path never
+  // crashes and never keeps the higher tier forever.
+  const badPending = applyDueChanges(
+    { ...record, tier: "pro", pendingTier: "nope", pendingTierEffectiveAt: days(-1).toISOString() },
+    T0);
+  assert.equal(badPending.pendingTier, null);
+  const badDate = applyDueChanges(
+    { ...record, tier: "pro", concurrentRuns: 6, pendingTier: "always-on", pendingTierEffectiveAt: "junk" },
+    T0);
+  assert.equal(badDate.tier, "always-on");
+  assert.equal(badDate.concurrentRuns, 2);
+});
