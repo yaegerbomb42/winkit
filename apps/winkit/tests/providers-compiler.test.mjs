@@ -33,6 +33,51 @@ test("pre-parser detects prefixes and redacts secrets", () => {
   assert.equal(re.apiKey, key);
 });
 
+test("pre-parser redacts unknown-format secrets everywhere they repeat (Stage B sees none)", () => {
+  const s = "Zq9UnknownFormatSecretValue123456";
+  // Same unknown key in the auth header AND the JSON body: both copies must go.
+  const repeated = preParseProviderInput(
+    `curl https://api.example.com/v1/chat/completions -H "Authorization: Bearer ${s}" -d '{"api_key":"${s}","model":"m"}'`);
+  assert.ok(!repeated.redactedInput.includes(s), "repeated secret fully redacted");
+  assert.equal(repeated.secretMap[repeated.draft.secretRef], s);
+  // Env assignment: redacted, captured as the secret, and the var name identifies the provider.
+  const env = preParseProviderInput(`GROQ_API_KEY=${s}\nhttps://api.groq.com/openai/v1`);
+  assert.ok(!env.redactedInput.includes(s), "env secret redacted");
+  assert.equal(env.draft.providerId, "groq");
+  assert.equal(env.secretMap[env.draft.secretRef], s);
+  // JSON apiKey field with an unknown format.
+  const json = preParseProviderInput(`{"apiKey":"${s}","baseUrl":"https://api.example.com/v1","model":"m"}`);
+  assert.ok(!json.redactedInput.includes(s), "json secret redacted");
+  assert.equal(json.secretMap[json.draft.secretRef], s);
+  // ?key= repeated in a backup line.
+  const query = preParseProviderInput(`https://api.example.com/v1?key=${s} backup key=${s}`);
+  assert.ok(!query.redactedInput.includes(s), "query secret fully redacted");
+  // Bare Authorization line (no -H, no quotes).
+  const bare = preParseProviderInput(`Authorization: Bearer ${s}\nhttps://api.example.com/v1`);
+  assert.ok(!bare.redactedInput.includes(s), "bare bearer redacted");
+  assert.equal(bare.secretMap[bare.draft.secretRef], s);
+  // Non-secret assignments stay readable for Stage B.
+  const plain = preParseProviderInput("MAX_TOKENS=12345678 model=some-model-1");
+  assert.ok(plain.redactedInput.includes("12345678"), "token budget is not a secret");
+});
+
+test("pre-parser host identity comes from the parsed hostname, not substrings", () => {
+  const s = "Zq9UnknownFormatSecretValue123456";
+  // Userinfo spoof: the real host is evil.example, not Anthropic.
+  const spoof = preParseProviderInput(`curl https://api.anthropic.com@evil.example/v1/messages -H "x-api-key: ${s}"`);
+  assert.notEqual(spoof.draft.providerId, "anthropic");
+  assert.ok(!spoof.draft.baseUrl.includes("@"), "userinfo stripped from baseUrl");
+  assert.ok(spoof.draft.baseUrl.includes("evil.example"));
+  // Provider name in the path of an unrelated host is not that provider.
+  const path = preParseProviderInput("curl https://evil.example/api.anthropic.com/v1/chat/completions");
+  assert.equal(path.draft.providerId, "custom");
+  // Known key behind an unknown (proxy) host: identity from the key, endpoint kept.
+  const proxy = preParseProviderInput(
+    `curl https://proxy.example.com/v1/chat/completions -H "Authorization: Bearer sk-ant-${"a".repeat(30)}"`);
+  assert.equal(proxy.draft.providerId, "anthropic");
+  assert.equal(proxy.draft.baseUrl, "https://proxy.example.com/v1");
+});
+
 const sample = {
   model: "m",
   max_tokens: 100,
