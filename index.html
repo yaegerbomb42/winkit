@@ -82,6 +82,10 @@
   .tpl-label{font-size:13px;color:var(--muted);font-weight:600;margin-right:2px}
   .tpl-chip{border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:6px 13px;min-height:38px;font-size:13.5px}
   .tpl-chip:hover{border-color:var(--green);color:var(--green-dark)}
+  .connect-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+  .feedback-card{margin-top:18px;padding:14px;border:1.5px solid var(--line);border-radius:12px;background:var(--surface)}
+  .feedback-card label{font-size:14px}
+  .feedback-card textarea{width:100%;min-height:72px;margin-top:8px;font:inherit;font-size:16px;padding:10px;border-radius:10px;border:1.5px solid var(--line)}
   .sched-row{display:flex;flex-wrap:wrap;gap:8px 14px;margin-top:10px;align-items:center}
   .sched-row label{font-size:13px;color:var(--muted);font-weight:600}
   .sched-row select{font:inherit;font-size:14px;min-height:38px;padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:var(--surface);color:var(--ink)}
@@ -287,7 +291,13 @@
           <button type="submit" id="start" disabled>Start</button>
         </div>
       </form>
+      <div class="tpl-row" id="first-task-row" role="group" aria-label="Runnable first tasks"><span class="tpl-label">Try now</span></div>
       <div class="tpl-row" id="tpl-row" role="group" aria-label="Task templates"><span class="tpl-label">Templates</span></div>
+      <div class="connect-row" id="connect-row">
+        <button class="ghost" id="connect-free" type="button">Connect a free provider</button>
+        <button class="ghost" id="connect-local" type="button">Use local Ollama</button>
+        <span class="quiet" id="connect-hint">Two clicks: pick a path, paste a free key or validate Ollama. No account.</span>
+      </div>
       <div class="sched-row" id="sched-row" hidden>
         <label for="schedule-select">Repeat</label>
         <select id="schedule-select" aria-describedby="schedule-next">
@@ -445,6 +455,27 @@
         <span class="replay-pos" id="replay-pos" aria-live="polite"></span>
       </div>
       <div class="timeline" id="output-journal" style="max-height:none"></div>
+      <section class="feedback-card" id="feedback-card" aria-labelledby="feedback-title">
+        <h2 id="feedback-title" style="font-size:16px;margin:0 0 8px">Optional review</h2>
+        <label><input type="checkbox" id="feedback-optin"> Help improve Winkit — store a rating in this browser only</label>
+        <div id="feedback-fields" hidden>
+          <p class="hint">Nothing is sent unless you opt in. Keys are stripped. This is not required to run a task.</p>
+          <label for="feedback-rating">Rating</label>
+          <select id="feedback-rating" aria-label="Rating from 1 to 5">
+            <option value="">Choose</option>
+            <option value="5">5 — ran a real task</option>
+            <option value="4">4</option>
+            <option value="3">3</option>
+            <option value="2">2</option>
+            <option value="1">1 — blocked</option>
+          </select>
+          <textarea id="feedback-text" maxlength="500" placeholder="What should be better? (optional)"></textarea>
+          <div class="setup-actions">
+            <button class="primary" id="feedback-save" type="button">Save review</button>
+          </div>
+          <p class="hint" id="feedback-status" aria-live="polite"></p>
+        </div>
+      </section>
     </section>
 
     <section id="view-past" hidden>
@@ -652,6 +683,7 @@ function loadSettings() {
   } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "30m", validated: {}, cloudflareAccountId: "", health: {}, onboardDismissed: false }; }
 }
 let settings = loadSettings();
+let strangerAssignment = { experiment: "", variant: "" };
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
 
 /* Provider health: evidence from this browser only — validation and run
@@ -733,8 +765,12 @@ function trackEvent(event, extra) {
   const log = loadEventLog();
   const entry = { t: Date.now(), event: String(event), utm: Object.assign(emptyUtm(), log.firstTouch) };
   const src = extra || {};
-  for (const k of ["provider", "engine", "budget", "status", "taskId"]) {
+  for (const k of ["provider", "engine", "budget", "status", "taskId", "experiment", "variant"]) {
     if (src[k] != null && src[k] !== "") entry[k] = String(src[k]).slice(0, 80);
+  }
+  if (!entry.experiment && typeof strangerAssignment !== "undefined" && strangerAssignment.experiment) {
+    entry.experiment = strangerAssignment.experiment;
+    entry.variant = strangerAssignment.variant;
   }
   log.events.push(entry);
   saveEventLog(log);
@@ -761,7 +797,8 @@ function emitPublicMetric(entry) {
     if (location.hostname !== "winkit.live" && location.hostname !== "www.winkit.live") return;
     const utm = entry.utm || {};
     const body = JSON.stringify({ events: [{ type: publicType, anonId: metricsAnonId(), ts: entry.t,
-      utmSource: utm.source || undefined, utmMedium: utm.medium || undefined, utmCampaign: utm.campaign || undefined }] });
+      utmSource: utm.source || undefined, utmMedium: utm.medium || undefined, utmCampaign: utm.campaign || undefined,
+      experiment: entry.experiment || undefined, variant: entry.variant || undefined }] });
     fetch("/winkit/metrics/public/events", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {});
   } catch { /* analytics never break a run */ }
 }
@@ -1063,6 +1100,98 @@ const TASK_TEMPLATES = [
   { id: "inbox-calendar-digest", title: "Inbox & calendar digest", preset: "10m", prompt: "Digest my inbox and calendar for [today and tomorrow]: mail grouped into needs-a-reply (one-line suggested reply each), needs-a-decision, and FYI; events with conflicts and prep flags. Never invent a sender, time, or commitment not in the source data." },
   { id: "data-cleanup", title: "Data cleanup", preset: "1h", prompt: "Clean [dataset]: [goal]. Profile first with counts, change a copy never the original, audit-log every change class with before/after counts, and quarantine rows you cannot fix confidently instead of guessing values." }
 ];
+/* Runnable first tasks: complete prompts, Start-ready, no signup. */
+const FIRST_TASK_TEMPLATES = [
+  { id: "hello-brief", title: "5-bullet local LLM brief", preset: "10m", prompt: "Write a 5-bullet brief on what a local LLM can do on a typical laptop today. Lead with the short answer, keep each bullet concrete, and say plainly what you could not verify." },
+  { id: "landing-outline", title: "One-page landing outline", preset: "10m", prompt: "Draft a one-page landing outline for a small local-first tool: headline, three sections, and a single call to action. No signup wall. Plain language." },
+  { id: "pr-checklist", title: "PR review checklist", preset: "10m", prompt: "List 8 concrete checks for reviewing a pull request, then apply them to a tiny invented diff. Mark each check pass, fail, or unknown. Do not claim a test ran unless you actually ran it." }
+];
+const STRANGER_EXPERIMENT_ID = "stranger-connect";
+const STRANGER_VARIANTS = ["free-provider", "local-ollama"];
+function hashString(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+function assignStrangerVariant() {
+  const key = "winkit-exp-" + STRANGER_EXPERIMENT_ID;
+  try {
+    const stored = localStorage.getItem(key);
+    if (stored && STRANGER_VARIANTS.includes(stored)) return stored;
+  } catch { /* storage unavailable: assign for this session only */ }
+  const variant = STRANGER_VARIANTS[hashString(STRANGER_EXPERIMENT_ID + ":" + metricsAnonId()) % STRANGER_VARIANTS.length];
+  try { localStorage.setItem(key, variant); } catch { /* storage unavailable: assignment still used this session */ }
+  return variant;
+}
+function fillTaskPrompt(prompt, preset) {
+  const task = $("task");
+  task.value = prompt;
+  if (preset) { settings.preset = preset; saveSettings(); renderPresets(); }
+  autoGrow();
+  refreshStart();
+  $("home-notice").textContent = "";
+  task.focus();
+}
+function renderFirstTaskChips() {
+  const row = $("first-task-row");
+  for (const t of FIRST_TASK_TEMPLATES) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tpl-chip";
+    b.textContent = t.title;
+    b.title = "Fill a runnable first task (" + t.preset + ")";
+    b.addEventListener("click", () => fillTaskPrompt(t.prompt, t.preset));
+    row.appendChild(b);
+  }
+}
+function openConnectPath(kind) {
+  pendingTask = $("task").value.trim() || pendingTask;
+  setupProvider = kind === "local-ollama" ? "ollama" : (PROVIDERS[settings.providerId] && !PROVIDERS[settings.providerId].local ? settings.providerId : "gemini");
+  renderSetup();
+  show("setup");
+}
+function applyStrangerConnect() {
+  strangerAssignment = { experiment: STRANGER_EXPERIMENT_ID, variant: assignStrangerVariant() };
+  const localFirst = strangerAssignment.variant === "local-ollama";
+  $("connect-free").className = localFirst ? "ghost" : "primary";
+  $("connect-local").className = localFirst ? "primary" : "ghost";
+  $("connect-hint").textContent = localFirst
+    ? "This visit highlights local Ollama. Free provider keys still work. No account."
+    : "This visit highlights a free provider key. Local Ollama still works. No account.";
+}
+const FEEDBACK_CONSENT_KEY = "winkit.feedback.consent.v1";
+const FEEDBACK_STORE_KEY = "winkit.feedback.reviews.v1";
+function feedbackConsentOn() {
+  try { return localStorage.getItem(FEEDBACK_CONSENT_KEY) === "1"; } catch { return false; }
+}
+function redactFeedback(text) {
+  return String(text || "").replace(/\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/g, "[redacted]");
+}
+function initFeedback() {
+  const box = $("feedback-optin");
+  const fields = $("feedback-fields");
+  if (!box || !fields) return;
+  box.checked = feedbackConsentOn();
+  fields.hidden = !box.checked;
+  box.addEventListener("change", () => {
+    try { localStorage.setItem(FEEDBACK_CONSENT_KEY, box.checked ? "1" : "0"); } catch { /* consent stays in-memory this session */ }
+    fields.hidden = !box.checked;
+  });
+  $("feedback-save").addEventListener("click", () => {
+    const status = $("feedback-status");
+    if (!box.checked) { status.textContent = "Opt in first — reviews stay off by default."; return; }
+    const rating = Number($("feedback-rating").value);
+    if (!(rating >= 1 && rating <= 5)) { status.textContent = "Pick a rating from 1 to 5."; return; }
+    let list = [];
+    try { const raw = JSON.parse(localStorage.getItem(FEEDBACK_STORE_KEY) || "[]"); if (Array.isArray(raw)) list = raw; } catch { /* unreadable store: start a fresh list */ }
+    list.push({ rating, text: redactFeedback($("feedback-text").value).slice(0, 500), at: Date.now() });
+    try { localStorage.setItem(FEEDBACK_STORE_KEY, JSON.stringify(list.slice(-50))); } catch { status.textContent = "Could not save the review in this browser."; return; }
+    status.textContent = "Review saved in this browser. Thank you.";
+  });
+}
 function renderTemplateChips() {
   const row = $("tpl-row");
   for (const t of TASK_TEMPLATES) {
@@ -1241,6 +1370,8 @@ function validHttpUrl(value) {
   } catch { return false; }
 }
 function openSetup() { setupProvider = settings.providerId; renderSetup(); show("setup"); }
+$("connect-free").addEventListener("click", () => openConnectPath("free-provider"));
+$("connect-local").addEventListener("click", () => openConnectPath("local-ollama"));
 
 async function saveSetup() {
   const p = PROVIDERS[setupProvider];
@@ -3257,9 +3388,12 @@ function renderPastIfVisible() {
   if (!$("view-past").hidden) renderPast();
 }
 reconcileStaleRuns();
+applyStrangerConnect();
 trackVisit();
 renderPresets();
+renderFirstTaskChips();
 renderTemplateChips();
+initFeedback();
 initSchedule();
 initNotify();
 refreshModelLink();

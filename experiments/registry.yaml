@@ -1,0 +1,50 @@
+# Immutable experiment registry. Edit only by adding a new experiment id.
+# Existing ids (especially landing-abc) are frozen: mutating variants or
+# assignment would break sticky buckets mid-flight.
+version: 1
+immutable: true
+experiments:
+  - id: landing-abc
+    frozen: true
+    status: running
+    flag: WINKIT_EXP_LANDING_ABC
+    surface: landing
+    method: fixed
+    hypothesis: Deadline framing ('give it a deadline, walk away') converts to second_task better than free/local or Brain-intelligence framing for indie builders.
+    primaryMetric: second_task
+    variants:
+      - id: deadline
+        label: Deadline agent
+        weight: 1
+      - id: free-local
+        label: Free & local
+        weight: 1
+      - id: brain
+        label: Brain intelligence
+        weight: 1
+    killCriteria:
+      minFirstRunsPerVariant: 100
+      killIfSecondTaskRateBelow: 0.1
+      winnerMargin: 0.05
+  - id: stranger-connect
+    frozen: false
+    status: running
+    flag: WINKIT_EXP_STRANGER_CONNECT
+    surface: landing
+    method: sequential
+    hypothesis: Highlighting local Ollama versus a free cloud key as the couple-click connect path changes second_task for strangers who land on a runnable first task with no signup wall.
+    primaryMetric: second_task
+    minimumWorthwhileEffect: 0.05
+    maxUsersPerArm: 392
+    matureCohortsOnly: true
+    variants:
+      - id: free-provider
+        label: Free provider
+        weight: 1
+      - id: local-ollama
+        label: Local Ollama
+        weight: 1
+    killCriteria:
+      minFirstRunsPerVariant: 100
+      killIfSecondTaskRateBelow: 0.1
+      winnerMargin: 0.05
