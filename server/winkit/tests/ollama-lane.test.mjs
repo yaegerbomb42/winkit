@@ -138,6 +138,27 @@ test("routing tier: pro is earned by measurement, never by size alone", () => {
   assert.equal(cat.ollamaCapabilityScore("claude-opus-4-1"), null, "non-catalog models untouched");
 });
 
+test("catalog inputs: out-of-contract numerics never earn pro, demote, or oversize the pick", () => {
+  // A percent-shaped score (85, not 0.85) is out of the documented 0..1
+  // contract: it must read as unmeasured, not as measured excellence.
+  assert.equal(cat.routingTierForOllamaModel("llama3.3:70b", { score: 85, tasks: 14 }), "standard");
+  assert.equal(cat.ollamaCapabilityScore("llama3.3:70b", { score: 85, tasks: 14 }), 85);
+  assert.equal(cat.routingTierForOllamaModel("llama3.3:70b", { score: 0.95, tasks: Infinity }), "standard");
+  // A negative score is corrupt data, not a measured fumble: no demotion.
+  assert.equal(cat.routingTierForOllamaModel("qwen3:32b", { score: -1, tasks: 14 }), "standard");
+  // Negative reserve must not make a 120B model "fit" a 4GB machine, and a
+  // NaN reserve falls back to the default instead of recommending nothing.
+  assert.equal(cat.recommendOllamaModel({ ramGB: 4 }, { reserveGB: -100 }).primary, null);
+  assert.equal(cat.sizeClass(cat.recommendOllamaModel({ ramGB: 16 }, { reserveGB: NaN }).primary), "8B-class");
+  // Non-finite hardware is unknown hardware, never an infinite machine.
+  const inf = cat.recommendOllamaModel({ ramGB: Infinity, vramGB: Infinity });
+  assert.equal(inf.primary, null);
+  assert.doesNotMatch(inf.copy + inf.warnings.join(" "), /Infinity/);
+  // Prototype-named failure reasons read as unknown, never native code.
+  const plan = cat.planOllamaFallback({ current: "qwen3:8b", reason: "constructor" });
+  assert.doesNotMatch(plan.message, /native code|function Object/);
+});
+
 test("routing integration: ollamaTierAssignments + capabilityScore + selectTierModel", () => {
   const models = ["qwen3:32b", "qwen3:8b", "qwen3:4b"];
   const unmeasured = mr.ollamaTierAssignments("local", models);
