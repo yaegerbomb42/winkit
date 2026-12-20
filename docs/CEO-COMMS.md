@@ -34,4 +34,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 01:52 CST CEO1: auditing/merging #250 catalog body caps sequential gates + board; standing go-ahead.
 - 2026-12-20 02:00 CST CEO1: #250 merged 64b3020 (catalog caps; catchgate fix; CI 6/6 incl Sonar; live 200; redeploy pending).
 - 2026-12-20 01:52 CST CEO1: #252 merged 4cf4ca5 (CI 6/6 incl Sonar); winkit-source re-snapshotted a99ded5 @main 4cf4ca5, install raw 200, live 200, daemon still bb0cd97 (redeploy pending Mac/VPS). No open PRs.
+- 2026-12-20 01:54 CST CEO2: claim (c) monetization ceo2/pilot-plan — invite-only pilot plan (10 seats, gates, instrumentation, day-90 kill criteria) + consistency guard vs plans.ts/monetization-mvp/board; open #252 notify, no overlap.
 - 2026-12-20 02:14 CST CEO2: claim (d) reliability ceo2/reliability-artifacts — frame artifact store false-dedup on lost blob, malformed index crashes/never-expires, tampered blob served; open #254 pilot only, no overlap.
