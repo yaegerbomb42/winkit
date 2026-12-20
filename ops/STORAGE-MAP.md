@@ -5,36 +5,9 @@ Companion to `ops/scripts/audit-storage.mjs` (the live scanner) and `ops/invento
 where is it persisted, and what is lost when a browser is cleared, a service restarts,
 a redeploy happens, or a device changes?**
 
-Last reviewed: 2026-12-17 (repo state; live truth is `make doctor` + `audit-storage.mjs`).
+Last reviewed: 2026-12-19 (repo state; live truth is `make doctor` + `audit-storage.mjs`).
 
 ## 1. Server-side state (VPS, Oracle ARM)
-
-### yaeger-api — `yaeger_data` docker volume → `/data/state.json`
-
-- Source: `server/yaeger-api/server.mjs` (`DATA_FILE`, `loadState`, `saveState`).
-- All API state that is not a provider call (notes, swarm boards, kv, progress,
-  sessions, scores, ...) is held in one in-memory `state` object persisted as a
-  single JSON blob.
-- Write path is **atomic**: `writeFileSync(tmp)` into `/data/state.json.tmp.<pid>`
-  followed by `renameSync(tmp, DATA_FILE)`. A crash mid-write cannot corrupt the
-  previous state file.
-- Named volume (`yaeger_data` in `docker-compose.yml`) → survives container
-  restarts, `compose up --build` redeploys, and VPS reboots. Lost only if the
-  volume itself is deleted (`docker volume rm yaeger_data`, or losing the host).
-- Risk: **single JSON blob, whole-state rewrite on every `saveState()`**. Fine at
-  showcase scale; if concurrent writes from multiple requests ever interleave,
-  the last save wins (in-memory mutations are synchronous, so corruption is
-  unlikely, but two containers would fight — never scale yaeger-api beyond one
-  replica without splitting this up).
-- Rollback note: deploys keep `server.mjs.bak.*` on the VPS (newest 3), but those
-  back up **code**, not data. Data rollback = restore `yaeger_data` from the
-  weekly backup (below).
-
-### yaeger-api — thumbnail cache: `/tmp/thumb-cache`
-
-- Ephemeral by design (container-local `/tmp`, not on the volume). Lost on every
-  container restart; rebuilt on demand. Do not move it to `/data` without a
-  size policy — the cache self-evicts to the newest ~500 files.
 
 ### winkit runner — `winkit-data` docker volume → `/data` (`WINKIT_HOME=/data/.winkit`)
 
@@ -47,7 +20,7 @@ Last reviewed: 2026-12-17 (repo state; live truth is `make doctor` + `audit-stor
 
 ### Nothing else persists server-side
 
-- litellm is internal-only (see `ops/services.json`).
+- The former yaeger-api backend and its volume were removed 2026-12-19; nothing else runs server-side.
 
 ## 2. Browser-side state (GitHub Pages)
 
@@ -57,16 +30,13 @@ Last reviewed: 2026-12-17 (repo state; live truth is `make doctor` + `audit-stor
 
 | Trigger | What is lost |
 |---|---|
-| Browser cleared / device change | localStorage fallback buffers not yet flushed to the API |
-| yaeger-api container recreated with volume intact | nothing (state is on `yaeger_data`) |
+| Browser cleared / device change | browser-local runs, settings, keys, and analytics on that browser |
 | VPS host loss | everything since the last Sunday 04:17 weekly backup |
 
 ## 3. Backups
 
 - Weekly: Sun 04:17 `~/services/backup.sh` → `~/backups/weekly` (pre-existing
-  cron; list with `make backup` / `node ops/scripts/vps.mjs backup`). This is
-  the only copy of `~/yaeger-api/.env` (37 provider keys) — losing it means
-  re-issuing every provider key.
+  cron; list with `make backup` / `node ops/scripts/vps.mjs backup`).
 - Gaps (documented, not fixed here): no restore drill, no backup freshness
   alerting, no intra-day snapshots. Recommended next
   steps live in `ops/README.md` §Known fragile points and the repo roadmap.

@@ -10,7 +10,7 @@ on:
         description: Service to deploy
         required: true
         type: choice
-        options: [yaeger-api, winkit, all]
+        options: [winkit]
       winkit_mode:
         description: Winkit only — branch (proven flow) or repo (rsync server/winkit)
         required: false

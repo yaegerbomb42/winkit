@@ -13,7 +13,6 @@ merge, and live-check. Deploy only via `ops/scripts/vps.mjs` after reading
 | Site shell | `index.html`, root `assets/` bundles, `sw.js`, `manifest.webmanifest` |
 | Winkit app | `apps/winkit/` (Pages export; own AGENTS.md rules apply) |
 | Winkit daemon | `server/winkit/` + branch `winkit-source` |
-| API backend | `server/yaeger-api/` |
 | Ops | `ops/`, `Makefile`, `.github/workflows/` |
 
 ## Rules

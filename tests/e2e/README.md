@@ -3,7 +3,7 @@
 A fast, deterministic, **zero-dependency** Node 22 test suite (`node:test` +
 `node:assert/strict`, Node built-ins only, **no network**) that guards the
 GitHub Pages site tree: the Winkit app under `apps/winkit/`, secret hygiene,
-and the `server/yaeger-api` backend sources. It runs from the repo root in well under 10 seconds.
+and the `ops/scripts/` tooling. It runs from the repo root in well under 10 seconds.
 
 ## Run it
 
@@ -32,7 +32,7 @@ files' own location), so the suite also works from any working directory.
 | 1 | `apps-index.test.mjs` | Every directory in `apps/*` has an `index.html` that parses sanely: `<!doctype html>`, `<html>`, `<head>`, a non-empty `<title>`, a `<meta name="viewport">`, and balanced `<script>…</script>` tags. Script balancing is a sequential scan, so a `"<script>"` string inside bundled JS does not count as an unbalanced open tag. |
 | 2 | `broken-refs.test.mjs` | No broken local references in **any** `apps/**/*.html` (recursive). Extracts `<script src>`, `<link href>` (stylesheet / icon / apple-touch-icon / mask-icon / manifest / modulepreload / preload), and `<img src>`; verifies each local target exists on disk. Relative refs resolve against the HTML file's directory; root-absolute refs (`/x/y`) resolve against the repo root (GitHub Pages serves the repo root, so `/apps/winkit/_next/…` resolves correctly). Query/hash are stripped and `%`-escapes decoded. External (`http(s):`, `//`), `data:`, `blob:`, `mailto:`, `javascript:`, and pure fragment/query refs are skipped. `<a href>` is deliberately **not** checked. |
 | 3 | `secrets.test.mjs` | Secrets/leaks. File list comes from `git ls-files` (tracked files) plus untracked non-ignored files (`git ls-files --others --exclude-standard`, so a just-created scratch secret is caught *before* commit); if git is unavailable it falls back to a filesystem walk excluding `.git` and `node_modules`. Asserts no tracked `.env` / `.env.*` (except `.env.example`), `*.pem`, `*.key`, `id_rsa*`, or `*.bak.*` files. Scans text files under 2 MB (binary sniff: no NUL in the first 4 KiB) for high-confidence token shapes: private-key headers, AWS access-key IDs, GitHub tokens, Anthropic/OpenAI-style `sk-…` keys, Slack tokens, Google API keys, and Groq keys (patterns live in `lib/secrets.mjs`). Hits are reported as `file:line` with the value **redacted** (prefix fragment + length only). |
-| 4 | `server.test.mjs` | `server/yaeger-api`: `node --check` passes on `server.mjs` and `realtime.mjs`; `realtime.mjs` statically exports `setupRealtime` (regex on the source — the module is deliberately **not** imported, since `socket.io` may not be installed); `package.json` is valid JSON with `"type": "module"`; `docker-compose.yml` exists. Also `node --check` on every `.mjs`/`.js` file under `ops/scripts/`. |
+| 4 | `server.test.mjs` | Removed backend `server/yaeger-api` stays removed; `node --check` on every `.mjs`/`.js` file under `ops/scripts/`. |
 | 5 | `app-packages.test.mjs` | Every `apps/<slug>/package.json` (when present) is valid JSON. |
 
 Every failure message names the file and the concrete reason (and, for broken
@@ -107,7 +107,5 @@ For real secrets: rotate the credential, remove it from git, and never commit
 ## Notes
 
 - The suite never touches the network, the VPS, or any app's runtime deps.
-- `server/yaeger-api/realtime.mjs` is checked statically only; importing it
-  would require `socket.io` to be installed.
 - Runtime is dominated by the secrets scan over tracked text files; total
   wall time is a few seconds.

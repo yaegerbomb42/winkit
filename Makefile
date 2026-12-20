@@ -1,9 +1,8 @@
 # Winkit — one-command entrypoints (humans + agents). VPS ops live in ops/.
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
-API_URL ?= http://127.0.0.1:3099
 
-.PHONY: help doctor health check-api status inventory backup shell deploy-api deploy-winkit logs restart winkit-local winkit-local-vm winkit-local-down test-api check api-routes storage-scan repo
+.PHONY: help doctor health status inventory backup shell deploy-winkit logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -26,17 +25,8 @@ backup: ## list weekly VPS backups
 shell: ## ssh yaeger-vps (AGENT=1 for the agent user)
 	$(VPS) shell $(if $(AGENT),--agent)
 
-deploy-api: ## deploy yaeger-api from server/yaeger-api
-	$(VPS) deploy yaeger-api
-
 deploy-winkit: ## deploy winkit daemon (branch flow; MODE=repo for rsync path)
 	$(VPS) deploy winkit $(if $(MODE),--mode $(MODE))
-
-check-api: ## smoke-gate a running API (health, readiness, metrics, MP lobby, writes)
-	node ops/scripts/check-api.mjs $(API_URL)
-
-test-api: ## run yaeger-api tests
-	cd server/yaeger-api && npm test
 
 winkit-local: ## start Winkit locally on host (daemon :7777 + web :3000, VM on demand), open browser
 	node server/winkit/scripts/local-up.mjs $(EXTRA)
@@ -47,20 +37,17 @@ winkit-local-vm: ## like winkit-local + ensure Docker engine up first (bigger VM
 winkit-local-down: ## stop the local Winkit stack (volumes kept)
 	node server/winkit/scripts/local-up.mjs --down
 
-logs: ## make logs S=yaeger-api N=200
+logs: ## make logs S=winkit N=200
 	$(VPS) logs $(S) $(N)
 
 restart: ## make restart S=winkit
 	$(VPS) restart $(S)
 
-check: ## offline repo checks (bridge, env+secrets, API-route drift, storage scan)
+check: ## offline repo checks (bridge, env+secrets, storage scan)
 	$(NODE) ops/scripts/repo.mjs check
-
-api-routes: ## regenerate ops/api-routes.json + ops/API-ROUTES.md from server/yaeger-api/server.mjs
-	$(NODE) ops/scripts/api-routes.mjs --write
 
 storage-scan: ## scan server/ + assets/ for persistence touchpoints
 	$(NODE) ops/scripts/audit-storage.mjs
 
-repo: ## unified CLI: make repo CMD="api health" (list|check|api|storage|doctor|...)
+repo: ## unified CLI: make repo CMD="check" (list|check|storage|doctor|...)
 	$(NODE) ops/scripts/repo.mjs $(CMD)

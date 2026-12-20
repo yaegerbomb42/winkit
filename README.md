@@ -34,7 +34,8 @@ learning loop, and shipped defaults change only through an offline eval gate.
    Your key stays in your browser's local storage and goes only to the
    provider you pick. No account, no paid tier, no ads.
 4. Watch the trajectory, get the output. Dashboard (one tap, or `d` key):
-   Runs / Providers / Ledger / Routing / Pillars.
+   Runs / Providers / Ledger / Routing / Pillars / Analytics (local-only;
+   analytics stay in this browser, no tracker).
 
 Honest labels: Mistral's free web tier includes no API usage; Cerebras is a
 trial. Winkit says so in the UI rather than pretending everything is free.
