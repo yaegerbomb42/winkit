@@ -1,6 +1,6 @@
 import { adapterFor, fromAnthropicRequest, type AdapterProfile } from "@/lib/providers/adapters";
 import { EXTRACTED_PROVIDER_JSON_SCHEMA, providerDefaults } from "@/lib/providers/detect";
-import { checkProbeUrlResolved } from "@/lib/providers/probe";
+import { cancelResponseBody, checkProbeUrlResolved, readJsonCapped } from "@/lib/providers/probe";
 import { activeProfileId, getProfile, getProfileSecret } from "@/lib/server/profiles";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 
@@ -47,8 +47,15 @@ export async function POST(req: Request) {
   let text = "";
   try {
     const r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(30_000) });
-    if (!r.ok) return jsonResponse(502, { error: "extraction model returned HTTP " + r.status });
-    const events = adapter.parseResponse(await r.json());
+    if (!r.ok) {
+      await cancelResponseBody(r);
+      return jsonResponse(502, { error: "extraction model returned HTTP " + r.status });
+    }
+    // Provider baseUrl is user-configured: cap the body (4 MiB, as probe/validate).
+    const { json, oversized, invalid } = await readJsonCapped(r);
+    if (oversized) return jsonResponse(502, { error: "extraction model returned an oversized response" });
+    if (invalid) return jsonResponse(502, { error: "extraction model unreachable" });
+    const events = adapter.parseResponse(json);
     text = events.filter((e) => e.type === "text").map((e) => (e as { text: string }).text).join("");
   } catch {
     return jsonResponse(502, { error: "extraction model unreachable" });

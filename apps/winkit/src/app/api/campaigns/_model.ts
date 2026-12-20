@@ -8,7 +8,7 @@
  */
 import { adapterFor, supportsSamplingParams, type AdapterProfile, type CanonicalRequest } from "@/lib/providers/adapters";
 import type { WireProtocol } from "@/lib/providers/detect";
-import { checkProbeUrlResolved } from "@/lib/providers/probe";
+import { checkProbeUrlResolved, readBodyCapped, readJsonCapped } from "@/lib/providers/probe";
 import { priceForModel, tierRoute } from "@/lib/modelRouter";
 import { DEFAULT_ROUTING, EMPTY_SETTINGS_V2, type ModelRef, type ProviderProfile, type SettingsV2 } from "@/lib/providers/router";
 import { activeProfileId, getProfile, getProfileSecret, listProfiles, type PublicProfile } from "@/lib/server/profiles";
@@ -158,12 +158,18 @@ export async function callCampaignModel(owner: string, call: CampaignModelCall):
     try {
       const r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(call.timeoutMs ?? 45_000) });
       if (!r.ok) {
-        const rawDetail = (await r.text().catch(() => "")).slice(0, 300);
-        const detail = apiKey ? rawDetail.split(apiKey).join("[redacted]") : rawDetail;
+        // Bounded prefix only: never buffer a whole untrusted error body to slice 300 chars.
+        const rawDetail = (await readBodyCapped(r, 8192, { truncate: true }).then((t) => t ?? "", () => ""));
+        const detail = (apiKey ? rawDetail.split(apiKey).join("[redacted]") : rawDetail).slice(0, 300);
         attempts.push({ ...label, status: r.status, error: `HTTP ${r.status}${detail ? ": " + detail.replace(/\s+/g, " ") : ""}` });
         continue;
       }
-      const json = await r.json().catch(() => null);
+      // Provider baseUrl is user-configured: cap the body (4 MiB, as probe/validate).
+      const { json, oversized } = await readJsonCapped(r);
+      if (oversized) {
+        attempts.push({ ...label, status: r.status, error: "oversized response from provider" });
+        continue;
+      }
       const events = adapter.parseResponse(json);
       const text = events.filter((e) => e.type === "text").map((e) => (e as { text: string }).text).join("").trim();
       const usage = usageFromEvents(events as { type: string; inputTokens?: number; outputTokens?: number }[]);
