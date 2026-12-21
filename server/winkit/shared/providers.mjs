@@ -23,7 +23,7 @@
  * Never trust this list at runtime over the endpoint.
  */
 
-export const PROVIDERS_VERIFIED_AT = "2026-12-20";
+export const PROVIDERS_VERIFIED_AT = "2026-12-21";
 
 /** Cloudflare Workers AI needs the account id in the URL path (second credential). */
 export const CLOUDFLARE_BASE_TEMPLATE =
@@ -61,6 +61,8 @@ export const PROVIDER_DEFAULTS = [
   { id: "vercel", label: "Vercel AI Gateway", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://ai-gateway.vercel.sh/v1", model: "openai/gpt-4.1", models: ["openai/gpt-4.1", "anthropic/claude-sonnet-4.5", "google/gemini-2.5-pro"], keyHint: "vck_…" },
   { id: "mercury", label: "Mercury", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.inceptionlabs.ai/v1", model: "mercury-2", models: ["mercury-2", "mercury-coder"] },
   { id: "siliconflow", label: "SiliconFlow", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.siliconflow.com/v1", model: "Qwen/Qwen3-8B", models: ["Qwen/Qwen3-8B", "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B"] },
+  { id: "bedrock", label: "AWS Bedrock (Mantle)", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://bedrock-mantle.us-east-1.api.aws/v1", model: "openai.gpt-oss-120b", models: ["openai.gpt-oss-120b", "openai.gpt-oss-20b"] },
+  { id: "radium", label: "Radium", protocol: "openai-chat", authScheme: "bearer", baseUrl: "https://api.radium.cloud/v1", model: "tycho-1.0", models: ["tycho-1.0"] },
   { id: "ollama", label: "Ollama (Local)", protocol: "openai-chat", authScheme: "none", baseUrl: "http://localhost:11434/v1", model: "qwen2.5-coder", models: [], local: true },
   { id: "lmstudio", label: "LM Studio", protocol: "openai-chat", authScheme: "none", baseUrl: "http://localhost:1234/v1", model: "local-model", models: [], local: true },
   { id: "custom", label: "Custom OpenAI-Compatible", protocol: "openai-chat", authScheme: "bearer", baseUrl: "", model: "", models: [] },
@@ -70,7 +72,7 @@ export const PROVIDER_DEFAULTS = [
 export const CATALOG_PROVIDER_IDS = [
   "anthropic", "openai", "gemini", "openrouter", "xai", "deepseek", "groq", "zai",
   "cloudflare", "cerebras", "nvidia", "mistral", "together", "fireworks", "cohere",
-  "vercel", "ollama", "custom",
+  "vercel", "bedrock", "radium", "ollama", "custom",
 ];
 
 /**
@@ -129,6 +131,16 @@ export const FREE_TIER = {
     freeModels: [],
     note: "International site: $1 signup credit, then pay-as-you-go. The genuinely free models on the mainland-China site require Chinese-ID real-name verification, so they are not advertised as free here.",
   },
+  bedrock: {
+    status: "not-free", cardRequired: true, paceMs: 1200,
+    freeModels: [],
+    note: "Paid AWS usage (startup credits can offset it, but it is not a free tier). Mantle is OpenAI-compatible with a Bedrock API key as bearer token; the default endpoint is us-east-1 — edit the base URL to your key's region (bedrock-mantle.<region>.api.aws/v1) and enable model access there. Short-term Bedrock keys expire within 12 hours; long-term keys are exploration-only per AWS. Live-verified 2026-12-21: openai.gpt-oss-120b replied through the daemon.",
+  },
+  radium: {
+    status: "trial", cardRequired: false, paceMs: 1000,
+    freeModels: [], trialModels: ["tycho-1.0"],
+    note: "Not free: new accounts get $25 trial credit, then Tycho is $0.10/M input + $1.50/M output (cached input $0.02/M), 128K context, text-only, positioned for classification/extraction/routing — not multi-step coding. Live-verified working 2026-12-21 (tycho-1.0).",
+  },
   ollama: {
     status: "local", cardRequired: false, paceMs: 0,
     freeModels: [],
@@ -182,6 +194,24 @@ export const PROVIDER_ENV_KEYS = {
   deepseek: ["DEEPSEEK_API_KEY"],
   fireworks: ["FIREWORKS_API_KEY"],
   vercel: ["AI_GATEWAY_API_KEY"],
+  bedrock: ["AWS_BEARER_TOKEN_BEDROCK"],
+  radium: ["RADIUM_API_KEY"],
+};
+
+/**
+ * Providers that used to work and must never be offered as live/free again.
+ * GitHub Models was fully retired 2026-07-30 (playground, catalog, inference
+ * API and BYOK); models.github.ai now answers a plain "OK" with no models.
+ * Kept here so paste detection can say so honestly instead of saving a dead
+ * profile. Verified 2026-12-21.
+ */
+export const RETIRED_PROVIDERS = {
+  "github-models": {
+    label: "GitHub Models",
+    host: "models.github.ai",
+    retiredAt: "2026-07-30",
+    note: "GitHub Models was fully retired on 2026-07-30 — its inference API no longer serves models. Use OpenRouter free, Groq, Gemini, or a local Ollama lane instead. Nothing was saved.",
+  },
 };
 
 export const providerById = (id) =>

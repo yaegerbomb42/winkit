@@ -95,6 +95,39 @@ test("login is required by default once accounts exist (with the explicit local-
   assert.equal(r.user.email, "admin@example.com");
 });
 
+test("local single-user loopback resolves local owner despite accounts; public/hosted still 401", async () => {
+  withHome();
+  await auth.registerUser("owner@example.com", "password123", { role: "admin", bypassSignupGate: true });
+  const saved = { ...process.env };
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.WINKIT_LOCAL_AUTOPAIR = "1";
+    delete process.env.WINKIT_HOSTED; delete process.env.VERCEL; delete process.env.WINKIT_REQUIRE_LOGIN;
+    const local = new Request("http://127.0.0.1:3000/api/providers/probe", {
+      method: "POST", headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "sec-fetch-site": "same-origin" },
+    });
+    assert.equal(http.localSingleUserRequest(local), true);
+    assert.equal((await http.resolveOwner(local)).owner, "local", "provider persist works locally without sign-in");
+    for (const [label, req] of [
+      ["public host", new Request("https://winkit.live/api/providers/probe", { method: "POST", headers: { host: "winkit.live", origin: "https://winkit.live" } })],
+      ["remote forwarded", new Request("http://127.0.0.1:3000/api/providers/probe", { method: "POST", headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "x-forwarded-for": "203.0.113.9" } })],
+      ["cross-site", new Request("http://127.0.0.1:3000/api/providers/probe", { method: "POST", headers: { host: "127.0.0.1:3000", origin: "https://evil.example" } })],
+    ]) {
+      const r = await http.resolveOwner(req);
+      assert.ok(r.response && [401, 403].includes(r.response.status), label);
+    }
+    process.env.WINKIT_HOSTED = "1";
+    assert.equal(http.localSingleUserRequest(local), false, "hosted never bypasses");
+    delete process.env.WINKIT_HOSTED;
+    process.env.WINKIT_REQUIRE_LOGIN = "1";
+    assert.equal(http.localSingleUserRequest(local), false, "explicit login requirement wins");
+  } finally {
+    for (const k of ["NODE_ENV", "WINKIT_LOCAL_AUTOPAIR", "WINKIT_HOSTED", "VERCEL", "WINKIT_REQUIRE_LOGIN"]) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  }
+});
+
 test("updateSettings never writes migrated provider keys back to localStorage", () => {
   const store = new Map();
   globalThis.window = {

@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1: lane/provider-local-catalog-preflight — local loopback provider persist (no sign-in wall in local mode), Bedrock Mantle/OpenRouter-free/Radium catalog honesty + GitHub Models retired, token preflight compact proof runs; tests/PR merge
 - CEO1: lane/multi-context — plug/play multi-context manager, hard 32k/64k turn cap, frequent compaction, dedupe/memo, telemetry/bench; tests/PR merge
 - CEO1: lane/persistent-computer — persistent mode better than ChatGPT 24/7 (durable MEMORY accumulation across chains/restarts, always-on self-prompt improvement with idle-pause) + computer control exactly-once UNCERTAIN/no-retry gated, act/screenshot error honesty, merged-grounding verify; tests/screenshot/PR merge
 - CEO1 lane C: lane/c-paired-vm-proof — one-command paired VM/companion proof (detect daemon/companion/Ollama/Claude, start container, screen/action verify, honest blockers, Mac operator prompt); no deploy, #360/#365 held

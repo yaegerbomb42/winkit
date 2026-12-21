@@ -15,6 +15,7 @@ import {
   normalizeBaseUrl,
   preParseProviderInput,
   providerDefaults,
+  retiredProviderForUrl,
   type AuthScheme,
   type BuiltInProviderId,
   type WireProtocol,
@@ -155,6 +156,19 @@ export function detectByoKeys(input: string, opts: ByoDetectOptions = {}): ByoDe
     return { candidates: [c], error: null };
   }
 
+  const retired = retiredProviderForUrl(endpoint || text.match(/https?:\/\/[^\s"'<>]+/i)?.[0] || "");
+  if (retired) {
+    return {
+      candidates: [],
+      error: {
+        kind: "unknown-provider",
+        title: `${retired.label} is retired.`,
+        action: retired.note,
+        verdict: "Invalid",
+        save: false,
+      },
+    };
+  }
   const pre = preParseProviderInput(text);
   const pastedUrl = /https?:\/\/[^\s"'<>]+/i.test(text) ? pre.draft.baseUrl : "";
   const url = endpoint || pastedUrl;
