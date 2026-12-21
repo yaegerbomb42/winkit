@@ -8,6 +8,15 @@ import { ContextOS, ContextSession, SwapStore, contextOsEnabled } from "./contex
 export { ContextOS, ContextSession, contextOsEnabled } from "./context-os.mjs";
 export { CONTEXT_OS_TOOLS, dispatchContextTool, joinContextChild }
   from "./context-os-tools.mjs";
+export { MultiContextManager, benchmarkMultiContext, resolveTurnCap,
+  TURN_CAP } from "./multi-context.mjs";
+import { MultiContextManager } from "./multi-context.mjs";
+/** Plug/play multi-context manager under one hard per-turn cap (32k
+ *  default, 64k ceiling). WINKIT_CONTEXT_OS=off => null (legacy). */
+export function createMultiContext({ turnCapTokens = 32_000, env = process.env } = {}) {
+  if (!contextOsEnabled(env)) return null;
+  return new MultiContextManager({ turnCapTokens });
+}
 
 export const pillarEnabled = (n, env = process.env) =>
   env[`WINKIT_PILLAR${n}`] !== "off";
