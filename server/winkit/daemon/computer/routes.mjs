@@ -160,6 +160,20 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
       try {
         if (!action && method === "GET") return { status: 200, body: { session: view(s), container: await executor.inspect(s) } };
         if (!action && method === "DELETE") {
+          // Through the lifecycle, never a bare executor.stop: unserialized
+          // it raced an in-flight start (stop ran before the container
+          // existed, session marked stopped, then the start landed a
+          // running container behind it — orphaned with its slot freed)
+          // and an in-flight suspend (stopped mid-snapshotting, then
+          // suspend's yielded transition threw), and it journaled
+          // nothing, so durable phase kept claiming "running".
+          if (lifecycle) {
+            const r = await lifecycle.stop(id, "user");
+            if (!r.ok) return { status: 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(id)) } };
+            await sweep();
+            return { status: 200, body: { ok: true, session: view(manager.get(id)),
+              ...(r.recordingDegraded ? { recordingDegraded: true } : {}) } };
+          }
           await executor.stop(s);
           if (!["stopped", "failed"].includes(s.state)) manager.transition(id, "stopped", { endReason: "user" });
           await sweep();

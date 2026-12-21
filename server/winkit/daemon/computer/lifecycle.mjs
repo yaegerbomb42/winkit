@@ -11,6 +11,8 @@
 //             this is workspace persistence, not a RAM snapshot).
 // resume()  — paused: unpause. yielded/suspended: re-queue fairly, then
 //             recreate the container on the same workspace.
+// stop()    — DELETE: stop+remove the container, end the session.
+//             Workspace persists; serialized + journaled like the rest.
 // sweepIdle() — suspend (never stop) sessions idle past the threshold.
 //
 // Every effect is journaled intent-before / outcome-after (persistence.mjs).
@@ -36,7 +38,7 @@ export class VmLifecycle {
     this.ops = new Map(); // userId -> Promise tail (lifecycle op serialization)
   }
 
-  // Serialize ensure/suspend/resume/pause per user. Unserialized, a resume awaiting
+  // Serialize ensure/suspend/resume/pause/stop per user. Unserialized, a resume awaiting
   // docker unpause still reads "paused", so a racing suspend (idle
   // sweep, second tab) also proceeds: both journal intents/outcomes
   // interleave, both report ok, and the session ends in whichever
@@ -299,6 +301,61 @@ export class VmLifecycle {
       return this.#startContainer(s.userId, after);
     }
     return { ok: false, code: "NOT_RESUMABLE", state: s.state };
+  }
+
+  /**
+   * Stop+remove the container and end the session (DELETE). Serialized
+   * with every other lifecycle op and journaled intent-before /
+   * outcome-after: the bare route handler raced an in-flight start
+   * (stop ran before the container existed, session marked stopped,
+   * then the start landed a running container behind it — orphaned,
+   * slot freed for another writer) and an in-flight suspend (session
+   * moved to stopped mid-snapshotting, suspend's yielded transition
+   * then threw after its container was removed). It also journaled
+   * nothing, so durable phase kept claiming "running" for a deleted
+   * session. Workspace persists; only compute ends.
+   */
+  stop(sessionId, reason = "user") {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, () => this.#stop(sessionId, reason));
+  }
+
+  async #stop(sessionId, reason) {
+    const s = this.manager.get(sessionId);
+    if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
+    const containerName = `winkit-computer-${sessionId}`;
+    // Intent failure (corrupt journal) does not block the stop: ending
+    // compute is the safe direction and cannot create a second writer,
+    // unlike a start. The lost recording is surfaced, never silent.
+    const { journal, intent, error: intentError } = this.#intent(s.userId,
+      { action: "stop", sessionId, containerName, reason });
+    try {
+      // Always attempt the stop, even for a terminal session: it is the
+      // cleanup retry for a container an earlier stop failed to remove.
+      await this.executor.stop(this.manager.get(sessionId));
+    } catch (e) {
+      const uncertain = e.code === "DOCKER_UNCERTAIN";
+      if (intent) {
+        this.#outcome(journal, { intentSeq: intent.seq, action: "stop",
+          phase: uncertain ? "uncertain"
+            : s.state === "yielded" ? "suspended"
+            : ["running", "paused"].includes(s.state) ? s.state : "uncertain",
+          sessionId, containerName, reason, error: String(e?.message || e) });
+      }
+      return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "STOP_FAILED"),
+        error: String(e?.message || e), session: this.manager.get(sessionId) };
+    }
+    if (!["stopped", "failed"].includes(s.state)) {
+      this.manager.transition(sessionId, "stopped", { endReason: reason });
+    }
+    // Container is gone and the session ended: recording failures
+    // degrade recording only, they must not misreport a landed stop.
+    const recordingError = intent
+      ? this.#outcome(journal, { intentSeq: intent.seq, action: "stop", phase: "absent", sessionId, containerName, reason })
+      : intentError.error;
+    return { ok: true, session: this.manager.get(sessionId),
+      ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
   }
 
   /** Suspend idle running/paused sessions; yielded already costs nothing. */
