@@ -558,3 +558,13 @@ assert.ok(studioJs2.includes('if (k === "v" && !force && visible(k))'), "VM pane
 assert.ok(studioJs2.indexOf('id="vm-card"') < studioJs2.indexOf('id="landing-choices"'), "mobile: VM screen before six choices");
 assert.ok(studioCss2.includes("#studio #pane-v{order:-1}"), "VM first in deck");
 console.log("mission/VM union checks passed");
+
+/* Replay/checkpoints on first paint: strip inside the VM card, wired to
+   the real past-runs view, honest about runs actually saved locally. */
+assert.ok(studioJs.includes('id="replay-strip"') && studioJs.includes('id="replay-open"') && studioJs.includes('id="replay-state"'), "replay strip on first paint");
+assert.ok(studioJs.indexOf('id="vm-card"') < studioJs.indexOf('id="replay-strip"') && studioJs.indexOf('id="replay-strip"') < studioJs.indexOf('id="landing-choices"'), "replay strip inside VM card, before choices");
+assert.ok(studioJs.includes('listen("replay-open"') && studioJs.includes("renderPast()"), "replay button opens real past-runs/replay view");
+assert.ok(studioJs.includes('"winkit.v2.runs"'), "replay state counts runs saved by the app (RUNS_KEY)");
+assert.ok(studioJs.includes("No runs yet"), "honest empty replay state, no fake history");
+assert.ok(studioCss.includes("#replay-strip"), "replay strip styled");
+console.log("replay first-paint checks passed");

@@ -76,7 +76,7 @@
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
 <button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Autonomous · Local VM</span>${icon("down")}</button>
 <span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start mission ${icon("arrow")}</button></div></form>
-<div id="note" role="status"></div></section><aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">Your agent's computer, live and never faked — there when you want it, never required. Start now, walk away, pair your machine anytime.</p></aside><div id="landing-choices" aria-label="Control your agent options"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Walk away","No human watching required. Check-ins, recovery, verified delivery.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals only when consequential","Destructive, external, send, or spend actions ask you. Everything else runs.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></main>
+<div id="note" role="status"></div></section><aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">Your agent's computer, live and never faked — there when you want it, never required. Start now, walk away, pair your machine anytime.</p><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">Every run saves a checkpoint journal you can replay step by step.</span></div></aside><div id="landing-choices" aria-label="Control your agent options"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Walk away","No human watching required. Check-ins, recovery, verified delivery.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals only when consequential","Destructive, external, send, or spend actions ask you. Everything else runs.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></main>
 <div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">MISSION</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
 <div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No mission yet.</p><h3>Plan</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved missions</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Queue the next instruction…" aria-label="Direct instruction"><button>Queue next</button></form>
 <nav id="tabs" aria-label="Workspace panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
@@ -280,6 +280,26 @@
   listen("preferences", () => pane("s"));
   listen("choices-summary", () => pane("s", true));
   listen("vm-open", () => pane("v", true));
+  // Replay/checkpoints are a first-paint surface, not buried in History:
+  // the strip sits in the VM card and opens the real past-runs view, where
+  // each saved run opens its output + trajectory replay scrubber. The
+  // state line counts only runs actually saved in this browser.
+  const replayState = () => {
+    let n = 0;
+    try {
+      const runs = JSON.parse(localStorage.getItem("winkit.v2.runs") || "[]");
+      n = Array.isArray(runs) ? runs.length : 0;
+    } catch { n = 0; }
+    $("replay-state").textContent = n
+      ? n + " saved run" + (n === 1 ? "" : "s") + " — open one to replay its checkpoint journal step by step."
+      : "No runs yet — start a mission and its checkpoint journal lands here for step-by-step replay.";
+  };
+  replayState();
+  listen("replay-open", () => {
+    replayState();
+    if (typeof renderPast === "function") renderPast();
+    else pane("t", true);
+  });
   listen("studio-runs", () => {
     pane("t", true);
     void sync(true);
