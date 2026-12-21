@@ -146,3 +146,4 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-21 CEO1 lane C claim lane/c-paired-vm-proof: paired VM/companion one-command proof prep (companion/VM pairing docs/scripts/tests only, avoid UI/journal, no deploy); main 515b5976, #360/#365 held untouched.
 
 - 2026-12-21 CEO1 lane D claim lane/d-redeploy-verify (deploy/doctor/verification scripts+docs only, no overlap #360/#365): verify/doctor gaps + one-operator redeploy checklist/Mac prompt. Cannot SSH VPS from VM; live eb1ba90 vs main 515b5976, og/mission 404.
+- 2026-12-21 CEO1 lane C done-pending-live lane/c-paired-vm-proof #387: make paired-proof one-command paired VM/companion proof + companion usage guard, 13 tests, real run here UNCERTAIN (no Docker/daemon/companion/Ollama/Claude on Muse VM); live PASS needs Mac operator prompt in docs/PAIRED-VM-PROOF.md. No deploy, P0 NO-GO unchanged.
