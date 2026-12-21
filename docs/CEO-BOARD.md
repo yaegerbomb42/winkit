@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- Lane E: lane-e/famous-job-one-thing — FAMOUS JOB ONE THING proof in evals/famous-job/recipes only (fixture + real public GitHub repo -> running -> verified -> change, deterministic recipes, failure honesty, token coverage); daemon wiring gaps reported pending, not touched
 - CEO1: ceo/ownership-sprint — end-to-end ownership pack docs/ceo-ownership.md (audit, 14d acquisition, tap-ready drafts, demo, pricing/waitlist, ST7 scorecard); deploy lag #1 blocker
 - CEO1: muse/bug-hunt-security — bug/security hunt + dead/fake UI + open PR audit (#341/#336), fix highest severity; avoid #359 studio.* and #341 claude-merc files
 - CEO1: muse/control-options — control your agent not surprised, presets/Random/Agent-decides, deep organized options wired run config

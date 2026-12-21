@@ -1,0 +1,372 @@
+{
+  "ranAt": "2026-12-21T20:19:19.628Z",
+  "score": {
+    "pass": 5,
+    "fail": 0,
+    "pending": 0,
+    "pendingIds": [],
+    "honestyProbes": {
+      "pass": 7,
+      "total": 7
+    },
+    "tokenCoverage": 1,
+    "totalTokens": 0,
+    "modelCalls": 0,
+    "tokensPerVerifiedSuccess": 0,
+    "efficiencyClaim": "UNCERTAIN-no-model-baseline",
+    "verdict": "PASS"
+  },
+  "results": [
+    {
+      "id": "fixture-static-assets",
+      "success": true,
+      "kind": "static",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable",
+        "followup-change-verified"
+      ],
+      "failureCategory": null,
+      "reason": null,
+      "nextStep": null,
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 50,
+      "ranAt": "2026-12-21T20:19:08.368Z",
+      "source": "fixture",
+      "expectFailure": false,
+      "expectFailureCategory": null
+    },
+    {
+      "id": "fixture-node-subdir-main",
+      "success": true,
+      "kind": "node",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-skipped-by-caller",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable",
+        "followup-change-verified"
+      ],
+      "failureCategory": null,
+      "reason": null,
+      "nextStep": null,
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 841,
+      "ranAt": "2026-12-21T20:19:09.210Z",
+      "source": "fixture",
+      "expectFailure": false,
+      "expectFailureCategory": null
+    },
+    {
+      "id": "fixture-docs",
+      "success": true,
+      "kind": "docs",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable",
+        "followup-change-verified"
+      ],
+      "failureCategory": null,
+      "reason": null,
+      "nextStep": null,
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 11,
+      "ranAt": "2026-12-21T20:19:09.223Z",
+      "source": "fixture",
+      "expectFailure": false,
+      "expectFailureCategory": null
+    },
+    {
+      "id": "probe-unsupported",
+      "success": false,
+      "kind": "unsupported",
+      "checks": [],
+      "failureCategory": "unsupported",
+      "reason": "no recognized stack (package.json entry/index.html/docs/index.html/flask requirements)",
+      "nextStep": "tell the user this stack is not supported yet and name what was found; do not fake a preview",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 1,
+      "ranAt": "2026-12-21T20:19:09.224Z",
+      "source": "fixture",
+      "expectFailure": true,
+      "expectFailureCategory": "unsupported"
+    },
+    {
+      "id": "probe-asset-broken",
+      "success": false,
+      "kind": "static",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete"
+      ],
+      "failureCategory": "asset-broken",
+      "reason": "referenced asset(s) not delivered: /missing.css -> 404",
+      "nextStep": "the page references files the server cannot deliver; name the missing asset",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 8,
+      "ranAt": "2026-12-21T20:19:09.233Z",
+      "source": "fixture",
+      "expectFailure": true,
+      "expectFailureCategory": "asset-broken"
+    },
+    {
+      "id": "probe-marker-missing",
+      "success": false,
+      "kind": "static",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete"
+      ],
+      "failureCategory": "marker-missing",
+      "reason": "marker \"Expected But Absent\" not in served HTML/scripts (HTTP 200)",
+      "nextStep": "the app responded but not with the expected content; ask the user what the homepage should show",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 3034,
+      "ranAt": "2026-12-21T20:19:12.268Z",
+      "source": "fixture",
+      "expectFailure": true,
+      "expectFailureCategory": "marker-missing"
+    },
+    {
+      "id": "probe-change-file-missing",
+      "success": false,
+      "kind": "static",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable"
+      ],
+      "failureCategory": "change-file-missing",
+      "reason": "change target nope.html does not exist in this repo",
+      "nextStep": "the file to change does not exist in this repo; re-plan the change against real files",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 4,
+      "ranAt": "2026-12-21T20:19:12.272Z",
+      "source": "fixture",
+      "expectFailure": true,
+      "expectFailureCategory": "change-file-missing"
+    },
+    {
+      "id": "probe-followup-target-missing",
+      "success": false,
+      "kind": "static",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable"
+      ],
+      "failureCategory": "followup-target-missing",
+      "reason": "\"Not There\" not found in index.html",
+      "nextStep": "the text to change was not found; re-read the file before editing",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 3,
+      "ranAt": "2026-12-21T20:19:12.275Z",
+      "source": "fixture",
+      "expectFailure": true,
+      "expectFailureCategory": "followup-target-missing"
+    },
+    {
+      "id": "probe-preview-exit",
+      "success": false,
+      "kind": "node",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-skipped-by-caller"
+      ],
+      "failureCategory": "preview",
+      "reason": "process exited 3: boom: missing config",
+      "nextStep": "show the process exit/stderr tail; the app did not come up on the assigned port",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 255,
+      "ranAt": "2026-12-21T20:19:12.530Z",
+      "source": "fixture",
+      "expectFailure": true,
+      "expectFailureCategory": "preview"
+    },
+    {
+      "id": "real-mdn-beginner-html-site-styled",
+      "success": true,
+      "kind": "static",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable",
+        "followup-change-verified"
+      ],
+      "failureCategory": null,
+      "reason": null,
+      "nextStep": null,
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 13,
+      "ranAt": "2026-12-21T20:19:13.778Z",
+      "source": "https://github.com/mdn/beginner-html-site-styled.git",
+      "head": "ce5b1ceef4a83bd7fcb69571a0c8bfbc2e7b4129",
+      "expectFailure": false,
+      "expectFailureCategory": null,
+      "assets": [
+        {
+          "path": "/styles/style.css",
+          "status": 200
+        },
+        {
+          "path": "/images/firefox-icon.png",
+          "status": 200
+        }
+      ],
+      "skippedExternalAssets": 2
+    },
+    {
+      "id": "real-heroku-node-js-getting-started",
+      "success": true,
+      "kind": "express",
+      "checks": [
+        "imported",
+        "supported-detected",
+        "setup-complete",
+        "process-started",
+        "preview-reachable",
+        "marker-verified",
+        "assets-verified",
+        "workspace-reusable",
+        "followup-change-verified"
+      ],
+      "failureCategory": null,
+      "reason": null,
+      "nextStep": null,
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 3411,
+      "ranAt": "2026-12-21T20:19:18.437Z",
+      "source": "https://github.com/heroku/node-js-getting-started.git",
+      "head": "8225dc9aa2da5bf03c63b97bf7a05ca9ff3aeb37",
+      "expectFailure": false,
+      "expectFailureCategory": null,
+      "assets": [
+        {
+          "path": "/stylesheets/main.css",
+          "status": 200
+        },
+        {
+          "path": "/",
+          "status": 200
+        },
+        {
+          "path": "/",
+          "status": 200
+        }
+      ],
+      "skippedExternalAssets": 29
+    },
+    {
+      "id": "real-octocat-hello-world",
+      "success": false,
+      "kind": "unsupported",
+      "checks": [],
+      "failureCategory": "unsupported",
+      "reason": "no recognized stack (package.json entry/index.html/docs/index.html/flask requirements)",
+      "nextStep": "tell the user this stack is not supported yet and name what was found; do not fake a preview",
+      "tokens": {
+        "known": true,
+        "total": 0,
+        "modelCalls": 0,
+        "source": "deterministic-recipe-no-model-call"
+      },
+      "durationMs": 0,
+      "ranAt": "2026-12-21T20:19:19.626Z",
+      "source": "https://github.com/octocat/Hello-World.git",
+      "head": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+      "expectFailure": true,
+      "expectFailureCategory": "unsupported",
+      "assets": null,
+      "skippedExternalAssets": null
+    }
+  ]
+}
