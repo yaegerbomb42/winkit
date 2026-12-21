@@ -233,3 +233,59 @@ test("notifications: quiet-deferred queue and history are bounded even with bad 
   for (let i = 0; i < 500; i++) bad.publish({ kind: "run-finished", workspaceId: "ws1", runId: "r" + i });
   assert.ok(bad.history.length <= 100, "NaN historyCap falls back to bounded default");
 });
+
+test("pause/resume are all-or-nothing: a lost journal frame sends no signal and stays retryable", async () => {
+  const dir = tmp("winkit-continuity-");
+  const j = new RunJournal("run-wedge", { dir, meta: { workspaceId: "default", prompt: "long task" } });
+  j.append({ type: "assistant", message: { content: [{ type: "text", text: "working" }] } });
+  const signals = [];
+  const run = { runId: "run-wedge", paused: false, proc: { kill: (s) => signals.push(s) } };
+  // Journal file unwritable (replaced by a directory): append + tombstone both fail.
+  const saved = fs.readFileSync(j.file);
+  const breakJournal = () => { fs.rmSync(j.file); fs.mkdirSync(j.file); };
+  const fixJournal = () => { fs.rmSync(j.file, { recursive: true }); fs.writeFileSync(j.file, saved); };
+
+  breakJournal();
+  const p = await pauseLiveRun({ run, journal: j });
+  assert.equal(p.paused, false, "pause not claimed when run:paused frame was lost");
+  assert.deepEqual(signals, [], "no SIGSTOP for an unrecorded pause");
+  assert.equal(run.paused, false);
+  assert.equal(j.meta.status, "running", "journal stays running so the sweep can retry");
+
+  fixJournal();
+  assert.equal((await pauseLiveRun({ run, journal: j })).paused, true, "pause retry succeeds");
+  assert.deepEqual(signals, ["SIGSTOP"]);
+  assert.equal(j.meta.status, "paused");
+
+  const savedPaused = fs.readFileSync(j.file);
+  fs.rmSync(j.file); fs.mkdirSync(j.file);
+  const r = resumeLiveRun({ run, journal: j });
+  assert.equal(r.resumed, false, "resume not claimed when run:resumed frame was lost");
+  assert.deepEqual(signals, ["SIGSTOP"], "no SIGCONT for an unrecorded resume");
+  assert.equal(run.paused, true, "run stays paused so resume can retry");
+  assert.equal(j.meta.status, "paused");
+
+  fs.rmSync(j.file, { recursive: true }); fs.writeFileSync(j.file, savedPaused);
+  assert.equal(resumeLiveRun({ run, journal: j }).resumed, true, "resume retry succeeds");
+  assert.deepEqual(signals, ["SIGSTOP", "SIGCONT"]);
+  assert.equal(j.meta.status, "running");
+  j.finish("completed");
+});
+
+test("dropped-frame tombstone surfaces UNCERTAIN on resume derivation (real tombstone shape)", () => {
+  const dir = tmp("winkit-continuity-");
+  const j = new RunJournal("run-drop", { dir, meta: { workspaceId: "default", prompt: "edit file" } });
+  // Oversized assistant frame: append fails, durable tombstone takes its seq.
+  // The tool still executes; its result journals fine.
+  j.append({ type: "assistant", message: { content: [
+    { type: "tool_use", id: "tu1", name: "Edit", input: { blob: "x".repeat(17 * 1024 * 1024) } },
+  ] } });
+  j.append({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "edited" }] } });
+  j.pause({});
+  const recovered = journalFor("run-drop", dir);
+  const state = deriveResumeState(recovered.meta, recovered.readDisk(0));
+  assert.equal(state.reconciliationRequired, true, "lost tool_use frame must force reconciliation");
+  assert.ok(state.journalGaps.length >= 1, "tombstone seq reported as a journal gap");
+  const plan = resumePlan(state);
+  assert.match(plan.continuationPrompt, /UNCERTAIN/, "continuation must not claim no side effects happened");
+});

@@ -207,3 +207,25 @@ test("pump: VM-not-ready defers exact candidate, runner job still runs; compute.
   assert.equal(ran.runId, "run-test-1");
   cancelQueuedRun(w, vmJob.id);
 });
+
+test("pump: quota-paused VM (running+paused) defers VM job, burns no attempt", async () => {
+  const vmJob = enqueueManualRun("default", { prompt: "vm job quota", mode: "vm", priority: 9 });
+  let started = 0;
+  const w = { id: "default", name: "winkit-vm-default", run: null, quotaPaused: true, vm: "paused" };
+  const result = await pumpWorkspaceQueue(w, {
+    gate: new AdmissionGate(1),
+    config: { enabled: false, maxConcurrentJobs: 1, dailyTokenCap: 0, dailySpendCapUsd: 0, budgetTimezone: null },
+    // Docker reports a paused container as Running=true, Paused=true.
+    inspect: async () => ({ exists: true, running: true, paused: true }),
+    start: async (ws, req, res, b, opts) => { started++; opts.onReserved("run-quota-1"); },
+  });
+  assert.equal(result, null);
+  assert.equal(started, 0, "paused VM must not claim/start queued work");
+  const fs = await import("node:fs");
+  const store = normalizeSchedulerStore(JSON.parse(fs.readFileSync(daemon.SCHEDULER_FILE, "utf8")));
+  const vm = store.queue.find((q) => q.id === vmJob.id);
+  assert.equal(vm.status, "queued", "job survives the quota state");
+  assert.equal(vm.attempts, 0, "no attempt burned");
+  assert.ok(vm.retryAt > Date.now() - 1000, "deferred with retryAt");
+  cancelQueuedRun(w, vmJob.id);
+});
