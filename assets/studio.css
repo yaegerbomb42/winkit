@@ -675,6 +675,9 @@ body:has(#studio:not([hidden])) :is(.wrap, footer) {
 #studio #landing-vm-host #computer-screen{min-height:300px;display:flex;align-items:center;justify-content:center;text-align:center;font-size:15px;line-height:1.6;padding:24px}
 #studio #landing-vm-host :is(#computer-controls,#computer-refresh,#computer-setup){margin-top:10px}
 #studio #vm-caption{color:var(--sub);font-size:13.5px;line-height:1.55;margin:12px 2px 0}
+#studio #replay-strip{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--edge)}
+#studio #replay-open{border:1px solid var(--edge);border-radius:999px;padding:8px 16px;font-size:13.5px;min-height:44px}
+#studio #replay-state{color:var(--sub);font-size:13px;line-height:1.5;flex:1 1 180px}
 #studio.expanded #landing{grid-template-columns:1fr;width:95%;padding:0}
 #studio.expanded :is(#vm-card,#tagline,#landing-choices,#advanced){display:none}
 @media (max-width:900px){
