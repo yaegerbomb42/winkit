@@ -328,3 +328,97 @@ test("outcome journal failure after pause effect does not misreport or wedge the
   assert.equal(again.ok, true);
   assert.equal(again.already, true, "retry is idempotent, not wedged");
 });
+
+test("routes DELETE during ensure start is serialized: no orphaned container, no false stopped", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-delete-start-"));
+  const h = harness({ rootDir });
+  const containers = new Set();
+  const calls = [];
+  let releaseStart;
+  const executor = {
+    live: new Map(), egress: { policy: "none", allowlist: [] }, quotaLimit: 1e9,
+    quota: () => ({ bytes: 0, limitBytes: 1e9, over: false, complete: true }),
+    workspaceDir: () => rootDir, inspect: async () => ({}),
+    start: (s) => new Promise((r) => { releaseStart = () => { containers.add(s.id); calls.push("start"); r({}); }; }),
+    resume: async () => {}, pause: async () => {},
+    stop: async (s) => { calls.push("stop"); containers.delete(s.id); },
+  };
+  const lc = new VmLifecycle({ manager: h.service.manager, executor, rootDir });
+  const routes = createComputerRoutes({ service: h.service, executor, lifecycle: lc });
+
+  const pEnsure = lc.ensure("u1"); // container start in flight (docker slow)
+  await new Promise((r) => setImmediate(r));
+  const session = [...h.service.manager.sessions.values()][0];
+  assert.equal(session.state, "starting");
+  let deleteSettled = false;
+  const pDelete = routes.handle({ method: "DELETE", pathname: `/computer/sessions/${session.id}`, userId: "u1" })
+    .then((r) => { deleteSettled = true; return r; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(deleteSettled, false, "DELETE must wait for the in-flight start, not stop/transition under it");
+  assert.deepEqual(calls, [], "executor.stop must not run before the container it stops exists");
+  releaseStart();
+  const ensured = await pEnsure;
+  assert.equal(ensured.ok, true);
+  assert.equal(ensured.session.state, "running", "start reports truthfully before DELETE lands");
+  const deleted = await pDelete;
+  assert.equal(deleted.status, 200);
+  assert.equal(deleted.body.session.state, "stopped");
+  assert.deepEqual(calls, ["start", "stop"]);
+  assert.equal(containers.size, 0, "no orphaned running container behind a stopped session");
+  assert.equal(new UserJournal(rootDir, "u1").read().corruptAt, null);
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "absent", "DELETE outcome journaled, durable phase not left claiming running");
+});
+
+test("routes DELETE during suspend is serialized: suspend cannot throw after its container is removed", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-delete-suspend-"));
+  const h = harness({ rootDir });
+  const manager = h.service.manager;
+  let releaseStop, stopCalls = 0;
+  const executor = {
+    live: new Map(), egress: { policy: "none", allowlist: [] }, quotaLimit: 1e9,
+    quota: () => ({ bytes: 0, limitBytes: 1e9, over: false, complete: true }),
+    workspaceDir: () => rootDir, inspect: async () => ({}),
+    start: async () => ({}), resume: async () => {}, pause: async () => {},
+    stop: () => { stopCalls++; return stopCalls === 1 ? new Promise((r) => { releaseStop = r; }) : Promise.resolve(); },
+  };
+  const lc = new VmLifecycle({ manager, executor, rootDir });
+  const routes = createComputerRoutes({ service: h.service, executor, lifecycle: lc });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+
+  const pSuspend = lc.suspend(session.id, "idle"); // checkpointed, container stop in flight
+  await new Promise((r) => setImmediate(r));
+  assert.equal(manager.get(session.id).state, "snapshotting");
+  let deleteSettled = false;
+  const pDelete = routes.handle({ method: "DELETE", pathname: `/computer/sessions/${session.id}`, userId: "u1" })
+    .then((r) => { deleteSettled = true; return r; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(deleteSettled, false, "DELETE must queue behind the in-flight suspend");
+  assert.equal(stopCalls, 1, "no second executor.stop racing suspend's stop");
+  releaseStop();
+  assert.equal((await pSuspend).ok, true, "suspend completes instead of throwing INVALID_TRANSITION");
+  const deleted = await pDelete;
+  assert.equal(deleted.status, 200);
+  assert.equal(manager.get(session.id).state, "stopped");
+  assert.equal(new UserJournal(rootDir, "u1").read().corruptAt, null);
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "absent");
+});
+
+test("routes DELETE is journaled and idempotent; ensure after DELETE starts fresh", async () => {
+  const h = harness();
+  const r1 = await h.routes.handle({ method: "POST", pathname: "/computer/ensure", userId: "u1", body: {} });
+  const id = r1.body.session.id;
+  const del = await h.routes.handle({ method: "DELETE", pathname: `/computer/sessions/${id}`, userId: "u1" });
+  assert.equal(del.status, 200);
+  assert.equal(del.body.session.state, "stopped");
+  assert.equal(h.containers.size, 0);
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "absent", "durable phase must not claim running for a deleted session");
+  const del2 = await h.routes.handle({ method: "DELETE", pathname: `/computer/sessions/${id}`, userId: "u1" });
+  assert.equal(del2.status, 200, "second DELETE is idempotent");
+  assert.equal((await h.routes.handle({ method: "DELETE", pathname: `/computer/sessions/${id}`, userId: "u2" })).status, 404);
+  const again = await h.routes.handle({ method: "POST", pathname: "/computer/ensure", userId: "u1", body: {} });
+  assert.equal(again.status, 200);
+  assert.equal(again.body.session.state, "running");
+  assert.notEqual(again.body.session.id, id);
+  assert.equal(h.containers.size, 1);
+});
