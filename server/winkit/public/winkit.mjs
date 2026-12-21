@@ -2126,7 +2126,7 @@ function buildContext(dir = CTX) {
   };
   const h = crypto.createHash("sha256");
   fs.mkdirSync(dir, { recursive: true });
-  for (const [n, c] of Object.entries(files)) { fs.writeFileSync(path.join(dir, n), c); try { fs.chmodSync(path.join(dir, n), n.endsWith(".sh") ? 0o755 : 0o644); } catch {} h.update(n + c); }
+  for (const [n, c] of Object.entries(files)) { fs.writeFileSync(path.join(dir, n), c); try { fs.chmodSync(path.join(dir, n), n.endsWith(".sh") ? 0o755 : 0o644); } catch (e) { logCatch("buildContext:chmod", e); } h.update(n + c); }
   return "winkit-vm:" + h.digest("hex").slice(0, 10);
 }
 
