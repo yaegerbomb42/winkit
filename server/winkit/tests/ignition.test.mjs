@@ -14,7 +14,8 @@ const RETURNING = { hasProvider: true, linkOnline: true, vmRunning: true, hasRun
 test("funnel: new user starts at provider and walks the steps", () => {
   let s = ig.freshFunnel(1000);
   assert.equal(ig.currentStep(s, NEW_USER), "provider");
-  assert.equal(ig.shouldShowOnboarding(s, NEW_USER), true);
+  assert.equal(ig.shouldShowOnboarding(s, NEW_USER), false); // first paint: workspace, no setup wall
+  assert.equal(ig.shouldShowOnboarding(s, NEW_USER, true), true); // explicit action opens setup
   s = ig.completeStep(s, "provider", 2000);
   assert.equal(ig.currentStep(s, NEW_USER), "compute");
   // Reality can finish steps the user never clicked.
@@ -33,6 +34,7 @@ test("funnel: skip/dismiss is permanent, even for a provider-less user", () => {
   const reloaded = ig.parseFunnel(ig.serializeFunnel(s));
   assert.equal(reloaded.status, "dismissed");
   assert.equal(ig.shouldShowOnboarding(reloaded, NEW_USER), false);
+  assert.equal(ig.shouldShowOnboarding(reloaded, NEW_USER, true), false);
 });
 
 test("funnel: returning user (provider + past run) never sees onboarding", () => {
@@ -62,7 +64,8 @@ test("funnel: progress persists mid-way (provider done, VM pending)", () => {
   let s = ig.syncFunnel(ig.freshFunnel(1000), { ...NEW_USER, hasProvider: true }, 2000);
   s = ig.parseFunnel(ig.serializeFunnel(s));
   assert.equal(ig.currentStep(s, { ...NEW_USER, hasProvider: true }), "compute");
-  assert.equal(ig.shouldShowOnboarding(s, { ...NEW_USER, hasProvider: true }), true);
+  assert.equal(ig.shouldShowOnboarding(s, { ...NEW_USER, hasProvider: true }), false);
+  assert.equal(ig.shouldShowOnboarding(s, { ...NEW_USER, hasProvider: true }, true), true);
 });
 
 test("funnel: click accounting improves and dead ends are removed", () => {

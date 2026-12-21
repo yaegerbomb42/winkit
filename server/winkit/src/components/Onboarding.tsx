@@ -131,6 +131,7 @@ export function Onboarding(props: OnboardingProps) {
   const [manualRam, setManualRam] = useState<number | null>(null);
   const [size, setSize] = useState<VmSizeId | null>(null);
   const detectStarted = useRef(false);
+  const explicitSetup = pendingPrompt.trim().length > 0 || (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("setup") === "1");
 
   const hardware: HardwareProfile =
     helperHardware ?? props.daemonHardware ?? (manualRam ? manualHardware(manualRam) : UNKNOWN_HARDWARE);
@@ -177,7 +178,7 @@ export function Onboarding(props: OnboardingProps) {
 
   // Esc = skip (same permanent dismiss as the X), so the modal never traps.
   useEffect(() => {
-    if (!funnel || !shouldShowOnboarding(funnel, signals)) return;
+    if (!funnel || !shouldShowOnboarding(funnel, signals, explicitSetup)) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setFunnel(dismissFunnel(funnel)); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -232,14 +233,14 @@ export function Onboarding(props: OnboardingProps) {
   // Auto-detect once on first show (Ollama is the recommended lane).
   useEffect(() => {
     if (!funnel || detectStarted.current || signals.hasProvider) return;
-    if (!shouldShowOnboarding(funnel, signals)) return;
+    if (!shouldShowOnboarding(funnel, signals, explicitSetup)) return;
     detectStarted.current = true;
     const t = setTimeout(() => void detectOllama(), 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [funnel, signals.hasProvider]);
 
-  if (!funnel || !shouldShowOnboarding(funnel, signals)) return null;
+  if (!funnel || !shouldShowOnboarding(funnel, signals, explicitSetup)) return null;
   const update = (next: FunnelState) => setFunnel(next);
 
   const applySize = () => {
