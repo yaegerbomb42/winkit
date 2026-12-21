@@ -5,8 +5,18 @@ import assert from "node:assert/strict";
 import {
   normalizeCommit, commitsMatch, evaluateHealth, evaluateSite, evaluateRoute,
   buildReleaseChecklist, formatReleaseChecklist, planRelease, planRollback,
-  validateReleaseRecord,
+  validateReleaseRecord, evaluateOg, evaluateMissionWorkspace, evaluateVmAttach,
+  evaluateDaemonLag, missingRootMarkers, ROOT_UI_MARKERS,
 } from "../../ops/scripts/lib/release-core.mjs";
+
+const NEW_ROOT = { status: 200, contentType: "text/html", text: `<h1>Start the work. Walk away.</h1><div id="computer-screen" aria-label="Agent computer screen"></div>` };
+const OLD_ROOT = { status: 200, contentType: "text/html", text: `<title>Winkit — one task</title><div id="computer-screen" aria-label="Agent computer screen"></div>` };
+const GOOD_SITE = {
+  root: NEW_ROOT,
+  llms: { status: 200, text: "# Winkit" },
+  og: { status: 200, contentType: "image/png" },
+  mission: [{ path: "/apps/winkit/mission-workspace/", response: { status: 200, text: "Winkit — Mission workspace" } }],
+};
 import { VERDICT } from "../../ops/scripts/lib/proof-core.mjs";
 
 test("commit matching: exact and prefix, never junk", () => {
@@ -33,14 +43,66 @@ test("health: missing evidence is UNCERTAIN, wrong commit is FAIL, match is PASS
   assert.equal(evaluateHealth(good, { expectedCommit: "unresolved" }).verdict, VERDICT.UNCERTAIN);
 });
 
-test("site: root and llms are graded separately and llms content is checked", () => {
-  const root = { status: 200, contentType: "text/html" };
-  assert.equal(evaluateSite({ root, llms: { status: 200, text: "# Winkit" } }).every((c) => c.verdict === VERDICT.PASS), true);
-  const missing = evaluateSite({ root: { status: 404 }, llms: { status: 404 } });
-  assert.deepEqual(missing.map((c) => c.verdict), [VERDICT.FAIL, VERDICT.FAIL]);
-  const hollow = evaluateSite({ root, llms: { status: 200, text: "not about the product" } });
+test("site: root markers, llms, og and mission are graded separately", () => {
+  assert.equal(evaluateSite(GOOD_SITE).every((c) => c.verdict === VERDICT.PASS), true);
+  const missing = evaluateSite({ root: { status: 404 }, llms: { status: 404 }, og: { status: 404 }, mission: [{ path: "/mission-workspace/", response: { status: 404 } }] });
+  assert.deepEqual(missing.map((c) => c.verdict), [VERDICT.FAIL, VERDICT.FAIL, VERDICT.FAIL, VERDICT.FAIL]);
+  const hollow = evaluateSite({ ...GOOD_SITE, llms: { status: 200, text: "not about the product" } });
   assert.equal(hollow.find((c) => c.id === "site:llms").verdict, VERDICT.UNCERTAIN);
   assert.equal(evaluateSite({}).every((c) => c.verdict === VERDICT.UNCERTAIN), true);
+});
+
+test("site root: 200 with the OLD UI is FAIL, not pass (computer-screen alone proves nothing)", () => {
+  assert.deepEqual(missingRootMarkers(OLD_ROOT.text), ["Start the work. Walk away."]);
+  assert.deepEqual(missingRootMarkers(NEW_ROOT.text), []);
+  assert.equal(ROOT_UI_MARKERS.length, 3);
+  const old = evaluateSite({ ...GOOD_SITE, root: OLD_ROOT });
+  assert.equal(old.find((c) => c.id === "site:root").verdict, VERDICT.FAIL);
+  assert.match(old.find((c) => c.id === "site:root").detail, /OLD UI/);
+});
+
+test("og: 404 fails, wrong content-type is uncertain, png passes", () => {
+  assert.equal(evaluateOg({ status: 404 }).verdict, VERDICT.FAIL);
+  assert.equal(evaluateOg({ status: 200, contentType: "text/html" }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateOg({ status: 200, contentType: "image/png" }).verdict, VERDICT.PASS);
+  assert.equal(evaluateOg(null).verdict, VERDICT.UNCERTAIN);
+});
+
+test("mission-workspace: needs 200 + marker at root or export path; 404s fail with the export hint", () => {
+  const both404 = evaluateMissionWorkspace([
+    { path: "/mission-workspace/", response: { status: 404 } },
+    { path: "/apps/winkit/mission-workspace/", response: { status: 404 } },
+  ]);
+  assert.equal(both404.verdict, VERDICT.FAIL);
+  assert.match(both404.detail, /rebuild the apps\/winkit export/);
+  const fallback = evaluateMissionWorkspace([{ path: "/mission-workspace/", response: { status: 200, text: "landing" } }]);
+  assert.equal(fallback.verdict, VERDICT.UNCERTAIN);
+  const good = evaluateMissionWorkspace([
+    { path: "/mission-workspace/", response: { status: 404 } },
+    { path: "/apps/winkit/mission-workspace/", response: { status: 200, text: "Mission workspace" } },
+  ]);
+  assert.equal(good.verdict, VERDICT.PASS);
+  assert.equal(evaluateMissionWorkspace(null).verdict, VERDICT.UNCERTAIN);
+});
+
+test("vmAttach: reported always, SKIP by default, FAIL only when expected", () => {
+  const off = { status: 200, json: { ok: true, vmAttach: false } };
+  assert.equal(evaluateVmAttach(off).verdict, VERDICT.SKIP);
+  assert.match(evaluateVmAttach(off).detail, /NOT proven/);
+  assert.equal(evaluateVmAttach(off, { expectVmAttach: true }).verdict, VERDICT.FAIL);
+  assert.equal(evaluateVmAttach({ json: { vmAttach: true } }, { expectVmAttach: true }).verdict, VERDICT.PASS);
+  assert.equal(evaluateVmAttach(null, { expectVmAttach: true }).verdict, VERDICT.FAIL);
+});
+
+test("doctor lag: health 200 at an old commit is FAIL; main or winkit-source match passes", () => {
+  const lagging = { status: 200, json: { ok: true, commit: "eb1ba908a591" } };
+  const lag = evaluateDaemonLag(lagging, { mainCommit: "515b5976e870", sourceCommit: "8e45f2252deb" });
+  assert.equal(lag.verdict, VERDICT.FAIL);
+  assert.match(lag.detail, /DEPLOY LAG/);
+  assert.equal(evaluateDaemonLag({ status: 200, json: { ok: true, commit: "515b5976e870" } }, { mainCommit: "515b5976" }).verdict, VERDICT.PASS);
+  assert.equal(evaluateDaemonLag({ status: 200, json: { ok: true, commit: "8e45f2252deb" } }, { mainCommit: "515b5976", sourceCommit: "8e45f225" }).verdict, VERDICT.PASS);
+  assert.equal(evaluateDaemonLag(lagging, {}).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateDaemonLag(null, { mainCommit: "515b5976" }).verdict, VERDICT.UNCERTAIN);
 });
 
 test("routes: 200 and 401/403 prove mounted; 404 and 5xx fail; no answer is unknown", () => {
@@ -53,25 +115,38 @@ test("routes: 200 and 401/403 prove mounted; 404 and 5xx fail; no answer is unkn
 });
 
 test("checklist aggregates honestly", () => {
-  const health = { status: 200, json: { ok: true, version: "0.3.0", commit: "936e9ca16810", mode: "runner" } };
-  const site = { root: { status: 200 }, llms: { status: 200, text: "Winkit docs" } };
+  const health = { status: 200, json: { ok: true, version: "0.3.0", commit: "936e9ca16810", mode: "runner", vmAttach: false } };
   const routes = { computer: { status: 401 }, claude: { status: 401 } };
-  const pass = buildReleaseChecklist({ expectedCommit: "936e9ca", health, site, routes });
+  const pass = buildReleaseChecklist({ expectedCommit: "936e9ca", health, site: GOOD_SITE, routes });
   assert.equal(pass.verdict, VERDICT.PASS);
-  assert.equal(pass.summary.pass, 5);
+  assert.equal(pass.summary.pass, 7);
+  assert.equal(pass.summary.skip, 1); // vmAttach false: visible, non-blocking
+  const vmExpected = buildReleaseChecklist({ expectedCommit: "936e9ca", health, site: GOOD_SITE, routes, expectVmAttach: true });
+  assert.equal(vmExpected.verdict, VERDICT.FAIL);
+  const oldUi = buildReleaseChecklist({ expectedCommit: "936e9ca", health, site: { ...GOOD_SITE, root: OLD_ROOT }, routes });
+  assert.equal(oldUi.verdict, VERDICT.FAIL);
   assert.match(formatReleaseChecklist(pass), /release proof: PASS/);
 
-  const missingRoute = buildReleaseChecklist({ expectedCommit: "936e9ca", health, site, routes: { computer: { status: 404 }, claude: { status: 401 } } });
+  const missingRoute = buildReleaseChecklist({ expectedCommit: "936e9ca", health, site: GOOD_SITE, routes: { computer: { status: 404 }, claude: { status: 401 } } });
   assert.equal(missingRoute.verdict, VERDICT.FAIL);
 
-  const unknownCommit = buildReleaseChecklist({ expectedCommit: "unresolved", health, site, routes });
+  const unknownCommit = buildReleaseChecklist({ expectedCommit: "unresolved", health, site: GOOD_SITE, routes });
+
+  // Rollback profile: previous state predates og/mission/new UI — those SKIP,
+  // and the verdict rests on previous commit + root/llms reachable.
+  const rolledBack = buildReleaseChecklist({
+    expectedCommit: "936e9ca", health, routes, profile: "rollback",
+    site: { root: OLD_ROOT, llms: { status: 200, text: "Winkit" }, og: { status: 404 }, mission: [{ path: "/mission-workspace/", response: { status: 404 } }] },
+  });
+  assert.equal(rolledBack.verdict, VERDICT.PASS);
+  assert.equal(rolledBack.checks.find((c) => c.id === "site:og").verdict, VERDICT.SKIP);
   assert.equal(unknownCommit.verdict, VERDICT.UNCERTAIN);
 });
 
 test("release plan names the exact deploy and verify commands", () => {
   const plan = planRelease({ mode: "repo", expectedCommit: "936e9ca16810", autoRollback: true });
   const ids = plan.map((s) => s.id);
-  for (const id of ["preflight", "baseline", "snapshot-site", "record", "deploy-site", "deploy-daemon", "verify", "rollback-on-fail"]) assert.ok(ids.includes(id), id);
+  for (const id of ["one-operator", "preflight", "export-preflight", "baseline", "verify-before", "snapshot-site", "record", "deploy-site", "deploy-daemon", "verify", "doctor", "rollback-on-fail"]) assert.ok(ids.includes(id), id);
   assert.match(plan.find((s) => s.id === "deploy-daemon").command, /deploy winkit --mode repo/);
   assert.match(plan.find((s) => s.id === "verify").command, /936e9ca16810/);
   const noRollback = planRelease({});
@@ -89,6 +164,10 @@ test("release records validate and rollback refuses to guess", () => {
   assert.ok(good.steps.some((s) => s.id === "restore-daemon"));
   assert.ok(good.steps.some((s) => s.id === "verify-rollback"));
   assert.match(good.steps.find((s) => s.id === "verify-rollback").command, /41b7907aa/);
+  assert.match(good.steps.find((s) => s.id === "verify-rollback").command, /--profile rollback/);
+  // Printed manual rollback must name the real extracted path + pin the sha.
+  assert.match(good.steps.find((s) => s.id === "restore-daemon").command, /--from \/tmp\/winkit-prev\/server\/winkit --sha 41b7907aa/);
+  assert.equal(validateReleaseRecord({ expectedCommit: "936e9ca16810", sitePrev: "/etc" }).ok, false);
 
   const branch = planRollback({ expectedCommit: "936e9ca16810", previousCommit: "41b7907aa", mode: "branch" });
   assert.match(branch.steps.find((s) => s.id === "restore-daemon").command, /git checkout 41b7907aa/);

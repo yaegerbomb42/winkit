@@ -24,7 +24,10 @@ Revoke = delete that agent's line. Never put private keys in this repo.
 ## Commands (all via the one CLI)
 
 ```bash
-node ops/scripts/vps.mjs doctor                 # PASS/WARN/FAIL/SKIP: healthUrls + site/app + TLS (<21d warn) + exposure; SSH checks skip-with-note if alias unreachable
+node ops/scripts/vps.mjs doctor                 # PASS/WARN/FAIL/SKIP: healthUrls + site/app + TLS (<21d warn) + exposure + daemon commit lag vs main/winkit-source + root VM-UI markers + og/mission 404s; SSH checks skip-with-note if alias unreachable
+node ops/scripts/vps.mjs verify --expect-commit main   # read-only release proof: health=main, root markers, llms/og 200, mission-workspace, VM/Claude routes (ops/REDEPLOY.md)
+node ops/scripts/vps.mjs release --mode repo --auto-rollback   # one-operator locked site+daemon deploy + verify
+node ops/scripts/vps.mjs rollback [--dry-run]   # restore recorded previous site+daemon, verify --profile rollback
 node ops/scripts/vps.mjs doctor --public        # keyless complete public check (no SSH); --require-ssh makes SSH failure a FAIL; exit 1 on any FAIL
 node ops/scripts/vps.mjs status                 # ssh: compose ls + docker ps
 node ops/scripts/vps.mjs inventory              # read-only probe (OS, listeners, cron)
@@ -64,7 +67,7 @@ Canonical public base is `https://winkit.live`; the sslip.io origin and GitHub P
 - **Never commit** `.env`, `*.pem`, keys, `server.mjs.bak.*`, `node_modules`, `dist`. The deploy rsync excludes `.env` on purpose — any VPS `.env` stays only on the VPS. `node ops/scripts/audit-env.mjs` runs a secret tripwire over the tree if you want a pre-push check.
 - **Removed backend:** `server/yaeger-api/` (and its litellm sidecar) was removed from the VPS and then from this repo on 2026-12-19 — dead and unused. Git history preserves it; restore only by deliberate decision (`git checkout <pre-removal-sha> -- server/yaeger-api`). `/api/health` answering 502 through the proxy is expected.
 - **winkit:** `deploy winkit` (default) does the proven branch flow on the VPS: `git fetch origin winkit-source && git checkout -B winkit-source origin/winkit-source && docker compose up -d --build` in `deploy/runner`. `--mode repo` rsyncs `server/winkit/` instead (the from-`main` path). `apps/winkit` on `main` is only the Pages export — never deploy the daemon from an export build.
-- Rollback: re-run deploy at the previous git state.
+- Rollback: `vps.mjs rollback` (recorded snapshot + previous commit). Full one-operator checklist + exact Mac prompt: `ops/REDEPLOY.md`. Do not re-run `release` after a failed verify without rolling back first — the snapshot would record the broken site as previous.
 - Backups already scheduled: weekly Sun 04:17 `~/services/backup.sh` → `~/backups/weekly`; cert renewal nightly 03:17 (sslip) + 03:27 (winkit.live). Don't add competing cron jobs without reading `inventory.md` §Cron.
 
 ## When something is down
