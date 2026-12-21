@@ -99,11 +99,24 @@ export function resolveToken(opts, env = process.env, readFile = (f) => fs.readF
   return { token: null, source: null };
 }
 
+// Last-line SSRF guard at the fetch sink: only loopback or the one remote
+// Winkit daemon may ever be probed, whatever a caller/daemon supplied.
+function assertProbeUrl(url) {
+  const u = new URL(url);
+  const loopback = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(u.hostname);
+  const winkitRemote = u.protocol === "https:" && u.hostname === "api.winkit.live";
+  if ((!loopback && !winkitRemote) || u.username || u.password) {
+    throw new Error(`refusing to probe non-allowlisted URL host: ${u.hostname}`);
+  }
+  return u.href;
+}
+
 async function http(ctx, url, { method = "GET", token, headers = {}, body, timeoutMs = 10_000 } = {}) {
+  const safeUrl = assertProbeUrl(url);
   const started = ctx.deps.now();
   let res;
   try {
-    res = await ctx.deps.fetchFn(url, {
+    res = await ctx.deps.fetchFn(safeUrl, {
       method,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -307,7 +320,12 @@ async function waitRunning(ctx, created) {
 async function checkScreen(ctx, live) {
   try {
     const got = await http(ctx, `${ctx.daemonUrl}/computer/sessions/${encodeURIComponent(live.sessionId)}`, { token: ctx.tok.token });
-    const novncPath = got.json?.session?.screen?.novncPath || live.session?.screen?.novncPath || null;
+    const rawPath = got.json?.session?.screen?.novncPath || live.session?.screen?.novncPath || null;
+    // Daemon-supplied path: accept only the exact screen-view shape for
+    // this session; anything else is untrusted and never fetched.
+    const expectedPrefix = `/computer/sessions/${live.sessionId}/screen/view?ticket=`;
+    const novncPath = typeof rawPath === "string" && rawPath.startsWith(expectedPrefix)
+      && /^[\w-]+$/.test(rawPath.slice(expectedPrefix.length)) ? rawPath : null;
     if (!novncPath) {
       ctx.add("screen-stream", true, VERDICT.UNCERTAIN, "session running but no screen ticket (screen.novncPath missing) — VM screen would be blank/absent in the UI. This is the exact failure to fix before claiming paired proof.", { blocker: "no-screen-ticket" });
       return;

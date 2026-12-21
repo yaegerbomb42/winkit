@@ -130,6 +130,20 @@ test("running session without screen ticket: UNCERTAIN no-screen-ticket (blank-s
   assert.equal(r.verdict, "UNCERTAIN");
 });
 
+test("daemon-supplied evil novncPath is never fetched: UNCERTAIN screen", async () => {
+  let fetchedEvil = false;
+  const deps = fakeDeps({
+    fetchFn: async (u, method) => {
+      if (String(u).includes("evil")) fetchedEvil = true;
+      if (u.endsWith("/computer/sessions") && method === "POST") return jsonRes(201, { session: { id: "sess1", state: "running", screen: { novncPath: "https://evil.example/steal?ticket=x" } } });
+      if (u.endsWith("/computer/sessions/sess1") && method === "GET") return jsonRes(200, { session: { id: "sess1", state: "running", screen: { novncPath: "//evil.example/steal" } } });
+    },
+  });
+  const r = await runPairedProof({}, deps);
+  assert.equal(fetchedEvil, false);
+  assert.equal(byId(r, "screen-stream").verdict, "UNCERTAIN");
+});
+
 test("detect-only and dry-run can never PASS", async () => {
   const r1 = await runPairedProof({ "no-start": true }, fakeDeps());
   assert.equal(r1.verdict, "UNCERTAIN");
