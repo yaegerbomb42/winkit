@@ -22,13 +22,15 @@ const EXPECTED = [
   ["fireworks", "Fireworks"],
   ["cohere", "Cohere"],
   ["vercel", "Vercel AI Gateway"],
+  ["bedrock", "AWS Bedrock (Mantle)"],
+  ["radium", "Radium"],
   ["ollama", "Ollama (Local)"],
   ["custom", "Custom OpenAI-Compatible"],
 ];
 
-test("catalog has all 18 providers with valid endpoints and auth", () => {
+test("catalog has all 20 providers with valid endpoints and auth", () => {
   const catalog = catalogProviders();
-  assert.equal(catalog.length, 18);
+  assert.equal(catalog.length, 20);
   assert.deepEqual(catalog.map((p) => [p.id, p.label]), EXPECTED);
   for (const p of catalog) {
     assert.ok(["anthropic", "openai-chat", "openai-responses", "gemini-native"].includes(p.protocol), p.id);
@@ -41,7 +43,7 @@ test("catalog has all 18 providers with valid endpoints and auth", () => {
 });
 
 test("catalog search filters by label and id", () => {
-  assert.deepEqual(searchProviders("").length, 18);
+  assert.deepEqual(searchProviders("").length, 20);
   assert.deepEqual(searchProviders("grok").map((p) => p.id), ["xai"]);
   assert.deepEqual(searchProviders("NVIDIA").map((p) => p.id), ["nvidia"]);
   assert.deepEqual(searchProviders("zzz"), []);
@@ -133,4 +135,24 @@ test("base URL normalization never stores URL credentials or query secrets", () 
     normalizeBaseUrl("https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"),
     "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
   );
+});
+
+test("bedrock/radium catalog honesty; github models retired, never saved", async () => {
+  const shared = await import("../shared/providers.mjs");
+  const byo = await import("../src/lib/providers/byokey.ts");
+  assert.equal(shared.FREE_TIER.bedrock.status, "not-free");
+  assert.match(shared.FREE_TIER.bedrock.note, /not a free tier/);
+  assert.equal(shared.FREE_TIER.radium.status, "trial");
+  assert.match(shared.FREE_TIER.radium.note, /\$25 trial credit/);
+  assert.equal(shared.FREE_TIER.openrouter.status, "free");
+  assert.ok(!shared.FREE_PATHS.some((f) => ["bedrock", "radium", "github-models"].includes(f.providerId)));
+  assert.equal(preParseProviderInput("curl https://bedrock-mantle.eu-west-1.api.aws/v1/chat/completions").draft.providerId, "bedrock");
+  assert.equal(preParseProviderInput("curl https://api.radium.cloud/v1/chat/completions").draft.providerId, "radium");
+  const env = byo.detectByoKeys("AWS_BEARER_TOKEN_BEDROCK=bedrock-test-token-1234567890");
+  assert.equal(env.candidates[0].providerId, "bedrock");
+  assert.equal(env.candidates[0].model, "openai.gpt-oss-120b");
+  const retired = byo.detectByoKeys("ghp_testtoken1234567890 https://models.github.ai/inference/chat/completions");
+  assert.equal(retired.candidates.length, 0);
+  assert.match(retired.error.action, /fully retired/);
+  assert.equal(retired.error.save, false);
 });

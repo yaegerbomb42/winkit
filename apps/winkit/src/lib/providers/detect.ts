@@ -9,6 +9,7 @@ import {
   CATALOG_PROVIDER_IDS as SHARED_CATALOG_PROVIDER_IDS,
   PROVIDER_ENV_KEYS,
   RETIRED_MODELS,
+  RETIRED_PROVIDERS,
   resolveProviderBaseUrl,
 } from "../../../shared/providers.mjs";
 
@@ -31,6 +32,8 @@ export type BuiltInProviderId =
   | "vercel"
   | "mercury"
   | "siliconflow"
+  | "bedrock"
+  | "radium"
   | "ollama"
   | "lmstudio"
   | "custom";
@@ -133,7 +136,25 @@ const HOST_PROVIDERS: Record<string, BuiltInProviderId> = {
   "ai-gateway.vercel.sh": "vercel",
   "api.inceptionlabs.ai": "mercury",
   "api.siliconflow.com": "siliconflow",
+  "api.radium.cloud": "radium",
 };
+
+/** Regional Bedrock hosts (Mantle + runtime) name the bedrock provider. */
+export function providerIdForHost(hostname: string): BuiltInProviderId | null {
+  const host = String(hostname || "").toLowerCase();
+  if (HOST_PROVIDERS[host]) return HOST_PROVIDERS[host];
+  if (/^bedrock-mantle\.[a-z0-9-]+\.api\.aws$/.test(host)) return "bedrock";
+  if (/^bedrock-runtime\.[a-z0-9-]+\.amazonaws\.com$/.test(host)) return "bedrock";
+  return null;
+}
+
+/** Retired provider for a pasted endpoint, if any (never save these). */
+export function retiredProviderForUrl(raw: string) {
+  try {
+    const host = new URL(String(raw || "")).hostname.toLowerCase();
+    return Object.values(RETIRED_PROVIDERS).find((r) => r.host === host) ?? null;
+  } catch { return null; }
+}
 
 /** Env var name -> provider, from the shared catalog (GROQ_API_KEY -> groq). */
 const ENV_NAME_PROVIDERS: Record<string, BuiltInProviderId> = Object.fromEntries(
@@ -321,7 +342,7 @@ export function preParseProviderInput(input: string): PreParseResult {
       parsed.hash = "";
       baseUrl = normalizeBaseUrl(parsed.toString());
       providerFromHost =
-        HOST_PROVIDERS[parsed.hostname.toLowerCase()] ??
+        providerIdForHost(parsed.hostname) ??
         (parsed.port === "11434" ? "ollama" : parsed.port === "1234" ? "lmstudio" : null);
     } else {
       baseUrl = normalizeBaseUrl(urlMatch[0].replace(/([?&])key=\{\{SECRET_\d+\}\}/i, "").replace(/[?&]$/, ""));

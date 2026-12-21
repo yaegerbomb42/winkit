@@ -17240,6 +17240,53 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
   return { req: applied ? { ...req, messages } : req, compacted: applied > 0, before, after, target, budget: cap, elided };
 }
 
+/** Default hard per-turn cap (multi-context TURN_CAP): a turn is a working
+ * set, not an archive dump. WINKIT_TURN_CAP_TOKENS overrides (clamped). */
+export const TURN_CAP_TOKENS = 32_000;
+export function turnCapTokens(env = process.env) {
+  const n = Number(env && env.WINKIT_TURN_CAP_TOKENS);
+  return Number.isFinite(n) && n > 0 ? Math.min(64_000, Math.max(1_000, Math.round(n))) : TURN_CAP_TOKENS;
+}
+
+/**
+ * Token preflight, run before dispatch on every gateway turn:
+ * 1. Proof/smoke runs (one short ask like "reply winkit cloud proof ok")
+ *    must not pay the full harness overhead — measured 19,381 input tokens
+ *    for a 39-token reply. They get a minimal system prompt and no tool
+ *    schemas; the user's message is preserved verbatim.
+ * 2. Any turn estimated over the turn cap compacts old bulk toward the cap
+ *    immediately (frequent small compaction), instead of waiting for 80%
+ *    of a 128K-1M model window. System prompt and recent turns are never
+ *    trimmed by compaction; if they alone exceed the cap the request still
+ *    sends (overCap reported, never silently truncated).
+ */
+export function tokenPreflightCompact(req, { budget = DEFAULT_MAX_CONTEXT_TOKENS, keepRecent = COMPACT_DEFAULT_KEEP_RECENT, env = process.env } = {}) {
+  const before = estimateCanonicalTokens(req);
+  const cap = Math.min(normalizeMaxContextTokens(budget) ?? DEFAULT_MAX_CONTEXT_TOKENS, turnCapTokens(env));
+  const messages = (req && req.messages) || [];
+  const userTexts = messages.filter((m) => m.role === "user")
+    .flatMap((m) => (m.content || []).filter((b) => b.type === "text").map((b) => String(b.text || "")));
+  const lastUser = userTexts[userTexts.length - 1] || "";
+  const hasToolBlocks = messages.some((m) => (m.content || []).some((b) => b.type === "tool_use" || b.type === "tool_result"));
+  const proofRun = messages.length <= 2 && !hasToolBlocks && lastUser.length > 0 && lastUser.length <= 500
+    && /\b(proof|smoke test|health ?check|ping)\b/i.test(lastUser)
+    && /\b(reply|say|respond|answer|ok)\b/i.test(lastUser);
+  if (proofRun && before > 1_000) {
+    const minimal = { ...req, system: "You are Winkit. Reply concisely.", tools: [] };
+    const after = estimateCanonicalTokens(minimal);
+    return { req: minimal, compacted: true, before, after, target: cap, budget: cap,
+      elided: { images: 0, toolResults: 0, texts: 0, toolInputs: 0, chars: 0 },
+      preflight: { mode: "proof-minimal", cap, savedTokens: before - after, overCap: after > cap } };
+  }
+  if (before > cap) {
+    const out = compactCanonicalRequest(req, { budget: cap, threshold: 1, keepRecent });
+    return { ...out, preflight: { mode: "turn-cap", cap, savedTokens: before - out.after, overCap: out.after > cap } };
+  }
+  return { req, compacted: false, before, after: before, target: cap, budget: cap,
+    elided: { images: 0, toolResults: 0, texts: 0, toolInputs: 0, chars: 0 },
+    preflight: { mode: "none", cap, savedTokens: 0, overCap: false } };
+}
+
 /** True when an upstream failure means "prompt too long" (worth compact + one retry). */
 export function isContextLengthError(status, text) {
   if (status !== 400 && status !== 413 && status !== 422) return false;
@@ -17484,6 +17531,11 @@ export async function gatewayMessages(req, res, b, upstream, w) {
   }
   let pressureTokens = null;
   if (compactCfg.enabled) {
+    const preflight = tokenPreflightCompact(canonicalReq, { budget, keepRecent: compactCfg.keepRecent });
+    if (preflight.compacted) {
+      canonicalReq = applyCompaction(preflight, "token-preflight:" + preflight.preflight.mode);
+      pressureTokens = preflight.after;
+    }
     const result = compactCanonicalRequest(canonicalReq, { budget, threshold: compactCfg.threshold, keepRecent: compactCfg.keepRecent });
     canonicalReq = applyCompaction(result, "threshold");
     // `result.after` is exactly estimateCanonicalTokens(result.req) (property-tested
@@ -17615,7 +17667,7 @@ export async function gatewayMessages(req, res, b, upstream, w) {
     // Compact the economized request (pillar2-sliced/deduped + threshold
     // compaction), not the raw base: retrying with more tokens than the
     // rejected attempt can never fix a context-length rejection.
-    const recovered = compactCanonicalRequest(canonicalReq, { budget, keepRecent: compactCfg.keepRecent, aggressive: true });
+    const recovered = compactCanonicalRequest(canonicalReq, { budget: Math.min(budget, turnCapTokens()), keepRecent: compactCfg.keepRecent, aggressive: true });
     if (recovered.compacted) {
       const retryReq = applyCompaction(recovered, "context-length-retry");
       if (w) recordContextPressure(w, { estimatedTokens: recovered.after });

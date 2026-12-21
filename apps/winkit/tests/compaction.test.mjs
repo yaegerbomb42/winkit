@@ -7,7 +7,7 @@ import { daemon, tmp } from "./helpers.mjs";
 const {
   compactionConfig, contextWindowForModel, estimateCanonicalTokens, compactCanonicalRequest,
   isContextLengthError, sessionFacts, buildSessionStateSummary, writeSessionState,
-  collectWorkspaceContexts, gatewayMessages,
+  collectWorkspaceContexts, gatewayMessages, tokenPreflightCompact,
 } = daemon;
 const router = await import("../src/lib/providers/router.ts");
 
@@ -194,4 +194,32 @@ test("gateway: retry failure surfaces the upstream error; non-context 400 does n
     },
   );
   assert.equal(res2.status, 400);
+});
+
+test("token preflight: proof run strips harness overhead; turn cap compacts old bulk", () => {
+  const proof = {
+    model: "openai.gpt-oss-120b", system: bulky(40000),
+    messages: [{ role: "user", content: [{ type: "text", text: "Reply exactly: winkit cloud proof ok" }] }],
+    tools: [{ name: "Bash", description: bulky(20000), inputSchema: { type: "object" } }],
+    stream: false, maxTokens: 100,
+  };
+  const out = tokenPreflightCompact(proof, { budget: 128000 });
+  assert.ok(out.before > 10000, "harness overhead measured: " + out.before);
+  assert.equal(out.preflight.mode, "proof-minimal");
+  assert.ok(out.after < 1000, "proof input compacted: " + out.after);
+  assert.deepEqual(out.req.tools, []);
+  assert.equal(out.req.messages[0].content[0].text, "Reply exactly: winkit cloud proof ok");
+  assert.equal(proof.tools.length, 1, "input not mutated");
+
+  const capped = tokenPreflightCompact(longHistory(), { budget: 128000 });
+  assert.equal(capped.preflight.mode, "turn-cap");
+  assert.ok(capped.after <= 32000, "turn cap enforced: " + capped.after);
+  pairingIntact(capped.req.messages);
+
+  const normal = tokenPreflightCompact(
+    { model: "gpt-4o", system: "You are Winkit.", messages: [{ role: "user", content: [{ type: "text", text: "Build the dashboard" }] }], tools: [] },
+    { budget: 128000 },
+  );
+  assert.equal(normal.compacted, false);
+  assert.equal(normal.preflight.mode, "none");
 });

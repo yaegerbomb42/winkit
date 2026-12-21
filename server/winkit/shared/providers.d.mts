@@ -37,4 +37,6 @@ export declare const FREE_TIER: Record<string, FreeTierFacts>;
 export declare const RETIRED_MODELS: Record<string, string[]>;
 export declare const FREE_PATHS: FreePathEntry[];
 export declare const PROVIDER_ENV_KEYS: Record<string, string[]>;
+export interface RetiredProvider { label: string; host: string; retiredAt: string; note: string }
+export declare const RETIRED_PROVIDERS: Record<string, RetiredProvider>;
 export declare function providerById(id: string): ProviderDefault | null;

@@ -176,10 +176,58 @@ export async function loginRequired(): Promise<boolean> {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+export function isLoopbackHostHeader(host: string | null | undefined): boolean {
+  const h = String(host || "").trim().toLowerCase();
+  if (!h || /[\s/@\\?#]/.test(h)) return false;
+  const m = h.match(/^(\[[0-9a-f:.]+\]|[^:[\]]+)(?::(\d{1,5}))?$/);
+  if (!m) return false;
+  return LOOPBACK_HOSTS.has(m[1]) || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(m[1]);
+}
+
+function forwardedClientIsRemote(req: Request): boolean {
+  const xff = req.headers.get("x-forwarded-for");
+  if (!xff) return false;
+  return xff.split(",").map((s) => s.trim().replace(/^::ffff:/, ""))
+    .some((ip) => ip && !(ip === "::1" || /^127\./.test(ip)));
+}
+
+/**
+ * Intended local account flow: a same-machine install (dev launcher or the
+ * loopback-bound local service, both set WINKIT_LOCAL_AUTOPAIR=1) is
+ * single-user — the OS user already owns the daemon and vault, so provider
+ * save/probe must not dead-end at "sign in required" just because an account
+ * row exists in ~/.winkit. This only applies in auto login mode, never in
+ * hosted mode, and only for a loopback Host with a same-origin browser
+ * request and no remote forwarded client. Explicit WINKIT_REQUIRE_LOGIN=1
+ * still wins; hosted/public hosts still 401.
+ */
+export function localSingleUserRequest(req: Request, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (loginRequirement() !== "auto") return false;
+  if (TRUTHY.test(env.WINKIT_HOSTED || "") || TRUTHY.test(env.VERCEL || "")) return false;
+  const localMode = env.NODE_ENV === "development" || TRUTHY.test(env.WINKIT_LOCAL_AUTOPAIR || "")
+    || TRUTHY.test(env.WINKIT_LOCAL_SINGLE_USER || "");
+  if (!localMode) return false;
+  const host = req.headers.get("host") || (() => { try { return new URL(req.url).host; } catch { return ""; } })();
+  if (!isLoopbackHostHeader(host) || forwardedClientIsRemote(req)) return false;
+  const forwardedHost = req.headers.get("x-forwarded-host");
+  if (forwardedHost && !isLoopbackHostHeader(forwardedHost)) return false;
+  const origin = req.headers.get("origin");
+  if (origin) {
+    try { if (new URL(origin).host !== host) return false; } catch { return false; }
+  }
+  const site = (req.headers.get("sec-fetch-site") || "").toLowerCase();
+  if (site === "cross-site" || site === "same-site") return false;
+  return true;
+}
+
 export async function resolveOwner(req: Request): Promise<{ owner: string; user: UserRecord | null } | { response: Response }> {
   if (crossSiteBlocked(req)) return { response: jsonResponse(403, { error: "cross-site request blocked" }) };
   const user = await currentUser(req);
-  if (!user && (await loginRequired())) return { response: jsonResponse(401, { error: "sign in required" }) };
+  if (!user && (await loginRequired()) && !localSingleUserRequest(req)) {
+    return { response: jsonResponse(401, { error: "sign in required", hint: "On a local install, open Winkit via http://127.0.0.1:3000 (loopback) — provider keys then save to the local vault without an account." }) };
+  }
   return { owner: ownerFor(user), user };
 }
 
