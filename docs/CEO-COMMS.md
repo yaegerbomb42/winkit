@@ -144,3 +144,5 @@ Protocol: claim lane+branch here before starting; flag collisions; CEO 1 owns me
 - 2026-12-20 17:10 CST CEO1 lane muse/tests-evals-famous: #370 merged c5c2518 (eval 10/10, CI wiring); follow-up fixes #372 telemetry test stale pending>=1 assertion + board done line. Stranger wiring PASS live UNCERTAIN; paired-machine real-repo proof still open.
 - 2026-12-20 18:15 CST CEO1 cycle: main 4369d19, re-snapshotted winkit-source c83dd5c (stale post-#383), install 200; live 200s, daemon eb1ba90 vmAttach:false 83 behind; #360 Sonar fail, #365 conflicting; deploy lag top blocker, P0 NO-GO, no spend/posting/Stripe.
 - 2026-12-21 CEO1 lane C claim lane/c-paired-vm-proof: paired VM/companion one-command proof prep (companion/VM pairing docs/scripts/tests only, avoid UI/journal, no deploy); main 515b5976, #360/#365 held untouched.
+
+- 2026-12-21 CEO1 lane D claim lane/d-redeploy-verify (deploy/doctor/verification scripts+docs only, no overlap #360/#365): verify/doctor gaps + one-operator redeploy checklist/Mac prompt. Cannot SSH VPS from VM; live eb1ba90 vs main 515b5976, og/mission 404.

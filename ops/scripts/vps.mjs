@@ -10,8 +10,14 @@
 //   node ops/scripts/vps.mjs status | inventory | backup
 //   node ops/scripts/vps.mjs logs <service> [lines]
 //   node ops/scripts/vps.mjs restart <service>
-//   node ops/scripts/vps.mjs deploy <service|all> [--dry-run] [--mode branch|repo]
+//   node ops/scripts/vps.mjs deploy <service|all> [--dry-run] [--mode branch|repo] [--from DIR --sha SHA]
+//   node ops/scripts/vps.mjs verify [--expect-commit SHA|main] [--expect-vm-attach] [--profile release|rollback]
+//     health commit = expected, root VM-UI markers, llms/og 200,
+//     mission-workspace, VM/Claude routes. Read-only. Exit 0/1/2 = PASS/FAIL/UNCERTAIN.
+//   node ops/scripts/vps.mjs release [--dry-run] [--auto-rollback]  (one-operator lock on VPS)
+//   node ops/scripts/vps.mjs rollback [--dry-run]
 //   node ops/scripts/vps.mjs shell [--agent]
+// Runbook: ops/REDEPLOY.md
 //
 // SSH: uses alias from services.json (default `yaeger-vps`, see ../ssh-config.snippet).
 // Overrides: VPS_SSH_TARGET=user@host (CI), VPS_SSH_KEY=/path/to/key.
@@ -24,7 +30,8 @@ import { fileURLToPath } from "node:url";
 import tls from "node:tls";
 import {
   buildReleaseChecklist, formatReleaseChecklist, planRelease, planRollback,
-  normalizeCommit, commitsMatch,
+  normalizeCommit, commitsMatch, evaluateDaemonLag, evaluateMissionWorkspace,
+  missingRootMarkers,
 } from "./lib/release-core.mjs";
 import { VERDICT } from "./lib/proof-core.mjs";
 
@@ -87,7 +94,9 @@ async function probe(url, { token, timeoutMs = 12000 } = {}) {
     const text = await r.text().catch(() => "");
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON */ }
-    return { status: r.status, json, text: text.slice(0, 4000), contentType: r.headers.get("content-type") || "" };
+    // Root index.html is ~240KB and its VM-UI markers sit deep in the body;
+      // a 4KB slice made marker checks impossible. Cap well above it.
+      return { status: r.status, json, text: text.slice(0, 600000), contentType: r.headers.get("content-type") || "" };
   } catch {
     return null;
   }
@@ -118,19 +127,30 @@ function resolveExpectedCommit(argv) {
 }
 
 /** Collect live evidence and grade it. Shared by `verify` and `release`. */
-async function verifyRelease({ expectedCommit, token, daemonUrl = daemonBase(), siteUrl = siteBase() } = {}) {
-  const [health, root, llms, computer, claude] = await Promise.all([
+async function verifyRelease({ expectedCommit, token, daemonUrl = daemonBase(), siteUrl = siteBase(), expectVmAttach = false, profile = "release" } = {}) {
+  const [health, root, llms, og, missionRoot, missionApp, computer, claude] = await Promise.all([
     probe(`${daemonUrl}/health`),
     probe(`${siteUrl}/`),
     probe(`${siteUrl}/llms.txt`),
+    probe(`${siteUrl}/og.png`),
+    probe(`${siteUrl}/mission-workspace/`),
+    probe(`${siteUrl}/apps/winkit/mission-workspace/`),
     probe(`${daemonUrl}/computer/state`, { token }),
     probe(`${daemonUrl}/claude/state`, { token }),
   ]);
   return buildReleaseChecklist({
     expectedCommit: expectedCommit || "unresolved",
     health,
-    site: { root, llms },
+    site: {
+      root, llms, og,
+      mission: [
+        { path: "/mission-workspace/", response: missionRoot },
+        { path: "/apps/winkit/mission-workspace/", response: missionApp },
+      ],
+    },
     routes: { computer, claude },
+    expectVmAttach,
+    profile,
   });
 }
 
@@ -250,10 +270,41 @@ async function cmdDoctor(argv) {
     tlsDays(pubHost),
     tlsDays(siteHost),
   ]);
+  const httpsOk = (host) => [...svcChecks, ...site].some((c) => c.state !== "fail" && String(c.url || "").includes(host));
   const tlsCheck = (id, host, days) => days === null
-    ? check(id, "fail", `${host} TLS unreachable`)
+    ? (httpsOk(host)
+      ? check(id, "warn", `${host} direct TLS probe blocked but HTTPS fetch ok; cert expiry unknown from here`)
+      : check(id, "fail", `${host} TLS unreachable`))
     : check(id, days < 0 ? "fail" : days < 21 ? "warn" : "pass", `${host} cert ${days}d left${days < 21 ? " (renew soon)" : ""}`, { daysLeft: days });
   const checks = [...svcChecks, ...exposureChecks(), ...site, tlsCheck("tls:vps", pubHost, vpsCertDays), tlsCheck("tls:site", siteHost, siteCertDays)];
+
+  // Content checks a status-only doctor missed: daemon deploy lag (health
+  // 200 at an old commit), vmAttach flag, old-UI root, mission-workspace.
+  const [health, rootBody, missionRoot, missionApp] = await Promise.all([
+    probe(`${daemonBase()}/health`),
+    probe(`${siteBase()}/`),
+    probe(`${siteBase()}/mission-workspace/`),
+    probe(`${siteBase()}/apps/winkit/mission-workspace/`),
+  ]);
+  const refSha = (ref) => normalizeCommit(run("git", ["-C", REPO_ROOT, "rev-parse", ref]).stdout.trim());
+  const lag = evaluateDaemonLag(health, { mainCommit: refSha("origin/main"), sourceCommit: refSha("origin/winkit-source") });
+  checks.push(check(lag.id, lag.verdict === "PASS" ? "pass" : lag.verdict === "FAIL" ? "fail" : "warn", lag.detail));
+  const vmAttach = health?.json?.vmAttach;
+  checks.push(check("winkit:vmAttach", vmAttach === true ? "pass" : "warn",
+    vmAttach === true ? "vmAttach true" : `vmAttach ${vmAttach === false ? "false" : "not reported"} — computer flag off; live VM screen not proven`));
+  if (!rootBody) checks.push(check("site:root-ui", "warn", "root body unreachable; UI markers unknown"));
+  else if (rootBody.status !== 200) checks.push(check("site:root-ui", "fail", `root HTTP ${rootBody.status}`));
+  else {
+    const missing = missingRootMarkers(rootBody.text);
+    checks.push(missing.length
+      ? check("site:root-ui", "fail", `OLD UI at root (missing: ${missing.join(", ")}); redeploy site from main`)
+      : check("site:root-ui", "pass", "root has current VM-UI markers"));
+  }
+  const mission = evaluateMissionWorkspace([
+    { path: "/mission-workspace/", response: missionRoot },
+    { path: "/apps/winkit/mission-workspace/", response: missionApp },
+  ]);
+  checks.push(check(mission.id, mission.verdict === "PASS" ? "pass" : mission.verdict === "FAIL" ? "fail" : "warn", mission.detail));
 
   let containers = [];
   if (publicOnly) {
@@ -384,11 +435,15 @@ function deployOne(id, opts) {
 
 async function cmdVerify(argv) {
   const expected = resolveExpectedCommit(argv);
+  const profile = argValue(argv, "--profile") || "release";
+  if (profile !== "release" && profile !== "rollback") fail("--profile must be release or rollback");
   const result = await verifyRelease({
     expectedCommit: expected,
     token: tokenFrom(argv),
     daemonUrl: stripTrailingSlashes(argValue(argv, "--url") || daemonBase()),
     siteUrl: stripTrailingSlashes(argValue(argv, "--site") || siteBase()),
+    expectVmAttach: argv.includes("--expect-vm-attach"),
+    profile,
   });
   if (argv.includes("--json")) console.log(JSON.stringify(result, null, 2));
   else console.log(formatReleaseChecklist(result));
@@ -475,12 +530,25 @@ async function cmdRelease(argv) {
     process.exitCode = EXIT[VERDICT.UNCERTAIN];
     return;
   }
-  const record = await snapshotAndRecord(deploySha, mode);
-  await deployOne("site", { dry: false, soft: true });
-  await deployOne("winkit", { dry: false, soft: true, mode, sha: deploySha });
-  const result = await verifyRelease({ expectedCommit: deploySha, token: tokenFrom(argv) });
-  console.log("\n" + formatReleaseChecklist(result));
-  await finishRelease(argv, record, result, deploySha, autoRollback);
+  // One operator: atomic lock dir on the VPS. A second release (or a stale
+  // lock from a crashed one) stops here instead of racing the snapshot.
+  const lock = ssh("mkdir -p ~/winkit-release && mkdir ~/winkit-release/deploy.lock.d 2>/dev/null && date -u +%FT%TZ > ~/winkit-release/deploy.lock.d/at && echo locked");
+  if (lock.status !== 0) {
+    fail("another deploy holds ~/winkit-release/deploy.lock.d on the VPS (or a crashed deploy left it). Coordinate with that operator; only remove it after confirming no deploy is running: ssh yaeger-vps 'cat ~/winkit-release/deploy.lock.d/at; rm -rf ~/winkit-release/deploy.lock.d'");
+  }
+  try {
+    const record = await snapshotAndRecord(deploySha, mode);
+    const siteCheck = await deployOne("site", { dry: false, soft: true });
+    const daemonCheck = await deployOne("winkit", { dry: false, soft: true, mode, sha: deploySha });
+    if (siteCheck.ok === false || daemonCheck.ok === false) {
+      console.error("a deploy step failed; verifying live state before deciding on rollback");
+    }
+    const result = await verifyRelease({ expectedCommit: deploySha, token: tokenFrom(argv), expectVmAttach: argv.includes("--expect-vm-attach") });
+    console.log("\n" + formatReleaseChecklist(result));
+    await finishRelease(argv, record, result, deploySha, autoRollback);
+  } finally {
+    ssh("rm -rf ~/winkit-release/deploy.lock.d");
+  }
 }
 
 function loadReleaseRecord(argv) {
@@ -538,7 +606,7 @@ async function cmdRollback(argv) {
   if (r.status !== 0) fail("site restore failed");
   const prev = normalizeCommit(record.previousCommit);
   await restoreDaemon(record, prev);
-  const result = await verifyRelease({ expectedCommit: prev, token: tokenFrom(argv) });
+  const result = await verifyRelease({ expectedCommit: prev, token: tokenFrom(argv), profile: "rollback" });
   console.log(formatReleaseChecklist(result));
   process.exitCode = result.verdict === VERDICT.PASS ? 0 : (EXIT[result.verdict] ?? EXIT[VERDICT.FAIL]);
 }
@@ -547,7 +615,9 @@ async function cmdRollback(argv) {
 
 async function main(argv) {
   const [cmd, arg, arg2] = argv;
-  const opts = { dry: dry(argv), mode: argv.find((a) => a.startsWith("--mode="))?.split("=")[1] || (argv.includes("--mode") ? argv[argv.indexOf("--mode") + 1] : undefined) };
+  const opts = { dry: dry(argv), mode: argValue(argv, "--mode"), from: argValue(argv, "--from"), sha: argValue(argv, "--sha") };
+  if (opts.sha && !normalizeCommit(opts.sha)) fail("--sha is not a commit sha");
+  if (opts.from && !existsSync(opts.from)) fail(`--from path does not exist: ${opts.from}`);
   switch (cmd) {
     case "doctor": return cmdDoctor(argv);
     case "health": return cmdHealth();
@@ -567,7 +637,7 @@ async function main(argv) {
       return;
     }
     default:
-      console.log("usage: vps.mjs doctor|health|status|inventory|backup|logs <svc> [n]|restart <svc>|deploy <svc|all> [--dry-run] [--mode branch|repo]|release [--dry-run] [--mode repo|branch] [--expect-commit SHA] [--auto-rollback]|verify [--expect-commit SHA] [--token T|--token-file F]|rollback [--record FILE] [--dry-run]|shell [--agent]");
+      console.log("usage: vps.mjs doctor|health|status|inventory|backup|logs <svc> [n]|restart <svc>|deploy <svc|all> [--dry-run] [--mode branch|repo] [--from DIR --sha SHA]|release [--dry-run] [--mode repo|branch] [--expect-commit SHA] [--auto-rollback]|verify [--expect-commit SHA] [--expect-vm-attach] [--profile release|rollback] [--token T|--token-file F]|rollback [--record FILE] [--dry-run]|shell [--agent]");
       process.exit(cmd ? 2 : 0);
   }
 }

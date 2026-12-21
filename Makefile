@@ -73,7 +73,7 @@ scorecard: ## weekly strategist scorecard (ARGS="--input metrics.json")
 benchmark: ## token-efficiency benchmark (famous-job scorecard; ARGS="--input runs.json --target-success 0.8")
 	$(NODE) evals/telemetry/run.mjs $(ARGS)
 
-verify-live: ## verify live commit=main, llms.txt and VM/Claude routes (no deploy)
+verify-live: ## verify live commit=main, root VM markers, llms/og, mission, VM/Claude (no deploy; ops/REDEPLOY.md)
 	$(VPS) verify $(ARGS)
 
 release-proof: ## deploy site+daemon from main and verify it (operator approval required)
