@@ -168,7 +168,7 @@ async function verifyRelease({ expectedCommit, token, daemonUrl = daemonBase(), 
 // winkit.live (that is how legal/ and status.html were first missed).
 const SITE_PATHS = [
   "index.html", "404.html", "status.html", ".nojekyll", ".well-known",
-  "apps", "assets", "legal",
+  "apps", "assets", "legal", "mission-workspace",
   "apple-touch-icon.png", "favicon.ico", "favicon.svg", "humans.txt",
   "icon-192.png", "icon-512.png", "icon.svg", "manifest.webmanifest",
   "llms.txt", "og.png", "robots.txt", "sitemap.xml", "sw.js",
