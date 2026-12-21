@@ -97,7 +97,7 @@ async function previewBody(port) {
     try {
       const ar = await fetch(`http://127.0.0.1:${port}${path}`);
       assets.push({ path, status: ar.status });
-      if (ar.ok && /\.m?js($|\?)/.test(path)) body += "\n" + (await ar.text()).slice(0, 200000);
+      if (ar.ok && /\.(m?[jt]sx?|mts|cts)($|\?)/.test(path)) body += "\n" + (await ar.text()).slice(0, 200000);
       else await ar.arrayBuffer().catch(() => {});
     } catch (e) { assets.push({ path, status: 0, error: String(e.cause?.code || e.message) }); }
   }

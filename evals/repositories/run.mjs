@@ -30,7 +30,6 @@ const FIXTURES = [
       "server.js": "require('http').createServer((q,s)=>s.end('<h1>Node Hello</h1>')).listen(process.env.PORT,'127.0.0.1')",
     },
     marker: "Node Hello",
-    skipInstall: true,
     change: { file: "server.js", from: "Node Hello", to: "Node Changed" },
   },
   {
