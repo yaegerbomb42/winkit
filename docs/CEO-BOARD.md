@@ -39,6 +39,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 
 ## In progress
 - [ ] Toggles UI grouped tabs Essentials/Control/Trust/Output/Views (CEO1 lane/toggles-ui) — VM+input primary, screenshot+gates, live redeploy pending operator
+- CEO1: lane/persistent-computer — persistent mode better than ChatGPT 24/7 (durable MEMORY accumulation across chains/restarts, always-on self-prompt improvement with idle-pause) + computer control exactly-once UNCERTAIN/no-retry gated, act/screenshot error honesty, merged-grounding verify; tests/screenshot/PR merge
 - CEO1 lane C: lane/c-paired-vm-proof — one-command paired VM/companion proof (detect daemon/companion/Ollama/Claude, start container, screen/action verify, honest blockers, Mac operator prompt); no deploy, #360/#365 held
 - Lane E: lane-e/famous-job-one-thing — FAMOUS JOB ONE THING proof in evals/famous-job/recipes only (fixture + real public GitHub repo -> running -> verified -> change, deterministic recipes, failure honesty, token coverage); daemon wiring gaps reported pending, not touched
 - Lane B: lane/b-replay-checkpoint — REPLAY/CHECKPOINT proof+fix in journal/checkpoint/replay/resume territory only (append, checkpoint snapshot, crash resume idempotent no-re-execute, replay reconstruct, UNCERTAIN reconcile, hash chain); failing-first tests, targeted+make check, PR merge on green gates

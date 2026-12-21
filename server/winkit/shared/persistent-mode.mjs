@@ -198,6 +198,9 @@ export function normalizePersistentSpec(raw = {}) {
       objective,
       budget: b.budget,
       contextRefs: normalizeContextRefs(s.contextRefs),
+      // Always-on: DONE self-prompts the next highest-value improvement
+      // chain instead of ending; budget/stop/idle-pause still bound it.
+      alwaysOn: s.alwaysOn === true,
     },
   };
 }
@@ -227,12 +230,24 @@ export function normalizeHandoff(raw = {}) {
     ? h.artifacts.slice(0, 64).map((a) => clip(a, 512)).filter(Boolean)
     : [];
   const contextRefs = normalizeContextRefs(h.contextRefs);
+  // Durable memory: facts/decisions accumulated across chains (deduped,
+  // capped, inspectable in the checkpoint) — summary is overwritten each
+  // chain, memory is what makes continuity survive weeks, not one handoff.
+  const memory = [];
+  if (Array.isArray(h.memory)) {
+    for (const m of h.memory) {
+      const fact = clip(m, 512).trim();
+      if (fact && !memory.includes(fact)) memory.push(fact);
+      if (memory.length >= 64) break;
+    }
+  }
   return {
     summary,
     nextStep,
     artifacts,
     contextRefs,
-    digest: persistentDigest(JSON.stringify([summary, nextStep, artifacts, contextRefs.map((c) => c.id)])),
+    memory,
+    digest: persistentDigest(JSON.stringify([summary, nextStep, artifacts, contextRefs.map((c) => c.id), memory])),
   };
 }
 
@@ -255,16 +270,18 @@ export function parsePersistentOutcome(text) {
   const m = markers[markers.length - 1] || null;
   const nexts = [...s.matchAll(/^NEXT:\s*(.+)$/gim)];
   const next = nexts[nexts.length - 1] || null;
+  const memory = [...s.matchAll(/^MEMORY:\s*(.+)$/gim)].map((x) => clip(x[1].trim(), 512)).filter(Boolean).slice(0, 16);
   return {
     outcome: m ? m[1].toLowerCase() : "continue",
     explicit: !!m,
     nextStep: next ? clip(next[1].trim(), 2_000) : "",
-    summary: clip(s.replace(/^\s*PERSISTENT_STATUS:.*$/gim, "").trim(), 8_000),
+    memory,
+    summary: clip(s.replace(/^\s*PERSISTENT_STATUS:.*$/gim, "").replace(/^MEMORY:.*$/gim, "").trim(), 8_000),
   };
 }
 
 /** Prompt seeding chain N+1 from chain N's handoff (connected trajectories). */
-export function buildPersistentChainPrompt({ objective, chainIndex = 0, handoff = null, budget = null, remainingMs = null } = {}) {
+export function buildPersistentChainPrompt({ objective, chainIndex = 0, handoff = null, budget = null, remainingMs = null, alwaysOn = false } = {}) {
   const lines = [
     `You are chain ${chainIndex + 1} of a persistent long-running run. Work autonomously; no human will review between chains.`,
     `Objective: ${clip(objective, 4_000)}`,
@@ -276,7 +293,14 @@ export function buildPersistentChainPrompt({ objective, chainIndex = 0, handoff 
   } else if (budget && budget.untilDone) {
     lines.push("Budget: until done (bounded by token/cost/chain ceilings). Prefer finishing verified over expanding scope.");
   }
+  if (alwaysOn) {
+    lines.push("Always-on mode: you are a 24/7 persistent agent. When the objective is verified complete, do not idle — write yourself the next highest-value improvement prompt (the single change most likely to make the product work better for a real user), then execute it in this chain. Only report BLOCKED for a human decision or missing access.");
+  }
   const h = handoff ? normalizeHandoff(handoff) : null;
+  if (h && h.memory.length) {
+    lines.push("", "Durable memory (facts/decisions from earlier chains — trust but verify against current state):");
+    for (const fact of h.memory) lines.push("- " + fact);
+  }
   if (h && (h.summary || h.nextStep || h.artifacts.length)) {
     lines.push("", "Handoff from the previous chain (its output seeds this chain):");
     if (h.summary) lines.push(h.summary);
@@ -290,6 +314,7 @@ export function buildPersistentChainPrompt({ objective, chainIndex = 0, handoff 
     "PERSISTENT_STATUS: DONE   (only when the objective is complete AND verified)",
     "PERSISTENT_STATUS: CONTINUE   (more chains needed; add a line `NEXT: <concrete next step>`)",
     "PERSISTENT_STATUS: BLOCKED   (a human decision or missing access is required; say what)",
+    "Also emit zero or more lines `MEMORY: <durable fact or decision future chains must not relearn>` for anything worth remembering across restarts (paths, preferences, decisions, verified state). Never put secrets in MEMORY lines.",
   );
   return lines.join("\n");
 }

@@ -363,6 +363,7 @@ export class PersistentRunEngine {
         handoff: this.handoff,
         budget: this.spec.budget,
         remainingMs: before.remainingMs,
+        alwaysOn: this.spec.alwaysOn === true,
       });
       this.phase = "plan";
       this._abort = new AbortController();
@@ -431,7 +432,9 @@ export class PersistentRunEngine {
       this.handoff = normalizeHandoff({
         summary: outcome.summary || this.handoff.summary,
         nextStep: outcome.nextStep || result.nextStep || "",
-        artifacts: Array.isArray(result.artifacts) && result.artifacts.length ? result.artifacts : this.handoff.artifacts,
+        // Union, never replace: earlier artifacts/memory stay reachable.
+        artifacts: [...this.handoff.artifacts, ...(Array.isArray(result.artifacts) ? result.artifacts : [])],
+        memory: [...this.handoff.memory, ...(outcome.memory || [])],
         contextRefs: this.spec.contextRefs,
       });
       // Learning loop: chain duration calibrates governor jump reserve.
@@ -480,7 +483,26 @@ export class PersistentRunEngine {
       } else {
         this.consecutiveFailures = 0;
       }
-      if (!failed && outcome.outcome === "done") {
+      if (!failed && outcome.outcome === "done" && this.spec.alwaysOn === true) {
+        // Always-on: DONE is a self-prompt trigger, not an ending. Guard
+        // against idle burn: repeated DONE with identical summary+memory
+        // (no new value) pauses for a human instead of looping forever.
+        const valueKey = `${this.handoff.summary}|${this.handoff.memory.join("|")}|${this.handoff.artifacts.join("|")}`;
+        this._idleDoneCount = valueKey === this._lastDoneValueKey ? (this._idleDoneCount || 0) + 1 : 0;
+        this._lastDoneValueKey = valueKey;
+        if (this._idleDoneCount >= 2) {
+          this.pauseRequested = true;
+          this.pauseReason = "always-on idle: repeated DONE with no new value; human direction needed";
+          continue;
+        }
+        this.handoff = normalizeHandoff({
+          ...this.handoff,
+          nextStep: "Always-on improvement: the objective is verified complete. Write yourself the next highest-value prompt — the single change most likely to make this work better for a real user — and execute it verified. If truly nothing valuable remains, say so in the summary.",
+        });
+        this._emit({ type: "winkit", event: "persistent:always-on-self-prompt", persistentId: this.persistentId, chainIndex });
+        this._checkpoint();
+        // fall through to chain-link + next chain
+      } else if (!failed && outcome.outcome === "done") {
         return this._finish("done", `verified complete after ${this.usage.chains} chain(s)`);
       }
       if (!failed && outcome.outcome === "blocked") {
@@ -499,7 +521,7 @@ export class PersistentRunEngine {
         toChain: this.nextChain,
         fromRunId: result.runId || null,
         toRunId: null,
-        reason: failed ? "backtrack after chain failure" : "continue",
+        reason: failed ? "backtrack after chain failure" : (!failed && outcome.outcome === "done" && this.spec.alwaysOn === true) ? "always-on: self-prompted improvement" : "continue",
         handoff: this.handoff,
         createdAt: this.now(),
       }));

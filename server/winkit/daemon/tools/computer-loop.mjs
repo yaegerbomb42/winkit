@@ -100,7 +100,12 @@ export async function runComputerLoop({
         return { ok: false, code: "HUMAN_CONTROL", results, replay: replay.replay() };
       }
 
-      const before = await hold("screenshot", () => desktop.screenshot(), "llm");
+      let before;
+      try { before = await hold("screenshot", () => desktop.screenshot(), "llm"); }
+      catch (e) {
+        replay.append({ at: now(), phase: "error", code: "SCREENSHOT_FAILED", reason: String(e?.message || e).slice(0, 256) });
+        return { ok: false, code: "SCREENSHOT_FAILED", results, replay: replay.replay() };
+      }
       if (before && before.ok === false && before.code) {
         return { ok: false, code: before.code, results, replay: replay.replay() };
       }
@@ -162,7 +167,14 @@ export async function runComputerLoop({
         return { ok: false, code: "HUMAN_CONTROL", results, replay: replay.replay() };
       }
 
-      await hold("act", () => desktop.act(plan.action, step), "verify");
+      try { await hold("act", () => desktop.act(plan.action, step), "verify"); }
+      catch (e) {
+        // The act may have landed before the driver died: UNCERTAIN,
+        // never retry (exactly-once), re-observe on resume.
+        replay.append({ at: now(), phase: "error", code: "UNCERTAIN", reason: String(e?.message || e).slice(0, 256) });
+        results.push({ ok: false, code: "UNCERTAIN", grounding });
+        return { ok: false, code: "UNCERTAIN", results, replay: replay.replay() };
+      }
       replay.append({ at: now(), phase: "act", point: plan.action.point, elementId: plan.action.elementId, source: grounding.best?.element?.source || merged.source });
       if (takenOver()) {
         // The act may have landed, but a human now owns the desktop:
@@ -173,14 +185,21 @@ export async function runComputerLoop({
 
       // Verify is a wait: slot already released. Diff uses a fresh screenshot
       // only if the desktop requires it; hash/url/elements from `after`.
-      const after = typeof desktop.after === "function"
-        ? await desktop.after()
-        : await hold("screenshot", () => desktop.screenshot(), "verify");
+      let after;
+      try {
+        after = typeof desktop.after === "function"
+          ? await desktop.after()
+          : await hold("screenshot", () => desktop.screenshot(), "verify");
+      } catch (e) {
+        replay.append({ at: now(), phase: "error", code: "UNCERTAIN", reason: String(e?.message || e).slice(0, 256) });
+        results.push({ ok: false, code: "UNCERTAIN", grounding });
+        return { ok: false, code: "UNCERTAIN", results, replay: replay.replay() };
+      }
       if (after && after.ok === false && after.code) {
         return { ok: false, code: after.code, results, replay: replay.replay() };
       }
       const verdict = verifyComputerAction(
-        { screenshotHash: before.screenshotHash || before.hash, url: before.url, elements: before.elements, value: before.value },
+        { screenshotHash: before.screenshotHash || before.hash, url: before.url, elements, value: before.value },
         { screenshotHash: after.screenshotHash || after.hash, url: after.url, elements: after.elements, value: after.value },
         step.expect || {},
       );
@@ -191,6 +210,12 @@ export async function runComputerLoop({
         break;
       }
 
+      if (risk.gated) {
+        // Destructive/external act already happened; a non-verified diff
+        // is UNCERTAIN, and re-acting could double-send/double-delete.
+        settled = { ok: false, code: "UNCERTAIN", verdict, risk };
+        break;
+      }
       if (recoveries < maxRecoveries) {
         recoveries++;
         replay.append({ at: now(), phase: "recovery", reason: verdict.verdict, recoveries });

@@ -11071,6 +11071,7 @@ export async function startPersistent(w, body = {}) {
     objective: body.objective || body.prompt || "",
     budget: body.budget || {},
     contextRefs: body.contextRefs,
+    alwaysOn: body.alwaysOn === true,
     enabled: true,
   });
   if (!norm.ok) throw new HttpError(400, "invalid persistent spec: " + norm.errors.join("; "));
