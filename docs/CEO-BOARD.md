@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- [ ] Toggles UI grouped tabs Essentials/Control/Trust/Output/Views (CEO1 lane/toggles-ui) — VM+input primary, screenshot+gates, live redeploy pending operator
 - CEO1 lane C: lane/c-paired-vm-proof — one-command paired VM/companion proof (detect daemon/companion/Ollama/Claude, start container, screen/action verify, honest blockers, Mac operator prompt); no deploy, #360/#365 held
 - Lane E: lane-e/famous-job-one-thing — FAMOUS JOB ONE THING proof in evals/famous-job/recipes only (fixture + real public GitHub repo -> running -> verified -> change, deterministic recipes, failure honesty, token coverage); daemon wiring gaps reported pending, not touched
 - Lane B: lane/b-replay-checkpoint — REPLAY/CHECKPOINT proof+fix in journal/checkpoint/replay/resume territory only (append, checkpoint snapshot, crash resume idempotent no-re-execute, replay reconstruct, UNCERTAIN reconcile, hash chain); failing-first tests, targeted+make check, PR merge on green gates
