@@ -33,9 +33,36 @@ export class VmLifecycle {
     this.idleSuspendMs = idleSuspendMs;
     this.now = now;
     this.inflight = new Map(); // userId -> Promise (ensure dedupe)
+    this.ops = new Map(); // userId -> Promise tail (lifecycle op serialization)
+  }
+
+  // Serialize suspend/resume per user. Unserialized, a resume awaiting
+  // docker unpause still reads "paused", so a racing suspend (idle
+  // sweep, second tab) also proceeds: both journal intents/outcomes
+  // interleave, both report ok, and the session ends in whichever
+  // state transitioned last — not the one either caller was told.
+  #serialized(userId, fn) {
+    const prev = this.ops.get(userId) || Promise.resolve();
+    const run = prev.then(fn, fn);
+    const tail = run.then(() => {}, () => {});
+    this.ops.set(userId, tail);
+    tail.then(() => { if (this.ops.get(userId) === tail) this.ops.delete(userId); });
+    return run;
   }
 
   #journal(userId) { return new UserJournal(this.rootDir, userId, { now: this.now }); }
+
+  // Intent append, coded refusal on failure (corrupt durable journal):
+  // never an uncaught throw through ensure()/resume()/routes.
+  #intent(userId, fields) {
+    const journal = this.#journal(userId);
+    try {
+      return { journal, intent: journal.append("lifecycle.intent", fields) };
+    } catch (e) {
+      return { journal, error: { ok: false, code: e.code || "JOURNAL_APPEND_FAILED",
+        corruptAt: e.corruptAt ?? null, error: String(e?.message || e) } };
+    }
+  }
 
   #liveSession(userId) {
     for (const s of this.manager.sessions.values()) {
@@ -110,9 +137,10 @@ export class VmLifecycle {
   }
 
   async #startContainer(userId, session) {
-    const journal = this.#journal(userId);
     const containerName = `winkit-computer-${session.id}`;
-    const intent = journal.append("lifecycle.intent", { action: "start", sessionId: session.id, containerName });
+    const { journal, intent, error } = this.#intent(userId,
+      { action: "start", sessionId: session.id, containerName });
+    if (error) return { ...error, session: this.manager.get(session.id) };
     try {
       const live = await this.executor.start(this.manager.get(session.id));
       this.manager.transition(session.id, "running");
@@ -131,7 +159,13 @@ export class VmLifecycle {
   }
 
   /** Checkpoint, stop+remove container, yield slot. Workspace persists. */
-  async suspend(sessionId, reason = "idle") {
+  suspend(sessionId, reason = "idle") {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, () => this.#suspend(sessionId, reason));
+  }
+
+  async #suspend(sessionId, reason) {
     const s = this.manager.get(sessionId);
     if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
     if (s.state === "yielded") return { ok: true, already: true, session: s };
@@ -155,7 +189,7 @@ export class VmLifecycle {
       if (intent) {
         try { journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: wasPaused ? "paused" : "running", sessionId, containerName, error: String(e?.message || e) }); } catch {}
       }
-      return { ok: false, code: e.code === "DOCKER_UNCERTAIN" ? "UNCERTAIN" : "SUSPEND_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
+      return { ok: false, code: e.code === "DOCKER_UNCERTAIN" ? "UNCERTAIN" : (e.code || "SUSPEND_FAILED"), error: String(e?.message || e), session: this.manager.get(sessionId) };
     }
     this.manager.transition(sessionId, "yielded", { lastActivityAt: this.now() });
     this.manager.recordSnapshot(sessionId, { snapshotId: `ckpt-${journal.head().seq}`, location: "state/checkpoints" });
@@ -164,14 +198,20 @@ export class VmLifecycle {
   }
 
   /** Resume a paused (unpause) or suspended/yielded (recreate) session. */
-  async resume(sessionId) {
+  resume(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, () => this.#resume(sessionId));
+  }
+
+  async #resume(sessionId) {
     const s = this.manager.get(sessionId);
     if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
     if (s.state === "running" || s.state === "starting") return { ok: true, session: s, already: true };
     if (s.state === "queued") return { ok: true, session: s, queued: true };
     if (s.state === "paused") {
-      const journal = this.#journal(s.userId);
-      const intent = journal.append("lifecycle.intent", { action: "unpause", sessionId });
+      const { journal, intent, error } = this.#intent(s.userId, { action: "unpause", sessionId });
+      if (error) return { ...error, session: this.manager.get(sessionId) };
       try {
         await this.executor.resume(this.manager.get(sessionId));
       } catch (e) {

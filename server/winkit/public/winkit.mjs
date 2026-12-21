@@ -6329,8 +6329,13 @@ async function startRun(w, req, res, body, opts = {}) {
     } else {
       await ensureAwake(w);
       st = await inspectContainer(w.name);
-      if (!(st.exists && st.running)) {
-        const e = new Error("vm is not running");
+      // Docker reports a paused container as Running=true, Paused=true:
+      // without the paused check a quota-paused VM passed this gate and
+      // the run died at docker exec instead of a clean 409.
+      if (!(st.exists && st.running && !st.paused)) {
+        const e = new Error(w.quotaPaused
+          ? "vm is paused: workspace is over its disk quota — free space to resume"
+          : "vm is not running");
         e.status = 409;
         throw e;
       }
@@ -12972,7 +12977,10 @@ export async function pumpWorkspaceQueue(w, { now = Date.now(), inspect = inspec
       if (jobMode !== "runner") {
         const ins = await inspect(w.name);
         if (w.run) return null; // a user run won the race while we inspected the VM
-        if (!(ins.exists && ins.running)) {
+        // Paused (quota/idle) reads running=true in Docker: claiming here
+        // burned an attempt and terminally errored queued work that
+        // should simply wait for the VM to resume.
+        if (!(ins.exists && ins.running && !ins.paused)) {
           updateSchedulerStore((s) => {
             const q = s.queue.find((x) => x.id === candidate.id && x.status === "queued");
             if (q) q.retryAt = Date.now() + SCHEDULER_VM_RETRY_MS;

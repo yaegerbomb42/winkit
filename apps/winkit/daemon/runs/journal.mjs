@@ -228,6 +228,11 @@ export class RunJournal {
         type: "winkit", event: "journal-gap", runId: this.runId, reason: "append-failed",
         droppedSeq: frame.seq, droppedHash: frame.journalHash,
         droppedType: typeof frame.type === "string" ? frame.type : null,
+        // Same shape replay synthesizes and deriveResumeState reads:
+        // without gaps/recordingDegraded the tombstone was invisible to
+        // resume derivation, so a lost tool_use resumed as if no side
+        // effect could have happened (no UNCERTAIN).
+        gaps: [{ from: frame.seq, to: frame.seq }], recordingDegraded: true,
         seq: frame.seq, t: this.now(), journalPrev: frame.journalPrev,
       };
       tombstone.journalHash = hashFrame(this.runId, tombstone);
@@ -278,7 +283,13 @@ export class RunJournal {
   /** Clean pause (machine sleep / heartbeat loss): journaled, status flips to paused, replay stays open. Idempotent. */
   pause({ reason = "machine-heartbeat-lost", checkpointSha = null, checkpointError = null } = {}) {
     if (this.meta.status !== "running") return false;
+    // Durable-first, symmetric with resume(): flip to paused only once the
+    // run:paused frame is on disk. Flipping on a lost frame claimed a
+    // checkpointed pause that replay/resume could never see, and the
+    // caller SIGSTOPped a proc the journal still called running.
+    const droppedBefore = this.droppedAppends || 0;
     this.append({ type: "winkit", event: "run:paused", runId: this.runId, reason, checkpointSha, checkpointError });
+    if ((this.droppedAppends || 0) !== droppedBefore) return false; // frame lost (tombstone or nothing); stay running, retryable
     this.meta = { ...this.meta, status: "paused", pausedAt: new Date(this.now()).toISOString(), pauseReason: reason, lastSeq: this.seq };
     this.writeMeta();
     return true;

@@ -253,6 +253,10 @@ export function deriveResumeState(meta = {}, frames = []) {
       for (const g of Array.isArray(f.gaps) ? f.gaps : []) {
         if (g && Number.isFinite(g.from) && Number.isFinite(g.to)) journalGaps.push({ from: g.from, to: g.to });
       }
+      // On-disk tombstones from older journals carry only droppedSeq.
+      if (Number.isFinite(f.droppedSeq) && !journalGaps.some((g) => g.from <= f.droppedSeq && f.droppedSeq <= g.to)) {
+        journalGaps.push({ from: f.droppedSeq, to: f.droppedSeq });
+      }
       if (f.recordingDegraded && !journalGaps.length) journalGaps.push({ from: f.seq, to: f.seq });
     } else if (f.type === "winkit" && f.event === "run:paused") {
       pausedAt = f.t ?? null;
@@ -278,6 +282,13 @@ export function deriveResumeState(meta = {}, frames = []) {
       resultRecorded = true;
       for (const c of toolCalls) c.resolved = true;
     }
+  }
+  // Meta persists recordingDegraded even when the lost frame left no
+  // tombstone/gap frame behind (both appends failed, slot reused):
+  // the trajectory is known-incomplete, so reconcile regardless.
+  if (meta.recordingDegraded && !journalGaps.length) {
+    const at = ordered.length ? ordered[ordered.length - 1].seq : Number(meta.lastSeq) || 0;
+    journalGaps.push({ from: at, to: at });
   }
   const completedTools = toolCalls.filter((c) => c.resolved).map((c) => c.name);
   const uncertainTools = toolCalls.filter((c) => !c.resolved)
@@ -375,19 +386,28 @@ export async function pauseLiveRun({ run, journal, checkpoint = null, reason = "
     try { checkpointSha = (await checkpoint()).sha || null; }
     catch (e) { checkpointError = String(e && e.message ? e.message : e).slice(0, 200); }
   }
-  journal.pause({ reason, checkpointSha, checkpointError });
+  // All-or-nothing: SIGSTOP only after the pause is durable in the
+  // journal. Stopping first (or on a lost frame) wedges the run — proc
+  // stopped, journal running, and neither pause nor resume will retry.
+  if (!journal.pause({ reason, checkpointSha, checkpointError })) {
+    return { paused: false, checkpointSha, checkpointError, reason: "journal-append-failed" };
+  }
   run.paused = true;
   run.pauseReason = reason;
   if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGSTOP"); } catch {} }
   return { paused: true, checkpointSha, checkpointError };
 }
 
-/** Resume a paused live run: SIGCONT, then journal run:resumed. Idempotent. */
+/** Resume a paused live run: journal run:resumed, then SIGCONT. Idempotent. */
 export function resumeLiveRun({ run, journal } = {}) {
   if (!run || !journal || journal.meta.status !== "paused" || !run.paused) return { resumed: false };
+  // All-or-nothing, journal first: SIGCONT on a lost run:resumed frame
+  // left a running proc under a paused journal, told the caller it had
+  // resumed, and wedged both retries (resume needs run.paused, pause
+  // needs a running journal). Stay paused and retryable instead.
+  if (!journal.resume({})) return { resumed: false, reason: "journal-append-failed" };
   if (run.proc && typeof run.proc.kill === "function") { try { run.proc.kill("SIGCONT"); } catch {} }
   run.paused = false;
   run.pauseReason = null;
-  journal.resume({});
   return { resumed: true };
 }

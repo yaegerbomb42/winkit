@@ -95,10 +95,15 @@ export class UserJournal {
   }
 
   #loadHead() {
-    if (!this._head) {
-      const { headSeq, headHash, corruptAt } = this.read();
-      this._head = { seq: headSeq, hash: headHash, corruptAt };
-    }
+    // Always re-read from disk: lifecycle ops each hold their own
+    // UserJournal for the same user, and a cached head goes stale the
+    // moment a concurrent op appends — the next append then writes a
+    // duplicate seq with a stale prevHash and corrupts the chain
+    // permanently. Append is synchronous, so reload+write is atomic
+    // against other in-process writers. Lifecycle journals hold a
+    // handful of records per op, so the re-read is cheap.
+    const { headSeq, headHash, corruptAt } = this.read();
+    this._head = { seq: headSeq, hash: headHash, corruptAt };
     return this._head;
   }
 

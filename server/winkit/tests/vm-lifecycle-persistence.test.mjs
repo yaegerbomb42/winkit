@@ -160,3 +160,48 @@ test("routes: ensure + suspend + resume; state exposes durable; owner-only", asy
   assert.equal(res.status, 200); assert.equal(res.body.session.state, "running");
   assert.equal((await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/suspend`, userId: "u2", body: {} })).status, 404);
 });
+
+test("concurrent resume+suspend serialize: journal chain stays valid, one truthful outcome", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-race-"));
+  const h = harness({ rootDir });
+  const manager = h.service.manager;
+  let releaseResume, releaseStop;
+  const executor = {
+    start: async () => ({}),
+    resume: () => new Promise((r) => { releaseResume = r; }),
+    stop: () => new Promise((r) => { releaseStop = r; }),
+  };
+  const lc = new VmLifecycle({ manager, executor, rootDir });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+  manager.transition(session.id, "paused");
+
+  const pResume = lc.resume(session.id); // unpause in flight (docker slow)
+  const pSuspend = lc.suspend(session.id, "user"); // idle sweep / second tab races it
+  await new Promise((r) => setImmediate(r));
+  releaseResume();
+  const resumed = await pResume;
+  assert.equal(resumed.ok, true);
+  await new Promise((r) => setImmediate(r));
+  releaseStop();
+  const suspended = await pSuspend;
+  assert.equal(suspended.ok, true, "suspend runs after resume, on the running session");
+  assert.equal(manager.get(session.id).state, "yielded");
+  const journal = new UserJournal(rootDir, "u1");
+  assert.equal(journal.read().corruptAt, null, "hash chain must survive concurrent lifecycle ops");
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "suspended");
+  const again = await lc.ensure("u1"); // must not throw JOURNAL_CORRUPT
+  assert.equal(typeof again.ok, "boolean");
+});
+
+test("two journal instances for one user cannot write duplicate seq", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-journal-race-"));
+  const a = new UserJournal(root, "u1");
+  const b = new UserJournal(root, "u1");
+  a.append("lifecycle.intent", { action: "unpause" });
+  b.append("lifecycle.intent", { action: "suspend" }); // b's cached head is stale
+  a.append("lifecycle.outcome", { action: "unpause", phase: "running" });
+  const read = new UserJournal(root, "u1").read();
+  assert.equal(read.corruptAt, null);
+  assert.deepEqual(read.records.map((r) => r.seq), [1, 2, 3]);
+});
