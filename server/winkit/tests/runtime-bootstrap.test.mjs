@@ -200,6 +200,7 @@ test("runtimeStatus builds the UI pill payload with injected probes (ready + off
     snapshot: buildRuntimeSnapshot({ workspaceId: "default", model: "qwen3:8b", vm: { cpus: 4, memGb: 4, diskGb: 20 } }),
   });
   assert.equal(status.pill.state, "ready");
+  assert.equal(typeof status.t, "number");
   assert.equal(status.os.os, "macos");
   assert.equal(status.runtime.selected.id, "docker");
   assert.equal(status.ollama.modelPulled, true);

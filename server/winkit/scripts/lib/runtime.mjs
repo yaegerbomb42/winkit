@@ -183,7 +183,7 @@ export async function runtimeStatus({
   });
   return {
     ok: true,
-    t: now,
+    t: now(),
     pill,
     os: osInfo,
     runtime: {
@@ -356,7 +356,7 @@ export async function resumeRuntime({
 /* ───────────────────────── CLI ───────────────────────── */
 
 export async function runRuntimeCli(argv = [], deps = {}) {
-  const out = deps.log || ((s) => { if (!deps.json) console.log(s); });
+  const out = deps.log || ((s) => { if (!deps.json) console.log(String(s).replace(/[\r\n]+/g, " ")); });
   const opts = {
     prefix: process.env.WINKIT_PREFIX || path.join(os.homedir(), ".winkit"),
     daemonUrl: "http://127.0.0.1:7777",
