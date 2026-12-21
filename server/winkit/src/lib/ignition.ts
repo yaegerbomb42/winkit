@@ -125,10 +125,15 @@ export function currentStep(state: FunnelState, signals: FunnelSignals): FunnelS
 }
 
 /**
- * Show onboarding only to someone who still needs it: not dismissed, not
- * completed, and not already a returning user (provider + a past run).
+ * Show the onboarding modal only on explicit user action (they submitted
+ * a task that queued for setup, or asked for setup directly) and only to
+ * someone who still needs it: not dismissed, not completed, and not
+ * already a returning user (provider + a past run). First paint is the
+ * workspace itself — live VM screen + input bar, no setup wall; the quiet
+ * checklist carries setup until the user acts.
  */
-export function shouldShowOnboarding(state: FunnelState, signals: FunnelSignals): boolean {
+export function shouldShowOnboarding(state: FunnelState, signals: FunnelSignals, explicit = false): boolean {
+  if (!explicit) return false;
   if (state.status !== "active") return false;
   if (signals.hasProvider && signals.hasRun) return false;
   return currentStep(state, signals) !== null;
