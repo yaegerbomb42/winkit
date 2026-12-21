@@ -5,7 +5,7 @@ vibes. Commands are safe to re-run; nothing here deploys without the explicit
 operator command in §3.
 
 ```
-make verify-live        # commit=main, llms.txt, VM/Claude routes   (read-only)
+make verify-live        # commit=main, root VM markers, llms/og, mission, VM/Claude (read-only)
 make release-proof      # deploy site+daemon and verify            (operator only)
 make rollback-release   # restore the recorded previous release
 make stranger-live      # fresh-browser walk (visit only by default)
@@ -69,6 +69,12 @@ disabled.
 | Live funnel read | needs a daemon session token | `funnel --url https://api.winkit.live --token <session>` |
 
 ## 3. Operator deploy commands (exact)
+
+Superseded as the operator path by `ops/REDEPLOY.md` (one-operator
+checklist + exact Mac prompt + export-stale stop rule). Commands below
+remain valid; verify now also grades root UI markers, og.png,
+mission-workspace and vmAttach, and rollback verifies with
+`--profile rollback`.
 
 Prerequisites: `ssh yaeger-vps` works, the checkout is clean and on `main`.
 
