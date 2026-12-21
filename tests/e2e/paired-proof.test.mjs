@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { runPairedProof, aggregate, validateBaseUrl, VERDICT, MAC_OPERATOR_PROMPT } from "../../ops/scripts/paired-proof.mjs";
+import { runPairedProof, aggregate, resolveTargets, VERDICT, MAC_OPERATOR_PROMPT } from "../../ops/scripts/paired-proof.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const COMPANION = path.join(ROOT, "apps/winkit/public/winkit-companion.mjs");
@@ -145,13 +145,13 @@ test("aggregate: FAIL beats UNCERTAIN beats PASS; info checks do not gate", () =
   assert.equal(aggregate([{ required: true, verdict: "SKIP" }]), VERDICT.UNCERTAIN);
 });
 
-test("probe targets are allowlisted: loopback or https winkit.live only", () => {
-  const fb = "http://127.0.0.1:7777";
-  assert.equal(validateBaseUrl("http://127.0.0.1:7777/", fb), fb);
-  assert.equal(validateBaseUrl("https://api.winkit.live/", fb), "https://api.winkit.live");
-  assert.equal(validateBaseUrl("http://169.254.169.254/latest/meta-data", fb), fb);
-  assert.equal(validateBaseUrl("https://evil.example", fb), fb);
-  assert.equal(validateBaseUrl("http://user:pass@127.0.0.1:7777", fb), fb);
+test("probe targets are literal: loopback or api.winkit.live, no free-form URL", () => {
+  assert.equal(resolveTargets({}, {}).daemonUrl, "http://127.0.0.1:7777");
+  assert.equal(resolveTargets({ target: "api" }, {}).daemonUrl, "https://api.winkit.live");
+  assert.equal(resolveTargets({ url: "http://169.254.169.254/latest" }, {}).daemonUrl, "http://127.0.0.1:7777");
+  assert.equal(resolveTargets({ "daemon-port": "99999" }, {}).daemonUrl, "http://127.0.0.1:7777");
+  assert.equal(resolveTargets({ "daemon-port": "7778" }, {}).daemonUrl, "http://127.0.0.1:7778");
+  assert.equal(resolveTargets({}, {}).companionUrl, "http://127.0.0.1:47832");
 });
 
 test("Mac operator prompt is exact, safe, and self-contained", () => {

@@ -58,22 +58,21 @@ export function parseArgs(argv) {
 }
 const flag = (opts, name) => opts[name] === true || opts[name] === "true";
 
-// Probe targets are allowlisted, not free-form: this is a paired-local
-// proof, so daemon/companion/Ollama live on loopback; the only remote
-// daemon allowed is winkit.live over https. Anything else falls back to
-// the local default instead of reaching fetch (SSRF guard).
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-export function validateBaseUrl(raw, fallback) {
-  try {
-    const u = new URL(String(raw || fallback).trim());
-    if (!/^https?:$/.test(u.protocol) || u.username || u.password) return fallback;
-    const loopback = LOOPBACK_HOSTS.has(u.hostname);
-    const winkitRemote = u.protocol === "https:" && (u.hostname === "winkit.live" || u.hostname.endsWith(".winkit.live"));
-    if (!loopback && !winkitRemote) return fallback;
-    let pathname = u.pathname;
-    while (pathname.endsWith("/")) pathname = pathname.slice(0, -1);
-    return u.origin + pathname;
-  } catch { return fallback; }
+// Probe targets are literal, never free-form URLs: paired-local proof means
+// loopback daemon/companion/Ollama (numeric port override only), or the one
+// remote daemon https://api.winkit.live via --target api. Nothing
+// user-supplied reaches fetch as a URL (SSRF guard by construction).
+export function resolveTargets(opts = {}, env = process.env) {
+  const port = (raw, fallback) => {
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+  };
+  return {
+    daemonUrl: opts.target === "api" ? "https://api.winkit.live" : `http://127.0.0.1:${port(opts["daemon-port"] || env.WINKIT_DAEMON_PORT, 7777)}`,
+    ollamaUrl: `http://127.0.0.1:${port(opts["ollama-port"] || env.WINKIT_OLLAMA_PORT, 11434)}`,
+    companionUrl: COMPANION_URL,
+    origin: opts.origin === "http://127.0.0.1:3000" ? "http://127.0.0.1:3000" : DEFAULT_ORIGIN,
+  };
 }
 
 export function aggregate(checks) {
@@ -418,10 +417,7 @@ function makeContext(opts, depsIn) {
     deps,
     checks,
     add: (id, required, verdict, detail, extra = {}) => { const c = { id, required, verdict, detail, ...extra }; checks.push(c); return c; },
-    daemonUrl: validateBaseUrl(opts.url || opts["daemon-url"] || deps.env.WINKIT_URL, DEFAULT_DAEMON_URL),
-    ollamaUrl: validateBaseUrl(opts["ollama-url"] || deps.env.WINKIT_OLLAMA_URL, DEFAULT_OLLAMA_URL),
-    companionUrl: validateBaseUrl(opts["companion-url"], COMPANION_URL),
-    origin: validateBaseUrl(opts.origin, DEFAULT_ORIGIN),
+    ...resolveTargets(opts, deps.env),
     companionCode: (typeof opts["companion-code"] === "string" && opts["companion-code"]) || deps.env.WINKIT_COMPANION_CODE || null,
     tok: resolveToken(opts, deps.env, deps.readFile, deps.exists),
     noStart: flag(opts, "no-start"),
@@ -483,7 +479,7 @@ const isMain = (() => {
 if (isMain) {
   const opts = parseArgs(process.argv.slice(2));
   if (flag(opts, "help") || flag(opts, "h")) {
-    console.log("Usage: node ops/scripts/paired-proof.mjs [--url http://127.0.0.1:7777] [--origin https://winkit.live]\n  [--companion-code CODE | WINKIT_COMPANION_CODE] [--token-file FILE] [--no-start] [--dry-run]\n  [--keep] [--wait-ms 90000] [--json] [--out FILE] [--print-mac-prompt]\nExit: 0 PASS, 1 FAIL, 2 UNCERTAIN. Detect-only/dry-run can never PASS.");
+    console.log("Usage: node ops/scripts/paired-proof.mjs [--target local|api] [--daemon-port 7777] [--origin https://winkit.live|http://127.0.0.1:3000]\n  [--companion-code CODE | WINKIT_COMPANION_CODE] [--token-file FILE] [--no-start] [--dry-run]\n  [--keep] [--wait-ms 90000] [--json] [--out FILE] [--print-mac-prompt]\nExit: 0 PASS, 1 FAIL, 2 UNCERTAIN. Detect-only/dry-run can never PASS.");
     process.exit(0);
   }
   if (flag(opts, "print-mac-prompt")) { console.log(MAC_OPERATOR_PROMPT); process.exit(0); }
