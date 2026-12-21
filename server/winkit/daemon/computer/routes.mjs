@@ -172,6 +172,18 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
           return { status: 200, body: { ok: true, quota: { bytes: q.bytes, limitBytes: q.limitBytes } } };
         }
         if (action === "pause" && method === "POST") {
+          // Through the lifecycle, never a bare executor.pause: unserialized
+          // it raced suspend (pause landed mid-snapshotting, then suspend's
+          // yielded transition threw after the container was removed,
+          // wedging a paused session with no container) and it journaled
+          // nothing, so durable phase still claimed running.
+          if (lifecycle) {
+            const r = await lifecycle.pause(id);
+            if (!r.ok) return { status: r.code === "NOT_PAUSABLE" ? 409 : 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(id)) } };
+            return { status: 200, body: { ok: true, session: view(manager.get(id)) } };
+          }
+          if (s.state === "paused") return { status: 200, body: { session: view(s) } };
+          if (s.state !== "running") return { status: 409, body: { error: "NOT_PAUSABLE", session: view(s) } };
           await executor.pause(s); manager.transition(id, "paused");
           return { status: 200, body: { session: view(manager.get(id)) } };
         }
@@ -183,11 +195,13 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
           return { status: 200, body: { ok: true, suspended: true, session: view(manager.get(id)) } };
         }
         if (action === "resume" && method === "POST") {
-          if (lifecycle && (s.state === "yielded" || s.state === "paused")) {
+          if (lifecycle) {
             const r = await lifecycle.resume(id);
-            if (!r.ok) return { status: 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(id)) } };
+            if (!r.ok) return { status: r.code === "NOT_RESUMABLE" ? 409 : 503, body: { error: r.code, detail: r.error ?? null, session: view(manager.get(id)) } };
             return { status: r.queued ? 202 : 200, body: { ok: true, queued: !!r.queued, session: view(manager.get(id)) } };
           }
+          if (s.state === "running") return { status: 200, body: { session: view(s) } };
+          if (s.state !== "paused") return { status: 409, body: { error: "NOT_RESUMABLE", session: view(s) } };
           await executor.resume(s); manager.transition(id, "running");
           return { status: 200, body: { session: view(manager.get(id)) } };
         }

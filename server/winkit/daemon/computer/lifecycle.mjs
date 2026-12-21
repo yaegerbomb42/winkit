@@ -36,7 +36,7 @@ export class VmLifecycle {
     this.ops = new Map(); // userId -> Promise tail (lifecycle op serialization)
   }
 
-  // Serialize suspend/resume per user. Unserialized, a resume awaiting
+  // Serialize ensure/suspend/resume/pause per user. Unserialized, a resume awaiting
   // docker unpause still reads "paused", so a racing suspend (idle
   // sweep, second tab) also proceeds: both journal intents/outcomes
   // interleave, both report ok, and the session ends in whichever
@@ -80,7 +80,11 @@ export class VmLifecycle {
     if (!userId) return Promise.resolve({ ok: false, code: "USER_REQUIRED" });
     const pending = this.inflight.get(userId);
     if (pending) return pending;
-    const p = this.#ensure(userId, tier).finally(() => {
+    // Serialized with suspend/resume/pause: an ensure that lands while a
+    // suspend is snapshotting (container stop in flight) must wait for
+    // the yield, then recreate — reporting ok/already on the dying
+    // container sent callers to a VM that vanished under them.
+    const p = this.#serialized(userId, () => this.#ensure(userId, tier)).finally(() => {
       if (this.inflight.get(userId) === p) this.inflight.delete(userId);
     });
     this.inflight.set(userId, p);
@@ -90,11 +94,15 @@ export class VmLifecycle {
   async #ensure(userId, tier) {
     const existing = this.#liveSession(userId);
     if (existing) {
-      if (existing.state === "paused" || existing.state === "yielded") return this.resume(existing.id);
+      if (existing.state === "paused" || existing.state === "yielded") return this.#resume(existing.id);
       // Admitted from the queue by a freed slot but container not started
       // yet (nobody drove it): ensure is the driver.
       if (existing.state === "starting") return this.#startContainer(userId, existing);
-      return { ok: true, session: existing, already: true };
+      if (existing.state === "queued") return { ok: true, session: existing, queued: true };
+      if (existing.state === "running") return { ok: true, session: existing, already: true };
+      // snapshotting/uncertain (only reachable if transitioned outside
+      // the serialized ops): not ready, and "already" would be a lie.
+      return { ok: false, code: existing.state === "uncertain" ? "UNCERTAIN" : "SNAPSHOTTING", session: existing };
     }
     const durable = deriveDurableState(this.rootDir, userId);
     if (durable.journalCorruptAt != null) {
@@ -195,6 +203,31 @@ export class VmLifecycle {
     this.manager.recordSnapshot(sessionId, { snapshotId: `ckpt-${journal.head().seq}`, location: "state/checkpoints" });
     journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: "suspended", sessionId, containerName, reason });
     return { ok: true, session: this.manager.get(sessionId), suspended: true };
+  }
+
+  /** Pause a running session (docker pause; slot + container kept). */
+  pause(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, () => this.#pause(sessionId));
+  }
+
+  async #pause(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
+    if (s.state === "paused") return { ok: true, already: true, session: s };
+    if (s.state !== "running") return { ok: false, code: "NOT_PAUSABLE", state: s.state, session: s };
+    const { journal, intent, error } = this.#intent(s.userId, { action: "pause", sessionId });
+    if (error) return { ...error, session: this.manager.get(sessionId) };
+    try {
+      await this.executor.pause(this.manager.get(sessionId));
+    } catch (e) {
+      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "pause", phase: "running", sessionId, error: String(e?.message || e) });
+      return { ok: false, code: e.code || "PAUSE_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
+    }
+    this.manager.transition(sessionId, "paused", { lastActivityAt: this.now() });
+    journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "pause", phase: "paused", sessionId });
+    return { ok: true, session: this.manager.get(sessionId) };
   }
 
   /** Resume a paused (unpause) or suspended/yielded (recreate) session. */
