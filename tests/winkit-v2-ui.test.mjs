@@ -505,6 +505,8 @@ assert.ok(html.indexOf('id="run-choices"') < html.indexOf('id="advanced"'), "cho
 for (const g of ["Essentials","Control","Trust","Output","Views"])
   assert.ok(js.includes('["'+g+'",'), "choice group tab "+g);
 assert.ok(js.includes("choice-tabs") && js.includes("choice-panel") && js.includes("activeChoiceGroup"), "toggles grouped into tabbed panels");
+assert.ok(html.includes(".choice-opts .preset{border-color:transparent"), "segmented pill options in grouped form");
+assert.ok(js.includes("let focusBtn = null") && js.includes("if (focusBtn) focusBtn.focus()"), "focus restored after choosing, not before append");
 assert.ok(js.includes("dataset.viewKey") && js.includes("settings.viewToggles[key]"), "Views tab toggles panes");
 assert.ok(js.includes("settings.runConfig") && js.includes("normalizeRunConfig"), "config persisted in settings");
 assert.ok(js.includes('cfg.power === "claude-sub"'), "claude-sub power routes to daemon Claude Code");

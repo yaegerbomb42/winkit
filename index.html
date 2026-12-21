@@ -80,7 +80,8 @@
   .choice:first-of-type{border-top:0}
   .choice-label{font-size:13.5px;font-weight:700;color:var(--ink)}
   .choice-note{grid-column:1;font-size:12.5px;color:var(--muted);line-height:1.45}
-  .choice-opts{grid-row:1/3;grid-column:2;display:flex;flex-wrap:wrap;gap:6px}
+  .choice-opts{grid-row:1/3;grid-column:2;display:flex;flex-wrap:wrap;gap:3px;border:1px solid var(--line);border-radius:16px;padding:3px;background:var(--surface);justify-self:start;max-width:100%}
+  .choice-opts .preset{border-color:transparent;min-height:34px;padding:5px 12px}
   .choice .preset[aria-pressed="true"]{background:var(--green);color:#fff}
   @media (max-width:640px){.choice{grid-template-columns:1fr}.choice-note{grid-column:1}.choice-opts{grid-row:auto;grid-column:1}}
   .advanced{margin-top:26px;border-top:1px solid var(--line);padding-top:14px}
@@ -1249,6 +1250,7 @@ function renderRunChoices(keepFocusKey) {
   const c = runConfig();
   const box = $("run-choices");
   box.innerHTML = "";
+  let focusBtn = null;
   const presetBar = document.createElement("div");
   presetBar.className = "preset-bar";
   presetBar.setAttribute("aria-label", "Control presets");
@@ -1340,12 +1342,13 @@ function renderRunChoices(keepFocusKey) {
         refreshModelLink();
       });
       opts.appendChild(b);
-      if (keepFocusKey === choice.key && c[choice.key] === value) b.focus();
+      if (keepFocusKey === choice.key && c[choice.key] === value) focusBtn = b;
     }
     row.appendChild(opts);
     panel.appendChild(row);
   }
   box.appendChild(panel);
+  if (focusBtn) focusBtn.focus();
   $("config-summary").textContent = configSummaryText();
   const wc = $("workspace-config");
   if (wc) wc.textContent = "Run choices: " + configSummaryText() + " — change them on the task bar.";
@@ -1998,6 +2001,10 @@ function renderViewToggles() {
   lab.className = "choice-label";
   lab.textContent = "Show";
   box.appendChild(lab);
+  const options = document.createElement("span");
+  options.className = "choice-opts";
+  options.style.gridRow = "auto"; options.style.gridColumn = "auto";
+  box.appendChild(options);
   for (const [key, label] of VIEW_TOGGLES) {
     const b = document.createElement("button");
     b.type = "button";
@@ -2010,7 +2017,7 @@ function renderViewToggles() {
       renderViewToggles();
       applyViewToggles();
     });
-    box.appendChild(b);
+    options.appendChild(b);
   }
 }
 /* Old workspace layout: the VM screen lives beside agent activity.
