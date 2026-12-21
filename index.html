@@ -67,12 +67,22 @@
   .linkish:hover{color:var(--green-dark)}
   [hidden]{display:none !important}
   #view-home{padding-top:10dvh}
-  .choices{display:grid;gap:10px;margin-top:14px}
-  .choice{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
-  .choice-label{flex:0 0 128px;font-size:13px;font-weight:700;color:var(--muted)}
+  .choices{margin-top:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow:hidden}
+  .preset-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:12px 14px;border-bottom:1px solid var(--line)}
+  .preset-bar .choice-label{flex:0 0 auto}
+  .choice-tabs{display:flex;gap:2px;padding:8px 10px 0;overflow-x:auto;scrollbar-width:none}
+  .choice-tab{flex:1 0 auto;border:0;background:transparent;color:var(--muted);font-size:13.5px;font-weight:700;padding:9px 12px;min-height:42px;border-radius:10px 10px 0 0;border-bottom:2px solid transparent}
+  .choice-tab:hover{color:var(--ink)}
+  .choice-tab[aria-selected="true"]{color:var(--ink);background:var(--bg);border-bottom-color:var(--green)}
+  .choice-panel{background:var(--bg);padding:6px 14px 14px}
+  .choice-panel-desc{font-size:13px;color:var(--muted);margin:10px 2px 4px}
+  .choice{display:grid;grid-template-columns:170px 1fr;gap:4px 14px;align-items:center;padding:12px 2px;border-top:1px solid var(--line)}
+  .choice:first-of-type{border-top:0}
+  .choice-label{font-size:13.5px;font-weight:700;color:var(--ink)}
+  .choice-note{grid-column:1;font-size:12.5px;color:var(--muted);line-height:1.45}
+  .choice-opts{grid-row:1/3;grid-column:2;display:flex;flex-wrap:wrap;gap:6px}
   .choice .preset[aria-pressed="true"]{background:var(--green);color:#fff}
-  .choice-group{grid-column:1/-1;font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-top:8px}.preset-bar{grid-column:1/-1}.choice-note{flex-basis:100%;font-size:12.5px;color:var(--muted);margin-left:134px}
-  @media (max-width:560px){.choice-label{flex-basis:100%}.choice-note{margin-left:0}}
+  @media (max-width:640px){.choice{grid-template-columns:1fr}.choice-note{grid-column:1}.choice-opts{grid-row:auto;grid-column:1}}
   .advanced{margin-top:26px;border-top:1px solid var(--line);padding-top:14px}
   .advanced>summary{cursor:pointer;color:var(--muted);font-size:14px;font-weight:600;min-height:36px}
   .view-toggles{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0;align-items:center}
@@ -1227,14 +1237,22 @@ function refreshModelLink() {
 }
 
 /* ---------- home ---------- */
+const CHOICE_GROUPS = [
+  ["Essentials", "The six choices that matter. Sensible defaults — change only what you care about."],
+  ["Control", "Who decides, what you are shipping, and how independently it works."],
+  ["Trust", "Proof, budget, privacy, and when it may interrupt you."],
+  ["Output", "How deep it digs and how the result comes back."],
+  ["Views", "What you watch while it works. The VM screen stays visible whenever the VM is on."]
+];
+let activeChoiceGroup = "Essentials";
 function renderRunChoices(keepFocusKey) {
   const c = runConfig();
   const box = $("run-choices");
   box.innerHTML = "";
   const presetBar = document.createElement("div");
-  presetBar.className = "choice preset-bar";
+  presetBar.className = "preset-bar";
   presetBar.setAttribute("aria-label", "Control presets");
-  const pl = document.createElement("span"); pl.className="choice-label"; pl.textContent="Presets — control your agent, not be surprised"; presetBar.appendChild(pl);
+  const pl = document.createElement("span"); pl.className="choice-label"; pl.textContent="Presets"; presetBar.appendChild(pl);
   for (const [id,label,preset] of RUN_PRESETS) {
     const b=document.createElement("button"); b.type="button"; b.className="preset"; b.textContent=label; b.dataset.preset=id;
     b.addEventListener("click", () => {
@@ -1251,10 +1269,46 @@ function renderRunChoices(keepFocusKey) {
     presetBar.appendChild(b);
   }
   box.appendChild(presetBar);
-  let lastGroup="";
+  const tabs = document.createElement("div");
+  tabs.className = "choice-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Run choice groups");
+  for (const [group] of CHOICE_GROUPS) {
+    const t = document.createElement("button");
+    t.type = "button"; t.className = "choice-tab"; t.textContent = group;
+    t.setAttribute("role", "tab"); t.dataset.choiceGroup = group;
+    t.setAttribute("aria-selected", String(group === activeChoiceGroup));
+    t.addEventListener("click", () => { activeChoiceGroup = group; renderRunChoices(); });
+    tabs.appendChild(t);
+  }
+  box.appendChild(tabs);
+  const panel = document.createElement("div");
+  panel.className = "choice-panel"; panel.setAttribute("role", "tabpanel");
+  panel.setAttribute("aria-label", activeChoiceGroup);
+  const desc = document.createElement("p");
+  desc.className = "choice-panel-desc";
+  desc.textContent = (CHOICE_GROUPS.find(([g]) => g === activeChoiceGroup) || [])[1] || "";
+  panel.appendChild(desc);
+  if (activeChoiceGroup === "Views") {
+    const row = document.createElement("div");
+    row.className = "choice"; row.setAttribute("role", "group"); row.setAttribute("aria-label", "Show while running");
+    const lab = document.createElement("span"); lab.className = "choice-label"; lab.textContent = "Show while running"; row.appendChild(lab);
+    const note = document.createElement("span"); note.className = "choice-note"; note.textContent = "Toggle panes any time, before or during a run. Choices are remembered."; row.appendChild(note);
+    const opts = document.createElement("div"); opts.className = "choice-opts";
+    for (const [key, label] of VIEW_TOGGLES) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "preset"; b.textContent = label;
+      b.dataset.viewKey = key;
+      b.setAttribute("aria-pressed", String(!!settings.viewToggles[key]));
+      b.addEventListener("click", () => {
+        settings.viewToggles[key] = !settings.viewToggles[key];
+        saveSettings(); renderRunChoices(); renderViewToggles(); applyViewToggles();
+      });
+      opts.appendChild(b);
+    }
+    row.appendChild(opts);
+    panel.appendChild(row);
+  }
   for (const choice of RUN_CHOICES) {
-    const group = choice.group || "Essentials";
-    if (group !== lastGroup) { lastGroup=group; const h=document.createElement("div"); h.className="choice-group"; h.textContent=group; box.appendChild(h); }
+    if ((choice.group || "Essentials") !== activeChoiceGroup) continue;
     const row = document.createElement("div");
     row.className = "choice";
     row.setAttribute("role", "group");
@@ -1263,6 +1317,12 @@ function renderRunChoices(keepFocusKey) {
     lab.className = "choice-label";
     lab.textContent = choice.label;
     row.appendChild(lab);
+    const note = document.createElement("span");
+    note.className = "choice-note";
+    note.textContent = choice.note;
+    row.appendChild(note);
+    const opts = document.createElement("div");
+    opts.className = "choice-opts";
     for (const [value, label] of choice.options) {
       const b = document.createElement("button");
       b.type = "button";
@@ -1279,15 +1339,13 @@ function renderRunChoices(keepFocusKey) {
         renderRunChoices(choice.key);
         refreshModelLink();
       });
-      row.appendChild(b);
+      opts.appendChild(b);
       if (keepFocusKey === choice.key && c[choice.key] === value) b.focus();
     }
-    const note = document.createElement("span");
-    note.className = "choice-note";
-    note.textContent = choice.note;
-    row.appendChild(note);
-    box.appendChild(row);
+    row.appendChild(opts);
+    panel.appendChild(row);
   }
+  box.appendChild(panel);
   $("config-summary").textContent = configSummaryText();
   const wc = $("workspace-config");
   if (wc) wc.textContent = "Run choices: " + configSummaryText() + " — change them on the task bar.";

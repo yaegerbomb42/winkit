@@ -703,3 +703,19 @@ body:has(#studio:not([hidden])) :is(.wrap, footer) {
 #studio #task-col{grid-area:task}#studio #vm-card{grid-area:vm}#studio #landing-choices{grid-area:choices;margin-top:0}#studio #advanced{grid-area:advanced;margin-top:0}
 @media(max-width:700px){#studio #pane-v{height:42svh;min-height:220px}}
 @media(max-width:900px){#studio #landing{grid-template-areas:"task" "vm" "choices" "advanced"}}
+
+/* Grouped toggles: Essentials/Control/Trust/Output/Views tabs, VM+input primary. */
+#studio #landing-choices .choices{display:block;margin:0;border:1px solid var(--edge);border-radius:16px;background:#14141d;overflow:hidden}
+#studio #landing-choices .preset-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:12px 14px;border-bottom:1px solid var(--edge)}
+#studio #landing-choices .preset-bar .choice-label{flex:0 0 auto}
+#studio .choice-tabs{display:flex;gap:2px;padding:8px 10px 0;overflow-x:auto;scrollbar-width:none}
+#studio .choice-tab{flex:1 0 auto;border:0;background:transparent;color:var(--sub);font-size:13.5px;font-weight:700;padding:9px 12px;min-height:42px;border-radius:10px 10px 0 0;border-bottom:2px solid transparent;cursor:pointer}
+#studio .choice-tab:hover{color:#fff}
+#studio .choice-tab[aria-selected="true"]{color:#fff;background:#0d0d14;border-bottom-color:var(--lav)}
+#studio .choice-panel{background:#0d0d14;padding:6px 14px 14px}
+#studio .choice-panel-desc{font-size:13px;color:var(--sub);margin:10px 2px 4px}
+#studio #landing-choices .choice{display:grid;grid-template-columns:150px 1fr;gap:4px 14px;align-items:center;padding:12px 2px;border-top:1px solid var(--edge)}
+#studio #landing-choices .choice:first-of-type{border-top:0}
+#studio #landing-choices .choice-note{display:block;grid-column:1;font-size:12.5px;color:var(--sub);line-height:1.45}
+#studio #landing-choices .choice-opts{grid-row:1/3;grid-column:2;display:flex;flex-wrap:wrap;gap:6px}
+@media (max-width:640px){#studio #landing-choices .choice{grid-template-columns:1fr}#studio #landing-choices .choice-opts{grid-row:auto;grid-column:1}}

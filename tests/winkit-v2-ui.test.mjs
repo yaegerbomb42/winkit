@@ -502,6 +502,10 @@ for (const label of ["Power","Local VM","Contexts","Run without oversight","Tool
   assert.ok(js.includes('label: "'+label+'"'), "choice label "+label);
 assert.ok(html.includes('id="run-choices"') && html.includes('id="advanced"'), "choices visible, advanced collapsed");
 assert.ok(html.indexOf('id="run-choices"') < html.indexOf('id="advanced"'), "choices before advanced");
+for (const g of ["Essentials","Control","Trust","Output","Views"])
+  assert.ok(js.includes('["'+g+'",'), "choice group tab "+g);
+assert.ok(js.includes("choice-tabs") && js.includes("choice-panel") && js.includes("activeChoiceGroup"), "toggles grouped into tabbed panels");
+assert.ok(js.includes("dataset.viewKey") && js.includes("settings.viewToggles[key]"), "Views tab toggles panes");
 assert.ok(js.includes("settings.runConfig") && js.includes("normalizeRunConfig"), "config persisted in settings");
 assert.ok(js.includes('cfg.power === "claude-sub"'), "claude-sub power routes to daemon Claude Code");
 assert.ok(js.includes("maybeRequestVm"), "VM choice requests a real computer session");
