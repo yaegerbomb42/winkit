@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
 if (process.argv[2] === "--help" || process.argv[2] === "-h") {
-  console.log("Usage: node winkit-companion.mjs <web-origin>\n  e.g. node winkit-companion.mjs https://winkit.live\nPrints a pairing code for that exact origin; listens on 127.0.0.1:47832. Ctrl+C stops the guest.");
+  console.log("Usage: node winkit-companion.mjs <web-origin> [--yes]\n  e.g. node winkit-companion.mjs https://winkit.live\nPrints a pairing code for that exact origin; listens on 127.0.0.1:47832. Ctrl+C stops the guest.");
   process.exit(0);
 }
 let origin;
@@ -17,7 +17,7 @@ try {
   origin = new URL(process.argv[2]).origin;
   if (!/^https?:$/.test(new URL(process.argv[2]).protocol)) throw new Error("origin must be http(s)");
 } catch {
-  console.error("Usage: node winkit-companion.mjs <web-origin>\n  e.g. node winkit-companion.mjs https://winkit.live\nThe origin must be the exact site origin that will pair (scheme + host).");
+  console.error("Usage: node winkit-companion.mjs <web-origin> [--yes]\n  e.g. node winkit-companion.mjs https://winkit.live\nThe origin must be the exact site origin that will pair (scheme + host).");
   process.exit(2);
 }
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -25,6 +25,7 @@ const identity = publicKey
   .export({ format: "der", type: "spki" })
   .toString("base64");
 const code = randomBytes(24).toString("hex");
+const autoApprove = process.argv.includes("--yes") || process.env.WINKIT_COMPANION_AUTO_APPROVE === "1";
 const terminal = createInterface({
   input: process.stdin,
   output: process.stdout,
@@ -121,12 +122,16 @@ createServer(async (req, res) => {
     seen.add(runId);
     const image =
       recipeId === "static" ? "python:3.12-alpine" : `winkit-deps:${tree}`;
-    if (
-      (await terminal.question(
-        `Launch ${slug} (${tree}) using ${image}, ${devCmd}? Type yes: `,
-      )) !== "yes"
-    )
-      return send({ error: "Declined locally." });
+    if (!autoApprove) {
+      if (!process.stdin.isTTY)
+        return send({ error: "Companion approval needs a terminal. Restart companion in a terminal, or explicitly with --yes to pre-approve launches from this origin." });
+      if (
+        (await terminal.question(
+          `Launch ${slug} (${tree}) using ${image}, ${devCmd}? Type yes: `,
+        )) !== "yes"
+      )
+        return send({ error: "Declined locally." });
+    }
     dir = mkdtempSync(tmpdir() + "/winkit-");
     const git = (...args) =>
       execFileSync("git", ["-c", "http.followRedirects=false", ...args], {

@@ -2011,7 +2011,7 @@ const DOCKERFILE = [
   "COPY authority.cjs /opt/winkit/authority.cjs",
   "COPY entrypoint.sh /opt/winkit/entrypoint.sh",
   "COPY secret-bridge.cjs /opt/winkit/secret-bridge.cjs",
-  "RUN chmod +x /opt/winkit/entrypoint.sh",
+  "RUN chmod 755 /opt/winkit/entrypoint.sh /opt/winkit/*.cjs /opt/winkit/*.py",
   "USER winkit",
   "WORKDIR /workspace",
   "ENTRYPOINT [\"/opt/winkit/entrypoint.sh\"]",
@@ -2126,7 +2126,7 @@ function buildContext(dir = CTX) {
   };
   const h = crypto.createHash("sha256");
   fs.mkdirSync(dir, { recursive: true });
-  for (const [n, c] of Object.entries(files)) { fs.writeFileSync(path.join(dir, n), c); h.update(n + c); }
+  for (const [n, c] of Object.entries(files)) { fs.writeFileSync(path.join(dir, n), c); try { fs.chmodSync(path.join(dir, n), n.endsWith(".sh") ? 0o755 : 0o644); } catch {} h.update(n + c); }
   return "winkit-vm:" + h.digest("hex").slice(0, 10);
 }
 
@@ -3718,6 +3718,9 @@ export function runnerMcpServers(mcpServers = {}, { workspaceDir, proxyPort, vmD
       if (typeof next.env.WINKIT_PROXY_BASE === "string" && proxyPort) next.env.WINKIT_PROXY_BASE = next.env.WINKIT_PROXY_BASE.replace("http://127.0.0.1:" + SECRET_BRIDGE_PORT, "http://127.0.0.1:" + proxyPort);
       delete next.env.DISPLAY;
     }
+    // Never register an MCP server whose script is absent on this host:
+    // Claude Code then reports it "failed" every run (paired-proof noise).
+    if (Array.isArray(next.args) && next.args.some((a) => typeof a === "string" && path.isAbsolute(a) && /\.(cjs|mjs|py)$/.test(a) && !fs.existsSync(a))) continue;
     if (typeof next.url === "string" && proxyPort) {
       next.url = next.url.replace("http://127.0.0.1:" + SECRET_BRIDGE_PORT, "http://127.0.0.1:" + proxyPort);
     }

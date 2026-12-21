@@ -116,3 +116,21 @@ export class CheckpointStore {
 }
 export const CDP_PLAN = { browser: "cdp-use direct CDP + AX tree",
   rule: "untrusted DOM/AX text never enters host tool plane; privileged actions cross HITL gate" };
+
+/** Fail-fast model preflight: never burn minutes on ECONNREFUSED. */
+export async function preflightOllama({ host = "http://127.0.0.1:11434", model, fetchFn = fetch, timeoutMs = 3000 } = {}) {
+  const base = String(host).replace(/\/+$/, "");
+  let res;
+  try {
+    res = await fetchFn(`${base}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    return { ok: false, code: "OLLAMA_UNREACHABLE", error: `Ollama unreachable at ${base} (${e?.cause?.code || e?.message || e}). Start it: OLLAMA_ORIGINS=https://winkit.live ollama serve — then retry.` };
+  }
+  if (!res.ok) return { ok: false, code: "OLLAMA_HTTP", error: `Ollama at ${base} answered HTTP ${res.status} on /api/tags` };
+  let names = [];
+  try { const j = await res.json(); names = (j.models || []).map((m) => m.name || m.model).filter(Boolean); } catch {}
+  if (model && names.length && !names.some((n) => n === model || n.startsWith(model + ":"))) {
+    return { ok: false, code: "OLLAMA_MODEL_MISSING", error: `Ollama model "${model}" not pulled. Available: ${names.slice(0, 8).join(", ")}. Pull it: ollama pull ${model}`, models: names };
+  }
+  return { ok: true, models: names };
+}

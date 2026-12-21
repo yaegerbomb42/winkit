@@ -67,9 +67,9 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     ...s,
     // Running only: a paused container's stream would hang, and the UI
     // honestly says resume. hostPort is loopback-internal, never leaked.
-    screen: s.state === "running"
+    screen: s.state === "running" && executor.live.get(s.id)?.hostPort
       ? { novncPath: `/computer/sessions/${s.id}/screen/view?ticket=${issueTicket(s)}` }
-      : null,
+      : s.state === "running" ? { error: "screen_unavailable", detail: "screen port unpublished; restart session" } : null,
     quota: (() => { try { const q = executor.quota(s); return { bytes: q.bytes, limitBytes: q.limitBytes, over: q.over, complete: q.complete, reason: q.reason }; } catch { return null; } })(),
   });
 

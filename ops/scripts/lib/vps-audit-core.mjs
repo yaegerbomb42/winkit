@@ -29,9 +29,9 @@ export function evaluateListeners(addrs) {
   for (const a of got) {
     const m = a.match(/^(.*):(\d+)$/);
     if (!m) continue;
-    const host = m[1].replace(/^\[|\]$/g, "");
+    const host = m[1].replace(/^\[|\]$/g, "").replace(/%.*$/, "");
     const port = Number(m[2]);
-    const loopback = host === "127.0.0.1" || host === "::1" || host.startsWith("172.17.") || host.startsWith("172.18.");
+    const loopback = /^127\.\d+\.\d+\.\d+$/.test(host) || host === "::1" || host === "localhost" || host.startsWith("172.17.") || host.startsWith("172.18.");
     if (port === 81 && !loopback) problems.push(`NPM admin :81 publicly bound (${a})`);
     else if (!loopback && !ALLOWED_PUBLIC_PORTS.includes(port)) problems.push(`unexpected public listener ${a}`);
   }

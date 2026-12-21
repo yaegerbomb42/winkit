@@ -317,3 +317,35 @@ test("screen stream: ticket resolves hostPort+password server-side, paused has n
   assert.ok(state.body.adapters.some((a) => a.id === "winkit-native" && a.available));
   assert.ok(!JSON.stringify(state.body.adapters).includes("/usr/bin"), "adapter paths not leaked");
 });
+
+test("screen fallback: internal-network null port -> screen-proxy sidecar publishes loopback", async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push(args);
+    if (args[0] === "port" && String(args[1]).startsWith("winkit-screen-")) return { stdout: "127.0.0.1:49200\n" };
+    if (args[0] === "port") return { stdout: "" }; // Colima internal-network null publish
+    if (args[0] === "inspect" && args[1] === "-f") return { stdout: "true\n" };
+    if (args[0] === "run") return { stdout: "abc123\n" };
+    return { stdout: "" };
+  };
+  const { executor, service } = harness({}, run);
+  const req = service.manager.request({ userId: "u1" });
+  const live = await executor.start(req.session);
+  assert.equal(live.hostPort, 49200);
+  assert.ok(live.screenProxy?.startsWith("winkit-screen-"));
+  const proxyRun = calls.find((a) => a[0] === "run" && a.includes(live.screenProxy));
+  assert.ok(proxyRun.includes("bridge") && proxyRun.includes("127.0.0.1::6080"), "proxy primary bridge, loopback publish");
+  assert.ok(calls.some((a) => a[0] === "network" && a[1] === "connect" && a[3] === live.screenProxy), "proxy second leg internal");
+  await executor.stop(req.session);
+  assert.ok(calls.some((a) => a[0] === "rm" && a.includes(live.screenProxy)), "proxy removed on stop");
+});
+
+test("ollama preflight: unreachable and missing model fail fast actionable", async () => {
+  const { preflightOllama } = await import("../daemon/runs/local-first.mjs");
+  const down = await preflightOllama({ model: "m", fetchFn: async () => { throw Object.assign(new Error("refused"), { cause: { code: "ECONNREFUSED" } }); } });
+  assert.equal(down.ok, false); assert.match(down.error, /OLLAMA_ORIGINS/);
+  const missing = await preflightOllama({ model: "nope", fetchFn: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:9b" }] }) }) });
+  assert.equal(missing.code, "OLLAMA_MODEL_MISSING");
+  const ok = await preflightOllama({ model: "qwen3.5:9b", fetchFn: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:9b" }] }) }) });
+  assert.equal(ok.ok, true);
+});
