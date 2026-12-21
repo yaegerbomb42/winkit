@@ -116,7 +116,7 @@ async function http(ctx, url, { method = "GET", token, headers = {}, body, timeo
   const started = ctx.deps.now();
   let res;
   try {
-    res = await ctx.deps.fetchFn(safeUrl, {
+    res = await ctx.deps.fetchFn(safeUrl, { // NOSONAR S8476: safeUrl passed assertProbeUrl host allowlist (loopback/api.winkit.live) above; targets are literal, daemon paths shape-validated
       method,
       headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
