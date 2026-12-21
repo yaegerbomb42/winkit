@@ -1527,7 +1527,7 @@ const DOCKERFILE = [
   "COPY pretool-hook.cjs /opt/winkit/pretool-hook.cjs",
   "COPY entrypoint.sh /opt/winkit/entrypoint.sh",
   "COPY secret-bridge.cjs /opt/winkit/secret-bridge.cjs",
-  "RUN chmod +x /opt/winkit/entrypoint.sh",
+  "RUN chmod 755 /opt/winkit/entrypoint.sh /opt/winkit/*.cjs /opt/winkit/*.py",
   "USER winkit",
   "WORKDIR /workspace",
   "ENTRYPOINT [\"/opt/winkit/entrypoint.sh\"]",
@@ -1636,7 +1636,7 @@ function buildContext(dir = CTX) {
   };
   const h = crypto.createHash("sha256");
   fs.mkdirSync(dir, { recursive: true });
-  for (const [n, c] of Object.entries(files)) { atomicWrite(path.join(dir, n), c); h.update(n + c); }
+  for (const [n, c] of Object.entries(files)) { atomicWrite(path.join(dir, n), c); try { fs.chmodSync(path.join(dir, n), n.endsWith(".sh") ? 0o755 : 0o644); } catch (e) { logCatch("buildContext:chmod", e); } h.update(n + c); }
   return "winkit-vm:" + h.digest("hex").slice(0, 10);
 }
 

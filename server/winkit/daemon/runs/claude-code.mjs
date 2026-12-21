@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ollamaClaudeEnv } from "./local-first.mjs";
+import { ollamaClaudeEnv, preflightOllama } from "./local-first.mjs";
 import { createClaudeEngineAdapter } from "./claude-engine-adapters.mjs";
 
 /** Local-first: WINKIT_OLLAMA_MODEL set => Claude Code direct to Ollama
@@ -199,7 +199,7 @@ export function claudeAvailable(env = process.env, spawnFn = spawn) {
  * stop() terminates. SIGTERM escalates to SIGKILL after killGraceMs.
  * Outcome is honest: deadline/quota/stalled/stopped are never dressed as done.
  */
-export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env), resourcePlan = null, quotas = null, effort = "balanced", tickMs = null, killGraceMs = 5000, now = () => Date.now() } = {}) {
+export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = process.env, spawnFn = spawn, fetchFn = fetch, onTelemetry = () => {}, timeoutMs = 0, extraArgs = [], adapter = createClaudeEngineAdapter(env), resourcePlan = null, quotas = null, effort = "balanced", tickMs = null, killGraceMs = 5000, now = () => Date.now() } = {}) {
   if (!prompt || !workspaceDir) throw new Error("prompt and workspaceDir required");
   fs.mkdirSync(workspaceDir, { recursive: true });
   const started = now();
@@ -296,7 +296,17 @@ export function runClaudeTask({ prompt, workspaceDir, sessionId = null, env = pr
       });
     });
   };
-  spawnAttempt(`${trajectoryPrompt(plan)}\n\n${prompt}`, sessionId);
+  const firstPrompt = `${trajectoryPrompt(plan)}\n\n${prompt}`;
+  if (env.WINKIT_OLLAMA_MODEL) {
+    preflightOllama({ host: env.WINKIT_OLLAMA_HOST || undefined, model: env.WINKIT_OLLAMA_MODEL, fetchFn })
+      .then((r) => {
+        if (settled) return;
+        if (!r.ok) { emit({ at: now(), elapsedMs: now() - started, engine: adapter.id, kind: "preflight-failed", code: r.code, error: r.error });
+          finish({ ok: false, outcome: "unavailable", error: r.error, records, summary: summarizeTelemetry(records), sessionId: currentSessionId, attempts: 0 }); return; }
+        spawnAttempt(firstPrompt, sessionId);
+      })
+      .catch((e) => finish({ ok: false, outcome: "unavailable", error: String(e?.message || e), records, summary: summarizeTelemetry(records), sessionId: currentSessionId, attempts: 0 }));
+  } else spawnAttempt(firstPrompt, sessionId);
   if (!settled) {
     const every = tickMs ?? Math.min(1000, Math.max(25, Math.floor(plan.stallMs / 4)));
     tick = setInterval(enforce, every);

@@ -119,3 +119,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1 lane D claim 2026-12-21: lane/d-redeploy-verify — redeploy verification only (ops/scripts doctor/verify/release/rollback + ops docs + tests): health=main, root VM-UI markers, mission-workspace, llms/og 200, claude route, one-operator Mac checklist. No VPS deploy from VM, never 55.conf. Live at claim: main 515b5976, daemon eb1ba90 vmAttach:false, root old UI, og.png 404, mission-workspace 404 (export not rebuilt).
 
 - CEO1 claim 2026-12-21: lane/deploy-automation — Actions push-to-main release/verify/auto-rollback, dedicated deploy key + pinned host, Winkit-only VPS audit report-first, Muse agent-key setup doc. No VPS mutation from VM, never 55.conf; secrets are James one-time setup.
+
+- CEO1 claim 2026-12-21: lane/paired-blockers — screen401 proxy fallback, Ollama preflight/MCP missing-script drop, entrypoint 755, companion --yes/non-TTY, audit 127/8 loopback, mission bare redirect. Code only, no VPS mutation.

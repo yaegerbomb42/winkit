@@ -114,7 +114,55 @@ export class ComputerExecutor {
       const portOut = await this.#docker(["port", spec.containerName, "6080/tcp"]);
       hostPort = Number(String(portOut.stdout).trim().split(":").pop()) || null;
     } catch {}
-    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, containerId: String(stdout).trim(), vncPassword: password };
+    // Colima/Docker: publishing a port from a container whose only network
+    // is --internal yields Ports:{"6080/tcp":null} — session runs, screen
+    // ticket then 401s. Fallback: a fixed-target screen proxy sidecar whose
+    // primary network is bridge (publish works, loopback only) with a second
+    // leg on the internal egress network; it forwards ONLY to this session's
+    // noVNC. The session itself stays internal-only (no egress widening).
+    let screenProxy = null;
+    if (!hostPort && this.egress.policy === "allowlist") {
+      screenProxy = `winkit-screen-${session.id}`;
+      const proxyCode = "import socket,threading,sys\n"
+        + "tgt=(sys.argv[1],6080)\n"
+        + "srv=socket.socket();srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);srv.bind(('0.0.0.0',6080));srv.listen(16)\n"
+        + "def pipe(a,b):\n"
+        + " try:\n"
+        + "  while True:\n"
+        + "   d=a.recv(65536)\n"
+        + "   if not d: break\n"
+        + "   b.sendall(d)\n"
+        + " except OSError: pass\n"
+        + " finally:\n"
+        + "  [s.close() for s in (a,b)]\n"
+        + "while True:\n"
+        + " c,_=srv.accept()\n"
+        + " try: u=socket.create_connection(tgt,timeout=5)\n"
+        + " except OSError: c.close(); continue\n"
+        + " threading.Thread(target=pipe,args=(c,u),daemon=True).start()\n"
+        + " threading.Thread(target=pipe,args=(u,c),daemon=True).start()\n";
+      try {
+        await this.#docker(["rm", "-f", screenProxy]).catch(() => {});
+        await this.#docker([
+          "run", "--detach", "--name", screenProxy, "--restart", "no",
+          "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+          "--read-only", "--user", "10001:10001", "--pids-limit", "64",
+          "--memory", "128m", "--cpus", "0.25",
+          "--network", "bridge", "--publish", "127.0.0.1::6080",
+          "--label", "winkit.computer.screen-proxy=1",
+          "--entrypoint", "python3", spec.image, "-c", proxyCode, spec.containerName,
+        ], { timeoutMs: 60_000 });
+        await this.#docker(["network", "connect", this.egress.network, screenProxy]);
+        const portOut = await this.#docker(["port", screenProxy, "6080/tcp"]);
+        hostPort = Number(String(portOut.stdout).trim().split(":").pop()) || null;
+      } catch { hostPort = null; }
+      if (!hostPort) {
+        await this.#docker(["rm", "-f", screenProxy]).catch(() => {});
+        await this.#docker(["rm", "-f", spec.containerName]).catch(() => {});
+        throw Object.assign(new Error("screen port unpublished on internal network and screen-proxy fallback failed; session not started (blank-screen prevention)"), { code: "SCREEN_PORT_UNPUBLISHED" });
+      }
+    }
+    const live = { containerName: spec.containerName, workspaceDir, envFile, hostPort, screenProxy, containerId: String(stdout).trim(), vncPassword: password };
     this.live.set(session.id, live);
     // vncPassword stays in the live map (server-side viewer injection only);
     // it must never ride a session/state response to the client.
@@ -141,6 +189,8 @@ export class ComputerExecutor {
   resume(session) { return this.#act(session, "unpause", []); }
 
   async stop(session, { remove = true } = {}) {
+    const proxy = this.live.get(session.id)?.screenProxy;
+    if (proxy) await this.#docker(["rm", "-f", proxy]).catch((e) => { if (e.code === "DOCKER_UNCERTAIN") throw e; });
     const r = await this.#act(session, "stop", ["-t", "10"]);
     if (remove) await this.#act(session, "rm", ["-f"]).catch((e) => { if (e.code === "DOCKER_UNCERTAIN") throw e; });
     this.live.delete(session.id);
