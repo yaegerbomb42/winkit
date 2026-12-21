@@ -10,7 +10,7 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 - [ ] GitHub discoverability: topics, social preview (needs James tap), README badges
 - [ ] SEO: winkit.live meta/sitemap/structured data
 ## Catalog
-- [ ] Merge #159, #194 (CEO 1)
+- [x] Merge #159, #194 — stale, closed/merged; verified 2026-12-20 18:31 CST only #360/#365 open
 - [ ] Live-verify free provider endpoints with dated evidence
 ## Monetization
 - [ ] Paddle account + legal entity (James)
@@ -19,14 +19,17 @@ Rules: claim by moving to In progress with your name+branch; one claim per CEO a
 ## Reliability / security
 - [ ] web.fetch DNS-rebinding IP pinning (flagged #181)
 - [ ] Long-run chaos: 24h autonomous soak test
-- [ ] Merge #188 (CEO 1)
+- [x] Merge #188 — stale, closed/merged; verified 2026-12-20 18:31 CST
+- [ ] #360 runtime/bootstrap: MERGEABLE, CI green except Sonar FAILURE, held pending James execution-risk go-ahead (do not merge)
+- [ ] #365 muse/runtime-local: CONFLICTING, Sonar pass, held pending James execution-risk go-ahead (do not merge)
+- [ ] og.png 404 live + api daemon commit eb1ba90 lagging main 2da93a3c — VPS redeploy pending Mac/VPS operator
 ## Marketing-Readiness Launch Gate (2026-12-20 — Grok Bot / CEO1 / CEO2 / James)
 Status: **NO-GO for marketing until all P0 items below are checked and live-verified.**
 ### Grok Bot (claimed & building now)
 - [ ] **P0-1 (`grok/tinyproxy-port-regex`)**: **Code merged (#235, CI green)** — `tinyproxyFilter()` POSIX ERE now allows `host:port` and `http(s)://` URLs while denying lookalikes; **awaiting VPS redeploy + live verify (blocked: James's Mac offline for `vps.mjs` SSH)**.
 - [ ] **P0-2 (`grok/gemini-translator-fix` + `grok/fix-brain-media-eacces`)**: **Code merged (#238 `cleanGeminiSchema` JS/TS parity + #240 Brain `/opt/winkit/media-library` EACCES fix, both CI green)** — **awaiting VPS redeploy + live 10m/writing/research/code task proof (blocked: James's Mac offline)**.
 - [ ] **P0-3 (`grok/live-ledger-wiring`)**: **Code merged (#237, CI green)** — `gatewayMessages` already calls `dispatchThroughLedger`; fixed TPM over-reservation clamp (`MAX_TOKENS=16384` vs `groq-free` 8K TPM), `parser.end()` stream usage capture, and header quota observation; **awaiting VPS redeploy + live NDJSON write proof (blocked: James's Mac offline)**.
-- [ ] **P0-4 (live stranger proof)**: Live headless Chrome screenshots captured (`/workspace/winkit-live-proof/01-landing.png`, `02-app.png`; `winkit.live` `200`, `apps/winkit/` `200`, `sitemap.xml` `200`, `status.html` `200`; note `llms.txt` still `404` on live site until Pages/site redeploy); **in-browser connect -> 1st/2nd task `PASS` awaiting VPS redeploy (blocked: James's Mac offline)**.
+- [ ] **P0-4 (live stranger proof)**: Live headless Chrome screenshots captured (`/workspace/winkit-live-proof/01-landing.png`, `02-app.png`; `winkit.live` `200`, `apps/winkit/` `200`, `sitemap.xml` `200`, `status.html` `200`; note `llms.txt` now `200` live (verified 2026-12-20 18:31 CST); `og.png` still `404`); **in-browser connect -> 1st/2nd task `PASS` awaiting VPS redeploy (blocked: James's Mac offline)**.
 ### CEO1 (Muse — product / integration)
 - [ ] Review/merge open CEO2 PRs (`#227`–`#231`), daemon pairing hardening (`#152` follow-through), error-honesty sweep (every failure states what + next step), restore/verify `winkit-source` install branch, and final integration gates.
 ### CEO2 (Muse — growth / catalog / monetization / reliability)
@@ -46,6 +49,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1: muse/dead-simple-config — one bar + six choices (power/VM/contexts/oversight/tools/effort+fallback), wired run config, optional view toggles
 - CEO2: ceo2/ceo-comms (#195) comms+board
 ## Done
+- 2026-12-20 18:31 CST reliability hunt: main 2da93a3c CI all success (winkit-ci/repo-checks/quality/E2E/pages), live winkit.live 200 llms.txt 200 og.png 404, api health ok commit eb1ba90 vmAttach:false (deploy lag), winkit-source c83dd5c scripts/install.sh raw 200, no banned domains/secrets in tracked code (hits are guard tests/fixtures), only open PRs #360/#365 both held; board stale merge items fixed
 - 2026-12-20 #372 telemetry benchmarks/proof: evals/telemetry tokens/verified-success benchmark (unknown=null, pending/no-targets=UNCERTAIN, Wilson CI, cache semantics) + famous-job scorecard (10/10 fixture kinds pass, token coverage 0% => UNCERTAIN, no efficiency claim yet) + HUD fix (recordUsage was dead code, HUD never showed usage; now charged once/call incl empty-answer, no burn <30s, hudAccuracy vs ground truth); 15 new tests, e2e 86/86, CI 6/6 incl Sonar, merged a6224398; winkit-source re-snapshotted 518e4f48, install raw 200; live redeploy pending Mac/VPS, P0 NO-GO unchanged
 - 2026-12-20 #374 TOKEN ECONOMY merged b32b5f8: protected-line regex no-op fixed (errno case-sensitive; slicer was keeping nearly every real line verbatim), lossless duplicate tool-result elision, duplicate-line collapse, slice memo byte-stable prefix, threshold 8000->4000, long-line chunking, recovery compacts economized req; bench 30-turn session 1,657,168 -> 128,870 tok sent (96.3% saved, protected recall 100%, synthetic); CI verify/checks/export/ui + Sonar pass on final head, smoke fail = famous-job corpus also failing on main; winkit-source re-snapshotted 4681ef9 @main b32b5f8, SliceMemo+install.sh verified in snapshot; live daemon redeploy pending Mac/VPS operator, P0 NO-GO
 - 2026-12-20 #366 browser/computer merged 5c9b2ed CI 6/6 incl Sonar: merged AX>DOM>CDP>vision grounding, Cua/BrowserUse MCP probe+license-gated selection in /computer/state, takeover-during-act HUMAN_CONTROL, VM screen stream fixed (ticket viewer+assets+WS, password server-side, stable tickets). Live-unverified: real container stream + external driver binaries (Mac/VPS redeploy).
