@@ -88,7 +88,12 @@ test("heartbeat-loss pause: checkpoint + journal frame + SIGSTOP, idempotent; re
 test("resume-from-journal determinism: same journal, any frame order, deep-equal state + plan", () => {
   const dir = tmp("winkit-continuity-");
   const j = new RunJournal("run-det", { dir, meta: { workspaceId: "default", sessionId: "s1", prompt: "ship it" } });
-  j.append({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read" }, { type: "tool_use", name: "Edit" }] } });
+  j.append({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu-read", name: "Read" }, { type: "tool_use", id: "tu-edit", name: "Edit" }] } });
+  // Completion is proven by tool_result, not tool_use (UNCERTAIN otherwise).
+  j.append({ type: "user", message: { content: [
+    { type: "tool_result", tool_use_id: "tu-read", content: "ok" },
+    { type: "tool_result", tool_use_id: "tu-edit", content: "ok" },
+  ] } });
   j.append({ type: "winkit", event: "checkpoint", postSha: "deadbeef" });
   j.append({ type: "winkit", event: "approval:pending", approvalId: "aaaaaaaaaaaaaaaa", tool: "Bash" });
   j.append({ type: "winkit", event: "approval:pending", approvalId: "bbbbbbbbbbbbbbbb", tool: "Write" });
@@ -99,7 +104,7 @@ test("resume-from-journal determinism: same journal, any frame order, deep-equal
   const b = deriveResumeState(j.meta, [...frames].reverse());
   assert.deepEqual(a, b);
   assert.equal(a.status, "paused");
-  assert.equal(a.lastSeq, 6);
+  assert.equal(a.lastSeq, 7);
   assert.equal(a.head, frames[frames.length - 1].journalHash);
   assert.deepEqual(a.pendingApprovals, [{ approvalId: "bbbbbbbbbbbbbbbb", tool: "Write" }]);
   assert.deepEqual(a.completedTools, ["Read", "Edit"]);

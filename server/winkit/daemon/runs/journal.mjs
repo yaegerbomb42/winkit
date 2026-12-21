@@ -286,19 +286,28 @@ export class RunJournal {
   /** Resume a paused run in place; the trajectory continues at the next seq. Idempotent. */
   resume({ reason = "machine-returned" } = {}) {
     if (this.meta.status !== "paused") return false;
-    this.meta = { ...this.meta, status: "running", pausedAt: null, pauseReason: null };
+    // Durable-first (append allows paused): flip to running only once the
+    // run:resumed frame is on disk. Flipping first meant a failed append
+    // persisted phantom-"running" meta, which crash recovery reads as a
+    // dead run (error) instead of a resumable paused one.
+    const droppedBefore = this.droppedAppends || 0;
     this.append({ type: "winkit", event: "run:resumed", runId: this.runId, reason });
-    this.meta.lastSeq = this.seq;
+    if ((this.droppedAppends || 0) !== droppedBefore) return false; // frame lost (tombstone or nothing); stay paused
+    this.meta = { ...this.meta, status: "running", pausedAt: null, pauseReason: null, lastSeq: this.seq };
     this.writeMeta();
     return true;
   }
   finish(status, extra = {}) {
-    if (this.meta.status !== "running" && this.meta.status !== "paused") return;
+    if (this.meta.status !== "running" && this.meta.status !== "paused") return false;
     if (!QUEUE_FINAL_STATUS.includes(queueStatus(status))) throw new Error("invalid terminal run state");
     this.writer = false;
     this.meta = { ...this.meta, ...extra, head: this.meta.head, chainVersion: 1, status, endedAt: new Date(this.now()).toISOString(), lastSeq: this.seq };
-    this.writeMeta();
+    // Terminal meta is the durable anchor: surface a failed write (retry
+    // once) instead of silently claiming a finished run that crash
+    // recovery would resurrect as running/error and could re-execute.
+    const persisted = this.writeMeta() || this.writeMeta();
     this.notify(null);
+    return persisted;
   }
   /**
    * Bounded incremental disk scan: 64KiB chunks, never whole-file. An incomplete
@@ -318,8 +327,13 @@ export class RunJournal {
       if (chained) {
         const { journalHash, ...unsigned } = f;
         // Compacted prefix (first seq > 1): anchor on its journalPrev, gap is
-        // reported separately; internal consistency still verified.
-        if (prevSeq === 0 && f.seq > 1) head = f.journalPrev;
+        // reported separately; internal consistency still verified. The
+        // anchor itself must be a sha256 hex digest — a missing/garbage
+        // anchor is a break, not a free pass for a forged suffix.
+        if (prevSeq === 0 && f.seq > 1) {
+          if (!/^[0-9a-f]{64}$/.test(f.journalPrev || "")) { invalidAt ??= f.seq; break; }
+          head = f.journalPrev;
+        }
         if (f.seq !== prevSeq + 1 && prevSeq !== 0 || f.journalPrev !== head || journalHash !== hashFrame(this.runId, unsigned)) {
           invalidAt ??= f.seq;
           break;
@@ -368,9 +382,16 @@ export class RunJournal {
    * then drain buffered frames with seq > lastSentSeq.
    */
   replay(after, emit, onEnd) {
+    after = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0;
     const buffered = [];
     let replaying = true;
     let lastSent = after;
+    // Cursor ahead of the journal head (stale client state, reused seq
+    // after a dropped append, wrong run): the client's UI state cannot be
+    // reconstructed from this journal. Say so explicitly and reset the
+    // live cursor to the head, or every future frame seq <= after would
+    // be silently swallowed and the UI would freeze forever.
+    const cursorAhead = after > this.seq;
     let ended = false;
     const listener = (frame) => {
       if (frame === null) {
@@ -394,7 +415,11 @@ export class RunJournal {
     }
     if (disk && this.seq > Math.max(after, disk.lastSeq)) disk.gaps.push({ from: Math.max(after, disk.lastSeq) + 1, to: this.seq });
     const recordingDegraded = !!(this.recordingDegraded || this.meta?.recordingDegraded);
-    if (disk && (disk.gaps.length || disk.truncatedTail || disk.corrupt || disk.invalidAt)) {
+    if (cursorAhead) {
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: 0, gaps: [{ from: this.seq + 1, to: after }], corrupt: 0, truncatedTail: false, invalidAt: null, recordingDegraded, cursorAhead: true, headSeq: this.seq });
+      history = [];
+      lastSent = this.seq;
+    } else if (disk && (disk.gaps.length || disk.truncatedTail || disk.corrupt || disk.invalidAt)) {
       emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: disk.frames[0]?.t ?? 0, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt, recordingDegraded });
     } else if (recordingDegraded) {
       // Dropped appends left no seq hole (tombstone / reused slot), but the
@@ -474,7 +499,9 @@ export function journalFor(runId, dir = RUNS_DIR) {
   // journal); only a "running" run with no live writer is an error.
   probe.meta = meta.status === "running"
     ? { ...meta, status: "error", endedAt: meta.endedAt || null, lastSeq: seq, head: scanned.head || meta.head }
-    : { ...meta, lastSeq: seq };
+    // Paused/terminal meta head lags appends made after the last meta write
+    // (e.g. while paused); disk chain head is authoritative when verified.
+    : { ...meta, lastSeq: seq, head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
   return probe;
 }
 
