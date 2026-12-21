@@ -19,6 +19,7 @@ export type MetricsSummary = {
   eventCount: number;
   uniqueUsers: number;
   northStar: { metric: string; users: number; rateFromFirstRun: number | null; rateFromVisit: number | null };
+  st7?: { eligibleFirstTaskUsers: number; secondTask7dUsers: number; immatureFirstTaskUsers: number; rate: number | null };
   funnel: { stage: string; users: number; conversionFromVisit: number | null }[];
   channels: ({ source: string; secondTaskRate: number | null } & Record<string, number | string | null>)[];
   cohorts: {
@@ -111,14 +112,32 @@ export function emitPublicMetric(
 }
 
 const TASK_START_KEY = "winkit-metrics-task-starts";
+const TASK_FIRST_START_KEY = "winkit-metrics-first-task-start-ts";
+export const ST7_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** Returns first_run/second_task for the first two dispatched tasks, else
- * null. Local counter only; the event itself carries no task content. */
-export function nextTaskStartMetric(): "first_run" | "second_task" | null {
+/** Returns first_run for the first dispatched task and second_task only
+ * when the second dispatch is within the ST7 7-day window of the first
+ * (docs/distribution/metrics-st7.md). A second dispatch after the window
+ * — or with an unknown first-start time (counter predates this fix) —
+ * emits nothing: an unqualified run-start must not inflate ST7/north-star.
+ * Still a dispatch proxy: success/distinctness are not proven here, so
+ * ST7 stays unquotable publicly until emission is success-qualified.
+ * Local counter only; the event itself carries no task content. */
+export function nextTaskStartMetric(now: number = Date.now()): "first_run" | "second_task" | null {
   try {
     const next = (Number(localStorage.getItem(TASK_START_KEY)) || 0) + 1;
     localStorage.setItem(TASK_START_KEY, String(next));
-    return next === 1 ? "first_run" : next === 2 ? "second_task" : null;
+    if (next === 1) {
+      localStorage.setItem(TASK_FIRST_START_KEY, String(now));
+      return "first_run";
+    }
+    if (next === 2) {
+      const first = Number(localStorage.getItem(TASK_FIRST_START_KEY));
+      return Number.isFinite(first) && first > 0 && now > first && now <= first + ST7_WINDOW_MS
+        ? "second_task"
+        : null;
+    }
+    return null;
   } catch {
     return null;
   }

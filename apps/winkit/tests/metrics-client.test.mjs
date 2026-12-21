@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+// ST7 client window: second_task only within 7d of first dispatch;
+// after-window / unknown-window second dispatches emit nothing.
+globalThis.localStorage = {
+  m: {},
+  getItem(k) { return this.m[k] ?? null; },
+  setItem(k, v) { this.m[k] = String(v); },
+};
+const { nextTaskStartMetric, ST7_WINDOW_MS } = await import("../src/lib/metricsClient.ts");
+const t0 = 1_700_000_000_000;
+
+test("second_task at exactly +7d qualifies", () => {
+  localStorage.m = {};
+  assert.equal(nextTaskStartMetric(t0), "first_run");
+  assert.equal(nextTaskStartMetric(t0 + ST7_WINDOW_MS), "second_task");
+  assert.equal(nextTaskStartMetric(t0 + ST7_WINDOW_MS), null);
+});
+
+test("second dispatch after 7d window emits nothing", () => {
+  localStorage.m = {};
+  assert.equal(nextTaskStartMetric(t0), "first_run");
+  assert.equal(nextTaskStartMetric(t0 + ST7_WINDOW_MS + 1), null);
+});
+
+test("unknown first-start time (legacy counter) emits nothing", () => {
+  localStorage.m = { "winkit-metrics-task-starts": "1" };
+  assert.equal(nextTaskStartMetric(t0), null);
+});

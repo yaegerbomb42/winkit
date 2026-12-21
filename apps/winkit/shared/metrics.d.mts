@@ -33,6 +33,7 @@ export type MetricsSummary = {
   eventCount: number;
   uniqueUsers: number;
   northStar: { metric: string; users: number; rateFromFirstRun: number | null; rateFromVisit: number | null };
+  st7: { eligibleFirstTaskUsers: number; secondTask7dUsers: number; immatureFirstTaskUsers: number; rate: number | null };
   funnel: FunnelRow[];
   channels: ChannelRow[];
   cohorts: CohortRow[];

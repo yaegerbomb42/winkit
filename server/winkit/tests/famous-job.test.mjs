@@ -101,3 +101,44 @@ const compDir = fixture({
 const rComp = await runFamousJob({ dir: compDir, marker: "Comp Hello", skipInstall: true, change: { file: "component.js", from: "Comp Hello", to: "Comp Changed" } });
 assert.equal(rComp.success, true, JSON.stringify(rComp));
 console.log("famous-job.test.mjs OK transitive component marker");
+
+// ── 2026-12-21 daemon gaps 1-6 (evals/famous-job/recipes/README.md) ──
+// 1+2: no browser-rendered claim; broken asset fails, not masked by index
+const brokenDir = fixture({ "index.html": '<h1>Broken Hello</h1><link rel="stylesheet" href="/missing.css">' });
+const rBroken = await runFamousJob({ dir: brokenDir, marker: "Broken Hello" });
+assert.equal(rBroken.success, false, JSON.stringify(rBroken));
+assert.equal(rBroken.failureCategory, "asset-broken");
+assert.ok(rBroken.reason && rBroken.nextStep);
+// static site with browser app.js is static, not Node (gap 3)
+const staticApp = fixture({ "index.html": '<h1>Static App</h1><script src="/app.js"></script>', "app.js": "console.log('hi')" });
+assert.equal(detectProject(staticApp).kind, "static");
+const rStaticApp = await runFamousJob({ dir: staticApp, marker: "Static App", change: { file: "index.html", from: "Static App", to: "Static Changed" } });
+assert.equal(rStaticApp.success, true, JSON.stringify(rStaticApp));
+assert.ok(!rStaticApp.checks.includes("browser-rendered"), "never claim browser rendering");
+assert.equal(rStaticApp.browserRendered, false);
+assert.ok(rStaticApp.checks.includes("marker-verified") && rStaticApp.checks.includes("assets-verified"));
+// package.json main in subdirectory + skipInstall honesty (gaps 3+6)
+const subMain = fixture({
+  "package.json": JSON.stringify({ name: "x", main: "src/server.js" }),
+  "src/server.js": "require('http').createServer((q,s)=>s.end('<h1>Sub Main</h1>')).listen(process.env.PORT,'127.0.0.1')",
+});
+assert.equal(detectProject(subMain).entry, "src/server.js");
+const rSub = await runFamousJob({ dir: subMain, marker: "Sub Main", skipInstall: true });
+assert.equal(rSub.success, true, JSON.stringify(rSub));
+assert.ok(rSub.checks.includes("setup-skipped-by-caller") && !rSub.checks.includes("setup-complete"));
+// flask discovery beyond app.py (gap 4)
+const flaskWsgi = fixture({ "requirements.txt": "flask>=3\n", "wsgi.py": "" });
+assert.equal(detectProject(flaskWsgi).flaskApp, "wsgi.py");
+// categorized follow-up failures with reason+nextStep (gap 5)
+const rNoFile = await runFamousJob({ dir: fixture({ "index.html": "<h1>Hi There</h1>" }), marker: "Hi There", change: { file: "nope.html", from: "Hi", to: "Bye" } });
+assert.equal(rNoFile.failureCategory, "change-file-missing");
+assert.ok(rNoFile.reason && rNoFile.nextStep);
+const rNoTarget = await runFamousJob({ dir: fixture({ "index.html": "<h1>Hi There</h1>" }), marker: "Hi There", change: { file: "index.html", from: "Absent", to: "Bye" } });
+assert.equal(rNoTarget.failureCategory, "followup-target-missing");
+assert.ok(rNoTarget.reason && rNoTarget.nextStep);
+// preview failure carries process stderr (gap 5)
+const crashDir = fixture({ "package.json": JSON.stringify({ main: "server.js" }), "server.js": "console.error('boom-crash-marker');process.exit(3)" });
+const rCrash = await runFamousJob({ dir: crashDir, marker: "Never", skipInstall: true, timeoutMs: 5000 });
+assert.equal(rCrash.success, false);
+assert.ok(String(rCrash.reason).includes("boom-crash-marker"), JSON.stringify(rCrash));
+console.log("famous-job.test.mjs OK daemon gaps 1-6 regressions");
