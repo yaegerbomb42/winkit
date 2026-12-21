@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover paired-proof stranger scorecard verify-live release-proof rollback-release stranger-live demo funnel dead-buttons benchmark
+.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover paired-proof stranger scorecard verify-live vps-audit release-proof rollback-release stranger-live demo funnel dead-buttons benchmark
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -72,6 +72,9 @@ scorecard: ## weekly strategist scorecard (ARGS="--input metrics.json")
 
 benchmark: ## token-efficiency benchmark (famous-job scorecard; ARGS="--input runs.json --target-success 0.8")
 	$(NODE) evals/telemetry/run.mjs $(ARGS)
+
+vps-audit: ## read-only Winkit-only VPS audit, report-first (ops/DEPLOY-AUTOMATION.md)
+	$(VPS) audit $(ARGS)
 
 verify-live: ## verify live commit=main, root VM markers, llms/og, mission, VM/Claude (no deploy; ops/REDEPLOY.md)
 	$(VPS) verify $(ARGS)

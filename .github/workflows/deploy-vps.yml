@@ -1,55 +1,86 @@
 name: deploy-vps
-# Manual backend deploy to the Oracle VPS (see ops/AGENTS.md).
-# SHA-pin policy matches winkit-ci.yml: full 40-hex SHA + `# vX.Y.Z` comment.
-# One-time owner setup: repo secrets VPS_SSH_KEY (ubuntu admin private key)
-# and VPS_HOST (147.224.158.118). Without them this fails fast at the ssh step.
+# Deploy without a Mac operator: every push to main releases site+daemon to
+# the Oracle VPS and proves it live (ops/DEPLOY-AUTOMATION.md, ops/REDEPLOY.md).
+# Manual dispatch = same release on demand. One operator at a time is enforced
+# twice: Actions concurrency here + the deploy.lock.d on the VPS.
+#
+# One-time owner setup (GitHub repo Settings -> Environments -> production):
+#   secrets VPS_SSH_KEY   dedicated deploy-only private key (never the admin key)
+#           VPS_HOST      147.224.158.118
+#           VPS_HOST_KEY  pinned host public key line (known_hosts format)
+# Until those exist, push runs warn + skip (never a fake green deploy) and
+# manual runs fail fast. SHA-pin policy matches winkit-ci.yml.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      service:
-        description: Service to deploy
-        required: true
-        type: choice
-        options: [winkit]
-      winkit_mode:
-        description: Winkit only — branch (proven flow) or repo (rsync server/winkit)
-        required: false
-        default: branch
-        type: choice
-        options: [branch, repo]
 concurrency:
-  group: deploy-vps-${{ inputs.service }}
+  group: deploy-vps-production
   cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    environment: production
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
-      - name: Install deploy key
+      - name: Preflight (secrets present?)
+        id: preflight
         env:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
         run: |
-          test -n "$VPS_SSH_KEY" || { echo "::error::repo secret VPS_SSH_KEY is not set (see ops/README.md)"; exit 1; }
-          mkdir -p ~/.ssh && printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
-      - name: Deploy ${{ inputs.service }}
+          missing=""
+          [ -n "$VPS_SSH_KEY" ] || missing="$missing VPS_SSH_KEY"
+          [ -n "$VPS_HOST" ] || missing="$missing VPS_HOST"
+          [ -n "$VPS_HOST_KEY" ] || missing="$missing VPS_HOST_KEY"
+          if [ -n "$missing" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::deploy NOT run - production environment secrets missing:$missing (see ops/DEPLOY-AUTOMATION.md). Live is unchanged; this is not a deploy."
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+              echo "::error::manual deploy requested but secrets missing:$missing"
+              exit 1
+            fi
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install dedicated deploy key + pinned host key
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_HOST_KEY" > ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+      - name: Release site+daemon at this SHA (auto-rollback on failed verify)
+        if: steps.preflight.outputs.configured == 'true'
         env:
           VPS_SSH_TARGET: ubuntu@${{ secrets.VPS_HOST }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY && '/home/runner/.ssh/deploy_key' || '' }}
-          DEPLOY_SERVICE: ${{ inputs.service }}
-          WINKIT_MODE: ${{ inputs.winkit_mode }}
-        run: |
-          test -n "${{ secrets.VPS_HOST }}" || { echo "::error::repo secret VPS_HOST is not set"; exit 1; }
-          EXTRA_ARGS=""
-          if [ "$DEPLOY_SERVICE" = "winkit" ]; then EXTRA_ARGS="--mode $WINKIT_MODE"; fi
-          node ops/scripts/vps.mjs deploy "$DEPLOY_SERVICE" $EXTRA_ARGS
-      - name: Doctor (post-deploy)
+          VPS_SSH_KEY: /home/runner/.ssh/deploy_key
+          VPS_SSH_KNOWN_HOSTS: /home/runner/.ssh/known_hosts
+        run: node ops/scripts/vps.mjs release --mode repo --auto-rollback --expect-commit "$GITHUB_SHA"
+      - name: Verify live == this SHA
+        if: steps.preflight.outputs.configured == 'true'
         env:
           VPS_SSH_TARGET: ubuntu@${{ secrets.VPS_HOST }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY && '/home/runner/.ssh/deploy_key' || '' }}
-        run: node ops/scripts/vps.mjs doctor
+          VPS_SSH_KEY: /home/runner/.ssh/deploy_key
+          VPS_SSH_KNOWN_HOSTS: /home/runner/.ssh/known_hosts
+        run: node ops/scripts/vps.mjs verify --expect-commit "$GITHUB_SHA"
+      - name: Doctor + Winkit-only VPS audit (report-first)
+        if: steps.preflight.outputs.configured == 'true'
+        env:
+          VPS_SSH_TARGET: ubuntu@${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: /home/runner/.ssh/deploy_key
+          VPS_SSH_KNOWN_HOSTS: /home/runner/.ssh/known_hosts
+        run: |
+          node ops/scripts/vps.mjs doctor --public
+          node ops/scripts/vps.mjs audit

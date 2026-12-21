@@ -33,7 +33,7 @@ recovery and quota reconciliation.
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `deploy-vps.yml` | manual | Deploys a chosen service via `vps.mjs`, then `doctor`. Needs secrets `VPS_SSH_KEY` + `VPS_HOST` |
+| `deploy-vps.yml` | push to `main` + manual | Releases site+daemon via `vps.mjs release --auto-rollback`, then verify/doctor/audit. Needs `production` env secrets `VPS_SSH_KEY` + `VPS_HOST` + `VPS_HOST_KEY` (`ops/DEPLOY-AUTOMATION.md`); without them push warns+skips |
 | `winkit-ci.yml` | push to `main` + PRs | Verify (syntax, typecheck, lint, catch gate, pins, tests), export-check, ui-smoke |
 | `e2e-smoke.yml` | PR + push to `main` | `node --test tests/e2e/` |
 | `quality-ci.yml` | push + PRs | Perf budget, app audit, Winkit smoke |
