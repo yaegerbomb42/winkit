@@ -205,3 +205,82 @@ test("two journal instances for one user cannot write duplicate seq", () => {
   assert.equal(read.corruptAt, null);
   assert.deepEqual(read.records.map((r) => r.seq), [1, 2, 3]);
 });
+
+test("ensure during snapshotting waits for suspend, then resumes (never ok/already on a dying container)", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-ensure-snap-"));
+  const h = harness({ rootDir });
+  const manager = h.service.manager;
+  let releaseStop;
+  const executor = {
+    start: async () => ({}),
+    resume: async () => {},
+    stop: () => new Promise((r) => { releaseStop = r; }),
+  };
+  const lc = new VmLifecycle({ manager, executor, rootDir });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+
+  const pSuspend = lc.suspend(session.id, "idle"); // container stop in flight
+  await new Promise((r) => setImmediate(r));
+  assert.equal(manager.get(session.id).state, "snapshotting");
+  let ensureSettled = false;
+  const pEnsure = lc.ensure("u1").then((r) => { ensureSettled = true; return r; });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(ensureSettled, false, "ensure must not report ready while suspend is stopping the container");
+  releaseStop();
+  assert.equal((await pSuspend).session.state, "yielded");
+  const ensured = await pEnsure;
+  assert.equal(ensured.ok, true);
+  assert.equal(ensured.session.state, "running", "ensure after suspend recreates on the same workspace");
+  assert.equal(new UserJournal(rootDir, "u1").read().corruptAt, null);
+});
+
+test("routes pause is serialized+journaled: pause during suspend cannot wedge the session", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-pause-race-"));
+  const h = harness({ rootDir });
+  const manager = h.service.manager;
+  let releaseStop;
+  const calls = [];
+  const executor = {
+    live: new Map(), egress: { policy: "none", allowlist: [] }, quotaLimit: 1e9,
+    quota: () => ({ bytes: 0, limitBytes: 1e9, over: false, complete: true }),
+    workspaceDir: () => rootDir, inspect: async () => ({}),
+    start: async () => ({}), resume: async () => { calls.push("unpause"); },
+    pause: async () => { calls.push("pause"); },
+    stop: () => new Promise((r) => { releaseStop = r; }),
+  };
+  const lc = new VmLifecycle({ manager, executor, rootDir });
+  const routes = createComputerRoutes({ service: h.service, executor, lifecycle: lc });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+
+  const pSuspend = lc.suspend(session.id, "idle");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(manager.get(session.id).state, "snapshotting");
+  const pPause = routes.handle({ method: "POST", pathname: `/computer/sessions/${session.id}/pause`, userId: "u1", body: {} });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(calls, [], "executor.pause must not run concurrently with suspend's stop");
+  releaseStop();
+  assert.equal((await pSuspend).ok, true, "suspend completes instead of throwing INVALID_TRANSITION");
+  const paused = await pPause;
+  assert.equal(paused.status, 409, "session yielded by suspend is not pausable");
+  assert.deepEqual(calls, [], "no docker pause against a removed container");
+  assert.equal(manager.get(session.id).state, "yielded");
+  assert.equal(new UserJournal(rootDir, "u1").read().corruptAt, null);
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "suspended");
+});
+
+test("routes pause on running is journaled and idempotent; resume via lifecycle", async () => {
+  const h = harness();
+  const r1 = await h.routes.handle({ method: "POST", pathname: "/computer/ensure", userId: "u1", body: {} });
+  const id = r1.body.session.id;
+  const p1 = await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/pause`, userId: "u1", body: {} });
+  assert.equal(p1.status, 200); assert.equal(p1.body.session.state, "paused");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "paused", "pause outcome journaled, not a bare executor call");
+  const p2 = await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/pause`, userId: "u1", body: {} });
+  assert.equal(p2.status, 200, "second pause is idempotent, not a docker error");
+  assert.equal(h.calls.filter((a) => a[0] === "pause").length, 1);
+  const res = await h.routes.handle({ method: "POST", pathname: `/computer/sessions/${id}/resume`, userId: "u1", body: {} });
+  assert.equal(res.status, 200); assert.equal(res.body.session.state, "running");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
