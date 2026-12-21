@@ -84,6 +84,42 @@ function staticServer(rootDir) {
 // Served body = HTML plus same-origin script modules, followed transitively
 // (bounded). A framework heading lives in the module graph, not in /.
 // This proves the preview delivers the code; it is not browser rendering.
+const SCRIPT_EXTS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"];
+const isScriptPath = (path) => SCRIPT_EXTS.some((ext) => path.split("?")[0].endsWith(ext));
+const lastLine = (text) => text.trim().split("\n").findLast(Boolean) || "no output";
+const moduleRefs = (text) => [...text.matchAll(/(?:from\s*|import\s*\(?\s*)["'](\/[^"']+)["']/g)].map((m) => m[1]);
+
+async function fetchAsset(port, ref) {
+  const path = ref.startsWith("/") ? ref : "/" + ref.replace(/^\.\//, "");
+  try {
+    const ar = await fetch(`http://127.0.0.1:${port}${path}`);
+    let text = "";
+    if (ar.ok && isScriptPath(path)) text = "\n" + (await ar.text()).slice(0, 200000);
+    else await ar.arrayBuffer().catch(() => {});
+    return { asset: { path, status: ar.status }, text };
+  } catch (e) {
+    return { asset: { path, status: 0, error: String(e.cause?.code || e.message) }, text: "" };
+  }
+}
+
+async function transitiveModules(port, body, seen) {
+  const queue = moduleRefs(body);
+  let extra = "";
+  while (queue.length && seen.size < 32) {
+    const src = queue.shift();
+    if (seen.has(src)) continue;
+    seen.add(src);
+    try {
+      const sr = await fetch(`http://127.0.0.1:${port}${src}`);
+      if (!sr.ok) continue;
+      const text = (await sr.text()).slice(0, 200000);
+      extra += "\n" + text;
+      queue.push(...moduleRefs(text));
+    } catch { /* evidence-gathering only */ }
+  }
+  return extra;
+}
+
 async function previewBody(port) {
   const r = await fetch(`http://127.0.0.1:${port}/`);
   let body = await r.text();
@@ -93,29 +129,11 @@ async function previewBody(port) {
   let skippedExternal = 0;
   for (const ref of refs.slice(0, 32)) {
     if (/^(https?:)?\/\//i.test(ref) || ref.startsWith("data:") || ref.startsWith("#")) { skippedExternal++; continue; }
-    const path = ref.startsWith("/") ? ref : "/" + ref.replace(/^\.\//, "");
-    try {
-      const ar = await fetch(`http://127.0.0.1:${port}${path}`);
-      assets.push({ path, status: ar.status });
-      if (ar.ok && /\.(m?[jt]sx?|mts|cts)($|\?)/.test(path)) body += "\n" + (await ar.text()).slice(0, 200000);
-      else await ar.arrayBuffer().catch(() => {});
-    } catch (e) { assets.push({ path, status: 0, error: String(e.cause?.code || e.message) }); }
+    const { asset, text } = await fetchAsset(port, ref);
+    assets.push(asset);
+    body += text;
   }
-  // Transitive same-origin module imports (component headings).
-  const queue = [...body.matchAll(/(?:from\s*|import\s*\(?\s*)["'](\/[^"']+)["']/g)].map((m) => m[1]);
-  const seen = new Set(assets.map((a) => a.path));
-  while (queue.length && seen.size < 32) {
-    const src = queue.shift();
-    if (seen.has(src)) continue;
-    seen.add(src);
-    try {
-      const sr = await fetch(`http://127.0.0.1:${port}${src}`);
-      if (!sr.ok) continue;
-      const text = (await sr.text()).slice(0, 200000);
-      body += "\n" + text;
-      for (const m of text.matchAll(/(?:from\s*|import\s*\(?\s*)["'](\/[^"']+)["']/g)) queue.push(m[1]);
-    } catch { /* evidence-gathering only */ }
-  }
+  body += await transitiveModules(port, body, new Set(assets.map((a) => a.path)));
   return { ok: true, status: r.status, body, assets, skippedExternal };
 }
 
@@ -131,6 +149,37 @@ const NEXT_STEP = {
   "followup-not-rendered": "the edit was made but the served output did not change; check caching/build step",
   unverified: "no marker was supplied, so success cannot be verified; supply an expected marker",
 };
+
+async function runInstallStep(dir, cmd, args, installTimeoutMs) {
+  return new Promise((res) => {
+    const proc = spawn(cmd, args, { cwd: dir });
+    let tail = "";
+    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch { /* gone */ } res({ code: "timeout", tail: tail.trim() }); }, installTimeoutMs);
+    proc.stderr?.on("data", (d) => { tail = (tail + d).slice(-1000); });
+    proc.stdout?.on("data", (d) => { tail = (tail + d).slice(-1000); });
+    proc.on("close", (code) => { clearTimeout(timer); res({ code, tail: tail.trim() }); });
+    proc.on("error", (e) => { clearTimeout(timer); res({ code: -1, tail: String(e.message) }); });
+  });
+}
+
+/** Returns a failure descriptor or null; pushes the honest setup check. */
+async function runSetup({ dir, det, skipInstall, installTimeoutMs, ev, checks }) {
+  if (!det.install.length) { checks.push("setup-complete"); return null; }
+  if (skipInstall) {
+    checks.push("setup-skipped-by-caller");
+    ev("install-skipped", "caller set skipInstall; setup NOT proven");
+    return null;
+  }
+  for (const [cmd, ...args] of det.install) {
+    ev("install", [cmd, ...args].join(" "));
+    const r = await runInstallStep(dir, cmd, args, installTimeoutMs);
+    if (r.code === "timeout") return { category: "install-timeout", reason: `${cmd} exceeded ${installTimeoutMs}ms` };
+    if (r.code !== 0) return { category: "install", reason: `${cmd} exited ${r.code}: ${lastLine(r.tail)}` };
+  }
+  checks.push("setup-complete");
+  return null;
+}
+
 
 export async function runFamousJob({ dir, marker = null, change = null, timeoutMs = 60000, installTimeoutMs = 240000, skipInstall = false }) {
   const started = Date.now();
@@ -150,34 +199,17 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
   if (!det0.recipe) return fail("unsupported", det0.reason, { kind: det0.kind });
   if (!marker) return fail("unverified", "no expected marker supplied; a bare HTTP 200 does not prove the right app is running", { kind: det0.kind });
   const recipeDef = RECIPES[det0.recipe];
-  const det = { ...det0,
-    install: recipeDef.install ? (Array.isArray(recipeDef.install) ? recipeDef.install : [recipeDef.install.split(" ")]) : [],
-    start: recipeDef.start ? recipeDef.start.map((a) => a.replace("{entry}", det0.entry || "index.js")) : null,
-    env: { ...(recipeDef.env || {}), ...(det0.flaskApp ? { FLASK_APP: det0.flaskApp } : {}) } };
+  let install = [];
+  if (Array.isArray(recipeDef.install)) install = recipeDef.install;
+  else if (recipeDef.install) install = [recipeDef.install.split(" ")];
+  const env = { ...recipeDef.env };
+  if (det0.flaskApp) env.FLASK_APP = det0.flaskApp;
+  const det = { ...det0, install, env,
+    start: recipeDef.start ? recipeDef.start.map((a) => a.replace("{entry}", det0.entry || "index.js")) : null };
   checks.push("imported", "supported-detected");
 
-  if (det.install.length && !skipInstall) {
-    for (const [cmd, ...args] of det.install) {
-      ev("install", [cmd, ...args].join(" "));
-      const r = await new Promise((res) => {
-        const p = spawn(cmd, args, { cwd: dir });
-        let tail = "";
-        const timer = setTimeout(() => { try { p.kill("SIGKILL"); } catch { /* gone */ } res({ code: "timeout", tail: tail.trim() }); }, installTimeoutMs);
-        p.stderr?.on("data", (d) => { tail = (tail + d).slice(-1000); });
-        p.stdout?.on("data", (d) => { tail = (tail + d).slice(-1000); });
-        p.on("close", (code) => { clearTimeout(timer); res({ code, tail: tail.trim() }); });
-        p.on("error", (e) => { clearTimeout(timer); res({ code: -1, tail: String(e.message) }); });
-      });
-      if (r.code === "timeout") return fail("install-timeout", `${cmd} exceeded ${installTimeoutMs}ms`, { kind: det.kind, recipe: det.recipe });
-      if (r.code !== 0) return fail("install", `${cmd} exited ${r.code}: ${r.tail.split("\n").filter(Boolean).pop() || "no output"}`, { kind: det.kind, recipe: det.recipe });
-    }
-    checks.push("setup-complete");
-  } else if (det.install.length && skipInstall) {
-    checks.push("setup-skipped-by-caller");
-    ev("install-skipped", "caller set skipInstall; setup NOT proven");
-  } else {
-    checks.push("setup-complete"); // recipe needs no install (static/docs)
-  }
+  const setupFailure = await runSetup({ dir, det, skipInstall, installTimeoutMs, ev, checks });
+  if (setupFailure) return fail(setupFailure.category, setupFailure.reason, { kind: det.kind, recipe: det.recipe });
 
   const port = await freePort();
   let proc = null, server = null, procExit = null, procTail = "";
@@ -207,7 +239,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
     const deadline = Date.now() + timeoutMs;
     let last = "";
     while (Date.now() < deadline) {
-      if (procExit !== null) return { ok: false, category: "preview", error: `process exited ${procExit}: ${procTail.trim().split("\n").filter(Boolean).pop() || "no output"}` };
+      if (procExit !== null) return { ok: false, category: "preview", error: String.raw`process exited ${procExit}: ${lastLine(procTail)}` };
       try {
         const p = await previewBody(port);
         if (!p.ok) last = `HTTP ${p.status}`;
@@ -227,7 +259,8 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
     if (!first.ok) return fail(first.category, first.error, { kind: det.kind, recipe: det.recipe });
     const broken = first.preview.assets.filter((a) => a.status !== 200);
     if (broken.length) {
-      return fail("asset-broken", `referenced asset(s) not delivered: ${broken.map((a) => `${a.path} -> ${a.status || a.error}`).join(", ")}`,
+      const brokenList = broken.map((a) => a.path + " -> " + (a.status || a.error)).join(", ");
+      return fail("asset-broken", "referenced asset(s) not delivered: " + brokenList,
         { kind: det.kind, recipe: det.recipe, assets: first.preview.assets, skippedExternalAssets: first.preview.skippedExternal });
     }
     checks.push("process-started", "preview-reachable", "marker-verified", "assets-verified", "workspace-reusable");
