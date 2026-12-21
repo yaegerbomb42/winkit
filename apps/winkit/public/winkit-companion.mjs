@@ -1,11 +1,25 @@
 // Run with Node 22+, Git and Docker on a trusted local machine.
+// Usage: node winkit-companion.mjs https://winkit.live
+// Prints a pairing code; the web app (that exact origin only) pairs with it
+// on 127.0.0.1:47832. Ctrl+C stops the guest. See docs/PAIRED-VM-PROOF.md.
 import { createServer } from "node:http";
 import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
-const origin = new URL(process.argv[2]).origin;
+if (process.argv[2] === "--help" || process.argv[2] === "-h") {
+  console.log("Usage: node winkit-companion.mjs <web-origin>\n  e.g. node winkit-companion.mjs https://winkit.live\nPrints a pairing code for that exact origin; listens on 127.0.0.1:47832. Ctrl+C stops the guest.");
+  process.exit(0);
+}
+let origin;
+try {
+  origin = new URL(process.argv[2]).origin;
+  if (!/^https?:$/.test(new URL(process.argv[2]).protocol)) throw Error();
+} catch {
+  console.error("Usage: node winkit-companion.mjs <web-origin>\n  e.g. node winkit-companion.mjs https://winkit.live\nThe origin must be the exact site origin that will pair (scheme + host).");
+  process.exit(2);
+}
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const identity = publicKey
   .export({ format: "der", type: "spki" })
@@ -214,6 +228,13 @@ createServer(async (req, res) => {
     busy = false;
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+}).on("error", (e) => {
+  // Most likely a companion is already running (fixed port 47832 is the
+  // pairing protocol the web app expects) — say so instead of a stack trace.
+  console.error(e?.code === "EADDRINUSE"
+    ? "Port 127.0.0.1:47832 is already in use — a companion is probably already running. Use its printed code, or stop it (Ctrl+C in its terminal) and re-run."
+    : `Companion failed to start: ${e?.message || e}`);
+  process.exit(1);
 }).listen(47832, "127.0.0.1", () =>
   console.log(
     "Pair with",

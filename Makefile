@@ -2,7 +2,7 @@
 NODE ?= node
 VPS := $(NODE) ops/scripts/vps.mjs
 
-.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover stranger scorecard verify-live release-proof rollback-release stranger-live demo funnel dead-buttons benchmark
+.PHONY: help doctor health status inventory backup shell deploy-winkit deploy-site logs restart winkit-local winkit-local-vm winkit-local-down check storage-scan repo proof proof-recover paired-proof stranger scorecard verify-live release-proof rollback-release stranger-live demo funnel dead-buttons benchmark
 
 help: ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | sed 's/:.*## /\t/'
@@ -60,6 +60,9 @@ proof: ## live end-to-end proof (ARGS="--target vps" or "--target local --comput
 
 proof-recover: ## reconcile interrupted runs (ARGS="--input runs.json" or "--target vps")
 	$(NODE) ops/scripts/proof.mjs recover $(ARGS)
+
+paired-proof: ## one-command paired VM/companion proof (detect daemon/companion/Ollama/Claude, start container, screen+action verify)
+	$(NODE) ops/scripts/paired-proof.mjs $(ARGS)
 
 stranger: ## headless stranger test + honest scorecard (wiring vs live)
 	$(NODE) ops/scripts/stranger-score.mjs $(ARGS)
