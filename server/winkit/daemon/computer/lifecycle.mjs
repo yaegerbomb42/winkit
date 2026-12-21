@@ -64,6 +64,18 @@ export class VmLifecycle {
     }
   }
 
+  // Outcome append AFTER an effect has landed: best-effort, never throws.
+  // The intent record is already durable, so a lost outcome reconciles as
+  // UNCERTAIN on restart (safe) — but letting it throw here misreports a
+  // landed effect as failed and, for start, marked the session failed /
+  // durable phase absent while its container kept running, so the next
+  // ensure skipped orphan reconcile and started a SECOND writer on the
+  // same workspace. Returns the error string, or null when recorded.
+  #outcome(journal, fields) {
+    try { journal.append("lifecycle.outcome", fields); return null; }
+    catch (e) { return String(e?.message || e); }
+  }
+
   #liveSession(userId) {
     for (const s of this.manager.sessions.values()) {
       if (s.userId === userId && !["stopped", "failed"].includes(s.state)) return this.manager.view(s);
@@ -132,16 +144,18 @@ export class VmLifecycle {
         error: "previous computer container state is unknown; not starting a second writer on the same workspace" };
     }
     if (!seen.exists) return { ok: true, reconciled: "absent" };
-    const journal = this.#journal(userId);
-    const intent = journal.append("lifecycle.intent", { action: "reconcile-stop-orphan", containerName: name });
+    const { journal, intent, error } = this.#intent(userId,
+      { action: "reconcile-stop-orphan", containerName: name });
+    if (error) return error;
     try {
       await this.executor.stopName(name);
     } catch (e) {
-      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "reconcile-stop-orphan", phase: "uncertain", containerName: name, error: String(e?.message || e) });
+      this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-stop-orphan", phase: "uncertain", containerName: name, error: String(e?.message || e) });
       return { ok: false, code: "UNCERTAIN", containerName: name, error: String(e?.message || e) };
     }
-    journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "reconcile-stop-orphan", phase: "suspended", containerName: name });
-    return { ok: true, reconciled: "stopped-orphan" };
+    const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-stop-orphan", phase: "suspended", containerName: name });
+    return { ok: true, reconciled: "stopped-orphan",
+      ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
   }
 
   async #startContainer(userId, session) {
@@ -149,21 +163,37 @@ export class VmLifecycle {
     const { journal, intent, error } = this.#intent(userId,
       { action: "start", sessionId: session.id, containerName });
     if (error) return { ...error, session: this.manager.get(session.id) };
+    let live;
     try {
-      const live = await this.executor.start(this.manager.get(session.id));
-      this.manager.transition(session.id, "running");
-      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "start", phase: "running", sessionId: session.id, containerName });
+      live = await this.executor.start(this.manager.get(session.id));
+    } catch (e) {
+      const uncertain = e.code === "DOCKER_UNCERTAIN";
+      try { this.manager.transition(session.id, uncertain ? "uncertain" : "failed", { endReason: e.code || "start_failed" }); } catch {}
+      this.#outcome(journal, { intentSeq: intent.seq, action: "start", phase: uncertain ? "uncertain" : "absent", sessionId: session.id, containerName, error: String(e?.message || e) });
+      return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "START_FAILED"), error: String(e?.message || e), session: this.manager.get(session.id) };
+    }
+    // The container IS running from here: recording failures (outcome
+    // append, checkpoint write) degrade recording, never the reported
+    // state. Marking failed/absent here orphaned a live container and
+    // the next ensure started a second writer on the same workspace.
+    try { this.manager.transition(session.id, "running"); } catch (e) {
+      // Session was moved out from under us (e.g. unserialized DELETE):
+      // container state vs session state disagree — say UNCERTAIN.
+      this.#outcome(journal, { intentSeq: intent.seq, action: "start", phase: "uncertain", sessionId: session.id, containerName, error: String(e?.message || e) });
+      return { ok: false, code: "UNCERTAIN", error: String(e?.message || e), session: this.manager.get(session.id) };
+    }
+    const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "start", phase: "running", sessionId: session.id, containerName });
+    let checkpointError = null;
+    try {
       writeUserCheckpoint(this.rootDir, userId, {
         status: "active", journal,
         state: { phase: "running", sessionId: session.id, containerName, workspace: "work" },
       });
-      return { ok: true, session: this.manager.get(session.id), live, workspaceDir: userWorkspaceDir(this.rootDir, userId) };
-    } catch (e) {
-      const uncertain = e.code === "DOCKER_UNCERTAIN";
-      try { this.manager.transition(session.id, uncertain ? "uncertain" : "failed", { endReason: e.code || "start_failed" }); } catch {}
-      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "start", phase: uncertain ? "uncertain" : "absent", sessionId: session.id, containerName, error: String(e?.message || e) });
-      return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "START_FAILED"), error: String(e?.message || e), session: this.manager.get(session.id) };
-    }
+    } catch (e) { checkpointError = String(e?.message || e); }
+    return { ok: true, session: this.manager.get(session.id), live, workspaceDir: userWorkspaceDir(this.rootDir, userId),
+      ...(recordingError || checkpointError ? { recordingDegraded: true } : {}),
+      ...(recordingError ? { recordingError } : {}),
+      ...(checkpointError ? { checkpointError } : {}) };
   }
 
   /** Checkpoint, stop+remove container, yield slot. Workspace persists. */
@@ -200,9 +230,14 @@ export class VmLifecycle {
       return { ok: false, code: e.code === "DOCKER_UNCERTAIN" ? "UNCERTAIN" : (e.code || "SUSPEND_FAILED"), error: String(e?.message || e), session: this.manager.get(sessionId) };
     }
     this.manager.transition(sessionId, "yielded", { lastActivityAt: this.now() });
-    this.manager.recordSnapshot(sessionId, { snapshotId: `ckpt-${journal.head().seq}`, location: "state/checkpoints" });
-    journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: "suspended", sessionId, containerName, reason });
-    return { ok: true, session: this.manager.get(sessionId), suspended: true };
+    // Container is stopped and the slot yielded: recording failures
+    // degrade recording only, they must not reject a landed suspend.
+    let recordingError = null;
+    try { this.manager.recordSnapshot(sessionId, { snapshotId: `ckpt-${journal.head().seq}`, location: "state/checkpoints" }); }
+    catch (e) { recordingError = String(e?.message || e); }
+    recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "suspend", phase: "suspended", sessionId, containerName, reason }) || recordingError;
+    return { ok: true, session: this.manager.get(sessionId), suspended: true,
+      ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
   }
 
   /** Pause a running session (docker pause; slot + container kept). */
@@ -222,12 +257,13 @@ export class VmLifecycle {
     try {
       await this.executor.pause(this.manager.get(sessionId));
     } catch (e) {
-      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "pause", phase: "running", sessionId, error: String(e?.message || e) });
+      this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: "running", sessionId, error: String(e?.message || e) });
       return { ok: false, code: e.code || "PAUSE_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
     }
     this.manager.transition(sessionId, "paused", { lastActivityAt: this.now() });
-    journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "pause", phase: "paused", sessionId });
-    return { ok: true, session: this.manager.get(sessionId) };
+    const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: "paused", sessionId });
+    return { ok: true, session: this.manager.get(sessionId),
+      ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
   }
 
   /** Resume a paused (unpause) or suspended/yielded (recreate) session. */
@@ -248,12 +284,13 @@ export class VmLifecycle {
       try {
         await this.executor.resume(this.manager.get(sessionId));
       } catch (e) {
-        journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "unpause", phase: "paused", sessionId, error: String(e?.message || e) });
+        this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: "paused", sessionId, error: String(e?.message || e) });
         return { ok: false, code: e.code || "RESUME_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
       }
       this.manager.transition(sessionId, "running", { lastActivityAt: this.now() });
-      journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "unpause", phase: "running", sessionId });
-      return { ok: true, session: this.manager.get(sessionId) };
+      const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: "running", sessionId });
+      return { ok: true, session: this.manager.get(sessionId),
+        ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
     }
     if (s.state === "yielded") {
       this.manager.requeueYielded(sessionId);

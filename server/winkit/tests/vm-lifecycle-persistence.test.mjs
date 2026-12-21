@@ -284,3 +284,47 @@ test("routes pause on running is journaled and idempotent; resume via lifecycle"
   assert.equal(res.status, 200); assert.equal(res.body.session.state, "running");
   assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
 });
+
+test("checkpoint failure after container start does not orphan it or start a second writer", async () => {
+  const h = harness();
+  // Sabotage only the checkpoint store: state/checkpoints is a regular
+  // file, so writeUserCheckpoint throws AFTER docker run succeeded.
+  const stateDir = userStateDir(h.rootDir, "u1");
+  fs.mkdirSync(stateDir, { recursive: true });
+  fs.writeFileSync(path.join(stateDir, "checkpoints"), "not a directory");
+  const r = await h.lifecycle.ensure("u1");
+  assert.equal(r.ok, true, "container is running; a checkpoint write failure must not report start failure");
+  assert.equal(r.session.state, "running");
+  assert.equal(r.recordingDegraded, true, "the lost checkpoint is surfaced, never silent");
+  assert.ok(r.checkpointError, "checkpoint error is named");
+  assert.equal(h.containers.size, 1);
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running", "durable phase must not claim absent for a live container");
+  const again = await h.lifecycle.ensure("u1");
+  assert.equal(again.ok, true);
+  assert.equal(again.already, true);
+  assert.equal(h.containers.size, 1, "no second container on the same workspace");
+});
+
+test("outcome journal failure after pause effect does not misreport or wedge the session", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-outcome-fail-"));
+  const h = harness({ rootDir });
+  const manager = h.service.manager;
+  const journalFile = path.join(userStateDir(rootDir, "u1"), "journal.ndjson");
+  const executor = {
+    start: async () => ({}), resume: async () => {}, stop: async () => {},
+    // The docker pause lands, then the outcome append hits a corrupt
+    // journal (disk damage mid-op): effect is real, recording is lost.
+    pause: async () => { fs.appendFileSync(journalFile, "garbage\n"); },
+  };
+  const lc = new VmLifecycle({ manager, executor, rootDir });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+  const r = await lc.pause(session.id);
+  assert.equal(r.ok, true, "pause effect landed; outcome-append failure must not reject/misreport");
+  assert.equal(r.session.state, "paused");
+  assert.equal(r.recordingDegraded, true, "lost outcome record is surfaced");
+  assert.equal(manager.get(session.id).state, "paused");
+  const again = await lc.pause(session.id);
+  assert.equal(again.ok, true);
+  assert.equal(again.already, true, "retry is idempotent, not wedged");
+});
