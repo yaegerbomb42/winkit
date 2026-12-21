@@ -117,3 +117,5 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - CEO1 claim/done-pending 2026-12-20: techguide workspace feat/techguide-workspace — uploaded technical-implementation-guide integrated /mission-workspace + /api/missions/start + companion, journal node:sqlite, tests 7 pass/1 live skip, screenshot, make check green, build compiles (prerender / Date.now fail pre-existing on main). Crons paused.
 
 - CEO1 lane D claim 2026-12-21: lane/d-redeploy-verify — redeploy verification only (ops/scripts doctor/verify/release/rollback + ops docs + tests): health=main, root VM-UI markers, mission-workspace, llms/og 200, claude route, one-operator Mac checklist. No VPS deploy from VM, never 55.conf. Live at claim: main 515b5976, daemon eb1ba90 vmAttach:false, root old UI, og.png 404, mission-workspace 404 (export not rebuilt).
+
+- CEO1 claim 2026-12-21: lane/deploy-automation — Actions push-to-main release/verify/auto-rollback, dedicated deploy key + pinned host, Winkit-only VPS audit report-first, Muse agent-key setup doc. No VPS mutation from VM, never 55.conf; secrets are James one-time setup.

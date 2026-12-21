@@ -16,11 +16,13 @@
 //     mission-workspace, VM/Claude routes. Read-only. Exit 0/1/2 = PASS/FAIL/UNCERTAIN.
 //   node ops/scripts/vps.mjs release [--dry-run] [--auto-rollback]  (one-operator lock on VPS)
 //   node ops/scripts/vps.mjs rollback [--dry-run]
+//   node ops/scripts/vps.mjs audit [--json]   (read-only Winkit-only VPS audit, report-first)
 //   node ops/scripts/vps.mjs shell [--agent]
 // Runbook: ops/REDEPLOY.md
 //
 // SSH: uses alias from services.json (default `yaeger-vps`, see ../ssh-config.snippet).
-// Overrides: VPS_SSH_TARGET=user@host (CI), VPS_SSH_KEY=/path/to/key.
+// Overrides: VPS_SSH_TARGET=user@host (CI), VPS_SSH_KEY=/path/to/key,
+// VPS_SSH_KNOWN_HOSTS=/path/to/known_hosts (pin host key, StrictHostKeyChecking=yes).
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, existsSync, readdirSync, realpathSync, statSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
@@ -34,18 +36,21 @@ import {
   missingRootMarkers,
 } from "./lib/release-core.mjs";
 import { VERDICT } from "./lib/proof-core.mjs";
+import { auditVps, formatAudit } from "./lib/vps-audit-core.mjs";
 
 const OPS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(OPS_DIR, "..");
 const REG = JSON.parse(readFileSync(join(OPS_DIR, "services.json"), "utf8"));
 const SSH_TARGET = process.env.VPS_SSH_TARGET || REG.vps.sshAlias;
 const SSH_KEY = process.env.VPS_SSH_KEY || "";
+const SSH_KNOWN_HOSTS = process.env.VPS_SSH_KNOWN_HOSTS || "";
 const byId = Object.fromEntries(REG.services.map((s) => [s.id, s]));
 
 function fail(msg) { console.error(`error: ${msg}`); process.exit(2); }
 
 export function sshArgs(remote) {
   const a = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"];
+  if (SSH_KNOWN_HOSTS) a.push("-o", `UserKnownHostsFile=${SSH_KNOWN_HOSTS}`, "-o", "StrictHostKeyChecking=yes");
   if (SSH_KEY) a.push("-i", SSH_KEY, "-o", "IdentitiesOnly=yes");
   a.push(SSH_TARGET, remote);
   return a;
@@ -59,7 +64,8 @@ function rsync(local, remotePath, excludes = []) {
   const a = ["-az"];
   for (const e of excludes) a.push("--exclude", e);
   const remote = remotePath.replace(/^~/, "/home/ubuntu");
-  a.push("-e", `ssh -o BatchMode=yes -o ConnectTimeout=10${SSH_KEY ? ` -i ${SSH_KEY}` : ""}`, local, `${SSH_TARGET}:${remote}`);
+  const hostPin = SSH_KNOWN_HOSTS ? ` -o UserKnownHostsFile=${SSH_KNOWN_HOSTS} -o StrictHostKeyChecking=yes` : "";
+  a.push("-e", `ssh -o BatchMode=yes -o ConnectTimeout=10${hostPin}${SSH_KEY ? ` -i ${SSH_KEY} -o IdentitiesOnly=yes` : ""}`, local, `${SSH_TARGET}:${remote}`);
   return run("rsync", a);
 }
 function print(cmdline, r) {
@@ -352,6 +358,26 @@ function cmdInventory() {
     "crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$'",
   ].join("; echo ===; ")));
 }
+function cmdAudit(argv) {
+  // Read-only probe; grading is pure (lib/vps-audit-core.mjs). Report-first:
+  // cleanup is a deliberate operator decision, never an audit side effect.
+  const probe = [
+    "docker ps -a --format '{{.Names}}'",
+    "ss -tln 2>/dev/null | awk 'NR>1{print $4}' | sort -u",
+    "crontab -l 2>/dev/null | grep -v '^#' | grep -v '^$'",
+    "ls ~/puck-battle-arena/npm-data/nginx/proxy_host/ 2>/dev/null",
+    "df -P / | awk 'NR==2{print $5}'",
+    "docker images --format '{{.Repository}}' | sort -u",
+    "docker volume ls --format '{{.Name}}'",
+  ].join("; echo ===; ");
+  const r = ssh(probe);
+  if (r.status !== 0) fail(`audit probe failed (ssh): ${(r.stderr || "").trim().split("\n").slice(-3).join(" ")}`);
+  const [containers, listeners, cron, proxyConfs, diskPct, images, volumes] =
+    r.stdout.split(/^===\s*$/m).map((x) => x.trim());
+  const result = auditVps({ containers, listeners, cron, proxyConfs, diskPct, images, volumes });
+  console.log(argv.includes("--json") ? JSON.stringify(result, null, 2) : formatAudit(result));
+  process.exitCode = EXIT[result.verdict] ?? 2;
+}
 function cmdLogs(id, lines = "100") {
   const svc = byId[id] || fail(`unknown service ${id} (try: ${Object.keys(byId).join(", ")})`);
   print(`docker logs ${svc.container}`, ssh(`docker logs --tail ${Number(lines) || 100} ${svc.container} 2>&1`));
@@ -623,6 +649,7 @@ async function main(argv) {
     case "health": return cmdHealth();
     case "status": return cmdStatus();
     case "inventory": return cmdInventory();
+    case "audit": return cmdAudit(argv);
     case "backup": return cmdBackup();
     case "shell": return cmdShell(argv.includes("--agent"));
     case "logs": if (!arg) fail("logs needs a service id"); return cmdLogs(arg, arg2);
@@ -637,7 +664,7 @@ async function main(argv) {
       return;
     }
     default:
-      console.log("usage: vps.mjs doctor|health|status|inventory|backup|logs <svc> [n]|restart <svc>|deploy <svc|all> [--dry-run] [--mode branch|repo] [--from DIR --sha SHA]|release [--dry-run] [--mode repo|branch] [--expect-commit SHA] [--auto-rollback]|verify [--expect-commit SHA] [--expect-vm-attach] [--profile release|rollback] [--token T|--token-file F]|rollback [--record FILE] [--dry-run]|shell [--agent]");
+      console.log("usage: vps.mjs doctor|health|status|inventory|audit|backup|logs <svc> [n]|restart <svc>|deploy <svc|all> [--dry-run] [--mode branch|repo] [--from DIR --sha SHA]|release [--dry-run] [--mode repo|branch] [--expect-commit SHA] [--auto-rollback]|verify [--expect-commit SHA] [--expect-vm-attach] [--profile release|rollback] [--token T|--token-file F]|rollback [--record FILE] [--dry-run]|shell [--agent]");
       process.exit(cmd ? 2 : 0);
   }
 }

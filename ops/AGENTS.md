@@ -31,6 +31,7 @@ node ops/scripts/vps.mjs rollback [--dry-run]   # restore recorded previous site
 node ops/scripts/vps.mjs doctor --public        # keyless complete public check (no SSH); --require-ssh makes SSH failure a FAIL; exit 1 on any FAIL
 node ops/scripts/vps.mjs status                 # ssh: compose ls + docker ps
 node ops/scripts/vps.mjs inventory              # read-only probe (OS, listeners, cron)
+node ops/scripts/vps.mjs audit                  # read-only Winkit-only audit (containers/listeners/cron/proxy/disk), report-first; cleanup deliberate
 node ops/scripts/vps.mjs logs winkit 200        # docker logs --tail
 node ops/scripts/vps.mjs restart winkit
 node ops/scripts/vps.mjs deploy winkit          # git branch flow on VPS (default) — see below
@@ -46,7 +47,7 @@ node ops/scripts/repo.mjs list         # service registry (ops/services.json)
 node ops/scripts/audit-env.mjs --strict       # env parity as a hard gate (default: warnings only)
 ```
 
-`--dry-run` prints commands without running them. Env overrides: `VPS_SSH_TARGET` (default alias `yaeger-vps`), `VPS_SSH_KEY` (CI).
+`--dry-run` prints commands without running them. Env overrides: `VPS_SSH_TARGET` (default alias `yaeger-vps`), `VPS_SSH_KEY` (CI), `VPS_SSH_KNOWN_HOSTS` (pin host key). Deploys are automated on push to `main` once the `production` environment secrets exist — see `ops/DEPLOY-AUTOMATION.md`; until then push runs warn+skip and a Mac operator is still required.
 
 ## Deploy map (source → VPS → public)
 

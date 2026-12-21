@@ -48,9 +48,10 @@ make inventory                            # refresh the read-only probe
 ```
 
 Pages (static site) deploys by pushing `main` — separate pipeline, see root
-`README.md`. CI deploys of backends: `.github/workflows/deploy-vps.yml` is
-manual-dispatch and needs repo secrets `VPS_SSH_KEY` + `VPS_HOST` (owner
-action, one time).
+`README.md`. VPS deploys: `.github/workflows/deploy-vps.yml` releases
+site+daemon on every push to `main` (verify + auto-rollback + doctor + audit)
+once the `production` environment secrets are set — one-time owner setup in
+`ops/DEPLOY-AUTOMATION.md`. Before that, push runs warn+skip (not a deploy).
 
 ## Repo checks (offline, no VPS needed)
 
@@ -85,5 +86,5 @@ node ops/scripts/audit-storage.mjs      # persistence touchpoint scan (see ops/S
 
 - [ ] Unify Winkit: deploy daemon from `main:server/winkit` only; retire `winkit-source` branch flow.
 - [ ] Migrate `55.conf` routing into NPM DB (or version the file in `ops/proxy/` with a restore script).
-- [ ] Set GitHub repo secrets for `deploy-vps.yml`; consider branch protection on `winkit-source`.
+- [ ] Set GitHub `production` environment secrets for `deploy-vps.yml` (`ops/DEPLOY-AUTOMATION.md`); consider branch protection on `winkit-source`.
 - [ ] The GitHub Pages mirror serves the whole repo tree, so `ops/` and `server/` are publicly readable at yaegerbomb42.github.io (everything committed is scanned public-safe). If that stops being acceptable, publish Pages from a `docs/` root or a separate repo — deliberate migration, not a quick toggle.
