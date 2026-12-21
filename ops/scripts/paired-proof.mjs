@@ -58,13 +58,18 @@ export function parseArgs(argv) {
 }
 const flag = (opts, name) => opts[name] === true || opts[name] === "true";
 
-// Operator-supplied probe targets are this tool's purpose (like proof.mjs
-// --url), but still validate: http(s) only, no embedded credentials, and
-// rebuild from parsed parts so nothing unparsed reaches fetch.
+// Probe targets are allowlisted, not free-form: this is a paired-local
+// proof, so daemon/companion/Ollama live on loopback; the only remote
+// daemon allowed is winkit.live over https. Anything else falls back to
+// the local default instead of reaching fetch (SSRF guard).
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 export function validateBaseUrl(raw, fallback) {
   try {
     const u = new URL(String(raw || fallback).trim());
     if (!/^https?:$/.test(u.protocol) || u.username || u.password) return fallback;
+    const loopback = LOOPBACK_HOSTS.has(u.hostname);
+    const winkitRemote = u.protocol === "https:" && (u.hostname === "winkit.live" || u.hostname.endsWith(".winkit.live"));
+    if (!loopback && !winkitRemote) return fallback;
     let pathname = u.pathname;
     while (pathname.endsWith("/")) pathname = pathname.slice(0, -1);
     return u.origin + pathname;
@@ -282,8 +287,8 @@ async function waitRunning(ctx, created) {
   let session = created.session;
   let state = session?.state || "starting";
   const deadline = ctx.deps.now() + ctx.waitMs;
-  const settled = ["running", "paused", "failed", "uncertain", "stopped"];
-  while (!settled.includes(state) && ctx.deps.now() < deadline) {
+  const settled = new Set(["running", "paused", "failed", "uncertain", "stopped"]);
+  while (!settled.has(state) && ctx.deps.now() < deadline) {
     await ctx.deps.sleepFn(1_000);
     try {
       const got = await http(ctx, `${ctx.daemonUrl}/computer/sessions/${encodeURIComponent(sessionId)}`, { token: ctx.tok.token });

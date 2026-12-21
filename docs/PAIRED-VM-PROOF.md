@@ -10,6 +10,8 @@ make paired-proof
 WINKIT_COMPANION_CODE=<code> make paired-proof ARGS="--out /tmp/paired-proof.json"
 ```
 
+Probe targets are allowlisted (loopback, or `https://*.winkit.live` for a remote daemon); anything else falls back to the local default instead of being fetched.
+
 Exit codes: `0` PASS, `1` FAIL, `2` UNCERTAIN. A missing signal is never a
 pass. `--no-start` (detect only) and `--dry-run` (plan) are capped at
 UNCERTAIN — they prove nothing live.
