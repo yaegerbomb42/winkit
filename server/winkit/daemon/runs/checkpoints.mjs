@@ -61,10 +61,13 @@ export function writeCheckpoint(dir, cp) {
   let existing = null;
   try { existing = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
   if (existing !== null) {
-    const canonical = (v) => Array.isArray(v) ? v.map(canonical)
-      : v && typeof v === "object"
-        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]))
-        : v;
+    const canonical = (v) => {
+      if (Array.isArray(v)) return v.map(canonical);
+      if (v && typeof v === "object") {
+        return Object.fromEntries(Object.keys(v).sort((a, b) => a.localeCompare(b)).map((k) => [k, canonical(v[k])]));
+      }
+      return v;
+    };
     let same = false;
     try { same = JSON.stringify(canonical(JSON.parse(existing))) === JSON.stringify(canonical(cp)); } catch { same = false; }
     if (same) return file;
@@ -119,7 +122,7 @@ export function resumeCandidate(dir, runId) {
 export function nextCheckpointSeq(dir, runId) {
   if (!RUN_ID_RE.test(runId ?? "")) return 1;
   const { checkpoints } = listCheckpoints(dir, runId);
-  let max = checkpoints[checkpoints.length - 1]?.checkpointSeq ?? 0;
+  let max = checkpoints.at(-1)?.checkpointSeq ?? 0;
   const prefix = `${runId}.checkpoint-`;
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return max + 1; }

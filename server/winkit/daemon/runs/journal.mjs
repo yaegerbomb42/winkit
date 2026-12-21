@@ -305,7 +305,8 @@ export class RunJournal {
     // Terminal meta is the durable anchor: surface a failed write (retry
     // once) instead of silently claiming a finished run that crash
     // recovery would resurrect as running/error and could re-execute.
-    const persisted = this.writeMeta() || this.writeMeta();
+    let persisted = this.writeMeta();
+    if (!persisted) persisted = this.writeMeta();
     this.notify(null);
     return persisted;
   }

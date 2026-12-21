@@ -261,13 +261,13 @@ export function deriveResumeState(meta = {}, frames = []) {
     } else if (f.type === "winkit" && f.event === "run:resumed") {
       pausedAt = null;
       pauseReason = null;
-    } else if (f.type === "assistant" && f.message && Array.isArray(f.message.content)) {
+    } else if (f.type === "assistant" && Array.isArray(f.message?.content)) {
       for (const b of f.message.content) {
         if (b && b.type === "tool_use") {
           toolCalls.push({ id: b.id ? String(b.id).slice(0, 128) : null, name: String(b.name || "tool").slice(0, 40), seq: f.seq, resolved: false });
         }
       }
-    } else if (f.type === "user" && f.message && Array.isArray(f.message.content)) {
+    } else if (f.type === "user" && Array.isArray(f.message?.content)) {
       for (const b of f.message.content) {
         if (b && b.type === "tool_result") resolveTool(b.tool_use_id ? String(b.tool_use_id) : null);
       }
@@ -314,6 +314,21 @@ export function deriveResumeState(meta = {}, frames = []) {
  * restarted) needs a continuation dispatch that carries the journal state —
  * completed tools are named so the agent does not repeat side effects.
  */
+/** UNCERTAIN reconcile clause for the continuation prompt ("" when clean). */
+function reconcileClause(state) {
+  const uncertain = (state.uncertainTools || []).map((c) => c.name + " (seq " + c.seq + ")");
+  const gaps = (state.journalGaps || []).map((g) => g.from + "-" + g.to);
+  if (!uncertain.length && !gaps.length) return "";
+  let clause = " UNCERTAIN — reconcile before repeating anything:";
+  if (uncertain.length) {
+    clause += " tool calls with no recorded result, which may or may not have executed: " + uncertain.join(", ") + ".";
+  }
+  if (gaps.length) {
+    clause += " journal gap at seq " + gaps.join(", ") + " (frames missing; the trajectory is incomplete).";
+  }
+  return clause + " Inspect current state to determine what actually happened.";
+}
+
 export function resumePlan(state, { liveProc = false } = {}) {
   if (!state || !state.runId) return { action: "none", reason: "no-run" };
   if (["completed", "error", "stopped", "cancelled", "done"].includes(state.status)) {
@@ -330,14 +345,7 @@ export function resumePlan(state, { liveProc = false } = {}) {
   if (state.status === "paused" && liveProc) return { action: "resume-live", runId: state.runId, afterSeq: state.lastSeq };
   if (state.status === "paused" || state.status === "running") {
     const tools = state.completedTools.length ? state.completedTools.join(", ") : "none recorded";
-    const uncertain = (state.uncertainTools || []).map((c) => c.name + " (seq " + c.seq + ")");
-    const gaps = (state.journalGaps || []).map((g) => g.from + "-" + g.to);
-    const reconcile = uncertain.length || gaps.length
-      ? " UNCERTAIN — reconcile before repeating anything:" +
-        (uncertain.length ? " tool calls with no recorded result, which may or may not have executed: " + uncertain.join(", ") + "." : "") +
-        (gaps.length ? " journal gap at seq " + gaps.join(", ") + " (frames missing; the trajectory is incomplete)." : "") +
-        " Inspect current state to determine what actually happened."
-      : "";
+    const reconcile = reconcileClause(state);
     return {
       action: "redispatch-continuation",
       runId: state.runId,
