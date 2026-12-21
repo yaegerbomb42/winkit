@@ -213,20 +213,47 @@ export class NotificationHub {
  * approvals, last checkpoint, completed tool calls (never re-run blindly).
  */
 export function deriveResumeState(meta = {}, frames = []) {
-  const ordered = [...frames].filter((f) => f && Number.isFinite(f.seq)).sort((a, b) => a.seq - b.seq);
+  // Idempotent reconstruct: a replayed/duplicated frame (same seq) must not
+  // double-count tools or approvals. First frame per seq wins, in seq order,
+  // regardless of the order frames were delivered in.
+  const seenSeq = new Set();
+  const ordered = [...frames]
+    .filter((f) => f && Number.isFinite(f.seq))
+    .sort((a, b) => a.seq - b.seq)
+    .filter((f) => (seenSeq.has(f.seq) ? false : (seenSeq.add(f.seq), true)));
   const pending = new Map();
-  const completedTools = [];
+  // A tool_use alone proves intent, not completion: crash between emit and
+  // tool_result leaves the side effect UNCERTAIN. Only a matching
+  // tool_result (or a terminal result frame, which cannot precede the
+  // results it summarizes) moves a call to completedTools.
+  const toolCalls = []; // {id, name, seq, resolved}
+  const journalGaps = [];
   let lastCheckpoint = null;
   let pausedAt = null;
   let pauseReason = null;
   let resultText = null;
+  let resultRecorded = false;
+  const resolveTool = (id) => {
+    const call = id
+      ? toolCalls.find((c) => !c.resolved && c.id === id)
+      : toolCalls.find((c) => !c.resolved);
+    if (call) call.resolved = true;
+  };
   for (const f of ordered) {
+    // Any real work after a result frame is a new turn, not a finished run.
+    if (resultRecorded && (f.type === "assistant" || f.type === "user" ||
+        (f.type === "winkit" && f.event === "run:resumed"))) resultRecorded = false;
     if (f.type === "winkit" && f.event === "approval:pending" && f.approvalId) {
       pending.set(String(f.approvalId), { approvalId: String(f.approvalId), tool: String(f.tool || "action").slice(0, 40) });
     } else if (f.type === "winkit" && f.event === "approval:resolved" && f.approvalId) {
       pending.delete(String(f.approvalId));
     } else if (f.type === "winkit" && f.event === "checkpoint" && f.postSha) {
       lastCheckpoint = String(f.postSha);
+    } else if (f.type === "winkit" && f.event === "journal-gap") {
+      for (const g of Array.isArray(f.gaps) ? f.gaps : []) {
+        if (g && Number.isFinite(g.from) && Number.isFinite(g.to)) journalGaps.push({ from: g.from, to: g.to });
+      }
+      if (f.recordingDegraded && !journalGaps.length) journalGaps.push({ from: f.seq, to: f.seq });
     } else if (f.type === "winkit" && f.event === "run:paused") {
       pausedAt = f.t ?? null;
       pauseReason = String(f.reason || "machine-heartbeat-lost").slice(0, 80);
@@ -234,12 +261,27 @@ export function deriveResumeState(meta = {}, frames = []) {
     } else if (f.type === "winkit" && f.event === "run:resumed") {
       pausedAt = null;
       pauseReason = null;
-    } else if (f.type === "assistant" && f.message && Array.isArray(f.message.content)) {
-      for (const b of f.message.content) if (b && b.type === "tool_use") completedTools.push(String(b.name || "tool").slice(0, 40));
-    } else if (f.type === "result" && typeof f.result === "string") {
-      resultText = f.result.slice(0, 2000);
+    } else if (f.type === "assistant" && Array.isArray(f.message?.content)) {
+      for (const b of f.message.content) {
+        if (b && b.type === "tool_use") {
+          toolCalls.push({ id: b.id ? String(b.id).slice(0, 128) : null, name: String(b.name || "tool").slice(0, 40), seq: f.seq, resolved: false });
+        }
+      }
+    } else if (f.type === "user" && Array.isArray(f.message?.content)) {
+      for (const b of f.message.content) {
+        if (b && b.type === "tool_result") resolveTool(b.tool_use_id ? String(b.tool_use_id) : null);
+      }
+    } else if (f.type === "tool_result") {
+      resolveTool(f.toolUseId || f.tool_use_id ? String(f.toolUseId || f.tool_use_id) : null);
+    } else if (f.type === "result") {
+      if (typeof f.result === "string") resultText = f.result.slice(0, 2000);
+      resultRecorded = true;
+      for (const c of toolCalls) c.resolved = true;
     }
   }
+  const completedTools = toolCalls.filter((c) => c.resolved).map((c) => c.name);
+  const uncertainTools = toolCalls.filter((c) => !c.resolved)
+    .map((c) => ({ id: c.id, name: c.name, seq: c.seq }));
   const last = ordered[ordered.length - 1] || null;
   const status = String(meta.status || (last ? "running" : "unknown"));
   return {
@@ -254,6 +296,10 @@ export function deriveResumeState(meta = {}, frames = []) {
     head: (last && last.journalHash) || meta.head || null,
     pendingApprovals: [...pending.values()].sort((a, b) => a.approvalId.localeCompare(b.approvalId)),
     completedTools,
+    uncertainTools,
+    journalGaps,
+    reconciliationRequired: uncertainTools.length > 0 || journalGaps.length > 0,
+    resultRecorded,
     lastCheckpoint,
     pausedAt: status === "paused" ? pausedAt ?? meta.pausedAt ?? null : null,
     pauseReason: status === "paused" ? pauseReason ?? meta.pauseReason ?? null : null,
@@ -268,10 +314,30 @@ export function deriveResumeState(meta = {}, frames = []) {
  * restarted) needs a continuation dispatch that carries the journal state —
  * completed tools are named so the agent does not repeat side effects.
  */
+/** UNCERTAIN reconcile clause for the continuation prompt ("" when clean). */
+function reconcileClause(state) {
+  const uncertain = (state.uncertainTools || []).map((c) => c.name + " (seq " + c.seq + ")");
+  const gaps = (state.journalGaps || []).map((g) => g.from + "-" + g.to);
+  if (!uncertain.length && !gaps.length) return "";
+  let clause = " UNCERTAIN — reconcile before repeating anything:";
+  if (uncertain.length) {
+    clause += " tool calls with no recorded result, which may or may not have executed: " + uncertain.join(", ") + ".";
+  }
+  if (gaps.length) {
+    clause += " journal gap at seq " + gaps.join(", ") + " (frames missing; the trajectory is incomplete).";
+  }
+  return clause + " Inspect current state to determine what actually happened.";
+}
+
 export function resumePlan(state, { liveProc = false } = {}) {
   if (!state || !state.runId) return { action: "none", reason: "no-run" };
   if (["completed", "error", "stopped", "cancelled", "done"].includes(state.status)) {
     return { action: "none", reason: "terminal", status: state.status };
+  }
+  if (state.resultRecorded) {
+    // Crash/sleep after the result frame but before terminal meta: the work
+    // is recorded done. Re-dispatching would re-execute a finished task.
+    return { action: "none", reason: "result-recorded", status: state.status };
   }
   if (state.pendingApprovals.length) {
     return { action: "await-approval", approvalIds: state.pendingApprovals.map((a) => a.approvalId) };
@@ -279,15 +345,18 @@ export function resumePlan(state, { liveProc = false } = {}) {
   if (state.status === "paused" && liveProc) return { action: "resume-live", runId: state.runId, afterSeq: state.lastSeq };
   if (state.status === "paused" || state.status === "running") {
     const tools = state.completedTools.length ? state.completedTools.join(", ") : "none recorded";
+    const reconcile = reconcileClause(state);
     return {
       action: "redispatch-continuation",
       runId: state.runId,
       afterSeq: state.lastSeq,
+      reconciliationRequired: !!state.reconciliationRequired,
       continuationPrompt:
         "Resume the interrupted task below. It paused (" + (state.pauseReason || "interrupted") +
         ") at journal seq " + state.lastSeq + (state.lastCheckpoint ? ", checkpoint " + state.lastCheckpoint : "") +
-        ". Tool calls already completed (do not repeat their side effects): " + tools +
-        ". Inspect current state before acting.\n\nOriginal task: " + state.prompt,
+        ". Tool calls already completed (do not repeat their side effects): " + tools + "." +
+        reconcile +
+        " Inspect current state before acting.\n\nOriginal task: " + state.prompt,
     };
   }
   return { action: "none", reason: "unknown-status", status: state.status };

@@ -106,12 +106,17 @@ export class RingBuffer {
  *
  * Equivalence with readDiskDetailed(Number.MAX_SAFE_INTEGER).lastSeq, per line:
  *  - blank lines are skipped, not frames;
- *  - invalid JSON / non-object / non-numeric seq -> step back one line
+ *  - invalid JSON / non-object / seq that is not a positive safe integer
+ *    (the scan's exact rule in storage.mjs: float, negative, zero and
+ *    1e999/Infinity seqs are corrupt, not frames) -> step back one line
  *    (covers a torn tail from a crash mid-append);
+ *  - a decreasing/duplicate tail (corrupt or hand-edited file) keeps
+ *    stepping back until seqs decrease below the best seen, matching the
+ *    scan's max for that tail; a monotonic file confirms itself with one
+ *    extra line, so the fast path still parses at most a handful of lines.
+ *    (A larger seq hidden before a dip, e.g. 5,1,4, is indistinguishable
+ *    from monotonic appends without a full scan — appends never write it.)
  *  - no valid line anywhere -> 0 (missing file, empty file, garbage file).
- * The only divergence would be a non-monotonic (hand-edited) file, where the
- * scan returned the max and this returns the last — impossible for appends,
- * which are the sole writers of this format.
  */
 function tailLastSeq(file) {
   let fd;
@@ -133,15 +138,20 @@ function tailLastSeq(file) {
       } else if (start === 0 && starts[0] !== 0) {
         starts.unshift(0); // first line of the file starts at offset 0, not past a newline
       }
+      let best = 0;
+      let confirmed = false; // a valid seq below best proves the tail is monotonic there
       for (let k = starts.length - 1; k >= 0; k--) {
         const from = starts[k] - start;
         const to = k + 1 < starts.length ? starts[k + 1] - 1 - start : window;
         const line = buf.toString("utf8", from, to);
         if (!line.trim()) continue;
         const f = safeJson(line);
-        if (f && typeof f.seq === "number") return f.seq;
+        if (!f || !Number.isSafeInteger(f.seq) || f.seq <= 0) continue;
+        if (f.seq < best) { confirmed = true; break; }
+        best = f.seq;
       }
-      if (start === 0) return 0; // walked to the beginning: nothing parseable
+      if (best && (confirmed || start === 0)) return best;
+      if (start === 0) return best; // walked to the beginning: nothing (more) parseable
       window = Math.min(size, window * 2); // widen and keep stepping back
     }
   } finally { try { fs.closeSync(fd); } catch {} }
@@ -159,6 +169,7 @@ export class RunJournal {
     this.listeners = new Set();
     this.now = now;
     this.recordingDegraded = false;
+    this.droppedAppends = 0;
     this.meta = { runId, status: "running", startedAt: new Date(now()).toISOString(), endedAt: null, lastSeq: 0, ...meta };
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { this.recordingDegraded = true; }
     this.writer = true;
@@ -199,7 +210,53 @@ export class RunJournal {
     const payload = JSON.parse(JSON.stringify(event));
     delete payload.journalHash;
     const frame = { ...payload, seq: this.seq + 1, t: this.now(), journalPrev: this.meta.head || genesis };
-    if (event.type === "result") {
+    frame.journalHash = hashFrame(this.runId, frame);
+    freezeFrame(frame);
+    // seq/head advance ONLY after a durable append. Advancing first meant one
+    // failed append poisoned the chain: every later frame linked to a hash
+    // that never reached disk, so replay voided the whole journal.
+    let durable = frame;
+    try {
+      appendSynced(this.file, frame, this.maxBytes);
+    } catch {
+      // Durability failure is surfaced, never silently claimed as recorded.
+      this.recordingDegraded = this.meta.recordingDegraded = true;
+      this.droppedAppends = (this.droppedAppends || 0) + 1;
+      // Chained tombstone at the same seq: the drop stays explicit in the
+      // journal and the chain continues from a hash that IS on disk.
+      const tombstone = {
+        type: "winkit", event: "journal-gap", runId: this.runId, reason: "append-failed",
+        droppedSeq: frame.seq, droppedHash: frame.journalHash,
+        droppedType: typeof frame.type === "string" ? frame.type : null,
+        seq: frame.seq, t: this.now(), journalPrev: frame.journalPrev,
+      };
+      tombstone.journalHash = hashFrame(this.runId, tombstone);
+      freezeFrame(tombstone);
+      try {
+        appendSynced(this.file, tombstone, this.maxBytes);
+        durable = tombstone;
+      } catch {
+        durable = null;
+      }
+      if (!durable) {
+        // Nothing durable at this seq: do not advance seq/head, do not ring
+        // or deliver the lost frame as recorded. The next append reuses the
+        // slot and links to the last durable head. Live listeners get an
+        // explicit gap at the last durable seq (never a future seq, so a
+        // reconnect replaying after it still receives the reused slot).
+        this.writeMeta();
+        this.notify({
+          type: "winkit", event: "journal-gap", runId: this.runId, seq: this.seq, t: frame.t,
+          gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null,
+          recordingDegraded: true, droppedSeq: frame.seq,
+        });
+        return frame;
+      }
+    }
+    this.seq = durable.seq;
+    this.meta.head = durable.journalHash;
+    this.meta.chainVersion = 1;
+    if (durable === frame && event.type === "result") {
       const u = event.usage || {};
       // Result-event usage is upstream-reported: negative/absurd counts
       // (and negative cost) must not persist into run accounting.
@@ -210,32 +267,48 @@ export class RunJournal {
       const costKnown = event.total_cost_usd != null && Number.isFinite(Number(event.total_cost_usd)) && Number(event.total_cost_usd) >= 0;
       this.meta.accounting = { cacheTokens, tokensUsed, costKnown, costUsd: costKnown ? Number(event.total_cost_usd) : 0 };
     }
-    frame.journalHash = hashFrame(this.runId, frame);
-    freezeFrame(frame);
-    this.seq = frame.seq;
-    this.meta.head = frame.journalHash;
-    this.meta.chainVersion = 1;
-    try {
-      appendSynced(this.file, frame, this.maxBytes);
-    } catch {
-      // Durability failure is surfaced, never silently claimed as recorded.
-      this.recordingDegraded = this.meta.recordingDegraded = true;
-      this.writeMeta();
-    }
-    const slim = slimRingPayload(frame);
-    if (JSON.stringify(slim) !== JSON.stringify(frame)) this.lastSlimSeq = frame.seq;
+    if (durable !== frame) this.writeMeta(); // persist recordingDegraded + tombstone head
+    const slim = slimRingPayload(durable);
+    if (JSON.stringify(slim) !== JSON.stringify(durable)) this.lastSlimSeq = durable.seq;
     this.ring.push(freezeFrame(slim));
     this.meta.lastSeq = this.seq;
-    this.notify(frame);
+    this.notify(durable);
     return frame;
   }
+  /** Clean pause (machine sleep / heartbeat loss): journaled, status flips to paused, replay stays open. Idempotent. */
+  pause({ reason = "machine-heartbeat-lost", checkpointSha = null, checkpointError = null } = {}) {
+    if (this.meta.status !== "running") return false;
+    this.append({ type: "winkit", event: "run:paused", runId: this.runId, reason, checkpointSha, checkpointError });
+    this.meta = { ...this.meta, status: "paused", pausedAt: new Date(this.now()).toISOString(), pauseReason: reason, lastSeq: this.seq };
+    this.writeMeta();
+    return true;
+  }
+  /** Resume a paused run in place; the trajectory continues at the next seq. Idempotent. */
+  resume({ reason = "machine-returned" } = {}) {
+    if (this.meta.status !== "paused") return false;
+    // Durable-first (append allows paused): flip to running only once the
+    // run:resumed frame is on disk. Flipping first meant a failed append
+    // persisted phantom-"running" meta, which crash recovery reads as a
+    // dead run (error) instead of a resumable paused one.
+    const droppedBefore = this.droppedAppends || 0;
+    this.append({ type: "winkit", event: "run:resumed", runId: this.runId, reason });
+    if ((this.droppedAppends || 0) !== droppedBefore) return false; // frame lost (tombstone or nothing); stay paused
+    this.meta = { ...this.meta, status: "running", pausedAt: null, pauseReason: null, lastSeq: this.seq };
+    this.writeMeta();
+    return true;
+  }
   finish(status, extra = {}) {
-    if (this.meta.status !== "running" && this.meta.status !== "paused") return;
+    if (this.meta.status !== "running" && this.meta.status !== "paused") return false;
     if (!QUEUE_FINAL_STATUS.includes(queueStatus(status))) throw new Error("invalid terminal run state");
     this.writer = false;
     this.meta = { ...this.meta, ...extra, head: this.meta.head, chainVersion: 1, status, endedAt: new Date(this.now()).toISOString(), lastSeq: this.seq };
-    this.writeMeta();
+    // Terminal meta is the durable anchor: surface a failed write (retry
+    // once) instead of silently claiming a finished run that crash
+    // recovery would resurrect as running/error and could re-execute.
+    let persisted = this.writeMeta();
+    if (!persisted) persisted = this.writeMeta();
     this.notify(null);
+    return persisted;
   }
   /**
    * Bounded incremental disk scan: 64KiB chunks, never whole-file. An incomplete
@@ -246,28 +319,46 @@ export class RunJournal {
     const disk = scan(this.file, 0);
     const meta = this.meta ?? {}; // meta-less reader (recovery probe): chain state comes from frames alone
     let head = genesis, chained = meta.chainVersion === 1, invalidAt = null, prevSeq = 0;
+    // Verified prefix: frames up to (not past) the first chain break, in
+    // original order — never reordered, never silently extended past a gap.
+    // A break voids only the unverified tail; exportVerified still fails.
+    const verified = [];
     for (const f of disk.frames) {
       if (f.journalHash != null || f.journalPrev != null) chained = true;
       if (chained) {
         const { journalHash, ...unsigned } = f;
         // Compacted prefix (first seq > 1): anchor on its journalPrev, gap is
-        // reported separately; internal consistency still verified.
-        if (prevSeq === 0 && f.seq > 1) head = f.journalPrev;
+        // reported separately; internal consistency still verified. The
+        // anchor itself must be a sha256 hex digest — a missing/garbage
+        // anchor is a break, not a free pass for a forged suffix.
+        if (prevSeq === 0 && f.seq > 1) {
+          if (!/^[0-9a-f]{64}$/.test(f.journalPrev || "")) { invalidAt ??= f.seq; break; }
+          head = f.journalPrev;
+        }
         if (f.seq !== prevSeq + 1 && prevSeq !== 0 || f.journalPrev !== head || journalHash !== hashFrame(this.runId, unsigned)) {
           invalidAt ??= f.seq;
+          break;
         }
         head = journalHash;
       }
+      verified.push(f);
       prevSeq = f.seq;
     }
     // Anchor-check ONLY terminal meta: unfinished meta head/lastSeq lag disk
     // by design (not rewritten per append), so checking it would void crash
     // recovery replay. Terminal meta is the durable anchor.
-    if (chained && disk.corrupt && !disk.truncatedTail) invalidAt ??= 1;
+    // Corrupt lines alone do not void the prefix: the hash chain decides
+    // what is verified, corrupt/gaps report the damage, export still fails.
     const terminal = meta.status != null && !["running", "paused"].includes(meta.status);
     if (chained && terminal && meta.head && meta.lastSeq > 0 &&
         (disk.lastSeq !== meta.lastSeq || head !== meta.head)) invalidAt ??= disk.lastSeq + 1;
-    return { ...disk, frames: invalidAt ? [] : disk.frames.filter((f) => f.seq > after),
+    const gaps = disk.gaps.map((g) => ({ ...g }));
+    if (invalidAt != null && !gaps.some((g) => g.from <= invalidAt && invalidAt <= g.to)) {
+      // Explicit unverified range, so replay consumers see the hole's extent.
+      gaps.push({ from: invalidAt, to: Math.max(disk.lastSeq, terminal ? meta.lastSeq || 0 : 0, invalidAt) });
+      gaps.sort((a, b) => a.from - b.from);
+    }
+    return { ...disk, gaps, frames: verified.filter((f) => f.seq > after),
       invalidAt, chained, head };
   }
   exportVerified() {
@@ -292,9 +383,16 @@ export class RunJournal {
    * then drain buffered frames with seq > lastSentSeq.
    */
   replay(after, emit, onEnd) {
+    after = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0;
     const buffered = [];
     let replaying = true;
     let lastSent = after;
+    // Cursor ahead of the journal head (stale client state, reused seq
+    // after a dropped append, wrong run): the client's UI state cannot be
+    // reconstructed from this journal. Say so explicitly and reset the
+    // live cursor to the head, or every future frame seq <= after would
+    // be silently swallowed and the UI would freeze forever.
+    const cursorAhead = after > this.seq;
     let ended = false;
     const listener = (frame) => {
       if (frame === null) {
@@ -317,8 +415,17 @@ export class RunJournal {
       history = disk.frames;
     }
     if (disk && this.seq > Math.max(after, disk.lastSeq)) disk.gaps.push({ from: Math.max(after, disk.lastSeq) + 1, to: this.seq });
-    if (disk && (disk.gaps.length || disk.truncatedTail || disk.corrupt || disk.invalidAt)) {
-      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: disk.frames[0]?.t ?? 0, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt });
+    const recordingDegraded = !!(this.recordingDegraded || this.meta?.recordingDegraded);
+    if (cursorAhead) {
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: 0, gaps: [{ from: this.seq + 1, to: after }], corrupt: 0, truncatedTail: false, invalidAt: null, recordingDegraded, cursorAhead: true, headSeq: this.seq });
+      history = [];
+      lastSent = this.seq;
+    } else if (disk && (disk.gaps.length || disk.truncatedTail || disk.corrupt || disk.invalidAt)) {
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: disk.frames[0]?.t ?? 0, gaps: disk.gaps, corrupt: disk.corrupt, truncatedTail: disk.truncatedTail, invalidAt: disk.invalidAt, recordingDegraded });
+    } else if (recordingDegraded) {
+      // Dropped appends left no seq hole (tombstone / reused slot), but the
+      // recording loss itself must stay explicit on every replay.
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: history[0]?.t ?? 0, gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null, recordingDegraded: true });
     }
     for (const f of history) {
       if (f.seq > lastSent) {
@@ -334,7 +441,10 @@ export class RunJournal {
       }
     }
     replaying = false;
-    const done = this.meta.status !== "running" && this.meta.status !== "paused";
+    // A recovered (writer-less) paused journal ends the stream with status
+    // "paused" so clients can offer resume; a live paused journal stays open.
+    const done = (this.meta.status !== "running" && this.meta.status !== "paused") ||
+      (this.recovered && this.meta.status === "paused");
     if (done || ended) {
       this.listeners.delete(listener);
       onEnd && onEnd();
@@ -386,9 +496,13 @@ export function journalFor(runId, dir = RUNS_DIR) {
   // Crash recovery: disk is authoritative over stale meta.lastSeq.
   const seq = scanned.lastSeq;
   probe.seq = seq;
-  probe.meta = meta.status === "running" || meta.status === "paused"
+  // A paused run survives a daemon restart as paused (resumable from the
+  // journal); only a "running" run with no live writer is an error.
+  probe.meta = meta.status === "running"
     ? { ...meta, status: "error", endedAt: meta.endedAt || null, lastSeq: seq, head: scanned.head || meta.head }
-    : { ...meta, lastSeq: seq };
+    // Paused/terminal meta head lags appends made after the last meta write
+    // (e.g. while paused); disk chain head is authoritative when verified.
+    : { ...meta, lastSeq: seq, head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
   return probe;
 }
 
@@ -404,7 +518,7 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
     const id = f.slice(0, -".meta.json".length);
     let meta = loadRunMeta(id, dir);
     if (!meta) continue;
-    if (meta.status === "running" || meta.status === "paused") {
+    if (meta.status === "running") {
       const started = Date.parse(meta.startedAt || "") || 0;
       // A recorded PID decides immediately; without one, only age can prove the run is stale.
       const aliveNow = meta.pid ? alive(meta.pid) : null;
@@ -423,7 +537,7 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
       try { replace(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch {}
       journals.delete(id);
     }
-    const ended = Date.parse(meta.endedAt || meta.startedAt || "") || 0;
+    const ended = Date.parse(meta.endedAt || meta.pausedAt || meta.startedAt || "") || 0;
     if (now - ended < retentionMs) continue;
     for (const x of [id + ".meta.json", id + ".ndjson"]) {
       try { fs.unlinkSync(path.join(dir, x)); } catch {}

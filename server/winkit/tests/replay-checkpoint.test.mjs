@@ -1,0 +1,181 @@
+// Lane B REPLAY/CHECKPOINT regression suite: journal append, checkpoint
+// snapshot, crash resume (idempotent, no re-execute), replay reconstruct,
+// UNCERTAIN reconcile, hash chain. Each test names the failure it pins.
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { tmp } from "./helpers.mjs";
+import { RunJournal, journalFor } from "../daemon/runs/journal.mjs";
+import { writeCheckpoint, resumeCandidate, nextCheckpointSeq } from "../daemon/runs/checkpoints.mjs";
+import { deriveResumeState, resumePlan } from "../daemon/runs/continuity.mjs";
+
+const cp = (over = {}) => ({
+  version: 1, runId: "run-a", parentRunId: null, checkpointSeq: 1,
+  journalSeq: 2, journalHead: "a".repeat(64), status: "paused",
+  takenAt: 1_700_000_000_000, budget: null, state: { step: "build" }, ...over,
+});
+
+test("UNCERTAIN reconcile: tool_use without tool_result is not 'completed'", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-uncertain", { dir, meta: { workspaceId: "default", prompt: "ship it" } });
+  j.append({ type: "assistant", message: { content: [
+    { type: "tool_use", id: "tu1", name: "Read" },
+    { type: "tool_use", id: "tu2", name: "Edit" },
+  ] } });
+  j.append({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "ok" }] } });
+  j.pause({});
+  // Crash + restart: state derives from disk alone.
+  const recovered = journalFor("run-uncertain", dir);
+  const state = deriveResumeState(recovered.meta, recovered.readDisk(0));
+  assert.deepEqual(state.completedTools, ["Read"], "only the resolved tool completed");
+  assert.deepEqual(state.uncertainTools, [{ id: "tu2", name: "Edit", seq: 1 }]);
+  assert.equal(state.reconciliationRequired, true);
+  const plan = resumePlan(state);
+  assert.equal(plan.action, "redispatch-continuation");
+  assert.match(plan.continuationPrompt, /UNCERTAIN/);
+  assert.match(plan.continuationPrompt, /Edit/);
+  assert.match(plan.continuationPrompt, /reconcile/i);
+  assert.doesNotMatch(plan.continuationPrompt, /already completed \(do not repeat their side effects\): Read, Edit/);
+});
+
+test("replay reconstruct is idempotent: duplicated/reordered frames derive identical state", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-dupe", { dir, meta: { workspaceId: "default", prompt: "p" } });
+  j.append({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Bash" }] } });
+  j.append({ type: "tool_result", toolUseId: "tu1", content: "done" });
+  j.pause({});
+  const frames = j.readDisk(0);
+  const once = deriveResumeState(j.meta, frames);
+  const twice = deriveResumeState(j.meta, [...frames, ...frames].reverse());
+  assert.deepEqual(twice, once);
+  assert.deepEqual(once.completedTools, ["Bash"]);
+  assert.deepEqual(once.uncertainTools, []);
+  assert.equal(once.reconciliationRequired, false);
+});
+
+test("crash after result frame: recorded result is never redispatched as new work", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-result", { dir, meta: { workspaceId: "default", prompt: "p" } });
+  j.append({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Write" }] } });
+  j.append({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu1", content: "ok" }] } });
+  j.append({ type: "result", result: "all done", usage: { input_tokens: 1, output_tokens: 1 } });
+  j.pause({}); // machine slept before finish() persisted terminal meta
+  const state = deriveResumeState(j.meta, j.readDisk(0));
+  assert.equal(state.resultRecorded, true);
+  assert.deepEqual(state.uncertainTools, [], "result resolves prior tool calls");
+  const plan = resumePlan(state);
+  assert.equal(plan.action, "none", "re-dispatch would re-execute a finished task");
+  assert.match(plan.reason, /result/);
+  // A later turn after the result clears the terminal evidence (multi-turn).
+  const j2 = new RunJournal("run-multiturn", { dir, meta: { workspaceId: "default", prompt: "p" } });
+  j2.append({ type: "result", result: "turn one" });
+  j2.append({ type: "assistant", message: { content: [{ type: "text", text: "turn two" }] } });
+  j2.pause({});
+  const state2 = deriveResumeState(j2.meta, j2.readDisk(0));
+  assert.equal(state2.resultRecorded, false);
+  assert.equal(resumePlan(state2).action, "redispatch-continuation");
+});
+
+test("journal-gap frames surface as reconciliation-required, not silent resume", () => {
+  const frames = [
+    { type: "assistant", seq: 1, message: { content: [{ type: "text", text: "hi" }] } },
+    { type: "winkit", event: "journal-gap", seq: 2, gaps: [{ from: 2, to: 2 }], corrupt: 0, truncatedTail: false, invalidAt: null, recordingDegraded: true },
+  ];
+  const state = deriveResumeState({ runId: "run-gap", status: "paused", prompt: "p" }, frames);
+  assert.equal(state.reconciliationRequired, true);
+  assert.deepEqual(state.journalGaps, [{ from: 2, to: 2 }]);
+  assert.match(resumePlan(state).continuationPrompt, /UNCERTAIN|gap/i);
+});
+
+test("checkpoint snapshot binds journal seq+head and survives crash recovery", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-snap", { dir, meta: { workspaceId: "default", prompt: "p" } });
+  j.append({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } });
+  j.append({ type: "assistant", message: { content: [{ type: "text", text: "b" }] } });
+  const head = j.readDisk(0).at(-1).journalHash;
+  writeCheckpoint(dir, cp({ runId: "run-snap", journalSeq: j.seq, journalHead: head }));
+  j.pause({});
+  const recovered = journalFor("run-snap", dir);
+  const { checkpoint, reason } = resumeCandidate(dir, "run-snap");
+  assert.equal(reason, "ok");
+  assert.equal(checkpoint.journalSeq, 2);
+  assert.equal(checkpoint.journalHead, recovered.readDisk(0)[1].journalHash);
+  assert.equal(recovered.meta.status, "paused");
+});
+
+test("checkpoint write is idempotent for identical content, refuses conflicting overwrite", () => {
+  const dir = tmp("winkit-replay-");
+  writeCheckpoint(dir, cp());
+  writeCheckpoint(dir, cp()); // exact retry after a crash: no-op success
+  assert.throws(
+    () => writeCheckpoint(dir, cp({ state: { step: "different" }, journalSeq: 99 })),
+    /already exists|conflict/i,
+    "same seq, different snapshot must never silently replace the resume point",
+  );
+  assert.equal(resumeCandidate(dir, "run-a").checkpoint.state.step, "build");
+  assert.equal(resumeCandidate(dir, "run-a").checkpoint.journalSeq, 2);
+});
+
+test("corrupt newest checkpoint: next seq skips it instead of overwriting the evidence", () => {
+  const dir = tmp("winkit-replay-");
+  writeCheckpoint(dir, cp());
+  fs.writeFileSync(path.join(dir, "run-a.checkpoint-2.json"), "{ torn");
+  assert.equal(nextCheckpointSeq(dir, "run-a"), 3, "monotonic across corrupt files");
+  assert.throws(() => writeCheckpoint(dir, cp({ checkpointSeq: 2, state: { step: "retry" } })), /already exists|conflict/i);
+  writeCheckpoint(dir, cp({ checkpointSeq: 3, state: { step: "recovered" } }));
+  const r = resumeCandidate(dir, "run-a");
+  assert.equal(r.checkpoint.checkpointSeq, 3);
+  assert.equal(r.corrupt.length, 1, "corrupt file still named, not erased");
+});
+
+test("replay cursor ahead of journal head: explicit gap, then live frames still flow", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-ahead", { dir });
+  j.append({ n: 1 }); j.append({ n: 2 });
+  const seen = [];
+  const unsub = j.replay(99, (f) => seen.push(f), () => {});
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].event, "journal-gap");
+  assert.equal(seen[0].cursorAhead, true);
+  assert.deepEqual(seen[0].gaps, [{ from: 3, to: 99 }]);
+  j.append({ n: 3 });
+  assert.deepEqual(seen.map((f) => f.seq), [99, 3], "live frame after reset is delivered, not swallowed by the stale cursor");
+  unsub();
+});
+
+test("resume is durable-first: failed append leaves the run paused, never phantom-running", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-resume-fail", { dir });
+  j.append({ n: 1 });
+  assert.equal(j.pause({}), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.writeFileSync(dir, "not a dir");
+  assert.equal(j.resume({}), false, "resume frame could not be journaled");
+  assert.equal(j.meta.status, "paused", "meta must not claim running without a durable run:resumed frame");
+});
+
+test("hash chain: compacted prefix with a non-hash anchor is invalid, not trusted", () => {
+  const dir = tmp("winkit-replay-");
+  const unsigned = { type: "x", seq: 5, t: 5, journalPrev: "not-a-hash" };
+  const journalHash = crypto.createHash("sha256")
+    .update(JSON.stringify(["winkit-journal-v1", "run-forge", unsigned])).digest("hex");
+  fs.writeFileSync(path.join(dir, "run-forge.ndjson"), JSON.stringify({ ...unsigned, journalHash }) + "\n");
+  const j = journalFor("run-forge", dir);
+  const d = j.readDiskDetailed(0);
+  assert.equal(d.invalidAt, 5);
+  assert.deepEqual(d.frames, []);
+});
+
+test("paused crash recovery: meta head syncs to disk so verified export holds", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-paused-head", { dir });
+  j.append({ n: 1 });
+  j.pause({});
+  j.append({ n: 2 }); // appends while paused advance head beyond persisted meta
+  const recovered = journalFor("run-paused-head", dir);
+  assert.equal(recovered.meta.status, "paused");
+  assert.equal(recovered.meta.head, recovered.readDisk(0).at(-1).journalHash);
+  assert.equal(recovered.exportVerified().lastSeq, 3);
+});

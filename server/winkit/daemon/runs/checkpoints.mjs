@@ -44,13 +44,36 @@ export function validateCheckpoint(cp) {
 
 const fileFor = (dir, runId, seq) => path.join(dir, `${runId}.checkpoint-${seq}.json`);
 
-/** Atomically persist a checkpoint. Throws on invalid input (fail closed). */
+/**
+ * Atomically persist a checkpoint. Throws on invalid input (fail closed).
+ * Idempotent under crash-retry: rewriting the identical snapshot at the
+ * same seq is a no-op success, but a different snapshot at an existing seq
+ * (valid or corrupt) is a conflict — the resume point is never silently
+ * replaced and corrupt evidence is never overwritten. Callers allocate
+ * fresh seqs via nextCheckpointSeq, which skips corrupt files too.
+ */
 export function writeCheckpoint(dir, cp) {
   const problem = validateCheckpoint(cp);
   if (problem) throw new Error(`invalid checkpoint: ${problem}`);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = fileFor(dir, cp.runId, cp.checkpointSeq);
-  writeFileAtomicSync(file, JSON.stringify(cp), { mode: 0o600 });
+  const data = JSON.stringify(cp);
+  let existing = null;
+  try { existing = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  if (existing !== null) {
+    const canonical = (v) => {
+      if (Array.isArray(v)) return v.map(canonical);
+      if (v && typeof v === "object") {
+        return Object.fromEntries(Object.keys(v).sort((a, b) => a.localeCompare(b)).map((k) => [k, canonical(v[k])]));
+      }
+      return v;
+    };
+    let same = false;
+    try { same = JSON.stringify(canonical(JSON.parse(existing))) === JSON.stringify(canonical(cp)); } catch { same = false; }
+    if (same) return file;
+    throw new Error(`checkpoint already exists (conflict): ${cp.runId} seq ${cp.checkpointSeq}`);
+  }
+  writeFileAtomicSync(file, data, { mode: 0o600 });
   return file;
 }
 
@@ -91,8 +114,22 @@ export function resumeCandidate(dir, runId) {
   return { checkpoint: latest, reason: corrupt.length ? "recovered-after-corrupt" : "ok", corrupt };
 }
 
-/** Next checkpoint seq for a run (monotonic across restarts). */
+/**
+ * Next checkpoint seq for a run (monotonic across restarts). Corrupt files
+ * count too: allocating their seq would either overwrite the evidence or
+ * collide with writeCheckpoint's conflict refusal, wedging recovery.
+ */
 export function nextCheckpointSeq(dir, runId) {
+  if (!RUN_ID_RE.test(runId ?? "")) return 1;
   const { checkpoints } = listCheckpoints(dir, runId);
-  return (checkpoints[checkpoints.length - 1]?.checkpointSeq ?? 0) + 1;
+  let max = checkpoints.at(-1)?.checkpointSeq ?? 0;
+  const prefix = `${runId}.checkpoint-`;
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return max + 1; }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !name.endsWith(".json")) continue;
+    const seq = Number(name.slice(prefix.length, -".json".length));
+    if (Number.isSafeInteger(seq) && seq > max) max = seq;
+  }
+  return max + 1;
 }

@@ -1,0 +1,111 @@
+// Lane B REPLAY/CHECKPOINT regression suite (apps mirror: journal +
+// checkpoint subset; continuity/UNCERTAIN tests live in server/winkit).
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { tmp } from "./helpers.mjs";
+import { RunJournal, journalFor } from "../daemon/runs/journal.mjs";
+import { writeCheckpoint, resumeCandidate, nextCheckpointSeq } from "../daemon/runs/checkpoints.mjs";
+
+const cp = (over = {}) => ({
+  version: 1, runId: "run-a", parentRunId: null, checkpointSeq: 1,
+  journalSeq: 2, journalHead: "a".repeat(64), status: "paused",
+  takenAt: 1_700_000_000_000, budget: null, state: { step: "build" }, ...over,
+});
+
+
+
+
+
+test("checkpoint snapshot binds journal seq+head and survives crash recovery", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-snap", { dir, meta: { workspaceId: "default", prompt: "p" } });
+  j.append({ type: "assistant", message: { content: [{ type: "text", text: "a" }] } });
+  j.append({ type: "assistant", message: { content: [{ type: "text", text: "b" }] } });
+  const head = j.readDisk(0).at(-1).journalHash;
+  writeCheckpoint(dir, cp({ runId: "run-snap", journalSeq: j.seq, journalHead: head }));
+  j.pause({});
+  const recovered = journalFor("run-snap", dir);
+  const { checkpoint, reason } = resumeCandidate(dir, "run-snap");
+  assert.equal(reason, "ok");
+  assert.equal(checkpoint.journalSeq, 2);
+  assert.equal(checkpoint.journalHead, recovered.readDisk(0)[1].journalHash);
+  assert.equal(recovered.meta.status, "paused");
+});
+
+test("checkpoint write is idempotent for identical content, refuses conflicting overwrite", () => {
+  const dir = tmp("winkit-replay-");
+  writeCheckpoint(dir, cp());
+  writeCheckpoint(dir, cp()); // exact retry after a crash: no-op success
+  assert.throws(
+    () => writeCheckpoint(dir, cp({ state: { step: "different" }, journalSeq: 99 })),
+    /already exists|conflict/i,
+    "same seq, different snapshot must never silently replace the resume point",
+  );
+  assert.equal(resumeCandidate(dir, "run-a").checkpoint.state.step, "build");
+  assert.equal(resumeCandidate(dir, "run-a").checkpoint.journalSeq, 2);
+});
+
+test("corrupt newest checkpoint: next seq skips it instead of overwriting the evidence", () => {
+  const dir = tmp("winkit-replay-");
+  writeCheckpoint(dir, cp());
+  fs.writeFileSync(path.join(dir, "run-a.checkpoint-2.json"), "{ torn");
+  assert.equal(nextCheckpointSeq(dir, "run-a"), 3, "monotonic across corrupt files");
+  assert.throws(() => writeCheckpoint(dir, cp({ checkpointSeq: 2, state: { step: "retry" } })), /already exists|conflict/i);
+  writeCheckpoint(dir, cp({ checkpointSeq: 3, state: { step: "recovered" } }));
+  const r = resumeCandidate(dir, "run-a");
+  assert.equal(r.checkpoint.checkpointSeq, 3);
+  assert.equal(r.corrupt.length, 1, "corrupt file still named, not erased");
+});
+
+test("replay cursor ahead of journal head: explicit gap, then live frames still flow", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-ahead", { dir });
+  j.append({ n: 1 }); j.append({ n: 2 });
+  const seen = [];
+  const unsub = j.replay(99, (f) => seen.push(f), () => {});
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].event, "journal-gap");
+  assert.equal(seen[0].cursorAhead, true);
+  assert.deepEqual(seen[0].gaps, [{ from: 3, to: 99 }]);
+  j.append({ n: 3 });
+  assert.deepEqual(seen.map((f) => f.seq), [99, 3], "live frame after reset is delivered, not swallowed by the stale cursor");
+  unsub();
+});
+
+test("resume is durable-first: failed append leaves the run paused, never phantom-running", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-resume-fail", { dir });
+  j.append({ n: 1 });
+  assert.equal(j.pause({}), true);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.writeFileSync(dir, "not a dir");
+  assert.equal(j.resume({}), false, "resume frame could not be journaled");
+  assert.equal(j.meta.status, "paused", "meta must not claim running without a durable run:resumed frame");
+});
+
+test("hash chain: compacted prefix with a non-hash anchor is invalid, not trusted", () => {
+  const dir = tmp("winkit-replay-");
+  const unsigned = { type: "x", seq: 5, t: 5, journalPrev: "not-a-hash" };
+  const journalHash = crypto.createHash("sha256")
+    .update(JSON.stringify(["winkit-journal-v1", "run-forge", unsigned])).digest("hex");
+  fs.writeFileSync(path.join(dir, "run-forge.ndjson"), JSON.stringify({ ...unsigned, journalHash }) + "\n");
+  const j = journalFor("run-forge", dir);
+  const d = j.readDiskDetailed(0);
+  assert.equal(d.invalidAt, 5);
+  assert.deepEqual(d.frames, []);
+});
+
+test("paused crash recovery: meta head syncs to disk so verified export holds", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-paused-head", { dir });
+  j.append({ n: 1 });
+  j.pause({});
+  j.append({ n: 2 }); // appends while paused advance head beyond persisted meta
+  const recovered = journalFor("run-paused-head", dir);
+  assert.equal(recovered.meta.status, "paused");
+  assert.equal(recovered.meta.head, recovered.readDisk(0).at(-1).journalHash);
+  assert.equal(recovered.exportVerified().lastSeq, 3);
+});
