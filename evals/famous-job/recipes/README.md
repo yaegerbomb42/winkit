@@ -51,10 +51,11 @@ guessed. Flask discovers app.py/wsgi.py/main.py and installs into a venv.
 A static site whose browser script is named app.js/index.js (no
 package.json) is static, not a Node entry — a measured misdetection.
 
-## Daemon gaps pending (outside this lane's territory, not fixed here)
+## Daemon gaps — 1-6 fixed in daemon 2026-12-21 (lane/wave-dec21-focus)
 
-Measured against `server/winkit/daemon/runs/famous-job.mjs` at 515b5976;
-this layer fixes each locally so the daemon can adopt `recipes.mjs`:
+Measured against `server/winkit/daemon/runs/famous-job.mjs` at 515b5976.
+Daemon adopted this layer's logic (same checks/failure categories;
+regressions in `server/winkit/tests/famous-job.test.mjs`). Remaining: 7-8.
 
 1. Daemon pushes a `browser-rendered` check without opening a browser.
 2. Daemon static server returns index.html for every path, masking broken

@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1 wave Dec21: lane/wave-dec21-focus — focus one loop: export rebuild mission-workspace+root VM screenshot, daemon famous-job gaps (evals README 1-6), winkit-source re-snapshot/install verify, board Done/ST7 client-window+mirror fix; #360/#365 held, no deploy/spend/posting
 - CEO1 lane C: lane/c-paired-vm-proof — one-command paired VM/companion proof (detect daemon/companion/Ollama/Claude, start container, screen/action verify, honest blockers, Mac operator prompt); no deploy, #360/#365 held
 - Lane E: lane-e/famous-job-one-thing — FAMOUS JOB ONE THING proof in evals/famous-job/recipes only (fixture + real public GitHub repo -> running -> verified -> change, deterministic recipes, failure honesty, token coverage); daemon wiring gaps reported pending, not touched
 - Lane B: lane/b-replay-checkpoint — REPLAY/CHECKPOINT proof+fix in journal/checkpoint/replay/resume territory only (append, checkpoint snapshot, crash resume idempotent no-re-execute, replay reconstruct, UNCERTAIN reconcile, hash chain); failing-first tests, targeted+make check, PR merge on green gates
