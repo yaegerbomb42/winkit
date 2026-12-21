@@ -87,7 +87,7 @@ function staticServer(rootDir) {
 const SCRIPT_EXTS = [".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts"];
 const isScriptPath = (path) => SCRIPT_EXTS.some((ext) => path.split("?")[0].endsWith(ext));
 const lastLine = (text) => text.trim().split("\n").findLast(Boolean) || "no output";
-const moduleRefs = (text) => [...text.matchAll(/(?:from\s*|import\s*\(?\s*)["'](\/[^"']+)["']/g)].map((m) => m[1]);
+const moduleRefs = (text) => [...text.matchAll(/["'](\/[\w./-]+)["']/g)].map((m) => m[1]).filter(isScriptPath);
 
 async function fetchAsset(port, ref) {
   const path = ref.startsWith("/") ? ref : "/" + ref.replace(/^\.\//, "");
@@ -181,6 +181,36 @@ async function runSetup({ dir, det, skipInstall, installTimeoutMs, ev, checks })
 }
 
 
+async function waitForMarker({ port, timeoutMs, want, reject, getProcState }) {
+  const deadline = Date.now() + timeoutMs;
+  let last = "";
+  while (Date.now() < deadline) {
+    const { procExit, procTail } = getProcState();
+    if (procExit !== null) return { ok: false, category: "preview", error: `process exited ${procExit}: ${lastLine(procTail)}` };
+    try {
+      const preview = await previewBody(port);
+      if (!preview.ok) last = `HTTP ${preview.status}`;
+      else if (!preview.body.includes(want)) last = `marker ${JSON.stringify(want)} not in served HTML/scripts (HTTP ${preview.status})`;
+      else if (reject && preview.body.includes(reject)) last = `old marker ${JSON.stringify(reject)} still served`;
+      else return { ok: true, preview };
+    } catch (e) { last = String(e.cause?.code || e.message); }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  const category = last.startsWith("marker") || last.startsWith("old marker") ? "marker-missing" : "preview";
+  return { ok: false, category, error: last };
+}
+
+function resolveDet(det0) {
+  const recipeDef = RECIPES[det0.recipe];
+  let install = [];
+  if (Array.isArray(recipeDef.install)) install = recipeDef.install;
+  else if (recipeDef.install) install = [recipeDef.install.split(" ")];
+  const env = { ...recipeDef.env };
+  if (det0.flaskApp) env.FLASK_APP = det0.flaskApp;
+  return { ...det0, install, env,
+    start: recipeDef.start ? recipeDef.start.map((a) => a.replace("{entry}", det0.entry || "index.js")) : null };
+}
+
 export async function runFamousJob({ dir, marker = null, change = null, timeoutMs = 60000, installTimeoutMs = 240000, skipInstall = false }) {
   const started = Date.now();
   const checks = [];
@@ -198,14 +228,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
   ev("detected", `${det0.kind}/${det0.recipe ?? "none"}`);
   if (!det0.recipe) return fail("unsupported", det0.reason, { kind: det0.kind });
   if (!marker) return fail("unverified", "no expected marker supplied; a bare HTTP 200 does not prove the right app is running", { kind: det0.kind });
-  const recipeDef = RECIPES[det0.recipe];
-  let install = [];
-  if (Array.isArray(recipeDef.install)) install = recipeDef.install;
-  else if (recipeDef.install) install = [recipeDef.install.split(" ")];
-  const env = { ...recipeDef.env };
-  if (det0.flaskApp) env.FLASK_APP = det0.flaskApp;
-  const det = { ...det0, install, env,
-    start: recipeDef.start ? recipeDef.start.map((a) => a.replace("{entry}", det0.entry || "index.js")) : null };
+  const det = resolveDet(det0);
   checks.push("imported", "supported-detected");
 
   const setupFailure = await runSetup({ dir, det, skipInstall, installTimeoutMs, ev, checks });
@@ -235,22 +258,7 @@ export async function runFamousJob({ dir, marker = null, change = null, timeoutM
       proc.on("error", (e) => { procExit = -1; procTail += String(e.message); });
     }
   };
-  const waitFor = async (want, reject) => {
-    const deadline = Date.now() + timeoutMs;
-    let last = "";
-    while (Date.now() < deadline) {
-      if (procExit !== null) return { ok: false, category: "preview", error: String.raw`process exited ${procExit}: ${lastLine(procTail)}` };
-      try {
-        const p = await previewBody(port);
-        if (!p.ok) last = `HTTP ${p.status}`;
-        else if (!p.body.includes(want)) last = `marker ${JSON.stringify(want)} not in served HTML/scripts (HTTP ${p.status})`;
-        else if (reject && p.body.includes(reject)) last = `old marker ${JSON.stringify(reject)} still served`;
-        else return { ok: true, preview: p };
-      } catch (e) { last = String(e.cause?.code || e.message); }
-      await new Promise((r) => setTimeout(r, 250));
-    }
-    return { ok: false, category: last.startsWith("marker") || last.startsWith("old marker") ? "marker-missing" : "preview", error: last };
-  };
+  const waitFor = (want, reject) => waitForMarker({ port, timeoutMs, want, reject, getProcState: () => ({ procExit, procTail }) });
 
   try {
     await start();
