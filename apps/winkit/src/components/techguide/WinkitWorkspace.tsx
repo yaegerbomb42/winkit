@@ -442,7 +442,7 @@ export function WinkitWorkspace() {
         await log(
           ctrl.signal.aborted ? "Control.Stopped" : "Control.Interrupted",
         );
-      } catch {}
+      } catch (e) { console.warn("mission journal log failed", e); }
       setNote(
         ctrl.signal.aborted
           ? "Stopped. Check any in-flight operations before retrying."

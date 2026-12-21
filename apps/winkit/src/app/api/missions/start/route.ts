@@ -34,7 +34,7 @@ export async function POST(req: Request) {
     Number(req.headers.get("content-length")) > 16000
   )
     return bad("Expected a small JSON request.");
-  const body = await req.json().catch(() => null);
+  const body = await req.json().catch((e) => { console.warn("missions/start: invalid JSON body", e); return null; });
   if (!body || typeof body !== "object") return bad("Invalid request");
   const runId = body.runId ?? randomUUID();
   if (
