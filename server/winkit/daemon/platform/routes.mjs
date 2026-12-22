@@ -353,10 +353,20 @@ export function createPlatformRoutes({
             status: "success",
           });
           // Extensions registry: record the (secret-free) fact of connection
-          // so credential gates know this credential name is present.
-          try { extensionStore?.markConnected(userId, id, { grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion }); } catch { /* registry is best-effort vs the vault write that already landed */ }
+          // and the exact scope grant the action gate enforces. If that
+          // record cannot be persisted, the vault write landed but the
+          // grant did not — reporting success would silently widen a
+          // narrow grant to the no-record compat path, so fail honestly
+          // and let the user reconnect to record it.
+          if (extensionStore) {
+            let recorded = null;
+            try { recorded = extensionStore.markConnected(userId, id, { grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion }); } catch { recorded = null; }
+            if (!recorded) {
+              return { status: 500, body: { ok: false, grantRecorded: false, connector: id, grantedScopes: valid.grantedScopes, error: "credential saved but the scope grant could not be recorded; reconnect " + connectorById(id).name + " to record it before running connector actions" } };
+            }
+          }
         }
-        return { status: saved?.ok ? 200 : 400, body: saved?.ok ? { ...saved, grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion } : saved || { error: "connect failed" } };
+        return { status: saved?.ok ? 200 : 400, body: saved?.ok ? { ...saved, grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion, grantRecorded: !!extensionStore, ...(extensionStore ? {} : { warning: "extensions registry not configured; scope grant is not recorded or enforced on this daemon" }) } : saved || { error: "connect failed" } };
       }
     }
 
