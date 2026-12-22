@@ -358,6 +358,72 @@ export class VmLifecycle {
       ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
   }
 
+  /**
+   * Drive a queue-admitted (`starting`) session's container start.
+   * Serialized + journaled like ensure's start: the routes admit path
+   * used to start unserialized and unjournaled, so a racing ensure
+   * (which also drives `starting`) started a SECOND container on the
+   * same workspace, and the loser's transition then marked the winner
+   * failed/uncertain — orphaned container, slot freed, durable phase
+   * stale. Concurrent admits/ensures now share one start; the second
+   * caller observes `running` and reports already.
+   */
+  admit(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, async () => {
+      const cur = this.manager.get(sessionId);
+      if (!cur) return { ok: false, code: "SESSION_UNKNOWN" };
+      if (cur.state === "running") return { ok: true, already: true, session: cur };
+      if (cur.state === "queued") return { ok: true, queued: true, session: cur };
+      if (cur.state !== "starting") return { ok: false, code: "NOT_ADMITTABLE", state: cur.state, session: cur };
+      return this.#startContainer(cur.userId, cur);
+    });
+  }
+
+  /**
+   * Expire one session if it is STILL expiry-eligible under the lock.
+   * The routes sweep used to transition expired sessions to `stopped`
+   * synchronously (manager.sweep) and stop containers unserialized:
+   * expiring a `snapshotting` session under an in-flight suspend made
+   * suspend's yielded transition throw after its container was removed,
+   * and nothing was journaled. Rechecking inside the serialization
+   * means a suspend/resume that landed first (resetting the idle
+   * clock) wins and the expiry is skipped, never forced.
+   */
+  expire(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, async () => {
+      const reason = this.manager.expiryReason(sessionId, this.now());
+      if (!reason) return { ok: true, skipped: true, session: this.manager.get(sessionId) };
+      const r = await this.#stop(sessionId, reason);
+      return { ...r, stopped: r.ok };
+    });
+  }
+
+  /**
+   * Disk-quota stop, serialized + journaled, quota rechecked under the
+   * lock. Unserialized, the sweep's stop raced suspend: suspend
+   * snapshotted and yielded under it, then the sweep transitioned
+   * yielded->stopped while durable phase still claimed suspended.
+   */
+  stopForQuota(sessionId) {
+    const s = this.manager.get(sessionId);
+    if (!s) return Promise.resolve({ ok: false, code: "SESSION_UNKNOWN" });
+    return this.#serialized(s.userId, async () => {
+      const cur = this.manager.get(sessionId);
+      if (!cur || !["running", "paused"].includes(cur.state)) {
+        return { ok: true, skipped: true, session: cur };
+      }
+      let over = false;
+      try { over = !!this.executor.quota(cur).over; } catch { over = false; }
+      if (!over) return { ok: true, skipped: true, session: cur };
+      const r = await this.#stop(sessionId, "disk_quota");
+      return { ...r, stopped: r.ok };
+    });
+  }
+
   /** Suspend idle running/paused sessions; yielded already costs nothing. */
   async sweepIdle(at = this.now()) {
     const suspended = [];
