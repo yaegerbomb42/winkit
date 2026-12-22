@@ -405,6 +405,10 @@
         : "Saved (not probed, not validated): " + c.name + " · " + c.model +
           ". It is now the active provider; the first run will verify " +
           (isLocal(p) ? "it is actually running." : "the key.");
+      /* A swallowed storage failure would make "Connected" a lie after
+         reload; disclose it in the same status line. */
+      if (typeof settingsPersistFailed !== "undefined" && settingsPersistFailed)
+        $id("pp-status").textContent += " Warning: this browser could not save settings (storage full or blocked), so the connection will not survive a reload.";
       if (typeof refreshModelLink === "function") refreshModelLink();
     };
     const guard = (c, probe) => {
