@@ -75,7 +75,10 @@ export const SECRET_PATTERNS = [
 export function redactString(value) {
   let out = String(value ?? "");
   for (const re of SECRET_PATTERNS) {
-    out = out.replace(re, (m, prefix, at) => (prefix ? prefix + REDACTED + (at === "@" ? "@" : "") : REDACTED));
+    // typeof guard: for capture-less patterns the callback's second arg is
+    // the match OFFSET (a number), not a prefix — without it every bare
+    // secret redacted to "<offset>[redacted]" (chronos-timeline exact test).
+    out = out.replace(re, (m, prefix, at) => (typeof prefix === "string" && prefix ? prefix + REDACTED + (at === "@" ? "@" : "") : REDACTED));
   }
   // Host home paths leak the owner's username; keep the shape, drop the name.
   out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");

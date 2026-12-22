@@ -105,3 +105,11 @@ test("deep redaction: past the depth cap the subtree is dropped, not leaked", ()
   for (let i = 0; i < 16; i++) deep = { next: deep };
   assert.ok(!JSON.stringify(redactValue(deep)).includes("sk_" + "live_"));
 });
+
+test("exact output: no match-offset digits leak into the marker", () => {
+  // Regression: capture-less patterns passed the replace-callback offset
+  // as "prefix", yielding e.g. "Authorization: 15[redacted]".
+  assert.equal(redactString("Authorization: Bearer abcdefghijklmnop"), "Authorization: [redacted]");
+  assert.equal(redactString("key sk-abcdefghijklmnop end"), "key [redacted] end");
+  assert.equal(redactString("Cookie: session=abc123def456"), "Cookie: [redacted]");
+});
