@@ -109,3 +109,66 @@ test("paused crash recovery: meta head syncs to disk so verified export holds", 
   assert.equal(recovered.meta.head, recovered.readDisk(0).at(-1).journalHash);
   assert.equal(recovered.exportVerified().lastSeq, 3);
 });
+
+// Meta-persist irreversibility (CEO1 2026-12-22): a transient meta write
+// failure at finish/pause must not permanently strand the on-disk status at
+// "running" — crash recovery reads that as interrupted and can re-act a
+// completed/paused run. Block meta writes by replacing the meta file with a
+// directory (rename onto a directory fails for any uid).
+const blockMeta = (j) => { fs.rmSync(j.metaFile, { force: true }); fs.mkdirSync(j.metaFile); };
+const unblockMeta = (j) => fs.rmdirSync(j.metaFile);
+
+test("finish meta-persist failure is retryable; first terminal status wins", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-finish-retry", { dir, meta: { prompt: "p" } });
+  j.append({ n: 1 });
+  blockMeta(j);
+  assert.equal(j.finish("completed"), false, "unpersisted terminal meta is surfaced, not claimed");
+  assert.equal(j.meta.status, "completed");
+  unblockMeta(j);
+  assert.equal(j.finish("error"), true, "retry persists instead of early-returning on terminal status");
+  const disk = JSON.parse(fs.readFileSync(j.metaFile, "utf8"));
+  assert.equal(disk.status, "completed", "first terminal status is absorbing; retry only persists it");
+  assert.equal(journalFor("run-finish-retry", dir).meta.status, "completed", "recovery never resurrects it as interrupted");
+  assert.equal(j.finish("completed"), false, "already-persisted terminal finish stays a no-op");
+});
+
+test("pause meta-persist failure: durable run:paused frame recovers as paused, retry persists", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-pause-retry", { dir, meta: { prompt: "p" } });
+  j.append({ n: 1 });
+  const runningMeta = fs.readFileSync(j.metaFile, "utf8");
+  blockMeta(j);
+  assert.equal(j.pause({ reason: "machine-heartbeat-lost" }), true, "frame is durable, so the pause itself happened");
+  // Crash before any meta retry: disk meta still says running, frame says paused.
+  unblockMeta(j);
+  fs.writeFileSync(j.metaFile, runningMeta);
+  const recovered = journalFor("run-pause-retry", dir);
+  assert.equal(recovered.meta.status, "paused", "recovery derives paused from the durable frame, not stale running meta");
+  assert.equal(recovered.meta.pauseReason, "machine-heartbeat-lost");
+  // Live retry persists the paused meta.
+  blockMeta(j);
+  assert.equal(j.pause({}), false, "paused-but-unpersisted retry reports the persist failure");
+  unblockMeta(j);
+  assert.equal(j.pause({}), true, "paused-but-unpersisted retry persists once writes recover");
+  assert.equal(JSON.parse(fs.readFileSync(j.metaFile, "utf8")).status, "paused");
+});
+
+test("resume meta-persist failure: durable run:resumed frame recovers as error, not resumable-paused", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-resume-retry", { dir, meta: { prompt: "p" } });
+  j.append({ n: 1 });
+  assert.equal(j.pause({}), true);
+  const pausedMeta = fs.readFileSync(j.metaFile, "utf8");
+  blockMeta(j);
+  assert.equal(j.resume({}), true, "frame is durable, so the resume itself happened");
+  unblockMeta(j);
+  fs.writeFileSync(j.metaFile, pausedMeta);
+  const recovered = journalFor("run-resume-retry", dir);
+  assert.equal(recovered.meta.status, "error", "a resumed-then-crashed run is not offered as cleanly paused");
+  blockMeta(j);
+  assert.equal(j.resume({}), false, "running-but-unpersisted retry reports the persist failure");
+  unblockMeta(j);
+  assert.equal(j.resume({}), true, "running-but-unpersisted retry persists once writes recover");
+  assert.equal(JSON.parse(fs.readFileSync(j.metaFile, "utf8")).status, "running");
+});
