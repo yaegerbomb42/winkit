@@ -94,3 +94,23 @@ test("perf-budget CLI measures landing + catalog and emits verdicts", () => {
   const runtime = r.surfaces.find((s) => s.surface === "runtime");
   assert.equal(runtime.status, "uncertain");
 });
+
+test("audit fix: prototype surface / invalid limits / non-number values never pass", () => {
+  for (const s of ["constructor", "__proto__", "toString"]) {
+    assert.throws(() => evaluateSurface(s, {}), /unknown surface/);
+  }
+  assert.equal(evaluateMetric("x", 10, { warn: NaN, fail: NaN }).status, "fail");
+  assert.equal(evaluateMetric("x", 10, { warn: 200, fail: 100 }).status, "fail");
+  assert.equal(evaluateMetric("x", "999999", { warn: 100, fail: 200 }).status, "uncertain");
+  assert.equal(evaluateMetric("x", true, { warn: 100, fail: 200 }).status, "uncertain");
+  assert.equal(percentile([1, 2, 3], NaN), null);
+  assert.equal(percentile([1, "x", 3], 95), null);
+  assert.equal(percentile([1, 2, 3], 101), null);
+});
+
+test("audit fix: regression floors are per-unit (requests/CLS/ms can fail)", () => {
+  assert.equal(evaluateMetric("requests", 30, { warn: 20, fail: 40 }, { baseline: 14 }).status, "fail");
+  assert.equal(evaluateMetric("cls", 0.24, { warn: 0.1, fail: 0.25 }, { baseline: 0.05 }).status, "fail");
+  assert.equal(evaluateMetric("lcpMs", 3900, { warn: 2500, fail: 4000 }, { baseline: 1000 }).status, "fail");
+  assert.equal(evaluateMetric("gzipBytes", 105 * 1024, { warn: 200 * 1024, fail: 300 * 1024 }, { baseline: 100 * 1024 }).status, "pass");
+});

@@ -51,12 +51,27 @@ export const PERF_BUDGETS = Object.freeze({
 // more than both 5% and the absolute floor (floor keeps tiny metrics
 // from failing on noise; 5% keeps big ones honest).
 export const REGRESSION = Object.freeze({ ratio: 0.05, floor: 8 * KB });
+// Per-metric regression floors in the metric's own unit: an 8KB floor on
+// requests/CLS/ms made those regressions mathematically unable to fail.
+export function regressionFloor(metric) {
+  if (metric.endsWith("Bytes")) return 8 * KB;
+  if (metric === "requests") return 2;
+  if (metric === "cls") return 0.02;
+  if (metric.endsWith("Ms")) return 50;
+  return 0;
+}
 
 const RANK = { pass: 0, warn: 1, uncertain: 2, fail: 3 };
 
 export function evaluateMetric(metric, value, limits, opts = {}) {
-  const base = { metric, value: value ?? null, warn: limits.warn, fail: limits.fail };
-  if (value === undefined || value === null || Number.isNaN(value) || value < 0) {
+  const base = { metric, value: value ?? null, warn: limits?.warn ?? null, fail: limits?.fail ?? null };
+  // Invalid limits or non-number values never pass: NaN limits made every
+  // comparison false and reported "pass".
+  if (!limits || !Number.isFinite(limits.warn) || !Number.isFinite(limits.fail)
+    || limits.warn < 0 || limits.fail < limits.warn) {
+    return { ...base, status: "fail", reason: "invalid budget limits" };
+  }
+  if (typeof value !== "number" || Number.isNaN(value) || value < 0) {
     return { ...base, status: "uncertain", reason: "not measured" };
   }
   if (!Number.isFinite(value)) {
@@ -65,7 +80,7 @@ export function evaluateMetric(metric, value, limits, opts = {}) {
   const baseline = opts.baseline;
   if (Number.isFinite(baseline) && baseline > 0) {
     const growth = value - baseline;
-    const allowance = Math.max(baseline * REGRESSION.ratio, opts.floor ?? REGRESSION.floor);
+    const allowance = Math.max(baseline * REGRESSION.ratio, opts.floor ?? regressionFloor(metric));
     if (growth > allowance) {
       return {
         ...base, status: "fail", baseline,
@@ -79,19 +94,23 @@ export function evaluateMetric(metric, value, limits, opts = {}) {
 }
 
 export function evaluateSurface(surface, measured = {}, baselines = {}) {
-  const table = PERF_BUDGETS[surface];
+  // Own-property only: "constructor"/"__proto__" resolved through the
+  // prototype to a truthy non-table and reported pass with zero verdicts.
+  const table = Object.hasOwn(PERF_BUDGETS, surface) ? PERF_BUDGETS[surface] : null;
   if (!table) throw new Error(`unknown surface: ${surface}`);
   const verdicts = Object.entries(table).map(([metric, limits]) =>
-    evaluateMetric(metric, measured[metric], limits, { baseline: baselines[metric] }));
+    evaluateMetric(metric, measured?.[metric], limits, { baseline: baselines?.[metric] }));
   const status = verdicts.reduce(
     (worst, v) => (RANK[v.status] > RANK[worst] ? v.status : worst), "pass");
-  return { surface, status, measured, verdicts };
+  return { surface, status, measured: { ...(measured ?? {}) }, verdicts };
 }
 
 // Nearest-rank percentile. Returns null for no samples — callers must
 // surface that as UNCERTAIN, not 0.
 export function percentile(samples, p) {
-  if (!samples?.length) return null;
+  if (!Array.isArray(samples) || !samples.length || samples.length > 100000) return null;
+  if (typeof p !== "number" || !Number.isFinite(p) || p <= 0 || p > 100) return null;
+  if (samples.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0)) return null;
   const sorted = [...samples].sort((a, b) => a - b);
   const rank = Math.ceil((p / 100) * sorted.length);
   return sorted[Math.min(sorted.length - 1, Math.max(0, rank - 1))];

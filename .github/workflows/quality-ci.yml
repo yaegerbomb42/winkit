@@ -27,7 +27,7 @@ jobs:
           PERF_JSON: ${{ runner.temp }}/perf-budget.json
         run: |
           set +e
-          node ops/scripts/perf-budget.mjs --json > "$PERF_JSON"
+          node ops/scripts/perf-budget.mjs --json --baseline ops/perf-baseline.json > "$PERF_JSON"
           echo "perf-budget exit: $?"
           node --input-type=module - "$PERF_JSON" <<'EOF'
           import { readFileSync } from "node:fs";
@@ -48,7 +48,11 @@ jobs:
               console.log(`ok ${s.surface}: ${s.status}`);
             }
           }
-          if (!(r.surfaces ?? []).length) { console.log("::error title=perf-budget::no surfaces in report"); failed = true; }
+          for (const req of ["app:winkit", "landing", "catalog"]) {
+              if (!(r.surfaces ?? []).some((s) => s.surface === req)) {
+                console.log(`::error title=perf-budget::required surface missing: ${req}`); failed = true;
+              }
+            }
           if (failed) process.exit(1);
           EOF
   check-bridge:
