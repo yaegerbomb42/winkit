@@ -50,6 +50,27 @@
     } catch { return "host-changed"; }
   }
 
+  /* Connect honesty: a save/probe with no key (non-local) or no model is
+     not a connection, whatever the button says. Probe may omit the model
+     because it discovers the live list; save-without-probe may not. */
+  function connectDecision(input) {
+    const key = String((input && input.key) || "").trim();
+    const model = String((input && input.model) || "").trim();
+    if (!input.local && !key) return { ok: false,
+      reason: "Paste a key first — only local providers connect without one. Nothing was sent or saved." };
+    if (!model && !input.probe) return { ok: false,
+      reason: "Pick or type a model first, or use Probe & save to discover the live list. Nothing was saved." };
+    return { ok: true, reason: "" };
+  }
+
+  /* Disconnecting the active provider must not leave it as the active
+     route: readiness would keep pointing at a provider with no key. */
+  function afterDisconnect(active, removedId) {
+    if (!active || active.providerId !== removedId)
+      return { providerId: (active && active.providerId) || "gemini", model: (active && active.model) || "" };
+    return { providerId: "gemini", model: "" };
+  }
+
   /* Diff a refreshed catalog against the accepted one. Churn among
      providers the user never connected auto-accepts with a count; anything
      that touches a connected provider — removal, API host swap, the active
@@ -343,10 +364,18 @@
       settings.model = c.model;
       if (offered) settings.validated[p.id] = offered;
       saveSettings();
-      $id("pp-status").textContent = "Connected: " + c.name + " · " + c.model + ". It is now the active provider.";
+      /* Only a probe earns "Connected". Save-without-probe is a saved,
+         unverified route — say so; the first run verifies it. */
+      $id("pp-status").textContent = offered
+        ? "Connected: " + c.name + " · " + c.model + ". It is now the active provider."
+        : "Saved (not probed, not validated): " + c.name + " · " + c.model +
+          ". It is now the active provider; the first run will verify " +
+          (isLocal(p) ? "it is actually running." : "the key.");
       if (typeof refreshModelLink === "function") refreshModelLink();
     };
-    const guard = (c) => {
+    const guard = (c, probe) => {
+      const decision = connectDecision({ local: isLocal(p), key: c.key, model: c.model, probe: !!probe });
+      if (!decision.ok) { $id("pp-status").textContent = decision.reason; return null; }
       if (!c.base) { $id("pp-status").textContent = "Add a base URL first."; return null; }
       const base = safeProviderBase(c.base, !!c.key);
       if (!base) { $id("pp-status").textContent = "Refused: with a key, the base must be https (or http on loopback); keyless local may use http on LAN. Nothing was sent or saved."; return null; }
@@ -358,29 +387,54 @@
       c.base = base;
       return c;
     };
-    $id("pp-save").onclick = () => { const c = guard(collect()); if (c) save(c); };
+    $id("pp-save").onclick = () => { const c = guard(collect(), false); if (c) save(c); };
     $id("pp-probe").onclick = async () => {
-      const c = guard(collect());
+      const c = guard(collect(), true);
       if (!c) return;
+      /* Bounded + single-flight: a hung or hostile /models endpoint must
+         not wedge setup or stream an unbounded body into the tab. */
+      const buttons = ["pp-probe", "pp-save", "pp-remove"].map($id).filter(Boolean);
+      buttons.forEach((b) => { b.disabled = true; });
+      $id("pp-probe").disabled = true;
       $id("pp-status").textContent = "Probing " + c.base + "/models …";
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 15000);
       try {
-        const r = await fetch(c.base + "/models", { headers: c.key ? { Authorization: "Bearer " + c.key } : {} });
+        const r = await fetch(c.base + "/models", {
+          headers: c.key ? { Authorization: "Bearer " + c.key } : {},
+          signal: ctl.signal });
         if (!r.ok) throw new Error("HTTP " + r.status);
-        const j = await r.json();
-        const offered = (j.data || []).map((m) => m.id).filter(Boolean);
+        const text = await r.text();
+        if (text.length > 1024 * 1024) throw new Error("models response too large");
+        const j = JSON.parse(text);
+        const offered = (Array.isArray(j.data) ? j.data : [])
+          .map((m) => m && typeof m.id === "string" ? m.id.slice(0, 200) : "")
+          .filter(Boolean).slice(0, 200);
         if (!offered.length) throw new Error("no models returned");
         if (!offered.includes(c.model)) c.model = offered[0];
-        save(c, offered.slice(0, 200));
+        save(c, offered);
         $id("pp-status").textContent += " Probe OK — " + offered.length + " models live.";
       } catch (e) {
-        $id("pp-status").textContent = "Probe failed (" + redact(String(e.message || e), c.key) + "). Key not saved. Check base URL/key, or Save without probe if this provider blocks browser calls (CORS).";
+        const why = e && e.name === "AbortError"
+          ? "probe timed out after 15s" : redact(String(e.message || e), c.key);
+        $id("pp-status").textContent = "Probe failed (" + why + "). Key not saved. Check base URL/key, or Save without probe if this provider blocks browser calls (CORS).";
+      } finally {
+        clearTimeout(timer);
+        buttons.forEach((b) => { b.disabled = false; });
       }
     };
     const rm = $id("pp-remove");
     if (rm) rm.onclick = () => {
       delete settings.keys[p.id];
       if (settings.customProviders) delete settings.customProviders[p.id];
-      saveSettings(); renderList();
+      if (settings.validated) delete settings.validated[p.id];
+      const next = afterDisconnect(
+        { providerId: settings.providerId, model: settings.model }, p.id);
+      settings.providerId = next.providerId;
+      settings.model = next.model;
+      saveSettings();
+      if (typeof refreshModelLink === "function") refreshModelLink();
+      renderList();
     };
   }
 
