@@ -65,7 +65,9 @@ Installer options (passed through to install.mjs):
   --purge --yes    With --uninstall: also delete all Winkit data in the prefix
   --json           Machine-readable output
 
-Winkit needs Node.js 22+ (22 LTS or newer). Docker is optional:
+WINKIT_INSTALL_BASE_URL may point the piped download at a mirror; it must be
+https (http only for loopback). Winkit needs Node.js 22+ (22 LTS or newer).
+Docker is optional:
 only the computer-use VM needs it. On Windows use scripts/install.ps1 and WSL2.
 EOF
 }
@@ -77,7 +79,7 @@ have() {
 check_environment() {
   local dry_run=$1
   local os arch arch_label os_label os_ok node_ok node_detail node_major node_version
-  local npm_detail docker_cmd docker_detail candidate colima_found orbstack_found desktop_found
+  local npm_detail npm_ok git_detail docker_cmd docker_detail candidate colima_found orbstack_found desktop_found
 
   os=$(uname -s 2>/dev/null || printf 'unknown')
   arch=$(uname -m 2>/dev/null || printf 'unknown')
@@ -125,10 +127,20 @@ check_environment() {
     node_detail="v${node_version} is too old (need >= ${MIN_NODE_MAJOR})"
   fi
 
+  npm_ok=1
   if have npm; then
     npm_detail=$(npm --version 2>/dev/null || printf 'found')
   else
-    npm_detail="not found (usually ships with Node.js)"
+    # The installer runs npm ci / npm run build; without npm the install
+    # cannot work, so --check must fail rather than print next steps.
+    npm_ok=0
+    npm_detail="not found (required: the installer runs npm ci; it usually ships with Node.js)"
+  fi
+
+  if have git; then
+    git_detail="found"
+  else
+    git_detail="not found (the one-command install clones with git; installing from a checkout does not need it)"
   fi
 
   docker_cmd=""
@@ -174,6 +186,7 @@ check_environment() {
   printf '  %-8s %s\n' "os" "$os_label"
   printf '  %-8s %s\n' "node" "$node_detail"
   printf '  %-8s %s\n' "npm" "$npm_detail"
+  printf '  %-8s %s\n' "git" "$git_detail"
   printf '  %-8s %s\n' "docker" "$docker_detail"
   if have ollama; then
     printf '  %-8s %s\n' "ollama" "found (the installer reuses it and pulls the model your hardware tier recommends)"
@@ -190,6 +203,10 @@ check_environment() {
   fi
   if [ "$node_ok" -eq 0 ]; then
     printf '\nInstall Node.js %s+ from %s and re-run --check.\n' "$MIN_NODE_MAJOR" "$NODE_DOWNLOAD_URL"
+    return 1
+  fi
+  if [ "$npm_ok" -eq 0 ]; then
+    printf '\nInstall npm (it ships with Node.js %s+ from %s) and re-run --check.\n' "$MIN_NODE_MAJOR" "$NODE_DOWNLOAD_URL"
     return 1
   fi
   if [ "$node_major" -lt "$RECOMMENDED_NODE_MAJOR" ]; then
@@ -209,13 +226,15 @@ check_environment() {
   return 0
 }
 
-# Download one installer file. A failed download (network down, 404, ...)
-# is a plain, actionable error: say which file could not be fetched, tell
-# the operator to check the connection, and stop. Without this, `set -e`
-# would kill the script with curl's own terse message.
+# Download one installer file. The protocol is pinned for the initial
+# request and every redirect, so an https base can never be downgraded.
+# A failed download (network down, 404, ...) is a plain, actionable
+# error: say which file could not be fetched, tell the operator to
+# check the connection, and stop. Without this, `set -e` would kill
+# the script with curl's own terse message.
 fetch_install_file() {
-  local url="$1" out="$2"
-  if ! curl -fsSL "$url" -o "$out"; then
+  local proto="$1" url="$2" out="$3"
+  if ! curl -fsSL --proto "=$proto" --proto-redir "=$proto" "$url" -o "$out"; then
     printf 'install failed: could not download %s (check your connection)\n' "$url" >&2
     exit 1
   fi
@@ -227,7 +246,7 @@ want_helper() {
 }
 
 run_installer() {
-  local here tmp base status
+  local here tmp base proto status
 
   # Local checkout only when invoked as a real file next to install.mjs.
   # Piped via stdin, $0 is the shell name and there is no local installer.
@@ -240,10 +259,7 @@ run_installer() {
             # Strip --helper; the rest are helper.mjs flags (array-safe).
             helper_args=()
             for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-            if [ ${#helper_args[@]} -gt 0 ]; then
-              exec node "$here/helper.mjs" "${helper_args[@]}"
-            fi
-            exec node "$here/helper.mjs"
+            exec node "$here/helper.mjs" ${helper_args[@]+"${helper_args[@]}"}
           fi
         done
         exec node "$here/install.mjs" "$@"
@@ -261,26 +277,42 @@ run_installer() {
   fi
 
   base=${WINKIT_INSTALL_BASE_URL:-$DEFAULT_INSTALL_BASE_URL}
+  while case "$base" in */) true ;; *) false ;; esac; do base=${base%/}; done
+  # Piped mode downloads code and executes it: refuse a cleartext or
+  # non-http base (loopback http is allowed for a local dev mirror) and
+  # any embedded credentials, before fetching anything.
+  case "$base" in
+    *' '*|*://*@*)
+      printf '%s\n' "WINKIT_INSTALL_BASE_URL must be an https URL without credentials (got: $base)" >&2
+      return 1
+      ;;
+    https://*) proto=https ;;
+    http://127.0.0.1|http://127.0.0.1[:/]*|http://localhost|http://localhost[:/]*|'http://[::1]'|'http://[::1]'[:/]*) proto=http ;;
+    *)
+      printf '%s\n' "WINKIT_INSTALL_BASE_URL must be an https URL (http only for loopback; got: $base)" >&2
+      return 1
+      ;;
+  esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/winkit-install.XXXXXX")
   # tmp is local to run_installer; the EXIT trap can fire after that scope
   # is gone, so expand defensively (an unset tmp must not error under -u).
   trap 'rm -rf "${tmp:-}"' EXIT INT TERM
   mkdir -p "$tmp/scripts/lib" "$tmp/shared"
-  fetch_install_file "$base/install.mjs" "$tmp/scripts/install.mjs"
-  fetch_install_file "$base/lib/install-config.mjs" "$tmp/scripts/lib/install-config.mjs"
-  fetch_install_file "$base/lib/helper.mjs" "$tmp/scripts/lib/helper.mjs"
-  fetch_install_file "$base/lib/atomic-write.mjs" "$tmp/scripts/lib/atomic-write.mjs"
-  fetch_install_file "$base/lib/timing.mjs" "$tmp/scripts/lib/timing.mjs"
-  fetch_install_file "${base%/scripts}/shared/hardware.mjs" "$tmp/shared/hardware.mjs"
-  fetch_install_file "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
-  fetch_install_file "$base/local-service.mjs" "$tmp/scripts/local-service.mjs"
+  fetch_install_file "$proto" "$base/install.mjs" "$tmp/scripts/install.mjs"
+  fetch_install_file "$proto" "$base/lib/install-config.mjs" "$tmp/scripts/lib/install-config.mjs"
+  fetch_install_file "$proto" "$base/lib/helper.mjs" "$tmp/scripts/lib/helper.mjs"
+  fetch_install_file "$proto" "$base/lib/atomic-write.mjs" "$tmp/scripts/lib/atomic-write.mjs"
+  fetch_install_file "$proto" "$base/lib/timing.mjs" "$tmp/scripts/lib/timing.mjs"
+  fetch_install_file "$proto" "${base%/scripts}/shared/hardware.mjs" "$tmp/shared/hardware.mjs"
+  fetch_install_file "$proto" "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
+  fetch_install_file "$proto" "$base/local-service.mjs" "$tmp/scripts/local-service.mjs"
   # Helper files only when --helper was requested (plain installs fetch
   # exactly what install.mjs imports, nothing more). Same layout as the
   # repo so relative imports resolve.
   if want_helper "$@"; then
-    fetch_install_file "$base/helper.mjs" "$tmp/scripts/helper.mjs"
+    fetch_install_file "$proto" "$base/helper.mjs" "$tmp/scripts/helper.mjs"
     # helper.mjs imports lib/helper.mjs (fetched above) + shared/hardware.mjs (fetched above) + lib/service-unit.mjs.
-    fetch_install_file "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
+    fetch_install_file "$proto" "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
   fi
 
   entry="$tmp/scripts/install.mjs"
@@ -289,9 +321,7 @@ run_installer() {
       entry="$tmp/scripts/helper.mjs"
       helper_args=()
       for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-      if [ ${#helper_args[@]} -gt 0 ]; then
-        set -- "${helper_args[@]}"
-      fi
+      set -- ${helper_args[@]+"${helper_args[@]}"}
       break
     fi
   done
