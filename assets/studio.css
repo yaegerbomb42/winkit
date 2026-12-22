@@ -104,6 +104,8 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 .pp-card:hover{border-color:#a78bfa}.pp-card span{color:#9aa6ba;font-size:12px}
 .pp-tag{font-style:normal;font-size:10px;text-transform:uppercase;letter-spacing:.06em;padding:2px 7px;border-radius:999px;width:max-content;background:#ffffff14}
 .pp-tag.free{background:#14532d}.pp-tag.local{background:#1e3a5f}.pp-tag.paid{background:#4a2c14}.pp-tag.on{background:#0f766e}
+.pp-card .pp-desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#9aa6ba;font-size:11px;line-height:1.35;overflow-wrap:anywhere}
+.pp-card .pp-reason{color:#f0b45a;font-size:11px;font-weight:600;line-height:1.3;overflow-wrap:anywhere}
 #pp-body label{display:block;margin:12px 0;font-size:13px;color:#c4cddc}
 #pp-body input,#pp-body select{width:100%;margin-top:5px;padding:11px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:inherit;font-size:16px;min-height:48px}
 .pp-keyrow{display:flex;gap:6px}.pp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
