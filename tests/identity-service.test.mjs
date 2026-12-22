@@ -191,3 +191,46 @@ test("audit ledger hash-chained, no secrets/codes/emails; snapshot restore atomi
   assert.equal(code(() => s2.restore(corrupt)), "snapshot_corrupt");
   assert.equal(s2.mfaStatus("alice@example.com").enabled, true); // unchanged
 });
+
+test("audit-fix: confirm guesses lock out; signup buckets bounded; restore validated; snapshot copy", async () => {
+  const s = svc();
+  const { secret } = s.beginMfaEnrollment("victim@example.com");
+  for (let i = 0; i < IDENTITY_LIMITS.maxFailures; i++) {
+    assert.equal(code(() => s.confirmMfa("victim@example.com", "000000")), "mfa_invalid");
+  }
+  // Even the correct code is refused while locked (was: unlimited guesses).
+  assert.equal(code(() => s.confirmMfa("victim@example.com", totpCode(secret, { at: s.at() }))), "mfa_locked");
+  s.advance(IDENTITY_LIMITS.lockoutMs + 1000);
+  // Pending (10m) expired during lockout (15m): re-enroll, then confirm works.
+  const again = s.beginMfaEnrollment("victim@example.com");
+  assert.equal(s.confirmMfa("victim@example.com", totpCode(again.secret, { at: s.at() })).enabled, true);
+
+  // Unique-key signup spray cannot grow buckets past the cap.
+  const s2 = svc();
+  let denied = 0;
+  for (let i = 0; i < IDENTITY_LIMITS.signupMaxKeys + 500; i++) {
+    if (!s2.checkSignup({ email: `u${i}@d${i}.com`, ip: `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` }).allowed) denied++;
+  }
+  assert.ok(denied > 0, "spray beyond cap denied");
+  assert.ok(s2.signup.email.size <= IDENTITY_LIMITS.signupMaxKeys);
+  s2.advance(IDENTITY_LIMITS.signupWindowMs + 1000);
+  assert.equal(s2.checkSignup({ email: "fresh@example.com", ip: "192.0.2.1" }).allowed, true);
+
+  // Restore rejects poisoned shapes even with a recomputed integrity hash.
+  const { createHash } = await import("node:crypto");
+  const sha = (x) => createHash("sha256").update(x).digest("hex");
+  const forge = (body) => ({ ...body, integrity: sha(JSON.stringify(body)) });
+  const base = { id: "a@example.com", secret: null, pending: null, recoveryHashes: [], lastCounter: -1, failures: 0, lockedUntil: 0 };
+  assert.equal(code(() => s.restore(forge({ v: 1, accounts: [base, base], auditLog: [] }))), "snapshot_corrupt");
+  assert.equal(code(() => s.restore(forge({ v: 1, accounts: [{ ...base, failures: "x" }], auditLog: [] }))), "snapshot_corrupt");
+  assert.equal(code(() => s.restore(forge({ v: 1, accounts: [{ ...base, recoveryHashes: Array(100).fill("a".repeat(64)) }], auditLog: [] }))), "snapshot_corrupt");
+  assert.equal(code(() => s.restore(forge({ v: 1, accounts: [], auditLog: Array(IDENTITY_LIMITS.auditMax + 1).fill({}) }))), "snapshot_corrupt");
+  assert.equal(s.mfaStatus("victim@example.com").enabled, true); // untouched
+
+  // Snapshot is a copy: mutating it cannot reach live state.
+  const snap = s.snapshot();
+  snap.auditLog.push({ forged: true });
+  assert.ok(!s.audit().some((e) => e.forged));
+  const seqs = s.audit().map((e) => e.seq);
+  assert.equal(new Set(seqs).size, seqs.length);
+});

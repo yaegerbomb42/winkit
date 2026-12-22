@@ -29,6 +29,11 @@
 // - Hash-chained audit ledger with hashed account ids; secrets, codes and
 //   raw emails never enter it.
 //
+// CALLER CONTRACT (wiring slice must enforce): begin/confirm/disable/
+// regenerate/export/delete act on an account id with no actor check in
+// this core — the HTTP layer must authenticate that the caller IS that
+// account (or an operator for snapshot/restore, which carry TOTP
+// secrets). Wiring any of these unauthenticated is account takeover.
 // Honest limits: in-memory state (snapshot/restore for the caller's
 // persistence; the snapshot contains TOTP secrets, so the caller must
 // store it encrypted/private like the vault — recovery codes are hashes
@@ -53,6 +58,8 @@ export const IDENTITY_LIMITS = Object.freeze({
   maxAccounts: 100_000,
   maxStores: 64,
   auditMax: 10_000,
+  signupMaxKeys: 20_000, // per bucket; spray beyond this fails closed
+  exportMaxBytes: 10 * 1024 * 1024,
 });
 
 export class IdentityError extends Error {
@@ -139,11 +146,12 @@ export class IdentityService {
     this.stores = new Map();   // name -> {export, delete}
     this.signup = { ip: new Map(), email: new Map(), domain: new Map() };
     this.auditLog = [];
+    this.auditSeq = 0;
   }
 
   #audit(event, accountId) {
     const prev = this.auditLog.length ? this.auditLog[this.auditLog.length - 1].hash : "0".repeat(64);
-    const entry = { seq: this.auditLog.length, at: this.now(), event, account: accountId ? sha256(accountId) : null, prev };
+    const entry = { seq: this.auditSeq++, at: this.now(), event, account: accountId ? sha256(accountId) : null, prev };
     entry.hash = sha256(JSON.stringify(entry));
     this.auditLog.push(entry);
     if (this.auditLog.length > IDENTITY_LIMITS.auditMax) this.auditLog.splice(0, this.auditLog.length - IDENTITY_LIMITS.auditMax);
@@ -194,8 +202,9 @@ export class IdentityService {
     const a = this.#account(accountId);
     if (!a?.pending) throw new IdentityError("enrollment_expired", "no pending enrollment");
     if (this.now() > a.pending.exp) { a.pending = null; throw new IdentityError("enrollment_expired", "enrollment expired"); }
+    this.#checkLocked(a); // confirm guesses count toward the same lockout
     const matched = this.#matchTotp(a.pending.secret, String(codeInput || "").replace(/[\s-]+/g, ""));
-    if (matched < 0) throw new IdentityError("mfa_invalid", "invalid code");
+    if (matched < 0) this.#fail(a, accountId); // throws mfa_invalid; 5 -> locked
     a.secret = a.pending.secret;
     a.pending = null;
     a.lastCounter = matched; // the confirming code cannot be replayed as a login
@@ -305,6 +314,15 @@ export class IdentityService {
       if (kept.length >= limit) {
         return { allowed: false, reason, retryAfterMs: kept[0] + IDENTITY_LIMITS.signupWindowMs - t };
       }
+      // Bound bucket memory under unique-key spray: expired keys are
+      // otherwise retained forever. Sweep once at capacity; still full
+      // fails closed (generic velocity) instead of growing unbounded.
+      if (!map.has(key) && map.size >= IDENTITY_LIMITS.signupMaxKeys) {
+        for (const [k, arr] of map) if (!arr.some((at) => at > cutoff)) map.delete(k);
+        if (map.size >= IDENTITY_LIMITS.signupMaxKeys) {
+          return { allowed: false, reason, retryAfterMs: IDENTITY_LIMITS.signupWindowMs };
+        }
+      }
     }
     for (const [kind, key] of buckets) {
       const map = this.signup[kind];
@@ -329,7 +347,11 @@ export class IdentityService {
     const stores = {}, failures = [];
     for (const [name, handlers] of this.stores) {
       try {
-        stores[name] = redactValue(dropSecretKeys(await handlers.export(accountId)));
+        const clean = redactValue(dropSecretKeys(await handlers.export(accountId)));
+        if (JSON.stringify(clean ?? null).length > IDENTITY_LIMITS.exportMaxBytes) {
+          throw new Error("export exceeds " + IDENTITY_LIMITS.exportMaxBytes + " bytes");
+        }
+        stores[name] = clean;
       } catch (e) {
         failures.push({ store: name, error: String(e?.message || e).slice(0, 200) });
       }
@@ -359,11 +381,11 @@ export class IdentityService {
     const body = {
       v: 1,
       accounts: [...this.accounts.entries()].map(([id, a]) => ({
-        id, secret: a.secret, pending: a.pending,
+        id, secret: a.secret, pending: a.pending ? { ...a.pending } : null,
         recoveryHashes: [...a.recoveryHashes], lastCounter: a.lastCounter,
         failures: a.failures, lockedUntil: a.lockedUntil,
       })),
-      auditLog: this.auditLog,
+      auditLog: this.auditLog.map((e) => ({ ...e })),
     };
     return { ...body, integrity: sha256(JSON.stringify(body)) };
   }
@@ -373,17 +395,52 @@ export class IdentityService {
     if (!integrity || sha256(JSON.stringify(body)) !== integrity || body.v !== 1 || !Array.isArray(body.accounts)) {
       throw new IdentityError("snapshot_corrupt", "snapshot integrity check failed");
     }
+    // Integrity is an unkeyed hash (corruption check, not authenticity —
+    // caller stores the snapshot private), so every field is still
+    // shape/bound-validated before it can poison lockout or memory.
+    const corrupt = (m) => new IdentityError("snapshot_corrupt", m);
+    if (body.accounts.length > IDENTITY_LIMITS.maxAccounts) throw corrupt("too many accounts");
+    if (body.auditLog !== undefined &&
+        (!Array.isArray(body.auditLog) || body.auditLog.length > IDENTITY_LIMITS.auditMax ||
+         body.auditLog.some((e) => !e || typeof e !== "object" || Array.isArray(e)))) {
+      throw corrupt("audit log shape");
+    }
+    const validSecret = (v) => v === null ||
+      (typeof v === "string" && v.length >= 16 && v.length <= 128 && /^[A-Z2-7]+$/.test(v));
     const accounts = new Map();
     for (const rec of body.accounts) {
+      if (!rec || typeof rec !== "object") throw corrupt("account record shape");
       checkAccountId(rec.id);
+      if (accounts.has(rec.id)) throw corrupt("duplicate account id");
+      if (!validSecret(rec.secret ?? null)) throw corrupt("secret shape");
+      let pending = null;
+      if (rec.pending != null) {
+        if (typeof rec.pending !== "object" || !validSecret(rec.pending.secret) ||
+            rec.pending.secret === null || !Number.isFinite(rec.pending.exp)) {
+          throw corrupt("pending shape");
+        }
+        pending = { secret: rec.pending.secret, exp: rec.pending.exp };
+      }
+      const hashes = rec.recoveryHashes ?? [];
+      if (!Array.isArray(hashes) || hashes.length > IDENTITY_LIMITS.recoveryCodes ||
+          hashes.some((h) => typeof h !== "string" || !/^[0-9a-f]{64}$/.test(h))) {
+        throw corrupt("recovery hashes shape");
+      }
+      if (!Number.isInteger(rec.lastCounter) || rec.lastCounter < -1) throw corrupt("lastCounter shape");
+      if (!Number.isInteger(rec.failures) || rec.failures < 0 || rec.failures > IDENTITY_LIMITS.maxFailures) {
+        throw corrupt("failures shape");
+      }
+      if (!Number.isFinite(rec.lockedUntil) || rec.lockedUntil < 0) throw corrupt("lockedUntil shape");
       accounts.set(rec.id, {
-        secret: rec.secret || null, pending: rec.pending || null,
-        recoveryHashes: new Set(rec.recoveryHashes || []),
-        lastCounter: Number.isFinite(rec.lastCounter) ? rec.lastCounter : -1,
-        failures: rec.failures || 0, lockedUntil: rec.lockedUntil || 0,
+        secret: rec.secret ?? null, pending,
+        recoveryHashes: new Set(hashes),
+        lastCounter: rec.lastCounter,
+        failures: rec.failures, lockedUntil: rec.lockedUntil,
       });
     }
     this.accounts = accounts;
-    this.auditLog = Array.isArray(body.auditLog) ? body.auditLog : [];
+    this.auditLog = (body.auditLog || []).map((e) => ({ ...e }));
+    this.auditSeq = this.auditLog.reduce(
+      (m, e) => Math.max(m, Number.isInteger(e.seq) ? e.seq + 1 : 0), 0);
   }
 }
