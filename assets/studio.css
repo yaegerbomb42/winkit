@@ -145,3 +145,15 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 .graph-detail h4{margin:14px 0 4px}
 .graph-share{border-top:1px solid #ffffff14;margin-top:16px;padding-top:6px}
 #graph-import{flex:1;min-width:200px;padding:9px 12px;border-radius:999px;border:1px solid #ffffff22;background:#10101a;color:#fff;font-size:16px}
+
+#studio #first-run{margin-top:18px;padding:20px;border:1px solid #ffc43d55;border-radius:24px;background:linear-gradient(160deg,#ffc43d14,#ffffff06)}
+#studio #first-run-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;list-style:none;padding:0;margin:14px 0}
+#studio #first-run-steps li{padding:12px;border:1px solid #ffffff16;border-radius:16px}
+#studio #first-run-steps li.done{border-color:#4ade8088}
+#studio #first-run-steps b{display:block}
+#studio #first-run-steps span{opacity:.75;font-size:.9em}
+#studio #migrate-paste{width:100%;box-sizing:border-box}
+@media(max-width:700px){#studio #first-run-steps{grid-template-columns:1fr}}
+#studio #first-run button{padding:10px 14px;border-radius:999px;border:1px solid #ffffff2a;background:#ffffff0d;color:inherit;cursor:pointer}
+#studio #first-run button.go{background:#ffc43d;color:#141005;border-color:#ffc43d;font-weight:700}
+#studio #first-run-dismiss{padding:2px 10px!important}

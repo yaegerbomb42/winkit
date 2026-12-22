@@ -47,7 +47,7 @@
   const tabs = {
     t: ["Trajectory", "activity"], m: ["Models", "spark"], x: ["Contexts", "box"],
     l: ["Tools · MCP · Skills", "code"], c: ["Connectors", "plug"], g: ["Graph", "git"], f: ["Files", "file"],
-    o: ["Output", "box"], a: ["Approvals", "shield"], s: ["Settings", "gear"],
+    o: ["Output", "box"], a: ["Approvals", "shield"], i: ["Migrate", "globe"], s: ["Settings", "gear"],
   };
   const keys = Object.keys(tabs);
   const duration = {
@@ -73,6 +73,7 @@
 <button class="chip" id="runtime" type="button" title="Choose models">${icon("spark")}<span id="engine-label">No model yet · connect</span>${icon("down")}</button>
 <span class="spacer"></span><button id="studio-start" class="not-ready" aria-disabled="true" title="Type a task first">Start ${icon("arrow")}</button></div></form>
 <div id="note" role="status"></div>
+<section id="first-run" aria-label="60 second first run"></section>
 <section id="trajectory-card" aria-label="Visible trajectory and checkpoints"><div class="card-head"><strong>Visible trajectory</strong><span id="home-telemetry">Idle — no run yet, nothing counted.</span></div><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
 <div id="landing-choices" aria-label="Control your agent options"></div>
 <details id="advanced"><summary>More ways to start</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button></details></section>
@@ -176,6 +177,49 @@
   }
   function localSkillIds(catalog, state) {
     return (catalog || []).filter((e) => e.installType === "markdown" && state && state[e.id] && state[e.id].installed && state[e.id].enabled).map((e) => e.id);
+  }
+  /* Life migration: imported contexts live only in this browser. */
+  let migration = storage.get("migration", null);
+  let migrateNotice = "";
+  const migrationSummary = () => window.WinkitMigration ? WinkitMigration.summarize(migration) : { total: 0, byKind: {}, sources: [] };
+  function renderFirstRun() {
+    const el = $("first-run"); if (!el) return;
+    const sum = migrationSummary();
+    const steps = window.WinkitMigration ? WinkitMigration.firstRunSteps({
+      imported: sum.total, modelConnected: hasUsableModel() || !!paired(),
+      taskTyped: !!($("prompt") && $("prompt").value.trim()) }) : [];
+    if (storage.get("firstRunDismissed", false) || steps.every((x) => x.done)) { el.hidden = true; return; }
+    el.hidden = false;
+    const sugg = window.WinkitMigration ? WinkitMigration.suggestions(migration) : [];
+    put("first-run",
+      `<div class="card-head"><strong>Bring your life over. 60 seconds.</strong>` +
+      `<span>${sum.total ? sum.total + " things imported from " + text(sum.sources.join(", ")) : "Nothing leaves this browser. Secrets are stripped on import."}</span>` +
+      `<button type="button" id="first-run-dismiss" aria-label="Dismiss first run">×</button></div>` +
+      `<ol id="first-run-steps">${steps.map((x) => `<li class="${x.done ? "done" : ""}"><b>${x.done ? "✓ " : ""}${text(x.label)}</b><span>${text(x.hint)}</span></li>`).join("")}</ol>` +
+      `<div class="row"><button type="button" id="first-run-import" class="go">Import ChatGPT / Claude / Cursor / OpenCode / GitHub / bookmarks</button>` +
+      `<button type="button" id="first-run-model">Connect a model</button></div>` +
+      (sugg.length ? `<div class="row">${sugg.map((x) => `<button type="button" class="sugg" data-sugg="${text(x)}">${text(x)}</button>`).join("")}</div>` : ""));
+    listen("first-run-dismiss", () => { storage.set("firstRunDismissed", true); renderFirstRun(); });
+    listen("first-run-import", () => pane("i", true));
+    listen("first-run-model", () => window.openProviderPicker && openProviderPicker());
+    el.querySelectorAll("[data-sugg]").forEach((b) => b.onclick = () => {
+      $("prompt").value = b.dataset.sugg; $("prompt").focus();
+      $("prompt").dispatchEvent(new Event("input", { bubbles: true })); renderFirstRun();
+    });
+  }
+  async function importFiles(files) {
+    const batches = [], notes = [];
+    for (const f of [...files].slice(0, 20)) {
+      try {
+        const r = WinkitMigration.parseImport({ name: f.name, text: await f.text() });
+        batches.push(r);
+        notes.push(r.label + ": " + r.items.length + " imported" + (r.warnings.length ? " — " + r.warnings.join(" ") : ""));
+      } catch (e) { notes.push(f.name + ": could not read (" + e.message + ")"); }
+    }
+    migration = WinkitMigration.mergeImports(migration, batches);
+    storage.set("migration", migration);
+    migrateNotice = notes.join(" · ") || "Nothing imported.";
+    render(); renderFirstRun();
   }
   const mobile = matchMedia("(max-width:700px)");
   let panes = storage.get("panes", []).filter((k) => keys.includes(k)),
@@ -551,6 +595,26 @@
   put("content-m",'<button id="add-provider" class="go">+ Add provider — 330+ providers, paste a key</button><div id="models-list"></div>');
   listen("add-provider", () => window.openProviderPicker && openProviderPicker());
   put("content-x",'<div id="contexts-list"></div>');
+  put("content-i",
+    `<p class="ext-source">Drop an export and Winkit becomes yours: ChatGPT / Claude conversation exports, Cursor rules + MCP, OpenCode config, GitHub links, browser bookmarks, AGENTS.md. Parsed in this browser only; keys and tokens in configs are stripped, never stored.</p>` +
+    `<div class="row"><button type="button" id="migrate-pick" class="go">Choose export files</button>` +
+    `<input type="file" id="migrate-files" multiple hidden accept=".json,.jsonc,.html,.md,.mdc,.txt,.cursorrules"></div>` +
+    `<textarea id="migrate-paste" rows="3" placeholder="…or paste GitHub links, rules, or notes" aria-label="Paste to import"></textarea>` +
+    `<div class="row"><button type="button" id="migrate-paste-go">Import pasted text</button>` +
+    `<button type="button" id="migrate-clear">Forget imported life</button></div>` +
+    `<p class="ext-notice" id="migrate-notice" role="status"></p><div id="migrate-list"></div>`);
+  listen("migrate-pick", () => $("migrate-files").click());
+  $("migrate-files").onchange = (e) => { void importFiles(e.target.files); e.target.value = ""; };
+  listen("migrate-paste-go", async () => {
+    const v = $("migrate-paste").value.trim(); if (!v) return;
+    await importFiles([new File([v], "pasted.txt", { type: "text/plain" })]);
+    $("migrate-paste").value = "";
+  });
+  listen("migrate-clear", () => {
+    migration = null; storage.set("migration", null);
+    migrateNotice = "Imported life forgotten from this browser.";
+    render(); renderFirstRun();
+  });
   $("contexts-list").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-multi-toggle]");
     if (!b || multiBusy) return;
@@ -769,7 +833,8 @@
       $("next-deadline").value = settings.preset;
     }
     if (visible("o")) output();
-    if (visible("a") || visible("c") || visible("f") || visible("g") || visible("l") || visible("m") || visible("x")) workspace();
+    if (visible("a") || visible("c") || visible("f") || visible("g") || visible("i") || visible("l") || visible("m") || visible("x")) workspace();
+    renderFirstRun();
   }
   async function capture() {
     let stream;
@@ -1154,7 +1219,15 @@
       put("models-list", empty("One agent routes across your connected models. Every route choice lands in the trajectory.") + connected.map(([id,p]) => `<p class="metric"><b>${text(p.name)}</b> · ${text(effectiveModel(id))}<br>${id===settings.providerId?"Primary now":"Available for routing / fallback"}</p>`).join("") + row(button("connect-models","Connect more models")));
       if ($("connect-models")) listen("connect-models", openSetup);
     }
-    if (visible("x")) put("contexts-list", multiContextPanel() + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap. Resident tokens are counted in daemon telemetry during a run; nothing is estimated here.</p>`);
+    if (visible("x")) put("contexts-list", multiContextPanel() + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap. Resident tokens are counted in daemon telemetry during a run; nothing is estimated here.</p>` + (migrationSummary().total ? `<p class="metric"><b>Migrated life</b> · ${migrationSummary().total} contexts imported (${text(migrationSummary().sources.join(", "))}) — open Migrate to review or forget.</p>` : ""));
+    if (visible("i")) {
+      const sum = migrationSummary();
+      put("migrate-notice", text(migrateNotice));
+      put("migrate-list",
+        (sum.total ? `<p class="metric"><b>${sum.total} imported</b> · ${text(Object.entries(sum.byKind).map(([k, v]) => v + " " + k).join(" · "))}<br>Sources: ${text(sum.sources.join(", "))}</p>` : empty("Nothing imported yet.")) +
+        ((migration && migration.items) || []).slice(0, 60).map((x) =>
+          `<p class="metric"><b>${text(x.kind)}</b> · ${x.url ? `<a href="${text(x.url)}" target="_blank" rel="noopener noreferrer">${text(x.title)}</a>` : text(x.title)}<br>${text(x.detail)}</p>`).join(""));
+    }
     if (visible("l")) renderExtList("l");
     if (visible("g")) { renderGraph(); void ensureGraph(false); }
     const missing = (key) =>
@@ -1588,4 +1661,6 @@
     } catch { graphNotice = "That graph link could not be read — it may be truncated. Ask for a fresh link."; }
   }
   layout();
+  renderFirstRun();
+  $("prompt").addEventListener("input", renderFirstRun);
 })();
