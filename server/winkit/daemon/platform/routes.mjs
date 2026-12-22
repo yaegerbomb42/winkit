@@ -116,7 +116,11 @@ export function createPlatformRoutes({
     if (!pathname.startsWith(SHARE_PATH_PREFIX)) return null;
     if (method !== "GET") return { status: 405, body: { error: "method not allowed" } };
     const token = pathname.slice(SHARE_PATH_PREFIX.length);
-    const payload = shareStore ? shareStore.resolve(token) : null;
+    let payload;
+    try { payload = shareStore ? shareStore.resolve(token) : null; } catch (e) {
+      if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } };
+      throw e;
+    }
     if (!payload) return { status: 404, body: { error: "shared replay not found" } };
     return { status: 200, body: payload, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } };
   }
@@ -185,18 +189,23 @@ export function createPlatformRoutes({
       return { status: 200, body: { ok: true, ...telemetryJournal.replay(userId) } };
     }
     if (pathname === "/platform/telemetry/shares" && method === "GET") {
-      return { status: 200, body: { ok: true, shares: shareStore.list(userId) } };
+      try { return { status: 200, body: { ok: true, shares: shareStore.list(userId) } }; }
+      catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     if (pathname === "/platform/telemetry/share" && method === "POST") {
       const events = telemetryJournal.list(userId);
-      const grant = shareStore.create(userId, { sessionId: body?.sessionId || null, events, ttlMs: body?.ttlMs });
-      return { status: 201, body: { ok: true, ...grant } };
+      try {
+        const grant = shareStore.create(userId, { sessionId: body?.sessionId || null, events, ttlMs: body?.ttlMs });
+        return { status: 201, body: { ok: true, ...grant } };
+      } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     const shareDel = pathname.match(/^\/platform\/telemetry\/shares\/([A-Za-z0-9_-]{1,40})$/);
     if (shareDel && method === "DELETE") {
-      return shareStore.revoke(userId, shareDel[1])
-        ? { status: 200, body: { ok: true, revoked: shareDel[1] } }
-        : { status: 404, body: { error: "share not found" } };
+      try {
+        return shareStore.revoke(userId, shareDel[1])
+          ? { status: 200, body: { ok: true, revoked: shareDel[1] } }
+          : { status: 404, body: { error: "share not found" } };
+      } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
 
     /* ── approvals ── */
@@ -389,22 +398,27 @@ export function createPlatformRoutes({
       return { status: 503, body: { error: "extensions registry is not configured on this daemon" } };
     }
     if (pathname === "/platform/extensions" && method === "GET") {
-      return { status: 200, body: { ok: true, ...extensionStore.list(userId, { query: String(queryValue("q") || "") }) } };
+      try { return { status: 200, body: { ok: true, ...extensionStore.list(userId, { query: String(queryValue("q") || "") }) } }; }
+      catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     if (pathname === "/platform/extensions/plan") {
       if (method !== "POST") return { status: 405, body: { error: "method not allowed" } };
       if (typeof body?.task !== "string" || !body.task.trim()) return { status: 400, body: { error: "task is required" } };
-      const plan = extensionStore.plan(userId, body.task);
-      return { status: 200, body: { ok: true, decisions: plan.decisions, prompts: plan.prompts } };
+      try {
+        const plan = extensionStore.plan(userId, body.task);
+        return { status: 200, body: { ok: true, decisions: plan.decisions, prompts: plan.prompts } };
+      } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     const ext = pathname.match(/^\/platform\/extensions\/([a-z0-9][a-z0-9._-]{0,63})(?:\/(install|enable|disable|uninstall))?$/);
     if (ext) {
       const [, id, action] = ext;
       if (!extensionStore.entryById(id)) return { status: 404, body: { error: "extension not found" } };
       if (!action && method === "GET") {
-        const { extensions, journal } = extensionStore.list(userId);
-        void extensions;
-        return { status: 200, body: { ok: true, extension: extensionStore.get(userId, id), journal } };
+        try {
+          const { extensions, journal } = extensionStore.list(userId);
+          void extensions;
+          return { status: 200, body: { ok: true, extension: extensionStore.get(userId, id), journal } };
+        } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
       }
       if (action && method === "POST") {
         try {
@@ -452,6 +466,8 @@ export function createPlatformRoutes({
 
 function statusForExtensionError(e) {
   switch (e?.code) {
+    case "store_corrupt":
+      return 503;
     case "not_found":
       return 404;
     case "approval_required":
