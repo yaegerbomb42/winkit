@@ -34,3 +34,4 @@ __pycache__/
 # Generated at deploy time by ops/scripts/seo-generate.mjs
 seo/
 sitemaps/
+seo-manifest.json
