@@ -839,7 +839,7 @@ function safeProviderBase(base, hasKey) {
   if (u.username || u.password || u.search || u.hash) return "";
   const host = u.hostname.toLowerCase();
   const loopback = host === "localhost" || host.endsWith(".localhost") ||
-    host === "::1" || host.startsWith("127.");
+    (host === "::1" || host === "[::1]") || host.startsWith("127.");
   const priv = loopback || host.endsWith(".local") || host.startsWith("10.") ||
     host.startsWith("192.168.") || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
     /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
@@ -902,7 +902,7 @@ function customProviderEntry(id, c, builtin, hasKey) {
   if (!base) return null;
   const host = new URL(base).hostname.toLowerCase();
   const localHost = host === "localhost" || host.endsWith(".localhost") ||
-    host === "::1" || host.startsWith("127.") || host.endsWith(".local") ||
+    (host === "::1" || host === "[::1]") || host.startsWith("127.") || host.endsWith(".local") ||
     host.startsWith("10.") || host.startsWith("192.168.") ||
     /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
     /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
@@ -917,7 +917,12 @@ function customProviderEntry(id, c, builtin, hasKey) {
     freeModels: prev.freeModels || [],
     defaultModel: prev.defaultModel || "",
     paceMs: prev.paceMs || 0,
-    local: typeof c.local === "boolean" ? c.local : (prev.local || localHost),
+    /* A stale local:false (saved before locality was judged by base
+       host) must not strand a keyless loopback/LAN entry demanding a
+       key it never had; a keyed LAN proxy keeps local:false so the
+       run path still sends its key. */
+    local: c.local === true || (localHost && !hasKey) ||
+      (typeof c.local !== "boolean" && !!prev.local),
     notFree: typeof c.notFree === "boolean" ? c.notFree : !!prev.notFree
   };
 }

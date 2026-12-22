@@ -68,6 +68,37 @@
     return { ok: true, reason: "" };
   }
 
+  /* Locality is a property of the entered base, not only of the catalog
+     entry: +Custom endpoint starts with an empty api and a generic name,
+     so judging by id/name alone refused every keyless loopback/LAN
+     server (Ollama/LMStudio/vLLM here or on another machine) even though
+     safeProviderBase allows keyless LAN http. Host classes mirror
+     safeProviderBase's private set exactly (incl. CGNAT/Tailscale). */
+  function isLocalBase(base) {
+    let host;
+    try { host = new URL(String(base || "").trim()).hostname.toLowerCase(); }
+    catch { return false; }
+    return host === "localhost" || host.endsWith(".localhost") ||
+      (host === "::1" || host === "[::1]") || host.startsWith("127.") || host.endsWith(".local") ||
+      host.startsWith("10.") || host.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
+  }
+  /* Keyless + local base connects as local. A keyed local proxy stays
+     non-local: the run path drops keys for local providers, so flipping
+     it would silently break its auth, and its upstream may be paid.
+     A catalog paid provider repointed at a local base keeps notFree —
+     local reachability never relabels a paid model free. Only a custom
+     keyless local endpoint is local + not paid. */
+  function localityDecision(input) {
+    const key = String((input && input.key) || "").trim();
+    const local = !!(input && input.providerLocal) ||
+      (isLocalBase(input && input.base) && !key);
+    const notFree = local && input && input.custom
+      ? false : (input && input.providerKind) === "paid";
+    return { local, notFree };
+  }
+
   /* Disconnecting the active provider must not leave it as the active
      route: readiness would keep pointing at a provider with no key. */
   function afterDisconnect(active, removedId) {
@@ -360,11 +391,11 @@
     const base = saved.base || p.api || "";
     const models = p.models.slice(0, 500);
     body.innerHTML = `<button type="button" id="pp-back">← All providers</button>
-      <h3>${esc(p.name)} <em class="pp-tag ${kind(p)}">${kind(p)}</em></h3>
+      <h3>${esc(p.name)} <em class="pp-tag ${custom ? "on" : kind(p)}">${custom ? "custom" : kind(p)}</em></h3>
       ${OAUTH[p.id] ? `<p class="pp-note">${esc(OAUTH[p.id])}</p>` : ""}
       ${p.doc ? `<p><a href="${esc(p.doc)}" target="_blank" rel="noopener">Sign in / get a key at ${esc(p.name)} ↗</a></p>` : ""}
       ${custom ? `<label>Name <input id="pp-name" value="Custom endpoint"></label>` : ""}
-      <label>API key ${isLocal(p) ? "(not needed for local)" : ""}<span class="pp-keyrow">
+      <label>API key ${isLocal(p) ? "(not needed for local)" : custom ? "(not needed for a loopback/LAN base)" : ""}<span class="pp-keyrow">
         <input id="pp-key" type="password" autocomplete="off" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc(settings.keys[p.id] || "")}">
         <button type="button" id="pp-show">Show</button></span></label>
       <label>Base URL (OpenAI-compatible)<input id="pp-base" value="${esc(base)}" placeholder="https://api.example.com/v1"></label>
@@ -391,8 +422,8 @@
       /* Persist local/notFree with the entry: rehydration after a reload
          must not turn a keyless local provider into a key-demanding
          cloud one, or a paid provider into a free one. */
-      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id), local: isLocal(p), notFree: kind(p) === "paid" };
-      PROVIDERS[p.id] = Object.assign({}, PROVIDERS[p.id], { name: c.name, tagline: kind(p), base: c.base, keyUrl: p.doc || "", defaultModel: c.model, local: isLocal(p), notFree: kind(p) === "paid" });
+      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id), local: c.local, notFree: c.notFree };
+      PROVIDERS[p.id] = Object.assign({}, PROVIDERS[p.id], { name: c.name, tagline: c.local ? "local" : kind(p), base: c.base, keyUrl: p.doc || "", defaultModel: c.model, local: c.local, notFree: c.notFree });
       if (c.key) settings.keys[p.id] = c.key; else delete settings.keys[p.id];
       settings.providerId = p.id;
       settings.model = c.model;
@@ -404,7 +435,7 @@
         ? "Connected: " + c.name + " · " + c.model + ". It is now the active provider."
         : "Saved (not probed, not validated): " + c.name + " · " + c.model +
           ". It is now the active provider; the first run will verify " +
-          (isLocal(p) ? "it is actually running." : "the key.");
+          (c.local ? "it is actually running." : "the key.");
       /* A swallowed storage failure would make "Connected" a lie after
          reload; disclose it in the same status line. */
       if (typeof settingsPersistFailed !== "undefined" && settingsPersistFailed)
@@ -412,11 +443,13 @@
       if (typeof refreshModelLink === "function") refreshModelLink();
     };
     const guard = (c, probe) => {
-      const decision = connectDecision({ local: isLocal(p), key: c.key, model: c.model, probe: !!probe });
-      if (!decision.ok) { $id("pp-status").textContent = decision.reason; return null; }
-      if (!c.base) { $id("pp-status").textContent = "Add a base URL first."; return null; }
+      if (!c.base) { $id("pp-status").textContent = "Add a base URL first — https for cloud providers, or your loopback/LAN server address for a local one."; return null; }
       const base = safeProviderBase(c.base, !!c.key);
       if (!base) { $id("pp-status").textContent = "Refused: with a key, the base must be https (or http on loopback); keyless local may use http on LAN. Nothing was sent or saved."; return null; }
+      const locality = localityDecision({ providerLocal: isLocal(p), providerKind: kind(p),
+        base, key: c.key, custom: !!custom });
+      const decision = connectDecision({ local: locality.local, key: c.key, model: c.model, probe: !!probe });
+      if (!decision.ok) { $id("pp-status").textContent = decision.reason; return null; }
       /* Legacy entries saved before customProviders persisted a base
          were trusted to the builtin run-path base (providerBase uses
          PROVIDERS[id].base); that host, not the catalog's current
@@ -428,6 +461,8 @@
         return null;
       }
       c.base = base;
+      c.local = locality.local;
+      c.notFree = locality.notFree;
       return c;
     };
     $id("pp-save").onclick = () => { const c = guard(collect(), false); if (c) save(c); };

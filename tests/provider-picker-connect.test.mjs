@@ -106,4 +106,47 @@ assert.equal(picker.split("await r.text()").length - 1, 1,
 assert.match(picker, /not offered|switched/i,
   "probe discloses when the picked model was not offered and another was saved");
 
+
+/* --- custom/local endpoint: locality comes from the entered base ---
+   +Custom endpoint starts with an empty catalog api and a generic name,
+   so judging locality by provider id/name alone refused every keyless
+   loopback/LAN server (Ollama/LMStudio/vLLM on this or another machine)
+   even though safeProviderBase explicitly allows keyless LAN http. */
+const isLocalBase = load("isLocalBase");
+const localityDecision = load("localityDecision");
+for (const base of ["http://localhost:11434/v1", "http://127.0.0.1:1234/v1",
+  "http://[::1]:8080/v1", "http://192.168.1.50:8080/v1", "http://10.0.0.9:8000/v1",
+  "http://172.16.0.9:8000/v1", "http://100.64.1.2:11434/v1", "http://my-mac.local:1234/v1",
+  "https://localhost:8443/v1"])
+  assert.equal(isLocalBase(base), true, base + " is a local base");
+for (const base of ["https://api.groq.com/openai/v1", "http://8.8.8.8/v1",
+  "http://172.32.0.9/v1", "http://100.128.0.9/v1", "http://localhost.evil.example/v1",
+  "http://localhost@evil.example/v1", "not a url", ""])
+  assert.equal(isLocalBase(base), false, base + " is not a local base");
+
+let loc = localityDecision({ providerLocal: false, providerKind: "paid",
+  base: "http://192.168.1.50:11434/v1", key: "", custom: true });
+assert.deepEqual(loc, { local: true, notFree: false },
+  "keyless custom LAN endpoint connects as local, not paid");
+assert.equal(connectDecision({ local: loc.local, key: "", model: "llama", probe: true }).ok, true,
+  "keyless custom LAN probe is allowed (model discovery)");
+
+loc = localityDecision({ providerLocal: false, providerKind: "paid",
+  base: "http://localhost:4000/v1", key: "sk-proxy", custom: true });
+assert.deepEqual(loc, { local: false, notFree: true },
+  "keyed local proxy keeps its key and paid honesty (run path drops keys for local)");
+
+loc = localityDecision({ providerLocal: false, providerKind: "paid",
+  base: "http://localhost:4000/v1", key: "", custom: false });
+assert.deepEqual(loc, { local: true, notFree: true },
+  "catalog paid provider repointed at a local proxy: keyless usable, never relabeled free");
+
+loc = localityDecision({ providerLocal: false, providerKind: "free",
+  base: "https://api.example.com/v1", key: "", custom: false });
+assert.deepEqual(loc, { local: false, notFree: false },
+  "keyless cloud stays non-local (connectDecision still refuses it)");
+
+assert.ok(picker.includes("localityDecision("), "guard consults localityDecision");
+assert.ok(picker.includes("local: c.local"), "picker persists base-derived local flag");
+
 console.log("provider-picker-connect: ok");
