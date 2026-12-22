@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-21-key-egress"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-21-catalog-diff"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -635,3 +635,36 @@ assert.equal(egress("", "https://evil.example/v1", "sk-new", ""), "ok");
 assert.ok(picker.includes("sanitizeCatalogProvider"), "live + bundled catalog both sanitized");
 assert.ok(picker.includes("keyEgressDecision"), "probe/save enforce host-change rule");
 console.log("provider key-egress checks passed");
+
+/* Catalog refresh diff review: a live models.dev refresh must not silently
+   remove a connected provider, swap its host, drop the active model, or
+   raise its prices (free->paid included). Non-connected churn auto-accepts
+   with a count; material changes hold the previous catalog for review. */
+const catalogDiff = eval("(" + extractFrom(picker, "catalogDiff").replace(/^function catalogDiff/, "function") + ")");
+const P = (id, api, models) => ({ id, name: id, api, env: [], doc: "", models });
+const M = (id, i, o) => ({ id, name: id, in: i, out: o, ctx: 1000 });
+const prevCat = [P("groq", "https://api.groq.com/v1", [M("llama", 0, 0), M("big", 1, 2)]),
+  P("gone", "https://gone.example/v1", [M("x", 0, 0)]), P("other", "https://o.example/v1", [M("y", 1, 1)])];
+let d = catalogDiff(prevCat, prevCat, ["groq"], { providerId: "groq", model: "llama" });
+assert.deepEqual([d.added.length, d.removed.length, d.material.length], [0, 0, 0], "identical catalog: no diff");
+d = catalogDiff(prevCat, [prevCat[0], P("newp", "https://n.example/v1", [])], ["groq"], null);
+assert.deepEqual(d.added, ["newp"]); assert.deepEqual(d.removed.sort(), ["gone", "other"]);
+assert.equal(d.material.length, 0, "non-connected churn is not material");
+d = catalogDiff(prevCat, [prevCat[2]], ["groq", "gone"], null);
+assert.ok(d.material.some((s) => /groq.*removed|removed.*groq/i.test(s)), "connected provider removed is material");
+assert.ok(d.material.some((s) => /gone/.test(s)), "every connected removal named");
+d = catalogDiff(prevCat, [P("groq", "https://evil.example/v1", prevCat[0].models), prevCat[1], prevCat[2]], ["groq"], null);
+assert.ok(d.material.some((s) => /host/i.test(s) && /evil\.example/.test(s)), "connected host swap is material and named");
+d = catalogDiff(prevCat, [P("groq", "https://api.groq.com/v2", prevCat[0].models), prevCat[1], prevCat[2]], ["groq"], null);
+assert.equal(d.material.length, 0, "same-host path change is not material");
+d = catalogDiff(prevCat, [P("groq", "https://api.groq.com/v1", [M("llama", 0.5, 1), M("big", 1, 3)]), prevCat[1], prevCat[2]], ["groq"], null);
+assert.ok(d.material.some((s) => /llama/.test(s) && /free/i.test(s)), "free->paid on connected model is material");
+assert.ok(d.material.some((s) => /big/.test(s)), "price rise on connected model is material");
+d = catalogDiff(prevCat, [P("groq", "https://api.groq.com/v1", [M("big", 0.5, 1)]), prevCat[1], prevCat[2]], ["groq"],
+  { providerId: "groq", model: "llama" });
+assert.ok(d.material.some((s) => /llama/.test(s) && /no longer|removed|gone/i.test(s)), "active model dropped is material");
+assert.ok(!d.material.some((s) => /big/.test(s)), "price drop is not material");
+assert.ok(picker.includes("winkit.catalog.v1"), "accepted catalog cached for diff baseline");
+assert.ok(picker.includes("Accept new catalog") && picker.includes("Keep previous"), "diff review has explicit accept/keep");
+assert.ok(picker.includes("pp-diff"), "diff banner surface exists");
+console.log("catalog diff-review checks passed");

@@ -96,3 +96,7 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark}
 .pp-keyrow{display:flex;gap:6px}.pp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .pp-actions button,#pp-back,#pp-close,.pp-keyrow button{padding:10px 16px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff0a;color:inherit;cursor:pointer}
 .pp-actions .go{background:#0284c7;color:#fff;font-weight:600}.pp-note{color:#9aa6ba;font-size:12px}
+#pp-diff{border:1px solid #b45309;background:#b4530918;border-radius:12px;padding:12px 14px;margin:10px 0;font-size:13px}
+#pp-diff ul{margin:8px 0;padding-left:18px;display:grid;gap:5px}
+#pp-diff .pp-actions button{padding:9px 14px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff0a;color:inherit;cursor:pointer}
+#pp-diff .pp-actions .go{background:#0284c7;color:#fff;font-weight:600}
