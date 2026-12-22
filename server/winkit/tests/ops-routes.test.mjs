@@ -6,8 +6,8 @@ import { Mailer, mailConfigured } from "../daemon/ops/mail.mjs";
 const on = { WINKIT_ACCOUNTS: "on", WINKIT_WAITLIST: "on" };
 
 test("disabled flags answer 503 honestly", async () => {
-  const r = createOpsRoutes({ env: {} });
-  assert.equal((await r("POST", "/waitlist", { email: "a@b.co" })).status, 503);
+  const r = createOpsRoutes({ env: { WINKIT_WAITLIST: "off" } });
+  assert.equal((await r("POST", "/waitlist", { email: "a@b.co", tier: "pro", consent: true })).status, 503);
   assert.equal((await r("POST", "/account/magic-link", { email: "a@b.co" })).status, 503);
   assert.equal(await r("GET", "/nope"), null);
 });
@@ -16,9 +16,9 @@ test("waitlist join + duplicate + invalid", async () => {
   const lines = [];
   const { Waitlist } = await import("../daemon/ops/waitlist.mjs");
   const r = createOpsRoutes({ env: on, waitlist: new Waitlist({ append: (l) => lines.push(l) }) });
-  assert.equal((await r("POST", "/waitlist", { email: "A@B.co", tier: "pro" })).body.duplicate, false);
-  assert.equal((await r("POST", "/waitlist", { email: "a@b.co" })).body.duplicate, true);
-  assert.equal((await r("POST", "/waitlist", { email: "nope" })).status, 400);
+  assert.equal((await r("POST", "/waitlist", { email: "A@B.co", tier: "pro", consent: true })).body.duplicate, false);
+  assert.equal((await r("POST", "/waitlist", { email: "a@b.co", tier: "pro", consent: true })).body.duplicate, true);
+  assert.equal((await r("POST", "/waitlist", { email: "nope", tier: "pro", consent: true })).status, 400);
   assert.equal(lines.length, 1);
 });
 
@@ -50,7 +50,7 @@ test("mail stub never claims delivery without transport", async () => {
 test("waitlist storage failure answers 503, not success", async () => {
   const { Waitlist } = await import("../daemon/ops/waitlist.mjs");
   const r = createOpsRoutes({ env: on, waitlist: new Waitlist({ append: () => { throw new Error("disk full"); } }) });
-  const res = await r("POST", "/waitlist", { email: "a@b.co" });
+  const res = await r("POST", "/waitlist", { email: "a@b.co", tier: "pro", consent: true });
   assert.equal(res.status, 503);
 });
 

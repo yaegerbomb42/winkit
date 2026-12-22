@@ -12,7 +12,7 @@
  * winkit-v2 caches.
  */
 
-const VERSION = "winkit-v2-2026-12-22-extensions-entity-graph-wink-formless-life-migration-eval-role-morphing-fullscreen-shader-catalog-canary-portable-memory-ui-hierarchy-growth-honest-surfaces-cpst-ui-deep-polish-picker-connect-ui-deep-polish-2-provider-rehydrate-probe-stream-cap-call-bounds-settings-persist-vault-export-import-custom-local-base-connect-normalize-task-draft-home-polish-provider-onboarding-tap-targets";
+const VERSION = "winkit-v2-2026-12-22-extensions-entity-graph-wink-formless-life-migration-eval-role-morphing-fullscreen-shader-catalog-canary-portable-memory-ui-hierarchy-growth-honest-surfaces-cpst-ui-deep-polish-picker-connect-ui-deep-polish-2-provider-rehydrate-probe-stream-cap-call-bounds-settings-persist-vault-export-import-custom-local-base-connect-normalize-task-draft-home-polish-provider-onboarding-tap-targets-waitlist-capture";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 
