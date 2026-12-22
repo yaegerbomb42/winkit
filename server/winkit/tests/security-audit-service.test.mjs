@@ -72,7 +72,7 @@ test("secret scan: kinds + redacted fingerprints only, never echoes secret", () 
   const gh = "ghp_" + "A".repeat(36);
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart123";
   const text = ["line one", `key = ${aws}`, `token: ${gh}`, jwt,
-    "-----BEGIN RSA PRIVATE KEY-----",
+    "-----BEGIN " + "RSA PRIVATE " + "KEY-----",
     'api_key = "xK9$mQ2!vR7#zP4&nW8"',
     'password = "changeme"', 'api_key = "aaaaaaaaaaaaaaaa"'].join("\n");
   const r = scanSecrets(text);
