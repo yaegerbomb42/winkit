@@ -96,7 +96,9 @@ export const CatalogSnapshotSchema = z.object({
   sources: z.array(
     z.object({
       name: z.string(),
-      status: z.enum(["ok", "fallback", "error", "skipped"]),
+      // "partial": some entries fetched but the sync did not complete — served
+      // honestly labeled, never as a fresh/complete snapshot.
+      status: z.enum(["ok", "partial", "fallback", "error", "skipped"]),
       count: z.number().int().nonnegative(),
       error: z.string().optional(),
     }),
