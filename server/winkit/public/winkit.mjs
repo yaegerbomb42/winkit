@@ -36,7 +36,7 @@ import { redactString as sharedRedactString, redactValue as sharedRedactValue } 
 import { webFetch, webSearch, normalizeWebSecrets, validateWebUrl, isIpLiteralHost, resolvedAddressBlockReason } from "../shared/web-tools.mjs";
 import { pinnedFetch } from "../daemon/tools/pinned-fetch.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
-import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
+import { aggregateMetrics, cleanStoredMetricEvents, deleteMetricEventsForAnon, RESERVED_ANON_IDS, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
@@ -12372,33 +12372,110 @@ export function readMetricsStore(file = METRICS_FILE) {
   return data;
 }
 
-export function appendMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
-  const { accepted, rejected } = sanitizeMetricBatch(input, now);
-  if (accepted.length) {
-    const store = readMetricsStore(file);
-    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
-    ensurePrivateDir(path.dirname(file));
-    atomicWrite(file, JSON.stringify(store));
+function persistMetricsStore(file, events) {
+  ensurePrivateDir(path.dirname(file));
+  atomicWrite(file, JSON.stringify({ version: 1, events }));
+}
+
+/** Shared append path. Every touch first physically cleans the stored rows
+ * (expired/poisoned/reserved/duplicates dropped on disk, not just hidden
+ * from summaries) — including all-rejected/opt-out traffic, so retention
+ * does not wait for an accepted event. Exact replays of stored events are
+ * rejected, never double-stored. Public appends additionally cap per-anon
+ * volume and never evict existing history at the store cap (excess is
+ * rejected): anonymous flooding can stop new collection, it cannot erase
+ * legit history. Authenticated appends may evict oldest-by-ts at the cap. */
+function appendMetricEventsInternal(input, { file, now, publicOnly }) {
+  const { accepted, rejected } = publicOnly
+    ? sanitizePublicMetricBatch(input, now)
+    : sanitizeMetricBatch(input, now);
+  const store = readMetricsStore(file);
+  const cleaned = cleanStoredMetricEvents(store.events, now);
+  const seen = new Set(cleaned.kept.map((e) => JSON.stringify(e)));
+  const perAnon = new Map();
+  for (const e of cleaned.kept) perAnon.set(e.anonId, (perAnon.get(e.anonId) || 0) + 1);
+  const fresh = [];
+  let extraRejected = 0;
+  for (const event of accepted) {
+    const key = JSON.stringify(event);
+    if (seen.has(key)) { extraRejected += 1; continue; }
+    if (publicOnly && (perAnon.get(event.anonId) || 0) >= 50) { extraRejected += 1; continue; }
+    seen.add(key);
+    perAnon.set(event.anonId, (perAnon.get(event.anonId) || 0) + 1);
+    fresh.push(event);
   }
-  return { accepted: accepted.length, rejected };
+  let events = [...cleaned.kept, ...fresh];
+  let added = fresh.length;
+  if (events.length > METRICS_MAX_EVENTS) {
+    if (publicOnly) {
+      const room = Math.max(0, METRICS_MAX_EVENTS - cleaned.kept.length);
+      events = [...cleaned.kept, ...fresh.slice(0, room)];
+      extraRejected += fresh.length - room;
+      added = room;
+    } else {
+      events = [...events].sort((a, b) => a.ts - b.ts).slice(-METRICS_MAX_EVENTS);
+    }
+  }
+  if (cleaned.dropped > 0 || cleaned.duplicates > 0 || added > 0) {
+    persistMetricsStore(file, events);
+  }
+  return { accepted: added, rejected: rejected + extraRejected };
+}
+
+export function appendMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
+  return appendMetricEventsInternal(input, { file, now, publicOnly: false });
 }
 
 export function appendPublicMetricEvents(input, { file = METRICS_FILE, now = Date.now() } = {}) {
-  const { accepted, rejected } = sanitizePublicMetricBatch(input, now);
-  if (accepted.length) {
-    const store = readMetricsStore(file);
-    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
-    ensurePrivateDir(path.dirname(file));
-    atomicWrite(file, JSON.stringify(store));
-  }
-  return { accepted: accepted.length, rejected };
+  return appendMetricEventsInternal(input, { file, now, publicOnly: true });
 }
 
 export function metricsSummary({ file = METRICS_FILE, now = Date.now(), env = process.env } = {}) {
-  if (!metricsEnabled(env)) {
-    return { enabled: false, ...aggregateMetrics([], now), note: "metrics off: set WINKIT_METRICS=1 on the daemon to collect allowlisted funnel events" };
+  // Retention runs even when collection is off: turning metrics off must
+  // not freeze expired/poisoned rows on disk until re-enable. A corrupt
+  // store still fails closed when enabled; when disabled it is reported,
+  // never silently overwritten.
+  let events = [];
+  let storeNote = null;
+  try {
+    const store = readMetricsStore(file);
+    const cleaned = cleanStoredMetricEvents(store.events, now);
+    events = cleaned.kept;
+    if (cleaned.dropped > 0 || cleaned.duplicates > 0) persistMetricsStore(file, events);
+  } catch (e) {
+    if (metricsEnabled(env)) throw e;
+    storeNote = "metrics store unreadable/corrupt; not pruned while disabled (fail-closed, never overwritten)";
   }
-  return { enabled: true, ...aggregateMetrics(readMetricsStore(file).events, now) };
+  if (!metricsEnabled(env)) {
+    return { enabled: false, ...aggregateMetrics([], now), note: storeNote || "metrics off: set WINKIT_METRICS=1 on the daemon to collect allowlisted funnel events" };
+  }
+  return { enabled: true, ...aggregateMetrics(events, now) };
+}
+
+/** Erasure: delete every stored event for one anon id (the random id is the
+ * credential; deletion only, nothing is read back). Exact match only, so a
+ * legacy row under a PII-shaped id is erasable by presenting that id.
+ * Unknown ids are an honest {deleted:0} — idempotent. The reserved shared
+ * bucket is not a person: public erasure of it is a 400 (its rows are
+ * purged by store cleaning instead), so nobody can wipe/count a bucket
+ * shared by every storage-blocked browser. Erasure is NOT gated on the
+ * collection flags — disabling collection must not resurrect data on
+ * re-enable. Expired/poisoned rows are cleaned in the same write.
+ * Corrupt store fails closed. */
+export function deleteMetricsForAnon(anonId, { file = METRICS_FILE, now = Date.now(), publicOnly = false } = {}) {
+  if (typeof anonId !== "string" || anonId.length < 1 || anonId.length > 128 || /[\u0000-\u001f\u007f]/.test(anonId)) {
+    throw new HttpError(400, "anonId must be the anonymous metrics id");
+  }
+  if (publicOnly && RESERVED_ANON_IDS.includes(anonId)) {
+    throw new HttpError(400, "anonId must be the anonymous metrics id");
+  }
+  const store = readMetricsStore(file);
+  const { kept, deleted } = deleteMetricEventsForAnon(store.events, anonId);
+  const cleaned = cleanStoredMetricEvents(kept, now).kept;
+  if (deleted > 0 || cleaned.length !== store.events.length) {
+    persistMetricsStore(file, cleaned);
+  }
+  return { deleted };
 }
 
 /* ───────────────────────── experiments + feedback (sprint) ─────────────────────────
@@ -17782,6 +17859,62 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
     after -= blockBefore - canonicalBlockTokens(messages[c.i].content[c.j]);
     applied++;
   }
+  // Second pass: a long run of ordinary small reads/edits produces zero
+  // first-pass candidates (every block under its class threshold) while
+  // sitting far over target — compaction was a no-op and the turn dispatched
+  // at ~2x the cap. Elide oldest blocks until target is met, but every
+  // elision must strictly shrink the block: a digest is ~59 tokens, so
+  // replacing a 41-58 token block with it made the request BIGGER
+  // (measured 55,135 -> 63,049). Small blocks get a short placeholder.
+  // The first user text (the task instruction) is never elided.
+  if (after > target) {
+    const firstUserIdx = messages.findIndex((m) => m?.role === "user"
+      && (m.content || []).some((b) => b?.type === "text"));
+    for (let i = 0; i < cutoff && after > target; i++) {
+      if (!messages[i] || typeof messages[i] !== "object") continue;
+      const content = messages[i].content || [];
+      for (let j = 0; j < content.length && after > target; j++) {
+        const block = content[j];
+        if (!block || typeof block !== "object") continue;
+        if (i === firstUserIdx && block.type === "text") continue;
+        const blockBefore = canonicalBlockTokens(block);
+        if (blockBefore <= 4) continue; // already a placeholder / trivial
+        let replacement = null;
+        if (block.type === "tool_result" || block.type === "text") {
+          const keep = block.type === "tool_result" ? 120 : 200;
+          const digest = compactDigest(block.text, keep);
+          const text = estimateTokens(digest) < blockBefore ? digest : "[compacted]";
+          replacement = { ...block, text, ...(block.type === "tool_result" ? { images: [] } : {}) };
+        } else if (block.type === "tool_use") {
+          const stats = { chars: 0 };
+          let input = shrinkToolInput(block.input ?? {}, stats);
+          if (canonicalBlockTokens({ ...block, input }) > 40) input = { _compacted: "tool input elided to fit the context budget" };
+          replacement = { ...block, input };
+          replacement._chars = stats.chars;
+        } else if (block.type === "image") {
+          replacement = { type: "text", text: "[compacted: screenshot elided to fit the context budget]" };
+        } else continue;
+        const saving = blockBefore - canonicalBlockTokens(replacement);
+        if (saving <= 0) continue; // never grow the request
+        if (block.type === "tool_result") {
+          elided.toolResults += 1;
+          elided.chars += String(block.text || "").length;
+          if (Array.isArray(block.images) && block.images.length) elided.images += block.images.length;
+        } else if (block.type === "text") {
+          elided.texts += 1;
+          elided.chars += String(block.text || "").length;
+        } else if (block.type === "tool_use") {
+          elided.toolInputs += 1;
+          elided.chars += replacement._chars || 0;
+          delete replacement._chars;
+        } else if (block.type === "image") elided.images += 1;
+        mutableBlock(i, j); // materialize copy-on-write before replacing
+        messages[i].content[j] = replacement;
+        after -= saving;
+        applied++;
+      }
+    }
+  }
   return { req: applied ? { ...req, messages } : req, compacted: applied > 0, before, after, target, budget: cap, elided };
 }
 
@@ -19220,7 +19353,18 @@ const server = http.createServer(async (req, res) => {
       const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
       if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
-      return json(res, 202, { enabled: true, ...appendPublicMetricEvents(body?.events ?? body) });
+      // Pass the whole body: batch-level consent/optOut must reach the sanitizer.
+      return json(res, 202, { enabled: true, ...appendPublicMetricEvents(body) });
+    }
+    // Public erasure: holder of an anon id can delete its events. Rate
+    // limited like public ingestion, but NOT gated on the collection
+    // flags — turning collection off must not block erasure or resurrect
+    // rows on re-enable. Deletion only; reserved shared bucket 400s.
+    if (p === "/metrics/public/events" && req.method === "DELETE") {
+      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 16 * 1024)) || {};
+      return json(res, 200, { enabled: metricsPublicEnabled(), ...deleteMetricsForAnon(body?.anonId, { publicOnly: true }) });
     }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
@@ -19628,7 +19772,12 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/metrics/events" && req.method === "POST") {
       if (!metricsEnabled()) return json(res, 404, { error: "metrics disabled", enabled: false });
       const body = await bodyFor();
-      return json(res, 202, { enabled: true, ...appendMetricEvents(body?.events ?? body) });
+      return json(res, 202, { enabled: true, ...appendMetricEvents(body) });
+    }
+    if (sub === "/metrics/events" && req.method === "DELETE") {
+      // Erasure is not gated on the collection flag (see public route).
+      const body = await bodyFor();
+      return json(res, 200, { enabled: metricsEnabled(), ...deleteMetricsForAnon(body?.anonId) });
     }
     if (sub === "/metrics/summary" && req.method === "GET") {
       return json(res, 200, metricsSummary());

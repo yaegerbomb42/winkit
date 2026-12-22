@@ -343,3 +343,13 @@ test("audit 0915: SDK rejects oversized query and GET body instead of truncating
   await assert.rejects(client.request("runs.list", { body: { a: 1 } }),
     (e) => e.code === "invalid_body");
 });
+
+test("issued keyIds always match the restore ID shape (no leading -/_ flake)", () => {
+  const s = svc();
+  for (let i = 0; i < 200; i++) {
+    const { keyId } = s.issueKey(`acct_${i}`, { scopes: ["runs:read"] });
+    assert.match(keyId, /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
+  }
+  const restored = svc();
+  restored.restore(JSON.parse(JSON.stringify(s.snapshot())));
+});

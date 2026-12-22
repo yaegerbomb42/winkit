@@ -90,7 +90,7 @@ policy.
 
 ```
 index.html          Winkit v2: single input bar + dashboard (PWA)
-apps/winkit/        redirects to root, preserves #pair=
+apps/winkit/        Pages static export of the legacy app (served at /apps/winkit/; root index.html is the primary no-VM surface)
 server/winkit/      daemon source (pillars, wiring, learning loop, tests)
 ops/                VPS ops runbook + deploy CLI (read ops/AGENTS.md first)
 docs/               launch assets, testing, proof, linkcheck

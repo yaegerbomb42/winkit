@@ -1208,20 +1208,27 @@ function trackEvent(event, extra) {
 /* Anonymous funnel emit to our own daemon, winkit.live only. Allowlisted
    server-side; dropped unless the operator enabled public metrics. */
 const PUBLIC_METRIC_EVENTS = { visit: "visit", connect: "connect", first_run: "first_run", second_task: "second_task", waitlist_join: "waitlist" };
+let ephemeralMetricsAnonId = null;
 function metricsAnonId() {
   try {
     let id = localStorage.getItem("winkit.metrics.anon.v1");
-    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id)) {
+    if (!id || !/^[A-Za-z0-9_-]{8,64}$/.test(id) || id === "anon-ephemeral") {
       id = "anon-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
       localStorage.setItem("winkit.metrics.anon.v1", id);
     }
     return id;
-  } catch { return "anon-ephemeral"; }
+  } catch {
+    // Storage blocked: per-page-load random id in memory, never a shared
+    // constant bucket merged across every blocked browser.
+    if (!ephemeralMetricsAnonId) ephemeralMetricsAnonId = "anon-" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    return ephemeralMetricsAnonId;
+  }
 }
 function emitPublicMetric(entry) {
   try {
     const publicType = PUBLIC_METRIC_EVENTS[entry.event];
     if (!publicType) return;
+    if (navigator.doNotTrack === "1") return;
     if (location.hostname !== "winkit.live" && location.hostname !== "www.winkit.live") return;
     const utm = entry.utm || {};
     const body = JSON.stringify({ events: [{ type: publicType, anonId: metricsAnonId(), ts: entry.t,

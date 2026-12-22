@@ -25,8 +25,16 @@ test("experiments: non-finite / negative / fractional counts are sanitized", () 
   assert.equal(dInf.firstRun, 0);
   assert.equal(dInf.secondTask, 0);
   assert.equal(dInf.verdict, "insufficient-data");
-  // The poisoned variant must not block a legitimate winner.
-  assert.equal(inf.winner, "free-local");
+  // Step 90: 50/100 vs 40/100 is margin without significance (and the
+  // zeroed variant breaks allocation), so no winner is declared.
+  assert.equal(inf.winner, null);
+  // The poisoned variant must not block a legitimate, significant winner.
+  const decisive = evaluateExperiment(exp, {
+    deadline: { first_run: 1000, second_task: 5000 },
+    "free-local": { first_run: 1000, second_task: 500 },
+    brain: { first_run: 1000, second_task: 400 },
+  });
+  assert.equal(decisive.winner, "free-local");
 
   const neg = evaluateExperiment(exp, mature({ visit: -5, first_run: -100, second_task: -50, votes: -1 }));
   const dNeg = neg.variants.find((v) => v.id === "deadline");
