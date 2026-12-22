@@ -501,6 +501,7 @@
       <div class="next-actions" id="output-next" hidden></div>
       <p class="allowance-note" id="output-allowance" hidden></p>
       <div class="output-actions">
+        <button class="primary" id="output-resume" type="button" hidden>Resume from checkpoint</button>
         <button class="primary" id="output-new" type="button">New task</button>
         <button class="ghost" id="output-copy" type="button">Copy output</button>
         <button class="ghost" id="output-download" type="button">Download journal</button>
@@ -808,6 +809,27 @@ const DEFAULT_RUNNER = "http://localhost:7777";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* Key-egress guard: the only bases a provider call may use. https anywhere;
+   http only loopback, or a private/LAN host when NO key is being sent
+   (keyless local servers). Userinfo/query/fragment are refused so a base
+   can never smuggle credentials or a second destination. Returns the
+   normalized base, or "" when refused — callers must not send anything. */
+function safeProviderBase(base, hasKey) {
+  if (typeof base !== "string" || base.length > 2048) return "";
+  let u;
+  try { u = new URL(base.trim()); } catch { return ""; }
+  if (u.username || u.password || u.search || u.hash) return "";
+  const host = u.hostname.toLowerCase();
+  const loopback = host === "localhost" || host.endsWith(".localhost") ||
+    host === "::1" || host.startsWith("127.");
+  const priv = loopback || host.endsWith(".local") || host.startsWith("10.") ||
+    host.startsWith("192.168.") || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
+  if (u.protocol === "https:") { /* any host */ }
+  else if (u.protocol === "http:" && (loopback || (!hasKey && priv))) { /* local only */ }
+  else return "";
+  return (u.origin + u.pathname).replace(/\/+$/, "");
+}
 
 function loadSettings() {
   try {
@@ -838,7 +860,8 @@ let settings = loadSettings();
    merge into PROVIDERS so runs, validation and routing treat them like
    built-ins. No demo provider exists. */
 for (const [id, c] of Object.entries(settings.customProviders || {})) {
-  if (c && c.base) PROVIDERS[id] = { name: c.name || id, tagline: "", base: c.base, keyUrl: c.doc || "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
+  const base = c && safeProviderBase(c.base, !!settings.keys[id]);
+  if (base) PROVIDERS[id] = { name: c.name || id, tagline: "", base, keyUrl: (typeof c.doc === "string" && c.doc.startsWith("https://")) ? c.doc : "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
 }
 let strangerAssignment = { experiment: "", variant: "" };
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
@@ -874,6 +897,35 @@ function saveRun(run) {
   runs.unshift(run);
   try { localStorage.setItem(RUNS_KEY, JSON.stringify(runs.slice(0, 20))); } catch { /* journal too large: keep the newest run only */
     try { localStorage.setItem(RUNS_KEY, JSON.stringify([run])); } catch { /* give up quietly, output is on screen */ } }
+}
+/* Checkpoint restore/resume (no-VM browser loop): every completed step
+   persists {step, notes, route} on the run, so a closed/reloaded tab
+   resumes from the last completed step instead of re-executing (and
+   re-spending provider tokens on) work already done. Only the notes the
+   prompt can use are kept (last 12, capped), and never any key material.
+   The in-flight step at interruption is UNCERTAIN and is redone from the
+   last completed note; completed steps are not. */
+function makeCheckpoint(step, notes, providerId, model) {
+  const n = Math.trunc(Number(step));
+  return {
+    v: 1,
+    step: Number.isFinite(n) && n > 0 ? n : 0,
+    notes: (Array.isArray(notes) ? notes : [])
+      .filter((x) => typeof x === "string")
+      .slice(-12)
+      .map((x) => x.slice(0, 4000)),
+    providerId: String(providerId || ""),
+    model: String(model || "")
+  };
+}
+function resumableCheckpoint(run) {
+  if (!run || typeof run !== "object" || run.status !== "interrupted") return null;
+  if (run.daemonId || run.shared) return null; /* daemon runs reconcile against daemon truth */
+  if (!String(run.task || "").trim()) return null;
+  const cp = run.checkpoint;
+  if (!cp || typeof cp !== "object" || cp.v !== 1) return null;
+  if (!Number.isFinite(Number(cp.step)) || !Array.isArray(cp.notes)) return null;
+  return makeCheckpoint(cp.step, cp.notes, cp.providerId, cp.model);
 }
 
 /* ---------- analytics (local log + anonymous funnel counts) ----------
@@ -1057,9 +1109,11 @@ function networkError(id, err, key) {
 
 async function providerFetch(id, key, path, options) {
   const opts = options || {};
+  const base = safeProviderBase(providerBase(id), !!key);
+  if (!base) throw new ProviderError(0, PROVIDERS[id].name + " has an unsafe base URL, so Winkit refused to send anything" + (key ? " — your key was not sent" : "") + ". Provider bases must be https, or http on loopback" + (key ? "" : "/LAN with no key") + ". Fix it in Models, then retry.");
   let res;
   try {
-    res = await fetch(providerBase(id) + path, {
+    res = await fetch(base + path, {
       method: opts.method || "GET",
       headers: authHeaders(id, key),
       body: opts.body ? JSON.stringify(opts.body) : undefined,
@@ -2113,6 +2167,7 @@ function showOutput(run) {
   banner.hidden = !run.shared;
   if (run.shared) banner.textContent = "Shared replay — read-only, carried in the link itself; nothing was uploaded." + (run.truncated ? " Long output/journal was truncated to fit the link." : "");
   $("output-import").hidden = !run.shared;
+  $("output-resume").hidden = !resumableCheckpoint(run);
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
   const vTag = $("output-verification");
   vTag.textContent = runVerification(run);
@@ -2810,7 +2865,7 @@ function newRun(task, preset, engine, model) {
     startedAt: Date.now(), endedAt: null, elapsedMs: 0,
     status: "running", engine, model: model || "", output: "", journal: [],
     verification: "unverified", daemonId: null, daemonBase: null, tokens: { prompt: 0, completion: 0, total: 0, calls: 0 },
-    taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: [], config: normalizeRunConfig(runConfig())
+    taskId: newTaskId(), qualified: false, attemptFlags: null, registryJournal: [], checkpoint: null, config: normalizeRunConfig(runConfig())
   };
 }
 function journal(kind, text) {
@@ -3374,23 +3429,31 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
     }
   }
 }
-async function runInBrowser(task, preset) {
-  const id = settings.providerId;
+async function runInBrowser(task, preset, resume) {
+  const id = resume ? resume.providerId : settings.providerId;
   const p = PROVIDERS[id];
   const key = p.local ? "" : settings.keys[id];
-  const model = effectiveModel(id);
-  const run = newRun(task, preset, "this tab · " + p.name, model);
-  active = { run, paused: false, killed: false, elapsedMs: 0, lastTick: 0, timer: null, abort: new AbortController(), inFlight: false, daemonBase: null, daemonId: null };
+  const model = resume ? resume.model : effectiveModel(id);
+  const run = resume ? resume.run : newRun(task, preset, "this tab · " + p.name, model);
+  if (resume) {
+    run.status = "running"; run.output = ""; run.endedAt = null;
+    run.engine = "this tab · " + p.name; run.model = model;
+  }
+  active = { run, paused: false, killed: false, elapsedMs: resume ? (run.elapsedMs || 0) : 0, lastTick: 0, timer: null, abort: new AbortController(), inFlight: false, daemonBase: null, daemonId: null };
   beginRunView(run);
   const budget = preset.ms;
   const reserve = budget == null ? 0 : Math.min(Math.max(45000, budget * 0.1), budget / 3);
-  if (model !== settings.model) journal("model", "Saved model " + settings.model + " is a router that can pick a tiny model; using preferred named free model " + model + " instead.");
-  journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". Local VM is on but no paired daemon answered, so this run has no computer — pair a daemon for the VM." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
+  if (!resume && model !== settings.model) journal("model", "Saved model " + settings.model + " is a router that can pick a tiny model; using preferred named free model " + model + " instead.");
+  if (resume) journal("resumed", "Resumed from checkpoint at step " + resume.step + " on " + p.name + " (" + model + "): " +
+    resume.notes.length + " completed step note(s) restored, " + fmtTokens(runTokens(run).total) +
+    " tokens already spent stay counted, and completed steps are not re-executed. The step in flight when the tab closed is UNCERTAIN and is redone from the last completed note.");
+  else run.checkpoint = makeCheckpoint(0, [], id, model);
+  if (!resume) journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". Local VM is on but no paired daemon answered, so this run has no computer — pair a daemon for the VM." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
-  const notes = [];
+  const notes = resume ? resume.notes.slice() : [];
   const maxSteps = (budget == null ? 120 : 400) * (runConfig().effort === "fast" ? 0.5 : runConfig().effort === "max" ? 1.5 : 1);
-  let step = 0, lastCallAt = -Infinity, finalOutput = null, failure = null, modelDone = false;
+  let step = resume ? resume.step : 0, lastCallAt = -Infinity, finalOutput = null, failure = null, modelDone = false;
   try {
     while (active && !active.killed && step < maxSteps) {
       await waitWhilePaused();
@@ -3409,8 +3472,9 @@ async function runInBrowser(task, preset) {
       if (!active || active.killed) break;
       const parsed = parseStep(text);
       setStep(parsed.step);
-      journal("step " + step, parsed.step + "\n" + parsed.work.slice(0, 3000));
       notes.push(parsed.work);
+      run.checkpoint = makeCheckpoint(step, notes, id, model);
+      journal("step " + step, parsed.step + "\n" + parsed.work.slice(0, 3000));
       if (parsed.done) {
         modelDone = true;
         if (parsed.output) { finalOutput = parsed.output; }
@@ -3719,6 +3783,42 @@ $("run-kill").addEventListener("click", async () => {
   }
   /* In-browser runs finish through their loop noticing `killed`. */
 });
+/* Resume an interrupted browser run from its checkpoint. Idempotent:
+   a second click (or a start already in flight) is a no-op, so one
+   checkpoint can never spawn two trajectories spending the same quota. */
+async function resumeInterruptedRun(runId) {
+  if (active || starting) return;
+  const run = loadRuns().find((r) => r.id === runId);
+  const cp = resumableCheckpoint(run);
+  if (!cp) return;
+  const routeUsable = (pid, model) => {
+    const p = PROVIDERS[pid];
+    return !!(p && model && (p.local ? settings.validated[pid] : settings.keys[pid]));
+  };
+  let providerId = cp.providerId, model = cp.model;
+  if (!routeUsable(providerId, model)) {
+    if (!hasUsableModel()) {
+      openSetup();
+      const status = $("setup-status");
+      status.className = "";
+      status.textContent = "Add a model first — the checkpoint for \u201c" + String(run.task).slice(0, 80) +
+        "\u201d is saved at step " + cp.step + " and resumes from there, without redoing completed steps.";
+      return;
+    }
+    providerId = settings.providerId;
+    model = effectiveModel(providerId);
+  }
+  starting = true;
+  refreshStart();
+  try {
+    const preset = PRESETS.find((x) => x.id === run.preset) || currentPreset();
+    await runInBrowser(run.task, preset, { ...cp, providerId, model, run });
+  } finally {
+    starting = false;
+    refreshStart();
+  }
+}
+$("output-resume").addEventListener("click", () => { if (shownRun) resumeInterruptedRun(shownRun.id); });
 $("output-new").addEventListener("click", () => { show("home"); $("task").value = ""; autoGrow(); refreshStart(); $("task").focus(); });
 $("output-past").addEventListener("click", renderPast);
 $("output-copy").addEventListener("click", async () => {
