@@ -109,7 +109,8 @@ function clampAgeSeconds(v, fallback) {
  */
 export function cacheControlFor(surface, opts = {}) {
   const policy = CACHE_POLICIES[surface];
-  if (!policy) throw new CacheError("UNKNOWN_SURFACE", `unknown cache surface: ${String(surface)}`);
+  if (!policy) throw new CacheError("UNKNOWN_SURFACE", "unknown cache surface");
+  if (!opts || typeof opts !== "object") opts = {};
   if (policy.visibility === "private") {
     const downgraded = opts.public === true || (Number.isFinite(opts.maxAgeSeconds) && opts.maxAgeSeconds > 0);
     return { surface, visibility: "private", header: "private, no-store", downgraded };
@@ -130,9 +131,30 @@ export function cacheControlFor(surface, opts = {}) {
 }
 
 export class CacheService {
-  constructor({ now = () => Date.now(), integrityKey = null, limits = {} } = {}) {
-    this.now = now;
-    this.integrityKey = integrityKey ? String(integrityKey) : null;
+  constructor({ now = () => Date.now(), integrityKey = null, limits = {},
+    loaderTimeoutMs = 30000 } = {}) {
+    if (typeof now !== "function") throw new CacheError("INVALID_CLOCK", "now must be a function");
+    this.nowFn = now;
+    if (integrityKey != null
+        && (typeof integrityKey !== "string" || integrityKey.length < 16)) {
+      throw new CacheError("INVALID_INTEGRITY_KEY", "integrityKey must be >=16 chars");
+    }
+    this.integrityKey = integrityKey;
+    if (!Number.isInteger(loaderTimeoutMs) || loaderTimeoutMs < 1
+        || loaderTimeoutMs > 300000) {
+      throw new CacheError("INVALID_LOADER", "loaderTimeoutMs out of range");
+    }
+    this.loaderTimeoutMs = loaderTimeoutMs;
+    if (!limits || typeof limits !== "object" || Array.isArray(limits)) {
+      throw new CacheError("INVALID_LIMITS", "limits must be an object");
+    }
+    for (const [k, v] of Object.entries(limits)) {
+      if (!(k in CACHE_LIMITS) || !Number.isInteger(v) || v < 1
+          || v > CACHE_LIMITS[k]) {
+        throw new CacheError("INVALID_LIMITS",
+          `limit ${k} must be an integer within the default cap`);
+      }
+    }
     this.limits = { ...CACHE_LIMITS, ...limits };
     this.owners = new Map(); // owner -> {entries:Map, bytes, generations:Map}
     this.inflight = new Map(); // compound -> Promise (single-flight loads)
@@ -146,6 +168,14 @@ export class CacheService {
     this.auditSeq = 0;
     this.auditDropped = 0;
     this.auditPrev = "0".repeat(64);
+  }
+
+  now() {
+    const t = this.nowFn();
+    if (!Number.isFinite(t) || t < 0 || t > 4102444800000) {
+      throw new CacheError("INVALID_CLOCK", "now() must return epoch ms in range");
+    }
+    return t;
   }
 
   // ---- validation ---------------------------------------------------
@@ -217,12 +247,13 @@ export class CacheService {
     this.auditPrev = entry.hash;
     this.auditEntries.push(entry);
     if (this.auditEntries.length > this.limits.maxAuditEntries) {
-      this.auditEntries.splice(0, this.auditEntries.length - this.limits.maxAuditEntries);
-      this.auditDropped += 1;
+      const dropped = this.auditEntries.splice(0,
+        this.auditEntries.length - this.limits.maxAuditEntries);
+      this.auditDropped += dropped.length;
     }
   }
   audit() {
-    return { entries: [...this.auditEntries], dropped: this.auditDropped };
+    return { entries: this.auditEntries.map((e) => ({ ...e })), dropped: this.auditDropped };
   }
 
   // Freshness of an entry at `at`: fresh | stale | stale-if-error | dead.
@@ -299,7 +330,10 @@ export class CacheService {
 
   #setNegative(owner, ns, key) {
     const st = this.#ownerState(owner, true);
-    if (!st.generations.has(ns)) st.generations.set(ns, 0);
+    if (!st.generations.has(ns)) {
+      if (st.generations.size >= this.limits.maxNamespacesPerOwner) return;
+      st.generations.set(ns, 0);
+    }
     const compound = this.#compound(ns, key);
     this.#remove(st, compound);
     const entry = {
@@ -454,14 +488,41 @@ export class CacheService {
 
   async #load(owner, ns, key, loader, opts) {
     this.counters.loads += 1;
+    // Invalidation guard: if the namespace generation bumps or the
+    // entry is replaced/removed while the loader runs, the loaded
+    // value is returned to its caller but never cached — invalidation
+    // must not be resurrected by a slow loader.
+    const guardState = this.#ownerState(owner);
+    const guard = {
+      generation: this.#generationOf(guardState, ns),
+      entry: guardState?.entries.get(this.#compound(ns, key)) ?? null,
+    };
+    const stillCurrent = () => {
+      const st = this.#ownerState(owner);
+      return this.#generationOf(st, ns) === guard.generation
+        && (st?.entries.get(this.#compound(ns, key)) ?? null) === guard.entry;
+    };
     let value;
     try {
-      value = await loader();
+      let timer;
+      value = await Promise.race([
+        loader(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error("loader timeout");
+            err.code = "timeout";
+            reject(err);
+          }, this.loaderTimeoutMs);
+          timer.unref?.();
+        }),
+      ]).finally(() => clearTimeout(timer));
     } catch (err) {
       this.counters.loadErrors += 1;
       if (err && (err.code === "NOT_FOUND" || err.cacheNegative === true)) {
-        this.#setNegative(owner, ns, key);
-        this.#audit("negative", owner, ns, key);
+        if (stillCurrent()) {
+          this.#setNegative(owner, ns, key);
+          this.#audit("negative", owner, ns, key);
+        }
         return { found: false, negative: true, source: "loaded" };
       }
       const st = this.#ownerState(owner);
@@ -482,10 +543,15 @@ export class CacheService {
       }
       throw err; // honest error, never a fabricated value
     }
+    const cleanValue = JSON.parse(JSON.stringify(redactValue(value)));
+    if (!stillCurrent()) {
+      return { found: true, source: "loaded", stale: false, ageMs: 0,
+        etag: null, cached: false, value: cleanValue };
+    }
     const stored = this.set(owner, ns, key, value, opts);
     return {
       found: true, source: "loaded", stale: false, ageMs: 0,
-      etag: stored.etag, value: JSON.parse(JSON.stringify(redactValue(value))),
+      etag: stored.etag, cached: true, value: cleanValue,
     };
   }
 
@@ -507,7 +573,7 @@ export class CacheService {
     const c = this.counters;
     const samples = c.hits + c.staleHits + c.misses;
     return {
-      ...c, entries, bytes,
+      ...c, countersScope: "global", entries, bytes,
       hitRatio: samples === 0 ? null : (c.hits + c.staleHits) / samples,
     };
   }
@@ -537,6 +603,9 @@ export class CacheService {
           swrMs: entry.swrMs, sieMs: entry.sieMs, generation: entry.generation,
         });
       }
+      for (const ns of st.generations.keys()) {
+        if (!byNs.has(ns)) byNs.set(ns, []);
+      }
       owners.push({
         owner,
         namespaces: [...byNs].map(([ns, entries]) => ({
@@ -552,6 +621,9 @@ export class CacheService {
     if (!snap || typeof snap !== "object" || snap.version !== 1 || !Array.isArray(snap.owners)) {
       throw new CacheError("INVALID_SNAPSHOT", "snapshot shape not recognized");
     }
+    try { snap = structuredClone(snap); } catch {
+      throw new CacheError("INVALID_SNAPSHOT", "snapshot not cloneable");
+    }
     const { integrity, ...payload } = snap;
     const expected = this.#integrity(JSON.stringify(payload));
     if (!integrity || integrity.alg !== expected.alg
@@ -564,25 +636,50 @@ export class CacheService {
     // leaves the live cache untouched (atomic).
     const owners = new Map();
     for (const o of payload.owners) {
+      if (!o || typeof o !== "object" || !Array.isArray(o.namespaces)) {
+        throw new CacheError("INVALID_SNAPSHOT", "bad owner row");
+      }
       this.#checkOwner(o.owner);
+      if (owners.has(o.owner)) {
+        throw new CacheError("INVALID_SNAPSHOT", "duplicate owner in snapshot");
+      }
       if (owners.size >= this.limits.maxOwners) {
         throw new CacheError("INVALID_SNAPSHOT", "snapshot exceeds owner cap");
       }
+      if (o.namespaces.length > this.limits.maxNamespacesPerOwner) {
+        throw new CacheError("INVALID_SNAPSHOT", "snapshot exceeds namespace cap");
+      }
       const st = { entries: new Map(), bytes: 0, generations: new Map() };
-      for (const n of o.namespaces ?? []) {
+      for (const n of o.namespaces) {
+        if (!n || typeof n !== "object" || !Array.isArray(n.entries)) {
+          throw new CacheError("INVALID_SNAPSHOT", "bad namespace row");
+        }
         this.#checkNamespace(n.ns);
+        if (st.generations.has(n.ns)) {
+          throw new CacheError("INVALID_SNAPSHOT", "duplicate namespace in snapshot");
+        }
         if (!Number.isInteger(n.generation) || n.generation < 0) {
           throw new CacheError("INVALID_SNAPSHOT", "bad namespace generation");
         }
         st.generations.set(n.ns, n.generation);
-        for (const e of n.entries ?? []) {
+        for (const e of n.entries) {
+          if (!e || typeof e !== "object") {
+            throw new CacheError("INVALID_SNAPSHOT", "bad entry row");
+          }
           this.#checkKey(e.key);
           const tags = this.#checkTags(e.tags);
           const ttlMs = this.#checkWindow("ttlMs", e.ttlMs, { required: true });
           const swrMs = this.#checkWindow("staleWhileRevalidateMs", e.swrMs);
           const sieMs = this.#checkWindow("staleIfErrorMs", e.sieMs);
-          if (!Number.isFinite(e.storedAt)) {
+          if (!Number.isFinite(e.storedAt) || e.storedAt < 0
+              || e.storedAt > this.now() + 60000) {
             throw new CacheError("INVALID_SNAPSHOT", "bad storedAt");
+          }
+          if (e.negative && ttlMs > this.limits.negativeTtlMs) {
+            throw new CacheError("INVALID_SNAPSHOT", "negative entry ttl exceeds cap");
+          }
+          if (e.generation !== undefined && e.generation !== n.generation) {
+            throw new CacheError("INVALID_SNAPSHOT", "entry generation mismatch");
           }
           let serialized = null; let bytes = 0; let etag = null;
           if (!e.negative) {
@@ -595,8 +692,9 @@ export class CacheService {
             etag = `"${sha256Hex(serialized).slice(0, 32)}"`;
           }
           const compound = this.#compound(n.ns, e.key);
-          const prior = st.entries.get(compound);
-          if (prior) st.bytes -= prior.bytes;
+          if (st.entries.has(compound)) {
+            throw new CacheError("INVALID_SNAPSHOT", "duplicate entry in snapshot");
+          }
           st.entries.set(compound, {
             ns: n.ns, key: e.key, serialized, bytes, tags, etag,
             negative: Boolean(e.negative), storedAt: e.storedAt,

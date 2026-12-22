@@ -254,7 +254,7 @@ test("snapshot/restore: HMAC integrity, tamper rejected atomically, re-redacted"
   tampered.owners[0].namespaces[0].entries[0].value = { n: 999 };
   assert.throws(() => s2.restore(tampered), (e) => e.code === "INTEGRITY");
   assert.deepEqual(s2.get("alice", "catalog", "k").value, { n: 1 }); // atomic: unchanged
-  const wrongKey = svc(c, { integrityKey: "other-key" });
+  const wrongKey = svc(c, { integrityKey: "other-key-0123456789" });
   assert.throws(() => wrongKey.restore(snap), (e) => e.code === "INTEGRITY");
 });
 
@@ -280,4 +280,52 @@ test("audit: hash-chained, metadata-only (no raw keys/values)", () => {
   for (let i = 1; i < a.entries.length; i += 1) {
     assert.equal(a.entries[i].prev, a.entries[i - 1].hash);
   }
+});
+
+test("audit 0915: invalidation during load is not resurrected by loader", async () => {
+  const s = new CacheService();
+  let resolve;
+  const p = s.getOrLoad("o1", "ns", "k1",
+    () => new Promise((r) => { resolve = r; }), { ttlMs: 60000 });
+  s.bumpGeneration("o1", "ns");
+  resolve({ v: 1 });
+  const loaded = await p;
+  assert.equal(loaded.found, true); // caller still gets its loaded value
+  assert.equal(s.get("o1", "ns", "k1").found, false); // but it is not cached
+  let resolve2;
+  const p2 = s.getOrLoad("o1", "ns", "k2",
+    () => new Promise((r) => { resolve2 = r; }), { ttlMs: 60000 });
+  s.set("o1", "ns", "k2", { v: "newer" }, { ttlMs: 60000 });
+  resolve2({ v: "stale-loader" });
+  await p2;
+  assert.deepEqual(s.get("o1", "ns", "k2").value, { v: "newer" });
+});
+
+test("audit 0915: snapshot preserves empty-namespace generation; restore strict", () => {
+  const s = new CacheService();
+  s.bumpGeneration("o1", "ns"); s.bumpGeneration("o1", "ns");
+  const restored = new CacheService();
+  restored.restore(s.snapshot());
+  assert.equal(restored.generation("o1", "ns"), 2);
+  const snap = s.snapshot();
+  snap.owners.push(structuredClone(snap.owners[0]));
+  // checksum now stale: integrity must reject before any state swap
+  assert.throws(() => new CacheService().restore(snap),
+    (e) => e instanceof CacheError);
+});
+
+test("audit 0915: hanging loader times out; constructor inputs validated", async () => {
+  const s = new CacheService({ loaderTimeoutMs: 20 });
+  await assert.rejects(
+    s.getOrLoad("o1", "ns", "k1", () => new Promise(() => {}), { ttlMs: 60000 }),
+    (e) => e.code === "timeout" || /timeout/i.test(e.message));
+  const ok = await s.getOrLoad("o1", "ns", "k1", async () => ({ v: 2 }), { ttlMs: 60000 });
+  assert.equal(ok.found, true); // key not bricked by the hung load
+  assert.throws(() => new CacheService({ limits: { maxEntriesPerOwner: -1 } }),
+    (e) => e instanceof CacheError);
+  assert.throws(() => new CacheService({ limits: { bogusLimit: 1 } }),
+    (e) => e instanceof CacheError);
+  assert.throws(() => new CacheService({ integrityKey: "short" }),
+    (e) => e instanceof CacheError);
+  assert.equal(cacheControlFor("private", null).header, "private, no-store");
 });
