@@ -203,9 +203,11 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 /**
  * Structural validation of tool arguments against the advertised input schema:
  * required fields, additionalProperties, primitive types, numeric bounds,
- * string lengths and enums. Returns an error string, or null when valid.
- * Format patterns (e.g. workspace ids) are deliberately left to the handlers,
- * which own their fallback semantics.
+ * string lengths, patterns and enums. Returns an error string, or null when
+ * valid. Patterns are enforced here, not left to handler fallbacks: a
+ * workspaceId that fails its pattern must be an error, never a silent reroute
+ * of a destructive tool (vm_exec, checkpoint_rollback) to the default
+ * workspace.
  */
 export function validateToolArgs(definition: McpToolDefinition, args: Record<string, unknown>): string | null {
   const schema = rec(definition.inputSchema);
@@ -216,7 +218,9 @@ export function validateToolArgs(definition: McpToolDefinition, args: Record<str
   }
   if (Object.keys(properties).length && schema.additionalProperties === false) {
     for (const key of Object.keys(args)) {
-      if (!(key in properties)) return "unexpected argument: " + key;
+      // Own-property check: `key in properties` also matches the prototype
+      // chain, so constructor/__proto__/toString slipped past the schema.
+      if (!Object.prototype.hasOwnProperty.call(properties, key)) return "unexpected argument: " + key;
     }
   }
   for (const [key, raw] of Object.entries(properties)) {
@@ -230,6 +234,15 @@ export function validateToolArgs(definition: McpToolDefinition, args: Record<str
       const maxLength = typeof spec.maxLength === "number" ? spec.maxLength : null;
       if (value.length < minLength) return "argument " + key + " is too short";
       if (maxLength !== null && value.length > maxLength) return "argument " + key + " is too long (max " + maxLength + " chars)";
+      if (typeof spec.pattern === "string" && spec.pattern) {
+        let re: RegExp;
+        try {
+          re = new RegExp(spec.pattern);
+        } catch {
+          return "argument " + key + " has an invalid schema pattern";
+        }
+        if (!re.test(value)) return "argument " + key + " does not match the required format";
+      }
     } else if (type === "integer") {
       if (typeof value !== "number" || !Number.isInteger(value)) return "argument " + key + " must be an integer";
       if (typeof spec.minimum === "number" && value < spec.minimum) return "argument " + key + " is below the minimum of " + spec.minimum;
@@ -248,7 +261,60 @@ export function validateToolArgs(definition: McpToolDefinition, args: Record<str
   return null;
 }
 
-export type McpBridgeOptions = { name?: string; version?: string; instructions?: string };
+export type McpBridgeOptions = {
+  name?: string;
+  version?: string;
+  instructions?: string;
+  /** Per-tool-call deadline. Default sits above the longest tool (vm_exec, 300s). */
+  toolTimeoutMs?: number;
+  /** Cap on the serialized tool result; oversized results are truncated with a marker. */
+  maxResultChars?: number;
+};
+
+export const MCP_DEFAULT_TOOL_TIMEOUT_MS = 330_000;
+export const MCP_DEFAULT_MAX_RESULT_CHARS = 4_000_000;
+
+const isPlainRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** Client-supplied names echoed into errors are capped and redacted. */
+const echoName = (v: string): string => redactSecretText(v.slice(0, 128), 140) || "(missing)";
+
+/**
+ * Bounds a handler result before it reaches the client: malformed shapes
+ * become an honest tool error, oversized text is truncated with a marker and
+ * oversized structuredContent is dropped (never silently kept unbounded).
+ */
+function boundToolResult(result: unknown, maxChars: number): McpToolResult {
+  const malformed: McpToolResult = { content: [{ type: "text", text: "Error: tool returned a malformed result" }], isError: true };
+  if (!isPlainRecord(result) || !Array.isArray(result.content)) return malformed;
+  const content: McpTextContent[] = [];
+  for (const item of result.content) {
+    if (!isPlainRecord(item) || item.type !== "text" || typeof item.text !== "string") return malformed;
+    content.push({ type: "text", text: item.text });
+  }
+  const bounded: McpToolResult = {
+    content,
+    ...(result.isError === true ? { isError: true } : {}),
+    ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }),
+  };
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(bounded);
+  } catch {
+    return malformed;
+  }
+  if (serialized.length <= maxChars) return bounded;
+  const marker = "\n[truncated: MCP result exceeded " + maxChars + " chars]";
+  const budget = Math.max(0, maxChars - marker.length - 64);
+  let used = 0;
+  const truncated = content.map((item) => {
+    const room = Math.max(0, budget - used);
+    used += Math.min(item.text.length, room);
+    return { type: "text" as const, text: item.text.slice(0, room) };
+  });
+  if (truncated.length) truncated[truncated.length - 1].text += marker;
+  else truncated.push({ type: "text", text: marker.trim() });
+  return { content: truncated, ...(bounded.isError ? { isError: true } : {}) };
+}
 
 /**
  * Stateless MCP server: every JSON-RPC request is handled independently, which
@@ -259,12 +325,25 @@ export class McpBridge {
   private readonly name: string;
   private readonly version: string;
   private readonly instructions: string;
+  private readonly toolTimeoutMs: number;
+  private readonly maxResultChars: number;
 
   constructor(tools: McpTool[], opts: McpBridgeOptions = {}) {
+    const seen = new Set<string>();
+    for (const tool of tools) {
+      const name = tool?.definition?.name;
+      if (typeof name !== "string" || !name) throw new Error("MCP tool definition requires a name");
+      if (seen.has(name)) throw new Error("duplicate MCP tool name: " + name);
+      seen.add(name);
+    }
     this.tools = tools;
     this.name = opts.name ?? MCP_SERVER_NAME;
     this.version = opts.version ?? MCP_SERVER_VERSION;
     this.instructions = opts.instructions ?? "";
+    const timeout = Number(opts.toolTimeoutMs);
+    this.toolTimeoutMs = Number.isFinite(timeout) && timeout > 0 ? Math.floor(timeout) : MCP_DEFAULT_TOOL_TIMEOUT_MS;
+    const maxChars = Number(opts.maxResultChars);
+    this.maxResultChars = Number.isFinite(maxChars) && maxChars >= 256 ? Math.floor(maxChars) : MCP_DEFAULT_MAX_RESULT_CHARS;
   }
 
   tool(name: string): McpTool | null {
@@ -273,16 +352,29 @@ export class McpBridge {
 
   /** Handles one JSON-RPC message. Notifications resolve to null (no response is sent). */
   async handle(message: unknown): Promise<JsonRpcResponse | null> {
-    const msg = rec(message);
+    // Envelope first: a malformed message must never dispatch a tool. Several
+    // bridge tools are destructive, so coercing garbage params/arguments to
+    // {} and running anyway (the old behavior) is not an option.
+    if (!isPlainRecord(message)) return rpcError(null, JSONRPC_ERRORS.invalidRequest, "invalid request: expected a JSON-RPC object");
+    const msg = message;
     const hasId = Object.prototype.hasOwnProperty.call(msg, "id");
     const rawId = msg.id;
-    const id: JsonRpcId = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+    const validId = (typeof rawId === "string" && rawId.length <= 256) || (typeof rawId === "number" && Number.isSafeInteger(rawId));
+    if (msg.jsonrpc !== "2.0") {
+      return rpcError(hasId && validId ? (rawId as JsonRpcId) : null, JSONRPC_ERRORS.invalidRequest, 'invalid request: jsonrpc must be "2.0"');
+    }
+    if (hasId && !validId) return rpcError(null, JSONRPC_ERRORS.invalidRequest, "invalid request: id must be a string or integer");
+    const id: JsonRpcId = hasId ? (rawId as JsonRpcId) : null;
     const method = str(msg.method);
     if (!method) return hasId ? rpcError(id, JSONRPC_ERRORS.invalidRequest, "missing method") : null;
+    if (method.startsWith("notifications/") || method === "logging/setLevel") return null;
+    if (!hasId) return null;
+    if (msg.params !== undefined && !isPlainRecord(msg.params)) {
+      return rpcError(id, JSONRPC_ERRORS.invalidParams, "params must be an object");
+    }
     const params = rec(msg.params);
 
     if (method === "initialize") {
-      if (!hasId) return null;
       const requested = str(params.protocolVersion);
       const protocolVersion = MCP_SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : MCP_PROTOCOL_VERSION;
       return rpcResult(id, {
@@ -293,30 +385,51 @@ export class McpBridge {
       });
     }
 
-    if (method === "notifications/initialized" || method === "notifications/cancelled" || method === "logging/setLevel") return null;
+    if (method === "ping") return rpcResult(id, {});
 
-    if (method === "ping") return hasId ? rpcResult(id, {}) : null;
-
-    if (method === "tools/list") return hasId ? rpcResult(id, { tools: this.tools.map((t) => t.definition) }) : null;
+    if (method === "tools/list") return rpcResult(id, { tools: this.tools.map((t) => t.definition) });
 
     if (method === "tools/call") {
-      if (!hasId) return null;
       const name = str(params.name);
+      if (params.arguments !== undefined && !isPlainRecord(params.arguments)) {
+        return rpcError(id, JSONRPC_ERRORS.invalidParams, "arguments must be an object");
+      }
       const args = rec(params.arguments);
       const tool = this.tool(name);
-      if (!tool) return rpcError(id, JSONRPC_ERRORS.invalidParams, "unknown tool: " + (name || "(missing)"));
+      if (!tool) return rpcError(id, JSONRPC_ERRORS.invalidParams, "unknown tool: " + echoName(name));
       const invalid = validateToolArgs(tool.definition, args);
       if (invalid) return rpcError(id, JSONRPC_ERRORS.invalidParams, invalid);
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        return rpcResult(id, await tool.handler(args));
+        const result = await Promise.race([
+          tool.handler(args),
+          new Promise<never>((_, reject) => {
+            // The timer must stay ref'd: with unref() a hung handler holding
+            // no other handles lets the event loop drain first, so the
+            // process exits with the call unsettled instead of ever
+            // delivering the UNCERTAIN timeout (CI cancelledByParent).
+            timer = setTimeout(() => reject(new Error("__mcp_tool_timeout__")), this.toolTimeoutMs);
+          }),
+        ]);
+        return rpcResult(id, boundToolResult(result, this.maxResultChars));
       } catch (e) {
+        if (e instanceof Error && e.message === "__mcp_tool_timeout__") {
+          // The handler is not cancelled by the race; say so honestly instead
+          // of claiming failure, so clients do not blindly retry destructive
+          // calls whose outcome is UNCERTAIN.
+          return rpcResult(id, {
+            content: [{ type: "text", text: "Error: tool timed out after " + this.toolTimeoutMs + "ms; outcome UNCERTAIN — the tool may still be running" }],
+            isError: true,
+          });
+        }
         const text = redactSecretText(e instanceof Error ? e.message : String(e)) || "tool failed";
         return rpcResult(id, { content: [{ type: "text", text: "Error: " + text }], isError: true });
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
       }
     }
 
-    if (!hasId) return null;
-    return rpcError(id, JSONRPC_ERRORS.methodNotFound, "method not found: " + method);
+    return rpcError(id, JSONRPC_ERRORS.methodNotFound, "method not found: " + echoName(method));
   }
 }
 
