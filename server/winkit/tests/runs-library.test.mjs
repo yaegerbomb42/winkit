@@ -348,3 +348,41 @@ test("share redaction covers Winkit relay/platform tokens, bare credential assig
   assert.equal(redactForShare({ detail: "tokensUsed=150 maxTokens=100 token count: 5" }).detail,
     "tokensUsed=150 maxTokens=100 token count: 5");
 });
+
+test("trajectory bounds: artifacts seq-deduped like replay steps; share store capped per run; shared payload capped with honest totals", () => {
+  // Duplicate seq frames (journal re-append/retry) must not inflate edits:
+  // buildReplaySteps dedupes first-wins per seq, artifacts must agree.
+  const frame = { seq: 5, t: 1000, type: "assistant", message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "/tmp/a.txt" } }] } };
+  assert.equal(buildReplaySteps(Array(100).fill(frame)).length, 1);
+  assert.equal(extractArtifacts(Array(100).fill(frame))[0].edits, 1, "duplicate seq counted once");
+
+  // Live share links per run are bounded: oldest evicted, other runs untouched.
+  const dir = tmp("winkit-sharecap-");
+  let now = 1_700_000_000_000;
+  const store = new ShareStore({ dir, now: () => now, maxSharesPerRun: 3 });
+  const grants = [];
+  for (let i = 0; i < 5; i++) { now += 1000; grants.push(store.create("run-a")); }
+  const other = store.create("run-b");
+  assert.equal(store.list("run-a").length, 3, "per-run live share cap holds");
+  assert.equal(store.resolve(grants[0].token), null, "oldest share evicted");
+  assert.equal(store.resolve(grants[1].token), null, "second-oldest share evicted");
+  assert.equal(store.resolve(grants[4].token).runId, "run-a", "newest share live");
+  assert.equal(store.resolve(other.token).runId, "run-b", "other run untouched by cap");
+  // Invalid cap options fall back to a sane bound, never unbounded/zero.
+  const fallback = new ShareStore({ dir: tmp("winkit-sharecap2-"), now: () => now, maxSharesPerRun: Number.NaN });
+  for (let i = 0; i < 60; i++) fallback.create("run-a");
+  assert.ok(fallback.list("run-a").length <= 50, "NaN cap falls back to default bound");
+
+  // Public shared payload is size-bounded with honest totals (50k frames
+  // previously produced a ~33MB payload).
+  const meta = { runId: "run-big", prompt: "hi", status: "completed", startedAt: new Date(0).toISOString() };
+  const frames = Array.from({ length: 2500 }, (_, i) => ({ seq: i + 1, t: i, type: "assistant", message: { content: [{ type: "text", text: "x".repeat(600) }] } }));
+  const payload = sharedRunPayload(meta, frames, { now: 0 });
+  assert.ok(payload.steps.length <= 2000, "shared steps capped, got " + payload.steps.length);
+  assert.equal(payload.stepsTotal, 2500, "honest total reported");
+  assert.equal(payload.truncated, true);
+  const small = sharedRunPayload(meta, frames.slice(0, 3), { now: 0 });
+  assert.equal(small.steps.length, 3);
+  assert.equal(small.stepsTotal, 3);
+  assert.equal(small.truncated, false);
+});

@@ -155,15 +155,40 @@
     const cached = readCachedCatalog();
     let live = null, liveError = "";
     try { live = await fetchLiveCatalog(); } catch (e) { liveError = String(e && e.message || e); }
+    const freshOf = (c) => c ? window.WinkitCatalog.catalogFreshness(c.fetchedAt) : null;
+    const ageLabel = (c) => {
+      const f = freshOf(c);
+      if (!f || f.state === "unknown") return "an unknown date (age UNCERTAIN)";
+      const base = c.fetchedAt.slice(0, 10) + " (" + f.ageDays + "d old";
+      return f.state === "expired" ? base + ", EXPIRED — prices/hosts may be badly out of date)"
+        : f.state === "stale" ? base + ", stale)" : base + ")";
+    };
     if (!live || !live.length) {
-      const fallback = cached || await fetchBundledCatalog();
+      // An expired/future-dated cache must not outrank a fresher bundled
+      // last-good just because it is local.
+      let fallback = cached, fallbackKind = "your saved catalog from ";
+      const cf = freshOf(cached);
+      if (!cached || cf.state === "expired" || cf.state === "future") {
+        const bundledCat = await fetchBundledCatalog().catch(() => null);
+        const bf = freshOf(bundledCat);
+        if (bundledCat && (!cached || (bf.ageDays != null && (cf.ageDays == null || bf.ageDays < cf.ageDays)))) {
+          fallback = bundledCat; fallbackKind = "the bundled catalog from ";
+        }
+      }
+      if (!fallback) fallback = await fetchBundledCatalog();
       catalog = fallback.providers;
       catalogNote = (liveError ? "Live catalog rejected (" + liveError + ") — showing " : "Live catalog unreachable — showing ") +
-        (cached ? "your saved catalog from " : "the bundled catalog from ") +
-        (fallback.fetchedAt ? fallback.fetchedAt.slice(0, 10) : "an unknown date") + ". Prices may be stale.";
+        fallbackKind + ageLabel(fallback) + ". Prices may be stale.";
       return catalog;
     }
-    const baseline = cached || await fetchBundledCatalog().catch(() => null);
+    // Expired cache is not the canary baseline: cumulative drift vs an
+    // ancient baseline would reject legit refreshes (or bless slow poison).
+    // Prefer the operator-reviewed bundled snapshot; expired cache only as
+    // last resort when bundled is unavailable.
+    const cachedFresh = freshOf(cached);
+    const baseline = (cached && cachedFresh.state !== "expired" && cachedFresh.state !== "future")
+      ? cached
+      : (await fetchBundledCatalog().catch(() => null)) || cached;
     if (!baseline || !baseline.providers.length) {
       catalog = live; cacheCatalog(live);
       catalogNote = "Catalog: models.dev live, fetched today.";

@@ -206,7 +206,7 @@ type UpstreamResult =
   | { ok: true; status: number; body: Record<string, unknown> }
   | { ok: false; error: FlowError };
 
-async function postGitHub(url: string, params: Record<string, string>, opts: CommonOpts): Promise<UpstreamResult> {
+async function postOAuth(url: string, params: Record<string, string>, opts: CommonOpts, provider = "GitHub", allowEmpty = false): Promise<UpstreamResult> {
   const fetchImpl = opts.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
   const timeoutMs = clamp(Math.floor(opts.timeoutMs ?? DEFAULT_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS, 100, MAX_TIMEOUT_MS);
   const maxBodyBytes = clamp(Math.floor(opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES) || DEFAULT_MAX_BODY_BYTES, 1024, MAX_BODY_BYTES_CAP);
@@ -221,16 +221,17 @@ async function postGitHub(url: string, params: Record<string, string>, opts: Com
       redirect: "error", // never re-POST device_code to a redirect target
     });
     const text = await readBodyCapped(res, maxBodyBytes);
-    if (text === null) return { ok: false, error: flowError("response_too_large", "GitHub returned an oversized response; refusing it.") };
+    if (text === null) return { ok: false, error: flowError("response_too_large", provider + " returned an oversized response; refusing it.") };
     const body = parseUpstream(text);
-    if (!body) return { ok: false, error: flowError("bad_response", "GitHub returned an unreadable response (HTTP " + res.status + ").") };
+    if (!body) { if (allowEmpty && res.status >= 200 && res.status < 300 && !text.trim()) return { ok: true, status: res.status, body: {} };
+      return { ok: false, error: flowError("bad_response", provider + " returned an unreadable response (HTTP " + res.status + ").") }; }
     return { ok: true, status: res.status, body };
   } catch {
     // Never echo the exception: it is untrusted text and must not carry
     // anything credential-shaped into an error the caller might log.
     return controller.signal.aborted
-      ? { ok: false, error: flowError("timeout", "GitHub did not respond in time; try again.") }
-      : { ok: false, error: flowError("network", "Could not reach GitHub; check the server connection and try again.") };
+      ? { ok: false, error: flowError("timeout", provider + " did not respond in time; try again.") }
+      : { ok: false, error: flowError("network", "Could not reach " + provider + "; check the server connection and try again.") };
   } finally {
     clearTimeout(timer);
   }
@@ -255,13 +256,13 @@ const boundedInt = (value: unknown): number | null => {
    started the flow. In-memory, expiry-pruned, never logged/persisted;
    a server restart drops bindings and poll honestly says start again. */
 const deviceCodeOwners = new Map<string, { owner: string; expiresAt: number }>();
-function bindDeviceCodeOwner(deviceCode: string, owner: string, expiresInSec: number) {
+function bindDeviceCodeOwner(deviceCode: string, owner: string, expiresInSec: number, provider = "github") { deviceCode = provider + ":" + deviceCode;
   const now = Date.now();
   for (const [k, v] of deviceCodeOwners) if (v.expiresAt <= now) deviceCodeOwners.delete(k);
   if (deviceCodeOwners.size >= 1000) deviceCodeOwners.delete(deviceCodeOwners.keys().next().value as string);
   deviceCodeOwners.set(deviceCode, { owner, expiresAt: now + expiresInSec * 1000 });
 }
-function deviceCodeOwnerOk(deviceCode: string, owner: string): boolean {
+function deviceCodeOwnerOk(deviceCode: string, owner: string, provider = "github"): boolean { deviceCode = provider + ":" + deviceCode;
   const b = deviceCodeOwners.get(deviceCode);
   return !!b && b.owner === owner && b.expiresAt > Date.now();
 }
@@ -275,7 +276,7 @@ export async function startGitHubDeviceFlow(
   const scopeCheck = validateGitHubScopes(opts.scopes);
   if (!scopeCheck.ok) return { status: "invalid_scope", error: scopeCheck.error };
 
-  const up = await postGitHub(GITHUB_DEVICE_CODE_URL, { client_id: clientId, scope: scopeCheck.scopes.join(" ") }, opts);
+  const up = await postOAuth(GITHUB_DEVICE_CODE_URL, { client_id: clientId, scope: scopeCheck.scopes.join(" ") }, opts);
   if (!up.ok) return up.error;
   const b = up.body;
   if (typeof b.error === "string") {
@@ -320,7 +321,7 @@ export async function pollGitHubDeviceFlowOnce(
     return { status: "incorrect_device_code", error: "That device code was not started by this session; start sign-in again." };
   }
 
-  const up = await postGitHub(GITHUB_ACCESS_TOKEN_URL, {
+  const up = await postOAuth(GITHUB_ACCESS_TOKEN_URL, {
     client_id: clientId,
     device_code: opts.deviceCode,
     grant_type: DEVICE_GRANT_TYPE,
@@ -397,4 +398,221 @@ export async function pollGitHubDeviceFlow(
     return r;
   }
   return { status: "expired", error: "The sign-in code expired; start sign-in again." };
+}
+
+/* ------------------------------------------------------------------ */
+/* Google device flow (RFC 8628, limited-input devices) + refresh/revoke.
+ *
+ * Real endpoints (Google OAuth 2.0 for TV/limited-input devices):
+ *   POST https://oauth2.googleapis.com/device/code  (client_id, scope)
+ *   POST https://oauth2.googleapis.com/token        (device_code grant,
+ *        refresh_token grant; client_id + client_secret required)
+ *   POST https://oauth2.googleapis.com/revoke       (token)
+ * Google requires a "TVs and Limited Input devices" OAuth client; the
+ * client secret lives ONLY in WINKIT_GOOGLE_OAUTH_CLIENT_SECRET (server
+ * env / vault), is sent only to Google's token endpoint, and is never
+ * logged, echoed, or returned. Identity scopes only: Google restricts
+ * limited-input device scopes, and Winkit asks for the minimum (openid
+ * + email by default; profile optional). Gmail/Drive/etc. scopes are
+ * refused in code — connector access stays on its own consent path.
+ * Copilot: no public third-party device flow exists for Copilot chat;
+ * it needs a GitHub token (above) plus Copilot's own token exchange and
+ * an eligible subscription — labeled honestly, never faked here.
+ */
+export const GOOGLE_OAUTH_CLIENT_ID_ENV = "WINKIT_GOOGLE_OAUTH_CLIENT_ID";
+export const GOOGLE_OAUTH_CLIENT_SECRET_ENV = "WINKIT_GOOGLE_OAUTH_CLIENT_SECRET";
+export const GOOGLE_DEVICE_CODE_URL = "https://oauth2.googleapis.com/device/code";
+export const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+export const GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
+export const ALLOWED_GOOGLE_SCOPES = ["openid", "email", "profile"] as const;
+export const DEFAULT_GOOGLE_SCOPES: readonly string[] = ["openid", "email"];
+/** Google may report identity scopes in expanded URL form when granted. */
+const GOOGLE_GRANTED_SCOPE_EQUIVALENTS = new Set([
+  ...ALLOWED_GOOGLE_SCOPES,
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+]);
+
+export function validateGoogleScopes(input?: unknown): ScopeValidation {
+  if (input === undefined || input === null) return { ok: true, scopes: [...DEFAULT_GOOGLE_SCOPES] };
+  const list = typeof input === "string" ? [input] : input;
+  if (!Array.isArray(list) || list.length === 0) return { ok: false, error: "scopes must be a non-empty list" };
+  if (list.length > ALLOWED_GOOGLE_SCOPES.length) return { ok: false, error: "too many scopes requested" };
+  const scopes: string[] = [];
+  for (const s of list) {
+    if (typeof s !== "string" || !(ALLOWED_GOOGLE_SCOPES as readonly string[]).includes(s)) {
+      return { ok: false, error: "scope not allowed: " + (typeof s === "string" ? s.slice(0, 64) : typeof s) +
+        " (allowed: " + ALLOWED_GOOGLE_SCOPES.join(", ") + ")" };
+    }
+    if (!scopes.includes(s)) scopes.push(s);
+  }
+  return { ok: true, scopes };
+}
+
+type GoogleOpts = CommonOpts & { clientSecret?: string };
+function googleConfig(opts: GoogleOpts): { clientId: string; clientSecret: string } {
+  const env = opts.env ?? process.env;
+  const id = (typeof opts.clientId === "string" && opts.clientId.trim()) || (env[GOOGLE_OAUTH_CLIENT_ID_ENV] ?? "").trim();
+  const secret = (typeof opts.clientSecret === "string" && opts.clientSecret.trim()) || (env[GOOGLE_OAUTH_CLIENT_SECRET_ENV] ?? "").trim();
+  return { clientId: id, clientSecret: secret };
+}
+export function googleOAuthConfigured(env: EnvLike = process.env): boolean {
+  const c = googleConfig({ env });
+  return c.clientId.length > 0 && c.clientSecret.length > 0;
+}
+const googleUnconfigured = () => ({
+  status: "unconfigured" as const,
+  missingEnv: GOOGLE_OAUTH_CLIENT_ID_ENV + ", " + GOOGLE_OAUTH_CLIENT_SECRET_ENV,
+  error: "Google device sign-in is not configured on this server (" +
+    GOOGLE_OAUTH_CLIENT_ID_ENV + " and " + GOOGLE_OAUTH_CLIENT_SECRET_ENV + " must both be set).",
+  fallback: "Paste a Google token instead, or ask the operator to register a Google limited-input OAuth client and set both env vars.",
+});
+
+export type GoogleDeviceFlowPoll =
+  | { status: "authorized"; accessToken: string; refreshToken: string | null; tokenType: string; expiresInSec: number; scopes: string[] }
+  | { status: "pending"; intervalSec: number }
+  | { status: "slow_down"; intervalSec: number }
+  | { status: "expired"; error: string }
+  | { status: "denied"; error: string }
+  | { status: "incorrect_device_code"; error: string }
+  | { status: "reauth_required"; error: string }
+  | ReturnType<typeof googleUnconfigured>
+  | FlowError;
+
+const isGoogleHttps = (value: unknown): value is string => {
+  if (typeof value !== "string" || value.length > 512) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && (u.hostname === "www.google.com" || u.hostname === "accounts.google.com") && !u.username && !u.password;
+  } catch { return false; }
+};
+const validTokenShape = (v: unknown, max = 2048): v is string =>
+  typeof v === "string" && v.length >= 8 && v.length <= max && !/\s/.test(v);
+
+function parseGoogleTokenBody(b: Record<string, unknown>, status: number): GoogleDeviceFlowPoll {
+  if (typeof b.error === "string") {
+    switch (b.error) {
+      case "authorization_pending": return { status: "pending", intervalSec: 5 };
+      case "slow_down": return { status: "slow_down", intervalSec: 10 };
+      case "expired_token": return { status: "expired", error: "The sign-in code expired; start sign-in again." };
+      case "access_denied": return { status: "denied", error: "Sign-in was declined on Google." };
+      case "invalid_grant": return { status: "reauth_required", error: "Google sign-in is no longer valid; sign in again." };
+      default:
+        return flowError("upstream_" + b.error.slice(0, 64).replace(/[^a-z0-9_]/gi, "_"),
+          "Google refused the request (HTTP " + status + "). Check the OAuth client configuration.");
+    }
+  }
+  const tokenType = typeof b.token_type === "string" ? b.token_type.toLowerCase() : "";
+  const expiresIn = boundedInt(b.expires_in);
+  if (!validTokenShape(b.access_token) || tokenType !== "bearer" || expiresIn === null || expiresIn <= 0) {
+    return flowError("bad_response", "Google returned a malformed token response; refusing it.");
+  }
+  const granted = typeof b.scope === "string" ? b.scope.split(/[\s,]+/).filter(Boolean) : [];
+  if (granted.some((s) => !GOOGLE_GRANTED_SCOPE_EQUIVALENTS.has(s))) {
+    return flowError("scope_exceeded", "Google granted broader scopes than Winkit allows; the tokens were discarded.");
+  }
+  return {
+    status: "authorized",
+    accessToken: b.access_token,
+    refreshToken: validTokenShape(b.refresh_token) ? b.refresh_token : null,
+    tokenType,
+    expiresInSec: clamp(expiresIn, 1, 24 * 3600),
+    scopes: granted,
+  };
+}
+
+/** Step 1: request device + user codes. Client secret is NOT sent here. */
+export async function startGoogleDeviceFlow(
+  opts: GoogleOpts & { scopes?: unknown; owner?: string } = {},
+): Promise<DeviceFlowStart | ReturnType<typeof googleUnconfigured>> {
+  const { clientId, clientSecret } = googleConfig(opts);
+  if (!clientId || !clientSecret) return googleUnconfigured();
+  const scopeCheck = validateGoogleScopes(opts.scopes);
+  if (!scopeCheck.ok) return { status: "invalid_scope", error: scopeCheck.error };
+  const up = await postOAuth(GOOGLE_DEVICE_CODE_URL, { client_id: clientId, scope: scopeCheck.scopes.join(" ") }, opts, "Google");
+  if (!up.ok) return up.error;
+  const b = up.body;
+  if (typeof b.error === "string") {
+    return flowError("upstream_" + b.error.slice(0, 64).replace(/[^a-z0-9_]/gi, "_"),
+      "Google refused to start device sign-in (HTTP " + up.status + "). Check the OAuth client configuration.");
+  }
+  const expiresIn = boundedInt(b.expires_in);
+  const interval = boundedInt(b.interval);
+  // Google names it verification_url (GitHub: verification_uri).
+  const verificationUri = b.verification_url ?? b.verification_uri;
+  if (
+    typeof b.device_code !== "string" || b.device_code.length < 8 || b.device_code.length > 512 || /\s/.test(b.device_code) ||
+    typeof b.user_code !== "string" || b.user_code.length < 4 || b.user_code.length > 32 || /\s/.test(b.user_code) ||
+    !isGoogleHttps(verificationUri) || expiresIn === null || expiresIn <= 0 || interval === null || interval < 0
+  ) {
+    return flowError("bad_response", "Google returned a malformed device-flow response; refusing it.");
+  }
+  if (opts.owner) bindDeviceCodeOwner(b.device_code, opts.owner, clamp(expiresIn, 1, MAX_EXPIRES_IN_SEC), "google");
+  return {
+    status: "started",
+    deviceCode: b.device_code,
+    userCode: b.user_code,
+    verificationUri,
+    verificationUriComplete: isGoogleHttps(b.verification_url_complete) ? b.verification_url_complete : null,
+    expiresInSec: clamp(expiresIn, 1, MAX_EXPIRES_IN_SEC),
+    intervalSec: clamp(interval || 5, MIN_INTERVAL_SEC, MAX_INTERVAL_SEC),
+    scopes: scopeCheck.scopes,
+  };
+}
+
+/** One poll. Tokens returned once to the owner who started the flow. */
+export async function pollGoogleDeviceFlowOnce(
+  opts: GoogleOpts & { deviceCode: string; intervalSec?: number; owner?: string },
+): Promise<GoogleDeviceFlowPoll> {
+  const { clientId, clientSecret } = googleConfig(opts);
+  if (!clientId || !clientSecret) return googleUnconfigured();
+  const intervalSec = clamp(Math.floor(opts.intervalSec ?? 5) || 5, MIN_INTERVAL_SEC, MAX_INTERVAL_SEC);
+  if (typeof opts.deviceCode !== "string" || opts.deviceCode.length < 8 || opts.deviceCode.length > 512 || /\s/.test(opts.deviceCode)) {
+    return { status: "incorrect_device_code", error: "That device code is not valid; start sign-in again." };
+  }
+  if (opts.owner && !deviceCodeOwnerOk(opts.deviceCode, opts.owner, "google")) {
+    return { status: "incorrect_device_code", error: "That device code was not started by this session; start sign-in again." };
+  }
+  const up = await postOAuth(GOOGLE_TOKEN_URL, {
+    client_id: clientId, client_secret: clientSecret,
+    device_code: opts.deviceCode, grant_type: DEVICE_GRANT_TYPE,
+  }, opts, "Google");
+  if (!up.ok) return up.error;
+  const r = parseGoogleTokenBody(up.body, up.status);
+  if (r.status === "pending") return { status: "pending", intervalSec };
+  if (r.status === "slow_down") return { status: "slow_down", intervalSec: clamp(intervalSec + SLOW_DOWN_STEP_SEC, MIN_INTERVAL_SEC, MAX_INTERVAL_SEC) };
+  return r;
+}
+
+/** Refresh an access token. invalid_grant => honest reauth_required. */
+export async function refreshGoogleAccessToken(
+  opts: GoogleOpts & { refreshToken: string },
+): Promise<GoogleDeviceFlowPoll> {
+  const { clientId, clientSecret } = googleConfig(opts);
+  if (!clientId || !clientSecret) return googleUnconfigured();
+  if (!validTokenShape(opts.refreshToken)) {
+    return { status: "reauth_required", error: "No valid Google refresh token stored; sign in again." };
+  }
+  const up = await postOAuth(GOOGLE_TOKEN_URL, {
+    client_id: clientId, client_secret: clientSecret,
+    refresh_token: opts.refreshToken, grant_type: "refresh_token",
+  }, opts, "Google");
+  if (!up.ok) return up.error;
+  return parseGoogleTokenBody(up.body, up.status);
+}
+
+/** Revoke an access or refresh token at Google. Token never echoed. */
+export async function revokeGoogleToken(
+  opts: GoogleOpts & { token: string },
+): Promise<{ status: "revoked" } | ReturnType<typeof googleUnconfigured> | FlowError> {
+  const { clientId, clientSecret } = googleConfig(opts);
+  if (!clientId || !clientSecret) return googleUnconfigured();
+  if (!validTokenShape(opts.token)) return flowError("invalid_token", "That token is not valid; nothing to revoke.");
+  const up = await postOAuth(GOOGLE_REVOKE_URL, { token: opts.token }, opts, "Google", true);
+  if (!up.ok) return up.error;
+  if (typeof up.body.error === "string") {
+    return flowError("upstream_" + up.body.error.slice(0, 64).replace(/[^a-z0-9_]/gi, "_"),
+      "Google refused the revocation (HTTP " + up.status + "); revoke it at myaccount.google.com/permissions.");
+  }
+  return { status: "revoked" };
 }

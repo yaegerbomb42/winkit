@@ -16,8 +16,10 @@ export const SHARE_PATH_PREFIX = "/platform/shared/";
 
 const hashToken = (token) => crypto.createHash("sha256").update(String(token)).digest("hex");
 
+export const SHARE_MAX_PER_USER = 50; // estimate: live links per user
+
 export class PlatformShareStore {
-  constructor({ dir, now = Date.now, ttlMs = SHARE_TTL_DEFAULT_MS, randomBytes = crypto.randomBytes, maxEvents = 500 } = {}) {
+  constructor({ dir, now = Date.now, ttlMs = SHARE_TTL_DEFAULT_MS, randomBytes = crypto.randomBytes, maxEvents = 500, maxSharesPerUser = SHARE_MAX_PER_USER } = {}) {
     if (!dir) throw new Error("PlatformShareStore requires a dir");
     this.dir = dir;
     this.file = path.join(dir, "shares.json");
@@ -25,6 +27,8 @@ export class PlatformShareStore {
     this.ttlMs = ttlMs;
     this.randomBytes = randomBytes;
     this.maxEvents = maxEvents;
+    const cap = Math.floor(Number(maxSharesPerUser));
+    this.maxSharesPerUser = Number.isFinite(cap) && cap >= 1 ? Math.min(1000, cap) : SHARE_MAX_PER_USER;
   }
 
   read() {
@@ -62,7 +66,16 @@ export class PlatformShareStore {
       expiresAt: this.now() + ttl,
       revokedAt: null,
     };
-    this.write([...this.live(), record]);
+    // Bound live links per user (oldest evicted first; other users
+    // untouched): each record snapshots up to maxEvents events (~0.29MB at
+    // the 500-event cap, measured) and create() rewrites the whole store,
+    // so unbounded links are unbounded disk + quadratic write/parse cost.
+    // Evicted tokens resolve null, exactly like revoked/expired ones.
+    const live = this.live();
+    const mine = live.filter((s) => s.userId === record.userId)
+      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+    const evict = new Set(mine.slice(0, Math.max(0, mine.length + 1 - this.maxSharesPerUser)).map((s) => s.id));
+    this.write([...live.filter((s) => !evict.has(s.id)), record]);
     return {
       id: record.id,
       token,
