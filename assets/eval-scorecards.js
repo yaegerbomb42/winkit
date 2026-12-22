@@ -45,7 +45,11 @@
     const t = run.tokens || {};
     const prompt = num(t.prompt), completion = num(t.completion);
     if (!price || prompt == null || completion == null || num(price.in) == null || num(price.out) == null) return null;
-    return (prompt * price.in + completion * price.out) / 1e6;
+    // Cached prompt tokens bill at cachedIn (or alphaCache x in), never full
+    // price and never free-by-assumption; unknown cache price = full price.
+    const cached = Math.min(prompt, num(t.cached) ?? 0);
+    const cachedRate = num(price.cachedIn) ?? (num(price.alphaCache) != null ? price.in * price.alphaCache : price.in);
+    return ((prompt - cached) * price.in + cached * cachedRate + completion * price.out) / 1e6;
   }
   function buildScorecards(runs, options) {
     const opts = options || {};
@@ -58,19 +62,30 @@
       if (!g) {
         g = { key, providerId, model, n: 0, completed: 0, verified: 0, retries: 0,
           recoveryRuns: 0, recovered: 0, costUsd: 0, costedRuns: 0,
+          fullCostUsd: 0, verifierCostUsd: 0, humanCostUsd: 0, computeCostUsd: 0,
+          humanInterventions: 0, tasks: new Map(), observations: [], attempts: [],
           successTimes: [], tokens: 0 };
         groups.set(key, g);
       }
       const journal = Array.isArray(run.journal) ? run.journal.slice(0, 1000) : [];
       const retries = journal.filter((j) => j && (j.kind === "retry" || j.kind === "fallback")).length;
-      const hadRecoveryEvent = retries > 0 || journal.some((j) => j && j.kind === "resumed");
+      const hadError = journal.some((j) => j && ["error","tool-error","tool_error","verifier-reject","exception"].includes(j.kind));
+      const hadRecoveryEvent = retries > 0 || hadError || journal.some((j) => j && j.kind === "resumed");
       const completed = DONE.has(run.status);
       const verified = completed && run.verification === "verified";
       g.n++; g.completed += completed ? 1 : 0; g.verified += verified ? 1 : 0;
       g.retries += retries;
       if (hadRecoveryEvent) { g.recoveryRuns++; if (completed) g.recovered++; }
       const cost = runCost(run, opts.pricing, key);
-      if (cost != null) { g.costUsd += cost; g.costedRuns++; }
+      const vCost = num(run.verifierCostUsd) ?? 0, hCost = num(run.humanCostUsd) ?? 0, cCost = num(run.computeCostUsd) ?? 0;
+      if (cost != null) { g.costUsd += cost; g.costedRuns++; g.fullCostUsd += cost + vCost + hCost + cCost; }
+      g.verifierCostUsd += vCost; g.humanCostUsd += hCost; g.computeCostUsd += cCost;
+      if (run.humanIntervened) g.humanInterventions++;
+      const taskId = str(run.taskId || run.objectiveId || run.id || key + "#" + g.n, 160);
+      if (!g.tasks.has(taskId)) g.tasks.set(taskId, []);
+      g.tasks.get(taskId).push(verified ? 1 : 0);
+      if (num(run.elapsedMs) != null) g.observations.push({ ms: run.elapsedMs, event: verified ? 1 : 0 });
+      g.attempts.push({ taskId, cost: cost == null ? null : cost + vCost + hCost + cCost, verified });
       if (verified && num(run.elapsedMs) != null) g.successTimes.push(run.elapsedMs);
       if (run.tokens && num(run.tokens.total) != null) g.tokens += run.tokens.total;
     }
@@ -78,8 +93,9 @@
       const completionRate = g.n ? g.completed / g.n : null;
       const verifiedRate = g.n ? g.verified / g.n : null;
       const shrunkSuccessRate = (g.verified + PRIOR.alpha) / (g.n + PRIOR.alpha + PRIOR.beta);
+      const { tasks, observations, attempts, ...pub } = g;
       return {
-        ...g,
+        ...pub,
         completionRate, verifiedRate,
         completionCI: wilson(g.completed, g.n),
         verifiedCI: wilson(g.verified, g.n),
@@ -89,6 +105,14 @@
         // All measured spend (including failures) divided by verified
         // successes: the number a buyer actually cares about.
         costPerSuccessUsd: g.verified && g.costedRuns ? g.costUsd / g.verified : null,
+        // Full CPST: inference + verifier + human cleanup + compute, all
+        // attempts (failures included) over verified successes.
+        cpstFullUsd: g.verified && g.costedRuns ? g.fullCostUsd / g.verified : null,
+        cpstCI: bootstrapCpstCI(g.attempts, opts.bootstrap),
+        passHat3: passHatK([...g.tasks.values()], 3),
+        passHat4: passHatK([...g.tasks.values()], 4),
+        repeatedTasks: [...g.tasks.values()].filter((t) => t.length >= 3).length,
+        tts: kaplanMeierTTS(g.observations),
         costCoverage: g.n ? g.costedRuns / g.n : 0,
         medianTimeToSuccessMs: median(g.successTimes),
         insufficientData: g.n < MIN_N,
@@ -123,6 +147,148 @@
     }
     return ranked;
   }
+
+  // --- CPST measurement design (docs/cpst-measurement.md) ---
+  const clamp01 = (v) => Math.min(1, Math.max(0, num(v) ?? 0));
+  function comb(n, k) { if (k < 0 || k > n) return 0; let r = 1; for (let i = 0; i < k; i++) r = r * (n - i) / (i + 1); return r; }
+  // pass^k (tau-bench): probability all k trials of a task succeed, averaged
+  // over tasks with >=k trials. Null when no task qualifies: no fake number.
+  function passHatK(trialsPerTask, k) {
+    const kk = Math.max(1, Math.trunc(k || 3));
+    const scores = (Array.isArray(trialsPerTask) ? trialsPerTask : [])
+      .filter((t) => Array.isArray(t) && t.length >= kk)
+      .map((t) => comb(t.filter(Boolean).length, kk) / comb(t.length, kk));
+    return scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+  }
+  function horizonReliability(perStep, steps) { return Math.pow(clamp01(perStep), Math.max(0, Math.trunc(steps || 0))); }
+  function zeroFailureUpperBound(n) { return n > 0 ? 1 - Math.pow(0.05, 1 / n) : 1; }
+  // Bounded retries: correlated per-attempt rates supported via rates[].
+  function expectedCpst(o) {
+    o = o || {};
+    const rates = Array.isArray(o.rates) && o.rates.length ? o.rates.map(clamp01)
+      : Array.from({ length: Math.max(1, Math.trunc(o.maxAttempts || 1)) }, () => clamp01(o.successRate));
+    let failProd = 1, expectedAttempts = 0;
+    for (let j = 0; j < rates.length; j++) { expectedAttempts += failProd; failProd *= 1 - rates[j]; }
+    const successProbability = 1 - failProd;
+    const perAttempt = (num(o.attemptCost) ?? 0) + (num(o.verifierCost) ?? 0) + (num(o.computeCost) ?? 0);
+    const expectedCost = expectedAttempts * perAttempt + failProd * (num(o.humanCost) ?? 0);
+    return { successProbability, expectedAttempts, expectedCost,
+      cpst: successProbability > 0 ? expectedCost / successProbability : null };
+  }
+  // Cheap-local first, escalate to frontier on failure/verifier reject.
+  function fallbackRouteCpst(o) {
+    o = o || {};
+    const pL = clamp01(o.pLocal), pF = clamp01(o.pFrontier);
+    const successProbability = pL + (1 - pL) * pF;
+    const expectedCost = (num(o.costLocal) ?? 0)
+      + (1 - pL) * ((num(o.costFrontier) ?? 0) + (num(o.verifierCost) ?? 0))
+      + (1 - successProbability) * (num(o.humanCost) ?? 0);
+    return { successProbability, expectedCost,
+      cpst: successProbability > 0 ? expectedCost / successProbability : null,
+      escalates: 1 - pL };
+  }
+  // Kaplan-Meier time-to-success: failures/timeouts are right-censored, never
+  // dropped (dropping them biases p50/p90 down). Unreached quantile = null.
+  function kaplanMeierTTS(observations) {
+    const obs = (Array.isArray(observations) ? observations : [])
+      .filter((x) => x && num(x.ms) != null).map((x) => ({ ms: x.ms, event: x.event ? 1 : 0 }))
+      .sort((a, b) => a.ms - b.ms);
+    let survival = 1; const curve = [];
+    for (let i = 0; i < obs.length;) {
+      const t = obs[i].ms; let d = 0, j = i;
+      while (j < obs.length && obs[j].ms === t) { d += obs[j].event; j++; }
+      const atRisk = obs.length - i;
+      if (d) survival *= 1 - d / atRisk;
+      curve.push({ ms: t, survival }); i = j;
+    }
+    const q = (p) => { const hit = curve.find((c) => 1 - c.survival >= p); return hit ? hit.ms : null; };
+    const p50Ms = q(0.5), p90Ms = q(0.9);
+    return { n: obs.length, events: obs.filter((x) => x.event).length,
+      censored: obs.filter((x) => !x.event).length,
+      p50Ms, p90Ms, p50Reached: p50Ms != null, p90Reached: p90Ms != null,
+      successByEnd: curve.length ? 1 - curve[curve.length - 1].survival : null };
+  }
+  // Cluster bootstrap (resample tasks, not attempts) for the CPST ratio.
+  // Deterministic seeded RNG so scorecards are reproducible.
+  function bootstrapCpstCI(attempts, options) {
+    const opts = options || {}, draws = Math.min(10000, Math.max(0, Math.trunc(opts.draws ?? 2000)));
+    const byTask = new Map();
+    for (const a of attempts || []) {
+      if (a.cost == null) continue;
+      if (!byTask.has(a.taskId)) byTask.set(a.taskId, []);
+      byTask.get(a.taskId).push(a);
+    }
+    const clusters = [...byTask.values()];
+    if (!draws || clusters.length < 2) return null;
+    let seed = (opts.seed ?? 0x9e3779b9) >>> 0;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const ratios = [];
+    for (let d = 0; d < draws; d++) {
+      let cost = 0, ok = 0;
+      for (let i = 0; i < clusters.length; i++)
+        for (const a of clusters[Math.floor(rand() * clusters.length)]) { cost += a.cost; ok += a.verified ? 1 : 0; }
+      if (ok) ratios.push(cost / ok);
+    }
+    if (ratios.length < draws / 2) return null;
+    ratios.sort((a, b) => a - b);
+    return { low: ratios[Math.floor(0.025 * ratios.length)],
+      high: ratios[Math.min(ratios.length - 1, Math.floor(0.975 * ratios.length))],
+      draws: ratios.length, clusters: clusters.length };
+  }
+  // Attempt ledger: one row per attempt, schema in docs/cpst-measurement.md.
+  // Every terminal attempt is kept (survivorship bias guard); invalid excluded
+  // only when the run itself is marked invalid.
+  function buildAttemptLedger(runs, options) {
+    const opts = options || {};
+    return (Array.isArray(runs) ? runs.slice(0, 5000) : [])
+      .filter((r) => r && typeof r === "object" && TERMINAL.has(r.status))
+      .map((run, i) => {
+        const { providerId, model } = routeOf(run);
+        const journal = Array.isArray(run.journal) ? run.journal : [];
+        const hadError = journal.some((j) => j && ["error","tool-error","tool_error","verifier-reject","exception","retry","fallback"].includes(j.kind));
+        const verified = DONE.has(run.status) && run.verification === "verified";
+        const t = run.tokens || {};
+        return {
+          attempt_id: str(run.id || "attempt-" + i, 160),
+          task_id: str(run.taskId || run.objectiveId || run.id || "task-" + i, 160),
+          task_bucket: str(run.taskBucket || "unbucketed", 40),
+          parent_attempt: run.parentAttemptId ? str(run.parentAttemptId, 160) : null,
+          attempt_idx: Math.max(1, Math.trunc(num(run.attemptIdx) ?? 1)),
+          provider_id: providerId, model_id: model,
+          prompt_ver: str(run.promptVersion || "", 80),
+          route_tier: str(run.routeTier || "", 40),
+          tokens_in: num(t.prompt) ?? 0, tokens_cached: num(t.cached) ?? 0, tokens_out: num(t.completion) ?? 0,
+          cost_usd: runCost(run, opts.pricing, providerId + "/" + model),
+          verifier_cost_usd: num(run.verifierCostUsd) ?? 0,
+          human_cost_usd: num(run.humanCostUsd) ?? 0,
+          compute_cost_usd: num(run.computeCostUsd) ?? 0,
+          had_error: hadError, recovered: hadError && verified,
+          human_intervened: !!run.humanIntervened,
+          outcome: run.invalid ? "invalid" : verified ? "auto_ok"
+            : run.humanIntervened && DONE.has(run.status) ? "assisted"
+            : run.status === "time-up" ? "timeout" : "fail",
+          elapsed_ms: num(run.elapsedMs),
+        };
+      });
+  }
+  // Rollout gates: block when CPST regresses >10%, pass^3 drops >3pp, or
+  // TTS p90 regresses >20% (heuristics, labeled as such in docs).
+  function evaluateGates(baseline, candidate, thresholds) {
+    const t = { cpstRegression: 0.10, passHatDrop: 0.03, ttsRegression: 0.20, ...(thresholds || {}) };
+    const failures = [], warnings = [];
+    const b = baseline || {}, c = candidate || {};
+    if (b.cpstFull != null && c.cpstFull != null && c.cpstFull > b.cpstFull * (1 + t.cpstRegression))
+      failures.push(`CPST regressed ${b.cpstFull} -> ${c.cpstFull} (> ${t.cpstRegression * 100}%)`);
+    if (b.passHat3 != null && c.passHat3 != null && c.passHat3 < b.passHat3 - t.passHatDrop)
+      failures.push(`pass^3 dropped ${b.passHat3} -> ${c.passHat3} (> ${t.passHatDrop} )`);
+    if (b.ttsP90Ms != null && c.ttsP90Ms != null && c.ttsP90Ms > b.ttsP90Ms * (1 + t.ttsRegression))
+      failures.push(`TTS p90 regressed ${b.ttsP90Ms} -> ${c.ttsP90Ms}ms`);
+    if (c.recoveryRate != null && c.recoveryRate < 0.65)
+      warnings.push(`recovery rate ${c.recoveryRate} below 0.65 target (heuristic)`);
+    if (c.cpstFull == null || c.passHat3 == null)
+      warnings.push("insufficient data for CPST/pass^3 gate; do not treat as pass");
+    return { pass: failures.length === 0, failures, warnings, thresholds: t };
+  }
   function formatCard(card) {
     if (!card || !card.n) return "insufficient data (n=0)";
     const pct = (v) => v == null ? "—" : Math.round(v * 100) + "%";
@@ -132,7 +298,10 @@
       (card.insufficientData ? ", insufficient data" : "") +
       `, ${card.retriesPerTask.toFixed(2)} retries/task` +
       (card.recoveryRate == null ? "" : `, ${pct(card.recoveryRate)} recovery`) +
-      (card.costPerSuccessUsd == null ? ", cost/success unknown" : `, $${card.costPerSuccessUsd.toFixed(4)}/verified success`);
+      (card.cpstFullUsd == null ? ", CPST unknown" : `, CPST $${card.cpstFullUsd.toFixed(4)}/verified success` +
+        (card.cpstCI ? ` (95% CI $${card.cpstCI.low.toFixed(4)}–$${card.cpstCI.high.toFixed(4)})` : "")) +
+      (card.passHat3 == null ? ", pass^3 insufficient repeats" : `, pass^3 ${pct(card.passHat3)}`) +
+      (card.tts && card.tts.p90Ms != null ? `, TTS p90 ${Math.round(card.tts.p90Ms / 1000)}s` : "");
   }
-  return { buildScorecards, rankCandidates, wilson, formatCard, MIN_N };
+  return { buildScorecards, rankCandidates, wilson, formatCard, MIN_N, passHatK, horizonReliability, zeroFailureUpperBound, expectedCpst, fallbackRouteCpst, kaplanMeierTTS, bootstrapCpstCI, buildAttemptLedger, evaluateGates };
 });

@@ -62,3 +62,94 @@ test("paused checkpoint is resumable; other runs' files ignored", () => {
   assert.equal(checkpoints.length, 1);
   assert.equal(resumeCandidate(d, "run-a").checkpoint.status, "paused");
 });
+
+// ── Step 59 checkpoint correctness audit ──
+// Resume must never trust a checkpoint whose filename seq disagrees with its
+// content, whose journal position regresses, or that resurrects a terminal
+// run; planted symlinks/oversized files are corrupt evidence, not resume
+// points; concurrent same-seq writers get exactly one winner.
+
+test("step59: filename/content seq mismatch is corrupt, never the resume point", () => {
+  const d = dir();
+  writeCheckpoint(d, cp());
+  fs.writeFileSync(path.join(d, "run-a.checkpoint-2.json"),
+    JSON.stringify(cp({ checkpointSeq: 99, journalSeq: 9999, state: { step: "planted" } })));
+  const r = resumeCandidate(d, "run-a");
+  assert.equal(r.checkpoint.checkpointSeq, 1);
+  assert.equal(r.corrupt.length, 1);
+});
+
+test("step59: journalSeq regression is corrupt on read and refused on write", () => {
+  const d = dir();
+  writeCheckpoint(d, cp({ checkpointSeq: 1, journalSeq: 99, state: { step: "done-work" } }));
+  assert.throws(() => writeCheckpoint(d, cp({ checkpointSeq: 2, journalSeq: 10, state: { step: "stale" } })), /regress|monotonic/i);
+  // Even if a regressing file lands on disk out-of-band, resume falls back.
+  fs.writeFileSync(path.join(d, "run-a.checkpoint-2.json"),
+    JSON.stringify(cp({ checkpointSeq: 2, journalSeq: 10, state: { step: "stale" } })));
+  const r = resumeCandidate(d, "run-a");
+  assert.equal(r.checkpoint.journalSeq, 99);
+  assert.equal(r.corrupt.length, 1);
+});
+
+test("step59: terminal is absorbing — later active neither writes nor resumes", () => {
+  const d = dir();
+  writeCheckpoint(d, cp({ checkpointSeq: 1, status: "terminal" }));
+  writeCheckpoint(d, cp({ checkpointSeq: 1, status: "terminal" })); // identical retry still ok
+  assert.throws(() => writeCheckpoint(d, cp({ checkpointSeq: 2, journalSeq: 50 })), /terminal/i);
+  fs.writeFileSync(path.join(d, "run-a.checkpoint-2.json"),
+    JSON.stringify(cp({ checkpointSeq: 2, journalSeq: 50, state: { step: "zombie" } })));
+  const r = resumeCandidate(d, "run-a");
+  assert.equal(r.checkpoint, null);
+  assert.equal(r.reason, "terminal");
+  assert.equal(r.corrupt.length, 1);
+});
+
+test("step59: validate bounds budget/head/seqs/takenAt", () => {
+  assert.match(validateCheckpoint(cp({ budget: { blob: "x".repeat(70_000) } })) ?? "", /budget/);
+  const circ = {}; circ.self = circ;
+  assert.match(validateCheckpoint(cp({ budget: circ })) ?? "", /budget/);
+  assert.match(validateCheckpoint(cp({ journalHead: "a".repeat(257) })) ?? "", /journalHead/);
+  assert.match(validateCheckpoint(cp({ checkpointSeq: 2 ** 60 })) ?? "", /checkpointSeq/);
+  assert.match(validateCheckpoint(cp({ journalSeq: 2 ** 60 })) ?? "", /journalSeq/);
+  assert.match(validateCheckpoint(cp({ takenAt: -1 })) ?? "", /takenAt/);
+  assert.equal(validateCheckpoint(cp()), null);
+});
+
+test("step59: symlinked checkpoint file is corrupt; write onto planted symlink refuses", () => {
+  const d = dir();
+  writeCheckpoint(d, cp());
+  const outside = path.join(dir(), "outside.json");
+  fs.writeFileSync(outside, JSON.stringify(cp({ checkpointSeq: 2, journalSeq: 50, state: { step: "outside" } })));
+  fs.symlinkSync(outside, path.join(d, "run-a.checkpoint-2.json"));
+  const r = resumeCandidate(d, "run-a");
+  assert.equal(r.checkpoint.checkpointSeq, 1);
+  assert.equal(r.corrupt.length, 1);
+  assert.throws(() => writeCheckpoint(d, cp({ checkpointSeq: 2, journalSeq: 50 })), /already exists|conflict/i);
+  assert.equal(JSON.parse(fs.readFileSync(outside, "utf8")).state.step, "outside");
+});
+
+test("step59: oversized checkpoint file is corrupt evidence, not parsed as valid", () => {
+  const d = dir();
+  writeCheckpoint(d, cp());
+  fs.writeFileSync(path.join(d, "run-a.checkpoint-2.json"),
+    JSON.stringify(cp({ checkpointSeq: 2, journalSeq: 50, budget: { blob: "x".repeat(400_000) } })));
+  const r = resumeCandidate(d, "run-a");
+  assert.equal(r.checkpoint.checkpointSeq, 1);
+  assert.equal(r.corrupt.length, 1);
+});
+
+test("step59: concurrent same-seq writers — exactly one wins, no silent overwrite", async () => {
+  const { execFile } = await import("node:child_process");
+  const { pathToFileURL } = await import("node:url");
+  const d = dir();
+  const mod = pathToFileURL(path.join(path.dirname(new URL(import.meta.url).pathname), "..", "daemon", "runs", "checkpoints.mjs")).href;
+  const script = (ch) => `import { writeCheckpoint } from ${JSON.stringify(mod)};` +
+    `try { writeCheckpoint(${JSON.stringify(d)}, { version: 1, runId: "run-a", parentRunId: null, checkpointSeq: 1,` +
+    ` journalSeq: 1, journalHead: "a", status: "active", takenAt: 1, budget: null, state: { blob: "${ch}".repeat(60000) } });` +
+    ` console.log("OK"); } catch { console.log("ERR"); }`;
+  const run = (ch) => new Promise((resolve) => {
+    execFile(process.execPath, ["--input-type=module", "-e", script(ch)], (err, stdout) => resolve(String(stdout).trim()));
+  });
+  const results = await Promise.all([run("x"), run("y")]);
+  assert.deepEqual(results.sort(), ["ERR", "OK"]);
+});
