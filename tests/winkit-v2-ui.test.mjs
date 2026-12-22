@@ -618,7 +618,9 @@ assert.equal(safeBase("https://api.example.com/v1?key=x", true), "", "query refu
 assert.equal(safeBase("https://api.example.com/v1#frag", true), "", "fragment refused");
 assert.equal(safeBase("not a url", true), "");
 assert.ok(js.includes("safeProviderBase(providerBase(id), !!key)"), "providerFetch guards every key-bearing call");
-assert.ok(js.includes("safeProviderBase(c.base, !!settings.keys[id])"), "poisoned saved custom provider never merges");
+assert.ok(js.includes("safeProviderBase(c.base, !!hasKey)") &&
+  js.includes("customProviderEntry(id, c, PROVIDERS[id], !!settings.keys[id])"),
+  "poisoned saved custom provider never merges (rehydration guard, key-aware)");
 
 function extractFrom(src, name) {
   const start = src.indexOf("function " + name + "(");
