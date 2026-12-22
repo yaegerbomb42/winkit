@@ -6,7 +6,7 @@
 // context dedupe + summary memoization, and frequent small compaction
 // instead of rare giant summarize-and-pray.
 import { ContextOS, SwapStore, estimateTokens, contentHash, summarize,
-  extractKeywords } from "./context-os.mjs";
+  extractKeywords, PAGE_KINDS, PINNED_KINDS } from "./context-os.mjs";
 
 /** Hard-budget summary: extractive, but never over budget (no-punctuation
  *  text makes plain summarize() return the whole body). */
@@ -34,11 +34,24 @@ export class MultiContextError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 
-/** Resolve a turn cap: default 32k, clamped to 64k unless allowLarge. */
+/** Resolve a turn cap: default 32k, clamped to 64k unless allowLarge.
+ *  Non-finite requests (Infinity/NaN/garbage) fall back to the default:
+ *  an infinite cap is not a cap (measured: allowLarge+Infinity -> Infinity). */
 export function resolveTurnCap(requested, { allowLarge = false } = {}) {
-  const want = Number(requested) || TURN_CAP.defaultTokens;
+  const n = Number(requested);
+  const want = Number.isFinite(n) && n > 0 ? n : TURN_CAP.defaultTokens;
   const cap = allowLarge ? want : Math.min(want, TURN_CAP.maxTokens);
   return Math.max(TURN_CAP.minTokens, Math.floor(cap));
+}
+
+/** Would ContextOS pin/protect a page ingested from this item? Mirrors
+ *  Page: constraints are protected; goal/verdict/system and preferences
+ *  memory pin by default unless the caller explicitly unpins. */
+function isProtectedClass(item) {
+  const kind = item?.kind ?? "fact";
+  if (kind === "constraint") return true;
+  if (item?.pinned != null) return item.pinned === true;
+  return PINNED_KINDS.has(kind) || item?.memory === "preferences";
 }
 
 class Plug {
@@ -48,11 +61,18 @@ class Plug {
       throw new MultiContextError("BAD_PLUG", "plug id required");
     this.id = id;
     this.kind = PLUG_KINDS.includes(kind) ? kind : "custom";
-    this.priority = clamp(Number(priority) || 5, 0, 10);
+    // Priority 0 is a real priority (lowest), not "unset" (measured:
+    // `Number(0) || 5` silently promoted it to the default 5).
+    const prio = Number(priority);
+    this.priority = clamp(Number.isFinite(prio) ? prio : 5, 0, 10);
     this.enabled = enabled !== false;
     this.loader = typeof loader === "function" ? loader : null;
-    this.os = new ContextOS({ frameBudgetTokens: budgetTokens, name: id,
-      swap: new SwapStore() });
+    const budget = Number(budgetTokens);
+    this.os = new ContextOS({
+      frameBudgetTokens: Number.isFinite(budget) && budget > 0
+        ? Math.floor(budget) : 32_000,
+      name: id, swap: new SwapStore() });
+    this.hashClass = new Map(); // item hash -> protected-class copy held?
     this.ingestedTokens = 0;
     this.dedupedTokens = 0;
     this.lastRefreshAt = null;
@@ -99,10 +119,16 @@ export class MultiContextManager {
     for (const [hash, owner] of this.hashOwner)
       if (owner === id) { this.hashOwner.delete(hash); released.add(hash); }
     if (released.size)
-      for (const plug of this.plugs.values())
+      for (const plug of this.plugs.values()) {
+        // Item hashes first: split pages carry chunk hashes, not the
+        // ingested item hash, so page scan alone misses large copies.
+        for (const hash of plug.hashClass.keys())
+          if (released.has(hash) && !this.hashOwner.has(hash))
+            this.hashOwner.set(hash, plug.id);
         for (const page of plug.os.pages.values())
           if (released.has(page.hash) && !this.hashOwner.has(page.hash))
             this.hashOwner.set(page.hash, plug.id);
+      }
     return true;
   }
   setEnabled(id, enabled) {
@@ -143,24 +169,51 @@ export class MultiContextManager {
    */
   ingest(id, items) {
     const plug = this.#need(id);
+    if (items != null && !Array.isArray(items))
+      throw new MultiContextError("BAD_ITEMS", "items must be an array");
+    const batch = items ?? [];
+    // Validate the whole batch before mutating anything: an unknown kind
+    // mid-batch used to leave earlier items ingested, stats counted, and
+    // the rejected item's hash registered as owned — so retrying that
+    // content as a valid kind deduped against a page that never existed
+    // and the content was silently lost (measured).
+    for (const item of batch) {
+      const kind = item?.kind ?? "fact";
+      if (!PAGE_KINDS.includes(kind))
+        throw new MultiContextError("BAD_KIND", `unknown page kind ${kind}`);
+    }
     let added = 0, deduped = 0;
-    for (const item of items ?? []) {
+    for (const item of batch) {
       const text = String(item?.text ?? item?.content ?? "");
       if (!text) continue;
       const hash = contentHash(text);
       const tokens = estimateTokens(text);
       plug.ingestedTokens += tokens;
       this.stats.ingested++;
-      if (this.hashOwner.has(hash) && item?.kind !== "constraint") {
+      const protectedClass = isProtectedClass(item);
+      const held = plug.hashClass.get(hash);
+      // Dedupe ownership (step 66): ordinary content is stored once
+      // globally, but protected-class content (pinned/constraint/goal/
+      // verdict/system/preferences) gets a copy in EACH plug that
+      // ingests it — single-owner dedupe meant disabling the owner plug
+      // silently dropped pinned recall another enabled plug had also
+      // ingested (measured). Same-plug re-ingest dedupes instead of
+      // stacking copies (measured: 50 refreshes -> 50 constraint pages),
+      // except a fact copy upgraded to protected class, which stores
+      // the protected copy alongside.
+      if ((held !== undefined && (held || !protectedClass)) ||
+          (held === undefined && this.hashOwner.has(hash) &&
+            !protectedClass)) {
         deduped++; plug.dedupedTokens += tokens;
         this.stats.deduped++; this.stats.dedupedTokens += tokens;
         continue;
       }
-      this.hashOwner.set(hash, id);
       plug.os.alloc({ kind: item.kind ?? "fact", text, key: item.key ?? null,
         pinned: item.pinned ?? null, value: item.value ?? 1,
         source: item.source ?? id, memory: item.memory ?? null,
         confidence: item.confidence ?? null });
+      plug.hashClass.set(hash, protectedClass || held === true);
+      if (!this.hashOwner.has(hash)) this.hashOwner.set(hash, id);
       added++;
     }
     return { plug: id, added, deduped };
@@ -253,7 +306,8 @@ export class MultiContextManager {
 
     // 1. Protected recall: pinned/protected pages from every plug.
     for (const plug of enabled) {
-      perPlug[plug.id] = { tokens: 0, included: 0, deduped: 0 };
+      perPlug[plug.id] = { tokens: 0, included: 0, deduped: 0,
+        omitted: 0, omittedTokens: 0 };
       for (const page of plug.os.pages.values()) {
         if (!page.pinned && !page.protected) continue;
         if (seen.has(page.hash)) { perPlug[plug.id].deduped++; continue; }
@@ -267,32 +321,84 @@ export class MultiContextManager {
     const protectedOverflow = protectedTokens > cap;
     if (protectedOverflow) this.stats.protectedOverflows++;
 
-    // 2. Water-fill the rest by priority weight.
+    // 2. Water-fill the rest by priority weight, then redistribute cap
+    //    that high-priority plugs left unused. Shares alone silently
+    //    dropped relevant needles while most of the cap sat empty
+    //    (measured: needle lost at 10/4000 tokens; 3/20 pages kept at
+    //    608/4000). Redistribution passes keep priority order and only
+    //    spend leftover cap; admission stays on the exact assembled
+    //    estimate, so the cap still cannot be exceeded.
+    const dedupedCounted = new Set();
+    const fillPlug = (plug, queryBudget, limit) => {
+      if (queryBudget <= 0 || used >= cap) return 0;
+      const q = plug.os.query(String(task),
+        { budgetTokens: queryBudget, limit });
+      let added = 0;
+      for (const hit of q.hits) {
+        const page = plug.os.pages.get(hit.id);
+        if (!page || page.pinned || page.protected) continue;
+        if (seen.has(page.hash)) {
+          const mark = `${plug.id}:${page.hash}`;
+          if (!dedupedCounted.has(mark)) {
+            dedupedCounted.add(mark);
+            perPlug[plug.id].deduped++;
+          }
+          continue;
+        }
+        const part = partFor(plug, page, page.text);
+        if (projectedTokens(part) > cap) continue;
+        seen.add(page.hash);
+        addPart(plug, part);
+        added++;
+      }
+      return added;
+    };
     const remaining = Math.max(0, cap - used);
     const weight = enabled.reduce((s, p) => s + p.priority + 1, 0) || 1;
     for (const plug of enabled) {
       if (used >= cap) break;
       const share = Math.floor(remaining * (plug.priority + 1) / weight);
-      const budget = Math.min(share + perPlug[plug.id].tokens,
-        cap - used + perPlug[plug.id].tokens);
-      if (budget <= perPlug[plug.id].tokens) continue;
-      const q = plug.os.query(String(task), {
-        budgetTokens: budget - perPlug[plug.id].tokens, limit: 24 });
-      for (const hit of q.hits) {
-        const page = plug.os.pages.get(hit.id);
-        if (!page || page.pinned || page.protected) continue;
-        if (seen.has(page.hash)) { perPlug[plug.id].deduped++; continue; }
-        const part = partFor(plug, page, page.text);
-        // Admission is on the assembled-text estimate (header+separator
-        // included), so a non-protected turn can never exceed the cap.
-        if (projectedTokens(part) > cap) continue;
-        seen.add(page.hash);
-        addPart(plug, part);
-      }
+      fillPlug(plug, Math.min(share, cap - used), 24);
     }
+    // Query budget adds back this plug's already-included tokens: query()
+    // re-picks included pages and charges them against its budget, which
+    // would otherwise stall redistribution before the cap is reached.
+    for (let pass = 0; used < cap && pass < 3; pass++) {
+      let progress = false;
+      for (const plug of enabled) {
+        if (used >= cap) break;
+        if (fillPlug(plug, cap - used + perPlug[plug.id].tokens, 128))
+          progress = true;
+      }
+      if (!progress) break;
+    }
+
+    // 3. Cap honesty: relevant pages left out of the turn are counted,
+    //    never silent. Relevance mirrors query(): any task term in
+    //    key/kind/memory/body (swapped bodies read back from swap).
+    const terms = extractKeywords(String(task), 24);
+    let omittedRelevant = 0, omittedTokens = 0;
+    if (terms.length)
+      for (const plug of enabled)
+        for (const page of plug.os.pages.values()) {
+          if (page.pinned || page.protected || seen.has(page.hash))
+            continue;
+          const body = page.resident ? page.text
+            : page.swapKey && plug.os.swap.slots.has(page.swapKey)
+              ? plug.os.swap.get(page.swapKey) : "";
+          const hay = `${page.key ?? ""} ${page.kind} ${page.memory} ${body}`
+            .toLowerCase();
+          if (!terms.some((term) => hay.includes(term))) continue;
+          perPlug[plug.id].omitted++;
+          perPlug[plug.id].omittedTokens += page.tokens;
+          omittedRelevant++;
+          omittedTokens += page.tokens;
+        }
     this.turnTokens.push(used);
     if (this.turnTokens.length > 500) this.turnTokens.shift();
     return { text: parts.join("\n\n"), tokens: used, capTokens: cap,
+      capUnusedTokens: Math.max(0, cap - used),
+      omittedRelevant, omittedTokens,
       protectedTokens, protectedOverflow, perPlug, compaction,
       turn: this.turn };
   }
