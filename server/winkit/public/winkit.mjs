@@ -6617,6 +6617,14 @@ export function assertRunNotStopped(run, attached = false, clientGone = false) {
  * (runner .env) is used only when the body carries no key and no vault profile is requested.
  * Pure except for the env-key fallback lookup; never logs values.
  */
+/** True only for anthropic.com or a subdomain of it (parsed hostname, never substring). */
+export function isAnthropicHost(raw) {
+  try {
+    const host = new URL(String(raw || "")).hostname.toLowerCase();
+    return host === "anthropic.com" || host.endsWith(".anthropic.com");
+  } catch { return false; }
+}
+
 export function normalizeRunBody(body) {
   const b = body && typeof body === "object" ? body : {};
   const prompt = typeof b.prompt === "string" && b.prompt.trim() ? b.prompt
@@ -6639,7 +6647,13 @@ export function normalizeRunBody(body) {
   if (def) {
     if (!provider.protocol) provider.protocol = def.protocol;
     if (!provider.baseUrl) provider.baseUrl = def.baseUrl;
-    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && process.env[def.envKey]) provider.apiKey = process.env[def.envKey];
+    if (!provider.apiKey && !provider.profileId && !provider.useActiveProfile && process.env[def.envKey]) {
+      provider.apiKey = process.env[def.envKey];
+      // The daemon-env key is the host's credential, not the caller's: pin it to the
+      // provider's canonical origin so a client-supplied baseUrl can never receive it.
+      // (An explicit client key keeps its custom baseUrl — that key is the caller's own.)
+      provider.baseUrl = def.baseUrl;
+    }
     provider.providerId = kind;
     provider.kind = "openai";
   }
@@ -6863,10 +6877,10 @@ async function startRun(w, req, res, body, opts = {}) {
       if (!secrets.anthropic) {
         // Fall back to a vault profile for the default owner when the browser holds no key.
         const active = resolveProfileUpstream(null);
-        if (active && active.protocol === "anthropic" && active.apiKey && /anthropic\.com/.test(active.baseUrl)) secrets.anthropic = active.apiKey;
+        if (active && active.protocol === "anthropic" && active.apiKey && isAnthropicHost(active.baseUrl)) secrets.anthropic = active.apiKey;
         else if (active && active.apiKey) secrets.translator = { ...active, model: p.model || active.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
       }
-      if (p.baseUrl && /^https:\/\//.test(p.baseUrl) && !/anthropic\.com/.test(p.baseUrl)) {
+      if (p.baseUrl && /^https:\/\//.test(p.baseUrl) && !isAnthropicHost(p.baseUrl)) {
         if (p.apiKey) secrets.translator = { protocol: "anthropic", authScheme: "header", baseUrl: String(p.baseUrl).replace(/\/+$/, ""), apiKey: p.apiKey, model: p.model, maxTokens: Number(p.maxTokens) || MAX_TOKENS, sampling };
         else send({ type: "winkit", event: "stderr", text: "Custom Anthropic base URLs need a key; using api.anthropic.com" });
       }
