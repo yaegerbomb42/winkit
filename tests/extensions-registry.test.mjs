@@ -164,6 +164,6 @@ assert.ok(!/ext-[^"]*\bp(?:assword|aste your token)/.test(studio), "no token fie
 assert.ok(studioCss.includes(".ext-entry") && studioCss.includes(".ext-badge"), "registry styles present");
 assert.ok(studio.includes("window.winkitLocalSkills"), "enabled local skills exposed to runs");
 assert.ok(html.includes("winkitLocalSkills"), "browser runs inject enabled local skills");
-assert.ok(sw.includes("extensions"), "service worker cache bumped for registry UI");
+assert.ok(sw.includes("entity-graph"), "service worker cache bumped for graph shell");
 
 console.log("extensions-registry: all checks passed");
