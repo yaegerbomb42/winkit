@@ -41,6 +41,31 @@ $19/$49/$149 contribution model. Kill/pause: support >1h/seat/week
 sustained, contribution <40% with no path to 60%, any cross-tenant
 data/key exposure (one strike), ST7 <15% mature cohort.
 
+### Bounded $12 arithmetic (2026-12-22, estimates labeled)
+Pro sells continuity (sync/backup/scheduling), never compute or model
+quota, so marginal cost is bounded by the artifact-backup cap + sync
+bandwidth — no per-token exposure. The backup cap value is not set yet
+(UNCERTAIN; must be set, enforced, and priced before selling).
+
+| Line | $/seat/mo | Basis |
+|---|---|---|
+| Gross | 12.00 | test price, waitlist only |
+| Processor fee | −1.10 | Paddle 5% + $0.50, verified 2026-12-20 (`plans.ts`) |
+| Infra (compute+storage) | −0.65 | ESTIMATE from `estimateContributionUsd` ($0.32+$0.33/seat), unmeasured at 19k scale |
+| Support | −3.00 | ESTIMATE 0.3 tickets × 20 min × $30/hr per seat, unmeasured |
+| Contribution | **7.25 (60%)** | under those estimates only |
+
+Sensitivity (same fee): support doubling to $6.00 → $4.25 (35%, below
+the 40% kill line); infra at 5× estimate ($3.25) → $4.65 (39%).
+Refund/chargeback rate, tax handling beyond MoR fee, and sync bandwidth
+per user: UNCERTAIN, no data. Conclusion: margin-positive at list price
+only if support stays near estimate and the backup cap keeps storage
+near $0.33/seat — both must be measured in the invite-only pilot before
+any public buy button. Pricing surfaces: landing, README, and legacy-app
+Settings panel all carry this one offer (guarded in
+`tests/growth-assets.test.mjs`); the prebuilt `apps/winkit` bundle still
+needs a rebuild to drop the old tier table from the served export.
+
 ## Tester funnel (feeds the signal above)
 10 private testers (docs/distribution/tester-invites.md) → log per tester:
 invited → installed → connect → first task ✓ (time-to-first-output) →

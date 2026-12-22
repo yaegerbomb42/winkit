@@ -476,3 +476,25 @@ for (const stale of ["$19", "$49", "$149", "Always-On", "Team $"])
 assert.ok(!/stripe|checkout\.|buy now|subscribe now/i.test(pricing),
           "no checkout/Stripe claim before it exists");
 console.log("growth-assets: pro $12 consistency ok");
+
+/* Pricing-panel drift (growth/money 2026-12-22): landing/README sell one
+   offer — Free local + Pro $12/mo test, waitlist only — but the legacy
+   app Settings PricingPanel (apps + server mirrors, served bundle built
+   from this source) still rendered Always-On $19 / Pro $49 / Team $149
+   hosted tiers, so one product showed two prices for "Pro". Panel source
+   must carry the same single offer; plans.ts stays the internal
+   entitlement/pilot model and is not a price surface. */
+for (const f of ["apps/winkit/src/components/PricingPanel.tsx",
+                 "server/winkit/src/components/PricingPanel.tsx"]) {
+  const panel = read(f);
+  assert.match(panel, /\$12\/mo test/, `${f} carries $12 test price`);
+  assert.match(panel, /waitlist only/i, `${f} says waitlist only`);
+  assert.match(panel, /nothing (is )?charged/i, `${f} says nothing charged`);
+  for (const stale of ["$19", "$49", "$149", "Always-On", "PLANS.map",
+                       "checkoutUrl", "Subscribe"])
+    assert.ok(!panel.includes(stale), `${f} must not render stale tier: ${stale}`);
+}
+assert.equal(read("apps/winkit/src/components/PricingPanel.tsx"),
+             read("server/winkit/src/components/PricingPanel.tsx"),
+             "PricingPanel mirrors identical");
+console.log("growth-assets: pricing panel one-offer ok");
