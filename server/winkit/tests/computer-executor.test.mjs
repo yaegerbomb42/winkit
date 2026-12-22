@@ -349,3 +349,46 @@ test("ollama preflight: unreachable and missing model fail fast actionable", asy
   const ok = await preflightOllama({ model: "qwen3.5:9b", fetchFn: async () => ({ ok: true, json: async () => ({ models: [{ name: "qwen3.5:9b" }] }) }) });
   assert.equal(ok.ok, true);
 });
+
+test("state view: claimed running/paused is container-evidenced on read, vanished container degrades + no screen ticket", async () => {
+  let containerStatus = "running";
+  const run = async (cmd, args) => {
+    if (args[0] === "port") return { stdout: "127.0.0.1:49152\n" };
+    if (args[0] === "inspect" && args[1] === "-f") {
+      if (args.includes("{{.State.Running}}")) return { stdout: containerStatus === "running" ? "true\n" : "false\n" };
+      if (containerStatus === "absent") throw Object.assign(new Error("no such"), { stderr: "No such object" });
+      return { stdout: `${containerStatus}\n` };
+    }
+    if (args[0] === "run") return { stdout: "abc123\n" };
+    return { stdout: "" };
+  };
+  const { service, executor, routes } = harness({}, run);
+  const req = service.manager.request({ userId: "u1" });
+  await executor.start(req.session);
+  service.manager.transition(req.session.id, "running");
+
+  const ok = await routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
+  assert.equal(ok.body.session.evidence.verified, true, "running + container running = verified");
+  assert.equal(ok.body.session.evidence.degraded, false);
+  assert.match(ok.body.session.screen.novncPath, /ticket=/);
+
+  containerStatus = "absent"; // container vanished between ops; claim must not read as live VM
+  const gone = await routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
+  assert.equal(gone.body.session.evidence.verified, false);
+  assert.equal(gone.body.session.evidence.degraded, true);
+  assert.equal(gone.body.session.evidence.container, "absent");
+  assert.equal(gone.body.session.evidence.claimed, "running");
+  assert.ok(!gone.body.session.screen?.novncPath, "no screen ticket for a vanished container");
+  assert.equal(gone.body.session.screen.error, "screen_unavailable");
+
+  const one = await routes.handle({ method: "GET", pathname: `/computer/sessions/${req.session.id}`, userId: "u1" });
+  assert.equal(one.body.session.evidence.degraded, true, "single-session GET degrades too");
+  assert.ok(!one.body.session.screen?.novncPath);
+
+  service.manager.transition(req.session.id, "paused");
+  containerStatus = "running"; // claimed paused, container actually running
+  const mismatch = await routes.handle({ method: "GET", pathname: "/computer/state", userId: "u1" });
+  assert.equal(mismatch.body.session.evidence.verified, false);
+  assert.equal(mismatch.body.session.evidence.degraded, true);
+  assert.equal(mismatch.body.session.evidence.container, "running");
+});
