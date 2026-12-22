@@ -26,6 +26,7 @@
     maxModelShrinkRatio: 0.2,
     maxApiHostChanges: 5,
     maxDocHostChanges: 5,     // get-key doc links: mass swap = phishing
+    maxEnvOwnerChanges: 5,    // env-name owner drift: mass claim = key-routing poison
     // Mass-change canary: legit weekly churn is small; beyond these ratios
     // a refresh needs human diff review (operator PR), never auto-accept.
     maxPriceChangeRatio: 0.1, maxPriceChangesFloor: 50,
@@ -177,7 +178,7 @@
     const nextById = new Map(next.map((p) => [p.id, p]));
     const diff = {
       providersAdded: [], providersRemoved: [], apiHostChanges: [], apiPathChanges: [],
-      docHostChanges: [], fieldChanges: 0,
+      docHostChanges: [], envOwnerChanges: [], fieldChanges: 0,
       modelsAdded: 0, modelsRemoved: 0, priceChanges: 0,
       paidToFree: 0, freeToPaid: 0, contextCollapses: 0,
       providersBefore: prev.length, providersAfter: next.length,
@@ -215,6 +216,25 @@
       const prevModels = new Set(p.models.map((m) => m.id));
       for (const m of q.models) if (!prevModels.has(m.id)) diff.modelsAdded++;
     }
+    // Env-name ownership is key routing: env paste resolves to the first
+    // claimant and auto-probes it, so a new/changed claimant for a
+    // pre-existing env name can redirect a user's key to a new host even
+    // though no existing provider changed. Name every owner-set drift.
+    const ownersOf = (list) => {
+      const map = new Map();
+      for (const p of list) for (const e of p.env || []) {
+        if (!map.has(e)) map.set(e, []);
+        map.get(e).push(p.id);
+      }
+      for (const ids of map.values()) ids.sort();
+      return map;
+    };
+    const prevOwners = ownersOf(prev), nextOwners = ownersOf(next);
+    for (const [env, from] of prevOwners) {
+      const to = nextOwners.get(env) || [];
+      if (JSON.stringify(from) !== JSON.stringify(to)) diff.envOwnerChanges.push({ env, from, to });
+    }
+    diff.envOwnerChanges.sort((a, b) => a.env.localeCompare(b.env));
     diff.providersAdded.sort(); diff.providersRemoved.sort();
     return diff;
   }
@@ -238,6 +258,9 @@
     }
     if (diff.docHostChanges.length > LIMITS.maxDocHostChanges) {
       reasons.push(diff.docHostChanges.length + " doc host changes (cap " + LIMITS.maxDocHostChanges + "): mass get-key link swap is a phishing signal; needs human diff review");
+    }
+    if (diff.envOwnerChanges.length > LIMITS.maxEnvOwnerChanges) {
+      reasons.push(diff.envOwnerChanges.length + " env-name owner changes (cap " + LIMITS.maxEnvOwnerChanges + "): mass env-claim impersonation would redirect pasted keys; needs human diff review");
     }
     const priceCap = Math.max(LIMITS.maxPriceChangesFloor, Math.floor(diff.modelsBefore * LIMITS.maxPriceChangeRatio));
     if (diff.priceChanges > priceCap) {

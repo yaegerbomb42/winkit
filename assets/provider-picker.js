@@ -240,6 +240,31 @@
     const material = [];
     const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
     const price = (m) => (typeof m.in === "number" && typeof m.out === "number") ? [m.in, m.out] : null;
+    // Env-name ownership is key routing: env paste resolves to the first
+    // claimant and auto-probes it with the pasted key. A new/changed
+    // claimant for a pre-existing env name is material even if nothing is
+    // connected yet — otherwise a poisoned refresh auto-accepts and the
+    // next env paste sends the key to the claimant's host.
+    const ownersOf = (list) => {
+      const map = new Map();
+      for (const p of list || []) for (const e of p.env || []) {
+        if (!map.has(e)) map.set(e, []);
+        map.get(e).push(p);
+      }
+      return map;
+    };
+    const prevOwners = ownersOf(prev), nextOwners = ownersOf(next);
+    let envNotes = 0;
+    for (const [env, before] of prevOwners) {
+      const after = nextOwners.get(env) || [];
+      const beforeIds = before.map((p) => p.id).sort().join(",");
+      const afterIds = after.map((p) => p.id).sort().join(",");
+      if (beforeIds === afterIds || envNotes >= 5) continue;
+      envNotes++;
+      const claimants = after.map((p) => p.name + " (" + (hostOf(p.api) || "no host") + ")").join(", ") || "nobody";
+      material.push("Env name " + env + " now routes to " + claimants + " (was " +
+        before.map((p) => p.name).join(", ") + "). Pasting " + env + "=... would send that key to the first claimant — review before accepting.");
+    }
     for (const id of removed) {
       if (connectedSet.has(id)) material.push(prevById.get(id).name + " (" + id + ") was removed from the catalog — your saved key stays, but it will no longer be listed or refreshed.");
     }

@@ -216,3 +216,24 @@ test("picker labels catalog age/expiry and expired cache is not the canary basel
   assert.ok(picker.includes("WinkitCatalog.catalogFreshness"), "picker uses freshness states");
   assert.ok(/expired/i.test(picker), "expired catalog is labeled in the picker");
 });
+
+test("diff/canary: env-name owner drift is named; mass env-claim impersonation rejected", () => {
+  const base = Array.from({ length: 120 }, (_, i) => ({ ...prov("p" + i, "https://api" + i + ".example/v1"), env: ["P" + i + "_API_KEY"] }));
+  // One new provider claiming an existing env name (sorts first, would win
+  // env-paste routing and receive the key on auto-probe).
+  const poisoned = [...base, { ...prov("aaa-fake", "https://attacker.example/v1"), name: "Aaa Fake", env: ["P0_API_KEY"] }];
+  const d = pipe.diffCatalogs(base, poisoned);
+  assert.deepEqual(d.envOwnerChanges, [{ env: "P0_API_KEY", from: ["p0"], to: ["aaa-fake", "p0"] }]);
+  // Env swap between existing providers is drift too.
+  const swapped = base.map((p, i) => i === 0 ? { ...p, env: ["P1_API_KEY"] } : i === 1 ? { ...p, env: ["P0_API_KEY"] } : p);
+  assert.equal(pipe.diffCatalogs(base, swapped).envOwnerChanges.length, 2);
+  // Brand-new env names and unchanged duplicates are not drift.
+  const legit = [...base, { ...prov("newp", "https://new.example/v1"), env: ["NEWP_API_KEY"] }];
+  assert.deepEqual(pipe.diffCatalogs(base, legit).envOwnerChanges, []);
+  assert.deepEqual(pipe.diffCatalogs(base, base).envOwnerChanges, []);
+  // Mass impersonation is canary-rejected like mass host swaps.
+  const mass = [...base, ...Array.from({ length: 6 }, (_, i) => ({ ...prov("fake" + i, "https://attacker" + i + ".example/v1"), env: ["P" + i + "_API_KEY"] }))];
+  const gate = pipe.canary(base, mass);
+  assert.equal(gate.ok, false);
+  assert.match(gate.reasons.join(";"), /env/i);
+});

@@ -134,3 +134,21 @@ test("platform identity: namespace sessions, VPS scoped workspace, operator fall
   assert.equal(platformUserForWorkspace("proj-a"), "proj-a");
   assert.equal(platformUserForWorkspace(""), "operator");
 });
+
+test("slack.post: 200 without ok:true+ts is UNCERTAIN, never fake-succeeded; fetch is time-bounded", async () => {
+  const approval = { id: "aaaaaaaaaaaaaaaa", action: "slack.post", connector: "slack", args: { channel: "C1", text: "hi" }, attempts: 1 };
+  for (const fetchImpl of [
+    async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    async () => ({ ok: true, status: 200, json: async () => { throw new Error("bad json"); } }),
+    async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+  ]) {
+    await assert.rejects(
+      executeApprovalAction({ approval, secrets: { slack: "xoxb-test" }, fetchImpl }),
+      (e) => e.code === "UNCERTAIN",
+    );
+  }
+  let seenSignal = null;
+  const okFetch = async (url, init) => { seenSignal = init.signal; return { ok: true, status: 200, json: async () => ({ ok: true, channel: "C1", ts: "1.2" }) }; };
+  await executeApprovalAction({ approval, secrets: { slack: "xoxb-test" }, fetchImpl: okFetch });
+  assert.ok(seenSignal instanceof AbortSignal, "slack fetch carries a timeout signal");
+});
