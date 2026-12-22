@@ -21,6 +21,22 @@
 // integer-cent pricing with a margin floor, metering never negative
 // (backwards clock = 0 minutes + clockAnomaly flag, honest UNCERTAIN),
 // every axis bounded, audit hash-chained metadata-only (hashed accounts).
+//
+// Lease phases are each bounded: a reserved lease must dispatch within
+// leaseMs (or claimWindowMs after waitlist promotion; heartbeat cannot
+// extend a reserved claim), an active lease expires at dispatchedAt+leaseMs
+// and heartbeat only extends it, never shrinks it, capped at
+// dispatchedAt+maxLeaseMs. priceCentsPerHour 0 is an intentional free slot
+// (caller-authorized promo/internal); quoteSlot() never prices paid time 0.
+// Idempotency/prune retention is bounded: a pruned terminal lease's key
+// stays burned until idempotency eviction under pressure, after which a
+// replay is a new reservation — exactly-once holds within the retained
+// window (maxLeases/maxIdempotencyKeys), not forever. list() is paginated
+// (default 100, max 1000). restore() strictly revalidates every field,
+// state/timestamp/metering relation, idempotency entry, and the audit hash
+// chain, because the snapshot integrity hash is unkeyed: a forged snapshot
+// with a recomputed hash must still not oversell, hold a slot forever, or
+// forge a charge.
 import { createHash, randomUUID } from "node:crypto";
 
 export const SLOT_LIMITS = Object.freeze({
@@ -50,6 +66,11 @@ const fail = (code, msg) => { throw new SlotError(code, msg); };
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 const ACCT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const SLOT_ID_RE = /^slot-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HEX64_RE = /^[0-9a-f]{64}$/;
+const exactKeys = (obj, keys) =>
+  obj !== null && typeof obj === "object" && !Array.isArray(obj) &&
+  Object.keys(obj).length === keys.length && keys.every((k) => Object.hasOwn(obj, k));
 const isInt = (n) => Number.isSafeInteger(n);
 
 function validAccount(a) {
@@ -86,7 +107,8 @@ export class CloudSlots {
   #auditDropped = 0; #auditAnchor = "0".repeat(64); #seq = 0;
 
   constructor({ capacity = { standard: 0, heavy: 0 }, now = Date.now } = {}) {
-    if (!capacity || typeof capacity !== "object") fail("invalid_capacity");
+    if (!capacity || typeof capacity !== "object" || Array.isArray(capacity) ||
+        !Object.keys(capacity).every((k) => Object.hasOwn(SLOT_TIERS, k))) fail("invalid_capacity");
     this.#capacity = {};
     for (const tier of Object.keys(SLOT_TIERS)) {
       const c = capacity[tier] ?? 0;
@@ -168,8 +190,9 @@ export class CloudSlots {
     while (this.#leasedCount(tier) < this.#capacity[tier]) {
       const head = this.#waitlist(tier)[0];
       if (!head) return;
-      head.state = "reserved";
-      head.expiresAt = this.#now() + SLOT_LIMITS.claimWindowMs;
+      const now = this.#now();
+      head.state = "reserved"; head.promotedAt = now;
+      head.expiresAt = now + SLOT_LIMITS.claimWindowMs;
       this.#log("promoted", head);
     }
   }
@@ -221,7 +244,7 @@ export class CloudSlots {
       state: hasCapacity ? "reserved" : "waitlisted",
       createdAt: now, createdSeq: ++this.#seq,
       expiresAt: hasCapacity ? now + leaseMs : null,
-      leaseMs, priceCentsPerHour, dispatchedAt: null, endedAt: null,
+      leaseMs, priceCentsPerHour, dispatchedAt: null, endedAt: null, promotedAt: null,
       meteredMinutes: 0, chargeCents: 0, clockAnomaly: false,
     };
     this.#leases.set(lease.slotId, lease);
@@ -234,8 +257,9 @@ export class CloudSlots {
     validAccount(account);
     const l = this.#own(account, slotId);
     if (l.state !== "reserved") fail("invalid_state");
-    if (this.#now() > l.expiresAt) fail("lease_expired"); // sweep() settles + promotes
-    l.state = "active"; l.dispatchedAt = this.#now();
+    const now = this.#now();
+    if (now > l.expiresAt) fail("lease_expired"); // sweep() settles + promotes
+    l.state = "active"; l.dispatchedAt = now;
     l.expiresAt = l.dispatchedAt + l.leaseMs;
     this.#log("dispatched", l);
     return this.#public(l);
@@ -245,9 +269,14 @@ export class CloudSlots {
     validAccount(account);
     if (!isInt(extendMs) || extendMs < SLOT_LIMITS.minLeaseMs || extendMs > SLOT_LIMITS.maxLeaseMs) fail("invalid_lease");
     const l = this.#own(account, slotId);
-    if (l.state !== "active" && l.state !== "reserved") fail("invalid_state");
-    if (this.#now() > l.expiresAt) fail("lease_expired");
-    l.expiresAt = Math.min(this.#now() + extendMs, (l.dispatchedAt ?? l.createdAt) + SLOT_LIMITS.maxLeaseMs);
+    // Active only: a reserved claim must dispatch within its window, it
+    // cannot be heartbeat-extended into a long-term hold.
+    if (l.state !== "active") fail("invalid_state");
+    const now = this.#now();
+    if (now > l.expiresAt) fail("lease_expired");
+    // Extend-only (never shrink), hard-capped at dispatchedAt + maxLeaseMs.
+    l.expiresAt = Math.max(l.expiresAt,
+      Math.min(now + extendMs, l.dispatchedAt + SLOT_LIMITS.maxLeaseMs));
     this.#log("heartbeat", l);
     return this.#public(l);
   }
@@ -271,6 +300,7 @@ export class CloudSlots {
         this.#promote(l.tier);
       }
     }
+    for (const tier of Object.keys(SLOT_TIERS)) this.#promote(tier);
     return { expired };
   }
 
@@ -279,10 +309,13 @@ export class CloudSlots {
     const l = typeof slotId === "string" ? this.#leases.get(slotId) : undefined;
     return l && l.account === account ? this.#public(l) : null;
   }
-  list(account) {
+  list(account, { limit = 100, offset = 0 } = {}) {
     validAccount(account);
+    if (!isInt(limit) || limit < 1 || limit > 1000 || !isInt(offset) || offset < 0)
+      fail("invalid_request");
     return [...this.#leases.values()].filter((l) => l.account === account)
-      .sort((a, b) => a.createdSeq - b.createdSeq).map((l) => this.#public(l));
+      .sort((a, b) => a.createdSeq - b.createdSeq)
+      .slice(offset, offset + limit).map((l) => this.#public(l));
   }
   stats() {
     const out = {};
@@ -310,25 +343,44 @@ export class CloudSlots {
   }
 
   restore(snap) {
-    if (!snap || typeof snap !== "object" || snap.version !== 1) fail("snapshot_invalid");
+    if (!snap || typeof snap !== "object" || Array.isArray(snap) || snap.version !== 1 ||
+        !exactKeys(snap, ["version", "capacity", "seq", "leases", "idem", "audit",
+          "auditDropped", "auditAnchor", "integrity"]))
+      fail("snapshot_invalid");
     const { integrity, ...body } = snap;
     // Shape/bounds first: a bloated snapshot is invalid even before hashing.
-    if (!Array.isArray(body.leases) || body.leases.length > SLOT_LIMITS.maxLeases ||
+    if (!exactKeys(body.capacity, Object.keys(SLOT_TIERS)) ||
+        !Object.values(body.capacity).every((c) => isInt(c) && c >= 0 && c <= SLOT_LIMITS.maxCapacityPerTier) ||
+        !Array.isArray(body.leases) || body.leases.length > SLOT_LIMITS.maxLeases ||
         !Array.isArray(body.idem) || body.idem.length > SLOT_LIMITS.maxIdempotencyKeys ||
         !Array.isArray(body.audit) || body.audit.length > SLOT_LIMITS.maxAuditEntries ||
         !isInt(body.seq) || body.seq < 0 || !isInt(body.auditDropped) || body.auditDropped < 0 ||
-        typeof body.auditAnchor !== "string" || !/^[0-9a-f]{64}$/.test(body.auditAnchor))
+        typeof body.auditAnchor !== "string" || !HEX64_RE.test(body.auditAnchor))
       fail("snapshot_invalid");
     if (typeof integrity !== "string" || sha256(JSON.stringify(body)) !== integrity)
       fail("snapshot_integrity");
-    // Validate every lease before mutating live state (atomic restore).
-    const seen = new Set(); const perTierLeased = { standard: 0, heavy: 0 };
+    // The integrity hash is unkeyed, so revalidate every relation a genuine
+    // snapshot satisfies before mutating live state (atomic restore): exact
+    // field sets (no smuggled storage), state/timestamp/metering equations,
+    // quotas/capacity/accounts, idempotency shape, audit hash chain, and seq
+    // monotonicity (a regressed seq would duplicate createdSeq/audit seqs
+    // and corrupt waitlist FIFO order).
+    const now = this.#now();
+    const LEASE_KEYS = ["slotId", "account", "tier", "state", "createdAt", "createdSeq",
+      "expiresAt", "leaseMs", "priceCentsPerHour", "dispatchedAt", "endedAt",
+      "meteredMinutes", "chargeCents", "clockAnomaly", "promotedAt"];
+    const seen = new Set(); const seenSeq = new Set();
+    const perTierLeased = { standard: 0, heavy: 0 };
     const perAccountTier = new Map(); const waitPerTier = { standard: 0, heavy: 0 };
+    const liveAccounts = new Set(); const byId = new Map();
+    let maxSeq = 0;
     for (const l of body.leases) {
-      if (!l || typeof l !== "object" || typeof l.slotId !== "string" || seen.has(l.slotId) ||
-          !ACCT_RE.test(l.account ?? "") || !Object.hasOwn(SLOT_TIERS, l.tier) ||
+      if (!exactKeys(l, LEASE_KEYS) ||
+          typeof l.slotId !== "string" || !SLOT_ID_RE.test(l.slotId) || seen.has(l.slotId) ||
+          typeof l.account !== "string" || !ACCT_RE.test(l.account) ||
+          typeof l.tier !== "string" || !Object.hasOwn(SLOT_TIERS, l.tier) ||
           ![...LIVE, ...TERMINAL].includes(l.state) ||
-          !isInt(l.createdAt) || !isInt(l.createdSeq) ||
+          !isInt(l.createdAt) || !isInt(l.createdSeq) || l.createdSeq < 1 || seenSeq.has(l.createdSeq) ||
           !(l.expiresAt === null || isInt(l.expiresAt)) ||
           !isInt(l.leaseMs) || l.leaseMs < SLOT_LIMITS.minLeaseMs || l.leaseMs > SLOT_LIMITS.maxLeaseMs ||
           !isInt(l.priceCentsPerHour) || l.priceCentsPerHour < 0 ||
@@ -337,31 +389,107 @@ export class CloudSlots {
           !isInt(l.chargeCents) || l.chargeCents < 0 ||
           typeof l.clockAnomaly !== "boolean" ||
           !(l.dispatchedAt === null || isInt(l.dispatchedAt)) ||
-          !(l.endedAt === null || isInt(l.endedAt))) fail("snapshot_invalid");
-      seen.add(l.slotId);
-      if (l.state === "reserved" || l.state === "active") perTierLeased[l.tier]++;
-      if (l.state === "waitlisted" && ++waitPerTier[l.tier] > SLOT_LIMITS.maxWaitlistPerTier) fail("snapshot_invalid");
+          !(l.endedAt === null || isInt(l.endedAt)) ||
+          !(l.promotedAt === null || isInt(l.promotedAt))) fail("snapshot_invalid");
+      seen.add(l.slotId); seenSeq.add(l.createdSeq); byId.set(l.slotId, l);
+      maxSeq = Math.max(maxSeq, l.createdSeq);
+      // Phase equations. Reserved: exact claim window, never dispatched.
+      // Waitlisted/cancelled: no expiry, never promoted/dispatched.
+      // Active/dispatched-terminal: dispatched within its claim window,
+      // expiry in [dispatched+leaseMs, dispatched+maxLeaseMs].
+      const claimOk = l.promotedAt !== null
+        ? l.dispatchedAt === null || l.dispatchedAt - l.promotedAt <= SLOT_LIMITS.claimWindowMs
+        : l.dispatchedAt === null || l.dispatchedAt - l.createdAt <= l.leaseMs;
+      if (l.state === "waitlisted" || l.state === "cancelled") {
+        if (l.expiresAt !== null || l.dispatchedAt !== null || l.promotedAt !== null)
+          fail("snapshot_invalid");
+      } else if (l.state === "reserved" || (TERMINAL.has(l.state) && l.dispatchedAt === null)) {
+        const want = l.promotedAt !== null
+          ? l.promotedAt + SLOT_LIMITS.claimWindowMs : l.createdAt + l.leaseMs;
+        if (l.expiresAt !== want) fail("snapshot_invalid");
+      } else { // active, or terminal after dispatch
+        if (l.dispatchedAt === null || !claimOk || l.expiresAt === null ||
+            l.expiresAt - l.dispatchedAt < l.leaseMs ||
+            l.expiresAt - l.dispatchedAt > SLOT_LIMITS.maxLeaseMs)
+          fail("snapshot_invalid");
+      }
       if (LIVE.has(l.state)) {
+        if (l.endedAt !== null || l.meteredMinutes !== 0 || l.chargeCents !== 0 || l.clockAnomaly)
+          fail("snapshot_invalid");
+        // No live lease may hold a slot beyond one max lease from restore
+        // time (null/far-future expiry = permanent hold). A snapshot whose
+        // clock stepped backwards past this fails closed, operator-visible.
+        if (l.state !== "waitlisted" && l.expiresAt > now + SLOT_LIMITS.maxLeaseMs)
+          fail("snapshot_invalid");
+        liveAccounts.add(l.account);
         const k = `${l.account}\n${l.tier}`;
         const n = (perAccountTier.get(k) ?? 0) + 1;
         if (n > SLOT_TIERS[l.tier].perAccount) fail("snapshot_invalid");
         perAccountTier.set(k, n);
+      } else {
+        if (l.endedAt === null) fail("snapshot_invalid");
+        // Recompute metering/charge exactly as #settle does: forged
+        // meteredMinutes/chargeCents (or a missing clock-anomaly flag on a
+        // backwards interval) cannot survive restore.
+        const start = l.dispatchedAt ?? l.createdAt;
+        const end = l.dispatchedAt !== null && l.expiresAt !== null
+          ? Math.min(l.endedAt, l.expiresAt) : l.endedAt;
+        const anomaly = end - start < 0;
+        const metered = l.dispatchedAt === null || anomaly ? 0 : Math.ceil((end - start) / 60000);
+        const charge = Number((BigInt(l.priceCentsPerHour) * BigInt(metered) + 59n) / 60n);
+        if (l.clockAnomaly !== anomaly || l.meteredMinutes !== metered || l.chargeCents !== charge)
+          fail("snapshot_invalid");
       }
+      if (l.state === "reserved" || l.state === "active") perTierLeased[l.tier]++;
+      if (l.state === "waitlisted" && ++waitPerTier[l.tier] > SLOT_LIMITS.maxWaitlistPerTier)
+        fail("snapshot_invalid");
     }
+    if (liveAccounts.size > SLOT_LIMITS.maxAccounts) fail("snapshot_invalid");
     for (const tier of Object.keys(SLOT_TIERS))
       if (perTierLeased[tier] > this.#capacity[tier]) fail("snapshot_invalid"); // never oversell on restore
-    for (const e of body.idem)
-      if (!Array.isArray(e) || typeof e[0] !== "string" || !e[1] ||
-          typeof e[1].fingerprint !== "string" || typeof e[1].slotId !== "string")
+    const idemKeys = new Set(); const idemSlots = new Set();
+    for (const e of body.idem) {
+      if (!Array.isArray(e) || e.length !== 2 || typeof e[0] !== "string" ||
+          !exactKeys(e[1], ["fingerprint", "slotId"]) ||
+          typeof e[1].fingerprint !== "string" || !HEX64_RE.test(e[1].fingerprint) ||
+          typeof e[1].slotId !== "string" || !SLOT_ID_RE.test(e[1].slotId) ||
+          idemKeys.has(e[0]) || idemSlots.has(e[1].slotId)) fail("snapshot_invalid");
+      const parts = e[0].split("\n");
+      if (parts.length !== 2 || !ACCT_RE.test(parts[0]) || !KEY_RE.test(parts[1]))
         fail("snapshot_invalid");
-    for (const e of body.audit)
-      if (!e || typeof e.hash !== "string" || typeof e.prev !== "string" || !isInt(e.seq))
+      const lease = byId.get(e[1].slotId); // may reference a pruned terminal lease
+      if (lease && lease.account !== parts[0]) fail("snapshot_invalid");
+      idemKeys.add(e[0]); idemSlots.add(e[1].slotId);
+    }
+    const AUDIT_STATE = { reserved: "reserved", waitlisted: "waitlisted", promoted: "reserved",
+      dispatched: "active", heartbeat: "active", released: "released",
+      expired: "expired", cancelled: "cancelled" };
+    if (body.audit.length === 0) {
+      if (body.auditDropped !== 0 || body.auditAnchor !== "0".repeat(64)) fail("snapshot_invalid");
+    } else if ((body.auditDropped === 0) !== (body.auditAnchor === "0".repeat(64)) ||
+        body.auditDropped > body.audit[0].seq - 1) fail("snapshot_invalid");
+    let prevHash = body.auditAnchor; let prevSeq = 0;
+    for (const e of body.audit) {
+      if (!exactKeys(e, ["seq", "at", "event", "slotId", "tier", "state", "accountHash", "prev", "hash"]) ||
+          !isInt(e.seq) || e.seq < 1 || e.seq <= prevSeq || !isInt(e.at) ||
+          !Object.hasOwn(AUDIT_STATE, e.event) || AUDIT_STATE[e.event] !== e.state ||
+          typeof e.slotId !== "string" || !SLOT_ID_RE.test(e.slotId) ||
+          typeof e.tier !== "string" || !Object.hasOwn(SLOT_TIERS, e.tier) ||
+          typeof e.accountHash !== "string" || !/^[0-9a-f]{16}$/.test(e.accountHash) ||
+          e.prev !== prevHash || typeof e.hash !== "string" || !HEX64_RE.test(e.hash) ||
+          e.hash !== sha256(JSON.stringify([e.seq, e.at, e.event, e.slotId, e.tier, e.state, e.accountHash, e.prev])))
         fail("snapshot_invalid");
+      prevHash = e.hash; prevSeq = e.seq; maxSeq = Math.max(maxSeq, e.seq);
+    }
+    if (body.seq < maxSeq) fail("snapshot_invalid"); // seq regression: duplicate seqs/FIFO corruption
     this.#leases = new Map(body.leases.map((l) => [l.slotId, { ...l }]));
     this.#idem = new Map(body.idem.map(([k, v]) => [k, { ...v }]));
     this.#audit = body.audit.map((e) => ({ ...e }));
     this.#auditDropped = body.auditDropped; this.#auditAnchor = body.auditAnchor;
     this.#seq = body.seq;
+    // Free capacity (e.g. restored into a larger pool) promotes the waitlist
+    // head immediately instead of leaving it stuck behind new reservations.
+    for (const tier of Object.keys(SLOT_TIERS)) this.#promote(tier);
     return { restored: this.#leases.size };
   }
 }

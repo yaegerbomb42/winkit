@@ -172,3 +172,167 @@ test("constructor capacity validated; zero-capacity tier refuses honestly", () =
   const { p } = pool({ capacity: { standard: 0, heavy: 0 } });
   assert.equal(code(() => res(p)), "slot_unavailable");
 });
+
+// --- audit520b regressions (failing-first) ---
+import { createHash, randomUUID } from "node:crypto";
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+// Recompute the (unkeyed) integrity hash after mutating a snapshot, simulating
+// a forged/corrupt operator snapshot that passes the integrity check.
+function rehash(snap) {
+  const body = { version: snap.version, capacity: snap.capacity, seq: snap.seq, leases: snap.leases,
+    idem: snap.idem, audit: snap.audit, auditDropped: snap.auditDropped, auditAnchor: snap.auditAnchor };
+  for (const k of Object.keys(snap)) if (!(k in body) && k !== "integrity") body[k] = snap[k];
+  return { ...body, integrity: sha(JSON.stringify(body)) };
+}
+const T0 = 1700000000000;
+function terminalLease(i, over = {}) {
+  return { slotId: `slot-${randomUUID()}`, account: "alice", tier: "standard", state: "released",
+    createdAt: T0, createdSeq: i + 1, expiresAt: T0 + 60000, leaseMs: 60000, priceCentsPerHour: 50,
+    dispatchedAt: null, endedAt: T0 + 1000, meteredMinutes: 0, chargeCents: 0, clockAnomaly: false,
+    promotedAt: null, ...over };
+}
+function craftedSnap(leases, over = {}) {
+  const body = { version: 1, capacity: { standard: 4, heavy: 1 },
+    seq: Math.max(0, ...leases.map((l) => l.createdSeq)), leases, idem: [], audit: [],
+    auditDropped: 0, auditAnchor: "0".repeat(64), ...over };
+  return { ...body, integrity: sha(JSON.stringify(body)) };
+}
+
+test("restore rejects forged-but-integrity-valid snapshots (seq/state/charge/fields/idem/audit)", () => {
+  const { p } = pool();
+  const r = res(p); p.dispatch("alice", r.slotId);
+  const good = p.snapshot();
+  const mutations = {
+    "seq regression below createdSeq/audit": (s) => { s.seq = 0; },
+    "duplicate createdSeq": (s) => { s.leases.push({ ...s.leases[0], slotId: `slot-${randomUUID()}`, state: "released", endedAt: T0 + 1000 }); },
+    "active expiresAt null (permanent hold)": (s) => { s.leases[0].expiresAt = null; },
+    "active dispatchedAt null": (s) => { s.leases[0].dispatchedAt = null; },
+    "expiresAt far future": (s) => { s.leases[0].expiresAt = T0 + 10 * SLOT_LIMITS.maxLeaseMs; },
+    "extra smuggled lease field": (s) => { s.leases[0].secret = "x".repeat(100); },
+    "missing promotedAt field": (s) => { delete s.leases[0].promotedAt; },
+    "slotId not slot-uuid": (s) => { s.leases[0].slotId = "x".repeat(5000); },
+    "numeric account coerced": (s) => { s.leases[0].account = 123; },
+    "extra top-level field": (s) => { s.smuggled = { big: "y".repeat(1000) }; },
+    "idem duplicate keys": (s) => { s.idem.push([...s.idem[0]]); },
+    "idem fingerprint not sha256 hex": (s) => { s.idem[0][1].fingerprint = "z".repeat(5000); },
+    "idem key unbounded": (s) => { s.idem[0][0] = `alice\n${"k".repeat(5000)}`; },
+    "idem extra field": (s) => { s.idem[0][1].secret = "s"; },
+    "idem account mismatch with lease": (s) => { s.idem[0][0] = s.idem[0][0].replace("alice", "mallory"); },
+    "audit event forged (hash chain broken)": (s) => { s.audit[0].event = "released"; s.audit[0].state = "released"; },
+    "audit extra field": (s) => { s.audit[0].account = "alice"; },
+    "audit seq not increasing": (s) => { s.audit[1].seq = s.audit[0].seq; },
+  };
+  for (const [name, mut] of Object.entries(mutations)) {
+    const snap = structuredClone(good); mut(snap);
+    const q = new CloudSlots({ capacity: { standard: 4, heavy: 1 }, now: () => T0 });
+    assert.equal(code(() => q.restore(rehash(snap))), "snapshot_invalid", name);
+    assert.equal(q.stats().standard.leased, 0, `${name}: failed restore must be atomic`);
+  }
+  // waitlisted with expiresAt / terminal charge forgery / dispatched>ended without anomaly
+  const w = pool({ capacity: { standard: 0, heavy: 0 } });
+  res(w.p, "alice", { waitlist: true });
+  const wsnap = w.p.snapshot(); wsnap.leases[0].expiresAt = T0 + 999999;
+  assert.equal(code(() => new CloudSlots({ capacity: { standard: 1, heavy: 0 }, now: () => T0 }).restore(rehash(wsnap))), "snapshot_invalid", "waitlisted expiresAt set");
+  const term = craftedSnap([terminalLease(0, { dispatchedAt: T0, endedAt: T0 + 3600000, expiresAt: T0 + 3600000, leaseMs: 3600000, meteredMinutes: 999999, chargeCents: 999999999 })]);
+  assert.equal(code(() => pool().p.restore(term)), "snapshot_invalid", "metered/charge forgery");
+  const backwards = craftedSnap([terminalLease(0, { dispatchedAt: T0 + 3600000, endedAt: T0, expiresAt: T0 + 3660000 })]);
+  assert.equal(code(() => pool().p.restore(backwards)), "snapshot_invalid", "dispatched>ended, no anomaly flag/metering mismatch");
+  // live accounts above maxAccounts
+  const many = [];
+  for (let i = 0; i < SLOT_LIMITS.maxAccounts; i++)
+    many.push(terminalLease(i, { account: `acct${i}`, state: "reserved", endedAt: null }));
+  many.push(terminalLease(SLOT_LIMITS.maxAccounts, { account: "one-too-many", tier: "heavy", state: "reserved", endedAt: null }));
+  const big = craftedSnap(many, { capacity: { standard: 10000, heavy: 10000 } });
+  const bigPool = new CloudSlots({ capacity: { standard: 10000, heavy: 10000 }, now: () => T0 });
+  assert.equal(code(() => bigPool.restore(big)), "snapshot_invalid", "accounts > maxAccounts");
+});
+
+test("heartbeat: active-only (reserved claim cannot be extended), never shrinks, capped at dispatched+24h", () => {
+  const { p, advance } = pool();
+  const r = res(p, "alice", { leaseMs: SLOT_LIMITS.maxLeaseMs });
+  assert.equal(code(() => p.heartbeat("alice", r.slotId, SLOT_LIMITS.maxLeaseMs)), "invalid_state");
+  p.dispatch("alice", r.slotId);
+  advance(1000);
+  const hb = p.heartbeat("alice", r.slotId, SLOT_LIMITS.minLeaseMs); // tiny extend must not shrink
+  assert.ok(hb.expiresAt >= r.expiresAt, `heartbeat shrank expiry ${hb.expiresAt} < ${r.expiresAt}`);
+  advance(3600000);
+  const capped = p.heartbeat("alice", r.slotId, SLOT_LIMITS.maxLeaseMs);
+  assert.equal(capped.expiresAt, T0 + SLOT_LIMITS.maxLeaseMs); // dispatchedAt + 24h hard cap
+});
+
+test("price 0 is an intentional free slot (caller-authorized); quoteSlot never prices 0", () => {
+  const { p, advance } = pool();
+  const r = res(p, "alice", { priceCentsPerHour: 0, leaseMs: 7200000 });
+  p.dispatch("alice", r.slotId); advance(3600000);
+  const rel = p.release("alice", r.slotId);
+  assert.equal(rel.meteredMinutes, 60); assert.equal(rel.chargeCents, 0);
+});
+
+test("list() is bounded/paginated, not unbounded per account", () => {
+  const leases = Array.from({ length: 150 }, (_, i) => terminalLease(i));
+  const { p } = pool(); p.restore(craftedSnap(leases));
+  assert.equal(p.list("alice").length, 100); // default page
+  assert.equal(p.list("alice", { limit: 1000 }).length, 150);
+  assert.equal(p.list("alice", { limit: 10, offset: 145 }).length, 5);
+  assert.equal(code(() => p.list("alice", { limit: 0 })), "invalid_request");
+  assert.equal(code(() => p.list("alice", { limit: 1001 })), "invalid_request");
+  assert.equal(code(() => p.list("alice", { offset: -1 })), "invalid_request");
+});
+
+test("restore into larger capacity / sweep promotes waitlist when capacity is free", () => {
+  const src = pool({ capacity: { standard: 0, heavy: 0 } });
+  const w = res(src.p, "alice", { waitlist: true });
+  const q = new CloudSlots({ capacity: { standard: 2, heavy: 0 }, now: () => T0 });
+  q.restore(src.p.snapshot());
+  assert.equal(q.get("alice", w.slotId).state, "reserved"); // promoted on restore, not stuck
+  assert.equal(q.sweep().expired, 0);
+});
+
+test("pruneTerminal + idem interplay: pruned terminal frees space, its key stays burned", () => {
+  const leases = Array.from({ length: SLOT_LIMITS.maxLeases }, (_, i) => terminalLease(i));
+  const snap = craftedSnap(leases, { idem: [[`alice\nburned-key`, { fingerprint: sha(JSON.stringify(["standard", 60000, 50, false])), slotId: leases[0].slotId }]] });
+  const { p } = pool(); p.restore(snap);
+  const fresh = res(p, "bob"); // triggers prune of oldest terminal (leases[0])
+  assert.equal(fresh.state, "reserved");
+  assert.equal(p.get("alice", leases[0].slotId), null); // pruned
+  assert.equal(code(() => res(p, "alice", { idempotencyKey: "burned-key" })), "not_found"); // no silent re-reserve
+});
+
+test("genuine snapshots still roundtrip: promoted, cancelled, anomaly, heartbeat-extended, audit-dropped", () => {
+  const { p, advance } = pool({ capacity: { standard: 1, heavy: 0 } });
+  const r = res(p, "alice", { leaseMs: 3600000 });
+  const w = res(p, "bob", { waitlist: true, leaseMs: 3600000 });
+  const c = res(p, "carol", { waitlist: true });
+  p.release("carol", c.slotId); // cancelled waitlist
+  p.dispatch("alice", r.slotId);
+  advance(1000); p.heartbeat("alice", r.slotId, 7200000); // extended active expiry
+  const q = new CloudSlots({ capacity: { standard: 1, heavy: 0 }, now: () => T0 + 1000 });
+  q.restore(p.snapshot());
+  assert.equal(q.get("alice", r.slotId).state, "active");
+  p.release("alice", r.slotId); // promotes bob
+  assert.equal(p.get("bob", w.slotId).state, "reserved");
+  const q2 = new CloudSlots({ capacity: { standard: 1, heavy: 0 }, now: () => T0 + 1000 });
+  q2.restore(p.snapshot()); // promoted reserved + cancelled + released-active
+  assert.equal(q2.get("bob", w.slotId).state, "reserved");
+  assert.equal(q2.get("carol", c.slotId).state, "cancelled");
+  // clock-anomaly terminal
+  let t = T0;
+  const a = new CloudSlots({ capacity: { standard: 1, heavy: 0 }, now: () => t });
+  const ar = res(a); a.dispatch("alice", ar.slotId); t -= 3600000; a.release("alice", ar.slotId);
+  const a2 = new CloudSlots({ capacity: { standard: 1, heavy: 0 }, now: () => t });
+  a2.restore(a.snapshot());
+  assert.equal(a2.get("alice", ar.slotId).clockAnomaly, true);
+  // audit with dropped entries: anchor = last dropped hash, chain continues
+  const anchor = sha("dropped-anchor");
+  const entries = []; let prev = anchor;
+  for (let seq = 5; seq <= 7; seq++) {
+    const e = { seq, at: T0, event: "reserved", slotId: `slot-${randomUUID()}`, tier: "standard",
+      state: "reserved", accountHash: sha("alice").slice(0, 16), prev };
+    e.hash = sha(JSON.stringify([e.seq, e.at, e.event, e.slotId, e.tier, e.state, e.accountHash, e.prev]));
+    entries.push(e); prev = e.hash;
+  }
+  const snap = craftedSnap([], { seq: 7, audit: entries, auditDropped: 2, auditAnchor: anchor });
+  pool().p.restore(snap);
+  const forged = craftedSnap([], { seq: 7, audit: entries, auditDropped: 99, auditAnchor: anchor });
+  assert.equal(code(() => pool().p.restore(forged)), "snapshot_invalid");
+});
