@@ -74,7 +74,7 @@ test('100 appends stay under disk budget and report compacted prefix', t => {
   journal.finish('completed');
   assert.throws(()=>journal.append({}),/finished/);
   const {frames,gaps,lastSeq} = journalFor('bounded',dir).readDiskDetailed();
-  assert.equal(lastSeq,100);
+  assert.equal(lastSeq,101); // 100 appends + run:finished frame
   assert.ok(frames.length > 1 && frames.length < 11);
   assert.deepEqual(gaps,[{from:1,to:frames[0].seq-1}]);
 });

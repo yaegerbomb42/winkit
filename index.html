@@ -849,11 +849,25 @@ function safeProviderBase(base, hasKey) {
 
 function loadSettings() {
   try {
-    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+    const s = (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+    /* Stored maps must be plain objects: an array passes typeof checks,
+       then JSON.stringify silently drops its named properties on the
+       next persist — a saved key vanishing with no explanation. Key
+       values must be strings, and prototype-shaped provider ids never
+       load (the catalog pipeline already forbids them at ingest). */
+    const plainMap = (v) => (v && typeof v === "object" && !Array.isArray(v)) ? v : {};
+    const forbiddenId = (id) => id === "__proto__" || id === "constructor" || id === "prototype";
+    const keys = {};
+    for (const [id, v] of Object.entries(plainMap(s.keys)))
+      if (typeof v === "string" && v && !forbiddenId(id)) keys[id] = v;
+    const customProviders = {};
+    for (const [id, v] of Object.entries(plainMap(s.customProviders)))
+      if (!forbiddenId(id)) customProviders[id] = v;
     return {
-      providerId: (PROVIDERS[s.providerId] || (s.customProviders && s.customProviders[s.providerId])) ? s.providerId : "gemini",
+      providerId: (!forbiddenId(s.providerId) && (PROVIDERS[s.providerId] || customProviders[s.providerId])) ? s.providerId : "gemini",
       model: typeof s.model === "string" ? s.model : "",
-      keys: (s.keys && typeof s.keys === "object") ? s.keys : {},
+      keys,
       ollamaUrl: typeof s.ollamaUrl === "string" && s.ollamaUrl ? s.ollamaUrl : PROVIDERS.ollama.base,
       runnerUrl: typeof s.runnerUrl === "string" ? s.runnerUrl : "",
       daemonToken: typeof s.daemonToken === "string" ? s.daemonToken : "",
@@ -862,11 +876,11 @@ function loadSettings() {
       runConfig: normalizeRunConfig(s.runConfig || { oversight: RUN_CONFIG_OPTIONS.oversight.includes(s.preset) ? s.preset : "1h",
         power: s.providerId === "ollama" ? "ollama" : (PROVIDERS[s.providerId] && PROVIDERS[s.providerId].notFree ? "paid" : "free") }),
       viewToggles: Object.assign({ vm: true, telemetry: true, thinking: true, files: true, output: true },
-        (s.viewToggles && typeof s.viewToggles === "object") ? s.viewToggles : {}),
-      validated: (s.validated && typeof s.validated === "object") ? s.validated : {},
+        plainMap(s.viewToggles)),
+      validated: plainMap(s.validated),
       cloudflareAccountId: typeof s.cloudflareAccountId === "string" ? s.cloudflareAccountId : "",
-      health: (s.health && typeof s.health === "object") ? s.health : {},
-      customProviders: (s.customProviders && typeof s.customProviders === "object") ? s.customProviders : {},
+      health: plainMap(s.health),
+      customProviders,
       onboardDismissed: !!s.onboardDismissed
     };
   } catch { return { providerId: "gemini", model: "", keys: {}, ollamaUrl: PROVIDERS.ollama.base, runnerUrl: "", daemonToken: "", daemonTokenBase: "", preset: "1h", runConfig: normalizeRunConfig(null), viewToggles: { vm: true, telemetry: true, thinking: true, files: true, output: true }, validated: {}, cloudflareAccountId: "", health: {}, customProviders: {}, onboardDismissed: false }; }
@@ -913,11 +927,26 @@ let strangerAssignment = { experiment: "", variant: "" };
 const VAULT_KEY = "winkit.v2.browserVault";
 let vaultSession = null;
 function vaultBlob() { try { return JSON.parse(localStorage.getItem(VAULT_KEY) || "null"); } catch { return null; } }
+/* A failed settings write must never be silent: the picker would say
+   "Connected", then a reload loses the key with no explanation.
+   Track the failure so callers can disclose it, and surface it on the
+   aria-live setup status. Cleared by the next successful persist. */
+let settingsPersistFailed = false;
 function persistSettings() {
   try {
     const persisted = vaultBlob() ? { ...settings, keys: {}, daemonToken: "" } : settings;
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(persisted));
-  } catch { /* storage full/blocked: run still works this session */ }
+    settingsPersistFailed = false;
+    return true;
+  } catch {
+    settingsPersistFailed = true;
+    const st = document.getElementById("setup-status");
+    if (st) {
+      st.className = "err";
+      st.textContent = "Settings could not be saved in this browser (storage full or blocked), so this connection will not survive a reload. Free up browser storage or leave private browsing, then connect again.";
+    }
+    return false;
+  }
 }
 function saveSettings() {
   if (vaultSession) {
@@ -1240,31 +1269,101 @@ function networkError(id, err, key) {
   return new ProviderError(0, "Could not reach " + name + " from the browser. " + hint + " (" + redact(err && err.message, key) + ")");
 }
 
+/* A provider call is bounded in time and bytes. Without a per-call
+   timeout a stalled provider hangs a deadline run forever (the budget
+   is only checked between steps, and the verify call has no deadline);
+   without a body cap a buggy/hostile custom endpoint can stream the
+   tab out of memory. A timeout is a ProviderError so the fallback
+   chain advances; whether it spent tokens is UNCERTAIN and said so.
+   A user kill stays an AbortError, never a provider error. */
+function providerBodyCapBytes() { return 8 * 1024 * 1024; }
+function providerCallTimeoutMs(deadlineMs, elapsedMs, local) {
+  const cap = local ? 600000 : 180000;
+  if (deadlineMs == null) return cap;
+  return Math.max(10000, Math.min(cap, deadlineMs - (Number(elapsedMs) || 0)));
+}
+async function readBodyCapped(res, maxBytes, id) {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const text = await res.text();
+    if (text.length > maxBytes) throw new ProviderError(0, PROVIDERS[id].name +
+      " answered with more than " + Math.round(maxBytes / 1048576) +
+      " MB, so Winkit refused the response instead of reading it into memory.");
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try { await reader.cancel(); } catch { /* already gone */ }
+      throw new ProviderError(0, PROVIDERS[id].name + " answered with more than " +
+        Math.round(maxBytes / 1048576) +
+        " MB, so Winkit refused the response instead of reading it into memory.");
+    }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.byteLength; }
+  return new TextDecoder().decode(buf);
+}
 async function providerFetch(id, key, path, options) {
   const opts = options || {};
   const base = safeProviderBase(providerBase(id), !!key);
   if (!base) throw new ProviderError(0, PROVIDERS[id].name + " has an unsafe base URL, so Winkit refused to send anything" + (key ? " — your key was not sent" : "") + ". Provider bases must be https, or http on loopback" + (key ? "" : "/LAN with no key") + ". Fix it in Models, then retry.");
-  let res;
+  const timeoutMs = opts.timeoutMs != null ? opts.timeoutMs
+    : providerCallTimeoutMs(null, 0, !!PROVIDERS[id].local);
+  const ctl = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs);
+  const onOuterAbort = () => ctl.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) ctl.abort();
+    else opts.signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timeoutError = () => new ProviderError(0, PROVIDERS[id].name +
+    " did not answer within " + Math.round(timeoutMs / 1000) +
+    "s, so Winkit stopped waiting. Whether that call completed or spent tokens is UNCERTAIN.");
   try {
-    res = await fetch(base + path, {
-      method: opts.method || "GET",
-      headers: authHeaders(id, key),
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-      signal: opts.signal
-    });
-  } catch (err) {
-    if (err && err.name === "AbortError") throw err;
-    throw networkError(id, err, key);
+    let res;
+    try {
+      res = await fetch(base + path, {
+        method: opts.method || "GET",
+        headers: authHeaders(id, key),
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+        signal: ctl.signal
+      });
+    } catch (err) {
+      if (timedOut) throw timeoutError();
+      if (err && err.name === "AbortError") throw err;
+      throw networkError(id, err, key);
+    }
+    let text;
+    try {
+      text = await readBodyCapped(res, opts.maxBytes || providerBodyCapBytes(), id);
+    } catch (err) {
+      if (timedOut) throw timeoutError();
+      if (err instanceof ProviderError) throw err;
+      if (err && err.name === "AbortError") throw err;
+      throw new ProviderError(0, PROVIDERS[id].name +
+        " dropped the connection mid-answer, so the reply is UNCERTAIN and was not used. (" +
+        redact(err && err.message, key) + ")");
+    }
+    if (!res.ok) {
+      const e = plainHttpError(id, res.status, text, key);
+      const ra = Number(res.headers.get("retry-after"));
+      if (isFinite(ra) && ra > 0) e.retryAfterMs = ra * 1000;
+      throw e;
+    }
+    try { return JSON.parse(text); }
+    catch { throw new ProviderError(res.status, PROVIDERS[id].name + " answered with something that is not JSON, so Winkit cannot trust it. First bytes: " + redact(text.slice(0, 120), key)); }
+  } finally {
+    clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener("abort", onOuterAbort);
   }
-  const text = await res.text().catch(() => "");
-  if (!res.ok) {
-    const e = plainHttpError(id, res.status, text, key);
-    const ra = Number(res.headers.get("retry-after"));
-    if (isFinite(ra) && ra > 0) e.retryAfterMs = ra * 1000;
-    throw e;
-  }
-  try { return JSON.parse(text); }
-  catch { throw new ProviderError(res.status, PROVIDERS[id].name + " answered with something that is not JSON, so Winkit cannot trust it. First bytes: " + redact(text.slice(0, 120), key)); }
 }
 
 /* Capable-model ranking for providers whose live list mixes tiny and
@@ -1306,7 +1405,7 @@ function effectiveModel(id) {
 /* Validate a key against the provider's models endpoint and return the
    model ids Winkit is willing to offer (free-only where a free tier exists). */
 async function validateProvider(id, key) {
-  const data = await providerFetch(id, key, "/models");
+  const data = await providerFetch(id, key, "/models", { timeoutMs: 30000 });
   const list = Array.isArray(data.data) ? data.data : [];
   const ids = list.map((m) => m && m.id).filter((x) => typeof x === "string")
     .map((x) => x.replace(/^models\//, ""));
@@ -1343,6 +1442,7 @@ async function chatOnce(id, key, model, messages, signal, opts) {
   const data = await providerFetch(id, key, "/chat/completions", {
     method: "POST",
     signal,
+    timeoutMs: o.timeoutMs,
     body: { model, messages, temperature: 0.4, max_tokens: o.maxTokens || 2048 }
   });
   chatOnce.lastUsage = (data && data.usage) || null;
@@ -3579,6 +3679,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs, opts) {
       active.inFlight = true;
       const chatT0 = performance.now();
       const out = await chatOnce(cand.id, cand.key, cand.model, messages, active.abort.signal, {
+        timeoutMs: providerCallTimeoutMs(deadlineMs, active.elapsedMs, !!PROVIDERS[cand.id].local),
         maxTokens: (runConfig().effort === "fast" ? 1024 : runConfig().effort === "max" ? 4096 : 2048) * Math.pow(2, Math.min(emptyRetries, 2)),
         onReasoningFallback: (finishReason) => journal("reasoning",
           PROVIDERS[cand.id].name + " (" + cand.model + ") returned reasoning with empty content" +

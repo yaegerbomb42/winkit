@@ -91,7 +91,7 @@ test("exclusive writer, reentrant delivery, restart and exact action projection"
   j.append({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "call", content: "🌐".repeat(30000) }] } });
   j.append({ type: "result", num_turns: 1 });
   j.finish("completed");
-  assert.deepEqual(events.map(f => f.seq), [1, 2, 3, 4, 5]);
+  assert.deepEqual(events.map(f => f.seq), [1, 2, 3, 4, 5, 6]); // + run:finished frame
   assert.equal(live.usage().tools, 1);
   assert.equal(live.entries.filter(e => e.tag === "approval").length, 2);
   const recovered = journalFor("r", dir);

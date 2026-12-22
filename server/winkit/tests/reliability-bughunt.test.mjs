@@ -31,7 +31,7 @@ test("journal: oversized frame drops to a chained tombstone, replay keeps prefix
   const seen = [];
   recovered.replay(0, (f) => seen.push(f), () => {});
   const frames = seen.filter((f) => f.seq > 0);
-  assert.deepEqual(frames.map((f) => f.seq), [1, 2, 3], "no seq hole, no voided journal");
+  assert.deepEqual(frames.map((f) => f.seq), [1, 2, 3, 4], "no seq hole, no voided journal"); // + run:finished
   assert.equal(frames[1].event, "journal-gap", "dropped frame is an explicit chained tombstone");
   assert.equal(frames[2].type, "c");
   assert.ok(seen.some((f) => f.event === "journal-gap"), "gap is explicit in replay");
