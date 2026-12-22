@@ -4422,13 +4422,15 @@ $("waitlist-delete").addEventListener("click", async () => {
    is copied: keys, settings and analytics never enter the payload. Long runs
    are truncated and labelled as truncated. The same redacted bundle exports
    as JSON or Markdown for keeping offline. */
+/* Union of server shared/redact.mjs SECRET_PATTERNS — keep in parity;
+   a shape added there must land here or replay links/exports leak it. */
 function shareSecretPatterns() {
   return [
-    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
     /\bsk-ant-[A-Za-z0-9_-]{8,}/g,
     /\bsk-or-v1-[A-Za-z0-9_-]{8,}/g,
     /\bsk-proj-[A-Za-z0-9_-]{8,}/g,
-    /\bsk-[A-Za-z0-9_-]{16,}/g,
+    /\bsk-[A-Za-z0-9_-]{8,}/g,
     /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
     /\bwhsec_[A-Za-z0-9]{16,}/g,
     /\bgsk_[A-Za-z0-9]{20,}/g,
@@ -4436,26 +4438,46 @@ function shareSecretPatterns() {
     /\bhf_[A-Za-z0-9]{20,}/g,
     /\bnpm_[A-Za-z0-9]{20,}/g,
     /\bxai-[A-Za-z0-9]{20,}/g,
-    /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
+    /\bgh[pousr]_[A-Za-z0-9]{8,}/g,
     /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
+    /\bglpat-[A-Za-z0-9_-]{16,}/g,
     /\bAKIA[0-9A-Z]{16}\b/g,
     /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+    /\bnvapi-[A-Za-z0-9_-]{16,}/g,
+    /\bfw_[A-Za-z0-9]{20,}/g,
+    /\bvck_[A-Za-z0-9]{20,}/g,
+    /\bcsk-[A-Za-z0-9_-]{16,}/g,
+    /\bpplx-[A-Za-z0-9_-]{16,}/g,
+    /\bya29\.[A-Za-z0-9_-]{10,}/g,
     /\b(?:wks|wkt|wkr)_[A-Za-z0-9_-]{16,}/g,
     /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-    /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+    /(?:\b|bot)\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
     /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]+/g,
     /https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/[A-Za-z0-9/_-]+/g,
-    /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
-    /(\bAuthorization\s*:\s*(?:Basic|Bearer|Token)\s+)[A-Za-z0-9._~+/-]+=*/gi,
+    /\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
+    /\bBasic\s+(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{8,}={0,2}\b/g,
+    /(\bAuthorization\s*:\s*(?:Basic|Bearer|Token|Digest|ApiKey)\s+)[^\s"']+/gi,
+    /(\b(?:Set-)?Cookie\s*:\s*)[^\r\n"']+/gi,
     /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
-    /([?&](?:api[_-]?key|key|token|secret|password|auth)=)[^&\s"']+/gi,
-    /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi
+    /([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|key|token|secret|password|auth|sig|signature|x-amz-signature|x-goog-signature)=)[^&\s"']+/gi,
+    /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id|bearer))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi
   ];
 }
 function redactShareText(value) {
   let out = String(value == null ? "" : value);
+  /* Exact-key scrub first: the user's own connected keys and daemon
+     token are removed by value, so bare unknown-format keys that no
+     shape pattern knows still never reach a replay link or export. */
+  if (typeof settings !== "undefined" && settings) {
+    const own = [...Object.values(settings.keys || {}), settings.daemonToken]
+      .filter((k) => typeof k === "string" && k.length >= 8)
+      .sort((a, b) => b.length - a.length);
+    for (const k of own) out = out.split(k).join("[redacted]");
+  }
   for (const re of shareSecretPatterns()) {
-    out = out.replace(re, (m, prefix, at) => (prefix ? prefix + "[redacted]" + (at === "@" ? "@" : "") : "[redacted]"));
+    /* typeof guard: capture-less patterns pass the match OFFSET as the
+       second callback arg; without it bare secrets became "<offset>[redacted]". */
+    out = out.replace(re, (m, prefix, at) => (typeof prefix === "string" && prefix ? prefix + "[redacted]" + (at === "@" ? "@" : "") : "[redacted]"));
   }
   /* Host home paths leak the owner's username; keep the shape, drop the name. */
   out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");
