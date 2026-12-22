@@ -78,17 +78,41 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     return s && s.userId === userId ? s : null; // uniform 404: no existence leak
   };
 
+  // Session entered `starting` via queue admission; run the container.
+  // Through the lifecycle, never a bare executor.start: unserialized +
+  // unjournaled it raced ensure/sweep driving the same `starting`
+  // session (second container on one workspace; loser's transition
+  // marked the winner failed/uncertain, orphaning it with the slot
+  // freed) and durable phase never learned the container was running.
+  const admitInflight = new Map(); // legacy no-lifecycle dedupe
   async function admit(session) {
-    // Session entered `starting` via queue admission; run the container.
-    try {
-      const live = await executor.start(session);
-      manager.transition(session.id, "running");
-      return { live, session: view(manager.get(session.id)) };
-    } catch (e) {
-      const to = e.code === "DOCKER_UNCERTAIN" ? "uncertain" : "failed";
-      try { manager.transition(session.id, to, { endReason: e.code || "start_failed" }); } catch {}
-      return { error: e, session: view(manager.get(session.id)) };
+    if (lifecycle) {
+      const r = await lifecycle.admit(session.id);
+      if (!r.ok) {
+        return { error: Object.assign(new Error(r.error || r.code), { code: r.code }),
+          session: view(manager.get(session.id)) };
+      }
+      return { live: r.live ?? null, queued: !!r.queued, session: view(manager.get(session.id)) };
     }
+    const pending = admitInflight.get(session.id);
+    if (pending) return pending;
+    const p = (async () => {
+      try {
+        const live = await executor.start(session);
+        if (manager.get(session.id)?.state === "starting") manager.transition(session.id, "running");
+        return { live, session: view(manager.get(session.id)) };
+      } catch (e) {
+        const to = e.code === "DOCKER_UNCERTAIN" ? "uncertain" : "failed";
+        try {
+          if (manager.get(session.id)?.state === "starting") {
+            manager.transition(session.id, to, { endReason: e.code || "start_failed" });
+          }
+        } catch {}
+        return { error: e, session: view(manager.get(session.id)) };
+      } finally { admitInflight.delete(session.id); }
+    })();
+    admitInflight.set(session.id, p);
+    return p;
   }
 
   /** Expire stale + over-quota sessions, stopping their containers. */
@@ -96,17 +120,34 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
     // As-needed: idle compute suspends (workspace/journal persist, slot
     // freed) before any expiry stop is considered.
     if (lifecycle) await lifecycle.sweepIdle().catch(() => []);
-    const expired = manager.sweep();
     const stopped = [];
-    for (const id of expired) {
-      const s = manager.get(id);
-      if (s) { await executor.stop(s).catch(() => {}); stopped.push(id); }
-    }
-    for (const s of manager.sessions.values()) {
-      if (["running", "paused"].includes(s.state) && executor.quota(s).over) {
-        await executor.stop(s).catch(() => {});
-        try { manager.transition(s.id, "stopped", { endReason: "disk_quota" }); } catch {}
-        stopped.push(s.id);
+    if (lifecycle) {
+      // Peek, never manager.sweep()'s synchronous transition: expiry and
+      // quota stops go through the lifecycle, serialized + journaled
+      // with the condition rechecked under the lock, so they cannot
+      // transition/stop under an in-flight suspend/ensure/admit.
+      for (const id of manager.expiredIds()) {
+        const r = await lifecycle.expire(id).catch(() => null);
+        if (r?.stopped) stopped.push(id);
+      }
+      for (const s of [...manager.sessions.values()]) {
+        if (["running", "paused"].includes(s.state) && executor.quota(s).over) {
+          const r = await lifecycle.stopForQuota(s.id).catch(() => null);
+          if (r?.stopped) stopped.push(s.id);
+        }
+      }
+    } else {
+      const expired = manager.sweep();
+      for (const id of expired) {
+        const s = manager.get(id);
+        if (s) { await executor.stop(s).catch(() => {}); stopped.push(id); }
+      }
+      for (const s of manager.sessions.values()) {
+        if (["running", "paused"].includes(s.state) && executor.quota(s).over) {
+          await executor.stop(s).catch(() => {});
+          try { manager.transition(s.id, "stopped", { endReason: "disk_quota" }); } catch {}
+          stopped.push(s.id);
+        }
       }
     }
     // Admit whoever the freed slots unblocked.
@@ -147,7 +188,7 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
       if (r.session.state === "starting") {
         const a = await admit(r.session);
         if (a.error) return { status: a.error.code === "DISK_QUOTA" ? 507 : 503, body: { error: a.error.code || "start_failed", session: a.session } };
-        return { status: 201, body: { session: a.session } };
+        return { status: a.queued ? 202 : 201, body: { session: a.session } };
       }
       return { status: 202, body: { session: view(r.session) } };
     }

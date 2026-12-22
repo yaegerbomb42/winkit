@@ -422,3 +422,117 @@ test("routes DELETE is journaled and idempotent; ensure after DELETE starts fres
   assert.notEqual(again.body.session.id, id);
   assert.equal(h.containers.size, 1);
 });
+
+function gatedExecutor(rootDir, over = {}) {
+  const calls = [], starts = [], stops = [];
+  const executor = {
+    live: new Map(), egress: { policy: "none", allowlist: [] }, quotaLimit: 1e9,
+    quota: () => ({ bytes: 0, limitBytes: 1e9, over: false, complete: true }),
+    workspaceDir: () => rootDir, inspect: async () => ({}),
+    start: (s) => { calls.push("start"); return new Promise((r) => starts.push(() => r({}))); },
+    resume: async () => {}, pause: async () => {},
+    stop: (s) => { calls.push("stop"); return new Promise((r) => stops.push(r)); },
+    ...over,
+  };
+  return { executor, calls, starts, stops };
+}
+const tick = () => new Promise((r) => setImmediate(r));
+
+test("POST /sessions admit vs ensure: one serialized+journaled start, no double writer", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-admit-ensure-"));
+  const h = harness({ rootDir });
+  const g = gatedExecutor(rootDir);
+  const lc = new VmLifecycle({ manager: h.service.manager, executor: g.executor, rootDir });
+  const routes = createComputerRoutes({ service: h.service, executor: g.executor, lifecycle: lc });
+
+  const pPost = routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  await tick();
+  assert.equal(g.starts.length, 1, "admit start in flight");
+  const pEnsure = routes.handle({ method: "POST", pathname: "/computer/ensure", userId: "u1", body: {} });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(g.starts.length, 1, "ensure must not start a second container for the starting session");
+  g.starts.forEach((release) => release());
+  const [post, ensure] = await Promise.all([pPost, pEnsure]);
+  assert.equal(post.status, 201);
+  assert.equal(post.body.session.state, "running");
+  assert.equal(ensure.status, 200);
+  assert.equal(ensure.body.session.state, "running");
+  assert.equal(ensure.body.session.id, post.body.session.id);
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "running", "admit start is journaled, durable phase not absent/uncertain");
+});
+
+test("concurrent sweep() admits a starting session exactly once", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-sweep-admit-"));
+  const h = harness({ rootDir });
+  const g = gatedExecutor(rootDir);
+  const lc = new VmLifecycle({ manager: h.service.manager, executor: g.executor, rootDir });
+  const routes = createComputerRoutes({ service: h.service, executor: g.executor, lifecycle: lc });
+  const { session } = h.service.manager.request({ userId: "u1" });
+  assert.equal(session.state, "starting");
+
+  const p1 = routes.sweep();
+  await tick();
+  const p2 = routes.sweep();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(g.starts.length, 1, "second sweep must queue behind / dedupe the in-flight admit");
+  g.starts.forEach((release) => release());
+  await Promise.all([p1, p2]);
+  assert.equal(h.service.manager.get(session.id).state, "running");
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "running");
+});
+
+test("sweep expiry vs in-flight suspend: serialized, suspend cannot throw, phase journaled", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-sweep-expire-"));
+  let t = 1_000_000;
+  const h = harness({ rootDir, now: () => t });
+  const manager = h.service.manager;
+  const g = gatedExecutor(rootDir);
+  const lc = new VmLifecycle({ manager, executor: g.executor, rootDir, now: () => t });
+  const routes = createComputerRoutes({ service: h.service, executor: g.executor, lifecycle: lc });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+  t += 21 * 60_000; // past manager idleMs: expiry candidate
+
+  const pSuspend = lc.suspend(session.id, "user"); // snapshotting, stop in flight
+  await tick();
+  assert.equal(manager.get(session.id).state, "snapshotting");
+  const pSweep = routes.sweep();
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(manager.get(session.id).state, "snapshotting", "sweep must not expire/transition under an in-flight suspend");
+  assert.equal(g.stops.length, 1, "no second executor.stop racing suspend's stop");
+  g.stops.splice(0).forEach((release) => release()); // suspend stop lands
+  const suspended = await pSuspend;
+  assert.equal(suspended.ok, true, "suspend completes instead of throwing INVALID_TRANSITION");
+  await pSweep;
+  // Suspend reset the idle clock and freed the slot, so the queued
+  // expiry recheck skips: yielded/suspended is the truthful end state.
+  assert.equal(manager.get(session.id).state, "yielded");
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "suspended", "phase journaled, not stale uncertain from a dangling suspend intent");
+});
+
+test("sweep disk-quota stop vs suspend: serialized+journaled, phase not stale suspended", async () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-vm-sweep-quota-"));
+  const h = harness({ rootDir });
+  const manager = h.service.manager;
+  const g = gatedExecutor(rootDir, {
+    quota: () => ({ bytes: 2e9, limitBytes: 1e9, over: true, complete: true }),
+  });
+  const lc = new VmLifecycle({ manager, executor: g.executor, rootDir });
+  const routes = createComputerRoutes({ service: h.service, executor: g.executor, lifecycle: lc });
+  const { session } = manager.request({ userId: "u1" });
+  manager.transition(session.id, "running");
+
+  const pSweep = routes.sweep(); // quota stop in flight, state still running
+  await tick(); await tick();
+  assert.equal(g.stops.length, 1, "quota stop in flight");
+  const pSuspend = lc.suspend(session.id, "user");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(manager.get(session.id).state, "running", "suspend must queue behind the quota stop, not snapshot under it");
+  assert.equal(g.stops.length, 1, "no second executor.stop racing the quota stop");
+  g.stops.splice(0).forEach((release) => release());
+  await pSweep;
+  const suspended = await pSuspend;
+  assert.equal(suspended.ok, false, "session already quota-stopped; suspend reports honestly");
+  assert.equal(manager.get(session.id).state, "stopped");
+  assert.equal(deriveDurableState(rootDir, "u1").phase, "absent", "quota stop journaled, durable phase not stale suspended");
+});

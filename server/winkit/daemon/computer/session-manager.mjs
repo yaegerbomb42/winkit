@@ -224,6 +224,21 @@ export class ComputerSessionManager {
     return null;
   }
 
+  /** Expiry reason for one session, or null. Peek only: no transition,
+   * so a serialized caller can recheck under its lock before stopping. */
+  expiryReason(id, at = this.now()) {
+    const s = this.sessions.get(id);
+    if (!s || TERMINAL.has(s.state) || s.state === "uncertain") return null;
+    return this.#expiryReason(s, at);
+  }
+
+  /** Ids currently expiry-eligible, without transitioning any of them. */
+  expiredIds(at = this.now()) {
+    const ids = [];
+    for (const s of this.sessions.values()) if (this.expiryReason(s.id, at)) ids.push(s.id);
+    return ids;
+  }
+
   sweep(at = this.now()) {
     const expired = [];
     for (const s of this.sessions.values()) {
