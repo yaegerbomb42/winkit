@@ -3919,18 +3919,80 @@ function libraryDir(w) {
   return dir;
 }
 
-/** Installed user/workspace skills: <workspace>/.winkit/skills/<name>/SKILL.md */
+/**
+ * Installed user/workspace skills: <workspace>/.winkit/skills/<slug>/SKILL.md
+ *
+ * The skills dir is agent-writable, so it is untrusted registry input and
+ * this discovery enforces the same bounds as the TS skills store (#437):
+ * slug-only directory names, no symlinked .winkit/skills/SKILL.md component
+ * (a planted link must never make the daemon read outside the workspace),
+ * bounded scan/count, capped file/description/body, frontmatter-only
+ * description. Measured before: 10/11 hostile cases succeeded, including a
+ * symlinked SKILL.md leaking an outside file into the library catalog, a
+ * 5MB body / 100k description / 300-skill flood entering it unbounded, a
+ * newline directory name landing in the skill id, a body `description:`
+ * line spoofing catalog metadata, and a FIFO SKILL.md hanging catalog
+ * builds forever.
+ */
+const WORKSPACE_SKILL_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,59}$/;
+const MAX_WORKSPACE_SKILLS = 200;
+const MAX_WORKSPACE_SKILL_SCAN = 1000;
+const MAX_WORKSPACE_SKILL_FILE_BYTES = 64 * 1024;
+const MAX_WORKSPACE_SKILL_BODY_CHARS = 20_000;
+const MAX_WORKSPACE_SKILL_DESC_CHARS = 300;
+
 function workspaceSkills(w) {
+  // A symlinked/non-directory .winkit or skills component would move every
+  // read below outside the workspace; missing components are fine.
+  for (const rel of [".winkit", path.join(".winkit", "skills")]) {
+    let st = null;
+    try { st = fs.lstatSync(path.join(w.work, rel)); } catch { st = null; }
+    if (st && (st.isSymbolicLink() || !st.isDirectory())) return [];
+  }
   const dir = path.join(w.work, ".winkit", "skills");
-  let names = [];
-  try { names = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
+  const names = [];
+  let handle = null;
+  try {
+    handle = fs.opendirSync(dir);
+    let entry = null;
+    while ((entry = handle.readSync()) !== null) {
+      // Dirent.isDirectory() is false for a symlink to a directory; the slug
+      // rule also drops names that would inject into ids or collide after
+      // activation slugification ("a b" vs "a-b").
+      if (entry.isDirectory() && WORKSPACE_SKILL_SLUG_RE.test(entry.name)) {
+        names.push(entry.name);
+        if (names.length >= MAX_WORKSPACE_SKILL_SCAN) break;
+      }
+    }
+  } catch { return []; } finally {
+    try { handle?.closeSync(); } catch (e) { logCatch('skills:closeDir', e); }
+  }
   const out = [];
-  for (const n of names) {
+  // O_NONBLOCK so a planted FIFO cannot hang the catalog build; the fstat
+  // isFile check then rejects it. O_NOFOLLOW rejects a symlinked SKILL.md.
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  for (const n of names.sort()) {
+    if (out.length >= MAX_WORKSPACE_SKILLS) break;
+    let fd = null;
     try {
-      const text = fs.readFileSync(path.join(dir, n, "SKILL.md"), "utf8");
-      const desc = (text.match(/^description:\s*(.+)$/m) || [])[1] || "";
-      out.push({ id: "skill:workspace:" + n, kind: "skill", name: n, description: desc.trim(), skill: text.replace(/^---[\s\S]*?---\s*/, ""), tags: ["workspace"] });
-    } catch (e) { logCatch("b2:desc", e); }
+      fd = fs.openSync(path.join(dir, n, "SKILL.md"), flags);
+      const st = fs.fstatSync(fd);
+      if (!st.isFile() || st.size > MAX_WORKSPACE_SKILL_FILE_BYTES) continue;
+      const text = fs.readFileSync(fd, "utf8");
+      // Description only from a leading frontmatter block (a body
+      // `description:` line must not spoof catalog metadata), single-line
+      // and capped like the TS store.
+      const front = text.match(/^---\n([\s\S]*?)\n---\s*/);
+      let desc = "";
+      if (front) {
+        const m = front[1].match(/^description:\s*(.*)$/m);
+        if (m) desc = m[1].replace(/\s+/g, " ").trim().slice(0, MAX_WORKSPACE_SKILL_DESC_CHARS);
+      }
+      const body = (front ? text.slice(front[0].length) : text).slice(0, MAX_WORKSPACE_SKILL_BODY_CHARS);
+      out.push({ id: "skill:workspace:" + n, kind: "skill", name: n, description: desc, skill: body, tags: ["workspace"] });
+    } catch (e) { logCatch('skills:skipUnreadable', e); /* unreadable/hostile skill: skip, never fail the catalog */ } finally {
+      if (fd !== null) { try { fs.closeSync(fd); } catch (e) { logCatch('skills:closeFd', e); } }
+    }
   }
   return out;
 }
