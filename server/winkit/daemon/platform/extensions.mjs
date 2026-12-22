@@ -16,6 +16,10 @@
 //   connectors, refuse install until the credential is present. Presence is
 //   derived from connectors connected through the platform connect route
 //   (names only — this module never reads, stores or returns secret values).
+// - grants: the scope grant validated at connect time is persisted on the
+//   connector record and enforced at approval enqueue + dispatch
+//   (connectorActionGate); disable/uninstall revoke dispatch. A grant
+//   narrowed by reconnect blocks already-approved actions at dispatch.
 // - blocked: invalid/unsigned/elevated capability manifests never install.
 // - reference-only: entries Winkit cannot install say why (409).
 // - MCP: without an injected installer the outcome is "planned", never
@@ -30,6 +34,8 @@ import path from "node:path";
 import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 import {
   CONNECTOR_REGISTRY,
+  authorizeConnectorAction,
+  validateGrantedScopes,
 } from "../../shared/connector-registry.mjs";
 import {
   CAPABILITY_CATALOG,
@@ -207,6 +213,9 @@ export function extensionHealth(entry, record) {
   if (record.planned && !record.installed) {
     return { status: "planned", detail: "Install planned; finish it with the pinned installer in the full UI before enabling." };
   }
+  if (record.installed && entry.kind === "connector" && (entry.connectKind === "token" || entry.connectKind === "oauth") && !record.connected) {
+    return { status: "needs-credential", detail: "Installed v" + record.version + " but no credential is connected; connect " + entry.name + " before the agent can use it." };
+  }
   if (record.installed && !record.enabled) {
     return { status: "disabled", detail: "Installed v" + record.version + ", disabled. Enable to let the agent use it." };
   }
@@ -258,16 +267,53 @@ export class ExtensionStore {
   }
 
   /** Mark a connector connected (called by the platform connect route on
-   * success). Names-only fact; the credential itself stays in the vault. */
-  markConnected(userId, connectorId) {
+   * success). Names-only fact; the credential itself stays in the vault.
+   * The scope grant validated at connect time is persisted with the record
+   * (re-validated here, unknown scopes dropped — never widened) so approval
+   * enqueue/dispatch can enforce it; a reconnect replaces the grant, so
+   * narrowing takes effect immediately. */
+  markConnected(userId, connectorId, grant = {}) {
     const entry = this.entryById(connectorId);
     if (!entry || entry.kind !== "connector") return null;
     const data = this.read(userId);
-    const record = { ...(data.entries[connectorId] || {}), id: connectorId, connected: true, updatedAt: this.now() };
+    const record = { ...(data.entries[connectorId] || {}), id: connectorId, connected: true, connectedAt: this.now(), updatedAt: this.now() };
+    if (Array.isArray(grant?.grantedScopes)) {
+      record.grantedScopes = validateGrantedScopes(connectorId, grant.grantedScopes).granted;
+      record.manifestVersion = typeof grant.manifestVersion === "string" ? grant.manifestVersion : entry.version;
+    }
     data.entries[connectorId] = record;
     this.journal(data, { ts: this.now(), event: "extension-connected", id: connectorId, version: entry.version });
     this.write(userId, data);
     return record;
+  }
+
+  /**
+   * Runtime gate for one connector action (approval enqueue + dispatch):
+   * the persisted grant must cover the action's own scope, and a disabled
+   * or uninstalled connector dispatches nothing. No record at all keeps
+   * the pre-registry behavior (human approval + executor credential check
+   * are the gates); a legacy connected record without a stored grant keeps
+   * the connect-time default it was created under (full manifest) until
+   * the user reconnects and a real grant is recorded.
+   */
+  connectorActionGate(userId, connectorId, action) {
+    const entry = this.entryById(connectorId);
+    if (!entry || entry.kind !== "connector") return { allowed: true, known: false };
+    const record = this.read(userId).entries[connectorId] || null;
+    if (!record) return { allowed: true, known: false };
+    if (record.installed && !record.enabled) {
+      return { allowed: false, known: true, code: "connector_disabled", requiredScope: null, reason: entry.name + " is disabled; enable it before running connector actions" };
+    }
+    if (record.uninstalledAt && !record.installed) {
+      return { allowed: false, known: true, code: "connector_uninstalled", requiredScope: null, reason: entry.name + " is uninstalled; reinstall it before running connector actions" };
+    }
+    const granted = Array.isArray(record.grantedScopes)
+      ? record.grantedScopes
+      : record.connected ? entry.scopes.map((s) => s.id) : null;
+    if (!granted) return { allowed: true, known: false };
+    const verdict = authorizeConnectorAction(connectorId, action, granted);
+    if (verdict.allowed) return { allowed: true, known: true, requiredScope: verdict.requiredScope, risk: verdict.risk };
+    return { allowed: false, known: true, code: "scope_not_granted", requiredScope: verdict.requiredScope, risk: verdict.risk, reason: verdict.reason };
   }
 
   connectedCredentialNames(userId) {
@@ -357,6 +403,7 @@ export class ExtensionStore {
       const record = {
         id, version: entry.version, installed: true, enabled: true, planned: false,
         connected: !!existing?.connected, scopesApproved: !!existing?.scopesApproved || needsApproval,
+        ...(Array.isArray(existing?.grantedScopes) ? { grantedScopes: existing.grantedScopes, manifestVersion: existing.manifestVersion || entry.version } : {}),
         installedBy: by, installedAt: existing?.installedAt || now, enabledAt: now, updatedAt: now,
       };
       data.entries[id] = record;
@@ -440,6 +487,12 @@ export class ExtensionStore {
       throw codedError("not_installed", (id) + " is not installed" + (record?.planned ? " (only planned; finish the install in the full UI first)" : ""), { planned: !!record?.planned });
     }
     const needsApproval = enabled ? this._assertApproval(entry, record, opts) : false;
+    if (enabled && entry.kind === "connector" && (entry.connectKind === "token" || entry.connectKind === "oauth") && !record.connected) {
+      throw codedError("needs_credential", "connect " + entry.name + " first; the credential is stored in the host vault", {
+        missing: entry.credentials,
+        connectFields: entry.connectRequired,
+      });
+    }
     const now = this.now();
     const next = {
       ...record,
@@ -465,7 +518,19 @@ export class ExtensionStore {
       if (res?.ok === false) throw codedError("executor_failed", res.error || "skill removal failed; record kept", {});
     }
     const now = this.now();
-    delete data.entries[id];
+    if (entry.kind === "connector") {
+      // Tombstone, not deletion: the vault credential and the scope grant
+      // survive uninstall (reinstall must not demand reconnect), while
+      // installed/enabled/scopesApproved are revoked so dispatch stops and
+      // reinstall re-asks approval for the manifest scopes.
+      data.entries[id] = {
+        id, version: record.version || entry.version, installed: false, enabled: false, planned: false,
+        connected: !!record.connected, scopesApproved: false, uninstalledAt: now, updatedAt: now,
+        ...(Array.isArray(record.grantedScopes) ? { grantedScopes: record.grantedScopes, manifestVersion: record.manifestVersion || entry.version } : {}),
+      };
+    } else {
+      delete data.entries[id];
+    }
     this.journal(data, { ts: now, event: "extension-uninstalled", id, version: record.version || entry.version, by: opts.installedBy === "agent" ? "agent" : "user" });
     this.write(userId, data);
     return { outcome: "uninstalled", extension: this.get(userId, id), record: null };
