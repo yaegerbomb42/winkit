@@ -17859,6 +17859,62 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
     after -= blockBefore - canonicalBlockTokens(messages[c.i].content[c.j]);
     applied++;
   }
+  // Second pass: a long run of ordinary small reads/edits produces zero
+  // first-pass candidates (every block under its class threshold) while
+  // sitting far over target — compaction was a no-op and the turn dispatched
+  // at ~2x the cap. Elide oldest blocks until target is met, but every
+  // elision must strictly shrink the block: a digest is ~59 tokens, so
+  // replacing a 41-58 token block with it made the request BIGGER
+  // (measured 55,135 -> 63,049). Small blocks get a short placeholder.
+  // The first user text (the task instruction) is never elided.
+  if (after > target) {
+    const firstUserIdx = messages.findIndex((m) => m?.role === "user"
+      && (m.content || []).some((b) => b?.type === "text"));
+    for (let i = 0; i < cutoff && after > target; i++) {
+      if (!messages[i] || typeof messages[i] !== "object") continue;
+      const content = messages[i].content || [];
+      for (let j = 0; j < content.length && after > target; j++) {
+        const block = content[j];
+        if (!block || typeof block !== "object") continue;
+        if (i === firstUserIdx && block.type === "text") continue;
+        const blockBefore = canonicalBlockTokens(block);
+        if (blockBefore <= 4) continue; // already a placeholder / trivial
+        let replacement = null;
+        if (block.type === "tool_result" || block.type === "text") {
+          const keep = block.type === "tool_result" ? 120 : 200;
+          const digest = compactDigest(block.text, keep);
+          const text = estimateTokens(digest) < blockBefore ? digest : "[compacted]";
+          replacement = { ...block, text, ...(block.type === "tool_result" ? { images: [] } : {}) };
+        } else if (block.type === "tool_use") {
+          const stats = { chars: 0 };
+          let input = shrinkToolInput(block.input ?? {}, stats);
+          if (canonicalBlockTokens({ ...block, input }) > 40) input = { _compacted: "tool input elided to fit the context budget" };
+          replacement = { ...block, input };
+          replacement._chars = stats.chars;
+        } else if (block.type === "image") {
+          replacement = { type: "text", text: "[compacted: screenshot elided to fit the context budget]" };
+        } else continue;
+        const saving = blockBefore - canonicalBlockTokens(replacement);
+        if (saving <= 0) continue; // never grow the request
+        if (block.type === "tool_result") {
+          elided.toolResults += 1;
+          elided.chars += String(block.text || "").length;
+          if (Array.isArray(block.images) && block.images.length) elided.images += block.images.length;
+        } else if (block.type === "text") {
+          elided.texts += 1;
+          elided.chars += String(block.text || "").length;
+        } else if (block.type === "tool_use") {
+          elided.toolInputs += 1;
+          elided.chars += replacement._chars || 0;
+          delete replacement._chars;
+        } else if (block.type === "image") elided.images += 1;
+        mutableBlock(i, j); // materialize copy-on-write before replacing
+        messages[i].content[j] = replacement;
+        after -= saving;
+        applied++;
+      }
+    }
+  }
   return { req: applied ? { ...req, messages } : req, compacted: applied > 0, before, after, target, budget: cap, elided };
 }
 
