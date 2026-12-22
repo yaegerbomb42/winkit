@@ -1216,7 +1216,7 @@
     const missing0 = !paired() ? offline : "";
     if (visible("m")) {
       const connected = Object.entries(PROVIDERS).filter(([id]) => settings.keys?.[id] || settings.validated?.[id] || id === "ollama");
-      const evalCards = window.WinkitEval ? WinkitEval.buildScorecards(loadRuns()) : [];
+      const evalCards = globalThis.WinkitEval ? WinkitEval.buildScorecards(loadRuns()) : [];
       const evalHtml = `<h3>Agent evaluation scorecards</h3><p class="metric">Whole-task evidence from your trajectories — completion, retries, recovery, verified correctness, cost per successful task, time to success. Not benchmark scores.</p>` +
         (evalCards.length ? evalCards.map((c) => `<p class="metric"><b>${text(c.providerId)} · ${text(c.model)}</b><br>${text(WinkitEval.formatCard(c))}${c.medianTimeToSuccessMs == null ? "" : " · median " + Math.round(c.medianTimeToSuccessMs / 1000) + "s to verified success"}</p>`).join("")
           : `<p class="metric">Insufficient data (n=0): finish real tasks and scorecards appear here with sample sizes and confidence intervals.</p>`);

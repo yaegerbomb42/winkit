@@ -2931,7 +2931,7 @@ function renderDashboard(keepTabFocus) {
     const rate = (arr) => arr.length ? Math.round(100 * arr.filter(r => r.status === "done").length / arr.length) + "%" : "—";
     const byModel = {};
     for (const r of runs) { const k = (r.engine || "?") + (r.model ? " · " + r.model : ""); byModel[k] = byModel[k] || {n:0,done:0}; byModel[k].n++; if (r.status === "done") byModel[k].done++; }
-    const wins = window.WinkitEval
+    const wins = globalThis.WinkitEval
       ? WinkitEval.buildScorecards(runs).map((c) => "<li><b>" + esc(c.providerId + " · " + c.model) + "</b><div class=\"m\">" + esc(WinkitEval.formatCard(c)) + (c.medianTimeToSuccessMs == null ? "" : " · median " + fmtDuration(c.medianTimeToSuccessMs) + " to verified success") + "</div></li>").join("")
       : Object.entries(byModel).map(([k,v]) => "<li><b>" + esc(k) + "</b><div class=\"m\">" + v.done + "/" + v.n + " runs finished done</div></li>").join("");
     panel.innerHTML = '<h3>The learning loop</h3>' + dashCards([
@@ -3403,7 +3403,7 @@ function fallbackCandidates(primaryId) {
      real trajectories (shrunk small samples), not benchmark scores.
      Unknown-cost routes rank by shrunk success; exploration is bounded
      to every 10th run so new models can earn evidence. */
-  if (window.WinkitEval) {
+  if (globalThis.WinkitEval) {
     const cards = new Map(WinkitEval.buildScorecards(loadRuns()).map((c) => [c.key, c]));
     const ranked = WinkitEval.rankCandidates(out.map((c) => ({
       ...c, providerId: c.id,
