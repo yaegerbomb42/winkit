@@ -1216,7 +1216,11 @@
     const missing0 = !paired() ? offline : "";
     if (visible("m")) {
       const connected = Object.entries(PROVIDERS).filter(([id]) => settings.keys?.[id] || settings.validated?.[id] || id === "ollama");
-      put("models-list", empty("One agent routes across your connected models. Every route choice lands in the trajectory.") + connected.map(([id,p]) => `<p class="metric"><b>${text(p.name)}</b> · ${text(effectiveModel(id))}<br>${id===settings.providerId?"Primary now":"Available for routing / fallback"}</p>`).join("") + row(button("connect-models","Connect more models")));
+      const evalCards = globalThis.WinkitEval ? WinkitEval.buildScorecards(loadRuns()) : [];
+      const evalHtml = `<h3>Agent evaluation scorecards</h3><p class="metric">Whole-task evidence from your trajectories — completion, retries, recovery, verified correctness, cost per successful task, time to success. Not benchmark scores.</p>` +
+        (evalCards.length ? evalCards.map((c) => `<p class="metric"><b>${text(c.providerId)} · ${text(c.model)}</b><br>${text(WinkitEval.formatCard(c))}${c.medianTimeToSuccessMs == null ? "" : " · median " + Math.round(c.medianTimeToSuccessMs / 1000) + "s to verified success"}</p>`).join("")
+          : `<p class="metric">Insufficient data (n=0): finish real tasks and scorecards appear here with sample sizes and confidence intervals.</p>`);
+      put("models-list", empty("One agent routes across your connected models. Every route choice lands in the trajectory.") + connected.map(([id,p]) => `<p class="metric"><b>${text(p.name)}</b> · ${text(effectiveModel(id))}<br>${id===settings.providerId?"Primary now":"Available for routing / fallback"}</p>`).join("") + evalHtml + row(button("connect-models","Connect more models")));
       if ($("connect-models")) listen("connect-models", openSetup);
     }
     if (visible("x")) put("contexts-list", multiContextPanel() + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap. Resident tokens are counted in daemon telemetry during a run; nothing is estimated here.</p>` + (migrationSummary().total ? `<p class="metric"><b>Migrated life</b> · ${migrationSummary().total} contexts imported (${text(migrationSummary().sources.join(", "))}) — open Migrate to review or forget.</p>` : ""));
