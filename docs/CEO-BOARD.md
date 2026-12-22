@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1: lane/seo-pages — programmatic SEO: 11k interlinked provider/model/guide/compare pages generated at deploy from catalog, primary-source citations, schema, sitemap index, AI-crawler robots, llms.txt
 - CEO2: ceo2/catalog-pipeline — models.dev schema validation + diff/canary/rollback, picker last-good fallback, scheduled refresh PR workflow (docs/catalog-pipeline.md)
 - [x] Catalog refresh diff review (CEO1, lane/catalog-diff-review, merged #426 4fceb48b, live-verified api health commit 4fceb48b + served picker has catalogDiff/Accept/Keep): live models.dev refresh no longer silently replaces the accepted catalog — connected-provider removal/host-swap/active-model-loss/price-rise (free->paid) holds previous catalog with Accept/Keep review; non-connected churn auto-accepts with +N/-M count; accepted catalog cached (winkit.catalog.v1) as diff baseline, offline shows dated stale note. Failing-first tests; strangers still gated on James UI/bug approval.
 - [x] Provider key-egress hardening (CEO1, lane/provider-key-egress): catalog sanitization + https/loopback key-egress guard + host-change re-paste, failing-first tests; live-verify after merge.
