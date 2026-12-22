@@ -3,7 +3,10 @@
  * tool-schema hashing and in-VM install specs.
  */
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { isExactVersion, mcpInstallDir, mcpInstallSlug, pypiScriptName, MCP_INSTALL_ROOT, type CatalogEntry, type CatalogPackage } from "./catalog-schema";
@@ -85,7 +88,7 @@ export type ResolvedPackage = CatalogPackage & { version: string; digest: string
 export const MAX_REGISTRY_JSON_BYTES = 8 * 1024 * 1024;
 
 /** Best-effort stream cancel; failure never changes the verdict. */
-async function cancelQuietly(cancel: () => Promise<void>): Promise<boolean> {
+async function cancelQuietly(cancel: () => Promise<void> | void): Promise<boolean> {
   try {
     await cancel();
     return true;
@@ -94,53 +97,173 @@ async function cancelQuietly(cancel: () => Promise<void>): Promise<boolean> {
   }
 }
 
-async function fetchJson(url: string, timeoutMs = 10_000): Promise<unknown> {
-  const host = new URL(url).host;
-  const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" }, redirect: "error" });
-  if (!r.ok) {
-    await cancelQuietly(() => r.body!.cancel());
-    throw new Error("HTTP " + r.status + " from " + host);
+/**
+ * Registry transport seam (tests inject lookup/request; production uses the
+ * DNS-pinned default below). The request target is a validated address —
+ * never the hostname — while TLS SNI/cert verification and Host keep the
+ * registry name, so a rebinding/takeover answer cannot swap in a private
+ * or metadata endpoint between check and connect (the TOCTOU plain
+ * fetch-by-hostname had: it re-resolves at connect with zero validation).
+ * Self-contained here because this file is mirrored to apps/winkit, which
+ * has no daemon/tools/pinned-fetch.mjs to import.
+ */
+export type RegistryAddress = { address: string; family: number };
+export type RegistryResponse = {
+  status: number;
+  headers: { get(name: string): string | null };
+  body: (AsyncIterable<Uint8Array> & { cancel?: () => Promise<void> | void; destroy?: () => void }) | null;
+  text?: () => Promise<string>;
+};
+export type RegistryRequestOptions = {
+  url: string;
+  hostname: string;
+  address: string;
+  family: number;
+  path: string;
+  signal: AbortSignal;
+};
+export type RegistryDeps = {
+  lookup?: (hostname: string) => Promise<RegistryAddress[]>;
+  request?: (opts: RegistryRequestOptions) => Promise<RegistryResponse>;
+};
+
+// The only hosts digest resolution may ever talk to, https/443 only.
+export const REGISTRY_HOSTS = new Set(["registry.npmjs.org", "pypi.org"]);
+const MAX_REGISTRY_ADDRESSES = 8;
+
+// Test-only override for callers that pass no deps (the install route):
+// in-process tests stub DNS/transport here instead of global fetch, which
+// the pinned transport deliberately never uses. Null in production.
+let registryDepsOverride: RegistryDeps | null = null;
+export function setRegistryDepsForTests(deps: RegistryDeps | null): void {
+  registryDepsOverride = deps;
+}
+
+function defaultRegistryRequest(opts: RegistryRequestOptions): Promise<RegistryResponse> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        host: opts.address,
+        family: opts.family,
+        port: 443,
+        servername: opts.hostname, // SNI + cert verification vs the name, not the IP
+        path: opts.path,
+        method: "GET",
+        signal: opts.signal,
+        headers: { host: opts.hostname, accept: "application/json", "accept-encoding": "identity", connection: "close" },
+      },
+      (res) => {
+        const body = res as unknown as RegistryResponse["body"];
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: {
+            get(name: string) {
+              const v = res.headers[name.toLowerCase()];
+              return v == null ? null : Array.isArray(v) ? v.join(", ") : String(v);
+            },
+          },
+          body,
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function fetchJson(url: string, depsArg: RegistryDeps = {}, timeoutMs = 10_000): Promise<unknown> {
+  const deps: RegistryDeps = { ...registryDepsOverride, ...depsArg };
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol !== "https:" || !REGISTRY_HOSTS.has(host) || parsed.username || parsed.password || (parsed.port && parsed.port !== "443")) {
+    throw new Error("registry host not allowed: " + host);
   }
-  const declared = Number(r.headers?.get?.("content-length"));
-  if (Number.isFinite(declared) && declared > MAX_REGISTRY_JSON_BYTES) {
-    await cancelQuietly(() => r.body!.cancel());
-    throw new Error("registry response too large from " + host);
-  }
-  let text: string;
-  const reader = r.body && typeof r.body.getReader === "function" ? r.body.getReader() : null;
-  if (reader) {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_REGISTRY_JSON_BYTES) {
-        await cancelQuietly(() => reader.cancel());
-        throw new Error("registry response too large from " + host);
-      }
-      chunks.push(value);
-    }
-    text = new TextDecoder().decode(Buffer.concat(chunks, total));
-  } else {
-    // Non-streaming fakes/legacy fetch: cap still checked on the result.
-    text = await r.text();
-    if (text.length > MAX_REGISTRY_JSON_BYTES) throw new Error("registry response too large from " + host);
-  }
+  const signal = AbortSignal.timeout(timeoutMs);
+  const lookup = deps.lookup ?? ((h: string) => dns.lookup(h, { all: true, verbatim: true }));
+  let answers: RegistryAddress[];
   try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error("invalid JSON from " + host);
+    answers = await Promise.race([
+      lookup(host),
+      new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new Error("registry lookup timed out for " + host)), { once: true })),
+    ]);
+  } catch (err) {
+    if (err instanceof Error && /timed out/.test(err.message)) throw err;
+    throw new Error("registry host could not be resolved: " + host);
   }
+  // Every answer must be a public unicast address: one private/metadata/
+  // mixed answer poisons the whole name (rebinding smell), refuse pre-connect.
+  const seen = new Set<string>();
+  const addresses: RegistryAddress[] = [];
+  for (const a of answers ?? []) {
+    if (!a || typeof a.address !== "string" || seen.has(a.address)) continue;
+    seen.add(a.address);
+    if (!net.isIP(a.address) || METADATA.has(a.address.toLowerCase()) || ipKind(a.address) !== "public") {
+      throw new Error("registry host resolves to a non-public address: " + host);
+    }
+    addresses.push({ address: a.address, family: a.family === 6 || a.address.includes(":") ? 6 : 4 });
+  }
+  if (!addresses.length) throw new Error("registry host could not be resolved: " + host);
+
+  const request = deps.request ?? defaultRegistryRequest;
+  let lastError: unknown = null;
+  for (const target of addresses.slice(0, MAX_REGISTRY_ADDRESSES)) {
+    let r: RegistryResponse;
+    try {
+      // GET is idempotent: a pre-response connect failure may try the next
+      // validated address; once a response arrives its verdict is final.
+      r = await request({ url, hostname: host, address: target.address, family: target.family, path: parsed.pathname + parsed.search, signal });
+    } catch (err) {
+      lastError = err;
+      if (signal.aborted) break;
+      continue;
+    }
+    const cancelBody = () => cancelQuietly(() => (r.body?.cancel ? r.body.cancel() : r.body?.destroy?.()));
+    if (r.status < 200 || r.status >= 300) {
+      // Redirects are refused, never followed to an unvalidated host.
+      await cancelBody();
+      throw new Error("HTTP " + r.status + " from " + host);
+    }
+    const declared = Number(r.headers?.get?.("content-length"));
+    if (Number.isFinite(declared) && declared > MAX_REGISTRY_JSON_BYTES) {
+      await cancelBody();
+      throw new Error("registry response too large from " + host);
+    }
+    let text: string;
+    if (r.body && typeof r.body[Symbol.asyncIterator] === "function") {
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for await (const chunk of r.body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+        total += buf.byteLength;
+        if (total > MAX_REGISTRY_JSON_BYTES) {
+          await cancelBody();
+          throw new Error("registry response too large from " + host);
+        }
+        chunks.push(buf);
+      }
+      text = new TextDecoder().decode(Buffer.concat(chunks, total));
+    } else if (typeof r.text === "function") {
+      text = await r.text();
+      if (text.length > MAX_REGISTRY_JSON_BYTES) throw new Error("registry response too large from " + host);
+    } else {
+      throw new Error("invalid JSON from " + host);
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error("invalid JSON from " + host);
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("registry request failed for " + host);
 }
 
 /** Resolves an exact version (latest when absent) and its integrity digest from the package registry. */
-export async function resolvePackageDigest(pkg: CatalogPackage): Promise<ResolvedPackage> {
+export async function resolvePackageDigest(pkg: CatalogPackage, deps: RegistryDeps = {}): Promise<ResolvedPackage> {
   if (pkg.version && !isExactVersion(pkg.version) && pkg.registry !== "oci") throw new Error("floating version '" + pkg.version + "' is not allowed");
   if (pkg.registry === "npm") {
     // Single-version manifest, never the full packument: measured
     // typescript packument 16.1MB vs 5.2KB for /<pkg>/latest (~3080x).
-    const manifest = (await fetchJson("https://registry.npmjs.org/" + pkg.identifier.replace("/", "%2F") + "/" + (pkg.version ?? "latest"))) as { version?: string; dist?: { integrity?: string } };
+    const manifest = (await fetchJson("https://registry.npmjs.org/" + pkg.identifier.replace("/", "%2F") + "/" + (pkg.version ?? "latest"), deps)) as { version?: string; dist?: { integrity?: string } };
     const version = manifest.version ?? "";
     if (!isExactVersion(version)) throw new Error("could not resolve an exact npm version");
     if (pkg.version && version !== pkg.version) throw new Error("npm version mismatch: pinned " + pkg.version + ", registry returned " + version);
@@ -151,7 +274,7 @@ export async function resolvePackageDigest(pkg: CatalogPackage): Promise<Resolve
   }
   if (pkg.registry === "pypi") {
     const name = pkg.identifier;
-    const meta = (await fetchJson(pkg.version ? "https://pypi.org/pypi/" + encodeURIComponent(name) + "/" + encodeURIComponent(pkg.version) + "/json" : "https://pypi.org/pypi/" + encodeURIComponent(name) + "/json")) as {
+    const meta = (await fetchJson(pkg.version ? "https://pypi.org/pypi/" + encodeURIComponent(name) + "/" + encodeURIComponent(pkg.version) + "/json" : "https://pypi.org/pypi/" + encodeURIComponent(name) + "/json", deps)) as {
       info?: { version?: string };
       urls?: { digests?: { sha256?: string }; packagetype?: string; filename?: string }[];
     };
