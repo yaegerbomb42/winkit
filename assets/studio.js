@@ -63,15 +63,15 @@
   const square = (id, title, img) =>
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
   root.innerHTML = `<div class="glow" aria-hidden="true"></div>
-<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button></nav><span class="spacer"></span><span id="agent-state"><i></i>One agent · ready</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
+<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button></nav><span class="spacer"></span><span id="agent-state" class="not-ready"><i></i>One agent · connect a model</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
 <main id="landing">
 <aside class="rail" id="home-mission-left" aria-label="Models and contexts"><p class="rail-k">THE BRAIN</p><h3>Many models.<br>One agent.</h3><div id="home-models" class="mini">Connect models. Winkit picks the right one for each step.</div><button class="rail-btn" data-nav="m">Models</button><hr><h3>Contexts</h3><div id="home-contexts" class="mini">Self-managed. Small. Compacted often.</div><button class="rail-btn" data-nav="x">Contexts</button><hr><h3>History</h3><button id="home-history" class="rail-btn" type="button">Saved runs</button></aside>
 <section id="task-col"><p class="eyebrow">THE ULTIMATE ONE-AGENT SYSTEM</p><h1>Get work done<br><em>without staying<br>to watch.</em></h1><p id="tagline">Type the job. Winkit routes your models, manages its contexts and tools, checkpoints every step, and comes back with proof — or says UNCERTAIN.</p>
 <form id="compose" novalidate><textarea id="prompt" rows="3" placeholder="What should get done? Paste a GitHub link, files, or just say it…" aria-label="Task" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
-<button class="chip" id="runtime" type="button" title="Choose models">${icon("spark")}<span id="engine-label">Auto · many models</span>${icon("down")}</button>
-<span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start ${icon("arrow")}</button></div></form>
+<button class="chip" id="runtime" type="button" title="Choose models">${icon("spark")}<span id="engine-label">No model yet · connect</span>${icon("down")}</button>
+<span class="spacer"></span><button id="studio-start" class="not-ready" aria-disabled="true" title="Type a task first">Start ${icon("arrow")}</button></div></form>
 <div id="note" role="status"></div>
 <section id="trajectory-card" aria-label="Visible trajectory and checkpoints"><div class="card-head"><strong>Visible trajectory</strong><span id="home-telemetry">Idle — no run yet, nothing counted.</span></div><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
 <div id="landing-choices" aria-label="Control your agent options"></div>
@@ -223,6 +223,35 @@
   const paired = () =>
     settings.daemonTokenBase && daemonTokenFor(settings.daemonTokenBase);
   const effectiveMode = () => mode === "auto" ? (paired() ? "claude" : "tab") : mode;
+  /* First-run honesty: Start, the engine chip, and the agent state must
+     not claim readiness before a task and a real route (connected model
+     or paired agent) exist. The button stays clickable so a press still
+     explains / routes to connect — it just stops looking ready. */
+  function startReadiness(o) {
+    if (o.running) return { state: "running", label: "Start", ariaDisabled: true, title: "A run is already going" };
+    if (!String(o.task || "").trim()) return { state: "no-task", label: "Start", ariaDisabled: true, title: "Type a task first" };
+    if (!o.usable && !o.pairedAgent) return { state: "no-model", label: "Connect a model", ariaDisabled: true, title: "Connect a free key or local Ollama, then Start" };
+    return { state: "ready", label: "Start", ariaDisabled: false, title: "Start (\u2318 / Ctrl + Enter)" };
+  }
+  function connectedModelCount() {
+    const ids = new Set([...Object.keys(settings.keys || {}).filter((id) => settings.keys[id]),
+      ...Object.keys(settings.validated || {}).filter((id) => settings.validated[id])]);
+    return ids.size;
+  }
+  function refreshStartState() {
+    const usable = hasUsableModel(), pairedAgent = !!paired();
+    const r = startReadiness({ task: $("prompt").value, usable, pairedAgent, running: running || submitting });
+    const btn = $("studio-start");
+    btn.classList.toggle("not-ready", r.ariaDisabled);
+    btn.setAttribute("aria-disabled", String(r.ariaDisabled));
+    btn.title = r.title;
+    btn.innerHTML = text(r.label) + " " + icon("arrow");
+    const agent = $("agent-state");
+    const ready = usable || pairedAgent;
+    agent.classList.toggle("not-ready", !ready);
+    agent.innerHTML = "<i></i>" + (ready ? "One agent \u00b7 ready" : "One agent \u00b7 connect a model");
+    return r;
+  }
   const note = (s) => {
     $("note").textContent = s;
   };
@@ -252,10 +281,16 @@
   function layout() {
     root.classList.toggle("expanded", expanded);
     $("deck").hidden = $("new-task").hidden = !expanded;
+    const connectedCount = connectedModelCount();
     $("engine-label").textContent =
-      effectiveMode() === "claude"
+      effectiveMode() === "claude" && paired()
         ? "Paired agent"
-        : (mode === "auto" && !paired() ? "Auto · many models" : PROVIDERS[settings.providerId].name);
+        : !hasUsableModel() && !paired()
+          ? "No model yet \u00b7 connect"
+          : connectedCount > 1
+            ? "Auto \u00b7 " + connectedCount + " models"
+            : PROVIDERS[settings.providerId].name;
+    refreshStartState();
     settings.preset = runConfig().oversight;
     $("length-choice").value = settings.preset;
     $("choices-summary").textContent = configSummaryText() + " — settings";
@@ -1371,6 +1406,7 @@
     if (!document.hidden) void sync();
   }, 3000);
   $("prompt").oninput = () => {
+    refreshStartState();
     const el = $("prompt");
     el.style.height = "";
     if (el.scrollHeight > el.clientHeight)
