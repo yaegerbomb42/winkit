@@ -42,10 +42,10 @@ export class ProviderHealth {
     const id = limits ? key : JSON.stringify([host, candidate.profileId]);
     let lane = this.lanes.get(id);
     if (!lane) {
-      lane = { minute: [], daily: 0, day: -1, until: 0, failures: 0, probe: false, dead: new Map() };
+      lane = { minute: [], daily: 0, day: -1, until: 0, failures: 0, probeUntil: 0, probeId: 0, dead: new Map() };
       this.lanes.set(id, lane);
     }
-    if (lane.until > now || lane.probe || (lane.dead.get(model) ?? 0) > now) return null;
+    if (lane.until > now || lane.probeUntil > now || (lane.dead.get(model) ?? 0) > now) return null;
     if (limits) {
       const day = Math.floor(now / DAY);
       if (day !== lane.day) { lane.daily = 0; lane.day = day; }
@@ -55,22 +55,41 @@ export class ProviderHealth {
       lane.minute.push(now);
     }
     const probe = lane.failures > 0;
-    if (probe) lane.probe = true;
+    // Half-open probe is a lease, not a latch: the gateway settles at
+    // headers (90s header timeout by default), so 180s is generous for a
+    // live probe, and a probe whose settle never arrives (throw between
+    // reserve and dispatch, hung caller) cannot wedge the lane forever.
+    // Expiry admits exactly one fresh probe; the generation id stops a
+    // late settle from releasing or closing over that fresh probe.
+    const probeId = probe ? ++lane.probeId : 0;
+    if (probe) lane.probeUntil = now + 180_000;
     let done = false;
-    return (status, delay = 0, dead = false) => {
+    return (rawStatus, delay = 0, dead = false) => {
       if (done) return;
       done = true;
-      if (probe) lane.probe = false;
+      const ownsProbe = probe && lane.probeId === probeId;
+      if (ownsProbe) lane.probeUntil = 0;
       const at = this.now();
       if (dead) lane.dead.set(model, at + DAY);
-      const backoff = status === 402 ? 3600000 : status === 429 ? 60000 : status >= 500 || status === 0 ? 5000 : 0;
+      // A non-finite status is an UNCERTAIN transport outcome: treat it as
+      // a network failure (0), never as a pass that re-hammers the lane.
+      // Auth failures (401/403) circuit for 60s like the browser health
+      // recorder: a revoked key must not be retried on every request, and
+      // the half-open probe picks up a fixed key after the cooldown.
+      // 408/425 are provider-side timeout/too-early, same class as 5xx.
+      // Request-shaped 4xx (400/404/422) and client abort (499) stay
+      // circuit-free; a rejected model id quarantines via the dead map.
+      const status = Number.isFinite(rawStatus) ? rawStatus : 0;
+      const backoff = status === 402 ? 3600000
+        : status === 429 || status === 401 || status === 403 ? 60000
+        : status >= 500 || status === 0 || status === 408 || status === 425 ? 5000 : 0;
       if (backoff) {
         // Cap/floor provider-supplied Retry-After: a hostile or broken
         // endpoint must not park a lane forever or re-hammer exhausted credits.
         const wait = Math.min(8 * 3600000, Math.max(backoff, delay || backoff * 2 ** Math.min(lane.failures, 3)));
         lane.until = Math.max(lane.until, at + wait);
         lane.failures++;
-      } else if (probe && status >= 200 && status < 300 && lane.until <= at) {
+      } else if (ownsProbe && status >= 200 && status < 300 && lane.until <= at) {
         lane.failures = lane.until = 0;
       }
     };
