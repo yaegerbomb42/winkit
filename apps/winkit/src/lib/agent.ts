@@ -599,7 +599,9 @@ export function resolveBrainRoute(
       decision.model = primary.model ?? ""; decision.source = "learned";
       source = "routing";
     }
-  } catch { /* shadow must never break routing */ }
+  } catch (e) { /* shadow must never break routing — but say so in the decision trail */
+    decision.reasons.push("shadow skipped: " + (e instanceof Error ? e.message : "unknown error"));
+  }
   return { role, agentRole, taskKind, primary, candidates, source, routing, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
 }
 
