@@ -331,6 +331,10 @@ test("checklist seed idempotent + posture deterministic, UNCERTAIN with no data"
   }
   assert.equal(s.checklistReport("ws1").pct, 100);
   s.registerAsset("ws1", { assetId: "api", kind: "service" });
+  // audit 0915: asset with no threat model is UNCERTAIN, not grade A
+  assert.equal(s.posture("ws1").state, "UNCERTAIN");
+  s.registerThreat("ws1", { threatId: "t1", assetId: "api", category: "spoofing",
+    likelihood: 1, impact: 1, mitigationStatus: "verified" });
   const clean = s.posture("ws1");
   assert.equal(clean.state, "Verified"); assert.ok(clean.score <= 100);
   s.openFinding("ws1", { findingId: "f1", title: "hole", severity: "critical" });
@@ -433,4 +437,76 @@ test("hostile input: proto keys, deep nesting, Infinity, oversized, duplicates",
   assert.equal(code(() => s.snapshot("nope")), "unknown_scope");
   assert.equal(code(() => s.registerAsset("bad scope!", { assetId: "a", kind: "k" })),
     "invalid_scope");
+});
+
+test("audit 0915: IPv6 embedded-v4 / invalid / expanded forms never allow", () => {
+  for (const u of ["https://[::7f00:1]/", "https://[64:ff9b::7f00:1]/",
+    "https://[64:ff9b:1::7f00:1]/", "https://[2002:7f00:1::]/",
+    "https://[::ffff:0:7f00:1]/", "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/",
+    "https://[fec0::1]/", "https://[100::1]/"]) {
+    assert.equal(egressVerdict(u).verdict, "deny", u);
+  }
+  for (const ip of ["2001:0db8::1", "12345::1", "1g::1", "0:0:0:0:0:0:0:1",
+    "::ffff:0:7f00:1", "64:ff9b::a9fe:a9fe"]) {
+    assert.equal(egressVerdict("https://example.com/", { resolvedIps: [ip] }).verdict,
+      "deny", ip);
+  }
+  assert.equal(egressVerdict("https://[2606:4700:4700::1111]/").verdict, "allow");
+  assert.equal(egressVerdict("https://8.8.8.8/", { allowedSchemes: ["https!"] }).verdict, "deny");
+});
+
+test("audit 0915: license aliases, empty scan, invalid policy never fake-pass", () => {
+  const dep = (license) => [{ name: "x", version: "1.0.0", license, vulns: {} }];
+  for (const lic of ["AGPL-3.0+", "GPLv3", "GPL-3", "MIT OR GPL-3.0-only"]) {
+    assert.equal(evaluateDependencies(dep(lic)).verdict, "fail", lic);
+  }
+  assert.equal(evaluateDependencies([]).verdict, "UNCERTAIN");
+  assert.equal(code(() => evaluateDependencies(dep("Proprietary"),
+    { denyLicenses: ["Proprietary "] })), "invalid_dependencies");
+});
+
+test("audit 0915: posture UNCERTAIN without threat model; risk expiry bounded+updatable", () => {
+  const { s, now } = svc();
+  s.registerAsset("ws1", { assetId: "api", kind: "service" });
+  assert.equal(s.posture("ws1").state, "UNCERTAIN");
+  assert.equal(s.posture("ws1").score, null);
+  s.openFinding("ws1", { findingId: "f1", title: "hole", severity: "critical" });
+  assert.equal(code(() => s.transitionFinding("ws1", "f1",
+    { to: "accepted-risk", expiresAt: now() + 100 * 365 * DAY })), "invalid_transition");
+  s.transitionFinding("ws1", "f1", { to: "accepted-risk", expiresAt: now() + 30 * DAY });
+  const moved = s.transitionFinding("ws1", "f1",
+    { to: "accepted-risk", expiresAt: now() + 60 * DAY });
+  assert.equal(moved.acceptedUntil, now() + 60 * DAY);
+  assert.equal(moved.duplicate, false);
+  assert.equal(s.posture("ws1").components.acceptedRisk, 1);
+});
+
+test("audit 0915: no aliasing, no error echo, clock/opts validated", () => {
+  const { s } = svc();
+  s.checkEgress("ws1", "https://127.0.0.1/");
+  const snap = s.snapshot("ws1");
+  snap.audit.at(-1).reasons.push("injected");
+  assert.deepEqual(s.auditLog("ws1").at(-1).reasons, ["loopback_ip"]);
+  const scan = { scanId: "s1", dependencies:
+    [{ name: "x", version: "1", license: "GPL-3.0", vulns: {} }] };
+  const r = s.registerDependencyScan("ws1", scan, { idempotencyKey: "k1" });
+  r.violations.length = 0;
+  assert.equal(s.registerDependencyScan("ws1", scan,
+    { idempotencyKey: "k1" }).violations.length, 1);
+  let msg = "";
+  try { s.registerThreat("ws1", { threatId: "t", assetId: "SECRETVALUE1234567890",
+    category: "spoofing", likelihood: 1, impact: 1 }); } catch (e) { msg = e.message; }
+  assert.ok(!msg.includes("SECRETVALUE"), msg);
+  assert.equal(code(() => scanSecrets("x", null)), "invalid_scan");
+  const bad = new SecurityAuditService({ now: () => NaN });
+  assert.equal(code(() => bad.openFinding("ws1",
+    { findingId: "f", title: "x", severity: "low" })), "invalid_clock");
+});
+
+test("audit 0915: secret scan stays fast at cap with many matches", () => {
+  const big = ("AKIA" + "A".repeat(16) + "\n").repeat(12000);
+  const t0 = Date.now();
+  const r = scanSecrets(big);
+  assert.equal(r.totalFound, 12000);
+  assert.ok(Date.now() - t0 < 2000, `scan took ${Date.now() - t0}ms`);
 });

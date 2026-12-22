@@ -194,34 +194,49 @@ function shannonEntropy(s) {
   return entropy;
 }
 
-function lineOf(text, index) {
-  let line = 1;
-  for (let i = 0; i < index; i++) if (text[i] === "\n") line++;
-  return line;
+// Newline offsets precomputed once per scan; per-match line lookup is
+// a binary search. (Per-match linear scans made a 262k-char text with
+// ~12k matches take seconds — a caller-triggerable quadratic.)
+function newlineIndex(text) {
+  const idx = [];
+  for (let i = 0; i < text.length; i++) if (text[i] === "\n") idx.push(i);
+  return idx;
+}
+function lineOf(newlines, index) {
+  let lo = 0; let hi = newlines.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (newlines[mid] < index) lo = mid + 1; else hi = mid;
+  }
+  return lo + 1;
 }
 
-function collectPatternFindings(text, out) {
+function collectPatternFindings(text, newlines, out) {
   for (const { kind, re } of SECRET_SCAN_PATTERNS) {
     re.lastIndex = 0;
     let m = re.exec(text);
     while (m !== null) {
-      out.push({ kind, fingerprint: hash(m[0]).slice(0, 16), line: lineOf(text, m.index) });
+      out.push({ kind, fingerprint: hash(m[0]).slice(0, 16), line: lineOf(newlines, m.index) });
       m = re.exec(text);
     }
   }
 }
 
-function collectAssignmentFindings(text, out) {
+function collectAssignmentFindings(text, newlines, out) {
   for (const m of mergedRegexMatches(text, ASSIGNMENT_RES)) {
     const value = m[1];
     if (!PLACEHOLDER_RE.test(value) && shannonEntropy(value) >= 3.5) {
       out.push({ kind: "high_entropy_assignment",
-        fingerprint: hash(value).slice(0, 16), line: lineOf(text, m.index) });
+        fingerprint: hash(value).slice(0, 16), line: lineOf(newlines, m.index) });
     }
   }
 }
 
-export function scanSecrets(text, { allowlistFingerprints = [] } = {}) {
+export function scanSecrets(text, opts = {}) {
+  const { allowlistFingerprints = [] } = opts && typeof opts === "object" ? opts : {};
+  if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+    fail("invalid_scan", "opts must be an object");
+  }
   if (typeof text !== "string" || text.length > SECURITY_LIMITS.maxScanChars) {
     fail("invalid_scan", `text must be a string <= ${SECURITY_LIMITS.maxScanChars} chars`);
   }
@@ -232,8 +247,9 @@ export function scanSecrets(text, { allowlistFingerprints = [] } = {}) {
   }
   const allow = new Set(allowlistFingerprints);
   const raw = [];
-  collectPatternFindings(text, raw);
-  collectAssignmentFindings(text, raw);
+  const newlines = newlineIndex(text);
+  collectPatternFindings(text, newlines, raw);
+  collectAssignmentFindings(text, newlines, raw);
   raw.sort((a, b) => (a.line - b.line) || cmpStr(a.kind, b.kind)
     || cmpStr(a.fingerprint, b.fingerprint));
   const kept = raw.filter((f) => !allow.has(f.fingerprint));
@@ -316,31 +332,68 @@ function ipv4Reason(addr) {
     ?? ipv4DocumentationReason(a, b);
 }
 
+// Expand an IPv6 literal to its 8 hextet groups, or null when the
+// syntax is invalid. Caller-supplied resolved IPs are NOT URL-normalized,
+// so expanded/zero-padded forms must classify identically to compressed
+// ones, and malformed hextets must deny rather than read as public.
+function parseIpv6Groups(host) {
+  let h = host.toLowerCase();
+  const zone = h.indexOf("%");
+  if (zone !== -1) h = h.slice(0, zone);
+  if (h.includes(".")) { // dotted-quad tail fills the last two groups
+    const cut = h.lastIndexOf(":");
+    if (cut === -1) return null;
+    const v4 = parseIpv4(h.slice(cut + 1));
+    if (v4 === null) return null;
+    h = `${h.slice(0, cut + 1)}${Math.floor(v4 / 65536).toString(16)}:${(v4 % 65536).toString(16)}`;
+  }
+  const halves = h.split("::");
+  if (halves.length > 2) return null;
+  const parseSide = (side) => {
+    if (side === "") return [];
+    const parts = side.split(":");
+    if (parts.some((x) => !/^[0-9a-f]{1,4}$/.test(x))) return null;
+    return parts.map((x) => Number.parseInt(x, 16));
+  };
+  const left = parseSide(halves[0]);
+  if (left === null) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (right === null || left.length + right.length > 7) return null;
+  return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+}
+
 // Returns a deny reason for an IPv6 literal, null when public, or
-// "not_ipv6" when the host is not an IPv6 literal at all.
+// "not_ipv6" when the host is not an IPv6 literal at all. Embedded-IPv4
+// forms (compatible/mapped/translated, NAT64, 6to4, Teredo) are denied
+// outright: translation/relay semantics are the caller's to prove safe,
+// and a private embedded address must never read as a public IPv6.
 function ipv6Reason(host) {
   if (!host.includes(":")) return "not_ipv6";
-  const lower = host.toLowerCase();
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower);
-  if (mapped) {
-    const v4 = parseIpv4(mapped[1]);
-    return v4 === null ? "invalid_ip" : (ipv4Reason(v4) ?? "ipv4_mapped");
+  const g = parseIpv6Groups(host);
+  if (g === null) return "invalid_ip";
+  const embedded = g[6] * 65536 + g[7];
+  const head = (n) => g.slice(0, n).every((x) => x === 0);
+  if (head(8)) return "reserved_ip"; // ::
+  if (head(7) && g[7] === 1) return "loopback_ip"; // ::1
+  if (head(6)) return ipv4Reason(embedded) ?? "ipv4_embedded"; // ::a.b.c.d
+  if (head(5) && g[5] === 0xffff) return ipv4Reason(embedded) ?? "ipv4_mapped";
+  if (head(4) && g[4] === 0xffff && g[5] === 0) {
+    return ipv4Reason(embedded) ?? "ipv4_translated"; // ::ffff:0:a.b.c.d
   }
-  // WHATWG URL normalizes ::ffff:127.0.0.1 to ::ffff:7f00:1.
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower);
-  if (mappedHex) {
-    const addr = (Number.parseInt(mappedHex[1], 16) * 65536
-      + Number.parseInt(mappedHex[2], 16)) >>> 0;
-    return ipv4Reason(addr) ?? "ipv4_mapped";
+  if (g[0] === 0x64 && g[1] === 0xff9b) return "nat64_ip"; // 64:ff9b::/96 + 64:ff9b:1::/48
+  if (g[0] === 0x2002) return ipv4Reason(g[1] * 65536 + g[2]) ?? "ipv4_6to4";
+  if (g[0] === 0x2001 && g[1] === 0) return "teredo_ip"; // 2001::/32
+  if (g[0] === 0x2001 && g[1] === 0xdb8) return "documentation_ip";
+  if (g[0] === 0x2001 && g[1] === 2) return "benchmarking_ip"; // 2001:2::/48
+  if (g[0] === 0x2001 && g[1] >= 0x20 && g[1] <= 0x2f) return "orchid_ip";
+  if (g[0] === 0x100 && g[1] === 0 && g[2] === 0 && g[3] === 0) {
+    return "discard_ip"; // 100::/64
   }
-  if (lower === "::1") return "loopback_ip";
-  if (lower === "::") return "reserved_ip";
-  const first = Number.parseInt(lower.split(":")[0] || "0", 16);
-  if (Number.isNaN(first)) return "invalid_ip";
-  if (first >= 0xfe80 && first <= 0xfebf) return "link_local_ip";
-  if (first >= 0xfc00 && first <= 0xfdff) return "private_ip";
-  if (first >= 0xff00) return "multicast_ip";
-  if (first === 0x2001 && lower.startsWith("2001:db8")) return "documentation_ip";
+  if (g[0] >= 0xfe80 && g[0] <= 0xfebf) return "link_local_ip"; // fe80::/10
+  if (g[0] >= 0xfec0 && g[0] <= 0xfeff) return "private_ip"; // fec0::/10 site-local
+  if (g[0] >= 0xfc00 && g[0] <= 0xfdff) return "private_ip"; // fc00::/7
+  if (g[0] >= 0xff00) return "multicast_ip";
   return null;
 }
 
@@ -405,10 +458,13 @@ function checkSingleUrl(rawUrl, allowedSchemes, resolvedIps) {
 
 export function egressVerdict(rawUrl, opts = {}) {
   const o = opts && typeof opts === "object" && !Array.isArray(opts) ? opts : {};
-  const allowedSchemes = Array.isArray(o.allowedSchemes)
-    && o.allowedSchemes.length > 0 && o.allowedSchemes.length <= 8
-    && o.allowedSchemes.every((s) => typeof s === "string" && /^[a-z][a-z0-9+.-]{0,15}$/.test(s))
-    ? o.allowedSchemes : ["https"];
+  if (o.allowedSchemes !== undefined && !(Array.isArray(o.allowedSchemes)
+      && o.allowedSchemes.length > 0 && o.allowedSchemes.length <= 8
+      && o.allowedSchemes.every((x) => typeof x === "string"
+        && /^[a-z][a-z0-9+.-]{0,15}$/.test(x)))) {
+    return { verdict: "deny", reasons: ["invalid_options"], host: null };
+  }
+  const allowedSchemes = o.allowedSchemes ?? ["https"];
   const main = checkSingleUrl(rawUrl, allowedSchemes, o.resolvedIps);
   if (main.verdict === "deny") return main;
   const chain = o.redirectChain;
@@ -517,7 +573,11 @@ function riskTier(score) {
   return "critical";
 }
 
-export function screenPromptInjection(text, { quarantineThreshold = 50 } = {}) {
+export function screenPromptInjection(text, opts = {}) {
+  const { quarantineThreshold = 50 } = opts && typeof opts === "object" ? opts : {};
+  if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+    fail("invalid_screen", "opts must be an object");
+  }
   if (typeof text !== "string" || text.length > SECURITY_LIMITS.maxScanChars) {
     fail("invalid_screen", `text must be a string <= ${SECURITY_LIMITS.maxScanChars} chars`);
   }
@@ -560,18 +620,35 @@ export const DEFAULT_DENY_LICENSES = Object.freeze([
 ]);
 const UNKNOWN_LICENSES = new Set(["UNKNOWN", "UNLICENSED", "NOASSERTION", "NONE"]);
 
+const LICENSE_ALIASES = new Map([
+  ["GPLV2", "GPL-2.0"], ["GPLV3", "GPL-3.0"], ["GPL-2", "GPL-2.0"],
+  ["GPL-3", "GPL-3.0"], ["AGPLV3", "AGPL-3.0"], ["AGPL-3", "AGPL-3.0"],
+  ["LGPLV2", "LGPL-2.0"], ["LGPLV3", "LGPL-3.0"], ["LGPL-2", "LGPL-2.0"],
+  ["LGPL-3", "LGPL-3.0"],
+]);
 function normalizeLicense(license) {
-  return license.toUpperCase().replace(/-(?:ONLY|OR-LATER)$/, "");
+  const base = license.toUpperCase().replace(/\+$/, "")
+    .replace(/-(?:ONLY|OR-LATER)$/, "");
+  return LICENSE_ALIASES.get(base) ?? base;
+}
+// SPDX expression tokens ("MIT OR GPL-3.0-only"): license ids only,
+// operators/parens dropped. A denied token anywhere fails the gate —
+// conservative by design; record the chosen license to pass an OR.
+function licenseTokens(license) {
+  return license.replace(/[()]/g, " ").split(/\s+/)
+    .filter((t) => t && !/^(?:AND|OR|WITH)$/i.test(t));
 }
 
 function validateDependency(dep) {
   const bad = (m) => fail("invalid_dependencies", m);
   if (!dep || typeof dep !== "object" || Array.isArray(dep)) bad("dependency must be an object");
   if (typeof dep.name !== "string" || !DEP_NAME_RE.test(dep.name)
-      || DANGEROUS_KEYS.has(dep.name)) bad(`invalid dependency name: ${String(dep.name).slice(0, 40)}`);
+      || DANGEROUS_KEYS.has(dep.name)) bad("invalid dependency name");
   if (typeof dep.version !== "string" || !dep.version || dep.version.length > 64
       || /\s/.test(dep.version)) bad(`invalid version for ${dep.name}`);
-  if (typeof dep.license !== "string" || !LICENSE_RE.test(dep.license)) {
+  if (typeof dep.license !== "string" || dep.license.length > 128
+      || !licenseTokens(dep.license).length
+      || licenseTokens(dep.license).some((t) => !LICENSE_RE.test(t))) {
     bad(`invalid license for ${dep.name}`);
   }
   const vulns = dep.vulns ?? {};
@@ -608,22 +685,28 @@ function vulnTotals(deps) {
 
 export function evaluateDependencies(deps, policy = {}) {
   const clean = validateDependencies(deps);
-  const p = policy && typeof policy === "object" && !Array.isArray(policy) ? policy : {};
+  if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
+    fail("invalid_dependencies", "policy must be an object");
+  }
+  const p = policy;
   const gateSeverity = p.gateSeverity ?? "high";
   if (![...VULN_KEYS, "none"].includes(gateSeverity)) {
     fail("invalid_dependencies", "gateSeverity must be critical/high/medium/low/none");
   }
-  const denyList = Array.isArray(p.denyLicenses) && p.denyLicenses.length <= 100
-    && p.denyLicenses.every((l) => typeof l === "string" && LICENSE_RE.test(l))
-    ? p.denyLicenses : DEFAULT_DENY_LICENSES;
+  if (p.denyLicenses !== undefined && !(Array.isArray(p.denyLicenses)
+      && p.denyLicenses.length <= 100
+      && p.denyLicenses.every((l) => typeof l === "string" && LICENSE_RE.test(l)))) {
+    fail("invalid_dependencies", "denyLicenses must be license ids");
+  }
+  const denyList = p.denyLicenses ?? DEFAULT_DENY_LICENSES;
   const deny = new Set(denyList.map(normalizeLicense));
   const gateIndex = gateSeverity === "none" ? VULN_KEYS.length : VULN_KEYS.indexOf(gateSeverity);
   const violations = [];
   for (const dep of clean) {
-    const license = normalizeLicense(dep.license);
-    if (UNKNOWN_LICENSES.has(license)) {
+    const tokens = licenseTokens(dep.license).map(normalizeLicense);
+    if (tokens.some((t) => UNKNOWN_LICENSES.has(t))) {
       violations.push({ name: dep.name, kind: "unknown_license", license: dep.license });
-    } else if (deny.has(license)) {
+    } else if (tokens.some((t) => deny.has(t))) {
       violations.push({ name: dep.name, kind: "copyleft_license", license: dep.license });
     }
     const gated = VULN_KEYS.slice(0, gateIndex + 1)
@@ -635,7 +718,7 @@ export function evaluateDependencies(deps, policy = {}) {
   }
   violations.sort((a, b) => cmpStr(a.name, b.name) || cmpStr(a.kind, b.kind));
   const hardFail = violations.some((v) => v.kind !== "unknown_license");
-  let verdict = "pass";
+  let verdict = clean.length ? "pass" : "UNCERTAIN"; // no data, not fake green
   if (hardFail) verdict = "fail";
   else if (violations.length) verdict = "UNCERTAIN";
   return { verdict, violations, totals: vulnTotals(clean),
@@ -700,10 +783,21 @@ const FINDING_TRANSITIONS = Object.freeze({
 });
 
 export class SecurityAuditService {
-  #now;
+  #nowFn;
   #scopes = new Map();
 
-  constructor({ now = () => Date.now() } = {}) { this.#now = now; }
+  constructor({ now = () => Date.now() } = {}) {
+    if (typeof now !== "function") fail("invalid_clock", "now must be a function");
+    this.#nowFn = now;
+  }
+
+  #now() {
+    const t = this.#nowFn();
+    if (!Number.isFinite(t) || t < 0 || t > 4102444800000) {
+      fail("invalid_clock", "now() must return epoch ms in [0, 2100-01-01]");
+    }
+    return t;
+  }
 
   #scope(scopeId, create = false) {
     if (!validId(scopeId)) fail("invalid_scope", "scopeId must match [A-Za-z0-9._-], 1-128 chars");
@@ -737,7 +831,7 @@ export class SecurityAuditService {
       if (prior.fingerprint !== fingerprint) {
         fail("idempotency_conflict", "idempotencyKey reused with a different payload");
       }
-      return { ...prior.result, duplicate: true };
+      return { ...structuredClone(prior.result), duplicate: true };
     }
     return null;
   }
@@ -747,7 +841,7 @@ export class SecurityAuditService {
     if (s.idempotency.size >= SECURITY_LIMITS.maxIdempotencyEntries) {
       s.idempotency.delete(s.idempotency.keys().next().value);
     }
-    s.idempotency.set(key, { fingerprint, result: { ...result } });
+    s.idempotency.set(key, { fingerprint, result: structuredClone(result) });
   }
 
   // --- threat model ---------------------------------------------------
@@ -782,7 +876,7 @@ export class SecurityAuditService {
       fail("invalid_asset", "kind must be a slug [a-z][a-z0-9-]{0,63}");
     }
     if (boundaryId !== undefined && !s.boundaries.has(boundaryId)) {
-      fail("unknown_boundary", `boundary ${String(boundaryId).slice(0, 40)} not registered`);
+      fail("unknown_boundary", "boundary not registered");
     }
     const rec = { assetId, kind, boundaryId: boundaryId ?? null };
     const fp = hash(JSON.stringify({ op: "asset", ...rec }));
@@ -813,7 +907,7 @@ export class SecurityAuditService {
       fail("invalid_threat", `mitigationStatus must be one of ${MITIGATION_STATUSES.join("/")}`);
     }
     if (!s.assets.has(t.assetId)) {
-      fail("unknown_asset", `asset ${String(t.assetId).slice(0, 40)} not registered`);
+      fail("unknown_asset", "asset not registered");
     }
     const score = t.likelihood * t.impact;
     const rec = { threatId: t.threatId, assetId: t.assetId, category: t.category,
@@ -836,7 +930,7 @@ export class SecurityAuditService {
   setMitigation(scopeId, threatId, status) {
     const s = this.#scope(scopeId);
     const t = s?.threats.get(threatId);
-    if (!t) fail("unknown_threat", `threat ${String(threatId).slice(0, 40)} not found`);
+    if (!t) fail("unknown_threat", "threat not found");
     if (!MITIGATION_STATUSES.includes(status)) {
       fail("invalid_threat", `status must be one of ${MITIGATION_STATUSES.join("/")}`);
     }
@@ -981,20 +1075,28 @@ export class SecurityAuditService {
   transitionFinding(scopeId, findingId, input = {}) {
     const s = this.#scope(scopeId);
     const f = s?.findings.get(findingId);
-    if (!f) fail("unknown_finding", `finding ${String(findingId).slice(0, 40)} not found`);
+    if (!f) fail("unknown_finding", "finding not found");
     assertSafeShape(input, "invalid_transition");
     const { to, expiresAt } = input ?? {};
     if (!FINDING_STATES.includes(to)) {
       fail("invalid_transition", `to must be one of ${FINDING_STATES.join("/")}`);
     }
     const current = this.#effectiveState(f);
-    if (to === current) return { ...this.#findingView(f), duplicate: true };
-    if (!FINDING_TRANSITIONS[current].includes(to)) {
+    if (to === current && to !== "accepted-risk") {
+      return { ...this.#findingView(f), duplicate: true };
+    }
+    if (to !== current && !FINDING_TRANSITIONS[current].includes(to)) {
       fail("invalid_transition", `${current} -> ${to} not allowed`);
     }
     if (to === "accepted-risk") {
-      if (!Number.isFinite(expiresAt) || expiresAt <= this.#now()) {
-        fail("invalid_transition", "accepted-risk requires a future expiresAt");
+      const nowMs = this.#now();
+      if (!Number.isFinite(expiresAt) || expiresAt <= nowMs
+          || expiresAt > nowMs + 365 * DAY_MS) {
+        fail("invalid_transition",
+          "accepted-risk requires expiresAt within 365 days");
+      }
+      if (current === "accepted-risk" && f.acceptedUntil === expiresAt) {
+        return { ...this.#findingView(f), duplicate: true };
       }
       f.acceptedUntil = expiresAt;
     } else {
@@ -1023,13 +1125,15 @@ export class SecurityAuditService {
 
   seedChecklist(scopeId) {
     const s = this.#scope(scopeId, true);
+    let added = 0;
     for (const item of DEFAULT_PENTEST_CHECKLIST) {
       if (!s.checklist.has(item.itemId)
           && s.checklist.size < SECURITY_LIMITS.maxChecklistPerScope) {
         s.checklist.set(item.itemId, { ...item, done: false });
+        added++;
       }
     }
-    this.#audit(s, "checklist.seed", { total: s.checklist.size });
+    if (added) this.#audit(s, "checklist.seed", { total: s.checklist.size });
     return this.checklistReport(scopeId);
   }
 
@@ -1078,10 +1182,17 @@ export class SecurityAuditService {
     const overdue = this.overdueFindings(scopeId).length;
     const checklist = this.checklistReport(scopeId);
     const components = { openFindings, overdue,
+      wontfix: findings.filter((f) => f.state === "wontfix").length,
+      acceptedRisk: findings.filter(
+        (f) => this.#effectiveState(f) === "accepted-risk").length,
       threatsWithoutMitigation: coverage.threatsWithoutMitigation.length,
       assetsWithoutThreats: coverage.assetsWithoutThreats.length,
       checklistPct: checklist.pct };
-    if (!hasData) return { state: "UNCERTAIN", score: null, grade: null, components };
+    if (!hasData || (coverage.assets > 0 && coverage.threats === 0)) {
+      // Assets registered but never threat-modeled: a letter grade
+      // would be fake green. Components still disclose the counts.
+      return { state: "UNCERTAIN", score: null, grade: null, components };
+    }
     const weights = { critical: 25, high: 15, medium: 7, low: 3, info: 1 };
     let deduction = 0;
     for (const sev of SEVERITIES) deduction += openFindings[sev] * weights[sev];
@@ -1100,7 +1211,7 @@ export class SecurityAuditService {
 
   auditLog(scopeId) {
     const s = this.#scope(scopeId);
-    return s ? s.audit.map((e) => ({ ...e })) : [];
+    return s ? structuredClone(s.audit) : [];
   }
 
   // --- snapshot / restore ------------------------------------------------
@@ -1110,7 +1221,7 @@ export class SecurityAuditService {
 
   snapshot(scopeId) {
     const s = this.#scope(scopeId);
-    if (!s) fail("unknown_scope", `scope ${scopeId} not found`);
+    if (!s) fail("unknown_scope", "scope not found");
     const body = { scopeId,
       boundaries: [...s.boundaries.values()].map((r) => ({ ...r })),
       assets: [...s.assets.values()].map((r) => ({ ...r })),
@@ -1120,7 +1231,7 @@ export class SecurityAuditService {
       scans: [...s.scans.values()].map((r) => ({ scanId: r.scanId,
         dependencies: r.dependencies.map((d) => ({ ...d, vulns: { ...d.vulns } })),
         verdict: r.verdict, totals: { ...r.totals }, recordedAt: r.recordedAt })),
-      audit: s.audit.map((e) => ({ ...e })), auditAnchor: s.auditAnchor };
+      audit: structuredClone(s.audit), auditAnchor: s.auditAnchor };
     return { ...body, integrity: hash(JSON.stringify(body)) };
   }
 
@@ -1146,7 +1257,7 @@ export class SecurityAuditService {
     const s = this.#scope(scopeId, true);
     s.boundaries = boundaries; s.assets = assets; s.threats = threats;
     s.findings = findings; s.checklist = checklist; s.scans = scans;
-    s.audit = body.audit.map((e) => ({ ...e }));
+    s.audit = structuredClone(body.audit);
     s.auditAnchor = body.auditAnchor;
     s.idempotency = new Map(); // keys do not survive restore; state guards writes
     this.#audit(s, "snapshot.restore", { assets: assets.size, findings: findings.size });
@@ -1221,8 +1332,10 @@ function restoreFindings(rows, bad) {
         || typeof r.title !== "string" || !r.title
         || r.title.length > SECURITY_LIMITS.maxTitleChars
         || typeof r.source !== "string" || !SLUG_RE.test(r.source)
-        || !Number.isFinite(r.openedAt) || !Number.isFinite(r.updatedAt)
-        || (r.acceptedUntil !== null && !Number.isFinite(r.acceptedUntil))
+        || !isInt(r.openedAt, 0, 4102444800000)
+        || !isInt(r.updatedAt, 0, 4102444800000) || r.updatedAt < r.openedAt
+        || (r.acceptedUntil !== null
+          && !isInt(r.acceptedUntil, 0, 4102444800000))
         || (r.state === "accepted-risk" && r.acceptedUntil === null)) bad("finding shape");
     out.set(r.findingId, { findingId: r.findingId, title: redactString(r.title),
       severity: r.severity, source: r.source, state: r.state,
@@ -1248,7 +1361,7 @@ function restoreScans(rows, bad) {
   const out = new Map();
   for (const r of rows) {
     if (!r || typeof r !== "object" || !validId(r.scanId) || out.has(r.scanId)
-        || !Number.isFinite(r.recordedAt)) bad("scan shape");
+        || !isInt(r.recordedAt, 0, 4102444800000)) bad("scan shape");
     let clean;
     try { clean = validateDependencies(r.dependencies); } catch { bad("scan dependencies"); }
     const evaluation = evaluateDependencies(clean);
