@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- [x] Provider key-egress hardening (CEO1, lane/provider-key-egress): catalog sanitization + https/loopback key-egress guard + host-change re-paste, failing-first tests; live-verify after merge.
 - [x] Provider picker (CEO1, feat/zip-ui-provider-picker): models.dev MIT catalog 330 providers/10,714 models bundled + live refresh, search, free/local/paid/connected filters, paste-key probe/save masked, sign-in links, custom endpoint, model picker with prices/context. Zip trajectory UI is main root; no demo provider. James: not strangers yet.
 - CEO1: lane/replay-fresh-empty-start — replay strip recounts on home() (no stale 'No runs yet' after a run), empty Start explains itself; bar+VM primary, no setup; tests/PR merge/screenshot live (#407 replay-firstpaint merged 6061eaf5, live-verified)
 - CEO1: lane/multi-context — plug/play multi-context manager, hard 32k/64k turn cap, frequent compaction, dedupe/memo, telemetry/bench; tests/PR merge

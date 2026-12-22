@@ -808,6 +808,27 @@ const DEFAULT_RUNNER = "http://localhost:7777";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* Key-egress guard: the only bases a provider call may use. https anywhere;
+   http only loopback, or a private/LAN host when NO key is being sent
+   (keyless local servers). Userinfo/query/fragment are refused so a base
+   can never smuggle credentials or a second destination. Returns the
+   normalized base, or "" when refused — callers must not send anything. */
+function safeProviderBase(base, hasKey) {
+  if (typeof base !== "string" || base.length > 2048) return "";
+  let u;
+  try { u = new URL(base.trim()); } catch { return ""; }
+  if (u.username || u.password || u.search || u.hash) return "";
+  const host = u.hostname.toLowerCase();
+  const loopback = host === "localhost" || host.endsWith(".localhost") ||
+    host === "::1" || host.startsWith("127.");
+  const priv = loopback || host.endsWith(".local") || host.startsWith("10.") ||
+    host.startsWith("192.168.") || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
+  if (u.protocol === "https:") { /* any host */ }
+  else if (u.protocol === "http:" && (loopback || (!hasKey && priv))) { /* local only */ }
+  else return "";
+  return (u.origin + u.pathname).replace(/\/+$/, "");
+}
 
 function loadSettings() {
   try {
@@ -838,7 +859,8 @@ let settings = loadSettings();
    merge into PROVIDERS so runs, validation and routing treat them like
    built-ins. No demo provider exists. */
 for (const [id, c] of Object.entries(settings.customProviders || {})) {
-  if (c && c.base) PROVIDERS[id] = { name: c.name || id, tagline: "", base: c.base, keyUrl: c.doc || "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
+  const base = c && safeProviderBase(c.base, !!settings.keys[id]);
+  if (base) PROVIDERS[id] = { name: c.name || id, tagline: "", base, keyUrl: (typeof c.doc === "string" && c.doc.startsWith("https://")) ? c.doc : "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
 }
 let strangerAssignment = { experiment: "", variant: "" };
 function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
@@ -1057,9 +1079,11 @@ function networkError(id, err, key) {
 
 async function providerFetch(id, key, path, options) {
   const opts = options || {};
+  const base = safeProviderBase(providerBase(id), !!key);
+  if (!base) throw new ProviderError(0, PROVIDERS[id].name + " has an unsafe base URL, so Winkit refused to send anything" + (key ? " — your key was not sent" : "") + ". Provider bases must be https, or http on loopback" + (key ? "" : "/LAN with no key") + ". Fix it in Models, then retry.");
   let res;
   try {
-    res = await fetch(providerBase(id) + path, {
+    res = await fetch(base + path, {
       method: opts.method || "GET",
       headers: authHeaders(id, key),
       body: opts.body ? JSON.stringify(opts.body) : undefined,
