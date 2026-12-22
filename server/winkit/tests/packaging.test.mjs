@@ -520,6 +520,7 @@ test("piped single-file install.sh fetches every module the installer imports", 
     '  */lib/install-config.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/install-config.mjs";;',
     '  */lib/helper.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/helper.mjs";;',
     '  */lib/atomic-write.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/atomic-write.mjs";;',
+    '  */lib/timing.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/timing.mjs";;',
     '  */shared/hardware.mjs) src="$WINKIT_TEST_ROOT/shared/hardware.mjs";;',
     '  */shared/ollama-catalog.mjs) src="$WINKIT_TEST_ROOT/shared/ollama-catalog.mjs";;',
     '  */local-service.mjs) src="$WINKIT_TEST_ROOT/scripts/local-service.mjs";;',
@@ -544,6 +545,65 @@ test("piped single-file install.sh fetches every module the installer imports", 
   assert.equal(out.config.web, false, "--runner piped plan has no web");
   assert.equal(out.config.ref, "winkit-source");
   assert.equal(fs.existsSync(prefix), false, "dry-run writes nothing");
+});
+
+test("piped install.sh --helper also fetches helper.mjs and lib/service-unit.mjs", () => {
+  const dir = tmp("winkit-piped-helper-");
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  fs.copyFileSync(path.join(ROOT, "scripts", "install.sh"), path.join(dir, "install.sh"));
+  const stub = [
+    "#!/bin/sh",
+    'url=""; out=""',
+    'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; -*) shift;; *) url="$1"; shift;; esac; done',
+    'case "$url" in',
+    '  */lib/install-config.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/install-config.mjs";;',
+    '  */lib/helper.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/helper.mjs";;',
+    '  */lib/atomic-write.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/atomic-write.mjs";;',
+    '  */lib/timing.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/timing.mjs";;',
+    '  */lib/service-unit.mjs) src="$WINKIT_TEST_ROOT/scripts/lib/service-unit.mjs";;',
+    '  */shared/hardware.mjs) src="$WINKIT_TEST_ROOT/shared/hardware.mjs";;',
+    '  */shared/ollama-catalog.mjs) src="$WINKIT_TEST_ROOT/shared/ollama-catalog.mjs";;',
+    '  */local-service.mjs) src="$WINKIT_TEST_ROOT/scripts/local-service.mjs";;',
+    '  */install.mjs) src="$WINKIT_TEST_ROOT/scripts/install.mjs";;',
+    '  */helper.mjs) src="$WINKIT_TEST_ROOT/scripts/helper.mjs";;',
+    '  *) echo "unexpected url $url" >&2; exit 22;;',
+    "esac",
+    'cp "$src" "$out"',
+    "",
+  ].join("\n");
+  fs.writeFileSync(path.join(bin, "curl"), stub, { mode: 0o755 });
+  const prefix = path.join(dir, "prefix");
+  const r = spawnSync("bash", ["-s", "--", "--helper", "--dry-run", "--json", "--prefix", prefix], {
+    cwd: dir,
+    encoding: "utf8",
+    input: fs.readFileSync(path.join(dir, "install.sh"), "utf8"),
+    env: { ...process.env, PATH: bin + ":" + process.env.PATH, WINKIT_TEST_ROOT: ROOT },
+  });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.dryRun, true);
+  assert.equal(fs.existsSync(prefix), false, "dry-run writes nothing");
+});
+
+test("piped install.sh gives a plain error when a module download fails", () => {
+  const dir = tmp("winkit-piped-fail-");
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "curl"), "#!/bin/sh\nexit 22\n", { mode: 0o755 });
+  const prefix = path.join(dir, "prefix");
+  const r = spawnSync("bash", ["-s", "--", "--dry-run", "--json", "--prefix", prefix], {
+    cwd: dir,
+    encoding: "utf8",
+    input: fs.readFileSync(path.join(ROOT, "scripts", "install.sh"), "utf8"),
+    env: { ...process.env, PATH: bin + ":" + process.env.PATH },
+  });
+  assert.notEqual(r.status, 0, `expected failure\nstdout:\n${r.stdout}\nstderr:\n${r.stderr}`);
+  assert.match(r.stderr, /install failed: could not download/);
+  assert.match(r.stderr, /check your connection/);
+  assert.doesNotMatch(r.stderr, /unbound variable/);
+  assert.equal(fs.existsSync(prefix), false, "failed download must not create the prefix");
 });
 
 test("prefix and git option-injection guards", () => {

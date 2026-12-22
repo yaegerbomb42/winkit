@@ -37,9 +37,9 @@ export type FunnelState = {
 };
 
 export const FUNNEL_STEPS: { id: FunnelStep; label: string; hint: string; eta: string }[] = [
-  { id: "provider", label: "Connect a model", hint: "Paste any API key — free tiers work", eta: "~30 seconds" },
+  { id: "provider", label: "Connect a model", hint: "Paste any API key — free tiers work, Ollama needs none", eta: "~30 seconds" },
   { id: "compute", label: "Start your VM", hint: "A private Linux desktop the agent works in", eta: "usually under a minute" },
-  { id: "starter", label: "Get a first win", hint: "One click builds something real", eta: "a few minutes" },
+  { id: "starter", label: "Get a first win", hint: "Describe something real in the input bar", eta: "a few minutes" },
 ];
 
 export const FUNNEL_KEY = "winkit.ignition.v1";
@@ -308,35 +308,35 @@ export function explainProviderError(raw: string | null | undefined, providerLab
     return {
       kind: "invalid-key",
       title: `${providerLabel} rejected that key.`,
-      action: "Check for a truncated paste, or create a fresh key and paste it again.",
+      action: "Check for a truncated paste, or create a fresh key in the provider dashboard and paste it again. Nothing was saved.",
       verdict: "Invalid",
     };
   if (/\b402\b|payment required|insufficient.*(balance|credit|funds)|billing/i.test(t))
     return {
       kind: "payment-required",
       title: `${providerLabel} says this account has no credit.`,
-      action: "Add credit (or enable billing) in the provider dashboard, then paste the key again — or use the local Ollama lane, which is free.",
+      action: "Add credit (or enable billing) in the provider dashboard, then paste the key again — or use the local Ollama lane, which is free. Nothing was saved.",
       verdict: "Invalid",
     };
   if (/\b429\b|rate.?limit|too many requests|quota/i.test(t))
     return {
       kind: "rate-limited",
       title: `${providerLabel} accepted the key but is rate-limiting or out of quota.`,
-      action: "Wait a minute and retry, or add a second free provider — Winkit fails over automatically.",
+      action: "The key is saved — wait a minute before the first task, or add a second provider and Winkit will fail over.",
       verdict: "Unchecked",
     };
   if (/\b404\b|model.*(not found|does not exist|unknown)|unknown model/i.test(t))
     return {
       kind: "model-not-found",
       title: "The key works, but that model id doesn't exist on this provider.",
-      action: "Pick one of the models the probe listed — ids are provider-specific.",
+      action: "Pick one of the provider's listed models — ids are provider-specific.",
       verdict: "Unchecked",
     };
   if (/fetch failed|econnrefused|enotfound|network|timed? ?out|unreachable|socket/i.test(t))
     return {
       kind: "unreachable",
-      title: `Couldn't reach ${providerLabel}.`,
-      action: "Check your connection (or that the local server is running), then test again. You can save now and verify later.",
+      title: `Couldn't reach ${providerLabel} to verify the key.`,
+      action: "The key is saved as Unchecked — check your connection and test it from Settings, or just run a task and see.",
       verdict: "Unchecked",
     };
   return {
@@ -486,7 +486,7 @@ export type EmptyStateCopy = { title: string; hint: string; action: string };
 export const EMPTY_STATES: Record<EmptySurface, EmptyStateCopy> = {
   profiles: {
     title: "No model connected yet",
-    hint: "Paste any API key — Groq, Gemini and Cerebras have free tiers, Ollama needs no key at all.",
+    hint: "Paste any API key — Groq, Gemini, Z.AI and Cloudflare have free tiers, Mistral and Cerebras need a paid/trial account, Ollama needs no key at all.",
     action: "Paste a key above",
   },
   memories: {
@@ -496,8 +496,8 @@ export const EMPTY_STATES: Record<EmptySurface, EmptyStateCopy> = {
   },
   runs: {
     title: "No runs yet",
-    hint: "Your first run takes one click — pick a starter and watch the VM build it.",
-    action: "Pick a starter",
+    hint: "Your first run starts from a task — type something real in the input bar.",
+    action: "Write a task",
   },
   connectors: {
     title: "No connectors yet",

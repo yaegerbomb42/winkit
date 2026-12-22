@@ -36,8 +36,10 @@ beside the task bar:
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
 ```
 
-macOS / Linux, Node 22+. Installs under `~/.winkit`, no admin password.
-Want to look before you leap? This changes nothing:
+macOS / Linux, Node 22+ (git is only needed for the default clone path).
+Installs under `~/.winkit`, no admin password; by default it also sets up
+a local Ollama model and an optional computer-use VM (add `--no-ollama`
+to skip those). Want to look before you leap? This changes nothing:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash -s -- --check
