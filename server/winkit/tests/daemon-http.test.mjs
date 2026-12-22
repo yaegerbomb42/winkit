@@ -26,7 +26,7 @@ async function waitUp() {
 
 test.before(async () => {
   child = spawn(process.execPath, ["public/winkit.mjs", "http://localhost:3000", "--no-open"], {
-    env: { ...process.env, WINKIT_HOME: HOME, WINKIT_PORT: String(PORT), WINKIT_NO_AUTO_DOCKER: "1", WINKIT_BUILD_SHA: BUILD_SHA },
+    env: { ...process.env, WINKIT_HOME: HOME, WINKIT_PORT: String(PORT), WINKIT_NO_AUTO_DOCKER: "1", WINKIT_BUILD_SHA: BUILD_SHA, OPENROUTER_API_KEY: "", GROQ_API_KEY: "", OPENAI_API_KEY: "", ANTHROPIC_API_KEY: "" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (d) => {
@@ -235,4 +235,31 @@ test("HTTP: checkpoints via daemon routes", async () => {
   assert.equal(fs.readFileSync(path.join(work, "hello.txt"), "utf8"), "hello\n");
   assert.equal((await fetch(BASE + "/workspace/rollback", { method: "POST", headers: auth, body: JSON.stringify({ targetSha: "zz" }) })).status, 400);
   assert.equal((await fetch(BASE + "/workspace/diff?from=" + a + "&to=" + b)).status, 401);
+});
+
+test("HTTP: doomed run is rejected 422 before 202/reserve, slot stays free", async () => {
+  await ensureSession();
+  const auth = { authorization: "Bearer " + session, "content-type": "application/json" };
+  const post = (body) => fetch(BASE + "/runs", { method: "POST", headers: auth, body: JSON.stringify(body) });
+  // No provider/key/model at all: used to answer 202, reserve the slot and
+  // create a journal, then die in-stream. Now: honest 422 up front.
+  const r1 = await post({ prompt: "do a thing" });
+  assert.equal(r1.status, 422);
+  const b1 = await r1.json();
+  assert.equal(b1.code, "provider_key_missing");
+  assert.match(b1.error, /add a provider key/i);
+  assert.equal(b1.runId, undefined);
+  // Legacy shape naming a key-required provider without a key: also doomed.
+  const r2 = await post({ task: "do a thing", provider: "openrouter", model: "some/model:free" });
+  assert.equal(r2.status, 422);
+  assert.equal((await r2.json()).code, "provider_key_missing");
+  // Missing vault profile: 422, not a stderr frame after 202.
+  const r3 = await post({ prompt: "do a thing", provider: { profileId: "no-such-profile" } });
+  assert.equal(r3.status, 422);
+  assert.equal((await r3.json()).code, "provider_profile_not_found");
+  // Slot/journal untouched: a repeat is another 422 (never 409 wedged),
+  // and no run was listed for the rejected attempts.
+  assert.equal((await post({ prompt: "do a thing" })).status, 422);
+  const listed = await (await fetch(BASE + "/runs", { headers: auth })).json();
+  assert.ok(!listed.runs.some((r) => r.status === "running"), "no doomed run left running");
 });

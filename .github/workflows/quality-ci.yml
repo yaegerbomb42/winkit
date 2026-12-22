@@ -1,6 +1,7 @@
 name: quality-ci
 # Dependency-free quality gates for the static site and the ops checks:
 #   perf-budget   ops/scripts/perf-budget.mjs  (step 91 surface budgets: app/landing/catalog; runtime UNCERTAIN)
+#   oss-license   ops/scripts/oss-notices.mjs   (step 98 license policy + THIRD_PARTY_NOTICES freshness)
 #   check-bridge  ops/scripts/check-bridge.mjs  (Winkit-only app audit: sslip/localhost)
 #   winkit-smoke  apps/winkit/smoke/*.mjs       (Pages export smoke + export/source drift)
 #   link-check    runs a link-check script only if the repo has one (none yet)
@@ -55,6 +56,16 @@ jobs:
             }
           if (failed) process.exit(1);
           EOF
+  oss-license:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: OSS license policy + notices freshness
+        run: node ops/scripts/oss-notices.mjs --check
   check-bridge:
     runs-on: ubuntu-latest
     timeout-minutes: 10
