@@ -49,7 +49,16 @@ export function normalizeBudget(spec = {}) {
     if (!finitePositive(spec[name])) throw new Error(`${name} must be a positive number when set`);
     return spec[name];
   };
-  return { durationMs, untilDone, tokenCeiling: ceiling("tokenCeiling"), costCeiling: ceiling("costCeiling") };
+  // Canonical persistent budget spells it costCeilingUsd (persistent-mode);
+  // the governor's own costCeiling is the legacy alias. Accepting only the
+  // alias silently dropped the cost bound in production wiring, where the
+  // normalized spec budget is passed straight through.
+  const costCeiling = ceiling("costCeiling");
+  const costCeilingUsd = ceiling("costCeilingUsd");
+  if (costCeiling != null && costCeilingUsd != null && costCeiling !== costCeilingUsd) {
+    throw new Error("costCeiling and costCeilingUsd disagree");
+  }
+  return { durationMs, untilDone, tokenCeiling: ceiling("tokenCeiling"), costCeiling: costCeiling ?? costCeilingUsd };
 }
 
 /** Lexical path normalization (no fs): resolves "." / "..", unifies slashes. */
@@ -83,7 +92,7 @@ export class PersistentGovernor {
    * @param {(reason: string) => Promise<void>|void} [opts.onCheckpoint]
    * @param {(signal: object) => void} [opts.onSignal] replan/escalate/etc.
    */
-  constructor({ budget, territory = {}, stall = {}, cwd = null, now = Date.now, journal = null, onCheckpoint = null, onSignal = null } = {}) {
+  constructor({ budget, territory = {}, stall = {}, cwd = null, now = Date.now, journal = null, onCheckpoint = null, onSignal = null, initialElapsedMs = 0 } = {}) {
     this.budget = normalizeBudget(budget);
     this.territory = {
       paths: (territory.paths ?? []).map((p) => normalizePath(p)),
@@ -102,6 +111,12 @@ export class PersistentGovernor {
     this.stopReason = null;
     this.startedAt = null;
     this.pausedTotalMs = 0;
+    // Active time already consumed before this governor existed (daemon
+    // restart / checkpoint restore). Without it the mid-chain deadline
+    // reset to the full budget on every restart: 59m into a 60m run, a
+    // fresh governor granted another 60m before its cutoff could fire.
+    this.seedElapsedMs = 0;
+    if (initialElapsedMs) this.seedElapsed(initialElapsedMs);
     this.pausedAt = null;
     this.lastProgressAt = null;
     this.lastProgress = null;
@@ -133,11 +148,34 @@ export class PersistentGovernor {
     return this.snapshot();
   }
 
+  /**
+   * Restore already-consumed active time. Pre-start only: seeding a live
+   * governor would be a silent clock reset, so it throws instead.
+   */
+  seedElapsed(ms) {
+    if (this.state !== "idle") throw new Error("seedElapsed must be called before start");
+    if (!Number.isFinite(ms) || ms < 0) throw new Error("seedElapsed requires a finite non-negative ms");
+    this.seedElapsedMs = ms;
+    return this.seedElapsedMs;
+  }
+
+  /**
+   * Exclude a slept/offline span the engine detected via heartbeat gap:
+   * the budget clock and stall window both freeze across it, matching the
+   * engine's active-time accounting (sleep never consumes the deadline).
+   */
+  excludeElapsed(ms) {
+    if (!Number.isFinite(ms) || ms < 0) throw new Error("excludeElapsed requires a finite non-negative ms");
+    this.pausedTotalMs += ms;
+    if (this.lastProgressAt != null) this.lastProgressAt += ms;
+    return this.elapsedMs();
+  }
+
   /** Active (non-paused) elapsed time. Paused/killed/stopped time is frozen. */
   elapsedMs(at = this.now()) {
-    if (this.startedAt == null) return 0;
+    if (this.startedAt == null) return this.seedElapsedMs;
     const end = this.pausedAt ?? at;
-    return Math.max(0, end - this.startedAt - this.pausedTotalMs);
+    return Math.max(0, this.seedElapsedMs + end - this.startedAt - this.pausedTotalMs);
   }
 
   remaining() {

@@ -230,7 +230,10 @@ export class PersistentRunEngine {
       this.state = from;
       this._emit(persistentStateEvent({ persistentId: this.persistentId, chainIndex: this.nextChain, state: "running", reason: "heartbeat restored; sleep excluded from budget" }));
       this._checkpoint();
-      return;
+      // Governor clock freezes across sleep too, then falls through so a
+      // deadline genuinely crossed on wake is enforced this tick, not one
+      // heartbeat later.
+      try { this.governor?.excludeElapsed(sleptMs); } catch {}
     }
     if (this.governor) {
       try {
@@ -296,6 +299,9 @@ export class PersistentRunEngine {
     if (this.loopPromise) return this.loopPromise;
     try {
       if (this.governor?.state === "idle") {
+        // Seed restored active time BEFORE start so the mid-chain deadline
+        // is the remaining budget, not a fresh full budget per restart.
+        if (this.usage.elapsedMs) this.governor.seedElapsed(this.usage.elapsedMs);
         this.governor.start();
         // Seed restored usage so ceilings survive daemon restart.
         if (this.usage.tokens || this.usage.costUsd) this.governor.recordUsage({ tokens: this.usage.tokens, cost: this.usage.costUsd });
@@ -396,7 +402,11 @@ export class PersistentRunEngine {
             return this._finish("error", `heartbeat lost ${this.sleepRetries} times; giving up`);
           }
           this._setState("sleeping", `heartbeat lost (${e.kind || e.code}); budget clock frozen`);
+          try { if (this.governor?.state === "running") this.governor.pause("heartbeat-lost"); } catch {}
           await Promise.race([this.sleep(this.spec.budget.heartbeatMs), this._wait()]);
+          try {
+            if (this.governor?.state === "paused" && this.governor.pauseReason === "heartbeat-lost" && !this.pauseRequested && !this.stopRequested) this.governor.resume();
+          } catch {}
           if (this.stopRequested) return this._finish("stopped", this.stopReason || "stopped by user");
           this._setState("running", "heartbeat restored; retrying chain " + (chainIndex + 1));
           continue;

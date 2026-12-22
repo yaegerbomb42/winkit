@@ -200,3 +200,50 @@ test("80% budget warning fires once per ceiling; report summarizes usage", () =>
   assert.equal(journal.filter((e) => e.type === "governor.budget-warning").length, 1);
   assert.match(gov.report(), /tokens 85 \/ 100/);
 });
+
+test("step58: canonical costCeilingUsd is honored, conflicting spellings rejected", async () => {
+  assert.equal(normalizeBudget({ durationMs: 60_000, costCeilingUsd: 5 }).costCeiling, 5);
+  assert.equal(normalizeBudget({ durationMs: 60_000, costCeiling: 5, costCeilingUsd: 5 }).costCeiling, 5);
+  assert.throws(() => normalizeBudget({ durationMs: 60_000, costCeiling: 5, costCeilingUsd: 6 }), /costCeiling/);
+  assert.throws(() => normalizeBudget({ durationMs: 60_000, costCeilingUsd: -1 }), /costCeiling/);
+  const { gov } = harness({ budget: { durationMs: 60_000, costCeilingUsd: 0.5 } });
+  gov.start();
+  gov.recordUsage({ cost: 0.5 });
+  await gov.settled();
+  assert.equal(gov.stopReason, "budget-cost");
+});
+
+test("step58: seeded elapsed survives restart; deadline fires on remaining, not full budget", async () => {
+  const { gov, advance } = harness({ budget: { durationMs: 3_600_000 } });
+  gov.seedElapsed(59 * 60_000); // 59m of a 60m budget consumed before daemon restart
+  gov.start();
+  assert.equal(gov.elapsedMs(), 59 * 60_000);
+  assert.equal(gov.remaining().timeRemainingMs, 60_000);
+  advance(59_999);
+  gov.recordProgress("step");
+  assert.equal(gov.tick().action, "continue");
+  advance(1);
+  assert.equal(gov.tick().reason, "budget-time");
+  await gov.settled();
+  assert.equal(gov.state, "stopped");
+  // Seeding is a pre-start restore operation, never a mid-run clock reset.
+  assert.throws(() => gov.seedElapsed(0), /before start/);
+  const bad = harness();
+  assert.throws(() => bad.gov.seedElapsed(-1), /seedElapsed/);
+  assert.throws(() => bad.gov.seedElapsed(Number.NaN), /seedElapsed/);
+  const ctor = harness({ initialElapsedMs: 30_000 });
+  ctor.gov.start();
+  assert.equal(ctor.gov.remaining().timeRemainingMs, 30_000);
+});
+
+test("step58: excluded sleep span does not consume budget or stall window", () => {
+  const { gov, advance } = harness({ budget: { durationMs: 3_600_000 }, stall: { windowMs: 60_000, maxStalls: 0 } });
+  gov.start();
+  advance(10 * 60_000);
+  gov.recordProgress("work");
+  advance(2 * 3_600_000); // machine asleep 2h; engine heartbeat gap detects it
+  gov.excludeElapsed(2 * 3_600_000 - 15_000);
+  assert.equal(gov.elapsedMs(), 10 * 60_000 + 15_000);
+  assert.equal(gov.tick().action, "continue"); // no budget-time, no stall escalation
+  assert.throws(() => gov.excludeElapsed(-1), /excludeElapsed/);
+});
