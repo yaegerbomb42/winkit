@@ -874,10 +874,40 @@ function loadSettings() {
 let settings = loadSettings();
 /* Providers added via the picker (models.dev catalog / custom endpoints)
    merge into PROVIDERS so runs, validation and routing treat them like
-   built-ins. No demo provider exists. */
+   built-ins. No demo provider exists. The local/notFree flags must
+   survive the reload: without local, hasUsableModel() demands a key a
+   keyless local provider never had and a connected model reads as
+   "No model yet"; without notFree, a paid provider reads as free.
+   Entries saved before the flags were persisted derive local from the
+   base host (same loopback/private classes safeProviderBase allows). */
+function customProviderEntry(id, c, builtin, hasKey) {
+  if (!c || typeof c !== "object") return null;
+  const base = safeProviderBase(c.base, !!hasKey);
+  if (!base) return null;
+  const host = new URL(base).hostname.toLowerCase();
+  const localHost = host === "localhost" || host.endsWith(".localhost") ||
+    host === "::1" || host.startsWith("127.") || host.endsWith(".local") ||
+    host.startsWith("10.") || host.startsWith("192.168.") ||
+    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
+  const prev = builtin || {};
+  return {
+    name: c.name || prev.name || id,
+    tagline: prev.tagline || "",
+    base,
+    keyUrl: (typeof c.doc === "string" && c.doc.startsWith("https://")) ? c.doc : (prev.keyUrl || ""),
+    keyHint: prev.keyHint || "",
+    note: prev.note || "",
+    freeModels: prev.freeModels || [],
+    defaultModel: prev.defaultModel || "",
+    paceMs: prev.paceMs || 0,
+    local: typeof c.local === "boolean" ? c.local : (prev.local || localHost),
+    notFree: typeof c.notFree === "boolean" ? c.notFree : !!prev.notFree
+  };
+}
 for (const [id, c] of Object.entries(settings.customProviders || {})) {
-  const base = c && safeProviderBase(c.base, !!settings.keys[id]);
-  if (base) PROVIDERS[id] = { name: c.name || id, tagline: "", base, keyUrl: (typeof c.doc === "string" && c.doc.startsWith("https://")) ? c.doc : "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
+  const entry = customProviderEntry(id, c, PROVIDERS[id], !!settings.keys[id]);
+  if (entry) PROVIDERS[id] = entry;
 }
 let strangerAssignment = { experiment: "", variant: "" };
 const VAULT_KEY = "winkit.v2.browserVault";
