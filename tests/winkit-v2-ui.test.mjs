@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-20-14"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-21-15"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -578,3 +578,11 @@ assert.ok(studioJs.includes("Type what you want done first"), "empty Start expla
 console.log("replay-fresh + empty-start checks passed");
 assert.ok(studioJs.includes('<form id="compose" novalidate>'), "compose form novalidate so empty-Start note is reachable (native required bubble must not intercept)");
 console.log("empty-start novalidate check passed");
+
+/* VM pane renders container-evidence degradation (#413): a claimed
+   running/paused session whose container vanished/mismatched must not
+   read as a live VM — degraded label + detail, no fake screen. */
+assert.ok(js.includes("evidence") && js.includes("degraded"), "VM pane reads session.evidence.degraded");
+assert.ok(js.includes("DEGRADED"), "VM pane labels degraded session state");
+assert.ok(/degraded[\s\S]{0,400}ensure\/resume to reconcile/.test(js) || js.includes("evidence.detail"), "degraded VM pane shows evidence detail / reconcile step");
+console.log("vm degraded-label checks passed");
