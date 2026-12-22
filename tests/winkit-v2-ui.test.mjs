@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-22-multi-context-panel"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-22-extensions"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -458,7 +458,9 @@ assert.ok(!/encodeReplay[\s\S]{0,900}settings\.keys/.test(js), "replay payload n
 assert.ok(js.includes("beforeinstallprompt"), "PWA install prompt captured");
 assert.ok(Array.isArray(manifest.shortcuts) && manifest.shortcuts.length >= 2, "manifest shortcuts");
 /* Replay round-trip via extracted helpers with stubbed globals. */
-const replaySrc = ["normalizeJournalEntry", "normalizeJournal", "runJournal", "tokCount", "runTokens", "encodeReplay", "decodeReplay"].map(extract).join("\n");
+const replaySrc = ["normalizeJournalEntry", "normalizeJournal", "runJournal", "tokCount", "runTokens",
+  "shareSecretPatterns", "redactShareText", "shareKeyIsSecret", "redactShareValue", "checkpointExport",
+  "encodeReplay", "decodeReplay"].map(extract).join("\n");
 const replayFns = eval("(() => { const runVerification = (r) => r.verification === 'verified' ? 'verified' : 'unverified'; " + replaySrc + "; return { encodeReplay, decodeReplay }; })()");
 const rt = replayFns.decodeReplay(replayFns.encodeReplay({ task: "T\u00e9st \u2603", status: "done", presetLabel: "10m", elapsedMs: 1000, engine: "this tab", model: "m", verification: "unverified", startedAt: 1, output: "hello", journal: [{ atMs: 0, kind: "start", text: "go" }] }));
 assert.equal(rt.task, "T\u00e9st \u2603");
