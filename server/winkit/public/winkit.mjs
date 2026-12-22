@@ -16528,7 +16528,7 @@ const gwDataUrl = (img) => "data:" + img.mediaType + ";base64," + img.data;
 
 function gwAuthHeaders(profile, style) {
   const h = { "content-type": "application/json" };
-  if (!profile.apiKey || profile.authScheme === "none") return h;
+  if (!profile.apiKey || profile.authScheme === "none" || profile.authScheme === "query") return h;
   if (profile.authScheme === "header") { h[style === "google" ? "x-goog-api-key" : "x-api-key"] = profile.apiKey; return h; }
   if (style === "anthropic") h["x-api-key"] = profile.apiKey;
   else h.authorization = "Bearer " + profile.apiKey;
@@ -16886,33 +16886,37 @@ export const gatewayAdapters = {
       return { url: gwQueryKey(base + "/v1/messages", profile), headers: { ...gwAuthHeaders(profile, "anthropic"), "anthropic-version": "2023-06-01" }, body };
     },
     parser() {
+      const toolBlocks = new Set();
+      let sawTerminal = false;
       return {
         push(data) {
           const j = safeJson(data) || {};
           const upstreamError = upstreamErrorMessage(j);
-          if (upstreamError) return [{ type: "error", message: upstreamError }];
+          if (upstreamError) { sawTerminal = true; return [{ type: "error", message: upstreamError }]; }
           const out = [];
           if (j.type === "message_start") out.push({ type: "start", id: j.message && j.message.id, inputTokens: (j.message && j.message.usage && j.message.usage.input_tokens) || 0 });
           else if (j.type === "content_block_start" && j.content_block) {
-            if (j.content_block.type === "tool_use") out.push({ type: "tool_start", index: j.index || 0, id: j.content_block.id, name: j.content_block.name });
+            if (j.content_block.type === "tool_use") { toolBlocks.add(j.index || 0); out.push({ type: "tool_start", index: j.index || 0, id: j.content_block.id, name: j.content_block.name }); }
             else if (j.content_block.type === "text" && j.content_block.text) out.push({ type: "text", text: j.content_block.text });
           } else if (j.type === "content_block_delta" && j.delta) {
             const d = j.delta;
             if (d.type === "text_delta") out.push({ type: "text", text: d.text || "" });
             else if (d.type === "thinking_delta") out.push({ type: "thinking", text: d.thinking || "" });
             else if (d.type === "input_json_delta") out.push({ type: "tool_delta", index: j.index || 0, json: d.partial_json || "" });
-          } else if (j.type === "content_block_stop") out.push({ type: "tool_end", index: j.index || 0 });
+          } else if (j.type === "content_block_stop") { if (toolBlocks.delete(j.index || 0)) out.push({ type: "tool_end", index: j.index || 0 }); }
           else if (j.type === "message_delta") {
             if (j.usage && j.usage.output_tokens !== undefined) out.push({ type: "usage", outputTokens: j.usage.output_tokens || 0 });
             const sr = j.delta && j.delta.stop_reason;
-            if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" });
-          }
+            if (sr) { sawTerminal = true; out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" }); }
+          } else if (j.type === "message_stop") sawTerminal = true;
           return out;
         },
-        end: () => [],
+        end: () => (sawTerminal ? [] : [{ type: "error", message: "upstream stream ended before completion (truncated)" }]),
       };
     },
     parseResponse(j) {
+      const upstreamError = upstreamErrorMessage(j);
+      if (upstreamError) return [{ type: "error", message: upstreamError }];
       const out = [{ type: "start", id: j.id, inputTokens: (j.usage && j.usage.input_tokens) || 0 }];
       let idx = 0;
       for (const c of j.content || []) {
@@ -16979,12 +16983,24 @@ export const gatewayAdapters = {
       let finish = null;
       let sawTool = false;
       let sawRefusal = false;
+      let sawAny = false;
+      let sawError = false;
+      const flushTools = (out) => {
+        for (const [k, t] of tools) {
+          if (t.started) continue;
+          t.started = true;
+          out.push({ type: "tool_start", index: k, id: t.id, name: t.name });
+          for (const json of t.buffered) out.push({ type: "tool_delta", index: k, json });
+          t.buffered = [];
+        }
+      };
       return {
         push(data) {
-          if (data.trim() === "[DONE]") return [];
+          if (data.trim() === "[DONE]") { sawAny = true; return []; }
           const j = safeJson(data) || {};
           const upstreamError = upstreamErrorMessage(j);
-          if (upstreamError) return [{ type: "error", message: upstreamError }];
+          if (upstreamError) { sawError = true; return [{ type: "error", message: upstreamError }]; }
+          if (Object.keys(j).length) sawAny = true;
           const out = [];
           if (j.usage) out.push({ type: "usage", inputTokens: j.usage.prompt_tokens || 0, outputTokens: j.usage.completion_tokens || 0, cacheReadTokens: cachedTokensFromUsage(j.usage) });
           const ch = (j.choices && j.choices[0]) || {};
@@ -16996,17 +17012,31 @@ export const gatewayAdapters = {
           for (const tc of d.tool_calls || []) {
             const k = tc.index === undefined ? 0 : tc.index;
             const fn = tc.function || {};
-            if (!tools.has(k) || (tc.id && tools.get(k) !== tc.id)) {
-              tools.set(k, tc.id || "call_" + k);
+            let t = tools.get(k);
+            if (!t || (tc.id && t.id !== tc.id && t.started)) {
+              t = { id: tc.id || "call_" + k, name: "", started: false, buffered: [] };
+              tools.set(k, t);
               sawTool = true;
-              out.push({ type: "tool_start", index: k, id: tools.get(k), name: fn.name || "" });
             }
-            if (typeof fn.arguments === "string" && fn.arguments) out.push({ type: "tool_delta", index: k, json: fn.arguments });
+            if (tc.id && !t.started) t.id = tc.id;
+            if (typeof fn.name === "string" && fn.name) t.name += fn.name;
+            else if (!t.started && t.name) flushTools(out);
+            if (typeof fn.arguments === "string" && fn.arguments) {
+              if (t.started) out.push({ type: "tool_delta", index: k, json: fn.arguments });
+              else t.buffered.push(fn.arguments);
+            }
           }
-          if (ch.finish_reason) finish = ch.finish_reason;
+          if (ch.finish_reason) { finish = ch.finish_reason; flushTools(out); }
           return out;
         },
-        end: () => [{ type: "stop", reason: sawTool ? "tool_use" : sawRefusal ? "content_filter" : stopFromOpenAI(finish) }],
+        end() {
+          if (sawError) return [];
+          if (!sawAny) return [{ type: "error", message: "upstream stream ended before completion (truncated)" }];
+          const out = [];
+          flushTools(out);
+          out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal ? "content_filter" : stopFromOpenAI(finish) });
+          return out;
+        },
       };
     },
     parseResponse(j) {
@@ -17073,11 +17103,12 @@ export const gatewayAdapters = {
       let next = 0;
       let sawTool = false;
       let sawRefusal = false;
+      let sawTerminal = false;
       return {
         push(data) {
           const j = safeJson(data) || {};
           const upstreamError = upstreamErrorMessage(j) || (j.type === "response.failed" ? String(j.response?.error?.message || "upstream response failed") : "");
-          if (upstreamError) return [{ type: "error", message: upstreamError }];
+          if (upstreamError) { sawTerminal = true; return [{ type: "error", message: upstreamError }]; }
           const out = [];
           if (j.type === "response.created") out.push({ type: "start", id: j.response && j.response.id });
           else if (j.type === "response.output_text.delta" && j.delta) out.push({ type: "text", text: j.delta });
@@ -17099,14 +17130,17 @@ export const gatewayAdapters = {
             const u = (j.response && j.response.usage) || {};
             out.push({ type: "usage", inputTokens: u.input_tokens || 0, outputTokens: u.output_tokens || 0, cacheReadTokens: cachedTokensFromUsage(u) });
             const incompleteReason = j.response?.incomplete_details?.reason;
+            sawTerminal = true;
             out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal || incompleteReason === "content_filter" ? "content_filter" : j.type === "response.incomplete" ? "max_tokens" : "end_turn" });
           }
           return out;
         },
-        end: () => [],
+        end: () => (sawTerminal ? [] : [{ type: "error", message: "upstream stream ended before completion (truncated)" }]),
       };
     },
     parseResponse(j) {
+      const upstreamError = upstreamErrorMessage(j) || (j.status === "failed" ? String(j.error?.message || "upstream response failed") : "");
+      if (upstreamError) return [{ type: "error", message: upstreamError }];
       const out = [{ type: "start", id: j.id }];
       let i = 0;
       let sawRefusal = false;
@@ -17190,11 +17224,14 @@ export const gatewayAdapters = {
       let blocked = false;
       let finish = "";
       let usage = null;
+      let sawAny = false;
+      let sawError = false;
       return {
         push(data) {
           const j = safeJson(data) || {};
           const upstreamError = upstreamErrorMessage(j);
-          if (upstreamError) return [{ type: "error", message: upstreamError }];
+          if (upstreamError) { sawError = true; return [{ type: "error", message: upstreamError }]; }
+          if (Object.keys(j).length) sawAny = true;
           const out = [];
           const blockReason = j.promptFeedback && j.promptFeedback.blockReason;
           if (blockReason && blockReason !== "BLOCK_REASON_UNSPECIFIED") blocked = true;
@@ -17215,6 +17252,8 @@ export const gatewayAdapters = {
           return out;
         },
         end() {
+          if (sawError) return [];
+          if (!sawAny) return [{ type: "error", message: "upstream stream ended before completion (truncated)" }];
           const out = [];
           if (usage) out.push(usage);
           out.push({ type: "stop", reason: sawTool ? "tool_use" : blocked || GEMINI_FILTERED.has(finish) ? "content_filter" : finish === "MAX_TOKENS" ? "max_tokens" : "end_turn" });
