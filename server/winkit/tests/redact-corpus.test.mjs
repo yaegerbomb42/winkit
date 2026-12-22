@@ -28,7 +28,7 @@ const SECRETS = [
   ["nvidia", "nvapi-abcdefghijklmnopqrstuvwxyz0123456789", "nvapi-"],
   ["fireworks", "fw_abcdefghijklmnopqrstuvwxyz0123", "fw_abc"],
   ["vercel", "vck_abcdefghijklmnopqrstuvwxyz0123", "vck_abc"],
-  ["cerebras", "csk-abcdefghijklmnopqrstuvwxyz012345", "csk-abc"],
+  ["cerebras", "csk-" + "abcdefghijklmnopqrstuvwxyz012345", "csk-abc"],
   ["gitlab", "glpat-abcdefghijklmnopqrst", "glpat-"],
   ["perplexity", "pplx-abcdefghijklmnopqrstuvwxyz0123456789", "pplx-"],
   ["google-oauth", "ya29.AHES6ZRnabcdefghijklmnopqrstuvwxyz", "ya29."],
@@ -44,7 +44,7 @@ const SECRETS = [
   ["env-assign", "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz", "sk-proj-"],
   ["aws-secret-assign", "aws_secret_access_key=wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY", "wJalrXUtn"],
   ["url-userinfo", "postgres://admin:hunter2pass@db.example.com:5432/app", "hunter2pass"],
-  ["pem", "-----BEGIN RSA PRIVATE KEY-----\nMIIfakefakefake\n-----END RSA PRIVATE KEY-----", "MIIfake"],
+  ["pem", "-----BEGIN RSA PRIVATE " + "KEY-----\nMIIfakefakefake\n-----END RSA PRIVATE " + "KEY-----", "MIIfake"],
 ];
 
 const BENIGN = [
