@@ -4953,18 +4953,95 @@ export function assembleSystemPrompt({ safeMcpServers = {}, purposes = {}, servi
 
 /* ───────────────────────── runs ───────────────────────── */
 
+/** Hosts that always require an API key (canonical provider origins). */
+const KEY_REQUIRED_HOSTS = new Set([
+  "openrouter.ai", "api.groq.com", "api.cerebras.ai",
+  "generativelanguage.googleapis.com", "api.mistral.ai", "api.x.ai",
+  "api.openai.com", "api.anthropic.com",
+]);
+function isKeyRequiredHost(baseUrl) {
+  try { return KEY_REQUIRED_HOSTS.has(new URL(String(baseUrl || "")).hostname.toLowerCase()); }
+  catch { return false; }
+}
+
+/**
+ * Doomed-run preflight: provider resolution used to happen only after the run
+ * slot was reserved, the journal created and (detached) 202 answered, so a
+ * run with no usable provider/model/key was accepted and died later
+ * in-stream. Returns null when the run can plausibly reach a model, else
+ * { status: 422, code, error } for a provably-doomed config. Keyless local
+ * endpoints (Ollama/LM Studio), unknown keyless gateways and routing-backed
+ * runs (vault candidates supply model+key) are never rejected. Mirrors the
+ * provider branch in startRun exactly; keep the two in sync.
+ */
+export function runProviderPreflight(provider, opts = {}) {
+  const p = provider && typeof provider === "object" ? provider : {};
+  const resolveProfile = typeof opts.resolveProfile === "function" ? opts.resolveProfile : resolveProfileUpstream;
+  const fail = (code, error) => ({ status: 422, code, error });
+  const keyMissing = (what) => fail("provider_key_missing", what + " — add a provider key or connect a model, then retry");
+  let routed = null;
+  const hasRoutingCandidates = () => {
+    if (routed !== null) return routed;
+    routed = false;
+    if (p.routing && typeof p.routing === "object") {
+      try {
+        const fn = typeof opts.routingCandidates === "function"
+          ? opts.routingCandidates
+          : (routing) => { const plan = resolveRoutingPlan(routing, {}); return plan ? plan.candidates : null; };
+        const candidates = fn(p.routing);
+        routed = Array.isArray(candidates) && candidates.length > 0;
+      } catch { routed = false; }
+    }
+    return routed;
+  };
+  const profileFor = (id) => { try { return resolveProfile(id); } catch { return null; } };
+
+  if (p.profileId || p.useActiveProfile) {
+    const up = profileFor(p.profileId || null);
+    if (!up) return fail("provider_profile_not_found", "provider profile not found in host vault — reconnect the provider or pick another model, then retry");
+    if (up.protocol === "anthropic") {
+      // startRun nulls the translator for a keyless anthropic profile and has
+      // no fallback in this branch: the agent would spawn with an empty key.
+      return up.apiKey ? null : keyMissing("the selected provider profile has no API key");
+    }
+    if (!String(up.baseUrl || "").trim()) return fail("provider_base_url_required", "the selected provider profile has no base URL — reconnect the provider, then retry");
+    const tierModel = opts.tierModel || (opts.tier && up.tierModels ? up.tierModels[opts.tier] : "");
+    if (!String(p.model || tierModel || up.model || "").trim() && !hasRoutingCandidates()) {
+      return fail("model_required", "no model selected for this provider — pick a model, then retry");
+    }
+    if (!up.apiKey && isKeyRequiredHost(up.baseUrl) && !hasRoutingCandidates()) return keyMissing("the selected provider profile has no API key");
+    return null;
+  }
+  if (p.kind === "openai" || (p.protocol && p.protocol !== "anthropic")) {
+    if (!String(p.baseUrl || "").trim()) return fail("provider_base_url_required", "no provider base URL configured — connect a provider or pick a model, then retry");
+    if (!String(p.model || "").trim() && !hasRoutingCandidates()) {
+      return fail("model_required", "no model selected — pick a model, then retry");
+    }
+    if (!p.apiKey && isKeyRequiredHost(p.baseUrl) && !hasRoutingCandidates()) return keyMissing("no API key configured for this provider");
+    return null;
+  }
+  // Direct Anthropic: explicit key, else the vault active-profile fallback.
+  if (p.apiKey) return null;
+  const active = profileFor(null);
+  if (active && active.apiKey) return null;
+  return keyMissing("no provider key configured");
+}
+
 /**
  * Runs the agent. When opts.detached is true the run is independent of the HTTP socket:
  * the caller gets { runId } immediately and follows /runs/:id/stream.
  */
 async function startRun(w, req, res, body, opts = {}) {
+  // Doomed-run preflight before reserve/journal/202 (see runProviderPreflight).
+  const plan = sanitizeRuntimePlan(body && body.runtimePlan);
+  const preflight = runProviderPreflight(body && body.provider, { tier: plan && plan.tier ? plan.tier.model : undefined });
+  if (preflight) return json(res, preflight.status, { error: preflight.error, code: preflight.code });
   if (w.run) return json(res, 409, { error: "an agent is already running" });
   // Reserve the run slot synchronously so concurrent requests cannot both pass the checks below.
   const turnId = body.turnId && /^[\w-]{1,64}$/.test(String(body.turnId)) ? String(body.turnId) : "turn-" + Date.now().toString(36) + "-" + (++turnSeq);
   const runId = crypto.randomUUID();
   w.run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false };
   resetRunScopedState(w);
-  const plan = sanitizeRuntimePlan(body.runtimePlan);
   let journal;
   try {
     journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
