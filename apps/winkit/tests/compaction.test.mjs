@@ -223,3 +223,39 @@ test("token preflight: proof run strips harness overhead; turn cap compacts old 
   assert.equal(normal.compacted, false);
   assert.equal(normal.preflight.mode, "none");
 });
+
+test("token preflight: proof ask drops injected reminder blocks, keeps real user content", () => {
+  // Harness-shaped first turn sized to the real measurements: after
+  // system+tools were stripped, the injected <system-reminder> block kept
+  // verbatim in messages still cost 3,158 / 3,233 real input tokens.
+  const reminder = "<system-reminder>\n" + "workspace context line\n".repeat(560) + "</system-reminder>";
+  const ask = "Reply exactly: winkit cloud proof ok";
+  const harness = (blocks) => ({
+    model: "openai.gpt-oss-120b", system: bulky(40000),
+    messages: [{ role: "user", content: blocks.map((text) => ({ type: "text", text })) }],
+    tools: [{ name: "Bash", description: bulky(20000), inputSchema: { type: "object" } }],
+    toolChoice: { name: "Bash" }, thinking: { enabled: true, budgetTokens: 4096 },
+    stream: false, maxTokens: 100,
+  });
+  for (const blocks of [[reminder, ask], [ask, reminder]]) {
+    const req = harness(blocks);
+    const out = tokenPreflightCompact(req, { budget: 128000 });
+    assert.equal(out.preflight.mode, "proof-minimal");
+    assert.ok(out.after < 1000, "proof input under target: " + out.after);
+    assert.deepEqual(out.req.messages, [{ role: "user", content: [{ type: "text", text: ask }] }]);
+    assert.equal(out.req.toolChoice, undefined, "named tool_choice cannot ride with tools=[]");
+    assert.equal(out.req.thinking, undefined);
+    assert.equal(req.messages[0].content.length, 2, "input not mutated");
+  }
+  // Real user content next to the ask is never dropped (only system/tools strip).
+  const withDoc = tokenPreflightCompact(harness(["my notes " + bulky(8000), ask]), { budget: 128000 });
+  assert.equal(withDoc.preflight.mode, "proof-minimal");
+  assert.equal(withDoc.req.messages[0].content.length, 2, "user content preserved");
+  // An image attachment is not a proof run: nothing is stripped.
+  const withImage = harness([ask]);
+  withImage.messages[0].content.push({ type: "image", image: { mediaType: "image/png", data: bulky(4000) } });
+  assert.equal(tokenPreflightCompact(withImage, { budget: 128000 }).preflight.mode, "none");
+  // A real task that merely mentions proof/reply in a long block is untouched.
+  const task = harness(["Build the proof dashboard and reply with a summary. " + bulky(8000)]);
+  assert.equal(tokenPreflightCompact(task, { budget: 128000 }).preflight.mode, "none");
+});
