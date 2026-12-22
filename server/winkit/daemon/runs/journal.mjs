@@ -183,6 +183,44 @@ function tailLastSeq(file) {
   } finally { try { fs.closeSync(fd); } catch {} }
 }
 
+/**
+ * Last parseable frame via a tail seek (bounded window, widening only when
+ * the newest line is wider). A run:finished frame is always the last frame
+ * (append refuses terminal journals), so recovery/prune can find the
+ * terminal anchor without scanning a large journal. Null when no line
+ * parses with a positive safe-integer seq.
+ */
+function tailLastFrame(file) {
+  let fd;
+  try { fd = fs.openSync(file, "r"); } catch { return null; }
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (!size) return null;
+    let window = Math.min(size, 64 * 1024);
+    for (;;) {
+      const buf = Buffer.alloc(window);
+      const start = size - window;
+      fs.readSync(fd, buf, 0, window, start);
+      const lines = buf.toString("utf8").split("\n");
+      // First line may be a partial line when the window starts mid-file.
+      for (let k = lines.length - 1; k >= (start === 0 ? 0 : 1); k--) {
+        if (!lines[k].trim()) continue;
+        const f = safeJson(lines[k]);
+        if (f && Number.isSafeInteger(f.seq) && f.seq > 0) return f;
+        // Torn/corrupt newest line: step back one, like tailLastSeq.
+      }
+      if (start === 0) return null;
+      window = Math.min(size, window * 2);
+    }
+  } finally { try { fs.closeSync(fd); } catch {} }
+}
+
+/** Validated terminal status from a run:finished frame, or null. */
+function finishedStatus(frame) {
+  if (!frame || frame.type !== "winkit" || frame.event !== "run:finished") return null;
+  return QUEUE_FINAL_STATUS.includes(queueStatus(frame.status)) ? frame.status : null;
+}
+
 /** Monotonic per-run sequence + 512-frame ring + append-only NDJSON journal. */
 export class RunJournal {
   constructor(runId, { dir = RUNS_DIR, capacity = RING_CAPACITY, meta = {}, maxBytes = MAX_BYTES, now = Date.now } = {}) {
@@ -372,6 +410,18 @@ export class RunJournal {
       return persisted;
     }
     if (!QUEUE_FINAL_STATUS.includes(queueStatus(status))) throw new Error("invalid terminal run state");
+    // Durable-first, symmetric with pause()/resume(): journal the terminal
+    // transition before flipping meta. Terminal state used to live only in
+    // meta, so a meta-persist failure at finish + daemon restart before any
+    // retry left disk meta "running" — recovery resurrected a completed/
+    // stopped run as error/interrupted and the scheduler could re-queue
+    // (re-act) it. The run:finished frame is the anchor recovery and prune
+    // derive from when meta lags. A lost frame (tombstone/gap) does not
+    // block finish — the run is over; meta + metaDirty retry remain.
+    const frameExtra = {};
+    if (Number.isSafeInteger(extra.exitCode)) frameExtra.exitCode = extra.exitCode;
+    if (typeof extra.supersededBy === "string" && extra.supersededBy) frameExtra.supersededBy = extra.supersededBy.slice(0, 80);
+    try { this.append({ type: "winkit", event: "run:finished", runId: this.runId, status, ...frameExtra }); } catch {}
     this.writer = false;
     this.meta = { ...this.meta, ...extra, head: this.meta.head, chainVersion: 1, status, endedAt: new Date(this.now()).toISOString(), lastSeq: this.seq };
     // Terminal meta is the durable anchor: surface a failed write (retry
@@ -590,10 +640,26 @@ export function journalFor(runId, dir = RUNS_DIR) {
   let lifecycle = null;
   if (meta.status === "running" || meta.status === "paused") {
     for (const f of scanned.frames) {
-      if (f.type === "winkit" && (f.event === "run:paused" || f.event === "run:resumed")) lifecycle = f;
+      if (f.type === "winkit" && (f.event === "run:paused" || f.event === "run:resumed" || f.event === "run:finished")) lifecycle = f;
+    }
+    if (!lifecycle && !scanned.frames.length && !scanned.invalidAt) {
+      // Large journal: frames were not materialized. The finish frame is
+      // the last frame; trust the tail only when it is bound to the
+      // verified chain head/lastSeq from the full scan.
+      const tail = tailLastFrame(probe.file);
+      if (tail && tail.seq === scanned.lastSeq && tail.journalHash === scanned.head &&
+          tail.type === "winkit" && tail.event === "run:finished") lifecycle = tail;
     }
   }
-  if (meta.status === "running" && lifecycle?.event === "run:paused") {
+  if (lifecycle?.event === "run:finished" && finishedStatus(lifecycle)) {
+    // Terminal meta never landed (persist failure + restart): the durable
+    // finish frame is authoritative — never resurrect as error/interrupted.
+    probe.meta = { ...meta, status: lifecycle.status,
+      endedAt: lifecycle.t ? new Date(lifecycle.t).toISOString() : meta.endedAt || null,
+      ...(Number.isSafeInteger(lifecycle.exitCode) ? { exitCode: lifecycle.exitCode } : {}),
+      ...(typeof lifecycle.supersededBy === "string" ? { supersededBy: lifecycle.supersededBy } : {}),
+      lastSeq: seq, head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
+  } else if (meta.status === "running" && lifecycle?.event === "run:paused") {
     probe.meta = { ...meta, status: "paused", pausedAt: lifecycle.t ? new Date(lifecycle.t).toISOString() : meta.pausedAt || null,
       pauseReason: lifecycle.reason || meta.pauseReason || null, lastSeq: seq,
       head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
@@ -619,6 +685,27 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
     const id = f.slice(0, -".meta.json".length);
     let meta = loadRunMeta(id, dir);
     if (!meta) continue;
+    if (meta.status === "running" || meta.status === "paused") {
+      // A durable run:finished tail frame proves the run ended even when
+      // terminal meta never landed (persist failure + restart). Finalize
+      // from the frame; marking it interrupted would let the scheduler
+      // re-queue and re-act a completed/stopped run.
+      const tail = tailLastFrame(path.join(dir, id + ".ndjson"));
+      if (finishedStatus(tail)) {
+        meta = {
+          ...meta,
+          status: tail.status,
+          endedAt: tail.t ? new Date(tail.t).toISOString() : meta.endedAt || new Date(now).toISOString(),
+          ...(Number.isSafeInteger(tail.exitCode) ? { exitCode: tail.exitCode } : {}),
+          ...(typeof tail.supersededBy === "string" ? { supersededBy: tail.supersededBy } : {}),
+          lastSeq: tail.seq,
+          ...(typeof tail.journalHash === "string" ? { head: tail.journalHash } : {}),
+        };
+        delete meta.interrupted;
+        try { replace(path.join(dir, id + ".meta.json"), JSON.stringify(meta)); } catch {}
+        journals.delete(id);
+      }
+    }
     if (meta.status === "running") {
       const started = Date.parse(meta.startedAt || "") || 0;
       // A recorded PID decides immediately; without one, only age can prove the run is stale.

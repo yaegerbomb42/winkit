@@ -124,7 +124,7 @@ test("meta written atomically (no temp litter), clock injected", () => {
   t = 2000; j.finish("completed");
   const meta = JSON.parse(fs.readFileSync(path.join(dir, "run-atomic.meta.json"), "utf8"));
   assert.equal(meta.status, "completed");
-  assert.equal(meta.lastSeq, 1);
+  assert.equal(meta.lastSeq, 2); // append + run:finished frame
   assert.deepEqual(fs.readdirSync(dir).filter((x) => x.startsWith(".tmp-")), []);
 });
 
@@ -149,7 +149,7 @@ test("ring eviction + finish during replay ends exactly once", () => {
   let ends = 0; const seen = [];
   j.replay(0, (f) => seen.push(f.seq), () => ends++);
   j.finish("completed");
-  assert.deepEqual(seen, [1]);
+  assert.deepEqual(seen, [1, 2]); // run:finished frame delivered before end
   assert.equal(ends, 1);
   assert.equal(new RingBuffer(1).since(0).length, 0);
 });
