@@ -1,9 +1,9 @@
-# Winkit — type it, walk away, come back done
+# Winkit — get work done without staying to watch
 
-Type what you want.
-Watch the robot work.
-Walk away.
-Come back. Done.
+One agent. Many models — yours.
+Visible trajectory. Checkpoints.
+Self-managed contexts, tools, MCP, connectors, skills.
+No VM. No watching required.
 
 ![Winkit — give it a deadline, not a dial. One task, one trajectory, one output, 10m to 24h on free providers or your own compute.](assets/og-card.png)
 

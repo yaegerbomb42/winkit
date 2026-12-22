@@ -26,7 +26,7 @@ export const RUN_CONFIG_OPTIONS = {
   output: ["summary", "artifact", "both", "raw"],
 };
 export const RUN_CONFIG_DEFAULTS = {
-  power: "free", vm: "on", contexts: "one", oversight: "1h",
+  power: "free", vm: "off", contexts: "many", oversight: "1h",
   tools: "agent-managed", effort: "balanced", fallback: "auto",
   mode: "manual", shipping: "artifact", autonomy: "balanced", verification: "evidence",
   budget: "free", notifications: "milestones", style: "detailed", research: "light",
