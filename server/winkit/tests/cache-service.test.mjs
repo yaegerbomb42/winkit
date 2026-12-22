@@ -67,6 +67,8 @@ test("value size cap + non-serializable values rejected honestly", () => {
     (e) => e.code === "VALUE_TOO_LARGE");
   assert.throws(() => s.set("alice", "catalog", "k", undefined, { ttlMs: 1000 }),
     (e) => e.code === "INVALID_VALUE");
+  assert.throws(() => s.set("alice", "catalog", "k", () => 1, { ttlMs: 1000 }),
+    (e) => e.code === "INVALID_VALUE");
   const circ = {}; circ.self = circ;
   assert.throws(() => s.set("alice", "catalog", "k", circ, { ttlMs: 1000 }),
     (e) => e.code === "INVALID_VALUE");
