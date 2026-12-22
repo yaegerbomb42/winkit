@@ -80,6 +80,7 @@ test("step88 sitemap carries lastmod/changefreq/priority; link graph validated",
   assert.ok(r.linkGraph.checked > r.pages, "every page's internal links checked");
   assert.deepEqual(validateLinkGraph({ "/a/": ["/b/", "/missing/", "https://x.example/", "/#providers"] }, ["/a/", "/b/", "/"]),
     { checked: 3, broken: [{ from: "/a/", to: "/missing/" }], orphans: ["/a/"] });
+  assert.deepEqual(validateLinkGraph({}, ["/z/", "/a/", "/m/"]).orphans, ["/a/", "/m/", "/z/"]);
 });
 
 test("step88 submission plan is honest dry-run, never fake-submitted", () => {

@@ -64,7 +64,7 @@ export function validateLinkGraph(linksByPage, knownPaths) {
       else { brokenSeen.add(`${from}\n${to}`); broken.push({ from, to }); }
     }
   }
-  const orphans = [...known].filter((x) => x !== "/" && !inbound.has(x)).sort();
+  const orphans = [...known].filter((x) => x !== "/" && !inbound.has(x)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return { checked, broken, orphans };
 }
 /* Step 88: sitemap submission is an honest dry-run plan. Google/Bing
