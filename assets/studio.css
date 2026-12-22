@@ -255,3 +255,52 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
  #studio #first-run .row button{width:100%}
 }
 @media(max-width:480px){#studio #agent-state{font-size:0;max-width:none}#studio #agent-state i{width:10px;height:10px}}
+
+/* Lane B home polish pass 3 2026-12-22 (James: onboarding dead simple,
+   easiest app ever to add keys). Screenshot audit lane-b-1412: hero was a
+   forced 3-line billboard, amber primary was Import (wrong job), Connect
+   was plain, first-run steps fell below the mobile fold, rails competed.
+   Fix hierarchy only: task bar first, one amber connect CTA, compact
+   honest 3 steps, choices quiet below compose. Picker internals = Lane A. */
+#studio #landing{padding-top:20px;gap:20px}
+#studio #task-col{padding-top:4px}
+#studio .eyebrow{font-size:11px;letter-spacing:.2em}
+#studio h1{font-size:clamp(32px,3vw,44px);line-height:1.06;margin:8px 0 10px;max-width:16em}
+#studio #tagline{font-size:15px;line-height:1.5;max-width:40em}
+#studio #compose{margin-top:16px;padding:14px 16px}
+#studio #prompt{font-size:18px;min-height:52px}
+#studio #tools{margin-top:8px}
+#studio #note{min-height:0;margin-top:8px}
+#studio #note:empty{display:none}
+/* First-run: compact honest steps, one obvious amber connect CTA */
+#studio #first-run{margin-top:14px;padding:16px}
+#studio #first-run-steps{gap:8px;margin:10px 0}
+#studio #first-run-steps li{padding:10px 12px;border-radius:12px}
+#studio #first-run-steps b{font-size:14px;margin-bottom:2px}
+#studio #first-run-steps span{font-size:12.5px;line-height:1.4}
+#studio #first-run .row{gap:8px}
+#studio #first-run .row button{min-height:44px;padding:10px 18px;font-size:15px}
+#studio #first-run .row button.go{min-height:48px;padding:12px 24px;font-size:16px;font-weight:800;box-shadow:0 8px 28px #ffc43d33}
+#studio #first-run .row button.go:hover{box-shadow:0 10px 32px #ffc43d55}
+#studio #first-run-import{color:var(--wk-muted)}
+/* Rails + choices stop competing with compose/connect */
+#studio .rail{opacity:.85;padding:14px}
+#studio .rail:hover,#studio .rail:focus-within{opacity:1}
+#studio #trajectory-card{margin-top:14px;padding:16px}
+#studio #landing-choices{margin-top:14px;opacity:.72}
+#studio #landing-choices:hover,#studio #landing-choices:focus-within{opacity:1}
+#studio #advanced{margin-top:12px;font-size:14px}
+#studio #advanced summary{min-height:44px;display:flex;align-items:center;cursor:pointer}
+@media(max-width:700px){
+ #studio #landing{padding:16px 14px 40px;gap:14px}
+ #studio h1{font-size:30px;line-height:1.08;margin:6px 0 8px}
+ #studio #tagline{font-size:14px}
+ #studio #compose{margin-top:12px;padding:12px}
+ #studio #prompt{font-size:17px;min-height:48px}
+ #studio #first-run{padding:14px;margin-top:12px}
+ #studio #first-run-steps{grid-template-columns:1fr;gap:6px}
+ #studio #first-run-steps li{padding:8px 12px;display:flex;gap:8px;align-items:baseline}
+ #studio #first-run-steps b{white-space:nowrap}
+ #studio #first-run .row button.go{order:-1}
+}
+@media(prefers-reduced-motion:reduce){#studio #first-run .row button.go{box-shadow:none}}
