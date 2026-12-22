@@ -172,3 +172,63 @@ test('measured routing requires eligible user evidence, opt-in and actual dispat
   assert.equal(resolveBrainRoute({ ...enabled, routing: { ...enabled.routing, reliabilityFloor: 0.99 } }, opts).primary.profileId, 'local');
   mr.clearRouteOutcomes();
 });
+
+test('step56: auth/timeout failures open the circuit; request errors and client aborts do not', () => {
+  const cand = { baseUrl: 'https://api.example.com/v1', profileId: 'a' };
+  for (const [status, cooldown] of [[401, 60_000], [403, 60_000], [408, 5_000], [425, 5_000]]) {
+    let now = 0;
+    const h = new ProviderHealth(new Map(), () => now);
+    h.reserve(cand, 'm')(status);
+    assert.equal(h.reserve(cand, 'm'), null, `${status} must open the circuit`);
+    now += cooldown - 1;
+    assert.equal(h.reserve(cand, 'm'), null, `${status} cooldown not yet elapsed`);
+    now += 1;
+    const probe = h.reserve(cand, 'm');
+    assert.ok(probe, `${status} half-open probe after cooldown`);
+    assert.equal(h.reserve(cand, 'm'), null, 'single half-open probe');
+    probe(200);
+    assert.ok(h.reserve(cand, 'm'), 'probe success closes the circuit');
+  }
+  // Request-shaped errors are not provider-health evidence: no lane circuit
+  // (a rejected model id is quarantined per-model via the dead map instead).
+  for (const status of [400, 404, 422, 499]) {
+    const h = new ProviderHealth(new Map(), () => 0);
+    h.reserve(cand, 'm')(status);
+    assert.ok(h.reserve(cand, 'm'), `${status} must not open the lane circuit`);
+  }
+  // An unknown/non-finite status is an UNCERTAIN transport outcome, never a
+  // silent pass that re-hammers the provider on the next request.
+  for (const status of [undefined, NaN, null]) {
+    let now = 0;
+    const h = new ProviderHealth(new Map(), () => now);
+    h.reserve(cand, 'm')(status);
+    assert.equal(h.reserve(cand, 'm'), null, `status ${String(status)} must open the circuit`);
+    now += 5_000;
+    assert.ok(h.reserve(cand, 'm'), 'probe after unknown-status cooldown');
+  }
+});
+
+test('step56: an unsettled half-open probe lease expires instead of wedging the lane', () => {
+  const cand = { baseUrl: 'https://api.example.com/v1', profileId: 'a' };
+  let now = 0;
+  const h = new ProviderHealth(new Map(), () => now);
+  h.reserve(cand, 'm')(500);
+  now += 5_000;
+  const stale = h.reserve(cand, 'm');
+  assert.ok(stale, 'half-open probe taken');
+  assert.equal(h.reserve(cand, 'm'), null, 'probe is single-flight while its lease is live');
+  now += 180_000;
+  const probe = h.reserve(cand, 'm');
+  assert.ok(probe, 'expired probe lease admits a fresh probe');
+  assert.equal(h.reserve(cand, 'm'), null, 'fresh probe is single-flight');
+  stale(200); // late settle from the superseded probe must not clear the live lease
+  assert.equal(h.reserve(cand, 'm'), null, 'stale settle does not release the live probe');
+  probe(200);
+  assert.ok(h.reserve(cand, 'm'), 'live probe success closes the circuit');
+});
+
+test('step56: real gateway auth storm hits the dead key once, then fails over', async () => {
+  assert.deepEqual(await storm(401, 10), [1, 10]);
+  assert.deepEqual(await storm(403, 10), [1, 10]);
+  assert.deepEqual(await storm(408, 10), [1, 10]);
+});
