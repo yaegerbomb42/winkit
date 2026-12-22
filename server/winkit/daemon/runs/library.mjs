@@ -252,6 +252,10 @@ const SECRET_PATTERNS = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
   /\bwks_[A-Za-z0-9_-]{16,}/g,
+  // Winkit's other live credentials: relay bearer + platform share token.
+  // Keep this list in sync with shared/telemetry-events.mjs SECRET_PATTERNS.
+  /\bwkr_[A-Za-z0-9_-]{16,}/g,
+  /\bwkt_[A-Za-z0-9_-]{16,}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   // Telegram bot tokens: <bot-id>:<35-char secret>.
   /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
@@ -264,7 +268,7 @@ const SECRET_PATTERNS = [
   /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
   /([?&](?:api[_-]?key|key|token|secret|password|auth)=)[^&\s"']+/gi,
   // Assignments in env dumps / JSON-ish text: KEY=value, "password": "value".
-  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
+  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
 ];
 
 export function redactString(s) {
@@ -272,6 +276,8 @@ export function redactString(s) {
   for (const re of SECRET_PATTERNS) out = out.replace(re, (m, prefix, at) => (prefix ? prefix + "[redacted]" + (at === "@" ? "@" : "") : "[redacted]"));
   // Host home paths leak the owner's username; keep the shape, drop the name.
   out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");
+  out = out.replace(/\/root(?=\/|$)/g, "~");
+  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "~");
   return out;
 }
 
