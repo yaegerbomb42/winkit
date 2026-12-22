@@ -277,6 +277,19 @@ assert.ok(!index.includes("Winkit local-only analytics"),
           "analytics export note must not claim local-only");
 console.log("growth-assets: privacy disclosure ok");
 
+/* Default-off qualifier must travel with every funnel mention a stranger
+   reads (footer, analytics export note), not only privacy/README: counts
+   are dropped unless the operator enabled public metrics. And key-storage
+   copy must name the optional encrypted browser vault shipped in #460,
+   not imply plaintext local storage is the only option. */
+assert.match(index, /anonymous funnel counts only, dropped unless the operator enabled public metrics \(default off\)/,
+             "footer funnel copy carries default-off qualifier");
+assert.match(index, /anonymous funnel counts are also sent to Winkit's own daemon and dropped unless the operator enabled public metrics \(default off\)/,
+             "analytics export note carries default-off qualifier");
+assert.match(index, /optional encrypted vault/i, "FAQ/connect copy names optional encrypted vault");
+assert.match(privacy, /optional encrypted vault/i, "privacy names optional encrypted vault");
+console.log("growth-assets: default-off + vault copy ok");
+
 /* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
    one-liner present (was missing entirely), honest proof table keeps the
    hosted vmAttach:false limit next to the paired-Mac claim. */
