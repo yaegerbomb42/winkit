@@ -24,6 +24,7 @@ import {
   recommendSetup,
 } from "../../shared/hardware.mjs";
 import { scrubEnv } from "./install-config.mjs";
+import { createClock, elapsed, roundMs } from "./timing.mjs";
 
 export { recommendSetup };
 
@@ -171,16 +172,19 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
   });
   const fetchFn = deps.fetch || fetch;
   const spawnFn = deps.spawn || spawn;
+  const clock = deps.clock || createClock();
   const steps = [];
-  const record = (id, status, detail) => steps.push({ id, status, detail });
+  const record = (id, status, detail, ms = null) => steps.push({ id, status, detail, ms });
 
+  const probeStart = clock.now();
   let installed = await ollamaInstalledModels(host, fetchFn);
   let bin = null;
   let installedByHelper = false;
 
   if (installed) {
-    record("ollama", "ok", `Ollama already running at ${host}`);
+    record("ollama", "ok", `Ollama already running at ${host}`, roundMs(elapsed(probeStart, clock)));
   } else {
+    const installStart = clock.now();
     const paths = helperOllamaPaths(prefix, platform);
     if (fs.existsSync(paths.bin)) bin = paths.bin;
     else if (exec("ollama", ["--version"]).ok) bin = "ollama";
@@ -201,21 +205,23 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
         // ROCm runtime is a separate overlay package; failure is a warning,
         // CPU inference still works.
         const rocm = path.join(paths.dir, "ollama-linux-amd64-rocm.tar.zst");
+        const rocmStart = clock.now();
         const gotRocm = exec("curl", ["-fsSL", "https://ollama.com/download/ollama-linux-amd64-rocm.tar.zst", "-o", rocm]);
         if (gotRocm.ok) exec("tar", ["--zstd", "-xf", rocm, "-C", paths.dir]);
         fs.rmSync(rocm, { force: true });
-        record("ollama-rocm", gotRocm.ok ? "ok" : "warn", gotRocm.ok ? "ROCm overlay installed for AMD GPU" : "ROCm overlay download failed; Ollama will run on CPU");
+        record("ollama-rocm", gotRocm.ok ? "ok" : "warn", gotRocm.ok ? "ROCm overlay installed for AMD GPU" : "ROCm overlay download failed; Ollama will run on CPU", roundMs(elapsed(rocmStart, clock)));
       }
       if (!fs.existsSync(paths.bin)) throw new Error(`Ollama archive extracted but ${paths.bin} is missing; install manually from https://ollama.com/download`);
       bin = paths.bin;
       installedByHelper = true;
-      record("ollama", "ok", `Ollama installed user-locally under ${paths.dir} (no sudo)`);
+      record("ollama", "ok", `Ollama installed user-locally under ${paths.dir} (no sudo)`, roundMs(elapsed(installStart, clock)));
     } else {
-      record("ollama", "ok", `Ollama binary found (${bin === "ollama" ? "on PATH" : bin})`);
+      record("ollama", "ok", `Ollama binary found (${bin === "ollama" ? "on PATH" : bin})`, roundMs(elapsed(installStart, clock)));
     }
 
     // Start `ollama serve` detached, owned by the helper pid file so
     // uninstall/stop only ever signals a process we started.
+    const serveStart = clock.now();
     const logDir = path.join(prefix, "logs");
     const svcDir = path.join(prefix, "service");
     fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
@@ -235,18 +241,19 @@ export async function ensureOllama({ prefix, model, host = OLLAMA_DEFAULT_HOST, 
       installed = await ollamaInstalledModels(host, fetchFn);
     }
     if (!installed) throw new Error(`Ollama did not answer at ${host} within 30s (see ${path.join(logDir, "ollama.log")}); if port 11434 is taken by something else, stop it and re-run`);
-    record("ollama-serve", "ok", `Ollama serving at ${host}`);
+    record("ollama-serve", "ok", `Ollama serving at ${host}`, roundMs(elapsed(serveStart, clock)));
   }
 
   let pulledByHelper = false;
   if (installed.includes(model) || installed.some((m) => m === `${model}:latest`)) {
     record("model", "skip", `${model} already pulled`);
   } else {
+    const pullStart = clock.now();
     const pullBin = bin || (fs.existsSync(helperOllamaPaths(prefix, platform).bin) ? helperOllamaPaths(prefix, platform).bin : "ollama");
     const pull = exec(pullBin, ["pull", model], { stdio: deps.quiet ? "pipe" : "inherit", env: { ...scrubEnv(process.env), OLLAMA_HOST: new URL(host).host } });
     if (!pull.ok) throw new Error(`pulling ${model} failed: ${(pull.stderr || pull.stdout || "").slice(-400)} — check disk space/connection and re-run (the pull resumes)`);
     pulledByHelper = true;
-    record("model", "ok", `${model} pulled`);
+    record("model", "ok", `${model} pulled`, roundMs(elapsed(pullStart, clock)));
   }
   return { steps, installedByHelper, pulledByHelper, host, model };
 }

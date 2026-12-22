@@ -67,9 +67,8 @@ import { VmScreen } from "./VmScreen";
 import { PreviewPane } from "./PreviewPane";
 import { Onboarding } from "./Onboarding";
 import { OnboardingChecklist } from "./OnboardingChecklist";
-import { STARTER_OBJECTIVES, type StarterObjective } from "@/lib/ignition";
+import { STARTER_OBJECTIVES } from "@/lib/ignition";
 import { daemonHardware } from "@/lib/landing";
-import { AUTONOMOUS_DEFAULTS, loadAutonomousPrefs, startAutonomous } from "@/lib/autonomous";
 import { cancelSpeech, loadSpokenSummaryPref, speakText, spokenSummary } from "@/lib/voice";
 import { MOBILE_SURFACES, liveCursor, selectEntry, switchSession, type MobileSurface, type WorkspaceCursor } from "@/lib/workspaceCursor";
 
@@ -644,20 +643,6 @@ export default function Workspace() {
   const simple = s.uiMode === "simple";
 
   const hasProvider = (!!v2.activeProfileId && !!v2.profiles[v2.activeProfileId]) || !!s.apiKey || s.provider === "custom";
-  const onStarterObjective = useCallback(
-    async (starter: StarterObjective) => {
-      if (starter.mode === "autonomous") {
-        if (link !== "online") return setTab("compute");
-        if (!state?.runner?.runnerEnabled && state?.vm !== "running" && !(await bootVm())) return;
-        const prefs = loadAutonomousPrefs(getSettings().workspaceId || "default");
-        await startAutonomous(getSettings(), starter.prompt, prefs.config ?? AUTONOMOUS_DEFAULTS, prefs.targetDepth, prefs.verifyGate);
-        refresh();
-        return;
-      }
-      await onSend(starter.prompt, []);
-    },
-    [bootVm, link, onSend, refresh, state?.vm, state?.runner?.runnerEnabled],
-  );
 
   /* ── command palette (⌘K): every workspace action behind one search field ── */
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
@@ -955,7 +940,6 @@ export default function Workspace() {
           onStartVm={() => void bootVm()}
           onQueuePrompt={(prompt) => { setPendingPrompt(prompt); setPendingAttachments([]); }}
           onRunPrompt={(prompt) => void onSend(prompt, [])}
-          onStarter={(starter) => void onStarterObjective(starter)}
           onRunPending={() => {
             const prompt = pendingPrompt;
             const atts = pendingAttachments;

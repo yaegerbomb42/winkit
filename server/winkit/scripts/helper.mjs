@@ -37,6 +37,7 @@ import { fileURLToPath } from "node:url";
 import { detectHardware, describeHardware, ensureOllama, writeHelperState as writeHelperStateFile } from "./lib/helper.mjs";
 import { recommendSetup } from "../shared/hardware.mjs";
 import { pairingLinkFromLog, validatePrefix, DEFAULT_PORT } from "./install.mjs";
+import { createClock, elapsed, roundMs } from "./lib/timing.mjs";
 import { installKeepAlive, removeKeepAlive, serviceUnitPath } from "./lib/service-unit.mjs";
 
 export const OLLAMA_HOST = "http://127.0.0.1:11434";
@@ -213,6 +214,9 @@ function readOperatorToken(prefix) {
 
 export async function runHelper(opts, deps = {}) {
   const log = deps.log || ((s) => { if (!opts.json) console.log(s); });
+  const clock = deps.clock || createClock();
+  // Wall time of the run (the plan/dry-run path is not timed).
+  const phaseStart = clock.now();
   const exec = deps.exec || defaultExec;
   const fetchFn = deps.fetch || fetch;
   const platform = deps.platform || process.platform;
@@ -244,14 +248,15 @@ export async function runHelper(opts, deps = {}) {
   const results = [];
   const step = async (id, label, fn) => {
     log(`→ ${label}…`);
+    const stepStart = clock.now();
     try {
       const detail = await fn();
-      results.push({ id, status: "ok", detail });
+      results.push({ id, status: "ok", detail, ms: roundMs(elapsed(stepStart, clock)) });
       log(`  ✓ ${detail}`);
       return detail;
     } catch (e) {
       const detail = String(e?.message || e);
-      results.push({ id, status: "fail", detail });
+      results.push({ id, status: "fail", detail, ms: roundMs(elapsed(stepStart, clock)) });
       log(`  ✗ ${detail}`);
       throw Object.assign(new Error(detail), { stepId: id });
     }
@@ -287,7 +292,7 @@ export async function runHelper(opts, deps = {}) {
           if (!r.ok) throw new Error(`ollama pull ${plan.model.id} failed; check your connection and re-run (the pull resumes)`);
           return `${plan.model.id} ready`;
         });
-      } else results.push({ id: "pull", status: "skip", detail: "already downloaded" });
+      } else results.push({ id: "pull", status: "skip", detail: "already downloaded", ms: null });
     } else {
       await step("ollama", `Ensuring Ollama + ${plan.model.id}${plan.model.downloadGb ? ` (~${plan.model.downloadGb}GB download if not already pulled)` : ""}`, async () => {
         const ensure = deps.ensureOllama || ensureOllama;
@@ -297,6 +302,9 @@ export async function runHelper(opts, deps = {}) {
           deps: { exec, fetch: fetchFn, spawn: deps.spawn, quiet: opts.json },
         });
         ollamaInstalledByUs = !!r.installedByHelper;
+        // Surface the sub-step records (each with its own ms) alongside
+        // the step's own summary.
+        for (const st of r.steps) results.push({ id: st.id, status: st.status, detail: st.detail, ms: st.ms });
         return r.steps.map((x) => x.detail).join("; ") || `${plan.model.id} ready`;
       });
     }
@@ -320,6 +328,9 @@ export async function runHelper(opts, deps = {}) {
       const installWinkit = deps.installWinkit || (async (o) => (await import("./install.mjs")).runInstall(o));
       const r = await installWinkit({ prefix: opts.prefix, json: opts.json, start: true, web: !!opts.webUrl, runner: false, dryRun: false, ollama: false, vmSize: "none" });
       if (r.code !== 0) throw new Error("Winkit install/start failed (see output above); re-running the helper resumes safely");
+      // Surface the nested install's steps (each with its own ms) so the
+      // helper's results carry the install's timing too.
+      for (const st of (r.result ? r.result.steps : [])) results.push({ id: st.id, status: st.status, detail: st.detail, ms: st.ms });
       return `daemon ${daemonUrl} · web ${webUrl}`;
     });
 
@@ -351,7 +362,7 @@ export async function runHelper(opts, deps = {}) {
         const ready = await startVm();
         return `VM ${ready?.action || "ready"} (${plan.vmSize.preset.cpus} CPU, ${plan.vmSize.preset.memGb}GB RAM)`;
       });
-    } else results.push({ id: "vm", status: "skip", detail: "--no-vm" });
+    } else results.push({ id: "vm", status: "skip", detail: "--no-vm", ms: null });
 
     // Auto-pair: fresh one-time code from the daemon, opened as a deep link.
     let deepLink = null;
@@ -380,11 +391,11 @@ export async function runHelper(opts, deps = {}) {
     log(`  web      ${webUrl}`);
     log(`  stop     ${path.join(opts.prefix, "bin", "winkit")} stop`);
     log(`  remove   node scripts/helper.mjs --uninstall   (keeps your data; --purge removes it)\n`);
-    const result = { ok: true, plan, results, next: { web: webUrl, daemon: daemonUrl, pairing: deepLink, model: plan.model.id } };
+    const result = { ok: true, plan, results, timing: { totalMs: roundMs(elapsed(phaseStart, clock)) }, next: { web: webUrl, daemon: daemonUrl, pairing: deepLink, model: plan.model.id } };
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     return { code: 0, plan, result };
   } catch (e) {
-    const result = { ok: false, plan, results, error: String(e?.message || e), failedStep: e?.stepId || null };
+    const result = { ok: false, plan, results, timing: { totalMs: roundMs(elapsed(phaseStart, clock)) }, error: String(e?.message || e), failedStep: e?.stepId || null };
     if (opts.json) console.log(JSON.stringify(result, null, 2));
     else log(`\nHelper stopped at "${result.failedStep || "setup"}": ${result.error}\nNothing is half-configured silently — fix the step above and re-run; completed steps are skipped.\n`);
     return { code: 1, plan, result };
