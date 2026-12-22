@@ -17,7 +17,8 @@ function extract(src, name) {
   let depth = 0;
   for (let i = src.indexOf("{", start); i < src.length; i++) {
     if (src[i] === "{") depth++;
-    if (src[i] === "}" && --depth === 0) return src.slice(start, i + 1);
+    if (src[i] === "}" && --depth === 0)
+      return (src.slice(Math.max(0, start - 6), start) === "async " ? "async " : "") + src.slice(start, i + 1);
   }
   throw new Error("unbalanced " + name);
 }
@@ -70,5 +71,39 @@ assert.match(picker, /not probed|not validated/i,
 /* --- shell change ships with a cache bump --- */
 assert.ok(!sw.includes("growth-honest-surfaces-cpst\""),
   "sw cache version bumped for picker change");
+
+/* --- body cap must bound memory while reading, not after buffering ---
+   r.text() on a hostile/hung endpoint buffers the whole body before any
+   length check runs; the cap has to cancel the stream as soon as the
+   limit is crossed. */
+const readBodyCapped = load("readBodyCapped");
+{
+  let pulls = 0, cancelled = false;
+  const chunk = new Uint8Array(600).fill(97);
+  const hostile = { body: { getReader: () => ({
+    read: async () => (++pulls > 100 ? { done: true } : { done: false, value: chunk }),
+    cancel: async () => { cancelled = true; },
+  }) } };
+  await assert.rejects(() => readBodyCapped(hostile, 1024), /too large/);
+  assert.ok(cancelled, "over-cap stream is cancelled, not drained");
+  assert.ok(pulls <= 3, "reading stops at the cap (pulls=" + pulls + "), body never fully buffered");
+}
+{
+  const ok = { body: { getReader: () => {
+    const parts = [new TextEncoder().encode('{"da'), new TextEncoder().encode('ta":[]}')];
+    return { read: async () => parts.length ? { done: false, value: parts.shift() } : { done: true },
+             cancel: async () => {} };
+  } } };
+  assert.equal(await readBodyCapped(ok, 1024), '{"data":[]}', "under-cap body decodes intact");
+  const noStream = { text: async () => "x".repeat(2048) };
+  await assert.rejects(() => readBodyCapped(noStream, 1024), /too large/,
+    "no-stream fallback still enforces the cap");
+}
+assert.equal(picker.split("await r.text()").length - 1, 1,
+  "only readBodyCapped's no-stream fallback may call r.text(); catalog + probe stream through the cap");
+
+/* --- probe must not silently substitute a different model --- */
+assert.match(picker, /not offered|switched/i,
+  "probe discloses when the picked model was not offered and another was saved");
 
 console.log("provider-picker-connect: ok");
