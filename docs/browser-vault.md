@@ -11,6 +11,20 @@
   downgrade fail closed. Rotation re-encrypts under a new passphrase/salt.
 - Audit log: action + entry name + timestamp only.
 
+## Export / import (shipped 2026-12-22, muse/product-0952)
+- Setup pane: **Export encrypted vault** downloads the sync payload as
+  `winkit-vault-export.json` (ciphertext only, works locked or unlocked);
+  **Import vault file** moves keys to another browser with the same
+  passphrase — no account or server needed.
+- Import is untrusted input: `parseSyncImport` bounds file size (1MB),
+  entry count (500), entry-name/field shapes, and KDF iterations
+  (100k floor, 2M cap — a hostile 999M-iteration blob previously hung
+  unlock; `unlockVault` enforces the same cap). The imported blob is
+  unlock-verified with the typed passphrase **before** anything is
+  replaced, and replacing an existing vault needs an explicit confirm
+  naming the entry count. Wrong passphrase/tamper/cancel = nothing changed.
+- A corrupt vault record is never silently overwritten by Enable.
+
 ## Account sync (protocol, server endpoint is a later step)
 - Payload: `{kind:"winkit.browser-vault.sync.v1", blob}` — ciphertext only.
   Server stores per-account blob + monotonic version + updated-at; it never
