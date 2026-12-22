@@ -146,3 +146,26 @@ test("water-filled turn: reported tokens equal assembled-text estimate, within c
     Object.values(turn.perPlug).reduce((s, p) => s + p.tokens, 0),
     turn.tokens);
 });
+
+test("unplug releases dedupe ownership: replugged content is not lost", () => {
+  const m = new MultiContextManager();
+  const text = "gateway checkpoint needle content here";
+  m.plug({ id: "a" });
+  assert.equal(m.ingest("a", [{ kind: "fact", text }]).added, 1);
+  assert.equal(m.unplug("a"), true);
+  m.plug({ id: "b" });
+  const r = m.ingest("b", [{ kind: "fact", text }]);
+  assert.equal(r.added, 1, "content held only by the unplugged plug must re-ingest");
+  assert.equal(r.deduped, 0);
+  assert.ok(m.assembleTurn("gateway checkpoint needle").text.includes("needle content"));
+  // Content still held by a surviving plug (constraint copies bypass dedupe)
+  // stays deduped after the recorded owner unplugs.
+  const shared = "shared constraint body for ownership transfer";
+  m.plug({ id: "c" });
+  m.ingest("b", [{ kind: "fact", text: shared }]);
+  m.ingest("c", [{ kind: "constraint", text: shared }]);
+  m.unplug("c");
+  m.plug({ id: "d" });
+  assert.equal(m.ingest("d", [{ kind: "fact", text: shared }]).deduped, 1,
+    "surviving plug still holds the content, dedupe must survive owner unplug");
+});

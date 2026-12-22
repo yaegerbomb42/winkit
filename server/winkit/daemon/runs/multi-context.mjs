@@ -87,7 +87,24 @@ export class MultiContextManager {
     this.plugs.set(plug.id, plug);
     return this.#plugView(plug);
   }
-  unplug(id) { return this.plugs.delete(id); }
+  unplug(id) {
+    if (!this.plugs.delete(id)) return false;
+    // Release this plug's dedupe ownership, or replugging identical
+    // content dedupes against the dead plug and the content is lost
+    // (measured: re-ingest added=0 deduped=1, absent from the turn).
+    // Constraint copies bypass dedupe, so a surviving plug may still
+    // hold a released hash — transfer ownership to it instead of
+    // freeing the hash and storing a duplicate later.
+    const released = new Set();
+    for (const [hash, owner] of this.hashOwner)
+      if (owner === id) { this.hashOwner.delete(hash); released.add(hash); }
+    if (released.size)
+      for (const plug of this.plugs.values())
+        for (const page of plug.os.pages.values())
+          if (released.has(page.hash) && !this.hashOwner.has(page.hash))
+            this.hashOwner.set(page.hash, plug.id);
+    return true;
+  }
   setEnabled(id, enabled) {
     const plug = this.#need(id); plug.enabled = enabled !== false;
     return this.#plugView(plug);
