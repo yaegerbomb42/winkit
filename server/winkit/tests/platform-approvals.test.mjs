@@ -202,3 +202,29 @@ test("approval dispatch: terminal persist failure after success recovers UNCERTA
   const recovered = queue(dir).get("alice", entry.id);
   assert.equal(recovered.status, "uncertain", "executed-but-unrecorded is UNCERTAIN, not failed (no duplicate resend invite)");
 });
+
+test("approval queue: corrupt queue file fails closed, never silently resets (UNCERTAIN/dedupe preserved)", async () => {
+  const fs = await import("node:fs");
+  const dir = tmp("winkit-approvals-corrupt-");
+  const q = queue(dir);
+  const { entry } = q.enqueue("alice", { idempotencyKey: "send:1", action: "email.send" });
+  q.resolve("alice", entry.id, "approve");
+  const file = q.fileFor("alice");
+  for (const bad of ["{corrupt", JSON.stringify({ v: 1, entries: "nope" }), JSON.stringify({ v: 2, entries: [] }), JSON.stringify([1, 2])]) {
+    fs.writeFileSync(file, bad);
+    assert.throws(() => q.list("alice"), (e) => e.code === "queue_corrupt", "list fails closed: " + bad.slice(0, 30));
+    assert.throws(() => q.enqueue("alice", { idempotencyKey: "send:1", action: "email.send" }), (e) => e.code === "queue_corrupt", "same idempotency key cannot re-enqueue over corrupt evidence");
+    assert.throws(() => q.resolve("alice", entry.id, "approve"), (e) => e.code === "queue_corrupt");
+    await assert.rejects(q.dispatch("alice", entry.id, async () => ({ ok: 1 })), (e) => e.code === "queue_corrupt", "dispatch never runs on corrupt queue");
+    assert.equal(fs.readFileSync(file, "utf8"), bad, "corrupt evidence is never overwritten");
+  }
+  // Missing file is still an honest empty queue (first use), other users unaffected.
+  fs.rmSync(file);
+  assert.deepEqual(q.list("alice"), []);
+  assert.equal(q.enqueue("bob", { idempotencyKey: "send:1", action: "email.send" }).duplicate, false);
+  // prune skips (never overwrites) a corrupt file and reports it.
+  fs.writeFileSync(file, "{corrupt");
+  const res = q.prune();
+  assert.equal(res.corrupt, 1);
+  assert.equal(fs.readFileSync(file, "utf8"), "{corrupt");
+});

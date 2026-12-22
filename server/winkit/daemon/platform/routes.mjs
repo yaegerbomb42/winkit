@@ -201,7 +201,11 @@ export function createPlatformRoutes({
 
     /* ── approvals ── */
     if (pathname === "/platform/approvals" && method === "GET") {
-      return { status: 200, body: { ok: true, approvals: approvalQueue.list(userId) } };
+      try {
+        return { status: 200, body: { ok: true, approvals: approvalQueue.list(userId) } };
+      } catch (e) {
+        return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+      }
     }
     if (pathname === "/platform/approvals" && method === "POST") {
       // Registry validation: for a registry connector the action must
@@ -242,15 +246,19 @@ export function createPlatformRoutes({
         }
         return { status: res.duplicate ? 200 : 201, body: { ok: true, duplicate: res.duplicate, approval: res.entry } };
       } catch (e) {
-        return { status: 400, body: { error: String(e.message || e) } };
+        return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
       }
     }
     const ap = pathname.match(/^\/platform\/approvals\/([0-9a-f]{16})(?:\/(resolve|dispatch|reauthorize))?$/);
     if (ap) {
       const [, id, action] = ap;
       if (!action && method === "GET") {
-        const entry = approvalQueue.get(userId, id);
-        return entry ? { status: 200, body: { ok: true, approval: entry } } : { status: 404, body: { error: "approval not found" } };
+        try {
+          const entry = approvalQueue.get(userId, id);
+          return entry ? { status: 200, body: { ok: true, approval: entry } } : { status: 404, body: { error: "approval not found" } };
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
       }
       if (action === "resolve" && method === "POST") {
         try {
@@ -277,7 +285,12 @@ export function createPlatformRoutes({
         // and disable/uninstall after approval revokes dispatch. Refusal
         // leaves the approval approved (not consumed) so fixing the
         // grant/enable state lets the same approval dispatch.
-        const pending = approvalQueue.get(userId, id);
+        let pending;
+        try {
+          pending = approvalQueue.get(userId, id);
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
         if (pending?.status === "approved" && pending.connector && connectorById(String(pending.connector))) {
           const gate = extensionStore?.connectorActionGate(userId, String(pending.connector), pending.action);
           if (gate && !gate.allowed) {
@@ -473,6 +486,8 @@ function statusForApprovalError(e) {
       return 409;
     case "confirm_required":
       return 428;
+    case "queue_corrupt":
+      return 503;
     case "invalid_decision":
     case "invalid_idempotency_key":
     case "invalid_action":

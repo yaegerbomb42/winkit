@@ -40,13 +40,34 @@ function isUncertain(err) {
   return /\b(?:5\d\d|408|429)\b/.test(msg) || /timed?\s*out|timeout|socket hang up|network|connection reset|econnreset/i.test(msg);
 }
 
+// Fail closed on a corrupt queue file: it may hold pending/approved/
+// UNCERTAIN records and idempotency keys, so silently resetting to empty
+// would erase exactly-once evidence and let the same external action be
+// re-enqueued and dispatched twice. Only a missing file is an empty queue;
+// corrupt evidence is never overwritten (operator restores/archives it).
+const MAX_QUEUE_BYTES = 16 * 1024 * 1024;
 function loadJson(file) {
+  let raw;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && Array.isArray(parsed.entries) ? parsed : { v: 1, entries: [] };
-  } catch {
-    return { v: 1, entries: [] };
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_QUEUE_BYTES) {
+      throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+    }
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return { v: 1, entries: [] };
+    if (e.code === "queue_corrupt") throw e;
+    throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
   }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch {
+    throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.v !== 1 ||
+      !Array.isArray(parsed.entries) || parsed.entries.some((e) => !e || typeof e !== "object" || Array.isArray(e))) {
+    throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+  }
+  return parsed;
 }
 
 export class ApprovalQueue {
@@ -266,16 +287,17 @@ export class ApprovalQueue {
   /** Drop old terminal entries (never pending/approved/uncertain-by-default? uncertain is terminal). */
   prune() {
     const cutoff = this.now() - this.retentionMs;
-    let pruned = 0;
+    let pruned = 0, corrupt = 0;
     let files = [];
     try {
       files = fs.readdirSync(this.dir).filter((f) => /^[0-9a-f]{32}\.json$/.test(f));
     } catch {
-      return { pruned: 0 };
+      return { pruned: 0, corrupt: 0 };
     }
     for (const name of files) {
       const file = path.join(this.dir, name);
-      const data = loadJson(file);
+      let data;
+      try { data = loadJson(file); } catch { corrupt++; continue; } // never overwrite corrupt evidence
       const terminal = new Set(["succeeded", "failed", "denied"]);
       const kept = data.entries.filter((e) => !terminal.has(e?.status) || Number(e.updatedAt || e.createdAt || 0) >= cutoff);
       pruned += data.entries.length - kept.length;
@@ -287,7 +309,7 @@ export class ApprovalQueue {
         }
       }
     }
-    return { pruned };
+    return { pruned, corrupt };
   }
 }
 
