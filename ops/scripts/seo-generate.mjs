@@ -5,7 +5,8 @@
    so 10k+ HTML files never bloat git. Every factual claim on a page comes
    from catalog fields, is freshness-labeled with the catalog fetch date,
    and links back to primary sources (provider docs + models.dev). */
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -46,11 +47,65 @@ ${body}
 }
 const crumbs = (items) => ({ "@type": "BreadcrumbList", itemListElement: items.map(([name, path], i) => ({ "@type": "ListItem", position: i + 1, name, item: SITE + path })) });
 
+/* Step 88: link-graph validation. Internal hrefs only; fragments/queries
+   stripped; external links are citations, not graph edges. Orphans are
+   known pages (except "/") with no inbound internal link. */
+export function validateLinkGraph(linksByPage, knownPaths) {
+  const known = new Set(knownPaths); const inbound = new Set();
+  const broken = []; const brokenSeen = new Set(); let checked = 0;
+  for (const [from, links] of Object.entries(linksByPage || {})) {
+    for (const raw of links || []) {
+      // Protocol-relative //host is external, not an internal edge.
+      if (typeof raw !== "string" || !raw.startsWith("/") || raw.startsWith("//")) continue;
+      const to = raw.split("#")[0].split("?")[0] || "/";
+      if (brokenSeen.has(`${from}\n${to}`)) continue;
+      checked++;
+      if (known.has(to)) { if (to !== from) inbound.add(to); }
+      else { brokenSeen.add(`${from}\n${to}`); broken.push({ from, to }); }
+    }
+  }
+  const orphans = [...known].filter((x) => x !== "/" && !inbound.has(x)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return { checked, broken, orphans };
+}
+/* Step 88: sitemap submission is an honest dry-run plan. Google/Bing
+   sitemap ping endpoints are deprecated; IndexNow needs a key file hosted
+   on the domain plus owner go-ahead, so nothing is ever fake-submitted. */
+export function submissionPlan({ sitemaps = null } = {}) {
+  return { status: "not-submitted", sitemapIndex: `${SITE}/sitemap.xml`, chunks: sitemaps,
+    robots: `${SITE}/robots.txt`,
+    reason: "IndexNow submission requires a hosted key file and James's go-ahead; legacy sitemap ping endpoints are deprecated. Plan only — no request sent." };
+}
+const sitemapMeta = (u) => u === "/" ? ["daily", "1.0"]
+  : u.startsWith("/legal/") ? ["yearly", "0.3"]
+  : u.startsWith("/seo/guides/") ? ["monthly", "0.6"]
+  : u.startsWith("/seo/compare/") ? ["weekly", "0.8"]
+  : u.startsWith("/seo/providers/") ? ["weekly", "0.8"]
+  : u.startsWith("/seo/models/") ? ["weekly", "0.7"] : ["weekly", "0.5"];
+
 export function generate(catalog, outRoot) {
   const fetched = catalog.fetched || "unknown date";
   const providers = (catalog.providers || []).filter((p) => p && p.id && p.name);
-  const urls = [];
-  const write = (path, html) => { const f = join(outRoot, path, "index.html"); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, html); urls.push(path); };
+  const urls = []; const pages = {}; const linksByPage = {};
+  let written = 0, skipped = 0;
+  let prev = {};
+  try { prev = JSON.parse(readFileSync(join(outRoot, "seo-manifest.json"), "utf8")).pages || {}; } catch { prev = {}; }
+  const writeIfChanged = (f, content) => {
+    try { if (readFileSync(f, "utf8") === content) return false; } catch { /* absent */ }
+    mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, content); return true;
+  };
+  const write = (path, html) => {
+    const f = join(outRoot, path, "index.html");
+    const hash = createHash("sha256").update(html).digest("hex");
+    pages[path] = hash; urls.push(path);
+    linksByPage[path] = [...html.matchAll(/href="(\/[^"]*)"/g)].map((m) => m[1]);
+    if (prev[path] === hash) {
+      try {
+        const onDisk = createHash("sha256").update(readFileSync(f)).digest("hex");
+        if (onDisk === hash) { skipped++; return; }
+      } catch { /* absent/corrupt: rewrite below */ }
+    }
+    mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, html); written++;
+  };
   const freshness = `<p><small>Catalog data fetched ${esc(fetched)} from <a href="https://models.dev" rel="noopener">models.dev</a> (MIT). Prices are per 1M tokens as listed there and can change; verify on the provider's own pricing page before relying on them.</small></p>`;
   // Cross-provider model index by normalized model id tail.
   const byModel = new Map();
@@ -90,7 +145,7 @@ export function generate(catalog, outRoot) {
 <li>Paste the key (masked), probe the live model list, and save. Keys stay in your browser/vault and go only to ${esc(p.name)}.</li>
 ${api ? `<li>API base: <code>${esc(api)}</code></li>` : ""}</ol></div>
 <h2>${esc(p.name)} models by input price</h2><table><tr><th>Model</th><th>Input /1M</th><th>Output /1M</th><th>Context</th></tr>${rows}</table>
-${models.length > 60 ? `<p>Showing the 60 cheapest of ${models.length} models; the full list is in the <a href="/#providers">provider picker</a>.</p>` : ""}
+${models.length > 60 ? `<p>Showing the 60 cheapest of ${models.length} models in the table; every model page is linked below so none is orphaned from the link graph.</p><details><summary>All ${models.length} ${esc(p.name)} model pages</summary><ul>${models.slice(60).map((m) => `<li><a href="${modelPath(p, m)}">${esc(m.name || m.id)}</a></li>`).join("")}</ul></details>` : ""}
 <h2>Agent evaluation scorecard</h2><p>Public trajectory evidence for ${esc(p.name)}: <b>insufficient data (n=0)</b> — Winkit does not publish invented completion rates. In the app, your own runs build a scorecard per provider/model: whole-task completion with confidence intervals, retries, error recovery, verified correctness, cost per successful task, and time to success. See <a href="/seo/guides/agent-evaluation-cost-per-success/">how Winkit evaluates agents</a>.</p>
 <h2>Sources</h2><ul>${doc ? `<li><a href="${doc}" rel="noopener">${esc(p.name)} official documentation</a></li>` : ""}<li><a href="https://models.dev" rel="noopener">models.dev catalog</a> (MIT)</li></ul>${freshness}
 <h2>Related providers</h2><ul>${related}</ul><h2>Agent guides</h2><ul>${guideLinks}</ul>`,
@@ -143,20 +198,49 @@ ${alts.length ? `<h2>Same model at other providers</h2><table><tr><th>Provider</
   hub("/seo/guides/", "Agent guides", "Guides on trajectories, checkpoints, contexts, routing, tools and approvals.", `<h1>Agent guides</h1><ul>${guideLinks}</ul>`);
   hub("/seo/compare/", "LLM comparisons", "Cheapest, free, largest-context and provider-size comparisons from real catalog data.", `<h1>Comparisons</h1><ul><li><a href="/seo/compare/cheapest-llm-apis/">Cheapest LLM APIs</a></li><li><a href="/seo/compare/free-llm-apis/">Free LLM APIs</a></li><li><a href="/seo/compare/largest-context-models/">Largest context models</a></li><li><a href="/seo/compare/providers-by-model-count/">Providers by model count</a></li></ul>${freshness}`);
 
-  // Sitemap index + chunks (<=5000 URLs each).
+  // Prune pages the previous manifest generated that no longer exist.
+  // Manifest is untrusted input: only strict /seo/.../ paths may delete.
+  let removed = 0;
+  for (const old of Object.keys(prev)) {
+    if (pages[old] || !/^\/seo\/[a-z0-9/_-]+\/$/.test(old)) continue;
+    rmSync(join(outRoot, old, "index.html"), { force: true }); removed++;
+  }
+  // Sitemap index + chunks (<=5000 URLs each), with honest lastmod
+  // (catalog fetch date only when it is a real YYYY-MM-DD date).
   const all = ["/", "/legal/privacy.html", "/legal/terms.html", "/legal/aup.html", "/status.html", ...urls];
+  const lastmod = /^\d{4}-\d{2}-\d{2}$/.test(fetched)
+    && !Number.isNaN(Date.parse(`${fetched}T00:00:00Z`))
+    && new Date(`${fetched}T00:00:00Z`).toISOString().slice(0, 10) === fetched
+    ? fetched : null;
   const chunks = [];
   for (let i = 0; i < all.length; i += 5000) chunks.push(all.slice(i, i + 5000));
   mkdirSync(join(outRoot, "sitemaps"), { recursive: true });
-  chunks.forEach((c, i) => writeFileSync(join(outRoot, "sitemaps", `sitemap-${i}.xml`),
-    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${c.map((u) => `  <url><loc>${SITE}${u}</loc></url>`).join("\n")}\n</urlset>\n`));
-  writeFileSync(join(outRoot, "sitemap.xml"),
-    `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${chunks.map((_, i) => `  <sitemap><loc>${SITE}/sitemaps/sitemap-${i}.xml</loc></sitemap>`).join("\n")}\n</sitemapindex>\n`);
-  return { pages: urls.length, providers: providers.length, models: allModels.length, sitemaps: chunks.length };
+  chunks.forEach((c, i) => writeIfChanged(join(outRoot, "sitemaps", `sitemap-${i}.xml`),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${c.map((u) => { const [freq, pri] = sitemapMeta(u); return `  <url><loc>${SITE}${u}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}<changefreq>${freq}</changefreq><priority>${pri}</priority></url>`; }).join("\n")}\n</urlset>\n`));
+  // Prune stale chunks from a previously larger sitemap.
+  try {
+    for (const name of readdirSync(join(outRoot, "sitemaps"))) {
+      const m = /^sitemap-(\d+)\.xml$/.exec(name);
+      if (m && Number(m[1]) >= chunks.length) {
+        rmSync(join(outRoot, "sitemaps", name), { force: true });
+      }
+    }
+  } catch { /* sitemaps dir just created above */ }
+  writeIfChanged(join(outRoot, "sitemap.xml"),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${chunks.map((_, i) => `  <sitemap><loc>${SITE}/sitemaps/sitemap-${i}.xml</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</sitemap>`).join("\n")}\n</sitemapindex>\n`);
+  writeIfChanged(join(outRoot, "seo-manifest.json"),
+    JSON.stringify({ version: 1, generatedFrom: fetched, pages }, null, 1) + "\n");
+  const linkGraph = validateLinkGraph(linksByPage, all);
+  return { pages: urls.length, providers: providers.length, models: allModels.length, sitemaps: chunks.length,
+    written, skipped, removed,
+    linkGraph: { checked: linkGraph.checked, broken: linkGraph.broken.slice(0, 50), brokenCount: linkGraph.broken.length,
+      orphans: linkGraph.orphans.slice(0, 50), orphanCount: linkGraph.orphans.length } };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const catalog = JSON.parse(readFileSync(join(ROOT, "assets/providers-catalog.json"), "utf8"));
-  for (const d of ["seo", "sitemaps"]) rmSync(join(ROOT, d), { recursive: true, force: true });
-  console.log(JSON.stringify(generate(catalog, ROOT)));
+  if (process.argv.includes("--submit-plan")) { console.log(JSON.stringify(submissionPlan(), null, 1)); }
+  else {
+    const catalog = JSON.parse(readFileSync(join(ROOT, "assets/providers-catalog.json"), "utf8"));
+    console.log(JSON.stringify(generate(catalog, ROOT)));
+  }
 }

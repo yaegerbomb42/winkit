@@ -16,7 +16,8 @@
 })(typeof self !== "undefined" ? self : globalThis, function () {
   "use strict";
   const subtle = globalThis.crypto && globalThis.crypto.subtle;
-  const DEFAULTS = { kdf: "PBKDF2-SHA256", iterations: 600000, minIterations: 100000, version: 1 };
+  const DEFAULTS = { kdf: "PBKDF2-SHA256", iterations: 600000, minIterations: 100000, maxIterations: 2000000, version: 1 };
+  const MAX_IMPORT_BYTES = 1024 * 1024, MAX_ENTRIES = 500;
   const SYNC_KIND = "winkit.browser-vault.sync.v1";
   const enc = new TextEncoder(), dec = new TextDecoder();
   const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
@@ -67,6 +68,7 @@
     if (!subtle) throw new Error("WebCrypto unavailable (secure context required)");
     if (!blob || blob.version !== 1 || !blob.kdf || !blob.entries) throw new Error("unlock failed: not a v1 browser vault");
     if (!(blob.kdf.iterations >= DEFAULTS.minIterations)) throw new Error("unlock failed: kdf iterations below floor (downgrade refused)");
+    if (!(blob.kdf.iterations <= DEFAULTS.maxIterations)) throw new Error("unlock failed: kdf iterations above cap (hostile blob refused)");
     const kek = await deriveKek(passphrase, unb64(blob.kdf.salt), blob.kdf.iterations);
     const values = new Map();
     try {
@@ -119,5 +121,42 @@
     if (!payload || payload.kind !== SYNC_KIND || !payload.blob) throw new Error("invalid sync payload");
     return structuredClone(payload.blob);
   }
-  return { DEFAULTS, SYNC_KIND, createVault, unlockVault, migrateSettings, syncPayload, fromSyncPayload };
+  /* Import is untrusted input (a file from another browser, maybe a
+     hostile one): bound size/entries/KDF cost and shape-check every
+     entry before unlock is even attempted. A 999M-iteration blob would
+     otherwise hang the tab; 10k entries would bloat storage. Caller
+     must still unlock-verify with the passphrase before replacing any
+     existing vault — parse success proves shape, not ownership. */
+  const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+  function parseSyncImport(text) {
+    if (typeof text !== "string" || text.length > MAX_IMPORT_BYTES)
+      throw new Error("vault import refused: file too large (1MB cap)");
+    let payload;
+    try { payload = JSON.parse(text); } catch { throw new Error("vault import refused: not a Winkit vault export (bad JSON)"); }
+    const blob = payload && payload.kind === SYNC_KIND ? payload.blob : null;
+    if (!blob || typeof blob !== "object" || Array.isArray(blob) || blob.version !== 1 ||
+        !blob.kdf || blob.kdf.name !== DEFAULTS.kdf ||
+        !blob.entries || typeof blob.entries !== "object" || Array.isArray(blob.entries))
+      throw new Error("vault import refused: not a v1 Winkit vault export");
+    if (!(blob.kdf.iterations >= DEFAULTS.minIterations && blob.kdf.iterations <= DEFAULTS.maxIterations))
+      throw new Error("vault import refused: kdf iterations out of range");
+    if (typeof blob.kdf.salt !== "string" || !B64.test(blob.kdf.salt) || blob.kdf.salt.length > 64)
+      throw new Error("vault import refused: bad kdf salt");
+    const names = Object.keys(blob.entries);
+    if (!names.length || names.length > MAX_ENTRIES)
+      throw new Error("vault import refused: entries count out of range");
+    for (const name of names) {
+      if (!name || name.length > 128 || name === "__proto__" || name === "constructor" || name === "prototype")
+        throw new Error("vault import refused: bad entry name");
+      const e = blob.entries[name];
+      if (!e || typeof e !== "object") throw new Error("vault import refused: bad entry");
+      for (const f of ["iv", "ct", "wrapIv", "wrappedDek"])
+        if (typeof e[f] !== "string" || !B64.test(e[f]) || e[f].length > 16384)
+          throw new Error("vault import refused: bad entry field " + f);
+    }
+    if (blob.audit !== undefined && (!Array.isArray(blob.audit) || blob.audit.length > AUDIT_MAX))
+      throw new Error("vault import refused: bad audit log");
+    return structuredClone(blob);
+  }
+  return { DEFAULTS, SYNC_KIND, createVault, unlockVault, migrateSettings, syncPayload, fromSyncPayload, parseSyncImport };
 });

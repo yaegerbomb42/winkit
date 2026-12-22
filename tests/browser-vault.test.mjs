@@ -77,3 +77,39 @@ test("audit log bounded at 200 entries in persisted blob", async () => {
   assert.ok(s.audit().length <= 200, "audit capped, got " + s.audit().length);
   assert.equal(s.get("provider:a"), "TESTSECRET-249");
 });
+
+test("parseSyncImport: bounded, shape-checked, hostile blobs refused", async () => {
+  const blob = await V.createVault("import-passphrase", { "provider:gemini": SECRET }, FAST);
+  const text = JSON.stringify(V.syncPayload(blob));
+  const parsed = V.parseSyncImport(text);
+  assert.equal(parsed.version, 1);
+  const s = await V.unlockVault(parsed, "import-passphrase");
+  assert.equal(s.get("provider:gemini"), SECRET);
+  assert.throws(() => V.parseSyncImport("not json"), /import/i);
+  assert.throws(() => V.parseSyncImport(JSON.stringify({ kind: "nope", blob })), /import/i);
+  assert.throws(() => V.parseSyncImport("x".repeat(1024 * 1024 + 1)), /too large|import/i);
+  const dos = structuredClone(blob); dos.kdf.iterations = 999999999;
+  assert.throws(() => V.parseSyncImport(JSON.stringify(V.syncPayload(dos))), /iterations|import/i);
+  const many = structuredClone(blob);
+  for (let i = 0; i < 600; i++) many.entries["provider:p" + i] = blob.entries["provider:gemini"];
+  assert.throws(() => V.parseSyncImport(JSON.stringify(V.syncPayload(many))), /entries|import/i);
+  const badEntry = structuredClone(blob); badEntry.entries["provider:gemini"] = { iv: "!!", ct: "x", wrapIv: "x", wrappedDek: "x" };
+  assert.throws(() => V.parseSyncImport(JSON.stringify(V.syncPayload(badEntry))), /import/i);
+  const proto = JSON.parse(text); proto.blob.entries = JSON.parse('{"__proto__":' + JSON.stringify(blob.entries["provider:gemini"]) + '}');
+  assert.throws(() => V.parseSyncImport(JSON.stringify(proto)), /import/i);
+});
+
+test("unlockVault refuses absurd KDF iterations instead of hanging", async () => {
+  const blob = await V.createVault("import-passphrase", { a: SECRET }, FAST);
+  blob.kdf.iterations = 999999999;
+  await assert.rejects(() => V.unlockVault(blob, "import-passphrase"), /iterations/i);
+});
+
+test("vault export/import UI is wired, verify-before-replace", async () => {
+  const { readFileSync } = await import("node:fs");
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /id="vault-export"/);
+  assert.match(html, /id="vault-import"/);
+  assert.match(html, /parseSyncImport/);
+  assert.match(html, /unlockVault\(imported/);
+});

@@ -498,3 +498,21 @@ assert.equal(read("apps/winkit/src/components/PricingPanel.tsx"),
              read("server/winkit/src/components/PricingPanel.tsx"),
              "PricingPanel mirrors identical");
 console.log("growth-assets: pricing panel one-offer ok");
+
+/* Served-bundle pricing guard (growth/money 2026-12-22): the committed
+   Pages export under apps/winkit/_next is what strangers actually load.
+   Source-panel guards passed for three cycles while the stale export
+   chunk still carried priceUsdMo 19/49/149 + "Always-On hosting".
+   Scan the committed chunks so a stale export can never pass silently. */
+import { readdirSync } from "node:fs";
+const chunkDir = new URL("apps/winkit/_next/static/chunks/", root);
+let bundleHasPro12 = false;
+for (const name of readdirSync(chunkDir)) {
+  if (!name.endsWith(".js")) continue;
+  const js = readFileSync(new URL(name, chunkDir), "utf8");
+  for (const stale of [/priceUsdMo:(19|49|149)\b/, /Always-On hosting/])
+    assert.ok(!stale.test(js), `served chunk ${name} must not carry stale tier: ${stale}`);
+  if (js.includes("$12/mo test")) bundleHasPro12 = true;
+}
+assert.ok(bundleHasPro12, "served bundle carries Pro $12/mo test one-offer");
+console.log("growth-assets: served bundle one-offer ok");
