@@ -158,7 +158,7 @@ async function readBodyCapped(
 ): Promise<string | null> {
   const declared = Number(res.headers?.get("content-length"));
   if (Number.isFinite(declared) && declared > limit) {
-    try { await res.body?.cancel(); } catch { /* already errored; cap verdict stands */ }
+    await res.body?.cancel().catch((cancelErr: unknown) => { void cancelErr; /* stream already errored; cap verdict stands */ });
     return null;
   }
   if (!res.body) {
@@ -176,7 +176,7 @@ async function readBodyCapped(
       if (done) break;
       received += value.byteLength;
       if (received > limit) {
-        try { await reader.cancel(); } catch { /* cap verdict stands */ }
+        await reader.cancel().catch((cancelErr: unknown) => { void cancelErr; /* stream already errored; cap verdict stands */ });
         return null;
       }
       text += decoder.decode(value, { stream: true });
@@ -184,7 +184,7 @@ async function readBodyCapped(
     text += decoder.decode();
     return text;
   } finally {
-    try { reader.releaseLock(); } catch { /* already released */ }
+    try { reader.releaseLock(); } catch (releaseErr) { void releaseErr; /* lock already released by cancel; nothing to free */ }
   }
 }
 
