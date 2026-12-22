@@ -235,8 +235,10 @@
     $("length-choice").value = settings.preset;
     $("choices-summary").textContent = configSummaryText() + " — settings";
     if (!$("landing-choices").contains($("run-choices"))) $("landing-choices").append($("run-choices"));
-    $("vm-state").textContent = paired() ? "Paired · live" : "Not paired yet";
-    $("vm-dot").className = paired() ? "on" : "";
+    // Header honesty: a saved pairing token is not a live VM. Only
+    // refreshComputerPane (real daemon state) may set Live/green dot.
+    if (!paired()) { $("vm-state").textContent = "Not paired yet"; $("vm-dot").className = ""; }
+    else if ($("vm-state").textContent === "Not paired yet") $("vm-state").textContent = "Paired · checking…";
     $("length-label").textContent = duration[settings.preset] || settings.preset;
     for (const btn of root.querySelectorAll("nav button"))
       btn.setAttribute("aria-pressed", String(visible(btn.dataset.pane)));
