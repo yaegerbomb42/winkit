@@ -26,15 +26,15 @@ curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/s
 The helper (`scripts/helper.mjs`) detects CPU/GPU/RAM/disk, recommends an
 Ollama model and VM size from `shared/ollama-catalog.mjs` (the same catalog
 data the web app imports, so installer and UI cannot disagree), installs
-Ollama if missing (official script on Linux, Homebrew on macOS, winget on
-Windows — otherwise it stops and links the official download), starts it,
-pulls the model, installs/starts Winkit via the existing installer,
-creates/starts the VM through the daemon, and opens the web app at a
-one-time `/#pair=` deep link. Every step is idempotent; a failure names the
-step and re-running resumes. `--model <id>`, `--no-vm`, `--no-open` adjust
-it; `node scripts/helper.mjs --uninstall` removes the install keeping your
-data (`--purge` deletes the prefix; Ollama/models are shared software and
-are left alone). Catalog sizes/RAM floors are planning numbers, not measured
+Ollama user-locally under the Winkit prefix if missing (no sudo; Windows
+uses winget), starts it, pulls the model, installs/starts Winkit via the
+existing installer, creates/starts the VM through the daemon, and opens
+the web app at a one-time `/#pair=` deep link. Every step is idempotent;
+a failure names the step and re-running resumes. `--model <id>`,
+`--no-vm`, `--no-open` adjust it; `node scripts/helper.mjs --uninstall`
+removes the install keeping your data (`--purge` deletes the prefix;
+Ollama under the prefix is removed with it, any system-wide Ollama is
+left alone). Catalog sizes/RAM floors are planning numbers, not measured
 tool-calling reliability. Real Ollama installs and VM boots happen on your
 hardware — `--dry-run` shows the exact plan before anything changes.
 
@@ -43,7 +43,7 @@ hardware — `--dry-run` shows the exact plan before anything changes.
 macOS is a first-class host for both the daemon and the web app.
 
 1. Install Node.js 22 LTS or newer from <https://nodejs.org> (the installer
-   enforces Node 22+; Node 20 cannot load the source TypeScript).
+   enforces Node 22+).
 2. Optional: install Docker Desktop, Colima or OrbStack if you want the
    computer-use VM. Runner-only use never needs Docker.
 3. From a checkout:

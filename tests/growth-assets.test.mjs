@@ -108,11 +108,18 @@ const PUBLIC_PAGES = [
 ];
 const sitemap = read("sitemap.xml");
 const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
-assert.deepEqual([...locs].sort(), PUBLIC_PAGES.map(([u]) => u).sort(),
-                 "sitemap lists exactly the public pages");
+/* sitemap.xml is now an index of generated chunks (programmatic SEO);
+   public pages are seeded into chunk 0 by the generator. */
+assert.ok(sitemap.includes("<sitemapindex"), "sitemap.xml is a sitemap index");
+assert.ok(locs.length >= 1 && locs.every((u) => /^https:\/\/winkit\.live\/sitemaps\/sitemap-\d+\.xml$/.test(u)),
+          "sitemap index lists only generated chunks");
+const seoGen = read("ops/scripts/seo-generate.mjs");
+for (const [u] of PUBLIC_PAGES)
+  assert.ok(seoGen.includes(JSON.stringify(u.replace("https://winkit.live", "") || "/")),
+            `generator seeds public page into sitemap: ${u}`);
 for (const [, file] of PUBLIC_PAGES)
   assert.ok(existsSync(new URL(file, root)), `sitemap target exists: ${file}`);
-for (const p of ["sitemap.xml", "robots.txt", "legal", "status.html"])
+for (const p of ["sitemap.xml", "robots.txt", "legal", "status.html", "seo", "sitemaps"])
   assert.match(vps, new RegExp(`SITE_PATHS = \\[[\\s\\S]*?"${p.replace(".", "\\.")}"`),
                `deploy-site SITE_PATHS includes ${p}`);
 
