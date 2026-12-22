@@ -231,7 +231,7 @@ export function preParseProviderInput(input: string): PreParseResult {
     if (value && !value.includes("{{")) redacted = redacted.split(value).join("{{REDACTED}}");
   };
   const looksLikePlaceholder = (v: string) =>
-    /^\{\{SECRET_\d+\}\}$/.test(v) || /^(your[-_]|xxx|\.\.\.|<|\$\{)/i.test(v);
+    v.startsWith("{{") || /^(your[-_]|xxx|\.\.\.|<|\$\{)/i.test(v);
   let assignedSecretRef = "";
 
   for (const { re, providerId } of KEY_PATTERNS) {
@@ -241,6 +241,25 @@ export function preParseProviderInput(input: string): PreParseResult {
     });
   }
 
+  // Credential shapes that are not this provider's API key (payment/GitHub/
+  // HuggingFace/AWS/Slack/npm keys, JWTs, PEM private keys): remove from
+  // the Stage B view without capturing them as a key adapters would send
+  // to the provider. An unterminated PEM block redacts to end of input.
+  redacted = redacted.replace(
+    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+    "{{REDACTED}}",
+  );
+  for (const re of [
+    /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
+    /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
+    /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+    /\bhf_[A-Za-z0-9]{20,}/g,
+    /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g,
+    /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+    /\bnpm_[A-Za-z0-9]{20,}/g,
+    /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+  ]) redacted = redacted.replace(re, "{{REDACTED}}");
+
   // Credential query/fragment params (?token=, ?auth=, ?access_key=, #key=):
   // run before assignments so the value stops at & instead of swallowing
   // the rest of the query string. Session ids are removed, not captured.
@@ -248,13 +267,17 @@ export function preParseProviderInput(input: string): PreParseResult {
     "key", "api_key", "apikey", "access_key", "accesskey",
     "access_token", "accesstoken", "auth_token", "authtoken",
     "token", "auth", "secret", "password", "session_id", "sessionid", "session",
+    "sig", "signature", "credential", "credentials", "passwd",
+    "private_key", "client_secret", "x_api_key",
   ]);
   let queryCredential = false;
   for (const q of redacted.matchAll(/[?&#;]([\w-]{1,64})=([^&\s"'#]+)/g)) {
     const name = q[1].toLowerCase().replace(/-/g, "_");
     if (!QUERY_CREDENTIAL_NAMES.has(name)) continue;
     if (looksLikePlaceholder(q[2]) || q[2].length < 8) continue;
-    if (name.startsWith("session")) { redactOnly(q[2]); continue; }
+    // Session ids and request signatures are not provider keys: remove
+    // them without capturing.
+    if (name.startsWith("session") || name === "sig" || name === "signature") { redactOnly(q[2]); continue; }
     queryCredential = true;
     const ref = redactAll(q[2]);
     if (!assignedSecretRef) assignedSecretRef = ref;
@@ -262,12 +285,20 @@ export function preParseProviderInput(input: string): PreParseResult {
 
   // Named assignments with unknown key formats: GROQ_API_KEY=...,
   // x-api-key: ... -- the name identifies the provider even when the key
-  // format does not. A name qualifies when it ends in api-key / token /
-  // secret / password (access_token and auth_token end in token);
-  // MAX_TOKENS-style names (plural, budgets) deliberately do not match.
+  // Generic names also qualify: {"key": ...}, OPENAI_KEY=, secretKey:, auth:,
+  // Authorization: <raw>. A name qualifies when its last word segment
+  // (camelCase/snake_case/hyphen split) is key/token/secret/password/
+  // passwd/auth/authorization/credential(s), or it carries secret/
+  // password/passwd as a segment (secretValue). Segment matching
+  // keeps MAX_TOKENS/tokenCount (budgets), authScheme and monkey readable.
   for (const m of redacted.matchAll(/\b([A-Za-z][\w-]{0,63})["']?\s*[:=]\s*["']?([^\s"',}\]]{8,})/g)) {
     const [, name, value] = m;
-    if (!/(?:api[_-]?key|token|secret|password)$/i.test(name)) continue;
+    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[_-]+/).filter(Boolean);
+    const last = words[words.length - 1];
+    const qualifies =
+      ["key", "token", "secret", "password", "passwd", "auth", "authorization", "credential", "credentials"].includes(last) ||
+      words.some((w) => ["secret", "password", "passwd"].includes(w));
+    if (!qualifies) continue;
     if (looksLikePlaceholder(value)) continue;
     const ref = redactAll(value);
     if (!assignedSecretRef) assignedSecretRef = ref;
@@ -275,7 +306,7 @@ export function preParseProviderInput(input: string): PreParseResult {
   }
 
   // Bare "Authorization: Bearer …" / "Bearer …" lines outside curl -H form.
-  for (const m of [...redacted.matchAll(/\bBearer\s+([A-Za-z0-9._~+/=-]{8,})/g)]) {
+  for (const m of [...redacted.matchAll(/\bBearer[\s:=]+([A-Za-z0-9._~+/=-]{8,})/g)]) {
     if (looksLikePlaceholder(m[1])) continue;
     const ref = redactAll(m[1]);
     if (!assignedSecretRef) assignedSecretRef = ref;
@@ -292,6 +323,10 @@ export function preParseProviderInput(input: string): PreParseResult {
   }
   for (const m of redacted.matchAll(/\b(?:Set-)?Cookie\s*:\s*["']?([^\r\n"']+)/gi)) {
     redactOnly(m[1].trim());
+  }
+  // curl -u user:pass / --user=user:pass: the password is not a provider key.
+  for (const m of redacted.matchAll(/(?:^|\s)(?:-u|--user)(?:\s+|=)["']?[^:\s"']+:([^\s"']+)/g)) {
+    if (!looksLikePlaceholder(m[1])) redactOnly(m[1]);
   }
 
   // curl style headers: -H "Authorization: Bearer X", -H "x-api-key: X", -H "x-goog-api-key: X"
