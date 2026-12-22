@@ -8,7 +8,7 @@ globalThis.localStorage = {
   getItem(k) { return this.m[k] ?? null; },
   setItem(k, v) { this.m[k] = String(v); },
 };
-const { nextTaskStartMetric, ST7_WINDOW_MS } = await import("../src/lib/metricsClient.ts");
+const { nextTaskStartMetric, ST7_WINDOW_MS, metricsConsentOn, emitMetric, emitPublicMetric } = await import("../src/lib/metricsClient.ts");
 const t0 = 1_700_000_000_000;
 
 test("second_task at exactly +7d qualifies", () => {
@@ -27,4 +27,27 @@ test("second dispatch after 7d window emits nothing", () => {
 test("unknown first-start time (legacy counter) emits nothing", () => {
   localStorage.m = { "winkit-metrics-task-starts": "1" };
   assert.equal(nextTaskStartMetric(t0), null);
+});
+
+test("funnel consent defaults off; only explicit 1 opts in", () => {
+  localStorage.m = {};
+  assert.equal(metricsConsentOn(), false);
+  localStorage.m = { "winkit.metrics.consent.v1": "0" };
+  assert.equal(metricsConsentOn(), false);
+  localStorage.m = { "winkit.metrics.consent.v1": "yes" };
+  assert.equal(metricsConsentOn(), false);
+  localStorage.m = { "winkit.metrics.consent.v1": "1" };
+  assert.equal(metricsConsentOn(), true);
+});
+
+test("no funnel fetch without consent (public + daemon paths)", () => {
+  localStorage.m = {};
+  let fetches = 0;
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = () => { fetches++; return Promise.resolve({ ok: true }); };
+  try {
+    emitPublicMetric({}, "visit");
+    emitMetric({}, "online", "first_run");
+    assert.equal(fetches, 0);
+  } finally { globalThis.fetch = prevFetch; }
 });
