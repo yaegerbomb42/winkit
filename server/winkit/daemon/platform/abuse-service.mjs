@@ -194,8 +194,11 @@ export class AbuseService {
   #subjectHash(scopeId, subject) { return hash(`${scopeId}:${subject}`); }
 
   definePolicy(scopeId, input) {
-    const { action, algorithm, limit, windowMs } = plainInput(input,
-      new Set(["action", "algorithm", "limit", "windowMs"]), "invalid_policy");
+    const { action, algorithm, limit, windowMs, replace } = plainInput(input,
+      new Set(["action", "algorithm", "limit", "windowMs", "replace"]), "invalid_policy");
+    if (replace !== undefined && typeof replace !== "boolean") {
+      fail("invalid_policy", "replace must be boolean");
+    }
     if (!ABUSE_ACTIONS.includes(action) || !ALGORITHMS.has(algorithm)
         || !isInt(limit, 1, ABUSE_LIMITS.maxLimit)
         || (algorithm === "sliding_window" && limit > ABUSE_LIMITS.maxSlidingLimit)
@@ -208,7 +211,27 @@ export class AbuseService {
     if (existing) {
       if (existing.algorithm === algorithm && existing.limit === limit
           && existing.windowMs === windowMs) return { ...existing, duplicate: true };
-      fail("policy_conflict", "a different policy already exists for this action");
+      if (!replace) {
+        fail("policy_conflict", "a different policy already exists for this action");
+      }
+      // Explicit replace (tighten mid-incident): live buckets are
+      // clamped to the new limit so no bucket keeps spending the old
+      // allowance and snapshots stay valid under the new policy.
+      const rec = { action, algorithm, limit, windowMs };
+      s.policies.set(action, rec);
+      for (const b of s.buckets.values()) {
+        if (b.action !== action) continue;
+        // Proportional clamp: usage fraction carries over, so
+        // tightening cannot hand back a fresh allowance.
+        b.tokensMilli = Math.min(limit * 1000,
+          Math.floor((b.tokensMilli * limit) / existing.limit));
+        b.windowCount = Math.min(b.windowCount, limit);
+        if (b.allowedAt && b.allowedAt.length > limit) {
+          b.allowedAt = b.allowedAt.slice(-limit);
+        }
+      }
+      this.#audit(s, "policy.define", { action, algorithm, limit, windowMs });
+      return { ...rec, duplicate: false, replaced: true };
     }
     if (s.policies.size >= ABUSE_LIMITS.maxPoliciesPerScope) fail("capacity", "policy capacity");
     const rec = { action, algorithm, limit, windowMs };
@@ -276,6 +299,15 @@ export class AbuseService {
     let bucket = s.buckets.get(key);
     if (!bucket) {
       if (s.buckets.size >= ABUSE_LIMITS.maxBucketsPerScope) {
+        // Windows expire: evict buckets idle past their policy window
+        // before failing closed, or a one-time spray bricks the scope.
+        for (const [k, b] of s.buckets) {
+          const pol = s.policies.get(b.action);
+          const lastActivity = Math.max(b.lastRefill, b.hits.at(-1) ?? 0);
+          if (!pol || now - lastActivity >= pol.windowMs) s.buckets.delete(k);
+        }
+      }
+      if (s.buckets.size >= ABUSE_LIMITS.maxBucketsPerScope) {
         s.counters.overflow += 1; // fail closed, counted, never silent
         return finish(this.#deny(s, action, "capacity", policy.windowMs,
           { limit: policy.limit }));
@@ -303,14 +335,17 @@ export class AbuseService {
     if (algorithm === "token_bucket") {
       const elapsed = Math.min(now - bucket.lastRefill, windowMs);
       if (elapsed > 0) {
-        const add = Math.floor((elapsed * limit * 1000) / windowMs);
-        if (add > 0) {
-          bucket.tokensMilli = Math.min(limit * 1000, bucket.tokensMilli + add);
-          // Advance only by the time actually converted to tokens:
-          // frequent checks must not starve fractional refill.
-          bucket.lastRefill = bucket.tokensMilli >= limit * 1000 ? now
-            : bucket.lastRefill + Math.floor((add * windowMs) / (limit * 1000));
-        }
+        // Exact integer refill with a carried remainder: advancing
+        // lastRefill by floor(add*window/rate) could advance 0ms while
+        // still crediting milli-tokens, minting tokens at a fixed
+        // timestamp on repeated checks. Carry preserves the fraction.
+        const total = BigInt(bucket.refillCarry ?? 0)
+          + BigInt(elapsed) * BigInt(limit) * 1000n;
+        const add = Number(total / BigInt(windowMs));
+        bucket.refillCarry = Number(total % BigInt(windowMs));
+        bucket.tokensMilli = Math.min(limit * 1000, bucket.tokensMilli + add);
+        if (bucket.tokensMilli >= limit * 1000) bucket.refillCarry = 0;
+        bucket.lastRefill = now;
       }
       if (bucket.tokensMilli < cost * 1000) {
         const deficit = cost * 1000 - bucket.tokensMilli;
@@ -472,6 +507,10 @@ export class AbuseService {
     if (replay) return replay;
     const key = `${list}:${subjHash}`;
     if (!s.listings.has(key) && s.listings.size >= ABUSE_LIMITS.maxListingsPerScope) {
+      const tickNow = this.#tick(s);
+      for (const [k, l] of s.listings) if (tickNow >= l.expiresAt) s.listings.delete(k);
+    }
+    if (!s.listings.has(key) && s.listings.size >= ABUSE_LIMITS.maxListingsPerScope) {
       s.counters.overflow += 1;
       fail("capacity", "listing capacity");
     }
@@ -600,26 +639,34 @@ export class AbuseService {
     if (replay) return replay;
     const acctKey = `${acctHash}:${provider}`;
     const priorFp = s.accountProviders.get(acctKey);
+    const key = `${provider}:${keyFingerprint}`;
+    let holders = s.providerKeys.get(key);
+    if (priorFp === keyFingerprint && holders?.has(acctHash)) {
+      const result = { provider, rotated: false,
+        duplicateAccounts: holders.size - 1,
+        state: holders.size > 1 ? "UNCERTAIN" : "Verified", duplicate: true };
+      this.#remember(s, idempotencyKey, fp, result);
+      return result;
+    }
+    // Capacity is proven BEFORE the old fingerprint is released: a
+    // failed rotation must leave state untouched (releasing first
+    // orphaned accountProviders and made snapshots unrestorable).
+    if (!holders && s.providerKeys.size >= ABUSE_LIMITS.maxProviderKeysPerScope) {
+      s.counters.overflow += 1;
+      fail("capacity", "provider-key capacity");
+    }
+    if (holders && !holders.has(acctHash)
+        && holders.size >= ABUSE_LIMITS.maxAccountsPerFingerprint) {
+      s.counters.overflow += 1;
+      fail("capacity", "accounts-per-key capacity");
+    }
     let rotated = false;
     if (priorFp && priorFp !== keyFingerprint) {
       rotated = true; // rotation is legitimate: release the old fingerprint
       const old = s.providerKeys.get(`${provider}:${priorFp}`);
       if (old) { old.delete(acctHash); if (old.size === 0) s.providerKeys.delete(`${provider}:${priorFp}`); }
     }
-    const key = `${provider}:${keyFingerprint}`;
-    let holders = s.providerKeys.get(key);
-    if (!holders) {
-      if (s.providerKeys.size >= ABUSE_LIMITS.maxProviderKeysPerScope) {
-        s.counters.overflow += 1;
-        fail("capacity", "provider-key capacity");
-      }
-      holders = new Set();
-      s.providerKeys.set(key, holders);
-    }
-    if (!holders.has(acctHash) && holders.size >= ABUSE_LIMITS.maxAccountsPerFingerprint) {
-      s.counters.overflow += 1;
-      fail("capacity", "accounts-per-key capacity");
-    }
+    if (!holders) { holders = new Set(); s.providerKeys.set(key, holders); }
     holders.add(acctHash);
     s.accountProviders.set(acctKey, keyFingerprint);
     const duplicateAccounts = holders.size - 1;
@@ -738,7 +785,8 @@ export class AbuseService {
     const body = { version: 1, scopeId,
       policies: [...s.policies.values()].map((p) => ({ ...p })),
       buckets: [...s.buckets.values()].map((b) => ({ action: b.action, subjHash: b.subjHash,
-        tokensMilli: b.tokensMilli, lastRefill: b.lastRefill, windowStart: b.windowStart,
+        tokensMilli: b.tokensMilli, refillCarry: b.refillCarry ?? 0,
+        lastRefill: b.lastRefill, windowStart: b.windowStart,
         windowCount: b.windowCount, hits: [...b.hits], allowedAt: [...(b.allowedAt ?? [])] })),
       subjects: [...s.subjects.values()].map((r) => ({ ...r })),
       listings: [...s.listings.values()].map((l) => ({ ...l })),
@@ -823,18 +871,22 @@ function validateSnapshot(body, bad) {
     const policy = b && policies.get(b.action);
     if (!policy || !HEX_RE.test(b.subjHash ?? "") || buckets.has(`${b.action}:${b.subjHash}`)
         || !isInt(b.tokensMilli, 0, policy.limit * 1000)
-        || !validTime(b.lastRefill) || !validTime(b.windowStart)
+        || !isInt(b.refillCarry ?? 0, 0, policy.windowMs - 1)
+        || !validTime(b.lastRefill) || b.lastRefill > body.lastTick
+        || !validTime(b.windowStart) || b.windowStart > body.lastTick
         || !isInt(b.windowCount, 0, policy.limit)
         || !timeArray(b.hits, ABUSE_LIMITS.maxHitsPerBucket)
         || !timeArray(b.allowedAt, ABUSE_LIMITS.maxHitsPerBucket)) bad("bucket shape");
     buckets.set(`${b.action}:${b.subjHash}`, { action: b.action, subjHash: b.subjHash,
-      tokensMilli: b.tokensMilli, lastRefill: b.lastRefill, windowStart: b.windowStart,
+      tokensMilli: b.tokensMilli, refillCarry: b.refillCarry ?? 0,
+      lastRefill: b.lastRefill, windowStart: b.windowStart,
       windowCount: b.windowCount, hits: [...b.hits], allowedAt: [...b.allowedAt] });
   }
   const subjects = new Map();
   for (const r of body.subjects) {
     if (!r || !HEX_RE.test(r.subjHash ?? "") || subjects.has(r.subjHash)
         || !isInt(r.strikes, 0, 1000000) || !validTime(r.lockoutUntil)
+        || r.lockoutUntil > body.lastTick + ABUSE_LIMITS.maxLockoutMs
         || typeof r.appealPending !== "boolean"
         || (r.appealPending && r.strikes === 0)) bad("subject shape");
     subjects.set(r.subjHash, { subjHash: r.subjHash, strikes: r.strikes,
@@ -845,6 +897,8 @@ function validateSnapshot(body, bad) {
     if (!l || !["allow", "block"].includes(l.list) || !HEX_RE.test(l.subjHash ?? "")
         || listings.has(`${l.list}:${l.subjHash}`) || !REASON_CODES.has(l.reasonCode)
         || !validTime(l.expiresAt) || !validTime(l.createdAt)
+        || l.createdAt > body.lastTick
+        || l.expiresAt > l.createdAt + ABUSE_LIMITS.maxListingLifetimeMs
         || typeof l.actorHash !== "string" || !/^[a-f0-9]{32}$/.test(l.actorHash)) bad("listing shape");
     listings.set(`${l.list}:${l.subjHash}`, { list: l.list, subjHash: l.subjHash,
       reasonCode: l.reasonCode, expiresAt: l.expiresAt, createdAt: l.createdAt,

@@ -264,3 +264,64 @@ test("audit probes: override replay, refill starvation, long scrape snapshot", (
   assert.ok(sc.runLength <= ABUSE_LIMITS.maxScrapeHistory);
   assert.equal(svc().s.restore("ws1", structuredClone(s.snapshot("ws1"))).policies, 3);
 });
+
+test("audit 0915: token refill cannot mint tokens at a fixed timestamp", () => {
+  const { s, advance } = svc();
+  s.definePolicy("ws1", { action: "api", algorithm: "token_bucket", limit: 100, windowMs: 60000 });
+  for (let i = 0; i < 100; i++) s.check("ws1", { subject: "u", action: "api" });
+  advance(1);
+  let granted = 0;
+  for (let i = 0; i < 5000; i++) if (s.check("ws1", { subject: "u", action: "api" }).allowed) granted++;
+  assert.equal(granted, 0);
+  advance(600); // 100 tokens/60s => exactly 1 token per 600ms
+  assert.equal(s.check("ws1", { subject: "u", action: "api" }).allowed, true);
+  assert.equal(s.check("ws1", { subject: "u", action: "api" }).allowed, false);
+});
+
+test("audit 0915: failed provider-key rotation is atomic, snapshot stays restorable", () => {
+  const { s } = svc();
+  const fp = (n) => n.toString(16).padStart(64, "0");
+  s.registerProviderKey("ws1", { account: "victim", provider: "groq", keyFingerprint: fp(1) });
+  for (let i = 0; i < 100; i++) {
+    s.registerProviderKey("ws1", { account: `a${i}`, provider: "groq", keyFingerprint: fp(2) });
+  }
+  assert.equal(code(() => s.registerProviderKey("ws1",
+    { account: "victim", provider: "groq", keyFingerprint: fp(2) })).code, "capacity");
+  assert.equal(svc().s.restore("ws1", structuredClone(s.snapshot("ws1"))).policies, 0);
+  const again = s.registerProviderKey("ws1",
+    { account: "victim", provider: "groq", keyFingerprint: fp(1) });
+  assert.equal(again.duplicate, true); // still registered, no audit-spam re-add
+});
+
+test("audit 0915: policy can be tightened mid-incident, buckets clamped", () => {
+  const { s } = svc();
+  s.definePolicy("ws1", { action: "run", algorithm: "token_bucket", limit: 10, windowMs: 60000 });
+  assert.equal(s.check("ws1", { subject: "u", action: "run" }).allowed, true);
+  const tightened = s.definePolicy("ws1",
+    { action: "run", algorithm: "token_bucket", limit: 1, windowMs: 60000, replace: true });
+  assert.equal(tightened.limit, 1);
+  assert.equal(s.check("ws1", { subject: "u", action: "run" }).allowed, false);
+  assert.equal(svc().s.restore("ws1", structuredClone(s.snapshot("ws1"))).policies, 1);
+  assert.equal(code(() => s.definePolicy("ws1",
+    { action: "run", algorithm: "token_bucket", limit: 5, windowMs: 60000 })).code,
+    "policy_conflict"); // replace must be explicit
+});
+
+test("audit 0915: expired buckets/listings evict under capacity pressure", () => {
+  const { s, advance, now } = svc();
+  s.definePolicy("ws1", { action: "api", algorithm: "fixed_window", limit: 5, windowMs: 1000 });
+  for (let i = 0; i < ABUSE_LIMITS.maxBucketsPerScope; i++) {
+    s.check("ws1", { subject: `spray${i}`, action: "api" });
+  }
+  assert.equal(s.check("ws1", { subject: "newcomer", action: "api" }).reason, "capacity");
+  advance(2000); // every spray bucket's window has expired
+  assert.equal(s.check("ws1", { subject: "newcomer", action: "api" }).allowed, true);
+  for (let i = 0; i < ABUSE_LIMITS.maxListingsPerScope; i++) {
+    s.listSubject("ws1", { subject: `bad${i}`, list: "block", reasonCode: "spam",
+      expiresAt: now() + 1000, actor: "op" });
+  }
+  advance(2000);
+  const listed = s.listSubject("ws1", { subject: "fresh", list: "block",
+    reasonCode: "spam", expiresAt: now() + 1000, actor: "op" });
+  assert.equal(listed.duplicate, false);
+});
