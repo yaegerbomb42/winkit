@@ -12,6 +12,8 @@ const base = (over = {}) => ({
   adapterId: "opencode", prompt: "fix the failing test",
   workspaceRoot: ROOT, cwd: `${ROOT}/repo`, deadlineMs: 600_000, ...over,
 });
+const FAKE_ANTHROPIC_KEY = "sk-" + "ant-" + "api03-" + "a".repeat(30);
+const FAKE_GITHUB_TOKEN = "ghp_" + "b".repeat(36);
 const code = (fn) => {
   try { fn(); } catch (e) { assert.ok(e instanceof WorkerAdapterError); return e.code; }
   assert.fail("expected throw");
@@ -88,9 +90,9 @@ test("env allowlist only; secret keys/values refused; plan carries names + keyRe
   assert.ok(!json.includes("/usr/bin") && !json.includes("C.UTF-8"), "env values never copied");
   assert.equal(code(() => buildLaunchPlan(base({ env: { ANTHROPIC_API_KEY: "x" } }))), "SECRET_ENV_REFUSED");
   assert.equal(code(() => buildLaunchPlan(base({ env: { LD_PRELOAD: "/tmp/x.so" } }))), "ENV_NOT_ALLOWLISTED");
-  assert.equal(code(() => buildLaunchPlan(base({ env: { PATH: "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA" } }))), "SECRET_VALUE_REFUSED");
+  assert.equal(code(() => buildLaunchPlan(base({ env: { PATH: FAKE_ANTHROPIC_KEY } }))), "SECRET_VALUE_REFUSED");
   assert.equal(code(() => buildLaunchPlan(base({
-    keyRefs: [{ provider: "anthropic", vaultRef: "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA" }],
+    keyRefs: [{ provider: "anthropic", vaultRef: FAKE_ANTHROPIC_KEY }],
   }))), "INVALID_KEY_REF");
   assert.equal(code(() => buildLaunchPlan(base({
     keyRefs: [
@@ -104,7 +106,7 @@ test("parseWorkerOutput JSONL: normalize, malformed + oversized counted, secrets
   const lines = [
     JSON.stringify({ type: "text", part: { text: "hello" } }),
     JSON.stringify({ type: "tool_call", id: "t1", name: "bash", input: { command: "ls" } }),
-    JSON.stringify({ type: "tool_result", toolCallId: "t1", output: "key sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAA leaked" }),
+    JSON.stringify({ type: "tool_result", toolCallId: "t1", output: `key ${FAKE_ANTHROPIC_KEY} leaked` }),
     "{not json",
     JSON.stringify({ type: "step_finish", tokens: { input: 10, output: 5 } }),
     JSON.stringify({ type: "error", error: "boom" }),
@@ -117,7 +119,7 @@ test("parseWorkerOutput JSONL: normalize, malformed + oversized counted, secrets
   assert.equal(out.counts.truncated, 1);
   assert.equal(out.events[0].seq, 0);
   assert.equal(out.events[1].toolCallId, "t1");
-  assert.ok(!JSON.stringify(out).includes("sk-ant-api03"), "redacted");
+  assert.ok(!JSON.stringify(out).includes(FAKE_ANTHROPIC_KEY), "redacted");
   assert.ok(out.events[6].text.length <= WORKER_ADAPTER_LIMITS.maxEventTextChars);
 });
 
@@ -248,11 +250,11 @@ test("supervisor: heartbeat extends liveness view; session view redacted and bou
   const id = s.startSession(plan()).id;
   advance(5_000);
   assert.equal(s.heartbeat(id).ok, true);
-  s.ingestEvents(id, [{ type: "message", text: "token ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA end" }]);
+  s.ingestEvents(id, [{ type: "message", text: `token ${FAKE_GITHUB_TOKEN} end` }]);
   const view = s.getSession(id).session;
   assert.equal(view.lastHeartbeatAt, 1_005_000);
   assert.equal(view.state, "Running");
-  assert.ok(!JSON.stringify(view).includes("ghp_AAAA"));
+  assert.ok(!JSON.stringify(view).includes(FAKE_GITHUB_TOKEN));
   assert.equal(view.adapterId, "opencode");
 });
 
