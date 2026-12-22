@@ -121,8 +121,10 @@ test("healthy live refresh wins over bundled; invalid live falls back with reaso
 
 test("picker wires validation + last-good fallback, script loads first", () => {
   const picker = readFileSync(new URL("../assets/provider-picker.js", import.meta.url), "utf8");
-  assert.ok(picker.includes("WinkitCatalog"), "picker uses catalog pipeline");
-  assert.ok(picker.includes("chooseCatalog"), "picker canaries live vs bundled");
+  assert.ok(picker.includes("WinkitCatalog.validateModelsDev"), "picker schema-validates live catalog");
+  assert.ok(picker.includes("WinkitCatalog.validateSnapshot"), "picker schema-validates bundled catalog");
+  assert.ok(picker.includes("WinkitCatalog.canary"), "picker canaries live vs accepted baseline");
+  assert.ok(picker.includes("fetchJsonCapped"), "picker bounds catalog fetch time/size");
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.ok(html.indexOf("catalog-pipeline.js") < html.indexOf("provider-picker.js"), "pipeline loads before picker");
   assert.ok(html.includes("catalog-pipeline.js"), "pipeline script included");

@@ -392,3 +392,34 @@ test("state view: claimed running/paused is container-evidenced on read, vanishe
   assert.equal(mismatch.body.session.evidence.degraded, true);
   assert.equal(mismatch.body.session.evidence.container, "running");
 });
+
+test("inspect: only 'no such object/container' means absent; daemon errors are uncertain evidence", async () => {
+  const cases = [
+    // [stderr, expectedStatus, expectedExists]
+    ["Error response from daemon: No such container: winkit-computer-cs-1\n", "absent", false],
+    ["Error: No such object: winkit-computer-cs-1\n", "absent", false],
+    ["Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n", "uncertain", null],
+    ["permission denied while trying to connect to the Docker daemon socket\n", "uncertain", null],
+    ["", "uncertain", null],
+  ];
+  for (const [stderr, status, exists] of cases) {
+    const { executor } = harness({}, async () => {
+      const e = new Error("docker inspect failed");
+      e.stderr = stderr;
+      throw e;
+    });
+    const byName = await executor.inspectName("winkit-computer-cs-1");
+    assert.equal(byName.status, status, `inspectName stderr=${JSON.stringify(stderr)}`);
+    assert.equal(byName.exists, exists, `inspectName stderr=${JSON.stringify(stderr)}`);
+    const bySession = await executor.inspect({ id: "cs-1", userId: "u1" });
+    assert.equal(bySession.status, status, `inspect stderr=${JSON.stringify(stderr)}`);
+    assert.equal(bySession.exists, exists, `inspect stderr=${JSON.stringify(stderr)}`);
+  }
+  // Missing docker binary: spawn ENOENT is unknown evidence, never absent.
+  const { executor } = harness({}, async () => {
+    const e = new Error("spawn docker ENOENT");
+    e.code = "ENOENT";
+    throw e;
+  });
+  assert.equal((await executor.inspectName("winkit-computer-cs-1")).status, "uncertain");
+});

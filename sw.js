@@ -12,7 +12,7 @@
  * winkit-v2 caches.
  */
 
-const VERSION = "winkit-v2-2026-12-21-one-agent";
+const VERSION = "winkit-v2-2026-12-21-catalog-diff";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 

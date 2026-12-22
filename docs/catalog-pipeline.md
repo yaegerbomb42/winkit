@@ -21,9 +21,12 @@ So every catalog, live or bundled, goes through one pipeline:
   - **Rollback** (`chooseCatalog`): invalid or canary-rejected live data
     serves the bundled last-good snapshot, with the reason shown in the
     picker. An invalid catalog is never served.
-- Picker (`assets/provider-picker.js`): fetches live + bundled in parallel
-  (15s timeout, size caps), serves `chooseCatalog`'s pick, and labels the
-  source honestly in the dialog.
+- Picker (`assets/provider-picker.js`): bounded fetch (15s timeout, size
+  caps), schema-validates live and bundled payloads, canaries live against
+  the accepted baseline (cached last-accepted, else bundled) and rolls back
+  to that baseline with the reason labeled in the dialog. Material changes
+  touching connected providers additionally hold for explicit user review
+  (diff hold), and a saved key never rides to a changed host silently.
 - Operator refresh (`ops/scripts/catalog-refresh.mjs`): same validation +
   canary, diff report, atomic snapshot write only on accept.
   `node ops/scripts/catalog-refresh.mjs` is a dry-run diff;

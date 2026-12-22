@@ -11,16 +11,118 @@
     "google-gemini-cli": "Sign in with Google, then paste the token.",
     "anthropic": "Use a Claude Console API key, or sign in there to create one."
   };
-  let catalog = null, catalogNote = "", filter = "all", query = "", selected = null;
+  let catalog = null, filter = "all", query = "", selected = null;
+  let pendingCatalog = null, pendingDiff = null, pendingDeclined = false, catalogNote = "";
+  const CATALOG_CACHE_KEY = "winkit.catalog.v1", CATALOG_DECLINED_KEY = "winkit.catalog.declined.v1";
 
   const isLocal = (p) => LOCAL.test(p.id + " " + p.name) || /localhost|127\.0\.0\.1/.test(p.api || "");
   const hasFree = (p) => p.models.some((m) => (m.in === 0 && m.out === 0) || /:free$/.test(m.id));
   const kind = (p) => isLocal(p) ? "local" : hasFree(p) ? "free" : "paid";
   const connected = (p) => !!(settings.keys[p.id] || (settings.customProviders && settings.customProviders[p.id]));
 
-  /* Catalog pipeline: live models.dev is untrusted. Validate it, canary it
-     against the bundled last-good snapshot, and roll back to last-good on
-     drift (see assets/catalog-pipeline.js). Bounded fetch: timeout + size cap. */
+  /* The live catalog is third-party data: sanitize every entry before it
+     can render a link or receive a key. Unsafe ids are dropped, doc links
+     must be https, api bases must pass the same egress guard as a call. */
+  function sanitizeCatalogProvider(p) {
+    if (!p || typeof p !== "object") return null;
+    if (typeof p.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(p.id) || p.id.length > 64) return null;
+    const str = (v, n) => typeof v === "string" ? v.slice(0, n) : "";
+    const num = (v) => typeof v === "number" && isFinite(v) ? v : undefined;
+    const doc = str(p.doc, 2048);
+    return {
+      id: p.id,
+      name: str(p.name, 120) || p.id,
+      api: safeProviderBase(str(p.api, 2048), false),
+      env: (Array.isArray(p.env) ? p.env : []).filter((e) => typeof e === "string").slice(0, 8).map((e) => e.slice(0, 64)),
+      doc: doc.startsWith("https://") && safeProviderBase(doc, false) ? doc : "",
+      models: (Array.isArray(p.models) ? p.models : []).slice(0, 1000)
+        .filter((m) => m && typeof m.id === "string" && m.id.length <= 200)
+        .map((m) => ({ id: m.id, name: str(m.name, 200), in: num(m.in), out: num(m.out), ctx: num(m.ctx) }))
+    };
+  }
+  /* A saved key was trusted to one host. If the base host changes (edited,
+     or a changed catalog), the prefilled saved key must not silently ride
+     to the new host — the user re-pastes it as an explicit choice. */
+  function keyEgressDecision(savedBase, newBase, key, savedKey) {
+    if (!key || !savedKey || key !== savedKey || !savedBase) return "ok";
+    try {
+      return new URL(savedBase).host === new URL(newBase).host ? "ok" : "host-changed";
+    } catch { return "host-changed"; }
+  }
+
+  /* Diff a refreshed catalog against the accepted one. Churn among
+     providers the user never connected auto-accepts with a count; anything
+     that touches a connected provider — removal, API host swap, the active
+     model vanishing, a price rise or free->paid flip — is material and
+     holds the previous catalog until the user reviews it. */
+  function catalogDiff(prev, next, connectedIds, active) {
+    const prevById = new Map((prev || []).map((p) => [p.id, p]));
+    const nextById = new Map((next || []).map((p) => [p.id, p]));
+    const connectedSet = new Set(connectedIds || []);
+    const added = [...nextById.keys()].filter((id) => !prevById.has(id));
+    const removed = [...prevById.keys()].filter((id) => !nextById.has(id));
+    const material = [];
+    const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
+    const price = (m) => (typeof m.in === "number" && typeof m.out === "number") ? [m.in, m.out] : null;
+    for (const id of removed) {
+      if (connectedSet.has(id)) material.push(prevById.get(id).name + " (" + id + ") was removed from the catalog — your saved key stays, but it will no longer be listed or refreshed.");
+    }
+    for (const id of connectedSet) {
+      const before = prevById.get(id), after = nextById.get(id);
+      if (!before || !after) continue;
+      if (before.api && after.api && hostOf(before.api) !== hostOf(after.api)) {
+        material.push(after.name + " API host changed: " + hostOf(before.api) + " -> " + hostOf(after.api) + ". Your saved key will not be sent to the new host until you re-paste it there.");
+      }
+      const afterModels = new Map(after.models.map((m) => [m.id, m]));
+      let priceNotes = 0;
+      for (const m of before.models) {
+        const now = afterModels.get(m.id);
+        if (!now) {
+          if (active && active.providerId === id && active.model === m.id) {
+            material.push("Your active model " + m.id + " is no longer listed by " + after.name + " — runs using it may fail until you pick another model.");
+          }
+          continue;
+        }
+        const a = price(m), b = price(now);
+        if (a && b && (b[0] > a[0] || b[1] > a[1])) {
+          if (priceNotes < 5) {
+            material.push(after.name + " " + m.id + (a[0] === 0 && a[1] === 0
+              ? " was free, now $" + b[0] + "/$" + b[1] + " per 1M tokens."
+              : " price rose $" + a[0] + "/$" + a[1] + " -> $" + b[0] + "/$" + b[1] + " per 1M tokens."));
+          }
+          priceNotes++;
+        }
+      }
+      if (priceNotes > 5) material.push(after.name + ": " + (priceNotes - 5) + " more connected-model price rises in this refresh.");
+    }
+    return { added, removed, material };
+  }
+  function catalogFingerprint(next, diff) {
+    const text = JSON.stringify([diff.material, (next || []).map((p) => [p.id, p.api])]);
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+    return String(h);
+  }
+  function readCachedCatalog() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(CATALOG_CACHE_KEY) || "null");
+      if (!raw || !Array.isArray(raw.providers) || !raw.providers.length) return null;
+      const providers = raw.providers.slice(0, 1000).map(sanitizeCatalogProvider).filter(Boolean);
+      return providers.length ? { fetchedAt: String(raw.fetchedAt || ""), providers } : null;
+    } catch { return null; }
+  }
+  function cacheCatalog(providers) {
+    try {
+      const slim = providers.map((p) => ({ id: p.id, name: p.name, api: p.api, env: p.env, doc: p.doc,
+        models: p.models.map((m) => ({ id: m.id, in: m.in, out: m.out, ctx: m.ctx })) }));
+      localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify({ fetchedAt: new Date().toISOString(), providers: slim }));
+    } catch { /* quota/blocked: diff baseline falls back to bundled snapshot */ }
+  }
+
+  /* Whole-payload gate (assets/catalog-pipeline.js): per-entry sanitizing
+     alone would auto-accept a truncated 3-provider catalog and cache it as
+     the new last-good. Schema-validate first, canary vs baseline in
+     loadCatalog, roll back to the accepted copy on rejection. */
   async function fetchJsonCapped(url, maxBytes) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 15000);
@@ -32,23 +134,94 @@
       return JSON.parse(text);
     } finally { clearTimeout(timer); }
   }
-
+  async function fetchLiveCatalog() {
+    const d = await fetchJsonCapped("https://models.dev/api.json", 16 * 1024 * 1024);
+    const v = window.WinkitCatalog.validateModelsDev(d);
+    if (!v.ok) throw new Error("live catalog failed schema validation: " + v.errors[0]);
+    return v.providers.map(sanitizeCatalogProvider).filter(Boolean);
+  }
+  async function fetchBundledCatalog() {
+    const j = await fetchJsonCapped("./assets/providers-catalog.json", 8 * 1024 * 1024);
+    const v = window.WinkitCatalog.validateSnapshot(j);
+    if (!v.ok) throw new Error("bundled catalog failed schema validation: " + v.errors[0]);
+    return { fetchedAt: String(j.fetched || ""), providers: v.providers.map(sanitizeCatalogProvider).filter(Boolean) };
+  }
   async function loadCatalog() {
     if (catalog) return catalog;
-    const pipe = window.WinkitCatalog;
-    const [liveRaw, bundledRaw] = await Promise.allSettled([
-      fetchJsonCapped("https://models.dev/api.json", 16 * 1024 * 1024),
-      fetchJsonCapped("./assets/providers-catalog.json", 8 * 1024 * 1024),
-    ]);
-    const live = liveRaw.status === "fulfilled" ? pipe.validateModelsDev(liveRaw.value) : null;
-    const bundled = bundledRaw.status === "fulfilled" ? pipe.validateSnapshot(bundledRaw.value) : null;
-    const choice = pipe.chooseCatalog({ live, bundled });
-    if (choice.source === "none") throw new Error(choice.reason);
-    catalog = choice.providers;
-    catalogNote = choice.source === "live"
-      ? "Live catalog from models.dev, validated against the bundled snapshot."
-      : "Serving the bundled catalog snapshot. " + choice.reason + ".";
+    const cached = readCachedCatalog();
+    let live = null, liveError = "";
+    try { live = await fetchLiveCatalog(); } catch (e) { liveError = String(e && e.message || e); }
+    if (!live || !live.length) {
+      const fallback = cached || await fetchBundledCatalog();
+      catalog = fallback.providers;
+      catalogNote = (liveError ? "Live catalog rejected (" + liveError + ") — showing " : "Live catalog unreachable — showing ") +
+        (cached ? "your saved catalog from " : "the bundled catalog from ") +
+        (fallback.fetchedAt ? fallback.fetchedAt.slice(0, 10) : "an unknown date") + ". Prices may be stale.";
+      return catalog;
+    }
+    const baseline = cached || await fetchBundledCatalog().catch(() => null);
+    if (!baseline || !baseline.providers.length) {
+      catalog = live; cacheCatalog(live);
+      catalogNote = "Catalog: models.dev live, fetched today.";
+      return catalog;
+    }
+    // Canary: catalog collapse or mass API-host swap never auto-accepts and
+    // is not user-acceptable here — the accepted copy stays until an
+    // operator snapshot refresh (ops/scripts/catalog-refresh.mjs) lands.
+    const gate = window.WinkitCatalog.canary(baseline.providers, live);
+    if (!gate.ok) {
+      catalog = baseline.providers;
+      catalogNote = "Live catalog rejected by canary (" + gate.reasons.join("; ") +
+        ") — showing the previous catalog. Nothing was sent anywhere new.";
+      return catalog;
+    }
+    const connectedIds = [...new Set([...Object.keys(settings.keys || {}), ...Object.keys(settings.customProviders || {})])];
+    const diff = catalogDiff(baseline.providers, live, connectedIds,
+      settings.providerId && settings.model ? { providerId: settings.providerId, model: settings.model } : null);
+    const churn = (diff.added.length || diff.removed.length)
+      ? " +" + diff.added.length + "/-" + diff.removed.length + " providers since the last accepted catalog." : "";
+    if (!diff.material.length) {
+      catalog = live; cacheCatalog(live);
+      catalogNote = "Catalog: models.dev live, fetched today." + churn;
+      return catalog;
+    }
+    catalog = baseline.providers;
+    pendingCatalog = live; pendingDiff = diff;
+    try { pendingDeclined = localStorage.getItem(CATALOG_DECLINED_KEY) === catalogFingerprint(live, diff); }
+    catch { pendingDeclined = false; }
+    catalogNote = "Catalog refresh held for review — showing the previous catalog until you decide." + churn;
     return catalog;
+  }
+  function renderDiff() {
+    const box = document.getElementById("pp-diff");
+    if (!box) return;
+    const note = document.getElementById("pp-source");
+    if (note) note.textContent = catalogNote;
+    if (!pendingCatalog || !pendingDiff) { box.hidden = true; box.innerHTML = ""; return; }
+    box.hidden = false;
+    if (pendingDeclined) {
+      box.innerHTML = `<p class="pp-note">A catalog refresh touching your connected providers is still held.</p>
+        <div class="pp-actions"><button type="button" id="pp-diff-review">Review held catalog changes</button></div>`;
+      box.querySelector("#pp-diff-review").onclick = () => { pendingDeclined = false; renderDiff(); };
+      return;
+    }
+    box.innerHTML = `<p><strong>Catalog changes need your review</strong></p>
+      <ul>${pendingDiff.material.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>
+      <p class="pp-note">Nothing changed yet: the previous catalog is still in use and no key was sent anywhere new.</p>
+      <div class="pp-actions"><button type="button" id="pp-diff-accept" class="go">Accept new catalog</button>
+      <button type="button" id="pp-diff-keep">Keep previous</button></div>`;
+    box.querySelector("#pp-diff-accept").onclick = () => {
+      catalog = pendingCatalog; cacheCatalog(catalog);
+      pendingCatalog = null; pendingDiff = null; pendingDeclined = false;
+      try { localStorage.removeItem(CATALOG_DECLINED_KEY); } catch { /* ignore */ }
+      catalogNote = "Catalog: models.dev live, accepted just now.";
+      renderDiff(); renderList();
+    };
+    box.querySelector("#pp-diff-keep").onclick = () => {
+      try { localStorage.setItem(CATALOG_DECLINED_KEY, catalogFingerprint(pendingCatalog, pendingDiff)); } catch { /* ignore */ }
+      pendingDeclined = true;
+      renderDiff();
+    };
   }
 
   function ensureDialog() {
@@ -63,6 +236,8 @@
       <div class="pp-filters" role="tablist">${["all","free","local","paid","connected"].map((f) =>
         `<button type="button" data-pp-filter="${f}" class="${f === "all" ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}
         <button type="button" id="pp-custom">+ Custom endpoint</button></div>
+      <div id="pp-diff" role="alert" hidden></div>
+      <p class="pp-note" id="pp-source"></p>
       <div id="pp-body"><p class="pp-note">Loading catalog…</p></div>
       <p class="pp-note">Catalog data: <a href="https://models.dev" target="_blank" rel="noopener">models.dev</a> (MIT), the same list OpenCode uses. Free/paid labels come from listed model prices — verify at the provider.</p>`;
     document.body.appendChild(dlg);
@@ -88,7 +263,7 @@
   function renderList() {
     const body = document.getElementById("pp-body");
     const list = catalog.filter(matches);
-    body.innerHTML = `<p class="pp-note">${list.length} providers${catalogNote ? " · " + esc(catalogNote) : ""}</p><div class="pp-grid">` +
+    body.innerHTML = `<p class="pp-note">${list.length} providers</p><div class="pp-grid">` +
       list.slice(0, 400).map((p) => `<button type="button" class="pp-card" data-pp-id="${esc(p.id)}">
         <strong>${esc(p.name)}</strong><span>${p.models.length} models</span>
         <em class="pp-tag ${kind(p)}">${kind(p)}</em>${connected(p) ? '<em class="pp-tag on">connected</em>' : ""}
@@ -142,10 +317,22 @@
       $id("pp-status").textContent = "Connected: " + c.name + " · " + c.model + ". It is now the active provider.";
       if (typeof refreshModelLink === "function") refreshModelLink();
     };
-    $id("pp-save").onclick = () => { const c = collect(); if (!c.base) return $id("pp-status").textContent = "Add a base URL first."; save(c); };
+    const guard = (c) => {
+      if (!c.base) { $id("pp-status").textContent = "Add a base URL first."; return null; }
+      const base = safeProviderBase(c.base, !!c.key);
+      if (!base) { $id("pp-status").textContent = "Refused: with a key, the base must be https (or http on loopback); keyless local may use http on LAN. Nothing was sent or saved."; return null; }
+      if (keyEgressDecision(saved.base || "", base, c.key, settings.keys[p.id] || "") === "host-changed") {
+        $id("pp-key").value = "";
+        $id("pp-status").textContent = "Base host changed from where this saved key was trusted, so the key was cleared instead of being sent to the new host. Re-paste it if you meant to move this provider.";
+        return null;
+      }
+      c.base = base;
+      return c;
+    };
+    $id("pp-save").onclick = () => { const c = guard(collect()); if (c) save(c); };
     $id("pp-probe").onclick = async () => {
-      const c = collect();
-      if (!c.base) return $id("pp-status").textContent = "Add a base URL first (see provider docs).";
+      const c = guard(collect());
+      if (!c) return;
       $id("pp-status").textContent = "Probing " + c.base + "/models …";
       try {
         const r = await fetch(c.base + "/models", { headers: c.key ? { Authorization: "Bearer " + c.key } : {} });
@@ -171,7 +358,7 @@
   window.openProviderPicker = async () => {
     const dlg = ensureDialog();
     if (!dlg.open) dlg.showModal();
-    try { await loadCatalog(); renderList(); }
+    try { await loadCatalog(); renderDiff(); renderList(); }
     catch { document.getElementById("pp-body").innerHTML = '<p class="pp-note">Catalog failed to load. Check connection and reopen.</p>'; }
   };
 })();
