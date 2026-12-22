@@ -153,15 +153,41 @@
      alone would auto-accept a truncated 3-provider catalog and cache it as
      the new last-good. Schema-validate first, canary vs baseline in
      loadCatalog, roll back to the accepted copy on rejection. */
+  /* Read a response body with the cap enforced while streaming.
+     Checking length after r.text() bounds nothing: a hostile or hung
+     endpoint has already buffered its whole body into the tab. Cancel
+     the stream the moment the cap is crossed. */
+  async function readBodyCapped(r, maxBytes) {
+    if (!r.body || typeof r.body.getReader !== "function") {
+      const text = await r.text();
+      if (text.length > maxBytes) throw new Error("response too large");
+      return text;
+    }
+    const reader = r.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const part = await reader.read();
+      if (part.done) break;
+      total += part.value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        throw new Error("response too large");
+      }
+      chunks.push(part.value);
+    }
+    const buf = new Uint8Array(total);
+    let at = 0;
+    for (const c of chunks) { buf.set(c, at); at += c.byteLength; }
+    return new TextDecoder().decode(buf);
+  }
   async function fetchJsonCapped(url, maxBytes) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 15000);
     try {
       const r = await fetch(url, { signal: ctl.signal });
       if (!r.ok) throw new Error("HTTP " + r.status);
-      const text = await r.text();
-      if (text.length > maxBytes) throw new Error("catalog payload too large");
-      return JSON.parse(text);
+      return JSON.parse(await readBodyCapped(r, maxBytes));
     } finally { clearTimeout(timer); }
   }
   async function fetchLiveCatalog() {
@@ -406,7 +432,9 @@
       if (!c) return;
       /* Bounded + single-flight: a hung or hostile /models endpoint must
          not wedge setup or stream an unbounded body into the tab. */
-      const buttons = ["pp-probe", "pp-save", "pp-remove"].map($id).filter(Boolean);
+      /* pp-back too: navigating away mid-probe orphaned the status
+         writes (null pp-status) and reported a saved key as failed. */
+      const buttons = ["pp-probe", "pp-save", "pp-remove", "pp-back"].map($id).filter(Boolean);
       buttons.forEach((b) => { b.disabled = true; });
       $id("pp-probe").disabled = true;
       $id("pp-status").textContent = "Probing " + c.base + "/models …";
@@ -417,16 +445,20 @@
           headers: c.key ? { Authorization: "Bearer " + c.key } : {},
           signal: ctl.signal });
         if (!r.ok) throw new Error("HTTP " + r.status);
-        const text = await r.text();
-        if (text.length > 1024 * 1024) throw new Error("models response too large");
-        const j = JSON.parse(text);
-        const offered = (Array.isArray(j.data) ? j.data : [])
+        const j = JSON.parse(await readBodyCapped(r, 1024 * 1024));
+        const offered = [...new Set((Array.isArray(j.data) ? j.data : [])
           .map((m) => m && typeof m.id === "string" ? m.id.slice(0, 200) : "")
-          .filter(Boolean).slice(0, 200);
+          .filter(Boolean))].slice(0, 200);
         if (!offered.length) throw new Error("no models returned");
-        if (!offered.includes(c.model)) c.model = offered[0];
+        /* Never silently save a different model than the user picked:
+           disclose the substitution in the same status line. */
+        const picked = c.model;
+        if (picked && !offered.includes(picked)) c.model = offered[0];
         save(c, offered);
-        $id("pp-status").textContent += " Probe OK — " + offered.length + " models live.";
+        $id("pp-status").textContent += " Probe OK — " + offered.length + " models live." +
+          (picked && picked !== c.model
+            ? " Note: " + picked + " was not offered by this endpoint, so " + c.model + " was saved instead — pick another model above if that is wrong."
+            : "");
       } catch (e) {
         const why = e && e.name === "AbortError"
           ? "probe timed out after 15s" : redact(String(e.message || e), c.key);
