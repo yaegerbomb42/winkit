@@ -121,13 +121,93 @@ function masterKey() {
   return k;
 }
 
+// Vault v2 envelope — same on-disk format as src/lib/server/vault.ts:
+// per-entry DEK wrapped by a versioned KEK, keyring current+previous, AAD
+// bound to "<owner>:<name>", v1 readable + migrated on write. Keep in lockstep.
+const kekIdFor = (key) => Buffer.from(crypto.hkdfSync("sha256", key, "winkit-vault-v2", "kek-id", 8)).toString("hex");
+function parseVaultKey(raw) {
+  const t = String(raw).trim();
+  if (/^[0-9a-f]{64}$/i.test(t)) return Buffer.from(t, "hex");
+  const b = Buffer.from(t, "base64");
+  return b.length === 32 ? b : null;
+}
+function keyring() {
+  const ring = [{ kekId: kekIdFor(masterKey()), key: masterKey() }];
+  let previous = null;
+  if (process.env.WINKIT_VAULT_KEY_PREVIOUS) {
+    previous = parseVaultKey(process.env.WINKIT_VAULT_KEY_PREVIOUS);
+    if (!previous) throw new Error("WINKIT_VAULT_KEY_PREVIOUS must be 32 bytes");
+  } else if (!process.env.WINKIT_VAULT_KEY) {
+    try {
+      const k = fs.readFileSync(path.join(home, "vault.key.previous"));
+      if (k.length !== 32) throw new Error("vault.key.previous is corrupt (" + k.length + " bytes, expected 32)");
+      previous = k;
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+    }
+  }
+  if (previous && !ring.some((r) => r.kekId === kekIdFor(previous))) ring.push({ kekId: kekIdFor(previous), key: previous });
+  return ring;
+}
+function seal(key, plaintext, aad) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
+  c.setAAD(Buffer.from(aad, "utf8"));
+  const data = Buffer.concat([c.update(plaintext), c.final()]);
+  return { iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: data.toString("base64") };
+}
+function unseal(key, sealed, aad) {
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "base64"));
+  d.setAAD(Buffer.from(aad, "utf8"));
+  d.setAuthTag(Buffer.from(sealed.tag, "base64"));
+  return Buffer.concat([d.update(Buffer.from(sealed.data, "base64")), d.final()]);
+}
+const valueAad = (id) => "winkit-vault:v2:value:" + id;
+const wrapAad = (kekId, id) => "winkit-vault:v2:wrap:" + kekId + ":" + id;
+function encryptEntry(id, value, updatedAt, current) {
+  const dek = crypto.randomBytes(32);
+  return {
+    ...seal(dek, Buffer.from(String(value), "utf8"), valueAad(id)),
+    kekId: current.kekId,
+    wrappedDek: seal(current.key, dek, wrapAad(current.kekId, id)),
+    updatedAt,
+  };
+}
+function fingerprint(value) {
+  const fpKey = Buffer.from(crypto.hkdfSync("sha256", masterKey(), "winkit-vault-v2", "fingerprint", 32));
+  return crypto.createHmac("sha256", fpKey).update(String(value)).digest("hex").slice(0, 12);
+}
+let existingRecords = {};
+let existingLegacy = null;
 function readVault() {
   const file = path.join(home, "vault.enc");
-  if (!fs.existsSync(file)) return { v: 1, secrets: {} };
-  const env = JSON.parse(fs.readFileSync(file, "utf8"));
-  const d = crypto.createDecipheriv("aes-256-gcm", masterKey(), Buffer.from(env.iv, "base64"));
-  d.setAuthTag(Buffer.from(env.tag, "base64"));
-  return JSON.parse(Buffer.concat([d.update(Buffer.from(env.data, "base64")), d.final()]).toString("utf8"));
+  if (!fs.existsSync(file)) return { v: 2, secrets: {} };
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (parsed.alg !== "aes-256-gcm") throw new Error("unsupported vault format");
+  const ring = keyring();
+  if (parsed.v === 2) {
+    existingRecords = parsed.entries || {};
+    const secrets = {};
+    for (const [id, record] of Object.entries(existingRecords)) {
+      const kek = ring.find((r) => r.kekId === record.kekId);
+      if (!kek) throw new Error("vault entry " + id + " is wrapped under unknown kek " + record.kekId + "; set WINKIT_VAULT_KEY_PREVIOUS to the previous master key");
+      const dek = unseal(kek.key, record.wrappedDek, wrapAad(record.kekId, id));
+      secrets[id] = { value: unseal(dek, record, valueAad(id)).toString("utf8"), updatedAt: record.updatedAt };
+    }
+    return { v: 2, secrets };
+  }
+  if (parsed.v !== 1) throw new Error("unsupported vault format");
+  let lastError = null;
+  for (const { key } of ring) {
+    try {
+      const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+      d.setAuthTag(Buffer.from(parsed.tag, "base64"));
+      const data = JSON.parse(Buffer.concat([d.update(Buffer.from(parsed.data, "base64")), d.final()]).toString("utf8"));
+      existingLegacy = data.secrets || {};
+      return { v: 1, secrets: { ...existingLegacy } };
+    } catch (e) { lastError = e; }
+  }
+  throw lastError || new Error("vault decrypt failed");
 }
 
 function writePrivate(file, data) {
@@ -135,10 +215,48 @@ function writePrivate(file, data) {
 }
 
 function writeVault(data) {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv("aes-256-gcm", masterKey(), iv);
-  const enc = Buffer.concat([c.update(JSON.stringify(data), "utf8"), c.final()]);
-  writePrivate(path.join(home, "vault.enc"), JSON.stringify({ v: 1, alg: "aes-256-gcm", iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: enc.toString("base64") }));
+  const ring = keyring();
+  const current = ring[0];
+  const out = { ...existingRecords };
+  let migrated = 0;
+  if (existingLegacy) {
+    for (const [id, entry] of Object.entries(existingLegacy)) {
+      if (!out[id] && data.secrets[id]) out[id] = encryptEntry(id, data.secrets[id].value, data.secrets[id].updatedAt, current);
+      migrated++;
+    }
+  }
+  for (const [id, entry] of Object.entries(data.secrets)) {
+    // Re-encrypt only slots the import touched (updatedAt changed) or new
+    // slots; untouched entries keep their ciphertext verbatim.
+    if (!out[id] || out[id].updatedAt !== entry.updatedAt) {
+      out[id] = encryptEntry(id, entry.value, entry.updatedAt, current);
+    }
+  }
+  let rewrapped = 0;
+  for (const [id, record] of Object.entries(out)) {
+    if (record.kekId === current.kekId) continue;
+    const old = ring.find((r) => r.kekId === record.kekId);
+    if (!old) continue; // unknown KEK: preserve verbatim, fail closed on read
+    try {
+      const dek = unseal(old.key, record.wrappedDek, wrapAad(record.kekId, id));
+      out[id] = { ...record, kekId: current.kekId, wrappedDek: seal(current.key, dek, wrapAad(current.kekId, id)) };
+      rewrapped++;
+    } catch {
+      // Corrupt wrapped DEK: preserve verbatim; reads of this entry fail closed.
+    }
+  }
+  writePrivate(path.join(home, "vault.enc"), JSON.stringify({ v: 2, alg: "aes-256-gcm", kekId: current.kekId, entries: out }));
+  const auditFile = path.join(home, "vault-audit.jsonl");
+  const fd = fs.openSync(auditFile, "a", 0o600);
+  try {
+    if (migrated) fs.writeSync(fd, JSON.stringify({ ts: new Date().toISOString(), action: "migrate", count: migrated, kekId: current.kekId }) + "\n");
+    if (rewrapped) fs.writeSync(fd, JSON.stringify({ ts: new Date().toISOString(), action: "rewrap", count: rewrapped, kekId: current.kekId }) + "\n");
+    fs.writeSync(fd, JSON.stringify({ ts: new Date().toISOString(), action: "import", kekId: current.kekId }) + "\n");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try { fs.chmodSync(auditFile, 0o600); } catch {}
 }
 
 // Fail fast on a corrupt key even when there is nothing to import: never regenerate over it.
@@ -182,7 +300,7 @@ for (const p of PROVIDERS) {
   vault.secrets[owner + ":profile:" + profile.id] = { value, updatedAt: now };
   if (!profiles.active[owner]) profiles.active[owner] = profile.id;
   imported++;
-  console.log("imported " + p.id + " -> profile " + profile.id + " (fingerprint " + crypto.createHash("sha256").update(value).digest("hex").slice(0, 12) + ")");
+  console.log("imported " + p.id + " -> profile " + profile.id + " (fingerprint " + fingerprint(value) + ")");
 }
 if (imported) {
   writeVault(vault);
