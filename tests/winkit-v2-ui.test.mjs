@@ -446,7 +446,7 @@ assert.equal((html.match(/id="computer-screen"/g) || []).length, 1, "exactly one
 
 /* UI hierarchy audit 2026-12-22: task first, one accent, AA placeholder, targets. */
 const auditCss = read("assets/studio.css");
-assert.ok(auditCss.includes("clamp(36px,4vw,56px)"), "hero capped at 56px so task bar leads");
+assert.ok(auditCss.includes("clamp(34px,3.4vw,48px)"), "hero capped at 48px so compose leads");
 assert.ok(!auditCss.includes("#38bdf8") && !auditCss.includes("#0284c7") && !auditCss.includes("#67e8f9"), "single violet accent, no picker sky/cyan");
 assert.ok(auditCss.includes("#prompt::placeholder{color:#8b86a8}"), "placeholder contrast >= 4.5:1");
 assert.ok(auditCss.includes(".pp-filters button{min-height:40px"), "picker filter targets >= 40px");
@@ -459,6 +459,8 @@ assert.ok(auditCss.includes(":focus-visible"), "focus-visible rings across surfa
 assert.ok(auditCss.includes(".skeleton") && auditCss.includes(".empty"), "loading skeleton + empty states");
 assert.ok(auditCss.includes("prefers-reduced-motion:reduce"), "reduced motion respected");
 assert.ok(auditCss.includes("#studio-runs span{display:none}"), "mobile icon-only History, header never wraps");
+assert.ok(auditCss.includes("#first-run-dismiss{grid-row:1/span 2"), "first-run dismiss never orphans");
+assert.ok(auditCss.includes("#studio dialog button{display:block;width:100%;min-height:44px"), "dialog actions full-width 44px");
 console.log("winkit-v2-ui: all checks passed");
 
 /* Sprint: onboarding, provider health, shareable replay, PWA install. */
