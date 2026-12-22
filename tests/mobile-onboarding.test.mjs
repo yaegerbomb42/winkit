@@ -23,7 +23,7 @@ assert.match(css, /#provider-picker\{width:calc\(100vw - 20px\)[^}]*max-height:c
 assert.match(css, /margin:calc\(10px \+ env\(safe-area-inset-top,0px\)\) auto auto/,
   "mobile picker top-anchored with safe-area inset");
 assert.match(css, /overscroll-behavior:contain/, "dialog scroll contained");
-assert.match(css, /html,body\{overflow-x:hidden\}/, "no horizontal page scroll on mobile");
+assert.match(css, /html,body\{overflow-x:hidden;overflow-x:clip\}/, "no horizontal page scroll; clip keeps sticky bars working");
 
 /* Primary actions thumb-sized on mobile */
 assert.match(css, /#provider-picker \.pp-actions button\{[^}]*min-height:52px\}/,

@@ -335,5 +335,5 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
  .pp-keyrow button{flex:0 0 auto;min-width:64px}
  #studio .bar .square,#studio .bar #studio-runs{min-width:44px;justify-content:center}
  #studio #compose .square{min-width:44px;justify-content:center}
- html,body{overflow-x:hidden}
+ html,body{overflow-x:hidden;overflow-x:clip}
 }
