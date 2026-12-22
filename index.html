@@ -3436,13 +3436,22 @@ function daemonCandidates() {
   }
   return out;
 }
+/* Any service can answer 200 on /health; only a Winkit daemon returns the
+   Winkit shape. Never label an unrelated service "daemon paired/reachable". */
+function isWinkitHealth(path, data) {
+  if (!data || typeof data !== "object") return false;
+  if (path === "/ping") return data.winkit === true && typeof data.version === "string";
+  return data.ok === true && typeof data.version === "string" && typeof data.mode === "string";
+}
 async function probeDaemon() {
   const candidates = daemonCandidates();
   for (const base of candidates) {
     for (const path of ["/health", "/ping"]) {
       try {
         const res = await fetchWithTimeout(base + path, { method: "GET" }, 1200);
-        if (res.ok) {
+        let data = null;
+        if (res.ok) { try { data = await res.json(); } catch { data = null; } }
+        if (res.ok && isWinkitHealth(path, data)) {
           daemonBase = base;
           const paired = !!daemonTokenFor(base);
           $("daemon-state").textContent = (paired ? "daemon paired · " : "daemon reachable · ") + base.replace(/^https?:\/\//, "") + (paired ? "" : " (pairing needed for runs)");
@@ -3481,7 +3490,28 @@ async function claimPairing(base, code) {
   let data = null;
   try { data = JSON.parse(text); } catch { /* leave null */ }
   if (res.status === 404) {
-    /* Reachable daemon predates /auth/pair (legacy): mirror the full app and treat the value itself as the token. */
+    /* A 404 only means something answered — a wrong service or static host
+       404s identically. Treat the value as a legacy operator token only
+       after proving this is a Winkit daemon (health shape) and the value
+       authenticates against it; otherwise store nothing and let the
+       #pair= flow continue to the next candidate. */
+    let verified = false;
+    try {
+      const h = await fetchWithTimeout(b + "/health", { method: "GET", credentials: "include" }, 5000);
+      let hj = null;
+      if (h.ok) { try { hj = await h.json(); } catch { hj = null; } }
+      if (h.ok && isWinkitHealth("/health", hj)) {
+        const s = await fetchWithTimeout(b + "/state", {
+          method: "GET",
+          headers: { Authorization: "Bearer " + value },
+          credentials: "include"
+        }, 5000);
+        verified = s.ok;
+      }
+    } catch { verified = false; }
+    if (!verified) {
+      return { ok: false, error: "That address answered but is not a Winkit daemon (no pairing endpoint) — check the address and port, then pair again. Nothing was stored." };
+    }
     settings.daemonToken = value; settings.daemonTokenBase = b; saveSettings();
     return { ok: true, legacy: true };
   }
