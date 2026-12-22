@@ -173,3 +173,50 @@ test("step90: exposure dedupe keeps first, flags contamination", () => {
   assert.equal(r.invalid, 4);
   assert.deepEqual(dedupeExposures(null), { exposures: [], duplicates: 0, contaminated: 0, invalid: 0 });
 });
+
+test("audit fix: SRM insufficient-data blocks winner; zero-weight variant cannot win", async () => {
+  const { evaluateExperiment } = await import("../shared/experiments.mjs");
+  const thin = evaluateExperiment(twoArm(), {
+    a: { visit: 1, first_run: 1000, second_task: 200 },
+    b: { visit: 0, first_run: 1000, second_task: 300 },
+  });
+  assert.equal(thin.srm.status, "insufficient-data");
+  assert.equal(thin.winner, null);
+  const zeroWeight = { ...twoArm(), variants: [{ id: "a", weight: 0 }, { id: "b", weight: 1 }, { id: "c", weight: 1 }] };
+  const zw = evaluateExperiment(zeroWeight, {
+    a: { visit: 1000, first_run: 1000, second_task: 300 },
+    b: { visit: 1000, first_run: 1000, second_task: 200 },
+    c: { visit: 1000, first_run: 1000, second_task: 200 },
+  });
+  assert.equal(zw.winner, null);
+  assert.equal(zw.srm.status, "fail"); // observed on never-assignable variant
+});
+
+test("audit fix: kill switch / status / anon / percent fail closed", () => {
+  assert.equal(assignExperiment(twoArm({ killSwitch: "true" }), "anon-x").enrolled, false);
+  assert.equal(assignExperiment(twoArm({ status: undefined }), "anon-x").enrolled, false);
+  assert.equal(assignExperiment(twoArm(), null).reason, "invalid");
+  assert.equal(assignExperiment(twoArm({ rolloutPct: 10000 }), "anon-x").enrolled, false);
+  assert.equal(assignExperiment(twoArm({ holdoutPct: -5 }), "anon-x").enrolled, false);
+  assert.equal(assignExperiment(twoArm({ rolloutPct: "50" }), "anon-x").enrolled, false);
+  assert.equal(assignExperiment(twoArm({ targeting: { allow: { constructor: ["function Object() { [native code] }"] } } }), "anon-x", {}).enrolled, false);
+});
+
+test("audit fix: colon layer id overlap fails closed; dedupe keys cannot collide", async () => {
+  const { assignLayered, dedupeExposures, assignVariant } = await import("../shared/experiments.mjs");
+  const layered = [
+    { ...twoArm(), id: "e1", layer: { id: "a:b", start: 0, end: 6000 } },
+    { ...twoArm(), id: "e2", layer: { id: "a:b", start: 4000, end: 10000 } },
+  ];
+  for (let i = 0; i < 50; i++) {
+    assert.ok(assignLayered(layered, "anon-" + i).every((r) => !r.enrolled));
+  }
+  const d = dedupeExposures([
+    { experimentId: "a:b", anonId: "c", variant: "v", at: 1 },
+    { experimentId: "a", anonId: "b:c", variant: "v", at: 2 },
+  ]);
+  assert.equal(d.exposures.length, 2);
+  assert.equal(d.duplicates, 0);
+  // Fractional weights are invalid, never pinning everyone to variant one.
+  assert.equal(assignVariant({ id: "f", variants: [{ id: "a", weight: 0.5 }, { id: "b", weight: 0.5 }] }, "anon-x"), null);
+});

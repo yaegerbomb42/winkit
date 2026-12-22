@@ -30,7 +30,9 @@ export const EXPERIMENT_REGISTRY = [
 ];
 
 export function experimentById(id) {
-  return EXPERIMENT_REGISTRY.find((e) => e.id === id) || null;
+  const found = EXPERIMENT_REGISTRY.find((e) => e.id === id);
+  // Copy: callers must not mutate the shared registry through the result.
+  return found ? structuredClone(found) : null;
 }
 
 // FNV-1a: small, stable across processes/browsers (no Math.random, no Date).
@@ -45,20 +47,27 @@ function hashString(str) {
 
 // A weight/count is only usable when finite: Infinity/NaN would poison the
 // bucket math (everyone pinned to the last variant) or the verdicts below.
+const MAX_VARIANTS = 32;
+const MAX_GUARDRAILS = 32;
 const usableWeight = (v) => {
-  const n = Number(v?.weight);
-  return Number.isFinite(n) && n > 0 ? n : 0;
+  // Integer weights only, capped: fractional weights pin bucket math
+  // (0.5/0.5 -> hash % 1 = 0, first variant always), huge weights overflow.
+  const n = v?.weight;
+  return typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 10000 ? n : 0;
 };
 const usableCount = (value) => {
   const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  // Cap: 1e308-scale counts overflow SRM sums to Infinity/NaN fake-green.
+  return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 1e9) : 0;
 };
 
 /** Sticky weighted assignment: deterministic in (experimentId, anonId). */
 export function assignVariant(experiment, anonId) {
-  if (!experiment || !Array.isArray(experiment.variants) || !experiment.variants.length) return null;
+  if (!experiment || !Array.isArray(experiment.variants) || !experiment.variants.length
+    || experiment.variants.length > MAX_VARIANTS) return null;
+  if (typeof anonId !== "string" || !anonId || anonId.length > 256) return null;
   const total = experiment.variants.reduce((sum, v) => sum + usableWeight(v), 0);
-  if (total <= 0) return experiment.variants[0].id;
+  if (total <= 0) return null;
   let bucket = hashString(experiment.id + ":" + String(anonId || "")) % total;
   for (const variant of experiment.variants) {
     bucket -= usableWeight(variant);
@@ -81,8 +90,8 @@ export function evaluateExperiment(experiment, stats = {}) {
   const killBelow = Number.isFinite(killRaw) && killRaw >= 0 && killRaw <= 1 ? killRaw : 0.1;
   const marginRaw = Number(criteria.winnerMargin ?? 0.05);
   const margin = Number.isFinite(marginRaw) && marginRaw >= 0 ? marginRaw : 0.05;
-  const registered = Array.isArray(experiment?.variants) ? experiment.variants : [];
-  const guardrailDefs = Array.isArray(experiment?.guardrails) ? experiment.guardrails : [];
+  const registered = Array.isArray(experiment?.variants) && experiment.variants.length <= MAX_VARIANTS ? experiment.variants : [];
+  const guardrailDefs = Array.isArray(experiment?.guardrails) && experiment.guardrails.length <= MAX_GUARDRAILS ? experiment.guardrails : [];
   const variants = registered.map((v) => {
     const s = (stats && typeof stats === "object" ? stats[v.id] : null) || {};
     const firstRuns = usableCount(s.first_run);
@@ -96,7 +105,7 @@ export function evaluateExperiment(experiment, stats = {}) {
     const guardrails = guardrailDefs.map((def) => evaluateGuardrail(def, s?.guardrails?.[def?.id]));
     let verdict = "insufficient-data";
     if (rate !== null && firstRuns >= minFirstRuns) verdict = rate < killBelow ? "kill" : "continue";
-    if (v.holdout === true) verdict = "holdout";
+    if (v.holdout) verdict = "holdout";
     if (guardrails.some((g) => g.status === "breach")) verdict = "guardrail-stop";
     return {
       id: v.id,
@@ -110,20 +119,20 @@ export function evaluateExperiment(experiment, stats = {}) {
       verdict,
     };
   });
-  const eligible = variants.filter((v) => v.verdict === "continue" && v.secondTaskRate !== null);
+  const eligible = variants.filter((v, i) => v.verdict === "continue" && v.secondTaskRate !== null && usableWeight(registered[i]) > 0);
   // Winner = margin AND significance (two-proportion z, Bonferroni across
   // comparisons and declared looks) AND clean SRM AND guardrails proven ok.
   // A raw margin at small n is noise, not a winner (Step 90).
   const significance = winnerSignificance(experiment, eligible);
   const srm = sampleRatioMismatch(registered, variants);
   const guardrailsOk = variants.every((v) => v.guardrails.every((g) => g.status === "pass"));
-  const stopped = experiment?.killSwitch === true || (experiment?.status && experiment.status !== "running");
+  const stopped = Boolean(experiment?.killSwitch) || experiment?.status !== "running";
   let winner = null;
-  if (!stopped && guardrailsOk && srm.status !== "fail" && significance.significant) {
+  if (!stopped && guardrailsOk && srm.status === "pass" && significance.significant) {
     const sorted = [...eligible].sort((a, b) => b.secondTaskRate - a.secondTaskRate);
     if (sorted.length >= 2 && sorted[0].secondTaskRate - sorted[1].secondTaskRate >= margin) winner = sorted[0].id;
   }
-  const state = experiment?.killSwitch === true ? "killed"
+  const state = experiment?.killSwitch ? "killed"
     : experiment?.status === "paused" ? "paused"
     : variants.some((v) => v.verdict === "guardrail-stop") ? "guardrail-stop"
     : srm.status === "fail" ? "invalid-srm"
@@ -136,12 +145,12 @@ export function evaluateExperiment(experiment, stats = {}) {
     status: experiment?.status ?? null,
     hypothesis: experiment?.hypothesis ?? null,
     primaryMetric: experiment?.primaryMetric ?? null,
-    killCriteria: criteria,
+    killCriteria: structuredClone(criteria),
     variants,
     winner,
     significance,
     srm,
-    killSwitch: experiment?.killSwitch === true,
+    killSwitch: Boolean(experiment?.killSwitch),
     state,
   };
 }
@@ -163,8 +172,10 @@ const bucket10000 = (salt, anonId) => hashString(salt + ":" + String(anonId || "
 
 function pctOr(value, fallback) {
   if (value === undefined || value === null) return fallback;
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : null; // null = malformed
+  // Strict: non-number or out-of-range is malformed, never clamped open
+  // (rolloutPct:10000 must not enroll everyone, holdoutPct:-5 must not
+  // silently drop the holdout).
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 }
 
 function targetingAllows(targeting, context) {
@@ -174,10 +185,13 @@ function targetingAllows(targeting, context) {
   for (const [kind, rules] of [["allow", targeting.allow], ["deny", targeting.deny]]) {
     if (rules === undefined) continue;
     if (!rules || typeof rules !== "object" || Array.isArray(rules)) return false;
-    for (const [attr, values] of Object.entries(rules)) {
-      if (!Array.isArray(values)) return false;
-      const actual = ctx[attr];
-      const matches = actual !== undefined && values.some((v) => String(v) === String(actual));
+    const entries = Object.entries(rules);
+    if (entries.length > 32) return false;
+    for (const [attr, values] of entries) {
+      if (!Array.isArray(values) || values.length > 256) return false;
+      // Own-property + strict equality: inherited constructor/__proto__
+      // must never satisfy an allow rule for an absent attribute.
+      const matches = Object.hasOwn(ctx, attr) && values.some((v) => v === ctx[attr]);
       // Fail closed: an allow rule with a missing attribute never enrolls.
       if (kind === "allow" && !matches) return false;
       if (kind === "deny" && matches) return false;
@@ -194,9 +208,11 @@ function targetingAllows(targeting, context) {
  */
 export function assignExperiment(experiment, anonId, context) {
   const out = (enrolled, variant, reason) => ({ enrolled, variant, reason });
-  if (!experiment || !Array.isArray(experiment.variants) || !experiment.variants.length) return out(false, null, "invalid");
-  if (experiment.killSwitch === true) return out(false, null, "kill-switch");
-  if (experiment.status && experiment.status !== "running") {
+  if (!experiment || !Array.isArray(experiment.variants) || !experiment.variants.length
+    || experiment.variants.length > MAX_VARIANTS) return out(false, null, "invalid");
+  if (typeof anonId !== "string" || !anonId || anonId.length > 256) return out(false, null, "invalid");
+  if (experiment.killSwitch) return out(false, null, "kill-switch");
+  if (experiment.status !== "running") {
     return out(false, null, experiment.status === "paused" ? "paused" : "not-running");
   }
   if (!targetingAllows(experiment.targeting, context)) return out(false, null, "targeting");
@@ -206,7 +222,8 @@ export function assignExperiment(experiment, anonId, context) {
   const rolloutPct = pctOr(experiment.rolloutPct, 100);
   if (rolloutPct === null) return out(false, null, "invalid-rollout");
   if (bucket10000(experiment.id + ":rollout", anonId) >= rolloutPct * 100) return out(false, null, "not-in-rollout");
-  return out(true, assignVariant(experiment, anonId), "assigned");
+  const variant = assignVariant(experiment, anonId);
+  return variant === null ? out(false, null, "invalid") : out(true, variant, "assigned");
 }
 
 function validLayer(layer) {
@@ -242,8 +259,21 @@ export function validateLayers(experiments) {
  */
 export function assignLayered(experiments, anonId, context) {
   const list = Array.isArray(experiments) ? experiments : [];
-  const { errors } = validateLayers(list);
-  const overlapped = new Set(errors.filter((e) => e.startsWith("layer-overlap:")).map((e) => e.split(":")[1]));
+  // Structured overlap detection: layer ids may contain ":", so never
+  // round-trip ids through the human-readable error strings.
+  const overlapped = new Set();
+  const byLayer = new Map();
+  for (const exp of list.slice(0, 256)) {
+    if (!validLayer(exp?.layer)) continue;
+    const arr = byLayer.get(exp.layer.id) || [];
+    arr.push(exp); byLayer.set(exp.layer.id, arr);
+  }
+  for (const [layerId, arr] of byLayer) {
+    const sorted = [...arr].sort((a, b) => a.layer.start - b.layer.start);
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i].layer.start < sorted[i - 1].layer.end) overlapped.add(layerId);
+    }
+  }
   return list.map((exp) => {
     const base = { experimentId: exp?.id ?? null };
     if (!exp?.layer) return { ...base, ...assignExperiment(exp, anonId, context) };
@@ -324,6 +354,11 @@ function sampleRatioMismatch(registered, variants) {
   if (totalWeight <= 0 || variants.length < 2 || total < 100) {
     return { status: "insufficient-data", chiSquare: null, pValue: null, basis: useVisit ? "visit" : "first_run", total };
   }
+  // Observed data on a zero-weight (never assignable) variant proves
+  // assignment/logging is broken.
+  if (variants.some((v, i) => weights[i] === 0 && observed[i] > 0)) {
+    return { status: "fail", chiSquare: null, pValue: null, basis: useVisit ? "visit" : "first_run", total };
+  }
   let chiSquare = 0;
   for (let i = 0; i < variants.length; i++) {
     const expected = (total * weights[i]) / totalWeight;
@@ -332,7 +367,7 @@ function sampleRatioMismatch(registered, variants) {
   }
   const pValue = chiSquarePValue(chiSquare, variants.length - 1);
   return {
-    status: pValue !== null && pValue < 0.001 ? "fail" : "pass",
+    status: pValue === null ? "insufficient-data" : pValue < 0.001 ? "fail" : "pass",
     chiSquare: Math.round(chiSquare * 10000) / 10000,
     pValue, basis: useVisit ? "visit" : "first_run", total,
   };
@@ -351,7 +386,7 @@ function winnerSignificance(experiment, eligible) {
   const alpha0 = Number.isFinite(alphaRaw) && alphaRaw > 0 && alphaRaw <= 0.5 ? alphaRaw : 0.05;
   const looksRaw = Math.floor(Number(experiment?.maxLooks ?? 1));
   const maxLooks = Number.isFinite(looksRaw) && looksRaw >= 1 ? Math.min(looksRaw, 10000) : 1;
-  const comparisons = Math.max(1, eligible.length - 1);
+  const comparisons = Math.max(1, (eligible.length * (eligible.length - 1)) / 2);
   const alpha = alpha0 / (maxLooks * comparisons);
   if (eligible.length < 2) return { significant: false, pValue: null, alpha, maxLooks, comparisons };
   const [a, b] = [...eligible].sort((x, y) => y.secondTaskRate - x.secondTaskRate);
@@ -374,8 +409,9 @@ export function dedupeExposures(events) {
   let invalid = Math.max(0, events.length - MAX);
   const valid = [];
   for (const e of events.slice(0, MAX)) {
-    if (!e || typeof e !== "object" || typeof e.experimentId !== "string" || !e.experimentId
-      || typeof e.anonId !== "string" || !e.anonId || typeof e.variant !== "string" || !e.variant
+    if (!e || typeof e !== "object" || typeof e.experimentId !== "string" || !e.experimentId || e.experimentId.length > 256
+      || typeof e.anonId !== "string" || !e.anonId || e.anonId.length > 256
+      || typeof e.variant !== "string" || !e.variant || e.variant.length > 256
       || !Number.isFinite(e.at)) { invalid++; continue; }
     valid.push(e);
   }
@@ -383,7 +419,7 @@ export function dedupeExposures(events) {
   const seen = new Map();
   let duplicates = 0, contaminated = 0;
   for (const e of valid) {
-    const key = e.experimentId + ":" + e.anonId;
+    const key = e.experimentId.length + ":" + e.experimentId + e.anonId; // length-prefixed: no cross-experiment collision
     const first = seen.get(key);
     if (!first) seen.set(key, { experimentId: e.experimentId, anonId: e.anonId, variant: e.variant, at: e.at });
     else if (first.variant === e.variant) duplicates++;
