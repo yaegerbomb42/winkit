@@ -91,9 +91,32 @@ assert.equal(hasUsableModel(), true,
 
 /* --- wiring: picker persists the flags, index rehydrates through the
        helper, shell change ships with a cache bump --- */
-assert.ok(picker.includes("local: isLocal(p)"), "picker persists local flag");
+assert.ok(picker.includes("local: c.local"), "picker persists base-derived local flag");
 assert.ok(picker.includes("notFree:"), "picker persists notFree flag");
 assert.ok(html.includes("customProviderEntry(id"), "rehydration loop uses the helper");
 assert.ok(!sw.includes('ui-deep-polish-2"'), "sw cache version bumped for shell change");
+
+
+/* --- stranded keyless local entry: persisted local:false (picker judged
+       locality by name before the base-host fix) must not demand a key
+       forever when the base is loopback/LAN and no key exists; a keyed
+       LAN proxy keeps local:false so its key is still sent --- */
+e = customProviderEntry("custom-lan",
+  { name: "Custom endpoint", base: "http://192.168.1.50:11434/v1", doc: "", models: ["llama"], local: false, notFree: true }, null, false);
+assert.equal(e.local, true, "keyless LAN entry rehydrates local despite stale local:false");
+e = customProviderEntry("custom-proxy",
+  { name: "Custom endpoint", base: "https://192.168.1.50:4000/v1", doc: "", models: ["m"], local: false, notFree: true }, null, true);
+assert.equal(e.local, false, "keyed LAN proxy stays non-local so the key is sent");
+assert.equal(e.notFree, true, "keyed LAN proxy stays notFree");
+
+
+/* --- IPv6 loopback: URL.hostname is "[::1]" bracketed, so a bare "::1"
+       comparison never matched and http://[::1] bases were refused --- */
+assert.equal(safeProviderBase("http://[::1]:11434/v1", false), "http://[::1]:11434/v1",
+  "keyless IPv6 loopback base is allowed");
+assert.equal(safeProviderBase("http://[::1]:11434/v1", true), "http://[::1]:11434/v1",
+  "keyed IPv6 loopback base is allowed (loopback http)");
+assert.equal(safeProviderBase("http://[2001:db8::1]/v1", false), "",
+  "public IPv6 http base still refused");
 
 console.log("provider-rehydrate: ok");

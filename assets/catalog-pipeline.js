@@ -41,7 +41,7 @@
   const FORBIDDEN_IDS = new Set(["__proto__", "constructor", "prototype"]);
 
   const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
-  const isLocalHost = (h) => h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local");
+  const isLocalHost = (h) => h === "localhost" || h === "127.0.0.1" || h === "::1" || h === "[::1]" || h.endsWith(".local");
 
   // Returns normalized URL string, "" for absent/template, or null if hostile.
   function checkUrl(raw, warnings, label) {
