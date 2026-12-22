@@ -413,8 +413,8 @@
     $id("pp-model").onchange = (e) => { $id("pp-model-custom").hidden = e.target.value !== "__custom"; };
     const collect = () => ({
       name: custom ? ($id("pp-name").value.trim() || p.name) : p.name,
-      key: $id("pp-key").value.trim(),
-      base: $id("pp-base").value.trim().replace(/\/+$/, ""),
+      key: normalizePastedKey($id("pp-key").value),
+      base: normalizeConnectBase($id("pp-base").value),
       model: $id("pp-model").value === "__custom" ? $id("pp-model-custom").value.trim() : $id("pp-model").value
     });
     const save = (c, offered) => {
