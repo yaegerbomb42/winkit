@@ -1799,9 +1799,10 @@ async function saveSetup() {
 }
 
 /* Verification status: a run is "verified" only when a real verify pass
-   recorded it (today: only a paired daemon can report one). The browser
-   loop's self-check prompt is not verification, so browser runs — and any
-   older run with no field — are honestly tagged unverified. */
+   recorded it — a paired daemon reporting one, or the browser loop's
+   separate-context verify pass below. The work loop's own self-check
+   prompt is not verification, and any older run with no field is
+   honestly tagged unverified. */
 function runVerification(run) {
   return run && run.verification === "verified" ? "verified" : "unverified";
 }
@@ -1810,9 +1811,67 @@ function verificationTag(run) {
   return '<span class="tag' + (v === "unverified" ? " unverified" : "") + '">' + v + "</span>";
 }
 function verificationNote(run) {
-  return runVerification(run) === "verified"
-    ? "verified — a verify pass recorded this outcome"
-    : "unverified — no verify pass checked this output; treat factual claims as unchecked";
+  const d = run && run.verificationDetail;
+  if (runVerification(run) === "verified") {
+    return "verified — a " + (d && d.method ? d.method + " " : "") + "verify pass" +
+      (d && d.model ? " (" + d.model + ")" : "") + " checked this output against the task and found no blocking issues";
+  }
+  if (d && d.verdict === "uncertain") {
+    return "unverified — UNCERTAIN: the verify pass could not confirm this output" +
+      (d.issues ? " (" + d.issues.slice(0, 300) + ")" : "") + "; treat factual claims as unchecked";
+  }
+  return "unverified — no verify pass checked this output; treat factual claims as unchecked";
+}
+
+/* Separate-context verify pass for the no-VM browser loop. The verifier
+   sees only the task and the final output — never the work notes — so it
+   cannot rubber-stamp its own reasoning. Caps keep the proof call cheap
+   (tiny-proof token budget); truncation is disclosed to the verifier,
+   which must then say uncertain about anything it could not see. */
+function verifyMessages(task, output, level) {
+  const t = String(task || ""), o = String(output || "");
+  const strict = level === "adversarial"
+    ? "Be adversarial: hunt for unsupported claims, missing requirements, and invented facts."
+    : level === "tests"
+      ? "Check every concrete claim the output makes about results, numbers, or things done; anything untestable from the text alone is an issue."
+      : level === "basic"
+        ? "Check the output actually addresses the task and is complete and self-consistent."
+        : "Check each factual claim is supported inside the output itself; unsupported claims are issues.";
+  return [
+    { role: "system", content:
+      "You are Winkit's verifier, a separate context from the agent that produced the output. " +
+      "You have no tools and cannot check anything outside the text below. " + strict + " " +
+      "Reply in exactly this shape:\nVERDICT: verified or uncertain\nISSUES: none, or a short list of blocking problems. " +
+      "Say verified only if the output fully satisfies the task with no blocking issues. " +
+      "If anything required is missing, unsupported, truncated, or you cannot tell, say uncertain — never guess verified." },
+    { role: "user", content:
+      "Task:\n" + t.slice(0, 1500) + (t.length > 1500 ? "\n[task truncated for verification]" : "") +
+      "\n\nOutput to verify:\n" + o.slice(0, 6000) + (o.length > 6000 ? "\n[output truncated for verification — you cannot verify the unseen remainder]" : "") }
+  ];
+}
+/* Verified only on an explicit clean verdict: a missing/unparseable
+   verdict, or "verified" alongside real issues, is UNCERTAIN. */
+function parseVerdict(text) {
+  const raw = String(text || "");
+  const vm = raw.match(/VERDICT:\s*(verified|uncertain)/i);
+  const im = raw.match(/ISSUES:\s*([\s\S]*)$/i);
+  let issues = im ? im[1].trim() : "";
+  if (/^(none\.?|no( blocking)? issues\.?|n\/a)$/i.test(issues)) issues = "";
+  const verdict = vm && vm[1].toLowerCase() === "verified" && !issues ? "verified" : "uncertain";
+  return { verdict, issues: issues.slice(0, 1000) };
+}
+function applyVerdict(run, parsed, model) {
+  run.verificationDetail = {
+    verdict: parsed.verdict, issues: String(parsed.issues || "").slice(0, 1000),
+    method: "separate-context", model: String(model || ""), at: Date.now()
+  };
+  if (parsed.verdict === "verified") {
+    run.verification = "verified";
+    return "Verify pass (separate context" + (model ? ", " + model : "") + "): verified — output checked against the task, no blocking issues.";
+  }
+  run.verification = "unverified";
+  return "Verify pass (separate context" + (model ? ", " + model : "") + "): UNCERTAIN — the output could not be confirmed" +
+    (parsed.issues ? ": " + parsed.issues.slice(0, 500) : "") + ". It is delivered unverified; treat factual claims as unchecked.";
 }
 
 /* ---------- journal / output rendering ---------- */
@@ -3544,6 +3603,28 @@ async function runInBrowser(task, preset, resume) {
         (notes.length ? "\n\nThe work itself, unpolished:\n\n" + notes[notes.length - 1] : "\n\nNo work was produced.");
       finishRun("failed", finalOutput);
       return;
+    }
+  }
+  /* Verified-or-UNCERTAIN: one separate-context verify call before
+     delivery. Skipped only when the deadline is already spent (then it
+     is honestly unverified); a verify-call failure never fails the run
+     and never claims verified. */
+  if (budget != null && !modelDone && active.elapsedMs > budget) {
+    journal("verification", "Verify pass skipped: the deadline is already spent, so this output is unverified — UNCERTAIN until checked.");
+  } else {
+    setStep("Verifying the output…");
+    try {
+      const pace = p.paceMs - (active.elapsedMs - lastCallAt);
+      if (pace > 0) await paceWait(Math.min(pace, 7000));
+      if (!active || active.killed) { finishRun("killed", finalOutput + "\n\nRun killed during the verify pass; the output above is unverified."); return; }
+      lastCallAt = active.elapsedMs;
+      const verdictText = await chatWithRetries(id, key, model,
+        verifyMessages(task, finalOutput, runConfig().verification), null);
+      if (!active || active.killed) { finishRun("killed", finalOutput + "\n\nRun killed during the verify pass; the output above is unverified."); return; }
+      journal("verification", applyVerdict(run, parseVerdict(verdictText), run.model || model));
+    } catch (err) {
+      if (active && active.killed) { finishRun("killed", finalOutput + "\n\nRun killed during the verify pass; the output above is unverified."); return; }
+      journal("verification", "The verify pass failed (" + (err && err.message ? err.message : String(err)) + "), so this output is unverified — UNCERTAIN until checked. The work itself is delivered as-is.");
     }
   }
   finishRun(modelDone ? "done" : (budget == null ? "step-limit" : "time-up"), finalOutput);
