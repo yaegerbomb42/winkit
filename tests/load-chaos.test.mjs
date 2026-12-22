@@ -126,6 +126,25 @@ test("daemon_restart: in-flight external steps become UNCERTAIN, never re-acted"
   assert.equal(r.invariants.ok, true);
 });
 
+test("overlapping daemon_restarts: work stays down until every restart ends", () => {
+  // Restart A ends at 110, restart B (started while already down) ends at
+  // 220. downCount is a count, not a boolean: the first run must not start
+  // at 110, only at 220, completing at 320. A boolean flag cleared by the
+  // first restartEnd would complete 2 runs by the 400 cutoff instead of 1.
+  const r = runScenario(base({ totalRuns: 3, arrivalIntervalMs: 0, arrivalJitterMs: 0,
+    serviceMs: 100, serviceJitterMs: 0, workers: 1, queueCapacity: 10,
+    externalStepFraction: 0, maxDurationMs: 400, faults: [
+      { kind: "daemon_restart", atMs: 10, durationMs: 100 },
+      { kind: "daemon_restart", atMs: 20, durationMs: 200 },
+    ] }));
+  assert.equal(r.completed, 1);
+  assert.equal(r.virtualDurationMs, 320);
+  assert.equal(r.resumedAfterRestart, 1);
+  assert.equal(r.stillQueued, 2);
+  assert.equal(r.duplicateCompletions, 0);
+  assert.equal(r.invariants.ok, true);
+});
+
 test("mixed chaos: invariant accounting holds, violations listed not hidden", () => {
   const r = runScenario(base({ totalRuns: 500, externalStepFraction: 0.4, maxRetries: 1, faults: [
     { kind: "provider_down", atMs: 200, durationMs: 300 },

@@ -104,14 +104,7 @@ const ASSUMPTION_RANGES = {
   retentionDays: [1, 3650], peakFactor: [1, 100],
 };
 
-/**
- * Pure scale model: registered users -> runs/day, events/day,
- * storage/egress estimates. Assumptions are explicit inputs with
- * defaults, echoed in the output; overflow is refused, never Infinity.
- */
-export function scaleModel(input = {}) {
-  if (!isObj(input)) fail("invalid_users", "scaleModel input must be an object");
-  rejectUnknown(input, ["preset", "registeredUsers", "assumptions"]);
+function resolveScaleUsers(input) {
   let users = input.registeredUsers;
   if (input.preset !== undefined) {
     if (!Object.hasOwn(SCALE_PRESETS, input.preset)) fail("invalid_preset", `unknown preset: ${input.preset}`);
@@ -124,26 +117,43 @@ export function scaleModel(input = {}) {
   if (!Number.isInteger(users) || users < 1 || users > LOAD_CHAOS_LIMITS.maxUsers) {
     fail("users_out_of_bounds", `registeredUsers must be an integer in [1, ${LOAD_CHAOS_LIMITS.maxUsers}]`);
   }
+  return users;
+}
+
+function resolveAssumptions(input) {
   const assumptions = { ...ASSUMPTION_DEFAULTS };
-  if (input.assumptions !== undefined) {
-    if (!isObj(input.assumptions)) fail("invalid_assumption", "assumptions must be an object");
-    rejectUnknown(input.assumptions, Object.keys(ASSUMPTION_DEFAULTS));
-    for (const [k, v] of Object.entries(input.assumptions)) {
-      const [lo, hi] = ASSUMPTION_RANGES[k];
-      // lo is exclusive only for the zero-floored fractions/rates.
-      const belowLo = lo === 0 && k !== "egressBytesPerRun" ? v <= 0 : v < lo;
-      if (typeof v !== "number" || !Number.isFinite(v) || v > hi || belowLo) {
-        fail("invalid_assumption", `${k} must be in (${lo}, ${hi}]`, { key: k });
-      }
-      assumptions[k] = v;
+  if (input.assumptions === undefined) return assumptions;
+  if (!isObj(input.assumptions)) fail("invalid_assumption", "assumptions must be an object");
+  rejectUnknown(input.assumptions, Object.keys(ASSUMPTION_DEFAULTS));
+  for (const [k, v] of Object.entries(input.assumptions)) {
+    const [lo, hi] = ASSUMPTION_RANGES[k];
+    // lo is exclusive only for the zero-floored fractions/rates.
+    const belowLo = lo === 0 && k !== "egressBytesPerRun" ? v <= 0 : v < lo;
+    if (typeof v !== "number" || !Number.isFinite(v) || v > hi || belowLo) {
+      fail("invalid_assumption", `${k} must be in (${lo}, ${hi}]`, { key: k });
     }
+    assumptions[k] = v;
   }
+  return assumptions;
+}
+
+/**
+ * Pure scale model: registered users -> runs/day, events/day,
+ * storage/egress estimates. Assumptions are explicit inputs with
+ * defaults, echoed in the output; overflow is refused, never Infinity.
+ */
+export function scaleModel(input = {}) {
+  if (!isObj(input)) fail("invalid_users", "scaleModel input must be an object");
+  rejectUnknown(input, ["preset", "registeredUsers", "assumptions"]);
+  const users = resolveScaleUsers(input);
+  const assumptions = resolveAssumptions(input);
   const runsPerDay = Math.round(users * assumptions.dauFraction * assumptions.runsPerDauPerDay);
   const eventsPerDay = runsPerDay * assumptions.eventsPerRun;
   const storageBytesRetained = eventsPerDay * assumptions.bytesPerEvent * assumptions.retentionDays;
   const egressBytesPerDay = runsPerDay * assumptions.egressBytesPerRun;
   const peakRunsPerSec = (runsPerDay / 86400) * assumptions.peakFactor;
-  for (const v of [runsPerDay, eventsPerDay, storageBytesRetained, egressBytesPerDay, peakRunsPerSec]) {
+  const estimates = [runsPerDay, eventsPerDay, storageBytesRetained, egressBytesPerDay, peakRunsPerSec];
+  for (const v of estimates) {
     if (!Number.isFinite(v) || v > Number.MAX_SAFE_INTEGER) fail("scale_overflow", "scale estimate overflowed safe range");
   }
   return {
@@ -239,166 +249,258 @@ class EventHeap {
 
 const FAILING_FAULTS = ["disk_full", "network_partition", "provider_down"]; // priority order
 
+// Discrete-event simulation state. One method per event kind keeps each
+// handler small; PRNG draw order and event seq order match the original
+// inline loop exactly (arrivals pre-sampled in id order, then restart
+// events, service jitter drawn at start time).
+class ScenarioSimulation {
+  constructor(sc) {
+    this.sc = sc;
+    this.prng = createPrng(sc.seed);
+    this.heap = new EventHeap();
+    this.seq = 0;
+    this.queue = [];
+    this.qHead = 0;
+    this.inService = new Map();
+    this.busy = 0;
+    this.downCount = 0;
+    this.arrived = 0;
+    this.maxQueueDepth = 0;
+    this.virtualEndMs = 0;
+    this.counts = { accepted: 0, rejected429: 0, completed: 0, failed: 0, uncertain: 0,
+      retries: 0, uncertainRetried: 0, resumedAfterRestart: 0, degraded: 0 };
+    this.completionIds = [];
+    this.uncertainIds = [];
+    this.latencies = [];
+    this.faultOutcomes = Object.fromEntries(FAULT_KINDS.map((k) =>
+      [k, { failed: 0, uncertain: 0, retried: 0, degraded: 0 }]));
+    this.#seedEvents();
+  }
+
+  #push(ev) { this.heap.push({ seq: this.seq++, ...ev }); }
+
+  #seedEvents() {
+    const { sc, prng } = this;
+    // Pre-sample arrivals in fixed order so the stream is seed-stable.
+    const runs = [];
+    let t = 0;
+    for (let i = 0; i < sc.totalRuns; i++) {
+      if (i > 0) t += Math.max(0, sc.arrivalIntervalMs + (prng() * 2 - 1) * sc.arrivalJitterMs);
+      runs.push({ id: i, arrivalMs: t, external: prng() < sc.externalStepFraction,
+        state: "pending", attempts: 0, token: 0 });
+    }
+    for (const run of runs) this.#push({ time: run.arrivalMs, type: "arrival", run });
+    for (const f of sc.faults) {
+      if (f.kind === "daemon_restart") this.#push({ time: f.atMs, type: "restart", fault: f });
+    }
+  }
+
+  #faultActive(kind, now) {
+    return this.sc.faults.some((f) => f.kind === kind && now >= f.atMs && now < f.atMs + f.durationMs);
+  }
+
+  #queueDepth() { return this.queue.length - this.qHead; }
+
+  #noteQueueDepth() { this.maxQueueDepth = Math.max(this.maxQueueDepth, this.#queueDepth()); }
+
+  #tryStart(now) {
+    // downCount counts overlapping daemon_restarts: nothing starts until
+    // every restart has ended. The guard sits outside the loop because
+    // loop progress is busy/queueDepth, which #startNext advances.
+    if (this.downCount > 0) return;
+    while (this.busy < this.sc.workers && this.#queueDepth() > 0) this.#startNext(now);
+  }
+
+  #startNext(now) {
+    const run = this.queue[this.qHead++];
+    if (this.qHead > 4096 && this.qHead * 2 > this.queue.length) {
+      this.queue.splice(0, this.qHead);
+      this.qHead = 0;
+    }
+    run.state = "inservice"; run.attempts++; run.token++;
+    this.inService.set(run.id, run); this.busy++;
+    const service = Math.max(1, this.sc.serviceMs + (this.prng() * 2 - 1) * this.sc.serviceJitterMs);
+    this.#push({ time: now + service, type: "completion", run, token: run.token });
+  }
+
+  #onArrival(ev) {
+    this.arrived++;
+    const run = ev.run;
+    const canStartNow = this.downCount === 0 && this.busy < this.sc.workers && this.#queueDepth() === 0;
+    if (!canStartNow && this.#queueDepth() >= this.sc.queueCapacity) {
+      run.state = "rejected"; this.counts.rejected429++; // honest 429, counted, never silent
+      return;
+    }
+    this.counts.accepted++; run.state = "queued"; this.queue.push(run);
+    this.#noteQueueDepth();
+    this.#tryStart(ev.time);
+  }
+
+  #onCompletion(ev) {
+    const run = ev.run;
+    if (run.state !== "inservice" || run.token !== ev.token) return; // stale after restart
+    this.inService.delete(run.id); this.busy--;
+    this.#settleCompletion(run, ev.time);
+    this.#tryStart(ev.time);
+  }
+
+  #settleCompletion(run, now) {
+    const fault = FAILING_FAULTS.find((k) => this.#faultActive(k, now));
+    if (fault && run.external) return this.#markUncertain(run, fault);
+    if (fault && run.attempts <= this.sc.maxRetries) return this.#requeueForRetry(run, fault);
+    if (fault) return this.#markFailed(run, fault);
+    return this.#markCompleted(run, now);
+  }
+
+  #markUncertain(run, faultKind) {
+    // External step may or may not have acted: UNCERTAIN, never re-acted/retried.
+    run.state = "uncertain"; this.counts.uncertain++; this.uncertainIds.push(run.id);
+    this.faultOutcomes[faultKind].uncertain++;
+  }
+
+  #requeueForRetry(run, fault) {
+    run.state = "queued"; this.counts.retries++; this.faultOutcomes[fault].retried++;
+    this.queue.push(run); this.#noteQueueDepth();
+  }
+
+  #markFailed(run, fault) {
+    run.state = "failed"; this.counts.failed++; this.faultOutcomes[fault].failed++;
+  }
+
+  #markCompleted(run, now) {
+    run.state = "completed"; this.counts.completed++; this.completionIds.push(run.id);
+    this.latencies.push(Math.max(0, now - run.arrivalMs));
+    if (this.#faultActive("clock_skew", now)) {
+      this.counts.degraded++; this.faultOutcomes.clock_skew.degraded++;
+    }
+  }
+
+  #onRestart(ev) {
+    this.downCount++;
+    const requeue = [];
+    for (const run of this.inService.values()) {
+      run.token++; // invalidate the pending completion event
+      if (run.external) {
+        this.#markUncertain(run, "daemon_restart");
+      } else {
+        run.state = "queued"; requeue.push(run); this.counts.resumedAfterRestart++;
+      }
+    }
+    this.inService.clear(); this.busy = 0;
+    if (requeue.length) this.queue.splice(this.qHead, 0, ...requeue);
+    this.#noteQueueDepth();
+    this.#push({ time: ev.time + ev.fault.durationMs, type: "restartEnd" });
+  }
+
+  #onRestartEnd(ev) {
+    this.downCount = Math.max(0, this.downCount - 1);
+    this.#tryStart(ev.time);
+  }
+
+  #dispatch(ev) {
+    if (ev.type === "arrival") this.#onArrival(ev);
+    else if (ev.type === "completion") this.#onCompletion(ev);
+    else if (ev.type === "restart") this.#onRestart(ev);
+    else if (ev.type === "restartEnd") this.#onRestartEnd(ev);
+  }
+
+  run() {
+    while (this.heap.size) {
+      const ev = this.heap.pop();
+      if (ev.time > this.sc.maxDurationMs) break;
+      this.virtualEndMs = Math.max(this.virtualEndMs, ev.time);
+      this.#dispatch(ev);
+    }
+    return this;
+  }
+
+  #percentile(p) {
+    if (!this.latencies.length) return null;
+    const idx = Math.min(this.latencies.length - 1, Math.ceil((p / 100) * this.latencies.length) - 1);
+    return Math.round(this.latencies[idx] * 1000) / 1000;
+  }
+
+  report(scenarioHash) {
+    const { sc, counts: c } = this;
+    const stillQueued = this.#queueDepth() + this.inService.size;
+    const notArrived = sc.totalRuns - this.arrived;
+    this.latencies.sort((a, b) => a - b);
+    const duplicateCompletions = this.completionIds.length - new Set(this.completionIds).size;
+    const includeIds = sc.totalRuns <= LOAD_CHAOS_LIMITS.maxIdsInReport;
+    const report = {
+      seed: sc.seed, scenarioHash, totalRuns: sc.totalRuns,
+      accepted: c.accepted, rejected429: c.rejected429, notArrived,
+      completed: c.completed, failed: c.failed, uncertain: c.uncertain, stillQueued,
+      retries: c.retries, uncertainRetried: c.uncertainRetried,
+      resumedAfterRestart: c.resumedAfterRestart, degraded: c.degraded,
+      duplicateCompletions, maxQueueDepth: this.maxQueueDepth,
+      errorRate: c.accepted ? c.failed / c.accepted : 0,
+      uncertainRate: c.accepted ? c.uncertain / c.accepted : 0,
+      latencyMs: { p50: this.#percentile(50), p95: this.#percentile(95), p99: this.#percentile(99),
+        exact: true, samples: this.latencies.length },
+      faultOutcomes: this.faultOutcomes,
+      virtualDurationMs: Math.round(this.virtualEndMs * 1000) / 1000,
+      completionIds: includeIds ? this.completionIds : null,
+      uncertainIds: includeIds ? this.uncertainIds : null,
+      completionDigest: hash(this.completionIds.join(",")),
+    };
+    report.invariants = checkInvariants(report);
+    report.reportHash = hash(JSON.stringify({ ...report, invariants: undefined }));
+    return report;
+  }
+}
+
 /** Run one deterministic load/chaos scenario; returns the invariant-checked report. */
 export function runScenario(input = {}) {
   const sc = normalizeScenario(input);
-  const prng = createPrng(sc.seed);
   const scenarioHash = hash(JSON.stringify(sc));
+  return new ScenarioSimulation(sc).run().report(scenarioHash);
+}
 
-  // Pre-sample arrivals in fixed order so the stream is seed-stable.
-  const runs = [];
-  let t = 0;
-  for (let i = 0; i < sc.totalRuns; i++) {
-    if (i > 0) t += Math.max(0, sc.arrivalIntervalMs + (prng() * 2 - 1) * sc.arrivalJitterMs);
-    runs.push({ id: i, arrivalMs: t, external: prng() < sc.externalStepFraction,
-      state: "pending", attempts: 0, token: 0 });
+const REPORT_COUNT_FIELDS = ["totalRuns", "accepted", "rejected429", "notArrived",
+  "completed", "failed", "uncertain", "stillQueued", "duplicateCompletions", "uncertainRetried"];
+
+function invalidCountFieldViolations(report) {
+  return REPORT_COUNT_FIELDS
+    .filter((f) => typeof report[f] !== "number" || !Number.isFinite(report[f]) || report[f] < 0)
+    .map((f) => `invalid_field:${f}`);
+}
+
+function accountingViolations(report) {
+  const violations = [];
+  if (report.accepted !== report.completed + report.failed + report.uncertain + report.stillQueued) {
+    violations.push("accepted_accounting");
   }
-
-  const heap = new EventHeap();
-  let seq = 0;
-  for (const run of runs) heap.push({ time: run.arrivalMs, seq: seq++, type: "arrival", run });
-  for (const f of sc.faults) {
-    if (f.kind === "daemon_restart") heap.push({ time: f.atMs, seq: seq++, type: "restart", fault: f });
+  if (report.totalRuns !== report.accepted + report.rejected429 + report.notArrived) {
+    violations.push("total_accounting");
   }
-  const faultActive = (kind, now) =>
-    sc.faults.some((f) => f.kind === kind && now >= f.atMs && now < f.atMs + f.durationMs);
+  if (report.duplicateCompletions !== 0) violations.push("duplicate_completions");
+  if (report.uncertainRetried !== 0) violations.push("uncertain_retried");
+  return violations;
+}
 
-  const queue = []; let qHead = 0;
-  const inService = new Map();
-  let busy = 0, downCount = 0, arrived = 0, maxQueueDepth = 0, virtualEndMs = 0;
-  const c = { accepted: 0, rejected429: 0, completed: 0, failed: 0, uncertain: 0,
-    retries: 0, uncertainRetried: 0, resumedAfterRestart: 0, degraded: 0 };
-  const completionIds = [], uncertainIds = [], latencies = [];
-  const faultOutcomes = Object.fromEntries(FAULT_KINDS.map((k) =>
-    [k, { failed: 0, uncertain: 0, retried: 0, degraded: 0 }]));
-  const queueDepth = () => queue.length - qHead;
+function duplicateCompletionIdViolations(report) {
+  if (!Array.isArray(report.completionIds)) return [];
+  return new Set(report.completionIds).size === report.completionIds.length
+    ? [] : ["duplicate_completion_ids"];
+}
 
-  function tryStart(now) {
-    while (downCount === 0 && busy < sc.workers && queueDepth() > 0) {
-      const run = queue[qHead++];
-      if (qHead > 4096 && qHead * 2 > queue.length) { queue.splice(0, qHead); qHead = 0; }
-      run.state = "inservice"; run.attempts++; run.token++;
-      inService.set(run.id, run); busy++;
-      const service = Math.max(1, sc.serviceMs + (prng() * 2 - 1) * sc.serviceJitterMs);
-      heap.push({ time: now + service, seq: seq++, type: "completion", run, token: run.token });
-    }
-  }
-
-  while (heap.size) {
-    const ev = heap.pop();
-    if (ev.time > sc.maxDurationMs) break;
-    virtualEndMs = Math.max(virtualEndMs, ev.time);
-    const now = ev.time;
-    if (ev.type === "arrival") {
-      arrived++;
-      const run = ev.run;
-      const canStartNow = downCount === 0 && busy < sc.workers && queueDepth() === 0;
-      if (canStartNow || queueDepth() < sc.queueCapacity) {
-        c.accepted++; run.state = "queued"; queue.push(run);
-        maxQueueDepth = Math.max(maxQueueDepth, queueDepth());
-        tryStart(now);
-      } else {
-        run.state = "rejected"; c.rejected429++; // honest 429, counted, never silent
-      }
-    } else if (ev.type === "completion") {
-      const run = ev.run;
-      if (run.state !== "inservice" || run.token !== ev.token) continue; // stale after restart
-      inService.delete(run.id); busy--;
-      const fault = FAILING_FAULTS.find((k) => faultActive(k, now));
-      if (fault && run.external) {
-        // External step may or may not have acted: UNCERTAIN, never re-acted/retried.
-        run.state = "uncertain"; c.uncertain++; uncertainIds.push(run.id);
-        faultOutcomes[fault].uncertain++;
-      } else if (fault && run.attempts <= sc.maxRetries) {
-        run.state = "queued"; c.retries++; faultOutcomes[fault].retried++;
-        queue.push(run); maxQueueDepth = Math.max(maxQueueDepth, queueDepth());
-      } else if (fault) {
-        run.state = "failed"; c.failed++; faultOutcomes[fault].failed++;
-      } else {
-        run.state = "completed"; c.completed++; completionIds.push(run.id);
-        latencies.push(Math.max(0, now - run.arrivalMs));
-        if (faultActive("clock_skew", now)) { c.degraded++; faultOutcomes.clock_skew.degraded++; }
-      }
-      tryStart(now);
-    } else if (ev.type === "restart") {
-      downCount++;
-      const requeue = [];
-      for (const run of inService.values()) {
-        run.token++; // invalidate the pending completion event
-        if (run.external) {
-          run.state = "uncertain"; c.uncertain++; uncertainIds.push(run.id);
-          faultOutcomes.daemon_restart.uncertain++;
-        } else {
-          run.state = "queued"; requeue.push(run); c.resumedAfterRestart++;
-        }
-      }
-      inService.clear(); busy = 0;
-      if (requeue.length) { queue.splice(qHead, 0, ...requeue); }
-      maxQueueDepth = Math.max(maxQueueDepth, queueDepth());
-      heap.push({ time: now + ev.fault.durationMs, seq: seq++, type: "restartEnd" });
-    } else if (ev.type === "restartEnd") {
-      downCount = Math.max(0, downCount - 1);
-      tryStart(now);
-    }
-  }
-
-  const stillQueued = queueDepth() + inService.size;
-  const notArrived = sc.totalRuns - arrived;
-  latencies.sort((a, b) => a - b);
-  const pct = (p) => latencies.length
-    ? Math.round(latencies[Math.min(latencies.length - 1, Math.ceil((p / 100) * latencies.length) - 1)] * 1000) / 1000
-    : null;
-  const duplicateCompletions = completionIds.length - new Set(completionIds).size;
-  const includeIds = sc.totalRuns <= LOAD_CHAOS_LIMITS.maxIdsInReport;
-
-  const report = {
-    seed: sc.seed, scenarioHash, totalRuns: sc.totalRuns,
-    accepted: c.accepted, rejected429: c.rejected429, notArrived,
-    completed: c.completed, failed: c.failed, uncertain: c.uncertain, stillQueued,
-    retries: c.retries, uncertainRetried: c.uncertainRetried,
-    resumedAfterRestart: c.resumedAfterRestart, degraded: c.degraded,
-    duplicateCompletions, maxQueueDepth,
-    errorRate: c.accepted ? c.failed / c.accepted : 0,
-    uncertainRate: c.accepted ? c.uncertain / c.accepted : 0,
-    latencyMs: { p50: pct(50), p95: pct(95), p99: pct(99), exact: true, samples: latencies.length },
-    faultOutcomes, virtualDurationMs: Math.round(virtualEndMs * 1000) / 1000,
-    completionIds: includeIds ? completionIds : null,
-    uncertainIds: includeIds ? uncertainIds : null,
-    completionDigest: hash(completionIds.join(",")),
-  };
-  report.invariants = checkInvariants(report);
-  report.reportHash = hash(JSON.stringify({ ...report, invariants: undefined }));
-  return report;
+function invalidRateViolations(report) {
+  return ["errorRate", "uncertainRate"]
+    .filter((f) => typeof report[f] !== "number" || !(report[f] >= 0 && report[f] <= 1))
+    .map((f) => `invalid_rate:${f}`);
 }
 
 /** Recompute the accounting invariants over a report; violations are named. */
 export function checkInvariants(report) {
-  const violations = [];
   if (!isObj(report)) return { ok: false, violations: ["report_not_object"] };
-  const fields = ["totalRuns", "accepted", "rejected429", "notArrived",
-    "completed", "failed", "uncertain", "stillQueued", "duplicateCompletions", "uncertainRetried"];
-  for (const f of fields) {
-    if (typeof report[f] !== "number" || !Number.isFinite(report[f]) || report[f] < 0) {
-      violations.push(`invalid_field:${f}`);
-    }
-  }
-  if (!violations.length) {
-    if (report.accepted !== report.completed + report.failed + report.uncertain + report.stillQueued) {
-      violations.push("accepted_accounting");
-    }
-    if (report.totalRuns !== report.accepted + report.rejected429 + report.notArrived) {
-      violations.push("total_accounting");
-    }
-    if (report.duplicateCompletions !== 0) violations.push("duplicate_completions");
-    if (report.uncertainRetried !== 0) violations.push("uncertain_retried");
-  }
-  if (Array.isArray(report.completionIds)
-      && new Set(report.completionIds).size !== report.completionIds.length) {
-    violations.push("duplicate_completion_ids");
-  }
-  for (const f of ["errorRate", "uncertainRate"]) {
-    if (typeof report[f] !== "number" || !(report[f] >= 0 && report[f] <= 1)) violations.push(`invalid_rate:${f}`);
-  }
+  const fieldViolations = invalidCountFieldViolations(report);
+  const violations = [
+    ...fieldViolations,
+    ...(fieldViolations.length ? [] : accountingViolations(report)),
+    ...duplicateCompletionIdViolations(report),
+    ...invalidRateViolations(report),
+  ];
   return { ok: violations.length === 0, violations };
 }
 
@@ -410,7 +512,7 @@ export class LoadChaosHarness {
 
   run(scenario) {
     const report = runScenario(scenario);
-    const prev = this.#audit.length ? this.#audit[this.#audit.length - 1].hash : this.#anchor;
+    const prev = this.#audit.at(-1)?.hash ?? this.#anchor;
     const entry = { seq: ++this.#seq, seed: report.seed, scenarioHash: report.scenarioHash,
       reportHash: report.reportHash, accepted: report.accepted, completed: report.completed,
       failed: report.failed, uncertain: report.uncertain, rejected429: report.rejected429,
@@ -419,7 +521,7 @@ export class LoadChaosHarness {
     this.#audit.push(entry);
     if (this.#audit.length > LOAD_CHAOS_LIMITS.maxAuditEntries) {
       const dropped = this.#audit.splice(0, this.#audit.length - LOAD_CHAOS_LIMITS.maxAuditEntries);
-      this.#anchor = dropped[dropped.length - 1].hash;
+      this.#anchor = dropped.at(-1).hash;
     }
     return report;
   }
