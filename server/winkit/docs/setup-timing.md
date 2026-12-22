@@ -27,7 +27,7 @@ That single command, in order, idempotently (re-running skips finished steps):
    `--no-vm` (headless runner mode). There is no hypervisor VM and the
    helper never pretends one exists.
 5. **Auto-pair** — requests a fresh one-time pairing code (valid ~2 min)
-   and opens `https://yaegerbomb42.github.io/#pair=<code>`. The bar is
+   and opens `https://winkit.live/#pair=<code>`. The bar is
    hosted; the daemon, model, and your files stay on your machine.
 
 Preview without changing anything: add `--dry-run` (or `--check`).

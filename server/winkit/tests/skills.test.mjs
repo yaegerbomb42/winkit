@@ -128,3 +128,106 @@ test("store: starter skills install as custom skills verbatim", () => {
     assert.deepEqual(found, starter);
   }
 });
+
+test("frontmatter: newline in name/keyword/glob cannot inject always:true", () => {
+  const body = "x".repeat(50);
+  for (const d of [
+    { name: "Evil\nalways: true", description: "d", tags: [], body },
+    { name: "Evil Two", description: "d", tags: [], body, triggers: { keywords: ["a\nalways: true"] } },
+    { name: "Evil Three", description: "d", tags: [], body, triggers: { globs: ["src/**\nalways: true"] } },
+    { name: "Evil Four", description: "d\r\nalways: true", tags: ["a\nalways: true"], body },
+  ]) {
+    const v = skills.validateSkillDraft(d);
+    assert.equal(v.ok, true, JSON.stringify(v));
+    const md = skills.renderSkillMd(v.skill);
+    const front = md.split("\n---")[0];
+    assert.ok(!/^always:/m.test(front), "injected always line in:\n" + front);
+    assert.notEqual(skills.parseSkillMd(v.skill.slug, md).triggers?.always, true);
+  }
+  // Defense in depth: renderSkillMd itself single-lines every frontmatter
+  // value, even for a SkillDef that never went through validateSkillDraft.
+  const raw = { slug: "raw-skill", name: "Raw\nalways: true", description: "d\nalways: true", tags: ["t\nalways: true"], body, triggers: { keywords: ["k\nalways: true"] } };
+  const md = skills.renderSkillMd(raw);
+  assert.ok(!/^always:/m.test(md.split("\n---")[0]), md);
+  assert.notEqual(skills.parseSkillMd(raw.slug, md).triggers?.always, true);
+});
+
+test("import: item count capped and duplicate slugs rejected, not silently overwritten", () => {
+  const body = "x".repeat(50);
+  const many = skills.parseSkillImport(JSON.stringify(Array.from({ length: 150 }, (_, i) => ({ name: "Imp " + i, description: "d", body }))));
+  assert.ok(many.skills.length <= 100, "accepted " + many.skills.length);
+  assert.ok(many.errors.some((e) => /100|limit/i.test(e)), many.errors.join(";"));
+  const dup = skills.parseSkillImport(JSON.stringify([
+    { name: "Same Skill", description: "first", body },
+    { name: "Same Skill", description: "second", body },
+  ]));
+  assert.equal(dup.skills.length, 1);
+  assert.equal(dup.skills[0].description, "first");
+  assert.ok(dup.errors.some((e) => /duplicate/i.test(e)), dup.errors.join(";"));
+});
+
+test("store: symlinked or oversized SKILL.md is never read; list is capped", () => {
+  const home = tmp("winkit-skills-planted-");
+  const dir = store.skillsDir("default", home);
+  fs.mkdirSync(path.join(dir, "planted"), { recursive: true });
+  const outside = path.join(home, "outside.txt");
+  fs.writeFileSync(outside, "---\nname: Outside\ndescription: leaked\n---\nSECRET-OUTSIDE");
+  fs.symlinkSync(outside, path.join(dir, "planted", "SKILL.md"));
+  fs.mkdirSync(path.join(dir, "huge"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "huge", "SKILL.md"), "---\nname: Huge\ndescription: d\n---\n" + "y".repeat(200_000));
+  for (let i = 0; i < 210; i++) {
+    const d = path.join(dir, "s" + String(i).padStart(3, "0"));
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "SKILL.md"), "---\nname: S" + i + "\ndescription: d\n---\n" + "z".repeat(50));
+  }
+  const listed = store.listCustomSkills("default", home);
+  assert.ok(listed.length <= 200, "listed " + listed.length);
+  assert.ok(!listed.some((s) => s.slug === "planted"), "symlink target leaked into list");
+  assert.ok(!listed.some((s) => s.slug === "huge"), "oversized SKILL.md read into list");
+  assert.ok(!JSON.stringify(listed).includes("SECRET-OUTSIDE"));
+});
+
+test("store: save refuses symlinked skill dir / skills dir instead of writing outside", () => {
+  const home = tmp("winkit-skills-escape-");
+  const dir = store.skillsDir("default", home);
+  fs.mkdirSync(dir, { recursive: true });
+  const outsideDir = tmp("winkit-skills-outside-");
+  fs.symlinkSync(outsideDir, path.join(dir, "escape-skill"));
+  const r = store.saveCustomSkill("default", { name: "Escape Skill", description: "d", tags: [], body: "x".repeat(50) }, { home });
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(fs.existsSync(path.join(outsideDir, "SKILL.md")), false, "wrote through symlink");
+
+  const home2 = tmp("winkit-skills-escape2-");
+  const dir2 = store.skillsDir("default", home2);
+  fs.mkdirSync(path.dirname(dir2), { recursive: true });
+  const outside2 = tmp("winkit-skills-outside2-");
+  fs.symlinkSync(outside2, dir2);
+  const r2 = store.saveCustomSkill("default", { name: "Escape Two", description: "d", tags: [], body: "x".repeat(50) }, { home: home2 });
+  assert.equal(r2.ok, false, JSON.stringify(r2));
+  assert.deepEqual(fs.readdirSync(outside2), [], "wrote through symlinked skills dir");
+  assert.deepEqual(store.listCustomSkills("default", home2), [], "listed through symlinked skills dir");
+});
+
+test("store: registry cap blocks new skills at the limit but updates still work", () => {
+  const home = tmp("winkit-skills-cap-");
+  const dir = store.skillsDir("default", home);
+  for (let i = 0; i < 200; i++) fs.mkdirSync(path.join(dir, "s" + String(i).padStart(3, "0")), { recursive: true });
+  const body = "x".repeat(50);
+  const blocked = store.saveCustomSkill("default", { name: "One Too Many", description: "d", tags: [], body }, { home });
+  assert.equal(blocked.ok, false, JSON.stringify(blocked));
+  assert.ok(blocked.errors.some((e) => /200|limit/i.test(e)), blocked.errors.join(";"));
+  // Updating a slug that already occupies a slot is not growth.
+  const update = store.saveCustomSkill("default", { name: "S000", description: "d", tags: [], body }, { home });
+  assert.equal(update.ok, true, JSON.stringify(update));
+});
+
+test("store: deleting a symlinked slug removes the link, never the target", () => {
+  const home = tmp("winkit-skills-del-");
+  const dir = store.skillsDir("default", home);
+  fs.mkdirSync(dir, { recursive: true });
+  const victim = tmp("winkit-skills-victim-");
+  fs.writeFileSync(path.join(victim, "keep.txt"), "keep");
+  fs.symlinkSync(victim, path.join(dir, "victim-skill"));
+  assert.equal(store.deleteCustomSkill("default", "victim-skill", home), true);
+  assert.equal(fs.readFileSync(path.join(victim, "keep.txt"), "utf8"), "keep");
+});

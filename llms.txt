@@ -28,3 +28,10 @@ labeled as such, not live benchmarks.
 - FAQ: https://winkit.live/#faq
 - Status: https://winkit.live/status.html
 - Sitemap: https://winkit.live/sitemap.xml
+
+## Catalog and guides (generated from models.dev catalog, freshness-labeled)
+- Providers: https://winkit.live/seo/providers/
+- Models: https://winkit.live/seo/models/
+- Comparisons: https://winkit.live/seo/compare/
+- Agent guides: https://winkit.live/seo/guides/
+- Sitemap index: https://winkit.live/sitemap.xml

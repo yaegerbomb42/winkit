@@ -34,6 +34,7 @@ import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, conte
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
+import { queueAdmission } from "../daemon/runs/scheduler.mjs";
 
 const VERSION = "0.2.0";
 
@@ -854,6 +855,9 @@ const DIFF_MAX_LINES_PER_FILE = 400;
 const DIFF_MAX_TOTAL_BYTES = 512 * 1024;
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 const ZERO_SHA = "0".repeat(40);
+/** Bounds for honestly reporting workspace-.gitignore files a snapshot excludes. */
+const GITIGNORED_SCAN_MAX = 5000;
+const GITIGNORED_REPORT_MAX = 200;
 
 const CHECKPOINT_REF = "refs/winkit/checkpoints";
 
@@ -982,23 +986,67 @@ export class ShadowCheckpointEngine {
     return r.text;
   }
 
+  /**
+   * Untracked files excluded from snapshots ONLY by the workspace's own
+   * .gitignore files (root or nested). Winkit's static secret excludes
+   * (info/exclude) and >10MB excludes (core.excludesFile) are classified by
+   * `git check-ignore -v` source and NOT reported here — those are known,
+   * deliberate daemon policy. Workspace .gitignore rules, by contrast, used
+   * to drop files from checkpoints silently: the snapshot sha claimed the
+   * workspace state while the file was absent, and rollback left it behind
+   * claiming success. These paths are NOT in any checkpoint and rollback
+   * will neither restore nor delete them; callers must surface them.
+   * Dirs are collapsed (`git ls-files --ignored --directory`) and both the
+   * scan and the report are capped, with `truncated` saying so.
+   */
+  async gitignoredUnlocked() {
+    const listed = await this.git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--directory"], { allowFail: true });
+    const candidates = listed.out.toString("utf8").split("\0").filter(Boolean);
+    const scanned = candidates.slice(0, GITIGNORED_SCAN_MAX);
+    let truncated = candidates.length > scanned.length;
+    if (!scanned.length) return { files: [], truncated };
+    const ci = await this.git(["check-ignore", "-v", "-z", "--stdin"], { allowFail: true, input: scanned.join("\0") + "\0" });
+    const ours = new Set([this.largeExcludes, path.join(this.gitDir, "info", "exclude")]);
+    const fields = ci.out.toString("utf8").split("\0");
+    const files = [];
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      const source = fields[i];
+      const pathname = fields[i + 3];
+      if (!pathname || ours.has(source)) continue;
+      files.push(pathname);
+    }
+    if (files.length > GITIGNORED_REPORT_MAX) truncated = true;
+    return { files: files.slice(0, GITIGNORED_REPORT_MAX), truncated };
+  }
+
+  /** Public, queue-serialized form of gitignoredUnlocked(). */
+  gitignoredFiles() {
+    return this.queue.run(() => this.gitignoredUnlocked());
+  }
+
   async snapshotUnlocked(message) {
     await this.init();
     fs.mkdirSync(this.workTree, { recursive: true });
     await this.refreshLargeExcludes();
+    const gitignored = await this.gitignoredUnlocked();
     await this.git(["add", "-A", "--", "."]);
     const tree = (await this.git(["write-tree"])).text;
     const head = await this.head();
     if (head) {
       const headTree = (await this.git(["rev-parse", head + "^{tree}"])).text;
-      if (headTree === tree) return { sha: head, tree, created: false };
+      if (headTree === tree) return { sha: head, tree, created: false, gitignored: gitignored.files, gitignoredTruncated: gitignored.truncated };
     }
     const sha = await this.commitTree(tree, [head], message);
     await this.git(["update-ref", CHECKPOINT_REF, sha, head || ZERO_SHA]);
-    return { sha, tree, created: true };
+    return { sha, tree, created: true, gitignored: gitignored.files, gitignoredTruncated: gitignored.truncated };
   }
 
-  /** Snapshot the work tree. Returns { sha, created } where created=false means nothing changed. */
+  /**
+   * Snapshot the work tree. Returns { sha, created, gitignored,
+   * gitignoredTruncated } where created=false means nothing changed and
+   * `gitignored` honestly lists workspace-.gitignore files this checkpoint
+   * does NOT contain (see gitignoredUnlocked).
+   */
   snapshot(message = "snapshot") {
     return this.queue.run(() => this.snapshotUnlocked(message));
   }
@@ -1109,6 +1157,10 @@ export class ShadowCheckpointEngine {
           this.pruneEmptyDirs(path.dirname(abs));
         } catch (e) { logCatch("b2:currentFiles", e); }
       }
+      // Workspace-.gitignore files present now but absent from the target
+      // are never checkpointed, so rollback cannot delete or restore them —
+      // report them instead of claiming a full restore.
+      const gitignoredKept = (current.gitignored || []).filter((p) => !targetFiles.has(p));
       const changed = await this.numstat(head, target);
       for (const f of changed.keys()) if (targetFiles.has(f)) filesRestored++;
 
@@ -1120,7 +1172,7 @@ export class ShadowCheckpointEngine {
       const targetTree = (await this.git(["rev-parse", target + "^{tree}"])).text;
       const sha = await this.commitTree(tree, [head], "rollback to " + target.slice(0, 12) + (tree === targetTree ? "" : " (with excluded files kept)"));
       await this.git(["update-ref", CHECKPOINT_REF, sha, head]);
-      return { targetSha: target, backupSha, headSha: sha, filesRestored, filesDeleted };
+      return { targetSha: target, backupSha, headSha: sha, filesRestored, filesDeleted, gitignoredKept };
     });
   }
 
@@ -1137,6 +1189,137 @@ export class ShadowCheckpointEngine {
       d = path.dirname(d);
     }
   }
+}
+
+/** Glob → RegExp for one gitignore pattern segment match (`*`, `?`, `**`, `[...]`). */
+function gitignoreGlobRegExp(pattern) {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "*") {
+      if (pattern[i + 1] === "*") {
+        if (pattern[i + 2] === "/") { out += "(?:.*/)?"; i += 2; }
+        else { out += ".*"; i += 1; }
+      } else out += "[^/]*";
+    } else if (c === "?") out += "[^/]";
+    else if (c === "[") {
+      let j = i + 1;
+      if (pattern[j] === "!") j++;
+      if (pattern[j] === "]") j++;
+      while (j < pattern.length && pattern[j] !== "]") j++;
+      if (j >= pattern.length) out += "\\[";
+      else {
+        let cls = pattern.slice(i + 1, j);
+        if (cls.startsWith("!")) cls = "^" + cls.slice(1);
+        out += "[" + cls.replace(/\\/g, "\\\\") + "]";
+        i = j;
+      }
+    } else out += c.replace(/[.+^${}()|\\]/g, "\\$&");
+  }
+  return new RegExp("^" + out + "$");
+}
+
+/**
+ * Parse .gitignore text found at `baseRel` (posix dir rel to the walk root,
+ * "" for root) into rules. Subset matcher for the synchronous preflight:
+ * comments, negation, dir-only trailing `/`, anchored patterns (containing
+ * `/`) vs basename patterns, `*`/`?`/`**`/`[]` globs. The engine's
+ * `git check-ignore` classification is authoritative for snapshots.
+ */
+function parseGitignoreRules(text, baseRel) {
+  const rules = [];
+  for (const rawLine of String(text || "").split("\n")) {
+    let line = rawLine.replace(/\r$/, "").replace(/[ \t]+$/, "");
+    if (!line || line.startsWith("#")) continue;
+    let negated = false;
+    if (line.startsWith("!")) { negated = true; line = line.slice(1); }
+    else if (line.startsWith("\\!") || line.startsWith("\\#")) line = line.slice(1);
+    if (!line) continue;
+    const dirOnly = line.endsWith("/");
+    if (dirOnly) line = line.slice(0, -1);
+    const anchored = line.includes("/");
+    if (line.startsWith("/")) line = line.slice(1);
+    if (!line) continue;
+    rules.push({ baseRel, negated, dirOnly, anchored, re: gitignoreGlobRegExp(line) });
+  }
+  return rules;
+}
+
+function gitignoreRuleMatches(rule, rel, isDir) {
+  let sub = rel;
+  if (rule.baseRel) {
+    if (!rel.startsWith(rule.baseRel + "/")) return false;
+    sub = rel.slice(rule.baseRel.length + 1);
+  }
+  if (rule.dirOnly && !isDir) return false;
+  const target = rule.anchored ? sub : sub.split("/").pop();
+  return rule.re.test(target);
+}
+
+/** Last matching rule wins (deeper .gitignore files were appended later). */
+function gitignoreDecision(rules, rel, isDir) {
+  let decision = null;
+  for (const rule of rules) if (gitignoreRuleMatches(rule, rel, isDir)) decision = !rule.negated;
+  return decision;
+}
+
+/**
+ * True when `rel` (posix, rel to walk root) is ignored by the collected
+ * rules. A file under an excluded directory stays excluded (git cannot
+ * re-include it), while negating the directory itself re-includes the path.
+ */
+function isGitignoredRel(rules, rel) {
+  if (!rules.length) return false;
+  const segs = rel.split("/");
+  for (let i = 1; i < segs.length; i++) {
+    if (gitignoreDecision(rules, segs.slice(0, i).join("/"), true) === true) return true;
+  }
+  return gitignoreDecision(rules, rel, false) === true;
+}
+
+/**
+ * Preflight for checkpoint-covered file operations (organize/rename/delete):
+ * lists files the shadow engine will NOT snapshot — oversized files,
+ * STATIC_EXCLUDES matches (secrets, logs, build/runtime dirs), and files
+ * matched by workspace .gitignore rules (reason "gitignored"). Moving such a
+ * file can never be undone by rollback, so callers must refuse or report it
+ * BEFORE moving instead of discovering the gap after. Additive helper only:
+ * ShadowCheckpointEngine behavior is unchanged.
+ */
+export function checkpointPreflight(workTree, { largeFileBytes = LARGE_FILE_BYTES, maxEntries = 5000 } = {}) {
+  const root = path.resolve(String(workTree || ""));
+  const skipDirs = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".cache", ".turbo", ".winkit", "__pycache__", ".venv", "venv", ".pytest_cache"]);
+  const excluded = [];
+  let scanned = 0;
+  let truncated = false;
+  const walk = (dir, base, parentRules) => {
+    let rules = parentRules;
+    try {
+      const gi = fs.readFileSync(path.join(dir, ".gitignore"), "utf8");
+      rules = [...parentRules, ...parseGitignoreRules(gi, base)];
+    } catch (err) { if (err?.code !== "ENOENT") throw err; }
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (truncated) return;
+      const rel = base ? base + "/" + e.name : e.name;
+      if (e.isDirectory()) {
+        if (!skipDirs.has(e.name)) walk(path.join(dir, e.name), rel, rules);
+        continue;
+      }
+      if (!e.isFile()) continue;
+      if (++scanned > maxEntries) { truncated = true; return; }
+      let size = 0;
+      try { size = fs.lstatSync(path.join(dir, e.name)).size; } catch { continue; }
+      const secretish = e.name === ".env" || e.name.startsWith(".env.") || e.name.endsWith(".pem") || e.name.endsWith(".log") || e.name === ".DS_Store";
+      if (secretish) excluded.push({ path: rel, reason: "excluded", bytes: size });
+      else if (isGitignoredRel(rules, rel)) excluded.push({ path: rel, reason: "gitignored", bytes: size });
+      else if (size > largeFileBytes) excluded.push({ path: rel, reason: "large", bytes: size });
+    }
+  };
+  walk(root, "", []);
+  excluded.sort((a, b) => a.path.localeCompare(b.path));
+  return { excluded, truncated, scanned };
 }
 
 /** Parses a unified diff into hunks of { header, lines: [{ type: ' '|'+'|'-', text }] } with caps. */
@@ -3579,12 +3762,19 @@ export function redactMcpSecrets(servers, secretEnv = {}) {
 }
 let turnSeq = 0;
 
-async function checkpointEvent(w, turnId, pre, post) {
+async function checkpointEvent(w, turnId, pre, post, postSnap) {
   let sum = { filesChanged: 0, insertions: 0, deletions: 0 };
   try {
     if (pre && post) sum = await w.checkpoints.summary(pre, post);
   } catch (e) { logCatch("b1:checkpointEvent", e); }
-  return { type: "winkit", event: "checkpoint", turnId, preSha: pre, postSha: post, ...sum };
+  const ev = { type: "winkit", event: "checkpoint", turnId, preSha: pre, postSha: post, ...sum };
+  // Honesty: workspace-.gitignore files are never in the checkpoint above;
+  // name them on the event instead of letting filesChanged imply a clean tree.
+  if (postSnap && Array.isArray(postSnap.gitignored)) {
+    ev.gitignored = postSnap.gitignored;
+    ev.gitignoredTruncated = !!postSnap.gitignoredTruncated;
+  }
+  return ev;
 }
 
 /* ───────────────────────── 06: runtime plan consumption ───────────────────────── */
@@ -4068,37 +4258,179 @@ const CONNECTOR_STDIO_COMMANDS = new Set(["npx", "node", "python", "python3", "u
 const CONNECTOR_CATEGORIES = new Set(["Productivity", "Developer", "Communication", "Data & Web", "Custom"]);
 const BUILTIN_MCP_NAMES = new Set(["computer", "playwright", "browser-local", "browser-cloud", "winkit-plugins", "winkit-contexts", "winkit-library", "winkit-models"]);
 
-/** Host SecretVault writer sharing the on-disk format of src/lib/server/vault.ts. */
-export function vaultSet(owner, name, value, home = HOME) {
-  if (!value) throw new HttpError(400, "secret value is empty");
-  const data = readVault(home);
-  data.secrets[owner + ":" + name] = { value: String(value), updatedAt: new Date().toISOString() };
-  writeVaultData(data, home);
+/* Vault v2 envelope helpers — same on-disk format as src/lib/server/vault.ts:
+   per-entry DEK wrapped by a versioned KEK (kekId), keyring current+previous,
+   AAD bound to "<owner>:<name>", v1 readable + migrated on write, audit log
+   without secret material, keyed HMAC fingerprints. Keep in lockstep. */
+function vaultKekId(key) {
+  return Buffer.from(crypto.hkdfSync("sha256", key, "winkit-vault-v2", "kek-id", 8)).toString("hex");
 }
-export function vaultDelete(owner, name, home = HOME) {
-  const data = readVault(home);
-  const id = owner + ":" + name;
-  if (!data.secrets[id]) return false;
-  delete data.secrets[id];
-  writeVaultData(data, home);
-  return true;
+function vaultParseKey(raw) {
+  const s = String(raw).trim();
+  if (/^[0-9a-f]{64}$/i.test(s)) return Buffer.from(s, "hex");
+  const b = Buffer.from(s, "base64");
+  return b.length === 32 ? b : null;
 }
-function writeVaultData(data, home) {
-  const key = vaultMasterKey(home, true);
+function vaultReadKeyFile(file) {
+  try {
+    const k = fs.readFileSync(file);
+    if (k.length !== 32) throw new Error(path.basename(file) + " is corrupt (" + k.length + " bytes, expected 32); refusing to overwrite it");
+    return k;
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+}
+function vaultKeyring(home, create) {
+  const ring = [];
+  const current = vaultMasterKey(home, create);
+  if (current.length === 32) ring.push({ kekId: vaultKekId(current), key: current });
+  let previous = null;
+  if (process.env.WINKIT_VAULT_KEY_PREVIOUS) {
+    previous = vaultParseKey(process.env.WINKIT_VAULT_KEY_PREVIOUS);
+    if (!previous) throw new Error("WINKIT_VAULT_KEY_PREVIOUS must be 32 bytes (base64 or hex)");
+  } else if (!process.env.WINKIT_VAULT_KEY) {
+    previous = vaultReadKeyFile(path.join(home, "vault.key.previous"));
+  }
+  if (previous && !ring.some((r) => r.kekId === vaultKekId(previous))) ring.push({ kekId: vaultKekId(previous), key: previous });
+  return ring;
+}
+function vaultSeal(key, plaintext, aad) {
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([c.update(JSON.stringify(data), "utf8"), c.final()]);
-  const env = { v: 1, alg: "aes-256-gcm", iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: enc.toString("base64") };
+  c.setAAD(Buffer.from(aad, "utf8"));
+  const data = Buffer.concat([c.update(plaintext), c.final()]);
+  return { iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: data.toString("base64") };
+}
+function vaultUnseal(key, sealed, aad) {
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "base64"));
+  d.setAAD(Buffer.from(aad, "utf8"));
+  d.setAuthTag(Buffer.from(sealed.tag, "base64"));
+  return Buffer.concat([d.update(Buffer.from(sealed.data, "base64")), d.final()]);
+}
+const vaultValueAad = (id) => "winkit-vault:v2:value:" + id;
+const vaultWrapAad = (kekId, id) => "winkit-vault:v2:wrap:" + kekId + ":" + id;
+function vaultEncryptEntry(id, value, updatedAt, current) {
+  const dek = crypto.randomBytes(32);
+  return {
+    ...vaultSeal(dek, Buffer.from(String(value), "utf8"), vaultValueAad(id)),
+    kekId: current.kekId,
+    wrappedDek: vaultSeal(current.key, dek, vaultWrapAad(current.kekId, id)),
+    updatedAt,
+  };
+}
+function vaultDecryptEntry(id, record, ring) {
+  const kek = ring.find((r) => r.kekId === record.kekId);
+  if (!kek) throw new Error("vault entry " + id + " is wrapped under unknown kek " + record.kekId + "; set WINKIT_VAULT_KEY_PREVIOUS to the previous master key to read/rewrap it");
+  const dek = vaultUnseal(kek.key, record.wrappedDek, vaultWrapAad(record.kekId, id));
+  return vaultUnseal(dek, record, vaultValueAad(id)).toString("utf8");
+}
+function vaultAudit(home, action, fields = {}) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const file = path.join(home, "vault-audit.jsonl");
+  const fd = fs.openSync(file, "a", 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify({ ts: new Date().toISOString(), action, ...fields }) + "\n");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try { fs.chmodSync(file, 0o600); } catch (e) { if (typeof logCatch === "function") logCatch("vault:audit-chmod", e); }
+}
+function vaultFingerprint(home, value) {
+  const key = vaultMasterKey(home, false);
+  if (key.length !== 32) return crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 12);
+  const fpKey = Buffer.from(crypto.hkdfSync("sha256", key, "winkit-vault-v2", "fingerprint", 32));
+  return crypto.createHmac("sha256", fpKey).update(String(value)).digest("hex").slice(0, 12);
+}
+function readVaultRecords(home) {
+  let raw;
+  try { raw = fs.readFileSync(path.join(home, "vault.enc"), "utf8"); } catch (e) {
+    if (e.code === "ENOENT") return { entries: {}, legacy: null };
+    throw e;
+  }
+  const parsed = JSON.parse(raw);
+  if (parsed.alg !== "aes-256-gcm") throw new Error("unsupported vault format");
+  if (parsed.v === 2) {
+    if (!parsed.entries || typeof parsed.entries !== "object") throw new Error("unsupported vault format");
+    return { entries: parsed.entries, legacy: null };
+  }
+  if (parsed.v !== 1) throw new Error("unsupported vault format");
+  const ring = vaultKeyring(home, false);
+  if (!ring.length) throw new Error("vault key missing");
+  let lastError = null;
+  for (const { key } of ring) {
+    try {
+      const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+      d.setAuthTag(Buffer.from(parsed.tag, "base64"));
+      const plain = Buffer.concat([d.update(Buffer.from(parsed.data, "base64")), d.final()]);
+      return { entries: {}, legacy: JSON.parse(plain.toString("utf8")).secrets || {} };
+    } catch (e) { lastError = e; }
+  }
+  throw lastError || new Error("vault decrypt failed");
+}
+function writeVaultRecords(entries, legacy, home) {
+  const ring = vaultKeyring(home, true);
+  const current = ring[0];
+  let migrated = 0;
+  let rewrapped = 0;
+  const out = { ...entries };
+  if (legacy) {
+    for (const [id, entry] of Object.entries(legacy)) {
+      if (!out[id]) out[id] = vaultEncryptEntry(id, entry.value, entry.updatedAt, current);
+      migrated++;
+    }
+  }
+  for (const [id, record] of Object.entries(out)) {
+    if (record.kekId === current.kekId) continue;
+    const old = ring.find((r) => r.kekId === record.kekId);
+    if (!old) continue; // unknown KEK: preserve verbatim, fail closed on read
+    try {
+      const dek = vaultUnseal(old.key, record.wrappedDek, vaultWrapAad(record.kekId, id));
+      out[id] = { ...record, kekId: current.kekId, wrappedDek: vaultSeal(current.key, dek, vaultWrapAad(current.kekId, id)) };
+      rewrapped++;
+    } catch (e) {
+      // Corrupt wrapped DEK: preserve verbatim; reads of this entry fail closed.
+      if (typeof logCatch === "function") logCatch("vault:rewrap-preserve-corrupt", e);
+    }
+  }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const file = path.join(home, "vault.enc");
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ v: 2, alg: "aes-256-gcm", kekId: current.kekId, entries: out }), { mode: 0o600 });
   fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b1:writeVaultData", e); }
+  try { fs.chmodSync(file, 0o600); } catch (e) { if (typeof logCatch === "function") logCatch("vault:enc-chmod", e); }
+  return { migrated, rewrapped, kekId: current.kekId };
+}
+
+/** Host SecretVault writer sharing the on-disk format of src/lib/server/vault.ts. */
+export function vaultSet(owner, name, value, home = HOME) {
+  if (!value) throw new HttpError(400, "secret value is empty");
+  const id = owner + ":" + name;
+  const { entries, legacy } = readVaultRecords(home);
+  const ring = vaultKeyring(home, true);
+  entries[id] = vaultEncryptEntry(id, String(value), new Date().toISOString(), ring[0]);
+  if (legacy) delete legacy[id];
+  const { migrated, rewrapped, kekId } = writeVaultRecords(entries, legacy, home);
+  if (migrated) vaultAudit(home, "migrate", { count: migrated, kekId });
+  if (rewrapped) vaultAudit(home, "rewrap", { count: rewrapped, kekId });
+  vaultAudit(home, "set", { owner, name, fingerprint: vaultFingerprint(home, value), kekId });
+}
+export function vaultDelete(owner, name, home = HOME) {
+  const id = owner + ":" + name;
+  const { entries, legacy } = readVaultRecords(home);
+  if (!entries[id] && !(legacy && legacy[id])) return false;
+  delete entries[id];
+  if (legacy) delete legacy[id];
+  const { migrated, rewrapped, kekId } = writeVaultRecords(entries, legacy, home);
+  if (migrated) vaultAudit(home, "migrate", { count: migrated, kekId });
+  if (rewrapped) vaultAudit(home, "rewrap", { count: rewrapped, kekId });
+  vaultAudit(home, "delete", { owner, name, kekId });
+  return true;
 }
 
 const connectorVaultOwner = (workspaceId) => "connectors:" + workspaceId;
-const secretFingerprint = (v) => crypto.createHash("sha256").update(String(v)).digest("hex").slice(0, 12);
+const secretFingerprint = (v) => vaultFingerprint(HOME, v);
 
 function readConnectorStore() {
   const j = readJsonFile(CONNECTORS_FILE());
@@ -4953,8 +5285,9 @@ async function startRun(w, req, res, body, opts = {}) {
     // Always capture the post-turn checkpoint, even after aborts or failures.
     let post = null;
     try {
-      post = (await w.checkpoints.snapshot("post " + turnId)).sha;
-      send(await checkpointEvent(w, turnId, pre, post));
+      const postSnap = await w.checkpoints.snapshot("post " + turnId);
+      post = postSnap.sha;
+      send(await checkpointEvent(w, turnId, pre, post, postSnap));
     } catch (e) {
       send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
     }
@@ -9009,6 +9342,8 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
  */
 export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger = "schedule", id = null, advance = true } = {}) {
   if (!store || !schedule) return null;
+  // Capacity before advancing: a full queue must not consume a one-off.
+  if (!queueAdmission(store, schedule.workspaceId).ok) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && (q.status === "queued" || q.status === "running"));
   if (advance) schedule.nextRunAt = nextRunAt(schedule, now);
   if (active) return null;
@@ -9141,6 +9476,12 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
   return updateSchedulerStore((store) => {
+    const admission = queueAdmission(store, workspaceId);
+    if (!admission.ok) throw new HttpError(429,
+      admission.reason === "workspace-queue-full"
+        ? `queue full: workspace pending job limit reached (${admission.workspacePending}/${admission.workspaceLimit}); drain or cancel queued work first`
+        : "queue full: pending job limit reached",
+      { code: admission.reason });
     const item = { id: schedulerId("q"), workspaceId, scheduleId: null, trigger: "manual", ...request, status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
@@ -10819,37 +11160,33 @@ export function vaultMasterKey(home = HOME, create = true) {
 }
 
 export function readVault(home = HOME) {
-  let raw;
-  try { raw = fs.readFileSync(path.join(home, "vault.enc"), "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { v: 1, secrets: {} };
-    throw e;
+  const { entries, legacy } = readVaultRecords(home);
+  if (legacy) return { v: 1, secrets: legacy };
+  const ring = vaultKeyring(home, false);
+  const secrets = {};
+  for (const [id, record] of Object.entries(entries)) {
+    secrets[id] = { value: vaultDecryptEntry(id, record, ring), updatedAt: record.updatedAt };
   }
-  const env = JSON.parse(raw);
-  const key = vaultMasterKey(home, false);
-  if (key.length !== 32) throw new Error("vault key missing");
-  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(env.iv, "base64"));
-  d.setAuthTag(Buffer.from(env.tag, "base64"));
-  const plain = Buffer.concat([d.update(Buffer.from(env.data, "base64")), d.final()]);
-  const data = JSON.parse(plain.toString("utf8"));
-  return { v: 1, secrets: data.secrets || {} };
+  return { v: 2, secrets };
 }
 
 export function vaultGet(owner, name, home = HOME) {
-  return readVault(home).secrets[owner + ":" + name]?.value ?? null;
+  const id = owner + ":" + name;
+  const { entries, legacy } = readVaultRecords(home);
+  if (legacy) return legacy[id]?.value ?? null;
+  const record = entries[id];
+  if (!record) return null;
+  return vaultDecryptEntry(id, record, vaultKeyring(home, false));
 }
 
-/** Encrypts the vault with the same AES-256-GCM envelope as src/lib/server/vault.ts. */
+/** Encrypts the vault with the same v2 envelope as src/lib/server/vault.ts. */
 export function writeVault(data, home = HOME) {
-  const key = vaultMasterKey(home, true);
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([c.update(JSON.stringify({ v: 1, secrets: data.secrets || {} }), "utf8"), c.final()]);
-  const env = { v: 1, alg: "aes-256-gcm", iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: enc.toString("base64") };
-  const file = path.join(home, "vault.enc");
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  const ring = vaultKeyring(home, true);
+  const entries = {};
+  for (const [id, entry] of Object.entries(data.secrets || {})) {
+    entries[id] = vaultEncryptEntry(id, entry.value, entry.updatedAt || new Date().toISOString(), ring[0]);
+  }
+  writeVaultRecords(entries, null, home);
 }
 
 /** Stores one secret (used by the agent-managed winkit-models MCP tool). */
@@ -10877,7 +11214,7 @@ export function listDaemonProfiles() {
   const vault = readVault();
   return Object.values(data.profiles).map((p) => {
     const secret = vault.secrets[p.owner + ":profile:" + p.id]?.value;
-    return { id: p.id, label: p.label, providerId: p.providerId, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: Array.isArray(p.models) ? p.models : [], tierModels: p.tierModels || {}, enabled: p.enabled !== false, modelStates: p.modelStates || {}, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? crypto.createHash("sha256").update(secret).digest("hex").slice(0, 12) : null } };
+    return { id: p.id, label: p.label, providerId: p.providerId, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: Array.isArray(p.models) ? p.models : [], tierModels: p.tierModels || {}, enabled: p.enabled !== false, modelStates: p.modelStates || {}, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? vaultFingerprint(HOME, secret) : null } };
   });
 }
 

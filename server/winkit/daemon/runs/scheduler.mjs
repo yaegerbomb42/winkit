@@ -8,6 +8,12 @@
 export const QUEUE_FINAL_STATUS = Object.freeze(["done", "error", "stopped", "cancelled"]);
 export const QUEUE_ACTIVE_STATUS = ["queued", "running", "paused"];
 export const MAX_PENDING_QUEUE = 500;
+// Per-workspace share of the global cap (estimate: 10%). Without it one
+// workspace can occupy all 500 pending slots and every other workspace's
+// manual enqueue 429s while its schedules/proactive runs silently drop —
+// a noisy-neighbor denial of service at platform scale. Bounds one
+// workspace; it is not a fairness guarantee (10x50 can still fill 500).
+export const MAX_PENDING_PER_WORKSPACE = 50;
 export const MAX_TERMINAL_QUEUE = 1000;
 
 /** Priority desc, FIFO within priority, stable ID tie-break. */
@@ -250,3 +256,19 @@ export function pruneQueue(store, now, keepMs, { maxTerminal = MAX_TERMINAL_QUEU
 
 export const pendingCount = (store, workspaceId = null) =>
   (store.queue || []).filter((q) => QUEUE_ACTIVE_STATUS.includes(q.status) && (!workspaceId || q.workspaceId === workspaceId)).length;
+
+/**
+ * Backpressure admission for one new pending item. Global cap first (its
+ * long-standing "queue-full" reason/code is unchanged for callers), then
+ * the per-workspace bound with a distinguishable reason so a caller can
+ * tell "platform full, retry later" from "your workspace is full, drain
+ * or cancel your own queued work". Counts are reported, never faked.
+ */
+export function queueAdmission(store, workspaceId, { maxPending = MAX_PENDING_QUEUE, maxPerWorkspace = MAX_PENDING_PER_WORKSPACE } = {}) {
+  const pending = pendingCount(store);
+  const workspacePending = workspaceId ? pendingCount(store, workspaceId) : 0;
+  const base = { pending, limit: maxPending, workspacePending, workspaceLimit: maxPerWorkspace };
+  if (pending >= maxPending) return { ok: false, reason: "queue-full", ...base };
+  if (workspaceId && workspacePending >= maxPerWorkspace) return { ok: false, reason: "workspace-queue-full", ...base };
+  return { ok: true, reason: null, ...base };
+}

@@ -16,8 +16,8 @@ const scope = (id, label, approval = "none") => Object.freeze({ id, label, appro
 export const CONNECTOR_REGISTRY = Object.freeze([
   Object.freeze({
     id: "github",
-    version: "1.0.0",
     name: "GitHub",
+    version: "1.0.0",
     description: "Repositories, issues and pull requests. Merging, creating issues/PRs and other mutations need your approval.",
     scopes: Object.freeze([
       scope("repo:read", "Read repositories"),
@@ -28,8 +28,8 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "gmail",
-    version: "1.0.0",
     name: "Gmail",
+    version: "1.0.0",
     description: "Search and read mail, draft messages; sending and deleting need your approval.",
     scopes: Object.freeze([
       scope("gmail.readonly", "Read mail"),
@@ -41,8 +41,8 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "calendar",
-    version: "1.0.0",
     name: "Calendar",
+    version: "1.0.0",
     description: "Read and create calendar events; deleting or cancelling events needs your approval.",
     scopes: Object.freeze([
       scope("calendar.readonly", "Read events"),
@@ -53,8 +53,8 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "drive",
-    version: "1.0.0",
     name: "Google Drive",
+    version: "1.0.0",
     description: "Search, read and upload files; permanent deletion needs your approval.",
     scopes: Object.freeze([
       scope("drive.readonly", "Read files"),
@@ -65,8 +65,8 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "slack",
-    version: "1.0.0",
     name: "Slack",
+    version: "1.0.0",
     description: "Read channels; posting messages needs your approval.",
     scopes: Object.freeze([
       scope("channels:read", "Read channels"),
@@ -76,8 +76,8 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "search",
-    version: "1.0.0",
     name: "Search",
+    version: "1.0.0",
     description: "Fetch public web pages (SSRF-filtered, no key required) and web search with an optional Brave Search key.",
     scopes: Object.freeze([
       scope("web.fetch", "Fetch public pages"),
@@ -87,8 +87,8 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "media",
-    version: "1.0.0",
     name: "Media",
+    version: "1.0.0",
     description: "Generate, edit and transcribe media with local/free pipelines.",
     scopes: Object.freeze([
       scope("media:generate", "Generate media"),

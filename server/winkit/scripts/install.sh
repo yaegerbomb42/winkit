@@ -61,6 +61,8 @@ Installer options (passed through to install.mjs):
   --model <id>     Pull this Ollama model instead of the hardware-tier pick
   --vm-size <s>    VM size: auto, small, medium, large, none (alias: --no-vm)
   --uninstall      Remove install artifacts, keep your data (--purge --yes deletes it)
+  --open/--no-open Open the pairing link in your browser (default: when run in a terminal)
+  --purge --yes    With --uninstall: also delete all Winkit data in the prefix
   --json           Machine-readable output
 
 Winkit needs Node.js 22+ (22 LTS or newer). Docker is optional:
@@ -207,6 +209,23 @@ check_environment() {
   return 0
 }
 
+# Download one installer file. A failed download (network down, 404, ...)
+# is a plain, actionable error: say which file could not be fetched, tell
+# the operator to check the connection, and stop. Without this, `set -e`
+# would kill the script with curl's own terse message.
+fetch_install_file() {
+  local url="$1" out="$2"
+  if ! curl -fsSL "$url" -o "$out"; then
+    printf 'install failed: could not download %s (check your connection)\n' "$url" >&2
+    exit 1
+  fi
+}
+
+want_helper() {
+  for a in "$@"; do [ "$a" = "--helper" ] && return 0; done
+  return 1
+}
+
 run_installer() {
   local here tmp base status
 
@@ -215,13 +234,16 @@ run_installer() {
   case "$0" in
     */install.sh|install.sh)
       here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
-      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/lib/atomic-write.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
+      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/lib/atomic-write.mjs" ] && [ -f "$here/lib/timing.mjs" ] && [ -f "$here/lib/service-unit.mjs" ] && [ -f "$here/../package.json" ] && [ -f "$here/../public/winkit.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
         for a in "$@"; do
           if [ "$a" = "--helper" ]; then
             # Strip --helper; the rest are helper.mjs flags (array-safe).
             helper_args=()
             for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-            exec node "$here/helper.mjs" "${helper_args[@]}"
+            if [ ${#helper_args[@]} -gt 0 ]; then
+              exec node "$here/helper.mjs" "${helper_args[@]}"
+            fi
+            exec node "$here/helper.mjs"
           fi
         done
         exec node "$here/install.mjs" "$@"
@@ -233,30 +255,33 @@ run_installer() {
     printf '%s\n' "curl is required for the one-command install (or clone the repo and run scripts/install.sh)" >&2
     return 1
   fi
+  if ! have node; then
+    printf 'install failed: node is required (Node 22 or newer) to run the downloaded installer\n' >&2
+    return 1
+  fi
 
   base=${WINKIT_INSTALL_BASE_URL:-$DEFAULT_INSTALL_BASE_URL}
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/winkit-install.XXXXXX")
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  # tmp is local to run_installer; the EXIT trap can fire after that scope
+  # is gone, so expand defensively (an unset tmp must not error under -u).
+  trap 'rm -rf "${tmp:-}"' EXIT INT TERM
   mkdir -p "$tmp/scripts/lib" "$tmp/shared"
-  curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
-  curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
-  curl -fsSL "$base/lib/helper.mjs" -o "$tmp/scripts/lib/helper.mjs"
-  curl -fsSL "$base/lib/atomic-write.mjs" -o "$tmp/scripts/lib/atomic-write.mjs"
-  curl -fsSL "${base%/scripts}/shared/hardware.mjs" -o "$tmp/shared/hardware.mjs"
-  curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
-  curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"
+  fetch_install_file "$base/install.mjs" "$tmp/scripts/install.mjs"
+  fetch_install_file "$base/lib/install-config.mjs" "$tmp/scripts/lib/install-config.mjs"
+  fetch_install_file "$base/lib/helper.mjs" "$tmp/scripts/lib/helper.mjs"
+  fetch_install_file "$base/lib/atomic-write.mjs" "$tmp/scripts/lib/atomic-write.mjs"
+  fetch_install_file "$base/lib/timing.mjs" "$tmp/scripts/lib/timing.mjs"
+  fetch_install_file "${base%/scripts}/shared/hardware.mjs" "$tmp/shared/hardware.mjs"
+  fetch_install_file "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
+  fetch_install_file "$base/local-service.mjs" "$tmp/scripts/local-service.mjs"
   # Helper files only when --helper was requested (plain installs fetch
   # exactly what install.mjs imports, nothing more). Same layout as the
   # repo so relative imports resolve.
-  for a in "$@"; do
-    if [ "$a" = "--helper" ]; then
-      curl -fsSL "$base/helper.mjs" -o "$tmp/scripts/helper.mjs"
-      # helper.mjs imports lib/helper.mjs (already fetched above) + shared/hardware.mjs (fetched above); no other modules.
-      curl -fsSL "$base/lib/service-unit.mjs" -o "$tmp/scripts/lib/service-unit.mjs"
-      curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
-      break
-    fi
-  done
+  if want_helper "$@"; then
+    fetch_install_file "$base/helper.mjs" "$tmp/scripts/helper.mjs"
+    # helper.mjs imports lib/helper.mjs (fetched above) + shared/hardware.mjs (fetched above) + lib/service-unit.mjs.
+    fetch_install_file "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
+  fi
 
   entry="$tmp/scripts/install.mjs"
   for a in "$@"; do
@@ -264,7 +289,9 @@ run_installer() {
       entry="$tmp/scripts/helper.mjs"
       helper_args=()
       for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-      set -- "${helper_args[@]}"
+      if [ ${#helper_args[@]} -gt 0 ]; then
+        set -- "${helper_args[@]}"
+      fi
       break
     fi
   done

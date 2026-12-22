@@ -22,9 +22,10 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv } from "./lib/install-config.mjs";
-import { describeHardware, detectHardware, ensureOllama, readHelperState, startVmViaDaemon, writeHelperState } from "./lib/helper.mjs";
+import { describeHardware, detectHardware, ensureOllama, startVmViaDaemon, writeHelperState } from "./lib/helper.mjs";
 import { OLLAMA_DEFAULT_HOST, VM_SIZE_IDS, recommendSetup } from "../shared/hardware.mjs";
 import { writeFileAtomicSync } from "./lib/atomic-write.mjs";
+import { createClock, elapsed, roundMs } from "./lib/timing.mjs";
 
 export { INSTALL_FORMAT, INSTALL_VERSION, readInstallConfig, scrubEnv };
 
@@ -135,7 +136,8 @@ export function validatePrefix(prefix, home = os.homedir()) {
   if (!p || p === path.parse(p).root) return "--prefix must not be the filesystem root";
   if (p === path.resolve(home)) return "--prefix must not be your home directory itself (use ~/.winkit)";
   if (path.resolve(home).startsWith(p + path.sep)) return "--prefix must not be an ancestor of your home directory";
-  if (SYSTEM_PREFIXES.some((s) => p === s || p.startsWith(s + "/"))) return `--prefix must not be inside ${p.split("/").slice(0, 2).join("/")}`;
+  const sysPrefix = SYSTEM_PREFIXES.find((s) => p === s || p.startsWith(s + "/"));
+  if (sysPrefix) return `--prefix must not be inside ${sysPrefix}`;
   try {
     if (fs.lstatSync(p).isSymbolicLink()) return "--prefix must not be a symlink";
   } catch { /* does not exist yet: fine */ }
@@ -394,20 +396,27 @@ export async function runInstall(opts, deps = {}) {
 
   const prefix = plan.config.prefix;
   const exec = deps.exec || ((cmd, args, o) => run(cmd, args, json ? { stdio: "pipe" } : { stdio: "inherit", ...o }));
+  const clock = deps.clock || createClock();
+  // Wall time of the execution phase (the plan/dry-run path is not timed).
+  const phaseStart = clock.now();
   const steps = [];
-  const record = (id, status, detail) => steps.push({ id, status, detail });
+  // Every executed step carries its wall time in `ms` (null for skips
+  // and plan steps). Tests inject deps.clock.
+  const record = (id, status, detail, ms = null) => steps.push({ id, status, detail, ms });
   try {
+    const prefixStart = clock.now();
     for (const dir of [prefix, path.join(prefix, "logs"), path.join(prefix, "service"), path.join(prefix, "bin")]) {
       try { if (fs.lstatSync(dir).isSymbolicLink()) throw new Error(`refusing symlinked install dir ${dir}`); } catch (e) { if (e.code !== "ENOENT") throw e; }
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       fs.chmodSync(dir, 0o700);
     }
-    record("prefix", "ok", prefix);
+    record("prefix", "ok", prefix, roundMs(elapsed(prefixStart, clock)));
 
     const sourceDir = plan.config.sourceDir;
     // A managed clone is <prefix>/app; only it may be
     // fetched/checked out in place. An existing checkout elsewhere is never mutated.
     const managed = sourceDir === path.join(prefix, "app");
+    const sourceStart = clock.now();
     if (managed && dirExists(path.join(sourceDir, ".git"))) {
       const remote = exec("git", ["-C", sourceDir, "remote", "get-url", "origin"]);
       if (!remote.ok || normalizeRemote(remote.stdout) !== normalizeRemote(plan.config.repo))
@@ -416,10 +425,10 @@ export async function runInstall(opts, deps = {}) {
       if (!fetch.ok) throw new Error(`git fetch failed: ${fetch.stderr || fetch.error || ""}`.trim());
       const checkout = exec("git", ["-C", sourceDir, "checkout", "-f", "FETCH_HEAD"]);
       if (!checkout.ok) throw new Error(`git checkout failed: ${checkout.stderr || checkout.error || ""}`.trim());
-      if (!isCheckout(sourceDir)) throw new Error(`${sourceDir} is not a Winkit checkout after checkout of ${plan.config.ref}`);
-      record("source", "ok", `upgraded ${plan.config.repo}#${plan.config.ref}`);
+      if (!isCheckout(sourceDir)) throw new Error(`${sourceDir} is not a Winkit checkout after checkout of ${plan.config.ref} (package.json, public/winkit.mjs, scripts/local-service.mjs)`);
+      record("source", "ok", `upgraded ${plan.config.repo}#${plan.config.ref}`, roundMs(elapsed(sourceStart, clock)));
     } else if (!isCheckout(sourceDir)) {
-      if (!managed) throw new Error(`--source ${sourceDir} is not a Winkit checkout`);
+      if (!managed) throw new Error(`--source ${sourceDir} is not a Winkit checkout (package.json, public/winkit.mjs, scripts/local-service.mjs); fix --source or drop it`);
       fs.mkdirSync(path.dirname(sourceDir), { recursive: true, mode: 0o700 });
       if (fs.existsSync(sourceDir)) {
         const st = fs.lstatSync(sourceDir);
@@ -429,28 +438,32 @@ export async function runInstall(opts, deps = {}) {
       }
       const clone = exec("git", ["clone", "--depth", "1", "--branch", plan.config.ref, "--", plan.config.repo, sourceDir]);
       if (!clone.ok) throw new Error(`git clone failed: ${clone.stderr || clone.error || ""}`.trim());
-      if (!isCheckout(sourceDir)) throw new Error(`cloned ${plan.config.repo}#${plan.config.ref} but it is not a Winkit checkout`);
-      record("source", "ok", `checked out ${plan.config.repo}#${plan.config.ref}`);
+      if (!isCheckout(sourceDir)) throw new Error(`cloned ${plan.config.repo}#${plan.config.ref} but it is not a Winkit checkout (package.json, public/winkit.mjs, scripts/local-service.mjs)`);
+      record("source", "ok", `checked out ${plan.config.repo}#${plan.config.ref}`, roundMs(elapsed(sourceStart, clock)));
     } else {
-      record("source", "ok", sourceDir);
+      record("source", "ok", sourceDir, roundMs(elapsed(sourceStart, clock)));
     }
 
+    const depsStart = clock.now();
     if (!opts.skipDeps && (opts.force || !fs.existsSync(path.join(sourceDir, "node_modules", "next")))) {
+      if (!commandExists("npm")) throw new Error("npm is required to install dependencies (npm ships with Node 22+; install Node 22+ from https://nodejs.org and re-run)");
       const npm = exec("npm", ["ci", "--no-audit", "--no-fund"], { cwd: sourceDir });
       if (!npm.ok) throw new Error(`npm ci failed: ${(npm.stderr || npm.stdout || npm.error || "").slice(-800)}`.trim());
-      record("deps", "ok", "npm ci");
+      record("deps", "ok", "npm ci", roundMs(elapsed(depsStart, clock)));
     } else {
       record("deps", "skip", opts.skipDeps ? "--skip-deps" : "node_modules already present");
     }
 
+    const buildStart = clock.now();
     if (plan.config.web && !opts.skipBuild) {
       const build = exec("npm", ["run", "build"], { cwd: sourceDir });
       if (!build.ok) throw new Error(`npm run build failed: ${(build.stderr || build.stdout || build.error || "").slice(-1200)}`.trim());
-      record("build", "ok", "production web build");
+      record("build", "ok", "production web build", roundMs(elapsed(buildStart, clock)));
     } else {
       record("build", "skip", plan.config.web ? "--skip-build" : "--no-web");
     }
 
+    const configStart = clock.now();
     const config = {
       format: INSTALL_FORMAT,
       version: INSTALL_VERSION,
@@ -467,12 +480,13 @@ export async function runInstall(opts, deps = {}) {
       node: process.version,
     };
     writePrivate(path.join(prefix, "install.json"), JSON.stringify(config, null, 2) + "\n");
-    record("config", "ok", path.join(prefix, "install.json"));
+    record("config", "ok", path.join(prefix, "install.json"), roundMs(elapsed(configStart, clock)));
 
+    const launcherStart = clock.now();
     const launcher = `#!/bin/sh\nset -eu\nexec node ${shellQuote(path.join(sourceDir, "scripts", "local-service.mjs"))} --prefix ${shellQuote(prefix)} "$@"\n`;
     writePrivate(path.join(prefix, "bin", "winkit"), launcher);
     fs.chmodSync(path.join(prefix, "bin", "winkit"), 0o755);
-    record("launcher", "ok", path.join(prefix, "bin", "winkit"));
+    record("launcher", "ok", path.join(prefix, "bin", "winkit"), roundMs(elapsed(launcherStart, clock)));
 
     // Helper lane: Ollama + model (before start, so first open is ready),
     // VM after the daemon is up. Failures are recorded, not fatal to the
@@ -482,10 +496,11 @@ export async function runInstall(opts, deps = {}) {
     let helperError = null;
     if (plan.config.helper.enabled) {
       const setup = recommendSetup(hardware, { vmSize: plan.config.helper.vmSize, modelId: opts.model || null });
+      const modelStart = clock.now();
       try {
         const ensure = deps.ensureOllama || ensureOllama;
         const r = await ensure({ prefix, model: setup.model.id, host: OLLAMA_DEFAULT_HOST, gpuVendor: setup.hardware.gpu?.vendor || "", deps: { quiet: json } });
-        for (const st of r.steps) record(st.id, st.status, st.detail);
+        for (const st of r.steps) record(st.id, st.status, st.detail, st.ms);
         helperState = {
           installedAt: new Date().toISOString(),
           hardware: setup.hardware,
@@ -501,13 +516,13 @@ export async function runInstall(opts, deps = {}) {
         };
       } catch (e) {
         helperError = String(e && e.message ? e.message : e);
-        record("model", "fail", helperError);
+        record("model", "fail", helperError, roundMs(elapsed(modelStart, clock)));
         helperState = { installedAt: new Date().toISOString(), hardware: setup.hardware, model: setup.model.id, ollamaHost: OLLAMA_DEFAULT_HOST, vm: setup.vm, error: helperError };
       }
       writeHelperState(prefix, helperState);
       config.helper = { enabled: true, model: helperState.model, ollamaHost: OLLAMA_DEFAULT_HOST, vm: helperState.vm, ...(helperError ? { error: helperError } : {}) };
       writePrivate(path.join(prefix, "install.json"), JSON.stringify(config, null, 2) + "\n");
-      if (!json) {
+      if (!json && !helperError) {
         console.log(`  hardware ${describeHardware(setup.hardware)}`);
         console.log(`  model    ${setup.model.id} — ${setup.modelReason}`);
         for (const w of setup.warnings) console.log(`  warning  ${w}`);
@@ -516,23 +531,25 @@ export async function runInstall(opts, deps = {}) {
 
     let started = null;
     const daemonLogOffset = logSize(path.join(prefix, "logs", "daemon.log"));
+    const startStart = clock.now();
     if (plan.config.start) {
       const { startServices } = deps.startServices ? { startServices: deps.startServices } : await import("./local-service.mjs");
       started = await startServices({ prefix, quiet: json });
-      record("start", started.ok ? "ok" : "fail", started.ok ? started.summary : started.summary);
+      record("start", started.ok ? "ok" : "fail", started.ok ? started.summary : started.summary, roundMs(elapsed(startStart, clock)));
     } else {
       record("start", "skip", "--no-start");
     }
 
+    const vmStart = clock.now();
     if (helperState && helperState.vm && plan.config.start && started && started.ok) {
       if (hasDocker) {
         const startVm = deps.startVm || startVmViaDaemon;
         const vm = await startVm({ prefix, daemonUrl: config.daemonUrl, vm: helperState.vm });
-        record("vm", vm.ok ? "ok" : "warn", vm.detail);
+        record("vm", vm.ok ? "ok" : "warn", vm.detail, roundMs(elapsed(vmStart, clock)));
         helperState.vmStarted = vm.ok;
         writeHelperState(prefix, helperState);
       } else {
-        record("vm", "warn", "Docker not found: VM size recorded in helper.json; install Docker Desktop/Colima/OrbStack and the VM is created on first open");
+        record("vm", "warn", "Docker not found: VM size recorded in helper.json; install Docker Desktop/Colima/OrbStack and the VM is created on first open", roundMs(elapsed(vmStart, clock)));
       }
     }
 
@@ -547,17 +564,26 @@ export async function runInstall(opts, deps = {}) {
       ...(helperState ? { model: `${helperState.model} via Ollama at ${OLLAMA_DEFAULT_HOST}`, vm: helperState.vm ? `${helperState.vm.label} ${helperState.vm.cpus} vCPU / ${helperState.vm.memGb} GB / ${helperState.vm.diskGb} GB disk` : "none" } : {}),
       logs: path.join(prefix, "logs"),
     };
+    const timing = { totalMs: roundMs(elapsed(phaseStart, clock)) };
     if (!json) {
-      console.log("Winkit is installed.\n");
-      if (next.web) console.log(`  web      ${next.web}`);
-      console.log(`  daemon   ${next.daemon}`);
-      console.log(`  pairing  ${next.pairing}`);
-      if (next.model) console.log(`  model    ${next.model}`);
-      if (next.vm) console.log(`  vm       ${next.vm}`);
-      console.log(`  stop     ${next.stop}`);
-      console.log(`  doctor   ${next.doctor}`);
-      console.log(`  remove   ${next.uninstall}`);
-      console.log(`  logs     ${next.logs}\n`);
+      const failedSteps = steps.filter((st) => st.status === "fail");
+      if (failedSteps.length) {
+        console.log(`Winkit install finished with ${failedSteps.length} failed step(s). Nothing was claimed as installed.\n`);
+        for (const f of failedSteps) console.log(`  ${f.id}: ${f.detail}`);
+        console.log(`  next     open ${path.join(sourceDir, "scripts", "install.mjs")} --uninstall --prefix ${prefix} to remove this install, or re-run the install to retry the failed step.`);
+      } else {
+        console.log("Winkit is installed.\n");
+        if (next.web) console.log(`  web      ${next.web}`);
+        console.log(`  daemon   ${next.daemon}`);
+        console.log(`  pairing  ${next.pairing}`);
+        if (next.model) console.log(`  model    ${next.model}`);
+        if (next.vm) console.log(`  vm       ${next.vm}`);
+        console.log(`  stop     ${next.stop}`);
+        console.log(`  doctor   ${next.doctor}`);
+        console.log(`  remove   ${next.uninstall}`);
+        console.log(`  logs     ${next.logs}`);
+      }
+      console.log(`  total    ${(timing.totalMs / 1000).toFixed(2)}s (measured install steps)\n`);
     }
     const shouldOpen = opts.open === true || (opts.open == null && process.stdout.isTTY && !json);
     if (shouldOpen && plan.config.start && (pairLink || next.web)) {
@@ -567,7 +593,7 @@ export async function runInstall(opts, deps = {}) {
         try { opener(url); } catch { /* printing the link above is the fallback */ }
       }
     }
-    const result = { ok: !steps.some((s) => s.status === "fail"), dryRun: false, steps, config, next, ...(helperError ? { helperError } : {}) };
+    const result = { ok: !steps.some((s) => s.status === "fail"), dryRun: false, steps, config, next, timing, ...(helperError ? { helperError } : {}) };
     if (json) console.log(JSON.stringify(result, null, 2));
     return { code: result.ok ? 0 : 1, plan, result };
   } catch (e) {
@@ -584,15 +610,20 @@ export async function runInstall(opts, deps = {}) {
 
 // Install artifacts the helper/installer owns. User data in the prefix
 // (vault, workspaces, goals, token) is NOT in this list: removing it
-// needs --purge --yes. Models under ~/.ollama are shared with any other
-// Ollama user and are never deleted; the summary says so.
+// needs --purge --yes. Ollama installed by the helper lives under
+// <prefix>/ollama and is removed with it; any system-wide Ollama (not
+// under the prefix) is left untouched.
 export const UNINSTALL_ARTIFACTS = ["app", "ollama", "bin", "logs", "service", "install.json", "helper.json"];
 
 export function planUninstall({ prefix, purge = false, exists = (p) => fs.existsSync(p) } = {}) {
   const root = path.resolve(prefix || path.join(os.homedir(), ".winkit"));
   const problem = validatePrefix(root);
   if (problem) return { ok: false, prefix: root, error: problem, remove: [], keep: [] };
-  if (purge) return { ok: true, prefix: root, purge: true, remove: exists(root) ? [root] : [], keep: [] };
+  if (purge) {
+    const recognized = exists(path.join(root, "install.json")) || exists(path.join(root, "helper.json"));
+    if (!recognized) return { ok: false, prefix: root, purge: true, remove: [], keep: [], error: `--purge only removes a Winkit prefix; no install.json or helper.json under ${root}` };
+    return { ok: true, prefix: root, purge: true, remove: [root], keep: [] };
+  }
   const remove = UNINSTALL_ARTIFACTS.map((a) => path.join(root, a)).filter(exists);
   let keep = [];
   try { keep = fs.readdirSync(root).filter((e) => !UNINSTALL_ARTIFACTS.includes(e)).sort(); } catch { /* no prefix */ }
@@ -619,7 +650,7 @@ export async function runUninstall(opts, deps = {}) {
     for (const r of plan.remove) console.log(`  remove  ${r}`);
     if (!plan.remove.length) console.log("  nothing to remove (already uninstalled?)");
     if (plan.keep.length) console.log(`  keep    ${plan.keep.join(", ")}  (your data; --purge --yes deletes it too)`);
-    console.log("  note    models in ~/.ollama and any system Ollama/Docker install are left untouched\n");
+    console.log("  note    Ollama installed under the prefix is removed; any system-wide Ollama is left untouched\n");
   }
   if (opts.dryRun) {
     if (json) console.log(JSON.stringify({ ok: true, dryRun: true, plan }, null, 2));
