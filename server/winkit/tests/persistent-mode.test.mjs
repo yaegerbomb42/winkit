@@ -364,3 +364,32 @@ test("report lines: outcome, evidence honesty, budget consumed", () => {
   const bare = pm.reportLines({ outcome: "Gave up", verified: null, evidence: [], budget: { untilDone: true }, consumed: {}, stopReason: null });
   assert.match(bare.find((r) => r.label === "Verification").value, /No verification evidence was reported/);
 });
+
+test("step58: restored run keeps deadline+cost envelope mid-chain (restart continuity)", async () => {
+  const { PersistentGovernor } = await import("../shared/persistent-governor.mjs");
+  let now = 1_700_000_000_000;
+  const s = spec({ durationMs: 60 * MIN, costCeilingUsd: 5 });
+  const governor = new PersistentGovernor({ budget: s.budget, now: () => now, stall: { windowMs: 30 * MIN, maxStalls: 2 } });
+  let seen = null;
+  let engine;
+  engine = new PersistentRunEngine({
+    persistentId: "persist-step58", workspaceId: "ws1", spec: s, governor,
+    restored: {
+      state: "running", chainIndex: 1, objective: s.objective, budget: s.budget,
+      usage: { elapsedMs: 59 * MIN, tokens: 100, costUsd: 1, chains: 1 },
+      handoff: { summary: "before restart", nextStep: "finish", artifacts: [] },
+      startedAt: now - 59 * MIN, lastRunId: "run-0",
+    },
+    now: () => now, ...noTimers,
+    executeChain: async ({ signal }) => {
+      seen = { remainingMs: governor.remaining().timeRemainingMs, costCeiling: governor.remaining().costCeiling };
+      for (let i = 0; i < 5; i++) { now += 15_000; engine.tick(); } // heartbeat cadence past the deadline
+      return { runId: "run-1", status: signal.aborted ? "stopped" : "completed",
+        text: "still going\nPERSISTENT_STATUS: CONTINUE", tokens: 1, costUsd: 0 };
+    },
+  });
+  const final = await engine.start();
+  assert.deepEqual(seen, { remainingMs: MIN, costCeiling: 5 }); // not reset to 60m / null
+  assert.equal(final.state, "budget-exhausted");
+  assert.match(final.reason, /governor budget cutoff \(budget-time\)/);
+});
