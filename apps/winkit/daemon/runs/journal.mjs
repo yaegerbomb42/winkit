@@ -405,6 +405,12 @@ export class RunJournal {
     // be silently swallowed and the UI would freeze forever.
     const cursorAhead = after > this.seq;
     let ended = false;
+    // Synthetic live gap for a dropped append: anchored at the last durable
+    // seq (== lastSent for a caught-up subscriber), carries droppedSeq and
+    // no journalHash (a durable tombstone gap is a real frame, seq-advancing,
+    // and dedupes by seq). The seq>lastSent guard must not swallow it, or
+    // the normal live SSE subscriber never learns a frame was lost.
+    const isLiveGap = (f) => f.event === "journal-gap" && f.droppedSeq != null && !f.journalHash;
     const listener = (frame) => {
       if (frame === null) {
         if (replaying) ended = true;
@@ -415,6 +421,8 @@ export class RunJournal {
       else if (frame.seq > lastSent) {
         lastSent = frame.seq;
         emit(frame);
+      } else if (isLiveGap(frame) && frame.seq === lastSent) {
+        emit(frame); // explicit loss signal; cursor does not advance
       }
     };
     this.listeners.add(listener);
@@ -448,6 +456,8 @@ export class RunJournal {
     for (const f of buffered) {
       if (f.seq > lastSent) {
         lastSent = f.seq;
+        emit(f);
+      } else if (isLiveGap(f) && f.seq === lastSent) {
         emit(f);
       }
     }

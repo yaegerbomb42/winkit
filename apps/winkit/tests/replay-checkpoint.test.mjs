@@ -109,3 +109,26 @@ test("paused crash recovery: meta head syncs to disk so verified export holds", 
   assert.equal(recovered.meta.head, recovered.readDisk(0).at(-1).journalHash);
   assert.equal(recovered.exportVerified().lastSeq, 3);
 });
+
+test("replay live tail: caught-up subscriber gets explicit journal-gap on dropped append, reused slot once", () => {
+  const dir = tmp("winkit-journal-");
+  const j = new RunJournal("run-live-gap", { dir });
+  j.append({ type: "a" }); j.append({ type: "b" });
+  const seen = [];
+  const unsub = j.replay(0, (f) => seen.push(f), () => {});
+  assert.deepEqual(seen.map((f) => f.seq), [1, 2], "caught up at head");
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.writeFileSync(dir, "not a dir");
+  j.append({ type: "tool_use", name: "bash" });
+  const gaps = seen.filter((f) => f.event === "journal-gap");
+  assert.equal(gaps.length, 1, "live gap delivered, seen=" + JSON.stringify(seen.map((f) => f.event || f.type)));
+  assert.equal(gaps[0].droppedSeq, 3);
+  assert.equal(gaps[0].recordingDegraded, true);
+  assert.ok(!seen.some((f) => f.type === "tool_use"), "lost frame not delivered as recorded");
+  fs.rmSync(dir, { force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  j.append({ type: "c" });
+  assert.deepEqual(seen.map((f) => f.event || f.type), ["a", "b", "journal-gap", "c"]);
+  assert.deepEqual(seen.filter((f) => f.event !== "journal-gap").map((f) => f.seq), [1, 2, 3]);
+  unsub();
+});

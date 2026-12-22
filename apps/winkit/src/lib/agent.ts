@@ -865,6 +865,13 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
     (ev: any) => {
       const isNewMessage = ev?.type === "assistant" && !!ev.message?.id && !ledger.current.messages.has(ev.message.id);
       consume(ev);
+      if (ev.type === "winkit" && ev.event === "journal-gap") {
+        const ranges = Array.isArray(ev.gaps) && ev.gaps.length
+          ? " missing seq " + ev.gaps.map((g: any) => g.from === g.to ? String(g.from) : g.from + "-" + g.to).join(", ")
+          : "";
+        add({ kind: "error", tag: "journal", text: "Journal gap:" + ranges + " — part of this run was not recorded; the trajectory is incomplete.", err: true });
+        return;
+      }
       if (ev.type === "system" && ev.subtype === "init") {
         session.current = ev.session_id ?? session.current;
         const m = (ev.mcp_servers ?? []) as { name: string; status: string }[];
@@ -1042,6 +1049,14 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
    */
   const record = useCallback(
     (ev: Record<string, unknown>): boolean => {
+      // Synthetic journal-gap (no journalHash; a durable tombstone gap is a
+      // real seq-advancing frame and takes the normal path): anchored at
+      // the cursor, so the seq gate would drop it as a duplicate. Surface
+      // it once, never persist it under the durable frame's seq.
+      if (ev.event === "journal-gap" && !ev.journalHash) {
+        const key = JSON.stringify([ev.droppedSeq ?? null, ev.t ?? null, ev.gaps ?? null, ev.cursorAhead ?? null, ev.headSeq ?? null]);
+        return !gate.current.acceptGap(key).duplicate;
+      }
       const seq = typeof ev.seq === "number" ? ev.seq : ++runSeq.current;
       const verdict = gate.current.accept(seq);
       if (verdict.duplicate) return false;

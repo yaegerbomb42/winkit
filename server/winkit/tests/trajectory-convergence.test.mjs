@@ -118,3 +118,17 @@ test("projection handles >400 entries and legacy frames without timestamps", () 
   assert.equal(p.entries.length, 500);
   assert.equal(p.entries[0].at, undefined, "timestamp never invented");
 });
+
+test("SeqGate: synthetic journal-gap at the cursor is not a duplicate and does not advance contiguous", () => {
+  const g = new SeqGate(0);
+  g.accept(1); g.accept(2);
+  // Synthetic gap anchored at seq == contiguous (dropped append / replay
+  // notice): accept() would call it a duplicate and the UI would never
+  // learn the trajectory has a hole.
+  assert.deepEqual(g.acceptGap("dropped:3:t1"), { duplicate: false, gap: true, contiguous: 2 });
+  assert.equal(g.acceptGap("dropped:3:t1").duplicate, true, "same gap re-sent on reconnect is deduped");
+  assert.equal(g.acceptGap("dropped:3:t2").duplicate, false, "a later distinct loss at the reused slot still surfaces");
+  assert.equal(g.contiguous, 2, "gap does not claim the missing seq");
+  assert.equal(g.accept(3).duplicate, false, "reused slot 3 still accepted after the gap");
+  assert.equal(g.contiguous, 3);
+});
