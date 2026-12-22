@@ -46,7 +46,10 @@ export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseL
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore } from "../daemon/runs/library.mjs";
 import { DesktopBroker } from "../daemon/computer/broker.mjs";
 import { createOpsRoutes } from "../daemon/ops/routes.mjs";
-const opsRoute = createOpsRoutes();
+import { createFileWaitlist } from "../daemon/ops/waitlist.mjs";
+const opsRoute = createOpsRoutes({ waitlist: createFileWaitlist(
+  process.env.WINKIT_WAITLIST_FILE ||
+  path.join(path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit")), "waitlist.jsonl")) });
 import { createVmTransport, vmSocketPath } from "../daemon/computer/transport.mjs";
 import { FrameArtifactStore } from "../daemon/computer/artifacts.mjs";
 import { candidateCapabilities, resolveModelCapabilities, registryVision, perceptionTier } from "../daemon/gateway/capabilities.mjs";
@@ -19453,8 +19456,11 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (p === "/waitlist" || p.startsWith("/account/")) {
-      const body = req.method === "POST" ? safeJson(await readBody(req, 64 * 1024)) || {} : {};
-      const r = await opsRoute(req.method, p, body, req.headers);
+      const cap = p === "/waitlist" ? 4 * 1024 : 64 * 1024;
+      const body = (req.method === "POST" || req.method === "DELETE")
+        ? safeJson(await readBody(req, cap)) || {} : {};
+      const r = await opsRoute(req.method, p, body,
+        { ...req.headers, "x-winkit-remote": req.socket.remoteAddress || "unknown" });
       if (r) return json(res, r.status, r.body, r.headers || {});
     }
     // Public anonymous funnel ingestion (visit/connect/first_run/second_task/

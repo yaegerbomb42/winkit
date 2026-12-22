@@ -86,6 +86,8 @@ const lines = [
     (d.docHostChanges.length ? " — " + d.docHostChanges.map((c) => c.id + " " + c.from + " -> " + c.to).join("; ") : ""),
   "- API host changes: " + d.apiHostChanges.length +
     (d.apiHostChanges.length ? " — " + d.apiHostChanges.map((c) => c.id + " " + c.from + " -> " + c.to).join("; ") : ""),
+  "- Env-name owner changes: " + d.envOwnerChanges.length +
+    (d.envOwnerChanges.length ? " — " + d.envOwnerChanges.map((c) => c.env + " [" + c.from.join(",") + "] -> [" + c.to.join(",") + "]").join("; ") : ""),
   ...(d.providersAdded.length ? ["- Added: " + d.providersAdded.join(", ")] : []),
   ...(d.providersRemoved.length ? ["- Removed: " + d.providersRemoved.join(", ")] : []),
   ...(live.warnings.length ? ["- Warnings: " + live.warnings.join("; ")] : []),
@@ -99,7 +101,8 @@ if (!gate.ok && !forceRollback) {
 lines.push("", gate.ok ? "Canary passed." : "**Canary bypassed via --force-rollback (operator rollback).** " + gate.reasons.join("; "));
 const unchanged = d.providersAdded.length === 0 && d.providersRemoved.length === 0 &&
   d.modelsAdded === 0 && d.modelsRemoved === 0 && d.priceChanges === 0 &&
-  d.apiHostChanges.length === 0 && d.apiPathChanges.length === 0 && d.fieldChanges === 0;
+  d.apiHostChanges.length === 0 && d.apiPathChanges.length === 0 && d.fieldChanges === 0 &&
+  d.envOwnerChanges.length === 0;
 if (!write) {
   lines.push(unchanged ? "No changes. (dry run; pass --write to update the snapshot)" : "Changes available. (dry run; pass --write to update the snapshot)");
   report(lines);

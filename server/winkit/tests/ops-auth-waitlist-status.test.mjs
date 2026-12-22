@@ -16,17 +16,18 @@ test("session create/lookup/revoke; disabled by default", () => {
   const s = new SessionStore(); const id = s.create("a@example.com");
   assert.equal(s.lookup(id).email, "a@example.com"); s.revoke(id);
   assert.equal(s.lookup(id), null);
-  assert.equal(accountsEnabled({}), false); assert.equal(waitlistEnabled({}), false);
+  assert.equal(accountsEnabled({}), false); assert.equal(waitlistEnabled({}), true); assert.equal(waitlistEnabled({ WINKIT_WAITLIST: "off" }), false);
 });
 test("waitlist validate/dedupe/rate-limit, minimal record", () => {
-  const lines = []; const w = new Waitlist({ append: (l) => lines.push(l), maxPerHour: 2 });
-  assert.equal(w.join({ email: "bad" }).ok, false);
-  assert.equal(w.join({ email: "a@example.com", tier: "pro", utmSource: "hn" }).ok, true);
-  assert.equal(w.join({ email: "a@example.com" }).duplicate, true);
-  assert.equal(w.join({ email: "b@example.com" }).ok, true); // duplicate did not consume budget
-  assert.equal(w.join({ email: "c@example.com" }).ok, false); // rate limited: a,b =2 real signups
+  const lines = []; const w = new Waitlist({ append: (l) => lines.push(l), maxPerDay: 2 });
+  const j = (email, extra = {}) => w.join({ email, tier: "pro", consent: true, ...extra }, "1.2.3.4");
+  assert.equal(j("bad").ok, false);
+  assert.equal(j("a@example.com", { utmSource: "hn" }).ok, true);
+  assert.equal(j("a@example.com").duplicate, true);
+  assert.equal(j("b@example.com").ok, true); // duplicate did not consume budget
+  assert.equal(j("c@example.com").ok, false); // global cap: a,b =2 real signups
   const rec = JSON.parse(lines[0]);
-  assert.deepEqual(Object.keys(rec).sort(), ["at", "email", "tier", "utmSource"]);
+  assert.deepEqual(Object.keys(rec).sort(), ["at", "consentVersion", "email", "tier", "tokenHash", "utmCampaign", "utmMedium", "utmSource"]);
 });
 test("status summary honest", () => {
   assert.equal(summarizeStatus([{ name: "x", state: "operational" }]).overall, "operational");
@@ -37,18 +38,21 @@ test("status summary honest", () => {
 test("waitlist append failure does not mark seen; retry persists", () => {
   let fail = true; const lines = [];
   const w = new Waitlist({ append: (l) => { if (fail) throw new Error("disk full"); lines.push(l); } });
-  assert.deepEqual(w.join({ email: "a@example.com" }), { ok: false, error: "storage unavailable" });
+  const body = { email: "a@example.com", tier: "pro", consent: true };
+  assert.deepEqual(w.join(body, "1.2.3.4"), { ok: false, error: "storage unavailable" });
   fail = false;
-  assert.deepEqual(w.join({ email: "a@example.com" }), { ok: true, duplicate: false });
+  const ok = w.join(body, "1.2.3.4");
+  assert.equal(ok.ok, true); assert.equal(ok.duplicate, false); assert.match(ok.deletionToken, /^[0-9a-f]{64}$/);
   assert.equal(lines.length, 1);
 });
 test("waitlist dedupe survives restart via existing JSONL seed", () => {
   const lines = [];
   const w = new Waitlist({ append: (l) => lines.push(l) });
-  w.join({ email: "a@example.com" });
+  const body = (email) => ({ email, tier: "pro", consent: true });
+  w.join(body("a@example.com"), "1.2.3.4");
   const w2 = new Waitlist({ append: (l) => lines.push(l), existing: [...lines, "not json", '{"email":"B@Example.com"}', '{"nope":1}'] });
-  assert.equal(w2.join({ email: "a@example.com" }).duplicate, true);
-  assert.equal(w2.join({ email: "b@example.com" }).duplicate, true);
+  assert.equal(w2.join(body("a@example.com"), "1.2.3.4").duplicate, true);
+  assert.equal(w2.join(body("b@example.com"), "1.2.3.4").duplicate, true);
   assert.equal(lines.length, 1);
 });
 

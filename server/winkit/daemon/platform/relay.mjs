@@ -11,7 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { writeFileAtomicSync, readJsonStoreSync, storeCorruptError } from "../core/atomic-files.mjs";
 import { redactTelemetryValue } from "../../shared/telemetry-events.mjs";
 
 export const RELAY_TOKEN_PREFIX = "wkr_";
@@ -60,16 +60,12 @@ export class RelayStore {
   }
 
   read() {
-    try {
-      const data = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      return {
-        v: 1,
-        users: Array.isArray(data?.users) ? data.users.filter((u) => u && typeof u === "object") : [],
-        sessions: Array.isArray(data?.sessions) ? data.sessions.filter((s) => s && typeof s === "object") : [],
-      };
-    } catch {
-      return { v: 1, users: [], sessions: [] };
-    }
+    const data = readJsonStoreSync(this.file, { maxBytes: 32 * 1024 * 1024, label: "relay store" });
+    if (data === null) return { v: 1, users: [], sessions: [] };
+    const okRow = (r) => r && typeof r === "object" && !Array.isArray(r);
+    if (!okRow(data) || !Array.isArray(data.users) || !Array.isArray(data.sessions) ||
+        !data.users.every(okRow) || !data.sessions.every(okRow)) throw storeCorruptError("relay store");
+    return { v: 1, users: data.users, sessions: data.sessions };
   }
 
   write(data) {
@@ -210,11 +206,15 @@ export function createRelayRoutes({ store, mintEnabled = () => true } = {}) {
         const out = store.registerUser(body?.email);
         return { status: 201, body: { ok: true, userId: out.userId, token: out.token } };
       } catch (e) {
-        return { status: e.code === "invalid_email" ? 400 : 503, body: { error: e.message } };
+        return { status: e.code === "invalid_email" ? 400 : 503, body: { error: e.message, ...(e.code ? { code: e.code } : {}) } };
       }
     }
     if (!pathname.startsWith("/platform/relay/")) return null;
-    const userId = authed(headers);
+    let userId;
+    try { userId = authed(headers); } catch (e) {
+      if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } };
+      throw e;
+    }
     if (!userId) return { status: 401, body: { error: "unauthorized" } };
     if (pathname === "/platform/relay/sessions" && method === "GET") {
       return { status: 200, body: { ok: true, sessions: store.listSessions(userId).map(({ userId: _u, ...s }) => s) } };

@@ -31,7 +31,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { writeFileAtomicSync, readJsonStoreSync, storeCorruptError } from "../core/atomic-files.mjs";
 import {
   CONNECTOR_REGISTRY,
   authorizeConnectorAction,
@@ -229,11 +229,12 @@ export function extensionHealth(entry, record) {
 /* ── per-user store ────────────────────────────────────────────────────── */
 
 function loadJson(file) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (parsed && typeof parsed === "object" && parsed.entries && Array.isArray(parsed.journal)) return parsed;
-  } catch { /* fresh store */ }
-  return { v: EXTENSION_STORE_VERSION, entries: {}, journal: [] };
+  const parsed = readJsonStoreSync(file, { maxBytes: 8 * 1024 * 1024, label: "extensions store" });
+  if (parsed === null) return { v: EXTENSION_STORE_VERSION, entries: {}, journal: [] };
+  const okRow = (r) => r && typeof r === "object" && !Array.isArray(r);
+  if (!okRow(parsed) || !okRow(parsed.entries) || !Array.isArray(parsed.journal) ||
+      !Object.values(parsed.entries).every(okRow)) throw storeCorruptError("extensions store");
+  return parsed;
 }
 
 export class ExtensionStore {
