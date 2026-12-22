@@ -20,6 +20,17 @@ time-to-first-output. Kill criteria live in the business plan, not here.
   windows are `null`, never 0), run outcomes, median time-to-first-output.
 - `GET /metrics/export`: same summary as a JSON download.
 - Storage: `~/.winkit/metrics.json`, atomic replace, capped at 50k events.
+- Retention/deletion (Step 89): events are kept at most 400 days
+  (`METRICS_RETENTION_DAYS`, the ingestion acceptance window). Appends
+  physically prune expired events; summaries re-sanitize stored events
+  through the ingestion allowlist, exclude expired/poisoned rows, collapse
+  exact replays, and report `droppedEvents`/`duplicatesDropped` — never
+  silent. Erasure: `DELETE /metrics/events` (authenticated) or
+  `DELETE /metrics/public/events` (same opt-in flags + rate limit as public
+  ingestion) with `{anonId}` deletes every event for that id; the random id
+  is the credential, malformed ids 400, unknown ids `{deleted:0}`.
+  An explicit opt-out signal (`consent:false` / `optOut:true`) on an event
+  is rejected at ingestion, never stored.
   Corrupt store fails closed (503, never silently overwritten).
 - Dashboard: Settings → Business metrics (`BusinessPanel`), honest
   off/offline/empty states, no placeholder numbers.

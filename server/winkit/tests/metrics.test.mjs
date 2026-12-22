@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { tmp } from "./helpers.mjs";
-import { aggregateMetrics, sanitizeMetricBatch, sanitizeMetricEvent } from "../shared/metrics.mjs";
+import { aggregateMetrics, deleteMetricEventsForAnon, METRICS_RETENTION_DAYS, pruneMetricEvents, sanitizeMetricBatch, sanitizeMetricEvent } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification, validateNotifyEmail, validatePushSubscription } from "../shared/notify-hooks.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -310,4 +310,76 @@ test("aggregate: ST7 mature denominator, 7d window, immature excluded", () => {
   const young = aggregateMetrics([ev("first_run", "anon-aaaaaaaa", NOW - DAY)], NOW);
   assert.equal(young.st7.rate, null); // unknown, never 0%
   assert.equal(aggregateMetrics([], NOW).st7.rate, null);
+});
+
+test("privacy: consent opt-out signal is never stored", () => {
+  assert.equal(sanitizeMetricEvent(ev("visit", "anon-aaaaaaaa", NOW, { consent: false }), NOW), null);
+  assert.equal(sanitizeMetricEvent(ev("visit", "anon-aaaaaaaa", NOW, { optOut: true }), NOW), null);
+  assert.ok(sanitizeMetricEvent(ev("visit", "anon-aaaaaaaa", NOW, { consent: true }), NOW));
+  assert.ok(sanitizeMetricEvent(ev("visit", "anon-aaaaaaaa", NOW), NOW)); // legacy clients, operator flag gates
+});
+
+test("privacy: retention window prunes expired, keeps boundary", () => {
+  assert.equal(METRICS_RETENTION_DAYS, 400);
+  const events = [
+    ev("visit", "anon-aaaaaaaa", NOW - 401 * DAY),
+    ev("visit", "anon-bbbbbbbb", NOW - 400 * DAY),
+    ev("visit", "anon-cccccccc", NOW),
+    { type: "visit", anonId: "anon-dddddddd", ts: "junk" },
+    null,
+  ];
+  const { kept, expired } = pruneMetricEvents(events, NOW);
+  assert.deepEqual(kept.map((e) => e.anonId), ["anon-bbbbbbbb", "anon-cccccccc"]);
+  assert.equal(expired, 3);
+  assert.deepEqual(pruneMetricEvents("nope", NOW), { kept: [], expired: 0 });
+});
+
+test("privacy: aggregate re-sanitizes stored events and enforces retention", () => {
+  const s = aggregateMetrics([
+    ev("visit", "anon-aaaaaaaa", NOW - 1825 * DAY), // 5y old: expired, not counted
+    ev("visit", "anon-bbbbbbbb", NOW, { utmSource: "jane.doe@example.com", prompt: "secret task" }),
+    ev("feedback", "anon-bbbbbbbb", NOW, { rating: 5, category: "call me 555" }),
+    ev("visit", "user@example.com", NOW), // PII-shaped id in a poisoned store
+    ev("run_finished", "anon-bbbbbbbb", NOW, { outcome: "success" }),
+    ev("run_finished", "anon-bbbbbbbb", NOW, { outcome: "success" }), // exact replay
+    ev("run_finished", "anon-bbbbbbbb", NOW + 1000, { outcome: "success" }),
+  ], NOW);
+  assert.equal(s.eventCount, 4);
+  assert.equal(s.uniqueUsers, 1);
+  assert.equal(s.droppedEvents, 2);
+  assert.equal(s.duplicatesDropped, 1);
+  assert.deepEqual(s.channels.map((c) => c.source), ["(direct)"]); // poisoned utm never surfaces
+  assert.deepEqual(s.feedback.categories, {});
+  assert.equal(s.runs.total, 2); // replay does not inflate run counts
+  assert.equal(s.retentionDays, 400);
+});
+
+test("privacy: per-anon deletion removes only that id, validates id shape", () => {
+  const events = [ev("visit", "anon-aaaaaaaa", NOW), ev("visit", "anon-bbbbbbbb", NOW), ev("paid", "anon-aaaaaaaa", NOW)];
+  const out = deleteMetricEventsForAnon(events, "anon-aaaaaaaa");
+  assert.equal(out.deleted, 2);
+  assert.deepEqual(out.kept.map((e) => e.anonId), ["anon-bbbbbbbb"]);
+  assert.deepEqual(deleteMetricEventsForAnon(events, "user@example.com"), { kept: events, deleted: 0 });
+  assert.deepEqual(deleteMetricEventsForAnon("nope", "anon-aaaaaaaa"), { kept: [], deleted: 0 });
+});
+
+test("daemon store: append prunes expired, delete-by-anon erases", async () => {
+  const daemon = await import("../public/winkit.mjs");
+  const dir = tmp("metrics-privacy-");
+  const file = path.join(dir, "metrics.json");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ version: 1, events: [
+    ev("visit", "anon-oldoldold", NOW - 500 * DAY),
+    ev("visit", "anon-aaaaaaaa", NOW - DAY),
+    ev("visit", "anon-bbbbbbbb", NOW - DAY),
+  ] }));
+  daemon.appendMetricEvents([ev("connect", "anon-aaaaaaaa", NOW)], { file, now: NOW });
+  let stored = JSON.parse(fs.readFileSync(file, "utf8")).events;
+  assert.equal(stored.some((e) => e.anonId === "anon-oldoldold"), false); // physically pruned
+  assert.equal(stored.length, 3);
+  assert.deepEqual(daemon.deleteMetricsForAnon("anon-aaaaaaaa", { file, now: NOW }), { deleted: 2 });
+  stored = JSON.parse(fs.readFileSync(file, "utf8")).events;
+  assert.deepEqual(stored.map((e) => e.anonId), ["anon-bbbbbbbb"]);
+  assert.deepEqual(daemon.deleteMetricsForAnon("anon-aaaaaaaa", { file, now: NOW }), { deleted: 0 }); // idempotent
+  assert.throws(() => daemon.deleteMetricsForAnon("user@example.com", { file, now: NOW }), /anonId/);
 });

@@ -31,6 +31,9 @@ export type MetricsSummary = {
   generatedAt: number;
   empty: boolean;
   eventCount: number;
+  retentionDays: number;
+  droppedEvents: number;
+  duplicatesDropped: number;
   uniqueUsers: number;
   northStar: { metric: string; users: number; rateFromFirstRun: number | null; rateFromVisit: number | null };
   st7: { eligibleFirstTaskUsers: number; secondTask7dUsers: number; immatureFirstTaskUsers: number; rate: number | null };
@@ -62,4 +65,14 @@ export declare function sanitizePublicMetricBatch(
   now?: number,
   maxBatch?: number,
 ): { accepted: MetricEvent[]; rejected: number };
+export declare const METRICS_RETENTION_DAYS: number;
+export declare function pruneMetricEvents(
+  events: MetricEvent[],
+  now?: number,
+  retentionDays?: number,
+): { kept: MetricEvent[]; expired: number };
+export declare function deleteMetricEventsForAnon(
+  events: MetricEvent[],
+  anonId: string,
+): { kept: MetricEvent[]; deleted: number };
 export declare function aggregateMetrics(events: MetricEvent[], now?: number): MetricsSummary;

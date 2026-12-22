@@ -9,6 +9,11 @@
 //   tests all read the same numbers. Empty input yields honest zeros with
 //   `empty: true` — never placeholder/fake figures.
 // - North star: second_task (a user who came back and ran a second task).
+// - Retention/deletion (Step 89): events live at most METRICS_RETENTION_DAYS
+//   (the same window ingestion accepts); appends physically prune expired
+//   events, aggregation excludes and counts them, and a holder of an anon id
+//   can erase every event for that id. An explicit consent opt-out signal
+//   (consent:false / optOut:true) is rejected, never stored.
 
 export const METRIC_EVENT_TYPES = [
   "visit",
@@ -36,6 +41,9 @@ const ANON_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 // beyond a campaign slug is treated as poisoned/PII and dropped.
 const UTM_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Defined retention: no metric event is kept or counted beyond this age.
+ * Matches the ingestion acceptance window so nothing accepted can outlive it. */
+export const METRICS_RETENTION_DAYS = 400;
 const MAX_DURATION_MS = 7 * DAY_MS;
 
 function cleanUtm(value) {
@@ -59,9 +67,12 @@ function cleanMs(value) {
 export function sanitizeMetricEvent(input, now = Date.now()) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   if (!METRIC_EVENT_TYPES.includes(input.type)) return null;
+  // Explicit opt-out is honored at the door: never stored, never counted.
+  // Absent consent = legacy client; the operator opt-in flags still gate.
+  if (input.consent === false || input.optOut === true) return null;
   if (typeof input.anonId !== "string" || !ANON_ID_RE.test(input.anonId)) return null;
   const ts = Number(input.ts ?? now);
-  if (!Number.isFinite(ts) || ts > now + 5 * 60 * 1000 || ts < now - 400 * DAY_MS) return null;
+  if (!Number.isFinite(ts) || ts > now + 5 * 60 * 1000 || ts < now - METRICS_RETENTION_DAYS * DAY_MS) return null;
   const event = { type: input.type, anonId: input.anonId, ts: Math.round(ts) };
   const source = cleanUtm(input.utmSource);
   const medium = cleanUtm(input.utmMedium);
@@ -121,6 +132,37 @@ export function sanitizePublicMetricBatch(input, now = Date.now(), maxBatch = 10
   return { accepted, rejected };
 }
 
+/**
+ * Retention prune over stored events: keeps only events inside the retention
+ * window (boundary inclusive) with a finite timestamp. Everything else —
+ * expired, future-dated beyond clock skew, malformed — is counted in
+ * `expired` so callers can report the drop honestly instead of hiding it.
+ */
+export function pruneMetricEvents(events, now = Date.now(), retentionDays = METRICS_RETENTION_DAYS) {
+  if (!Array.isArray(events)) return { kept: [], expired: 0 };
+  const days = Number.isFinite(retentionDays) && retentionDays > 0 ? retentionDays : METRICS_RETENTION_DAYS;
+  const cutoff = now - days * DAY_MS;
+  const kept = [];
+  let expired = 0;
+  for (const e of events) {
+    if (e && Number.isFinite(e.ts) && e.ts >= cutoff && e.ts <= now + 5 * 60 * 1000) kept.push(e);
+    else expired += 1;
+  }
+  return { kept, expired };
+}
+
+/**
+ * Erasure by anon id: removes every event for exactly that id. The id must
+ * match the anonymous-id shape — a PII-shaped or malformed id deletes
+ * nothing (deleted: 0), so this can never become a wildcard wipe.
+ */
+export function deleteMetricEventsForAnon(events, anonId) {
+  if (!Array.isArray(events)) return { kept: [], deleted: 0 };
+  if (typeof anonId !== "string" || !ANON_ID_RE.test(anonId)) return { kept: events, deleted: 0 };
+  const kept = events.filter((e) => !e || e.anonId !== anonId);
+  return { kept, deleted: events.length - kept.length };
+}
+
 const dayKey = (ts) => new Date(ts).toISOString().slice(0, 10);
 const median = (values) => {
   if (!values.length) return null;
@@ -140,9 +182,26 @@ const rate = (num, den) => (den > 0 ? Math.round((num / den) * 10000) / 10000 : 
  * window report null for it, never 0.
  */
 export function aggregateMetrics(events, now = Date.now()) {
-  const clean = (Array.isArray(events) ? events : []).filter(
-    (e) => e && METRIC_EVENT_TYPES.includes(e.type) && typeof e.anonId === "string" && Number.isFinite(e.ts),
-  );
+  // Defense in depth: stored events are re-sanitized through the same
+  // allowlist as ingestion, so a poisoned/legacy store (PII-shaped ids,
+  // email utm slugs, free-text categories, events past retention) can never
+  // surface in a summary. Exact replays (same id/type/ts/fields) collapse to
+  // one so a retried batch cannot inflate run/feedback counts. Both drops
+  // are counted in the output, never silent.
+  const raw = Array.isArray(events) ? events : [];
+  const clean = [];
+  const seen = new Set();
+  let droppedEvents = 0;
+  let duplicatesDropped = 0;
+  for (const e of raw) {
+    if (!e || typeof e !== "object" || !Number.isFinite(e.ts)) { droppedEvents += 1; continue; }
+    const event = sanitizeMetricEvent(e, now);
+    if (!event) { droppedEvents += 1; continue; }
+    const key = JSON.stringify(event);
+    if (seen.has(key)) { duplicatesDropped += 1; continue; }
+    seen.add(key);
+    clean.push(event);
+  }
   const byAnon = new Map();
   for (const e of clean) {
     if (!byAnon.has(e.anonId)) byAnon.set(e.anonId, []);
@@ -258,6 +317,9 @@ export function aggregateMetrics(events, now = Date.now()) {
     generatedAt: now,
     empty: clean.length === 0,
     eventCount: clean.length,
+    retentionDays: METRICS_RETENTION_DAYS,
+    droppedEvents,
+    duplicatesDropped,
     uniqueUsers: byAnon.size,
     northStar: {
       metric: "second_task",

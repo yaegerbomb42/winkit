@@ -31,7 +31,7 @@ import { spawn, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { classifyToolRisk as sharedClassifyToolRisk, DESTRUCTIVE_COMMAND, HIGH_STAKES_ACTION } from "../shared/tool-risk.mjs";
 import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, contextSummaryLines, mergeContextState, normalizeContextState, validateContextStateChange, withPinnedBodies } from "../shared/contexts.mjs";
-import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
+import { aggregateMetrics, deleteMetricEventsForAnon, pruneMetricEvents, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
@@ -9290,7 +9290,7 @@ export function appendMetricEvents(input, { file = METRICS_FILE, now = Date.now(
   const { accepted, rejected } = sanitizeMetricBatch(input, now);
   if (accepted.length) {
     const store = readMetricsStore(file);
-    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
+    store.events = pruneMetricEvents([...store.events, ...accepted], now).kept.slice(-METRICS_MAX_EVENTS);
     ensurePrivateDir(path.dirname(file));
     atomicWrite(file, JSON.stringify(store));
   }
@@ -9301,7 +9301,7 @@ export function appendPublicMetricEvents(input, { file = METRICS_FILE, now = Dat
   const { accepted, rejected } = sanitizePublicMetricBatch(input, now);
   if (accepted.length) {
     const store = readMetricsStore(file);
-    store.events = [...store.events, ...accepted].slice(-METRICS_MAX_EVENTS);
+    store.events = pruneMetricEvents([...store.events, ...accepted], now).kept.slice(-METRICS_MAX_EVENTS);
     ensurePrivateDir(path.dirname(file));
     atomicWrite(file, JSON.stringify(store));
   }
@@ -9313,6 +9313,25 @@ export function metricsSummary({ file = METRICS_FILE, now = Date.now(), env = pr
     return { enabled: false, ...aggregateMetrics([], now), note: "metrics off: set WINKIT_METRICS=1 on the daemon to collect allowlisted funnel events" };
   }
   return { enabled: true, ...aggregateMetrics(readMetricsStore(file).events, now) };
+}
+
+/** Erasure: delete every stored event for one anon id (the random id is the
+ * credential; deletion only, nothing is read back). Malformed/PII-shaped ids
+ * are a 400, unknown ids are an honest {deleted:0} — idempotent. Expired
+ * events are pruned in the same write. Corrupt store fails closed. */
+export function deleteMetricsForAnon(anonId, { file = METRICS_FILE, now = Date.now() } = {}) {
+  if (typeof anonId !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(anonId)) {
+    throw new HttpError(400, "anonId must be the anonymous metrics id");
+  }
+  const store = readMetricsStore(file);
+  const { kept, deleted } = deleteMetricEventsForAnon(store.events, anonId);
+  const pruned = pruneMetricEvents(kept, now).kept;
+  if (deleted > 0 || pruned.length !== store.events.length) {
+    store.events = pruned;
+    ensurePrivateDir(path.dirname(file));
+    atomicWrite(file, JSON.stringify(store));
+  }
+  return { deleted };
 }
 
 /* ───────────────────────── experiments + feedback (sprint) ─────────────────────────
@@ -13961,6 +13980,15 @@ const server = http.createServer(async (req, res) => {
       const body = safeJson(await readBody(req, 16 * 1024)) || {};
       return json(res, 202, { enabled: true, ...appendPublicMetricEvents(body?.events ?? body) });
     }
+    // Public erasure: holder of an anon id can delete its events. Same
+    // opt-in flags + rate limit as public ingestion; deletion only.
+    if (p === "/metrics/public/events" && req.method === "DELETE") {
+      if (!metricsPublicEnabled()) return json(res, 404, { error: "public metrics disabled", enabled: false });
+      const rl = publicMetricsLimiter.hit(req.socket.remoteAddress || "unknown");
+      if (!rl.ok) return json(res, 429, { error: "too many requests" }, { "retry-after": String(Math.ceil(rl.retryAfterMs / 1000)) });
+      const body = safeJson(await readBody(req, 16 * 1024)) || {};
+      return json(res, 200, { enabled: true, ...deleteMetricsForAnon(body?.anonId) });
+    }
     if (p === "/auth/pair" && req.method === "POST") return await handlePair(req, res);
     if (p === "/auth/local-pair" && req.method === "POST") return await handleLocalPair(req, res);
 
@@ -14188,6 +14216,11 @@ const server = http.createServer(async (req, res) => {
       if (!metricsEnabled()) return json(res, 404, { error: "metrics disabled", enabled: false });
       const body = await bodyFor();
       return json(res, 202, { enabled: true, ...appendMetricEvents(body?.events ?? body) });
+    }
+    if (sub === "/metrics/events" && req.method === "DELETE") {
+      if (!metricsEnabled()) return json(res, 404, { error: "metrics disabled", enabled: false });
+      const body = await bodyFor();
+      return json(res, 200, { enabled: true, ...deleteMetricsForAnon(body?.anonId) });
     }
     if (sub === "/metrics/summary" && req.method === "GET") {
       return json(res, 200, metricsSummary());
