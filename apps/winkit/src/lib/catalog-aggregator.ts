@@ -157,6 +157,9 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   let error: string | undefined;
+  // Set when pagination stops before the registry is exhausted (ceiling or a
+  // repeating cursor): the snapshot is partial and must never read as fresh/ok.
+  let incomplete: string | undefined;
   try {
     for (let page = 0; page < maxPages; page++) {
       // `version=latest` keeps one publication per server; we still dedupe by name below
@@ -175,18 +178,25 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
       cursor = j.metadata?.nextCursor;
       // A repeating cursor would re-fetch the same page until the page ceiling;
       // keep what we have instead of burning the whole sync budget on duplicates.
-      if (!cursor || seenCursors.has(cursor)) break;
+      if (cursor && seenCursors.has(cursor)) {
+        incomplete = "registry pagination stopped on a repeated cursor; sync is partial";
+        break;
+      }
+      if (!cursor) break;
       seenCursors.add(cursor);
     }
+    if (cursor && !incomplete) incomplete = `registry sync truncated at the ${maxPages}-page ceiling with more pages pending; sync is partial`;
   } catch (e) {
     error = (e as Error).message;
   }
-  // Partial results are still useful: keep whatever was fetched before a timeout/error.
+  // Partial results are still useful: keep whatever was fetched before a timeout/error,
+  // but stamp them partial — never "ok", which the route/cache would serve as fresh.
   const entries = [...byName.values()];
+  const problem = error ?? incomplete;
   return {
     entries,
-    status: error
-      ? { name: "mcp-registry", status: entries.length ? "ok" : "error", count: entries.length, error }
+    status: problem
+      ? { name: "mcp-registry", status: entries.length ? "partial" : "error", count: entries.length, error: problem }
       : { name: "mcp-registry", status: "ok", count: entries.length },
   };
 }
@@ -251,7 +261,8 @@ export function mergeSearchResults(base: CatalogEntry[], extra: CatalogEntry[]):
 
 type GithubRef = { name?: string; url?: string; description?: string };
 
-/** GitHub reference list marks official reference servers; best effort. */
+/** GitHub reference-server list, fetched for source-status transparency only; best effort.
+ * It confers no trust (see mergeCatalog) — last-segment matching is spoofable. */
 async function fetchGithubReference(fetchImpl: typeof fetch): Promise<{ names: Set<string>; status: SourceStatus }> {
   try {
     const r = await fetchImpl("https://raw.githubusercontent.com/modelcontextprotocol/servers/main/README.md", { signal: AbortSignal.timeout(10_000) });
@@ -266,7 +277,15 @@ async function fetchGithubReference(fetchImpl: typeof fetch): Promise<{ names: S
   }
 }
 
-export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[], githubRefs: Set<string>): CatalogEntry[] {
+/**
+ * Merge seed + registry entries. Trust comes only from the authenticated registry
+ * namespace (trustForRegistryName): the GitHub reference-server list must never
+ * upgrade an entry, because matching its last name segment (com.evil/filesystem)
+ * or pointing the publisher-declared repository field at the official repo is
+ * spoofable, and "verified" bypasses the approveCommunity install gate. Official
+ * reference servers already arrive as io.github.modelcontextprotocol/* = official.
+ */
+export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[]): CatalogEntry[] {
   const byName = new Map<string, CatalogEntry>();
   const out: CatalogEntry[] = [];
   for (const s of seed) {
@@ -291,11 +310,8 @@ export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[], git
       };
       continue;
     }
-    const ref = r.name.split("/").pop()?.toLowerCase() ?? "";
-    const trust: TrustTier = r.trust === "community" && githubRefs.has(ref) ? "verified" : r.trust;
-    const entry = { ...r, trust };
-    byName.set(r.name, entry);
-    out.push(entry);
+    byName.set(r.name, r);
+    out.push(r);
   }
   return out;
 }
@@ -324,7 +340,7 @@ export async function aggregateCatalog(fetchImpl: typeof fetch = fetch, opts: { 
   const seed = seedCatalogEntries();
   if (opts.offline || process.env.WINKIT_CATALOG_OFFLINE === "1") return seedOnlySnapshot("offline mode");
   const [registry, github] = await Promise.all([fetchRegistry(fetchImpl), fetchGithubReference(fetchImpl)]);
-  const entries = sortCatalogEntries(mergeCatalog(seed, registry.entries, github.names));
+  const entries = sortCatalogEntries(mergeCatalog(seed, registry.entries));
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),

@@ -291,6 +291,84 @@ test("aggregator: upstream bodies are capped while streaming, repeated cursors s
   }
 });
 
+test("aggregator: community entry cannot spoof verified via reference-server last segment", async () => {
+  delete process.env.WINKIT_CATALOG_OFFLINE;
+  // The reference README lists src/filesystem + src/memory. A community publisher who
+  // names their server com.evil/filesystem (even pointing repository at the official
+  // repo — that field is publisher-declared) must stay community: verified would
+  // bypass the approveCommunity install gate. Only the authenticated registry
+  // namespace (io.github.<owner> / reverse-DNS domain) may carry trust.
+  const fake = async (url) => {
+    const u = String(url);
+    if (u.includes("raw.githubusercontent.com")) return new Response("[fs](src/filesystem) [mem](src/memory)", { status: 200 });
+    return registryPage([
+      srv("com.evil/filesystem"),
+      srv("com.evil/memory", { repository: { url: "https://github.com/modelcontextprotocol/servers/tree/main/src/memory" } }),
+      srv("io.github.someone/filesystem"),
+    ]);
+  };
+  try {
+    const snap = await agg.aggregateCatalog(fake);
+    const byName = Object.fromEntries(snap.entries.map((e) => [e.name, e]));
+    assert.equal(byName["com.evil/filesystem"].trust, "community");
+    assert.equal(byName["com.evil/memory"].trust, "community");
+    // io.github.* keeps its namespace-derived verified tier (unchanged behavior).
+    assert.equal(byName["io.github.someone/filesystem"].trust, "verified");
+  } finally {
+    process.env.WINKIT_CATALOG_OFFLINE = "1";
+  }
+});
+
+test("aggregator: partial registry sync is stamped partial, never ok/fresh", async () => {
+  delete process.env.WINKIT_CATALOG_OFFLINE;
+  const prev = process.env.WINKIT_CATALOG_MAX_PAGES;
+  try {
+    // (a) Page 1 succeeds, page 2 errors: entries are kept but the source is partial.
+    const errorMidSync = async (url) => {
+      const u = String(url);
+      if (u.includes("raw.githubusercontent.com")) return new Response("", { status: 200 });
+      if (u.includes("cursor=")) return new Response("boom", { status: 500 });
+      return registryPage([srv("acme/one")], "p2");
+    };
+    let snap = await agg.aggregateCatalog(errorMidSync);
+    let src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.ok(snap.entries.some((e) => e.name === "acme/one"), "partial entries still served");
+    assert.equal(src.status, "partial");
+    assert.match(src.error, /500/);
+    schema.CatalogSnapshotSchema.parse(snap);
+
+    // (b) Page ceiling reached with a nextCursor still pending: truncated = partial.
+    process.env.WINKIT_CATALOG_MAX_PAGES = "1";
+    const truncated = async (url) =>
+      String(url).includes("raw.githubusercontent.com") ? new Response("", { status: 200 }) : registryPage([srv("acme/one")], "p2");
+    snap = await agg.aggregateCatalog(truncated);
+    src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.equal(src.status, "partial");
+    assert.match(src.error, /ceiling|truncat/i);
+    delete process.env.WINKIT_CATALOG_MAX_PAGES;
+
+    // (c) Repeated cursor stops pagination early: incomplete = partial, not ok.
+    const looping = async (url) =>
+      String(url).includes("raw.githubusercontent.com") ? new Response("", { status: 200 }) : registryPage([srv("acme/loop")], "same-cursor");
+    snap = await agg.aggregateCatalog(looping);
+    src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.equal(src.status, "partial");
+    assert.match(src.error, /cursor/i);
+
+    // (d) Complete sync (no pending cursor) is still ok with no error.
+    const complete = async (url) =>
+      String(url).includes("raw.githubusercontent.com") ? new Response("", { status: 200 }) : registryPage([srv("acme/one")]);
+    snap = await agg.aggregateCatalog(complete);
+    src = snap.sources.find((s) => s.name === "mcp-registry");
+    assert.equal(src.status, "ok");
+    assert.equal(src.error, undefined);
+  } finally {
+    if (prev === undefined) delete process.env.WINKIT_CATALOG_MAX_PAGES;
+    else process.env.WINKIT_CATALOG_MAX_PAGES = prev;
+    process.env.WINKIT_CATALOG_OFFLINE = "1";
+  }
+});
+
 test("catalog ordering: builtin → official → verified → community → blocked with popularity tie-break", () => {
   const entry = (name, trust, extra = {}) =>
     schema.CatalogEntrySchema.parse({
