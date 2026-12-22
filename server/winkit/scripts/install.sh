@@ -61,6 +61,8 @@ Installer options (passed through to install.mjs):
   --model <id>     Pull this Ollama model instead of the hardware-tier pick
   --vm-size <s>    VM size: auto, small, medium, large, none (alias: --no-vm)
   --uninstall      Remove install artifacts, keep your data (--purge --yes deletes it)
+  --open/--no-open Open the pairing link in your browser (default: when run in a terminal)
+  --purge --yes    With --uninstall: also delete all Winkit data in the prefix
   --json           Machine-readable output
 
 WINKIT_INSTALL_BASE_URL may point the piped download at a mirror; it must be
@@ -224,10 +226,23 @@ check_environment() {
   return 0
 }
 
-# Download one installer module. The protocol is pinned for the initial
+# Download one installer file. The protocol is pinned for the initial
 # request and every redirect, so an https base can never be downgraded.
-fetch_file() {
-  curl -fsSL --proto "=$1" --proto-redir "=$1" "$2" -o "$3"
+# A failed download (network down, 404, ...) is a plain, actionable
+# error: say which file could not be fetched, tell the operator to
+# check the connection, and stop. Without this, `set -e` would kill
+# the script with curl's own terse message.
+fetch_install_file() {
+  local proto="$1" url="$2" out="$3"
+  if ! curl -fsSL --proto "=$proto" --proto-redir "=$proto" "$url" -o "$out"; then
+    printf 'install failed: could not download %s (check your connection)\n' "$url" >&2
+    exit 1
+  fi
+}
+
+want_helper() {
+  for a in "$@"; do [ "$a" = "--helper" ] && return 0; done
+  return 1
 }
 
 run_installer() {
@@ -238,7 +253,7 @@ run_installer() {
   case "$0" in
     */install.sh|install.sh)
       here=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)
-      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/lib/atomic-write.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
+      if [ -f "$here/install.mjs" ] && [ -f "$here/lib/install-config.mjs" ] && [ -f "$here/lib/helper.mjs" ] && [ -f "$here/lib/atomic-write.mjs" ] && [ -f "$here/lib/timing.mjs" ] && [ -f "$here/lib/service-unit.mjs" ] && [ -f "$here/../package.json" ] && [ -f "$here/../public/winkit.mjs" ] && [ -f "$here/../shared/hardware.mjs" ] && [ -f "$here/../shared/ollama-catalog.mjs" ] && [ -f "$here/local-service.mjs" ]; then
         for a in "$@"; do
           if [ "$a" = "--helper" ]; then
             # Strip --helper; the rest are helper.mjs flags (array-safe).
@@ -254,6 +269,10 @@ run_installer() {
 
   if ! have curl; then
     printf '%s\n' "curl is required for the one-command install (or clone the repo and run scripts/install.sh)" >&2
+    return 1
+  fi
+  if ! have node; then
+    printf 'install failed: node is required (Node 22 or newer) to run the downloaded installer\n' >&2
     return 1
   fi
 
@@ -275,27 +294,26 @@ run_installer() {
       ;;
   esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/winkit-install.XXXXXX")
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  # tmp is local to run_installer; the EXIT trap can fire after that scope
+  # is gone, so expand defensively (an unset tmp must not error under -u).
+  trap 'rm -rf "${tmp:-}"' EXIT INT TERM
   mkdir -p "$tmp/scripts/lib" "$tmp/shared"
-  fetch_file "$proto" "$base/install.mjs" "$tmp/scripts/install.mjs"
-  fetch_file "$proto" "$base/lib/install-config.mjs" "$tmp/scripts/lib/install-config.mjs"
-  fetch_file "$proto" "$base/lib/helper.mjs" "$tmp/scripts/lib/helper.mjs"
-  fetch_file "$proto" "$base/lib/atomic-write.mjs" "$tmp/scripts/lib/atomic-write.mjs"
-  fetch_file "$proto" "${base%/scripts}/shared/hardware.mjs" "$tmp/shared/hardware.mjs"
-  fetch_file "$proto" "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
-  fetch_file "$proto" "$base/local-service.mjs" "$tmp/scripts/local-service.mjs"
+  fetch_install_file "$proto" "$base/install.mjs" "$tmp/scripts/install.mjs"
+  fetch_install_file "$proto" "$base/lib/install-config.mjs" "$tmp/scripts/lib/install-config.mjs"
+  fetch_install_file "$proto" "$base/lib/helper.mjs" "$tmp/scripts/lib/helper.mjs"
+  fetch_install_file "$proto" "$base/lib/atomic-write.mjs" "$tmp/scripts/lib/atomic-write.mjs"
+  fetch_install_file "$proto" "$base/lib/timing.mjs" "$tmp/scripts/lib/timing.mjs"
+  fetch_install_file "$proto" "${base%/scripts}/shared/hardware.mjs" "$tmp/shared/hardware.mjs"
+  fetch_install_file "$proto" "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
+  fetch_install_file "$proto" "$base/local-service.mjs" "$tmp/scripts/local-service.mjs"
   # Helper files only when --helper was requested (plain installs fetch
   # exactly what install.mjs imports, nothing more). Same layout as the
   # repo so relative imports resolve.
-  for a in "$@"; do
-    if [ "$a" = "--helper" ]; then
-      fetch_file "$proto" "$base/helper.mjs" "$tmp/scripts/helper.mjs"
-      # helper.mjs imports lib/helper.mjs (already fetched above) + shared/hardware.mjs (fetched above); no other modules.
-      fetch_file "$proto" "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
-      fetch_file "$proto" "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
-      break
-    fi
-  done
+  if want_helper "$@"; then
+    fetch_install_file "$proto" "$base/helper.mjs" "$tmp/scripts/helper.mjs"
+    # helper.mjs imports lib/helper.mjs (fetched above) + shared/hardware.mjs (fetched above) + lib/service-unit.mjs.
+    fetch_install_file "$proto" "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
+  fi
 
   entry="$tmp/scripts/install.mjs"
   for a in "$@"; do

@@ -27,7 +27,6 @@ import {
   type FunnelSignals,
   type FunnelState,
   type ProviderErrorInfo,
-  type StarterObjective,
 } from "@/lib/ignition";
 import { detectByoKeys } from "@/lib/providers/byokey";
 import {
@@ -66,7 +65,6 @@ export type OnboardingProps = {
   /** A prompt the user already typed — never discarded, offered back. */
   pendingPrompt: string;
   onStartVm: () => void;
-  onStarter: (starter: StarterObjective) => void;
   onRunPending: () => void;
   onQueuePrompt: (prompt: string) => void;
   onRunPrompt: (prompt: string) => void;
@@ -298,13 +296,13 @@ export function Onboarding(props: OnboardingProps) {
         registered = !saved.error;
       }
       if (!registered) {
-        // Static/hosted page with no profile service: keep the choice in this
-        // browser's settings (custom local endpoint) and say exactly that.
+        // Static/hosted page with no machine setup service: keep the choice
+        // in this browser's settings (custom local endpoint) and say exactly that.
         updateSettings({ provider: "custom", baseUrl: ollamaOpenAiBase(), model: ollamaModel });
         setInfo({
           kind: "unreachable",
           title: `${ollamaModel} saved in this browser.`,
-          action: "The profile service wasn't reachable from this page, so the local endpoint is stored locally instead. Pair your machine to run tasks.",
+          action: "The machine setup step wasn't reachable from this page, so the local endpoint is stored in this browser instead. Pair your machine to run tasks.",
           verdict: "Unchecked",
         });
       } else {
@@ -327,7 +325,12 @@ export function Onboarding(props: OnboardingProps) {
     try {
       const res = await connectByoKey(paste, { endpoint: endpoint.trim() || undefined });
       const first = res.results[0];
-      const info = first?.info ?? res.error;
+      // The daemon can answer with a plain error string (e.g. "invalid
+      // body"); render that plainly instead of "undefined. undefined
+      // undefined".
+      const info = first?.info ?? (typeof res.error === "string"
+        ? { kind: "unknown", title: res.error, action: "Try again, or add the provider from Settings.", verdict: "Unchecked" }
+        : res.error);
       if (info) {
         setInfo({
           kind: (info.kind === "verified" ? "unknown" : info.kind) as ProviderErrorInfo["kind"],
@@ -342,6 +345,14 @@ export function Onboarding(props: OnboardingProps) {
         update(completeStep(funnel, "provider"));
         if (vm !== "running" && link === "online" && !signals.runnerReady) startVm();
       }
+    } catch (e) {
+      console.warn("winkit: BYO key connect failed", e);
+      setInfo({
+        kind: "unreachable",
+        title: "Couldn't reach the daemon to test that key.",
+        action: "Check that the daemon is running (pair your machine), then try again.",
+        verdict: "Unchecked",
+      });
     } finally {
       setBusy(false);
     }
@@ -519,7 +530,7 @@ export function Onboarding(props: OnboardingProps) {
                       <a className="text-teal-100/80 underline-offset-2 hover:underline" href="https://ollama.com/download" target="_blank" rel="noreferrer">
                         ollama.com/download
                       </a>
-                      , start it, then check again. Browsers can block localhost probes — pairing your machine (below) is the reliable path, and the helper does this automatically once installed.
+                      , start it, then check again. Browsers can block localhost probes — pairing your machine (below) is the reliable path; once the install lane is running it does this automatically.
                     </p>
                     <p className="mt-1.5 text-white/40">{modelGuidance(hardware)}</p>
                     <button onClick={() => void detectOllama()} className="go-btn mt-3 flex h-9 items-center gap-1.5 rounded-full px-4 text-[12.5px]">

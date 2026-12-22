@@ -46,23 +46,22 @@ one-time model pull; budget disk for the download plus ~5 GB working room.
 
 | Your RAM | Recommended model | Download | VM size it pairs with |
 | --- | --- | --- | --- |
-| 8 GB | Qwen2.5 Coder 3B | 1.9 GB | Small — 2 CPU / 4 GB / 20 GB disk |
-| 16 GB | Qwen2.5 Coder 7B | 4.7 GB | Medium — 4 CPU / 8 GB / 40 GB disk |
-| 24 GB | Qwen2.5 Coder 14B | 9.0 GB | Medium–Large |
-| 32 GB+ | Qwen2.5 Coder 32B | 19.0 GB | Large — 6 CPU / 12 GB / 60 GB disk |
-| 64 GB+ | Llama 3.3 70B | 43.0 GB | Large |
+| 8 GB | Llama 3.2 3B | 2.0 GB | Small — 2 CPU / 2 GB / 10 GB disk |
+| 16 GB | Qwen3 8B | 5.2 GB | Medium — 4 CPU / 4 GB / 20 GB disk |
+| 24 GB | Qwen3 14B | 9.3 GB | Medium–Large |
+| 32 GB+ | Qwen3 32B | 20 GB | Large — 6 CPU / 8 GB / 40 GB disk |
 
-A discrete GPU changes the math: the model runs from VRAM (6 GB VRAM fits
-the 7B, 22 GB fits the 32B). VM presets are capped at half your CPUs and
-half your RAM so the host stays usable. Below ~6 GB RAM no catalog model
-truly fits — the helper says so plainly and points you at bring-your-own-key
-instead of pretending.
+A discrete GPU can raise the pick (the model then runs from VRAM; see
+`recommendModel` in `shared/hardware.mjs`). Below the smallest tier's RAM
+floor the helper says so plainly and points you at bring-your-own-key
+instead of pretending. The VM presets are `small` (2 CPU / 2 GB / 10 GB),
+`medium` (4 CPU / 4 GB / 20 GB) and `large` (6 CPU / 8 GB / 40 GB disk).
 
 ## Honest requirements and limits
 
-- **Node.js 22+** (22 LTS or newer) and **git** to bootstrap; the
-  installer checks and tells you what's missing. macOS and Linux natively;
-  Windows via WSL2.
+- **Node.js 22+** (22 LTS or newer) to run the installer; **git** is only
+  needed for the default clone path (the installer plan checks and tells
+  you what's missing). macOS and Linux natively; Windows via WSL2.
 - **Docker is optional** — only the computer-use VM needs it. Without it
   the agent still runs headless with shell/file tools.
 - **First-run downloads are real:** the model pull above plus the Winkit
@@ -97,7 +96,8 @@ hosting. Hosted/VPS deployments run runners only and power no VMs.
 
 ## Install options in detail (macOS / Linux, Node 22+)
 
-Daemon + web only (no Ollama/VM setup):
+Local install (Ollama/model/VM by default; `--no-ollama`/`--byo-key` opts
+out of the helper lane). The `--runner` variant is headless (VPS):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/yaegerbomb42/winkit/winkit-source/scripts/install.sh | bash
@@ -110,16 +110,17 @@ Qwen3 8B class, 32 GB+ → 32B class; catalog in `shared/hardware.mjs`),
 creates a hardware-sized VM when Docker is present, builds and starts the
 daemon + web app, and opens the pairing link. No API key needed — or pass
 `--byo-key` to skip Ollama and bring your own provider key, `--model <id>`
-to pick a different model, `--vm-size small|medium|large|none` to size the
-VM yourself. Docker is optional (without it the VM size is recorded and the
-VM is created on first open once Docker Desktop/Colima/OrbStack exists).
+to pick a different model, `--vm-size auto|small|medium|large|none` (alias
+`--no-vm`) to size the VM yourself. Docker is optional (without it the VM
+size is recorded and the VM is created on first open once Docker Desktop/Colima/OrbStack exists).
 From a checkout: `./scripts/install.sh --dry-run` first (prints the detected
 hardware, model and VM plan, changes nothing), or `npm run install:local`.
 Re-running is safe: existing Ollama, pulled models and installs are reused.
 Uninstall: `./scripts/install.sh --uninstall` (stops services, removes
 install artifacts, keeps your data; `--purge --yes` deletes that too).
-Models in `~/.ollama` are never deleted. On Windows, `scripts/install.ps1`
-guides the WSL2 path, where the same helper runs.
+Ollama installed under the prefix (`<prefix>/ollama`) is removed with
+`--uninstall`; any system-wide Ollama is left untouched. On Windows,
+`scripts/install.ps1` guides the WSL2 path, where the same helper runs.
 
 ```bash
 ~/.winkit/bin/winkit status     # health of daemon + web

@@ -140,12 +140,15 @@ function stubCheckout(dir) {
   fs.mkdirSync(path.join(scripts, "lib"), { recursive: true });
   fs.mkdirSync(path.join(dir, "shared"), { recursive: true });
   fs.copyFileSync(FILES.shell, path.join(scripts, "install.sh"));
-  for (const f of ["install.mjs", "local-service.mjs", "lib/install-config.mjs", "lib/helper.mjs", "lib/atomic-write.mjs"]) {
+  for (const f of ["install.mjs", "local-service.mjs", "lib/install-config.mjs", "lib/helper.mjs", "lib/atomic-write.mjs", "lib/timing.mjs", "lib/service-unit.mjs"]) {
     fs.writeFileSync(path.join(scripts, f), "");
   }
   for (const f of ["hardware.mjs", "ollama-catalog.mjs"]) {
     fs.writeFileSync(path.join(dir, "shared", f), "");
   }
+  fs.mkdirSync(path.join(dir, "public"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "package.json"), "{}");
+  fs.writeFileSync(path.join(dir, "public", "winkit.mjs"), "");
   fs.writeFileSync(
     path.join(scripts, "helper.mjs"),
     'console.log("HELPER-ARGV " + JSON.stringify(process.argv.slice(2)));\n',

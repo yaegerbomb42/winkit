@@ -144,9 +144,9 @@ export function ProviderProfilesPanel() {
       if (probed.probe?.ok) {
         setDraft({ ...d, protocol: probed.probe.protocol, baseUrl: probed.probe.baseUrl, model: d.model || probed.probe.models[0] || "" });
         setStatus("Provider reachable. Review and save.");
-      } else setStatus(probed.probe?.error || probed.error || "Could not verify the provider; you can still save it.");
+      } else setStatus(probed.probe?.error || probed.error || "Couldn't verify the provider; you can still save it.");
     } catch {
-      setStatus("Detection failed");
+      setStatus("Detection failed — check the provider and try again");
     } finally {
       setBusy(false);
     }
@@ -157,7 +157,7 @@ export function ProviderProfilesPanel() {
     setBusy(true);
     const r = await saveProfile({ ...draft, models: probe?.models ?? [], apiKey: apiKey || undefined, activate: true });
     setBusy(false);
-    if (r.error) return setStatus(r.error);
+    if (r.error) return setStatus(`Couldn't save the profile: ${r.error}`);
     setStatus("Saved " + (r.profile?.label ?? "profile"));
     setDraft(null);
     setPaste("");
@@ -171,7 +171,7 @@ export function ProviderProfilesPanel() {
     const results = await probeSavedProfiles([id], { maxModels: 8 }).catch((): Record<string, SavedProbeResult> => ({}));
     setProbing((x) => ({ ...x, [id]: false }));
     const r = results[id];
-    setStatus(r ? (r.ok ? `${r.models.filter((m) => m.ok).length}/${r.models.length} models responded · best ${r.best ?? "none"}` : `probe failed: ${r.error ?? "no model responded"}`) : "probe failed");
+    setStatus(r ? (r.ok ? `${r.models.filter((m) => m.ok).length}/${r.models.length} models responded · best ${r.best ?? "none"}` : `Probe failed: ${r.error ?? "no model responded"}`) : "Probe failed");
   };
 
   const closeEntry = () => {
