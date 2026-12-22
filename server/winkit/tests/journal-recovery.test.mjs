@@ -217,3 +217,37 @@ test("replay live tail: caught-up subscriber gets explicit journal-gap on droppe
   assert.deepEqual(seen.filter((f) => f.event !== "journal-gap").map((f) => f.seq), [1, 2, 3]);
   unsub();
 });
+
+test("missing/corrupt meta: durable run:finished frame is authoritative, not error", () => {
+  for (const mode of ["missing", "corrupt"]) {
+    const dir = tmp("winkit-journal-");
+    const id = "run-fin-" + mode;
+    const j = new RunJournal(id, { dir });
+    j.append({ type: "result", result: "ok" });
+    j.finish("completed");
+    const metaFile = path.join(dir, id + ".meta.json");
+    if (mode === "missing") fs.unlinkSync(metaFile);
+    else fs.writeFileSync(metaFile, "{corrupt");
+    const recovered = journalFor(id, dir);
+    assert.equal(recovered.meta.status, "completed", mode + " meta must not resurrect a finished run as error");
+    assert.ok(recovered.meta.endedAt, "endedAt derived from finish frame");
+    assert.equal(recovered.seq, 2);
+  }
+});
+
+test("missing meta: durable run:paused frame recovers as paused; no lifecycle stays error", () => {
+  const dir = tmp("winkit-journal-");
+  const j = new RunJournal("run-paused-nometa", { dir });
+  j.append({ type: "a" });
+  j.pause({ reason: "sleep" });
+  fs.unlinkSync(path.join(dir, "run-paused-nometa.meta.json"));
+  const recovered = journalFor("run-paused-nometa", dir);
+  assert.equal(recovered.meta.status, "paused");
+  assert.equal(recovered.meta.pauseReason, "sleep");
+
+  const dir2 = tmp("winkit-journal-");
+  const j2 = new RunJournal("run-plain-nometa", { dir: dir2 });
+  j2.append({ type: "a" });
+  fs.unlinkSync(path.join(dir2, "run-plain-nometa.meta.json"));
+  assert.equal(journalFor("run-plain-nometa", dir2).meta.status, "error", "no lifecycle frame: honest error, never invented terminal/paused");
+});
