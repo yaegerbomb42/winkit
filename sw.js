@@ -12,7 +12,7 @@
  * winkit-v2 caches.
  */
 
-const VERSION = "winkit-v2-2026-12-22-extensions-entity-graph-wink-formless-life-migration-eval-role-morphing-fullscreen-shader-catalog-canary";
+const VERSION = "winkit-v2-2026-12-22-extensions-entity-graph-wink-formless-life-migration-eval-role-morphing-fullscreen-shader-catalog-canary-portable-memory";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 

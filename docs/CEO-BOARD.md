@@ -38,6 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
+- CEO1: feat/portable-memory-vault — ChatGPT DAG/Claude memories/Cursor rules -> portable Markdown vault, provenance/redaction/health opt-in, preview check/uncheck, memory panel edit/delete, MCP server, 60s knows-me + second-task hook; tests/PR merge/deploy (James approved 2026-12-22 00:29 CST)
 - CEO1: feat/formless-role-morphing — nine intelligence roles (Architect/Researchers/Engineers/Critics/Mathematicians/Security/Economists/Synthesizers/Validators) as phases in one trajectory, per-role routing tier, checkpoint at role boundaries + resume role state, validators independent context; tests/PR merge/deploy (James approved 2026-12-21 23:32 CST)
 - CEO1: feat/life-migration-first-run — life-migration importers (ChatGPT/Claude/Cursor/OpenCode/GitHub/bookmarks, secrets stripped, browser-local) + 60-second first-run card with honest step state + migrated contexts/suggestions; tests/screenshot/PR merge/deploy (claimed 2026-12-21 23:26 CST, James approved)
 - CEO1: feat/agent-eval-scorecards — trajectory-derived model/provider scorecards (completion/retries/recovery/correctness/cost-per-success/time, n+CI+shrinkage), router expected-cost, Models UI + SEO methodology; PR merge deploy
