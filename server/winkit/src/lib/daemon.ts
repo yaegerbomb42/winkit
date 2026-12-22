@@ -139,7 +139,12 @@ async function verifyLegacyDaemon(base: string, value: string): Promise<boolean>
   try {
     const h = await fetch(`${base}/health`, { credentials: "include", cache: "no-store" });
     if (!h.ok) return false;
-    const hj = (await h.json().catch(() => null)) as { ok?: unknown; version?: unknown; mode?: unknown } | null;
+    let hj: { ok?: unknown; version?: unknown; mode?: unknown } | null;
+    try {
+      hj = (await h.json()) as { ok?: unknown; version?: unknown; mode?: unknown };
+    } catch {
+      return false;
+    }
     if (!hj || hj.ok !== true || typeof hj.version !== "string" || typeof hj.mode !== "string") return false;
     const s = await fetch(`${base}/state`, {
       headers: { authorization: `Bearer ${value}` },
