@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-21-17"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-21-one-agent"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -466,7 +466,7 @@ assert.equal(rt.output, "hello");
 assert.equal(rt.shared, true);
 
 /* stranger audit: computer selling point + decluttered first paint */
-assert.ok(html.includes("Watch the VM, telemetry, thinking, files, or output only if you want to"));
+assert.ok(html.includes("Watch the trajectory, models, contexts, files, or output only if you want to"));
 assert.ok(html.includes('id="sched-row" hidden'));
 assert.ok(js.includes("Type a task first"));
 
@@ -498,7 +498,7 @@ const runCfgSrc = read("server/winkit/daemon/runs/run-config.mjs");
 for (const v of ["free","ollama","paid","claude-sub","agent-managed","approve-each","primary-only","free-only","overnight"]) {
   assert.ok(js.includes('"'+v+'"') && runCfgSrc.includes('"'+v+'"'), "config value mirrored: "+v);
 }
-for (const label of ["Power","Local VM","Contexts","Run without oversight","Tools & connectors","Effort","If a model fails"])
+for (const label of ["Power","Contexts","Run without oversight","Tools & connectors","Effort","If a model fails"])
   assert.ok(js.includes('label: "'+label+'"'), "choice label "+label);
 assert.ok(html.includes('id="run-choices"') && html.includes('id="advanced"'), "choices visible, advanced collapsed");
 assert.ok(html.indexOf('id="run-choices"') < html.indexOf('id="advanced"'), "choices before advanced");
@@ -520,8 +520,8 @@ for (const v of ["VM","Telemetry","Thinking","Files","Output"])
 const normalizeRunConfig = new Function("RUN_CONFIG_OPTIONS", "RUN_CONFIG_DEFAULTS",
   extract("normalizeRunConfig") + "\nreturn normalizeRunConfig;")(
   { power:["free","ollama","paid","claude-sub"], vm:["on","off"], contexts:["one","many"], oversight:["10m","1h","overnight","until-done"], tools:["agent-managed","approve-each","off"], effort:["fast","balanced","max"], fallback:["auto","primary-only","free-only"] },
-  { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
-assert.deepEqual(normalizeRunConfig(null), { power:"free", vm:"on", contexts:"one", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
+  { power:"free", vm:"off", contexts:"many", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
+assert.deepEqual(normalizeRunConfig(null), { power:"free", vm:"off", contexts:"many", oversight:"1h", tools:"agent-managed", effort:"balanced", fallback:"auto" });
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).power, "free");
 assert.equal(normalizeRunConfig({ power:"nope", vm:"off" }).vm, "off");
 assert.ok(html.includes("Start the work. Walk away."), "walk-away hero adopted");
@@ -533,39 +533,23 @@ assert.ok(html.includes("--bg:#090b10"), "zip dark workspace palette adopted");
 assert.ok(!html.includes("Demo desktop") && !html.includes("Winkit OS"), "no simulated desktop from zip");
 console.log("dead-simple config checks passed");
 
-/* Dead-simple first paint: VM visible, choices compact, auto power. */
+/* One-agent first paint: no VM, many models, trajectory + checkpoints. */
 const studioJs = read("assets/studio.js"), studioCss = read("assets/studio.css");
-assert.ok(studioJs.includes('id="vm-card"') && studioJs.includes('id="landing-vm-host"'), "VM card on first paint");
-assert.ok(studioJs.includes('id="landing-choices"'), "six choices on first paint");
-assert.ok(studioJs.includes('storage.get("mode", "auto")'), "auto free/local default, no setup to start");
-assert.ok(studioJs.includes("never faked"), "honest VM placeholder");
-assert.ok(studioCss.includes("grid-template-columns:minmax(0,1.05fr)"), "bar left, VM right");
-console.log("simple first-paint checks passed");
+assert.ok(!studioJs.includes('id="vm-card"') && !studioJs.includes('landing-vm-host') && !studioJs.includes('pane-v'), "no VM in root UI");
+assert.ok(studioJs.includes("without staying") && studioJs.includes("Many models") && studioJs.includes("One agent"), "one-agent tagline");
+assert.ok(studioJs.includes('id="trajectory-card"') && studioJs.includes('id="landing-choices"'), "trajectory + choices first paint");
+assert.ok(studioJs.includes('storage.get("mode", "auto")'), "auto default, no setup to start");
+assert.ok(studioJs.includes("nothing is faked"), "honest empty states");
+assert.ok(studioCss.includes("grid-template-columns:250px minmax(0,1fr) 270px"), "brain | agent | hands grid");
+assert.ok(studioJs.includes('m: ["Models"') && studioJs.includes('x: ["Contexts"') && studioJs.includes('l: ["Tools · MCP · Skills"') && studioJs.includes('c: ["Connectors"'), "models/contexts/tools/connectors panes");
+assert.ok(studioJs.includes('id="mission-shell"') && studioJs.includes("live steering is not available yet"), "run shell + honest queue-next");
+console.log("one-agent first-paint checks passed");
 
-/* Mission workspace union: 3-column shell must not regress first paint. */
-assert.ok(studioJs.includes('id="mission-shell"') && studioJs.includes('id="mission-objective"') && studioJs.includes('id="mission-plan"'), "mission objective/plan column");
-assert.ok(studioJs.includes('id="mission-telemetry"') && studioJs.includes('id="mission-artifacts"') && studioJs.includes('id="mission-approvals"'), "mission telemetry/artifacts/approvals column");
-assert.ok(studioJs.includes('id="vm-card"') && studioJs.includes('id="landing-choices"'), "mission union keeps VM card + six choices");
-assert.ok(studioJs.includes("live steering is not available yet"), "direct form honest: queue-next, not fake steering");
-assert.ok(studioCss.includes("#mission-shell"), "mission shell grid");
-console.log("mission workspace checks passed");
-
-/* Mission/VM union: VM pinned, shell artifacts/approvals/history, mobile VM-first. */
-const studioJs2 = read("assets/studio.js"), studioCss2 = read("assets/studio.css");
-assert.ok(studioJs2.includes('id="mission-shell"') && studioJs2.includes('id="mission-artifacts"') && studioJs2.includes('id="mission-approvals"') && studioJs2.includes('id="mission-history"'), "mission shell artifacts/approvals/history");
-assert.ok(studioJs2.includes('k === "v" || (panes.includes(k)'), "VM always visible in deck");
-assert.ok(studioJs2.includes('if (k === "v" && !force && visible(k))'), "VM pane cannot be closed away");
-assert.ok(studioJs2.indexOf('id="vm-card"') < studioJs2.indexOf('id="landing-choices"'), "mobile: VM screen before six choices");
-assert.ok(studioCss2.includes("#studio #pane-v{order:-1}"), "VM first in deck");
-console.log("mission/VM union checks passed");
-
-/* Replay/checkpoints on first paint: strip inside the VM card, wired to
-   the real past-runs view, honest about runs actually saved locally. */
+/* Replay/checkpoints on first paint, wired to real past runs. */
 assert.ok(studioJs.includes('id="replay-strip"') && studioJs.includes('id="replay-open"') && studioJs.includes('id="replay-state"'), "replay strip on first paint");
-assert.ok(studioJs.indexOf('id="vm-card"') < studioJs.indexOf('id="replay-strip"') && studioJs.indexOf('id="replay-strip"') < studioJs.indexOf('id="landing-choices"'), "replay strip inside VM card, before choices");
-assert.ok(studioJs.includes('listen("replay-open"') && studioJs.includes("renderPast()"), "replay button opens real past-runs/replay view");
-assert.ok(studioJs.includes('"winkit.v2.runs"'), "replay state counts runs saved by the app (RUNS_KEY)");
-assert.ok(studioJs.includes("No runs yet"), "honest empty replay state, no fake history");
+assert.ok(studioJs.indexOf('id="trajectory-card"') < studioJs.indexOf('id="replay-strip"') && studioJs.indexOf('id="replay-strip"') < studioJs.indexOf('id="landing-choices"'), "replay inside trajectory card");
+assert.ok(studioJs.includes('listen("replay-open"') && studioJs.includes("renderPast()"), "replay opens real past-runs view");
+assert.ok(studioJs.includes('"winkit.v2.runs"') && studioJs.includes("No runs yet"), "honest saved-run count");
 assert.ok(studioCss.includes("#replay-strip"), "replay strip styled");
 console.log("replay first-paint checks passed");
 
@@ -579,31 +563,5 @@ console.log("replay-fresh + empty-start checks passed");
 assert.ok(studioJs.includes('<form id="compose" novalidate>'), "compose form novalidate so empty-Start note is reachable (native required bubble must not intercept)");
 console.log("empty-start novalidate check passed");
 
-/* VM pane renders container-evidence degradation (#413): a claimed
-   running/paused session whose container vanished/mismatched must not
-   read as a live VM — degraded label + detail, no fake screen. */
-assert.ok(js.includes("evidence") && js.includes("degraded"), "VM pane reads session.evidence.degraded");
-assert.ok(js.includes("DEGRADED"), "VM pane labels degraded session state");
-assert.ok(/degraded[\s\S]{0,400}ensure\/resume to reconcile/.test(js) || js.includes("evidence.detail"), "degraded VM pane shows evidence detail / reconcile step");
-console.log("vm degraded-label checks passed");
-
-/* VM card header must not claim "live" from a saved pairing token alone:
-   daemon unreachable / computer disabled / queued / paused / degraded are
-   not a live screen. Only a running session with a real screen endpoint
-   earns the Live label + green dot; refreshComputerPane drives the header. */
-assert.ok(!studioJs.includes("Paired · live"), "VM card never claims live from pairing token alone");
-assert.ok(js.includes("setVmCardState"), "computer refresh drives VM card header state");
-assert.ok(js.includes("DEGRADED · not live"), "degraded session header says not live");
-assert.ok(js.includes("Paired · state UNCERTAIN"), "uncertain computer state header is honest");
-assert.ok(/running[\s\S]{0,300}novncPath[\s\S]{0,300}setVmCardState\("Live", true\)/.test(js), "Live label only for running session with real screen");
-console.log("vm card honest-live checks passed");
-
-/* H Techguide Mission is the primary first-paint layout (James pick):
-   left objective/plan/history, center input+VM, right telemetry/
-   artifacts/approvals, choices preserved, honest idle states. */
-assert.ok(studioJs.includes('id="home-mission-left"') && studioJs.includes('id="home-objective"') && studioJs.includes('id="home-plan"') && studioJs.includes('id="home-history"'), "H mission left column first paint");
-assert.ok(studioJs.includes('id="home-mission-right"') && studioJs.includes('id="home-telemetry"') && studioJs.includes('id="home-artifacts"') && studioJs.includes('id="home-approvals"'), "H mission right column first paint");
-assert.ok(studioJs.indexOf('id="home-mission-left"') < studioJs.indexOf('id="prompt"') && studioJs.indexOf('id="prompt"') < studioJs.indexOf('id="vm-card"') && studioJs.indexOf('id="vm-card"') < studioJs.indexOf('id="home-mission-right"'), "H order: objective | input+VM | telemetry");
-assert.ok(studioJs.includes("Idle — no run yet, nothing counted."), "honest idle telemetry, no fake numbers");
-assert.ok(studioCss.includes("grid-template-columns:240px minmax(0,1fr) 260px"), "H 3-column grid");
-console.log("H techguide primary checks passed");
+assert.ok(studioJs.includes("Idle — no run yet, nothing counted."), "honest idle telemetry");
+console.log("one-agent checks passed");

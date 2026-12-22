@@ -9,10 +9,10 @@
  *     the local daemon, Ollama), non-GET requests, and /apps/* paths,
  *     which belong to other apps with their own workers and caches.
  * Bump VERSION when the shell changes; activate() drops older
- * winkit-v2-* caches and the previous root shell's caches.
+ * winkit-v2 caches.
  */
 
-const VERSION = "winkit-v2-2026-12-21-17";
+const VERSION = "winkit-v2-2026-12-21-one-agent";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 

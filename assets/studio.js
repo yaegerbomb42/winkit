@@ -1,4 +1,4 @@
-/* Icons: Lucide-style stroke paths, ISC (lucide.dev); layout original, inspired by navbar/scroll galleries — no copied assets. Winkit Studio uses the root client's authenticated transport, VM and provider lifecycle. */
+/* Icons: Lucide-style stroke paths, ISC (lucide.dev); layout original, inspired by navbar/scroll galleries — no copied assets. Winkit One Agent: many models, one visible trajectory. No VM. */
 (() => {
   "use strict";
   const root = $("studio");
@@ -45,15 +45,9 @@
     ],
   ];
   const tabs = {
-    v: ["VM", "pc"],
-    t: ["Telemetry", "activity"],
-    h: ["Thinking", "spark"],
-    f: ["Files", "file"],
-    o: ["Output", "box"],
-    b: ["Browser", "globe"],
-    c: ["Connectors", "plug"],
-    a: ["Approvals", "shield"],
-    s: ["Settings", "gear"],
+    t: ["Trajectory", "activity"], m: ["Models", "spark"], x: ["Contexts", "box"],
+    l: ["Tools · MCP · Skills", "code"], c: ["Connectors", "plug"], f: ["Files", "file"],
+    o: ["Output", "box"], a: ["Approvals", "shield"], s: ["Settings", "gear"],
   };
   const keys = Object.keys(tabs);
   const duration = {
@@ -68,77 +62,27 @@
   const text = (v) => esc(String(v ?? ""));
   const square = (id, title, img) =>
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
-  root.innerHTML = `<canvas id="sky" aria-hidden="true"></canvas>
-<div class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Task</button><button data-nav="v">VM</button><button data-nav="t">Telemetry</button><button data-nav="o">Output</button></nav><span class="spacer"></span><span class="live-dot" title="Local-first"></span><button id="new-task" hidden>+ New mission</button><button id="studio-runs">${icon("history")}<span>History</span></button><span class="sep"></span>${square("preferences", "Settings (S)", "gear")}</div>
-<main id="landing"><aside id="home-mission-left" aria-label="Mission objective plan and history"><h3>Objective</h3><p id="home-objective">No mission yet — type one in the bar.</p><h3>Plan</h3><ol id="home-plan"><li>Waiting for your mission</li></ol><h3>History</h3><button id="home-history" type="button">Saved missions</button></aside><section id="mission-center-col"><section id="task-col"><p class="eyebrow">Start it · walk away · no human watching required</p><h1>What would you like to accomplish?</h1><p id="tagline">Set how long it works — 10 minutes, overnight, or until done — the effort, and what you are shipping. Winkit checks in on your schedule, asks only for consequential actions, recovers from stalls, and delivers verified or UNCERTAIN. Control your agent, not be surprised. No setup to start.</p>
-<form id="compose" novalidate><textarea id="prompt" rows="3" placeholder="Describe your mission… GitHub link, files, or objective" aria-label="Mission objective" required></textarea><div id="attachments"></div>
+  root.innerHTML = `<div class="glow" aria-hidden="true"></div>
+<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button></nav><span class="spacer"></span><span id="agent-state"><i></i>One agent · ready</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
+<main id="landing">
+<aside class="rail" id="home-mission-left" aria-label="Models and contexts"><p class="rail-k">THE BRAIN</p><h3>Many models.<br>One agent.</h3><div id="home-models" class="mini">Connect models. Winkit picks the right one for each step.</div><button class="rail-btn" data-nav="m">Models</button><hr><h3>Contexts</h3><div id="home-contexts" class="mini">Self-managed. Small. Compacted often.</div><button class="rail-btn" data-nav="x">Contexts</button><hr><h3>History</h3><button id="home-history" class="rail-btn" type="button">Saved runs</button></aside>
+<section id="task-col"><p class="eyebrow">THE ULTIMATE ONE-AGENT SYSTEM</p><h1>Get work done<br><em>without staying<br>to watch.</em></h1><p id="tagline">Type the job. Winkit routes your models, manages its contexts and tools, checkpoints every step, and comes back with proof — or says UNCERTAIN.</p>
+<form id="compose" novalidate><textarea id="prompt" rows="3" placeholder="What should get done? Paste a GitHub link, files, or just say it…" aria-label="Task" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
-<button class="chip" id="runtime" type="button" title="Choose runtime">${icon("pc")}<span id="engine-label">Autonomous · Local VM</span>${icon("down")}</button>
-<span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start mission ${icon("arrow")}</button></div></form>
-<div id="note" role="status"></div></section><aside id="vm-card" aria-label="Your VM screen"><div class="vm-head"><span id="vm-dot" aria-hidden="true"></span><strong>Your VM</strong><span id="vm-state">Not paired yet</span><span class="spacer"></span><button id="vm-open" type="button">Open</button></div><div id="landing-vm-host"></div><p id="vm-caption">Your agent's computer, live and never faked — there when you want it, never required. Start now, walk away, pair your machine anytime.</p><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">Every run saves a checkpoint journal you can replay step by step.</span></div></aside></section><aside id="home-mission-right" aria-label="Telemetry artifacts and approvals"><h3>Telemetry</h3><div id="home-telemetry">Idle — no run yet, nothing counted.</div><h3>Artifacts</h3><div id="home-artifacts">No artifacts yet.</div><h3>Approvals</h3><div id="home-approvals">None pending.</div></aside><div id="landing-choices" aria-label="Control your agent options"></div><details id="advanced"><summary>Advanced</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button><section id="blocks" aria-label="What Winkit can do">${[["pc","Walk away","No human watching required. Check-ins, recovery, verified delivery.","v"],["git","GitHub → running app","Paste a repo, get a working preview.","repo"],["activity","Live telemetry","Tokens, time, tools, files — every step.","t"],["shield","Approvals only when consequential","Destructive, external, send, or spend actions ask you. Everything else runs.","a"]].map(([i,t,d,a])=>`<button class="block reveal" data-block="${a}">${icon(i)}<strong>${t}</strong><span>${d}</span></button>`).join("")}</section></details></main>
-<div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">MISSION</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
-<div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No mission yet.</p><h3>Plan</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved missions</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Queue the next instruction…" aria-label="Direct instruction"><button>Queue next</button></form>
-<nav id="tabs" aria-label="Workspace panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
+<button class="chip" id="runtime" type="button" title="Choose models">${icon("spark")}<span id="engine-label">Auto · many models</span>${icon("down")}</button>
+<span class="spacer"></span><button id="studio-start" title="Start (⌘ / Ctrl + Enter)">Start ${icon("arrow")}</button></div></form>
+<div id="note" role="status"></div>
+<section id="trajectory-card" aria-label="Visible trajectory and checkpoints"><div class="card-head"><strong>Visible trajectory</strong><span id="home-telemetry">Idle — no run yet, nothing counted.</span></div><ol id="home-plan"><li><b>Plan</b><span>Waiting for your task</span></li><li><b>Work</b><span>Every step, shown live</span></li><li><b>Checkpoint</b><span>Saved as it goes</span></li><li><b>Proof</b><span>Verified — or UNCERTAIN</span></li></ol><div id="replay-strip"><button id="replay-open" type="button">Replay &amp; checkpoints</button><span id="replay-state" role="status">No runs yet — start one and its checkpoint journal lands here.</span></div></section>
+<div id="landing-choices" aria-label="Control your agent options"></div>
+<details id="advanced"><summary>More ways to start</summary><div class="row" id="ideas">${ideas.map(([img, label], i) => `<button class="pill" data-idea="${i}">${icon(img)}${label}</button>`).join("")}</div><button class="pill" id="choices-summary" type="button"></button></details></section>
+<aside class="rail" id="home-mission-right" aria-label="Tools connectors and approvals"><p class="rail-k">THE HANDS</p><h3>Connects to<br>your things.</h3><div class="mini">Tools, MCP servers, connectors and skills — self-managed. It asks before scary stuff.</div><button class="rail-btn" data-nav="l">Tools · MCP · Skills</button><button class="rail-btn" data-nav="c">Connectors</button><hr><h3>Approvals</h3><div id="home-approvals" class="mini">None pending.</div><h3>Output</h3><div id="home-artifacts" class="mini">No artifacts yet.</div></aside>
+</main>
+<div id="deck" hidden><div class="row" id="statusline"><span class="mission-kicker">ONE AGENT</span><span id="readout" role="status"></span><span id="outcome" class="outcome"></span><button id="toggle-run" hidden>Pause</button><button id="stop-run" hidden>Stop</button></div>
+<div id="mission-shell"><aside id="mission-left"><h3>Objective</h3><p id="mission-objective">No task yet.</p><h3>Trajectory</h3><ol id="mission-plan"><li>Waiting</li></ol><h3>History</h3><button id="mission-history" type="button">Saved runs</button></aside><section id="mission-center"><form id="direct-form"><input id="direct-input" placeholder="Queue the next instruction…" aria-label="Direct instruction"><button>Queue next</button></form>
+<nav id="tabs" aria-label="Agent panes">${keys.map((k) => `<button data-pane="${k}" title="${tabs[k][0]} (${k.toUpperCase()})">${icon(tabs[k][1])}${tabs[k][0]}${k === "a" ? '<span id="badge"></span>' : ""}</button>`).join("")}</nav>
 <div id="grid">${keys.map((k) => `<article hidden class="pane" id="pane-${k}"><h3>${icon(tabs[k][1])}${tabs[k][0]}<span class="spacer"></span><button data-pane="${k}" aria-label="Close ${tabs[k][0]}">${icon("close")}</button></h3><div id="content-${k}"></div></article>`).join("")}</div></section><aside id="mission-right"><h3>Telemetry</h3><div id="mission-telemetry">Idle</div><h3>Artifacts</h3><div id="mission-artifacts">No artifacts yet.</div><h3>Approvals</h3><div id="mission-approvals">None pending</div></aside></div></div>
 <dialog id="popup"><div class="row"><h3 id="pop-title"></h3><span class="spacer"></span>${square("dismiss", "Close", "close")}</div><div id="pop-content"></div></dialog>`;
-  // A deterministic, static field of stars and two intersecting dotted ribbons.
-  function sky() {
-    if (root.hidden || root.classList.contains("expanded")) return;
-    const canvas = $("sky"),
-      w = canvas.clientWidth,
-      h = canvas.clientHeight,
-      d = Math.min(devicePixelRatio, 2);
-    canvas.width = w * d;
-    canvas.height = h * d;
-    const ctx = canvas.getContext("2d");
-    ctx.scale(d, d);
-    let seed = 130;
-    const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    for (let i = 0; i < (w * h) / 4900; i++) {
-      const x = rand() * w,
-        y = rand() * h,
-        r = rand() * 1.35 + 0.4;
-      ctx.fillStyle = `rgba(197,176,255,${rand() * 0.55 + 0.1})`;
-      ctx.fillRect(x, y, r, r);
-    }
-    for (let side = 0; side < 2; side++) {
-      ctx.save();
-      if (side) {
-        ctx.translate(w, 0);
-        ctx.scale(-1, 1);
-      }
-      const amp = Math.min(300, h * (w < 650 ? 0.225 : 0.32)),
-        glow = ctx.createRadialGradient(w * 0.12, h, 0, w * 0.12, h, w * 0.5);
-      glow.addColorStop(0, "#6533ca2e");
-      glow.addColorStop(1, "#5624a000");
-      ctx.fillStyle = glow;
-      ctx.fillRect(0, 0, w, h);
-      for (let j = 0; j < 60; j++) {
-        const t = j / 59;
-        for (let x = (j * 0.37) % 5; x < w * 0.88; x += w < 600 ? 4 : 5) {
-          const u = x / w,
-            crest = Math.exp(-(((u - 0.04 - t * 0.28) / 0.18) ** 2));
-          const y =
-            h +
-            amp *
-              (-0.18 +
-                t * 0.32 -
-                (0.67 - 0.28 * t) * crest -
-                0.25 * Math.cos(u * 9 + t * 4 + side * 1.3) -
-                0.1 * Math.sin(5 * u + side));
-          const a =
-            (1 - u / 0.88) *
-            (0.08 + 0.55 * Math.pow(Math.cos(t * 4.5), 6) + 0.15 * crest);
-          ctx.fillStyle = `rgba(${145 + 60 * (1 - t)},${101 + 53 * (1 - t)},255,${a})`;
-          ctx.beginPath();
-          ctx.arc(x, y, 0.46 + 0.5 * (1 - u), 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.restore();
-    }
-  }
   const storage = {
     get(k, f) {
       try {
@@ -184,22 +128,9 @@
     $("note").textContent = s;
   };
   const listen = (id, fn) => ($(id).onclick = fn);
-  const visible = (k) =>
-    expanded &&
-    !root.hidden &&
-    (k === "v" || (panes.includes(k) && (!mobile.matches || focus === k)));
-  window.studioVM = () => visible("v");
-  const vmNodes = [
-    "computer-screen",
-    "computer-controls",
-    "computer-status",
-    "computer-refresh",
-    "computer-setup",
-  ];
-  function restore() {
-    for (const id of vmNodes)
-      document.querySelector(".computer-pane").append($(id));
-  }
+  const visible = (k) => expanded && !root.hidden && panes.includes(k) && (!mobile.matches || focus === k);
+  window.studioVM = () => false;
+  function restore() {}
   window.leaveStudio = (view) => {
     if (view === "setup") fromStudio = !root.hidden;
     root.hidden = true;
@@ -217,7 +148,6 @@
     root.hidden = false;
     replayState();
     layout();
-    sky();
     window.scrollTo(0, 0);
   }
   function layout() {
@@ -225,39 +155,20 @@
     $("deck").hidden = $("new-task").hidden = !expanded;
     $("engine-label").textContent =
       effectiveMode() === "claude"
-        ? paired()
-          ? mobile.matches
-            ? "Claude"
-            : "Claude Code"
-          : "Local VM"
-        : (mode === "auto" && !paired() ? "Auto · Free" : PROVIDERS[settings.providerId].name);
+        ? "Paired agent"
+        : (mode === "auto" && !paired() ? "Auto · many models" : PROVIDERS[settings.providerId].name);
     settings.preset = runConfig().oversight;
     $("length-choice").value = settings.preset;
     $("choices-summary").textContent = configSummaryText() + " — settings";
     if (!$("landing-choices").contains($("run-choices"))) $("landing-choices").append($("run-choices"));
-    // Header honesty: a saved pairing token is not a live VM. Only
-    // refreshComputerPane (real daemon state) may set Live/green dot.
-    if (!paired()) { $("vm-state").textContent = "Not paired yet"; $("vm-dot").className = ""; }
-    else if ($("vm-state").textContent === "Not paired yet") $("vm-state").textContent = "Paired · checking…";
     $("length-label").textContent = duration[settings.preset] || settings.preset;
     for (const btn of root.querySelectorAll("nav button"))
       btn.setAttribute("aria-pressed", String(visible(btn.dataset.pane)));
     for (const k of keys) $("pane-" + k).hidden = !visible(k);
-    const vmHome = visible("v") ? $("vm-host") : (!expanded ? $("landing-vm-host") : null);
-    if (vmHome && !vmHome.contains($("computer-screen"))) {
-      for (const id of vmNodes) vmHome.append($(id));
-      if (paired()) refreshComputerPane();
-      else
-        computerSetScreenText(
-          "Your VM screen will appear here. Pair your machine to power it — or just press Start and work without it.",
-        );
-    }
-    if (!expanded) sky();
-    else render();
+    if (expanded) render();
   }
   function pane(k, force = false) {
     if (!keys.includes(k)) return;
-    if (k === "v" && !force && visible(k)) { focus = k; layout(); return; }
     if (!force && visible(k)) {
       panes = panes.filter((v) => v !== k);
       focus = panes.at(-1);
@@ -282,7 +193,6 @@
   listen("studio-return", home);
   listen("preferences", () => pane("s"));
   listen("choices-summary", () => pane("s", true));
-  listen("vm-open", () => pane("v", true));
   // Replay/checkpoints are a first-paint surface, not buried in History:
   // the strip sits in the VM card and opens the real past-runs view, where
   // each saved run opens its output + trajectory replay scrubber. The
@@ -344,7 +254,6 @@
   }
   const io = "IntersectionObserver" in window && !calm.matches ? new IntersectionObserver((es)=>es.forEach(e=>e.isIntersecting&&e.target.classList.add("in")),{threshold:.2}) : null;
   root.querySelectorAll(".reveal").forEach((el)=> io ? io.observe(el) : el.classList.add("in"));
-  window.addEventListener("resize", sky);
   mobile.onchange = layout;
   document.addEventListener("keydown", (e) => {
     if (root.hidden || $("popup").open) return;
@@ -372,13 +281,10 @@
   };
   listen("runtime", () => {
     openDialog(
-      "Choose runtime",
-      `<p>${paired() ? "Paired with " + text(settings.daemonTokenBase) : "Connect a daemon to use Claude Code."}</p><button id="choose-vm">${icon("pc")}Local VM · Claude Code</button><br>${hasUsableModel() ? '<button id="choose-tab">' + text(effectiveModel(settings.providerId)) + " · In this tab</button><br>" : ""}<button id="setup-studio">Connect daemon, Ollama or provider</button>`,
+      "Models",
+      `<p>One agent. Many models. Winkit routes each step and journals the choice.</p>${paired() ? '<button id="choose-vm">Paired agent</button><br>' : ""}${hasUsableModel() ? '<button id="choose-tab">' + text(effectiveModel(settings.providerId)) + " · In this tab</button><br>" : ""}<button id="setup-studio">Connect models / Ollama / daemon</button>`,
     );
-    listen("choose-vm", () => {
-      selectMode("claude");
-      if (!paired()) pane("s", true);
-    });
+    if ($("choose-vm")) listen("choose-vm", () => selectMode("claude"));
     if ($("choose-tab")) listen("choose-tab", () => selectMode("tab"));
     listen("setup-studio", () => {
       close();
@@ -495,23 +401,18 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
-  put(
-    "content-v",
-    '<div id="vm-host"></div><div id="vm-tools"></div><details><summary>Computer details</summary><div id="vm-info"></div></details>',
-  );
+  put("content-m",'<div id="models-list"></div>');
+  put("content-x",'<div id="contexts-list"></div>');
+  put("content-l",'<div id="tools-list"></div>');
   put(
     "content-t",
     `${row(button("replay-session", "Session replay") + button("past-studio", "Saved runs") + button("dashboard-studio", "Dashboard"))}<div id="stats"></div><input type="search" placeholder="Filter events" id="event-filter" aria-label="Filter events"><div id="timeline"></div>`,
-  );
-  put(
-    "content-b",
-    `${empty("Browser activity reported by Claude. Use the live VM for sign-in, never the task prompt.")}${row(button("handoff", "Open VM for sign-in"))}<div id="pages"></div>`,
   );
   put("content-f", '<div id="tree"></div><div id="file-preview"></div>');
   put("content-o", '<div id="versions"></div><div id="result-view"></div>');
   put(
     "content-s",
-    `<div id="studio-choices"></div><div id="runtime-details"></div>${row(button("pair-studio", "Pair daemon") + button("model-studio", "Set up provider / Ollama") + button("pick-runtime", "Choose runtime"))}<div class="row"><label>Claude model <select id="cc-model"><option value="">Machine default</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="opus">Opus</option></select></label><label>Estimated USD cap <input style="width:100px" type="number" min="0.01" max="10000" step="0.01" id="cc-cap" placeholder="None"></label><label><input type="checkbox" id="cc-plan"> Plan mode</label></div>${empty("Claude Code only. The CLI cap is estimated and can be exceeded. Requires support on the paired machine.")}<label>Next deadline <select id="next-deadline">${options}</select></label>${row(button("notifications", "Enable notifications") + button("density", "Compact density") + button("black", "Black theme"))}${row(button("classic", "Classic workspace") + '<a href="/apps/winkit/">Full settings ↗</a>')}`,
+    `<div id="studio-choices"></div><div id="runtime-details"></div>${row(button("pair-studio", "Pair daemon") + button("model-studio", "Set up provider / Ollama") + button("pick-runtime", "Models"))}<div class="row"><label>Claude model <select id="cc-model"><option value="">Machine default</option><option value="sonnet">Sonnet</option><option value="haiku">Haiku</option><option value="opus">Opus</option></select></label><label>Estimated USD cap <input style="width:100px" type="number" min="0.01" max="10000" step="0.01" id="cc-cap" placeholder="None"></label><label><input type="checkbox" id="cc-plan"> Plan mode</label></div>${empty("Claude Code only. The CLI cap is estimated and can be exceeded. Requires support on the paired machine.")}<label>Next deadline <select id="next-deadline">${options}</select></label>${row(button("notifications", "Enable notifications") + button("density", "Compact density") + button("black", "Black theme"))}${row(button("classic", "Classic workspace") + '<a href="/apps/winkit/">Full settings ↗</a>')}`,
   );
   for (const id of ["cc-model", "cc-cap", "cc-plan"]) {
     const el = $(id),
@@ -554,10 +455,6 @@
   listen("past-studio", renderPast);
   listen("dashboard-studio", renderDashboard);
   listen("replay-session", () => sync(true));
-  listen("handoff", async () => {
-    if (running && !paused) await control("pause");
-    pane("v", true);
-  });
   $("event-filter").oninput = (e) => {
     filter = e.target.value.toLowerCase();
     timeline();
@@ -636,79 +533,17 @@
       timeline();
       $("replay-session").disabled = !paired() || !!localRun;
     }
-    if (visible("v")) {
-      const frame = $("computer-screen").querySelector("iframe");
-      put("vm-info", $("computer-rows").innerHTML || empty(offline));
-      put(
-        "vm-tools",
-        row(
-          (running && !paused
-            ? button("take", "Pause agent for takeover")
-            : "") +
-            (frame && document.fullscreenEnabled
-              ? button("full", "Fullscreen")
-              : "") +
-            (frame && navigator.mediaDevices?.getDisplayMedia
-              ? button("snap", "Capture screen…")
-              : ""),
-        ),
-      );
-      if ($("take")) listen("take", () => control("pause"));
-      if ($("full"))
-        listen("full", () =>
-          $("computer-screen")
-            .requestFullscreen()
-            .catch(() => note("Fullscreen is not available.")),
-        );
-      if ($("snap")) listen("snap", capture);
-    }
-    if (visible("h"))
-      put(
-        "content-h",
-        events
-          .filter((e) =>
-            [
-              "message",
-              "thinking",
-              "plan",
-              "step",
-              "uncertainty",
-              "subgoal",
-              "verification",
-            ].includes(e.type),
-          )
-          .map(
-            (e) =>
-              `<time>${text(e.type)}</time><pre>${text(e.detail)
-                .replace(/- \[x\]/gi, "☑")
-                .replace(/- \[ \]/g, "☐")}</pre>`,
-          )
-          .join("") || empty("No agent plan or progress has been reported."),
-      );
-    if (visible("b"))
-      put(
-        "pages",
-        events
-          .filter(
-            (e) =>
-              /browser|webfetch|websearch/i.test(e.title) ||
-              /^https?:/.test(e.detail),
-          )
-          .reverse()
-          .map(describe)
-          .join("") || empty("No browser actions reported."),
-      );
     if (visible("s")) {
       put(
         "runtime-details",
-        `<p>${paired() ? text(settings.daemonTokenBase) : "Local VM · Not paired"}<br>${hasUsableModel() ? text(effectiveModel(settings.providerId)) : "No browser provider configured"}</p>${empty("Choose a local or VPS daemon address during pairing. Claude uses the model installed on that machine.")}`,
+        `<p>${paired() ? text(settings.daemonTokenBase) : "No paired agent"}<br>${hasUsableModel() ? text(effectiveModel(settings.providerId)) : "No browser provider configured"}</p>${empty("Choose a local or VPS daemon address during pairing. Claude uses the model installed on that machine.")}`,
       );
       $("notifications").textContent = $("notify-btn").textContent;
       $("notifications").disabled = $("notify-btn").disabled;
       $("next-deadline").value = settings.preset;
     }
     if (visible("o")) output();
-    if (visible("a") || visible("c") || visible("f")) workspace();
+    if (visible("a") || visible("c") || visible("f") || visible("l") || visible("m") || visible("x")) workspace();
   }
   async function capture() {
     let stream;
@@ -792,6 +627,17 @@
     changes = {},
     unavailable = new Set();
   function workspace() {
+    const missing0 = !paired() ? offline : "";
+    if (visible("m")) {
+      const connected = Object.entries(PROVIDERS).filter(([id]) => settings.keys?.[id] || settings.validated?.[id] || id === "ollama");
+      put("models-list", empty("One agent routes across your connected models. Every route choice lands in the trajectory.") + connected.map(([id,p]) => `<p class="metric"><b>${text(p.name)}</b> · ${text(effectiveModel(id))}<br>${id===settings.providerId?"Primary now":"Available for routing / fallback"}</p>`).join("") + row(button("connect-models","Connect more models")));
+      if ($("connect-models")) listen("connect-models", openSetup);
+    }
+    if (visible("x")) put("contexts-list", empty("Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap.") + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Resident tokens are counted in telemetry during a run; nothing is estimated here.</p>`);
+    if (visible("l")) {
+      const items = connections?.items || {};
+      put("tools-list", empty(missing0 || "Tools, MCP servers and skills are self-managed. Enabled does not verify credentials; consequential actions still ask.") + Object.entries(items).map(([n,v])=>`<p class="metric"><b>${text(n)}</b> · ${v?.enabled?"Enabled":"Disabled"}<br>${text(v?.scopes?.join(", ")||"")}</p>`).join("") + (Object.keys(items).length?"":empty("No tools/MCP/skills reported yet. Connect a daemon or connector to populate this — nothing is faked.")));
+    }
     const missing = (key) =>
       !paired()
         ? offline
@@ -966,7 +812,7 @@
       fetchPart("a", "/approvals", (d) => {
         approvals = d.approvals || [];
       }),
-      visible("c") && fetchPart("c", "/connectors", (d) => (connections = d)),
+      (visible("c") || visible("l")) && fetchPart("c", "/connectors", (d) => (connections = d)),
       visible("f") &&
         fetchPart("f", "/workspace/files", (d) => {
           files = d.files || [];
@@ -1001,7 +847,6 @@
     if (!live) return;
     for (const e of fresh) {
       const r = e.raw;
-      if (/computer|desktop|screenshot/i.test(e.title)) pane("v", true);
       if (
         e.type === "artifact" ||
         (e.title === "Write" && e.files.length) ||
@@ -1126,7 +971,7 @@
   $("direct-form").onsubmit=(e)=>{e.preventDefault();const v=$("direct-input").value.trim();if(!v)return;$("prompt").value=v;$("direct-input").value="";$("mission-objective").textContent=v;note(running?"Saved as your next mission — live steering is not available yet; it will not interrupt this run.":"Saved as your next mission. Press Start mission when ready.");$("studio-start").focus();};
   listen("mission-history",()=>$("studio-runs").click());
   listen("home-history",()=>$("studio-runs").click());
-  $("prompt").addEventListener("input",()=>{const v=$("prompt").value.trim();$("home-objective").textContent=v||"No mission yet — type one in the bar.";});
+  $("prompt").addEventListener("input",()=>{const v=$("prompt").value.trim();$("mission-objective").textContent=v||"No task yet.";});
   document.addEventListener("click",(e)=>{if(e.target.dataset?.artifact!=null)pane("o",true);});
   $("compose").onsubmit = async (e) => {
     e.preventDefault();
@@ -1142,7 +987,7 @@
     if (effectiveMode() === "claude" && !paired()) {
       state = "Offline";
       pane("s", true);
-      note("Pair your machine or pick Free keys / Local Ollama above. Your task is still here.");
+      note("Connect a model first. Your task is still here.");
       return;
     }
     if (effectiveMode() === "tab" && !hasUsableModel()) {
