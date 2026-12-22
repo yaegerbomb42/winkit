@@ -14,6 +14,7 @@ import {
   connectorActionRisk,
   connectorById,
   connectorConnectPlan,
+  connectorPermissionManifest,
   connectorScopeSummary,
   validateConnectRequest,
 } from "../../shared/connector-registry.mjs";
@@ -203,8 +204,20 @@ export function createPlatformRoutes({
       return { status: 200, body: { ok: true, approvals: approvalQueue.list(userId) } };
     }
     if (pathname === "/platform/approvals" && method === "POST") {
+      // Registry validation: for a registry connector the action must
+      // classify — an unrecognized action is default-denied here, not
+      // dispatched to the executor on approval, and the risk class is
+      // recorded on the entry. Custom (non-registry) connectors keep the
+      // generic approval path with risk honestly recorded as unknown.
+      let risk = null;
+      if (body?.connector != null && body.connector !== "" && connectorById(String(body.connector))) {
+        risk = connectorActionRisk(String(body.connector), body?.action);
+        if (risk === "unknown") {
+          return { status: 400, body: { error: "unrecognized action for connector (default-deny)", connector: String(body.connector), action: String(body?.action || "").slice(0, 120) } };
+        }
+      }
       try {
-        const res = approvalQueue.enqueue(userId, body || {});
+        const res = approvalQueue.enqueue(userId, { ...(body || {}), risk });
         if (!res.duplicate) {
           appendTelemetry(userId, {
             type: "approval.requested",
@@ -296,7 +309,7 @@ export function createPlatformRoutes({
       if (!connectorById(id)) return { status: 404, body: { error: "connector not found" } };
       if (!action && method === "GET") {
         const def = connectorById(id);
-        return { status: 200, body: { ok: true, connector: def, connectPlan: connectorConnectPlan(id) } };
+        return { status: 200, body: { ok: true, connector: def, connectPlan: connectorConnectPlan(id), manifest: connectorPermissionManifest(id) } };
       }
       if (action === "connect-plan" && method === "GET") {
         return { status: 200, body: { ok: true, plan: connectorConnectPlan(id) } };
@@ -306,14 +319,14 @@ export function createPlatformRoutes({
       }
       if (action === "connect" && method === "POST") {
         const valid = validateConnectRequest(id, body);
-        if (!valid.ok) return { status: 400, body: { error: "missing required fields", missing: valid.missing } };
-        const saved = connectConnector ? await connectConnector({ userId, connectorId: id, payload: body || {}, workspaceId }) : { ok: false, error: "connector connect is not configured on this daemon" };
+        if (!valid.ok) return { status: 400, body: { error: valid.unknownScopes?.length ? "scopes outside the connector permission manifest" : "missing required fields", missing: valid.missing, unknownScopes: valid.unknownScopes || [] } };
+        const saved = connectConnector ? await connectConnector({ userId, connectorId: id, payload: body || {}, grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion, workspaceId }) : { ok: false, error: "connector connect is not configured on this daemon" };
         if (saved?.ok) {
           appendTelemetry(userId, {
             type: "connector.connect",
             actor: "user",
             title: connectorById(id).name,
-            detail: "connected",
+            detail: "connected scopes=" + valid.grantedScopes.join(",") + " manifest=" + valid.manifestVersion,
             route: id,
             tokens: 0,
             cost: null,
@@ -324,7 +337,7 @@ export function createPlatformRoutes({
           // so credential gates know this credential name is present.
           try { extensionStore?.markConnected(userId, id); } catch { /* registry is best-effort vs the vault write that already landed */ }
         }
-        return { status: saved?.ok ? 200 : 400, body: saved || { error: "connect failed" } };
+        return { status: saved?.ok ? 200 : 400, body: saved?.ok ? { ...saved, grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion } : saved || { error: "connect failed" } };
       }
     }
 
