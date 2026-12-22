@@ -195,3 +195,46 @@ test("resume meta-persist failure: durable run:resumed frame recovers as error, 
   assert.equal(j.resume({}), true, "running-but-unpersisted retry persists once writes recover");
   assert.equal(JSON.parse(fs.readFileSync(j.metaFile, "utf8")).status, "running");
 });
+
+// Finish-frame durability (CEO1 2026-12-22 08:31): pause/resume journal a
+// durable lifecycle frame, finish did not — terminal state lived only in
+// meta. Meta-persist failure at finish + daemon restart before any retry
+// left disk meta "running": journalFor resurrected it as error and
+// pruneRunJournals marked interrupted:true, which the scheduler reads as
+// crash-cut and re-queues repeat-safe jobs — re-acting a completed/stopped
+// run. The run:finished frame must be the durable anchor.
+test("finish meta-persist failure + crash: durable run:finished frame recovers terminal, prune never marks interrupted", async () => {
+  const { pruneRunJournals, loadRunMeta } = await import("../daemon/runs/journal.mjs");
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-finish-crash", { dir, meta: { prompt: "p", pid: 424242 } });
+  j.append({ type: "assistant", message: { content: [{ type: "tool_use", id: "tu1", name: "Edit" }] } });
+  const runningMeta = fs.readFileSync(j.metaFile, "utf8");
+  blockMeta(j);
+  assert.equal(j.finish("completed", { exitCode: 0 }), false, "unpersisted terminal meta is surfaced");
+  unblockMeta(j);
+  fs.writeFileSync(j.metaFile, runningMeta);
+  const recovered = journalFor("run-finish-crash", dir);
+  assert.equal(recovered.meta.status, "completed", "recovery derives terminal status from the durable frame, not stale running meta");
+  assert.equal(recovered.meta.exitCode, 0);
+  assert.ok(recovered.meta.endedAt, "endedAt derived from the finish frame");
+  pruneRunJournals({ dir, alive: () => false });
+  const meta = loadRunMeta("run-finish-crash", dir);
+  assert.equal(meta.status, "completed");
+  assert.notEqual(meta.interrupted, true, "a finished run is not crash-cut");
+});
+
+test("stopped finish without result frame + crash: exactly one run:finished frame, recovers stopped", () => {
+  const dir = tmp("winkit-replay-");
+  const j = new RunJournal("run-stop-crash", { dir, meta: { prompt: "ship it", workspaceId: "default" } });
+  j.append({ n: 1 });
+  const runningMeta = fs.readFileSync(j.metaFile, "utf8");
+  blockMeta(j);
+  assert.equal(j.finish("stopped"), false);
+  unblockMeta(j);
+  assert.equal(j.finish("stopped"), true, "retry persists meta");
+  fs.writeFileSync(j.metaFile, runningMeta);
+  const recovered = journalFor("run-stop-crash", dir);
+  assert.equal(recovered.meta.status, "stopped", "user-stopped run never resurrects as interrupted/error");
+  const frames = recovered.readDisk(0);
+  assert.equal(frames.filter((f) => f.event === "run:finished").length, 1, "retry appends no second finish frame");
+});
