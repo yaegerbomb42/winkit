@@ -75,11 +75,11 @@ const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 const isObj = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Lowercase alphanumeric tokenizer; terms capped at 64 chars. */
+/** Lowercase unicode alphanumeric tokenizer; terms capped at 64 chars. */
 export function tokenize(text) {
   const out = [];
-  for (const m of String(text).toLowerCase().matchAll(/[a-z0-9]+/g)) {
-    out.push(m[0].slice(0, 64));
+  for (const m of String(text).toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)) {
+    out.push([...m[0]].slice(0, 64).join(""));
   }
   return out;
 }
@@ -158,20 +158,33 @@ function pageOpts(opts) {
   let kinds = null;
   if (o.kinds != null) {
     if (!Array.isArray(o.kinds)) throw validation("kinds must be an array");
-    kinds = new Set(o.kinds.filter((k) => KIND_SET.has(k)));
+    if (o.kinds.some((k) => !KIND_SET.has(k))) throw validation("unknown kind filter");
+    kinds = new Set(o.kinds);
   }
   const staleAfterMs = Number.isFinite(o.staleAfterMs) ? o.staleAfterMs : null;
   return { limitN, offset, kinds, staleAfterMs };
 }
 
 export class SearchService {
-  #now;
   #integrityKey;
   #owners = new Map(); // ownerId -> state
 
+  #nowFn;
   constructor({ now = () => Date.now(), integrityKey = null } = {}) {
-    this.#now = now;
-    this.#integrityKey = integrityKey == null ? null : String(integrityKey);
+    if (typeof now !== "function") throw validation("now must be a function");
+    this.#nowFn = now;
+    if (integrityKey != null
+        && (typeof integrityKey !== "string" || integrityKey.length < 16)) {
+      throw validation("integrityKey must be a string of at least 16 chars");
+    }
+    this.#integrityKey = integrityKey;
+  }
+  #now() {
+    const t = this.#nowFn();
+    if (!Number.isFinite(t) || t < 0 || t > 4102444800000) {
+      throw validation("now() must return epoch ms in [0, 2100-01-01]");
+    }
+    return t;
   }
 
   #state(ownerId, create = false) {
@@ -185,6 +198,8 @@ export class SearchService {
         tombstones: new Set(),
         totalTokens: 0,
         indexVersion: 0,
+        embeddingDim: null, embeddingDocs: 0,
+        sortedTerms: null, sortedTermsVersion: -1,
         audit: [], auditAnchor: "genesis",
       };
       this.#owners.set(ownerId, s);
@@ -229,19 +244,30 @@ export class SearchService {
     const contentHash = sha256(JSON.stringify([kind, title, body,
       embedding ? embedding.vec : null]));
     return { id, kind, title, body, tokens: tokens.length, terms, titleTerms,
+      postingTerms: new Set([...terms.keys(), ...titleTerms]),
       embedding, contentHash, truncatedChars, truncatedTokens };
   }
 
   #addPostings(s, doc) {
-    for (const [term, e] of doc.terms) {
+    // Title terms are searchable too (tf 1 when absent from body);
+    // phrase positions remain body-only via doc.terms.
+    for (const term of doc.postingTerms) {
       let p = s.postings.get(term);
       if (!p) { p = new Map(); s.postings.set(term, p); }
-      p.set(doc.id, e.tf);
+      p.set(doc.id, doc.terms.get(term)?.tf ?? 1);
     }
     s.totalTokens += doc.tokens;
+    if (doc.embedding) {
+      s.embeddingDim = doc.embedding.vec.length;
+      s.embeddingDocs++;
+    }
   }
   #dropPostings(s, doc) {
-    for (const term of doc.terms.keys()) {
+    if (doc.embedding && --s.embeddingDocs <= 0) {
+      s.embeddingDocs = 0;
+      s.embeddingDim = null;
+    }
+    for (const term of doc.postingTerms) {
       const p = s.postings.get(term);
       if (p) { p.delete(doc.id); if (p.size === 0) s.postings.delete(term); }
     }
@@ -249,9 +275,16 @@ export class SearchService {
   }
 
   index(ownerId, raw) {
+    checkOwner(ownerId);
     const doc = this.#normalize(raw);
     const s = this.#state(ownerId, true);
     const existing = s.docs.get(doc.id);
+    if (doc.embedding && s.embeddingDim !== null
+        && doc.embedding.vec.length !== s.embeddingDim
+        && !(existing?.embedding && s.embeddingDocs === 1)) {
+      throw validation("embedding dimension mismatch: index has "
+        + s.embeddingDim + ", document has " + doc.embedding.vec.length);
+    }
     if (existing && existing.contentHash === doc.contentHash) {
       return { id: doc.id, status: "unchanged", indexVersion: s.indexVersion,
         truncatedChars: doc.truncatedChars, truncatedTokens: doc.truncatedTokens };
@@ -294,6 +327,9 @@ export class SearchService {
     this.#dropPostings(s, doc);
     s.docs.delete(id);
     s.tombstones.add(id);
+    while (s.tombstones.size > SEARCH_LIMITS.docsPerOwner) {
+      s.tombstones.delete(s.tombstones.values().next().value);
+    }
     s.indexVersion++;
     this.#audit(s, "remove", { doc: sha256(id).slice(0, 16) });
     return { id, status: "removed", indexVersion: s.indexVersion };
@@ -351,9 +387,14 @@ export class SearchService {
     };
     for (const t of new Set(parsed.terms)) addTerm(t, 1);
     let expansionsTruncated = false;
+    if (parsed.prefixes.length
+        && s.sortedTermsVersion !== s.indexVersion) {
+      s.sortedTerms = [...s.postings.keys()].sort(cmp);
+      s.sortedTermsVersion = s.indexVersion;
+    }
     for (const prefix of new Set(parsed.prefixes)) {
       let n = 0;
-      for (const term of [...s.postings.keys()].sort(cmp)) {
+      for (const term of s.sortedTerms) {
         if (!term.startsWith(prefix)) continue;
         if (n >= SEARCH_LIMITS.maxPrefixExpansions) { expansionsTruncated = true; break; }
         addTerm(term, 0.5); n++;
@@ -367,12 +408,17 @@ export class SearchService {
         const first = doc.terms.get(phrase[0]);
         let ok = false;
         if (first) {
-          outer: for (const pos of first.positions) {
-            for (let i = 1; i < phrase.length; i++) {
-              const e = doc.terms.get(phrase[i]);
-              if (!e || !e.positions.includes(pos + i)) continue outer;
+          const sets = phrase.map((t) => {
+            const e = doc.terms.get(t);
+            return e ? new Set(e.positions) : null;
+          });
+          if (sets.every(Boolean)) {
+            outer: for (const pos of first.positions) {
+              for (let i = 1; i < phrase.length; i++) {
+                if (!sets[i].has(pos + i)) continue outer;
+              }
+              ok = true; break;
             }
-            ok = true; break;
           }
         }
         if (ok) cur.score *= 1.5; else scores.delete(id);
@@ -454,13 +500,14 @@ export class SearchService {
     if (!s) return { results: [], total: 0, truncated: false, indexVersion: 0 };
     const { scores: text } = this.#textScores(s, parsed);
     const vec = embedding == null ? new Map() : this.#vectorScores(s, embedding);
-    const maxText = Math.max(0, ...[...text.values()].map((v) => v.score));
+    let maxText = 0;
+    for (const v of text.values()) if (v.score > maxText) maxText = v.score;
     const ids = new Set([...text.keys(), ...vec.keys()]);
     const ranked = [...ids].map((id) => {
       const textScore = text.get(id)?.score ?? 0;
       const vectorScore = vec.get(id) ?? 0;
       const normText = maxText > 0 ? textScore / maxText : 0;
-      const normVec = (vectorScore + 1) / 2;
+      const normVec = vec.has(id) ? (vectorScore + 1) / 2 : 0;
       const score = (textWeight * normText + vectorWeight * normVec)
         / (textWeight + vectorWeight);
       return [s.docs.get(id), { score, textScore, vectorScore }];
@@ -502,10 +549,11 @@ export class SearchService {
         ownerId,
         indexVersion: s.indexVersion,
         tombstones: [...s.tombstones].sort(cmp),
+        audit: s.audit.map((e) => ({ ...e })), auditAnchor: s.auditAnchor,
         docs: [...s.docs.values()].sort((a, b) => cmp(a.id, b.id)).map((d) => ({
           id: d.id, kind: d.kind, title: d.title, body: d.body,
           indexedAt: d.indexedAt,
-          embedding: d.embedding ? d.embedding.vec : null,
+          embedding: d.embedding ? d.embedding.vec.slice() : null,
         })),
       }));
     const payload = JSON.stringify({ version: 1, owners });
@@ -520,6 +568,7 @@ export class SearchService {
       throw integrity("snapshot shape invalid");
     }
     if (snap.owners.length > SEARCH_LIMITS.maxOwners) throw limit("snapshot owner cap");
+    try { snap = structuredClone(snap); } catch { throw integrity("snapshot not cloneable"); }
     const payload = JSON.stringify({ version: 1, owners: snap.owners });
     const expected = this.#digest(payload);
     const a = Buffer.from(expected);
@@ -535,15 +584,46 @@ export class SearchService {
       checkOwner(entry.ownerId);
       if (fresh.has(entry.ownerId)) throw integrity("duplicate owner in snapshot");
       if (entry.docs.length > SEARCH_LIMITS.docsPerOwner) throw limit("snapshot doc cap");
+      if (entry.tombstones.length > SEARCH_LIMITS.docsPerOwner
+          || entry.tombstones.some((t) => typeof t !== "string"
+            || t.length === 0 || t.length > SEARCH_LIMITS.maxIdChars)) {
+        throw integrity("snapshot tombstones invalid");
+      }
+      const audit = entry.audit ?? [];
+      if (!Array.isArray(audit) || audit.length > SEARCH_LIMITS.maxAuditEntries) {
+        throw integrity("snapshot audit invalid");
+      }
       const s = { docs: new Map(), postings: new Map(),
-        tombstones: new Set(entry.tombstones.filter((t) => typeof t === "string")),
+        tombstones: new Set(entry.tombstones),
         totalTokens: 0,
-        indexVersion: Number.isFinite(entry.indexVersion) ? entry.indexVersion : 0,
-        audit: [], auditAnchor: "genesis" };
+        indexVersion: Number.isSafeInteger(entry.indexVersion)
+          && entry.indexVersion >= 0 ? entry.indexVersion : 0,
+        embeddingDim: null, embeddingDocs: 0,
+        sortedTerms: null, sortedTermsVersion: -1,
+        audit: audit.map((e) => ({ ...e })),
+        auditAnchor: typeof entry.auditAnchor === "string"
+          && entry.auditAnchor.length <= 64 ? entry.auditAnchor : "genesis" };
+      let prev = s.auditAnchor;
+      for (const e of s.audit) {
+        if (!e || e.prev !== prev || typeof e.hash !== "string") {
+          throw integrity("snapshot audit chain invalid");
+        }
+        const { hash, ...rest } = e;
+        if (sha256(JSON.stringify(rest)) !== hash) {
+          throw integrity("snapshot audit chain invalid");
+        }
+        prev = hash;
+      }
       for (const raw of entry.docs) {
         const doc = this.#normalize(raw); // re-redacts on restore
         if (s.docs.has(doc.id)) throw integrity("duplicate document in snapshot");
-        doc.indexedAt = Number.isFinite(raw.indexedAt) ? raw.indexedAt : this.#now();
+        if (doc.embedding && s.embeddingDim !== null
+            && doc.embedding.vec.length !== s.embeddingDim) {
+          throw integrity("snapshot embedding dimensions inconsistent");
+        }
+        doc.indexedAt = Number.isFinite(raw.indexedAt)
+          && raw.indexedAt >= 0 && raw.indexedAt <= 4102444800000
+          ? raw.indexedAt : this.#now();
         if (s.totalTokens + doc.tokens > SEARCH_LIMITS.tokensPerOwner) {
           throw limit("snapshot token cap");
         }

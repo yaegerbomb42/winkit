@@ -130,20 +130,20 @@ test("freshness label: indexedAt + stale flag", () => {
 });
 
 test("snapshot/restore: round-trip, tamper rejected, re-redaction", () => {
-  const s = svc({ integrityKey: "test-key" });
+  const s = svc({ integrityKey: "test-key-0123456789" });
   s.index("alice", doc("d1", "alpha beta", { embedding: [1, 2] }));
   s.index("bob", doc("d2", "gamma delta"));
   const snap = s.snapshot();
-  const s2 = svc({ integrityKey: "test-key" });
+  const s2 = svc({ integrityKey: "test-key-0123456789" });
   s2.restore(snap);
   assert.equal(s2.search("alice", "alpha").total, 1);
   assert.equal(s2.search("alice", "gamma").total, 0);
   assert.equal(s2.searchVector("alice", [1, 2]).total, 1);
   const tampered = JSON.parse(JSON.stringify(snap));
   tampered.owners[0].docs[0].body = "injected term";
-  assert.throws(() => svc({ integrityKey: "test-key" }).restore(tampered),
+  assert.throws(() => svc({ integrityKey: "test-key-0123456789" }).restore(tampered),
     (e) => e.code === "INTEGRITY");
-  assert.throws(() => svc({ integrityKey: "wrong" }).restore(snap),
+  assert.throws(() => svc({ integrityKey: "wrong-key-0123456789" }).restore(snap),
     (e) => e.code === "INTEGRITY");
 });
 
@@ -166,4 +166,54 @@ test("hostile input: deep nesting, non-strings, capacity", () => {
   assert.throws(() => s.search("alice", 42), (e) => e.code === "VALIDATION");
   assert.equal(s.search("alice", "").total, 0);
   assert.equal(s.search("nobody", "anything").total, 0);
+});
+
+test("audit 0915: title terms searchable, unicode tokenized", () => {
+  const s = new SearchService();
+  s.index("o1", { id: "d1", title: "Zebra handbook", body: "plain body text" });
+  assert.equal(s.search("o1", "zebra").total, 1);
+  s.index("o1", { id: "d2", title: "Café notes", body: "résumé über alles" });
+  assert.equal(s.search("o1", "café").total, 1);
+  assert.equal(s.search("o1", "résumé").total, 1);
+  s.remove("o1", "d1");
+  assert.equal(s.search("o1", "zebra").total, 0);
+});
+
+test("audit 0915: embedding dimension enforced at index, not query-bricking", () => {
+  const s = new SearchService();
+  s.index("o1", { id: "d1", body: "vector doc", embedding: [1, 0] });
+  assert.throws(() => s.index("o1", { id: "d2", body: "other", embedding: [1, 0, 0] }),
+    (e) => e instanceof SearchError && e.code === "VALIDATION");
+  assert.equal(s.searchVector("o1", [1, 0]).total, 1);
+  s.remove("o1", "d1");
+  s.index("o1", { id: "d2", body: "other", embedding: [1, 0, 0] });
+  assert.equal(s.searchVector("o1", [1, 0, 0]).total, 1);
+});
+
+test("audit 0915: snapshot does not alias embeddings, audit survives restore", () => {
+  const s = new SearchService();
+  s.index("o1", { id: "d1", body: "vector doc", embedding: [1, 0] });
+  const snap = s.snapshot();
+  snap.owners[0].docs[0].embedding[0] = 999;
+  assert.equal(s.searchVector("o1", [1, 0]).results[0].score, 1);
+  const snap2 = s.snapshot();
+  const restored = new SearchService();
+  restored.restore(snap2);
+  assert.ok(restored.getAudit("o1").length >= 1);
+  assert.equal(restored.verifyAudit("o1"), true);
+});
+
+test("audit 0915: hybrid missing modality scores zero, invalid kinds/clock/key rejected", () => {
+  const s = new SearchService();
+  s.index("o1", { id: "d1", body: "alpha alpha alpha" });
+  const out = s.searchHybrid("o1", { query: "alpha", embedding: [1, 0] });
+  assert.equal(out.results[0].vectorScore, 0);
+  assert.equal(out.results[0].score, 0.5); // textWeight*normText/(sum), no free 0.25
+  assert.throws(() => s.search("o1", "alpha", { kinds: ["bogus"] }),
+    (e) => e instanceof SearchError && e.code === "VALIDATION");
+  assert.throws(() => new SearchService({ integrityKey: "short" }),
+    (e) => e instanceof SearchError);
+  const nan = new SearchService({ now: () => NaN });
+  assert.throws(() => nan.index("o1", { id: "d", body: "x" }),
+    (e) => e instanceof SearchError);
 });
