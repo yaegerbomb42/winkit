@@ -534,7 +534,7 @@ assert.ok(js.includes("config: normalizeRunConfig(runConfig())"), "config sent t
 assert.ok(js.includes("fallbackChain"), "fallback chain sent to daemon");
 assert.ok(js.includes('runConfig().fallback === "primary-only"'), "fallback choice wired in browser");
 assert.ok(js.includes('id="view-toggles"') || html.includes('id="view-toggles"'), "optional view toggles present");
-for (const v of ["VM","Telemetry","Thinking","Files","Output"])
+for (const v of ["Computer","Telemetry","Thinking","Files","Output"])
   assert.ok(js.includes('"'+v+'"'), "view toggle "+v);
 const normalizeRunConfig = new Function("RUN_CONFIG_OPTIONS", "RUN_CONFIG_DEFAULTS",
   extract("normalizeRunConfig") + "\nreturn normalizeRunConfig;")(
