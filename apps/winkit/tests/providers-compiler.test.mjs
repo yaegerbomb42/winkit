@@ -94,6 +94,65 @@ test("pre-parser redacts URL/basic/cookie/token credential shapes (Stage B sees 
   assert.ok(plain.redactedInput.includes("87654321"), "tokens budget is not a secret");
 });
 
+
+test("pre-parser redacts generic credential names/shapes (Stage B sees none)", () => {
+  const s = "Zq9UnknownFormatSecretValue123456";
+  // Assignment names whose last word is key/auth/credential(s)/passwd, or
+  // that carry secret/password as a word: captured as the provider secret.
+  const captured = [
+    `{"key":"${s}","baseUrl":"https://api.example.com/v1","model":"m"}`,
+    `OPENAI_KEY=${s}\nhttps://api.openai.com/v1`,
+    `{"secretKey":"${s}","model":"m"}`,
+    `privateKey: ${s}`,
+    `{"accessKey":"${s}"}`,
+    `credentials: ${s}`,
+    `auth: ${s}`,
+    `Authorization: ${s}\nhttps://api.example.com/v1`,
+    `X-Auth: ${s}`,
+    `passwd=${s}`,
+    `Bearer:${s}`,
+  ];
+  for (const paste of captured) {
+    const r = preParseProviderInput(paste);
+    assert.ok(!r.redactedInput.includes(s), `secret redacted: ${paste.slice(0, 40)}`);
+    assert.equal(r.secretMap[r.draft.secretRef], s, `secret captured: ${paste.slice(0, 40)}`);
+  }
+  // Non-provider credential shapes and signature params: removed from the
+  // Stage B view but never captured as the provider key.
+  const foreign = [
+    `sk_live_${"a".repeat(24)}`,
+    `ghp_${"b".repeat(36)}`,
+    `hf_${"c".repeat(34)}`,
+    `AKIA${"D".repeat(16)}`,
+    `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.${"e".repeat(43)}`,
+  ];
+  for (const f of foreign) {
+    const r = preParseProviderInput(`pasted alongside https://api.example.com/v1 model=m ${f}`);
+    assert.ok(!r.redactedInput.includes(f), `foreign credential redacted: ${f.slice(0, 12)}`);
+    assert.ok(!Object.values(r.secretMap).includes(f), "foreign credential not captured as provider key");
+  }
+  const pemBody = "F".repeat(64);
+  const pem = preParseProviderInput(`-----BEGIN ${"PRIVATE"} KEY-----\n${pemBody}\n-----END ${"PRIVATE"} KEY-----\nhttps://api.example.com/v1`);
+  assert.ok(!pem.redactedInput.includes(pemBody), "PEM body redacted");
+  const pemOpen = preParseProviderInput(`-----BEGIN RSA ${"PRIVATE"} KEY-----\n${pemBody}`);
+  assert.ok(!pemOpen.redactedInput.includes(pemBody), "unterminated PEM redacted to end");
+  for (const q of ["sig", "signature"]) {
+    const r = preParseProviderInput(`https://api.example.com/v1?${q}=${s}&model=m`);
+    assert.ok(!r.redactedInput.includes(s), `${q}= redacted`);
+    assert.ok(!Object.values(r.secretMap).includes(s), `${q}= not captured as provider key`);
+  }
+  for (const paste of [`curl -u user:${s} https://api.example.com/v1`, `curl --user=user:${s} https://api.example.com/v1`]) {
+    const r = preParseProviderInput(paste);
+    assert.ok(!r.redactedInput.includes(s), `curl user password redacted: ${paste.slice(0, 24)}`);
+    assert.ok(!Object.values(r.secretMap).includes(s), "curl password not captured as provider key");
+  }
+  // Non-secret lookalikes stay readable: budgets, counts, model ids, sort keys.
+  const plain = preParseProviderInput("max_tokens=12345678 tokenCount=87654321 model=some-model-1 monkey=banana-split-9");
+  assert.ok(plain.redactedInput.includes("12345678"), "max_tokens readable");
+  assert.ok(plain.redactedInput.includes("87654321"), "tokenCount readable");
+  assert.ok(plain.redactedInput.includes("banana-split-9"), "monkey is not a key assignment");
+});
+
 test("pre-parser host identity comes from the parsed hostname, not substrings", () => {
   const s = "Zq9UnknownFormatSecretValue123456";
   // Userinfo spoof: the real host is evil.example, not Anthropic.
