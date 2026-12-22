@@ -120,7 +120,11 @@
     started = 0,
     budget = null,
     elapsed = 0,
-    localRun = null;
+    localRun = null,
+    multi = null,
+    multiLoaded = false,
+    multiBusy = "",
+    multiError = "";
   const paired = () =>
     settings.daemonTokenBase && daemonTokenFor(settings.daemonTokenBase);
   const effectiveMode = () => mode === "auto" ? (paired() ? "claude" : "tab") : mode;
@@ -405,6 +409,26 @@
   put("content-m",'<button id="add-provider" class="go">+ Add provider — 330+ providers, paste a key</button><div id="models-list"></div>');
   listen("add-provider", () => window.openProviderPicker && openProviderPicker());
   put("content-x",'<div id="contexts-list"></div>');
+  $("contexts-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-multi-toggle]");
+    if (!b || multiBusy) return;
+    const id = b.getAttribute("data-multi-toggle");
+    if (!id) return;
+    const enabled = b.getAttribute("data-enabled") !== "true";
+    multiBusy = id;
+    multiError = "";
+    b.disabled = true;
+    try {
+      multi = await api("/contexts/multi", { id, enabled });
+      multiLoaded = true;
+      unavailable.delete("x");
+    } catch (err) {
+      multiError = "Could not " + (enabled ? "enable" : "disable") + " context plug " + id + ": " + (err && err.message ? err.message : String(err));
+    } finally {
+      multiBusy = "";
+      render();
+    }
+  });
   put("content-l",'<div id="tools-list"></div>');
   put(
     "content-t",
@@ -628,6 +652,64 @@
   let previous = null,
     changes = {},
     unavailable = new Set();
+  function multiContextPanel() {
+    if (!paired()) return empty(offline);
+    if (unavailable.has("x"))
+      return empty("Multi-context telemetry unavailable on this daemon — it may be unreachable or too old to expose /contexts/multi. Nothing here is estimated.");
+    if (!multiLoaded || !multi)
+      return empty("Loading multi-context telemetry from the paired daemon…");
+    const m = multi;
+    if (m.available === false)
+      return empty(m.reason || "Multi-context manager is off on this daemon (WINKIT_CONTEXT_OS=off).");
+    const plugs = Array.isArray(m.plugs) ? m.plugs : [];
+    const stats = m.stats || {};
+    const cap = Math.max(0, Number(m.turnCap) || 0);
+    const pct = Math.max(0, Math.min(100, Number(m.capUsedPct) || 0));
+    const tt = m.turnTokens;
+    const num = (v) => Math.max(0, Number(v) || 0);
+    const n = (v) => fmtTokens(num(v));
+    const ingestedTokens = m.naiveIngestedTokens != null
+      ? num(m.naiveIngestedTokens)
+      : plugs.reduce((sum, p) => sum + num(p.ingestedTokens), 0);
+    const residentTokens = plugs.reduce((sum, p) => sum + num(p.residentTokens), 0);
+    const capLine = tt
+      ? "Last turn " + n(tt.last) + " / " + n(cap) + " cap tokens · " + pct + "% used (max " + n(tt.max) + ", avg " + n(tt.avg) + ")"
+      : "No turn assembled yet — 0% of the " + n(cap) + " turn cap.";
+    const statsHtml = '<div class="multi-stats">' + [
+      ["Resident tokens", n(residentTokens), "across " + plugs.length + " plug" + (plugs.length === 1 ? "" : "s") + " (budgeted working set)"],
+      ["Ingested tokens", n(ingestedTokens), num(stats.ingested) + " items ingested"],
+      ["Deduped tokens", n(stats.dedupedTokens), num(stats.deduped) + " duplicate items stored once"],
+      ["Compaction savings", n(stats.compactionSavedTokens), num(stats.compactions) + " pass(es) · " + num(stats.compactedPages) + " pages · " + num(stats.summaryMemoEntries) + " memo entries"],
+      ["Saved vs naive", m.savedVsNaivePct == null ? "—" : m.savedVsNaivePct + "%", m.savedVsNaivePct == null ? "needs a measured turn" : "last turn vs naive dump"],
+      ["Protected overflows", String(num(stats.protectedOverflows)), "pinned recall alone exceeded the cap"]
+    ].map(([label, value, detail]) =>
+      '<div class="metric"><b>' + text(label) + '</b> · ' + text(value) + '<br><small>' + text(detail) + '</small></div>'
+    ).join("") + '</div>';
+    const meter = '<div class="ctx-meter"><label for="multi-cap">Turn cap · ' + text(capLine) + '</label>' +
+      '<progress id="multi-cap" max="100" value="' + pct + '" aria-label="Turn cap used"></progress></div>';
+    const plugsHtml = plugs.length
+      ? plugs.slice().sort((a, b) =>
+          (Number(b.priority) || 0) - (Number(a.priority) || 0) || String(a.id).localeCompare(String(b.id))
+        ).map((p) => {
+          const id = String(p.id == null ? "" : p.id);
+          const en = p.enabled !== false;
+          const busy = multiBusy === id;
+          return '<div class="metric multi-plug" data-context-plug="' + text(id) + '">' +
+            '<div class="multi-plug-head"><b>' + text(id) + '</b><span>' + text(p.kind || "custom") +
+            ' · priority ' + text(p.priority) + ' · ' + (en ? "enabled" : "disabled") + '</span><span class="spacer"></span>' +
+            '<button type="button" data-multi-toggle="' + text(id) + '" data-enabled="' + (en ? "true" : "false") + '"' +
+            (busy ? " disabled" : "") + '>' + (busy ? "Saving…" : en ? "Disable" : "Enable") + '</button></div>' +
+            '<div>' + num(p.pages) + ' pages · resident ' + n(p.residentTokens) + ' / ' + n(p.budgetTokens) + ' tokens</div>' +
+            '<div>ingested ' + n(p.ingestedTokens) + ' · deduped ' + n(p.dedupedTokens) +
+            ' · last refresh ' + text(p.lastRefreshAt ? new Date(p.lastRefreshAt).toLocaleTimeString() : "never") + '</div></div>';
+        }).join("")
+      : empty("No context plugs yet — plug task, repo, docs, chat, tools, memory, web or custom sources in the daemon and their resident, ingested and deduped tokens, cap meter and compaction savings appear here. Nothing is faked.");
+    return '<p class="multi-meta"><small>Daemon multi-context view() · turn ' + text(m.turn) +
+      ' · version ' + text(m.version || "—") + ' · telemetry only, no page bodies.</small></p>' +
+      meter + statsHtml +
+      (multiError ? '<p class="metric" role="status">' + text(multiError) + '</p>' : "") +
+      '<h4>Plugs</h4>' + plugsHtml;
+  }
   function workspace() {
     const missing0 = !paired() ? offline : "";
     if (visible("m")) {
@@ -635,7 +717,7 @@
       put("models-list", empty("One agent routes across your connected models. Every route choice lands in the trajectory.") + connected.map(([id,p]) => `<p class="metric"><b>${text(p.name)}</b> · ${text(effectiveModel(id))}<br>${id===settings.providerId?"Primary now":"Available for routing / fallback"}</p>`).join("") + row(button("connect-models","Connect more models")));
       if ($("connect-models")) listen("connect-models", openSetup);
     }
-    if (visible("x")) put("contexts-list", empty("Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap.") + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Resident tokens are counted in telemetry during a run; nothing is estimated here.</p>`);
+    if (visible("x")) put("contexts-list", multiContextPanel() + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap. Resident tokens are counted in daemon telemetry during a run; nothing is estimated here.</p>`);
     if (visible("l")) {
       const items = connections?.items || {};
       put("tools-list", empty(missing0 || "Tools, MCP servers and skills are self-managed. Enabled does not verify credentials; consequential actions still ask.") + Object.entries(items).map(([n,v])=>`<p class="metric"><b>${text(n)}</b> · ${v?.enabled?"Enabled":"Disabled"}<br>${text(v?.scopes?.join(", ")||"")}</p>`).join("") + (Object.keys(items).length?"":empty("No tools/MCP/skills reported yet. Connect a daemon or connector to populate this — nothing is faked.")));
@@ -808,6 +890,7 @@
         if (key === "a") approvals = [];
         if (key === "c") connections = null;
         if (key === "f") files = [];
+        if (key === "x") { multi = null; multiLoaded = false; }
       }
     };
     await Promise.all([
@@ -815,6 +898,12 @@
         approvals = d.approvals || [];
       }),
       (visible("c") || visible("l")) && fetchPart("c", "/connectors", (d) => (connections = d)),
+      visible("x") &&
+        fetchPart("x", "/contexts/multi", (d) => {
+          multi = d;
+          multiLoaded = true;
+          multiError = "";
+        }),
       visible("f") &&
         fetchPart("f", "/workspace/files", (d) => {
           files = d.files || [];
@@ -915,7 +1004,10 @@
       render();
       await auxiliary();
     } catch (err) {
-      if (token === epoch) state = "Connection uncertain · " + err.message;
+      if (token === epoch) {
+        state = "Connection uncertain · " + err.message;
+        if (visible("x")) unavailable.add("x");
+      }
     } finally {
       busy = false;
       render();
