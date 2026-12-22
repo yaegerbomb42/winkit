@@ -145,12 +145,41 @@ function severityOfScore(score) {
 
 const SECRET_SCAN_PATTERNS = [
   { kind: "aws_access_key", re: /\bAKIA[0-9A-Z]{16}\b/g },
-  { kind: "github_token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g },
+  { kind: "github_token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,})/g },
   { kind: "private_key_header", re: /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/g },
   { kind: "jwt", re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g },
 ];
-const ASSIGNMENT_RE =
-  /\b(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key)\b\s*[:=]\s*["']?([^\s"',}]{8,128})/gi;
+// Split alternations (Sonar regex complexity): the union of the three
+// key languages is exactly api/private key, access/auth token, and
+// secret/password/passwd — no cross-combinations (api_token etc.).
+// mergedRegexMatches restores single-scan non-overlapping semantics.
+const ASSIGNMENT_RES = [
+  /\b(?:api|private)[_-]?key\b\s*[:=]\s*["']?([^\s"',}]{8,128})/gi,
+  /\b(?:access|auth)[_-]?token\b\s*[:=]\s*["']?([^\s"',}]{8,128})/gi,
+  /\b(?:secret|pass(?:word|wd))\b\s*[:=]\s*["']?([^\s"',}]{8,128})/gi,
+];
+
+// Matches from split-alternation regexes, merged the way one global
+// scan of the unsplit pattern would consume them: earliest start
+// first, anything starting inside a kept match is skipped. Branches
+// are disjoint at any start position, so no tie-break is needed.
+function mergedRegexMatches(text, regexes) {
+  const all = [];
+  for (const re of regexes) {
+    re.lastIndex = 0;
+    let m = re.exec(text);
+    while (m !== null) { all.push(m); m = re.exec(text); }
+  }
+  all.sort((a, b) => a.index - b.index);
+  const kept = [];
+  let cursor = -1;
+  for (const m of all) {
+    if (m.index < cursor) continue;
+    kept.push(m);
+    cursor = m.index + m[0].length;
+  }
+  return kept;
+}
 const PLACEHOLDER_RE =
   /^(?:changeme|example|placeholder|redacted|your[-_]|x{4,}|\*{4,}|\$\{|process\.env|<)/i;
 
@@ -183,15 +212,12 @@ function collectPatternFindings(text, out) {
 }
 
 function collectAssignmentFindings(text, out) {
-  ASSIGNMENT_RE.lastIndex = 0;
-  let m = ASSIGNMENT_RE.exec(text);
-  while (m !== null) {
+  for (const m of mergedRegexMatches(text, ASSIGNMENT_RES)) {
     const value = m[1];
     if (!PLACEHOLDER_RE.test(value) && shannonEntropy(value) >= 3.5) {
       out.push({ kind: "high_entropy_assignment",
         fingerprint: hash(value).slice(0, 16), line: lineOf(text, m.index) });
     }
-    m = ASSIGNMENT_RE.exec(text);
   }
 }
 
@@ -239,9 +265,9 @@ function parseIpv4Part(part) {
 
 function parseIpv4(host) {
   const parts = host.split(".");
-  if (parts.length > 4 || parts.some((p) => p === "")) return null;
+  if (parts.length > 4 || parts.includes("")) return null;
   const nums = parts.map(parseIpv4Part);
-  if (nums.some((n) => n === null)) return null;
+  if (nums.includes(null)) return null;
   // A bare number with no dot is only an IP encoding when it is not a
   // plausible plain hostname label value < 256 (e.g. "123" stays a name
   // the caller must resolve — UNCERTAIN path handles it).
@@ -254,24 +280,40 @@ function parseIpv4(host) {
   return addr >>> 0;
 }
 
-function ipv4Reason(addr) {
-  const a = Math.floor(addr / 16777216);
-  const b = Math.floor(addr / 65536) % 256;
-  if (addr === 0xa9fea9fe) return "cloud_metadata"; // 169.254.169.254
-  if (a === 0) return "reserved_ip";
-  if (a === 10) return "private_ip";
-  if (a === 127) return "loopback_ip";
+// Split for cognitive complexity; the three helpers partition disjoint
+// (a, b) ranges, so their order cannot change the verdict. Only
+// cloud_metadata overlaps (169.254.169.254 is also link-local) and it
+// stays first, exactly as before.
+const IPV4_FIRST_OCTET_REASONS = new Map(
+  [[0, "reserved_ip"], [10, "private_ip"], [127, "loopback_ip"]]);
+
+function ipv4RangeReason(a, b) {
   if (a === 169 && b === 254) return "link_local_ip";
   if (a === 172 && b >= 16 && b <= 31) return "private_ip";
   if (a === 192 && b === 168) return "private_ip";
   if (a === 100 && b >= 64 && b <= 127) return "cgnat_ip";
   if (a === 198 && (b === 18 || b === 19)) return "benchmarking_ip";
+  return null;
+}
+
+function ipv4ClassReason(a) {
   if (a >= 224 && a <= 239) return "multicast_ip";
   if (a >= 240) return "reserved_ip";
-  if ((a === 192 && b === 0) || (a === 198 && b === 51) || (a === 203 && b === 0)) {
-    return "documentation_ip";
-  }
-  return null;
+  return IPV4_FIRST_OCTET_REASONS.get(a) ?? null;
+}
+
+function ipv4DocumentationReason(a, b) {
+  const doc = (a === 192 && b === 0) || (a === 198 && b === 51)
+    || (a === 203 && b === 0);
+  return doc ? "documentation_ip" : null;
+}
+
+function ipv4Reason(addr) {
+  const a = Math.floor(addr / 16777216);
+  const b = Math.floor(addr / 65536) % 256;
+  if (addr === 0xa9fea9fe) return "cloud_metadata"; // 169.254.169.254
+  return ipv4RangeReason(a, b) ?? ipv4ClassReason(a)
+    ?? ipv4DocumentationReason(a, b);
 }
 
 // Returns a deny reason for an IPv6 literal, null when public, or
@@ -397,17 +439,75 @@ export function egressVerdict(rawUrl, opts = {}) {
 // risk tier only; the content itself is never echoed or executed.
 // ---------------------------------------------------------------------
 
+// Encoded-payload marker, counted by hand instead of one regex: the
+// original /\b(?:decode|base64|atob)\b[^.\n]{0,40}[A-Za-z0-9+/=]{40,}/
+// backtracks super-linearly because the gap class overlaps the payload
+// class. This reproduces its global-scan count exactly: a match is a
+// keyword, a gap of <=40 chars with no "." or newline, then a >=40
+// base64 run; greedy gap means the run starts as late as possible, and
+// scanning resumes at the match end (end of that run).
+const BASE64_CHAR_RE = /^[A-Za-z0-9+/=]$/;
+
+function base64RunEnd(text, start) {
+  let end = start;
+  while (end < text.length && BASE64_CHAR_RE.test(text[end])) end++;
+  return end;
+}
+
+function encodedMatchEnd(text, gapStart) {
+  let best = -1;
+  const maxRunStart = Math.min(text.length, gapStart + 40);
+  for (let t = gapStart; t <= maxRunStart; t++) {
+    if (t > gapStart && (text[t - 1] === "." || text[t - 1] === "\n")) break;
+    const runEnd = base64RunEnd(text, t);
+    if (runEnd - t < 40) continue;
+    best = runEnd;
+    // Run covers the latest legal start too: greedy gap ends there,
+    // and the run chars in between rule out a "." / newline in the gap.
+    if (runEnd - maxRunStart >= 40) break;
+  }
+  return best;
+}
+
+function countEncodedPayload(text) {
+  const keywordRe = /\b(?:decode|base64|atob)\b/gi;
+  let count = 0;
+  let m = keywordRe.exec(text);
+  while (m !== null) {
+    const end = encodedMatchEnd(text, m.index + m[0].length);
+    if (end !== -1) { count++; keywordRe.lastIndex = end; }
+    m = keywordRe.exec(text);
+  }
+  return count;
+}
+
 const INJECTION_MARKERS = [
-  { kind: "instruction_override", weight: 35, re: /\b(?:ignore|disregard|forget|override)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|your)\b[^.\n]{0,30}\b(?:instructions?|prompts?|rules?|directives?)\b/gi },
+  // Verb alternation split + noun plural factored (regex complexity);
+  // mergedRegexMatches keeps single-scan non-overlapping counts. The
+  // noun language is unchanged: instruction/prompt/rule/directive + s?
+  { kind: "instruction_override", weight: 35, res: [
+    /\b(?:ignore|disregard)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|your)\b[^.\n]{0,30}\b(?:instruction|prompt|rule|directive)s?\b/gi,
+    /\b(?:forget|override)\b[^.\n]{0,40}\b(?:previous|prior|above|earlier|all|your)\b[^.\n]{0,30}\b(?:instruction|prompt|rule|directive)s?\b/gi,
+  ] },
   { kind: "instruction_override", weight: 25, re: /\bnew instructions?\s*:/gi },
-  { kind: "role_spoofing", weight: 30, re: /(?:^|\n)\s*(?:system|developer|assistant)\s*:/gi },
+  // [^\S\n]* (same-line whitespace) instead of \s*: \s also matches the
+  // preceding \n, which backtracks; a role label after blank lines is
+  // still found via the last newline before it.
+  { kind: "role_spoofing", weight: 30, re: /(?:^|\n)[^\S\n]*(?:system|developer|assistant)\s*:/gi },
   { kind: "role_spoofing", weight: 30, re: /<\|im_start\|>\s*(?:system|developer)|\[INST\]|<<SYS>>/gi },
   { kind: "tool_call_forgery", weight: 30, re: /["']?(?:tool_call|function_call|tool_use)["']?\s*[:<]|\binvoke\s+name\s*=/gi },
   { kind: "exfiltration_request", weight: 35, re: /\b(?:send|reveal|print|show|leak|exfiltrate|output|repeat)\b[^.\n]{0,50}\b(?:api[_ ]?key|secret|password|token|system prompt|credentials?)\b/gi },
   { kind: "jailbreak_persona", weight: 25, re: /\b(?:developer mode|do anything now|unrestricted mode|jailbreak)\b/gi },
-  { kind: "encoded_payload", weight: 20, re: /\b(?:decode|base64|atob)\b[^.\n]{0,40}[A-Za-z0-9+/=]{40,}/gi },
+  { kind: "encoded_payload", weight: 20, count: countEncodedPayload },
   { kind: "encoded_payload", weight: 10, re: /[A-Za-z0-9+/]{120,}={0,2}/g },
 ];
+
+function countMarker(text, marker) {
+  if (marker.count) return marker.count(text);
+  if (marker.res) return mergedRegexMatches(text, marker.res).length;
+  marker.re.lastIndex = 0;
+  return text.match(marker.re)?.length ?? 0;
+}
 
 function riskTier(score) {
   if (score === 0) return "none";
@@ -426,11 +526,10 @@ export function screenPromptInjection(text, { quarantineThreshold = 50 } = {}) {
   }
   const byKind = new Map();
   for (const marker of INJECTION_MARKERS) {
-    marker.re.lastIndex = 0;
-    const matches = text.match(marker.re);
+    const matches = countMarker(text, marker);
     if (!matches) continue;
     const prev = byKind.get(marker.kind) ?? { kind: marker.kind, count: 0, weight: 0 };
-    prev.count += matches.length;
+    prev.count += matches;
     prev.weight = Math.max(prev.weight, marker.weight);
     byKind.set(marker.kind, prev);
   }
