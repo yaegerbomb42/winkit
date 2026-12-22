@@ -108,3 +108,28 @@ test("classifier tolerates malformed input", () => {
   assert.equal(classifyToolRisk("Bash", null), "execute");
   assert.equal(classifyToolRisk(undefined, undefined), "read");
 });
+
+test("action-multiplexed tools classify by input.action, not name alone", () => {
+  // External sends must approval-gate even when the tool name has no
+  // side-effect word (comms.message send previously classified read, and
+  // the only remaining check was a model-supplied approval boolean).
+  assert.equal(classifyToolRisk("comms.message", { action: "send" }), "destructive_or_external");
+  assert.equal(classifyToolRisk("comms.message", { action: "send", approval: true }), "destructive_or_external");
+  assert.equal(classifyToolRisk("comms.email", { action: "send" }), "destructive_or_external");
+  assert.equal(classifyToolRisk("comms.email", { action: "schedule" }), "destructive_or_external");
+  assert.equal(classifyToolRisk("comms.email", { action: "search" }), "read");
+  assert.equal(classifyToolRisk("comms.email", { action: "draft" }), "write");
+  assert.equal(classifyToolRisk("comms.message", { action: "thread" }), "read");
+  assert.equal(classifyToolRisk("calendar.manage", { action: "create" }), "write");
+  assert.equal(classifyToolRisk("calendar.manage", { action: "list" }), "read");
+  assert.equal(classifyToolRisk("terminal.sandbox", { action: "restore" }), "destructive_or_external");
+  assert.equal(classifyToolRisk("terminal.sandbox", { action: "run", command: "ls" }), "execute");
+  // Unknown actions fail closed to the approval gate, never to read.
+  assert.equal(classifyToolRisk("comms.message", { action: "frobnicate" }), "destructive_or_external");
+});
+
+test("browser submit/upload are external actions", () => {
+  assert.equal(classifyToolRisk("browser.fill_form", { fields: {}, submit: true }), "destructive_or_external");
+  assert.equal(classifyToolRisk("browser.fill_form", { fields: {}, submit: false }), "write");
+  assert.equal(classifyToolRisk("browser.upload", { file: "x.txt" }), "destructive_or_external");
+});
