@@ -311,3 +311,9 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 #pp-paste-note{min-height:16px;margin:2px 0 8px}
 .pp-card:focus-visible{outline:2px solid var(--wk-accent-strong,#7c3aed);outline-offset:2px}
 @media(max-width:700px){.pp-paste{flex-direction:column}.pp-paste .go{width:100%}}
+
+/* Tap targets: 40px desktop, 44px phone (scoped chrome only) */
+:root{--wk-tap:40px}
+@media(max-width:767px){:root{--wk-tap:44px}}
+#studio .bar button:not([hidden]),#studio .bar #studio-runs:not([hidden]),#studio .bar .square:not([hidden]),.wrap>header :is(button,a):not([hidden]),.wrap>footer a:not([hidden]){display:inline-flex;align-items:center;min-height:var(--wk-tap)}
+:is(#studio,.wrap) summary{min-height:var(--wk-tap);align-content:center;cursor:pointer}
