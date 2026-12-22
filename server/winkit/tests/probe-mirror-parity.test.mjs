@@ -35,30 +35,31 @@ test("probe mirror copies are byte-identical across apps and server trees", () =
 });
 
 test("probe route: vaulted profile secret pin refuses differing overrides", async () => {
+  // Table-driven pin matrix. probe:false keeps every case off the network;
+  // refusal must still win over the silently-ignoring pre-parity behavior.
   process.env.WINKIT_HOME = tmp("winkit-probe-pin-");
-  delete process.env.DATABASE_URL;
-  delete process.env.WINKIT_REQUIRE_LOGIN;
-  const profiles = await import("../src/lib/server/profiles.ts");
-  const { ownerFor } = await import("../src/lib/server/auth.ts");
-  const owner = ownerFor(null);
-  const saved = profiles.upsertProfile(owner, {
+  for (const k of ["DATABASE_URL", "WINKIT_REQUIRE_LOGIN"]) delete process.env[k];
+  const [{ upsertProfile }, { ownerFor }, route] = await Promise.all([
+    import("../src/lib/server/profiles.ts"),
+    import("../src/lib/server/auth.ts"),
+    import("../src/app/api/providers/probe/route.ts"),
+  ]);
+  const saved = upsertProfile(ownerFor(null), {
     label: "pin-test", providerId: "custom", protocol: "openai-chat", authScheme: "bearer",
     baseUrl: "https://api.example.com/v1", model: "m1", apiKey: "fake-vaulted-key-parity",
   });
-  const route = await import("../src/app/api/providers/probe/route.ts");
-  const post = (body) => route.POST(new Request("http://127.0.0.1:3000/api/providers/probe", {
-    method: "POST",
-    headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "content-type": "application/json" },
-    body: JSON.stringify(body),
-  }));
-  // probe:false keeps this off the network in both the refusing and the
-  // (pre-parity) silently-ignoring behavior; refusal must still win.
-  const evil = await post({ profileId: saved.id, baseUrl: "https://attacker.example/v1", probe: false });
-  assert.equal(evil.status, 400, "foreign baseUrl with vaulted key must be refused, not ignored");
-  const query = await post({ profileId: saved.id, authScheme: "query", probe: false });
-  assert.equal(query.status, 400, "authScheme downgrade with vaulted key must be refused");
-  const ok = await post({ profileId: saved.id, baseUrl: "https://api.example.com/v1/", probe: false });
-  assert.equal(ok.status, 200, "matching target (trailing slash) passes the pin check");
-  const okBody = await ok.json();
-  assert.equal(JSON.stringify(okBody).includes("fake-vaulted-key-parity"), false);
+  const cases = [
+    [{ baseUrl: "https://attacker.example/v1" }, 400, "foreign baseUrl refused, not ignored"],
+    [{ authScheme: "query" }, 400, "authScheme downgrade refused"],
+    [{ baseUrl: "https://api.example.com/v1/" }, 200, "matching target (trailing slash) passes"],
+  ];
+  for (const [override, want, why] of cases) {
+    const res = await route.POST(new Request("http://127.0.0.1:3000/api/providers/probe", {
+      method: "POST",
+      headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "content-type": "application/json" },
+      body: JSON.stringify({ profileId: saved.id, probe: false, ...override }),
+    }));
+    assert.equal(res.status, want, why);
+    assert.equal((await res.text()).includes("fake-vaulted-key-parity"), false, "key never echoed");
+  }
 });
