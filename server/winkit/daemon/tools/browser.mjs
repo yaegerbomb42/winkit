@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { validateWebUrl, extractHtmlText, WEB_FETCH_LIMITS } from "../../shared/web-tools.mjs";
+import { pinnedFetch } from "./pinned-fetch.mjs";
 import { jailPath } from "./coding.mjs";
 import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
@@ -57,6 +58,22 @@ async function readDownloadCapped(res, cap) {
         throw new Error("download exceeds byte cap");
       }
       chunks.push(Buffer.from(value));
+    }
+    return Buffer.concat(chunks, total);
+  }
+  if (body && typeof body[Symbol.asyncIterator] === "function") {
+    // Pinned transport (node:http) body: stream with the same cap, and
+    // destroy the socket instead of draining an oversized response.
+    const chunks = [];
+    let total = 0;
+    for await (const raw of body) {
+      const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+      total += chunk.length;
+      if (total > cap) {
+        try { body.destroy?.(); } catch { /* already closed */ }
+        throw new Error("download exceeds byte cap");
+      }
+      chunks.push(chunk);
     }
     return Buffer.concat(chunks, total);
   }
@@ -216,7 +233,7 @@ const desc = (id, description, permissions, extra) => ({
  * Descriptor export for the browser agent. `driver` is the injected session:
  * navigate, fillForm, extract, download, upload, loginHandoff, screenshot.
  */
-export function browserTools({ driver = null, root = process.cwd(), memory = createSiteMemory(), fetchImpl = globalThis.fetch } = {}) {
+export function browserTools({ driver = null, root = process.cwd(), memory = createSiteMemory(), fetchImpl = pinnedFetch } = {}) {
   const run = async (method, args, { urlForMemory } = {}) => {
     const activeDriver = needDriver(driver, method);
     const done = await withRetries(() => activeDriver[method](args), { attempts: 3, requireScreenshot: true });
@@ -284,9 +301,23 @@ export function browserTools({ driver = null, root = process.cwd(), memory = cre
           contentType = got?.contentType || contentType;
         } else {
           if (typeof fetchImpl !== "function") throw new Error("browser.download needs fetchImpl or driver.download");
-          const res = await fetchImpl(checked.url, { method: "GET", redirect: "manual" });
-          if (res.status >= 300 && res.status < 400) throw new Error("browser.download refused redirect; re-validate hop");
-          if (!res.ok) throw new Error("browser.download HTTP " + res.status);
+          // Default transport is pinnedFetch: one DNS resolution, every
+          // answer validated (any private/metadata answer refuses), socket
+          // pinned to a validated address — no check-then-re-resolve
+          // rebinding window, TLS still authenticated against the name.
+          // Redirects are refused, never followed into a private hop.
+          const res = await fetchImpl(checked.url, {
+            method: "GET", redirect: "manual",
+            signal: AbortSignal.timeout(WEB_FETCH_LIMITS.timeoutMs),
+          });
+          if (res.status >= 300 && res.status < 400) {
+            try { await res.body?.cancel?.(); } catch { /* already closed */ }
+            throw new Error("browser.download refused redirect; re-validate hop");
+          }
+          if (!res.ok) {
+            try { await res.body?.cancel?.(); } catch { /* already closed */ }
+            throw new Error("browser.download HTTP " + res.status);
+          }
           bytes = await readDownloadCapped(res, MAX_DOWNLOAD_BYTES); contentType = res.headers?.get?.("content-type") || contentType;
         }
         if (bytes.length > MAX_DOWNLOAD_BYTES) throw new Error("download exceeds byte cap");
