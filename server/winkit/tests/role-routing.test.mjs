@@ -190,3 +190,24 @@ test("step55: pro role never silently outspends the baseline model", () => {
   assert.notEqual(capped.ref.model, "claude-opus-4-1");
   assert.ok(capped.reasons.some((r) => /baseline/.test(r)), capped.reasons.join("; "));
 });
+
+test("step55 audit: pin=producer discloses conflict once, never claims independence", () => {
+  const s = settingsWith(
+    [profile("a", ["claude-opus-4-1"]), profile("b", ["claude-sonnet-4-5"])],
+    { tiers: { architect: { profileId: "a", model: "claude-opus-4-1" } } });
+  const pick = mr.selectRoleModel(s, "verifier", { now: 1000, excludeRefs: [{ profileId: "a", model: "claude-opus-4-1" }] });
+  assert.equal(pick.ref.model, "claude-opus-4-1", "user pin still wins");
+  assert.ok(pick.reasons.some((r) => /pin overrides verifier independence/.test(r)), pick.reasons.join("; "));
+  assert.ok(!pick.reasons.some((r) => /^independent of producer/.test(r)), "must not contradict itself: " + pick.reasons.join("; "));
+});
+
+test("step55 audit: pinned-but-cooling does not claim all candidates cooling", () => {
+  const s = settingsWith(
+    [profile("a", ["claude-opus-4-1"]), profile("b", ["claude-sonnet-4-5"])],
+    { tiers: { architect: { profileId: "a", model: "claude-opus-4-1" } } },
+    { "a::claude-opus-4-1": { cooldownUntil: 999_999 } });
+  const pick = mr.selectRoleModel(s, "planner", { now: 1000 });
+  assert.equal(pick.ref.model, "claude-opus-4-1");
+  assert.ok(!pick.reasons.some((r) => /all candidates cooling/.test(r)), pick.reasons.join("; "));
+  assert.ok(pick.reasons.some((r) => /selected model is cooling/.test(r)), pick.reasons.join("; "));
+});

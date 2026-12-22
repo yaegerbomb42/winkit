@@ -1306,7 +1306,7 @@ export function selectTierModel(
  * this file: unknown price/latency score 0 on that component and are
  * disclosed as unknown — never invented cheap/fast; invalid (NaN/negative/
  * infinite) score inputs fall back to documented defaults, never silently
- * swap the chosen model; a verifier is never silently the producer model. */
+ * swap the chosen model; a verifier is never silently the producer model when the caller supplies it (agent.ts wires the last served model). Explorer has no TaskKind mapping yet — routable via selectRoleModel, not auto-classified. */
 
 export type AgentRole = "planner" | "editor" | "explorer" | "compactor" | "verifier";
 export type RoleWeights = { quality: number; cost: number; latency: number };
@@ -1458,11 +1458,13 @@ export function selectRoleModel(
   else reasons.push("measured latency " + Math.round(winner.latencyMs as number) + "ms");
   if (winner.excluded && !pinCandidate)
     reasons.push("verifier independence unavailable: only the producer model is connected/eligible — same-model verify disclosed");
-  else if (role === "verifier" && excludedKeys.size)
+  else if (role === "verifier" && excludedKeys.size && !winner.excluded)
     reasons.push("independent of producer model (" + [...excludedKeys].join(", ") + " excluded)");
   if (baselineCap !== null && !overBaseline(winner)) reasons.push("capped at baseline model capability (no silent escalation spend)");
   if (!winner.adequate) reasons.push("no adequate lane for " + tier + " floor; best available capability");
-  if (winner.cooling) reasons.push("all candidates cooling; gateway admission required");
+  if (winner.cooling) reasons.push(candidates.every((c) => c.cooling)
+    ? "all candidates cooling; gateway admission required"
+    : "selected model is cooling (pin/precedence); gateway admission required");
   if (!winner.fits) reasons.push("warning: known context window may be tight");
   return { role: info.id, tier, ref: winner.ref, score: winner.score, weights, candidates: candidates.slice(0, 8), reasons };
 }

@@ -517,6 +517,12 @@ export function resolveBrainRoute(
     complexity: cls.complexity, confidence: cls.confidence, reasons,
   };
   const baselineModel = opts.baselineModel ?? null;
+  const agentRole = agentRoleForTask(taskKind);
+  const excludedKeys = new Set((agentRole === "verifier" ? opts.excludeRefs ?? [] : []).map((r) => r.profileId + ":" + (r.model ?? "")));
+  const discloseProducerBypass = (primary: ModelRef | null, via: string) => {
+    if (primary && excludedKeys.has(primary.profileId + ":" + (primary.model ?? "")))
+      decision.reasons.push("verifier independence overridden by " + via + " precedence: producer model serves — disclosed, not silent");
+  };
   const rotation = rotationFromRouting(v2.routing);
   const cursors = poolCursorsFromRouting(v2.routing);
   const mainPool = materializePool(v2, rotation.main);
@@ -526,7 +532,8 @@ export function resolveBrainRoute(
   if (opts.explicit?.profileId) {
     decision.model = opts.explicit.model ?? ""; decision.source = "override";
     decision.reasons = ["explicit user override wins", ...decision.reasons];
-    return { role, taskKind, primary: opts.explicit, candidates: [opts.explicit], source: "override", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
+    discloseProducerBypass(opts.explicit, "explicit override");
+    return { role, agentRole, taskKind, primary: opts.explicit, candidates: [opts.explicit], source: "override", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
   }
   const mainPick = mainPool.length ? selectPoolModel(mainPool, rotation.style, { cursor: cursors.main, health: v2.health }) : null;
   if (mainPick?.ref) {
@@ -542,15 +549,15 @@ export function resolveBrainRoute(
       maxAttempts: 5,
     };
     decision.model = primary.model ?? ""; decision.source = "pool";
-    return { role, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
+    discloseProducerBypass(primary, "pool");
+    return { role, agentRole, taskKind, primary, candidates: mainPick.order, source: "pool", routing, baselineModel, rotation: rotation.style, pool: { ref: primary, order: mainPick.order, cursor: mainPick.cursor }, subAgent, decision, tier };
   }
   // Step 55: the classified task maps to an agent role; the role router
   // scores cost/latency/quality at the effective (budget/escalation) tier
   // and explains the pick. Verifier turns exclude the producer model.
-  const agentRole = agentRoleForTask(taskKind);
   const tierPick = selectRoleModel(v2, agentRole, { tier, confidence: cls.confidence, hasImages: opts.hasImages, contextTokens: opts.contextTokens, excludeRefs: agentRole === "verifier" ? opts.excludeRefs : undefined, baselineModel });
   const tierRouteResult = tierRoute(v2, role, { health: v2.health, hasImages: opts.hasImages });
-  if (!tierRouteResult) { decision.source = "none"; return { role, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
+  if (!tierRouteResult) { decision.source = "none"; return { role, agentRole, taskKind, primary: null, candidates: [], source: "none", routing: null, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier }; }
   const key0 = (r: ModelRef) => r.profileId + ":" + (r.model ?? "");
   const assigned = !!v2.routing?.tiers?.[role];
   let primary: ModelRef = tierPick?.ref ?? tierRouteResult.primary;
@@ -602,6 +609,7 @@ export function resolveBrainRoute(
   } catch (e) { /* shadow must never break routing — but say so in the decision trail */
     decision.reasons.push("shadow skipped: " + (e instanceof Error ? e.message : "unknown error"));
   }
+  if (!decision.reasons.some((r) => /verifier independence|same-model verify/.test(r))) discloseProducerBypass(primary, source);
   return { role, agentRole, taskKind, primary, candidates, source, routing, baselineModel, rotation: rotation.style, pool: null, subAgent, decision, tier };
 }
 
@@ -1194,8 +1202,16 @@ export function useAgent(initialSessionId?: string, options: { onVmReset?: () =>
         // Smart router: classify the task, resolve its tier, build the failover chain.
         const activeProfile = v2.activeProfileId ? v2.profiles[v2.activeProfileId] : null;
         const baselineModel = activeProfile?.model || providerConfig(s).model || null;
+        // Producer = model that served the last assistant turn (daemon
+        // badge); verifier-classified turns exclude it (step 55).
+        const producerModel = [...priorEntries].reverse().find((e) => e.turn?.model)?.turn?.model;
+        const excludeRefs = producerModel
+          ? Object.values(v2.profiles).filter((p) => p.model === producerModel || (p.models ?? []).includes(producerModel))
+              .map((p) => ({ profileId: p.id, model: producerModel }))
+          : undefined;
         const brainRoute = resolveBrainRoute(v2, {
           prompt,
+          excludeRefs,
           presetId: currentPresetId,
           hasImages: atts.some((a) => a.kind === "image"),
           baselineModel,
