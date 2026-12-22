@@ -182,6 +182,27 @@ const platformRoutes = createPlatformRoutes({
     saveConnectorItem(w.id, { id: mapped.id, secrets: mapped.secrets, enabled: true });
     return { ok: true, connectorId, connected: true, itemId: mapped.id };
   },
+  // Extensions registry executors: markdown capabilities install as real
+  // workspace skills (.winkit/skills/<id>/SKILL.md — the location the
+  // winkit-library MCP scans), removed on uninstall. MCP installs stay with
+  // the pinned catalog pipeline, so no installMcp is wired here.
+  installSkillFile: async ({ userId, workspaceId, listing }) => {
+    if (!listing || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(listing.id || "")) return { ok: false, error: "invalid capability id" };
+    const w = ws(platformWorkspaceFor(userId, workspaceId));
+    const dir = path.join(w.work, ".winkit", "skills", listing.id);
+    fs.mkdirSync(dir, { recursive: true });
+    const lines = ["---", "name: " + String(listing.name || listing.id), "description: " + String(listing.description || "").replace(/\s*\n\s*/g, " "), "tags: " + (listing.kind || "skill") + ", capability"];
+    if (listing.triggers?.length) lines.push("keywords: " + listing.triggers.join(", "));
+    lines.push("---", "", String(listing.install?.body || "").trim(), "");
+    atomicWrite(path.join(dir, "SKILL.md"), lines.join("\n"));
+    return { ok: true };
+  },
+  uninstallSkillFile: async ({ userId, workspaceId, listing }) => {
+    if (!listing || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(listing.id || "")) return { ok: false, error: "invalid capability id" };
+    const w = ws(platformWorkspaceFor(userId, workspaceId));
+    fs.rmSync(path.join(w.work, ".winkit", "skills", listing.id), { recursive: true, force: true });
+    return { ok: true };
+  },
   notify: (note) => {
     const kind = note.event === "resolved" ? "approval-resolved"
       : note.event === "uncertain" ? "approval-uncertain"
@@ -19007,6 +19028,7 @@ const server = http.createServer(async (req, res) => {
         method: req.method, pathname: p, body, userId, headers: req.headers,
         workspaceId: hinted && namespaceAllows(userId, hinted) ? hinted : null,
         auth: { operator: auth.kind === "operator" || auth.scope === "admin" },
+        query: url.searchParams,
       });
       if (r) return json(res, r.status, r.body, r.headers || {});
     }
