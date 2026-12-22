@@ -12,6 +12,10 @@
     "anthropic": "Use a Claude Console API key, or sign in there to create one."
   };
   let catalog = null, filter = "all", query = "", selected = null;
+  /* Orphan-probe guard: every navigation (list/detail/close) bumps this;
+     a probe that finishes after the user moved on is stale and must not
+     save, switch the active provider, or close over a second connect. */
+  let probeGeneration = 0;
   let pendingCatalog = null, pendingDiff = null, pendingDeclined = false, catalogNote = "";
   const CATALOG_CACHE_KEY = "winkit.catalog.v1", CATALOG_DECLINED_KEY = "winkit.catalog.declined.v1";
 
@@ -660,6 +664,7 @@
       <p class="pp-note">Catalog data: <a href="https://models.dev" target="_blank" rel="noopener">models.dev</a> (MIT), the same list OpenCode uses. Free/paid labels come from listed model prices — verify at the provider.</p>`;
     document.body.appendChild(dlg);
     dlg.querySelector("#pp-close").onclick = () => dlg.close();
+    dlg.addEventListener("close", () => { probeGeneration++; });
     dlg.querySelector("#pp-search").oninput = (e) => { query = e.target.value.toLowerCase(); renderList(); };
     dlg.querySelectorAll("[data-pp-filter]").forEach((b) => b.onclick = () => {
       filter = b.dataset.ppFilter;
@@ -715,6 +720,7 @@
   }
 
   function renderList() {
+    probeGeneration++;
     const body = document.getElementById("pp-body");
     const filtered = catalog.filter(matches);
     const connectedIds = catalog.filter(connected).map((p) => p.id);
@@ -735,6 +741,7 @@
   }
 
   function renderDetail(p, custom, prefill) {
+    probeGeneration++;
     selected = p;
     const body = document.getElementById("pp-body");
     const saved = (settings.customProviders || {})[p.id] || {};
@@ -834,6 +841,9 @@
          not wedge setup or stream an unbounded body into the tab. */
       /* pp-back too: navigating away mid-probe orphaned the status
          writes (null pp-status) and reported a saved key as failed. */
+      const myProbe = ++probeGeneration;
+      const stale = () => myProbe !== probeGeneration;
+      const statusEl = $id("pp-status");
       const buttons = ["pp-probe", "pp-save", "pp-remove", "pp-back"].map($id).filter(Boolean);
       buttons.forEach((b) => { b.disabled = true; });
       $id("pp-probe").disabled = true;
@@ -844,8 +854,10 @@
         const r = await fetch(c.base + "/models", {
           headers: c.key ? { Authorization: "Bearer " + c.key } : {},
           signal: ctl.signal });
+        if (stale()) return;
         if (!r.ok) throw new Error("HTTP " + r.status);
         const j = JSON.parse(await readBodyCapped(r, 1024 * 1024));
+        if (stale()) return;
         const offered = [...new Set((Array.isArray(j.data) ? j.data : [])
           .map((m) => m && typeof m.id === "string" ? m.id.slice(0, 200) : "")
           .filter(Boolean))].slice(0, 200);
@@ -858,14 +870,15 @@
           c.model = (bestModel(known.length ? known : offered) || {}).id || offered[0];
         }
         save(c, offered);
-        $id("pp-status").textContent += " Probe OK — " + offered.length + " models live." +
+        statusEl.textContent += " Probe OK — " + offered.length + " models live." +
           (picked && picked !== c.model
             ? " Note: " + picked + " was not offered by this endpoint, so " + c.model + " was saved instead — pick another model above if that is wrong."
             : "");
       } catch (e) {
+        if (stale()) return;
         const why = e && e.name === "AbortError"
           ? "probe timed out after 15s" : redact(String(e.message || e), c.key);
-        $id("pp-status").textContent = "Probe failed (" + why + "). Key not saved. Check base URL/key, or Save without probe if this provider blocks browser calls (CORS).";
+        statusEl.textContent = "Probe failed (" + why + "). Key not saved. Check base URL/key, or Save without probe if this provider blocks browser calls (CORS).";
       } finally {
         clearTimeout(timer);
         buttons.forEach((b) => { b.disabled = false; });
