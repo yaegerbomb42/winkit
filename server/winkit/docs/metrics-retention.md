@@ -20,6 +20,26 @@ time-to-first-output. Kill criteria live in the business plan, not here.
   windows are `null`, never 0), run outcomes, median time-to-first-output.
 - `GET /metrics/export`: same summary as a JSON download.
 - Storage: `~/.winkit/metrics.json`, atomic replace, capped at 50k events.
+- Retention/deletion (Step 89): events are kept at most 400 days
+  (`METRICS_RETENTION_DAYS`, the ingestion acceptance window). Appends
+  physically prune expired events; every store touch (append — even
+  all-rejected traffic — summary even with collection off, erasure)
+  re-sanitizes stored rows through the ingestion allowlist and rewrites
+  the store without expired/poisoned/reserved-shared-bucket/duplicate
+  rows, reporting `droppedEvents`/`duplicatesDropped` — never silent,
+  never merely hidden. Erasure: `DELETE /metrics/events` (authenticated)
+  or `DELETE /metrics/public/events` (rate-limited, NOT gated on the
+  collection flags, so disabling collection cannot block erasure or
+  resurrect rows) with `{anonId}` deletes every event for that exact id
+  (including legacy PII-shaped ids); the random id is the credential,
+  unknown ids `{deleted:0}`, the reserved shared `anon-ephemeral` bucket
+  400s publicly and is purged by cleaning. An explicit opt-out signal
+  (per-event or batch-level `consent`/`optOut`/`doNotTrack`, boolean,
+  numeric, or string forms; clients also honor DNT) is rejected at
+  ingestion, never stored. Public ingestion accepts only near-realtime
+  events (<=7d old, so backdated ST7/cohort fabrication is rejected),
+  caps per-anon volume, and never evicts existing history at the 50k
+  store cap — flooding can stop new collection, not erase history.
   Corrupt store fails closed (503, never silently overwritten).
 - Dashboard: Settings → Business metrics (`BusinessPanel`), honest
   off/offline/empty states, no placeholder numbers.

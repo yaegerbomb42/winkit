@@ -341,7 +341,11 @@ export class ApiService {
     }
     const active = [...mine].filter((id) => !this.#keys.get(id).revokedAt).length;
     if (active >= API_LIMITS.maxKeysPerAccount) fail("key_limit", "too many active keys for account");
-    const keyId = randomBytes(9).toString("base64url");
+    // Prefix guarantees the ID_RE shape restore() validates: raw base64url
+    // can start with "-" or "_" (~3% of keys), which made snapshot/restore
+    // reject legitimately issued keys and flaked CI.
+    let keyId = "k" + randomBytes(9).toString("base64url");
+    while (this.#keys.has(keyId)) keyId = "k" + randomBytes(9).toString("base64url");
     const secret = randomBytes(24).toString("base64url");
     const now = nowMs;
     const record = {
