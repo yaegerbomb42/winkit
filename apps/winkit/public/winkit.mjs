@@ -11196,20 +11196,31 @@ function finishedStatus(frame) {
 
 function journalFor(runId) {
   if (journals.has(runId)) return journals.get(runId);
-  const meta = loadRunMeta(runId);
-  if (!meta) return null;
+  if (!RUN_ID_RE.test(String(runId))) return null;
+  const storedMeta = loadRunMeta(runId);
+  // Missing/corrupt meta with a durable journal on disk still replays
+  // (server journal parity): status derives from the lifecycle tail
+  // frame below instead of 404ing a finished/paused run.
+  const meta = storedMeta || { runId, status: "error", startedAt: null, endedAt: null, note: "journal recovered from disk without metadata" };
   // Completed run from a previous daemon process: replay from disk only.
   // Terminal meta may never have landed (persist failure + restart): a
   // durable run:finished tail frame is authoritative over "running" meta.
   let recoveredMeta = meta;
   let seq = meta.lastSeq || 0;
-  if (meta.status === "running" || meta.status === "paused") {
+  if (!storedMeta || meta.status === "running" || meta.status === "paused") {
     const tail = tailLastFrame(path.join(RUNS_DIR, runId + ".ndjson"));
+    if (!storedMeta && !tail) return null;
     if (finishedStatus(tail)) {
       recoveredMeta = { ...meta, status: tail.status, endedAt: tail.t ? new Date(tail.t).toISOString() : meta.endedAt || new Date().toISOString(), lastSeq: tail.seq };
       seq = tail.seq;
+    } else if (!storedMeta && tail?.type === "winkit" && tail.event === "run:paused") {
+      recoveredMeta = { ...meta, status: "paused", pausedAt: tail.t ? new Date(tail.t).toISOString() : null, pauseReason: tail.reason || null, lastSeq: tail.seq };
+      seq = tail.seq;
     } else if (meta.status === "running") {
       recoveredMeta = { ...meta, status: "error", endedAt: meta.endedAt || new Date().toISOString() };
+    } else if (!storedMeta) {
+      recoveredMeta = { ...meta, lastSeq: tail.seq };
+      seq = tail.seq;
     }
   }
   const j = Object.create(RunJournal.prototype);

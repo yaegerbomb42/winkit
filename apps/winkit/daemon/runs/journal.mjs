@@ -627,7 +627,8 @@ export function journalFor(runId, dir = RUNS_DIR) {
   const scanned = probe.readDiskDetailed(size <= 4 * 1024 * 1024 ? 0 : Number.MAX_SAFE_INTEGER);
   if (!meta && scanned.missing) return null;
   if (size <= 4 * 1024 * 1024) probe.initialScan = scanned;
-  if (!meta) meta = { runId, status: "error", startedAt: null, endedAt: null, note: "journal recovered from disk without metadata" };
+  const metaMissing = !meta;
+  if (metaMissing) meta = { runId, status: "error", startedAt: null, endedAt: null, note: "journal recovered from disk without metadata" };
   // Crash recovery: disk is authoritative over stale meta.lastSeq.
   const seq = scanned.lastSeq;
   probe.seq = seq;
@@ -638,7 +639,10 @@ export function journalFor(runId, dir = RUNS_DIR) {
   // running meta + run:paused frame is a clean pause, paused meta +
   // run:resumed frame was running at crash (error, not cleanly paused).
   let lifecycle = null;
-  if (meta.status === "running" || meta.status === "paused") {
+  // Missing/corrupt meta is the extreme case of meta lag: the verified
+  // lifecycle frame is the only status evidence, so scan for it too.
+  // Gating on running/paused meta resurrected a finished run as "error".
+  if (metaMissing || meta.status === "running" || meta.status === "paused") {
     for (const f of scanned.frames) {
       if (f.type === "winkit" && (f.event === "run:paused" || f.event === "run:resumed" || f.event === "run:finished")) lifecycle = f;
     }
@@ -659,7 +663,7 @@ export function journalFor(runId, dir = RUNS_DIR) {
       ...(Number.isSafeInteger(lifecycle.exitCode) ? { exitCode: lifecycle.exitCode } : {}),
       ...(typeof lifecycle.supersededBy === "string" ? { supersededBy: lifecycle.supersededBy } : {}),
       lastSeq: seq, head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
-  } else if (meta.status === "running" && lifecycle?.event === "run:paused") {
+  } else if ((metaMissing || meta.status === "running") && lifecycle?.event === "run:paused") {
     probe.meta = { ...meta, status: "paused", pausedAt: lifecycle.t ? new Date(lifecycle.t).toISOString() : meta.pausedAt || null,
       pauseReason: lifecycle.reason || meta.pauseReason || null, lastSeq: seq,
       head: scanned.chained && !scanned.invalidAt ? scanned.head : meta.head };
