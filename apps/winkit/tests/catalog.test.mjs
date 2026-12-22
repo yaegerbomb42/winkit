@@ -577,10 +577,19 @@ test("stdio command policy: allowlist, no npx -y, exact pins only", () => {
   assert.match(sec.validateStdioCommand("bash", ["-c", "x"]), /not allowed/);
 });
 
+// Pinned-transport fake: public answer + request recorder; the fake fetch
+// below receives the original URL while the pin asserts address/SNI inputs.
+function registryDeps(fakeFetch, seen) {
+  return {
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    request: async (opts) => { seen?.push(opts); const r = await fakeFetch(opts.url); return { status: r.status, headers: r.headers, body: r.body, text: () => r.text() }; },
+  };
+}
+
 test("digest pinning resolves exact npm versions and rejects mismatches and floating versions", async () => {
-  const realFetch = globalThis.fetch;
   const seenUrls = [];
-  globalThis.fetch = async (url) => {
+  const seenOpts = [];
+  const fakeFetch = async (url) => {
     seenUrls.push(String(url));
     // Single-version manifest only: the full packument is 16.1MB for
     // typescript (measured) vs 5.2KB for /<pkg>/latest.
@@ -588,49 +597,100 @@ test("digest pinning resolves exact npm versions and rejects mismatches and floa
     const version = String(url).endsWith("/latest") ? "2.1.0" : "2.0.0";
     return new Response(JSON.stringify({ name: "@scope/pkg", version, dist: { integrity: SHA512 } }), { status: 200 });
   };
-  try {
-    const latest = await sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", args: [] });
+  const deps = registryDeps(fakeFetch, seenOpts);
+  {
+    const latest = await sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", args: [] }, deps);
+    assert.equal(seenOpts[0].address, "93.184.216.34");
+    assert.equal(seenOpts[0].hostname, "registry.npmjs.org");
     assert.equal(latest.version, "2.1.0");
     assert.ok(seenUrls[0].endsWith("/latest"), seenUrls[0]);
     assert.equal(latest.digest, SHA512);
-    const pinned = await sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "2.0.0", digest: SHA512, args: [] });
+    const pinned = await sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "2.0.0", digest: SHA512, args: [] }, deps);
     assert.equal(pinned.version, "2.0.0");
-    await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "2.0.0", digest: "sha512-" + Buffer.alloc(64, 1).toString("base64"), args: [] }), /mismatch/);
+    await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "2.0.0", digest: "sha512-" + Buffer.alloc(64, 1).toString("base64"), args: [] }, deps), /mismatch/);
     await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "@scope/pkg", version: "^2.0.0", args: [] }), /floating/);
-    await assert.rejects(sec.resolvePackageDigest({ registry: "oci", identifier: "ghcr.io/x/y", args: [] }), /sha256/);
-  } finally {
-    globalThis.fetch = realFetch;
+    await assert.rejects(sec.resolvePackageDigest({ registry: "oci", identifier: "ghcr.io/x/y", args: [] }, deps), /sha256/);
   }
 });
 
 test("digest resolution: registry bodies are capped, error bodies cancelled, garbage rejected honestly", async () => {
-  const realFetch = globalThis.fetch;
-  try {
+  let fakeFetch;
+  const deps = registryDeps((url) => fakeFetch(url));
+  {
     // Oversized streaming body: must stop at the cap, not pull it whole.
     let pulled = 0;
     const chunk = new Uint8Array(1024 * 1024).fill(0x61);
-    globalThis.fetch = async () => new Response(new ReadableStream({
+    fakeFetch = async () => new Response(new ReadableStream({
       pull(c) { pulled += chunk.byteLength; if (pulled > 64 * 1024 * 1024) c.close(); else c.enqueue(chunk); },
     }), { status: 200 });
-    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /too large/);
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }, deps), /too large/);
     assert.ok(pulled <= 10 * 1024 * 1024, "pulled " + pulled);
     // Declared content-length past the cap: refused before reading.
-    globalThis.fetch = async () => new Response("{}", { status: 200, headers: { "content-length": String(64 * 1024 * 1024) } });
-    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /too large/);
+    fakeFetch = async () => new Response("{}", { status: 200, headers: { "content-length": String(64 * 1024 * 1024) } });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }, deps), /too large/);
     // Error body is cancelled, not left holding the connection.
     let cancelled = false;
-    globalThis.fetch = async () => new Response(new ReadableStream({ pull() {}, cancel() { cancelled = true; } }), { status: 503 });
-    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /HTTP 503/);
+    fakeFetch = async () => new Response(new ReadableStream({ pull() {}, cancel() { cancelled = true; } }), { status: 503 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }, deps), /HTTP 503/);
     assert.equal(cancelled, true);
     // Garbage 200 is an honest registry error, not a raw parse throw.
-    globalThis.fetch = async () => new Response("<html>nope</html>", { status: 200 });
-    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }), /invalid JSON from pypi\.org/);
+    fakeFetch = async () => new Response("<html>nope</html>", { status: 200 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "pypi", identifier: "bigpkg", args: [] }, deps), /invalid JSON from pypi\.org/);
     // Pinned npm version whose manifest reports a different version: refuse.
-    globalThis.fetch = async () => new Response(JSON.stringify({ name: "pkg", version: "9.9.9", dist: { integrity: SHA512 } }), { status: 200 });
-    await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "pkg", version: "2.0.0", args: [] }), /version mismatch/);
-  } finally {
-    globalThis.fetch = realFetch;
+    fakeFetch = async () => new Response(JSON.stringify({ name: "pkg", version: "9.9.9", dist: { integrity: SHA512 } }), { status: 200 });
+    await assert.rejects(sec.resolvePackageDigest({ registry: "npm", identifier: "pkg", version: "2.0.0", args: [] }, deps), /version mismatch/);
   }
+});
+
+test("registry DNS pin: private/metadata/mixed answers refused pre-connect, socket target is the validated address", async () => {
+  const pkg = { registry: "npm", identifier: "pkg", args: [] };
+  for (const answers of [
+    [{ address: "127.0.0.1", family: 4 }],
+    [{ address: "169.254.169.254", family: 4 }],
+    [{ address: "10.0.0.5", family: 4 }],
+    [{ address: "100.100.100.200", family: 4 }],
+    [{ address: "::ffff:127.0.0.1", family: 6 }],
+    [{ address: "fd00:ec2::254", family: 6 }],
+    [{ address: "93.184.216.34", family: 4 }, { address: "192.168.1.1", family: 4 }], // mixed poisons the name
+    [{ address: "not-an-ip", family: 4 }],
+    [],
+  ]) {
+    let requested = 0;
+    await assert.rejects(
+      sec.resolvePackageDigest(pkg, { lookup: async () => answers, request: async () => { requested++; throw new Error("must not connect"); } }),
+      /non-public|could not be resolved/,
+      JSON.stringify(answers),
+    );
+    assert.equal(requested, 0, JSON.stringify(answers));
+  }
+  // Lookup failure is an honest resolve error, never a hostname fallback.
+  await assert.rejects(
+    sec.resolvePackageDigest(pkg, { lookup: async () => { throw new Error("ENOTFOUND"); }, request: async () => { throw new Error("must not connect"); } }),
+    /could not be resolved/,
+  );
+  // Public answers: connect to the address, TLS/Host name stays the registry;
+  // a pre-response failure on the first address tries the next validated one.
+  const seen = [];
+  const ok = await sec.resolvePackageDigest(pkg, {
+    lookup: async () => [{ address: "93.184.216.34", family: 4 }, { address: "93.184.216.35", family: 4 }],
+    request: async (opts) => {
+      seen.push(opts);
+      if (seen.length === 1) throw new Error("ECONNREFUSED");
+      const r = new Response(JSON.stringify({ version: "1.0.0", dist: { integrity: SHA512 } }), { status: 200 });
+      return { status: r.status, headers: r.headers, body: r.body, text: () => r.text() };
+    },
+  });
+  assert.equal(ok.version, "1.0.0");
+  assert.deepEqual(seen.map((o) => o.address), ["93.184.216.34", "93.184.216.35"]);
+  assert.ok(seen.every((o) => o.hostname === "registry.npmjs.org" && o.path === "/pkg/latest"));
+  // Redirects are refused, never followed to an unvalidated host.
+  await assert.rejects(
+    sec.resolvePackageDigest(pkg, {
+      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+      request: async () => ({ status: 302, headers: { get: (n) => (n === "location" ? "https://169.254.169.254/" : null) }, body: null }),
+    }),
+    /HTTP 302/,
+  );
 });
 
 test("in-VM install spec: node/venv executables under /workspace/.winkit/mcp, never docker", () => {
@@ -689,13 +749,10 @@ test("POST /api/vm/mcp/install: validation, lookup, installability and secret ga
 });
 
 test("POST /api/vm/mcp/install: stdio plan is digest-pinned in-VM install; remote plan redacts secrets", async () => {
-  const realFetch = globalThis.fetch;
-  globalThis.fetch = async (url) => {
-    if (String(url).startsWith("https://registry.npmjs.org/")) {
-      return new Response(JSON.stringify({ version: "3.4.5", dist: { integrity: SHA512 } }), { status: 200 });
-    }
-    return realFetch(url);
-  };
+  sec.setRegistryDepsForTests(registryDeps(async (url) => {
+    assert.ok(String(url).startsWith("https://registry.npmjs.org/"), String(url));
+    return new Response(JSON.stringify({ version: "3.4.5", dist: { integrity: SHA512 } }), { status: 200 });
+  }));
   try {
     const r = await install({ id: "mcp:filesystem" });
     assert.equal(r.status, 200);
@@ -722,7 +779,7 @@ test("POST /api/vm/mcp/install: stdio plan is digest-pinned in-VM install; remot
     assert.equal(plan.secretRefs.GH_TOKEN, "mcp:mcp:github:GH_TOKEN");
     assert.equal(daemon.validateMcpPlan(plan), null);
   } finally {
-    globalThis.fetch = realFetch;
+    sec.setRegistryDepsForTests(null);
   }
 });
 
