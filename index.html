@@ -3449,7 +3449,8 @@ async function probeDaemon() {
     for (const path of ["/health", "/ping"]) {
       try {
         const res = await fetchWithTimeout(base + path, { method: "GET" }, 1200);
-        const data = res.ok ? await res.json().catch(() => null) : null;
+        let data = null;
+        if (res.ok) { try { data = await res.json(); } catch { data = null; } }
         if (res.ok && isWinkitHealth(path, data)) {
           daemonBase = base;
           const paired = !!daemonTokenFor(base);
@@ -3497,7 +3498,8 @@ async function claimPairing(base, code) {
     let verified = false;
     try {
       const h = await fetchWithTimeout(b + "/health", { method: "GET", credentials: "include" }, 5000);
-      const hj = h.ok ? await h.json().catch(() => null) : null;
+      let hj = null;
+      if (h.ok) { try { hj = await h.json(); } catch { hj = null; } }
       if (h.ok && isWinkitHealth("/health", hj)) {
         const s = await fetchWithTimeout(b + "/state", {
           method: "GET",
