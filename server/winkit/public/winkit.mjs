@@ -38,7 +38,7 @@ import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
 import { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway } from "../daemon/runs/registry.mjs";
-import { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
+import { RING_CAPACITY, RING_MAX_BYTES, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, journalFor, RUN_STALE_MS, pruneRunJournals } from "../daemon/runs/journal.mjs";
 import { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun } from "../daemon/runs/continuity.mjs";
 export { PresenceTracker, NotificationHub, deriveResumeState, resumePlan, pauseLiveRun, resumeLiveRun };
 import { listRunLibrary, replayPayload, sharedRunPayload, ShareStore } from "../daemon/runs/library.mjs";
@@ -118,7 +118,7 @@ export { resolveModelCapabilities, perceptionTier };
 export { DesktopBroker, FrameArtifactStore };
 const journals = runJournals; // live run journals (W02 extraction alias)
 export { RUN_CONCURRENCY_DEFAULT, RUN_CONCURRENCY_MAX, normalizeRunConcurrency, runConcurrencyCap, normalizeRunIsolation, publicRunState, RunRegistry, runRegistryFor, activeRuns, daemonRunState, attributeRunEvent, providerFingerprint, providerRequestKey, stopRunPlan, drainNudgesForGateway };
-export { RING_CAPACITY, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, RUN_STALE_MS, pruneRunJournals };
+export { RING_CAPACITY, RING_MAX_BYTES, RUN_RETENTION_MS, RUNS_DIR, RING_IMAGE_MAX_CHARS, slimRingPayload, RingBuffer, RunJournal, runJournals, releaseFinishedJournals, loadRunMeta, RUN_STALE_MS, pruneRunJournals };
 
 const VERSION = "0.3.0";
 // Deployed commit for /health and /state. Containers ship without .git, so

@@ -34,6 +34,15 @@ export function pidAlive(pid) {
 }
 
 export const RING_CAPACITY = 512;
+/**
+ * Byte ceiling for the in-memory replay ring, per run. Count alone did not
+ * bound memory: slimRingPayload only shrinks inline images, so 512 large
+ * tool_result/file frames held 128 MiB (256 KiB each) to 512 MiB (1 MiB
+ * each) per run — a handful of concurrent runs OOMs the daemon. Evicted
+ * history is not lost: RingBuffer.since() returns null past the retained
+ * window and replay falls back to the full-fidelity NDJSON journal.
+ */
+export const RING_MAX_BYTES = 8 * 1024 * 1024;
 export const RUN_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const RUNS_DIR = path.join(path.resolve(process.env.WINKIT_HOME || path.join(os.homedir(), ".winkit")), "runs");
 const RUN_ID_RE = /^[A-Za-z0-9-]{1,80}$/;
@@ -74,13 +83,30 @@ export function slimRingPayload(value, maxChars = RING_IMAGE_MAX_CHARS) {
 }
 
 export class RingBuffer {
-  constructor(capacity = RING_CAPACITY) {
+  constructor(capacity = RING_CAPACITY, maxBytes = RING_MAX_BYTES) {
     this.capacity = Math.max(1, capacity);
+    // An invalid cap must never mean unbounded.
+    this.maxBytes = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.floor(maxBytes) : RING_MAX_BYTES;
     this.items = [];
+    this.sizes = []; // serialized byte length per item, parallel to items
+    this.bytes = 0;
   }
   push(item) {
+    let size;
+    try { size = Buffer.byteLength(JSON.stringify(item) ?? ""); }
+    catch { size = this.maxBytes; } // unserializable counts as huge: evicts everything older
     this.items.push(item);
-    if (this.items.length > this.capacity) this.items.splice(0, this.items.length - this.capacity);
+    this.sizes.push(size);
+    this.bytes += size;
+    // Evict oldest until both caps hold; the newest frame is never evicted
+    // (a single oversized frame stays, bounded by the journal line cap).
+    let drop = 0;
+    while (this.items.length - drop > 1 &&
+           (this.items.length - drop > this.capacity || this.bytes > this.maxBytes)) {
+      this.bytes -= this.sizes[drop];
+      drop++;
+    }
+    if (drop) { this.items.splice(0, drop); this.sizes.splice(0, drop); }
   }
   /** Items with seq > after, or null when the buffer no longer holds after+1 (caller falls back to disk). */
   since(after) {
