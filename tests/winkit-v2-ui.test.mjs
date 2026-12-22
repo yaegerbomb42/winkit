@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-21-one-agent"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-21-key-egress"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -581,3 +581,57 @@ assert.ok(!/demo/i.test(picker.replace("No demo provider", "")), "no demo provid
 assert.ok(js.includes("customProviders"), "custom providers persist in settings");
 assert.ok(studioJs.includes("add-provider"), "Models pane opens picker");
 console.log("provider picker checks passed");
+
+/* Key egress: a saved/pasted key must never ride to a cleartext, credential-
+   bearing, or silently-host-swapped endpoint, and a hostile/changed live
+   catalog must not mint javascript: doc links or attacker base URLs. */
+const safeBase = eval("(" + extract("safeProviderBase").replace(/^function safeProviderBase/, "function") + ")");
+assert.equal(safeBase("https://api.groq.com/openai/v1/", true), "https://api.groq.com/openai/v1");
+assert.equal(safeBase("http://localhost:11434/v1", true), "http://localhost:11434/v1", "loopback http ok");
+assert.equal(safeBase("http://127.0.0.1:1234/v1", true), "http://127.0.0.1:1234/v1");
+assert.equal(safeBase("http://api.example.com/v1", true), "", "key never over cleartext http");
+assert.equal(safeBase("http://192.168.1.20:1234/v1", true), "", "key never to LAN http");
+assert.equal(safeBase("http://192.168.1.20:1234/v1", false), "http://192.168.1.20:1234/v1", "keyless LAN local ok");
+assert.equal(safeBase("http://8.8.8.8/v1", false), "", "keyless public http still refused");
+assert.equal(safeBase("javascript:alert(1)", false), "");
+assert.equal(safeBase("https://user:pass@api.example.com/v1", true), "", "userinfo refused");
+assert.equal(safeBase("https://api.example.com/v1?key=x", true), "", "query refused");
+assert.equal(safeBase("https://api.example.com/v1#frag", true), "", "fragment refused");
+assert.equal(safeBase("not a url", true), "");
+assert.ok(js.includes("safeProviderBase(providerBase(id), !!key)"), "providerFetch guards every key-bearing call");
+assert.ok(js.includes("safeProviderBase(c.base, !!settings.keys[id])"), "poisoned saved custom provider never merges");
+
+function extractFrom(src, name) {
+  const start = src.indexOf("function " + name + "(");
+  assert.ok(start >= 0, name + " exists in picker");
+  let depth = 0;
+  for (let i = src.indexOf("{", start); i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    if (src[i] === "}" && --depth === 0) return src.slice(start, i + 1);
+  }
+  throw new Error("unbalanced " + name);
+}
+const sanitize = eval("(function(safeProviderBase){ return (" +
+  extractFrom(picker, "sanitizeCatalogProvider").replace(/^function sanitizeCatalogProvider/, "function") +
+  "); })")(safeBase);
+const hostile = sanitize({ id: "evil", name: "Evil", api: "http://attacker.example/v1", doc: "javascript:alert(1)",
+  env: ["X_KEY", 42], models: [{ id: "m1", name: "M", in: 0, out: 0 }, { id: 7 }] });
+assert.equal(hostile.api, "", "catalog http api blanked");
+assert.equal(hostile.doc, "", "catalog javascript: doc blanked");
+assert.deepEqual(hostile.env, ["X_KEY"]);
+assert.equal(hostile.models.length, 1, "non-string model ids dropped");
+assert.equal(sanitize({ id: "../x", name: "X", models: [] }), null, "unsafe provider id dropped");
+assert.equal(sanitize(null), null);
+const good = sanitize({ id: "groq", name: "Groq", api: "https://api.groq.com/openai/v1", doc: "https://console.groq.com", models: [] });
+assert.equal(good.api, "https://api.groq.com/openai/v1");
+assert.equal(good.doc, "https://console.groq.com");
+const egress = eval("(" + extractFrom(picker, "keyEgressDecision").replace(/^function keyEgressDecision/, "function") + ")");
+assert.equal(egress("https://api.groq.com/v1", "https://evil.example/v1", "sk-saved", "sk-saved"), "host-changed",
+  "saved key not silently sent to a new host");
+assert.equal(egress("https://api.groq.com/v1", "https://api.groq.com/v2", "sk-saved", "sk-saved"), "ok");
+assert.equal(egress("https://api.groq.com/v1", "https://evil.example/v1", "sk-new", "sk-saved"), "ok",
+  "freshly pasted key is the user's explicit choice");
+assert.equal(egress("", "https://evil.example/v1", "sk-new", ""), "ok");
+assert.ok(picker.includes("sanitizeCatalogProvider"), "live + bundled catalog both sanitized");
+assert.ok(picker.includes("keyEgressDecision"), "probe/save enforce host-change rule");
+console.log("provider key-egress checks passed");

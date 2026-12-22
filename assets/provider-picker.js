@@ -18,21 +18,51 @@
   const kind = (p) => isLocal(p) ? "local" : hasFree(p) ? "free" : "paid";
   const connected = (p) => !!(settings.keys[p.id] || (settings.customProviders && settings.customProviders[p.id]));
 
+  /* The live catalog is third-party data: sanitize every entry before it
+     can render a link or receive a key. Unsafe ids are dropped, doc links
+     must be https, api bases must pass the same egress guard as a call. */
+  function sanitizeCatalogProvider(p) {
+    if (!p || typeof p !== "object") return null;
+    if (typeof p.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(p.id) || p.id.length > 64) return null;
+    const str = (v, n) => typeof v === "string" ? v.slice(0, n) : "";
+    const num = (v) => typeof v === "number" && isFinite(v) ? v : undefined;
+    const doc = str(p.doc, 2048);
+    return {
+      id: p.id,
+      name: str(p.name, 120) || p.id,
+      api: safeProviderBase(str(p.api, 2048), false),
+      env: (Array.isArray(p.env) ? p.env : []).filter((e) => typeof e === "string").slice(0, 8).map((e) => e.slice(0, 64)),
+      doc: doc.startsWith("https://") && safeProviderBase(doc, false) ? doc : "",
+      models: (Array.isArray(p.models) ? p.models : []).slice(0, 1000)
+        .filter((m) => m && typeof m.id === "string" && m.id.length <= 200)
+        .map((m) => ({ id: m.id, name: str(m.name, 200), in: num(m.in), out: num(m.out), ctx: num(m.ctx) }))
+    };
+  }
+  /* A saved key was trusted to one host. If the base host changes (edited,
+     or a changed catalog), the prefilled saved key must not silently ride
+     to the new host — the user re-pastes it as an explicit choice. */
+  function keyEgressDecision(savedBase, newBase, key, savedKey) {
+    if (!key || !savedKey || key !== savedKey || !savedBase) return "ok";
+    try {
+      return new URL(savedBase).host === new URL(newBase).host ? "ok" : "host-changed";
+    } catch { return "host-changed"; }
+  }
+
   async function loadCatalog() {
     if (catalog) return catalog;
     try {
       const r = await fetch("https://models.dev/api.json");
       if (r.ok) {
         const d = await r.json();
-        catalog = Object.values(d).map((p) => ({
-          id: p.id, name: p.name, api: p.api || "", env: p.env || [], doc: p.doc || "",
-          models: Object.values(p.models || {}).map((m) => ({ id: m.id, name: m.name, in: m.cost?.input, out: m.cost?.output, ctx: m.limit?.context }))
-        })).sort((a, b) => a.name.localeCompare(b.name));
+        catalog = Object.values(d).slice(0, 1000).map((p) => sanitizeCatalogProvider({
+          id: p && p.id, name: p && p.name, api: (p && p.api) || "", env: (p && p.env) || [], doc: (p && p.doc) || "",
+          models: Object.values((p && p.models) || {}).map((m) => ({ id: m && m.id, name: m && m.name, in: m && m.cost && m.cost.input, out: m && m.cost && m.cost.output, ctx: m && m.limit && m.limit.context }))
+        })).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
         return catalog;
       }
     } catch { /* offline: bundled snapshot below */ }
     const r = await fetch("./assets/providers-catalog.json");
-    catalog = (await r.json()).providers;
+    catalog = ((await r.json()).providers || []).slice(0, 1000).map(sanitizeCatalogProvider).filter(Boolean);
     return catalog;
   }
 
@@ -127,10 +157,22 @@
       $id("pp-status").textContent = "Connected: " + c.name + " · " + c.model + ". It is now the active provider.";
       if (typeof refreshModelLink === "function") refreshModelLink();
     };
-    $id("pp-save").onclick = () => { const c = collect(); if (!c.base) return $id("pp-status").textContent = "Add a base URL first."; save(c); };
+    const guard = (c) => {
+      if (!c.base) { $id("pp-status").textContent = "Add a base URL first."; return null; }
+      const base = safeProviderBase(c.base, !!c.key);
+      if (!base) { $id("pp-status").textContent = "Refused: with a key, the base must be https (or http on loopback); keyless local may use http on LAN. Nothing was sent or saved."; return null; }
+      if (keyEgressDecision(saved.base || "", base, c.key, settings.keys[p.id] || "") === "host-changed") {
+        $id("pp-key").value = "";
+        $id("pp-status").textContent = "Base host changed from where this saved key was trusted, so the key was cleared instead of being sent to the new host. Re-paste it if you meant to move this provider.";
+        return null;
+      }
+      c.base = base;
+      return c;
+    };
+    $id("pp-save").onclick = () => { const c = guard(collect()); if (c) save(c); };
     $id("pp-probe").onclick = async () => {
-      const c = collect();
-      if (!c.base) return $id("pp-status").textContent = "Add a base URL first (see provider docs).";
+      const c = guard(collect());
+      if (!c) return;
       $id("pp-status").textContent = "Probing " + c.base + "/models …";
       try {
         const r = await fetch(c.base + "/models", { headers: c.key ? { Authorization: "Bearer " + c.key } : {} });
