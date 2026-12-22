@@ -242,7 +242,7 @@ function isSecretKey(key) {
 }
 
 const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\bsk-ant-[A-Za-z0-9_-]{8,}/g,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
@@ -263,7 +263,7 @@ const SECRET_PATTERNS = [
   /\bwkt_[A-Za-z0-9_-]{16,}/g,
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
   // Telegram bot tokens: <bot-id>:<35-char secret>.
-  /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+  /(?:\b|bot)\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
   // Webhook URLs are bearer credentials in URL form.
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]+/g,
   /https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/[A-Za-z0-9/_-]+/g,

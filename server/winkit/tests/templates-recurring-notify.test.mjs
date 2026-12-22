@@ -299,7 +299,7 @@ test("store helpers + JSON round-trip with revalidation", () => {
   assert.deepEqual(restored.tasks[0].schedule, store.tasks[0].schedule);
   assert.equal(removeTask(store, "brief"), true);
   assert.equal(removeTask(store, "brief"), false);
-  assert.throws(() => deserializeStore('{"tasks":[{"id":"x","status":"active","schedule":{"kind":"daily","time":"99:99"}}]}'), /invalid schedule/);
+  assert.throws(() => deserializeStore(JSON.stringify({ tasks: [{ ...dailyTask(), schedule: { kind: "daily", time: "99:99" } }] })), /invalid schedule/);
   assert.throws(() => deserializeStore("{}"), /tasks/);
 });
 

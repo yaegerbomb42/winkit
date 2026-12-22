@@ -24,6 +24,24 @@ export const SCHEDULE_KINDS = Object.freeze(["daily", "weekly", "interval"]);
 export const MISSED_POLICIES = Object.freeze(["skip", "catchup-once"]);
 export const OVERLAP_POLICIES = Object.freeze(["skip"]);
 export const DEFAULT_GRACE_MS = 5 * 60_000;
+/* Abuse/corruption bounds (19k-user bar): the pump iterates every task on
+ * every tick and re-serializes the whole store, so an unbounded store is a
+ * self-DoS. Caps are generous for a single user's recurring tasks. */
+export const MAX_RECURRING_TASKS = 1000;
+export const MAX_TASK_TITLE_CHARS = 500;
+export const MAX_TASK_PROMPT_CHARS = 100_000;
+const TASK_ID_RE = /^[A-Za-z0-9-]{1,64}$/; // matches the /recurring/:id route
+
+/** Scheduler-queue scheduleId for a task. The daemon enqueues recurring
+ *  runs under "s-recurring-" + sanitized id truncated to 40 chars, and the
+ *  queue dedupes active items by scheduleId — two task ids mapping to the
+ *  same key would starve each other (second enqueue refused as duplicate).
+ *  addTask/deserializeStore reject such collisions. */
+export function recurringScheduleKey(id) {
+  return "s-recurring-" + String(id).replace(/[^A-Za-z0-9-]/g, "-").slice(0, 40);
+}
+const isNonNegInt = (v) => Number.isInteger(v) && v >= 0;
+const isOptFinite = (v) => v == null || Number.isFinite(v);
 const DAY_MS = 86_400_000;
 const MAX_MISSED_SCAN = 10_000;
 
@@ -184,9 +202,12 @@ export function createRecurringTask({
   missedPolicy = "skip", overlapPolicy = "skip",
   maxRuns = null, endAt = null, createdAt,
 } = {}) {
-  if (!String(id ?? "").trim()) throw new Error("recurring task id is required");
+  if (!TASK_ID_RE.test(String(id ?? ""))) throw new Error("recurring task id must match [A-Za-z0-9-]{1,64}");
   if (!String(title ?? "").trim()) throw new Error("recurring task title is required");
+  if (String(title).length > MAX_TASK_TITLE_CHARS) throw new Error(`recurring task title exceeds ${MAX_TASK_TITLE_CHARS} chars`);
   if (!String(prompt ?? "").trim()) throw new Error("recurring task prompt is required");
+  if (String(prompt).length > MAX_TASK_PROMPT_CHARS) throw new Error(`recurring task prompt exceeds ${MAX_TASK_PROMPT_CHARS} chars`);
+  if (templateId != null && typeof templateId !== "string") throw new Error("templateId must be a string or null");
   if (!MISSED_POLICIES.includes(missedPolicy)) throw new Error(`missedPolicy must be one of ${MISSED_POLICIES.join(", ")}`);
   if (!OVERLAP_POLICIES.includes(overlapPolicy)) throw new Error(`overlapPolicy must be one of ${OVERLAP_POLICIES.join(", ")}`);
   if (!Number.isFinite(createdAt)) throw new Error("createdAt (epoch ms) is required — the clock is injectable, never implicit");
@@ -232,6 +253,14 @@ export function evaluateTask(task, nowMs, { graceMs = DEFAULT_GRACE_MS } = {}) {
   if (task.status === "paused") return none("paused");
   if (task.status === "completed") return { action: "complete", reason: "already-completed", scheduledFor: null, missedCount: 0, nextRunAt: null };
   if (task.nextRunAt == null) return { action: "complete", reason: "no-next-run", scheduledFor: null, missedCount: 0, nextRunAt: null };
+  // Fail closed on corrupt counters: a non-integer runCount ("x", NaN) makes
+  // runCount >= maxRuns forever false, so maxRuns would never complete the
+  // task and it would run unbounded. Never run what we cannot account for.
+  if (!isNonNegInt(task.runCount) || !Number.isFinite(task.nextRunAt)
+      || (task.maxRuns != null && !(Number.isInteger(task.maxRuns) && task.maxRuns >= 1))
+      || !isOptFinite(task.endAt)) {
+    return { action: "complete", reason: "corrupt-task-state", scheduledFor: null, missedCount: 0, nextRunAt: null };
+  }
   if (task.maxRuns != null && task.runCount >= task.maxRuns) {
     return { action: "complete", reason: "max-runs", scheduledFor: null, missedCount: 0, nextRunAt: null };
   }
@@ -241,9 +270,29 @@ export function evaluateTask(task, nowMs, { graceMs = DEFAULT_GRACE_MS } = {}) {
   }
 
   const scheduledFor = task.nextRunAt;
-  const missed = occurrencesBetween(task.schedule, scheduledFor - 1, nowMs)
-    .filter((t) => task.endAt == null || t <= task.endAt);
-  const missedCount = Math.max(missed.length, 1);
+  // Exact missed math. occurrencesBetween caps at MAX_MISSED_SCAN and keeps
+  // the OLDEST occurrences, so a 1-minute interval missed for a week (>10k)
+  // reported a stale catchup scheduledFor and a capped count. Intervals are
+  // arithmetic (O(1), exact); daily/weekly cannot reach the cap in any
+  // realistic span and keep the scan, with the latest miss re-derived from a
+  // trailing window so a capped scan can never resurrect an old occurrence.
+  const bound = task.endAt == null ? nowMs : Math.min(nowMs, task.endAt);
+  let missedCount; let latestMissed;
+  const sched = normalizeSchedule(task.schedule, scheduledFor);
+  if (sched.kind === "interval") {
+    const firstK = Math.ceil((scheduledFor - sched.anchorMs) / sched.intervalMs);
+    const lastK = Math.floor((bound - sched.anchorMs) / sched.intervalMs);
+    missedCount = Math.max(lastK - firstK + 1, 1);
+    latestMissed = sched.anchorMs + Math.max(lastK, firstK) * sched.intervalMs;
+  } else {
+    const missed = occurrencesBetween(task.schedule, scheduledFor - 1, bound);
+    missedCount = Math.max(missed.length, 1);
+    latestMissed = missed[missed.length - 1] ?? scheduledFor;
+    if (missed.length >= MAX_MISSED_SCAN) {
+      const tail = occurrencesBetween(task.schedule, bound - 16 * DAY_MS, bound);
+      if (tail.length) latestMissed = tail[tail.length - 1];
+    }
+  }
   const advancePastNow = () => {
     const n = nextRun(task.schedule, nowMs);
     return task.endAt != null && n > task.endAt ? null : n;
@@ -257,8 +306,7 @@ export function evaluateTask(task, nowMs, { graceMs = DEFAULT_GRACE_MS } = {}) {
     return { action: "run", reason: "due", scheduledFor, missedCount: 1, nextRunAt: nextRun(task.schedule, scheduledFor) };
   }
   if (task.missedPolicy === "catchup-once") {
-    const latest = missed[missed.length - 1] ?? scheduledFor;
-    return { action: "run", reason: "catchup-once", scheduledFor: latest, missedCount, nextRunAt: advancePastNow() };
+    return { action: "run", reason: "catchup-once", scheduledFor: latestMissed, missedCount, nextRunAt: advancePastNow() };
   }
   return { action: "skip", reason: "missed-skip", scheduledFor, missedCount, nextRunAt: advancePastNow() };
 }
@@ -278,6 +326,7 @@ export function applyDecision(task, decision) {
 /** Record that a run started for scheduledFor. Mutates and returns task. */
 export function recordRunStart(task, { nowMs, runId, scheduledFor }) {
   if (task.runningRunId) throw new Error(`task ${task.id} already has a running run (${task.runningRunId}); overlap policy is skip`);
+  if (!isNonNegInt(task.runCount)) throw new Error(`task ${task.id} has corrupt runCount; refusing to start unaccountable run`);
   task.runningRunId = runId ?? `run-${nowMs}`;
   task.lastRunAt = nowMs;
   task.lastScheduledFor = scheduledFor ?? task.nextRunAt;
@@ -329,14 +378,19 @@ export function createStore(tasks = []) {
 
 export function addTask(store, task) {
   if (store.tasks.some((t) => t.id === task.id)) throw new Error(`duplicate recurring task id: ${task.id}`);
+  const key = recurringScheduleKey(task.id);
+  if (store.tasks.some((t) => recurringScheduleKey(t.id) === key)) {
+    throw new Error(`recurring task id collides in scheduler queue (${key}): ${task.id}`);
+  }
+  if (store.tasks.length >= MAX_RECURRING_TASKS) throw new Error(`too many recurring tasks (limit ${MAX_RECURRING_TASKS})`);
   store.tasks.push(task);
   return task;
 }
 
 export function upsertTask(store, task) {
   const i = store.tasks.findIndex((t) => t.id === task.id);
-  if (i >= 0) store.tasks[i] = task; else store.tasks.push(task);
-  return task;
+  if (i >= 0) { store.tasks[i] = task; return task; }
+  return addTask(store, task); // new id: same collision/cap rules as addTask
 }
 
 export function removeTask(store, id) {
@@ -357,16 +411,50 @@ export function serializeStore(store) {
   return JSON.stringify({ version: 1, tasks: store.tasks });
 }
 
-/** Parse + re-validate. Throws on malformed JSON or an invalid schedule. */
+/** Parse + re-validate every field, fail closed. A corrupt store must stop
+ *  the pump, never silently run: a string runCount bypassed maxRuns forever
+ *  (runCount >= maxRuns never true, += 1 string-concatenates), a string
+ *  nextRunAt scheduled garbage, an unknown missedPolicy fell through to
+ *  skip. Unknown fields are stripped (canonical rebuild), so a poisoned or
+ *  bloated store cannot smuggle payloads into every re-serialization. */
 export function deserializeStore(json) {
   const raw = typeof json === "string" ? JSON.parse(json) : json;
   if (!raw || !Array.isArray(raw.tasks)) throw new Error("recurring store must be { tasks: [...] }");
+  if (raw.tasks.length > MAX_RECURRING_TASKS) throw new Error(`too many recurring tasks in store (limit ${MAX_RECURRING_TASKS})`);
   const store = createStore();
   for (const t of raw.tasks) {
+    if (!t || typeof t !== "object") throw new Error("recurring task must be an object");
+    const bad = (field) => { throw new Error(`task ${t.id}: invalid ${field}`); };
+    if (!TASK_ID_RE.test(String(t.id ?? ""))) bad("id");
+    if (typeof t.title !== "string" || !t.title.trim() || t.title.length > MAX_TASK_TITLE_CHARS) bad("title");
+    if (typeof t.prompt !== "string" || !t.prompt.trim() || t.prompt.length > MAX_TASK_PROMPT_CHARS) bad("prompt");
+    if (t.templateId != null && typeof t.templateId !== "string") bad("templateId");
+    if (t.workspaceId != null && typeof t.workspaceId !== "string") bad("workspaceId");
     const check = validateSchedule(t.schedule);
     if (!check.ok) throw new Error(`task ${t.id}: invalid schedule: ${check.errors.join("; ")}`);
-    if (!["active", "paused", "completed"].includes(t.status)) throw new Error(`task ${t.id}: invalid status ${t.status}`);
-    addTask(store, { ...t, schedule: normalizeSchedule(t.schedule, t.createdAt ?? 0) });
+    if (!MISSED_POLICIES.includes(t.missedPolicy)) bad("missedPolicy");
+    if (!OVERLAP_POLICIES.includes(t.overlapPolicy)) bad("overlapPolicy");
+    if (!["active", "paused", "completed"].includes(t.status)) bad("status");
+    if (!Number.isFinite(t.createdAt)) bad("createdAt");
+    if (!isOptFinite(t.nextRunAt)) bad("nextRunAt");
+    if (!isOptFinite(t.lastRunAt)) bad("lastRunAt");
+    if (!isOptFinite(t.lastScheduledFor)) bad("lastScheduledFor");
+    if (!isNonNegInt(t.runCount)) bad("runCount");
+    if (t.maxRuns != null && !(Number.isInteger(t.maxRuns) && t.maxRuns >= 1)) bad("maxRuns");
+    if (!isOptFinite(t.endAt)) bad("endAt");
+    if (t.runningRunId != null && (typeof t.runningRunId !== "string" || !t.runningRunId)) bad("runningRunId");
+    addTask(store, {
+      id: t.id, title: t.title, prompt: t.prompt,
+      templateId: t.templateId ?? null,
+      workspaceId: t.workspaceId ?? null,
+      schedule: normalizeSchedule(t.schedule, t.createdAt),
+      missedPolicy: t.missedPolicy, overlapPolicy: t.overlapPolicy,
+      status: t.status, createdAt: t.createdAt,
+      nextRunAt: t.nextRunAt ?? null, lastRunAt: t.lastRunAt ?? null,
+      lastScheduledFor: t.lastScheduledFor ?? null, runCount: t.runCount,
+      maxRuns: t.maxRuns ?? null, endAt: t.endAt ?? null,
+      runningRunId: t.runningRunId ?? null,
+    });
   }
   return store;
 }
