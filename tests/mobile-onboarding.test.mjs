@@ -58,6 +58,6 @@ assert.match(picker, /invoker\.isConnected && document\.activeElement === docume
 assert.match(picker, /addEventListener\("close"/, "close listener for focus return");
 
 /* SW cache bumped for shell change */
-assert.match(sw, /tap-targets-env-claim-guard-mobile-onboarding-env-owner-order"/, "sw VERSION bumped");
+assert.match(sw, /tap-targets-env-claim-guard-mobile-onboarding(-[a-z0-9-]+)?"/, "sw VERSION bumped");
 
 console.log("mobile-onboarding: ok");

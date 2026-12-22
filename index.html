@@ -397,12 +397,12 @@
             </select>
             <button class="primary" type="submit">Join waitlist</button>
           </div>
-          <p class="hint" id="waitlist-hint">Stored only in this browser (local storage) — nothing is sent anywhere yet, because there is no hosted tier or signup server to send it to. There is no public waitlist inbox yet, so the email button only opens a prefilled draft with no recipient — copy or export your entry to keep it, and don't post your email in a public issue.</p>
+          <input id="waitlist-website" type="text" tabindex="-1" autocomplete="off" aria-hidden="true" aria-label="Leave this field empty" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
+          <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-top:10px"><input id="waitlist-consent" type="checkbox" style="margin-top:2px"> Email me once when Pro opens. I agree Winkit stores my email, tier, and campaign tags for the waitlist only.</label>
+          <p class="hint" id="waitlist-hint">Joining sends your email to Winkit's server (stored for the Pro waitlist only, deleted after the Pro launch decision + 90 days; see Privacy). Nothing charged, no email sent on join. You'll get a deletion token to remove your entry anytime. Don't post your email in a public issue.</p>
           <p id="waitlist-status" aria-live="polite"></p>
           <div class="setup-actions" style="margin-top:10px">
-            <a class="ghost" id="waitlist-mailto" href="mailto:?subject=Winkit%20Pro%20waitlist" style="display:inline-flex;align-items:center;text-decoration:none">Draft email entry (no recipient yet)</a>
-            <button class="ghost" id="waitlist-copy" type="button">Copy entry</button>
-            <button class="ghost" id="waitlist-export" type="button">Export JSON</button>
+            <button class="ghost" id="waitlist-delete" type="button">Delete my entry</button>
           </div>
         </form>
       </section>
@@ -4363,73 +4363,57 @@ window.addEventListener("beforeunload", (e) => {
   if (active && !active.daemonBase) { e.preventDefault(); e.returnValue = ""; }
 });
 
-/* ---------- hosted waitlist (local-only) ----------
-   No hosted tier or signup server exists yet, so entries live only in
-   this browser under winkit.waitlist.v1. The mailto/copy/export paths
-   are how an entry can actually reach a human. Analytics records only
-   the tier of interest — never the email address. */
-const WAITLIST_KEY = "winkit.waitlist.v1";
+/* ---------- Pro waitlist (server capture, bounded) ----------
+   POST /winkit/waitlist: email + tier=pro + UTM slugs + consent only.
+   Email never enters analytics/funnel payloads (trackEvent sends tier
+   status only, no email, never joined to the anon id). Deletion token
+   returned once, kept in this browser so Delete works; losing it means
+   asking via GitHub issues without posting the email publicly. */
+const WAITLIST_TOKEN_KEY = "winkit.waitlist.deletion.v1";
 function validEmail(v) {
   const s = String(v || "").trim();
   const at = s.indexOf("@");
   const dot = s.lastIndexOf(".");
   return at > 0 && dot > at + 1 && dot < s.length - 2 && !/\s/.test(s) && s.indexOf("@", at + 1) === -1;
 }
-function loadWaitlist() {
-  try { const raw = JSON.parse(localStorage.getItem(WAITLIST_KEY) || "[]"); return Array.isArray(raw) ? raw : []; }
-  catch { return []; }
+function waitlistUtm() {
+  const q = new URLSearchParams(location.search);
+  const slug = (v) => /^[A-Za-z0-9._-]{0,64}$/.test(v || "") ? v : "";
+  return { utmSource: slug(q.get("utm_source")), utmMedium: slug(q.get("utm_medium")), utmCampaign: slug(q.get("utm_campaign")) };
 }
-function joinWaitlist(email, tier) {
-  const clean = String(email || "").trim().toLowerCase();
-  if (!validEmail(clean)) return { ok: false, error: "That does not look like an email address. Check it and try again." };
-  const list = loadWaitlist().filter((e) => e && e.email !== clean);
-  const entry = { email: clean, tier: "pro", joinedAt: new Date().toISOString() };
-  list.push(entry);
-  try { localStorage.setItem(WAITLIST_KEY, JSON.stringify(list)); }
-  catch { return { ok: false, error: "This browser refused local storage, so the entry was not saved. Copy or export your entry instead — there is no public waitlist inbox yet." }; }
-  trackEvent("waitlist_join", { status: entry.tier });
-  return { ok: true, entry };
-}
-function waitlistMailto(entry) {
-  const subject = encodeURIComponent("Winkit hosted waitlist");
-  const body = encodeURIComponent("Please add me to the Winkit Pro waitlist.\nEmail: " + entry.email + "\nTier of interest: " + entry.tier);
-  return "mailto:?subject=" + subject + "&body=" + body;
-}
-function refreshWaitlistUi() {
-  const list = loadWaitlist();
-  const last = list[list.length - 1];
-  if (last) $("waitlist-mailto").href = waitlistMailto(last);
-}
-$("waitlist-form").addEventListener("submit", (e) => {
+$("waitlist-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const status = $("waitlist-status");
-  const r = joinWaitlist($("waitlist-email").value, $("waitlist-tier").value);
-  if (!r.ok) { status.className = "err"; status.textContent = r.error; $("waitlist-email").focus(); return; }
-  status.className = "ok";
-  status.textContent = "Saved in this browser only — nothing was sent anywhere. There is no public waitlist inbox yet — the email button only drafts a message with no recipient, so copy/export your entry to keep it, and don\u2019t post your email in a public issue. Pro is not available yet and joining charges nothing.";
-  refreshWaitlistUi();
+  const email = $("waitlist-email").value.trim().toLowerCase();
+  if (!validEmail(email)) { status.className = "err"; status.textContent = "That does not look like an email address. Check it and try again."; $("waitlist-email").focus(); return; }
+  if (!$("waitlist-consent").checked) { status.className = "err"; status.textContent = "Tick the consent box so we can store your email for the waitlist."; $("waitlist-consent").focus(); return; }
+  status.className = ""; status.textContent = "Joining…";
+  try {
+    const res = await fetch("/winkit/waitlist", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, tier: "pro", consent: true, website: $("waitlist-website").value, ...waitlistUtm() }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(res.status === 429 ? "Too many joins right now — try again in an hour." : "Join failed (" + res.status + "). Nothing was stored; try again.");
+    if (data.deletionToken) { try { localStorage.setItem(WAITLIST_TOKEN_KEY, JSON.stringify({ email, token: data.deletionToken })); } catch {} }
+    trackEvent("waitlist_join", { status: "pro" });
+    status.className = "ok";
+    status.textContent = data.duplicate
+      ? "You're already on the list. Nothing charged. We'll email once when Pro opens."
+      : "You're on the list. Nothing charged. We'll email once when Pro opens. Your deletion token is saved in this browser — use Delete my entry anytime.";
+  } catch (err) { status.className = "err"; status.textContent = err.message || "Join failed. Nothing was stored; try again."; }
 });
-$("waitlist-copy").addEventListener("click", async () => {
+$("waitlist-delete").addEventListener("click", async () => {
   const status = $("waitlist-status");
-  const list = loadWaitlist();
-  if (!list.length) { status.className = "err"; status.textContent = "No waitlist entry saved in this browser yet — join above first."; return; }
-  try { await navigator.clipboard.writeText(JSON.stringify(list, null, 2)); status.className = "ok"; status.textContent = "Copied " + list.length + " waitlist entr" + (list.length === 1 ? "y" : "ies") + " as JSON."; }
-  catch { status.className = "err"; status.textContent = "Copy failed — use Export JSON instead."; }
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(WAITLIST_TOKEN_KEY) || "null"); } catch {}
+  if (!saved?.email || !saved?.token) { status.className = "err"; status.textContent = "No deletion token saved in this browser. If you joined from another browser, ask via GitHub issues without posting your email publicly."; return; }
+  try {
+    const res = await fetch("/winkit/waitlist", { method: "DELETE", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email: saved.email, token: saved.token }) });
+    if (!res.ok) throw new Error("Delete failed (" + res.status + "). Your entry may still exist; try again.");
+    try { localStorage.removeItem(WAITLIST_TOKEN_KEY); } catch {}
+    status.className = "ok"; status.textContent = "Deleted. Your email is removed from the waitlist.";
+  } catch (err) { status.className = "err"; status.textContent = err.message; }
 });
-$("waitlist-export").addEventListener("click", () => {
-  const status = $("waitlist-status");
-  const list = loadWaitlist();
-  if (!list.length) { status.className = "err"; status.textContent = "No waitlist entry saved in this browser yet — join above first."; return; }
-  const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), note: "Winkit hosted waitlist, stored local-only in this browser.", entries: list }, null, 2)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "winkit-waitlist.json";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  status.className = "ok"; status.textContent = "Exported " + list.length + " waitlist entr" + (list.length === 1 ? "y" : "ies") + " as winkit-waitlist.json.";
-});
-refreshWaitlistUi();
-
 /* ---------- trajectory export + share-safe replay links ----------
    A replay link carries the run in the URL hash (#replay=...), so it works
    on static hosting with no server and nothing uploaded. It contains the

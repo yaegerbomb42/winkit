@@ -344,7 +344,7 @@ class extends Error { constructor(status, message, retryAfterMs) { super(message
 }
 
 
-/* CEO cycle 3: pricing/waitlist honest + local-only, catalog corrections. */
+/* CEO cycle 3: pricing/waitlist honest + server capture, catalog corrections. */
 assert.match(html, /id="pricing"/, "pricing section present");
 for (const s of ["$0 forever", "$12/mo test", "Unlimited local tasks", "never charges for local tokens",
   "not yet available", "waitlist", "no checkout exists yet", "No ads"]) {
@@ -355,33 +355,16 @@ assert.ok(html.includes("Pro continuity is planned, waitlist only"), "footer hon
 assert.ok(!html.includes("$19/mo") && !html.includes("$49/mo"), "old tier prices gone");
 assert.ok(html.indexOf('id="bar-form"') < html.indexOf('id="pricing"'), "pricing below the main bar, first paint unblocked");
 assert.match(html, /id="waitlist-email" type="email"/, "waitlist email input");
-assert.ok(js.includes('const WAITLIST_KEY = "winkit.waitlist.v1"'), "waitlist local-only storage key");
-assert.ok(js.includes('trackEvent("waitlist_join", { status: entry.tier })'), "waitlist_join analytics, tier only, no PII");
-assert.ok(html.includes('id="waitlist-mailto"') && html.includes('id="waitlist-copy"') && html.includes('id="waitlist-export"'),
-  "mailto fallback + copy + export present");
-assert.ok(js.includes("winkit-waitlist.json"), "waitlist export filename");
+assert.ok(js.includes('fetch("/winkit/waitlist"'), "waitlist posts to server endpoint");
+assert.ok(js.includes('trackEvent("waitlist_join", { status: "pro" })'), "waitlist_join analytics, tier only, no PII");
+assert.ok(html.includes('id="waitlist-consent"') && html.includes('id="waitlist-delete"') && html.includes('id="waitlist-website"'),
+  "consent + deletion + honeypot present");
+assert.ok(!html.includes('id="waitlist-mailto"'), "recipient-less mailto dead-end removed");
 const validEmail = eval("(" + extract("validEmail").replace(/^function validEmail/, "function") + ")");
 assert.equal(validEmail("a@example.com"), true);
 assert.equal(validEmail("not-an-email"), false);
 assert.equal(validEmail("a@b"), false);
 assert.equal(validEmail(""), false);
-/* Waitlist behaviour: local-only, deduped, analytics carries no email. */
-store.clear();
-const wl = eval(
-  'const WAITLIST_KEY = "winkit.waitlist.v1";' +
-  'const tracked = [];' +
-  'function trackEvent(event, extra) { tracked.push({ event, extra }); }' +
-  ["validEmail", "loadWaitlist", "joinWaitlist", "waitlistMailto"].map((n) => extract(n)).join("\n") +
-  "; ({ joinWaitlist, loadWaitlist, waitlistMailto, tracked })"
-);
-assert.equal(wl.joinWaitlist("bad", "pro").ok, false, "invalid email rejected");
-assert.equal(wl.joinWaitlist("Person@Example.com", "pro").ok, true);
-assert.equal(wl.joinWaitlist("person@example.com", "team").ok, true, "re-join dedupes; legacy tier coerced to pro $12 offer");
-assert.equal(wl.loadWaitlist().length, 1, "waitlist deduped by email");
-assert.equal(wl.loadWaitlist()[0].tier, "pro");
-assert.ok(wl.waitlistMailto(wl.loadWaitlist()[0]).startsWith("mailto:?subject="), "mailto fallback built");
-assert.ok(wl.tracked.every((e) => e.event === "waitlist_join" && !JSON.stringify(e).includes("@")),
-  "analytics waitlist_join carries no email/PII");
 /* D7/D15/D16 provider catalog corrections in the root client. */
 assert.ok(js.includes("30 requests/minute, 1,000/day, 8,000 tokens/minute and 200,000 tokens/day"), "Groq limits corrected (D7)");
 assert.ok(/groq: \{[\s\S]*?paceMs: 2000/.test(js), "Groq paceMs ~2000 (D7)");
