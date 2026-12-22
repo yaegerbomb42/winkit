@@ -169,3 +169,86 @@ test("unplug releases dedupe ownership: replugged content is not lost", () => {
   assert.equal(m.ingest("d", [{ kind: "fact", text: shared }]).deduped, 1,
     "surviving plug still holds the content, dedupe must survive owner unplug");
 });
+
+test("step66: unused priority share redistributes; omissions are counted, not silent", () => {
+  const m = new MultiContextManager({ turnCapTokens: 4_000 });
+  m.plug({ id: "hi", priority: 10 });
+  const lo = m.plug({ id: "lo", priority: 0 });
+  assert.equal(lo.priority, 0, "priority 0 must not coerce to the default 5");
+  m.ingest("hi", [{ kind: "fact", key: "hi1", text: "gateway tiny note." }]);
+  const needle = "needleword gateway checkpoint budget " + "filler ".repeat(800);
+  m.ingest("lo", [{ kind: "fact", key: "needle", text: needle }]);
+  const turn = m.assembleTurn("needleword gateway checkpoint budget");
+  assert.ok(turn.text.includes("needleword"),
+    "relevant needle must use cap the high-priority plug left unused");
+  assert.ok(turn.tokens <= 4_000);
+  assert.equal(turn.omittedRelevant, 0);
+  assert.equal(turn.capUnusedTokens, turn.capTokens - turn.tokens);
+  // When the cap genuinely binds, relevant pages left out are reported.
+  const m2 = new MultiContextManager({ turnCapTokens: 1_000 });
+  m2.plug({ id: "a", priority: 5, budgetTokens: 64_000 });
+  m2.ingest("a", Array.from({ length: 20 }, (_, i) => ({
+    kind: "fact", key: `n${i}`,
+    text: `gateway checkpoint item${i} ` + "word ".repeat(150),
+  })));
+  const t2 = m2.assembleTurn("gateway checkpoint");
+  assert.ok(t2.tokens <= 1_000);
+  assert.ok(t2.omittedRelevant > 0, "cap-bound omissions must be loud");
+  assert.ok(t2.omittedTokens > 0);
+  assert.equal(t2.perPlug.a.omitted, t2.omittedRelevant);
+});
+
+test("step66: protected recall survives owner disable; same-plug re-ingest dedupes", () => {
+  const m = new MultiContextManager({ turnCapTokens: 8_000 });
+  m.plug({ id: "a" }); m.plug({ id: "b" });
+  const pinned = { kind: "fact", key: "pin", pinned: true,
+    text: "PINNED-NEEDLE keep this exact recall." };
+  assert.equal(m.ingest("a", [pinned]).added, 1);
+  assert.equal(m.ingest("b", [pinned]).added, 1,
+    "pinned content gets a copy per plug, not single-owner dedupe");
+  m.setEnabled("a", false);
+  assert.ok(m.assembleTurn("recall").text.includes("PINNED-NEEDLE"),
+    "disabling the first owner must not lose protected recall");
+  // Refresh-style re-ingest of the same constraint into the same plug
+  // must dedupe instead of stacking protected copies forever.
+  const m2 = new MultiContextManager({ turnCapTokens: 8_000 });
+  m2.plug({ id: "a" });
+  const rule = { kind: "constraint", key: "rule", text: "NEVER break the rule." };
+  let added = 0, deduped = 0;
+  for (let i = 0; i < 50; i++) {
+    const r = m2.ingest("a", [rule]); added += r.added; deduped += r.deduped;
+  }
+  assert.equal(added, 1); assert.equal(deduped, 49);
+  assert.equal(m2.telemetry().plugs[0].pages, 1);
+  // A fact copy upgraded to a constraint in the same plug gains protection.
+  const m3 = new MultiContextManager({ turnCapTokens: 8_000 });
+  m3.plug({ id: "a" }); m3.plug({ id: "b" });
+  const body = "UPGRADE-NEEDLE shared body text.";
+  m3.ingest("a", [{ kind: "fact", text: body }]);
+  m3.ingest("b", [{ kind: "constraint", text: body }]);
+  assert.equal(m3.ingest("a", [{ kind: "constraint", text: body }]).added, 1);
+  m3.setEnabled("b", false);
+  const t3 = m3.assembleTurn("unrelated task words");
+  assert.ok(t3.text.includes("UPGRADE-NEEDLE"),
+    "upgraded constraint copy is protected recall in plug a");
+});
+
+test("step66: ingest batch validation is atomic; cap resolution stays finite", () => {
+  const m = new MultiContextManager({});
+  m.plug({ id: "a" });
+  assert.throws(() => m.ingest("a", [
+    { kind: "fact", text: "good gateway text" },
+    { kind: "bogus-kind", text: "poison gateway text" },
+  ]), /unknown page kind/);
+  assert.equal(m.telemetry().plugs[0].pages, 0,
+    "a rejected batch ingests nothing");
+  assert.equal(m.stats.ingested, 0);
+  const r = m.ingest("a", [
+    { kind: "fact", text: "good gateway text" },
+    { kind: "fact", text: "poison gateway text" },
+  ]);
+  assert.equal(r.added, 2, "rejected content must not poison dedupe ownership");
+  assert.throws(() => m.ingest("a", "not-an-array"), /items/);
+  assert.ok(Number.isFinite(resolveTurnCap(Infinity, { allowLarge: true })));
+  assert.ok(Number.isFinite(resolveTurnCap(-Infinity, { allowLarge: true })));
+});

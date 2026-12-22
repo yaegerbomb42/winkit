@@ -37,3 +37,20 @@ Unavailable/missing routes never show guessed numbers.
 Benchmark (synthetic only): 6 contexts × 60 items, naive 141,319 tok
 → turn 2,923 tok, protected + all needles kept. Real savings must be
 measured on real runs; synthetic ≠ claim.
+
+Step 66 (2026-12-22) — dedupe ownership + cap honesty: protected-class
+content (pinned/constraint/goal/verdict/system/preferences) is copied
+per plug instead of single-owner deduped, so disabling/unplugging the
+first owner cannot silently drop recall another enabled plug ingested;
+same-plug re-ingest dedupes (refresh no longer stacks constraint
+copies), with fact→protected upgrade storing the protected copy.
+Priority 0 is honored (was coerced to 5). Water-fill shares now
+redistribute unused cap in priority order (shares alone dropped a
+relevant needle at 10/4000 tokens), and `assembleTurn` reports
+`omittedRelevant`/`omittedTokens`/`capUnusedTokens` (per-plug
+`omitted`/`omittedTokens`) so cap-bound omissions are counted, never
+silent. Ingest validates the whole batch before mutating (unknown kind
+no longer poisons dedupe ownership); non-finite caps fall back to the
+32k default. Honest limits: stale same-key versions both remain
+resident (no key supersede yet); plug count and summary memo are
+unbounded; redistribution query limit is 128 hits/plug/pass.

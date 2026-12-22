@@ -26,11 +26,58 @@ export const PERMISSIONS = [
 ];
 export const TOOL_STATUS = ["implemented", "adapter", "planned"];
 const ID_RE = /^[a-z][a-z0-9_.-]{1,63}$/;
+
+/** Step 65 tool-runtime sandbox bounds: every dispatch is size-, depth-,
+ * time- and concurrency-bounded before a handler runs. Egress is deny-default:
+ * net tools declare an explicit hostname allowlist, never IPs or bare *. */
+export const TOOL_RUNTIME_LIMITS = Object.freeze({
+  defaultTimeoutMs: 30_000, minTimeoutMs: 10, maxTimeoutMs: 600_000,
+  maxInputBytes: 4 * 1024 * 1024, maxResultBytes: 8 * 1024 * 1024,
+  maxInputNodes: 10_000, maxDepth: 32, maxConcurrent: 32, maxEgressHosts: 32,
+});
+const HOST_RE = /^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+/** Caller timeouts are untrusted: non-finite/non-number falls back to the
+ * default (never Node's 1ms setTimeout-overflow clamp), finite values are
+ * clamped into [min, max] so no invocation can hang unbounded. */
+export function clampToolTimeoutMs(v) {
+  if (typeof v !== "number" || !Number.isFinite(v)) return TOOL_RUNTIME_LIMITS.defaultTimeoutMs;
+  return Math.min(TOOL_RUNTIME_LIMITS.maxTimeoutMs, Math.max(TOOL_RUNTIME_LIMITS.minTimeoutMs, Math.floor(v)));
+}
+
+/** Iterative size/depth/node measurement; cycles and forbidden keys are
+ * errors, getters that throw propagate to the caller's envelope catch.
+ * Byte counts are estimated from string lengths (early-exit past budget). */
+export function measureToolValue(value, { maxBytes, maxNodes = TOOL_RUNTIME_LIMITS.maxInputNodes, maxDepth = TOOL_RUNTIME_LIMITS.maxDepth } = {}) {
+  let bytes = 0, nodes = 0;
+  const seen = new Set(), stack = [[value, 0]];
+  while (stack.length) {
+    const [v, depth] = stack.pop();
+    if (++nodes > maxNodes) return { error: `node budget ${maxNodes} exceeded`, bytes, nodes };
+    if (depth > maxDepth) return { error: `depth budget ${maxDepth} exceeded`, bytes, nodes };
+    if (typeof v === "string") bytes += v.length;
+    else if (typeof v === "number" || typeof v === "boolean" || v == null) bytes += 8;
+    else if (Array.isArray(v) || isObj(v)) {
+      if (seen.has(v)) return { error: "cyclic value", bytes, nodes };
+      seen.add(v);
+      if (Array.isArray(v)) { for (const item of v) stack.push([item, depth + 1]); }
+      else for (const k of Object.keys(v)) {
+        if (FORBIDDEN_KEYS.has(k)) return { error: `forbidden key ${k}`, bytes, nodes };
+        bytes += k.length; stack.push([v[k], depth + 1]);
+      }
+    } else bytes += 16;
+    if (bytes > maxBytes) return { error: `byte budget ${maxBytes} exceeded`, bytes, nodes };
+  }
+  return { error: null, bytes, nodes };
+}
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** JSON-schema-lite validation: type/required/properties/items/enum/min/max. */
-export function validateAgainstSchema(value, schema, path = "$") {
+export function validateAgainstSchema(value, schema, path = "$", budget = { depth: 0, nodes: 0 }) {
   if (!isObj(schema)) return null;
+  if (budget.depth > TOOL_RUNTIME_LIMITS.maxDepth || ++budget.nodes > TOOL_RUNTIME_LIMITS.maxInputNodes)
+    return `${path} exceeds schema validation budget`;
   if (schema.enum && !schema.enum.includes(value)) return `${path} not in enum`;
   const t = schema.type;
   if (t) {
@@ -54,10 +101,10 @@ export function validateAgainstSchema(value, schema, path = "$") {
     if (schema.additionalProperties === false)
       for (const k of Object.keys(value)) if (!(k in schema.properties)) return `${path}.${k} not allowed`;
     for (const [k, sub] of Object.entries(schema.properties))
-      if (k in value) { const e = validateAgainstSchema(value[k], sub, `${path}.${k}`); if (e) return e; }
+      if (k in value) { budget.depth++; const e = validateAgainstSchema(value[k], sub, `${path}.${k}`, budget); budget.depth--; if (e) return e; }
   }
   if (Array.isArray(value) && schema.items)
-    for (let i = 0; i < value.length; i++) { const e = validateAgainstSchema(value[i], schema.items, `${path}[${i}]`); if (e) return e; }
+    for (let i = 0; i < value.length; i++) { budget.depth++; const e = validateAgainstSchema(value[i], schema.items, `${path}[${i}]`, budget); budget.depth--; if (e) return e; }
   return null;
 }
 
@@ -69,6 +116,14 @@ export function validateToolContract(c) {
   if (typeof c.description !== "string" || c.description.length < 10 || c.description.length > 400) return "description 10..400 chars";
   if (!TOOL_STATUS.includes(c.status)) return "unknown status";
   if (!Array.isArray(c.permissions) || c.permissions.some((p) => !PERMISSIONS.includes(p))) return "invalid permissions";
+  if (new Set(c.permissions).size !== c.permissions.length) return "duplicate permissions";
+  if (c.verify != null && typeof c.verify !== "function") return "verify must be function";
+  if (c.egressHosts != null) {
+    if (!Array.isArray(c.egressHosts) || c.egressHosts.length > TOOL_RUNTIME_LIMITS.maxEgressHosts
+      || c.egressHosts.some((h) => typeof h !== "string" || !HOST_RE.test(h) || /\.\d+$/.test(h)))
+      return "invalid egressHosts (hostname allowlist only, no IPs or bare *)";
+    if (!c.permissions.some((p) => p.startsWith("net:"))) return "egressHosts requires a net permission";
+  }
   if (!isObj(c.input) || c.input.type !== "object") return "input schema must be object schema";
   if (!isObj(c.output)) return "output schema required";
   for (const k of ["costCredits", "latencyP50Ms", "latencyP95Ms"])
@@ -81,8 +136,10 @@ export function validateToolContract(c) {
 }
 
 export class ToolRegistry {
-  constructor({ journal = null, now = () => Date.now() } = {}) {
+  constructor({ journal = null, now = () => Date.now(), maxConcurrent = TOOL_RUNTIME_LIMITS.maxConcurrent } = {}) {
     this.tools = new Map(); this.journal = journal; this.now = now; this.seq = 0;
+    this.maxConcurrent = Number.isInteger(maxConcurrent) && maxConcurrent > 0 ? maxConcurrent : TOOL_RUNTIME_LIMITS.maxConcurrent;
+    this.inFlight = 0;
   }
   register(contract) {
     const err = validateToolContract(contract);
@@ -122,9 +179,12 @@ export class ToolRegistry {
    * settlement. Returns envelope; never throws for tool-level failure.
    * Destructive/external risk requires explicit approval=true.
    */
-  async invoke(id, input = {}, { granted = [], approval = false, timeoutMs = 30000, runId = null } = {}) {
+  async invoke(id, input = {}, opts = {}) {
     const started = this.now(), invocationId = `tool-${++this.seq}`;
     const tool = this.get(id);
+    const { granted = [], approval = false, runId = null } = isObj(opts) ? opts : {};
+    const timeoutMs = clampToolTimeoutMs(isObj(opts) ? opts.timeoutMs : undefined);
+    let resultBytes = null;
     const settle = (outcome, extra = {}) => {
       const latencyMs = Math.max(0, this.now() - started);
       if (tool) {
@@ -133,31 +193,74 @@ export class ToolRegistry {
         tool.stats.latencyEmaMs = tool.stats.calls === 1 ? latencyMs : 0.8 * tool.stats.latencyEmaMs + 0.2 * latencyMs;
         tool.stats.costCreditsTotal += extra.costCredits ?? tool.costCredits;
       }
-      const env = { invocationId, toolId: id, runId, outcome, latencyMs, costCredits: extra.costCredits ?? tool?.costCredits ?? 0, verification: tool?.verification ?? null, ...extra };
-      this.emit({ type: "tool.invoked", ...env, inputKeys: Object.keys(input || {}) });
+      const env = { invocationId, toolId: id, runId, outcome, latencyMs, timeoutMs, costCredits: extra.costCredits ?? tool?.costCredits ?? 0, verification: tool?.verification ?? null, ...extra };
+      // Audit journal carries metadata only: never the (bounded but still
+      // multi-MB) result blob or input values into trajectory storage.
+      const audit = { ...env }; delete audit.result;
+      let inputKeys = [];
+      try { inputKeys = isObj(input) ? Object.keys(input).slice(0, 64) : []; } catch { /* hostile getter: audit keys unavailable, envelope still settles */ }
+      this.emit({ type: "tool.invoked", ...audit, resultBytes, inputKeys });
       return env;
     };
-    if (!tool) return settle("error", { error: "unknown tool " + id });
-    if (tool.status === "planned") return settle("error", { error: "planned tool not implemented: " + id, honest: true });
-    const missing = tool.permissions.filter((p) => !granted.includes(p));
-    if (missing.length) return settle("denied", { error: "missing permissions: " + missing.join(",") });
-    const risk = classifyToolRisk(id, input);
-    if (risk === "destructive_or_external" && !approval) return settle("denied", { error: "destructive/external requires approval", risk });
-    const schemaErr = validateAgainstSchema(input, tool.input);
-    if (schemaErr) return settle("error", { error: "input schema: " + schemaErr });
-    if (typeof tool.handler !== "function") return settle("error", { error: "adapter tool dispatched by host: " + tool.adapter, adapter: tool.adapter });
+    // Never-throws contract: hostile input/opts (throwing getters, cycles,
+    // wrong types) settle as error envelopes, handler never runs.
     try {
+      if (!tool) return settle("error", { error: "unknown tool " + id });
+      if (tool.status === "planned") return settle("error", { error: "planned tool not implemented: " + id, honest: true });
+      if (!Array.isArray(granted) || granted.some((g) => typeof g !== "string"))
+        return settle("denied", { error: "granted permissions must be a string array" });
+      const missing = tool.permissions.filter((p) => !granted.includes(p));
+      if (missing.length) return settle("denied", { error: "missing permissions: " + missing.join(",") });
+      if (!isObj(input)) return settle("error", { error: "input must be an object" });
+      const measured = measureToolValue(input, { maxBytes: TOOL_RUNTIME_LIMITS.maxInputBytes });
+      if (measured.error) return settle("error", { error: "input exceeds tool runtime budget: " + measured.error });
+      const risk = classifyToolRisk(id, input);
+      if (risk === "destructive_or_external" && approval !== true)
+        return settle("denied", { error: "destructive/external requires approval", risk });
+      const schemaErr = validateAgainstSchema(input, tool.input);
+      if (schemaErr) return settle("error", { error: "input schema: " + schemaErr });
+      if (typeof tool.handler !== "function") return settle("error", { error: "adapter tool dispatched by host: " + tool.adapter, adapter: tool.adapter });
+      if (this.inFlight >= this.maxConcurrent)
+        return settle("denied", { error: `tool concurrency limit ${this.maxConcurrent} reached`, risk });
+      this.inFlight++;
+      const controller = new AbortController();
+      const deadline = started + timeoutMs;
       let timer;
-      const result = await Promise.race([
-        Promise.resolve().then(() => tool.handler(input, { runId, invocationId })),
-        new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("tool timeout")), timeoutMs); }),
-      ]).finally(() => clearTimeout(timer));
-      const outErr = validateAgainstSchema(result, tool.output);
-      if (outErr) return settle("error", { error: "output schema: " + outErr, result });
-      const verified = typeof tool.verify === "function" ? !!(await tool.verify(result, input)) : null;
-      return settle("ok", { result, verified, risk });
+      const timedOut = new Promise((_, rej) => {
+        timer = setTimeout(() => { controller.abort(); rej(new Error("tool timeout")); }, timeoutMs);
+      });
+      try {
+        const result = await Promise.race([
+          Promise.resolve().then(() => tool.handler(input, { runId, invocationId, signal: controller.signal, timeoutMs })),
+          timedOut,
+        ]);
+        const outMeasured = measureToolValue(result, { maxBytes: TOOL_RUNTIME_LIMITS.maxResultBytes });
+        resultBytes = outMeasured.bytes;
+        if (outMeasured.error)
+          return settle("error", { error: "result exceeds tool runtime budget: " + outMeasured.error, risk });
+        const outErr = validateAgainstSchema(result, tool.output);
+        if (outErr) return settle("error", { error: "output schema: " + outErr, risk });
+        let verified = null;
+        if (typeof tool.verify === "function") {
+          const remaining = deadline - this.now();
+          if (remaining <= 0) return settle("error", { error: "tool timeout", risk });
+          let vTimer;
+          try {
+            verified = !!(await Promise.race([
+              Promise.resolve().then(() => tool.verify(result, input)),
+              new Promise((_, rej) => { vTimer = setTimeout(() => { controller.abort(); rej(new Error("tool timeout")); }, remaining); }),
+            ]));
+          } finally { clearTimeout(vTimer); }
+        }
+        return settle("ok", { result, verified, risk });
+      } catch (e) {
+        return settle("error", { error: String(e?.message || e), risk });
+      } finally {
+        clearTimeout(timer);
+        this.inFlight--;
+      }
     } catch (e) {
-      return settle("error", { error: String(e?.message || e), risk });
+      return settle("error", { error: String(e?.message || e) });
     }
   }
   /** Export a tool as a signed capability-store listing (agent-managed store). */
