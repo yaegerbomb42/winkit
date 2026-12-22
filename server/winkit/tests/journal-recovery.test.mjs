@@ -162,3 +162,31 @@ test("SSE writer bounds queue, never drops terminal chunk", () => {
   w.end("END");
   assert.ok(w.queued <= 4);
 });
+
+test("SSE writer: byte-bounded queue, drops are signalled with a gap event, keepalive droppable", () => {
+  const written = [];
+  let drain = null;
+  const res = {
+    writableEnded: false,
+    write(c) { written.push(c); return false; }, // permanently backpressured until drain fires
+    once(ev, fn) { if (ev === "drain") drain = fn; },
+    end() { this.writableEnded = true; },
+  };
+  const w = daemon.createSseWriter(res, { maxQueue: 1000, maxQueueBytes: 100 });
+  for (let i = 0; i < 50; i++) w.write("x".repeat(40)); // 2000 bytes into a 100-byte budget
+  assert.ok(w.queuedBytes <= 100, "queued bytes bounded, got " + w.queuedBytes);
+  assert.ok(w.dropped > 0, "drops counted, not silent");
+  // Droppable keepalive must not evict real frames or grow the queue.
+  const qBefore = w.queued;
+  w.write(": keepalive\n\n", false, { droppable: true });
+  assert.equal(w.queued, qBefore);
+  // On drain, the first thing out after the in-flight chunk is an explicit gap event.
+  res.write = (c) => { written.push(c); return true; };
+  drain();
+  const gap = written.find((c) => c.includes("event: gap"));
+  assert.ok(gap, "gap event emitted, written=" + JSON.stringify(written.slice(0, 3)));
+  assert.match(gap, /"dropped":\d+/);
+  assert.match(gap, /backpressure/);
+  w.end("END");
+  assert.ok(written.includes("END"), "terminal chunk delivered");
+});
