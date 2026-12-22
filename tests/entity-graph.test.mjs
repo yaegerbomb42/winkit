@@ -147,6 +147,25 @@ test("import is untrusted: re-redacted, allowlisted, capped, fail-closed", () =>
   assert.throws(() => G.decodeShare(""), /not a Winkit graph/);
 });
 
+test("share artifact redacts secret-shaped node ids, edges/focus remapped", () => {
+  // A custom provider/extension id can embed a credential shape; the id is
+  // part of the exported artifact, so it must be redacted like labels are.
+  const art = {
+    app: "winkit", kind: "graph-artifact", version: 1, focus: "provider:" + KEY,
+    nodes: [
+      { id: "provider:" + KEY, kind: "provider", label: "Custom" },
+      { id: "model:custom/m1", kind: "model", label: "m1" },
+    ],
+    edges: [{ from: "provider:" + KEY, to: "model:custom/m1", rel: "offers" }],
+  };
+  const back = G.decodeShare(G.encodeShare(art));
+  assert.ok(!JSON.stringify(back).includes(KEY), "secret in node id must not export");
+  assert.equal(back.nodes.length, 2);
+  assert.equal(back.edges.length, 1, "edge survives id redaction");
+  assert.equal(back.edges[0].from, back.nodes[0].id);
+  assert.equal(back.focus, back.nodes[0].id, "focus remapped to redacted id");
+});
+
 test("caps: huge catalogs and journals stay bounded and say so", () => {
   const providers = Array.from({ length: 5 }, (_, i) => ({
     id: "p" + i, name: "P" + i,
