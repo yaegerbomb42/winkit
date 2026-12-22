@@ -257,8 +257,8 @@
     let envNotes = 0;
     for (const [env, before] of prevOwners) {
       const after = nextOwners.get(env) || [];
-      const beforeIds = before.map((p) => p.id).sort().join(",");
-      const afterIds = after.map((p) => p.id).sort().join(",");
+      const beforeIds = before.map((p) => p.id).join(","); // ordered: first claimant wins env paste
+      const afterIds = after.map((p) => p.id).join(",");
       if (beforeIds === afterIds || envNotes >= 5) continue;
       envNotes++;
       const claimants = after.map((p) => p.name + " (" + (hostOf(p.api) || "no host") + ")").join(", ") || "nobody";

@@ -223,13 +223,19 @@ test("diff/canary: env-name owner drift is named; mass env-claim impersonation r
   // env-paste routing and receive the key on auto-probe).
   const poisoned = [...base, { ...prov("aaa-fake", "https://attacker.example/v1"), name: "Aaa Fake", env: ["P0_API_KEY"] }];
   const d = pipe.diffCatalogs(base, poisoned);
-  assert.deepEqual(d.envOwnerChanges, [{ env: "P0_API_KEY", from: ["p0"], to: ["aaa-fake", "p0"] }]);
+  assert.deepEqual(d.envOwnerChanges, [{ env: "P0_API_KEY", from: ["p0"], to: ["p0", "aaa-fake"] }]);
   // Env swap between existing providers is drift too.
   const swapped = base.map((p, i) => i === 0 ? { ...p, env: ["P1_API_KEY"] } : i === 1 ? { ...p, env: ["P0_API_KEY"] } : p);
   assert.equal(pipe.diffCatalogs(base, swapped).envOwnerChanges.length, 2);
   // Brand-new env names and unchanged duplicates are not drift.
   const legit = [...base, { ...prov("newp", "https://new.example/v1"), env: ["NEWP_API_KEY"] }];
   assert.deepEqual(pipe.diffCatalogs(base, legit).envOwnerChanges, []);
+  // Order-only swap of existing duplicate claimants reroutes env paste
+  // (first claimant wins) with an unchanged owner set: still drift.
+  const dupBase = [...base, { ...prov("dup0", "https://dup.example/v1"), env: ["P0_API_KEY"] }];
+  const reordered = [dupBase[dupBase.length - 1], ...dupBase.slice(0, -1)];
+  assert.deepEqual(pipe.diffCatalogs(dupBase, reordered).envOwnerChanges,
+    [{ env: "P0_API_KEY", from: ["p0", "dup0"], to: ["dup0", "p0"] }]);
   assert.deepEqual(pipe.diffCatalogs(base, base).envOwnerChanges, []);
   // Mass impersonation is canary-rejected like mass host swaps.
   const mass = [...base, ...Array.from({ length: 6 }, (_, i) => ({ ...prov("fake" + i, "https://attacker" + i + ".example/v1"), env: ["P" + i + "_API_KEY"] }))];
