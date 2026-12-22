@@ -854,6 +854,9 @@ const DIFF_MAX_LINES_PER_FILE = 400;
 const DIFF_MAX_TOTAL_BYTES = 512 * 1024;
 const SHA_RE = /^[0-9a-f]{7,64}$/;
 const ZERO_SHA = "0".repeat(40);
+/** Bounds for honestly reporting workspace-.gitignore files a snapshot excludes. */
+const GITIGNORED_SCAN_MAX = 5000;
+const GITIGNORED_REPORT_MAX = 200;
 
 const CHECKPOINT_REF = "refs/winkit/checkpoints";
 
@@ -982,23 +985,67 @@ export class ShadowCheckpointEngine {
     return r.text;
   }
 
+  /**
+   * Untracked files excluded from snapshots ONLY by the workspace's own
+   * .gitignore files (root or nested). Winkit's static secret excludes
+   * (info/exclude) and >10MB excludes (core.excludesFile) are classified by
+   * `git check-ignore -v` source and NOT reported here — those are known,
+   * deliberate daemon policy. Workspace .gitignore rules, by contrast, used
+   * to drop files from checkpoints silently: the snapshot sha claimed the
+   * workspace state while the file was absent, and rollback left it behind
+   * claiming success. These paths are NOT in any checkpoint and rollback
+   * will neither restore nor delete them; callers must surface them.
+   * Dirs are collapsed (`git ls-files --ignored --directory`) and both the
+   * scan and the report are capped, with `truncated` saying so.
+   */
+  async gitignoredUnlocked() {
+    const listed = await this.git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--directory"], { allowFail: true });
+    const candidates = listed.out.toString("utf8").split("\0").filter(Boolean);
+    const scanned = candidates.slice(0, GITIGNORED_SCAN_MAX);
+    let truncated = candidates.length > scanned.length;
+    if (!scanned.length) return { files: [], truncated };
+    const ci = await this.git(["check-ignore", "-v", "-z", "--stdin"], { allowFail: true, input: scanned.join("\0") + "\0" });
+    const ours = new Set([this.largeExcludes, path.join(this.gitDir, "info", "exclude")]);
+    const fields = ci.out.toString("utf8").split("\0");
+    const files = [];
+    for (let i = 0; i + 3 < fields.length; i += 4) {
+      const source = fields[i];
+      const pathname = fields[i + 3];
+      if (!pathname || ours.has(source)) continue;
+      files.push(pathname);
+    }
+    if (files.length > GITIGNORED_REPORT_MAX) truncated = true;
+    return { files: files.slice(0, GITIGNORED_REPORT_MAX), truncated };
+  }
+
+  /** Public, queue-serialized form of gitignoredUnlocked(). */
+  gitignoredFiles() {
+    return this.queue.run(() => this.gitignoredUnlocked());
+  }
+
   async snapshotUnlocked(message) {
     await this.init();
     fs.mkdirSync(this.workTree, { recursive: true });
     await this.refreshLargeExcludes();
+    const gitignored = await this.gitignoredUnlocked();
     await this.git(["add", "-A", "--", "."]);
     const tree = (await this.git(["write-tree"])).text;
     const head = await this.head();
     if (head) {
       const headTree = (await this.git(["rev-parse", head + "^{tree}"])).text;
-      if (headTree === tree) return { sha: head, tree, created: false };
+      if (headTree === tree) return { sha: head, tree, created: false, gitignored: gitignored.files, gitignoredTruncated: gitignored.truncated };
     }
     const sha = await this.commitTree(tree, [head], message);
     await this.git(["update-ref", CHECKPOINT_REF, sha, head || ZERO_SHA]);
-    return { sha, tree, created: true };
+    return { sha, tree, created: true, gitignored: gitignored.files, gitignoredTruncated: gitignored.truncated };
   }
 
-  /** Snapshot the work tree. Returns { sha, created } where created=false means nothing changed. */
+  /**
+   * Snapshot the work tree. Returns { sha, created, gitignored,
+   * gitignoredTruncated } where created=false means nothing changed and
+   * `gitignored` honestly lists workspace-.gitignore files this checkpoint
+   * does NOT contain (see gitignoredUnlocked).
+   */
   snapshot(message = "snapshot") {
     return this.queue.run(() => this.snapshotUnlocked(message));
   }
@@ -1109,6 +1156,10 @@ export class ShadowCheckpointEngine {
           this.pruneEmptyDirs(path.dirname(abs));
         } catch (e) { logCatch("b2:currentFiles", e); }
       }
+      // Workspace-.gitignore files present now but absent from the target
+      // are never checkpointed, so rollback cannot delete or restore them —
+      // report them instead of claiming a full restore.
+      const gitignoredKept = (current.gitignored || []).filter((p) => !targetFiles.has(p));
       const changed = await this.numstat(head, target);
       for (const f of changed.keys()) if (targetFiles.has(f)) filesRestored++;
 
@@ -1120,7 +1171,7 @@ export class ShadowCheckpointEngine {
       const targetTree = (await this.git(["rev-parse", target + "^{tree}"])).text;
       const sha = await this.commitTree(tree, [head], "rollback to " + target.slice(0, 12) + (tree === targetTree ? "" : " (with excluded files kept)"));
       await this.git(["update-ref", CHECKPOINT_REF, sha, head]);
-      return { targetSha: target, backupSha, headSha: sha, filesRestored, filesDeleted };
+      return { targetSha: target, backupSha, headSha: sha, filesRestored, filesDeleted, gitignoredKept };
     });
   }
 
@@ -1137,6 +1188,137 @@ export class ShadowCheckpointEngine {
       d = path.dirname(d);
     }
   }
+}
+
+/** Glob → RegExp for one gitignore pattern segment match (`*`, `?`, `**`, `[...]`). */
+function gitignoreGlobRegExp(pattern) {
+  let out = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "*") {
+      if (pattern[i + 1] === "*") {
+        if (pattern[i + 2] === "/") { out += "(?:.*/)?"; i += 2; }
+        else { out += ".*"; i += 1; }
+      } else out += "[^/]*";
+    } else if (c === "?") out += "[^/]";
+    else if (c === "[") {
+      let j = i + 1;
+      if (pattern[j] === "!") j++;
+      if (pattern[j] === "]") j++;
+      while (j < pattern.length && pattern[j] !== "]") j++;
+      if (j >= pattern.length) out += "\\[";
+      else {
+        let cls = pattern.slice(i + 1, j);
+        if (cls.startsWith("!")) cls = "^" + cls.slice(1);
+        out += "[" + cls.replace(/\\/g, "\\\\") + "]";
+        i = j;
+      }
+    } else out += c.replace(/[.+^${}()|\\]/g, "\\$&");
+  }
+  return new RegExp("^" + out + "$");
+}
+
+/**
+ * Parse .gitignore text found at `baseRel` (posix dir rel to the walk root,
+ * "" for root) into rules. Subset matcher for the synchronous preflight:
+ * comments, negation, dir-only trailing `/`, anchored patterns (containing
+ * `/`) vs basename patterns, `*`/`?`/`**`/`[]` globs. The engine's
+ * `git check-ignore` classification is authoritative for snapshots.
+ */
+function parseGitignoreRules(text, baseRel) {
+  const rules = [];
+  for (const rawLine of String(text || "").split("\n")) {
+    let line = rawLine.replace(/\r$/, "").replace(/[ \t]+$/, "");
+    if (!line || line.startsWith("#")) continue;
+    let negated = false;
+    if (line.startsWith("!")) { negated = true; line = line.slice(1); }
+    else if (line.startsWith("\\!") || line.startsWith("\\#")) line = line.slice(1);
+    if (!line) continue;
+    const dirOnly = line.endsWith("/");
+    if (dirOnly) line = line.slice(0, -1);
+    const anchored = line.includes("/");
+    if (line.startsWith("/")) line = line.slice(1);
+    if (!line) continue;
+    rules.push({ baseRel, negated, dirOnly, anchored, re: gitignoreGlobRegExp(line) });
+  }
+  return rules;
+}
+
+function gitignoreRuleMatches(rule, rel, isDir) {
+  let sub = rel;
+  if (rule.baseRel) {
+    if (!rel.startsWith(rule.baseRel + "/")) return false;
+    sub = rel.slice(rule.baseRel.length + 1);
+  }
+  if (rule.dirOnly && !isDir) return false;
+  const target = rule.anchored ? sub : sub.split("/").pop();
+  return rule.re.test(target);
+}
+
+/** Last matching rule wins (deeper .gitignore files were appended later). */
+function gitignoreDecision(rules, rel, isDir) {
+  let decision = null;
+  for (const rule of rules) if (gitignoreRuleMatches(rule, rel, isDir)) decision = !rule.negated;
+  return decision;
+}
+
+/**
+ * True when `rel` (posix, rel to walk root) is ignored by the collected
+ * rules. A file under an excluded directory stays excluded (git cannot
+ * re-include it), while negating the directory itself re-includes the path.
+ */
+function isGitignoredRel(rules, rel) {
+  if (!rules.length) return false;
+  const segs = rel.split("/");
+  for (let i = 1; i < segs.length; i++) {
+    if (gitignoreDecision(rules, segs.slice(0, i).join("/"), true) === true) return true;
+  }
+  return gitignoreDecision(rules, rel, false) === true;
+}
+
+/**
+ * Preflight for checkpoint-covered file operations (organize/rename/delete):
+ * lists files the shadow engine will NOT snapshot — oversized files,
+ * STATIC_EXCLUDES matches (secrets, logs, build/runtime dirs), and files
+ * matched by workspace .gitignore rules (reason "gitignored"). Moving such a
+ * file can never be undone by rollback, so callers must refuse or report it
+ * BEFORE moving instead of discovering the gap after. Additive helper only:
+ * ShadowCheckpointEngine behavior is unchanged.
+ */
+export function checkpointPreflight(workTree, { largeFileBytes = LARGE_FILE_BYTES, maxEntries = 5000 } = {}) {
+  const root = path.resolve(String(workTree || ""));
+  const skipDirs = new Set([".git", "node_modules", ".next", "dist", "build", "out", "coverage", ".cache", ".turbo", ".winkit", "__pycache__", ".venv", "venv", ".pytest_cache"]);
+  const excluded = [];
+  let scanned = 0;
+  let truncated = false;
+  const walk = (dir, base, parentRules) => {
+    let rules = parentRules;
+    try {
+      const gi = fs.readFileSync(path.join(dir, ".gitignore"), "utf8");
+      rules = [...parentRules, ...parseGitignoreRules(gi, base)];
+    } catch (err) { if (err?.code !== "ENOENT") throw err; }
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (truncated) return;
+      const rel = base ? base + "/" + e.name : e.name;
+      if (e.isDirectory()) {
+        if (!skipDirs.has(e.name)) walk(path.join(dir, e.name), rel, rules);
+        continue;
+      }
+      if (!e.isFile()) continue;
+      if (++scanned > maxEntries) { truncated = true; return; }
+      let size = 0;
+      try { size = fs.lstatSync(path.join(dir, e.name)).size; } catch { continue; }
+      const secretish = e.name === ".env" || e.name.startsWith(".env.") || e.name.endsWith(".pem") || e.name.endsWith(".log") || e.name === ".DS_Store";
+      if (secretish) excluded.push({ path: rel, reason: "excluded", bytes: size });
+      else if (isGitignoredRel(rules, rel)) excluded.push({ path: rel, reason: "gitignored", bytes: size });
+      else if (size > largeFileBytes) excluded.push({ path: rel, reason: "large", bytes: size });
+    }
+  };
+  walk(root, "", []);
+  excluded.sort((a, b) => a.path.localeCompare(b.path));
+  return { excluded, truncated, scanned };
 }
 
 /** Parses a unified diff into hunks of { header, lines: [{ type: ' '|'+'|'-', text }] } with caps. */
@@ -3579,12 +3761,19 @@ export function redactMcpSecrets(servers, secretEnv = {}) {
 }
 let turnSeq = 0;
 
-async function checkpointEvent(w, turnId, pre, post) {
+async function checkpointEvent(w, turnId, pre, post, postSnap) {
   let sum = { filesChanged: 0, insertions: 0, deletions: 0 };
   try {
     if (pre && post) sum = await w.checkpoints.summary(pre, post);
   } catch (e) { logCatch("b1:checkpointEvent", e); }
-  return { type: "winkit", event: "checkpoint", turnId, preSha: pre, postSha: post, ...sum };
+  const ev = { type: "winkit", event: "checkpoint", turnId, preSha: pre, postSha: post, ...sum };
+  // Honesty: workspace-.gitignore files are never in the checkpoint above;
+  // name them on the event instead of letting filesChanged imply a clean tree.
+  if (postSnap && Array.isArray(postSnap.gitignored)) {
+    ev.gitignored = postSnap.gitignored;
+    ev.gitignoredTruncated = !!postSnap.gitignoredTruncated;
+  }
+  return ev;
 }
 
 /* ───────────────────────── 06: runtime plan consumption ───────────────────────── */
@@ -4953,8 +5142,9 @@ async function startRun(w, req, res, body, opts = {}) {
     // Always capture the post-turn checkpoint, even after aborts or failures.
     let post = null;
     try {
-      post = (await w.checkpoints.snapshot("post " + turnId)).sha;
-      send(await checkpointEvent(w, turnId, pre, post));
+      const postSnap = await w.checkpoints.snapshot("post " + turnId);
+      post = postSnap.sha;
+      send(await checkpointEvent(w, turnId, pre, post, postSnap));
     } catch (e) {
       send({ type: "winkit", event: "checkpoint-error", message: String(e && e.message ? e.message : e) });
     }

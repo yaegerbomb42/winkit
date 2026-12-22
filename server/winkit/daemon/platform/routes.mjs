@@ -18,6 +18,7 @@ import {
   validateConnectRequest,
 } from "../../shared/connector-registry.mjs";
 import { makeTelemetryEvent } from "../../shared/telemetry-events.mjs";
+import { ExtensionStore } from "./extensions.mjs";
 
 const ID_RE = /^[0-9a-f]{16}$/;
 
@@ -62,6 +63,13 @@ export function createPlatformRoutes({
   },
   // Saves connector credentials for the authenticated user's workspace.
   connectConnector = null,
+  // Extensions registry store + executors (skill files / MCP installer).
+  // Defaults to a per-user store under home/platform/extensions; executors
+  // default to none, in which case installs refuse honestly (never fake).
+  extensions = null,
+  installSkillFile = null,
+  uninstallSkillFile = null,
+  installMcp = null,
   notify = null,
   // Relay user minting is opt-in: on a reachable VPS it must not be anonymous.
   relayMintEnabled = () => String(env?.WINKIT_RELAY_MINT || "").toLowerCase() === "on",
@@ -71,6 +79,9 @@ export function createPlatformRoutes({
   const shareStore = shares || (base ? new PlatformShareStore({ dir: path.join(base, "shares"), now }) : null);
   const approvalQueue = approvals || (base ? new ApprovalQueue({ dir: path.join(base, "approvals"), now }) : null);
   const relayStore = relay || (base ? new RelayStore({ dir: path.join(base, "relay"), now }) : null);
+  const extensionStore = extensions || (base ? new ExtensionStore({
+    dir: path.join(base, "extensions"), now, installSkillFile, uninstallSkillFile, installMcp,
+  }) : null);
   const relayRoutes = relayStore ? createRelayRoutes({ store: relayStore, mintEnabled: relayMintEnabled }) : null;
 
   function emit(event, entry, ctx = {}) {
@@ -109,7 +120,19 @@ export function createPlatformRoutes({
     return { status: 200, body: payload, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } };
   }
 
-  async function handle({ method, pathname, body = {}, userId = null, workspaceId = null, headers = null, auth = null } = {}) {
+  async function handle({ method, pathname, body = {}, userId = null, workspaceId = null, headers = null, auth = null, query = null } = {}) {
+    // Callers may pass the query either embedded in pathname (?q=…) or as a
+    // URLSearchParams-like `query`; normalize once for the routes below.
+    let queryParams = query && typeof query.get === "function" ? query : null;
+    if (typeof pathname === "string" && pathname.includes("?")) {
+      const [clean, qs] = pathname.split("?");
+      pathname = clean;
+      if (!queryParams) queryParams = new URLSearchParams(qs || "");
+    }
+    const queryValue = (name) => {
+      if (body && typeof body === "object" && body[name] !== undefined) return body[name];
+      try { return queryParams?.get(name) ?? undefined; } catch { return undefined; }
+    };
     if (relayRoutes && pathname.startsWith("/platform/relay/")) {
       // The relay has its own per-user bearer tokens (a separate identity
       // system from the daemon pairing session). Minting a new relay user is
@@ -297,9 +320,61 @@ export function createPlatformRoutes({
             files: [],
             status: "success",
           });
+          // Extensions registry: record the (secret-free) fact of connection
+          // so credential gates know this credential name is present.
+          try { extensionStore?.markConnected(userId, id); } catch { /* registry is best-effort vs the vault write that already landed */ }
         }
         return { status: saved?.ok ? 200 : 400, body: saved || { error: "connect failed" } };
       }
+    }
+
+    /* ── extensions registry (connectors/MCP/skills: install, scopes,
+       versions, health, approval + credential gates) ── */
+    if (!extensionStore && pathname.startsWith("/platform/extensions")) {
+      return { status: 503, body: { error: "extensions registry is not configured on this daemon" } };
+    }
+    if (pathname === "/platform/extensions" && method === "GET") {
+      return { status: 200, body: { ok: true, ...extensionStore.list(userId, { query: String(queryValue("q") || "") }) } };
+    }
+    if (pathname === "/platform/extensions/plan") {
+      if (method !== "POST") return { status: 405, body: { error: "method not allowed" } };
+      if (typeof body?.task !== "string" || !body.task.trim()) return { status: 400, body: { error: "task is required" } };
+      const plan = extensionStore.plan(userId, body.task);
+      return { status: 200, body: { ok: true, decisions: plan.decisions, prompts: plan.prompts } };
+    }
+    const ext = pathname.match(/^\/platform\/extensions\/([a-z0-9][a-z0-9._-]{0,63})(?:\/(install|enable|disable|uninstall))?$/);
+    if (ext) {
+      const [, id, action] = ext;
+      if (!extensionStore.entryById(id)) return { status: 404, body: { error: "extension not found" } };
+      if (!action && method === "GET") {
+        const { extensions, journal } = extensionStore.list(userId);
+        void extensions;
+        return { status: 200, body: { ok: true, extension: extensionStore.get(userId, id), journal } };
+      }
+      if (action && method === "POST") {
+        try {
+          const res = await extensionStore.act(userId, id, action, {
+            approveScopes: body?.approveScopes === true,
+            installedBy: body?.installedBy === "agent" ? "agent" : "user",
+            workspaceId,
+          });
+          appendTelemetry(userId, {
+            type: "extension." + action,
+            actor: res.record ? (body?.installedBy === "agent" ? "agent" : "user") : "user",
+            title: id,
+            detail: res.outcome,
+            route: id,
+            tokens: 0,
+            cost: null,
+            files: [],
+            status: "success",
+          });
+          return { status: res.outcome === "planned" ? 202 : 200, body: { ok: true, outcome: res.outcome, extension: res.extension } };
+        } catch (e) {
+          return { status: statusForExtensionError(e), body: { error: String(e.message || e), code: e.code, ...(e.scopes ? { scopes: e.scopes } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.reason ? { reason: e.reason } : {}), ...(e.connectFields ? { connectFields: e.connectFields } : {}) } };
+        }
+      }
+      return { status: 405, body: { error: "method not allowed" } };
     }
     return { status: 404, body: { error: "not found" } };
   }
@@ -311,8 +386,31 @@ export function createPlatformRoutes({
     shareStore,
     approvalQueue,
     relayStore,
+    extensionStore,
     dispatchApproval: (userId, id, executor) => approvalQueue.dispatch(userId, id, executor),
   };
+}
+
+function statusForExtensionError(e) {
+  switch (e?.code) {
+    case "not_found":
+      return 404;
+    case "approval_required":
+      return 428;
+    case "needs_credential":
+    case "reference_only":
+    case "blocked":
+    case "not_installed":
+    case "executor_not_configured":
+      return 409;
+    case "executor_failed":
+      return 502;
+    case "invalid_action":
+    case "invalid_user":
+      return 400;
+    default:
+      return 500;
+  }
 }
 
 function statusForApprovalError(e) {

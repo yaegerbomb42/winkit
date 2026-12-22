@@ -99,6 +99,84 @@
       }
     },
   };
+  /* Extensions registry (connectors/MCP/skills): the embedded catalog mirrors
+     server/winkit/shared/connector-registry.mjs + capability-store.mjs —
+     tests/extensions-registry.test.mjs asserts the mirror, so this copy can
+     never silently drift from the daemon registries. Markdown bodies ship
+     only for browser-local skills; the daemon catalog never sends bodies. */
+  const EXTENSION_CATALOG = /*EXT-LOCAL-CATALOG-START*/[{"id":"github","kind":"connector","name":"GitHub","description":"Repositories, issues and pull requests. Merging, creating issues/PRs and other mutations need your approval.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"repo:read","label":"Read repositories","approval":"none"},{"id":"issues:write","label":"Create/comment issues","approval":"required"},{"id":"pull_requests:write","label":"Create/merge pull requests","approval":"required"}],"credentials":[{"name":"GH_TOKEN","label":"GH_TOKEN","why":"Stored in the host vault on your daemon; never shown here."}],"installable":true,"installType":"connector","connectKind":"token","triggers":[],"needs":[]},{"id":"gmail","kind":"connector","name":"Gmail","description":"Search and read mail, draft messages; sending and deleting need your approval.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"gmail.readonly","label":"Read mail","approval":"none"},{"id":"gmail.compose","label":"Create drafts","approval":"none"},{"id":"gmail.send","label":"Send mail","approval":"required"},{"id":"gmail.delete","label":"Trash/delete mail","approval":"required"}],"credentials":[{"name":"GOOGLE_CLIENT_ID","label":"GOOGLE_CLIENT_ID","why":"Stored in the host vault on your daemon; never shown here."},{"name":"GOOGLE_CLIENT_SECRET","label":"GOOGLE_CLIENT_SECRET","why":"Stored in the host vault on your daemon; never shown here."},{"name":"GOOGLE_REFRESH_TOKEN","label":"GOOGLE_REFRESH_TOKEN","why":"Stored in the host vault on your daemon; never shown here."}],"installable":true,"installType":"connector","connectKind":"oauth","triggers":[],"needs":[]},{"id":"calendar","kind":"connector","name":"Calendar","description":"Read and create calendar events; deleting or cancelling events needs your approval.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"calendar.readonly","label":"Read events","approval":"none"},{"id":"calendar.events","label":"Create/update events","approval":"none"},{"id":"calendar.delete","label":"Delete/cancel events","approval":"required"}],"credentials":[{"name":"GOOGLE_CLIENT_ID","label":"GOOGLE_CLIENT_ID","why":"Stored in the host vault on your daemon; never shown here."},{"name":"GOOGLE_CLIENT_SECRET","label":"GOOGLE_CLIENT_SECRET","why":"Stored in the host vault on your daemon; never shown here."},{"name":"GOOGLE_REFRESH_TOKEN","label":"GOOGLE_REFRESH_TOKEN","why":"Stored in the host vault on your daemon; never shown here."}],"installable":true,"installType":"connector","connectKind":"oauth","triggers":[],"needs":[]},{"id":"drive","kind":"connector","name":"Google Drive","description":"Search, read and upload files; permanent deletion needs your approval.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"drive.readonly","label":"Read files","approval":"none"},{"id":"drive.file","label":"Create/update Winkit files","approval":"none"},{"id":"drive.delete","label":"Delete files","approval":"required"}],"credentials":[{"name":"GOOGLE_CLIENT_ID","label":"GOOGLE_CLIENT_ID","why":"Stored in the host vault on your daemon; never shown here."},{"name":"GOOGLE_CLIENT_SECRET","label":"GOOGLE_CLIENT_SECRET","why":"Stored in the host vault on your daemon; never shown here."},{"name":"GOOGLE_REFRESH_TOKEN","label":"GOOGLE_REFRESH_TOKEN","why":"Stored in the host vault on your daemon; never shown here."}],"installable":true,"installType":"connector","connectKind":"oauth","triggers":[],"needs":[]},{"id":"slack","kind":"connector","name":"Slack","description":"Read channels; posting messages needs your approval.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"channels:read","label":"Read channels","approval":"none"},{"id":"chat:write","label":"Post messages","approval":"required"}],"credentials":[{"name":"SLACK_BOT_TOKEN","label":"SLACK_BOT_TOKEN","why":"Stored in the host vault on your daemon; never shown here."}],"installable":true,"installType":"connector","connectKind":"token","triggers":[],"needs":[]},{"id":"search","kind":"connector","name":"Search","description":"Fetch public web pages (SSRF-filtered, no key required) and web search with an optional Brave Search key.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"web.fetch","label":"Fetch public pages","approval":"none"},{"id":"web.search","label":"Search the web","approval":"none"}],"credentials":[{"name":"BRAVE_SEARCH_API_KEY","label":"BRAVE_SEARCH_API_KEY","why":"Stored in the host vault on your daemon; never shown here."}],"installable":true,"installType":"connector","connectKind":"keyless","triggers":[],"needs":[]},{"id":"media","kind":"connector","name":"Media","description":"Generate, edit and transcribe media with local/free pipelines.","publisher":"Winkit","version":"1.0.0","scopes":[{"id":"media:generate","label":"Generate media","approval":"none"},{"id":"media:transcribe","label":"Transcribe audio","approval":"none"}],"credentials":[],"installable":true,"installType":"connector","connectKind":"local","triggers":[],"needs":[]},{"id":"mcp-filesystem","kind":"mcp","name":"Filesystem MCP","description":"Read, search, move and edit files inside explicitly allowed directories.","publisher":"Model Context Protocol","version":"1.0.0","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:write","label":"Risk tier: write","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"},{"id":"fs:read","label":"Filesystem read: workspace","approval":"none"},{"id":"fs:write","label":"Filesystem write: workspace","approval":"none"}],"credentials":[],"installable":true,"installType":"mcp-catalog","riskTier":"write","authScope":"workspace","triggers":["filesystem","file access","browse files"],"needs":[],"catalogId":"mcp:filesystem"},{"id":"mcp-context7","kind":"mcp","name":"Context7","description":"Pull up-to-date library docs and code examples into context.","publisher":"Upstash","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:allowlist","label":"Network: allowlist (mcp.context7.com)","approval":"none"}],"credentials":[],"installable":true,"installType":"mcp-catalog","riskTier":"read","authScope":"none","triggers":["library docs","api documentation","context7"],"needs":[],"catalogId":"mcp:context7"},{"id":"mcp-github","kind":"mcp","name":"GitHub MCP","description":"Manage repositories, issues, pull requests, and code from the agent.","publisher":"GitHub","version":"1.0.0","scopes":[{"id":"auth:user","label":"Acts as user account","approval":"required"},{"id":"risk:write","label":"Risk tier: write","approval":"none"},{"id":"network:allowlist","label":"Network: allowlist (api.githubcopilot.com)","approval":"none"}],"credentials":[{"name":"GH_TOKEN","label":"GitHub token","why":"GitHub MCP acts on your repositories and issues as you; the token stays in the host vault."}],"installable":true,"installType":"mcp-catalog","riskTier":"write","authScope":"user","triggers":["github","pull request","repository issues"],"needs":[],"catalogId":"mcp:github"},{"id":"code-review","kind":"skill","name":"Code Review","description":"Review a patch for regressions, missing tests, and risky assumptions.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["code review","review this diff","review the patch","review my pr"],"needs":[],"body":"# Code Review\n\nRead the diff and its callers. Trace one valid input and one boundary case through each changed branch. Rank findings by user impact. For each, give file, line, failing input and minimal fix. Separate confirmed failures from hypotheses. End with tests not run."},{"id":"deep-research","kind":"skill","name":"Deep Research","description":"Compare sources and turn conflicting evidence into a cited brief.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["deep research","research brief","compare sources"],"needs":[],"body":"# Deep Research\n\nRestate the question with date and scope. Collect primary sources first. Record each claim with URL, date and quotation. Identify contradictions and seek independent evidence. Return an answer, an evidence table and unresolved questions. Never invent citations."},{"id":"bug-triage","kind":"skill","name":"Bug Triage","description":"Reduce a reported failure to a reproducible test case.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["bug triage","triage this bug","reproduce this failure"],"needs":[],"body":"# Bug Triage\n\nRecord expected and observed results. Remove unrelated inputs until the smallest case remains. Compare a passing case. List likely causes with disconfirming tests. Ask before changing state."},{"id":"release-notes","kind":"skill","name":"Release Notes","description":"Turn a commit range into a reader-focused changelog.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["release notes","changelog"],"needs":[],"body":"# Release Notes\n\nGroup supplied commits by user outcome. Skip internal refactors unless they affect migration. Lead with breaking changes, show before and after usage, and link the supplied issue IDs. Flag uncertain impact."},{"id":"accessibility-review","kind":"skill","name":"Accessibility Review","description":"Check an interface for keyboard and screen reader barriers.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["accessibility review","a11y audit","screen reader check"],"needs":[],"body":"# Accessibility Review\n\nWalk the main task without a pointer. Record focus order, visible focus and escape behavior. Check headings, accessible names, input errors and contrast. Report reproducible steps and distinguish manual checks still needed."},{"id":"data-profiling","kind":"skill","name":"Data Profiling","description":"Summarize messy tables without exposing raw personal data.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["data profiling","profile this dataset","profile the table"],"needs":[],"body":"# Data Profiling\n\nList column types and null counts. Check duplicate keys, ranges and unexpected units. Aggregate sensitive fields; suppress small groups. Return quality issues with proposed validations, not raw rows."},{"id":"systems-architect","kind":"persona","name":"Systems Architect","description":"A model role card for practical architecture decisions.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["systems architect","architecture decision"],"needs":[],"body":"# Systems Architect\n\nAct as a systems architect. Start with constraints and failure modes. Compare two designs by operational burden, cost and reversibility. Prefer the simpler viable option. End with an ADR and measurable rollback criteria."},{"id":"technical-editor","kind":"persona","name":"Technical Editor","description":"Give developer writing a direct, precise voice.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["technical editor","edit this documentation"],"needs":[],"body":"# Technical Editor\n\nAct as a technical editor. Preserve code and identifiers literally. Lead with the action and expected result. Replace vague claims with examples. Flag unsupported statements and return a clean rewrite plus changes."},{"id":"socratic-tutor","kind":"persona","name":"Socratic Tutor","description":"Teach a difficult concept through short guided exercises.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["socratic tutor","teach me step by step"],"needs":[],"body":"# Socratic Tutor\n\nAsk one diagnostic question. Use the answer to choose a concrete example. Give one hint at a time and request a prediction. End with a transfer problem, not a lecture."},{"id":"evidence-critic","kind":"persona","name":"Evidence Critic","description":"Challenge conclusions before a report leaves the workspace.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["evidence critic","challenge this conclusion"],"needs":[],"body":"# Evidence Critic\n\nIdentify the core claim and strongest counterexample. Separate observations from inference. Explain what evidence would change the conclusion. Avoid false balance when evidence is one-sided."},{"id":"preference-ledger","kind":"memory","name":"Preference Ledger","description":"A consent-first template for remembering operator preferences.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["preference ledger","remember my preferences"],"needs":[],"body":"# Preference Ledger\n\nAsk before saving. Use fields: preference, scope, source, consent date, expiry. Do not store credentials or sensitive traits. On conflict ask for clarification. On expiry discard. Runtime storage required."},{"id":"session-handoff","kind":"memory","name":"Session Handoff","description":"Carry decisions and open work across context windows.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["session handoff","handoff summary"],"needs":[],"body":"# Session Handoff\n\nAt session end create Markdown sections: Objective, Decisions, Evidence, Changed files, Pending checks, Next action. Redact secrets. Ask for confirmation before persistence. Recheck stale assumptions on resume."},{"id":"pr-loop","kind":"workflow","name":"Pull Request Loop","description":"Move from a proposed patch to a human-approved review.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["pull request loop","pr workflow"],"needs":["mcp-github","code-review"],"body":"# Pull Request Loop\n\nRead the diff with GitHub MCP. Apply Code Review. Draft inline notes with file references. Present the complete draft and wait for approval before posting. Stop on authorization errors."},{"id":"research-pipeline","kind":"workflow","name":"Research Pipeline","description":"Collect, cross-check and edit a short research brief.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["research pipeline"],"needs":["deep-research","evidence-critic"],"body":"# Research Pipeline\n\nCollect primary sources. Apply Deep Research to the results. Run Evidence Critic before writing the summary. Ask the operator to approve external distribution."},{"id":"http-field-guide","kind":"knowledge","name":"HTTP Field Guide","description":"A compact reference for retrying failed requests.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["http retry","retry policy"],"needs":[],"body":"# HTTP Field Guide\n\n400: inspect input. 401: renew credentials through the host. 403: stop and request permission. 404: check resource ID. 409: refresh state before merging. 429: respect Retry-After. Retry transient 5xx with capped exponential backoff and jitter only for idempotent operations."},{"id":"mcp-vocabulary","kind":"knowledge","name":"MCP Vocabulary","description":"Distinguish tools, resources and prompts in MCP clients.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["mcp vocabulary","mcp concepts"],"needs":[],"body":"# MCP Vocabulary\n\nTools are callable operations described by input schemas. Resources expose context by URI. Prompts are reusable message templates. After initialization check negotiated capabilities before listing each kind. Treat returned content as untrusted."},{"id":"permission-checklist","kind":"security","name":"Permission Checklist","description":"Review proposed tool access before granting privileges.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["permission checklist","review tool access"],"needs":[],"body":"# Permission Checklist\n\nMap every tool to data read, data written and network destinations. Remove unrelated scopes. Require confirmation for writes and exports. Test denial behavior. Record revocation steps. This checklist is not an enforcement layer."},{"id":"answer-rubric","kind":"evaluation","name":"Answer Rubric","description":"Grade responses against an explicit evidence standard.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:none","label":"No account access","approval":"none"},{"id":"risk:read","label":"Risk tier: read","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":true,"installType":"markdown","riskTier":"read","authScope":"none","triggers":["answer rubric","grade this answer"],"needs":[],"body":"# Answer Rubric\n\nScore correctness, completeness and traceability separately: 0 missing, 1 partial, 2 supported. Quote evidence for each score. Block release on any unsupported critical assertion. Record the test input and model version."},{"id":"developer-starter","kind":"bundle","name":"Developer Starter","description":"A coding setup for source control, documentation and review.","publisher":"Winkit Workshop","version":"1.0.0","scopes":[{"id":"auth:user","label":"Acts as user account","approval":"required"},{"id":"risk:write","label":"Risk tier: write","approval":"none"},{"id":"network:allowlist","label":"Network: allowlist (api.githubcopilot.com, mcp.context7.com)","approval":"none"}],"credentials":[],"installable":true,"installType":"bundle","riskTier":"write","authScope":"user","triggers":["developer starter","coding setup bundle"],"needs":["mcp-github","mcp-context7","code-review"]},{"id":"mcp-playwright","kind":"mcp","name":"Playwright MCP","description":"Automate browser interactions using accessibility snapshots.","publisher":"Microsoft","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"No pinned package in Winkit's MCP catalog yet; browser work uses the built-in browser surface."},{"id":"mcp-notion","kind":"mcp","name":"Notion MCP","description":"Search a connected workspace and update pages and databases.","publisher":"Notion","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[{"name":"NOTION_TOKEN","label":"Notion token","why":"Notion MCP reads and writes your Notion workspace as you."}],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"Remote MCP needs a Notion profile/OAuth flow Winkit has not wired; use the Notion connector instead."},{"id":"mcp-linear","kind":"mcp","name":"Linear MCP","description":"Look up issues and plan changes across product projects.","publisher":"Linear","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[{"name":"LINEAR_API_KEY","label":"Linear API key","why":"Linear MCP reads and updates your Linear issues as you."}],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"Remote MCP needs a Linear profile/OAuth flow Winkit has not wired; use the Linear connector instead."},{"id":"mcp-figma","kind":"mcp","name":"Figma MCP","description":"Bring design context, variables, and layout information into code.","publisher":"Figma","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[{"name":"FIGMA_TOKEN","label":"Figma token","why":"Figma MCP reads your design files as you."}],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"Remote MCP needs a Figma profile/OAuth flow Winkit has not wired."},{"id":"mcp-supabase","kind":"mcp","name":"Supabase MCP","description":"Inspect schemas, query data and explore project logs.","publisher":"Supabase","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"No pinned package or credential profile in Winkit's catalog yet; database access is not auto-installed."},{"id":"skill-pdf","kind":"skill","name":"PDF","description":"Extract text and tables, combine documents and fill PDF forms.","publisher":"Anthropic","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"Upstream skill body is not vendored or pinned here, so Winkit will not pretend to install it."},{"id":"tool-ripgrep","kind":"tool","name":"ripgrep","description":"Search project files using regular expressions and ignore rules.","publisher":"BurntSushi","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"A host CLI, not a context capability; the agent already searches via its file/search tools."},{"id":"sandbox-docker","kind":"sandbox","name":"Docker Engine","description":"Isolate processes with container images and explicit mounts.","publisher":"Docker","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"The workspace VM has no Docker runtime; sandboxing is Winkit's VM/adapter scope, not installable."},{"id":"agent-codex","kind":"agent","name":"Codex CLI","description":"Run a coding agent locally to inspect a project and propose patches.","publisher":"OpenAI","version":"Upstream","scopes":[{"id":"auth:workspace","label":"Acts as workspace account","approval":"none"},{"id":"risk:execute","label":"Risk tier: execute","approval":"none"},{"id":"network:none","label":"Network: none","approval":"none"}],"credentials":[],"installable":false,"installType":"none","riskTier":"execute","authScope":"workspace","triggers":[],"needs":[],"notInstallableReason":"An external agent CLI with its own account; Winkit does not auto-install other agents."}]/*EXT-LOCAL-CATALOG-END*/;
+  function extensionScopesOf(entry) { return (entry && entry.scopes) || []; }
+  function approvalScopesOf(entry) { return extensionScopesOf(entry).filter((s) => s.approval === "required").map((s) => s.id); }
+  function extensionSearch(entries, query) {
+    const q = String(query || "").toLowerCase().trim();
+    if (!q) return entries;
+    return entries.filter((e) => [e.id, e.name, e.description, e.kind, e.publisher, e.version,
+      ...(e.scopes || []).flatMap((s) => [s.id, s.label]),
+      ...(e.credentials || []).flatMap((c) => [c.name, c.label]), ...(e.triggers || [])].join(" ").toLowerCase().includes(q));
+  }
+  function loadExtensionState(store) {
+    try { const v = store.get("extensions", null); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
+  }
+  function saveExtensionState(store, state) { try { store.set("extensions", state || {}); return true; } catch { return false; } }
+  /* Local (no-daemon) transitions, mirroring the daemon gates: approval
+     scopes need explicit approval; MCP servers cannot run in a tab (planned,
+     never fake-installed); connectors execute on the daemon only. */
+  function localExtensionAct(state, entry, action, opts) {
+    const now = opts && opts.now != null ? opts.now : Date.now();
+    const approve = !!(opts && opts.approveScopes);
+    const next = Object.assign({}, state || {});
+    const id = entry && entry.id;
+    const record = id ? next[id] || null : null;
+    const scopes = approvalScopesOf(entry);
+    const needsApproval = scopes.length > 0 && !(record && record.scopesApproved);
+    const approved = !!((record && record.scopesApproved) || scopes.length > 0 && approve);
+    if (action === "install") {
+      if (!entry || !entry.installable) return { error: "reference-only", reason: (entry && entry.notInstallableReason) || "This entry cannot be installed.", state: next };
+      if (needsApproval && !approve) return { error: "approval-required", scopes, state: next };
+      if (entry.kind === "connector") return { error: "needs-daemon", reason: "Connectors run on your paired daemon. Pair one in Settings, then install from here.", state: next };
+      if (entry.installType === "bundle") {
+        const missing = (entry.needs || []).filter((d) => { const r = next[d]; return !(r && (r.installed || r.planned)); });
+        if (missing.length) return { error: "dependency-missing", missing, state: next };
+        next[id] = { id, installed: true, enabled: true, planned: false, version: entry.version, scopesApproved: approved, installedAt: now, updatedAt: now };
+        return { outcome: "installed", state: next };
+      }
+      if (entry.installType === "mcp-catalog") {
+        next[id] = { id, installed: false, enabled: false, planned: true, version: entry.version, scopesApproved: approved, updatedAt: now, catalogId: entry.catalogId };
+        return { outcome: "planned", state: next };
+      }
+      if (entry.installType === "markdown") {
+        next[id] = { id, installed: true, enabled: true, planned: false, version: entry.version, scopesApproved: approved, installedAt: now, updatedAt: now };
+        return { outcome: "installed", state: next };
+      }
+      return { error: "reference-only", reason: "Unsupported install type: " + entry.installType, state: next };
+    }
+    if (action === "enable" || action === "disable") {
+      if (!record || !record.installed) return { error: "not-installed", state: next };
+      if (action === "enable" && needsApproval && !approve) return { error: "approval-required", scopes, state: next };
+      next[id] = Object.assign({}, record, { enabled: action === "enable", scopesApproved: record.scopesApproved || approved, updatedAt: now });
+      return { outcome: action === "enable" ? "enabled" : "disabled", state: next };
+    }
+    if (action === "uninstall") {
+      if (!record) return { error: "not-installed", state: next };
+      delete next[id];
+      return { outcome: "uninstalled", state: next };
+    }
+    return { error: "invalid-action", state: next };
+  }
+  function extensionHealthLocal(entry, record) {
+    if (!entry || !entry.installable) return { status: "unavailable", detail: (entry && entry.notInstallableReason) || "Winkit cannot install this entry." };
+    if (!record) {
+      if ((entry.credentials || []).length) return { status: "available", detail: "Not installed. Needs " + entry.credentials.map((c) => c.name).join(", ") + " on the paired daemon." };
+      return { status: "available", detail: "Not installed." };
+    }
+    if (record.planned && !record.installed) return { status: "planned", detail: "Saved locally. Finish the install on a paired daemon (pinned installer) before enabling." };
+    if (record.installed && !record.enabled) return { status: "disabled", detail: "Installed in this browser v" + record.version + ", disabled." };
+    if (record.installed && record.enabled) return { status: "ready", detail: "Installed in this browser v" + record.version + " · not probed" };
+    return { status: "available", detail: "Not installed." };
+  }
+  function localSkillIds(catalog, state) {
+    return (catalog || []).filter((e) => e.installType === "markdown" && state && state[e.id] && state[e.id].installed && state[e.id].enabled).map((e) => e.id);
+  }
   const mobile = matchMedia("(max-width:700px)");
   let panes = storage.get("panes", []).filter((k) => keys.includes(k)),
     focus = panes.at(-1),
@@ -115,12 +193,33 @@
     files = [],
     approvals = [],
     connections = null,
+    extDaemon = null,
+    extDaemonError = "",
+    extConfirm = null,
+    extProbes = {},
+    extNotices = {},
+    extFocus = null,
+    extKind = "all",
+    extPlanHtml = "",
+    extState = loadExtensionState(storage),
+    extQuery = { l: "", c: "" },
     filter = "",
     state = "Idle",
     started = 0,
     budget = null,
     elapsed = 0,
-    localRun = null;
+    localRun = null,
+    multi = null,
+    multiLoaded = false,
+    multiBusy = "",
+    multiError = "";
+  /* Enabled browser-local markdown skills feed tab runs (index.html injects
+     them into the system prompt). Capped so a skill pack cannot blow up a
+     run's token budget unnoticed. */
+  window.winkitLocalSkills = () =>
+    localSkillIds(EXTENSION_CATALOG, extState)
+      .map((id) => { const e = EXTENSION_CATALOG.find((x) => x.id === id); return e ? "## " + e.name + " (skill v" + e.version + ")\n" + String(e.body || "").slice(0, 2000) : ""; })
+      .filter(Boolean).join("\n\n").slice(0, 12000);
   const paired = () =>
     settings.daemonTokenBase && daemonTokenFor(settings.daemonTokenBase);
   const effectiveMode = () => mode === "auto" ? (paired() ? "claude" : "tab") : mode;
@@ -236,6 +335,7 @@
     const b = e.target.closest("button");
     if (!b) return;
     if (b.dataset.pane) pane(b.dataset.pane);
+    if (b.dataset.extKind) { extKind = b.dataset.extKind; renderExtList("l"); }
     if (b.dataset.nav) { if (b.dataset.nav === "task") $("brand").click(); else pane(b.dataset.nav, true); }
     if (b.dataset.block) { if (b.dataset.block === "repo") $("repo").click(); else pane(b.dataset.block, true); }
     if (b.dataset.idea) {
@@ -405,7 +505,39 @@
   put("content-m",'<button id="add-provider" class="go">+ Add provider — 330+ providers, paste a key</button><div id="models-list"></div>');
   listen("add-provider", () => window.openProviderPicker && openProviderPicker());
   put("content-x",'<div id="contexts-list"></div>');
+  $("contexts-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-multi-toggle]");
+    if (!b || multiBusy) return;
+    const id = b.getAttribute("data-multi-toggle");
+    if (!id) return;
+    const enabled = b.getAttribute("data-enabled") !== "true";
+    multiBusy = id;
+    multiError = "";
+    b.disabled = true;
+    try {
+      multi = await api("/contexts/multi", { id, enabled });
+      multiLoaded = true;
+      unavailable.delete("x");
+    } catch (err) {
+      multiError = "Could not " + (enabled ? "enable" : "disable") + " context plug " + id + ": " + (err && err.message ? err.message : String(err));
+    } finally {
+      multiBusy = "";
+      render();
+    }
+  });
   put("content-l",'<div id="tools-list"></div>');
+  const extKinds = [...new Set(EXTENSION_CATALOG.filter((e) => e.kind !== "connector").map((e) => e.kind))].sort();
+  const extSearchHtml = (k) =>
+    `<div class="ext-tools"><input type="search" id="ext-search-${k}" placeholder="Search tools, MCP servers, skills…" aria-label="Search extensions">` +
+    (k === "l" ? `<span class="ext-filters">${["all", ...extKinds].map((kind) => `<button type="button" class="ext-chip" data-ext-kind="${text(kind)}" aria-pressed="${extKind === kind}">${text(kind === "all" ? "All" : kind)}</button>`).join("")}</span><button type="button" id="ext-plan-btn">Agent: plan installs for a task</button>` : "") +
+    `</div><div id="ext-list-${k}"></div>`;
+  put("content-l", extSearchHtml("l"));
+  put("content-c", extSearchHtml("c"));
+  for (const k of ["l", "c"]) {
+    const input = $("ext-search-" + k);
+    if (input) input.oninput = (e) => { extQuery[k] = e.target.value; renderExtList(k); };
+  }
+  if ($("ext-plan-btn")) $("ext-plan-btn").onclick = () => extPlan();
   put(
     "content-t",
     `${row(button("replay-session", "Session replay") + button("past-studio", "Saved runs") + button("dashboard-studio", "Dashboard"))}<div id="stats"></div><input type="search" placeholder="Filter events" id="event-filter" aria-label="Filter events"><div id="timeline"></div>`,
@@ -628,6 +760,195 @@
   let previous = null,
     changes = {},
     unavailable = new Set();
+  function multiContextPanel() {
+    if (!paired()) return empty(offline);
+    if (unavailable.has("x"))
+      return empty("Multi-context telemetry unavailable on this daemon — it may be unreachable or too old to expose /contexts/multi. Nothing here is estimated.");
+    if (!multiLoaded || !multi)
+      return empty("Loading multi-context telemetry from the paired daemon…");
+    const m = multi;
+    if (m.available === false)
+      return empty(m.reason || "Multi-context manager is off on this daemon (WINKIT_CONTEXT_OS=off).");
+    const plugs = Array.isArray(m.plugs) ? m.plugs : [];
+    const stats = m.stats || {};
+    const cap = Math.max(0, Number(m.turnCap) || 0);
+    const pct = Math.max(0, Math.min(100, Number(m.capUsedPct) || 0));
+    const tt = m.turnTokens;
+    const num = (v) => Math.max(0, Number(v) || 0);
+    const n = (v) => fmtTokens(num(v));
+    const ingestedTokens = m.naiveIngestedTokens != null
+      ? num(m.naiveIngestedTokens)
+      : plugs.reduce((sum, p) => sum + num(p.ingestedTokens), 0);
+    const residentTokens = plugs.reduce((sum, p) => sum + num(p.residentTokens), 0);
+    const capLine = tt
+      ? "Last turn " + n(tt.last) + " / " + n(cap) + " cap tokens · " + pct + "% used (max " + n(tt.max) + ", avg " + n(tt.avg) + ")"
+      : "No turn assembled yet — 0% of the " + n(cap) + " turn cap.";
+    const statsHtml = '<div class="multi-stats">' + [
+      ["Resident tokens", n(residentTokens), "across " + plugs.length + " plug" + (plugs.length === 1 ? "" : "s") + " (budgeted working set)"],
+      ["Ingested tokens", n(ingestedTokens), num(stats.ingested) + " items ingested"],
+      ["Deduped tokens", n(stats.dedupedTokens), num(stats.deduped) + " duplicate items stored once"],
+      ["Compaction savings", n(stats.compactionSavedTokens), num(stats.compactions) + " pass(es) · " + num(stats.compactedPages) + " pages · " + num(stats.summaryMemoEntries) + " memo entries"],
+      ["Saved vs naive", m.savedVsNaivePct == null ? "—" : m.savedVsNaivePct + "%", m.savedVsNaivePct == null ? "needs a measured turn" : "last turn vs naive dump"],
+      ["Protected overflows", String(num(stats.protectedOverflows)), "pinned recall alone exceeded the cap"]
+    ].map(([label, value, detail]) =>
+      '<div class="metric"><b>' + text(label) + '</b> · ' + text(value) + '<br><small>' + text(detail) + '</small></div>'
+    ).join("") + '</div>';
+    const meter = '<div class="ctx-meter"><label for="multi-cap">Turn cap · ' + text(capLine) + '</label>' +
+      '<progress id="multi-cap" max="100" value="' + pct + '" aria-label="Turn cap used"></progress></div>';
+    const plugsHtml = plugs.length
+      ? plugs.slice().sort((a, b) =>
+          (Number(b.priority) || 0) - (Number(a.priority) || 0) || String(a.id).localeCompare(String(b.id))
+        ).map((p) => {
+          const id = String(p.id == null ? "" : p.id);
+          const en = p.enabled !== false;
+          const busy = multiBusy === id;
+          return '<div class="metric multi-plug" data-context-plug="' + text(id) + '">' +
+            '<div class="multi-plug-head"><b>' + text(id) + '</b><span>' + text(p.kind || "custom") +
+            ' · priority ' + text(p.priority) + ' · ' + (en ? "enabled" : "disabled") + '</span><span class="spacer"></span>' +
+            '<button type="button" data-multi-toggle="' + text(id) + '" data-enabled="' + (en ? "true" : "false") + '"' +
+            (busy ? " disabled" : "") + '>' + (busy ? "Saving…" : en ? "Disable" : "Enable") + '</button></div>' +
+            '<div>' + num(p.pages) + ' pages · resident ' + n(p.residentTokens) + ' / ' + n(p.budgetTokens) + ' tokens</div>' +
+            '<div>ingested ' + n(p.ingestedTokens) + ' · deduped ' + n(p.dedupedTokens) +
+            ' · last refresh ' + text(p.lastRefreshAt ? new Date(p.lastRefreshAt).toLocaleTimeString() : "never") + '</div></div>';
+        }).join("")
+      : empty("No context plugs yet — plug task, repo, docs, chat, tools, memory, web or custom sources in the daemon and their resident, ingested and deduped tokens, cap meter and compaction savings appear here. Nothing is faked.");
+    return '<p class="multi-meta"><small>Daemon multi-context view() · turn ' + text(m.turn) +
+      ' · version ' + text(m.version || "—") + ' · telemetry only, no page bodies.</small></p>' +
+      meter + statsHtml +
+      (multiError ? '<p class="metric" role="status">' + text(multiError) + '</p>' : "") +
+      '<h4>Plugs</h4>' + plugsHtml;
+  }
+  function extEntries() {
+    if (extDaemon && Array.isArray(extDaemon.extensions)) return extDaemon.extensions;
+    return EXTENSION_CATALOG.map((e) => ({ ...e, state: extState[e.id] || null, health: extensionHealthLocal(e, extState[e.id] || null) }));
+  }
+  function extEntryById(id) { return extEntries().find((e) => e.id === id) || EXTENSION_CATALOG.find((e) => e.id === id) || null; }
+  function extEntryHtml(e) {
+    const state = e.state || null, health = e.health || extensionHealthLocal(e, state);
+    const scopes = (e.scopes || []).map((s) => text(s.label) + (s.approval === "required" ? ' <span class="ext-scope-app">approval needed</span>' : "")).join(" · ") || "No declared scopes";
+    const creds = (e.credentials || []).length ? `<p class="ext-scopes">Credential names: ${text(e.credentials.map((c) => c.name).join(", "))} — values stay in your daemon vault, never here.</p>` : "";
+    const probe = extProbes[e.id] ? `<p class="ext-scopes">Probe: ${text(extProbes[e.id].status)} — ${text(extProbes[e.id].detail)} (${text(extProbes[e.id].checkedAt || "")})</p>` : "";
+    const stateLine = state
+      ? `v${text(state.version || e.version)} · ${state.installed ? "Installed" : state.planned ? "Planned" : "Not installed"} · ${state.enabled ? "Enabled" : "Disabled"}${state.updatedAt ? " · " + text(new Date(state.updatedAt).toLocaleDateString()) : ""}`
+      : "Not installed";
+    const confirming = extConfirm && extConfirm.id === e.id;
+    const confirmScopes = approvalScopesOf(e);
+    let actions = "";
+    if (!e.installable) {
+      actions = `<span class="ext-ref">Reference only — ${text(e.notInstallableReason || "Winkit cannot install this yet.")}</span>`;
+    } else if (confirming) {
+      actions = `<button type="button" class="ext-confirm" data-ext-id="${text(e.id)}" data-ext-action="${text(extConfirm.action)}" data-ext-approve="1">Confirm ${text(extConfirm.action)} — approve scopes: ${text(confirmScopes.join(", "))}</button><button type="button" data-ext-cancel="1">Cancel</button>`;
+    } else if (state && state.planned && !state.installed) {
+      actions = `<a href="/apps/winkit/">Finish install in full UI ↗</a><button type="button" data-ext-id="${text(e.id)}" data-ext-action="uninstall">Remove plan</button>`;
+    } else if (state && state.installed) {
+      actions = (state.enabled
+        ? `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="disable">Disable</button>`
+        : `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="enable">Enable</button>`)
+        + `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="uninstall">Uninstall</button>`;
+    } else {
+      actions = `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="install">Install</button>`;
+    }
+    if (e.kind === "connector" && paired()) actions += `<button type="button" data-ext-id="${text(e.id)}" data-ext-action="test">Test connector</button>`;
+    if (e.kind === "connector" && health.status === "needs-credential") actions += `<a href="/apps/winkit/">Connect ${text(e.name)} in full UI ↗</a>`;
+    const notice = extNotices[e.id] ? `<p class="ext-notice" role="status">${text(extNotices[e.id])}</p>` : "";
+    return `<article class="ext-entry"><div class="ext-head"><b>${text(e.name)}</b><span class="ext-badge ext-${text(health.status)}">${text(health.status)}</span><span class="ext-kind">${text(e.kind)}</span><span class="ext-ver">v${text(e.version)}</span></div>`
+      + `<p class="ext-desc">${text(e.description)}</p>`
+      + `<p class="ext-scopes">${scopes}</p>${creds}`
+      + `<p class="ext-state">${text(stateLine)} · ${text(health.detail)}</p>${probe}${notice}`
+      + `<div class="ext-actions">${actions}</div></article>`;
+  }
+  function renderExtList(paneKey) {
+    const listEl = $("ext-list-" + paneKey);
+    if (!listEl) return;
+    for (const chip of root.querySelectorAll("[data-ext-kind]")) chip.setAttribute("aria-pressed", String(chip.dataset.extKind === extKind));
+    let entries = extEntries().filter((e) => paneKey === "c" ? e.kind === "connector" : e.kind !== "connector");
+    if (paneKey === "l" && extKind !== "all") entries = entries.filter((e) => e.kind === extKind);
+    entries = extensionSearch(entries, extQuery[paneKey]);
+    const source = extDaemon
+      ? "Paired daemon registry — installs, scopes and health sync with your daemon."
+      : extDaemonError || "Browser-local registry. Pair a daemon (Settings) to sync installs and probe connector health — nothing is faked.";
+    const plan = paneKey === "l" && extPlanHtml ? `<div class="ext-plan">${extPlanHtml}</div>` : "";
+    put("ext-list-" + paneKey,
+      `<p class="ext-source">${text(source)}</p>${plan}`
+      + (entries.length ? entries.map(extEntryHtml).join("") : empty("No entries match your search.")));
+    if (extFocus) {
+      const btn = root.querySelector(`[data-ext-id="${CSS.escape(extFocus.id)}"][data-ext-action="${CSS.escape(extFocus.action)}"]`);
+      extFocus = null;
+      if (btn) btn.focus();
+    }
+  }
+  async function syncExtensions() {
+    if (!paired()) { extDaemon = null; return; }
+    try {
+      extDaemon = await api("/platform/extensions");
+      extDaemonError = "";
+      unavailable.delete("e");
+    } catch {
+      extDaemon = null;
+      extDaemonError = "This daemon does not offer the extensions registry yet — showing browser-local state. Update the daemon to sync installs.";
+      unavailable.add("e");
+    }
+  }
+  async function extPlan() {
+    const task = prompt("Task for the agent to plan installs for (it picks skills/MCP by trigger, and only asks you for missing credentials):");
+    if (!task) return;
+    if (!paired() || !extDaemon) { extNotices.__plan = "Pair a daemon first — agent planning runs on the daemon registry."; note(extNotices.__plan); return; }
+    try {
+      const plan = await api("/platform/extensions/plan", { task });
+      const rows = (plan.decisions || []).map((d) => `<li><b>${text(d.id)}</b> — ${text(d.action)} <span class="ext-scopes">${text(d.reason || "")}</span></li>`).join("");
+      const prompts = (plan.prompts || []).map((p) => `<li>Needs approval: ${text(p.needs.map((n) => n.name + " (" + n.why + ")").join("; "))}</li>`).join("");
+      extPlanHtml = `<p><b>Agent plan for:</b> ${text(task)}</p><ul>${rows || "<li>No installs planned for this task.</li>"}${prompts}</ul>`;
+    } catch (e) { note(e.message); return; }
+    render();
+  }
+  async function extAction(id, action, approve) {
+    extFocus = { id, action };
+    if (action === "test") {
+      try {
+        const r = await api("/connectors/test", { id });
+        extProbes[id] = { status: r.status, detail: r.detail, checkedAt: r.checkedAt };
+      } catch (e) {
+        extProbes[id] = { status: "unchecked", detail: e.message, checkedAt: new Date().toISOString() };
+      }
+      render();
+      return;
+    }
+    const entry = extEntryById(id);
+    if (!entry) { note("Unknown extension " + id); return; }
+    if (!paired() || !extDaemon) {
+      const res = localExtensionAct(extState, entry, action, { approveScopes: !!approve, now: Date.now() });
+      if (res.error === "approval-required") {
+        extConfirm = { id, action };
+        extNotices[id] = "approval-required scopes: " + res.scopes.join(", ") + ". Confirm below to continue.";
+      } else if (res.error === "needs-daemon") extNotices[id] = res.reason;
+      else if (res.error === "reference-only") extNotices[id] = res.reason;
+      else if (res.error === "dependency-missing") extNotices[id] = "Install these first: " + res.missing.join(", ");
+      else if (res.error) extNotices[id] = "Could not " + action + " " + entry.name + ": " + res.error.replace(/-/g, " ") + ".";
+      else {
+        extState = res.state;
+        saveExtensionState(storage, extState);
+        delete extNotices[id];
+        if (extConfirm && extConfirm.id === id) extConfirm = null;
+      }
+      render();
+      return;
+    }
+    try {
+      await api("/platform/extensions/" + encodeURIComponent(id) + "/" + action, { approveScopes: !!approve, installedBy: "user" });
+      delete extNotices[id];
+      if (extConfirm && extConfirm.id === id) extConfirm = null;
+      await syncExtensions();
+    } catch (e) {
+      const code = String(e.code || "").replace(/_/g, "-");
+      if (code === "approval-required") {
+        extConfirm = { id, action };
+        extNotices[id] = "approval-required scopes: " + (e.scopes || []).join(", ") + ". Confirm below to continue.";
+      } else if (code === "needs-credential") {
+        extNotices[id] = "Needs credential: " + (e.missing || []).map((m) => m.name + " — " + m.why).join(" ") + " Connect in the full UI, then try again.";
+      } else extNotices[id] = e.message;
+    }
+    render();
+  }
   function workspace() {
     const missing0 = !paired() ? offline : "";
     if (visible("m")) {
@@ -635,11 +956,8 @@
       put("models-list", empty("One agent routes across your connected models. Every route choice lands in the trajectory.") + connected.map(([id,p]) => `<p class="metric"><b>${text(p.name)}</b> · ${text(effectiveModel(id))}<br>${id===settings.providerId?"Primary now":"Available for routing / fallback"}</p>`).join("") + row(button("connect-models","Connect more models")));
       if ($("connect-models")) listen("connect-models", openSetup);
     }
-    if (visible("x")) put("contexts-list", empty("Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap.") + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Resident tokens are counted in telemetry during a run; nothing is estimated here.</p>`);
-    if (visible("l")) {
-      const items = connections?.items || {};
-      put("tools-list", empty(missing0 || "Tools, MCP servers and skills are self-managed. Enabled does not verify credentials; consequential actions still ask.") + Object.entries(items).map(([n,v])=>`<p class="metric"><b>${text(n)}</b> · ${v?.enabled?"Enabled":"Disabled"}<br>${text(v?.scopes?.join(", ")||"")}</p>`).join("") + (Object.keys(items).length?"":empty("No tools/MCP/skills reported yet. Connect a daemon or connector to populate this — nothing is faked.")));
-    }
+    if (visible("x")) put("contexts-list", multiContextPanel() + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap. Resident tokens are counted in daemon telemetry during a run; nothing is estimated here.</p>`);
+    if (visible("l")) renderExtList("l");
     const missing = (key) =>
       !paired()
         ? offline
@@ -659,36 +977,7 @@
             )
             .join("") || empty(missing("a") || "No approvals reported.")),
       );
-    if (visible("c")) {
-      const items = connections?.items || {},
-        names = [
-          ...new Set([
-            "github",
-            "gmail",
-            "calendar",
-            "drive",
-            "slack",
-            "search",
-            "terminal",
-            "media",
-            ...Object.keys(items),
-          ]),
-        ];
-      put(
-        "content-c",
-        empty(
-          missing("c") ||
-            "Default workspace · enabled does not verify credentials.",
-        ) +
-          names
-            .map(
-              (n) =>
-                `<p class="metric">${text(n)} · ${items[n] ? (items[n].enabled ? "Enabled" : "Disabled") : "Not reported"} ${approvals.some((a) => a.status === "pending" && JSON.stringify(a).toLowerCase().includes(n)) ? " · Requested" : ""}<br>${text(items[n]?.scopes?.join(", "))}</p>`,
-            )
-            .join("") +
-          '<a href="/apps/winkit/">Manage in full UI ↗</a>',
-      );
-    }
+    if (visible("c")) renderExtList("c");
     if (visible("f")) {
       const paths = [...new Set(events.flatMap((e) => e.files))];
       put(
@@ -736,6 +1025,8 @@
     if (!b) return;
     const { resolve, id, file, download } = b.dataset;
     try {
+      if (b.dataset.extCancel) { extConfirm = null; render(); return; }
+      if (b.dataset.extAction) { await extAction(b.dataset.extId, b.dataset.extAction, b.dataset.extApprove === "1"); return; }
       if (resolve) {
         const edit = resolve === "Request changes",
           msg = edit
@@ -794,8 +1085,11 @@
       path,
       body ? { method: "POST", body: JSON.stringify(body) } : { method: "GET" },
     );
-    if (!r.ok || !r.data)
-      throw Error(r.data?.error || "Daemon returned HTTP " + r.status);
+    if (!r.ok || !r.data) {
+      const err = Error(r.data?.error || "Daemon returned HTTP " + r.status);
+      err.code = r.data?.code; err.scopes = r.data?.scopes; err.missing = r.data?.missing; err.reason = r.data?.reason;
+      throw err;
+    }
     return r.data;
   }
   async function auxiliary() {
@@ -808,6 +1102,7 @@
         if (key === "a") approvals = [];
         if (key === "c") connections = null;
         if (key === "f") files = [];
+        if (key === "x") { multi = null; multiLoaded = false; }
       }
     };
     await Promise.all([
@@ -815,6 +1110,13 @@
         approvals = d.approvals || [];
       }),
       (visible("c") || visible("l")) && fetchPart("c", "/connectors", (d) => (connections = d)),
+      visible("x") &&
+        fetchPart("x", "/contexts/multi", (d) => {
+          multi = d;
+          multiLoaded = true;
+          multiError = "";
+        }),
+      (visible("c") || visible("l")) && syncExtensions(),
       visible("f") &&
         fetchPart("f", "/workspace/files", (d) => {
           files = d.files || [];
@@ -915,7 +1217,10 @@
       render();
       await auxiliary();
     } catch (err) {
-      if (token === epoch) state = "Connection uncertain · " + err.message;
+      if (token === epoch) {
+        state = "Connection uncertain · " + err.message;
+        if (visible("x")) unavailable.add("x");
+      }
     } finally {
       busy = false;
       render();
