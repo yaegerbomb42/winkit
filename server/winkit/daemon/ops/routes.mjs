@@ -3,7 +3,7 @@
 // return 503 honestly; magic-link issue always answers generically so the
 // endpoint cannot enumerate accounts. Tokens only ever leave via mail.
 import { accountsEnabled, MagicLinkStore, SessionStore, sessionCookie, validEmail, normalizeEmail } from "./auth.mjs";
-import { waitlistEnabled, Waitlist } from "./waitlist.mjs";
+import { waitlistEnabled, Waitlist, WAITLIST_FIELDS } from "./waitlist.mjs";
 import { Mailer } from "./mail.mjs";
 
 export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }),
@@ -16,10 +16,24 @@ export function createOpsRoutes({ env = process.env, mailer = new Mailer({ env }
     try { return decodeURIComponent(m[1]); } catch { return null; }
   };
   return async function opsRoute(method, pathname, body = {}, headers = {}) {
-    if (pathname === "/waitlist" && method === "POST") {
+    if (pathname === "/waitlist" && (method === "POST" || method === "DELETE")) {
       if (!waitlistEnabled(env)) return { status: 503, body: { error: "waitlist not enabled" } };
-      const r = waitlist.join(body);
-      return r.ok ? { status: 200, body: { ok: true, duplicate: r.duplicate } }
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        return { status: 400, body: { error: "invalid body" } };
+      if (method === "DELETE") {
+        if (Object.keys(body).some((k) => !["email", "token"].includes(k)))
+          return { status: 400, body: { error: "unknown field" } };
+        const r = waitlist.deleteEntry(body);
+        return r.ok ? { status: 200, body: { ok: true, deleted: true } }
+          : { status: r.error === "storage unavailable" ? 503 : 403, body: { error: r.error } };
+      }
+      if (Object.keys(body).some((k) => !WAITLIST_FIELDS.includes(k)))
+        return { status: 400, body: { error: "unknown field" } };
+      // x-winkit-remote is set by the daemon from the socket (overwrites
+      // any client-supplied value); limiter key only, never stored.
+      const r = waitlist.join(body, String(headers?.["x-winkit-remote"] || "unknown"));
+      return r.ok ? { status: 200, body: { ok: true, duplicate: r.duplicate,
+          ...(r.deletionToken ? { deletionToken: r.deletionToken } : {}) } }
         : { status: r.error === "rate limited" ? 429 : r.error === "storage unavailable" ? 503 : 400, body: { error: r.error } };
     }
     if (pathname === "/account/magic-link" && method === "POST") {

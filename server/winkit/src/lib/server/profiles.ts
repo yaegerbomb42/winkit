@@ -88,6 +88,18 @@ export function getProfileSecret(p: StoredProfile): string {
   return getVault().get(p.owner, vaultName(p.id)) ?? "";
 }
 
+/**
+ * Every vaulted secret for an owner, for exact-value scrubbing of text
+ * about to leave the host (Stage-B extraction). Server-only: never
+ * serialize into a response.
+ */
+export function listProfileSecrets(owner: string): string[] {
+  return Object.values(load().profiles)
+    .filter((p) => p.owner === owner)
+    .map((p) => getProfileSecret(p))
+    .filter(Boolean);
+}
+
 export function activeProfileId(owner: string): string | null {
   const data = load();
   const id = data.active[owner];

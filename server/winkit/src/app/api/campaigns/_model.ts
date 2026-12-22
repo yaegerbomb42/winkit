@@ -8,7 +8,7 @@
  */
 import { adapterFor, supportsSamplingParams, type AdapterProfile, type CanonicalRequest } from "@/lib/providers/adapters";
 import type { WireProtocol } from "@/lib/providers/detect";
-import { checkProbeUrlResolved, readBodyCapped, readJsonCapped } from "@/lib/providers/probe";
+import { checkProbeUrlResolved, pinnedProviderFetch, readBodyCapped, readJsonCapped } from "@/lib/providers/probe";
 import { priceForModel, tierRoute } from "@/lib/modelRouter";
 import { DEFAULT_ROUTING, EMPTY_SETTINGS_V2, type ModelRef, type ProviderProfile, type SettingsV2 } from "@/lib/providers/router";
 import { activeProfileId, getProfile, getProfileSecret, listProfiles, type PublicProfile } from "@/lib/server/profiles";
@@ -156,7 +156,7 @@ export async function callCampaignModel(owner: string, call: CampaignModelCall):
     const spec = adapter.buildRequest(canonical, ap);
     const t0 = Date.now();
     try {
-      const r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(call.timeoutMs ?? 45_000) });
+      const r = await pinnedProviderFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(call.timeoutMs ?? 45_000) }, check);
       if (!r.ok) {
         // Bounded prefix only: never buffer a whole untrusted error body to slice 300 chars.
         const rawDetail = (await readBodyCapped(r, 8192, { truncate: true }).then((t) => t ?? "", () => ""));

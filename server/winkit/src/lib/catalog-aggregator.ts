@@ -250,10 +250,40 @@ export function isNewerRegistryEntry(candidate: CatalogEntry, current: CatalogEn
  * outside the cached page slice are still discoverable. Never throws; offline/timeouts
  * degrade to an empty result set.
  */
-export async function searchRegistry(query: string, fetchImpl: typeof fetch = fetch, opts: { offline?: boolean } = {}): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
+// Unauthenticated catalog search must not amplify into upstream fetches:
+// identical queries coalesce in flight and cache briefly (bounded), so a
+// burst of GETs costs one registry request, not N. Per-process only;
+// multi-instance still bounds each instance. Errors cache for less time so
+// recovery is prompt but an outage is not hammered.
+const SEARCH_CACHE_TTL_MS = 60_000;
+const SEARCH_ERROR_TTL_MS = 10_000;
+const SEARCH_CACHE_MAX = 256;
+const searchCache = new Map<string, { at: number; ttl: number; result: { entries: CatalogEntry[]; status: SourceStatus } }>();
+const searchInFlight = new Map<string, Promise<{ entries: CatalogEntry[]; status: SourceStatus }>>();
+
+export async function searchRegistry(query: string, fetchImpl: typeof fetch = fetch, opts: { offline?: boolean; cache?: boolean } = {}): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
   const q = query.trim();
   if (!q) return { entries: [], status: { name: "mcp-registry-search", status: "skipped", count: 0 } };
   if (opts.offline || process.env.WINKIT_CATALOG_OFFLINE === "1") return { entries: [], status: { name: "mcp-registry-search", status: "skipped", count: 0, error: "offline mode" } };
+  // Cache only the real upstream path (or explicit opt-in): injected fakes
+  // in tests must never serve each other's results.
+  const useCache = opts.cache ?? fetchImpl === fetch;
+  if (!useCache) return searchRegistryUncached(q, fetchImpl);
+  const key = q.toLowerCase();
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.result;
+  const pending = searchInFlight.get(key);
+  if (pending) return pending;
+  const run = searchRegistryUncached(q, fetchImpl).then((result) => {
+    if (searchCache.size >= SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value as string);
+    searchCache.set(key, { at: Date.now(), ttl: result.status.status === "error" ? SEARCH_ERROR_TTL_MS : SEARCH_CACHE_TTL_MS, result });
+    return result;
+  }).finally(() => { searchInFlight.delete(key); });
+  searchInFlight.set(key, run);
+  return run;
+}
+
+async function searchRegistryUncached(q: string, fetchImpl: typeof fetch): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
   try {
     const params = new URLSearchParams({ limit: String(PAGE_LIMIT), version: "latest", search: q });
     const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });

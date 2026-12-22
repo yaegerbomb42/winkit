@@ -130,10 +130,40 @@ export async function* ndjson(res: Response): AsyncGenerator<Record<string, unkn
 }
 
 /**
+ * A 404 from /auth/pair only means "something answered" — a wrong service, a
+ * stale address, or a static host 404s the same way. Before treating the
+ * value as a legacy operator token, prove the address is a Winkit daemon
+ * (health shape) and that the value actually authenticates against it.
+ */
+async function verifyLegacyDaemon(base: string, value: string): Promise<boolean> {
+  try {
+    const h = await fetch(`${base}/health`, { credentials: "include", cache: "no-store" });
+    if (!h.ok) return false;
+    let hj: { ok?: unknown; version?: unknown; mode?: unknown } | null;
+    try {
+      hj = (await h.json()) as { ok?: unknown; version?: unknown; mode?: unknown };
+    } catch {
+      return false;
+    }
+    if (!hj || hj.ok !== true || typeof hj.version !== "string" || typeof hj.mode !== "string") return false;
+    const s = await fetch(`${base}/state`, {
+      headers: { authorization: `Bearer ${value}` },
+      credentials: "include",
+      cache: "no-store",
+    });
+    return s.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Exchanges a one-time pairing code (from the daemon's /#pair= link) for a scoped session token.
- * Falls back to treating the value as a token only when the daemon is reachable but
- * predates /auth/pair (HTTP 404). An unreachable daemon is an error, never a silent
- * "token = code" (which stored a pairing code as if it were a session token).
+ * Falls back to treating the value as a token only when the daemon is reachable,
+ * predates /auth/pair (HTTP 404), and verifyLegacyDaemon proves both the daemon
+ * identity and the token. An unreachable or unverified address is an error,
+ * never a silent "token = code" (which stored a pairing code as if it were a
+ * session token and reported "paired" for a non-daemon).
  */
 export async function pairDaemon(daemonUrl: string, code: string): Promise<string> {
   const value = typeof code === "string" ? code.trim() : "";
@@ -148,7 +178,10 @@ export async function pairDaemon(daemonUrl: string, code: string): Promise<strin
   // An unreachable daemon is not a legacy daemon: never treat the pairing code
   // as a token, or the UI reports "paired" and every later call fails as auth.
   if (!r) throw new Error(`daemon unreachable at ${base} — check the URL and that winkit is running, then pair again`);
-  if (r.status === 404) return value;
+  if (r.status === 404) {
+    if (await verifyLegacyDaemon(base, value)) return value;
+    throw new Error(`that address answered but is not a Winkit daemon (no pairing endpoint at ${base}) — check the address and port, then pair again`);
+  }
   const j = (await r.json().catch(() => ({}))) as { token?: string; error?: string };
   if (!r.ok || !j.token) {
     if (r.ok) throw new Error("daemon returned no session token");

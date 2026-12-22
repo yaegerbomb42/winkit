@@ -2,7 +2,10 @@
  * Server-side provider probing with SSRF hygiene (docs/notes/03, Stage C).
  */
 import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
+import { Readable } from "node:stream";
 import { adapterFor, type AdapterProfile } from "./adapters";
 import { normalizeBaseUrl, type AuthScheme, type WireProtocol } from "./detect";
 
@@ -95,13 +98,14 @@ export async function checkProbeUrlResolved(raw: string, opts: ProbeUrlOptions &
   const base = checkProbeUrl(raw, opts);
   if (!base.ok) return base;
   const host = base.url.hostname.replace(/^\[|\]$/g, "");
-  if (net.isIP(host)) return base;
+  if (net.isIP(host)) return { ...base, addresses: [host] };
   let addrs: { address: string }[];
   try {
     addrs = await (opts.lookup ?? dns.lookup)(host, { all: true });
   } catch {
     return { ok: false, reason: "host could not be resolved" };
   }
+  if (!addrs.length) return { ok: false, reason: "host could not be resolved" };
   const hosted = opts.hosted ?? hostedMode();
   const kinds = new Set(addrs.map((a) => ipKind(a.address)));
   // A name answering with both public and private addresses is a rebinding smell; reject it.
@@ -114,7 +118,150 @@ export async function checkProbeUrlResolved(raw: string, opts: ProbeUrlOptions &
       if (!base.local) return { ok: false, reason: "public host resolves to a private address" };
     }
   }
-  return { ...base, addresses: addrs.map((a) => a.address) };
+  return { ...base, addresses: [...new Set(addrs.map((a) => a.address))] };
+}
+
+/* ───────────── DNS-pinned provider fetch (anti-rebinding) ─────────────
+ * checkProbeUrlResolved validates the DNS answers once; the socket must
+ * then go to one of those exact addresses. Fetching by hostname would
+ * re-resolve (global fetch does its own lookup), so a TTL-0 second answer
+ * could swap in a private/metadata address between check and connect —
+ * with the user's provider key in the headers. pinnedProviderFetch never
+ * resolves: it connects only to check.addresses, keeps Host + TLS SNI +
+ * certificate verification on the original hostname, and returns redirects
+ * unfollowed (callers already treat 3xx as failure). Legit local providers
+ * (Ollama/LAN, check.local) pin to their validated private/loopback
+ * addresses; a public name can never pin to one. No validated address =
+ * honest "could not be resolved", never a hostname-fetch fallback. */
+
+export type PinnedFetchDeps = {
+  httpRequestImpl?: typeof http.request;
+  httpsRequestImpl?: typeof https.request;
+};
+
+const PINNED_MAX_ADDRESSES = 8;
+// Connect-phase failures where the request provably never reached a server,
+// so trying the next validated address cannot duplicate a completion.
+const PRE_CONNECT_CODES = new Set(["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "EADDRNOTAVAIL", "ENOTFOUND", "EAI_AGAIN"]);
+
+function pinnedAddresses(check: Extract<UrlCheck, { ok: true }>): string[] {
+  const host = check.url.hostname.replace(/^\[|\]$/g, "");
+  const raw = check.addresses?.length ? check.addresses : net.isIP(host) ? [host] : [];
+  const addresses = [...new Set(raw)].slice(0, PINNED_MAX_ADDRESSES);
+  if (!addresses.length) throw new Error("host could not be resolved");
+  const kinds = new Set(addresses.map((a) => ipKind(a)));
+  // Re-validate at connect time: a stale/fabricated check must not widen
+  // what checkProbeUrlResolved allowed.
+  if (kinds.has("public") && (kinds.has("private") || kinds.has("loopback"))) {
+    throw new Error("host resolves to mixed public and private addresses");
+  }
+  for (const address of addresses) {
+    const kind = ipKind(address);
+    if (METADATA_HOSTS.has(address.toLowerCase()) || kind === "linklocal" || kind === "blocked") {
+      throw new Error("host resolves to a blocked metadata/link-local address");
+    }
+    if ((kind === "private" || kind === "loopback") && !check.local) {
+      throw new Error("public host resolves to a private address");
+    }
+  }
+  return addresses;
+}
+
+export async function pinnedProviderFetch(
+  rawUrl: string,
+  init: RequestInit,
+  check: UrlCheck,
+  deps: PinnedFetchDeps = {},
+): Promise<Response> {
+  if (!check.ok) throw new Error(check.reason);
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new Error("invalid URL");
+  }
+  // The request must stay on the exact origin whose addresses were
+  // validated; an adapter/redirect hop to another host needs its own check.
+  if (url.protocol !== check.url.protocol || url.hostname !== check.url.hostname || url.port !== check.url.port) {
+    throw new Error("provider request host does not match the validated host");
+  }
+  if (url.username || url.password) throw new Error("credentials in URLs are not allowed");
+  const method = String(init.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "POST") throw new Error("pinned provider fetch is GET/POST only");
+  const body = init.body == null ? undefined : typeof init.body === "string" ? init.body : null;
+  if (body === null) throw new Error("pinned provider fetch needs a string body");
+  const addresses = pinnedAddresses(check);
+  const isHttps = url.protocol === "https:";
+  const bareHost = url.hostname.replace(/^\[|\]$/g, "");
+  const headers: Record<string, string> = {};
+  new Headers(init.headers).forEach((value, key) => {
+    if (!["host", "connection", "content-length", "accept-encoding"].includes(key)) headers[key] = value;
+  });
+  headers.host = url.port ? `${url.hostname}:${url.port}` : url.hostname;
+  headers.connection = "close";
+  headers["accept-encoding"] = "identity";
+  if (body !== undefined) headers["content-length"] = String(Buffer.byteLength(body));
+  const signal = init.signal ?? undefined;
+  const requestImpl = isHttps ? (deps.httpsRequestImpl ?? https.request) : (deps.httpRequestImpl ?? http.request);
+
+  const attempt = (address: string): Promise<Response> =>
+    new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(signal.reason ?? new Error("aborted"));
+      const options: http.RequestOptions & { servername?: string; rejectUnauthorized?: boolean; ALPNProtocols?: string[] } = {
+        host: address, // pinned socket target — no second DNS resolution
+        family: net.isIP(address) === 6 ? 6 : 4,
+        port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+        path: url.pathname + url.search,
+        method,
+        headers,
+        setHost: false,
+        ...(isHttps && !net.isIP(bareHost)
+          ? { servername: bareHost, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] }
+          : isHttps
+            ? { rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] }
+            : {}),
+      };
+      const req = requestImpl(options, (res) => {
+        cleanup();
+        const status = res.statusCode ?? 0;
+        const flat: Record<string, string> = {};
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value != null) flat[key] = Array.isArray(value) ? value.join(", ") : String(value);
+        }
+        if (status === 204 || status === 205 || status === 304) {
+          res.destroy();
+          return resolve(new Response(null, { status, headers: flat }));
+        }
+        if (status < 200 || status > 599) {
+          res.destroy();
+          return reject(new Error("provider returned an invalid HTTP status"));
+        }
+        resolve(new Response(Readable.toWeb(res as unknown as Readable) as ReadableStream<Uint8Array>, { status, headers: flat }));
+      });
+      const onAbort = () => req.destroy(signal?.reason instanceof Error ? signal.reason : new Error("aborted"));
+      const cleanup = () => signal?.removeEventListener?.("abort", onAbort);
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      req.on("error", (err) => {
+        cleanup();
+        reject(signal?.aborted && signal.reason ? signal.reason : err);
+      });
+      req.end(body);
+    });
+
+  let lastError: unknown = null;
+  for (const address of addresses) {
+    try {
+      return await attempt(address);
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      lastError = err;
+      const code = (err as { code?: string })?.code ?? "";
+      // GET is idempotent; POST only retries when the request provably
+      // never reached a server (no duplicate completion/billing).
+      if (method !== "GET" && !PRE_CONNECT_CODES.has(code)) throw err;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("provider unreachable");
 }
 
 export type ProbeInput = { baseUrl: string; apiKey?: string; protocol?: string; authScheme?: string; model?: string };
@@ -221,6 +368,9 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
   const fail = (error: string, status?: number): ProbeResult => ({ ok: false, protocol, authScheme, baseUrl, models: [], method: "none", status, error, latencyMs: Date.now() - t0 });
   const check = await checkProbeUrlResolved(baseUrl);
   if (!check.ok) return fail(check.reason);
+  // Default transport pins to the validated addresses; an injected
+  // fetchImpl (tests) keeps the old seam.
+  const fetchImpl: FetchLike = opts.fetchImpl ?? ((url, init) => pinnedProviderFetch(url, init, check));
 
   const profile: AdapterProfile = { baseUrl, apiKey: input.apiKey ?? "", authScheme, model: input.model };
   let adapter = adapterFor(protocol);
@@ -229,7 +379,7 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
   if (/:11434(\/|$)/.test(baseUrl)) modelsReq = { ...modelsReq, url: baseUrl.replace(/\/v1$/, "") + "/api/tags" };
   let status = 0;
   try {
-    const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers }, 12_000, opts.fetchImpl);
+    const r = await timedFetch(modelsReq.url, { method: "GET", headers: modelsReq.headers }, 12_000, fetchImpl);
     status = r.status;
     if (r.ok) {
       const { json: j, oversized } = await readJsonCapped(r);
@@ -258,7 +408,7 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
       { model, system: "", messages: [{ role: "user", content: [{ type: "text", text: "ping" }] }], tools: [], stream: false, maxTokens: 1 },
       { ...profile, baseUrl: normalizeBaseUrl(baseUrl, proto) },
     );
-    return timedFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body) }, 20_000, opts.fetchImpl);
+    return timedFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body) }, 20_000, fetchImpl);
   };
   try {
     let r = await attempt(protocol);
@@ -314,13 +464,13 @@ export type ModelsProbeOptions = {
  */
 export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsProbeOptions = {}): Promise<ModelsProbeResult> {
   const t0 = Date.now();
-  const fetchImpl = opts.fetchImpl ?? fetch;
   const protocol: WireProtocol = PROTOCOLS.includes(input.protocol as WireProtocol) ? (input.protocol as WireProtocol) : "openai-chat";
   const authScheme: AuthScheme = (["bearer", "header", "query", "none"] as string[]).includes(input.authScheme ?? "") ? (input.authScheme as AuthScheme) : input.apiKey ? (protocol === "anthropic" || protocol === "gemini-native" ? "header" : "bearer") : "none";
   const baseUrl = normalizeBaseUrl(input.baseUrl || "", protocol);
   const fail = (error: string): ModelsProbeResult => ({ ok: false, baseUrl, protocol, models: [], latencyMs: Date.now() - t0, error });
   const check = await checkProbeUrlResolved(baseUrl);
   if (!check.ok) return fail(check.reason);
+  const fetchImpl: FetchLike = opts.fetchImpl ?? ((url, init) => pinnedProviderFetch(url, init, check));
 
   const profile: AdapterProfile = { baseUrl, apiKey: input.apiKey ?? "", authScheme, model: input.model };
   const adapter = adapterFor(protocol);

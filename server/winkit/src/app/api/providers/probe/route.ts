@@ -26,17 +26,32 @@ export async function POST(req: Request) {
     draft = { ...parsed.draft };
     if (!apiKey && parsed.draft.secretRef) apiKey = parsed.secretMap[parsed.draft.secretRef] ?? "";
   }
-  // A vaulted secret may only ever be sent to its own profile's endpoint.
-  // Mixing profileId (saved secret) with a caller-supplied baseUrl would let
-  // any same-origin caller exfiltrate the key to an arbitrary host, so when
-  // the secret comes from a profile the destination is pinned to that
-  // profile and caller overrides of baseUrl/protocol/authScheme are ignored.
+  // A vaulted profile secret may only ever be sent to that profile's own
+  // endpoint. If the secret came from a profile, pin baseUrl/protocol/
+  // authScheme to the profile and reject differing caller overrides —
+  // otherwise any same-origin caller could exfiltrate every saved key by
+  // naming profileId + an attacker baseUrl (SSRF checks don't help: the
+  // exfil host is a public HTTPS URL). Caller-chosen targets are only
+  // allowed with a caller-supplied apiKey in the same request.
   let pinned: { baseUrl: string; protocol: string; authScheme: string } | null = null;
   if (!apiKey && typeof body.profileId === "string") {
     const p = getProfile(o.owner, body.profileId);
     if (p) {
       apiKey = getProfileSecret(p);
       if (apiKey) pinned = { baseUrl: p.baseUrl, protocol: p.protocol, authScheme: p.authScheme };
+    }
+  }
+  const normUrl = (u: string) => u.trim().replace(/\/+$/, "");
+  if (pinned) {
+    const overrides: Array<[string, unknown, string]> = [
+      ["baseUrl", typeof body.baseUrl === "string" && body.baseUrl ? normUrl(body.baseUrl) : draft?.baseUrl ? normUrl(String(draft.baseUrl)) : "", normUrl(pinned.baseUrl)],
+      ["protocol", typeof body.protocol === "string" ? body.protocol : draft?.protocol, pinned.protocol],
+      ["authScheme", typeof body.authScheme === "string" ? body.authScheme : draft?.authScheme, pinned.authScheme],
+    ];
+    for (const [field, given, want] of overrides) {
+      if (given && given !== want) {
+        return jsonResponse(400, { error: `profile secret is pinned to its saved ${field}; refusing to probe a different target with a vaulted key` });
+      }
     }
   }
   const baseUrl = pinned ? pinned.baseUrl : typeof body.baseUrl === "string" && body.baseUrl ? body.baseUrl : String(draft?.baseUrl ?? "");

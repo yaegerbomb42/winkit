@@ -197,11 +197,35 @@ test("pairDaemon: unreachable daemon errors instead of returning a fake token", 
   }
 });
 
-test("pairDaemon: legacy 404 falls back to token; 429 carries retry info", async () => {
+test("pairDaemon: legacy 404 falls back to token only after daemon+token verification; 429 carries retry info", async () => {
   const real = globalThis.fetch;
   try {
-    globalThis.fetch = async () => new Response("", { status: 404 });
+    // Verified legacy daemon: /auth/pair 404s, health has the Winkit shape,
+    // and the value authenticates against /state.
+    globalThis.fetch = async (url, opts) => {
+      const u = String(url);
+      if (u.endsWith("/auth/pair")) return new Response("", { status: 404 });
+      if (u.endsWith("/health")) return new Response(JSON.stringify({ ok: true, version: "0.2.0", mode: "runner" }), { status: 200 });
+      if (u.endsWith("/state")) {
+        assert.equal(opts.headers.authorization, "Bearer legacy-code");
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      throw new Error("unexpected fetch " + u);
+    };
     assert.equal(await client.pairDaemon("http://legacy.example", "legacy-code"), "legacy-code");
+    // 404 from a non-Winkit service (static host / wrong port): never paired.
+    globalThis.fetch = async (url) => String(url).endsWith("/health")
+      ? new Response("<html>hello</html>", { status: 200 })
+      : new Response("", { status: 404 });
+    await assert.rejects(() => client.pairDaemon("http://static.example", "some-code"), /not a Winkit daemon/);
+    // Winkit health shape but the value does not authenticate: never paired.
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith("/health")) return new Response(JSON.stringify({ ok: true, version: "0.2.0", mode: "runner" }), { status: 200 });
+      if (u.endsWith("/state")) return new Response("", { status: 401 });
+      return new Response("", { status: 404 });
+    };
+    await assert.rejects(() => client.pairDaemon("http://legacy.example", "wrong-code"), /not a Winkit daemon/);
     globalThis.fetch = async () => new Response(JSON.stringify({ error: "too many pairing attempts" }), { status: 429, headers: { "retry-after": "42" } });
     await assert.rejects(() => client.pairDaemon("http://busy.example", "code"), /too many pairing attempts.*42/);
   } finally {

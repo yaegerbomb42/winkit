@@ -156,3 +156,32 @@ test("bedrock/radium catalog honesty; github models retired, never saved", async
   assert.match(retired.error.action, /fully retired/);
   assert.equal(retired.error.save, false);
 });
+
+test("stage B redactedInput: shared-redactor shapes never leak to the extract LLM", () => {
+  const A = "A".repeat(30);
+  const cases = [
+    "pplx-" + A, "ya29." + A, "glpat-" + A, "whsec_" + A, "pk_live_" + A,
+    "wks_" + A, "wkr_" + A, "wkt_" + A,
+    "https://x.example/cb?refresh_token=" + A,
+    "https://x.example/v1?X-Amz-Signature=" + "a".repeat(64),
+    "https://x.example/v1?X-Goog-Signature=" + "b".repeat(64),
+    "Authorization: Token " + A,
+    "Authorization: ApiKey " + A,
+    "postgres://user:" + "P".repeat(20) + "@db.example/app",
+    "https://" + A + "@api.example/v1",
+    '{"cookie":"session=' + A + '"}',
+    "session_id: " + A,
+    "https://hooks.slack.com/services/T00000000/B00000000/" + A,
+  ];
+  for (const c of cases) {
+    const { redactedInput } = preParseProviderInput("connect this provider " + c);
+    assert.ok(!redactedInput.includes(A), "leaked: " + c.slice(0, 40) + " -> " + redactedInput);
+    assert.ok(!redactedInput.includes("P".repeat(20)), "leaked password: " + redactedInput);
+    assert.ok(!redactedInput.includes("a".repeat(64)), "leaked signature");
+    assert.ok(!redactedInput.includes("b".repeat(64)), "leaked signature");
+  }
+  // Placeholders survive the final sweep intact.
+  const ok = preParseProviderInput("OPENAI_API_KEY=sk-" + A + " base https://api.openai.com/v1");
+  assert.match(ok.redactedInput, /\{\{SECRET_0\}\}/);
+  assert.ok(!ok.redactedInput.includes(A));
+});

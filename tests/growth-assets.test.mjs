@@ -253,19 +253,24 @@ console.log("growth-assets: doctor coverage ok");
 
 /* Privacy/README disclosure must match behavior: index.html sends anonymous
    funnel counts (event type + random anon id + UTM slugs) to Winkit's own
-   daemon on winkit.live, while the waitlist is browser-local and sends
-   nothing. Claiming the reverse (analytics local-only, waitlist stored by
-   us) misstates both directions of data flow at the trust decision point. */
+   daemon, and the waitlist POSTs email+tier+UTM+consent to the server
+   (James approved capture 2026-12-22). Email must never enter funnel
+   payloads. Form, privacy, and endpoint field lists must agree. */
 assert.ok(index.includes("/winkit/metrics/public/events"),
           "landing still emits anonymous funnel counts (disclosure anchor)");
 const privacy = read("legal/privacy.html");
 assert.ok(!/analytics are local-only/i.test(privacy),
           "privacy must not claim analytics are local-only");
-assert.ok(!/we store email/i.test(privacy),
-          "privacy must not claim we store waitlist email (browser-local today)");
+assert.match(privacy, /waitlist sends your email to Winkit's server/i,
+          "privacy discloses server-side waitlist email storage");
+assert.match(index, /\/winkit\/waitlist/, "waitlist form posts to server endpoint");
+assert.match(index, /waitlist-consent/, "waitlist consent checkbox present");
+assert.ok(!/waitlist[^<]{0,80}stored only in this browser/i.test(index), "index must not claim browser-only waitlist");
+assert.ok(!/trackEvent\("waitlist_join", \{[^}]*email/.test(index),
+          "funnel waitlist_join payload must not carry email");
 for (const fact of [/anonymous funnel/i, /random anonymous id/i, /UTM/i,
-                    /no third-party tracker/i, /waitlist[^<]*only in (your|this) browser/i,
-                    /nothing is sent/i, /no task text, keys, or email/i])
+                    /no third-party tracker/i, /deletion token/i,
+                    /launch decision plus 90 days/i, /no task text, keys, or email/i])
   assert.match(privacy, fact, `privacy discloses: ${fact}`);
 assert.ok(!/analytics stay in this browser/i.test(readme),
           "README must not claim analytics stay in this browser");
@@ -282,13 +287,42 @@ console.log("growth-assets: privacy disclosure ok");
    are dropped unless the operator enabled public metrics. And key-storage
    copy must name the optional encrypted browser vault shipped in #460,
    not imply plaintext local storage is the only option. */
-assert.match(index, /anonymous funnel counts only, dropped unless the operator enabled public metrics \(default off\)/,
+assert.match(index, /anonymous funnel counts only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
              "footer funnel copy carries default-off qualifier");
-assert.match(index, /anonymous funnel counts are also sent to Winkit's own daemon and dropped unless the operator enabled public metrics \(default off\)/,
+assert.match(index, /anonymous funnel counts are sent to Winkit's own daemon only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
              "analytics export note carries default-off qualifier");
 assert.match(index, /optional encrypted vault/i, "FAQ/connect copy names optional encrypted vault");
 assert.match(privacy, /optional encrypted vault/i, "privacy names optional encrypted vault");
 console.log("growth-assets: default-off + vault copy ok");
+
+/* Funnel consent gate (growth 2026-12-22): anonymous counts must not leave
+   the browser until the user opts in client-side. Send-then-drop on the
+   daemon is defense in depth, not consent. Root + both metricsClient
+   mirrors share one consent key; privacy/README/footer/export copy must
+   say "only if you opt in", never imply unconditional send. */
+assert.match(index, /winkit\.metrics\.consent\.v1/, "root consent key present");
+assert.match(index, /function metricsConsentOn\(\)/, "root consent check present");
+const emitBlock = index.match(/function emitPublicMetric\(entry\) \{[\s\S]*?\n\}/);
+assert.ok(emitBlock, "emitPublicMetric found");
+assert.ok(emitBlock[0].indexOf("metricsConsentOn()") > -1 &&
+          emitBlock[0].indexOf("metricsConsentOn()") < emitBlock[0].indexOf("fetch("),
+          "consent check gates the funnel fetch");
+assert.match(index, /id="metrics-consent"/, "analytics consent toggle present");
+for (const f of ["apps/winkit/src/lib/metricsClient.ts", "server/winkit/src/lib/metricsClient.ts"]) {
+  const src = read(f);
+  assert.match(src, /winkit\.metrics\.consent\.v1/, `${f} shares consent key`);
+  assert.match(src, /export function metricsConsentOn/, `${f} exports consent check`);
+  for (const fn of ["emitMetric", "emitPublicMetric"]) {
+    const m = src.match(new RegExp("export function " + fn + "\\([\\s\\S]*?\\n\\}"));
+    if (m) assert.ok(m[0].indexOf("metricsConsentOn()") > -1 &&
+                     m[0].indexOf("metricsConsentOn()") < m[0].indexOf("fetch("),
+                     `${f} ${fn} consent-gated before fetch`);
+  }
+}
+assert.match(privacy, /only if you opt in/i, "privacy: funnel sent only on opt-in");
+assert.match(readme, /only if you opt in/i, "README: funnel sent only on opt-in");
+assert.match(index, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
+console.log("growth-assets: funnel consent gate ok");
 
 /* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
    one-liner present (was missing entirely), honest proof table keeps the
@@ -381,32 +415,13 @@ assert.ok(!/badge\/[^)]*(passing|coverage|downloads|stars)/i.test(readme),
           "no static badge claiming a measured status it cannot know");
 console.log("growth-assets: readme badges ok");
 
-/* Waitlist email dead-end (hunt42, measured 2026-12-20): the waitlist
-   "Email my waitlist entry" link is mailto:?subject=... with an EMPTY
-   recipient (static href and waitlistMailto builder alike) and no contact
-   address is published on any public surface, yet the hint/status/storage
-   error told strangers the email link reaches "us" / to "send it to us".
-   A prefilled draft addressed to nobody cannot convert a waitlist signup.
-   Until James publishes a waitlist inbox (then wire it into BOTH mailto
-   sites and update this guard), copy must say there is no recipient yet,
-   keep copy/export as the keep-your-entry path, and warn against posting
-   an email address in a public issue. */
-const mailtoRecipients = [...index.matchAll(/mailto:([^"?]*)/g)].map((m) => m[1]);
-assert.ok(mailtoRecipients.length >= 2, "waitlist mailto sites present");
-if (mailtoRecipients.every((r) => r === "")) {
-  for (const claim of [/send it to us/i, /to actually reach us, use the email/i,
-                       /use the email link instead/i])
-    assert.ok(!claim.test(index),
-              `index must not claim the recipient-less email draft reaches us: ${claim}`);
-  assert.match(index, /no (public )?waitlist inbox/i,
-               "index states there is no public waitlist inbox yet");
-  assert.match(index, /no recipient/i,
-               "index states the email draft has no recipient yet");
-  assert.match(index, /don'?t post your email in a public issue/i,
-               "index warns against posting email in a public issue");
-  assert.ok(!/via the email link/i.test(privacy),
-            "privacy must not imply the email link sends the entry to us");
-}
+/* Waitlist capture honesty: server capture shipped 2026-12-22, so the
+   recipient-less mailto dead-end must be gone and copy must state server
+   storage, consent, deletion token, and the public-issue warning. */
+assert.ok(!/mailto:\?subject=Winkit/.test(index), "recipient-less waitlist mailto removed");
+for (const fact of [/sends your email to Winkit's server/i, /deletion token/i,
+                    /don'?t post your email in a public issue/i, /nothing charged/i])
+  assert.match(index, fact, `index waitlist honesty: ${fact}`);
 console.log("growth-assets: waitlist email honesty ok");
 
 /* PWA richer install UI (hunt49, measured 2026-12-20): manifest carried

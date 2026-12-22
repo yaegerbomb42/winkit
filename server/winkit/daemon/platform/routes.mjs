@@ -116,7 +116,11 @@ export function createPlatformRoutes({
     if (!pathname.startsWith(SHARE_PATH_PREFIX)) return null;
     if (method !== "GET") return { status: 405, body: { error: "method not allowed" } };
     const token = pathname.slice(SHARE_PATH_PREFIX.length);
-    const payload = shareStore ? shareStore.resolve(token) : null;
+    let payload;
+    try { payload = shareStore ? shareStore.resolve(token) : null; } catch (e) {
+      if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } };
+      throw e;
+    }
     if (!payload) return { status: 404, body: { error: "shared replay not found" } };
     return { status: 200, body: payload, headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" } };
   }
@@ -185,23 +189,32 @@ export function createPlatformRoutes({
       return { status: 200, body: { ok: true, ...telemetryJournal.replay(userId) } };
     }
     if (pathname === "/platform/telemetry/shares" && method === "GET") {
-      return { status: 200, body: { ok: true, shares: shareStore.list(userId) } };
+      try { return { status: 200, body: { ok: true, shares: shareStore.list(userId) } }; }
+      catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     if (pathname === "/platform/telemetry/share" && method === "POST") {
       const events = telemetryJournal.list(userId);
-      const grant = shareStore.create(userId, { sessionId: body?.sessionId || null, events, ttlMs: body?.ttlMs });
-      return { status: 201, body: { ok: true, ...grant } };
+      try {
+        const grant = shareStore.create(userId, { sessionId: body?.sessionId || null, events, ttlMs: body?.ttlMs });
+        return { status: 201, body: { ok: true, ...grant } };
+      } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     const shareDel = pathname.match(/^\/platform\/telemetry\/shares\/([A-Za-z0-9_-]{1,40})$/);
     if (shareDel && method === "DELETE") {
-      return shareStore.revoke(userId, shareDel[1])
-        ? { status: 200, body: { ok: true, revoked: shareDel[1] } }
-        : { status: 404, body: { error: "share not found" } };
+      try {
+        return shareStore.revoke(userId, shareDel[1])
+          ? { status: 200, body: { ok: true, revoked: shareDel[1] } }
+          : { status: 404, body: { error: "share not found" } };
+      } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
 
     /* ── approvals ── */
     if (pathname === "/platform/approvals" && method === "GET") {
-      return { status: 200, body: { ok: true, approvals: approvalQueue.list(userId) } };
+      try {
+        return { status: 200, body: { ok: true, approvals: approvalQueue.list(userId) } };
+      } catch (e) {
+        return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+      }
     }
     if (pathname === "/platform/approvals" && method === "POST") {
       // Registry validation: for a registry connector the action must
@@ -242,15 +255,19 @@ export function createPlatformRoutes({
         }
         return { status: res.duplicate ? 200 : 201, body: { ok: true, duplicate: res.duplicate, approval: res.entry } };
       } catch (e) {
-        return { status: 400, body: { error: String(e.message || e) } };
+        return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
       }
     }
     const ap = pathname.match(/^\/platform\/approvals\/([0-9a-f]{16})(?:\/(resolve|dispatch|reauthorize))?$/);
     if (ap) {
       const [, id, action] = ap;
       if (!action && method === "GET") {
-        const entry = approvalQueue.get(userId, id);
-        return entry ? { status: 200, body: { ok: true, approval: entry } } : { status: 404, body: { error: "approval not found" } };
+        try {
+          const entry = approvalQueue.get(userId, id);
+          return entry ? { status: 200, body: { ok: true, approval: entry } } : { status: 404, body: { error: "approval not found" } };
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
       }
       if (action === "resolve" && method === "POST") {
         try {
@@ -277,7 +294,12 @@ export function createPlatformRoutes({
         // and disable/uninstall after approval revokes dispatch. Refusal
         // leaves the approval approved (not consumed) so fixing the
         // grant/enable state lets the same approval dispatch.
-        const pending = approvalQueue.get(userId, id);
+        let pending;
+        try {
+          pending = approvalQueue.get(userId, id);
+        } catch (e) {
+          return { status: statusForApprovalError(e), body: { error: String(e.message || e), code: e.code } };
+        }
         if (pending?.status === "approved" && pending.connector && connectorById(String(pending.connector))) {
           const gate = extensionStore?.connectorActionGate(userId, String(pending.connector), pending.action);
           if (gate && !gate.allowed) {
@@ -376,22 +398,27 @@ export function createPlatformRoutes({
       return { status: 503, body: { error: "extensions registry is not configured on this daemon" } };
     }
     if (pathname === "/platform/extensions" && method === "GET") {
-      return { status: 200, body: { ok: true, ...extensionStore.list(userId, { query: String(queryValue("q") || "") }) } };
+      try { return { status: 200, body: { ok: true, ...extensionStore.list(userId, { query: String(queryValue("q") || "") }) } }; }
+      catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     if (pathname === "/platform/extensions/plan") {
       if (method !== "POST") return { status: 405, body: { error: "method not allowed" } };
       if (typeof body?.task !== "string" || !body.task.trim()) return { status: 400, body: { error: "task is required" } };
-      const plan = extensionStore.plan(userId, body.task);
-      return { status: 200, body: { ok: true, decisions: plan.decisions, prompts: plan.prompts } };
+      try {
+        const plan = extensionStore.plan(userId, body.task);
+        return { status: 200, body: { ok: true, decisions: plan.decisions, prompts: plan.prompts } };
+      } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
     }
     const ext = pathname.match(/^\/platform\/extensions\/([a-z0-9][a-z0-9._-]{0,63})(?:\/(install|enable|disable|uninstall))?$/);
     if (ext) {
       const [, id, action] = ext;
       if (!extensionStore.entryById(id)) return { status: 404, body: { error: "extension not found" } };
       if (!action && method === "GET") {
-        const { extensions, journal } = extensionStore.list(userId);
-        void extensions;
-        return { status: 200, body: { ok: true, extension: extensionStore.get(userId, id), journal } };
+        try {
+          const { extensions, journal } = extensionStore.list(userId);
+          void extensions;
+          return { status: 200, body: { ok: true, extension: extensionStore.get(userId, id), journal } };
+        } catch (e) { if (e?.code === "store_corrupt") return { status: 503, body: { error: e.message, code: e.code } }; throw e; }
       }
       if (action && method === "POST") {
         try {
@@ -439,6 +466,8 @@ export function createPlatformRoutes({
 
 function statusForExtensionError(e) {
   switch (e?.code) {
+    case "store_corrupt":
+      return 503;
     case "not_found":
       return 404;
     case "approval_required":
@@ -464,6 +493,7 @@ function statusForApprovalError(e) {
     case "not_found":
       return 404;
     case "queue_full":
+    case "idempotency_conflict":
     case "already_resolved":
     case "not_approved":
     case "already_dispatched":
@@ -473,6 +503,8 @@ function statusForApprovalError(e) {
       return 409;
     case "confirm_required":
       return 428;
+    case "queue_corrupt":
+      return 503;
     case "invalid_decision":
     case "invalid_idempotency_key":
     case "invalid_action":

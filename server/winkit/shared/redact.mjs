@@ -87,6 +87,35 @@ export function redactString(value) {
   return out;
 }
 
+const PLACEHOLDER_RE = /(\{\{(?:SECRET_\d+|REDACTED)\}\})/g;
+
+/**
+ * redactString that leaves {{SECRET_n}}/{{REDACTED}} placeholders intact.
+ * Stage-B provider extraction sends placeholder text to an LLM; a naïve
+ * sweep eats `api_key={{SECRET_0}}` (assignment value stops at `}`) and
+ * destroys the reference the extractor must copy back.
+ */
+export function redactPreservingPlaceholders(value) {
+  return String(value ?? "")
+    .split(PLACEHOLDER_RE)
+    .map((seg) => (/^\{\{(?:SECRET_\d+|REDACTED)\}\}$/.test(seg) ? seg : redactString(seg)))
+    .join("");
+}
+
+/**
+ * Remove exact known secret values (the owner's own vaulted keys) from text.
+ * Shape-based redaction cannot catch a bare unknown-format key; when the
+ * server knows the value, exact removal is the only honest scrub. Short
+ * values are skipped so prose/common substrings survive.
+ */
+export function scrubExactSecrets(value, secrets) {
+  let out = String(value ?? "");
+  const sorted = [...new Set((secrets || []).filter((s) => typeof s === "string" && s.length >= 8))]
+    .sort((a, b) => b.length - a.length);
+  for (const secret of sorted) out = out.split(secret).join(REDACTED);
+  return out;
+}
+
 const DROP_KEY_RE = /^(journalHash|journalPrev|fingerprint|pid|cwd|anthropic|openai)$/i;
 
 /**
