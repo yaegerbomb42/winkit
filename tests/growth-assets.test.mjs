@@ -273,7 +273,7 @@ console.log("growth-assets: privacy disclosure ok");
 /* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
    one-liner present (was missing entirely), honest proof table keeps the
    hosted vmAttach:false limit next to the paired-Mac claim. */
-for (const fact of [/Type what you want\./, /Walk away\./,
+for (const fact of [/get work done without staying to watch/, /One agent\. Many models/, /No VM\./,
                     /winkit-source\/scripts\/install\.sh/,
                     /vmAttach:true/, /vmAttach:false/, /3,158/])
   assert.match(readme, fact, `README stranger surface: ${fact}`);
