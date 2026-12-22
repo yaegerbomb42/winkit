@@ -5,7 +5,7 @@
 > what you are shipping, then walk away. It runs unattended on a free
 > provider key or your own compute, checks in on your schedule, asks only
 > for consequential actions, recovers from stalls, and delivers verified
-> or UNCERTAIN. Watching the VM/telemetry is optional. Browser/local runs
+> or UNCERTAIN. Watching the trajectory/telemetry is optional. Browser/local runs
 > need the user's machine awake today.
 > No account; provider keys stay in the user's browser or on their own
 > machine and go only to the provider they pick.
