@@ -90,10 +90,22 @@ type RegistryServer = {
 
 const REGISTRY_TYPES: Record<string, "npm" | "pypi" | "oci" | "nuget" | "mcpb"> = { npm: "npm", pypi: "pypi", oci: "oci", nuget: "nuget", mcpb: "mcpb" };
 
+const OFFICIAL_NAMESPACES = new Set(["io.github.modelcontextprotocol", "com.microsoft", "io.github.github"]);
+// GitHub username shape: alphanumeric or single hyphens, never leading/trailing.
+const GITHUB_OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+const SERVER_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
 export function trustForRegistryName(name: string, status?: string): TrustTier {
   if (status === "deleted") return "blocked";
-  if (name.startsWith("io.github.modelcontextprotocol/") || name.startsWith("com.microsoft/") || name.startsWith("io.github.github/")) return "official";
-  if (name.startsWith("io.github.")) return "verified";
+  // Validate the namespace shape, not just its prefix: an empty owner
+  // (io.github./tool), empty/extra server segment, or dotted pseudo-owner
+  // (io.github.modelcontextprotocol.evil/tool) is not an authenticated
+  // namespace and must fail closed to community.
+  const parts = name.split("/");
+  if (parts.length !== 2 || !SERVER_SEGMENT.test(parts[1])) return "community";
+  const namespace = parts[0];
+  if (OFFICIAL_NAMESPACES.has(namespace)) return "official";
+  if (namespace.startsWith("io.github.") && GITHUB_OWNER.test(namespace.slice("io.github.".length))) return "verified";
   return "community";
 }
 
@@ -151,12 +163,27 @@ export function registryServerToEntry(item: RegistryServer): CatalogEntry | null
   return parsed.success ? parsed.data : null;
 }
 
+/** Validate a registry page shape. A malformed page is not a complete empty
+ * sync: throwing here stamps the source error/partial, never ok/fresh. */
+function registryPageServers(j: unknown): RegistryServer[] {
+  const servers = (j as { servers?: unknown } | null)?.servers;
+  if (!Array.isArray(servers)) throw new Error("registry page malformed shape: servers is not an array");
+  return servers as RegistryServer[];
+}
+
+function registryNextCursor(j: unknown): unknown {
+  return (j as { metadata?: { nextCursor?: unknown } } | null)?.metadata?.nextCursor;
+}
+
 async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: CatalogEntry[]; status: SourceStatus }> {
   const byName = new Map<string, CatalogEntry>();
   const maxPages = maxRegistryPages();
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   let error: string | undefined;
+  // Set when pagination stops before the registry is exhausted (ceiling or a
+  // repeating cursor): the snapshot is partial and must never read as fresh/ok.
+  let incomplete: string | undefined;
   try {
     for (let page = 0; page < maxPages; page++) {
       // `version=latest` keeps one publication per server; we still dedupe by name below
@@ -165,28 +192,39 @@ async function fetchRegistry(fetchImpl: typeof fetch): Promise<{ entries: Catalo
       if (cursor) params.set("cursor", cursor);
       const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(12_000), headers: { accept: "application/json" } });
       if (!r.ok) throw new Error("registry HTTP " + r.status);
-      const j = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry page")) as { servers?: RegistryServer[]; metadata?: { nextCursor?: string } };
-      for (const item of j.servers ?? []) {
+      const j: unknown = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry page"));
+      for (const item of registryPageServers(j)) {
         const e = registryServerToEntry(item);
         if (!e) continue;
         const existing = byName.get(e.name);
         if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
       }
-      cursor = j.metadata?.nextCursor;
+      const nextCursor = registryNextCursor(j);
+      if (nextCursor !== undefined && nextCursor !== null && nextCursor !== "" && typeof nextCursor !== "string") {
+        throw new Error("registry page malformed shape: nextCursor is not a string; sync is partial");
+      }
+      cursor = typeof nextCursor === "string" && nextCursor ? nextCursor : undefined;
       // A repeating cursor would re-fetch the same page until the page ceiling;
       // keep what we have instead of burning the whole sync budget on duplicates.
-      if (!cursor || seenCursors.has(cursor)) break;
+      if (cursor && seenCursors.has(cursor)) {
+        incomplete = "registry pagination stopped on a repeated cursor; sync is partial";
+        break;
+      }
+      if (!cursor) break;
       seenCursors.add(cursor);
     }
+    if (cursor && !incomplete) incomplete = `registry sync truncated at the ${maxPages}-page ceiling with more pages pending; sync is partial`;
   } catch (e) {
     error = (e as Error).message;
   }
-  // Partial results are still useful: keep whatever was fetched before a timeout/error.
+  // Partial results are still useful: keep whatever was fetched before a timeout/error,
+  // but stamp them partial — never "ok", which the route/cache would serve as fresh.
   const entries = [...byName.values()];
+  const problem = error ?? incomplete;
   return {
     entries,
-    status: error
-      ? { name: "mcp-registry", status: entries.length ? "ok" : "error", count: entries.length, error }
+    status: problem
+      ? { name: "mcp-registry", status: entries.length ? "partial" : "error", count: entries.length, error: problem }
       : { name: "mcp-registry", status: "ok", count: entries.length },
   };
 }
@@ -220,15 +258,25 @@ export async function searchRegistry(query: string, fetchImpl: typeof fetch = fe
     const params = new URLSearchParams({ limit: String(PAGE_LIMIT), version: "latest", search: q });
     const r = await fetchImpl(REGISTRY + "?" + params.toString(), { signal: AbortSignal.timeout(8_000), headers: { accept: "application/json" } });
     if (!r.ok) throw new Error("registry search HTTP " + r.status);
-    const j = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry search")) as { servers?: RegistryServer[] };
+    const j: unknown = JSON.parse(await readCappedText(r, MAX_REGISTRY_PAGE_BYTES, "registry search"));
     const byName = new Map<string, CatalogEntry>();
-    for (const item of j.servers ?? []) {
+    for (const item of registryPageServers(j)) {
       const e = registryServerToEntry(item);
       if (!e) continue;
       const existing = byName.get(e.name);
       if (!existing || isNewerRegistryEntry(e, existing)) byName.set(e.name, e);
     }
     const entries = [...byName.values()];
+    // Search fetches a single page: a pending cursor means the result set is
+    // truncated — serve the entries, stamped partial, never ok/fresh.
+    const nextCursor = registryNextCursor(j);
+    if (nextCursor !== undefined && nextCursor !== null && nextCursor !== "") {
+      const problem =
+        typeof nextCursor === "string"
+          ? `registry search truncated at the ${PAGE_LIMIT}-entry page with more pages pending; result is partial`
+          : "registry search page malformed shape: nextCursor is not a string; result is partial";
+      return { entries, status: { name: "mcp-registry-search", status: entries.length ? "partial" : "error", count: entries.length, error: problem } };
+    }
     return { entries, status: { name: "mcp-registry-search", status: "ok", count: entries.length } };
   } catch (e) {
     return { entries: [], status: { name: "mcp-registry-search", status: "error", count: 0, error: (e as Error).message } };
@@ -251,7 +299,8 @@ export function mergeSearchResults(base: CatalogEntry[], extra: CatalogEntry[]):
 
 type GithubRef = { name?: string; url?: string; description?: string };
 
-/** GitHub reference list marks official reference servers; best effort. */
+/** GitHub reference-server list, fetched for source-status transparency only; best effort.
+ * It confers no trust (see mergeCatalog) — last-segment matching is spoofable. */
 async function fetchGithubReference(fetchImpl: typeof fetch): Promise<{ names: Set<string>; status: SourceStatus }> {
   try {
     const r = await fetchImpl("https://raw.githubusercontent.com/modelcontextprotocol/servers/main/README.md", { signal: AbortSignal.timeout(10_000) });
@@ -266,7 +315,15 @@ async function fetchGithubReference(fetchImpl: typeof fetch): Promise<{ names: S
   }
 }
 
-export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[], githubRefs: Set<string>): CatalogEntry[] {
+/**
+ * Merge seed + registry entries. Trust comes only from the authenticated registry
+ * namespace (trustForRegistryName): the GitHub reference-server list must never
+ * upgrade an entry, because matching its last name segment (com.evil/filesystem)
+ * or pointing the publisher-declared repository field at the official repo is
+ * spoofable, and "verified" bypasses the approveCommunity install gate. Official
+ * reference servers already arrive as io.github.modelcontextprotocol/* = official.
+ */
+export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[]): CatalogEntry[] {
   const byName = new Map<string, CatalogEntry>();
   const out: CatalogEntry[] = [];
   for (const s of seed) {
@@ -291,11 +348,8 @@ export function mergeCatalog(seed: CatalogEntry[], registry: CatalogEntry[], git
       };
       continue;
     }
-    const ref = r.name.split("/").pop()?.toLowerCase() ?? "";
-    const trust: TrustTier = r.trust === "community" && githubRefs.has(ref) ? "verified" : r.trust;
-    const entry = { ...r, trust };
-    byName.set(r.name, entry);
-    out.push(entry);
+    byName.set(r.name, r);
+    out.push(r);
   }
   return out;
 }
@@ -324,7 +378,7 @@ export async function aggregateCatalog(fetchImpl: typeof fetch = fetch, opts: { 
   const seed = seedCatalogEntries();
   if (opts.offline || process.env.WINKIT_CATALOG_OFFLINE === "1") return seedOnlySnapshot("offline mode");
   const [registry, github] = await Promise.all([fetchRegistry(fetchImpl), fetchGithubReference(fetchImpl)]);
-  const entries = sortCatalogEntries(mergeCatalog(seed, registry.entries, github.names));
+  const entries = sortCatalogEntries(mergeCatalog(seed, registry.entries));
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
