@@ -4965,16 +4965,42 @@ async function startRun(w, req, res, body, opts = {}) {
   w.run = { proc: null, runId, turnId, startedAt: Date.now(), detached: !!opts.detached, stopRequested: false };
   resetRunScopedState(w);
   const plan = sanitizeRuntimePlan(body.runtimePlan);
-  const journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
+  let journal;
+  try {
+    journal = new RunJournal(runId, { meta: { workspaceId: w.id, turnId, detached: !!opts.detached, prompt: String(body.prompt || "").slice(0, 2000), sessionId: body.sessionId || null, fingerprint: plan ? plan.fingerprint : null, pid: process.pid } });
+  } catch (e) {
+    // Setup throw must not brick the workspace: release the reservation or
+    // every later start 409s "already running" until daemon restart.
+    if (w.run && w.run.runId === runId) w.run = null;
+    resetRunScopedState(w);
+    return json(res, 500, { error: "run setup failed: " + String(e && e.message ? e.message : e), runId });
+  }
   journals.set(runId, journal);
 
   const attached = !opts.detached;
   let clientGone = false;
   const rawSend = (o) => { if (attached && !clientGone && !res.writableEnded) res.write(JSON.stringify(o) + "\n"); };
   const send = (o) => { journal.append(o); rawSend(o); };
+  // Register disconnect handling at reservation, not after spawn: a cancel /
+  // disconnect during setup (checkpoint snapshot can take seconds) must stop
+  // the run before it ever spawns and acts.
+  if (attached && res && typeof res.on === "function") {
+    res.on("close", () => { if (w.run && w.run.runId === runId) { clientGone = true; stopRun(w); } });
+  }
+  const failSetup = (e) => {
+    journal.append({ type: "winkit", event: "error", text: "run setup failed: " + String(e && e.message ? e.message : e) });
+    journal.finish("error");
+    releaseFinishedJournals();
+    if (w.run && w.run.runId === runId) w.run = null;
+    resetRunScopedState(w);
+    return json(res, 500, { error: "run setup failed", runId });
+  };
 
-  await ensureAwake(w);
-  const st = await inspectContainer(w.name);
+  let st;
+  try {
+    await ensureAwake(w);
+    st = await inspectContainer(w.name);
+  } catch (e) { return failSetup(e); }
   if (!(st.exists && st.running)) {
     w.run = null;
     journal.append({ type: "winkit", event: "error", text: "vm is not running" });
@@ -4985,7 +5011,9 @@ async function startRun(w, req, res, body, opts = {}) {
   }
   // The proxy lives in daemon memory: after a daemon restart with the VM still running it must be
   // re-created here, or the in-VM bridge keeps using a stale secret-proxy.port and gets ECONNREFUSED.
-  await startSecretProxy(w);
+  try {
+    await startSecretProxy(w);
+  } catch (e) { return failSetup(e); }
 
   state.running = true;
   touch(w);
@@ -5242,6 +5270,13 @@ async function startRun(w, req, res, body, opts = {}) {
     if (plan) args.push("--max-turns", String(plan.limits.maxTurns));
     if (body.sessionId) args.push("--resume", String(body.sessionId));
 
+    if ((w.run && w.run.stopRequested) || (attached && clientGone)) {
+      // Cancelled/disconnected during setup: never spawn. The finally block
+      // labels the journal "stopped" from stopRequested/clientGone.
+      const stoppedErr = new Error("stopped before spawn");
+      stoppedErr.winkitStoppedBeforeSpawn = true;
+      throw stoppedErr;
+    }
     const proc = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...secretValues } });
     if (w.run) w.run.proc = proc;
     let buf = "";
@@ -5333,8 +5368,12 @@ async function startRun(w, req, res, body, opts = {}) {
     if (errTail.trim() && code !== 0) send({ type: "winkit", event: "stderr", text: errTail.trim() });
     send({ type: "winkit", event: "exit", code });
   } catch (e) {
-    exitCode = -1;
-    send({ type: "winkit", event: "stderr", text: String(e && e.message ? e.message : e) });
+    if (e && e.winkitStoppedBeforeSpawn) {
+      send({ type: "winkit", event: "run:stopped", runId, reason: "cancelled before spawn" });
+    } else {
+      exitCode = -1;
+      send({ type: "winkit", event: "stderr", text: String(e && e.message ? e.message : e) });
+    }
   } finally {
     if (envFile) {
       try { fs.rmSync(envFile, { force: true }); } catch (e) { logCatch("b2:site4932", e); }
@@ -9529,6 +9568,10 @@ export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = p
 export function finishQueueItem(store, id, { status = "done", runId = null, error = null } = {}, now = Date.now()) {
   const item = store.queue.find((q) => q.id === id);
   if (!item) return null;
+  // Terminal is absorbing: a cancelled/stopped item must not flip to "done"
+  // when the (async-killed) run later finishes — the outcome record would lie
+  // about external effects the user explicitly cancelled.
+  if (QUEUE_FINAL_STATUS.includes(item.status)) return item;
   item.status = QUEUE_FINAL_STATUS.includes(status) ? status : "done";
   item.runId = runId || item.runId;
   item.error = error || item.error;
@@ -11090,6 +11133,10 @@ export class RunJournal {
     } catch (e) { logCatch("b1:writeMeta", e); }
   }
   append(event) {
+    // Terminal is absorbing: frames after run:finished break tail-frame
+    // recovery (journalFor/pruneRunJournals trust it as the last frame) and
+    // can resurrect a finished run as interrupted after a lost meta write.
+    if (this.meta.status !== "running" && this.meta.status !== "paused") return null;
     const frame = { ...event, seq: ++this.seq, t: Date.now() };
     this.lastEventAtMs = frame.t;
     // The ring is for live replay only: keep it bounded by stripping oversized image payloads.
@@ -11135,9 +11182,14 @@ export class RunJournal {
    * then drain buffered frames with seq > lastSentSeq.
    */
   replay(after, emit, onEnd) {
+    after = Number.isFinite(after) && after > 0 ? Math.floor(after) : 0;
     const buffered = [];
     let replaying = true;
     let lastSent = after;
+    // Cursor ahead of head (stale Last-Event-ID / wrong run): without an
+    // explicit gap + reset, every future frame seq <= after is swallowed
+    // and the trajectory UI freezes forever on keepalives.
+    const cursorAhead = after > this.seq;
     let ended = false;
     const listener = (frame) => {
       if (frame === null) {
@@ -11152,9 +11204,13 @@ export class RunJournal {
       }
     };
     this.listeners.add(listener);
-    let history = this.ring.since(after);
-    if (history === null || (after < this.seq && history.length === 0 && this.ring.lastSeq === 0)) history = this.readDisk(after);
-    if (history.length === 0 && after < this.seq) history = this.readDisk(after);
+    if (cursorAhead) {
+      emit({ type: "winkit", event: "journal-gap", runId: this.runId, seq: after, t: 0, gaps: [{ from: this.seq + 1, to: after }], cursorAhead: true, headSeq: this.seq });
+      lastSent = this.seq;
+    }
+    let history = cursorAhead ? [] : this.ring.since(after);
+    if (!cursorAhead && (history === null || (after < this.seq && history.length === 0 && this.ring.lastSeq === 0))) history = this.readDisk(after);
+    if (!cursorAhead && history.length === 0 && after < this.seq) history = this.readDisk(after);
     for (const f of history) {
       if (f.seq > lastSent) {
         lastSent = f.seq;
@@ -12867,6 +12923,45 @@ export function compactCanonicalRequest(req, { budget = DEFAULT_MAX_CONTEXT_TOKE
     }
     after -= blockBefore - canonicalBlockTokens(messages[c.i].content[c.j]);
     applied++;
+  }
+  // Second pass: a long run of ordinary small reads/edits produces zero
+  // first-pass candidates (every block under its class threshold) while
+  // sitting far over target — compaction was a no-op and the turn dispatched
+  // at ~2x the cap, or hard-failed on smaller windows with the reactive
+  // retry resending the same payload. Elide oldest blocks regardless of
+  // size (digest placeholder, pairing preserved) until target is met or
+  // only keepRecent + system remain.
+  if (after > target) {
+    for (let i = 0; i < cutoff && after > target; i++) {
+      if (!messages[i] || typeof messages[i] !== "object") continue;
+      const content = messages[i].content || [];
+      for (let j = 0; j < content.length && after > target; j++) {
+        const block = content[j];
+        if (!block || typeof block !== "object") continue;
+        const blockBefore = canonicalBlockTokens(block);
+        if (blockBefore <= 40) continue; // already a placeholder / trivial
+        if (block.type === "tool_result") {
+          elided.toolResults += 1;
+          elided.chars += String(block.text || "").length;
+          if (Array.isArray(block.images) && block.images.length) { elided.images += block.images.length; block.images = []; }
+          block.text = compactDigest(block.text, 120);
+        } else if (block.type === "text") {
+          elided.texts += 1;
+          elided.chars += String(block.text || "").length;
+          block.text = compactDigest(block.text, 200);
+        } else if (block.type === "tool_use") {
+          elided.toolInputs += 1;
+          block.input = shrinkToolInput(block.input ?? {}, elided);
+          // shrinkToolInput only cuts strings >800; force-digest small inputs too.
+          if (canonicalBlockTokens(block) > 40) block.input = { _compacted: "tool input elided to fit the context budget" };
+        } else if (block.type === "image") {
+          elided.images += 1;
+          content[j] = { type: "text", text: "[compacted: screenshot elided to fit the context budget]" };
+        } else continue;
+        after -= blockBefore - canonicalBlockTokens(content[j]);
+        applied++;
+      }
+    }
   }
   return { req: applied ? { ...req, messages } : req, compacted: applied > 0, before, after, target, budget: cap, elided };
 }
