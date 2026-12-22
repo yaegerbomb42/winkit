@@ -277,6 +277,14 @@ export class VerifyTiers {
     blindSpotFloor = 0.01 } = {}) {
     const rc = PILLAR2_CONSTANTS.riskClasses[riskClass];
     if (!rc) throw new Error("unknown risk class");
+    // Step 68 verify-call accounting: a NaN/negative budget or blind-spot
+    // floor silently disables every budget/risk gate below.
+    if (!Number.isFinite(budgetTokens) || budgetTokens < 0) {
+      throw new Error("verify: invalid budgetTokens");
+    }
+    if (!Number.isFinite(blindSpotFloor) || blindSpotFloor < 0 || blindSpotFloor > 1) {
+      throw new Error("verify: invalid blindSpotFloor");
+    }
     this.epsilon = rc.epsilon; this.minTier = rc.minTier;
     this.budgetTokens = budgetTokens; this.spent = 0;
     this.blindSpotFloor = blindSpotFloor;
@@ -288,6 +296,23 @@ export class VerifyTiers {
   }
   // probes: [{id,tier,costTokens,run:async()=>bool, sensitivity, specificity}]
   async verify(probes) {
+    // Validate accounting inputs for ALL probes before any runs: a
+    // negative/NaN costTokens drove spent negative/NaN (budget gate
+    // compares false forever), a bogus tier sorted as NaN and ran, and
+    // sensitivity/specificity at 0/1 makes log-odds infinite.
+    if (!Array.isArray(probes)) throw new Error("verify: probes must be an array");
+    for (const p of probes) {
+      if (!p || typeof p.id !== "string" || !p.id) throw new Error("verify: probe missing id");
+      if (!(p.tier in TIER_RANK)) throw new Error(`verify: unknown tier ${String(p.tier)}`);
+      if (typeof p.run !== "function") throw new Error("verify: probe run must be a function");
+      const cost = p.costTokens ?? 0;
+      if (!Number.isFinite(cost) || cost < 0) throw new Error("verify: invalid costTokens");
+      for (const k of ["sensitivity", "specificity"]) {
+        if (p[k] !== undefined && (!Number.isFinite(p[k]) || p[k] <= 0 || p[k] >= 1)) {
+          throw new Error(`verify: invalid ${k}`);
+        }
+      }
+    }
     const queue = [...probes].sort((a, b) => TIER_RANK[a.tier] - TIER_RANK[b.tier]);
     let forcedGroundTruth = false;
     for (const p of queue.slice(0, PILLAR2_CONSTANTS.verifyKmax + 1)) {
@@ -299,7 +324,7 @@ export class VerifyTiers {
       }
       this.spent += p.costTokens ?? 0;
       const pass = await p.run();
-      this.checked.push({ id: p.id, tier: p.tier, pass });
+      this.checked.push({ id: p.id, tier: p.tier, pass, costTokens: p.costTokens ?? 0 });
       const sens = p.sensitivity ?? 0.9, spec = p.specificity ?? 0.9;
       this.logOdds += pass ? Math.log(sens / (1 - spec)) : Math.log((1 - sens) / spec);
       if (!pass) {
@@ -308,9 +333,17 @@ export class VerifyTiers {
           forcedGroundTruth = true;
           const gt = queue.find((q) => q.tier === "ground-truth" && !this.checked.some((c) => c.id === q.id));
           if (gt) {
+            // Forced ground truth obeys the same budget: unaffordable
+            // escalates honestly instead of silently overspending.
+            if (this.spent + (gt.costTokens ?? 0) > this.budgetTokens) {
+              return { verdict: "escalated",
+                reason: "FN circuit-breaker ground-truth exceeds verify budget",
+                residualRisk: this.residualRisk(), spent: this.spent, checked: this.checked };
+            }
             this.spent += gt.costTokens ?? 0;
             const gtPass = await gt.run();
-            this.checked.push({ id: gt.id, tier: gt.tier, pass: gtPass, forced: true });
+            this.checked.push({ id: gt.id, tier: gt.tier, pass: gtPass, forced: true,
+              costTokens: gt.costTokens ?? 0 });
             return { verdict: gtPass ? "pass" : "fail", reason: "FN circuit-breaker ground truth",
               residualRisk: gtPass ? 0 : 1, spent: this.spent, checked: this.checked };
           }
@@ -334,22 +367,42 @@ export class VerifyTiers {
 export const auditSampleSize = (epsilon) => Math.ceil(Math.log(0.05) / Math.log(1 - epsilon));
 
 // ---------- 4. Token ledger (separate immutable ledgers) ----------
+// Step 68: estimates recorded at dispatch are reconciled in place when
+// the provider reports actuals (reconcile below) — never a second entry
+// (double count) and never a stale estimate. Token counts are integers,
+// cached is a subset of input, quota/source are validated: an unchecked
+// quotaQnt of -5000/NaN/Infinity previously poisoned totals outright.
+const ledgerTokenCount = (k, v) => {
+  if (!Number.isInteger(v) || v < 0) throw new Error(`ledger: invalid ${k}`);
+};
+const ledgerAmount = (k, v) => {
+  if (!Number.isFinite(v) || v < 0) throw new Error(`ledger: invalid ${k}`);
+};
 export class TokenLedger {
   constructor() {
     this.entries = [];
     this.totals = { quotaQnt: 0, usd: 0, localDeviceSec: 0, latencyMs: 0,
       verificationTokens: 0, humanMinutes: 0, inputTokens: 0, outputTokens: 0 };
     this.sources = { provider: 0, estimate: 0 };
+    this.reconciliations = [];
   }
   record({ id, step = "", provider = "", tier = "mid", inputTokens = 0, outputTokens = 0,
     cachedTokens = 0, quotaQnt = null, usd = 0, localDeviceSec = 0, latencyMs = 0,
     verificationTokens = 0, humanMinutes = 0, source = "estimate",
     propensity = null, eligibleActions = null } = {}) {
-    if (!id || this.entries.some((e) => e.id === id)) throw new Error("ledger: missing/duplicate id");
-    for (const [k, v] of Object.entries({ inputTokens, outputTokens, cachedTokens, usd,
-      localDeviceSec, latencyMs, verificationTokens, humanMinutes })) {
-      if (!Number.isFinite(v) || v < 0) throw new Error(`ledger: invalid ${k}`);
+    if (typeof id !== "string" || !id || this.entries.some((e) => e.id === id)) {
+      throw new Error("ledger: missing/duplicate id");
     }
+    if (source !== "provider" && source !== "estimate") {
+      throw new Error("ledger: invalid source");
+    }
+    for (const [k, v] of Object.entries({ inputTokens, outputTokens, cachedTokens,
+      verificationTokens })) ledgerTokenCount(k, v);
+    for (const [k, v] of Object.entries({ usd, localDeviceSec, latencyMs, humanMinutes })) {
+      ledgerAmount(k, v);
+    }
+    if (cachedTokens > inputTokens) throw new Error("ledger: cachedTokens exceeds inputTokens");
+    if (quotaQnt !== null) ledgerAmount("quotaQnt", quotaQnt);
     // Product accounting: quota is what the provider actually charges.
     // Local work charges 0 quota and is tracked in device-seconds.
     const qnt = quotaQnt ?? (tier === "local" ? 0 : inputTokens + outputTokens);
@@ -362,8 +415,55 @@ export class TokenLedger {
     this.totals.verificationTokens += verificationTokens;
     this.totals.humanMinutes += humanMinutes;
     this.totals.inputTokens += inputTokens; this.totals.outputTokens += outputTokens;
-    this.sources[source === "provider" ? "provider" : "estimate"]++;
+    this.sources[source]++;
     return entry;
+  }
+  // Replace an estimate entry with provider-reported actuals for the
+  // same call. Totals move by the delta only; the superseded estimate
+  // stays on the entry as reconciledFrom for drift measurement.
+  reconcile(id, { inputTokens, outputTokens, cachedTokens = null,
+    quotaQnt = null, usd = null } = {}) {
+    const idx = this.entries.findIndex((e) => e.id === id);
+    if (idx < 0) throw new Error("ledger: reconcile unknown id");
+    const old = this.entries[idx];
+    if (old.source === "provider") throw new Error("ledger: already provider-reported");
+    ledgerTokenCount("inputTokens", inputTokens);
+    ledgerTokenCount("outputTokens", outputTokens);
+    const cached = cachedTokens ?? old.cachedTokens;
+    ledgerTokenCount("cachedTokens", cached);
+    if (cached > inputTokens) throw new Error("ledger: cachedTokens exceeds inputTokens");
+    if (quotaQnt !== null) ledgerAmount("quotaQnt", quotaQnt);
+    if (usd !== null) ledgerAmount("usd", usd);
+    const qnt = quotaQnt ?? (old.tier === "local" ? 0 : inputTokens + outputTokens);
+    const nextUsd = usd ?? old.usd;
+    const entry = Object.freeze({ ...old, inputTokens, outputTokens, cachedTokens: cached,
+      quotaQnt: qnt, usd: nextUsd, source: "provider",
+      reconciledFrom: Object.freeze({ inputTokens: old.inputTokens,
+        outputTokens: old.outputTokens, cachedTokens: old.cachedTokens,
+        quotaQnt: old.quotaQnt, usd: old.usd }) });
+    this.entries[idx] = entry;
+    const delta = { inputTokens: inputTokens - old.inputTokens,
+      outputTokens: outputTokens - old.outputTokens,
+      quotaQnt: qnt - old.quotaQnt, usd: nextUsd - old.usd };
+    this.totals.inputTokens += delta.inputTokens;
+    this.totals.outputTokens += delta.outputTokens;
+    this.totals.quotaQnt += delta.quotaQnt;
+    this.totals.usd += delta.usd;
+    this.sources.estimate--; this.sources.provider++;
+    const estimateTotal = old.inputTokens + old.outputTokens;
+    const driftPct = (inputTokens + outputTokens - estimateTotal) / Math.max(1, estimateTotal);
+    this.reconciliations.push(Object.freeze({ id, driftPct, delta: Object.freeze(delta) }));
+    return { entry, delta, driftPct };
+  }
+  // Estimate-vs-reported drift (Step 68 metric: |delta| < 5%).
+  reconciliationStats() {
+    const n = this.reconciliations.length;
+    if (!n) return { count: 0, meanAbsDriftPct: null, maxAbsDriftPct: null, within5Pct: 0 };
+    const abs = this.reconciliations.map((r) => Math.abs(r.driftPct));
+    return { count: n,
+      meanAbsDriftPct: abs.reduce((s, v) => s + v, 0) / n,
+      maxAbsDriftPct: Math.max(...abs),
+      within5Pct: abs.filter((v) => v < 0.05).length };
   }
   // Effective cost combines ledgers via explicit gamma weights; it never
   // overwrites quota truth.
