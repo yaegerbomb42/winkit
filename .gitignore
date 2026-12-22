@@ -30,3 +30,7 @@ server/**/dist/
 
 __pycache__/
 *.pyc
+
+# Generated at deploy time by ops/scripts/seo-generate.mjs
+seo/
+sitemaps/
