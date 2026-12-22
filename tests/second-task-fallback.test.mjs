@@ -56,6 +56,7 @@ function harness({ script, fallback = "auto", validated, keys }) {
   chatOnce.lastUsage = null;
   const deps = {
     settings, PROVIDERS, ProviderError, active, chatOnce,
+    providerCallTimeoutMs: eval("(" + extract("function providerCallTimeoutMs(") + ")"),
     runConfig: () => ({ fallback, effort: "balanced", power: "free" }),
     sortOffered: (id, offered) => offered,
     preferredModel: (id, offered) => offered[0],

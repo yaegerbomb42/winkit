@@ -233,6 +233,8 @@ export function deriveResumeState(meta = {}, frames = []) {
   let pauseReason = null;
   let resultText = null;
   let resultRecorded = false;
+  let finishedStatus = null;
+  let finishedAt = null;
   const resolveTool = (id) => {
     const call = id
       ? toolCalls.find((c) => !c.resolved && c.id === id)
@@ -265,6 +267,15 @@ export function deriveResumeState(meta = {}, frames = []) {
     } else if (f.type === "winkit" && f.event === "run:resumed") {
       pausedAt = null;
       pauseReason = null;
+    } else if (f.type === "winkit" && f.event === "run:finished" &&
+        ["completed", "done", "failed", "error", "stopped", "cancelled"].includes(f.status)) {
+      // Durable terminal anchor: finish meta may never have landed
+      // (persist failure + restart). Absorbing — later frames cannot
+      // un-finish a run, and resume must never re-act it.
+      finishedStatus = f.status;
+      finishedAt = f.t ?? null;
+      pausedAt = null;
+      pauseReason = null;
     } else if (f.type === "assistant" && Array.isArray(f.message?.content)) {
       for (const b of f.message.content) {
         if (b && b.type === "tool_use") {
@@ -294,7 +305,11 @@ export function deriveResumeState(meta = {}, frames = []) {
   const uncertainTools = toolCalls.filter((c) => !c.resolved)
     .map((c) => ({ id: c.id, name: c.name, seq: c.seq }));
   const last = ordered[ordered.length - 1] || null;
-  const status = String(meta.status || (last ? "running" : "unknown"));
+  const metaStatus = String(meta.status || (last ? "running" : "unknown"));
+  // Finish frame wins over lagging running/paused meta; terminal meta wins
+  // over the frame (first terminal status is absorbing, meta persisted it).
+  const status = finishedStatus && (metaStatus === "running" || metaStatus === "paused")
+    ? finishedStatus : metaStatus;
   return {
     runId: String(meta.runId || ""),
     workspaceId: String(meta.workspaceId || ""),
@@ -302,7 +317,7 @@ export function deriveResumeState(meta = {}, frames = []) {
     status,
     prompt: String(meta.prompt || "").slice(0, 2000),
     startedAt: meta.startedAt || null,
-    endedAt: meta.endedAt || null,
+    endedAt: meta.endedAt || (status === finishedStatus && finishedAt ? new Date(finishedAt).toISOString() : null),
     lastSeq: last ? last.seq : Number(meta.lastSeq) || 0,
     head: (last && last.journalHash) || meta.head || null,
     pendingApprovals: [...pending.values()].sort((a, b) => a.approvalId.localeCompare(b.approvalId)),
