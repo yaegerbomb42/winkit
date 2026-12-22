@@ -42,7 +42,7 @@
   function rankProviders(list, opts) {
     const connectedIds = new Set((opts && opts.connectedIds) || []);
     const recentIds = (opts && opts.recentIds) || [];
-    const recommended = ["groq", "openrouter", "google", "cerebras", "mistral", "deepseek", "nvidia", "huggingface", "zai"];
+    const recommended = "groq openrouter google cerebras mistral deepseek nvidia huggingface zai".split(" ");
     const localish = (p) => /localhost|127\.0\.0\.1/.test(p.api || "") ||
       (/ollama|lmstudio|lm-studio|llama\.cpp|localai|vllm|sglang/i.test(p.id + " " + p.name) && !/cloud/i.test(p.id + " " + p.name));
     const tier = (p) => connectedIds.has(p.id) ? 0
@@ -60,9 +60,7 @@
       return String(a.name).localeCompare(String(b.name));
     });
   }
-  /* One plain-English line per provider, derived only from catalog fields
-     (model ids/counts, free counts, context, local api host). No prices,
-     speed, vision or tool claims: the catalog cannot prove those. */
+  /* One plain-English line from catalog fields only: no price/speed/vision/tool claims. */
   function providerDescription(p) {
     const models = (p && p.models) || [];
     const total = models.length;
@@ -75,12 +73,11 @@
     const fmtCtx = (n) => n >= 1000000 ? Math.floor(n / 1000000) + "M"
       : n >= 1000 ? Math.floor(n / 1000) + "k" : String(n);
     const families = () => {
-      const defs = [["claude", "Claude"], ["gpt", "GPT"], ["gemini", "Gemini"],
-        ["llama", "Llama"], ["qwen", "Qwen"], ["deepseek", "DeepSeek"], ["glm", "GLM"],
-        ["grok", "Grok"], ["mistral", "Mistral"], ["kimi", "Kimi"], ["gemma", "Gemma"],
-        ["phi", "Phi"], ["command", "Command"], ["sonar", "Sonar"], ["nova", "Nova"],
-        ["nemotron", "Nemotron"], ["minimax", "MiniMax"], ["mimo", "MiMo"],
-        ["hunyuan", "Hunyuan"], ["ernie", "Ernie"], ["flux", "FLUX"], ["whisper", "Whisper"]];
+      const defs = ("claude:Claude gpt:GPT gemini:Gemini llama:Llama qwen:Qwen " +
+        "deepseek:DeepSeek glm:GLM grok:Grok mistral:Mistral kimi:Kimi gemma:Gemma " +
+        "phi:Phi command:Command sonar:Sonar nova:Nova nemotron:Nemotron " +
+        "minimax:MiniMax mimo:MiMo hunyuan:Hunyuan ernie:Ernie flux:FLUX whisper:Whisper")
+        .split(" ").map((x) => x.split(":"));
       const hay = " " + models.map((m) => String((m && m.id) || "").toLowerCase()).join(" ") + " ";
       const found = [];
       for (const pair of defs) {
@@ -100,15 +97,13 @@
         " · " + count + " listed";
     }
     if (!total) return "No models listed · bring your own key";
-    /* Free count lives in the tag + ranking reason; the description
-       carries total, families and context so no fact repeats on a card. */
+    /* Free count lives in tag + reason; description carries total/families/context. */
     if (free > 0) return count + (fam ? " · " + fam : "") +
       (ctx ? " · up to " + fmtCtx(ctx) + " context" : " · check the provider for limits");
     return count + (fam ? " · " + fam : "") + " · paid, bring your own key" +
       (ctx ? " · up to " + fmtCtx(ctx) + " context" : "");
   }
-  /* Why this card sits where it sits: the same tiers as rankProviders,
-     short enough to sit under the description. */
+  /* Why this card sits where it sits: same tiers as rankProviders. */
   function rankReason(p, opts) {
     const o = opts || {};
     const connectedIds = new Set(o.connectedIds || []);
@@ -117,7 +112,7 @@
     const name = String((p && p.name) || "");
     const api = String((p && p.api) || "");
     const free = freeModelCount(p || {});
-    const recommended = ["groq", "openrouter", "google", "cerebras", "mistral", "deepseek", "nvidia", "huggingface", "zai"];
+    const recommended = "groq openrouter google cerebras mistral deepseek nvidia huggingface zai".split(" ");
     const localish = /localhost|127\.0\.0\.1/.test(api) ||
       (/ollama|lmstudio|lm-studio|llama\.cpp|localai|vllm|sglang/i.test(id + " " + name) && !/cloud/i.test(id + " " + name));
     const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
@@ -131,9 +126,7 @@
     else reason = ""; /* paid: tag + description already say it */
     return reason.slice(0, 70);
   }
-  /* Multi-token AND search: every meaningful token must match something.
-     Intent words (free/local/fast/vision/tools) only match evidence the
-     catalog actually carries, never asserted capability. */
+  /* Multi-token AND search; intents match catalog evidence only, never asserted capability. */
   function searchScore(p, q) {
     const raw = String(q || "").trim().toLowerCase();
     if (!raw) return 1;
@@ -150,12 +143,10 @@
       xai: ["grok"], huggingface: ["hf", "hugging face"], zai: ["glm", "zhipu"],
       moonshotai: ["kimi"], "github-copilot": ["copilot", "github"],
       "amazon-bedrock": ["bedrock", "aws"], "google-vertex": ["vertex"],
-      lmstudio: ["lm studio"], perplexity: ["sonar"], cohere: ["command"],
-      azure: ["microsoft"], ollama: [], deepseek: [], mistral: [], groq: [],
-      openrouter: [], cerebras: [], nvidia: [], together: [], fireworks: []
+      lmstudio: ["lm studio"], perplexity: ["sonar"], cohere: ["command"], azure: ["microsoft"]
     };
     const alias = aliases[id] || [];
-    const stop = ["api", "key", "provider", "providers", "model", "models", "the", "a", "for", "me"];
+    const stop = "api key provider providers model models the a for me".split(" ");
     const rawTokens = raw.split(/\s+/).filter(Boolean);
     let tokens = rawTokens.filter((t) => !stop.includes(t));
     if (!tokens.length) tokens = rawTokens;
@@ -176,25 +167,19 @@
         const paidCount = modelList.length - free;
         return paidCount > 0 && !localish ? 40 + Math.min(paidCount, 10) : 0;
       }
-      if (t === "code" || t === "coding") {
-        const n = countModels(/(^|[^a-z])(coder|code)([^a-z]|$)/);
+      const intent = { code: "coder|code", coding: "coder|code",
+        fast: "flash|lite|turbo|mini|air|instant", quick: "flash|lite|turbo|mini|air|instant",
+        speed: "flash|lite|turbo|mini|air|instant", vision: "vision|vl|image",
+        image: "vision|vl|image", multimodal: "vision|vl|image",
+        tools: "tool|toolcall|customtools", tool: "tool|toolcall|customtools",
+        function: "tool|toolcall|customtools" }[t];
+      if (intent) {
+        const n = countModels(new RegExp("(^|[^a-z])(" + intent + ")([^a-z]|$)"));
         return n ? Math.min(n, 10) * 4 : 0;
       }
       if (t === "local" || t === "offline") {
         if (!localish) return 0;
         return 60 + (/ollama/i.test(id + " " + name) ? 6 : /lmstudio|lm-studio/i.test(id + " " + name) ? 5 : 0);
-      }
-      if (t === "fast" || t === "quick" || t === "speed") {
-        const n = countModels(/(^|[^a-z])(flash|lite|turbo|mini|air|instant)([^a-z]|$)/);
-        return n ? Math.min(n, 10) * 4 : 0;
-      }
-      if (t === "vision" || t === "image" || t === "multimodal") {
-        const n = countModels(/(^|[^a-z])(vision|vl|image)([^a-z]|$)/);
-        return n ? Math.min(n, 10) * 4 : 0;
-      }
-      if (t === "tools" || t === "tool" || t === "function") {
-        const n = countModels(/(^|[^a-z])(tool|toolcall|customtools)([^a-z]|$)/);
-        return n ? Math.min(n, 10) * 4 : 0;
       }
       const tsq = squash(t);
       let s = 0;
@@ -222,21 +207,18 @@
     }
     return total;
   }
-  /* Search list: filter by searchScore, then order with a small curated
-     nudge so a pure intent query surfaces a useful first pick. */
+  /* Search list: searchScore order + small curated nudge for intent queries. */
   function searchProviders(list, q, opts) {
     const o = opts || {};
     const raw = String(q || "").trim().toLowerCase();
-    const stop = ["api", "key", "provider", "providers", "model", "models", "the", "a", "for", "me"];
+    const stop = "api key provider providers model models the a for me".split(" ");
     const rawTokens = raw.split(/\s+/).filter(Boolean);
     const tokens = rawTokens.filter((t) => !stop.includes(t));
     if (!rawTokens.length || !tokens.length) return rankProviders(list, o);
     const connectedIds = new Set(o.connectedIds || []);
     const recentIds = o.recentIds || [];
-    const recommended = ["groq", "openrouter", "google", "cerebras", "mistral", "deepseek", "nvidia", "huggingface", "zai"];
-    /* One generic nudge, same for every query: what you already use,
-       then curated first picks, surface above unknown aggregators on
-       intent queries. Exact name/env/model matches score far above it. */
+    const recommended = "groq openrouter google cerebras mistral deepseek nvidia huggingface zai".split(" ");
+    /* Generic nudge: connected/recent/curated above unknown aggregators on intents. */
     const bonus = (p) => connectedIds.has(p.id) ? 20
       : recentIds.includes(p.id) ? 17
       : recommended.includes(p.id) && freeModelCount(p) > 0 ? 15 : 0;
