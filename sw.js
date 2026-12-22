@@ -12,7 +12,7 @@
  * winkit-v2 caches.
  */
 
-const VERSION = "winkit-v2-2026-12-22-extensions-verify-pass";
+const VERSION = "winkit-v2-2026-12-22-extensions-first-run";
 const SHELL_CACHE = VERSION + "-shell";
 const BASE = new URL("./", self.location.href).pathname;
 

@@ -190,25 +190,80 @@ export function validateConnectRequest(id, payload) {
 }
 
 /**
+ * The one manifest scope an action needs, or null when no declared scope
+ * can be proven to cover it. Scope-specific on purpose: holding *an*
+ * approval scope (e.g. gmail.delete) must not authorize a different
+ * approval action (email.send), and a write/approval grant must not
+ * authorize reads the user never granted.
+ */
+export function connectorActionRequiredScope(id, action) {
+  if (!connectorById(id)) return null;
+  const risk = connectorActionRisk(id, action);
+  if (risk === "unknown") return null;
+  const a = String(action || "").toLowerCase();
+  if (risk === "read") {
+    switch (id) {
+      case "github": return "repo:read";
+      case "gmail": return "gmail.readonly";
+      case "calendar": return "calendar.readonly";
+      case "drive": return "drive.readonly";
+      case "slack": return "channels:read";
+      case "search": return /fetch|download/.test(a) ? "web.fetch" : "web.search";
+      default: return null; // media has no read scope
+    }
+  }
+  switch (id) {
+    case "github":
+      if (/pull|merge|(?:^|[._:-])pr(?:$|[._:-])/.test(a)) return "pull_requests:write";
+      if (/issue/.test(a)) return "issues:write";
+      return null;
+    case "gmail":
+      if (/send/.test(a)) return "gmail.send";
+      if (/delete|trash|remove|batchdelete/.test(a)) return "gmail.delete";
+      if (/compose|draft/.test(a)) return "gmail.compose";
+      return null;
+    case "calendar":
+      if (/delete|cancel|remove/.test(a)) return "calendar.delete";
+      if (/create|update|schedule|edit|write|append|patch|put/.test(a)) return "calendar.events";
+      return null;
+    case "drive":
+      if (/delete|trash|remove|destroy/.test(a)) return "drive.delete";
+      if (/upload|create|update|edit|write|append|patch|put|overwrite/.test(a)) return "drive.file";
+      return null;
+    case "slack":
+      if (/post|publish|write/.test(a)) return "chat:write";
+      return null;
+    case "media":
+      if (/transcribe/.test(a)) return "media:transcribe";
+      if (/generate/.test(a)) return "media:generate";
+      return null;
+    default:
+      return null; // search is read-only in the manifest
+  }
+}
+
+/**
  * Authorize one connector action against the scopes the user actually
  * granted at connect time. Unknown connector/action is default-denied;
- * approval-risk actions additionally require an approval-required scope in
- * the grant (a read-only grant cannot send/delete/merge even via the
- * approval queue); an empty grant authorizes nothing.
+ * the grant must contain the action's own required scope (a gmail.delete
+ * grant cannot send, a send-only grant cannot read); an empty grant
+ * authorizes nothing.
  */
 export function authorizeConnectorAction(id, action, grantedScopes) {
   const c = connectorById(id);
-  if (!c) return { allowed: false, risk: "unknown", reason: "unknown connector" };
+  if (!c) return { allowed: false, risk: "unknown", requiredScope: null, reason: "unknown connector" };
   const risk = connectorActionRisk(id, action);
-  if (risk === "unknown") return { allowed: false, risk, reason: "unrecognized action for " + id + " (default-deny)" };
-  const grant = validateGrantedScopes(id, Array.isArray(grantedScopes) ? grantedScopes : []);
-  if (!grant.ok) return { allowed: false, risk, reason: "grant contains scopes outside the manifest: " + grant.unknown.join(", ") };
-  if (grant.granted.length === 0) return { allowed: false, risk, reason: "no scopes granted for " + id };
-  if (risk === "approval" && grant.approvalScopes.length === 0) {
-    const needed = c.scopes.filter((s) => s.approval === "required").map((s) => s.id).join(", ");
-    return { allowed: false, risk, reason: "approval action requires an approval scope granted (" + needed + ")" };
+  if (risk === "unknown") return { allowed: false, risk, requiredScope: null, reason: "unrecognized action for " + id + " (default-deny)" };
+  const requiredScope = connectorActionRequiredScope(id, action);
+  if (!requiredScope) {
+    return { allowed: false, risk, requiredScope, reason: "no declared scope covers " + action + " for " + id + " (default-deny)" };
   }
-  return { allowed: true, risk, reason: "granted scopes cover " + risk + " action" };
+  const grant = validateGrantedScopes(id, Array.isArray(grantedScopes) ? grantedScopes : []);
+  if (!grant.ok) return { allowed: false, risk, requiredScope, reason: "grant contains scopes outside the manifest: " + grant.unknown.join(", ") };
+  if (!grant.granted.includes(requiredScope)) {
+    return { allowed: false, risk, requiredScope, reason: action + " requires scope " + requiredScope + " granted for " + id };
+  }
+  return { allowed: true, risk, requiredScope, reason: "granted scope " + requiredScope + " covers " + risk + " action" };
 }
 
 export function connectorScopeSummary() {
