@@ -112,7 +112,7 @@ import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/sche
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
-import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
+import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeDeadlineAt, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, queueWaitStats, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
 export { resolveModelCapabilities, perceptionTier };
 export { DesktopBroker, FrameArtifactStore };
@@ -11873,7 +11873,7 @@ function normalizeRunRequest(src = {}) {
   const isolation = normIsolation(input.isolation);
   const mode = ["runner", "vm"].includes(String(input.mode || "").toLowerCase()) ? String(input.mode).toLowerCase() : null;
   return {
-    prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), kind, priority, isolation, mode,
+    prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), kind, priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt), isolation, mode,
     name: String(input.name || "").trim().slice(0, 80),
     tier: normTier(input.tier),
     tokenCap: Math.round(normCap(input.tokenCap, 1e12)),
@@ -12130,6 +12130,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       spendCapUsd: normCap(s.spendCapUsd, 1e6),
       kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(s.kind) ? s.kind : "run",
       priority: Math.max(-10, Math.min(10, Math.round(Number(s.priority) || 0))),
+      deadlineAt: normalizeDeadlineAt(s.deadlineAt, now),
       isolation: normIsolation(s.isolation),
       mode: ["runner", "vm"].includes(s.mode) ? s.mode : null,
       repeatSafe: s.repeatSafe === true,
@@ -12203,6 +12204,7 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       source: typeof q.source === "string" && /^channel:[a-z]{1,24}$/.test(q.source) ? q.source : null,
       kind: ["run", "one-off", "autonomous", "swarm-lane"].includes(q.kind) ? q.kind : "run",
       priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
+      deadlineAt: normalizeDeadlineAt(q.deadlineAt, now),
       isolation: normIsolation(q.isolation),
       mode: ["runner", "vm"].includes(q.mode) ? q.mode : null,
       keyed: q.keyed === true,
@@ -12455,6 +12457,7 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
     pausedAll: !!store.pausedAll,
     schedules: store.schedules.filter((s) => s.workspaceId === workspaceId).sort(byAge),
     queue: store.queue.filter((q) => q.workspaceId === workspaceId).sort(byAge),
+    waitStats: queueWaitStats(store, workspaceId, now),
   };
 }
 
@@ -12488,6 +12491,7 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
     dedupeKey: null,
     kind: schedule.kind || "run",
     priority: schedule.priority || 0,
+    deadlineAt: schedule.deadlineAt || null,
     isolation: schedule.isolation || null,
     mode: schedule.mode || null,
     repeatSafe: schedule.repeatSafe === true,

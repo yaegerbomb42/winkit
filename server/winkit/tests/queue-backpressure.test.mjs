@@ -90,3 +90,75 @@ test("load: 20 workspaces x 100 attempts admit fairly, none starves", () => {
   assert.equal(perWs.size, 20, "every workspace admitted work");
   for (const [id, n] of perWs) assert.ok(n >= 20, `${id} admitted ${n}, not starved`);
 });
+
+/* Step 57: deadline-aware, aging claim order (anti-starvation). Strict
+ * priority alone starves a low-priority job forever under continuous
+ * higher-priority arrivals, and a job with a near deadline queues behind
+ * fresh high-priority work until the deadline is already missed. */
+const { queueCandidates, queueWaitStats } = await import("../daemon/runs/scheduler.mjs");
+const MIN = 60_000;
+const qjob = (id, over = {}) => ({ id, workspaceId: "ws-a", status: "queued", priority: 0, enqueuedAt: 0, retryAt: null, ...over });
+
+test("aging: long-waiting low-priority job eventually outranks fresh higher priority", () => {
+  const now = 100 * MIN;
+  const store = { queue: [
+    qjob("q-fresh-hi", { priority: 5, enqueuedAt: now }),
+    qjob("q-old-lo", { priority: 0, enqueuedAt: 0 }),
+  ] };
+  assert.equal(queueCandidates(store, "ws-a", now)[0].id, "q-old-lo",
+    "100min wait must age past a fresh priority-5 arrival (no indefinite starvation)");
+  // Aging is bounded: a fresh near-max priority still preempts an aged normal job.
+  const store2 = { queue: [
+    qjob("q-fresh-max", { priority: 10, enqueuedAt: now }),
+    qjob("q-old-lo", { priority: 0, enqueuedAt: 0 }),
+  ] };
+  assert.equal(queueCandidates(store2, "ws-a", now)[0].id, "q-fresh-max");
+  // Short waits do not disturb strict priority.
+  const store3 = { queue: [
+    qjob("q-hi", { priority: 5, enqueuedAt: 9 * MIN }),
+    qjob("q-lo", { priority: 0, enqueuedAt: 0 }),
+  ] };
+  assert.equal(queueCandidates(store3, "ws-a", 10 * MIN)[0].id, "q-hi");
+});
+
+test("deadline: near/overdue deadline claims before fresh high priority, earliest deadline first", () => {
+  const now = 100 * MIN;
+  const store = { queue: [
+    qjob("q-fresh-hi", { priority: 10, enqueuedAt: now }),
+    qjob("q-due-soon", { priority: 0, enqueuedAt: now, deadlineAt: now + 5 * MIN }),
+    qjob("q-overdue", { priority: 0, enqueuedAt: now, deadlineAt: now - 5 * MIN }),
+    qjob("q-due-later", { priority: 9, enqueuedAt: now, deadlineAt: now + 24 * 60 * MIN }),
+  ] };
+  assert.deepEqual(queueCandidates(store, "ws-a", now).map((q) => q.id),
+    ["q-overdue", "q-due-soon", "q-fresh-hi", "q-due-later"]);
+});
+
+test("claim path uses aging/deadline order and skips retry-blocked head", () => {
+  const now = 100 * MIN;
+  const store = { queue: [
+    qjob("q-retry-blocked", { priority: 10, enqueuedAt: 0, retryAt: now + MIN }),
+    qjob("q-fresh-hi", { priority: 5, enqueuedAt: now }),
+    qjob("q-old-lo", { priority: 0, enqueuedAt: 0 }),
+  ] };
+  const claimed = daemon.claimNextQueueItem(store, "ws-a", now, 4242);
+  assert.equal(claimed?.id, "q-old-lo", "aged job claimed; retry-blocked head does not block the queue");
+});
+
+test("queueWaitStats reports honest wait percentiles and deadline risk", () => {
+  const now = 100 * MIN;
+  const store = { queue: [
+    qjob("q-1", { enqueuedAt: now - 10 * MIN }),
+    qjob("q-2", { enqueuedAt: now - 20 * MIN, deadlineAt: now - MIN }),
+    qjob("q-3", { enqueuedAt: now - 30 * MIN, deadlineAt: now + 5 * MIN }),
+    qjob("q-done", { status: "done", enqueuedAt: 0 }),
+    { ...qjob("q-other"), workspaceId: "ws-b", enqueuedAt: 0 },
+  ] };
+  const s = queueWaitStats(store, "ws-a", now);
+  assert.equal(s.queued, 3);
+  assert.equal(s.oldestWaitMs, 30 * MIN);
+  assert.equal(s.p95WaitMs, 30 * MIN);
+  assert.equal(s.overdue, 1);
+  assert.equal(s.dueSoon, 1);
+  assert.deepEqual(queueWaitStats({ queue: [] }, "ws-a", now),
+    { queued: 0, oldestWaitMs: 0, p95WaitMs: 0, overdue: 0, dueSoon: 0 });
+});

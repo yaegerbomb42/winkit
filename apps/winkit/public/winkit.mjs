@@ -34,7 +34,7 @@ import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, conte
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
-import { queueAdmission } from "../daemon/runs/scheduler.mjs";
+import { claimQueueItemById, normalizeDeadlineAt, queueAdmission, queueCandidates, queueWaitStats } from "../daemon/runs/scheduler.mjs";
 
 const VERSION = "0.2.0";
 
@@ -9083,7 +9083,8 @@ function normalizeRunRequest(src = {}) {
   const profileId = input.profileId === undefined || input.profileId === null || input.profileId === "" ? null : String(input.profileId);
   if (profileId !== null && !/^[A-Za-z0-9._-]{1,80}$/.test(profileId)) throw new HttpError(400, "invalid profile id");
   const model = input.model === undefined || input.model === null ? "" : String(input.model).trim().slice(0, 120);
-  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan) };
+  const priority = Math.max(-10, Math.min(10, Math.round(Number(input.priority) || 0)));
+  return { prompt, profileId, model, runtimePlan: sanitizeRuntimePlan(input.runtimePlan), priority, deadlineAt: normalizeDeadlineAt(input.deadlineAt) };
 }
 
 /** Validates a schedule payload and normalizes its timing to exactly one mode. */
@@ -9142,6 +9143,8 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       profileId: s.profileId ? String(s.profileId) : null,
       model: typeof s.model === "string" ? s.model.slice(0, 120) : "",
       runtimePlan: sanitizeRuntimePlan(s.runtimePlan),
+      priority: Math.max(-10, Math.min(10, Math.round(Number(s.priority) || 0))),
+      deadlineAt: normalizeDeadlineAt(s.deadlineAt, now),
       everyMinutes,
       dailyAt,
       enabled: s.enabled !== false,
@@ -9172,6 +9175,8 @@ export function normalizeSchedulerStore(raw, now = Date.now(), pid = process.pid
       profileId: q.profileId ? String(q.profileId) : null,
       model: typeof q.model === "string" ? q.model.slice(0, 120) : "",
       runtimePlan: sanitizeRuntimePlan(q.runtimePlan),
+      priority: Math.max(-10, Math.min(10, Math.round(Number(q.priority) || 0))),
+      deadlineAt: normalizeDeadlineAt(q.deadlineAt, now),
       status,
       runId: typeof q.runId === "string" ? q.runId.slice(0, 80) : null,
       pid: status === "running" ? Number(q.pid) : null,
@@ -9333,6 +9338,7 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
     tickMs: SCHEDULER_TICK_MS,
     schedules: store.schedules.filter((s) => s.workspaceId === workspaceId).sort(byAge),
     queue: store.queue.filter((q) => q.workspaceId === workspaceId).sort(byAge),
+    waitStats: queueWaitStats(store, workspaceId, now),
   };
 }
 
@@ -9356,6 +9362,8 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
     profileId: schedule.profileId || null,
     model: schedule.model || "",
     runtimePlan: schedule.runtimePlan || null,
+    priority: schedule.priority || 0,
+    deadlineAt: schedule.deadlineAt || null,
     status: "queued",
     runId: null,
     pid: null,
@@ -9370,16 +9378,12 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
   return item;
 }
 
-/** Claims the oldest queued item for a workspace (FIFO) and marks it running under this PID. */
+/** Claims the next due item in aged-priority/deadline order (Step 57). */
 export function claimNextQueueItem(store, workspaceId, now = Date.now(), pid = process.pid) {
-  const item = store.queue.find((q) => q.workspaceId === workspaceId && q.status === "queued");
-  if (!item) return null;
-  if (item.retryAt && item.retryAt > now) return null;
-  item.status = "running";
-  item.pid = pid;
-  item.startedAt = now;
-  item.attempts = (item.attempts || 0) + 1;
-  return item;
+  if (store.pausedAll) return null;
+  const [candidate] = queueCandidates(store, workspaceId, now);
+  if (!candidate) return null;
+  return claimQueueItemById(store, candidate.id, now, { pid });
 }
 
 /** Records a finished run on its queue item and the originating schedule. */
