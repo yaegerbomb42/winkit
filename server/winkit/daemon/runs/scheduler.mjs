@@ -125,6 +125,11 @@ export class AdmissionGate {
 
 /** Day key (YYYY-MM-DD) in an explicit IANA timezone; falls back to local. */
 export function budgetDayKey(now, timeZone = null) {
+  // An invalid/out-of-range clock must never mint a "NaN-NaN-NaN" bucket:
+  // usage recorded there matches no real day, so caps read zero forever.
+  // Attribute it to today instead — spend is counted, never dropped.
+  const t = now instanceof Date ? now.getTime() : Number(now);
+  if (!Number.isFinite(t) || Math.abs(t) > 8.64e15) now = Date.now();
   try {
     const parts = new Intl.DateTimeFormat("en-CA", {
       timeZone: timeZone || undefined, year: "numeric", month: "2-digit", day: "2-digit",
@@ -152,31 +157,58 @@ const finiteCost = (v) => {
   return Number.isFinite(n) ? Math.max(0, n) : 0;
 };
 
+// Own-property bucket access: workspace ids are caller-chosen and
+// "constructor" is a valid one — `usage[workspaceId] ||= {}` would find the
+// inherited Object constructor truthy, write the day bucket onto it, and
+// persist {"usage":{}} (spend erased, caps reset every restart, global
+// Object polluted). defineProperty also makes "__proto__" an own bucket
+// instead of a prototype assignment.
+const ownBucket = (obj, key) => {
+  if (Object.hasOwn(obj, key) && obj[key] && typeof obj[key] === "object") return obj[key];
+  const bucket = {};
+  Object.defineProperty(obj, key, { value: bucket, writable: true, enumerable: true, configurable: true });
+  return bucket;
+};
+
 export function recordUsage(store, workspaceId, now, { tokens = 0, cacheTokens = 0, costUsd = null, timeZone = null } = {}) {
-  store.usage ||= {};
-  const ws = (store.usage[workspaceId] ||= {});
-  const day = (ws[budgetDayKey(now, timeZone)] ||= { tokens: 0, cacheTokens: 0, costUsd: 0, unknownCostJobs: 0, jobs: 0 });
+  if (!store.usage || typeof store.usage !== "object") store.usage = {};
+  const ws = ownBucket(store.usage, workspaceId);
+  const dayKey = budgetDayKey(now, timeZone);
+  const day = ownBucket(ws, dayKey);
   // Non-finite usage would poison the persisted ledger (Infinity -> JSON
   // null -> restored as 0, silently erasing spend). Reject it instead.
   day.tokens = finiteCount(day.tokens) + finiteCount(tokens);
   day.cacheTokens = finiteCount(day.cacheTokens) + finiteCount(cacheTokens);
   if (costUsd == null || !Number.isFinite(Number(costUsd))) day.unknownCostJobs = finiteCount(day.unknownCostJobs) + 1;
   else day.costUsd = finiteCost(day.costUsd) + finiteCost(costUsd);
-  day.jobs += 1;
-  // Bound retention: keep the newest 31 day buckets per workspace.
+  day.jobs = finiteCount(day.jobs) + 1;
+  // Bound retention: keep the newest 31 day buckets per workspace, but
+  // never evict the bucket just written — future-dated buckets in a
+  // persisted ledger would otherwise push today out and caps would read
+  // zero no matter how much is spent.
   const keys = Object.keys(ws).sort();
-  while (keys.length > 31) delete ws[keys.shift()];
+  while (keys.length > 31) {
+    const evict = keys.find((k) => k !== dayKey);
+    if (evict === undefined) break;
+    delete ws[evict];
+    keys.splice(keys.indexOf(evict), 1);
+  }
   return day;
 }
 
 export function usageForDay(store, workspaceId, now, { timeZone = null } = {}) {
-  const day = store.usage?.[workspaceId]?.[budgetDayKey(now, timeZone)];
+  const usage = store.usage && typeof store.usage === "object" ? store.usage : {};
+  const ws = Object.hasOwn(usage, workspaceId) ? usage[workspaceId] : null;
+  const dayKey = budgetDayKey(now, timeZone);
+  const day = ws && typeof ws === "object" && Object.hasOwn(ws, dayKey) ? ws[dayKey] : null;
+  // Sanitize on read too: a poisoned counter (NaN tokens) makes every cap
+  // comparison false, which reads as "under cap" forever.
   return {
-    tokens: day?.tokens || 0,
-    cacheTokens: day?.cacheTokens || 0,
-    costUsd: day?.costUsd || 0,
-    unknownCostJobs: day?.unknownCostJobs || 0,
-    jobs: day?.jobs || 0,
+    tokens: finiteCount(day?.tokens),
+    cacheTokens: finiteCount(day?.cacheTokens),
+    costUsd: finiteCost(day?.costUsd),
+    unknownCostJobs: finiteCount(day?.unknownCostJobs),
+    jobs: finiteCount(day?.jobs),
   };
 }
 
@@ -186,7 +218,7 @@ export function normalizeUsageLedger(raw) {
   if (!raw || typeof raw !== "object") return out;
   for (const [wsId, days] of Object.entries(raw)) {
     if (!days || typeof days !== "object") continue;
-    out[wsId] = {};
+    ownBucket(out, wsId);
     for (const [day, v] of Object.entries(days)) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !v || typeof v !== "object") continue;
       out[wsId][day] = {
