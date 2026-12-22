@@ -213,7 +213,11 @@
   #output-body pre{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto;font-size:14px}
   #output-body code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em}
   .output-meta{color:var(--muted);font-size:13.5px;margin-top:26px;border-top:1px solid var(--line);padding-top:14px;white-space:pre-wrap}
+  .output-checkpoint{color:var(--muted);font-size:13px;margin:8px 0 0;white-space:pre-wrap}
   .output-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+  .replay-import{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+  .replay-import input{flex:1;min-width:min(100%,220px);font:inherit;font-size:16px;min-height:46px;padding:11px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--surface);color:var(--ink);outline:0}
+  .replay-import input:focus{border-color:var(--green)}
   #view-past{padding-top:6dvh}
   #view-past h2{font-size:24px;letter-spacing:-.02em;margin:0 0 16px}
   .past-list{list-style:none;margin:0;padding:0}
@@ -498,13 +502,15 @@
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
       <div id="output-body"></div>
       <div class="traj-hud" id="output-hud" aria-label="Trajectory metrics"></div><p class="output-meta" id="output-meta"></p>
+      <p class="output-checkpoint" id="output-checkpoint" hidden></p>
       <div class="next-actions" id="output-next" hidden></div>
       <p class="allowance-note" id="output-allowance" hidden></p>
       <div class="output-actions">
         <button class="primary" id="output-resume" type="button" hidden>Resume from checkpoint</button>
         <button class="primary" id="output-new" type="button">New task</button>
         <button class="ghost" id="output-copy" type="button">Copy output</button>
-        <button class="ghost" id="output-download" type="button">Download journal</button>
+        <button class="ghost" id="output-export-json" type="button">Export JSON</button>
+        <button class="ghost" id="output-export-md" type="button">Export Markdown</button>
         <button class="ghost" id="output-share" type="button">Share replay link</button>
         <button class="ghost" id="output-import" type="button" hidden>Save to my runs</button>
         <button class="ghost" id="output-past" type="button">Past runs</button>
@@ -544,6 +550,11 @@
 
     <section id="view-past" hidden>
       <h2 tabindex="-1" data-focus>Past runs</h2>
+      <div class="replay-import">
+        <input id="replay-import" type="text" placeholder="Paste a replay link or code" aria-label="Replay link or code to import" autocomplete="off">
+        <button class="ghost" id="replay-import-go" type="button">Open replay</button>
+      </div>
+      <p class="hint" id="replay-import-note">Replay links carry the run in the link itself; keys and secrets are redacted. Nothing is uploaded.</p>
       <ul class="past-list" id="past-list"></ul>
       <p class="quiet" id="past-empty" hidden>No runs yet on this browser. Start one from the task bar and it will land here with its output and replay.</p>
       <div class="setup-actions"><button class="ghost" id="past-back" type="button">Back</button></div>
@@ -920,7 +931,7 @@ function makeCheckpoint(step, notes, providerId, model) {
 }
 function resumableCheckpoint(run) {
   if (!run || typeof run !== "object" || run.status !== "interrupted") return null;
-  if (run.daemonId || run.shared) return null; /* daemon runs reconcile against daemon truth */
+  if (run.daemonId || run.shared || run.imported) return null; /* daemon runs reconcile against daemon truth; imported shares stay read-only */
   if (!String(run.task || "").trim()) return null;
   const cp = run.checkpoint;
   if (!cp || typeof cp !== "object" || cp.v !== 1) return null;
@@ -2165,7 +2176,9 @@ function showOutput(run) {
   shownRun = run;
   const banner = $("shared-banner");
   banner.hidden = !run.shared;
-  if (run.shared) banner.textContent = "Shared replay — read-only, carried in the link itself; nothing was uploaded." + (run.truncated ? " Long output/journal was truncated to fit the link." : "");
+  if (run.shared) banner.textContent = "Shared replay — read-only, carried in the link itself; nothing was uploaded." +
+    (run.checkpoint ? " The saved checkpoint is included for replay." : "") +
+    (run.truncated ? " Long output/journal was truncated to fit the link." : "");
   $("output-import").hidden = !run.shared;
   $("output-resume").hidden = !resumableCheckpoint(run);
   $("output-body").innerHTML = renderMarkdown(run.output || "(no output was produced)");
@@ -2180,6 +2193,16 @@ function showOutput(run) {
     "Started " + new Date(run.startedAt).toLocaleString()
   ];
   $("output-meta").textContent = bits.join("\n");
+  const cpEl = $("output-checkpoint");
+  const cp = run.checkpoint && typeof run.checkpoint === "object" && run.checkpoint.v === 1 ? run.checkpoint : null;
+  cpEl.hidden = !cp;
+  if (cp) {
+    const notes = Array.isArray(cp.notes) ? cp.notes.length : 0;
+    cpEl.textContent = "Checkpoint: step " + (Math.max(0, Math.trunc(Number(cp.step) || 0))) +
+      (cp.providerId || cp.model ? " · " + [cp.providerId, cp.model].filter(Boolean).join("/") : "") +
+      " · " + notes + " note" + (notes === 1 ? "" : "s") + " saved" +
+      (run.shared ? " · shared replay is read-only (resume disabled)" : "");
+  }
   trajFilter = "all";
   persistResultWorkspace(run);
   renderReplay(run, runJournal(run).length ? runJournal(run).length - 1 : 0);
@@ -2205,9 +2228,10 @@ function renderReplay(run, cursor) {
   scrub.value = String(replayCursor);
   scrub.disabled = snap.length < 2;
   const cur = snap.current;
-  $("replay-pos").textContent = snap.length
+  const cp = run.checkpoint && typeof run.checkpoint === "object" && run.checkpoint.v === 1 ? run.checkpoint : null;
+  $("replay-pos").textContent = (snap.length
     ? ("Step " + (snap.cursor + 1) + " of " + snap.length + (cur ? " · " + cur.kind + " · +" + fmtDuration(cur.atMs) : ""))
-    : "No trajectory entries to replay.";
+    : "No trajectory entries to replay.") + (cp ? " · checkpoint at step " + (Math.max(0, Math.trunc(Number(cp.step) || 0))) : "");
   const node = $("output-journal").querySelector(".tnode.current");
   if (node && node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
 }
@@ -3270,8 +3294,10 @@ function trajectoryMessages(task, preset, notes, phase) {
     (cfg.effort === "fast" ? "Effort fast: shortest path to good-enough. "
       : cfg.effort === "max" ? "Effort max: explore alternatives and verify thoroughly. "
       : "Effort balanced: solid work, one verification pass. ");
+  const localSkills = cfg.tools === "off" || typeof window.winkitLocalSkills !== "function" ? "" : window.winkitLocalSkills();
   const system =
     "You are Winkit, running one autonomous trajectory in the user's browser. " + configLine +
+    (localSkills ? "Enabled browser-local skills (user-installed in this tab):\n" + localSkills + "\n" : "") +
     "You have no tools here: no filesystem, no shell, no browsing. Never claim you ran, checked, sent, or changed anything outside this conversation. " +
     "Work the task by reasoning, drafting, checking your own work, and revising. Be concrete and honest about what you cannot verify. " +
     "Reply in exactly this shape:\nSTEP: one short line naming what you just did\nWORK: your work product so far, at most about 1200 characters, self-contained\nSTATUS: continue or done\nOUTPUT: only when STATUS is done — the complete final output for the user";
@@ -3828,29 +3854,9 @@ $("output-copy").addEventListener("click", async () => {
     await navigator.clipboard.writeText(shownRun.output || "");
     btn.textContent = "Copied";
   } catch {
-    btn.textContent = "Copy failed — use Download";
+    btn.textContent = "Copy failed — use Export";
   }
   setTimeout(() => { btn.textContent = "Copy output"; }, 2500);
-});
-$("output-download").addEventListener("click", () => {
-  if (!shownRun) return;
-  const lines = [
-    "# Winkit run", "",
-    "Task: " + shownRun.task,
-    "Status: " + shownRun.status + " · budget " + shownRun.presetLabel + " · ran " + fmtDuration(shownRun.elapsedMs),
-    "Engine: " + shownRun.engine + (shownRun.model ? " · " + shownRun.model : ""),
-    "Verification: " + verificationNote(shownRun),
-    "Started: " + new Date(shownRun.startedAt).toISOString(), "",
-    "## Output", "", shownRun.output || "(none)", "",
-    "## Trajectory journal", ""
-  ];
-  for (const e of shownRun.journal || []) lines.push("### " + fmtDuration(e.atMs) + " · " + e.kind, "", e.text, "");
-  const blob = new Blob([lines.join("\n")], { type: "text/markdown" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "winkit-run-" + shownRun.id + ".md";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 });
 document.addEventListener("keydown", (e) => {
   const t = e.target;
@@ -3931,48 +3937,249 @@ $("waitlist-export").addEventListener("click", () => {
 });
 refreshWaitlistUi();
 
-/* ---------- shareable replay links ----------
+/* ---------- trajectory export + share-safe replay links ----------
    A replay link carries the run in the URL hash (#replay=...), so it works
-   on static hosting with no server and nothing uploaded. It contains task,
-   output, and journal text the user chooses to share — never keys, settings,
-   or analytics. Long runs are truncated and labelled as truncated. */
-function encodeReplay(run) {
-  const journal = runJournal(run);
-  const payload = {
-    v: 2, task: String(run.task || "").slice(0, 2000),
-    status: run.status, presetLabel: run.presetLabel, elapsedMs: run.elapsedMs,
-    engine: run.engine, model: run.model || "", verification: runVerification(run),
-    startedAt: run.startedAt, output: String(run.output || "").slice(0, 12000),
-    taskId: String(run.taskId || "").slice(0, 80),
-    tokens: runTokens(run),
-    journal: journal.slice(-80).map((e) => ({ atMs: e.atMs, kind: e.kind, text: String(e.text || "").slice(0, 1200), seq: e.seq })),
-    truncated: String(run.output || "").length > 12000 || journal.length > 80
+   on static hosting with no server and nothing uploaded. It contains the
+   task, output, trajectory journal and last checkpoint the user chooses to
+   share, but every string is redacted first and only an allowlist of fields
+   is copied: keys, settings and analytics never enter the payload. Long runs
+   are truncated and labelled as truncated. The same redacted bundle exports
+   as JSON or Markdown for keeping offline. */
+function shareSecretPatterns() {
+  return [
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    /\bsk-ant-[A-Za-z0-9_-]{8,}/g,
+    /\bsk-or-v1-[A-Za-z0-9_-]{8,}/g,
+    /\bsk-proj-[A-Za-z0-9_-]{8,}/g,
+    /\bsk-[A-Za-z0-9_-]{16,}/g,
+    /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
+    /\bwhsec_[A-Za-z0-9]{16,}/g,
+    /\bgsk_[A-Za-z0-9]{20,}/g,
+    /\bAIza[0-9A-Za-z_-]{20,}/g,
+    /\bhf_[A-Za-z0-9]{20,}/g,
+    /\bnpm_[A-Za-z0-9]{20,}/g,
+    /\bxai-[A-Za-z0-9]{20,}/g,
+    /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
+    /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
+    /\bAKIA[0-9A-Z]{16}\b/g,
+    /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
+    /\b(?:wks|wkt|wkr)_[A-Za-z0-9_-]{16,}/g,
+    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    /\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
+    /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]+/g,
+    /https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/[A-Za-z0-9/_-]+/g,
+    /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
+    /(\bAuthorization\s*:\s*(?:Basic|Bearer|Token)\s+)[A-Za-z0-9._~+/-]+=*/gi,
+    /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
+    /([?&](?:api[_-]?key|key|token|secret|password|auth)=)[^&\s"']+/gi,
+    /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi
+  ];
+}
+function redactShareText(value) {
+  let out = String(value == null ? "" : value);
+  for (const re of shareSecretPatterns()) {
+    out = out.replace(re, (m, prefix, at) => (prefix ? prefix + "[redacted]" + (at === "@" ? "@" : "") : "[redacted]"));
+  }
+  /* Host home paths leak the owner's username; keep the shape, drop the name. */
+  out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");
+  out = out.replace(/\/root(?=\/|$)/g, "~");
+  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "~");
+  return out;
+}
+function shareKeyIsSecret(key) {
+  const words = String(key)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  if (!words.length) return false;
+  if (words.length === 1 && ["token", "auth", "vault", "apikey"].includes(words[0])) return true;
+  const nouns = new Set(["secret", "secrets", "password", "passwd", "authorization", "cookie", "credential", "credentials", "bearer"]);
+  if (words.some((w) => nouns.has(w))) return true;
+  if (words[words.length - 1] === "token") return true;
+  for (let i = 0; i + 1 < words.length; i++) {
+    if (words[i + 1] === "key" && ["api", "private", "access"].includes(words[i])) return true;
+  }
+  return false;
+}
+function redactShareValue(value, depth = 0) {
+  if (typeof value === "string") return redactShareText(value);
+  if (!value || typeof value !== "object") return value;
+  if (depth > 12) return "[redacted]";
+  if (Array.isArray(value)) return value.map((v) => redactShareValue(v, depth + 1));
+  const out = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (/^(journalHash|journalPrev|fingerprint|pid|cwd)$/i.test(k)) continue;
+    out[k] = shareKeyIsSecret(k) ? "[redacted]" : redactShareValue(v, depth + 1);
+  }
+  return out;
+}
+/* Allowlisted checkpoint copy: no arbitrary fields, capped notes, redacted. */
+function checkpointExport(cp, opts) {
+  if (!cp || typeof cp !== "object" || cp.v !== 1) return null;
+  const share = !!(opts && opts.share);
+  return {
+    v: 1,
+    step: Math.max(0, Math.trunc(Number(cp.step) || 0)),
+    providerId: redactShareText(String(cp.providerId || "")).slice(0, 80),
+    model: redactShareText(String(cp.model || "")).slice(0, 120),
+    notes: (Array.isArray(cp.notes) ? cp.notes : [])
+      .filter((n) => typeof n === "string")
+      .slice(share ? -6 : -12)
+      .map((n) => redactShareText(n).slice(0, share ? 800 : 4000))
+      .filter(Boolean)
   };
+}
+function buildTrajectoryExport(run) {
+  const r = run && typeof run === "object" ? run : {};
+  const journal = runJournal(r);
+  const output = redactShareText(String(r.output || ""));
+  return redactShareValue({
+    app: "winkit",
+    kind: "trajectory-export",
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    run: {
+      id: redactShareText(String(r.id || "")).slice(0, 80),
+      task: redactShareText(String(r.task || "")).slice(0, 2000),
+      status: redactShareText(String(r.status || "unknown")).slice(0, 40),
+      presetLabel: redactShareText(String(r.presetLabel || "")).slice(0, 40),
+      elapsedMs: Math.max(0, Number(r.elapsedMs) || 0),
+      engine: redactShareText(String(r.engine || "")).slice(0, 120),
+      model: redactShareText(String(r.model || "")).slice(0, 120),
+      verification: runVerification(r),
+      startedAt: Number(r.startedAt) || 0,
+      tokens: runTokens(r)
+    },
+    checkpoint: checkpointExport(r.checkpoint, { share: false }),
+    trajectory: journal.slice(-600).map((e) => ({
+      seq: e.seq, atMs: e.atMs,
+      kind: redactShareText(e.kind).slice(0, 80),
+      text: redactShareText(e.text).slice(0, 4000)
+    })),
+    output: output.slice(0, 12000),
+    truncated: journal.length > 600 || output.length > 12000 || journal.some((e) => String(e.text || "").length > 4000)
+  });
+}
+function trajectoryExportJson(run) {
+  return JSON.stringify(buildTrajectoryExport(run), null, 2) + "\n";
+}
+function trajectoryExportMarkdown(run) {
+  const x = buildTrajectoryExport(run);
+  const lines = [
+    "# Winkit trajectory export", "",
+    "- Run: " + (x.run.id || "(no id)") + " · " + x.run.status + " · " + fmtDuration(x.run.elapsedMs),
+    "- Engine: " + (x.run.engine || "unknown") + (x.run.model ? " · " + x.run.model : ""),
+    "- Verification: " + x.run.verification,
+    "- Exported: " + x.exportedAt,
+    "- Tokens: " + x.run.tokens.total + " (in " + x.run.tokens.prompt + " / out " + x.run.tokens.completion + ", " + x.run.tokens.calls + " calls)",
+    "", "## Task", "", x.run.task || "(none)", "",
+    "## Checkpoint", ""
+  ];
+  if (x.checkpoint) {
+    lines.push("Step " + x.checkpoint.step + " · " + ([x.checkpoint.providerId, x.checkpoint.model].filter(Boolean).join("/") || "route unrecorded"), "");
+    if (!x.checkpoint.notes.length) lines.push("(no notes saved)", "");
+    x.checkpoint.notes.forEach((n, i) => lines.push("### Note " + (i + 1), "", n, ""));
+  } else lines.push("No checkpoint was saved for this run.", "");
+  lines.push("## Trajectory", "");
+  for (const e of x.trajectory) {
+    lines.push("### +" + fmtDuration(e.atMs) + " · " + e.kind + (e.seq ? " · #" + e.seq : ""), "", e.text || "(empty)", "");
+  }
+  lines.push("## Output", "", x.output || "(none)", "");
+  if (x.truncated) lines.push("> Truncated to keep the export bounded.", "");
+  return lines.join("\n");
+}
+function encodeReplay(run) {
+  const r = run && typeof run === "object" ? run : {};
+  const journal = runJournal(r);
+  const checkpoint = checkpointExport(r.checkpoint, { share: true });
+  const rawNotes = r.checkpoint && Array.isArray(r.checkpoint.notes) ? r.checkpoint.notes : [];
+  const payload = redactShareValue({
+    v: 3,
+    task: redactShareText(String(r.task || "")).slice(0, 2000),
+    status: redactShareText(String(r.status || "")).slice(0, 40),
+    presetLabel: redactShareText(String(r.presetLabel || "")).slice(0, 40),
+    elapsedMs: Math.max(0, Number(r.elapsedMs) || 0),
+    engine: redactShareText(String(r.engine || "")).slice(0, 120),
+    model: redactShareText(String(r.model || "")).slice(0, 120),
+    verification: runVerification(r),
+    startedAt: Number(r.startedAt) || 0,
+    output: redactShareText(String(r.output || "")).slice(0, 12000),
+    taskId: redactShareText(String(r.taskId || "")).slice(0, 80),
+    tokens: runTokens(r),
+    checkpoint,
+    journal: journal.slice(-80).map((e) => ({
+      atMs: e.atMs,
+      kind: redactShareText(e.kind).slice(0, 80),
+      text: redactShareText(e.text).slice(0, 1200),
+      seq: e.seq
+    })),
+    truncated: String(r.output || "").length > 12000 || journal.length > 80 ||
+      rawNotes.length > 6 || rawNotes.some((n) => typeof n === "string" && n.length > 800)
+  });
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let bin = "";
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 function decodeReplay(code) {
-  const b64 = String(code || "").replace(/-/g, "+").replace(/_/g, "/");
-  const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
-  const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
-  const p = JSON.parse(new TextDecoder().decode(bytes));
-  if (!p || (p.v !== 1 && p.v !== 2) || typeof p.task !== "string") throw new Error("not a Winkit replay");
-  const journal = normalizeJournal(p.journal);
+  const raw = String(code || "").trim();
+  if (!raw || raw.length > 400000 || !/^[A-Za-z0-9_-]+$/.test(raw)) throw new Error("not a Winkit replay");
+  const b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
+  let p;
+  try {
+    const bin = atob(b64 + "=".repeat((4 - b64.length % 4) % 4));
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    p = JSON.parse(new TextDecoder().decode(bytes));
+  } catch { throw new Error("not a Winkit replay"); }
+  if (!p || typeof p !== "object" || Array.isArray(p) || ![1, 2, 3].includes(p.v) || typeof p.task !== "string") {
+    throw new Error("not a Winkit replay");
+  }
+  const journal = normalizeJournal(p.journal).map((e) => ({
+    ...e,
+    kind: redactShareText(e.kind).slice(0, 80),
+    text: redactShareText(e.text).slice(0, 1200)
+  })).slice(-80);
   return {
-    id: "shared-" + Date.now().toString(36), task: p.task, status: String(p.status || "done"),
-    presetLabel: String(p.presetLabel || ""), elapsedMs: Number(p.elapsedMs) || 0,
-    engine: String(p.engine || "shared replay"), model: String(p.model || ""),
+    id: "shared-" + Date.now().toString(36),
+    task: redactShareText(p.task).slice(0, 2000),
+    status: redactShareText(String(p.status || "done")).slice(0, 40),
+    presetLabel: redactShareText(String(p.presetLabel || "")).slice(0, 40),
+    elapsedMs: Math.max(0, Number(p.elapsedMs) || 0),
+    engine: redactShareText(String(p.engine || "shared replay")).slice(0, 120),
+    model: redactShareText(String(p.model || "")).slice(0, 120),
     verification: p.verification === "verified" ? "verified" : "unverified",
-    startedAt: Number(p.startedAt) || Date.now(), output: String(p.output || ""),
-    journal, registryJournal: journal, taskId: String(p.taskId || ""),
-    tokens: p.tokens && typeof p.tokens === "object" ? p.tokens : { prompt: 0, completion: 0, total: 0, calls: 0 },
+    startedAt: Number(p.startedAt) || Date.now(),
+    output: redactShareText(String(p.output || "")).slice(0, 12000),
+    journal, registryJournal: journal, taskId: redactShareText(String(p.taskId || "")).slice(0, 80),
+    tokens: runTokens({ tokens: p.tokens && typeof p.tokens === "object" ? p.tokens : {} }),
+    checkpoint: p.v === 3 ? checkpointExport(p.checkpoint, { share: true }) : null,
     shared: true, truncated: !!p.truncated
   };
 }
+/* Accept a full replay URL, a #replay= fragment, or the bare code. */
+function importReplay(text) {
+  const raw = String(text || "").trim();
+  if (!raw) throw new Error("paste a replay link or code first");
+  const at = raw.indexOf("#replay=");
+  const body = at >= 0 ? raw.slice(at + 8) : raw.replace(/^#?replay=/, "");
+  return decodeReplay(body.split("&")[0]);
+}
 function replayUrl(run) {
   return location.origin + location.pathname + "#replay=" + encodeReplay(run);
+}
+function downloadTrajectoryExport(run, format) {
+  if (!run) return false;
+  const isJson = format === "json";
+  const blob = new Blob([isJson ? trajectoryExportJson(run) : trajectoryExportMarkdown(run)],
+    { type: isJson ? "application/json" : "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "winkit-trajectory-" + String(run.id || "run") + "." + (isJson ? "json" : "md");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  return true;
 }
 $("output-share").addEventListener("click", async () => {
   if (!shownRun) return;
@@ -3984,12 +4191,30 @@ $("output-share").addEventListener("click", async () => {
   } catch { btn.textContent = "Share cancelled"; }
   setTimeout(() => { btn.textContent = "Share replay link"; }, 2500);
 });
+$("output-export-json").addEventListener("click", () => { if (shownRun) downloadTrajectoryExport(shownRun, "json"); });
+$("output-export-md").addEventListener("click", () => { if (shownRun) downloadTrajectoryExport(shownRun, "md"); });
 $("output-import").addEventListener("click", () => {
   if (!shownRun || !shownRun.shared) return;
-  const run = Object.assign({}, shownRun, { id: "run-" + Date.now().toString(36) + "-imported", shared: false });
+  const run = Object.assign({}, shownRun, { id: "run-" + Date.now().toString(36) + "-imported", shared: false, imported: true });
   saveRun(run);
   $("output-import").hidden = true;
   $("shared-banner").textContent = "Saved to your runs on this browser.";
+});
+$("replay-import-go").addEventListener("click", () => {
+  const note = $("replay-import-note");
+  try {
+    const run = importReplay($("replay-import").value);
+    $("replay-import").value = "";
+    note.className = "hint";
+    note.textContent = "Replay opened above (read-only). Keys and secrets were redacted from the link.";
+    showOutput(run);
+  } catch (e) {
+    note.className = "hint err";
+    note.textContent = "Could not read that replay: " + ((e && e.message) || "invalid link") + ". Ask for a fresh link.";
+  }
+});
+$("replay-import").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); $("replay-import-go").click(); }
 });
 
 /* ---------- onboarding + install ---------- */
@@ -4133,7 +4358,7 @@ if (location.hash === "#workspace" || location.hash === "#vm") {
 } else if (location.hash === "#dashboard") {
   renderDashboard();
 } else if (location.hash.startsWith("#replay=")) {
-  try { showOutput(decodeReplay(location.hash.slice("#replay=".length))); }
+  try { showOutput(importReplay(location.hash)); }
   catch { $("home-notice").textContent = "That replay link could not be read — it may be truncated. Ask for a fresh link."; }
 } else if (location.hash.startsWith("#pair=")) {
   /* Pairing links land here; claim the one-time code once, then it is gone
