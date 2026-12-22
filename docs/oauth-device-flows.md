@@ -1,4 +1,4 @@
-# GitHub OAuth device flow (connect without pasting a token)
+# OAuth device flows (connect without pasting a token) — GitHub + Google
 
 Status: implemented server-side, **not live until James registers the OAuth
 app and sets one env var** (see "Needs James"). Until then both endpoints
@@ -83,9 +83,23 @@ in both trees, tests in `server/winkit/tests/oauth-device.test.mjs`
   requested scopes. Copilot chat additionally needs Copilot's own token
   exchange and an eligible Copilot subscription on the user's account;
   that exchange is a separate slice and is not implemented here.
-- **Google is not covered.** Google's device flow needs its own OAuth
-  client (limited-input device type) and its own scope rules. The picker
-  note for Google remains paste-a-token until that slice ships.
+- **Google: implemented, inert until configured (Step 52).** Real
+  RFC 8628 limited-input flow: `POST /api/oauth/google/start|poll`
+  against `oauth2.googleapis.com/device/code` + `/token`, identity
+  scopes only (`openid email` default, `profile` optional; Gmail/Drive
+  scopes refused in code), owner-bound device codes, granted-scope
+  ceiling (broader grant discards tokens). `POST
+  /api/oauth/google/refresh` (invalid_grant → honest 401
+  reauth_required) and `/revoke` included. Needs James: Google Cloud
+  console → OAuth client type **"TVs and Limited Input devices"** →
+  set `WINKIT_GOOGLE_OAUTH_CLIENT_ID` +
+  `WINKIT_GOOGLE_OAUTH_CLIENT_SECRET` server-side (secret never logged/
+  returned) → redeploy → live-verify start/poll/refresh/revoke. Until
+  then all four endpoints 501 with paste-a-token fallback. Mocked-
+  upstream tests only; no live Google claim yet.
+- **Copilot: no public third-party device flow.** Copilot chat needs a
+  GitHub token plus Copilot's own token exchange + eligible
+  subscription; not implemented, not claimed.
 - **No UI wiring in this slice.** The provider picker's OAuth notes still
   say "paste the token"; wiring a "Connect with GitHub" button to these
   endpoints is the follow-up once the client id exists (wiring it before
