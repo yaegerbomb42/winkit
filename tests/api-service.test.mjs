@@ -304,3 +304,42 @@ test("sdk client: auth header, auto idempotency key, retries only safe ops, erro
   assert.equal(code(() => createApiClient({ baseUrl: "https://user:pass@api.example.com", apiKey: "k", fetchImpl })), "invalid_base_url");
   assert.ok(createApiClient({ baseUrl: "http://localhost:7777", apiKey: "k", fetchImpl }));
 });
+
+test("audit 0915: revoked keys pruned, clock/account validated", () => {
+  const s = svc();
+  for (let i = 0; i < 200; i++) {
+    const k = s.issueKey("acct", { scopes: ["runs:read"] });
+    s.revokeKey("acct", k.keyId);
+  }
+  assert.ok(s.listKeys("acct").length <= API_LIMITS.maxKeysPerAccount * 2,
+    `retained ${s.listKeys("acct").length}`);
+  assert.equal(code(() => s.issueKey("a\u0000b@c", { scopes: ["runs:read"] })), "invalid_account");
+  assert.equal(code(() => s.issueKey("acct", { scopes: ["runs:read"], expiresInMs: 0.5 })),
+    "invalid_expiry");
+  const nan = new ApiService({ now: () => NaN, integrityKey: IKEY });
+  assert.equal(code(() => nan.issueKey("acct", { scopes: ["runs:read"] })), "invalid_clock");
+});
+
+test("audit 0915: expired idempotency record cannot complete; cursor account-bound", () => {
+  const s = svc();
+  assert.equal(s.beginIdempotent("acct", "runs.create", "k1", {}).state, "new");
+  s.advance(API_LIMITS.idempotencyTtlMs + 1);
+  assert.equal(code(() => s.completeIdempotent("acct", "runs.create", "k1",
+    { status: 201, body: {} })), "not_found");
+  assert.equal(s.beginIdempotent("acct", "runs.create", "k1", {}).state, "new");
+  const cursor = s.encodeCursor({ resource: "runs", after: "run_42", accountId: "acct" });
+  assert.equal(s.decodeCursor(cursor, "runs", "acct").after, "run_42");
+  assert.equal(code(() => s.decodeCursor(cursor, "runs", "other")), "invalid_cursor");
+  assert.equal(code(() => s.decodeCursor(cursor, "runs")), "invalid_cursor");
+});
+
+test("audit 0915: SDK rejects oversized query and GET body instead of truncating", async () => {
+  const fetchImpl = async () => ({ status: 200,
+    json: async () => successEnvelope({ ok: true }) });
+  const client = createApiClient({ baseUrl: "https://api.example.com",
+    apiKey: "wk_live_id.secret", fetchImpl, sleep: async () => {} });
+  await assert.rejects(client.listRuns({ cursor: "x".repeat(2000) }),
+    (e) => e.code === "invalid_query");
+  await assert.rejects(client.request("runs.list", { body: { a: 1 } }),
+    (e) => e.code === "invalid_body");
+});

@@ -128,7 +128,9 @@ const fail = (code, message, extra) => { throw new ApiError(code, message, extra
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const validAccount = (a) => typeof a === "string" && ID_RE.test(a) || (typeof a === "string" && /^[^\s@]+@[^\s@]+$/.test(a) && a.length <= 254);
+const validAccount = (a) => typeof a === "string"
+  && (ID_RE.test(a) || (/^[^\s@\u0000-\u001f\u007f]+@[^\s@\u0000-\u001f\u007f]+$/.test(a)
+    && a.length <= 254));
 
 // --- canonical JSON body validation + hashing ----------------------------
 // Rejects proto-polluting keys, cycles, non-finite numbers, non-plain
@@ -275,13 +277,16 @@ export function errorEnvelope(err, { requestId } = {}) {
 // --- service --------------------------------------------------------------
 export class ApiService {
   #keys = new Map(); // keyId -> record (hash only)
+  #keysByAccount = new Map(); // accountId -> Set<keyId> (no O(n) scans)
   #idem = new Map(); // account\0op\0keyHash -> record
   #audit = [];
-  #now;
+  #nowFn;
+  #lastPrune = 0;
   #rateLimitHook;
 
   constructor({ now = Date.now, integrityKey, rateLimitHook = null } = {}) {
-    this.#now = now;
+    if (typeof now !== "function") fail("invalid_clock", "now must be a function");
+    this.#nowFn = now;
     let key;
     if (integrityKey === undefined) key = randomBytes(32);
     else if (typeof integrityKey === "string" && integrityKey.length >= 16) key = Buffer.from(integrityKey, "utf8");
@@ -289,6 +294,13 @@ export class ApiService {
     else fail("invalid_integrity_key", "integrityKey must be >=16 bytes");
     Object.defineProperty(this, "_integrityKey", { value: key, enumerable: false });
     this.#rateLimitHook = rateLimitHook;
+  }
+  #now() {
+    const t = this.#nowFn();
+    if (!Number.isFinite(t) || t < 0 || t > 4102444800000) {
+      fail("invalid_clock", "now() must return epoch ms in [0, 2100-01-01]");
+    }
+    return t;
   }
   #mac(payload) { return createHmac("sha256", this._integrityKey).update(payload).digest("hex"); }
   #auditLog(action, accountId) {
@@ -306,23 +318,39 @@ export class ApiService {
       || scopes.some((s) => !API_SCOPES.includes(s)) || new Set(scopes).size !== scopes.length) {
       fail("invalid_scope", "scopes must be a non-empty subset of the scope allowlist (no wildcard)");
     }
-    if (!Number.isFinite(expiresInMs) || expiresInMs <= 0 || expiresInMs > API_LIMITS.maxKeyTtlMs) {
+    if (!Number.isInteger(expiresInMs) || expiresInMs < 1000 || expiresInMs > API_LIMITS.maxKeyTtlMs) {
       fail("invalid_expiry", "expiresInMs out of bounds");
     }
     if (typeof label !== "string" || label.length > API_LIMITS.maxLabelChars) fail("invalid_label", "label too long");
-    const mine = [...this.#keys.values()].filter((k) => k.accountId === accountId && !k.revokedAt);
-    if (mine.length >= API_LIMITS.maxKeysPerAccount) fail("key_limit", "too many active keys for account");
-    const accounts = new Set([...this.#keys.values()].map((k) => k.accountId));
-    if (!accounts.has(accountId) && accounts.size >= API_LIMITS.maxAccounts) fail("key_limit", "account capacity reached");
+    const nowMs = this.#now();
+    let mine = this.#keysByAccount.get(accountId);
+    if (!mine) {
+      if (this.#keysByAccount.size >= API_LIMITS.maxAccounts) fail("key_limit", "account capacity reached");
+      mine = new Set();
+      this.#keysByAccount.set(accountId, mine);
+    }
+    // Inactive (revoked/expired) keys are retained for listing up to
+    // the active cap, then oldest are pruned: issue/revoke cycles
+    // must not grow state without bound.
+    const inactive = [...mine].map((id) => this.#keys.get(id))
+      .filter((k) => k.revokedAt || nowMs >= k.expiresAt);
+    for (const k of inactive.slice(0, Math.max(0,
+        inactive.length - API_LIMITS.maxKeysPerAccount + 1))) {
+      this.#keys.delete(k.keyId);
+      mine.delete(k.keyId);
+    }
+    const active = [...mine].filter((id) => !this.#keys.get(id).revokedAt).length;
+    if (active >= API_LIMITS.maxKeysPerAccount) fail("key_limit", "too many active keys for account");
     const keyId = randomBytes(9).toString("base64url");
     const secret = randomBytes(24).toString("base64url");
-    const now = this.#now();
+    const now = nowMs;
     const record = {
       keyId, accountId, label: redactString(label), scopes: [...scopes],
-      secretHash: sha256(secret), createdAt: now, expiresAt: now + Math.floor(expiresInMs),
+      secretHash: sha256(secret), createdAt: now, expiresAt: now + expiresInMs,
       revokedAt: null, lastUsedAt: null,
     };
     this.#keys.set(keyId, record);
+    mine.add(keyId);
     this.#auditLog("key.issue", accountId);
     return { apiKey: `wk_live_${keyId}.${secret}`, keyId, scopes: [...scopes], expiresAt: record.expiresAt };
   }
@@ -333,7 +361,8 @@ export class ApiService {
   }
   listKeys(accountId) {
     if (!validAccount(accountId)) fail("invalid_account", "invalid account id");
-    return [...this.#keys.values()].filter((k) => k.accountId === accountId)
+    return [...(this.#keysByAccount.get(accountId) ?? [])]
+      .map((id) => this.#keys.get(id))
       .map((k) => ({
         keyId: k.keyId, label: k.label, scopes: [...k.scopes], status: this.#keyStatus(k),
         createdAt: k.createdAt, expiresAt: k.expiresAt, lastUsedAt: k.lastUsedAt,
@@ -371,14 +400,25 @@ export class ApiService {
     return `${accountId}\u0000${operation}\u0000${sha256(key)}`;
   }
   #pruneIdem() {
+    // Amortized: a full scan on every begin is quadratic at capacity.
+    // Per-slot expiry is checked explicitly on every lookup, so the
+    // sweep only reclaims space.
     const now = this.#now();
+    if (now - this.#lastPrune < 60_000
+        && this.#idem.size < API_LIMITS.maxIdempotencyRecords) return;
+    this.#lastPrune = now;
     for (const [slot, r] of this.#idem) if (now >= r.expiresAt) this.#idem.delete(slot);
+  }
+  #liveIdem(slot) {
+    const seen = this.#idem.get(slot);
+    if (seen && this.#now() >= seen.expiresAt) { this.#idem.delete(slot); return null; }
+    return seen ?? null;
   }
   beginIdempotent(accountId, operation, key, body) {
     const slot = this.#idemSlot(accountId, operation, key);
     const bodyHash = canonicalBodyHash(body);
     this.#pruneIdem();
-    const seen = this.#idem.get(slot);
+    const seen = this.#liveIdem(slot);
     if (seen) {
       if (seen.bodyHash !== bodyHash) fail("idempotency_conflict", "idempotency key reused with a different body");
       if (seen.state === "completed") return { state: "replay", result: clone(seen.result) };
@@ -396,7 +436,7 @@ export class ApiService {
   }
   completeIdempotent(accountId, operation, key, result) {
     const slot = this.#idemSlot(accountId, operation, key);
-    const seen = this.#idem.get(slot);
+    const seen = this.#liveIdem(slot);
     if (!seen) fail("not_found", "no in-flight idempotency record");
     if (seen.state === "completed") fail("already_completed", "idempotency record already completed");
     if (!result || typeof result !== "object" || !Number.isInteger(result.status) || result.status < 100 || result.status > 599) {
@@ -411,7 +451,7 @@ export class ApiService {
   }
   releaseIdempotent(accountId, operation, key) {
     const slot = this.#idemSlot(accountId, operation, key);
-    const seen = this.#idem.get(slot);
+    const seen = this.#liveIdem(slot);
     if (!seen) fail("not_found", "no idempotency record");
     if (seen.state === "completed") fail("already_completed", "completed records cannot be released");
     this.#idem.delete(slot);
@@ -427,17 +467,20 @@ export class ApiService {
     }
     return out;
   }
-  encodeCursor({ resource, after } = {}) {
-    if (!RESOURCES.has(resource) || typeof after !== "string" || !ID_RE.test(after)) {
+  encodeCursor({ resource, after, accountId } = {}) {
+    if (!RESOURCES.has(resource) || typeof after !== "string" || !ID_RE.test(after)
+        || (accountId !== undefined && !validAccount(accountId))) {
       fail("invalid_cursor", "cursor needs a known resource and a bounded id");
     }
-    const plain = Buffer.from(JSON.stringify({ r: resource, a: after, iat: this.#now() }), "utf8");
+    const plain = Buffer.from(JSON.stringify({ r: resource, a: after, iat: this.#now(),
+      ...(accountId !== undefined
+        ? { ah: sha256(accountId).slice(0, 16) } : {}) }), "utf8");
     const nonce = randomBytes(12);
     const cipher = this.#cursorCrypt(nonce, plain);
     const body = `${nonce.toString("base64url")}.${cipher.toString("base64url")}`;
     return `v1.${body}.${this.#mac(body)}`;
   }
-  decodeCursor(cursor, resource) {
+  decodeCursor(cursor, resource, accountId) {
     if (typeof cursor !== "string" || cursor.length > API_LIMITS.maxCursorChars) fail("invalid_cursor", "invalid cursor");
     const parts = cursor.split(".");
     if (parts.length !== 4 || parts[0] !== "v1") fail("invalid_cursor", "invalid cursor");
@@ -455,12 +498,17 @@ export class ApiService {
     } catch { fail("invalid_cursor", "invalid cursor"); }
     if (!payload || payload.r !== resource || typeof payload.a !== "string" || !ID_RE.test(payload.a)
       || !Number.isFinite(payload.iat)) fail("invalid_cursor", "invalid cursor");
+    // Account-bound cursors never replay under another account (or none).
+    if (payload.ah !== undefined
+        && (typeof accountId !== "string" || sha256(accountId).slice(0, 16) !== payload.ah)) {
+      fail("invalid_cursor", "invalid cursor");
+    }
     if (this.#now() - payload.iat > API_LIMITS.cursorTtlMs || payload.iat > this.#now() + 60_000) {
       fail("cursor_expired", "cursor expired; restart pagination");
     }
     return { resource: payload.r, after: payload.a };
   }
-  pageParams({ limit, cursor, resource } = {}) {
+  pageParams({ limit, cursor, resource, accountId } = {}) {
     let lim = API_LIMITS.defaultPageSize;
     if (limit !== undefined) {
       if (!Number.isInteger(limit) || limit < 1 || limit > API_LIMITS.maxPageSize) {
@@ -468,7 +516,7 @@ export class ApiService {
       }
       lim = limit;
     }
-    const after = cursor === undefined || cursor === null ? null : this.decodeCursor(cursor, resource).after;
+    const after = cursor === undefined || cursor === null ? null : this.decodeCursor(cursor, resource, accountId).after;
     return { limit: lim, after };
   }
 
@@ -517,6 +565,7 @@ export class ApiService {
   }
   restore(snap) {
     const bad = () => fail("invalid_snapshot", "snapshot failed validation");
+    try { snap = structuredClone(snap); } catch { bad(); }
     if (!snap || typeof snap !== "object" || snap.version !== 1
       || !Array.isArray(snap.keys) || !Array.isArray(snap.idempotency) || !Array.isArray(snap.audit)
       || typeof snap.integrity !== "string") bad();
@@ -544,7 +593,10 @@ export class ApiService {
         if (n > API_LIMITS.maxKeysPerAccount) bad();
         perAccount.set(k.accountId, n);
       }
-      keys.set(k.keyId, { ...k, label: redactString(k.label), scopes: [...k.scopes] });
+      keys.set(k.keyId, { keyId: k.keyId, accountId: k.accountId,
+        label: redactString(k.label), scopes: [...k.scopes],
+        secretHash: k.secretHash, createdAt: k.createdAt, expiresAt: k.expiresAt,
+        revokedAt: k.revokedAt, lastUsedAt: k.lastUsedAt });
     }
     const idem = new Map();
     for (const r of snap.idempotency) {
@@ -567,7 +619,9 @@ export class ApiService {
     for (const e of snap.audit) {
       if (Number.isInteger(e?.seq) && e.seq <= prevSeq) bad();
       if (Number.isInteger(e?.seq)) prevSeq = e.seq;
-      if (!e || !Number.isInteger(e.seq) || !Number.isFinite(e.at) || typeof e.action !== "string"
+      if (!e || !Number.isInteger(e.seq) || !Number.isFinite(e.at)
+        || typeof e.action !== "string" || e.action.length > 64
+        || Object.keys(e).some((f) => !["seq", "at", "action", "accountHash", "prev", "hash"].includes(f))
         || !/^[0-9a-f]{16}$/.test(e.accountHash || "") || !/^[0-9a-f]{64}$/.test(e.prev || "")
         || !/^[0-9a-f]{64}$/.test(e.hash || "")) bad();
       if (prev !== null && e.prev !== prev) bad();
@@ -576,6 +630,11 @@ export class ApiService {
       prev = hash;
     }
     this.#keys = keys;
+    this.#keysByAccount = new Map();
+    for (const k of keys.values()) {
+      if (!this.#keysByAccount.has(k.accountId)) this.#keysByAccount.set(k.accountId, new Set());
+      this.#keysByAccount.get(k.accountId).add(k.keyId);
+    }
     this.#idem = idem;
     this.#audit = clone(snap.audit);
     return { restored: true, keys: keys.size, idempotency: idem.size };
@@ -617,10 +676,17 @@ export function createApiClient({ baseUrl, apiKey, fetchImpl, sleep, maxRetries 
       if (typeof v !== "string" || !ID_RE.test(v)) fail("invalid_params", `missing/invalid path param ${m[1]}`);
       path = path.replace(`{${m[1]}}`, encodeURIComponent(v));
     }
+    if (body !== undefined && o.method === "GET") fail("invalid_body", "GET operations take no body");
+    const queryEntries = Object.entries(query || {});
+    if (queryEntries.length > 32) fail("invalid_query", "too many query parameters");
     const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(query || {})) {
+    for (const [k, v] of queryEntries) {
       if (v === undefined || v === null) continue;
-      qs.set(k, String(v).slice(0, 1024));
+      const value = String(v);
+      if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(k) || value.length > 1024) {
+        fail("invalid_query", "query parameter out of bounds");
+      }
+      qs.set(k, value);
     }
     const url = origin + path + (qs.size ? `?${qs}` : "");
     // Mutating non-idempotent ops get an auto key unless caller opted out
