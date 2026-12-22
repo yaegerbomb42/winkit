@@ -90,3 +90,28 @@ test("probe: vaulted profile secret is pinned to its saved endpoint", async () =
   const okBody = await ok.json();
   assert.equal(JSON.stringify(okBody).includes("fake-vaulted-key-1031"), false);
 });
+
+test("compaction audit fix: small blocks shrink (never grow), cap reached, task intact", () => {
+  for (const chars of [200, 150]) {
+    const messages = [{ role: "user", content: [{ type: "text", text: "TASK: " + "a".repeat(500) + " END-OF-TASK" }] }];
+    for (let i = 0; i < 1000; i++) {
+      messages.push({ role: "user", content: [{ type: "tool_result", toolUseId: "t" + i, text: "x".repeat(chars), images: [] }] });
+    }
+    messages.push({ role: "user", content: [{ type: "text", text: "latest" }] });
+    const out = compactCanonicalRequest({ system: "s", tools: [], messages }, { budget: 32000, threshold: 1 });
+    assert.ok(out.after < out.before, `${chars}: after ${out.after} !< before ${out.before}`);
+    assert.ok(out.after <= out.target, `${chars}: after ${out.after} > target ${out.target}`);
+    assert.ok(out.req.messages[0].content[0].text.includes("END-OF-TASK"), "first task instruction intact");
+  }
+});
+
+test("queue audit fix: absorbing terminal still syncs schedule bookkeeping", () => {
+  const store = {
+    queue: [{ id: "q9", workspaceId: "w", scheduleId: "s9", status: "stopped", runId: "r9", finishedAt: 500 }],
+    schedules: [{ id: "s9", lastStatus: "done", lastRunId: "old", lastRunAt: 100 }],
+  };
+  const item = finishQueueItem(store, "q9", { status: "done", runId: "r9" }, 600);
+  assert.equal(item.status, "stopped"); // absorbing: cancel never flips to done
+  assert.equal(store.schedules[0].lastStatus, "stopped");
+  assert.equal(store.schedules[0].lastRunId, "r9");
+});

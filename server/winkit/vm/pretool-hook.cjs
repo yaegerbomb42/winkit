@@ -20,7 +20,7 @@ const HITL_LOCK = path.join(RUN, "hitl.lock");
 const MODE_FILE = path.join(RUN, "hitl.mode");
 const WAIT_MS = Number(process.env.WINKIT_APPROVAL_TIMEOUT_MS || 15 * 60 * 1000);
 
-const DESTRUCTIVE = /\b(mkfs(\.\w+)?|dd\s+if=|shutdown|reboot|git\s+push\s+[^\n]*(--force|-f)\b|git\s+reset\s+--hard|drop\s+(table|database)|truncate\s+table|shred|wipefs)\b|curl[^\n|]*\|\s*(ba)?sh\b/i;
+const DESTRUCTIVE = /\b(mkfs(\.\w+)?|dd\s+if=\S*|shutdown|reboot|git\s+push\s+[^\n]*(--force|-f)\b|git\s+reset\s+--hard|drop\s+(table|database)|truncate\s+table|shred|wipefs)\b|curl[^\n|]*\|\s*(ba)?sh\b/i;
 // Recursive rm in any spelling: -rf, -fr, -r -f, --recursive --force, flags after operands.
 const RM_RECURSIVE = /\brm\b[^|;&\n]*?(?:\s-[a-z]*r[a-z]*\b|\s--recursive\b)/i;
 const FIND_DELETE = /\bfind\b[^|;&\n]*\s-delete\b/i;
@@ -38,6 +38,27 @@ const INPUT_TOOLS = /^(mcp__computer__|mcp__browser-local__|computer)/i;
 
 const CONNECTOR_APPROVAL = /(email_send|email_delete|calendar_delete|drive_delete|send_email|send_message|publish_post|post_message|issue_create|pr_create|pr_merge|repo_create)\b|connectors\/action[^\n]*(email\.send|email\.delete|calendar\.delete|drive\.delete|issue\.create|pr\.create|pr\.merge|repo\.create)|\/(gmail|gcal|gdrive)\/[^\s"']*(messages\/send|drafts\/send|\/trash\b|batchDelete)|\/repos\/[^\s"']*(issues|pulls|\/merge|\/forks)/i;
 
+
+// Whole-word external-action classification, mirroring shared/tool-risk.mjs.
+// This hook ships standalone inside the VM (no ESM import of shared/), so the
+// word lists are inlined here; tests/pretool-approval.test.mjs pins parity.
+// Underscore/camelCase MCP names (email_send, pr_merge, sendEmail) must ask:
+// the space-separated HIGH_STAKES phrases alone let them auto-allow. Safe
+// verbs (email_read, email_draft, postgres_query) stay allowed unless a
+// strong verb is also present.
+const APPROVAL_STRONG_WORDS = new Set(["send", "publish", "post", "deploy", "delete", "remove", "trash", "merge", "pay", "payment", "purchase", "charge", "transfer", "wire", "refund", "submit", "upload", "invite", "share", "revoke", "wipe"]);
+const APPROVAL_SAFE_WORDS = new Set(["draft", "read", "search", "list", "get", "fetch", "describe", "query"]);
+const APPROVAL_ACTIONS = new Set(["send", "publish", "post", "deploy", "schedule", "share", "invite", "transfer", "pay", "delete", "remove", "trash", "restore", "reset", "wipe", "revoke", "kill", "merge", "submit", "upload", "charge", "refund"]);
+
+function toolNeedsApproval(tool, input) {
+  if (input && input.submit === true) return true;
+  const action = input && typeof input.action === "string" ? input.action.trim().toLowerCase() : "";
+  if (action && APPROVAL_ACTIONS.has(action)) return true;
+  const words = String(tool || "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  const strong = words.some((w) => APPROVAL_STRONG_WORDS.has(w));
+  if (words.some((w) => APPROVAL_SAFE_WORDS.has(w)) && !strong) return false;
+  return strong || words.includes("email");
+}
 
 const HITL_STALE_MS = 10 * 60 * 1000;
 
@@ -132,6 +153,7 @@ function classify(tool, input) {
   const plainText = text.replace(/\\"/g, '"');
   const notifiesGuests = Boolean(input && input.notifyGuests === true) || /"notifyGuests"\s*:\s*true/i.test(plainText);
   if (notifiesGuests && /(calendar_create|calendar\.create|connectors\/action)/i.test(tool + " " + plainText)) return { decision: "ask", reason: "connector calendar invite emails guests and needs approval" };
+  if (toolNeedsApproval(tool, input)) return { decision: "ask", reason: "external/destructive tool action" };
   if (HIGH_STAKES.test(text) || HIGH_STAKES.test(tool)) return { decision: "ask", reason: "high-stakes action" };
   if (m === "all_writes" && /^(Write|Edit|MultiEdit|Bash)$/i.test(tool)) return { decision: "ask", reason: "write action" };
   return { decision: "allow" };
@@ -237,4 +259,4 @@ async function main() {
 if (require.main === module) {
   main().catch(() => reply("deny", "Winkit hook error; failing closed"));
 }
-module.exports = { classify, hitlLocked, redact, failClosedDecision, isDestructiveCommand, MUTATING_TOOLS, evaluateAuthority, authorityContext, authorityEnabled, authority };
+module.exports = { classify, toolNeedsApproval, hitlLocked, redact, failClosedDecision, isDestructiveCommand, MUTATING_TOOLS, evaluateAuthority, authorityContext, authorityEnabled, authority };
