@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { MultiContextManager, resolveTurnCap, benchmarkMultiContext,
   TURN_CAP } from "../daemon/runs/multi-context.mjs";
+import { estimateTokens } from "../daemon/runs/context-os.mjs";
 
 const big = (tag, words = 400) => `${tag} ` + "gateway checkpoint token ".repeat(words);
 
@@ -91,4 +92,57 @@ test("telemetry/view expose plugs, cap meter, savings without bodies", () => {
   assert.ok(v.capUsedPct <= 100);
   assert.ok(v.turnTokens.max <= 8_000);
   assert.ok(!JSON.stringify(v).includes("gateway checkpoint token gateway"));
+});
+
+test("turn tokens count headers+separators: protected overflow is loud, never silent", () => {
+  // Regression: assembleTurn counted body tokens only, ignoring the
+  // "[context <plug> <kind> <key>]" header + "\n\n" separator per part.
+  // Measured pre-fix on this fixture: reported 570/1000, overflow=false,
+  // while estimateTokens(assembled text) = 1177 — a silent cap breach and
+  // capUsedPct 57% vs a real 117.7%.
+  const m = new MultiContextManager({ turnCapTokens: 1_000 });
+  for (let c = 0; c < 5; c++) {
+    const id = `context-source-${c}`;
+    m.plug({ id, kind: "repo", priority: 5 });
+    m.ingest(id, Array.from({ length: 6 }, (_, i) => ({
+      kind: "constraint",
+      key: `gateway-checkpoint-token-budget-rule-${c}-${i}`,
+      text: `NEVER break gateway rule ${c}-${i}: ` +
+        "alpha beta gamma delta ".repeat(2),
+    })));
+  }
+  const turn = m.assembleTurn("gateway");
+  assert.equal(turn.tokens, estimateTokens(turn.text),
+    "reported tokens must equal the estimate of the exact assembled text");
+  assert.equal(turn.protectedTokens, turn.tokens);
+  assert.ok(turn.tokens > turn.capTokens, "fixture must actually exceed cap");
+  assert.equal(turn.protectedOverflow, true,
+    "protected recall over cap must be reported, not hidden by undercounting");
+  assert.equal(
+    Object.values(turn.perPlug).reduce((s, p) => s + p.tokens, 0),
+    turn.tokens, "per-plug attribution must sum to the turn total");
+  assert.equal(m.telemetry().turnTokens.last, turn.tokens);
+  assert.ok(m.view().capUsedPct > 100);
+});
+
+test("water-filled turn: reported tokens equal assembled-text estimate, within cap", () => {
+  const m = new MultiContextManager({ turnCapTokens: 1_000 });
+  for (let c = 0; c < 4; c++) {
+    const id = `context-source-${c}`;
+    m.plug({ id, kind: "repo", priority: 5, budgetTokens: 64_000 });
+    m.ingest(id, Array.from({ length: 24 }, (_, i) => ({
+      kind: "fact",
+      key: `gateway-checkpoint-token-budget-key-${c}-${i}`,
+      text: `gateway checkpoint token fact ${c} ${i} ` +
+        "alpha beta gamma delta ".repeat(8),
+    })));
+  }
+  const turn = m.assembleTurn("gateway checkpoint token");
+  assert.ok(turn.text.length > 0, "fixture must assemble something");
+  assert.equal(turn.tokens, estimateTokens(turn.text));
+  assert.ok(turn.tokens <= turn.capTokens,
+    `actual assembled estimate ${turn.tokens} over cap ${turn.capTokens}`);
+  assert.equal(
+    Object.values(turn.perPlug).reduce((s, p) => s + p.tokens, 0),
+    turn.tokens);
 });

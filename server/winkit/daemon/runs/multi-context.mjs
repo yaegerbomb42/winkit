@@ -210,9 +210,31 @@ export class MultiContextManager {
     const enabled = [...this.plugs.values()].filter((p) => p.enabled)
       .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
 
-    // 1. Protected recall: pinned/protected pages from every plug.
-    const parts = []; const seen = new Set(); let used = 0;
+    // Token accounting is over the EXACT assembled text — per-part
+    // "[context ...]" headers and "\n\n" separators included. Counting
+    // bodies only under-reported a measured turn by 607 tokens (570
+    // reported vs 1177 assembled) and hid a protected cap breach.
+    // estimateTokens is ceil(utf8Bytes/4), so track bytes and attribute
+    // each part's incremental token delta to its plug: per-plug tokens
+    // then sum exactly to the turn total.
+    const parts = []; const seen = new Set();
+    let usedBytes = 0, used = 0;
     const perPlug = {};
+    const partFor = (plug, page, body) =>
+      `[context ${plug.id} ${page.kind}${page.key ? ` ${page.key}` : ""}]\n${body}`;
+    const projectedTokens = (part) => Math.ceil(
+      (usedBytes + (parts.length ? 2 : 0) +
+        Buffer.byteLength(part, "utf8")) / 4);
+    const addPart = (plug, part) => {
+      const next = projectedTokens(part);
+      usedBytes += (parts.length ? 2 : 0) + Buffer.byteLength(part, "utf8");
+      perPlug[plug.id].tokens += next - used;
+      perPlug[plug.id].included++;
+      used = next;
+      parts.push(part);
+    };
+
+    // 1. Protected recall: pinned/protected pages from every plug.
     for (const plug of enabled) {
       perPlug[plug.id] = { tokens: 0, included: 0, deduped: 0 };
       for (const page of plug.os.pages.values()) {
@@ -221,10 +243,7 @@ export class MultiContextManager {
         const body = page.resident ? page.text
           : plug.os.access(page.id, { prefetch: false }).text;
         seen.add(page.hash);
-        parts.push(`[context ${plug.id} ${page.kind}${page.key ? ` ${page.key}` : ""}]\n${body}`);
-        used += estimateTokens(body);
-        perPlug[plug.id].tokens += estimateTokens(body);
-        perPlug[plug.id].included++;
+        addPart(plug, partFor(plug, page, body));
       }
     }
     const protectedTokens = used;
@@ -246,13 +265,12 @@ export class MultiContextManager {
         const page = plug.os.pages.get(hit.id);
         if (!page || page.pinned || page.protected) continue;
         if (seen.has(page.hash)) { perPlug[plug.id].deduped++; continue; }
-        const cost = estimateTokens(page.text);
-        if (used + cost > cap) continue;
+        const part = partFor(plug, page, page.text);
+        // Admission is on the assembled-text estimate (header+separator
+        // included), so a non-protected turn can never exceed the cap.
+        if (projectedTokens(part) > cap) continue;
         seen.add(page.hash);
-        parts.push(`[context ${plug.id} ${page.kind}${page.key ? ` ${page.key}` : ""}]\n${page.text}`);
-        used += cost;
-        perPlug[plug.id].tokens += cost;
-        perPlug[plug.id].included++;
+        addPart(plug, part);
       }
     }
     this.turnTokens.push(used);
