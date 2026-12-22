@@ -9,6 +9,7 @@ export type BudgetSpec = {
   untilDone?: boolean;
   tokenCeiling?: number;
   costCeiling?: number;
+  costCeilingUsd?: number;
 };
 export type NormalizedBudget = {
   durationMs: number | null;
@@ -44,10 +45,13 @@ export declare class PersistentGovernor {
     journal?: ((event: GovernorEvent) => void) | null;
     onCheckpoint?: ((reason: string) => Promise<void> | void) | null;
     onSignal?: ((signal: GovernorEvent) => void) | null;
+    initialElapsedMs?: number;
   });
   state: GovernorState;
   events: GovernorEvent[];
   start(): ReturnType<PersistentGovernor["snapshot"]>;
+  seedElapsed(ms: number): number;
+  excludeElapsed(ms: number): number;
   elapsedMs(at?: number): number;
   remaining(): Remaining;
   requestStop(reason?: string): Promise<ReturnType<PersistentGovernor["snapshot"]>>;
