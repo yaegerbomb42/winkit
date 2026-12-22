@@ -30,12 +30,23 @@ import {
   ipBlockReason,
   isIpLiteralHost,
   resolvedAddressBlockReason,
+  parseIPv4,
   parseIPv6,
 } from "../../shared/web-tools.mjs";
 
 // Cloud metadata endpoints stay refused even under allowPrivate (an
 // operator LAN opt-in must never become a metadata exfil path).
-const METADATA_IPS = new Set(["169.254.169.254", "100.100.100.200", "fd00:ec2::254"]);
+// Compared by parsed address, never string form: an expanded or
+// upper-case IPv6 answer (fd00:0ec2:0000:…:0254) is the same endpoint.
+const METADATA_V4 = [[169, 254, 169, 254], [100, 100, 100, 200]];
+const METADATA_V6 = [[0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]];
+function isMetadataIp(ip) {
+  const v4 = parseIPv4(ip);
+  if (v4) return METADATA_V4.some((m) => m.every((n, i) => n === v4[i]));
+  const v6 = parseIPv6(ip);
+  if (v6) return METADATA_V6.some((m) => m.every((n, i) => n === v6[i]));
+  return false;
+}
 // Reasons an operator-configured private target may still use.
 const PRIVATE_OK = new Set(["", "private-ip", "loopback", "shared-address", "site-local", "localhost", "local-hostname", "single-label"]);
 const PRE_CONNECT_CODES = new Set(["ECONNREFUSED", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EAI_AGAIN", "ENOTFOUND"]);
@@ -161,7 +172,7 @@ export function createPinnedFetch({
 
     let answers;
     if (literal) {
-      if (METADATA_IPS.has(bareHost.toLowerCase())) throw new Error("pinned fetch refused metadata-ip");
+      if (isMetadataIp(bareHost)) throw new Error("pinned fetch refused metadata-ip");
       answers = [{ address: bareHost, family: parseIPv6(bareHost) ? 6 : 4 }];
     } else {
       let rows;
@@ -177,7 +188,7 @@ export function createPinnedFetch({
       // Under allowPrivate every answer must still be private-ok and
       // never a metadata address (mixed metadata answer poisons too).
       for (const a of answers) {
-        if (METADATA_IPS.has(a.address.toLowerCase())) {
+        if (isMetadataIp(a.address)) {
           throw new Error("pinned fetch refused resolved address metadata-ip");
         }
         if (allowPrivate && !PRIVATE_OK.has(ipBlockReason(a.address))) {
@@ -194,7 +205,7 @@ export function createPinnedFetch({
     const safeHeaders = {};
     for (const [key, value] of Object.entries(headers || {})) {
       const lower = key.toLowerCase();
-      if (["host", "connection", "content-length", "accept-encoding"].includes(lower)) continue;
+      if (["host", "connection", "content-length", "transfer-encoding", "accept-encoding"].includes(lower)) continue;
       safeHeaders[lower] = value;
     }
     safeHeaders.host = hostHeader;

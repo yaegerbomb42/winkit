@@ -140,3 +140,32 @@ test("pinnedFetch POST contract: body sent once per validated address, other met
     /GET or POST only/,
   );
 });
+
+test("allowPrivate: metadata IP in expanded/mapped form still refused; transfer-encoding stripped", async () => {
+  // String-exact metadata set misses non-canonical forms a resolver or
+  // literal could carry; classification must be by parsed address.
+  for (const addr of ["fd00:0ec2:0000:0000:0000:0000:0000:0254", "FD00:EC2::254"]) {
+    const t = fakeTransport();
+    const pinned = createPinnedFetch({
+      lookupImpl: async () => [{ address: addr, family: 6 }],
+      httpsRequestImpl: t.impl, httpRequestImpl: t.impl, allowPrivate: true,
+    });
+    await assert.rejects(
+      () => pinned("https://ntfy.home.lan/hook", { method: "POST", body: "{}" }),
+      /metadata-ip/, addr,
+    );
+    assert.equal(t.calls.length, 0, addr);
+  }
+  const t = fakeTransport();
+  const pinned = createPinnedFetch({
+    lookupImpl: async () => [{ address: PUBLIC, family: 4 }],
+    httpsRequestImpl: t.impl, httpRequestImpl: t.impl,
+  });
+  await pinned("https://example.com/submit", {
+    method: "POST",
+    headers: { "transfer-encoding": "chunked", "content-length": "999" },
+    body: "{}",
+  });
+  assert.equal(t.calls[0].options.headers["transfer-encoding"], undefined);
+  assert.equal(t.calls[0].options.headers["content-length"], "2");
+});
