@@ -4451,6 +4451,11 @@ if (location.hash === "#workspace" || location.hash === "#vm") {
   currentView = "studio";
 } else if (location.hash === "#dashboard") {
   renderDashboard();
+} else if (location.hash.startsWith("#graph=")) {
+  /* Shared graph artifact: studio.js imports it read-only and opens the
+     Graph pane. Nothing is uploaded; the neighborhood rides in the hash. */
+  $("studio").hidden = false;
+  currentView = "studio";
 } else if (location.hash.startsWith("#replay=")) {
   try { showOutput(importReplay(location.hash)); }
   catch { $("home-notice").textContent = "That replay link could not be read — it may be truncated. Ask for a fresh link."; }
@@ -4489,6 +4494,7 @@ if ("serviceWorker" in navigator) {
 </script>
 <script src="./assets/catalog-pipeline.js"></script>
 <script src="./assets/provider-picker.js"></script>
+<script src="./assets/entity-graph.js"></script>
 <script src="./assets/studio.js"></script>
 </body>
 </html>

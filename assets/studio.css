@@ -135,3 +135,13 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 .ext-source{color:#aaa4c4;font-size:13px}
 .ext-ref{color:#aaa4c4;font-size:13px}
 .ext-plan{border:1px solid #ffffff1c;border-radius:12px;padding:10px 14px;margin:10px 0;font-size:13px}
+#graph-search{flex:1;min-width:180px;padding:9px 12px;border-radius:999px;border:1px solid #ffffff22;background:#10101a;color:#fff;font-size:16px}
+#graph-kind{padding:9px;border-radius:999px;border:1px solid #ffffff22;background:#10101a;color:#fff}
+#graph-refresh,#graph-share,#graph-export,#graph-import-go,#graph-exit-import,#graph-back{padding:9px 14px;border-radius:999px;border:1px solid #a78bfa66;color:#ddd6fe}
+.graph-results,.graph-detail{display:flex;flex-direction:column;gap:6px;margin:10px 0}
+.graph-node{display:flex;justify-content:space-between;gap:12px;align-items:baseline;text-align:left;padding:9px 12px;border-radius:12px;border:1px solid #ffffff14;background:#ffffff06;color:inherit;overflow-wrap:anywhere}
+.graph-node small{color:#9aa6ba;white-space:nowrap}
+.graph-node.graph-focus{border-color:#7c3aed;background:#7c3aed22}
+.graph-detail h4{margin:14px 0 4px}
+.graph-share{border-top:1px solid #ffffff14;margin-top:16px;padding-top:6px}
+#graph-import{flex:1;min-width:200px;padding:9px 12px;border-radius:999px;border:1px solid #ffffff22;background:#10101a;color:#fff;font-size:16px}

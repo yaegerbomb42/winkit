@@ -46,7 +46,7 @@
   ];
   const tabs = {
     t: ["Trajectory", "activity"], m: ["Models", "spark"], x: ["Contexts", "box"],
-    l: ["Tools · MCP · Skills", "code"], c: ["Connectors", "plug"], f: ["Files", "file"],
+    l: ["Tools · MCP · Skills", "code"], c: ["Connectors", "plug"], g: ["Graph", "git"], f: ["Files", "file"],
     o: ["Output", "box"], a: ["Approvals", "shield"], s: ["Settings", "gear"],
   };
   const keys = Object.keys(tabs);
@@ -63,7 +63,7 @@
   const square = (id, title, img) =>
     `<button class="square" type="button" id="${id}" title="${title}" aria-label="${title}">${icon(img)}</button>`;
   root.innerHTML = `<div class="glow" aria-hidden="true"></div>
-<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button></nav><span class="spacer"></span><span id="agent-state" class="not-ready"><i></i>One agent · connect a model</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
+<header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button><button data-nav="g">Graph</button></nav><span class="spacer"></span><span id="agent-state" class="not-ready"><i></i>One agent · connect a model</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
 <main id="landing">
 <aside class="rail" id="home-mission-left" aria-label="Models and contexts"><p class="rail-k">THE BRAIN</p><h3>Many models.<br>One agent.</h3><div id="home-models" class="mini">Connect models. Winkit picks the right one for each step.</div><button class="rail-btn" data-nav="m">Models</button><hr><h3>Contexts</h3><div id="home-contexts" class="mini">Self-managed. Small. Compacted often.</div><button class="rail-btn" data-nav="x">Contexts</button><hr><h3>History</h3><button id="home-history" class="rail-btn" type="button">Saved runs</button></aside>
 <section id="task-col"><p class="eyebrow">THE ULTIMATE ONE-AGENT SYSTEM</p><h1>Get work done<br><em>without staying<br>to watch.</em></h1><p id="tagline">Type the job. Winkit routes your models, manages its contexts and tools, checkpoints every step, and comes back with proof — or says UNCERTAIN.</p>
@@ -212,7 +212,17 @@
     multi = null,
     multiLoaded = false,
     multiBusy = "",
-    multiError = "";
+    multiError = "",
+    graphCache = null,
+    graphCatalog = null,
+    graphCatalogNote = "Catalog not loaded yet.",
+    graphLoading = false,
+    graphQuery = "",
+    graphKind = "",
+    graphFocus = "agent:winkit",
+    graphTrail = [],
+    graphImported = null,
+    graphNotice = "";
   /* Enabled browser-local markdown skills feed tab runs (index.html injects
      them into the system prompt). Capped so a skill pack cannot blow up a
      run's token budget unnoticed. */
@@ -373,6 +383,7 @@
     if (b.dataset.extKind) { extKind = b.dataset.extKind; renderExtList("l"); }
     if (b.dataset.nav) { if (b.dataset.nav === "task") $("brand").click(); else pane(b.dataset.nav, true); }
     if (b.dataset.block) { if (b.dataset.block === "repo") $("repo").click(); else pane(b.dataset.block, true); }
+    if (b.dataset.graphNode) graphGo(b.dataset.graphNode);
     if (b.dataset.idea) {
       $("prompt").value = ideas[b.dataset.idea][2];
       $("prompt").focus();
@@ -573,6 +584,52 @@
     if (input) input.oninput = (e) => { extQuery[k] = e.target.value; renderExtList(k); };
   }
   if ($("ext-plan-btn")) $("ext-plan-btn").onclick = () => extPlan();
+  /* Interconnected graph pane: static skeleton (search input must survive
+     re-renders); results/detail/meta update in place via put(). */
+  put("content-g",
+    `<p class="ext-source" id="graph-meta">One graph over your providers, models, contexts, tools, connectors, skills and trajectory.</p>` +
+    `<div class="ext-tools"><input type="search" id="graph-search" placeholder="Search the graph — model, provider, skill, run…" aria-label="Search the entity graph">` +
+    `<select id="graph-kind" aria-label="Filter by kind"><option value="">All kinds</option>` +
+    ["provider","model","context","tool","connector","skill","run","step","checkpoint"].map((k) => `<option value="${k}">${k}s</option>`).join("") +
+    `</select><button type="button" id="graph-refresh">Rebuild</button></div>` +
+    `<div id="graph-results" class="graph-results"></div><div id="graph-detail" class="graph-detail"></div>` +
+    `<div class="graph-share"><h4>Share this neighborhood</h4>` +
+    `<p class="ext-source">A redacted artifact of the focused node and its neighbors (depth 2). Keys never enter the graph; secrets in task/step text are redacted. Anyone with the link can read it — nothing is uploaded.</p>` +
+    `<div class="row"><button type="button" id="graph-share">Copy share link</button>` +
+    `<button type="button" id="graph-export">Download artifact JSON</button>` +
+    `<button type="button" id="graph-exit-import" hidden>Exit imported graph</button></div>` +
+    `<div class="row"><input type="text" id="graph-import" placeholder="Paste a #graph= link to open it read-only" aria-label="Import a graph link">` +
+    `<button type="button" id="graph-import-go">Open link</button></div>` +
+    `<p class="ext-notice" id="graph-notice" role="status"></p></div>`);
+  $("graph-search").oninput = (e) => { graphQuery = e.target.value; renderGraph(); };
+  $("graph-kind").onchange = (e) => { graphKind = e.target.value; renderGraph(); };
+  $("graph-refresh").onclick = () => { graphCache = null; graphImported = null; void ensureGraph(true); };
+  $("graph-share").onclick = async () => {
+    const g = currentGraph(); if (!g) return;
+    const art = WinkitGraph.buildShareArtifact(g, { focusId: graphFocus, depth: 2 });
+    const url = location.origin + location.pathname + "#graph=" + WinkitGraph.encodeShare(art);
+    try { await navigator.clipboard.writeText(url); graphNotice = "Share link copied — " + art.nodes.length + " nodes, " + art.edges.length + " edges, redacted." + (art.truncated ? " Neighborhood was capped." : ""); }
+    catch { graphNotice = url; }
+    renderGraph();
+  };
+  $("graph-export").onclick = () => {
+    const g = currentGraph(); if (!g) return;
+    const art = WinkitGraph.buildShareArtifact(g, { focusId: graphFocus, depth: 2 });
+    saveBlob(new Blob([JSON.stringify(art, null, 2) + "\n"], { type: "application/json" }), "winkit-graph-artifact.json");
+    graphNotice = "Artifact downloaded — " + art.nodes.length + " nodes, redacted.";
+    renderGraph();
+  };
+  $("graph-import-go").onclick = () => {
+    try {
+      const art = WinkitGraph.decodeShare($("graph-import").value);
+      graphImported = WinkitGraph.artifactToGraph(art);
+      graphFocus = art.focus; graphTrail = [];
+      graphNotice = "Imported graph opened read-only — " + art.nodes.length + " nodes" + (art.truncated ? " (capped at export)" : "") + ". Your own graph is untouched.";
+      $("graph-import").value = "";
+    } catch (e) { graphNotice = "Could not open that link: " + e.message + ". Ask for a fresh #graph= link."; }
+    renderGraph();
+  };
+  $("graph-exit-import").onclick = () => { graphImported = null; graphFocus = "agent:winkit"; graphTrail = []; graphNotice = ""; renderGraph(); };
   put(
     "content-t",
     `${row(button("replay-session", "Session replay") + button("past-studio", "Saved runs") + button("dashboard-studio", "Dashboard"))}<div id="stats"></div><input type="search" placeholder="Filter events" id="event-filter" aria-label="Filter events"><div id="timeline"></div>`,
@@ -712,7 +769,7 @@
       $("next-deadline").value = settings.preset;
     }
     if (visible("o")) output();
-    if (visible("a") || visible("c") || visible("f") || visible("l") || visible("m") || visible("x")) workspace();
+    if (visible("a") || visible("c") || visible("f") || visible("g") || visible("l") || visible("m") || visible("x")) workspace();
   }
   async function capture() {
     let stream;
@@ -984,6 +1041,112 @@
     }
     render();
   }
+  /* ---------- interconnected entity graph ----------
+     Built only from real state: connected/validated booleans (never key
+     values), the validated models.dev catalog snapshot, the extension
+     registry (daemon or browser-local), daemon context plugs when paired,
+     and saved runs with their journals/checkpoints. */
+  function currentGraph() { return graphImported || graphCache; }
+  function graphGo(id) {
+    const g = currentGraph();
+    if (!g || !g.nodes.some((n) => n.id === id)) return;
+    if (graphFocus !== id) graphTrail.push(graphFocus);
+    graphFocus = id;
+    renderGraph();
+  }
+  async function ensureGraph(force) {
+    if (graphLoading || (graphCache && !force)) { renderGraph(); return; }
+    graphLoading = true;
+    try {
+      if (!graphCatalog) {
+        try {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 15000);
+          const res = await fetch("./assets/providers-catalog.json", { signal: ctl.signal });
+          clearTimeout(timer);
+          const body = await res.text();
+          if (!res.ok || body.length > 8 * 1024 * 1024) throw new Error("catalog HTTP " + res.status);
+          const v = window.WinkitCatalog ? WinkitCatalog.validateSnapshot(JSON.parse(body)) : { ok: false, errors: ["validator unavailable"] };
+          if (!v.ok) throw new Error(v.errors[0] || "catalog invalid");
+          graphCatalog = v.providers;
+          graphCatalogNote = "Catalog: bundled models.dev snapshot, schema-validated (" + v.providers.length + " providers).";
+        } catch (e) {
+          graphCatalog = [];
+          graphCatalogNote = "Catalog unavailable (" + e.message + ") — graph shows connected providers and local state only. Nothing is faked.";
+        }
+      }
+      const local = Object.entries(PROVIDERS).map(([id, p]) => {
+        const validatedModels = Array.isArray(settings.validated?.[id]) ? settings.validated[id] : [];
+        const modelIds = [...new Set([...(p.freeModels || []), p.defaultModel, ...validatedModels,
+          id === settings.providerId ? settings.model : ""])].filter(Boolean);
+        return { id, name: p.name, tagline: p.tagline, local: !!p.local,
+          connected: !!settings.keys?.[id] || !!settings.validated?.[id],
+          validated: !!settings.validated?.[id], primary: id === settings.providerId,
+          models: modelIds.map((m) => ({ id: m, free: (p.freeModels || []).includes(m),
+            selected: id === settings.providerId && m === settings.model })) };
+      });
+      const catalog = (graphCatalog || []).map((p) => ({ id: p.id, name: p.name,
+        connected: !!settings.keys?.[p.id] || !!settings.validated?.[p.id],
+        validated: !!settings.validated?.[p.id], primary: p.id === settings.providerId,
+        models: (p.models || []).map((m) => ({ ...m, free: m.in === 0 && m.out === 0,
+          selected: p.id === settings.providerId && m.id === settings.model })) }));
+      const runs = (typeof loadRuns === "function" ? loadRuns() : []).map((r) => ({
+        ...r, journal: typeof runJournal === "function" ? runJournal(r) : (r.journal || r.registryJournal || []),
+      }));
+      graphCache = WinkitGraph.buildGraph({
+        providers: [...local, ...catalog],
+        extensions: extEntries(),
+        contexts: multi && Array.isArray(multi.plugs) ? multi.plugs : [],
+        contextMode: runConfig().contexts, memoryMode: runConfig().memory,
+        runs,
+      });
+      if (!graphCache.nodes.some((n) => n.id === graphFocus)) graphFocus = "agent:winkit";
+    } finally {
+      graphLoading = false;
+      renderGraph();
+    }
+  }
+  function graphNodeButton(n, rel) {
+    const badges = [n.kind, n.meta?.connected ? "connected" : "", n.meta?.primary ? "primary" : "",
+      n.meta?.enabled && n.meta?.installed ? "enabled" : "", n.meta?.free ? "free" : ""].filter(Boolean).join(" · ");
+    return `<button type="button" class="graph-node${n.id === graphFocus ? " graph-focus" : ""}" data-graph-node="${text(n.id)}">` +
+      `<b>${text(n.label)}</b><small>${text(rel ? rel + " · " : "")}${text(badges)}</small></button>`;
+  }
+  function renderGraph() {
+    if (!$("graph-results")) return;
+    const g = currentGraph();
+    $("graph-exit-import").hidden = !graphImported;
+    if (!g) {
+      put("graph-meta", text(graphLoading ? "Building graph from local state + catalog…" : "Open Graph to build it from your local state + catalog."));
+      put("graph-results", ""); put("graph-detail", "");
+      return;
+    }
+    const counts = Object.entries(g.counts.byKind).map(([k, v]) => v + " " + k + (v === 1 ? "" : "s")).join(" · ");
+    put("graph-meta", text((graphImported ? "Imported artifact (read-only). " : graphCatalogNote + " ") +
+      g.counts.totalNodes + " nodes · " + g.counts.totalEdges + " edges — " + counts +
+      (g.truncated && g.truncated.steps ? " · older trajectory steps capped" : "") +
+      (g.truncated && g.truncated.artifact ? " · artifact was capped at export" : "")));
+    const results = WinkitGraph.searchGraph(g, graphQuery, { kind: graphKind || undefined, limit: 40 });
+    put("graph-results",
+      `<p class="ext-source">${graphQuery ? results.length + " match(es)" : "Start here — connected, enabled and recent first; search reaches every catalog model"}</p>` +
+      (results.length ? results.map((n) => graphNodeButton(n)).join("") : empty("No nodes match. Try a provider, model, skill or run word.")));
+    const nb = WinkitGraph.neighbors(g, graphFocus);
+    if (!nb.node) { put("graph-detail", empty("That node is not in this graph.")); return; }
+    const capList = (list, label) => list.length
+      ? `<h4>${label} (${list.length})</h4>` + list.slice(0, 60).map((x) => graphNodeButton(x.node, x.edge.rel)).join("") +
+        (list.length > 60 ? `<p class="ext-source">…and ${list.length - 60} more — search to narrow.</p>` : "")
+      : "";
+    const meta = Object.entries(nb.node.meta || {}).filter(([, v]) => v !== "" && v != null)
+      .map(([k, v]) => k + ": " + v).join(" · ");
+    put("graph-detail",
+      (graphTrail.length ? `<button type="button" id="graph-back">← Back</button>` : "") +
+      `<h4>${text(nb.node.label)}</h4><p class="ext-source">${text(nb.node.kind)} · ${text(nb.node.id)}</p>` +
+      (nb.node.detail ? `<p>${text(nb.node.detail)}</p>` : "") +
+      (meta ? `<p class="ext-scopes">${text(meta)}</p>` : "") +
+      capList(nb.out, "Connects to") + capList(nb.in, "Connected from"));
+    if ($("graph-back")) $("graph-back").onclick = () => { graphFocus = graphTrail.pop() || "agent:winkit"; renderGraph(); };
+    put("graph-notice", text(graphNotice));
+  }
   function workspace() {
     const missing0 = !paired() ? offline : "";
     if (visible("m")) {
@@ -993,6 +1156,7 @@
     }
     if (visible("x")) put("contexts-list", multiContextPanel() + `<p class="metric">Mode · ${text(runConfig().contexts)}<br>Memory · ${text(runConfig().memory || "project")}<br>Contexts are plug-and-play and self-managed: task, repo, docs, chat, tools, memory, web. Hard turn cap, frequent compaction, protected recall — originals stay in swap. Resident tokens are counted in daemon telemetry during a run; nothing is estimated here.</p>`);
     if (visible("l")) renderExtList("l");
+    if (visible("g")) { renderGraph(); void ensureGraph(false); }
     const missing = (key) =>
       !paired()
         ? offline
@@ -1412,5 +1576,14 @@
     if (el.scrollHeight > el.clientHeight)
       el.style.height = el.scrollHeight + "px";
   };
+  if (location.hash.startsWith("#graph=")) {
+    try {
+      const art = WinkitGraph.decodeShare(location.hash);
+      graphImported = WinkitGraph.artifactToGraph(art);
+      graphFocus = art.focus;
+      graphNotice = "Imported graph opened read-only — " + art.nodes.length + " nodes. Your own graph is untouched.";
+      pane("g", true);
+    } catch { graphNotice = "That graph link could not be read — it may be truncated. Ask for a fresh link."; }
+  }
   layout();
 })();
