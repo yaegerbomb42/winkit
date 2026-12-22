@@ -3225,8 +3225,8 @@ function trajectoryMessages(task, preset, notes, phase) {
     { role: "user", content: "Task: " + task + "\nBudget: " + preset.label + " (" + left + ")." + history + ask }
   ];
 }
-/* Other connected free providers/models usable as an empty-answer
-   fallback: a saved key (or validated Ollama) plus a known model.
+/* Other connected free providers/models usable as fallback when the
+   routed model errors or answers empty: a saved key (or validated Ollama) plus a known model.
    Paid/trial providers (notFree) are never silently substituted. */
 function fallbackCandidates(primaryId) {
   if (runConfig().fallback === "primary-only") return [];
@@ -3242,7 +3242,7 @@ function fallbackCandidates(primaryId) {
   return out;
 }
 async function chatWithRetries(id, key, model, messages, deadlineMs) {
-  let attempt = 0;        /* 429/5xx retries, as before */
+  let attempt = 0;        /* 429/5xx retries on the last candidate */
   let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
   const knownHere = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
   const altModel = runConfig().fallback === "primary-only" ? null
@@ -3251,6 +3251,21 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
     ...(altModel ? [{ id, key, model: altModel }] : []),
     ...fallbackCandidates(id)];
   let ci = 0, emptyAttempts = 0;
+  /* Every candidate that errored, by index, for the honest final error. */
+  const failures = [];
+  const describe = (c) => PROVIDERS[c.id].name + " (" + c.model + ")";
+  /* Next fallback candidate. An auth error (401/403) condemns the key, not
+     the model, so a same-provider alt sharing that key is skipped. */
+  const nextIndex = (from, err) => {
+    for (let i = from + 1; i < candidates.length; i++) {
+      if (err && (err.status === 401 || err.status === 403) && candidates[i].id === candidates[from].id) continue;
+      return i;
+    }
+    return -1;
+  };
+  const exhaustedError = () => new ProviderError(0,
+    "Every connected model errored: " + failures.filter(Boolean).join("; ") +
+    ". No other connected free provider to fall back to — connect another free model, or re-run setup to refresh the model list, then start again. Nothing was produced by this step, and Winkit will not invent an answer.");
   for (;;) {
     const cand = candidates[ci];
     try {
@@ -3270,8 +3285,21 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
       if (active && active.run) recordUsage(active.run, chatOnce.lastUsage);
       recordHealth(cand.id, true, performance.now() - chatT0);
       if (ci > 0) {
-        journal("fallback", PROVIDERS[cand.id].name + " (" + cand.model + ") answered after the empty-answer fallback; the run continues on it.");
+        journal("fallback", describe(cand) + " answered after the fallback; the run continues on it.");
         active.run.model = cand.model;
+        /* Save the route that answered (when it matches the chosen power)
+           so the next distinct task starts there instead of re-hitting
+           the model that just errored. */
+        const cfg = runConfig(), p = PROVIDERS[cand.id];
+        const powerMatches = cfg.power === "ollama" ? !!p.local
+          : cfg.power === "paid" ? !!p.notFree : (!p.local && !p.notFree);
+        if (powerMatches && (settings.providerId !== cand.id || settings.model !== cand.model)) {
+          settings.providerId = cand.id;
+          settings.model = cand.model;
+          saveSettings();
+          refreshModelLink();
+          journal("model", describe(cand) + " saved as your model, so the next task starts on the route that answered.");
+        }
       }
       return out;
     } catch (err) {
@@ -3293,23 +3321,45 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
           await waitWhilePaused();
           continue;
         }
-        if (ci + 1 < candidates.length) {
-          ci++;
-          const next = candidates[ci];
-          journal("fallback", err.message + " Empty-answer retries exhausted on " + PROVIDERS[cand.id].name + " (" + cand.model + "); falling back to " +
-            (next.id === cand.id ? "a different model on the same provider: " + next.model : "connected free provider " + PROVIDERS[next.id].name + " (" + next.model + ")") + ".");
+        const ni = nextIndex(ci, err);
+        if (ni >= 0) {
+          const next = candidates[ni];
+          journal("fallback", err.message + " Empty-answer retries exhausted on " + describe(cand) + "; falling back to " +
+            (next.id === cand.id ? "a different model on the same provider: " + next.model : "connected free provider " + describe(next)) + ".");
           setStep("Empty answers — falling back to " + PROVIDERS[next.id].name + "…");
+          ci = ni; attempt = 0;
           continue;
         }
         throw new ProviderError(0, err.message + " Still empty after " + emptyAttempts + " attempt(s)" +
           (candidates.length > 1 ? " including fallback provider(s)" : ", with no other connected free provider to fall back to") +
           ". The step is UNCERTAIN — nothing was produced, and Winkit will not invent one.");
       }
-      const retryable = err instanceof ProviderError && (err.status === 429 || err.status >= 500);
-      if (!retryable || attempt >= 3) throw err;
+      /* A routed model that errors — retired (404), unsupported (400),
+         rejected key (401/403), unreachable (network), rate-limited or
+         server error (429/5xx) — advances the fallback chain the config
+         promises, instead of killing the run. This is the second-task
+         failure: the first task burns the free quota or the saved route
+         dies between tasks, and the next task must not just error out.
+         Waiting out a rate limit only happens on the last candidate,
+         when there is nothing left to fall back to. */
+      if (!(err instanceof ProviderError)) throw err;
+      recordHealth(cand.id, false, null, err.message);
+      failures[ci] = describe(cand) + ": " + err.message;
+      const ni = nextIndex(ci, err);
+      if (ni >= 0) {
+        const next = candidates[ni];
+        journal("fallback", err.message + " Falling back to " +
+          (next.id === cand.id ? "a different model on the same provider: " + next.model : "connected free provider " + describe(next)) +
+          " instead of giving up.");
+        setStep("Model errored — falling back to " + PROVIDERS[next.id].name + "…");
+        ci = ni; attempt = 0;
+        continue;
+      }
+      const retryable = err.status === 429 || err.status >= 500;
+      if (!retryable || attempt >= 3) throw ci > 0 ? exhaustedError() : err;
       attempt++;
       const backoff = Math.min(err.retryAfterMs || 15000 * Math.pow(2, attempt - 1), 90000);
-      if (deadlineMs != null && active.elapsedMs + backoff > deadlineMs) throw err;
+      if (deadlineMs != null && active.elapsedMs + backoff > deadlineMs) throw ci > 0 ? exhaustedError() : err;
       journal("retry", err.message + " Waiting " + fmtDuration(backoff) + " before retry " + attempt + " of 3. The clock keeps running; that is the honest cost of a free tier.");
       setStep("Rate limited — waiting " + fmtDuration(backoff) + "…");
       await paceWait(backoff);

@@ -37,6 +37,33 @@ so, do not imply the full budget was used if it was not).
 | 6 | 1:00–1:08 | **Dashboard** → Ledger / Routing rows from this run; point at **UNCERTAIN** language if present, else the unverified tag. | "The ledger counts what actually happened. Unknown outcomes say UNCERTAIN — Winkit does not guess." |
 | 7 | 1:08–1:15 | Back to the bar, empty. End card: og-card. | "Give it a deadline, not a dial. winkit.live" |
 
+## Second distinct task (stranger proof, separate take)
+
+The north-star beat, filmed after the 75s cut or as its own take: a
+stranger who finished one task starts a **second distinct task** — a
+different job, not a retry — without reconnecting anything.
+
+> Turn the strongest angle from the last run into three headline options
+> and pick one. Say why in two sentences.
+
+- Back at the bar, type the new task, press **Start**. No reconnecting,
+  no re-pasting a key, no setup wall: the connected model from task one
+  carries over.
+- If the routed model errors on this second task — free quota burned by
+  task one (429), a retired model (404), a rejected key — Winkit falls
+  back to another connected model and journals it ("Falling back to …").
+  Keep that journal line in frame; it is the honesty beat, not a blooper.
+  The model that answers is saved, so a third task starts on the route
+  that worked.
+- If every connected model errors, the run stops with an error naming
+  each model tried and saying there is no other connected free provider
+  to fall back to. Show it as-is and end on "it tells you when it
+  doesn't know" — never splice in a successful take as if it were this
+  run.
+- Success here is the stranger finishing task two unassisted. One task
+  is a demo; the second distinct task is the product claim, and it is
+  only claimed when it actually happens on camera / in the test.
+
 ## Honesty rules for the edit
 
 - Speed ramps and cuts are labeled on screen; elapsed time shown is the
