@@ -727,3 +727,17 @@ body:has(#studio:not([hidden])) :is(.wrap, footer) {
 #studio #landing-choices .choice-opts{border:1px solid var(--edge);border-radius:16px;padding:3px;background:#ffffff05;gap:3px;justify-self:start;max-width:100%}
 #studio #landing-choices .choice-opts .preset{border-color:transparent;background:transparent;min-height:34px;padding:5px 12px}
 #studio #landing-choices .choice-opts .preset[aria-pressed="true"]{background:var(--lav);color:#170e29;font-weight:600}
+
+/* H Techguide Mission primary: 3-column first paint. Left objective/plan/
+   history, center input + VM, right telemetry/artifacts/approvals. */
+#studio #landing{width:min(1500px,96%);grid-template-columns:240px minmax(0,1fr) 260px;gap:18px}
+#studio #mission-center-col{min-width:0;display:grid;gap:18px}
+#studio #home-mission-left,#studio #home-mission-right{background:rgba(20,20,28,.72);border:1px solid var(--edge);border-radius:16px;padding:14px;color:var(--sub);font-size:13.5px;line-height:1.55}
+#studio #home-mission-left h3,#studio #home-mission-right h3{font-size:.78rem;letter-spacing:.1em;text-transform:uppercase;opacity:.75;color:var(--ink)}
+#studio #home-history{border:1px solid var(--edge);border-radius:999px;padding:8px 16px;font-size:13.5px;min-height:44px}
+#studio #landing-choices,#studio #advanced{grid-column:2}
+#studio.expanded :is(#home-mission-left,#home-mission-right){display:none}
+@media(max-width:1100px){#studio #landing{grid-template-columns:1fr}#studio #landing-choices,#studio #advanced{grid-column:1}#studio #home-mission-left{order:3}#studio #home-mission-right{order:4}}
+#studio #landing{grid-template-areas:none}
+#studio #task-col,#studio #vm-card,#studio #landing-choices,#studio #advanced{grid-area:auto}
+@media(max-width:1100px){#studio #landing{grid-template-areas:none}}
