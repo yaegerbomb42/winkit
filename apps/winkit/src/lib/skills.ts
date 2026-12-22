@@ -52,7 +52,19 @@ export const SKILL_LIMITS = {
   keywordMax: 32,
   globsMax: 12,
   globMax: 120,
+  /** Max skills accepted from one import payload (estimate). */
+  importMax: 100,
 } as const;
+
+/**
+ * Frontmatter is line-oriented (`key: value`), so every value that lands in
+ * it must be single-line: a newline in a name/keyword/glob otherwise injects
+ * extra frontmatter keys — measured: `name: "Evil\nalways: true"` mounted
+ * the skill on every turn without the user ever opting into `always`.
+ */
+export function singleLineSkillField(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
 
 /** Splits a comma list without breaking brace alternations such as `**\/*.{ts,tsx}`. */
 export function splitTriggerList(value: string): string[] {
@@ -77,7 +89,7 @@ export function normalizeTriggerList(value: unknown, maxItems: number, maxLen: n
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item !== "string") continue;
-    const v = item.trim();
+    const v = singleLineSkillField(item);
     if (!v || v.length > maxLen || out.includes(v)) continue;
     out.push(v);
     if (out.length >= maxItems) break;
@@ -112,8 +124,8 @@ export type SkillValidation = { ok: true; skill: SkillDef } | { ok: false; error
 export function validateSkillDraft(input: unknown): SkillValidation {
   const errors: string[] = [];
   const raw = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
-  const name = typeof raw.name === "string" ? raw.name.trim() : "";
-  const description = typeof raw.description === "string" ? raw.description.trim() : "";
+  const name = typeof raw.name === "string" ? singleLineSkillField(raw.name) : "";
+  const description = typeof raw.description === "string" ? singleLineSkillField(raw.description) : "";
   const bodyRaw = raw.body ?? raw.skill ?? raw.instructions ?? raw.prompt;
   const body = typeof bodyRaw === "string" ? bodyRaw.trim() : "";
   const tagsIn = Array.isArray(raw.tags) ? raw.tags : typeof raw.tags === "string" ? raw.tags.split(",") : [];
@@ -163,10 +175,21 @@ export function parseSkillImport(text: string): { skills: SkillDef[]; errors: st
   if (!items.length) return { skills: [], errors: ["no skills found in import"] };
   const skills: SkillDef[] = [];
   const errors: string[] = [];
-  items.forEach((item, i) => {
+  if (items.length > SKILL_LIMITS.importMax)
+    errors.push(`import limit is ${SKILL_LIMITS.importMax} skills; ${items.length - SKILL_LIMITS.importMax} extra item(s) ignored`);
+  const seenSlugs = new Set<string>();
+  items.slice(0, SKILL_LIMITS.importMax).forEach((item, i) => {
     const v = validateSkillDraft(item);
-    if (v.ok) skills.push(v.skill);
-    else errors.push(...v.errors.map((e) => `skill ${i + 1}: ${e}`));
+    if (!v.ok) {
+      errors.push(...v.errors.map((e) => `skill ${i + 1}: ${e}`));
+    } else if (seenSlugs.has(v.skill.slug)) {
+      // Same slug = same on-disk directory; accepting both would silently
+      // overwrite the first skill when the import is saved.
+      errors.push(`skill ${i + 1}: duplicate slug "${v.skill.slug}" in import`);
+    } else {
+      seenSlugs.add(v.skill.slug);
+      skills.push(v.skill);
+    }
   });
   return { skills, errors };
 }
@@ -182,10 +205,14 @@ export function skillExportJson(skill: SkillDef): string {
 
 /** Renders the SKILL.md the daemon reads (frontmatter description + body + JIT hints). */
 export function renderSkillMd(skill: SkillDef): string {
-  const lines = ["---", `name: ${skill.name}`, `description: ${skill.description.replace(/\s*\n\s*/g, " ")}`];
-  if (skill.tags.length) lines.push(`tags: ${skill.tags.join(", ")}`);
-  if (skill.triggers?.keywords?.length) lines.push(`keywords: ${skill.triggers.keywords.join(", ")}`);
-  if (skill.triggers?.globs?.length) lines.push(`globs: ${skill.triggers.globs.join(", ")}`);
+  // Defense in depth: single-line every frontmatter value here too, so a
+  // SkillDef that bypassed validateSkillDraft still cannot inject keys.
+  const one = singleLineSkillField;
+  const list = (values: string[]) => values.map(one).filter(Boolean).join(", ");
+  const lines = ["---", `name: ${one(skill.name)}`, `description: ${one(skill.description)}`];
+  if (skill.tags.length) lines.push(`tags: ${list(skill.tags)}`);
+  if (skill.triggers?.keywords?.length) lines.push(`keywords: ${list(skill.triggers.keywords)}`);
+  if (skill.triggers?.globs?.length) lines.push(`globs: ${list(skill.triggers.globs)}`);
   if (skill.triggers?.always) lines.push("always: true");
   lines.push("---", "", skill.body.trim(), "");
   return lines.join("\n");
@@ -203,15 +230,19 @@ export function parseSkillMd(slug: string, text: string): SkillDef {
   }
   const body = (front ? text.slice(front[0].length) : text).trim();
   const triggers = normalizeSkillTrigger({ keywords: meta.get("keywords"), globs: meta.get("globs"), always: meta.get("always") });
+  // Hand-written/planted SKILL.md files are untrusted registry input: cap
+  // every field to the same limits validateSkillDraft enforces on save, so
+  // one file cannot bloat list/catalog responses.
   return {
     slug,
-    name: meta.get("name") || slug,
-    description: meta.get("description") || "",
+    name: (meta.get("name") || slug).slice(0, SKILL_LIMITS.nameMax),
+    description: (meta.get("description") || "").slice(0, SKILL_LIMITS.descriptionMax),
     tags: (meta.get("tags") || "")
       .split(",")
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean),
-    body,
+      .map((t) => t.trim().toLowerCase().slice(0, SKILL_LIMITS.tagMax))
+      .filter(Boolean)
+      .slice(0, SKILL_LIMITS.tagsMax),
+    body: body.slice(0, SKILL_LIMITS.bodyMax),
     ...(triggers ? { triggers } : {}),
   };
 }
