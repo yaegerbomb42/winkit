@@ -149,20 +149,20 @@ test("diagnostics bundle: redacted, bounded, no label values beyond slugs, trunc
 test("snapshot/restore: integrity, deep-copy, atomic validation, audit chained", () => {
   const { o, advance } = obs();
   for (let i = 0; i < 200; i++) rec(o, { eventId: `s-${i}`, valueMs: 50 });
-  const snap = o.snapshot();
+  const snap = o.snapshot({ actor: "operator-1" });
   snap.series[0].minuteBuckets[0].count = 999999; // mutating snapshot must not affect live state
   assert.equal(o.query({ series: "run.finished", windowMs: HOUR }).total, 200);
-  const snap2 = o.snapshot();
+  const snap2 = o.snapshot({ actor: "operator-1" });
   const { o: o2 } = obs();
-  o2.restore(snap2);
+  o2.restore(snap2, { actor: "operator-1" });
   assert.equal(o2.query({ series: "run.finished", windowMs: HOUR }).total, 200);
   assert.equal(rec(o2, { eventId: "s-0" }).reason, "duplicate"); // dedupe survives restore
-  const tampered = o.snapshot();
+  const tampered = o.snapshot({ actor: "operator-1" });
   tampered.series[0].labels.component = "evil";
-  assert.equal(code(() => o2.restore(tampered)), "snapshot_integrity");
+  assert.equal(code(() => o2.restore(tampered, { actor: "operator-1" })), "snapshot_integrity");
   assert.equal(o2.query({ series: "run.finished", windowMs: HOUR }).total, 200); // atomic: unchanged
-  assert.equal(code(() => o2.restore(null)), "invalid_snapshot");
-  assert.equal(code(() => o2.restore({ version: 99 })), "invalid_snapshot");
+  assert.equal(code(() => o2.restore(null, { actor: "operator-1" })), "invalid_snapshot");
+  assert.equal(code(() => o2.restore({ version: 99 }, { actor: "operator-1" })), "invalid_snapshot");
   advance(HOUR);
   assert.ok(o.audit().length >= 1);
   assert.ok(o.audit().every((e) => /^[0-9a-f]{64}$/.test(e.hash)));
@@ -174,7 +174,132 @@ test("retention: buckets older than retention pruned, series count bounded", () 
   advance(31 * 24 * HOUR);
   rec(o); // triggers prune
   assert.equal(o.query({ series: "run.finished", windowMs: 30 * 24 * HOUR }).total, 1);
-  const snap = o.snapshot();
+  const snap = o.snapshot({ actor: "operator-1" });
   assert.ok(snap.series[0].hourBuckets.length <= OBS_LIMITS.maxHourBuckets);
   assert.ok(snap.series[0].minuteBuckets.length <= OBS_LIMITS.maxMinuteBuckets);
+});
+
+// --- audit521 regression tests (failing-first) ---
+import { createHash } from "node:crypto";
+const resign = (snap) => { const { integrity, ...body } = snap; return { ...body, integrity: createHash("sha256").update(JSON.stringify(body)).digest("hex") }; };
+const ACTOR = { actor: "operator-1" };
+
+test("audit: secret-shaped series/eventId/rule-id rejected, not stored", () => {
+  const { o } = obs();
+  assert.equal(code(() => rec(o, { series: "sk-abcdefgh12345678" })), "invalid_series");
+  assert.equal(code(() => rec(o, { eventId: "ghp_abcdefgh12345678" })), "invalid_event_id");
+  const rule = { id: "ghp_abcdefgh12345678", series: "run.finished", sloBps: 9900, fastWindowMs: HOUR, slowWindowMs: 6 * HOUR, fastBurn: 4, slowBurn: 1 };
+  assert.equal(code(() => o.evaluateAlerts([rule])), "invalid_rule");
+  assert.equal(o.stats().series, 0);
+});
+
+test("audit: label outcome must be a real outcome and agree with outcome param", () => {
+  const { o } = obs();
+  assert.equal(code(() => rec(o, { labels: { component: "daemon", outcome: "banana" } })), "invalid_label");
+  assert.equal(code(() => rec(o, { outcome: "success", labels: { component: "daemon", outcome: "error" } })), "invalid_outcome");
+  assert.equal(rec(o, { outcome: "error", labels: { component: "daemon", outcome: "error" } }).recorded, true);
+  assert.equal(o.query({ series: "run.finished", windowMs: HOUR }).errors, 1);
+});
+
+test("audit: dedupe scoped per series (pre-claiming an id cannot block another series)", () => {
+  const { o } = obs();
+  assert.equal(rec(o, { eventId: "evt-1" }).recorded, true);
+  assert.equal(o.record({ series: "other.series", eventId: "evt-1" }).recorded, true);
+  assert.equal(rec(o, { eventId: "evt-1" }).reason, "duplicate");
+});
+
+test("audit: expired series swept at cardinality cap (junk spray is not permanent)", () => {
+  const { o, advance } = obs({ maxSeries: 2 });
+  rec(o, { labels: { component: "junk1" } }); rec(o, { labels: { component: "junk2" } });
+  assert.equal(rec(o, { labels: { component: "legit" } }).reason, "cardinality_cap");
+  advance(31 * 24 * HOUR); // junk buckets beyond retention
+  assert.equal(rec(o, { labels: { component: "legit" } }).recorded, true);
+  assert.ok(o.stats().series <= 2);
+});
+
+test("audit: hour-bucket self-eviction is reported, not silently counted recorded", () => {
+  const t0 = 1699999200000; // hour-aligned
+  const o = new Observability({ now: () => t0 });
+  for (let i = 0; i < OBS_LIMITS.maxHourBuckets; i++)
+    assert.equal(o.record({ series: "run.finished", at: t0 - i * HOUR }).recorded, true);
+  const before = o.query({ series: "run.finished", windowMs: 30 * 24 * HOUR }).total;
+  const r = o.record({ series: "run.finished", at: t0 - 720 * HOUR, eventId: "too-old" });
+  assert.equal(r.recorded, false);
+  assert.equal(r.reason, "bucket_evicted");
+  assert.equal(o.query({ series: "run.finished", windowMs: 30 * 24 * HOUR }).total, before);
+  assert.equal(o.stats().recorded, OBS_LIMITS.maxHourBuckets);
+  assert.equal(o.stats().evictedDropped, 1);
+  // eventId not consumed by the dropped event
+  assert.equal(o.record({ series: "run.finished", at: t0 - 720 * HOUR, eventId: "too-old" }).reason, "bucket_evicted");
+});
+
+test("audit: p95 in overflow bucket is null (beyond histogram), not maxValueMs", () => {
+  const { o } = obs();
+  for (let i = 0; i < 100; i++) rec(o, { valueMs: 120000 });
+  const q = o.query({ series: "run.finished", windowMs: HOUR });
+  assert.equal(q.p95Ms, null);
+  assert.equal(q.meanMs, 120000);
+});
+
+test("audit: invalid clock / config rejected instead of poisoning buckets", () => {
+  assert.equal(code(() => new Observability({ now: 42 })), "invalid_config");
+  const o = new Observability({ now: () => NaN });
+  assert.equal(code(() => rec(o)), "invalid_clock");
+  assert.equal(o.stats().series, 0);
+});
+
+test("audit: duplicate alert rule ids rejected", () => {
+  const { o } = obs();
+  const rule = { id: "run-slo", series: "run.finished", sloBps: 9900, fastWindowMs: HOUR, slowWindowMs: 6 * HOUR, fastBurn: 4, slowBurn: 1 };
+  assert.equal(code(() => o.evaluateAlerts([rule, rule])), "invalid_rule");
+});
+
+test("audit: snapshot/restore require actor and audit it hashed", () => {
+  const { o } = obs(); rec(o);
+  assert.equal(code(() => o.snapshot()), "invalid_actor");
+  assert.equal(code(() => o.snapshot({ actor: "" })), "invalid_actor");
+  const snap = o.snapshot(ACTOR);
+  const { o: o2 } = obs();
+  assert.equal(code(() => o2.restore(snap)), "invalid_actor");
+  o2.restore(snap, ACTOR);
+  const kinds = o2.audit().map((e) => [e.kind, e.actor]);
+  assert.ok(kinds.some(([k, a]) => k === "restore" && /^[0-9a-f]{32}$/.test(a)));
+  assert.ok(!JSON.stringify(o2.audit()).includes("operator-1"));
+});
+
+test("audit: crafted snapshot (integrity recomputed) fully validated, restore atomic", () => {
+  const { o } = obs();
+  for (let i = 0; i < 10; i++) rec(o, { eventId: `s-${i}`, valueMs: 50 });
+  o.diagnostics(ACTOR); // seed auditLog so audit cases have an entry
+  const good = o.snapshot(ACTOR);
+  const { o: victim } = obs(); rec(victim);
+  const cases = {
+    uncertain_negative: (s) => { s.series[0].hourBuckets[0].uncertain = -1; },
+    valuecount_negative: (s) => { s.series[0].hourBuckets[0].valueCount = -1; },
+    valuesum_infinite: (s) => { s.series[0].hourBuckets[0].valueSumMs = Infinity; },
+    hist_sum_mismatch: (s) => { s.series[0].hourBuckets[0].hist[0] += 5; },
+    errors_plus_uncertain_over_count: (s) => { const b = s.series[0].hourBuckets[0]; b.errors = b.count; b.uncertain = 1; },
+    duplicate_bucket_start: (s) => { s.series[0].hourBuckets.push({ ...s.series[0].hourBuckets[0] }); },
+    unaligned_bucket_start: (s) => { s.series[0].hourBuckets[0].start += 1; },
+    future_bucket_start: (s) => { s.series[0].hourBuckets[0].start += 365 * 24 * HOUR; },
+    bucket_extra_secret_prop: (s) => { s.series[0].hourBuckets[0].note = "ghp_abcdefgh12345678"; },
+    counters_extra_key: (s) => { s.counters.series = 5; s.counters.actorHash = 7; },
+    counters_proto_key: (s) => { s.counters = JSON.parse('{"__proto__":1,"recorded":0}'); },
+    audit_forged_hash: (s) => { s.auditLog = [{ at: 1, kind: "restore", actor: null, detail: "x", prev: "0".repeat(64), hash: "f".repeat(64) }]; s.auditTip = "f".repeat(64); },
+    audit_huge_detail: (s) => { s.auditLog[0].detail = "x".repeat(100000); },
+    audit_tip_garbage: (s) => { s.auditTip = "x".repeat(100000); },
+    maxseries_invalid: (s) => { s.maxSeries = "lots"; },
+    series_over_maxseries: (s) => { s.maxSeries = 1; s.series.push(structuredClone(s.series[0])); s.series[1].labels = { component: "api" }; },
+    enabled_not_boolean: (s) => { s.enabled = "yes"; },
+    duplicate_event_ids: (s) => { s.eventIds.push(s.eventIds[0]); },
+    unknown_top_key: (s) => { s.extra = { big: "x".repeat(1000) }; },
+  };
+  for (const [name, mutate] of Object.entries(cases)) {
+    const snap = structuredClone(good); mutate(snap);
+    assert.equal(code(() => victim.restore(resign(snap), ACTOR)), "invalid_snapshot", name);
+    assert.equal(victim.query({ series: "run.finished", windowMs: HOUR }).total, 1, `${name}: live state untouched`);
+  }
+  // and the untouched snapshot still restores
+  victim.restore(structuredClone(good), ACTOR);
+  assert.equal(victim.query({ series: "run.finished", windowMs: HOUR }).total, 10);
 });
