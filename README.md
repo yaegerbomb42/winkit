@@ -82,9 +82,10 @@ usage; Cerebras is a trial. The UI says so instead of pretending.
 Pro continuity ($12/mo test price) is waitlist-only today — nothing is
 charged, no checkout exists. On winkit.live, anonymous funnel counts
 (random anonymous id + UTM slugs, no task text, keys, or email) are sent
-to Winkit's own daemon, which drops them unless the operator has enabled
-public metrics (default off); no third-party tracker. See the privacy
-policy.
+to Winkit's own daemon only if you opt in (Dashboard → Analytics, default
+off — nothing leaves your browser until you turn it on; even then the
+daemon drops them unless the operator has enabled public metrics); no
+third-party tracker. See the privacy policy.
 
 ## Structure
 

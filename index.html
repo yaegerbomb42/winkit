@@ -625,7 +625,7 @@
       <div class="setup-actions"><button class="ghost" id="dash-back" type="button">Back to task bar</button></div>
     </section>
   </main>
-  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a Pro continuity is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only, dropped unless the operator enabled public metrics (default off), no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></footer>
+  <footer>Runs on your compute or your key. No account needed for the free core, no ads; a Pro continuity is planned, waitlist only, and not yet available — no third-party tracker — anonymous funnel counts only if you opt in (default off; even then dropped unless the operator enabled public metrics), no task text or keys (see Dashboard → Analytics). If an external action's outcome is unknown, Winkit says UNCERTAIN rather than guessing. Keys: d = dashboard, w = workspace, h = home, outside text fields. <a href="/legal/terms.html">Terms</a> · <a href="/legal/privacy.html">Privacy</a> · <a href="/legal/aup.html">Acceptable use</a> · <a href="/status.html">Status</a> · <a href="https://github.com/yaegerbomb42/winkit">Source on GitHub (MIT)</a></footer>
 </div>
 <script>
 "use strict";
@@ -1199,9 +1199,12 @@ function resumableCheckpoint(run) {
 
 /* ---------- analytics (local log + anonymous funnel counts) ----------
    No third-party tracker. Events live in this browser under
-   winkit.events.v1 (capped at 500); on winkit.live only, funnel events
+   winkit.events.v1 (capped at 500); on winkit.live only, and only if the
+   user opted in (Dashboard -> Analytics, default off), funnel events
    (visit/connect/first_run/second_task/waitlist) are also sent as anonymous
    counts to our own daemon (random anon id + UTM slugs, nothing else).
+   Without opt-in nothing leaves the browser; the daemon dropping counts
+   unless public metrics are enabled is defense in depth, not consent.
    Each event is
    {t, event, utm:{source,medium,campaign,content}} plus, where relevant,
    provider / engine / budget / status from a fixed allowlist. Task text,
@@ -1255,8 +1258,14 @@ function trackEvent(event, extra) {
   emitPublicMetric(entry);
   return entry;
 }
-/* Anonymous funnel emit to our own daemon, winkit.live only. Allowlisted
-   server-side; dropped unless the operator enabled public metrics. */
+/* Anonymous funnel emit to our own daemon, winkit.live only, and only
+   after explicit client-side opt-in (default off, Dashboard -> Analytics).
+   Allowlisted server-side; dropped unless the operator enabled public
+   metrics. Same consent key as apps/server metricsClient mirrors. */
+const METRICS_CONSENT_KEY = "winkit.metrics.consent.v1";
+function metricsConsentOn() {
+  try { return localStorage.getItem(METRICS_CONSENT_KEY) === "1"; } catch { return false; }
+}
 const PUBLIC_METRIC_EVENTS = { visit: "visit", connect: "connect", first_run: "first_run", second_task: "second_task", waitlist_join: "waitlist" };
 let ephemeralMetricsAnonId = null;
 function metricsAnonId() {
@@ -1276,6 +1285,7 @@ function metricsAnonId() {
 }
 function emitPublicMetric(entry) {
   try {
+    if (!metricsConsentOn()) return;
     const publicType = PUBLIC_METRIC_EVENTS[entry.event];
     if (!publicType) return;
     if (navigator.doNotTrack === "1") return;
@@ -3226,7 +3236,8 @@ function renderDashboard(keepTabFocus) {
         '<div class="m">' + (c.visit || 0) + " visits · " + (c.connect || 0) + " connects · " +
         (c.first_run || 0) + " first runs · " + (c.second_task || 0) + " second tasks</div></li>").join("");
     panel.innerHTML =
-      '<p class="hint">No third-party tracker. This log stays in this browser; on winkit.live, anonymous funnel counts (random id + UTM) also go to our own daemon. No task text, keys, or PII. ' +
+      '<p class="hint">No third-party tracker. This log stays in this browser. On winkit.live, anonymous funnel counts (random id + UTM) go to our own daemon only if you opt in below — off by default, and nothing is sent until you turn it on. No task text, keys, or PII. ' +
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:10px 0"><input id="metrics-consent" type="checkbox" style="margin-top:2px"> Share anonymous funnel counts (visit, connect, first run, second task, waitlist join; random id + campaign tags only) so we can measure whether people come back for a second task. Off by default; turn it off any time and sending stops.</label>' +
       "Events record only the step, time, first-touch utm_* tags, and provider/engine/budget where relevant — never task text, keys, or other personal data. " +
       "Counts are events on this browser, not people; clearing below resets them. Capped at the newest " + EVENTS_CAP + " events.</p>" +
       dashCards([
@@ -3248,9 +3259,18 @@ function renderDashboard(keepTabFocus) {
       '<button class="ghost" id="analytics-export" type="button">Export JSON</button>' +
       '<button class="ghost danger" id="analytics-clear" type="button">Clear analytics</button></div>' +
       '<p class="hint" id="analytics-status" aria-live="polite"></p>';
+    const consentBox = $("metrics-consent");
+    consentBox.checked = metricsConsentOn();
+    consentBox.addEventListener("change", () => {
+      try { localStorage.setItem(METRICS_CONSENT_KEY, consentBox.checked ? "1" : "0"); } catch { /* storage blocked: consent cannot persist, stays off */ }
+      consentBox.checked = metricsConsentOn();
+      $("analytics-status").textContent = consentBox.checked
+        ? "Anonymous funnel counts on. No task text, keys, or email — ever."
+        : "Anonymous funnel counts off. Nothing leaves this browser.";
+    });
     $("analytics-export").addEventListener("click", () => {
       const fresh = loadEventLog();
-      const payload = { exportedAt: new Date().toISOString(), note: "Winkit analytics events stored in this browser. No task text, keys, or email. On winkit.live, anonymous funnel counts are also sent to Winkit's own daemon and dropped unless the operator enabled public metrics (default off) (see Privacy).", firstTouch: fresh.firstTouch, events: fresh.events };
+      const payload = { exportedAt: new Date().toISOString(), note: "Winkit analytics events stored in this browser. No task text, keys, or email. On winkit.live, anonymous funnel counts are sent to Winkit's own daemon only if you opt in (default off; even then dropped unless the operator enabled public metrics) (see Privacy).", firstTouch: fresh.firstTouch, events: fresh.events };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);

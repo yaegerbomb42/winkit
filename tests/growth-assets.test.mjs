@@ -287,13 +287,42 @@ console.log("growth-assets: privacy disclosure ok");
    are dropped unless the operator enabled public metrics. And key-storage
    copy must name the optional encrypted browser vault shipped in #460,
    not imply plaintext local storage is the only option. */
-assert.match(index, /anonymous funnel counts only, dropped unless the operator enabled public metrics \(default off\)/,
+assert.match(index, /anonymous funnel counts only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
              "footer funnel copy carries default-off qualifier");
-assert.match(index, /anonymous funnel counts are also sent to Winkit's own daemon and dropped unless the operator enabled public metrics \(default off\)/,
+assert.match(index, /anonymous funnel counts are sent to Winkit's own daemon only if you opt in \(default off; even then dropped unless the operator enabled public metrics\)/,
              "analytics export note carries default-off qualifier");
 assert.match(index, /optional encrypted vault/i, "FAQ/connect copy names optional encrypted vault");
 assert.match(privacy, /optional encrypted vault/i, "privacy names optional encrypted vault");
 console.log("growth-assets: default-off + vault copy ok");
+
+/* Funnel consent gate (growth 2026-12-22): anonymous counts must not leave
+   the browser until the user opts in client-side. Send-then-drop on the
+   daemon is defense in depth, not consent. Root + both metricsClient
+   mirrors share one consent key; privacy/README/footer/export copy must
+   say "only if you opt in", never imply unconditional send. */
+assert.match(index, /winkit\.metrics\.consent\.v1/, "root consent key present");
+assert.match(index, /function metricsConsentOn\(\)/, "root consent check present");
+const emitBlock = index.match(/function emitPublicMetric\(entry\) \{[\s\S]*?\n\}/);
+assert.ok(emitBlock, "emitPublicMetric found");
+assert.ok(emitBlock[0].indexOf("metricsConsentOn()") > -1 &&
+          emitBlock[0].indexOf("metricsConsentOn()") < emitBlock[0].indexOf("fetch("),
+          "consent check gates the funnel fetch");
+assert.match(index, /id="metrics-consent"/, "analytics consent toggle present");
+for (const f of ["apps/winkit/src/lib/metricsClient.ts", "server/winkit/src/lib/metricsClient.ts"]) {
+  const src = read(f);
+  assert.match(src, /winkit\.metrics\.consent\.v1/, `${f} shares consent key`);
+  assert.match(src, /export function metricsConsentOn/, `${f} exports consent check`);
+  for (const fn of ["emitMetric", "emitPublicMetric"]) {
+    const m = src.match(new RegExp("export function " + fn + "\\([\\s\\S]*?\\n\\}"));
+    if (m) assert.ok(m[0].indexOf("metricsConsentOn()") > -1 &&
+                     m[0].indexOf("metricsConsentOn()") < m[0].indexOf("fetch("),
+                     `${f} ${fn} consent-gated before fetch`);
+  }
+}
+assert.match(privacy, /only if you opt in/i, "privacy: funnel sent only on opt-in");
+assert.match(readme, /only if you opt in/i, "README: funnel sent only on opt-in");
+assert.match(index, /anonymous funnel counts only if you opt in/i, "footer: opt-in qualifier");
+console.log("growth-assets: funnel consent gate ok");
 
 /* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
    one-liner present (was missing entirely), honest proof table keeps the

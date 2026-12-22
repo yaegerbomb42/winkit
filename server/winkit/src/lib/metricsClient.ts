@@ -2,8 +2,8 @@
  * Business metrics client (CEO lane). Talks to the daemon's flag-gated
  * /metrics endpoints. Events are allowlisted server-side (shared/metrics.mjs):
  * type + anonymous id + optional UTM slugs + run outcome class. No task text,
- * keys, or PII ever leave through here. When the daemon has metrics off,
- * emit() is a silent no-op and fetchSummary() reports enabled:false so the
+ * keys, or PII ever leave through here. Without explicit user opt-in (metricsConsentOn, default off)
+ * emit() never sends; when the daemon has metrics off it is also a no-op and fetchSummary() reports enabled:false so the
  * dashboard can show an honest empty state instead of invented numbers.
  */
 import { daemonBase, daemonHeaders, type Link } from "./daemon";
@@ -41,6 +41,15 @@ export type MetricsSummary = {
 };
 
 const ANON_KEY = "winkit-metrics-anon-id";
+/** Funnel consent: default off. No metric event leaves the browser until
+ * the user explicitly opts in (root Dashboard -> Analytics). Same key on
+ * every surface, so one choice covers root + legacy app. Server-side
+ * drop-by-default is defense in depth, not consent. */
+export const METRICS_CONSENT_KEY = "winkit.metrics.consent.v1";
+export function metricsConsentOn(): boolean {
+  try { return localStorage.getItem(METRICS_CONSENT_KEY) === "1"; } catch { return false; }
+}
+
 let ephemeralAnonId: string | null = null;
 const UTM_KEY = "winkit-metrics-utm";
 
@@ -87,6 +96,7 @@ export function emitMetric(
   type: MetricEventType,
   extra: { outcome?: string; durationMs?: number; timeToFirstOutputMs?: number; experiment?: string; variant?: string; rating?: number; category?: string } = {},
 ): void {
+  if (!metricsConsentOn()) return;
   if (link !== "online") return;
   if (typeof navigator !== "undefined" && navigator.doNotTrack === "1") return;
   const event = { type, anonId: metricsAnonId(), ts: Date.now(), ...captureUtm(), ...extra };
