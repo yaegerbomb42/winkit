@@ -25,6 +25,22 @@ const UNCERTAIN_CODES = new Set([
   "DOCKER_UNCERTAIN", "UNCERTAIN", "TRANSPORT_LOST", "LEDGER_UNCERTAIN",
 ]);
 
+// Canonical payload fingerprint: an idempotency key dedupes only the
+// SAME action+connector+args (as stored/redacted). Same key, different
+// payload is a conflict — silently returning the original as success
+// drops the intended action while the caller believes it queued.
+function payloadFingerprint(action, connector, args) {
+  const canonical = (v) => {
+    if (Array.isArray(v)) return v.map(canonical);
+    if (v && typeof v === "object")
+      return Object.fromEntries(Object.keys(v).sort((a, b) => a.localeCompare(b)).map((k) => [k, canonical(v[k])]));
+    return v;
+  };
+  return crypto.createHash("sha256")
+    .update(JSON.stringify(canonical({ action, connector: connector ?? null, args: args ?? {} })))
+    .digest("hex");
+}
+
 const userKey = (userId) => crypto.createHash("sha256").update(String(userId)).digest("hex").slice(0, 32);
 
 function codedError(code, message) {
@@ -40,13 +56,34 @@ function isUncertain(err) {
   return /\b(?:5\d\d|408|429)\b/.test(msg) || /timed?\s*out|timeout|socket hang up|network|connection reset|econnreset/i.test(msg);
 }
 
+// Fail closed on a corrupt queue file: it may hold pending/approved/
+// UNCERTAIN records and idempotency keys, so silently resetting to empty
+// would erase exactly-once evidence and let the same external action be
+// re-enqueued and dispatched twice. Only a missing file is an empty queue;
+// corrupt evidence is never overwritten (operator restores/archives it).
+const MAX_QUEUE_BYTES = 16 * 1024 * 1024;
 function loadJson(file) {
+  let raw;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return parsed && typeof parsed === "object" && Array.isArray(parsed.entries) ? parsed : { v: 1, entries: [] };
-  } catch {
-    return { v: 1, entries: [] };
+    const st = fs.lstatSync(file);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > MAX_QUEUE_BYTES) {
+      throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+    }
+    raw = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    if (e.code === "ENOENT") return { v: 1, entries: [] };
+    if (e.code === "queue_corrupt") throw e;
+    throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
   }
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch {
+    throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.v !== 1 ||
+      !Array.isArray(parsed.entries) || parsed.entries.some((e) => !e || typeof e !== "object" || Array.isArray(e))) {
+    throw codedError("queue_corrupt", "approval queue file is corrupt or unreadable; refusing to reset it (restore or archive it manually)");
+  }
+  return parsed;
 }
 
 export class ApprovalQueue {
@@ -111,8 +148,17 @@ export class ApprovalQueue {
     const action = typeof input.action === "string" ? input.action.trim() : "";
     if (!action || action.length > 120) throw codedError("invalid_action", "action is required");
     const entries = this.readUser(userId);
+    const connector = typeof input.connector === "string" ? input.connector.slice(0, 60) : null;
+    const args = redactTelemetryValue(input.args && typeof input.args === "object" ? input.args : {});
+    const fingerprint = payloadFingerprint(action, connector, args);
     const existing = entries.find((e) => e.idempotencyKey === key);
-    if (existing) return { duplicate: true, entry: existing };
+    if (existing) {
+      const existingFingerprint = existing.payloadFingerprint ||
+        payloadFingerprint(existing.action, existing.connector ?? null, existing.args ?? {});
+      if (existingFingerprint !== fingerprint)
+        throw codedError("idempotency_conflict", "idempotencyKey already used for a different action/args; refusing to silently substitute the original");
+      return { duplicate: true, entry: existing };
+    }
     // Bound the live queue: pending/approved/uncertain entries are never
     // pruned, so without a cap one user can grow the file without limit.
     const active = entries.filter((e) => ["pending", "approved", "uncertain"].includes(e?.status)).length;
@@ -122,11 +168,12 @@ export class ApprovalQueue {
       id: this.randomBytes(8).toString("hex"),
       idempotencyKey: key,
       action,
-      connector: typeof input.connector === "string" ? input.connector.slice(0, 60) : null,
+      connector,
       risk: ["read", "write", "approval", "unknown"].includes(input.risk) ? input.risk : (typeof input.connector === "string" && input.connector ? "unknown" : null),
       title: redactTelemetryString(String(input.title || action)).slice(0, 160),
       detail: redactTelemetryString(String(input.detail || "")).slice(0, 600),
-      args: redactTelemetryValue(input.args && typeof input.args === "object" ? input.args : {}),
+      args,
+      payloadFingerprint: fingerprint,
       status: "pending",
       createdAt: now,
       updatedAt: now,
@@ -266,16 +313,17 @@ export class ApprovalQueue {
   /** Drop old terminal entries (never pending/approved/uncertain-by-default? uncertain is terminal). */
   prune() {
     const cutoff = this.now() - this.retentionMs;
-    let pruned = 0;
+    let pruned = 0, corrupt = 0;
     let files = [];
     try {
       files = fs.readdirSync(this.dir).filter((f) => /^[0-9a-f]{32}\.json$/.test(f));
     } catch {
-      return { pruned: 0 };
+      return { pruned: 0, corrupt: 0 };
     }
     for (const name of files) {
       const file = path.join(this.dir, name);
-      const data = loadJson(file);
+      let data;
+      try { data = loadJson(file); } catch { corrupt++; continue; } // never overwrite corrupt evidence
       const terminal = new Set(["succeeded", "failed", "denied"]);
       const kept = data.entries.filter((e) => !terminal.has(e?.status) || Number(e.updatedAt || e.createdAt || 0) >= cutoff);
       pruned += data.entries.length - kept.length;
@@ -287,7 +335,7 @@ export class ApprovalQueue {
         }
       }
     }
-    return { pruned };
+    return { pruned, corrupt };
   }
 }
 
