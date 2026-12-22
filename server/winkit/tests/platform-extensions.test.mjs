@@ -7,6 +7,7 @@ import { tmp } from "./helpers.mjs";
 import { createPlatformRoutes } from "../daemon/platform/routes.mjs";
 import {
   buildExtensionCatalog,
+  ExtensionStore,
   extensionHealth,
   searchExtensions,
 } from "../daemon/platform/extensions.mjs";
@@ -239,4 +240,69 @@ test("blocked listings: elevated or unsigned capabilities never health-ready", (
   const unsignedEntry = catalog.find((e) => e.id === "unsigned-skill");
   assert.equal(extensionHealth(unsignedEntry, null).status, "blocked");
   assert.ok(evilEntry.scopes.some((s) => s.approval === "required" || s.id.startsWith("network:")));
+});
+
+/* ACL: approval is bound to the exact scope ids approved. A catalog update
+ * that adds an approval scope (or bumps version over a legacy boolean
+ * approval) must re-prompt — the old blanket boolean silently covered any
+ * future scope. */
+const aclEntry = (id, scopes, extra = {}) => ({
+  id, kind: "connector", name: id, description: id, publisher: "Winkit", version: "1.0.0",
+  scopes, credentials: [], installable: true, installType: "connector", connectKind: "none",
+  triggers: [], needs: [], listing: null, ...extra,
+});
+const aclStore = (catalog) => new ExtensionStore({ dir: tmp("winkit-acl-"), catalog });
+
+test("acl: added approval scope after install requires fresh approval on enable", async () => {
+  const v1 = aclEntry("gh", [{ id: "issues:write", label: "i", approval: "required" }]);
+  const store1 = aclStore([v1]);
+  const r = await store1.act("alice", "gh", "install", { approveScopes: true });
+  assert.deepEqual(r.record.approvedScopes, ["issues:write"]);
+  await store1.act("alice", "gh", "disable", {});
+  // Same store dir, catalog now also demands pull_requests:write.
+  const v2 = aclEntry("gh", [
+    { id: "issues:write", label: "i", approval: "required" },
+    { id: "pull_requests:write", label: "p", approval: "required" },
+  ], { version: "1.1.0" });
+  const store2 = new ExtensionStore({ dir: store1.dir, catalog: [v2] });
+  await assert.rejects(() => store2.act("alice", "gh", "enable", {}),
+    (e) => e.code === "approval_required" && e.scopes.includes("pull_requests:write") && !e.scopes.includes("issues:write"));
+  const ok = await store2.act("alice", "gh", "enable", { approveScopes: ["pull_requests:write"] });
+  assert.deepEqual([...ok.record.approvedScopes].sort(), ["issues:write", "pull_requests:write"]);
+});
+
+test("acl: legacy boolean approval grandfathers same version only", async () => {
+  const entry = aclEntry("gh", [{ id: "issues:write", label: "i", approval: "required" }]);
+  const store = aclStore([entry]);
+  store.write("alice", { entries: { gh: { id: "gh", version: "1.0.0", installed: true, enabled: false, scopesApproved: true } }, journal: [] });
+  const ok = await store.act("alice", "gh", "enable", {});
+  assert.deepEqual(ok.record.approvedScopes, ["issues:write"], "legacy approval materializes exact scopes");
+  const bumped = new ExtensionStore({ dir: store.dir, catalog: [{ ...entry, version: "2.0.0" }] });
+  await bumped.act("alice", "gh", "disable", {});
+  // approvedScopes now recorded, so version bump alone does not re-prompt;
+  // a record that never materialized scopes does:
+  bumped.write("bob", { entries: { gh: { id: "gh", version: "1.0.0", installed: true, enabled: false, scopesApproved: true } }, journal: [] });
+  await assert.rejects(() => bumped.act("bob", "gh", "enable", {}), (e) => e.code === "approval_required");
+});
+
+test("acl: bundle approval does not blanket-approve hidden dependency scopes", async () => {
+  const dep = aclEntry("dep", [{ id: "auth:user", label: "u", approval: "required" }],
+    { kind: "skill", installType: "markdown", listing: { id: "dep" } });
+  const bundle = aclEntry("bundle", [{ id: "auth:workspace", label: "w", approval: "none" }],
+    { kind: "bundle", installType: "bundle", needs: ["dep"] });
+  const store = new ExtensionStore({ dir: tmp("winkit-acl-"), catalog: [bundle, dep],
+    installSkillFile: async () => ({ ok: true }) });
+  await assert.rejects(() => store.act("alice", "bundle", "install", { approveScopes: true }),
+    (e) => e.code === "approval_required" && e.scopes.includes("auth:user"));
+  const ok = await store.act("alice", "bundle", "install", { approveScopes: ["auth:user"] });
+  assert.equal(ok.outcome, "installed");
+});
+
+test("acl: now-blocked entry cannot be re-enabled", async () => {
+  const entry = aclEntry("gh", []);
+  const store = aclStore([entry]);
+  await store.act("alice", "gh", "install", {});
+  await store.act("alice", "gh", "disable", {});
+  const blocked = new ExtensionStore({ dir: store.dir, catalog: [{ ...entry, blockedReason: "internal risk gate: open egress" }] });
+  await assert.rejects(() => blocked.act("alice", "gh", "enable", {}), (e) => e.code === "blocked");
 });

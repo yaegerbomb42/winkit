@@ -319,12 +319,44 @@ export class ExtensionStore {
     return this._uninstall(userId, id, opts);
   }
 
+  /**
+   * Approval is bound to the exact scope ids approved, never a blanket
+   * boolean: a catalog update adding an approval scope must re-prompt for
+   * that scope only. Legacy records carrying only `scopesApproved: true`
+   * grandfather the scopes of the version they approved (same version
+   * only) and materialize them into `approvedScopes` on next write.
+   * `opts.approveScopes === true` approves this entry's required scopes
+   * (the ones presented to the caller); an array approves exactly those
+   * ids — bundle dependencies are only approved for ids actually named.
+   * Returns the approved scope ids to persist on the record.
+   */
   _assertApproval(entry, record, opts) {
-    const scopes = approvalScopesOf(entry);
-    if (scopes.length && !opts.approveScopes && !record?.scopesApproved) {
-      throw codedError("approval_required", "approving these permission scopes is required: " + scopes.join(", "), { scopes });
+    const required = approvalScopesOf(entry);
+    let prior = [];
+    if (Array.isArray(record?.approvedScopes)) {
+      prior = record.approvedScopes.filter((x) => typeof x === "string");
+    } else if (record?.scopesApproved && record.version === entry.version) {
+      prior = [...required];
     }
-    return scopes.length > 0;
+    const granted = opts.approveScopes === true
+      ? required
+      : Array.isArray(opts.approveScopes)
+        ? opts.approveScopes.filter((x) => typeof x === "string")
+        : [];
+    const approved = [...new Set([...prior, ...granted.filter((id) => required.includes(id))])];
+    const missing = required.filter((id) => !approved.includes(id));
+    if (missing.length) {
+      throw codedError("approval_required", "approving these permission scopes is required: " + missing.join(", "), { scopes: missing });
+    }
+    return approved;
+  }
+
+  _approvalFields(entry, approvedScopes) {
+    const required = approvalScopesOf(entry);
+    return {
+      approvedScopes,
+      scopesApproved: required.length > 0 && required.every((id) => approvedScopes.includes(id)),
+    };
   }
 
   async _install(userId, id, opts, depth = 0) {
@@ -333,7 +365,14 @@ export class ExtensionStore {
     const data = this.read(userId);
     const existing = data.entries[id] || null;
     if (existing?.installed) {
-      return { outcome: "already-installed", extension: this.get(userId, id), record: existing };
+      // Re-install is also the approval-upgrade path: if the catalog added
+      // an approval scope since install, this throws until it is approved,
+      // and an explicit approval is persisted instead of silently dropped.
+      const approvedScopes = this._assertApproval(entry, existing, opts);
+      const record = { ...existing, ...this._approvalFields(entry, approvedScopes), updatedAt: this.now() };
+      data.entries[id] = record;
+      this.write(userId, data);
+      return { outcome: "already-installed", extension: this.get(userId, id), record };
     }
     if (!entry.installable) {
       throw codedError("reference_only", entry.notInstallableReason || "this entry cannot be installed", { reason: entry.notInstallableReason });
@@ -342,7 +381,7 @@ export class ExtensionStore {
       throw codedError("blocked", "blocked by internal risk gate: " + entry.blockedReason, { reason: entry.blockedReason });
     }
     if (depth > 8) throw codedError("blocked", "dependency chain too deep", {});
-    const needsApproval = this._assertApproval(entry, existing, opts);
+    const approvedScopes = this._assertApproval(entry, existing, opts);
     const by = opts.installedBy === "agent" ? "agent" : "user";
     const now = this.now();
 
@@ -356,7 +395,7 @@ export class ExtensionStore {
       }
       const record = {
         id, version: entry.version, installed: true, enabled: true, planned: false,
-        connected: !!existing?.connected, scopesApproved: !!existing?.scopesApproved || needsApproval,
+        connected: !!existing?.connected, ...this._approvalFields(entry, approvedScopes),
         installedBy: by, installedAt: existing?.installedAt || now, enabledAt: now, updatedAt: now,
       };
       data.entries[id] = record;
@@ -374,12 +413,19 @@ export class ExtensionStore {
 
     // Bundles: dependencies first, through the same gates.
     if (entry.installType === "bundle") {
+      // A blanket approveScopes:true was presented against the bundle's
+      // own scopes only; dependencies inherit exactly those ids, never a
+      // blank cheque for scopes the user never saw. An explicit id list
+      // (from a prior approval_required error) passes through as-is.
+      const depOpts = Array.isArray(opts.approveScopes)
+        ? opts
+        : { ...opts, approveScopes: approvedScopes };
       for (const need of entry.needs || []) {
-        await this._install(userId, need, opts, depth + 1);
+        await this._install(userId, need, depOpts, depth + 1);
       }
       const record = {
         id, version: entry.version, installed: true, enabled: true, planned: false,
-        scopesApproved: !!existing?.scopesApproved || needsApproval,
+        ...this._approvalFields(entry, approvedScopes),
         installedBy: by, installedAt: existing?.installedAt || now, enabledAt: now, updatedAt: now,
       };
       const fresh = this.read(userId);
@@ -398,7 +444,7 @@ export class ExtensionStore {
       const fresh = this.read(userId);
       const record = {
         id, version: entry.version, installed: true, enabled: true, planned: false,
-        scopesApproved: !!existing?.scopesApproved || needsApproval,
+        ...this._approvalFields(entry, approvedScopes),
         installedBy: by, installedAt: existing?.installedAt || now, enabledAt: now, updatedAt: now,
         hash: capabilityHash(entry.listing),
       };
@@ -417,7 +463,7 @@ export class ExtensionStore {
       }
       const record = {
         id, version: entry.version, installed: !planned, enabled: !planned, planned,
-        scopesApproved: !!existing?.scopesApproved || needsApproval,
+        ...this._approvalFields(entry, approvedScopes),
         installedBy: by, installedAt: planned ? undefined : (existing?.installedAt || now),
         enabledAt: planned ? undefined : now, updatedAt: now,
         catalogId: entry.catalogId,
@@ -439,13 +485,19 @@ export class ExtensionStore {
     if (!record?.installed) {
       throw codedError("not_installed", (id) + " is not installed" + (record?.planned ? " (only planned; finish the install in the full UI first)" : ""), { planned: !!record?.planned });
     }
-    const needsApproval = enabled ? this._assertApproval(entry, record, opts) : false;
+    if (enabled && entry.blockedReason) {
+      throw codedError("blocked", "blocked by internal risk gate: " + entry.blockedReason, { reason: entry.blockedReason });
+    }
+    if (enabled && !entry.installable) {
+      throw codedError("reference_only", entry.notInstallableReason || "this entry cannot be enabled", { reason: entry.notInstallableReason });
+    }
+    const approvedScopes = enabled ? this._assertApproval(entry, record, opts) : null;
     const now = this.now();
     const next = {
       ...record,
       enabled,
       enabledAt: enabled ? now : record.enabledAt,
-      scopesApproved: record.scopesApproved || needsApproval,
+      ...(approvedScopes ? this._approvalFields(entry, approvedScopes) : {}),
       updatedAt: now,
     };
     data.entries[id] = next;
