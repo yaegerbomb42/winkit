@@ -68,7 +68,11 @@ const hash = (s) => createHash("sha256").update(s).digest("hex");
 const fail = (code, msg, extra) => { throw new LoadChaosError(code, msg, extra); };
 
 function rejectUnknown(obj, allowed) {
-  for (const k of Object.keys(obj)) if (!allowed.includes(k)) fail("unknown_key", `unknown key: ${k}`, { key: k });
+  // Never echo the offending key: it is caller-controlled, unbounded,
+  // and may be secret-shaped. Name the allowlist (constants) instead.
+  for (const k of Object.keys(obj)) {
+    if (!allowed.includes(k)) fail("unknown_key", `unknown key; allowed: ${allowed.join(", ")}`);
+  }
 }
 function isObj(v) { return v !== null && typeof v === "object" && !Array.isArray(v); }
 
@@ -107,7 +111,9 @@ const ASSUMPTION_RANGES = {
 function resolveScaleUsers(input) {
   let users = input.registeredUsers;
   if (input.preset !== undefined) {
-    if (!Object.hasOwn(SCALE_PRESETS, input.preset)) fail("invalid_preset", `unknown preset: ${input.preset}`);
+    if (typeof input.preset !== "string" || !Object.hasOwn(SCALE_PRESETS, input.preset)) {
+      fail("invalid_preset", `preset must be one of: ${Object.keys(SCALE_PRESETS).join(", ")}`);
+    }
     if (users !== undefined && users !== SCALE_PRESETS[input.preset]) {
       fail("invalid_users", "preset and registeredUsers disagree");
     }
@@ -129,7 +135,9 @@ function resolveAssumptions(input) {
     const [lo, hi] = ASSUMPTION_RANGES[k];
     // lo is exclusive only for the zero-floored fractions/rates.
     const belowLo = lo === 0 && k !== "egressBytesPerRun" ? v <= 0 : v < lo;
-    if (typeof v !== "number" || !Number.isFinite(v) || v > hi || belowLo) {
+    const integerOnly = ["eventsPerRun", "bytesPerEvent", "egressBytesPerRun", "retentionDays"].includes(k);
+    if (typeof v !== "number" || !Number.isFinite(v) || v > hi || belowLo
+        || (integerOnly && !Number.isInteger(v))) {
       fail("invalid_assumption", `${k} must be in (${lo}, ${hi}]`, { key: k });
     }
     assumptions[k] = v;
@@ -147,11 +155,14 @@ export function scaleModel(input = {}) {
   rejectUnknown(input, ["preset", "registeredUsers", "assumptions"]);
   const users = resolveScaleUsers(input);
   const assumptions = resolveAssumptions(input);
-  const runsPerDay = Math.round(users * assumptions.dauFraction * assumptions.runsPerDauPerDay);
+  const exactRunsPerDay = users * assumptions.dauFraction * assumptions.runsPerDauPerDay;
+  // Provisioning floor: positive expected activity never rounds to a
+  // zero-activity model (overstatement bounded below 1 run/day).
+  const runsPerDay = Math.max(1, Math.round(exactRunsPerDay));
   const eventsPerDay = runsPerDay * assumptions.eventsPerRun;
   const storageBytesRetained = eventsPerDay * assumptions.bytesPerEvent * assumptions.retentionDays;
   const egressBytesPerDay = runsPerDay * assumptions.egressBytesPerRun;
-  const peakRunsPerSec = (runsPerDay / 86400) * assumptions.peakFactor;
+  const peakRunsPerSec = (exactRunsPerDay / 86400) * assumptions.peakFactor;
   const estimates = [runsPerDay, eventsPerDay, storageBytesRetained, egressBytesPerDay, peakRunsPerSec];
   for (const v of estimates) {
     if (!Number.isFinite(v) || v > Number.MAX_SAFE_INTEGER) fail("scale_overflow", "scale estimate overflowed safe range");
@@ -160,7 +171,8 @@ export function scaleModel(input = {}) {
     registeredUsers: users,
     preset: input.preset ?? null,
     runsPerDay, eventsPerDay, storageBytesRetained, egressBytesPerDay,
-    peakRunsPerSec: Math.round(peakRunsPerSec * 1000) / 1000,
+    // 6dp display rounding, but a positive peak never displays as 0.
+    peakRunsPerSec: Math.round(peakRunsPerSec * 1e6) / 1e6 || peakRunsPerSec,
     assumptions,
   };
 }
@@ -172,7 +184,7 @@ const SCENARIO_KEYS = ["seed", "totalRuns", "arrivalIntervalMs", "arrivalJitterM
   "externalStepFraction", "maxRetries", "maxDurationMs", "faults"];
 
 function numField(s, key, def, lo, hi, code, integer = false) {
-  const v = s[key] ?? def;
+  const v = s[key] === undefined ? def : s[key]; // null is invalid, not "use default"
   if (typeof v !== "number" || !Number.isFinite(v) || v < lo || v > hi || (integer && !Number.isInteger(v))) {
     fail(code, `${key} must be ${integer ? "an integer " : ""}in [${lo}, ${hi}]`, { key });
   }
@@ -203,8 +215,11 @@ function normalizeScenario(s) {
     for (const f of s.faults) {
       if (!isObj(f)) fail("invalid_fault", "each fault must be an object");
       rejectUnknown(f, ["kind", "atMs", "durationMs", "magnitudeMs"]);
-      if (!FAULT_KINDS.includes(f.kind)) fail("invalid_fault_kind", `unknown fault kind: ${f.kind}`);
-      const atMs = f.atMs, durationMs = f.durationMs, magnitudeMs = f.magnitudeMs ?? 0;
+      if (!FAULT_KINDS.includes(f.kind)) {
+        fail("invalid_fault_kind", `fault kind must be one of: ${FAULT_KINDS.join(", ")}`);
+      }
+      const atMs = f.atMs, durationMs = f.durationMs;
+      const magnitudeMs = f.magnitudeMs === undefined ? 0 : f.magnitudeMs;
       if (![atMs, durationMs, magnitudeMs].every((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
           || atMs > LOAD_CHAOS_LIMITS.maxDurationMs || durationMs > LOAD_CHAOS_LIMITS.maxDurationMs
           || magnitudeMs > LOAD_CHAOS_LIMITS.maxDurationMs) {
@@ -461,8 +476,11 @@ const REPORT_COUNT_FIELDS = ["totalRuns", "accepted", "rejected429", "notArrived
   "completed", "failed", "uncertain", "stillQueued", "duplicateCompletions", "uncertainRetried"];
 
 function invalidCountFieldViolations(report) {
+  // Counts are integers within the simulation cap; fractional or
+  // over-cap counts are forged, however well they balance.
   return REPORT_COUNT_FIELDS
-    .filter((f) => typeof report[f] !== "number" || !Number.isFinite(report[f]) || report[f] < 0)
+    .filter((f) => !Number.isInteger(report[f]) || report[f] < 0
+      || report[f] > LOAD_CHAOS_LIMITS.maxRuns)
     .map((f) => `invalid_field:${f}`);
 }
 
@@ -479,15 +497,52 @@ function accountingViolations(report) {
   return violations;
 }
 
-function duplicateCompletionIdViolations(report) {
-  if (!Array.isArray(report.completionIds)) return [];
-  return new Set(report.completionIds).size === report.completionIds.length
-    ? [] : ["duplicate_completion_ids"];
+function idListViolations(report, field, expectedCount) {
+  const ids = report[field];
+  if (ids === null) {
+    // Genuine reports omit ids only above the report cap; null below
+    // it hides duplicates/overlap and is a violation, not a pass.
+    return report.totalRuns > LOAD_CHAOS_LIMITS.maxIdsInReport ? [] : [`missing_ids:${field}`];
+  }
+  // Length bound checked before any Set construction (DoS guard).
+  if (!Array.isArray(ids) || ids.length > LOAD_CHAOS_LIMITS.maxIdsInReport) {
+    return [`invalid_ids:${field}`];
+  }
+  const violations = [];
+  if (ids.length !== expectedCount) violations.push(`id_count_mismatch:${field}`);
+  if (ids.some((id) => !Number.isInteger(id) || id < 0 || id >= report.totalRuns)) {
+    violations.push(`id_out_of_range:${field}`);
+  }
+  if (new Set(ids).size !== ids.length) violations.push(`duplicate_ids:${field}`);
+  return violations;
+}
+
+function idViolations(report) {
+  const violations = [
+    ...idListViolations(report, "completionIds", report.completed),
+    ...idListViolations(report, "uncertainIds", report.uncertain),
+  ];
+  const { completionIds, uncertainIds } = report;
+  if (Array.isArray(completionIds) && Array.isArray(uncertainIds)
+      && completionIds.length <= LOAD_CHAOS_LIMITS.maxIdsInReport
+      && uncertainIds.length <= LOAD_CHAOS_LIMITS.maxIdsInReport) {
+    const completed = new Set(completionIds);
+    if (uncertainIds.some((id) => completed.has(id))) violations.push("id_overlap");
+    const dup = completionIds.length - completed.size;
+    if (report.duplicateCompletions !== dup) violations.push("duplicate_count_mismatch");
+  }
+  return violations;
 }
 
 function invalidRateViolations(report) {
-  return ["errorRate", "uncertainRate"]
-    .filter((f) => typeof report[f] !== "number" || !(report[f] >= 0 && report[f] <= 1))
+  // Rates must recompute from the counts, not merely lie in [0, 1].
+  const expected = {
+    errorRate: report.accepted ? report.failed / report.accepted : 0,
+    uncertainRate: report.accepted ? report.uncertain / report.accepted : 0,
+  };
+  return Object.keys(expected)
+    .filter((f) => typeof report[f] !== "number" || !Number.isFinite(report[f])
+      || Math.abs(report[f] - expected[f]) > 1e-12)
     .map((f) => `invalid_rate:${f}`);
 }
 
@@ -497,9 +552,8 @@ export function checkInvariants(report) {
   const fieldViolations = invalidCountFieldViolations(report);
   const violations = [
     ...fieldViolations,
-    ...(fieldViolations.length ? [] : accountingViolations(report)),
-    ...duplicateCompletionIdViolations(report),
-    ...invalidRateViolations(report),
+    ...(fieldViolations.length ? [] : [...accountingViolations(report),
+      ...idViolations(report), ...invalidRateViolations(report)]),
   ];
   return { ok: violations.length === 0, violations };
 }

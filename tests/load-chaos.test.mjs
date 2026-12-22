@@ -192,3 +192,56 @@ test("harness audit: hash-chained scenario runs, verifiable, copies isolated", (
   audit[0].reportHash = "tampered";
   assert.equal(h.verifyAudit(), true); // returned copies, internal chain intact
 });
+
+test("audit522: error messages never echo unbounded/secret-shaped input verbatim", () => {
+  const secret = "sk-" + "A".repeat(5000);
+  const grab = (fn) => { try { fn(); } catch (e) { return e; } assert.fail("expected throw"); };
+  for (const e of [
+    grab(() => runScenario({ [secret]: 1 })),
+    grab(() => scaleModel({ preset: secret })),
+    grab(() => runScenario({ faults: [{ kind: secret, atMs: 0, durationMs: 1 }] })),
+    grab(() => scaleModel({ preset: "19k", assumptions: { [secret]: 1 } })),
+  ]) {
+    assert.ok(!e.message.includes(secret), e.message.slice(0, 60));
+    assert.ok(e.message.length < 200, `message ${e.message.length} chars`);
+    assert.ok(!String(e.key ?? "").includes(secret));
+  }
+});
+
+test("audit522: checkInvariants rejects forged fractional/inconsistent reports", () => {
+  const r = runScenario(base({ totalRuns: 10 }));
+  assert.equal(checkInvariants(r).ok, true);
+  const forged = [
+    { ...r, totalRuns: 10.5, accepted: 10.5, completed: 10.5 },
+    { ...r, errorRate: 0.9 },
+    { ...r, uncertainRate: 0.5 },
+    { ...r, completionIds: r.completionIds.slice(0, 2) },
+    { ...r, completionIds: r.completionIds.map((id) => id + 100) },
+    { ...r, uncertainIds: ["x", "x", -1] },
+    { ...r, completed: 9, uncertain: 1, uncertainRate: 0.1, uncertainIds: [r.completionIds[0]] },
+    { ...r, completionIds: null, uncertainIds: null },
+    { ...r, completionIds: Array.from({ length: LOAD_CHAOS_LIMITS.maxIdsInReport + 1 }, (_, i) => i) },
+  ];
+  for (const f of forged) assert.equal(checkInvariants(f).ok, false, JSON.stringify(f).slice(0, 120));
+});
+
+test("audit522: preset must be a string; null fields do not silently default", () => {
+  assert.equal(code(() => scaleModel({ preset: ["19k"] })), "invalid_preset");
+  assert.equal(code(() => scaleModel({ preset: { toString: () => "19k" } })), "invalid_preset");
+  assert.equal(code(() => scaleModel({ preset: null })), "invalid_preset");
+  assert.equal(code(() => runScenario({ seed: null })), "invalid_seed");
+  assert.equal(code(() => runScenario({ workers: null })), "invalid_workers");
+  assert.equal(code(() => runScenario({ faults: [{ kind: "clock_skew", atMs: 0, durationMs: 1, magnitudeMs: null }] })), "invalid_fault");
+});
+
+test("audit522: count-like assumptions are integers; tiny scale never rounds to zero activity", () => {
+  for (const k of ["eventsPerRun", "bytesPerEvent", "egressBytesPerRun", "retentionDays"]) {
+    assert.equal(code(() => scaleModel({ preset: "19k", assumptions: { [k]: 1.5 } })), "invalid_assumption", k);
+  }
+  const tiny = scaleModel({ registeredUsers: 1, assumptions: { dauFraction: 0.001, runsPerDauPerDay: 0.001 } });
+  assert.ok(tiny.runsPerDay >= 1 && tiny.eventsPerDay > 0 && tiny.peakRunsPerSec > 0);
+  const m = scaleModel({ preset: "19k" });
+  for (const k of ["runsPerDay", "eventsPerDay", "storageBytesRetained", "egressBytesPerDay"]) {
+    assert.ok(Number.isInteger(m[k]), k);
+  }
+});
