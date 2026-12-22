@@ -11,15 +11,28 @@
  * layer; the governor owns budget math), and a small JSON state blob.
  * Writes are atomic; reads fail closed: a corrupt newest checkpoint falls
  * back to the previous valid one, and a terminal checkpoint never resumes.
+ *
+ * Step 59 audit invariants (resume exactly-once): a checkpoint file is only
+ * valid when its filename seq equals its content seq, it is a regular file
+ * (never a planted symlink) within the size bound, journalSeq never regresses
+ * across ascending checkpointSeq, and terminal is absorbing — anything after
+ * a terminal checkpoint is corrupt evidence, never a resurrection. Publishing
+ * is exclusive (hard-link), so concurrent same-seq writers get exactly one
+ * winner instead of a silent overwrite.
  */
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { writeFileAtomicSync } from "../core/atomic-files.mjs";
 
 export const CHECKPOINT_VERSION = 1;
 export const CHECKPOINT_STATUSES = Object.freeze(["active", "paused", "terminal"]);
 const RUN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_STATE_BYTES = 64 * 1024;
+const MAX_BUDGET_BYTES = 64 * 1024;
+const MAX_JOURNAL_HEAD_CHARS = 256;
+// state + budget caps plus envelope overhead; anything larger on disk was
+// not written by writeCheckpoint and is not parsed into memory as valid.
+const MAX_CHECKPOINT_BYTES = 256 * 1024;
 
 export function validateCheckpoint(cp) {
   if (!cp || typeof cp !== "object" || Array.isArray(cp)) return "checkpoint must be an object";
@@ -27,12 +40,20 @@ export function validateCheckpoint(cp) {
   if (!RUN_ID_RE.test(cp.runId ?? "")) return "invalid runId";
   if (cp.parentRunId != null && !RUN_ID_RE.test(cp.parentRunId)) return "invalid parentRunId";
   if (cp.parentRunId === cp.runId) return "checkpoint cannot be its own parent";
-  if (!Number.isInteger(cp.checkpointSeq) || cp.checkpointSeq < 1) return "checkpointSeq must be a positive integer";
-  if (!Number.isInteger(cp.journalSeq) || cp.journalSeq < 0) return "journalSeq must be a non-negative integer";
-  if (cp.journalHead != null && typeof cp.journalHead !== "string") return "journalHead must be a string or null";
+  if (!Number.isSafeInteger(cp.checkpointSeq) || cp.checkpointSeq < 1) return "checkpointSeq must be a positive safe integer";
+  if (!Number.isSafeInteger(cp.journalSeq) || cp.journalSeq < 0) return "journalSeq must be a non-negative safe integer";
+  if (cp.journalHead != null && (typeof cp.journalHead !== "string" || cp.journalHead.length > MAX_JOURNAL_HEAD_CHARS)) {
+    return `journalHead must be a string of at most ${MAX_JOURNAL_HEAD_CHARS} chars or null`;
+  }
   if (!CHECKPOINT_STATUSES.includes(cp.status)) return "invalid checkpoint status";
-  if (!Number.isFinite(cp.takenAt)) return "takenAt must be a timestamp";
-  if (cp.budget != null && (typeof cp.budget !== "object" || Array.isArray(cp.budget))) return "budget must be an object or null";
+  if (!Number.isFinite(cp.takenAt) || cp.takenAt < 0) return "takenAt must be a non-negative timestamp";
+  if (cp.budget != null) {
+    if (typeof cp.budget !== "object" || Array.isArray(cp.budget)) return "budget must be an object or null";
+    let budgetBytes;
+    try { budgetBytes = Buffer.byteLength(JSON.stringify(cp.budget), "utf8"); }
+    catch { return "budget is not JSON-serializable"; }
+    if (budgetBytes > MAX_BUDGET_BYTES) return `budget exceeds ${MAX_BUDGET_BYTES} bytes`;
+  }
   if (cp.state != null) {
     let bytes;
     try { bytes = Buffer.byteLength(JSON.stringify(cp.state), "utf8"); }
@@ -59,22 +80,83 @@ export function writeCheckpoint(dir, cp) {
   const file = fileFor(dir, cp.runId, cp.checkpointSeq);
   const data = JSON.stringify(cp);
   let existing = null;
-  try { existing = fs.readFileSync(file, "utf8"); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  try {
+    const st = fs.lstatSync(file);
+    // A planted symlink/non-regular file at the checkpoint path is a
+    // conflict, never read through or silently replaced.
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`checkpoint already exists (conflict): ${cp.runId} seq ${cp.checkpointSeq}`);
+    }
+    existing = fs.readFileSync(file, "utf8");
+  } catch (e) { if (e.code !== "ENOENT") throw e; }
   if (existing !== null) {
-    const canonical = (v) => {
-      if (Array.isArray(v)) return v.map(canonical);
-      if (v && typeof v === "object") {
-        return Object.fromEntries(Object.keys(v).sort((a, b) => a.localeCompare(b)).map((k) => [k, canonical(v[k])]));
-      }
-      return v;
-    };
     let same = false;
-    try { same = JSON.stringify(canonical(JSON.parse(existing))) === JSON.stringify(canonical(cp)); } catch { same = false; }
+    try { same = canonicalEqual(JSON.parse(existing), cp); } catch { same = false; }
     if (same) return file;
     throw new Error(`checkpoint already exists (conflict): ${cp.runId} seq ${cp.checkpointSeq}`);
   }
-  writeFileAtomicSync(file, data, { mode: 0o600 });
+  // Ordering invariants vs the existing valid lineage: terminal is
+  // absorbing and journalSeq is monotonic in checkpointSeq, so a stale or
+  // post-terminal snapshot can never become (or corrupt) the resume point.
+  const { checkpoints: lineage } = listCheckpoints(dir, cp.runId);
+  if (lineage.some((c) => c.status === "terminal")) {
+    throw new Error(`checkpoint after terminal refused: ${cp.runId} seq ${cp.checkpointSeq}`);
+  }
+  if (lineage.some((c) => (c.checkpointSeq < cp.checkpointSeq && c.journalSeq > cp.journalSeq) ||
+                           (c.checkpointSeq > cp.checkpointSeq && c.journalSeq < cp.journalSeq))) {
+    throw new Error(`checkpoint journalSeq regression refused (monotonic): ${cp.runId} seq ${cp.checkpointSeq}`);
+  }
+  publishExclusiveSync(dir, file, data, cp);
   return file;
+}
+
+/**
+ * Publish via temp file + hard-link: link(2) fails with EEXIST if the
+ * destination appeared since the existence check, so two concurrent writers
+ * at the same seq cannot both succeed with a silent overwrite (rename would
+ * allow exactly that). An identical snapshot winning the race is still an
+ * idempotent success; a different one is a conflict.
+ */
+function publishExclusiveSync(dir, file, data, cp) {
+  let tmp = null, fd = null;
+  try {
+    for (let attempt = 0; attempt < 8 && fd === null; attempt++) {
+      tmp = path.join(dir, ".tmp-ckpt-" + process.pid + "-" + crypto.randomBytes(6).toString("hex"));
+      try { fd = fs.openSync(tmp, "wx", 0o600); }
+      catch (e) { if (e.code !== "EEXIST") throw e; }
+    }
+    if (fd === null) throw new Error("could not allocate checkpoint temp file");
+    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); fd = null; }
+    try { fs.chmodSync(tmp, 0o600); } catch {}
+    try {
+      fs.linkSync(tmp, file);
+    } catch (e) {
+      if (e.code !== "EEXIST") throw e;
+      let same = false;
+      try {
+        const st = fs.lstatSync(file);
+        if (st.isFile() && !st.isSymbolicLink()) {
+          same = canonicalEqual(JSON.parse(fs.readFileSync(file, "utf8")), cp);
+        }
+      } catch { same = false; }
+      if (!same) throw new Error(`checkpoint already exists (conflict): ${cp.runId} seq ${cp.checkpointSeq}`);
+    }
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    if (tmp) { try { fs.unlinkSync(tmp); } catch {} }
+  }
+}
+
+function canonicalEqual(a, b) {
+  const canonical = (v) => {
+    if (Array.isArray(v)) return v.map(canonical);
+    if (v && typeof v === "object") {
+      return Object.fromEntries(Object.keys(v).sort((x, y) => x.localeCompare(y)).map((k) => [k, canonical(v[k])]));
+    }
+    return v;
+  };
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
 /** All valid checkpoints for a run, ascending seq. Corrupt files are skipped and reported. */
@@ -86,17 +168,36 @@ export function listCheckpoints(dir, runId) {
   const checkpoints = [], corrupt = [];
   for (const name of names.filter((n) => n.startsWith(prefix) && n.endsWith(".json")).sort()) {
     try {
-      const cp = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
-      if (validateCheckpoint(cp) || cp.runId !== runId) corrupt.push(name);
+      // Filename seq is part of the record: canonical decimal, and it must
+      // equal the content seq — a renamed/planted file cannot impersonate a
+      // later (or earlier) resume point.
+      const seqText = name.slice(prefix.length, -".json".length);
+      const fileSeq = /^\d+$/.test(seqText) ? Number(seqText) : NaN;
+      const full = path.join(dir, name);
+      const st = fs.lstatSync(full);
+      if (!Number.isSafeInteger(fileSeq) || String(fileSeq) !== seqText ||
+          st.isSymbolicLink() || !st.isFile() || st.size > MAX_CHECKPOINT_BYTES) {
+        corrupt.push(name); continue;
+      }
+      const cp = JSON.parse(fs.readFileSync(full, "utf8"));
+      if (validateCheckpoint(cp) || cp.runId !== runId || cp.checkpointSeq !== fileSeq) corrupt.push(name);
       else checkpoints.push(cp);
     } catch { corrupt.push(name); }
   }
   checkpoints.sort((a, b) => a.checkpointSeq - b.checkpointSeq);
-  // Duplicate seq on disk is ambiguity: keep first, report the rest corrupt.
-  const seen = new Set(), deduped = [];
+  // Ordering invariants: journalSeq monotonic in checkpointSeq and terminal
+  // absorbing. Violators are corrupt evidence, excluded from the lineage so
+  // resume falls back to the last honest checkpoint (or stays terminal).
+  const deduped = [];
+  let maxJournalSeq = -1, terminalSeen = false;
   for (const cp of checkpoints) {
-    if (seen.has(cp.checkpointSeq)) { corrupt.push(`${runId}.checkpoint-${cp.checkpointSeq}.json (duplicate)`); continue; }
-    seen.add(cp.checkpointSeq); deduped.push(cp);
+    if (terminalSeen || cp.journalSeq < maxJournalSeq) {
+      corrupt.push(`${runId}.checkpoint-${cp.checkpointSeq}.json`);
+      continue;
+    }
+    maxJournalSeq = cp.journalSeq;
+    if (cp.status === "terminal") terminalSeen = true;
+    deduped.push(cp);
   }
   return { checkpoints: deduped, corrupt };
 }
