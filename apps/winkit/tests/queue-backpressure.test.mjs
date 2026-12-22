@@ -13,11 +13,14 @@ const daemon = await import("../public/winkit.mjs");
 const { MAX_PENDING_QUEUE, MAX_PENDING_PER_WORKSPACE, queueAdmission } =
   await import("../daemon/runs/scheduler.mjs");
 
+// apps tree has no enqueueProactiveRun; fill through the schedule path
+// (distinct schedule ids so dedupe never masks admission).
+let seq = 0;
+const fillOne = (store, workspaceId) => daemon.enqueueScheduleRun(store,
+  { id: "s-fill" + (++seq), workspaceId, prompt: "p", everyMinutes: 60, enabled: true }, Date.now());
 const fill = (store, workspaceId, n) => {
   let accepted = 0;
-  for (let i = 0; i < n; i++) {
-    if (daemon.enqueueProactiveRun(store, workspaceId, { prompt: "p" + i, trigger: "watcher" })) accepted++;
-  }
+  for (let i = 0; i < n; i++) if (fillOne(store, workspaceId)) accepted++;
   return accepted;
 };
 
@@ -26,7 +29,7 @@ test("one workspace cannot fill the whole queue and starve another", () => {
   const acceptedA = fill(store, "ws-a", MAX_PENDING_QUEUE);
   assert.equal(acceptedA, MAX_PENDING_PER_WORKSPACE,
     "workspace A is bounded per-workspace, not by the global cap");
-  const itemB = daemon.enqueueProactiveRun(store, "ws-b", { prompt: "hello", trigger: "watcher" });
+  const itemB = fillOne(store, "ws-b");
   assert.ok(itemB, "workspace B still enqueues after A hits its bound");
   assert.equal(store.queue.filter((q) => q.workspaceId === "ws-a").length, MAX_PENDING_PER_WORKSPACE);
 });
@@ -73,13 +76,13 @@ test("a per-workspace-full queue does not consume a one-off schedule", () => {
   assert.ok(daemon.enqueueScheduleRun(store, other, now));
 });
 
-test("load: 20 workspaces x 100 attempts admit fairly, none starves", () => {
+test("load: 20 workspaces x 100 round-robin attempts all admit (not a fairness guarantee)", () => {
   const store = { queue: [] };
   const perWs = new Map();
   for (let round = 0; round < 100; round++) {
     for (let w = 0; w < 20; w++) {
       const id = "ws-" + w;
-      if (daemon.enqueueProactiveRun(store, id, { prompt: "p", trigger: "watcher" })) {
+      if (fillOne(store, id)) {
         perWs.set(id, (perWs.get(id) || 0) + 1);
       }
     }

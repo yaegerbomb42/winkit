@@ -11,7 +11,8 @@ export const MAX_PENDING_QUEUE = 500;
 // Per-workspace share of the global cap (estimate: 10%). Without it one
 // workspace can occupy all 500 pending slots and every other workspace's
 // manual enqueue 429s while its schedules/proactive runs silently drop —
-// a noisy-neighbor denial of service at platform scale.
+// a noisy-neighbor denial of service at platform scale. Bounds one
+// workspace; it is not a fairness guarantee (10x50 can still fill 500).
 export const MAX_PENDING_PER_WORKSPACE = 50;
 export const MAX_TERMINAL_QUEUE = 1000;
 

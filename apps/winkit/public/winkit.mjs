@@ -34,6 +34,7 @@ import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, conte
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
+import { queueAdmission } from "../daemon/runs/scheduler.mjs";
 
 const VERSION = "0.2.0";
 
@@ -9009,6 +9010,8 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
  */
 export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger = "schedule", id = null, advance = true } = {}) {
   if (!store || !schedule) return null;
+  // Capacity before advancing: a full queue must not consume a one-off.
+  if (!queueAdmission(store, schedule.workspaceId).ok) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && (q.status === "queued" || q.status === "running"));
   if (advance) schedule.nextRunAt = nextRunAt(schedule, now);
   if (active) return null;
@@ -9141,6 +9144,12 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
   return updateSchedulerStore((store) => {
+    const admission = queueAdmission(store, workspaceId);
+    if (!admission.ok) throw new HttpError(429,
+      admission.reason === "workspace-queue-full"
+        ? `queue full: workspace pending job limit reached (${admission.workspacePending}/${admission.workspaceLimit}); drain or cancel queued work first`
+        : "queue full: pending job limit reached",
+      { code: admission.reason });
     const item = { id: schedulerId("q"), workspaceId, scheduleId: null, trigger: "manual", ...request, status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
