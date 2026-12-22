@@ -57,6 +57,52 @@ const vote = (verdict, confidence, reasons = [], evidence = []) => ({
   verdict, confidence: clamp(finite(confidence) ? confidence : 0.5, 0, 1), reasons, evidence,
 });
 
+// A cast vote (accept/reject) with malformed confidence is not a vote at
+// 0.5 — it is no vote. Returns the clamped confidence, or null if malformed.
+const castConfidence = (verdict, confidence) => {
+  if (verdict !== "accept" && verdict !== "reject") {
+    return clamp(finite(confidence) ? confidence : 0, 0, 1);
+  }
+  return finite(confidence) ? clamp(confidence, 0, 1) : null;
+};
+
+// Reasons/evidence land in the append-only ledger and snapshots, so they are
+// bounded and JSON-safe: a verifier returning a 5MB string, a function, a
+// BigInt, or a circular object must not bloat or crash the verdict.
+const MAX_REASONS = 20;
+const MAX_REASON_CHARS = 500;
+const MAX_EVIDENCE_ITEMS = 20;
+const MAX_EVIDENCE_CHARS = 1000;
+
+function sanitizeReasons(reasons) {
+  const list = Array.isArray(reasons) ? reasons
+    : reasons == null ? [] : [reasons];
+  return list.slice(0, MAX_REASONS)
+    .map((r) => String(r).slice(0, MAX_REASON_CHARS));
+}
+
+function sanitizeEvidenceValue(value, depth, seen) {
+  if (value == null || typeof value === "boolean") return value ?? null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string") return value.slice(0, MAX_EVIDENCE_CHARS);
+  if (typeof value !== "object") return `[${typeof value}]`; // function/symbol/bigint
+  if (seen.has(value)) return "[circular]";
+  if (depth >= 4) return "[truncated]";
+  seen.add(value);
+  const out = Array.isArray(value)
+    ? value.slice(0, MAX_EVIDENCE_ITEMS).map((v) => sanitizeEvidenceValue(v, depth + 1, seen))
+    : Object.fromEntries(Object.entries(value).slice(0, MAX_EVIDENCE_ITEMS)
+      .map(([k, v]) => [String(k).slice(0, 100), sanitizeEvidenceValue(v, depth + 1, seen)]));
+  seen.delete(value);
+  return out;
+}
+
+function sanitizeEvidence(evidence) {
+  if (!Array.isArray(evidence)) return [];
+  return evidence.slice(0, MAX_EVIDENCE_ITEMS)
+    .map((item) => sanitizeEvidenceValue(item, 0, new Set()));
+}
+
 // ---- arithmetic: a real evaluator, never eval() ---------------------------
 
 /**
@@ -357,11 +403,15 @@ export function juryVerifier({ id = "jury", judges = [], quorum = 2 } = {}) {
         const family = judge.family ?? judge.id;
         const nth = (familyCounts.get(family) ?? 0) + 1;
         familyCounts.set(family, nth);
+        const verdict = VERDICTS.includes(ballot?.verdict) ? ballot.verdict : "abstain";
+        const confidence = castConfidence(verdict, ballot?.confidence);
         ballots.push({
           judgeId: judge.id, family,
-          verdict: VERDICTS.includes(ballot?.verdict) ? ballot.verdict : "abstain",
-          confidence: clamp(finite(ballot?.confidence) ? ballot.confidence : 0.5, 0, 1),
-          reasons: ballot?.reasons ?? [],
+          // Malformed confidence on a cast ballot abstains; it does not
+          // count toward quorum at an invented 0.5.
+          verdict: confidence === null ? "abstain" : verdict,
+          confidence: confidence ?? 0,
+          reasons: sanitizeReasons(ballot?.reasons),
           weight: 1 / Math.sqrt(nth),
         });
       }
@@ -500,9 +550,15 @@ export class VerifierSociety {
     return alpha / (alpha + beta);
   }
 
-  async _runVerifier(entry, claim, ctx, phase) {
+  async _runVerifier(entry, claim, ctx, phase, appliesError = null) {
     const { verifier } = entry;
     const base = { verifierId: verifier.id, kind: verifier.kind ?? "custom", phase };
+    if (appliesError) {
+      entry.record.errors++;
+      return { ...base, verdict: "abstain", tier: tierOf(verifier.kind),
+        confidence: 0, weight: this.weightOf(verifier.id),
+        reasons: [`appliesTo error: ${appliesError.message}`], evidence: [] };
+    }
     try {
       const fn = phase === "challenge" && typeof verifier.challenge === "function"
         ? verifier.challenge.bind(verifier)
@@ -517,14 +573,19 @@ export class VerifierSociety {
       } else {
         result = await result;
       }
-      const verdict = VERDICTS.includes(result?.verdict) && result.verdict !== "escalate"
+      const rawVerdict = VERDICTS.includes(result?.verdict) && result.verdict !== "escalate"
         ? result.verdict : "abstain";
+      const confidence = castConfidence(rawVerdict, result?.confidence);
+      const malformed = confidence === null;
       return {
-        ...base, verdict, tier: tierOf(verifier.kind),
-        confidence: clamp(finite(result?.confidence) ? result.confidence : 0.5, 0, 1),
+        ...base, verdict: malformed ? "abstain" : rawVerdict, tier: tierOf(verifier.kind),
+        confidence: confidence ?? 0,
         weight: this.weightOf(verifier.id),
-        reasons: result?.reasons ?? [],
-        evidence: result?.evidence ?? [],
+        reasons: malformed
+          ? [`malformed confidence on ${rawVerdict} vote; abstaining`,
+            ...sanitizeReasons(result?.reasons)]
+          : sanitizeReasons(result?.reasons),
+        evidence: sanitizeEvidence(result?.evidence),
       };
     } catch (err) {
       // A crashing verifier abstains and is charged an error; it never
@@ -555,12 +616,42 @@ export class VerifierSociety {
    */
   async verify(claim, ctx = {}, opts = {}) {
     const at = finite(opts.at) ? opts.at : this.now();
-    const stakes = STAKES[claim?.stakes] ?? (finite(claim?.stakes) ? clamp(claim.stakes, 0, 3) : 0);
-    const eligible = [...this.verifiers.values()].filter(({ verifier }) =>
-      (!opts.kinds || opts.kinds.includes(verifier.kind)) &&
-      (typeof verifier.appliesTo !== "function" || verifier.appliesTo(claim)));
+    // Stakes fail closed: a present-but-garbled stakes value ("CRITICAL" is
+    // normalized; "critcal", NaN, 2.5) must never silently downgrade to low.
+    // Unknown stakes are treated as critical (human review), honestly.
+    const rawStakes = claim?.stakes;
+    let stakes = 0;
+    let unknownStakes = false;
+    if (rawStakes != null) {
+      const named = typeof rawStakes === "string"
+        ? STAKES[rawStakes.trim().toLowerCase()] : undefined;
+      if (named !== undefined) stakes = named;
+      else if (finite(rawStakes) && Number.isInteger(rawStakes)) {
+        stakes = clamp(rawStakes, 0, 3);
+      } else {
+        stakes = 3;
+        unknownStakes = true;
+      }
+    }
+    const eligible = [];
+    const appliesErrors = new Map();
+    for (const entry of this.verifiers.values()) {
+      const { verifier } = entry;
+      if (opts.kinds && !opts.kinds.includes(verifier.kind)) continue;
+      if (typeof verifier.appliesTo === "function") {
+        try {
+          if (!verifier.appliesTo(claim)) continue;
+        } catch (err) {
+          // A crashing eligibility check abstains visibly; it neither
+          // crashes the verdict nor silently drops the verifier.
+          appliesErrors.set(entry, err);
+        }
+      }
+      eligible.push(entry);
+    }
 
-    let votes = await Promise.all(eligible.map((e) => this._runVerifier(e, claim, ctx, "initial")));
+    let votes = await Promise.all(eligible.map((e) =>
+      this._runVerifier(e, claim, ctx, "initial", appliesErrors.get(e) ?? null)));
     const rounds = [{ round: 0, phase: "initial", votes: structuredClone(votes), margin: this._tally(votes).margin }];
 
     // Adversarial challenge rounds: triggered by a thin margin or by a
@@ -597,7 +688,8 @@ export class VerifierSociety {
           (!entry.adversarial && typeof entry.verifier.challenge === "function") ||
           entry.verifier.acceptsChallenge === true;
         if (!responsive) return null;
-        return this._runVerifier(entry, claim, challengeCtx, "challenge");
+        return this._runVerifier(entry, claim, challengeCtx, "challenge",
+          appliesErrors.get(entry) ?? null);
       }));
       let flips = 0;
       let responded = 0;
@@ -647,12 +739,14 @@ export class VerifierSociety {
     let level = 0;
     let reason = "margin clears threshold for its stakes";
     const requiredMargin = [this.acceptThreshold, 0.45, 0.6, Infinity][stakes];
-    if (cast.length === 0) {
+    if (stakes === 3) {
+      level = 3;
+      reason = unknownStakes
+        ? "unknown stakes value; treated as critical (human review)"
+        : "critical stakes always require human review";
+    } else if (cast.length === 0) {
       level = juryVoted ? 3 : 2;
       reason = "no verifier cast a vote";
-    } else if (stakes === 3) {
-      level = 3;
-      reason = "critical stakes always require human review";
     } else if (hierarchy.applied && hierarchy.tier === "self-report") {
       level = 2;
       reason = hierarchy.reason;
