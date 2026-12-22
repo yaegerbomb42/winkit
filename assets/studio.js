@@ -394,6 +394,28 @@
     agent.innerHTML = "<i></i>" + (ready ? "One agent \u00b7 ready" : "One agent \u00b7 connect a model");
     return r;
   }
+  /* Task draft: the no-model path promises "your task is saved here",
+     so the draft must survive a reload while the user fetches a key.
+     Browser-local only (same store as run history), capped, text only
+     — attachments are never persisted. Cleared once a run is actually
+     accepted; a failed start keeps it. */
+  function taskDraftToStore(value) {
+    const v = String(value ?? "");
+    return v.trim() ? v.slice(0, 20000) : "";
+  }
+  function taskDraftToRestore(stored) {
+    return typeof stored === "string" ? stored.slice(0, 20000) : "";
+  }
+  function clearTaskDraft() {
+    storage.set("taskDraft", "");
+  }
+  /* Programmatic fills must fire "input" or Start readiness, the
+     mission objective, first-run steps, and the saved draft all go
+     stale behind a visibly filled task box. */
+  function setPrompt(value) {
+    $("prompt").value = value;
+    $("prompt").dispatchEvent(new Event("input", { bubbles: true }));
+  }
   const note = (s) => {
     $("note").textContent = s;
   };
@@ -500,7 +522,8 @@
   });
   listen("new-task", () => {
     if (!running) {
-      $("prompt").value = "";
+      setPrompt("");
+      clearTaskDraft();
       attachments = [];
       chips();
       note("");
@@ -517,7 +540,7 @@
     if (b.dataset.block) { if (b.dataset.block === "repo") $("repo").click(); else pane(b.dataset.block, true); }
     if (b.dataset.graphNode) graphGo(b.dataset.graphNode);
     if (b.dataset.idea) {
-      $("prompt").value = ideas[b.dataset.idea][2];
+      setPrompt(ideas[b.dataset.idea][2]);
       $("prompt").focus();
     }
   });
@@ -1641,7 +1664,7 @@
     }
     render();
   }
-  $("direct-form").onsubmit=(e)=>{e.preventDefault();const v=$("direct-input").value.trim();if(!v)return;$("prompt").value=v;$("direct-input").value="";$("mission-objective").textContent=v;note(running?"Saved as your next mission — live steering is not available yet; it will not interrupt this run.":"Saved as your next mission. Press Start mission when ready.");$("studio-start").focus();};
+  $("direct-form").onsubmit=(e)=>{e.preventDefault();const v=$("direct-input").value.trim();if(!v)return;setPrompt(v);$("direct-input").value="";note(running?"Saved as your next mission — live steering is not available yet; it will not interrupt this run.":"Saved as your next mission. Press Start mission when ready.");$("studio-start").focus();};
   listen("mission-history",()=>$("studio-runs").click());
   listen("home-history",()=>$("studio-runs").click());
   $("prompt").addEventListener("input",()=>{const v=$("prompt").value.trim();$("mission-objective").textContent=v||"No task yet.";
@@ -1710,6 +1733,7 @@
         running = true;
         state = "Running";
         observed = true;
+        clearTaskDraft();
       } else {
         const job = runInBrowser(task, currentPreset());
         localRun = active?.run;
@@ -1718,6 +1742,7 @@
         submitting = false;
         sampleTab();
         await job;
+        clearTaskDraft();
         home();
         sampleTab();
       }
@@ -1741,6 +1766,7 @@
     if (!document.hidden) void sync();
   }, 3000);
   $("prompt").oninput = () => {
+    storage.set("taskDraft", taskDraftToStore($("prompt").value));
     refreshStartState();
     const el = $("prompt");
     el.style.height = "";
@@ -1756,7 +1782,9 @@
       pane("g", true);
     } catch { graphNotice = "That graph link could not be read — it may be truncated. Ask for a fresh link."; }
   }
+  $("prompt").addEventListener("input", renderFirstRun);
+  const restoredDraft = taskDraftToRestore(storage.get("taskDraft", ""));
+  if (restoredDraft && !$("prompt").value) setPrompt(restoredDraft);
   layout();
   renderFirstRun();
-  $("prompt").addEventListener("input", renderFirstRun);
 })();
