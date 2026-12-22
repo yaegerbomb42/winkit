@@ -270,6 +270,15 @@ assert.ok(!index.includes("Winkit local-only analytics"),
           "analytics export note must not claim local-only");
 console.log("growth-assets: privacy disclosure ok");
 
+/* Stranger README first screen (lane/stranger-readme): ELI5 hook, install
+   one-liner present (was missing entirely), honest proof table keeps the
+   hosted vmAttach:false limit next to the paired-Mac claim. */
+for (const fact of [/Type what you want\./, /Walk away\./,
+                    /winkit-source\/scripts\/install\.sh/,
+                    /vmAttach:true/, /vmAttach:false/, /3,158/])
+  assert.match(readme, fact, `README stranger surface: ${fact}`);
+console.log("growth-assets: stranger README ok");
+
 /* Public-surface hygiene (hunt27, measured 2026-12-20): the post-ready
    Show HN draft listed Cerebras among "free providers" — it is a $5/30-day
    trial (index.html catalog note), and every other surface labels it so;
