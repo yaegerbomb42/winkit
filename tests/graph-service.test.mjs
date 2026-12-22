@@ -252,3 +252,45 @@ test("meta key cap + label/detail truncation deterministic", () => {
   assert.equal(Object.keys(n.meta).length, GRAPH_LIMITS.metaKeys);
   assert.equal(n.meta.k00, 0);
 });
+
+test("audit-fix: grants/raw-input/restore bounded; share focus totals true", () => {
+  const s = svc(); seed(s);
+  for (let i = 0; i < GRAPH_LIMITS.grantsPerGraph; i++) s.grant("alice", "g1", "u" + i, "viewer");
+  assert.equal(code(() => s.grant("alice", "g1", "one-too-many", "viewer")), "LIMIT");
+  s.grant("alice", "g1", "u0", "editor"); // re-grant existing still allowed
+
+  // Raw edge flood rejected before dedupe/drop processing.
+  assert.equal(code(() => s.putGraph("alice", "flood", {
+    nodes: [N("a", "agent")],
+    edges: Array.from({ length: GRAPH_LIMITS.rawEdges + 1 }, () => ({ from: "x", to: "y" })),
+  })), "LIMIT");
+  const meta = {}; for (let i = 0; i < GRAPH_LIMITS.metaRawKeys + 1; i++) meta["k" + i] = i;
+  assert.equal(code(() => s.putGraph("alice", "metaflood", {
+    nodes: [N("a", "agent", { meta })], edges: [],
+  })), "LIMIT");
+
+  // Restore bounds: total graphs, grants per graph, duplicate grants.
+  assert.equal(code(() => s.restore({ version: 1, graphs: Array.from(
+    { length: GRAPH_LIMITS.maxGraphs + 1 },
+    (_, i) => ({ graphId: "r" + i, ownerId: "o" + i, version: 1, nodes: [], edges: [] })) })), "LIMIT");
+  assert.equal(code(() => s.restore({ version: 1, graphs: [{
+    graphId: "r", ownerId: "o", version: 1, nodes: [], edges: [],
+    grants: Array.from({ length: GRAPH_LIMITS.grantsPerGraph + 1 },
+      (_, i) => ({ granteeId: "u" + i, role: "viewer" })),
+  }] })), "LIMIT");
+  assert.equal(code(() => s.restore({ version: 1, graphs: [{
+    graphId: "r", ownerId: "o", version: 1, nodes: [], edges: [],
+    grants: [{ granteeId: "u", role: "viewer" }, { granteeId: "u", role: "editor" }],
+  }] })), "VALIDATION");
+  assert.equal(s.getGraph("alice", "g1").version, 1); // untouched
+
+  // Share focus totals are the true neighborhood, not the traversal cap.
+  const big = svc();
+  const nodes = [N("hub", "agent")], edges = [];
+  for (let i = 0; i < 2000; i++) { nodes.push(N("n" + i, "tool")); edges.push({ from: "hub", to: "n" + i, type: "uses" }); }
+  big.putGraph("alice", "big", { nodes, edges });
+  const share = big.shareArtifact("alice", "big", { focusId: "hub", depth: 1 });
+  assert.deepEqual(share.totals, { nodes: 2001, edges: 2000 });
+  assert.equal(share.nodes.length, GRAPH_LIMITS.shareNodes);
+  assert.equal(share.truncated, true);
+});

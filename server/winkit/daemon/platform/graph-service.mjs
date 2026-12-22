@@ -17,6 +17,10 @@
 // - atomic writes: content is fully validated/normalized before any state
 //   mutates; a cap/validation failure stores nothing. Restore likewise
 //   builds a fresh state and swaps only on full success.
+// CALLER CONTRACT (wiring slice must enforce): actor ids are trusted
+// input here — the HTTP layer must derive actorId from the authenticated
+// session, never from the request body, and snapshot()/restore() are
+// operator-only (they span every owner).
 // - deterministic sorted output everywhere (nodes by id, edges by
 //   from/to/type, BFS neighbors by id) so hashes and pages are stable.
 import crypto from "node:crypto";
@@ -40,6 +44,11 @@ export const GRAPH_LIMITS = Object.freeze({
   traversalNodes: 1000,
   shareNodes: 300,
   shareEdges: 600,
+  grantsPerGraph: 500,
+  rawEdges: 100000, // pre-dedupe input bound (stored cap is edgesPerGraph)
+  metaRawKeys: 4096,
+  maxGraphs: 50000, // restore bound across owners
+  snapshotBytes: 64 * 1024 * 1024,
 });
 
 const EDGE_TYPE_MAX = 64;
@@ -77,13 +86,15 @@ function cleanMeta(meta) {
   const out = {};
   if (meta == null) return out;
   if (!isObj(meta)) throw validation("node meta must be an object");
+  const keys = Object.keys(meta);
+  if (keys.length > GRAPH_LIMITS.metaRawKeys) throw limit("meta raw key cap exceeded");
   let kept = 0;
-  for (const key of Object.keys(meta).sort(cmp)) {
+  for (const key of keys.sort(cmp)) {
     if (kept >= GRAPH_LIMITS.metaKeys) break;
     if (PROTO_IDS.has(key) || key.length === 0 || key.length > META_KEY_MAX) continue;
     if (isSecretKey(key)) continue;
     const v = meta[key];
-    if (typeof v === "string") out[key] = redactString(v).slice(0, GRAPH_LIMITS.detail);
+    if (typeof v === "string") out[key] = redactString(v.slice(0, 8192)).slice(0, GRAPH_LIMITS.detail);
     else if (typeof v === "number" && Number.isFinite(v)) out[key] = v;
     else if (typeof v === "boolean" || v === null) out[key] = v;
     else continue; // nested objects/arrays/functions never stored
@@ -103,6 +114,9 @@ function normalizeContent(input) {
   const rawEdges = input.edges ?? [];
   if (!Array.isArray(rawNodes)) throw validation("nodes must be an array");
   if (!Array.isArray(rawEdges)) throw validation("edges must be an array");
+  if (rawEdges.length > GRAPH_LIMITS.rawEdges) {
+    throw limit("rawEdges cap " + GRAPH_LIMITS.rawEdges + " exceeded");
+  }
   if (rawNodes.length > GRAPH_LIMITS.nodesPerGraph) {
     throw limit("nodesPerGraph cap " + GRAPH_LIMITS.nodesPerGraph + " exceeded");
   }
@@ -124,8 +138,8 @@ function normalizeContent(input) {
       while (nodes.has(storedId)) storedId = "[redacted]:" + sha256(id).slice(0, 12) + ":" + n++;
     }
     remap.set(id, storedId);
-    const label = raw.label == null ? storedId : redactString(String(raw.label)).slice(0, GRAPH_LIMITS.label);
-    const detail = raw.detail == null ? "" : redactString(String(raw.detail)).slice(0, GRAPH_LIMITS.detail);
+    const label = raw.label == null ? storedId : redactString(String(raw.label).slice(0, 8192)).slice(0, GRAPH_LIMITS.label);
+    const detail = raw.detail == null ? "" : redactString(String(raw.detail).slice(0, 8192)).slice(0, GRAPH_LIMITS.detail);
     nodes.set(storedId, { id: storedId, kind: raw.kind, label, detail, meta: cleanMeta(raw.meta) });
   }
 
@@ -141,7 +155,7 @@ function normalizeContent(input) {
     const rawType = raw.type ?? raw.rel;
     const type = rawType == null || String(rawType).length === 0
       ? "related"
-      : redactString(String(rawType)).slice(0, EDGE_TYPE_MAX);
+      : redactString(String(rawType).slice(0, 8192)).slice(0, EDGE_TYPE_MAX);
     const key = from + "\0" + to + "\0" + type;
     if (edgeKeys.has(key)) { dedupedEdges++; continue; }
     edgeKeys.add(key);
@@ -268,6 +282,9 @@ export class GraphService {
     const { record, role: actorRole } = this.#accessible(actorId, graphId);
     if (actorRole !== "owner") throw forbidden("only the owner can grant access");
     if (granteeId === record.ownerId) throw validation("owner already has full access");
+    if (!record.grants.has(granteeId) && record.grants.size >= GRAPH_LIMITS.grantsPerGraph) {
+      throw limit("grantsPerGraph cap " + GRAPH_LIMITS.grantsPerGraph + " exceeded");
+    }
     record.grants.set(granteeId, role);
     return { graphId, granteeId, role };
   }
@@ -422,11 +439,27 @@ export class GraphService {
     let totalNodes;
     let totalEdges;
     if (focusId !== undefined) {
-      const t = this.traverse(actorId, graphId, focusId, { depth, direction: "both", limit: GRAPH_LIMITS.traversalNodes });
-      orderedIds = t.nodes.map((n) => n.id);
-      totalNodes = t.totalNodes;
-      const idSet = new Set(orderedIds);
-      totalEdges = record.edges.filter((e) => idSet.has(e.from) && idSet.has(e.to)).length;
+      // True neighborhood, not the traversal-capped page: totals must not
+      // understate (graph itself is bounded: 10k nodes / 30k edges).
+      checkId(focusId, "focus id");
+      const ids = new Set(record.nodes.map((n) => n.id));
+      if (!ids.has(focusId)) throw new GraphError("NOT_FOUND", "start node not found");
+      const maxDepth = Math.max(0, Math.min(GRAPH_LIMITS.traversalDepth,
+        Number.isFinite(depth) ? Math.floor(depth) : 2));
+      const adj = this.#adjacency(record, "both");
+      orderedIds = [focusId];
+      const seen = new Set([focusId]);
+      let frontier = [focusId];
+      for (let d = 1; d <= maxDepth && frontier.length; d++) {
+        const next = [];
+        for (const id of frontier) for (const nb of adj.get(id)) {
+          if (seen.has(nb)) continue;
+          seen.add(nb); orderedIds.push(nb); next.push(nb);
+        }
+        frontier = next;
+      }
+      totalNodes = orderedIds.length;
+      totalEdges = record.edges.filter((e) => seen.has(e.from) && seen.has(e.to)).length;
     } else {
       orderedIds = record.nodes.map((n) => n.id);
       totalNodes = record.nodes.length;
@@ -499,12 +532,16 @@ export class GraphService {
    */
   restore(input) {
     let data = input;
+    if (typeof input === "string" && input.length > GRAPH_LIMITS.snapshotBytes) {
+      throw limit("snapshot byte cap exceeded");
+    }
     if (typeof input === "string") {
       try { data = JSON.parse(input); } catch { throw validation("snapshot is not valid JSON"); }
     }
     if (!isObj(data) || data.version !== 1 || !Array.isArray(data.graphs)) {
       throw validation("snapshot must be {version:1, graphs:[...]}");
     }
+    if (data.graphs.length > GRAPH_LIMITS.maxGraphs) throw limit("maxGraphs cap exceeded in snapshot");
     const next = new Map();
     const perOwner = new Map();
     for (const g of data.graphs) {
@@ -522,10 +559,12 @@ export class GraphService {
       const grants = new Map();
       if (g.grants !== undefined) {
         if (!Array.isArray(g.grants)) throw validation("snapshot grants must be an array");
+        if (g.grants.length > GRAPH_LIMITS.grantsPerGraph) throw limit("grantsPerGraph cap exceeded in snapshot");
         for (const gr of g.grants) {
           if (!isObj(gr) || !ROLES.has(gr.role)) throw validation("snapshot grant role must be viewer or editor");
           const granteeId = checkId(gr.granteeId, "grantee id");
           if (granteeId === ownerId) throw validation("snapshot grant to owner");
+          if (grants.has(granteeId)) throw validation("duplicate snapshot grant");
           grants.set(granteeId, gr.role);
         }
       }
