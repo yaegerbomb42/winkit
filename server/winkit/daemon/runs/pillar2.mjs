@@ -303,7 +303,9 @@ export class VerifyTiers {
     if (!Array.isArray(probes)) throw new Error("verify: probes must be an array");
     for (const p of probes) {
       if (!p || typeof p.id !== "string" || !p.id) throw new Error("verify: probe missing id");
-      if (!(p.tier in TIER_RANK)) throw new Error(`verify: unknown tier ${String(p.tier)}`);
+      // Own-property check: `in` admits prototype names ("constructor",
+      // "__proto__", ...) which then sort as NaN and run anyway.
+      if (!Object.hasOwn(TIER_RANK, p.tier)) throw new Error(`verify: unknown tier ${String(p.tier)}`);
       if (typeof p.run !== "function") throw new Error("verify: probe run must be a function");
       const cost = p.costTokens ?? 0;
       if (!Number.isFinite(cost) || cost < 0) throw new Error("verify: invalid costTokens");
