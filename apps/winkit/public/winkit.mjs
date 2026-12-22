@@ -1296,7 +1296,7 @@ export function checkpointPreflight(workTree, { largeFileBytes = LARGE_FILE_BYTE
     try {
       const gi = fs.readFileSync(path.join(dir, ".gitignore"), "utf8");
       rules = [...parentRules, ...parseGitignoreRules(gi, base)];
-    } catch {}
+    } catch (err) { if (err?.code !== "ENOENT") throw err; }
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     for (const e of entries) {
