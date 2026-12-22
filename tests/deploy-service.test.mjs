@@ -150,6 +150,10 @@ test("snapshot manifest integrity: verified / mismatch / missing / extra / unsaf
   assert.equal(extra.state, "Failed"); assert.deepEqual(extra.extra, ["evil.sh"]);
   assert.equal(code(() => verifySnapshotManifest({ commit: C1, files: [{ path: "../etc/passwd", sha256: sha("z") }] }, [])), "invalid_snapshot");
   assert.equal(code(() => verifySnapshotManifest({ commit: "main", files: [] }, [])), "invalid_snapshot");
+  // diff lists are code-unit sorted (uppercase before lowercase), not locale order
+  const unsorted = verifySnapshotManifest({ commit: C1, files: [] },
+    [{ path: "b.sh", content: "1" }, { path: "A.sh", content: "2" }, { path: "a.sh", content: "3" }]);
+  assert.deepEqual(unsorted.extra, ["A.sh", "a.sh", "b.sh"]);
 });
 
 test("install one-liner: pinned+hash-checked safe form only; curl|sh refused", () => {
@@ -158,6 +162,9 @@ test("install one-liner: pinned+hash-checked safe form only; curl|sh refused", (
   assert.ok(cmd.includes("1.1.0") && cmd.includes(sha("inst")) && cmd.includes("sha256sum -c"));
   assert.ok(!/\|\s*(sh|bash)\b/.test(cmd));
   assert.equal(validateInstallCommand(cmd).state, "Verified");
+  // trailing slashes on baseUrl are trimmed (linearly), command unchanged
+  assert.equal(installOneLiner({ version: "1.1.0", commit: C2, artifactSha256: sha("inst"),
+    baseUrl: "https://winkit.live///" }), cmd);
   assert.equal(code(() => installOneLiner({ version: "latest", commit: C2, artifactSha256: sha("i"), baseUrl: "https://winkit.live" })), "invalid_install");
   assert.equal(code(() => installOneLiner({ version: "1.1.0", commit: C2, baseUrl: "https://winkit.live" })), "invalid_install");
   assert.equal(code(() => installOneLiner({ version: "1.1.0", commit: C2, artifactSha256: sha("i"), baseUrl: "http://evil.example" })), "invalid_install");

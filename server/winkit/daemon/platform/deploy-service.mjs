@@ -93,6 +93,53 @@ export function validateReleaseManifest(m) {
     migrationIrreversible: m.migrationIrreversible === true, notes });
 }
 
+// Code-unit order, matching the default Array#sort for strings.
+const byCodeUnit = (a, b) => {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+};
+
+const isSafeSnapshotPath = (p) => typeof p === "string" && p.length > 0 && p.length <= 512
+  && !p.startsWith("/") && !p.includes("\\") && !p.includes("\0")
+  && p.split("/").every((seg) => seg !== ".." && seg !== "." && seg !== "");
+
+function snapshotExpected(files, bad) {
+  const expected = new Map();
+  for (const f of files) {
+    if (!f || typeof f !== "object" || !isSafeSnapshotPath(f.path)
+        || typeof f.sha256 !== "string" || !SHA_RE.test(f.sha256)
+        || expected.has(f.path)) bad(`manifest entry invalid or duplicate: ${String(f?.path).slice(0, 80)}`);
+    expected.set(f.path, f.sha256);
+  }
+  return expected;
+}
+
+function snapshotActual(actual, bad) {
+  const seen = new Map();
+  for (const f of actual) {
+    if (!f || typeof f !== "object" || !isSafeSnapshotPath(f.path) || seen.has(f.path)) {
+      bad(`actual entry invalid or duplicate: ${String(f?.path).slice(0, 80)}`);
+    }
+    let digest;
+    if (typeof f.content === "string") digest = hash(f.content);
+    else if (typeof f.sha256 === "string" && SHA_RE.test(f.sha256)) digest = f.sha256;
+    else bad(`actual entry needs content or sha256: ${f.path}`);
+    seen.set(f.path, digest);
+  }
+  return seen;
+}
+
+function snapshotDiff(expected, seen) {
+  const mismatched = [], missing = [], extra = [];
+  for (const [p, digest] of expected) {
+    if (!seen.has(p)) missing.push(p);
+    else if (seen.get(p) !== digest) mismatched.push(p);
+  }
+  for (const p of seen.keys()) if (!expected.has(p)) extra.push(p);
+  return { mismatched, missing, extra };
+}
+
 // winkit-source snapshot integrity: manifest {commit, files:[{path,
 // sha256, bytes?}]} vs actual entries [{path, content|sha256}].
 // Returns Verified only when every file matches and nothing is extra.
@@ -108,37 +155,12 @@ export function verifySnapshotManifest(manifest, actual) {
   if (!Array.isArray(actual) || actual.length > DEPLOY_LIMITS.maxSnapshotFiles) {
     bad(`actual must be an array <= ${DEPLOY_LIMITS.maxSnapshotFiles}`);
   }
-  const safePath = (p) => typeof p === "string" && p.length > 0 && p.length <= 512
-    && !p.startsWith("/") && !p.includes("\\") && !p.includes("\0")
-    && p.split("/").every((seg) => seg !== ".." && seg !== "." && seg !== "");
-  const expected = new Map();
-  for (const f of manifest.files) {
-    if (!f || typeof f !== "object" || !safePath(f.path)
-        || typeof f.sha256 !== "string" || !SHA_RE.test(f.sha256)
-        || expected.has(f.path)) bad(`manifest entry invalid or duplicate: ${String(f?.path).slice(0, 80)}`);
-    expected.set(f.path, f.sha256);
-  }
-  const seen = new Map();
-  for (const f of actual) {
-    if (!f || typeof f !== "object" || !safePath(f.path) || seen.has(f.path)) {
-      bad(`actual entry invalid or duplicate: ${String(f?.path).slice(0, 80)}`);
-    }
-    let digest;
-    if (typeof f.content === "string") digest = hash(f.content);
-    else if (typeof f.sha256 === "string" && SHA_RE.test(f.sha256)) digest = f.sha256;
-    else bad(`actual entry needs content or sha256: ${f.path}`);
-    seen.set(f.path, digest);
-  }
-  const mismatched = [], missing = [], extra = [];
-  for (const [p, digest] of expected) {
-    if (!seen.has(p)) missing.push(p);
-    else if (seen.get(p) !== digest) mismatched.push(p);
-  }
-  for (const p of seen.keys()) if (!expected.has(p)) extra.push(p);
+  const expected = snapshotExpected(manifest.files, bad);
+  const { mismatched, missing, extra } = snapshotDiff(expected, snapshotActual(actual, bad));
   const ok = !mismatched.length && !missing.length && !extra.length;
   return { state: ok ? "Verified" : "Failed", commit: manifest.commit,
-    files: expected.size, mismatched: mismatched.sort(),
-    missing: missing.sort(), extra: extra.sort() };
+    files: expected.size, mismatched: mismatched.toSorted(byCodeUnit),
+    missing: missing.toSorted(byCodeUnit), extra: extra.toSorted(byCodeUnit) };
 }
 
 // Safe install one-liner: pinned version+commit, download to file,
@@ -158,7 +180,8 @@ export function installOneLiner({ version, commit, artifactSha256, baseUrl } = {
   }
   if (url.username || url.password) bad("baseUrl must not carry credentials");
   if (/[\s'"`$\\;|&<>()]/.test(String(baseUrl))) bad("baseUrl contains shell metacharacters");
-  const base = String(baseUrl).replace(/\/+$/, "");
+  let base = String(baseUrl);
+  while (base.endsWith("/")) base = base.slice(0, -1);
   return `curl -fsSL '${base}/releases/${version}/install.sh' -o /tmp/winkit-install.sh`
     + ` && echo '${artifactSha256}  /tmp/winkit-install.sh' | sha256sum -c -`
     + ` && sh /tmp/winkit-install.sh --version ${version} --commit ${commit}`;
@@ -174,6 +197,93 @@ export function validateInstallCommand(cmd) {
   if (!/--version\s+\d+\.\d+\.\d+/.test(cmd)) bad("install command must pin --version semver");
   if (/latest/.test(cmd)) bad("install command must not reference latest");
   return { state: "Verified" };
+}
+
+const validStages = (stages) => Array.isArray(stages) && stages.length >= 1
+  && stages.length <= DEPLOY_LIMITS.maxStages
+  && !stages.some((p, i) => !isInt(p, 1, 100) || (i > 0 && p <= stages[i - 1]))
+  && stages.at(-1) === 100;
+
+const validHealthGate = (g) => Boolean(g) && isInt(g.minSamples, 1, 100000000)
+  && isInt(g.maxErrorRateBps, 0, 10000) && isInt(g.maxP95Ms, 1, 3600000);
+
+// Snapshot restore re-validation, split out of restore() so each piece
+// stays simple. Every helper throws via bad() on the first defect.
+function assertSnapshotShape(body, bad) {
+  if (!Array.isArray(body.releases) || body.releases.length > DEPLOY_LIMITS.maxReleasesPerScope
+      || !Array.isArray(body.rollouts) || body.rollouts.length > DEPLOY_LIMITS.maxRolloutsPerScope
+      || !Array.isArray(body.flags) || body.flags.length > DEPLOY_LIMITS.maxFlagsPerScope
+      || !Array.isArray(body.audit) || body.audit.length > DEPLOY_LIMITS.maxAuditEntries
+      || typeof body.auditAnchor !== "string" || body.auditAnchor.length > 64) {
+    bad("snapshot shape/bounds invalid");
+  }
+}
+
+function restoreReleases(body, bad) {
+  const releases = new Map();
+  for (const r of body.releases) {
+    let m;
+    try { m = validateReleaseManifest(r); } catch { bad("release shape"); }
+    if (releases.has(m.version) || !Number.isFinite(r.registeredAt)) bad("release shape");
+    releases.set(m.version, { ...m, registeredAt: r.registeredAt });
+  }
+  for (const v of [body.currentVersion, body.previousKnownGoodVersion]) {
+    if (v !== null && !releases.has(v)) bad("current/known-good not in releases");
+  }
+  return releases;
+}
+
+function restoreRolloutRecord(r, releases) {
+  return { rolloutId: r.rolloutId, version: r.version,
+    stages: [...r.stages], stageIndex: r.stageIndex, stagePct: r.stagePct,
+    state: r.state, reason: typeof r.reason === "string" ? r.reason.slice(0, 64) : null,
+    healthGate: { ...r.healthGate },
+    fromVersion: releases.has(r.fromVersion) ? r.fromVersion : null,
+    startedAt: Number.isFinite(r.startedAt) ? r.startedAt : 0,
+    updatedAt: Number.isFinite(r.updatedAt) ? r.updatedAt : 0 };
+}
+
+function restoreRollouts(body, releases, bad) {
+  const rollouts = new Map();
+  let active = 0;
+  for (const r of body.rollouts) {
+    if (!r || typeof r !== "object" || !validId(r.rolloutId) || rollouts.has(r.rolloutId)
+        || !releases.has(r.version)
+        || !["canary", "UNCERTAIN", "promoted", "rolled_back", "aborted"].includes(r.state)
+        || !validStages(r.stages)
+        || !isInt(r.stageIndex, 0, r.stages.length - 1)
+        || r.stagePct !== r.stages[r.stageIndex]
+        || !validHealthGate(r.healthGate)) bad("rollout shape");
+    if (r.state === "canary" || r.state === "UNCERTAIN") active += 1;
+    rollouts.set(r.rolloutId, restoreRolloutRecord(r, releases));
+  }
+  if (active > 1) bad("multiple active rollouts");
+  return rollouts;
+}
+
+function restoreFlags(body, bad) {
+  const flags = new Map();
+  for (const f of body.flags) {
+    if (!f || typeof f !== "object" || typeof f.key !== "string" || !FLAG_RE.test(f.key)
+        || flags.has(f.key) || !isInt(f.rolloutPct, 0, 100)
+        || typeof f.defaultValue !== "boolean" || typeof f.killSwitch !== "boolean"
+        || !Number.isFinite(f.expiresAt)) bad("flag shape");
+    flags.set(f.key, { key: f.key, rolloutPct: f.rolloutPct,
+      defaultValue: f.defaultValue, expiresAt: f.expiresAt,
+      killSwitch: f.killSwitch, createdAt: Number.isFinite(f.createdAt) ? f.createdAt : 0 });
+  }
+  return flags;
+}
+
+function verifyAuditChain(body, bad) {
+  let prev = body.auditAnchor;
+  for (const e of body.audit) {
+    if (!e || typeof e !== "object" || Array.isArray(e) || e.prev !== prev
+        || typeof e.hash !== "string") bad("audit chain");
+    const { hash: h, ...rest } = e;
+    if (hash(JSON.stringify(rest)) !== h) bad("audit chain");
+    prev = h;
+  }
 }
 
 export class DeployService {
@@ -196,13 +306,13 @@ export class DeployService {
   }
 
   #audit(s, event, fields) {
-    const prev = s.audit.length ? s.audit[s.audit.length - 1].hash : s.auditAnchor;
+    const prev = s.audit.length ? s.audit.at(-1).hash : s.auditAnchor;
     const entry = { at: this.#now(), event, ...fields, prev };
     entry.hash = hash(JSON.stringify(entry));
     s.audit.push(entry);
     if (s.audit.length > DEPLOY_LIMITS.maxAuditEntries) {
       const dropped = s.audit.splice(0, s.audit.length - DEPLOY_LIMITS.maxAuditEntries);
-      s.auditAnchor = dropped[dropped.length - 1].hash;
+      s.auditAnchor = dropped.at(-1).hash;
     }
   }
 
@@ -266,7 +376,7 @@ export class DeployService {
     if (!s.releases.has(version)) fail("unknown_release", `version ${String(version).slice(0, 40)} not registered`);
     if (!Array.isArray(stages) || stages.length < 1 || stages.length > DEPLOY_LIMITS.maxStages
         || stages.some((p, i) => !isInt(p, 1, 100) || (i > 0 && p <= stages[i - 1]))
-        || stages[stages.length - 1] !== 100) {
+        || stages.at(-1) !== 100) {
       fail("invalid_rollout", "stages must be strictly increasing percents ending at 100");
     }
     const g = healthGate ?? {};
@@ -308,8 +418,9 @@ export class DeployService {
       return this.#rolloutView(r);
     }
     const errorRateBps = Math.floor((errors * 10000) / samples);
-    const breach = errorRateBps > r.healthGate.maxErrorRateBps ? "error_budget"
-      : p95Ms > r.healthGate.maxP95Ms ? "p95_budget" : null;
+    let breach = null;
+    if (errorRateBps > r.healthGate.maxErrorRateBps) breach = "error_budget";
+    else if (p95Ms > r.healthGate.maxP95Ms) breach = "p95_budget";
     if (breach) {
       r.state = "rolled_back"; r.reason = breach;
       // currentVersion never moved during canary, so known-good stands.
@@ -381,7 +492,7 @@ export class DeployService {
       fail("invalid_subject", "subjectId must be a non-empty string <=256 chars");
     }
     // Deterministic bucket; the subject itself is never stored/logged.
-    const bucket = parseInt(hash(`${key}:${subjectId}`).slice(0, 8), 16) % 10000;
+    const bucket = Number.parseInt(hash(`${key}:${subjectId}`).slice(0, 8), 16) % 10000;
     if (f.killSwitch) return { key, value: f.defaultValue, state: "Verified", reason: "kill_switch", bucket };
     if (this.#now() >= f.expiresAt) {
       return { key, value: f.defaultValue, state: "Degraded", reason: "expired", bucket };
@@ -476,67 +587,11 @@ export class DeployService {
     // Integrity is an unkeyed hash (corruption check, not authenticity):
     // re-validate every record through the same validators as live writes.
     const bad = (m) => fail("snapshot_integrity", m);
-    if (!Array.isArray(body.releases) || body.releases.length > DEPLOY_LIMITS.maxReleasesPerScope
-        || !Array.isArray(body.rollouts) || body.rollouts.length > DEPLOY_LIMITS.maxRolloutsPerScope
-        || !Array.isArray(body.flags) || body.flags.length > DEPLOY_LIMITS.maxFlagsPerScope
-        || !Array.isArray(body.audit) || body.audit.length > DEPLOY_LIMITS.maxAuditEntries
-        || typeof body.auditAnchor !== "string" || body.auditAnchor.length > 64) {
-      bad("snapshot shape/bounds invalid");
-    }
-    const releases = new Map();
-    for (const r of body.releases) {
-      let m;
-      try { m = validateReleaseManifest(r); } catch { bad("release shape"); }
-      if (releases.has(m.version) || !Number.isFinite(r.registeredAt)) bad("release shape");
-      releases.set(m.version, { ...m, registeredAt: r.registeredAt });
-    }
-    for (const v of [body.currentVersion, body.previousKnownGoodVersion]) {
-      if (v !== null && !releases.has(v)) bad("current/known-good not in releases");
-    }
-    const rollouts = new Map();
-    let active = 0;
-    for (const r of body.rollouts) {
-      if (!r || typeof r !== "object" || !validId(r.rolloutId) || rollouts.has(r.rolloutId)
-          || !releases.has(r.version)
-          || !["canary", "UNCERTAIN", "promoted", "rolled_back", "aborted"].includes(r.state)
-          || !Array.isArray(r.stages) || r.stages.length < 1
-          || r.stages.length > DEPLOY_LIMITS.maxStages
-          || r.stages.some((p, i) => !isInt(p, 1, 100) || (i > 0 && p <= r.stages[i - 1]))
-          || r.stages[r.stages.length - 1] !== 100
-          || !isInt(r.stageIndex, 0, r.stages.length - 1)
-          || r.stagePct !== r.stages[r.stageIndex]
-          || !r.healthGate || !isInt(r.healthGate.minSamples, 1, 100000000)
-          || !isInt(r.healthGate.maxErrorRateBps, 0, 10000)
-          || !isInt(r.healthGate.maxP95Ms, 1, 3600000)) bad("rollout shape");
-      if (r.state === "canary" || r.state === "UNCERTAIN") active += 1;
-      rollouts.set(r.rolloutId, { rolloutId: r.rolloutId, version: r.version,
-        stages: [...r.stages], stageIndex: r.stageIndex, stagePct: r.stagePct,
-        state: r.state, reason: typeof r.reason === "string" ? r.reason.slice(0, 64) : null,
-        healthGate: { ...r.healthGate },
-        fromVersion: releases.has(r.fromVersion) ? r.fromVersion : null,
-        startedAt: Number.isFinite(r.startedAt) ? r.startedAt : 0,
-        updatedAt: Number.isFinite(r.updatedAt) ? r.updatedAt : 0 });
-    }
-    if (active > 1) bad("multiple active rollouts");
-    const flags = new Map();
-    for (const f of body.flags) {
-      if (!f || typeof f !== "object" || typeof f.key !== "string" || !FLAG_RE.test(f.key)
-          || flags.has(f.key) || !isInt(f.rolloutPct, 0, 100)
-          || typeof f.defaultValue !== "boolean" || typeof f.killSwitch !== "boolean"
-          || !Number.isFinite(f.expiresAt)) bad("flag shape");
-      flags.set(f.key, { key: f.key, rolloutPct: f.rolloutPct,
-        defaultValue: f.defaultValue, expiresAt: f.expiresAt,
-        killSwitch: f.killSwitch, createdAt: Number.isFinite(f.createdAt) ? f.createdAt : 0 });
-    }
-    // Verify audit hash chain before trusting it.
-    let prev = body.auditAnchor;
-    for (const e of body.audit) {
-      if (!e || typeof e !== "object" || Array.isArray(e) || e.prev !== prev
-          || typeof e.hash !== "string") bad("audit chain");
-      const { hash: h, ...rest } = e;
-      if (hash(JSON.stringify(rest)) !== h) bad("audit chain");
-      prev = h;
-    }
+    assertSnapshotShape(body, bad);
+    const releases = restoreReleases(body, bad);
+    const rollouts = restoreRollouts(body, releases, bad);
+    const flags = restoreFlags(body, bad);
+    verifyAuditChain(body, bad); // verify audit hash chain before trusting it
     const s = this.#scope(scopeId, true);
     s.releases = releases; s.rollouts = rollouts; s.flags = flags;
     s.currentVersion = body.currentVersion;
