@@ -849,6 +849,51 @@ function safeProviderBase(base, hasKey) {
   return (u.origin + u.pathname).replace(/\/+$/, "");
 }
 
+/* Repair the pastes strangers actually make before safeProviderBase
+   judges them: a scheme-less address copied from an Ollama box or a
+   provider doc ("192.168.1.50:11434/v1", "api.groq.com/openai/v1")
+   failed URL parsing outright, and an endpoint URL pasted as the base
+   (".../v1/chat/completions") saved, then every call appended the path
+   again. Scheme inference mirrors safeProviderBase's host classes
+   (private/loopback/.local -> http, everything else -> https); an
+   explicit scheme is never rewritten, so a keyed public-http base is
+   still refused by the guard, not laundered by normalization. */
+function normalizeConnectBase(raw) {
+  let base = String(raw || "").trim().replace(/\/+$/, "");
+  if (!base) return "";
+  if (base.startsWith("//")) base = base.slice(2);
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(base)) {
+    const host = (base.startsWith("[")
+      ? base.slice(1, base.indexOf("]"))
+      : base.split("/")[0].split(":")[0]).toLowerCase();
+    const priv = host === "localhost" || host.endsWith(".localhost") ||
+      host === "::1" || host.startsWith("127.") || host.endsWith(".local") ||
+      host.startsWith("10.") || host.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\./.test(host);
+    base = (priv ? "http://" : "https://") + base;
+  }
+  return base.replace(/\/(chat\/completions|models)$/i, "");
+}
+
+/* Keys get pasted as "Bearer <key>" (copied from a curl example) or
+   wrapped in quotes (copied from a .env line); sent verbatim both are
+   rejected by the provider as a bad key. Strip only that wrapping —
+   the key itself is never altered. Callers normalize before the
+   key-egress check, so a saved key cannot ride to a new host by
+   wearing a prefix. */
+function normalizePastedKey(raw) {
+  let key = String(raw || "").trim();
+  for (let i = 0; i < 2; i++) {
+    if (key.length > 1 &&
+        ((key[0] === '"' && key.endsWith('"')) ||
+         (key[0] === "'" && key.endsWith("'"))))
+      key = key.slice(1, -1).trim();
+    key = key.replace(/^bearer\s+/i, "").trim();
+  }
+  return key;
+}
+
 function loadSettings() {
   try {
     const parsed = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
@@ -2026,7 +2071,7 @@ function renderSetup(keepProviderFocus) {
 }
 function refreshSetupSave() {
   const p = PROVIDERS[setupProvider];
-  const missingKey = !p.local && !$("api-key").value.trim();
+  const missingKey = !p.local && !normalizePastedKey($("api-key").value);
   const missingAccount = !!p.requiresAccountId && !$("account-id").value.trim();
   $("setup-save").disabled = missingKey || missingAccount;
   let hint = "";
@@ -2056,13 +2101,14 @@ async function saveSetup() {
   btn.disabled = true;
   try {
     if (p.local) {
-      const ollama = $("ollama-url").value.trim() || PROVIDERS.ollama.base;
+      const ollama = normalizeConnectBase($("ollama-url").value) || PROVIDERS.ollama.base;
       if (!validHttpUrl(ollama)) throw new ProviderError(0, "That Ollama address is not a valid http(s) URL. It usually looks like http://localhost:11434/v1 — fix it and validate again.");
-      settings.ollamaUrl = ollama.replace(/\/+$/, "");
+      settings.ollamaUrl = ollama;
+      $("ollama-url").value = ollama;
     }
-    const runnerCheck = $("runner-url").value.trim();
+    const runnerCheck = normalizeConnectBase($("runner-url").value);
     if (runnerCheck && !validHttpUrl(runnerCheck)) throw new ProviderError(0, "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7777 — fix it, or clear the field to run in this tab.");
-    const key = p.local ? "" : $("api-key").value.trim();
+    const key = p.local ? "" : normalizePastedKey($("api-key").value);
     if (!p.local && !key) throw new ProviderError(0, "Paste a " + p.name + " key first, or pick Ollama local if you run models on this machine.");
     if (p.requiresAccountId) {
       settings.cloudflareAccountId = $("account-id").value.trim();
@@ -2077,8 +2123,9 @@ async function saveSetup() {
     settings.model = offered.includes(chosen) && chosen !== "openrouter/free" ? chosen
       : preferredModel(setupProvider, offered);
     if (!p.local) settings.keys[setupProvider] = key;
-    const runner = $("runner-url").value.trim().replace(/\/+$/, "");
+    const runner = normalizeConnectBase($("runner-url").value);
     settings.runnerUrl = runner;
+    if (runner) $("runner-url").value = runner;
     saveSettings();
     settings.runConfig = normalizeRunConfig(Object.assign({}, runConfig(),
       { power: p.local ? "ollama" : (p.notFree ? "paid" : "free") }));
@@ -4177,7 +4224,7 @@ $("setup-back").addEventListener("click", () => { pendingTask = null; show("home
 $("setup-save").addEventListener("click", saveSetup);
 $("daemon-pair-btn").addEventListener("click", async () => {
   const status = $("setup-status");
-  const base = $("runner-url").value.trim().replace(/\/+$/, "") || DEFAULT_RUNNER;
+  const base = normalizeConnectBase($("runner-url").value) || DEFAULT_RUNNER;
   if (!validHttpUrl(base)) {
     status.className = "err";
     status.textContent = "That daemon address is not a valid http(s) URL. It usually looks like http://localhost:7777 — fix it and pair again.";
