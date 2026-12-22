@@ -2405,6 +2405,13 @@ async function computerAction(kind) {
   }
   await refreshComputerPane();
 }
+/* VM card header (first paint): driven only by real daemon state below.
+   "Live" + green dot only for a running session with a real screen. */
+function setVmCardState(label, live) {
+  const el = $("vm-state"), dot = $("vm-dot");
+  if (el) el.textContent = label;
+  if (dot) dot.className = live ? "on" : "";
+}
 async function refreshComputerPane() {
   const rows = $("computer-rows");
   const render = (items) => { rows.innerHTML = items.map(([k, v]) =>
@@ -2421,6 +2428,7 @@ async function refreshComputerPane() {
       ["Model", hasUsableModel() ? PROVIDERS[settings.providerId].name + " · " + effectiveModel(settings.providerId) : "None connected yet"]
     ]);
     computerSetScreenText("No live screen: no daemon computer is paired. This placeholder never fakes a desktop.");
+    setVmCardState("Not paired yet", false);
     return;
   }
   computerBase = base;
@@ -2441,6 +2449,7 @@ async function refreshComputerPane() {
     items.push(["Computer", "Daemon reachable but not paired — pair it to see whether its computer is enabled and to request a session."]);
     render(items);
     computerSetScreenText("Daemon reachable but not paired. Pair it to run tasks on that computer; no screen is shown until a real one exists.");
+    setVmCardState("Daemon reachable · not paired", false);
     return;
   }
   try {
@@ -2467,6 +2476,7 @@ async function refreshComputerPane() {
       items.push(["Computer", "Not enabled on this daemon: it has no /computer/state route yet — redeploy the daemon from current main to get computer sessions."]);
       render(items);
       computerSetScreenText("No live screen: this daemon does not offer computer sessions yet. Nothing is faked.");
+      setVmCardState("Paired · computer not enabled", false);
       return;
     }
     if (!r.ok || !r.data) {
@@ -2476,6 +2486,7 @@ async function refreshComputerPane() {
       items.push(["Computer", "Could not read computer state (" + detail + ") — state UNCERTAIN, so no controls are offered."]);
       render(items);
       computerSetScreenText("No live screen: computer state could not be read from the daemon (UNCERTAIN). Nothing is faked.");
+      setVmCardState("Paired · state UNCERTAIN", false);
       return;
     }
     state = r.data;
@@ -2485,6 +2496,7 @@ async function refreshComputerPane() {
     items.push(["Computer", "Could not ask the daemon for computer state — state UNCERTAIN, so no controls are offered."]);
     render(items);
     computerSetScreenText("No live screen: computer state is UNCERTAIN. Nothing is faked.");
+    setVmCardState("Paired · state UNCERTAIN", false);
     return;
   }
   const feasibility = state.feasibility || {};
@@ -2522,6 +2534,7 @@ async function refreshComputerPane() {
     computerShowControls(false);
     render(items);
     computerSetScreenText("No live screen: the computer is not enabled on this daemon. Nothing is faked.");
+    setVmCardState("Paired · computer not enabled", false);
     return;
   }
   computerShowControls(true);
@@ -2529,6 +2542,7 @@ async function refreshComputerPane() {
     items.push(["Session", "None yet — request a computer and it will queue or start on the daemon."]);
     render(items);
     computerSetScreenText("No live screen yet: no computer session. Request one and the real screen appears here only once it is running.");
+    setVmCardState("Paired · no session yet", false);
   } else {
     const sState = String(session.state || "unknown").toLowerCase();
     // Container evidence (#413): claimed running/paused with a vanished
@@ -2544,11 +2558,14 @@ async function refreshComputerPane() {
     if (degraded) {
       computerSetScreenText("DEGRADED: " + String(evidence.detail || ("session claims " + sState + " but container is " + String(evidence.container || "unknown") + "; ensure/resume to reconcile")) +
         ". No live screen is shown for a computer that is not actually there; nothing is faked.");
+      setVmCardState("DEGRADED · not live", false);
     } else if (sState === "running" && session.screen && session.screen.novncPath) {
       const p = String(session.screen.novncPath);
       computerSetScreenFrame(/^https?:\/\//.test(p) ? p : base + (p.startsWith("/") ? p : "/" + p));
+      setVmCardState("Live", true);
     } else if (sState === "running") {
       computerSetScreenText("Computer is running, but the daemon reported no screen endpoint — so no picture is shown rather than a faked one.");
+      setVmCardState("Running · no screen reported", false);
     } else if (sState === "queued") {
       computerSetScreenText("Queued" + (session.position != null ? " — position " + session.position : "") +
         ". No screen until the session is actually running; nothing is faked while you wait.");
@@ -2559,6 +2576,8 @@ async function refreshComputerPane() {
     } else {
       computerSetScreenText("Session " + sState + ". No live screen; request a computer to start a new session.");
     }
+    if (!degraded && !(sState === "running" && session.screen && session.screen.novncPath) && sState !== "running")
+      setVmCardState("Paired · " + sState, false);
   }
   computerSyncButtons();
   computerScheduleTimers();

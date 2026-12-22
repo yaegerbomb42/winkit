@@ -11,7 +11,7 @@ const sw = read("sw.js");
 const manifest = JSON.parse(read("manifest.webmanifest"));
 const redirect = read("apps/winkit/index.html");
 const touched = { "index.html": html, "sw.js": sw, "apps/winkit/index.html": redirect };
-assert.ok(sw.includes("winkit-v2-2026-12-21-15"), "service worker cache version bumped for the updated shell");
+assert.ok(sw.includes("winkit-v2-2026-12-21-16"), "service worker cache version bumped for the updated shell");
 
 /* Inline JS must at least parse. */
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
@@ -586,3 +586,14 @@ assert.ok(js.includes("evidence") && js.includes("degraded"), "VM pane reads ses
 assert.ok(js.includes("DEGRADED"), "VM pane labels degraded session state");
 assert.ok(/degraded[\s\S]{0,400}ensure\/resume to reconcile/.test(js) || js.includes("evidence.detail"), "degraded VM pane shows evidence detail / reconcile step");
 console.log("vm degraded-label checks passed");
+
+/* VM card header must not claim "live" from a saved pairing token alone:
+   daemon unreachable / computer disabled / queued / paused / degraded are
+   not a live screen. Only a running session with a real screen endpoint
+   earns the Live label + green dot; refreshComputerPane drives the header. */
+assert.ok(!studioJs.includes("Paired · live"), "VM card never claims live from pairing token alone");
+assert.ok(js.includes("setVmCardState"), "computer refresh drives VM card header state");
+assert.ok(js.includes("DEGRADED · not live"), "degraded session header says not live");
+assert.ok(js.includes("Paired · state UNCERTAIN"), "uncertain computer state header is honest");
+assert.ok(/running[\s\S]{0,300}novncPath[\s\S]{0,300}setVmCardState\("Live", true\)/.test(js), "Live label only for running session with real screen");
+console.log("vm card honest-live checks passed");
