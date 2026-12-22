@@ -1248,6 +1248,19 @@ async function chatOnce(id, key, model, messages, signal, opts) {
 const VIEWS = ["home", "setup", "run", "output", "past", "dashboard", "chat"];
 let currentView = "home";
 window.markStudioView = () => { currentView = "studio"; };
+/* One shell at a time: while the studio overlay is visible the legacy
+   .wrap shell behind it must not stay tabbable / readable as a second
+   duplicated task bar. inert + aria-hidden follow every show/hide. */
+function syncStudioShell() {
+  const wrap = document.querySelector(".wrap");
+  if (!wrap) return;
+  const studioOpen = !$("studio").hidden;
+  if ("inert" in wrap) wrap.inert = studioOpen;
+  if (studioOpen) wrap.setAttribute("aria-hidden", "true");
+  else wrap.removeAttribute("aria-hidden");
+}
+new MutationObserver(syncStudioShell).observe($("studio"), { attributes: true, attributeFilter: ["hidden"] });
+syncStudioShell();
 function show(view) {
   if (window.leaveStudio) window.leaveStudio(view);
   for (const v of VIEWS) $("view-" + v).hidden = v !== view;
