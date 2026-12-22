@@ -66,7 +66,7 @@
 <header class="bar"><button id="brand" aria-label="Winkit home"><svg viewBox="0 0 36 32" fill="none" aria-hidden="true"><path d="M3 7l6 18 8-18 6 18 10-18" stroke="currentColor" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/></svg>Winkit</button><nav class="topnav" aria-label="Primary"><button data-nav="task">Agent</button><button data-nav="t">Trajectory</button><button data-nav="m">Models</button><button data-nav="c">Connect</button><button data-nav="g">Graph</button></nav><span class="spacer"></span><span id="agent-state" class="not-ready"><i></i>One agent · connect a model</span><button id="new-task" hidden>+ New task</button><button id="studio-runs">${icon("history")}<span>History</span></button>${square("preferences", "Settings (S)", "gear")}</header>
 <main id="landing">
 <aside class="rail" id="home-mission-left" aria-label="Models and contexts"><p class="rail-k">THE BRAIN</p><h3>Many models.<br>One agent.</h3><div id="home-models" class="mini">Connect models. Winkit picks the right one for each step.</div><button class="rail-btn" data-nav="m">Models</button><hr><h3>Contexts</h3><div id="home-contexts" class="mini">Self-managed. Small. Compacted often.</div><button class="rail-btn" data-nav="x">Contexts</button><hr><h3>History</h3><button id="home-history" class="rail-btn" type="button">Saved runs</button></aside>
-<section id="task-col"><p class="eyebrow">THE ULTIMATE ONE-AGENT SYSTEM</p><h1>Get work done<br><em>without staying<br>to watch.</em></h1><p id="tagline">Type the job. Winkit routes your models, manages its contexts and tools, checkpoints every step, and comes back with proof — or says UNCERTAIN.</p>
+<section id="task-col"><p class="eyebrow">THE ULTIMATE ONE-AGENT SYSTEM</p><h1>Get work done <em>without staying to watch.</em></h1><p id="tagline">Type the job. Winkit routes your models, manages its contexts and tools, checkpoints every step, and comes back with proof — or says UNCERTAIN.</p>
 <form id="compose" novalidate><textarea id="prompt" rows="3" placeholder="What should get done? Paste a GitHub link, files, or just say it…" aria-label="Task" required></textarea><div id="attachments"></div>
 <div id="tools">${square("attach", "Attach files", "clip")}<input type="file" id="upload" multiple hidden>${square("repo", "Attach GitHub repository", "git")}<span class="sep"></span>
 <label class="chip" title="Run for">${icon("clock")}<span id="length-label"></span>${icon("down")}<select id="length-choice" aria-label="Run for">${options}</select></label>
@@ -209,8 +209,8 @@
       `<span>${sum.total ? sum.total + " things imported from " + text(sum.sources.join(", ")) : "Nothing leaves this browser. Secrets are stripped on import."}</span>` +
       `<button type="button" id="first-run-dismiss" aria-label="Dismiss first run">×</button></div>` +
       `<ol id="first-run-steps">${steps.map((x) => `<li class="${x.done ? "done" : ""}"><b>${x.done ? "✓ " : ""}${text(x.label)}</b><span>${text(x.hint)}</span></li>`).join("")}</ol>` +
-      `<div class="row"><button type="button" id="first-run-import" class="go">Import ChatGPT / Claude / Cursor / OpenCode / GitHub / bookmarks</button>` +
-      `<button type="button" id="first-run-model">Connect a model</button></div>` +
+      `<div class="row"><button type="button" id="first-run-model" class="go">Connect a model — free or local</button>` +
+      `<button type="button" id="first-run-import">Import your life over</button></div>` +
       (sugg.length ? `<div class="row">${sugg.map((x) => `<button type="button" class="sugg" data-sugg="${text(x)}">${text(x)}</button>`).join("")}</div>` : ""));
     listen("first-run-dismiss", () => { storage.set("firstRunDismissed", true); renderFirstRun(); });
     listen("first-run-import", () => pane("i", true));
