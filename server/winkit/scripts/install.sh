@@ -63,7 +63,9 @@ Installer options (passed through to install.mjs):
   --uninstall      Remove install artifacts, keep your data (--purge --yes deletes it)
   --json           Machine-readable output
 
-Winkit needs Node.js 22+ (22 LTS or newer). Docker is optional:
+WINKIT_INSTALL_BASE_URL may point the piped download at a mirror; it must be
+https (http only for loopback). Winkit needs Node.js 22+ (22 LTS or newer).
+Docker is optional:
 only the computer-use VM needs it. On Windows use scripts/install.ps1 and WSL2.
 EOF
 }
@@ -75,7 +77,7 @@ have() {
 check_environment() {
   local dry_run=$1
   local os arch arch_label os_label os_ok node_ok node_detail node_major node_version
-  local npm_detail docker_cmd docker_detail candidate colima_found orbstack_found desktop_found
+  local npm_detail npm_ok git_detail docker_cmd docker_detail candidate colima_found orbstack_found desktop_found
 
   os=$(uname -s 2>/dev/null || printf 'unknown')
   arch=$(uname -m 2>/dev/null || printf 'unknown')
@@ -123,10 +125,20 @@ check_environment() {
     node_detail="v${node_version} is too old (need >= ${MIN_NODE_MAJOR})"
   fi
 
+  npm_ok=1
   if have npm; then
     npm_detail=$(npm --version 2>/dev/null || printf 'found')
   else
-    npm_detail="not found (usually ships with Node.js)"
+    # The installer runs npm ci / npm run build; without npm the install
+    # cannot work, so --check must fail rather than print next steps.
+    npm_ok=0
+    npm_detail="not found (required: the installer runs npm ci; it usually ships with Node.js)"
+  fi
+
+  if have git; then
+    git_detail="found"
+  else
+    git_detail="not found (the one-command install clones with git; installing from a checkout does not need it)"
   fi
 
   docker_cmd=""
@@ -172,6 +184,7 @@ check_environment() {
   printf '  %-8s %s\n' "os" "$os_label"
   printf '  %-8s %s\n' "node" "$node_detail"
   printf '  %-8s %s\n' "npm" "$npm_detail"
+  printf '  %-8s %s\n' "git" "$git_detail"
   printf '  %-8s %s\n' "docker" "$docker_detail"
   if have ollama; then
     printf '  %-8s %s\n' "ollama" "found (the installer reuses it and pulls the model your hardware tier recommends)"
@@ -188,6 +201,10 @@ check_environment() {
   fi
   if [ "$node_ok" -eq 0 ]; then
     printf '\nInstall Node.js %s+ from %s and re-run --check.\n' "$MIN_NODE_MAJOR" "$NODE_DOWNLOAD_URL"
+    return 1
+  fi
+  if [ "$npm_ok" -eq 0 ]; then
+    printf '\nInstall npm (it ships with Node.js %s+ from %s) and re-run --check.\n' "$MIN_NODE_MAJOR" "$NODE_DOWNLOAD_URL"
     return 1
   fi
   if [ "$node_major" -lt "$RECOMMENDED_NODE_MAJOR" ]; then
@@ -207,8 +224,14 @@ check_environment() {
   return 0
 }
 
+# Download one installer module. The protocol is pinned for the initial
+# request and every redirect, so an https base can never be downgraded.
+fetch_file() {
+  curl -fsSL --proto "=$1" --proto-redir "=$1" "$2" -o "$3"
+}
+
 run_installer() {
-  local here tmp base status
+  local here tmp base proto status
 
   # Local checkout only when invoked as a real file next to install.mjs.
   # Piped via stdin, $0 is the shell name and there is no local installer.
@@ -221,7 +244,7 @@ run_installer() {
             # Strip --helper; the rest are helper.mjs flags (array-safe).
             helper_args=()
             for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-            exec node "$here/helper.mjs" "${helper_args[@]}"
+            exec node "$here/helper.mjs" ${helper_args[@]+"${helper_args[@]}"}
           fi
         done
         exec node "$here/install.mjs" "$@"
@@ -235,25 +258,41 @@ run_installer() {
   fi
 
   base=${WINKIT_INSTALL_BASE_URL:-$DEFAULT_INSTALL_BASE_URL}
+  while case "$base" in */) true ;; *) false ;; esac; do base=${base%/}; done
+  # Piped mode downloads code and executes it: refuse a cleartext or
+  # non-http base (loopback http is allowed for a local dev mirror) and
+  # any embedded credentials, before fetching anything.
+  case "$base" in
+    *' '*|*://*@*)
+      printf '%s\n' "WINKIT_INSTALL_BASE_URL must be an https URL without credentials (got: $base)" >&2
+      return 1
+      ;;
+    https://*) proto=https ;;
+    http://127.0.0.1|http://127.0.0.1[:/]*|http://localhost|http://localhost[:/]*|'http://[::1]'|'http://[::1]'[:/]*) proto=http ;;
+    *)
+      printf '%s\n' "WINKIT_INSTALL_BASE_URL must be an https URL (http only for loopback; got: $base)" >&2
+      return 1
+      ;;
+  esac
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/winkit-install.XXXXXX")
   trap 'rm -rf "$tmp"' EXIT INT TERM
   mkdir -p "$tmp/scripts/lib" "$tmp/shared"
-  curl -fsSL "$base/install.mjs" -o "$tmp/scripts/install.mjs"
-  curl -fsSL "$base/lib/install-config.mjs" -o "$tmp/scripts/lib/install-config.mjs"
-  curl -fsSL "$base/lib/helper.mjs" -o "$tmp/scripts/lib/helper.mjs"
-  curl -fsSL "$base/lib/atomic-write.mjs" -o "$tmp/scripts/lib/atomic-write.mjs"
-  curl -fsSL "${base%/scripts}/shared/hardware.mjs" -o "$tmp/shared/hardware.mjs"
-  curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
-  curl -fsSL "$base/local-service.mjs" -o "$tmp/scripts/local-service.mjs"
+  fetch_file "$proto" "$base/install.mjs" "$tmp/scripts/install.mjs"
+  fetch_file "$proto" "$base/lib/install-config.mjs" "$tmp/scripts/lib/install-config.mjs"
+  fetch_file "$proto" "$base/lib/helper.mjs" "$tmp/scripts/lib/helper.mjs"
+  fetch_file "$proto" "$base/lib/atomic-write.mjs" "$tmp/scripts/lib/atomic-write.mjs"
+  fetch_file "$proto" "${base%/scripts}/shared/hardware.mjs" "$tmp/shared/hardware.mjs"
+  fetch_file "$proto" "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
+  fetch_file "$proto" "$base/local-service.mjs" "$tmp/scripts/local-service.mjs"
   # Helper files only when --helper was requested (plain installs fetch
   # exactly what install.mjs imports, nothing more). Same layout as the
   # repo so relative imports resolve.
   for a in "$@"; do
     if [ "$a" = "--helper" ]; then
-      curl -fsSL "$base/helper.mjs" -o "$tmp/scripts/helper.mjs"
+      fetch_file "$proto" "$base/helper.mjs" "$tmp/scripts/helper.mjs"
       # helper.mjs imports lib/helper.mjs (already fetched above) + shared/hardware.mjs (fetched above); no other modules.
-      curl -fsSL "$base/lib/service-unit.mjs" -o "$tmp/scripts/lib/service-unit.mjs"
-      curl -fsSL "${base%/scripts}/shared/ollama-catalog.mjs" -o "$tmp/shared/ollama-catalog.mjs"
+      fetch_file "$proto" "$base/lib/service-unit.mjs" "$tmp/scripts/lib/service-unit.mjs"
+      fetch_file "$proto" "${base%/scripts}/shared/ollama-catalog.mjs" "$tmp/shared/ollama-catalog.mjs"
       break
     fi
   done
@@ -264,7 +303,7 @@ run_installer() {
       entry="$tmp/scripts/helper.mjs"
       helper_args=()
       for b in "$@"; do [ "$b" = "--helper" ] || helper_args+=("$b"); done
-      set -- "${helper_args[@]}"
+      set -- ${helper_args[@]+"${helper_args[@]}"}
       break
     fi
   done
