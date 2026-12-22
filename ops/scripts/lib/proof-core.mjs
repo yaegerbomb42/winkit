@@ -145,6 +145,94 @@ export function formatCheckTable(result = {}) {
   return lines.join("\n");
 }
 
+/* ───────────────────────── replay evidence + token budget ───────────────────────── */
+
+// Step kinds that carry model output. The prompt echo ("user"), session
+// banner ("system"), tool inputs/results and thinking are not evidence the
+// model answered: the proof nonce and expected answer are both in the
+// prompt, so matching them anywhere in the payload passes a run that never
+// replied (or whose only "111" is a timestamp/seq/token count).
+const OUTPUT_STEP_KINDS = new Set(["assistant", "result"]);
+
+/**
+ * Grade a replay payload as proof evidence.
+ * - integrity missing or not explicitly ok -> UNCERTAIN (never assumed ok)
+ * - no steps -> UNCERTAIN; nonce absent from every step -> FAIL (wrong run)
+ * - nonce/expected only outside model-output steps -> FAIL (prompt echo)
+ * `expected` is the answer fragment required in the same output step as the
+ * nonce (default proof task: "111"); pass null for a custom task with no
+ * fixed answer, where the nonce in model output is the evidence.
+ */
+export function evaluateReplayEvidence(payload, { nonce, expected = "111" } = {}) {
+  const p = payload && typeof payload === "object" ? payload : {};
+  const integrity = p.integrity;
+  if (!integrity || integrity.ok !== true) {
+    const why = !integrity
+      ? "replay carries no integrity verdict; unverified is not ok"
+      : `replay integrity unverified (gaps=${(integrity.gaps || []).length}, corrupt=${integrity.corrupt ?? 0}, truncatedTail=${!!integrity.truncatedTail}, invalidAt=${integrity.invalidAt ?? "?"})`;
+    return { verdict: VERDICT.UNCERTAIN, detail: why, evidence: { integrity: integrity ?? null } };
+  }
+  const steps = Array.isArray(p.steps) ? p.steps : [];
+  if (!steps.length) return { verdict: VERDICT.UNCERTAIN, detail: "replay has no steps; nothing to verify" };
+  const text = (s) => `${s?.title || ""}\n${s?.detail || ""}`;
+  if (nonce && !steps.some((s) => text(s).includes(nonce))) {
+    return { verdict: VERDICT.FAIL, detail: `replay does not contain the proof token ${nonce}; evidence does not match this run` };
+  }
+  const output = steps.filter((s) => OUTPUT_STEP_KINDS.has(String(s?.kind || "")));
+  const answered = output.some((s) => {
+    const t = text(s);
+    return (!nonce || t.includes(nonce)) && (expected == null || t.includes(String(expected)));
+  });
+  if (!answered) {
+    return {
+      verdict: VERDICT.FAIL,
+      detail: `no assistant/result step contains ${nonce ? `the proof token ${nonce}` : "model output"}${expected != null ? ` and expected answer ${JSON.stringify(String(expected))}` : ""}; prompt echo is not an answer`,
+      evidence: { steps: steps.length, outputSteps: output.length },
+    };
+  }
+  return {
+    verdict: VERDICT.PASS,
+    detail: `replay verified: ${steps.length} steps, integrity ok, answer in model output`,
+    evidence: { steps: steps.length, outputSteps: output.length, integrity },
+  };
+}
+
+const tokenCount = (v) => {
+  if (v == null || v === "") return null; // Number(null) is 0, not a budget
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
+};
+
+/**
+ * Grade provider-reported token usage from a replay summary. Input is the
+ * total the provider billed as input (cache included, matching journal
+ * accounting). Missing split is UNCERTAIN when required/budgeted — a total
+ * alone cannot prove an input budget — and SKIP (measured, ungraded) when
+ * neither is asked for. Over budget is FAIL with the real numbers.
+ */
+export function evaluateTokenBudget(summary, { maxInputTokens = null, requireTokens = false } = {}) {
+  const s = summary && typeof summary === "object" ? summary : {};
+  const tokens = {
+    inputTokens: tokenCount(s.inputTokens),
+    outputTokens: tokenCount(s.outputTokens),
+    cacheTokens: tokenCount(s.cacheTokens),
+    tokensUsed: tokenCount(s.tokensUsed),
+  };
+  const budget = tokenCount(maxInputTokens);
+  const graded = requireTokens || budget != null;
+  if (tokens.inputTokens == null) {
+    return graded
+      ? { verdict: VERDICT.UNCERTAIN, detail: "no provider-reported input-token split in replay summary; input budget unmeasurable (legacy accounting or provider reported no usage)", evidence: { tokens, maxInputTokens: budget } }
+      : { verdict: VERDICT.SKIP, detail: "no provider-reported input-token split recorded (pass --require-tokens or --max-input-tokens to grade it)", evidence: { tokens } };
+  }
+  const measured = `provider-reported input ${tokens.inputTokens} tok (output ${tokens.outputTokens ?? "?"}, cache ${tokens.cacheTokens ?? "?"}, total ${tokens.tokensUsed ?? "?"})`;
+  if (budget != null && tokens.inputTokens > budget) {
+    return { verdict: VERDICT.FAIL, detail: `${measured} exceeds input budget ${budget}`, evidence: { tokens, maxInputTokens: budget } };
+  }
+  if (!graded) return { verdict: VERDICT.SKIP, detail: `${measured}; no budget requested`, evidence: { tokens } };
+  return { verdict: VERDICT.PASS, detail: budget != null ? `${measured} within input budget ${budget}` : measured, evidence: { tokens, maxInputTokens: budget } };
+}
+
 /* ───────────────────────── quota / header reconciliation ───────────────────────── */
 
 const DIMENSION_SUFFIX = Object.freeze({

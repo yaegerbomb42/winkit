@@ -127,5 +127,14 @@ test('journal accounting: negative/absurd result usage and negative cost never p
     type: 'result', total_cost_usd: -4.5,
     usage: { input_tokens: -5000, output_tokens: 1e20, cache_read_input_tokens: -3, cache_creation_input_tokens: 40 },
   });
-  assert.deepEqual(journal.meta.accounting, { cacheTokens: 40, tokensUsed: 40, costKnown: false, costUsd: 0 });
+  assert.deepEqual(journal.meta.accounting, { inputTokens: 40, outputTokens: 0, cacheTokens: 40, tokensUsed: 40, costKnown: false, costUsd: 0 });
+});
+
+test('journal accounting: provider input/output split persists (input cache-inclusive)', (t) => {
+  const dir = temp(t);
+  const journal = new RunJournal('usage-split', { dir });
+  journal.append({ type: 'result', total_cost_usd: 0.01,
+    usage: { input_tokens: 800, output_tokens: 12, cache_read_input_tokens: 100, cache_creation_input_tokens: 50 } });
+  assert.deepEqual(journal.meta.accounting,
+    { inputTokens: 950, outputTokens: 12, cacheTokens: 150, tokensUsed: 962, costKnown: true, costUsd: 0.01 });
 });

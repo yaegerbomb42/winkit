@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   VERDICT, PROOF_DEADLINE_MS, aggregateVerdicts, createDeadline,
-  runChecksIsolated, formatCheckTable,
+  runChecksIsolated, formatCheckTable, evaluateReplayEvidence, evaluateTokenBudget,
 } from "../../ops/scripts/lib/proof-core.mjs";
 
 test("ten-minute deadline is the default and every check shares it", () => {
@@ -95,4 +95,32 @@ test("check table starts with the verdict and keeps every check visible", async 
   assert.match(table, /health/);
   assert.match(table, /replay/);
   assert.match(table, /no replay/);
+});
+
+test("replay evidence: prompt echo and stray 111 never pass; answer must be model output", () => {
+  const ok = { ok: true, gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null };
+  const echoOnly = { integrity: ok, steps: [
+    { kind: "user", title: "Prompt", detail: "reply PROOF n1 111" },
+    { kind: "system", title: "Session started", detail: "111 tools" },
+    { kind: "assistant", title: "Assistant", detail: "done" },
+  ] };
+  assert.equal(evaluateReplayEvidence(echoOnly, { nonce: "n1" }).verdict, VERDICT.FAIL);
+  const answered = { integrity: ok, steps: [...echoOnly.steps,
+    { kind: "result", title: "Run finished", detail: "PROOF n1 111" }] };
+  assert.equal(evaluateReplayEvidence(answered, { nonce: "n1" }).verdict, VERDICT.PASS);
+  assert.equal(evaluateReplayEvidence({ steps: answered.steps }, { nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateReplayEvidence({ integrity: { ...ok, ok: false }, steps: answered.steps }, { nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateReplayEvidence({ integrity: ok, steps: [] }, { nonce: "n1" }).verdict, VERDICT.UNCERTAIN);
+  // Custom task: nonce in output suffices, no fixed answer demanded.
+  assert.equal(evaluateReplayEvidence(answered, { nonce: "n1", expected: null }).verdict, VERDICT.PASS);
+});
+
+test("token budget: real split graded, missing split UNCERTAIN when graded, SKIP when not", () => {
+  const summary = { inputTokens: 950, outputTokens: 12, cacheTokens: 150, tokensUsed: 962 };
+  assert.equal(evaluateTokenBudget(summary, { maxInputTokens: 1000 }).verdict, VERDICT.PASS);
+  assert.equal(evaluateTokenBudget(summary, { maxInputTokens: 100 }).verdict, VERDICT.FAIL);
+  assert.equal(evaluateTokenBudget(summary, {}).verdict, VERDICT.SKIP);
+  assert.equal(evaluateTokenBudget({ tokensUsed: 962 }, { maxInputTokens: 1000 }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateTokenBudget(null, { requireTokens: true }).verdict, VERDICT.UNCERTAIN);
+  assert.equal(evaluateTokenBudget({ inputTokens: -5 }, { requireTokens: true }).verdict, VERDICT.UNCERTAIN);
 });

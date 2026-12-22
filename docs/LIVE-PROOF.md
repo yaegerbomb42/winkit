@@ -71,16 +71,25 @@ directory) and the scorecards take `--out FILE`.
    until terminal. `completed`/`done` passes; `error`/`failed` fails;
    `stopped`/`uncertain`/`unknown-outcome` is `UNCERTAIN`. On deadline the
    run is stopped (unless `--keep-running`) and the check is `FAIL`.
-4. **replay** - `GET /runs/:id/replay`: integrity must verify, steps must
-   exist, and the proof token plus the answer must be present. A missing
-   replay endpoint is `UNCERTAIN` (cannot re-read the evidence), a bad hash
+4. **replay** - `GET /runs/:id/replay`: integrity must be explicitly ok
+   (absent integrity is `UNCERTAIN`, never assumed), steps must exist, and
+   the proof token plus the answer must appear in an assistant/result step
+   — the prompt echo contains both, so matching anywhere would pass a run
+   that never replied. A missing replay endpoint is `UNCERTAIN`, a bad hash
    chain is `UNCERTAIN`, and evidence that does not match this run is `FAIL`.
-5. **computer-session** - only with `--computer`: create a session, wait for
+   A custom `--task` drops the fixed answer unless `--expect TEXT` pins one.
+5. **token-budget** - provider-reported input/output/cache split from the
+   replay summary (input is cache-inclusive). `--max-input-tokens 1000`
+   grades the tiny-proof target: over budget is `FAIL` with the real
+   numbers, a missing split (legacy run, provider reported no usage) is
+   `UNCERTAIN`, and with no budget/`--require-tokens` it records the
+   measured split as `SKIP`. Synthetic estimates never count here.
+6. **computer-session** - only with `--computer`: create a session, wait for
    `running`, take a snapshot, delete it. No VM/capacity is `UNCERTAIN`; a
    mounted-but-broken computer API is `FAIL`.
-6. **quota-headers** - reconcile rate-limit headers seen during the run with
+7. **quota-headers** - reconcile rate-limit headers seen during the run with
    `--ledger`; no headers is `SKIP` (or `UNCERTAIN` with `--require-quota`).
-7. **deadline** - total elapsed vs budget; over budget is `FAIL`.
+8. **deadline** - total elapsed vs budget; over budget is `FAIL`.
 
 The default prompt is arithmetic on purpose: it has an objectively checkable
 answer, so a run that "succeeded" without doing the work fails replay
