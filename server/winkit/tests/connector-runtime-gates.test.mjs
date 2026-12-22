@@ -149,3 +149,52 @@ test("legacy connected record without a stored grant keeps full-manifest semanti
   r = await call("POST", "/platform/approvals", { idempotencyKey: "l2", action: "email.send", connector: "gmail", title: "Send" }, "bob");
   assert.equal(r.status, 201);
 });
+
+test("record present but never connected and no grant fails closed, not allowed-unknown", async () => {
+  const { routes, call, dispatched } = setup();
+  routes.extensionStore.write("alice", {
+    entries: { gmail: { id: "gmail", installed: true, enabled: true, connected: false, version: "1.0.0" } },
+    journal: [],
+  });
+  const r = await call("POST", "/platform/approvals", { idempotencyKey: "nc1", action: "email.send", connector: "gmail", title: "Send" });
+  assert.equal(r.status, 403, "no connection + no grant must not enqueue");
+  assert.equal(r.body.code, "connector_not_connected");
+  assert.equal(dispatched(), 0);
+});
+
+test("keyless install records an explicit grant; narrower connect grant is never widened by install", async () => {
+  const { routes, call } = setup();
+  let r = await call("POST", "/platform/connectors/search/connect", { scopes: ["web.fetch"] });
+  assert.equal(r.status, 200);
+  r = await call("POST", "/platform/extensions/search/install", {});
+  assert.equal(r.status, 200);
+  assert.deepEqual(routes.extensionStore.read("alice").entries.search.grantedScopes, ["web.fetch"],
+    "install preserves the narrower connect grant");
+  r = await call("POST", "/platform/approvals", { idempotencyKey: "k1", action: "web.search", connector: "search", title: "Search" });
+  assert.equal(r.status, 403, "search outside the fetch-only grant is refused");
+  assert.equal(r.body.code, "scope_not_granted");
+  // Fresh user: plain keyless install materializes the manifest grant explicitly.
+  r = await call("POST", "/platform/extensions/media/install", {}, "carol");
+  assert.equal(r.status, 200);
+  assert.deepEqual(routes.extensionStore.read("carol").entries.media.grantedScopes,
+    ["media:generate", "media:transcribe"]);
+  r = await call("POST", "/platform/approvals", { idempotencyKey: "k2", action: "media.generate", connector: "media", title: "Gen" }, "carol");
+  assert.equal(r.status, 201, "granted keyless action still flows");
+});
+
+test("connect grant-persistence failure is an honest error, never silent ok", async () => {
+  const { routes, call } = setup();
+  const orig = routes.extensionStore.markConnected.bind(routes.extensionStore);
+  routes.extensionStore.markConnected = () => { throw new Error("disk full"); };
+  let r = await call("POST", "/platform/connectors/gmail/connect", { ...gmailCreds, scopes: ["gmail.readonly"] });
+  assert.equal(r.status, 500, "grant not recorded must not report success");
+  assert.equal(r.body.ok, false);
+  assert.equal(r.body.grantRecorded, false);
+  assert.match(r.body.error, /grant/i);
+  routes.extensionStore.markConnected = orig;
+  r = await call("POST", "/platform/connectors/gmail/connect", { ...gmailCreds, scopes: ["gmail.readonly"] });
+  assert.equal(r.status, 200, "reconnect records the grant");
+  assert.equal(r.body.grantRecorded, true);
+  r = await call("POST", "/platform/approvals", { idempotencyKey: "p1", action: "email.send", connector: "gmail", title: "Send" });
+  assert.equal(r.status, 403, "narrow grant enforced after reconnect");
+});
