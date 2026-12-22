@@ -23,11 +23,14 @@ import { CACHE_READ_FACTOR, CACHE_WRITE_FACTOR } from "./route-outcomes.mjs";
 export const COST_OPTIMIZER_VERSION = 1;
 export const MAX_CANDIDATES = 512;
 const MAX_TOKENS = 100_000_000;
-const TIER_RANK = { fast: 1, balanced: 2, frontier: 3 };
+const TIER_RANK = Object.assign(Object.create(null), { fast: 1, balanced: 2, frontier: 3 });
 
 const finiteNonNeg = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+const MAX_PRICE_PER_M = 100_000;
 const validPrice = (p) => p && finiteNonNeg(p.input) && finiteNonNeg(p.output)
+  && p.input <= MAX_PRICE_PER_M && p.output <= MAX_PRICE_PER_M
   ? { input: p.input, output: p.output } : null;
+const positive = (price) => price && (price.input > 0 || price.output > 0);
 
 /**
  * Price resolution with provenance. reported > list > free-local > unknown.
@@ -36,11 +39,17 @@ const validPrice = (p) => p && finiteNonNeg(p.input) && finiteNonNeg(p.output)
  */
 function resolveCandidatePrice(candidate) {
   const reported = validPrice(candidate?.reportedPrice);
-  if (reported) return { price: reported, source: "reported" };
   const list = validPrice(candidate?.listPrice);
-  if (list && (list.input > 0 || list.output > 0)) return { price: list, source: "list" };
+  // A $0/invalid price claim contradicting a positive price never wins:
+  // a paid model must not rank as $0 because one field said so.
+  if (positive(reported)) return { price: reported, source: "reported" };
+  if (positive(list)) return { price: list, source: "list" };
+  const invalidClaim = (candidate?.reportedPrice != null && !reported)
+    || (candidate?.listPrice != null && !list);
+  if (invalidClaim) return { price: null, source: "unknown" };
   if (candidate?.freeLocal === true) return { price: { input: 0, output: 0 }, source: "free-local" };
-  if (list) return { price: list, source: "list" }; // explicit $0 list price
+  // Explicit $0 list/reported price on a non-free candidate is not proof
+  // of free: unknown, never silent $0.
   return { price: null, source: "unknown" };
 }
 
@@ -49,7 +58,9 @@ function validateWorkload(workload) {
   for (const k of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"]) {
     if (w[k] != null && (!finiteNonNeg(w[k]) || w[k] > MAX_TOKENS)) return `workload.${k} invalid`;
   }
-  if (w.inputTokens == null && w.outputTokens == null) return "workload tokens missing";
+  // Both sides required (explicit 0 allowed): omission is unknown, not 0 —
+  // a missing output side ranked $1000/M-output models at $0.
+  if (w.inputTokens == null || w.outputTokens == null) return "workload tokens missing (input and output both required)";
   return null;
 }
 
@@ -77,11 +88,14 @@ export function estimateCost(candidate, workload = {}) {
   // cache tokens price at the full input rate (conservative, disclosed).
   let readFactor = 1, writeFactor = 1;
   if (cacheRead > 0 || cacheWrite > 0) {
-    if (candidate?.cacheSupported === true) {
-      readFactor = CACHE_READ_FACTOR;
-      writeFactor = CACHE_WRITE_FACTOR;
+    const rf = candidate?.cacheReadFactor, wf = candidate?.cacheWriteFactor;
+    if (candidate?.cacheSupported === true && finiteNonNeg(rf) && rf <= 2 && finiteNonNeg(wf) && wf <= 2) {
+      // Per-candidate factors only: another provider's constants are not
+      // provenance for this candidate's discount.
+      readFactor = rf;
+      writeFactor = wf;
     } else {
-      notes.push("cache support not confirmed — cache tokens priced at full input rate");
+      notes.push("cache factors not confirmed for this candidate — cache tokens priced at full input rate");
     }
   }
   let cost = (input * price.input + cacheRead * price.input * readFactor
@@ -91,13 +105,16 @@ export function estimateCost(candidate, workload = {}) {
   let batchDiscountBps = 0;
   if (workload.batch === true && cost > 0) {
     const bps = candidate?.batchDiscountBps;
-    if (candidate?.batchSupported === true && finiteNonNeg(bps) && bps > 0 && bps <= 9000) {
+    const plan = workload.batchPlan;
+    const verdict = plan ? evaluateBatch({ ...plan, discountBps: bps }).verdict : "uncertain";
+    if (candidate?.batchSupported === true && finiteNonNeg(bps) && bps > 0 && bps <= 9000 && verdict === "batch") {
       batchDiscountBps = bps;
       cost *= 1 - bps / 10_000;
     } else {
-      notes.push("batch discount not confirmed — full rate applied");
+      notes.push("batch discount/plan not confirmed — full rate applied");
     }
   }
+  if (!Number.isFinite(cost)) return { costUsd: null, priceSource: source, breakdown: null, notes: [...notes, "cost overflow — UNCERTAIN"] };
   return {
     costUsd: cost,
     priceSource: source,
@@ -111,22 +128,36 @@ export function estimateCost(candidate, workload = {}) {
  * requiresTools?, requiresVision?, minCapabilityTier?, budgetUsd?,
  * maxLatencyMs?}. Unknown capability data never satisfies a requirement.
  */
-export function checkConstraints(candidate, req = {}, estimate = null) {
+export function checkConstraints(candidate, req = {}, _estimate = null) {
   const reasons = [];
   if (!candidate || typeof candidate !== "object") return { ok: false, reasons: ["candidate invalid"] };
-  if (candidate.enabled === false) reasons.push("profile/model disabled");
+  req = req && typeof req === "object" ? req : {};
+  if (typeof candidate.model !== "string" || !candidate.model
+    || typeof candidate.profileId !== "string" || !candidate.profileId) reasons.push("candidate identity missing");
+  if (candidate.enabled !== undefined && candidate.enabled !== true) reasons.push("profile/model disabled");
   if (candidate.cooling) reasons.push("cooling down");
-  if (req.contextTokens != null) {
-    if (!finiteNonNeg(req.contextTokens)) reasons.push("context requirement invalid (NaN/negative)");
-    else if (!finiteNonNeg(candidate.contextWindow) || candidate.contextWindow === 0) reasons.push("context window unknown — cannot prove sufficient");
-    else if (candidate.contextWindow < req.contextTokens) reasons.push("context window too small");
+  if ((req.privacy === "local" || req.localOnly === true) && candidate.local !== true) {
+    reasons.push("privacy local-only — candidate is not local");
+  }
+  // Context requirement is derived from the workload when not stated:
+  // input+cache+output must fit one request window.
+  const w = req.workload ?? {};
+  const derived = [w.inputTokens, w.outputTokens, w.cacheReadTokens, w.cacheWriteTokens]
+    .every((v) => v == null || finiteNonNeg(v))
+    ? (w.inputTokens ?? 0) + (w.outputTokens ?? 0) + (w.cacheReadTokens ?? 0) + (w.cacheWriteTokens ?? 0) : 0;
+  const contextNeed = Math.max(finiteNonNeg(req.contextTokens) ? req.contextTokens : 0, derived);
+  if (req.contextTokens != null && !finiteNonNeg(req.contextTokens)) {
+    reasons.push("context requirement invalid (NaN/negative)");
+  } else if (contextNeed > 0) {
+    if (!finiteNonNeg(candidate.contextWindow) || candidate.contextWindow === 0) reasons.push("context window unknown — cannot prove sufficient");
+    else if (candidate.contextWindow < contextNeed) reasons.push("context window too small");
   }
   if (req.requiresTools && candidate.supportsTools !== true) reasons.push("tool support not confirmed");
   if (req.requiresVision && candidate.supportsVision !== true) reasons.push("vision support not confirmed");
   if (req.minCapabilityTier != null) {
-    const need = TIER_RANK[req.minCapabilityTier];
+    const need = Object.hasOwn(TIER_RANK, req.minCapabilityTier) ? TIER_RANK[req.minCapabilityTier] : null;
     if (!need) reasons.push("minCapabilityTier invalid");
-    else if (!TIER_RANK[candidate.capabilityTier]) reasons.push("capability tier unknown — cannot prove sufficient");
+    else if (!Object.hasOwn(TIER_RANK, candidate.capabilityTier)) reasons.push("capability tier unknown — cannot prove sufficient");
     else if (TIER_RANK[candidate.capabilityTier] < need) reasons.push("capability tier below minimum");
   }
   if (req.maxLatencyMs != null) {
@@ -137,7 +168,9 @@ export function checkConstraints(candidate, req = {}, estimate = null) {
   if (req.budgetUsd != null) {
     if (!finiteNonNeg(req.budgetUsd)) reasons.push("budget invalid (NaN/negative)");
     else {
-      const est = estimate ?? estimateCost(candidate, req.workload ?? {});
+      // Always recompute: a supplied estimate is not bound to this
+      // candidate/workload and could be forged/stale.
+      const est = estimateCost(candidate, req.workload ?? {});
       if (est.costUsd == null) reasons.push("cost unknown — cannot prove within budget");
       else if (est.costUsd > req.budgetUsd) reasons.push("over budget");
     }
@@ -151,7 +184,7 @@ export function checkConstraints(candidate, req = {}, estimate = null) {
  */
 export function savingsProof(selectedEstimate, baselineEstimate, baselineModel = null) {
   const sel = selectedEstimate?.costUsd, base = baselineEstimate?.costUsd;
-  const known = finiteNonNeg(sel) && finiteNonNeg(base);
+  const known = finiteNonNeg(sel) && finiteNonNeg(base) && sel <= 1e12 && base <= 1e12;
   return {
     baselineModel: baselineModel ?? null,
     baselineCostUsd: finiteNonNeg(base) ? base : null,
@@ -167,6 +200,7 @@ export function savingsProof(selectedEstimate, baselineEstimate, baselineModel =
  * UNCERTAIN, never an assumed saving.
  */
 export function evaluateBatch({ itemCount, minBatchSize, waitMs, deadlineSlackMs, discountBps } = {}) {
+  // null-safe: destructuring default only covers undefined
   const reasons = [];
   if (!finiteNonNeg(itemCount) || !finiteNonNeg(minBatchSize) || minBatchSize < 1) {
     return { verdict: "uncertain", reasons: ["batch size inputs invalid"] };
@@ -196,13 +230,20 @@ const localityRank = (c, est) => (c.local === true && est.priceSource === "free-
  * savings baseline is req.baseline, or the most expensive sufficient
  * known-cost candidate when no baseline is named.
  */
+const KNOWN_REQ_KEYS = new Set(["workload", "contextTokens", "requiresTools", "requiresVision",
+  "minCapabilityTier", "budgetUsd", "maxLatencyMs", "baseline", "explicitModel", "explicitProfileId",
+  "privacy", "localOnly"]);
 export function optimizeRoute(candidates, req = {}) {
   const notes = [];
+  req = req && typeof req === "object" ? req : {};
   const badWorkload = validateWorkload(req.workload ?? {});
-  const badReq = badWorkload
+  const unknownKeys = Object.keys(req).filter((k) => !KNOWN_REQ_KEYS.has(k));
+  const badReq = (unknownKeys.length ? `unknown request keys (fail closed, possible typo): ${unknownKeys.join(",").slice(0, 120)}` : null)
+    || (req.privacy != null && !["local", "cloud", "any"].includes(req.privacy) ? "privacy invalid" : null)
+    || badWorkload
     || (req.budgetUsd != null && !finiteNonNeg(req.budgetUsd) ? "budget invalid (NaN/negative)" : null)
     || (req.contextTokens != null && !finiteNonNeg(req.contextTokens) ? "context requirement invalid (NaN/negative)" : null)
-    || (req.minCapabilityTier != null && !TIER_RANK[req.minCapabilityTier] ? "minCapabilityTier invalid" : null)
+    || (req.minCapabilityTier != null && !Object.hasOwn(TIER_RANK, req.minCapabilityTier) ? "minCapabilityTier invalid" : null)
     || (req.maxLatencyMs != null && !finiteNonNeg(req.maxLatencyMs) ? "latency requirement invalid (NaN/negative)" : null);
   if (badReq) {
     return { selected: null, selectedEstimate: null, ranked: [], rejected: [], mode: "invalid-request", savings: savingsProof(null, null), reasons: [badReq], notes };
@@ -232,13 +273,20 @@ export function optimizeRoute(candidates, req = {}) {
     return a.index - b.index;
   });
   if (!ranked.length) {
-    return { selected: null, selectedEstimate: null, ranked, rejected, mode: "none", savings: savingsProof(null, null), reasons: ["no candidate satisfies the hard constraints"], notes };
+    return { selected: null, selectedEstimate: null, ranked, rejected, mode: "none", savings: savingsProof(null, null), reasons: [list.length >= MAX_CANDIDATES ? `no candidate within first ${MAX_CANDIDATES} satisfies the hard constraints` : "no candidate satisfies the hard constraints"], notes };
   }
   const cheapest = ranked[0];
-  const explicit = req.explicitModel != null
-    ? ranked.find((r) => r.candidate.model === req.explicitModel) : null;
-  if (req.explicitModel != null && !explicit) {
-    notes.push(`explicit model ${req.explicitModel} does not satisfy hard constraints — cheapest sufficient used instead`);
+  let explicit = null;
+  if (req.explicitModel != null || req.explicitProfileId != null) {
+    const matches = ranked.filter((r) =>
+      (req.explicitModel == null || r.candidate.model === req.explicitModel)
+      && (req.explicitProfileId == null || r.candidate.profileId === req.explicitProfileId));
+    if (matches.length === 1) explicit = matches[0];
+    else if (matches.length > 1) {
+      notes.push(`explicit model ${String(req.explicitModel).slice(0, 80)} matches ${matches.length} profiles — ambiguous data path, cheapest sufficient used; pass explicitProfileId`);
+    } else {
+      notes.push(`explicit model ${String(req.explicitModel).slice(0, 80)} does not satisfy hard constraints — cheapest sufficient used instead`);
+    }
   }
   const chosen = explicit ?? cheapest;
   const mode = explicit ? "explicit"
@@ -247,13 +295,19 @@ export function optimizeRoute(candidates, req = {}) {
   if (explicit && cheapest !== explicit) {
     savings = savingsProof(explicit.estimate, cheapest.estimate, cheapest.candidate.model);
   } else if (req.baseline) {
-    savings = savingsProof(chosen.estimate, estimateCost(req.baseline, req.workload), req.baseline.model ?? null);
+    // Baseline must itself satisfy the hard constraints; savings vs an
+    // ineligible/decoy baseline is manufactured.
+    const baseCheck = checkConstraints(req.baseline, req);
+    if (baseCheck.ok) {
+      savings = savingsProof(chosen.estimate, estimateCost(req.baseline, req.workload), req.baseline.model ?? null);
+    } else {
+      notes.push(`baseline ineligible (${baseCheck.reasons.join("; ")}) — savings UNCERTAIN`);
+      savings = savingsProof(chosen.estimate, null, req.baseline.model ?? null);
+    }
   } else {
-    const known = ranked.filter((r) => r.estimate.costUsd != null);
-    const priciest = known[known.length - 1];
-    savings = priciest && priciest !== chosen
-      ? savingsProof(chosen.estimate, priciest.estimate, priciest.candidate.model)
-      : savingsProof(chosen.estimate, null, null);
+    // No named baseline: no savings claim. "Vs priciest candidate" is a
+    // decoy-manufactured number, not an expected saving.
+    savings = savingsProof(chosen.estimate, null, null);
   }
   const reasons = [
     mode === "explicit" ? "explicit user selection within hard constraints"

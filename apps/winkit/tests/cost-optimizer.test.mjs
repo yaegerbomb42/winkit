@@ -73,7 +73,9 @@ test("invalid requirements are a hard stop, never a silent pass", () => {
 
 test("cache reuse: discounted only when cache supported; else full rate + note", () => {
   const w = { inputTokens: 10_000, outputTokens: 0, cacheReadTokens: 90_000, cacheWriteTokens: 0 };
-  const sup = estimateCost(paid("a", 10, 0, { cacheSupported: true }), w);
+  const sup = estimateCost(paid("a", 10, 0, { cacheSupported: true, cacheReadFactor: 0.1, cacheWriteFactor: 1.25 }), w);
+  // Supported but factors unknown for this candidate: full rate, no assumed discount.
+  assert.ok(Math.abs(estimateCost(paid("a", 10, 0, { cacheSupported: true }), w).costUsd - 1.0) < 1e-9);
   const unsup = estimateCost(paid("a", 10, 0, { cacheSupported: false }), w);
   const unk = estimateCost(paid("a", 10, 0), w);
   // 10k full + 90k*0.1 = 19k tokens * $10/M = $0.19
@@ -84,7 +86,9 @@ test("cache reuse: discounted only when cache supported; else full rate + note",
 });
 
 test("batch: discount only when supported with known discount; plan respects deadline", () => {
-  const w = { ...W, batch: true };
+  const w = { ...W, batch: true, batchPlan: { itemCount: 10, minBatchSize: 5, waitMs: 1000, deadlineSlackMs: 5000 } };
+  // batch:true without a plan verdict never discounts.
+  assert.ok(Math.abs(estimateCost(paid("a", 10, 10, { batchSupported: true, batchDiscountBps: 5000 }), { ...W, batch: true }).costUsd - estimateCost(paid("a", 10, 10), { ...W }).costUsd) < 1e-9);
   const sup = estimateCost(paid("a", 10, 10, { batchSupported: true, batchDiscountBps: 5000 }), w);
   const plain = estimateCost(paid("a", 10, 10), { ...W });
   assert.ok(Math.abs(sup.costUsd - plain.costUsd / 2) < 1e-9);
@@ -158,4 +162,44 @@ test("checkConstraints + version + mirror byte-identical", () => {
   const appsD = readFileSync(new URL("../shared/cost-optimizer.d.mts", import.meta.url));
   const serverD = readFileSync(new URL("../../../server/winkit/shared/cost-optimizer.d.mts", import.meta.url));
   assert.ok(appsD.equals(serverD), "d.mts mirrors must be byte-identical");
+});
+
+test("audit fix: prototype tier, privacy, unknown keys, derived context fail closed", () => {
+  for (const tier of ["constructor", "__proto__", "toString"]) {
+    assert.equal(optimizeRoute([paid("a", 1, 1)], { workload: W, minCapabilityTier: tier }).mode, "invalid-request");
+    assert.equal(checkConstraints(paid("a", 1, 1, { capabilityTier: tier }), { workload: W, minCapabilityTier: "frontier" }).ok, false);
+  }
+  const local = { profileId: "ollama", model: "llama", freeLocal: true, local: true, contextWindow: 200_000, capabilityTier: "balanced" };
+  assert.equal(optimizeRoute([paid("cloud-cheap", 0.1, 0.3), local], { workload: W, privacy: "local" }).selected.model, "llama");
+  assert.equal(optimizeRoute([paid("a", 1, 1)], { workload: W, minTier: "frontier" }).mode, "invalid-request");
+  // Workload-derived context: 110k tokens cannot fit a 32k window.
+  assert.equal(optimizeRoute([paid("small", 0.1, 0.3, { contextWindow: 32_000 }), paid("big", 1, 1)], { workload: W }).selected.model, "big");
+});
+
+test("audit fix: zero/invalid price never beats positive; savings need eligible baseline", () => {
+  const zeroReported = paid("z", 10, 30, { reportedPrice: { input: 0, output: 0 } });
+  assert.ok(estimateCost(zeroReported, W).costUsd > 0);
+  assert.equal(estimateCost(paid("z2", 0, 0), W).costUsd, null);
+  assert.equal(estimateCost({ profileId: "x", model: "m", freeLocal: true, reportedPrice: { input: NaN, output: -1 } }, W).costUsd, null);
+  const decoy = optimizeRoute([paid("cheap", 0.1, 0.3), paid("decoy", 1000, 3000)], { workload: W });
+  assert.equal(decoy.savings.savedUsd, null);
+  const ineligible = optimizeRoute([paid("cheap", 0.1, 0.3)], { workload: W, baseline: paid("base", 10, 30, { enabled: false }) });
+  assert.equal(ineligible.savings.savedUsd, null);
+  const eligible = optimizeRoute([paid("cheap", 0.1, 0.3)], { workload: W, baseline: paid("base", 10, 30) });
+  assert.ok(eligible.savings.savedUsd > 0);
+});
+
+test("audit fix: missing token side, forged estimate, explicit profile ambiguity", () => {
+  assert.equal(estimateCost(paid("a", 0, 1000), { inputTokens: 1000 }).costUsd, null);
+  assert.equal(checkConstraints(paid("pricey", 1000, 3000), { workload: W, budgetUsd: 0.01 }, { costUsd: 0 }).ok, false);
+  const a = paid("same", 10, 30, { profileId: "mine", local: true });
+  const b = paid("same", 0.1, 0.3, { profileId: "cloud" });
+  const amb = optimizeRoute([a, b], { workload: W, explicitModel: "same" });
+  assert.notEqual(amb.mode, "explicit");
+  assert.ok(amb.notes.some((n) => /ambiguous/.test(n)));
+  const pinned = optimizeRoute([a, b], { workload: W, explicitModel: "same", explicitProfileId: "mine" });
+  assert.equal(pinned.mode, "explicit");
+  assert.equal(pinned.selected.profileId, "mine");
+  assert.equal(optimizeRoute([], null).mode, "invalid-request");
+  assert.equal(checkConstraints({}, { workload: W }).ok, false);
 });

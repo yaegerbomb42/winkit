@@ -1,6 +1,7 @@
 export type CostWorkload = {
   inputTokens?: number; outputTokens?: number;
   cacheReadTokens?: number; cacheWriteTokens?: number; batch?: boolean;
+  batchPlan?: { itemCount: number; minBatchSize: number; waitMs: number; deadlineSlackMs: number };
 };
 export type CostCandidate = {
   profileId: string; model: string;
@@ -9,7 +10,8 @@ export type CostCandidate = {
   freeLocal?: boolean; local?: boolean;
   contextWindow?: number; capabilityTier?: "fast" | "balanced" | "frontier";
   supportsTools?: boolean; supportsVision?: boolean;
-  cacheSupported?: boolean; batchSupported?: boolean; batchDiscountBps?: number;
+  cacheSupported?: boolean; cacheReadFactor?: number; cacheWriteFactor?: number;
+  batchSupported?: boolean; batchDiscountBps?: number;
   latencyMs?: number; enabled?: boolean; cooling?: boolean;
 };
 export type CostEstimate = {
@@ -27,7 +29,8 @@ export type OptimizeRequest = {
   requiresTools?: boolean; requiresVision?: boolean;
   minCapabilityTier?: "fast" | "balanced" | "frontier";
   budgetUsd?: number; maxLatencyMs?: number;
-  baseline?: CostCandidate; explicitModel?: string;
+  baseline?: CostCandidate; explicitModel?: string; explicitProfileId?: string;
+  privacy?: "local" | "cloud" | "any"; localOnly?: boolean;
 };
 export type SavingsProof = {
   baselineModel: string | null; baselineCostUsd: number | null;
