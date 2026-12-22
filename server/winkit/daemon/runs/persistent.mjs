@@ -301,7 +301,9 @@ export class PersistentRunEngine {
       if (this.governor?.state === "idle") {
         // Seed restored active time BEFORE start so the mid-chain deadline
         // is the remaining budget, not a fresh full budget per restart.
-        if (this.usage.elapsedMs) this.governor.seedElapsed(this.usage.elapsedMs);
+        // Clamp/isolate: a corrupt restored elapsed must not throw before
+        // start() and silently leave the governor idle for the whole run.
+        try { if (Number.isFinite(this.usage.elapsedMs) && this.usage.elapsedMs > 0) this.governor.seedElapsed(this.usage.elapsedMs); } catch {}
         this.governor.start();
         // Seed restored usage so ceilings survive daemon restart.
         if (this.usage.tokens || this.usage.costUsd) this.governor.recordUsage({ tokens: this.usage.tokens, cost: this.usage.costUsd });

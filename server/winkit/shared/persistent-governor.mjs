@@ -116,7 +116,7 @@ export class PersistentGovernor {
     // reset to the full budget on every restart: 59m into a 60m run, a
     // fresh governor granted another 60m before its cutoff could fire.
     this.seedElapsedMs = 0;
-    if (initialElapsedMs) this.seedElapsed(initialElapsedMs);
+    if (initialElapsedMs != null && initialElapsedMs !== 0) this.seedElapsed(initialElapsedMs);
     this.pausedAt = null;
     this.lastProgressAt = null;
     this.lastProgress = null;
@@ -149,7 +149,7 @@ export class PersistentGovernor {
   }
 
   /**
-   * Restore already-consumed active time. Pre-start only: seeding a live
+   * Restore already-consumed active time (replaces any prior seed). Pre-start only: seeding a live
    * governor would be a silent clock reset, so it throws instead.
    */
   seedElapsed(ms) {
@@ -166,8 +166,16 @@ export class PersistentGovernor {
    */
   excludeElapsed(ms) {
     if (!Number.isFinite(ms) || ms < 0) throw new Error("excludeElapsed requires a finite non-negative ms");
-    this.pausedTotalMs += ms;
-    if (this.lastProgressAt != null) this.lastProgressAt += ms;
+    // Only a running clock can have counted the slept span. A paused
+    // governor is already frozen at pausedAt and resume() accounts the
+    // whole paused span — excluding here too would double-count the sleep
+    // and refund active budget (deadline reset). Idle/stopped likewise.
+    if (this.state !== "running") return this.elapsedMs();
+    // Never exclude more than has elapsed: over-exclusion would clamp
+    // elapsed at 0 and silently extend the deadline into the future.
+    const applied = Math.min(ms, this.elapsedMs());
+    this.pausedTotalMs += applied;
+    if (this.lastProgressAt != null) this.lastProgressAt += applied;
     return this.elapsedMs();
   }
 

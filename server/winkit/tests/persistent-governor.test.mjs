@@ -247,3 +247,28 @@ test("step58: excluded sleep span does not consume budget or stall window", () =
   assert.equal(gov.tick().action, "continue"); // no budget-time, no stall escalation
   assert.throws(() => gov.excludeElapsed(-1), /excludeElapsed/);
 });
+
+test("step58 audit: excludeElapsed while paused/idle never refunds budget", () => {
+  let t = 5_000_000; const now = () => t;
+  const g = new PersistentGovernor({ budget: { durationMs: 3_600_000 }, now });
+  g.excludeElapsed(600_000); // idle: no-op, must not offset the coming run
+  g.start(); t += 600_000;
+  assert.equal(g.elapsedMs(), 600_000);
+  g.pause("user");
+  g.excludeElapsed(3_000_000); // slept while paused: resume() accounts it once
+  assert.equal(g.elapsedMs(), 600_000, "paused exclusion must not refund active time");
+  t += 3_000_000; g.resume();
+  assert.equal(g.elapsedMs(), 600_000);
+  assert.equal(g.remaining().timeRemainingMs, 3_000_000);
+});
+
+test("step58 audit: excludeElapsed is capped at elapsed (no future deadline extension)", () => {
+  let t = 9_000_000; const now = () => t;
+  const g = new PersistentGovernor({ budget: { durationMs: 3_600_000 }, now });
+  g.start(); t += 600_000;
+  g.excludeElapsed(7_200_000);
+  assert.equal(g.elapsedMs(), 0);
+  t += 3_600_000;
+  assert.equal(g.elapsedMs(), 3_600_000, "over-exclusion must not grant extra future time");
+  assert.equal(g.tick().action, "stop");
+});
