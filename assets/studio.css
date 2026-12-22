@@ -304,3 +304,10 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
  #studio #first-run .row button.go{order:-1}
 }
 @media(prefers-reduced-motion:reduce){#studio #first-run .row button.go{box-shadow:none}}
+.pp-paste{display:flex;gap:8px;margin:12px 0 4px}
+.pp-paste input{flex:1;min-height:52px;padding:14px;border-radius:12px;border:1px solid var(--wk-accent,#a78bfa);background:#ffffff08;color:inherit;font-size:16px}
+.pp-paste input:focus{outline:2px solid #7c3aed55;outline-offset:1px}
+.pp-paste .go{min-height:52px;padding:12px 22px;border-radius:12px;border:0;background:var(--wk-amber,#ffc43d);color:#17102e;font-weight:700;cursor:pointer}
+#pp-paste-note{min-height:16px;margin:2px 0 8px}
+.pp-card:focus-visible{outline:2px solid var(--wk-accent-strong,#7c3aed);outline-offset:2px}
+@media(max-width:700px){.pp-paste{flex-direction:column}.pp-paste .go{width:100%}}
