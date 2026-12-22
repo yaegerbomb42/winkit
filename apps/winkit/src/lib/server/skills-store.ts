@@ -76,8 +76,8 @@ function slugDirs(dir: string, stopAt = MAX_SKILL_SCAN): string[] {
   } finally {
     try {
       handle?.closeSync();
-    } catch {
-      /* already closed */
+    } catch (err) {
+      console.warn("[skills] dir close failed:", err instanceof Error ? err.message : err);
     }
   }
   return out;
@@ -99,8 +99,8 @@ function readSkillFile(file: string): string | null {
     if (fd !== null) {
       try {
         fs.closeSync(fd);
-      } catch {
-        /* already closed */
+      } catch (err) {
+        console.warn("[skills] file close failed:", err instanceof Error ? err.message : err);
       }
     }
   }
