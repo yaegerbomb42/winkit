@@ -1,5 +1,5 @@
 import { discoverOllama, ollamaChatModels, ollamaNativeHost, ollamaProfilePayload, type OllamaDiscovery } from "@/lib/connectors/ollama";
-import { checkProbeUrlResolved } from "@/lib/providers/probe";
+import { checkProbeUrlResolved, pinnedProviderFetch, type UrlCheck } from "@/lib/providers/probe";
 import { deleteProfile, listProfiles, setActiveProfile, upsertProfile } from "@/lib/server/profiles";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 
@@ -15,11 +15,11 @@ import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
  * `qwen2.5-coder:7b` can never be forwarded to a cloud provider as a slug.
  */
 
-async function resolveHost(raw: unknown): Promise<{ host: string } | { error: string }> {
+async function resolveHost(raw: unknown): Promise<{ host: string; check: Extract<UrlCheck, { ok: true }> } | { error: string }> {
   const host = String(raw ?? "").trim() || "http://127.0.0.1:11434";
   const check = await checkProbeUrlResolved(host).catch(() => ({ ok: false as const, reason: "invalid host" }));
   if (!check.ok) return { error: check.reason };
-  return { host: check.url.origin };
+  return { host: check.url.origin, check };
 }
 
 const publicDiscovery = (d: OllamaDiscovery) => ({
@@ -36,7 +36,7 @@ export async function GET(req: Request) {
   if ("response" in o) return o.response;
   const resolved = await resolveHost(new URL(req.url).searchParams.get("host"));
   if ("error" in resolved) return jsonResponse(400, { error: resolved.error });
-  return jsonResponse(200, publicDiscovery(await discoverOllama({ host: resolved.host })));
+  return jsonResponse(200, publicDiscovery(await discoverOllama({ host: resolved.host, fetchImpl: ((url: string, init: RequestInit) => pinnedProviderFetch(url, init, resolved.check)) as typeof fetch })));
 }
 
 export async function POST(req: Request) {
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
   const resolved = await resolveHost(body.host);
   if ("error" in resolved) return jsonResponse(400, { error: resolved.error });
 
-  const discovery = await discoverOllama({ host: resolved.host });
+  const discovery = await discoverOllama({ host: resolved.host, fetchImpl: ((url: string, init: RequestInit) => pinnedProviderFetch(url, init, resolved.check)) as typeof fetch });
   if (!discovery.online) {
     // Graceful offline: nothing is registered and the UI shows a quiet status.
     return jsonResponse(200, { ...publicDiscovery(discovery), registered: [], profile: null });
