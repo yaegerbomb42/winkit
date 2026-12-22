@@ -1,3 +1,5 @@
 apps/drive/assets/* linguist-vendored
 apps/drive/index.html linguist-vendored
 apps/world/index.html linguist-vendored
+docs/CEO-COMMS.md merge=union
+docs/CEO-BOARD.md merge=union

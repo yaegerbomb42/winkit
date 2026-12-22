@@ -148,7 +148,7 @@ const dataUrl = (img: CanonicalImage) => "data:" + img.mediaType + ";base64," + 
 
 function authHeaders(profile: AdapterProfile, style: "anthropic" | "bearer" | "google"): Record<string, string> {
   const h: Record<string, string> = { "content-type": "application/json" };
-  if (!profile.apiKey || profile.authScheme === "none") return h;
+  if (!profile.apiKey || profile.authScheme === "none" || profile.authScheme === "query") return h;
   if (profile.authScheme === "header") {
     h[style === "google" ? "x-goog-api-key" : "x-api-key"] = profile.apiKey;
     return h;
@@ -365,24 +365,26 @@ export const anthropicAdapter: ProviderAdapter = {
   },
   listModelsRequest(profile) {
     let base = trimSlash(profile.baseUrl || "https://api.anthropic.com").replace(/\/v1$/i, "");
-    return { url: base + "/v1/models", method: "GET", headers: { ...authHeaders(profile, "anthropic"), "anthropic-version": "2023-06-01" } };
+    return { url: withQueryKey(base + "/v1/models", profile), method: "GET", headers: { ...authHeaders(profile, "anthropic"), "anthropic-version": "2023-06-01" } };
   },
   parseModels(json) {
     return arr(rec(json).data).map((m) => str(rec(m).id)).filter(Boolean);
   },
   createStreamParser() {
+    const toolBlocks = new Set<number>();
+    let sawTerminal = false;
     return {
       push(data) {
         const j = rec(safeJson(data));
         const upstreamError = upstreamErrorMessage(j);
-        if (upstreamError) return [{ type: "error", message: upstreamError }];
+        if (upstreamError) { sawTerminal = true; return [{ type: "error", message: upstreamError }]; }
         const out: CanonicalStreamEvent[] = [];
         if (j.type === "message_start") {
           const msg = rec(j.message);
           out.push({ type: "start", id: str(msg.id), inputTokens: usageTokens(rec(msg.usage).input_tokens) });
         } else if (j.type === "content_block_start") {
           const cb = rec(j.content_block);
-          if (cb.type === "tool_use") out.push({ type: "tool_start", index: Number(j.index) || 0, id: str(cb.id), name: str(cb.name) });
+          if (cb.type === "tool_use") { toolBlocks.add(Number(j.index) || 0); out.push({ type: "tool_start", index: Number(j.index) || 0, id: str(cb.id), name: str(cb.name) }); }
           else if (cb.type === "text" && cb.text) out.push({ type: "text", text: str(cb.text) });
         } else if (j.type === "content_block_delta") {
           const d = rec(j.delta);
@@ -390,20 +392,22 @@ export const anthropicAdapter: ProviderAdapter = {
           else if (d.type === "thinking_delta") out.push({ type: "thinking", text: str(d.thinking) });
           else if (d.type === "input_json_delta") out.push({ type: "tool_delta", index: Number(j.index) || 0, json: str(d.partial_json) });
         } else if (j.type === "content_block_stop") {
-          out.push({ type: "tool_end", index: Number(j.index) || 0 });
+          if (toolBlocks.delete(Number(j.index) || 0)) out.push({ type: "tool_end", index: Number(j.index) || 0 });
         } else if (j.type === "message_delta") {
           const u = rec(j.usage);
           if (u.output_tokens !== undefined) out.push({ type: "usage", outputTokens: usageTokens(u.output_tokens) });
           const sr = rec(j.delta).stop_reason;
-          if (sr) out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" });
-        }
+          if (sr) { sawTerminal = true; out.push({ type: "stop", reason: sr === "tool_use" ? "tool_use" : sr === "max_tokens" ? "max_tokens" : sr === "stop_sequence" ? "stop_sequence" : sr === "refusal" ? "content_filter" : "end_turn" }); }
+        } else if (j.type === "message_stop") sawTerminal = true;
         return out;
       },
-      end: () => [],
+      end: () => (sawTerminal ? [] : [{ type: "error", message: "upstream stream ended before completion (truncated)" }]),
     };
   },
   parseResponse(json) {
     const j = rec(json);
+    const upstreamError = upstreamErrorMessage(j);
+    if (upstreamError) return [{ type: "error", message: upstreamError }];
     const out: CanonicalStreamEvent[] = [{ type: "start", id: str(j.id), inputTokens: usageTokens(rec(j.usage).input_tokens) }];
     let idx = 0;
     for (const raw of arr(j.content)) {
@@ -479,16 +483,29 @@ export const openaiChatAdapter: ProviderAdapter = {
     return arr(j.data ?? j.models).map((m) => str(rec(m).id ?? rec(m).name)).filter(Boolean);
   },
   createStreamParser() {
-    const tools = new Map<number, string>();
+    type ToolState = { id: string; name: string; started: boolean; buffered: string[] };
+    const tools = new Map<number, ToolState>();
     let finish: unknown = null;
     let sawTool = false;
     let sawRefusal = false;
+    let sawAny = false;
+    let sawError = false;
+    const flushTools = (out: CanonicalStreamEvent[]) => {
+      for (const [k, t] of tools) {
+        if (t.started) continue;
+        t.started = true;
+        out.push({ type: "tool_start", index: k, id: t.id, name: t.name });
+        for (const json of t.buffered) out.push({ type: "tool_delta", index: k, json });
+        t.buffered = [];
+      }
+    };
     return {
       push(data) {
-        if (data.trim() === "[DONE]") return [];
+        if (data.trim() === "[DONE]") { sawAny = true; return []; }
         const j = rec(safeJson(data));
         const upstreamError = upstreamErrorMessage(j);
-        if (upstreamError) return [{ type: "error", message: upstreamError }];
+        if (upstreamError) { sawError = true; return [{ type: "error", message: upstreamError }]; }
+        if (Object.keys(j).length) sawAny = true;
         const out: CanonicalStreamEvent[] = [];
         const usage = rec(j.usage);
         if (usage.prompt_tokens !== undefined || usage.completion_tokens !== undefined) out.push({ type: "usage", inputTokens: usageTokens(usage.prompt_tokens), outputTokens: usageTokens(usage.completion_tokens), cacheReadTokens: cachedTokensFromUsage(usage) });
@@ -502,18 +519,33 @@ export const openaiChatAdapter: ProviderAdapter = {
           const tc = rec(raw);
           const k = tc.index === undefined ? 0 : Number(tc.index);
           const fn = rec(tc.function);
-          if (!tools.has(k) || (tc.id && tools.get(k) !== tc.id)) {
-            tools.set(k, str(tc.id) || "call_" + k);
+          let t = tools.get(k);
+          if (!t || (tc.id && t.id !== tc.id && t.started)) {
+            t = { id: str(tc.id) || "call_" + k, name: "", started: false, buffered: [] };
+            tools.set(k, t);
             sawTool = true;
-            out.push({ type: "tool_start", index: k, id: tools.get(k) as string, name: str(fn.name) });
           }
-          if (typeof fn.arguments === "string" && fn.arguments) out.push({ type: "tool_delta", index: k, json: fn.arguments });
+          if (tc.id && !t.started) t.id = str(tc.id);
+          // Compat providers may split the tool name across deltas; hold
+          // tool_start (and buffer argument deltas) until a delta arrives
+          // without a name fragment, finish_reason, or end().
+          if (typeof fn.name === "string" && fn.name) t.name += fn.name;
+          else if (!t.started && t.name) flushTools(out);
+          if (typeof fn.arguments === "string" && fn.arguments) {
+            if (t.started) out.push({ type: "tool_delta", index: k, json: fn.arguments });
+            else t.buffered.push(fn.arguments);
+          }
         }
-        if (ch.finish_reason) finish = ch.finish_reason;
+        if (ch.finish_reason) { finish = ch.finish_reason; flushTools(out); }
         return out;
       },
       end() {
-        return [{ type: "stop", reason: sawTool ? "tool_use" : sawRefusal ? "content_filter" : stopFromOpenAI(finish) }];
+        if (sawError) return [];
+        if (!sawAny) return [{ type: "error", message: "upstream stream ended before completion (truncated)" }];
+        const out: CanonicalStreamEvent[] = [];
+        flushTools(out);
+        out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal ? "content_filter" : stopFromOpenAI(finish) });
+        return out;
       },
     };
   },
@@ -598,11 +630,12 @@ export const openaiResponsesAdapter: ProviderAdapter = {
     let sawTool = false;
     let sawRefusal = false;
     let incomplete = false;
+    let sawTerminal = false;
     return {
       push(data) {
         const j = rec(safeJson(data));
         const upstreamError = upstreamErrorMessage(j);
-        if (upstreamError && j.type !== "response.failed") return [{ type: "error", message: upstreamError }];
+        if (upstreamError && j.type !== "response.failed") { sawTerminal = true; return [{ type: "error", message: upstreamError }]; }
         const out: CanonicalStreamEvent[] = [];
         switch (j.type) {
           case "response.created":
@@ -646,21 +679,26 @@ export const openaiResponsesAdapter: ProviderAdapter = {
             if (j.type === "response.incomplete") incomplete = true;
             out.push({ type: "usage", inputTokens: usageTokens(u.input_tokens), outputTokens: usageTokens(u.output_tokens), cacheReadTokens: cachedTokensFromUsage(u) });
             const filtered = rec(r.incomplete_details).reason === "content_filter";
+            sawTerminal = true;
             out.push({ type: "stop", reason: sawTool ? "tool_use" : sawRefusal || (incomplete && filtered) ? "content_filter" : incomplete ? "max_tokens" : "end_turn" });
             break;
           }
           case "error":
           case "response.failed":
+            sawTerminal = true;
             out.push({ type: "error", message: upstreamErrorMessage(j) || str(rec(rec(j.response).error).message) || "upstream response failed" });
             break;
         }
         return out;
       },
-      end: () => [],
+      end: () => (sawTerminal ? [] : [{ type: "error", message: "upstream stream ended before completion (truncated)" }]),
     };
   },
   parseResponse(json) {
     const j = rec(json);
+    const upstreamError = upstreamErrorMessage(j) ||
+      (j.status === "failed" ? str(rec(j.error).message) || "upstream response failed" : "");
+    if (upstreamError) return [{ type: "error", message: upstreamError }];
     const out: CanonicalStreamEvent[] = [{ type: "start", id: str(j.id) }];
     let i = 0;
     let sawRefusal = false;
@@ -734,7 +772,7 @@ export const geminiNativeAdapter: ProviderAdapter = {
   listModelsRequest(profile) {
     let base = trimSlash(profile.baseUrl || "https://generativelanguage.googleapis.com/v1beta");
     if (!/\/v1(beta)?$/.test(base)) base += "/v1beta";
-    return { url: base + "/models", method: "GET", headers: authHeaders(profile, "google") };
+    return { url: withQueryKey(base + "/models", profile), method: "GET", headers: authHeaders(profile, "google") };
   },
   parseModels(json) {
     return arr(rec(json).models).map((m) => str(rec(m).name).replace(/^models\//, "")).filter(Boolean);
@@ -745,11 +783,14 @@ export const geminiNativeAdapter: ProviderAdapter = {
     let blocked = false;
     let finish = "";
     let usage: CanonicalStreamEvent | null = null;
+    let sawAny = false;
+    let sawError = false;
     return {
       push(data) {
         const j = rec(safeJson(data));
         const upstreamError = upstreamErrorMessage(j);
-        if (upstreamError) return [{ type: "error", message: upstreamError }];
+        if (upstreamError) { sawError = true; return [{ type: "error", message: upstreamError }]; }
+        if (Object.keys(j).length) sawAny = true;
         const out: CanonicalStreamEvent[] = [];
         const blockReason = str(rec(j.promptFeedback).blockReason);
         if (blockReason && blockReason !== "BLOCK_REASON_UNSPECIFIED") blocked = true;
@@ -772,6 +813,8 @@ export const geminiNativeAdapter: ProviderAdapter = {
         return out;
       },
       end() {
+        if (sawError) return [];
+        if (!sawAny) return [{ type: "error", message: "upstream stream ended before completion (truncated)" }];
         const out: CanonicalStreamEvent[] = [];
         if (usage) out.push(usage);
         out.push({ type: "stop", reason: sawTool ? "tool_use" : blocked || GEMINI_FILTERED.has(finish) ? "content_filter" : finish === "MAX_TOKENS" ? "max_tokens" : "end_turn" });
