@@ -29,6 +29,7 @@
 // caller's job; ownerId is an already-authenticated account id.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { redactString } from "../../shared/redact.mjs";
 
 export const WEBHOOK_LIMITS = Object.freeze({
   maxEndpointsPerOwner: 50,
@@ -87,37 +88,56 @@ const isInt = (v, lo, hi) => Number.isSafeInteger(v) && v >= lo && v <= hi;
 
 /* ---------------- canonical JSON (hostile-input safe) ---------------- */
 
-export function canonicalJson(value) {
-  return encode(value, 0, new Set());
+export function canonicalJson(value, maxBytes = Infinity) {
+  return encode(value, 0, new Set(), { bytes: 0, maxBytes });
 }
-function encode(v, depth, seen) {
+function encode(v, depth, seen, budget) {
   if (depth > WEBHOOK_LIMITS.maxPayloadDepth) fail("invalid_payload", "payload nested too deep");
+  if (++budget.bytes > budget.maxBytes && typeof v !== "object") {
+    fail("invalid_payload", "payload exceeds size cap");
+  }
   if (v === null) return "null";
-  if (typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "string") {
+    budget.bytes += v.length;
+    if (budget.bytes > budget.maxBytes) fail("invalid_payload", "payload exceeds size cap");
+    return JSON.stringify(v);
+  }
   if (typeof v === "boolean") return v ? "true" : "false";
   if (typeof v === "number") {
     if (!Number.isFinite(v)) fail("invalid_payload", "non-finite numbers are not JSON");
     return JSON.stringify(v);
   }
-  if (Array.isArray(v)) return encodeArray(v, depth, seen);
-  if (typeof v === "object") return encodeObject(v, depth, seen);
+  if (Array.isArray(v)) return encodeArray(v, depth, seen, budget);
+  if (typeof v === "object") return encodeObject(v, depth, seen, budget);
   return fail("invalid_payload", `unsupported payload value: ${typeof v}`);
 }
-function encodeArray(v, depth, seen) {
+function encodeArray(v, depth, seen, budget) {
   if (seen.has(v)) fail("invalid_payload", "circular payload");
+  if (v.length > 100000) fail("invalid_payload", "payload array too long");
   seen.add(v);
-  const parts = v.map((item) => encode(item, depth + 1, seen));
+  const parts = v.map((item) => encode(item, depth + 1, seen, budget));
   seen.delete(v);
   return `[${parts.join(",")}]`;
 }
-function encodeObject(v, depth, seen) {
+function encodeObject(v, depth, seen, budget) {
   if (seen.has(v)) fail("invalid_payload", "circular payload");
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) {
+    fail("invalid_payload", "non-plain object in payload");
+  }
   seen.add(v);
-  const keys = Object.keys(v).sort(byCodeUnit);
+  let keys;
+  try { keys = Object.keys(v).sort(byCodeUnit); } catch {
+    fail("invalid_payload", "unreadable payload");
+  }
+  if (keys.length > 10000) fail("invalid_payload", "payload object too wide");
   const parts = [];
   for (const k of keys) {
     if (FORBIDDEN_KEYS.has(k)) fail("invalid_payload", `forbidden payload key: ${k}`);
-    parts.push(`${JSON.stringify(k)}:${encode(v[k], depth + 1, seen)}`);
+    budget.bytes += k.length;
+    let val;
+    try { val = v[k]; } catch { fail("invalid_payload", "throwing getter in payload"); }
+    parts.push(`${JSON.stringify(k)}:${encode(val, depth + 1, seen, budget)}`);
   }
   seen.delete(v);
   return `{${parts.join(",")}}`;
@@ -143,23 +163,52 @@ function parseIpv4(host) {
   const parts = m.slice(1).map(Number);
   return parts.every((p) => p <= 255) ? parts : "invalid";
 }
-function ipv6Verdict(host) {
-  const h = host.toLowerCase();
-  if (h === "::1" || h === "::") return "private_or_loopback";
-  if (/^fe[89ab]/.test(h)) return "link_local_metadata";
-  if (/^f[cd]/.test(h)) return "private_or_loopback";
-  if (h.startsWith("::ffff:")) {
-    const tail = h.slice(7);
-    const v4 = parseIpv4(tail);
-    if (Array.isArray(v4)) return ipv4Verdict(v4) ?? "mapped_ipv4";
-    const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-    if (hex) {
-      const hi = Number.parseInt(hex[1], 16);
-      const lo = Number.parseInt(hex[2], 16);
-      return ipv4Verdict([hi >> 8, hi & 255, lo >> 8, lo & 255]) ?? "mapped_ipv4";
-    }
-    return "mapped_ipv4";
+function parseIpv6Groups(host) {
+  let h = host.toLowerCase();
+  if (h.includes(".")) {
+    const cut = h.lastIndexOf(":");
+    if (cut === -1) return null;
+    const v4 = parseIpv4(h.slice(cut + 1));
+    if (!Array.isArray(v4)) return null;
+    const addr = v4[0] * 16777216 + v4[1] * 65536 + v4[2] * 256 + v4[3];
+    h = `${h.slice(0, cut + 1)}${Math.floor(addr / 65536).toString(16)}:${(addr % 65536).toString(16)}`;
   }
+  const halves = h.split("::");
+  if (halves.length > 2) return null;
+  const side = (x) => {
+    if (x === "") return [];
+    const parts = x.split(":");
+    if (parts.some((p) => !/^[0-9a-f]{1,4}$/.test(p))) return null;
+    return parts.map((p) => Number.parseInt(p, 16));
+  };
+  const left = side(halves[0]);
+  if (left === null) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = side(halves[1]);
+  if (right === null || left.length + right.length > 7) return null;
+  return [...left, ...Array(8 - left.length - right.length).fill(0), ...right];
+}
+function ipv6Verdict(host) {
+  const g = parseIpv6Groups(host);
+  if (g === null) return "invalid_url";
+  const embedded = [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255];
+  const head = (n) => g.slice(0, n).every((x) => x === 0);
+  if (head(7) && g[7] <= 1) return "private_or_loopback"; // :: and ::1
+  if (head(6)) return ipv4Verdict(embedded) ?? "mapped_ipv4"; // ::a.b.c.d
+  if (head(5) && g[5] === 0xffff) return ipv4Verdict(embedded) ?? "mapped_ipv4";
+  if (head(4) && g[4] === 0xffff && g[5] === 0) {
+    return ipv4Verdict(embedded) ?? "mapped_ipv4"; // ::ffff:0:a.b.c.d
+  }
+  if (g[0] === 0x64 && g[1] === 0xff9b) return "mapped_ipv4"; // NAT64
+  if (g[0] === 0x2002) {
+    return ipv4Verdict([g[1] >> 8, g[1] & 255, g[2] >> 8, g[2] & 255]) ?? "mapped_ipv4";
+  }
+  if (g[0] === 0x2001 && g[1] === 0) return "mapped_ipv4"; // Teredo
+  if (g[0] === 0x2001 && g[1] === 0xdb8) return "private_or_loopback";
+  if (g[0] >= 0xfe80 && g[0] <= 0xfebf) return "link_local_metadata";
+  if (g[0] >= 0xfec0 && g[0] <= 0xfeff) return "private_or_loopback";
+  if (g[0] >= 0xfc00 && g[0] <= 0xfdff) return "private_or_loopback";
+  if (g[0] >= 0xff00) return "multicast_or_reserved";
   return null;
 }
 const isLocalHost = (host) => host === "localhost" || host === "127.0.0.1" || host === "::1";
@@ -220,7 +269,13 @@ export function signDelivery({ secrets, body, timestampSec }) {
 }
 export function verifyDeliverySignature({ secrets, body, header, nowSec, toleranceSec } = {}) {
   const tol = toleranceSec ?? WEBHOOK_LIMITS.signatureToleranceSec;
-  if (!Array.isArray(secrets) || secrets.length === 0) return { ok: false, reason: "no_secret" };
+  if (!Number.isFinite(tol) || tol < 0 || tol > 3600) {
+    return { ok: false, reason: "invalid_tolerance" };
+  }
+  if (!Array.isArray(secrets) || secrets.length === 0
+      || secrets.some((x) => typeof x !== "string" || x.length === 0 || x.length > 512)) {
+    return { ok: false, reason: "no_secret" };
+  }
   if (typeof header !== "string" || typeof body !== "string") return { ok: false, reason: "malformed_header" };
   let t = null;
   const sigs = [];
@@ -290,11 +345,14 @@ function validSecret(v) {
 function cleanDescription(v) {
   if (v === undefined) return "";
   if (typeof v !== "string") fail("invalid_endpoint", "description must be a string");
-  return v.replaceAll(/[\u0000-\u001f\u007f]/g, " ").slice(0, WEBHOOK_LIMITS.maxDescriptionChars);
+  return redactString(v.replaceAll(/[\u0000-\u001f\u007f]/g, " ")).slice(0, WEBHOOK_LIMITS.maxDescriptionChars);
 }
 
 export class WebhookService {
-  constructor({ now = Date.now, rng = Math.random, transport = null, secretGen = null, idGen = null } = {}) {
+  constructor({ now = Date.now, rng = Math.random, transport = null, secretGen = null,
+    idGen = null, transportTimeoutMs = 10000 } = {}) {
+    if (!isInt(transportTimeoutMs, 1, 120000)) fail("invalid_transport", "transportTimeoutMs out of range");
+    this.transportTimeoutMs = transportTimeoutMs;
     this.nowFn = now;
     this.rng = rng;
     this.transport = transport;
@@ -308,6 +366,10 @@ export class WebhookService {
     this.auditAnchor = "genesis";
     this.verifyCounts = { pass: 0, fail: 0 };
     this.dispatching = false;
+    this.endpointsByOwner = new Map(); // ownerId -> Set<endpointId>
+    this.deliveriesByOwner = new Map(); // ownerId -> Set<deliveryId>
+    this.idemCountByOwner = new Map();
+    this.eventRefs = new Map(); // eventId -> live delivery count
   }
 
   nowMs() {
@@ -327,8 +389,10 @@ export class WebhookService {
     };
     entry.hash = sha256(canonicalJson(entry));
     this.audit.push(entry);
-    while (this.audit.length > WEBHOOK_LIMITS.maxAuditEntries) {
-      this.auditAnchor = this.audit.shift().hash;
+    if (this.audit.length > WEBHOOK_LIMITS.maxAuditEntries) {
+      const dropped = this.audit.splice(0,
+        this.audit.length - WEBHOOK_LIMITS.maxAuditEntries);
+      this.auditAnchor = dropped.at(-1).hash;
     }
     return entry;
   }
@@ -356,21 +420,23 @@ export class WebhookService {
     const types = this.checkEventTypes(eventTypes);
     const attempts = maxAttempts ?? WEBHOOK_LIMITS.defaultMaxAttempts;
     if (!isInt(attempts, 1, WEBHOOK_LIMITS.maxAttemptsCap)) fail("invalid_endpoint", "maxAttempts out of range");
-    const mine = [...this.endpoints.values()].filter((e) => e.ownerId === ownerId);
-    if (mine.length >= WEBHOOK_LIMITS.maxEndpointsPerOwner) fail("limit_exceeded", "too many endpoints for owner");
+    const mine = this.endpointsByOwner.get(ownerId);
+    if ((mine?.size ?? 0) >= WEBHOOK_LIMITS.maxEndpointsPerOwner) fail("limit_exceeded", "too many endpoints for owner");
     let generated = null;
     let useSecret = secret;
     if (useSecret === undefined) { generated = this.secretGen(); useSecret = generated; }
     if (!validSecret(useSecret)) fail("invalid_secret", "secret must be 16-512 printable chars");
     const ep = {
       id: this.idGen("whe"), ownerId, url: verdict.url, eventTypes: types,
-      secret: useSecret, previousSecret: null, rotationExpiresAt: null,
+      secret: useSecret, previousSecret: null, previousSecrets: [], rotationExpiresAt: null,
       allowLocalhost: allowLocalhost === true, enabled: true, maxAttempts: attempts,
       description: cleanDescription(description), createdAt: this.nowMs(),
       breaker: { state: "closed", consecutiveFailures: 0, openedAt: null },
     };
     if (!validId(ep.id) || this.endpoints.has(ep.id)) fail("invalid_id", "generated endpoint id collision");
     this.endpoints.set(ep.id, ep);
+    if (!this.endpointsByOwner.has(ownerId)) this.endpointsByOwner.set(ownerId, new Set());
+    this.endpointsByOwner.get(ownerId).add(ep.id);
     this.recordAudit("endpoint.registered", ownerId, ep.id);
     const out = { endpoint: this.publicEndpoint(ep) };
     if (generated !== null) out.secret = generated; // returned exactly once
@@ -408,8 +474,8 @@ export class WebhookService {
   }
   listEndpoints(ownerId) {
     this.owner(ownerId);
-    return [...this.endpoints.values()]
-      .filter((e) => e.ownerId === ownerId)
+    return [...(this.endpointsByOwner.get(ownerId) ?? [])]
+      .map((id) => this.endpoints.get(id))
       .sort((a, b) => a.createdAt - b.createdAt || byCodeUnit(a.id, b.id))
       .map((e) => this.publicEndpoint(e));
   }
@@ -435,6 +501,7 @@ export class WebhookService {
   deleteEndpoint(ownerId, endpointId) {
     const ep = this.findEndpoint(ownerId, endpointId);
     this.endpoints.delete(ep.id);
+    this.endpointsByOwner.get(ownerId)?.delete(ep.id);
     for (const d of this.deliveries.values()) {
       if (d.endpointId === ep.id && d.state === "pending") {
         d.state = "failed"; d.failureReason = "endpoint_deleted"; d.nextAttemptAt = null;
@@ -451,8 +518,13 @@ export class WebhookService {
     if (useSecret === undefined) { generated = this.secretGen(); useSecret = generated; }
     if (!validSecret(useSecret)) fail("invalid_secret", "secret must be 16-512 printable chars");
     if (useSecret === ep.secret) fail("invalid_secret", "new secret must differ from current");
-    ep.previousSecret = graceMs > 0 ? ep.secret : null;
-    ep.rotationExpiresAt = graceMs > 0 ? this.nowMs() + graceMs : null;
+    const now = this.nowMs();
+    const kept = (ep.previousSecrets ?? [])
+      .filter((x) => x.expiresAt > now).slice(-3);
+    if (graceMs > 0) kept.push({ secret: ep.secret, expiresAt: now + graceMs });
+    ep.previousSecrets = kept;
+    ep.previousSecret = kept.at(-1)?.secret ?? null;
+    ep.rotationExpiresAt = kept.at(-1)?.expiresAt ?? null;
     ep.secret = useSecret;
     this.recordAudit("endpoint.secret_rotated", ownerId, ep.id);
     const out = { endpoint: this.publicEndpoint(ep) };
@@ -460,9 +532,14 @@ export class WebhookService {
     return out;
   }
   activeSecrets(ep) {
+    const now = this.nowMs();
     const secrets = [ep.secret];
-    if (ep.previousSecret && ep.rotationExpiresAt !== null && this.nowMs() < ep.rotationExpiresAt) {
-      secrets.push(ep.previousSecret);
+    for (const prev of ep.previousSecrets ?? []) {
+      if (prev.expiresAt > now && !secrets.includes(prev.secret)) secrets.push(prev.secret);
+    }
+    if (secrets.length === 1 && ep.previousSecret
+        && ep.rotationExpiresAt !== null && now < ep.rotationExpiresAt) {
+      secrets.push(ep.previousSecret); // pre-list snapshot shape
     }
     return secrets;
   }
@@ -470,13 +547,50 @@ export class WebhookService {
 
   /* ----- enqueue ----- */
 
+  // Terminal deliveries (and their events/idempotency rows once no
+  // delivery references them) evict oldest-first under capacity
+  // pressure: the per-owner cap must not brick an owner for life.
+  evictTerminal(ownerId, need) {
+    const mine = this.deliveriesByOwner.get(ownerId);
+    if (!mine || mine.size + need <= WEBHOOK_LIMITS.maxDeliveriesPerOwner) return;
+    const terminal = [...mine].map((id) => this.deliveries.get(id))
+      .filter((d) => ["delivered", "failed", "dead"].includes(d.state))
+      .sort((a, b) => a.createdAt - b.createdAt || byCodeUnit(a.id, b.id));
+    for (const d of terminal) {
+      if (mine.size + need <= WEBHOOK_LIMITS.maxDeliveriesPerOwner) break;
+      this.deliveries.delete(d.id);
+      mine.delete(d.id);
+      const refs = (this.eventRefs.get(d.eventId) ?? 1) - 1;
+      if (refs <= 0) {
+        this.eventRefs.delete(d.eventId);
+        const event = this.events.get(d.eventId);
+        this.events.delete(d.eventId);
+        if (event) {
+          const key = `${ownerId}\0${event.idempotencyKey}`;
+          if (this.idempotency.get(key)?.eventId === d.eventId) {
+            this.idempotency.delete(key);
+            this.idemCountByOwner.set(ownerId,
+              Math.max(0, (this.idemCountByOwner.get(ownerId) ?? 1) - 1));
+          }
+        }
+      } else this.eventRefs.set(d.eventId, refs);
+    }
+  }
+  ensureDeliveryCapacity(ownerId, need) {
+    this.evictTerminal(ownerId, need);
+    const size = this.deliveriesByOwner.get(ownerId)?.size ?? 0;
+    if (size + need > WEBHOOK_LIMITS.maxDeliveriesPerOwner) {
+      fail("limit_exceeded", "too many deliveries for owner");
+    }
+  }
+
   enqueue(ownerId, input = {}) {
     this.owner(ownerId);
     if (!input || typeof input !== "object" || Array.isArray(input)) fail("invalid_event", "event must be an object");
     const { type, data, idempotencyKey } = input;
     if (!validEventType(type)) fail("invalid_event", "bad event type");
     if (!validId(idempotencyKey)) fail("invalid_event", "idempotencyKey must be a plain id");
-    const dataJson = canonicalJson(data ?? {});
+    const dataJson = canonicalJson(data ?? {}, WEBHOOK_LIMITS.maxPayloadBytes);
     const payloadHash = sha256(`${type}\n${dataJson}`);
     const idemKey = `${ownerId}\0${idempotencyKey}`;
     const prior = this.idempotency.get(idemKey);
@@ -485,16 +599,17 @@ export class WebhookService {
       const event = this.events.get(prior.eventId);
       return { event: this.publicEvent(event), deliveries: this.deliveriesFor(event.id), deduped: true };
     }
-    const ownerDeliveries = [...this.deliveries.values()].filter((d) => d.ownerId === ownerId).length;
-    const targets = [...this.endpoints.values()].filter((ep) => ep.ownerId === ownerId && ep.enabled
-      && (ep.eventTypes.includes("*") || ep.eventTypes.includes(type)));
-    if (ownerDeliveries + targets.length > WEBHOOK_LIMITS.maxDeliveriesPerOwner) {
-      fail("limit_exceeded", "too many deliveries for owner");
+    const targets = [...(this.endpointsByOwner.get(ownerId) ?? [])]
+      .map((id) => this.endpoints.get(id))
+      .filter((ep) => ep.enabled
+        && (ep.eventTypes.includes("*") || ep.eventTypes.includes(type)));
+    this.ensureDeliveryCapacity(ownerId, targets.length);
+    if ((this.idemCountByOwner.get(ownerId) ?? 0) >= WEBHOOK_LIMITS.maxIdempotencyPerOwner) {
+      fail("limit_exceeded", "too many idempotency keys");
     }
-    const ownerIdem = [...this.idempotency.keys()].filter((k) => k.startsWith(`${ownerId}\0`)).length;
-    if (ownerIdem >= WEBHOOK_LIMITS.maxIdempotencyPerOwner) fail("limit_exceeded", "too many idempotency keys");
     const event = this.createEvent(ownerId, type, dataJson, idempotencyKey);
     this.idempotency.set(idemKey, { eventId: event.id, payloadHash });
+    this.idemCountByOwner.set(ownerId, (this.idemCountByOwner.get(ownerId) ?? 0) + 1);
     const deliveries = targets.map((ep) => this.createDelivery(ownerId, event, ep));
     this.recordAudit("event.enqueued", ownerId, event.id);
     return { event: this.publicEvent(event), deliveries: deliveries.map((d) => this.publicDelivery(d)), deduped: false };
@@ -522,11 +637,15 @@ export class WebhookService {
     };
     if (!validId(d.id) || this.deliveries.has(d.id)) fail("invalid_id", "generated delivery id collision");
     this.deliveries.set(d.id, d);
+    if (!this.deliveriesByOwner.has(ownerId)) this.deliveriesByOwner.set(ownerId, new Set());
+    this.deliveriesByOwner.get(ownerId).add(d.id);
+    this.eventRefs.set(event.id, (this.eventRefs.get(event.id) ?? 0) + 1);
     return d;
   }
   sendTestPing(ownerId, endpointId) {
     const ep = this.findEndpoint(ownerId, endpointId);
     if (!ep.enabled) fail("endpoint_disabled", "cannot ping a disabled endpoint");
+    this.ensureDeliveryCapacity(ownerId, 1);
     const key = `ping-${ep.id}-${this.nowMs()}-${this.idGen("p")}`;
     const event = this.createEvent(ownerId, "webhook.ping",
       canonicalJson({ ping: true, endpointId: ep.id }), key);
@@ -556,8 +675,9 @@ export class WebhookService {
     this.owner(ownerId);
     if (state !== null && !DELIVERY_STATES.has(state)) fail("invalid_filter", "unknown delivery state");
     if (!isInt(limit, 1, 1000)) fail("invalid_filter", "limit out of range");
-    return [...this.deliveries.values()]
-      .filter((d) => d.ownerId === ownerId && (state === null || d.state === state))
+    return [...(this.deliveriesByOwner.get(ownerId) ?? [])]
+      .map((id) => this.deliveries.get(id))
+      .filter((d) => state === null || d.state === state)
       .sort((a, b) => a.createdAt - b.createdAt || byCodeUnit(a.id, b.id))
       .slice(0, limit).map((d) => this.publicDelivery(d));
   }
@@ -577,6 +697,7 @@ export class WebhookService {
     const ep = this.endpoints.get(d.endpointId);
     if (!ep) fail("not_found", "endpoint no longer exists");
     if (!ep.enabled) fail("endpoint_disabled", "cannot replay to a disabled endpoint");
+    this.ensureDeliveryCapacity(ownerId, 1);
     const event = this.events.get(d.eventId);
     const replay = this.createDelivery(ownerId, event, ep); // same event + idempotency key
     d.replayedBy = replay.id;
@@ -649,10 +770,24 @@ export class WebhookService {
     let errorCode = null;
     let retryAfter = null;
     try {
-      const res = await this.transport({
-        url: ep.url, method: "POST", headers, body: event.body,
-        deliveryId: d.id, attempt: d.attempts.length + 1, timeoutMs: 10000,
-      });
+      // Core-enforced timeout: a transport that never resolves must
+      // not brick dispatch (dispatching flag) forever.
+      let timer;
+      const res = await Promise.race([
+        this.transport({
+          url: ep.url, method: "POST", headers, body: event.body,
+          deliveryId: d.id, attempt: d.attempts.length + 1,
+          timeoutMs: this.transportTimeoutMs,
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const err = new Error("transport timeout");
+            err.code = "timeout";
+            reject(err);
+          }, this.transportTimeoutMs);
+          timer.unref?.();
+        }),
+      ]).finally(() => clearTimeout(timer));
       status = res?.status ?? null;
       const verdict = classifyResponse(status, res?.headers ?? {}, at);
       outcome = verdict.outcome;
@@ -707,7 +842,8 @@ export class WebhookService {
   }
   metrics(ownerId) {
     this.owner(ownerId);
-    const mine = [...this.deliveries.values()].filter((d) => d.ownerId === ownerId);
+    const mine = [...(this.deliveriesByOwner.get(ownerId) ?? [])]
+      .map((id) => this.deliveries.get(id));
     const byState = { pending: 0, delivering: 0, delivered: 0, failed: 0, dead: 0 };
     const attemptsHistogram = {};
     for (const d of mine) {
@@ -716,7 +852,8 @@ export class WebhookService {
       attemptsHistogram[k] = (attemptsHistogram[k] ?? 0) + 1;
     }
     const terminal = byState.delivered + byState.failed + byState.dead;
-    const endpoints = [...this.endpoints.values()].filter((e) => e.ownerId === ownerId);
+    const endpoints = [...(this.endpointsByOwner.get(ownerId) ?? [])]
+      .map((id) => this.endpoints.get(id));
     return {
       endpoints: endpoints.length,
       breakersOpen: endpoints.filter((e) => e.breaker.state === "open").length,
@@ -725,6 +862,7 @@ export class WebhookService {
       successRate: terminal === 0 ? null : byState.delivered / terminal,
       attemptsHistogram,
       signatureVerify: { ...this.verifyCounts },
+      signatureVerifyScope: "global", // receiver-side, not per-owner
     };
   }
 
@@ -733,7 +871,7 @@ export class WebhookService {
   snapshot() {
     const snap = {
       version: 1,
-      endpoints: [...this.endpoints.values()].map((e) => ({ ...e, eventTypes: [...e.eventTypes], breaker: { ...e.breaker } })),
+      endpoints: [...this.endpoints.values()].map((e) => ({ ...e, eventTypes: [...e.eventTypes], breaker: { ...e.breaker }, previousSecrets: (e.previousSecrets ?? []).map((x) => ({ ...x })) })),
       events: [...this.events.values()].map((e) => ({ ...e })),
       deliveries: [...this.deliveries.values()].map((d) => ({ ...d, attempts: d.attempts.map((a) => ({ ...a })) })),
       idempotency: [...this.idempotency.entries()].map(([k, v]) => ({ key: k, ...v })),
@@ -746,6 +884,7 @@ export class WebhookService {
   }
   restore(snap) {
     if (!snap || typeof snap !== "object" || Array.isArray(snap)) fail("invalid_snapshot", "snapshot must be an object");
+    try { snap = structuredClone(snap); } catch { fail("invalid_snapshot", "snapshot must be cloneable data"); }
     const { integrity, ...rest } = snap;
     if (typeof integrity !== "string" || sha256(canonicalJson(rest)) !== integrity) {
       fail("invalid_snapshot", "snapshot integrity mismatch");
@@ -754,6 +893,11 @@ export class WebhookService {
     for (const field of ["endpoints", "events", "deliveries", "idempotency", "audit"]) {
       if (!Array.isArray(rest[field])) fail("invalid_snapshot", `snapshot.${field} must be an array`);
     }
+    if (rest.audit.length > WEBHOOK_LIMITS.maxAuditEntries
+        || rest.endpoints.length > 1000000 || rest.events.length > 1000000
+        || rest.deliveries.length > 1000000 || rest.idempotency.length > 1000000) {
+      fail("invalid_snapshot", "snapshot exceeds size caps");
+    }
     // Build + fully re-validate into fresh maps; swap only on success.
     const endpoints = new Map();
     for (const e of rest.endpoints) endpoints.set(e.id, this.revalidateEndpoint(e, endpoints));
@@ -761,10 +905,28 @@ export class WebhookService {
     for (const e of rest.events) events.set(e.id, this.revalidateEvent(e, events));
     const deliveries = new Map();
     for (const d of rest.deliveries) deliveries.set(d.id, this.revalidateDelivery(d, deliveries, endpoints, events));
+    const perOwner = (rows, cap, what) => {
+      const counts = new Map();
+      for (const r of rows) {
+        const n = (counts.get(r.ownerId) ?? 0) + 1;
+        if (n > cap) fail("invalid_snapshot", `${what} exceeds per-owner cap`);
+        counts.set(r.ownerId, n);
+      }
+      return counts;
+    };
+    perOwner(endpoints.values(), WEBHOOK_LIMITS.maxEndpointsPerOwner, "endpoints");
+    perOwner(deliveries.values(), WEBHOOK_LIMITS.maxDeliveriesPerOwner, "deliveries");
     const idempotency = new Map();
+    const idemCounts = new Map();
     for (const row of rest.idempotency) {
-      if (typeof row?.key !== "string" || !events.has(row.eventId)
-          || typeof row.payloadHash !== "string") fail("invalid_snapshot", "bad idempotency row");
+      const event = events.get(row?.eventId);
+      if (typeof row?.key !== "string" || !event
+          || typeof row.payloadHash !== "string" || !/^[0-9a-f]{64}$/.test(row.payloadHash)
+          || row.key !== `${event.ownerId}\0${event.idempotencyKey}`
+          || idempotency.has(row.key)) fail("invalid_snapshot", "bad idempotency row");
+      const n = (idemCounts.get(event.ownerId) ?? 0) + 1;
+      if (n > WEBHOOK_LIMITS.maxIdempotencyPerOwner) fail("invalid_snapshot", "idempotency exceeds per-owner cap");
+      idemCounts.set(event.ownerId, n);
       idempotency.set(row.key, { eventId: row.eventId, payloadHash: row.payloadHash });
     }
     const audit = rest.audit.map((e) => ({ ...e }));
@@ -780,6 +942,19 @@ export class WebhookService {
     this.events = events;
     this.deliveries = deliveries;
     this.idempotency = idempotency;
+    this.endpointsByOwner = new Map();
+    for (const e of endpoints.values()) {
+      if (!this.endpointsByOwner.has(e.ownerId)) this.endpointsByOwner.set(e.ownerId, new Set());
+      this.endpointsByOwner.get(e.ownerId).add(e.id);
+    }
+    this.deliveriesByOwner = new Map();
+    this.eventRefs = new Map();
+    for (const d of deliveries.values()) {
+      if (!this.deliveriesByOwner.has(d.ownerId)) this.deliveriesByOwner.set(d.ownerId, new Set());
+      this.deliveriesByOwner.get(d.ownerId).add(d.id);
+      this.eventRefs.set(d.eventId, (this.eventRefs.get(d.eventId) ?? 0) + 1);
+    }
+    this.idemCountByOwner = idemCounts;
     this.verifyCounts = {
       pass: isInt(rest.verifyCounts?.pass, 0, Number.MAX_SAFE_INTEGER) ? rest.verifyCounts.pass : 0,
       fail: isInt(rest.verifyCounts?.fail, 0, Number.MAX_SAFE_INTEGER) ? rest.verifyCounts.fail : 0,
@@ -793,16 +968,30 @@ export class WebhookService {
     const verdict = validateEndpointUrl(e.url, { allowLocalhost: e.allowLocalhost === true });
     if (!verdict.ok || verdict.url !== e.url) fail("invalid_snapshot", "endpoint url fails revalidation");
     if (!validSecret(e.secret)) fail("invalid_snapshot", "endpoint secret fails revalidation");
-    if (e.previousSecret !== null && !validSecret(e.previousSecret)) fail("invalid_snapshot", "bad previous secret");
+    if (e.previousSecret !== null && e.previousSecret !== undefined
+        && !validSecret(e.previousSecret)) fail("invalid_snapshot", "bad previous secret");
+    const previousSecrets = e.previousSecrets ?? [];
+    if (!Array.isArray(previousSecrets) || previousSecrets.length > 4
+        || previousSecrets.some((x) => !x || !validSecret(x.secret)
+          || !isInt(x.expiresAt, 0, 4102444800000))) {
+      fail("invalid_snapshot", "bad previous secrets");
+    }
+    if (!isInt(e.createdAt, 0, 4102444800000)) fail("invalid_snapshot", "bad endpoint createdAt");
     const types = Array.isArray(e.eventTypes) && e.eventTypes.length === 0 ? [] : this.checkEventTypes(e.eventTypes);
     if (!isInt(e.maxAttempts, 1, WEBHOOK_LIMITS.maxAttemptsCap)) fail("invalid_snapshot", "bad maxAttempts");
     const breaker = e.breaker ?? {};
     if (!["closed", "open", "half_open"].includes(breaker.state)
         || !isInt(breaker.consecutiveFailures, 0, 1000000)) fail("invalid_snapshot", "bad breaker state");
     return {
-      ...e, eventTypes: types, description: cleanDescription(e.description ?? ""),
-      enabled: e.enabled === true,
-      breaker: { state: breaker.state, consecutiveFailures: breaker.consecutiveFailures, openedAt: breaker.openedAt ?? null },
+      id: e.id, ownerId: e.ownerId, url: e.url, eventTypes: types,
+      secret: e.secret, previousSecret: e.previousSecret ?? null,
+      previousSecrets: previousSecrets.map((x) => ({ secret: x.secret, expiresAt: x.expiresAt })),
+      rotationExpiresAt: isInt(e.rotationExpiresAt, 0, 4102444800000) ? e.rotationExpiresAt : null,
+      allowLocalhost: e.allowLocalhost === true, enabled: e.enabled === true,
+      maxAttempts: e.maxAttempts, description: cleanDescription(e.description ?? ""),
+      createdAt: e.createdAt,
+      breaker: { state: breaker.state, consecutiveFailures: breaker.consecutiveFailures,
+        openedAt: isInt(breaker.openedAt, 0, 4102444800000) ? breaker.openedAt : null },
     };
   }
   revalidateEvent(e, seen) {
@@ -816,7 +1005,10 @@ export class WebhookService {
     const body = canonicalJson({ id: e.id, type: e.type, createdAt: e.createdAt, data });
     if (body !== e.body) fail("invalid_snapshot", "event body does not match contents");
     if (Buffer.byteLength(e.body, "utf8") > WEBHOOK_LIMITS.maxPayloadBytes) fail("invalid_snapshot", "event body oversize");
-    return { ...e };
+    if (!isInt(e.createdAt, 0, 4102444800000)) fail("invalid_snapshot", "bad event createdAt");
+    return { id: e.id, ownerId: e.ownerId, type: e.type,
+      idempotencyKey: e.idempotencyKey, createdAt: e.createdAt,
+      dataJson: e.dataJson, body: e.body };
   }
   revalidateDelivery(d, seen, endpoints, events) {
     if (!d || typeof d !== "object" || !validId(d.id) || seen.has(d.id)
@@ -825,8 +1017,32 @@ export class WebhookService {
         || !Array.isArray(d.attempts) || d.attempts.length > WEBHOOK_LIMITS.maxAttemptsCap) {
       fail("invalid_snapshot", "bad delivery row");
     }
+    if (endpoints.get(d.endpointId).ownerId !== d.ownerId
+        || events.get(d.eventId).ownerId !== d.ownerId
+        || !validId(d.idempotencyKey) || !isInt(d.createdAt, 0, 4102444800000)
+        || !(d.nextAttemptAt === null || isInt(d.nextAttemptAt, 0, 4102444800000))
+        || !(d.failureReason === null
+          || (typeof d.failureReason === "string" && d.failureReason.length <= 64))
+        || !(d.replayedBy === null || validId(d.replayedBy))) {
+      fail("invalid_snapshot", "bad delivery row");
+    }
+    const attempts = d.attempts.map((a) => {
+      if (!a || !isInt(a.n, 1, WEBHOOK_LIMITS.maxAttemptsCap)
+          || !isInt(a.at, 0, 4102444800000)
+          || !(a.status === null || isInt(a.status, 100, 599))
+          || !["delivered", "retryable", "permanent"].includes(a.outcome)
+          || !(a.errorCode === null
+            || (typeof a.errorCode === "string" && a.errorCode.length <= 64))) {
+        fail("invalid_snapshot", "bad attempt row");
+      }
+      return { n: a.n, at: a.at, status: a.status, outcome: a.outcome, errorCode: a.errorCode };
+    });
     // A delivery snapshotted mid-flight is honestly pending again.
     const state = d.state === "delivering" ? "pending" : d.state;
-    return { ...d, state, attempts: d.attempts.map((a) => ({ ...a })) };
+    return { id: d.id, ownerId: d.ownerId, eventId: d.eventId,
+      endpointId: d.endpointId, state, attempts,
+      nextAttemptAt: d.nextAttemptAt, idempotencyKey: d.idempotencyKey,
+      failureReason: d.failureReason, replayedBy: d.replayedBy,
+      createdAt: d.createdAt };
   }
 }

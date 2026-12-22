@@ -294,3 +294,61 @@ test("bounds: endpoints per owner capped; NaN clock refused", () => {
   const badClock = new WebhookService({ now: () => Number.NaN });
   assert.throws(() => badClock.registerEndpoint("o", { url: "https://a.example.com", eventTypes: ["run.done"], secret: SECRET }), WebhookError);
 });
+
+test("audit 0915: IPv6 embedded-v4 endpoints rejected; NaN tolerance cannot verify", () => {
+  for (const u of ["https://[::7f00:1]/h", "https://[64:ff9b::7f00:1]/h",
+    "https://[2002:7f00:1::]/h", "https://[fec0::1]/h", "https://[2001:db8::1]/h",
+    "https://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/h"]) {
+    assert.equal(validateEndpointUrl(u).ok, false, u);
+  }
+  const hdr = signDelivery({ secrets: [SECRET], body: "{}", timestampSec: 1000 });
+  assert.equal(verifyDeliverySignature({ secrets: [SECRET], body: "{}", header: hdr,
+    nowSec: 999999999, toleranceSec: NaN }).ok, false);
+  assert.equal(verifyDeliverySignature({ secrets: [42], body: "{}", header: hdr,
+    nowSec: 1000 }).ok, false);
+});
+
+test("audit 0915: hanging transport times out, dispatch never bricks", async () => {
+  const { svc } = harness({ transport: () => new Promise(() => {}),
+    transportTimeoutMs: 20 });
+  reg(svc);
+  svc.enqueue("owner1", { type: "run.done", data: {}, idempotencyKey: "k1" });
+  const first = await svc.dispatchDue();
+  assert.equal(first.attempted, 1);
+  const second = await svc.dispatchDue();
+  assert.notEqual(second.reason, "dispatch_in_progress");
+  assert.equal(svc.listDeliveries("owner1")[0].attempts[0].errorCode, "timeout");
+});
+
+test("audit 0915: double rotation keeps first previous secret until its grace ends", () => {
+  const { svc, advance } = harness();
+  const { endpoint } = reg(svc);
+  svc.rotateSecret("owner1", endpoint.id, { newSecret: SECRET2, graceMs: 60000 });
+  advance(1000);
+  svc.rotateSecret("owner1", endpoint.id,
+    { newSecret: "whsec_third_secret_value_0123456789", graceMs: 60000 });
+  const ep = svc.endpoints.get(endpoint.id);
+  assert.ok(svc.activeSecrets(ep).includes(SECRET), "first secret still in grace");
+  assert.ok(svc.activeSecrets(ep).includes(SECRET2));
+  advance(60000);
+  assert.ok(!svc.activeSecrets(ep).includes(SECRET), "first secret grace expired");
+});
+
+test("audit 0915: restore caps + cross-owner delivery rejected", async () => {
+  const { createHash } = await import("node:crypto");
+  const { svc } = harness();
+  reg(svc);
+  svc.enqueue("owner1", { type: "run.done", data: {}, idempotencyKey: "k1" });
+  const snap = svc.snapshot();
+  const resign = (s) => { const { integrity, ...rest } = s;
+    s.integrity = createHash("sha256").update(canonicalJson(rest)).digest("hex"); return s; };
+  const cross = structuredClone(snap);
+  cross.deliveries[0].ownerId = "owner2";
+  assert.throws(() => harness().svc.restore(resign(cross)),
+    (e) => e instanceof WebhookError && e.code === "invalid_snapshot");
+  const bloated = structuredClone(snap);
+  bloated.idempotency = Array.from({ length: 10001 }, (_, i) => ({
+    key: `owner1\0k${i}`, eventId: snap.events[0].id, payloadHash: "x".repeat(64) }));
+  assert.throws(() => harness().svc.restore(resign(bloated)),
+    (e) => e instanceof WebhookError && e.code === "invalid_snapshot");
+});
