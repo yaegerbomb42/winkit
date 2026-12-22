@@ -205,24 +205,30 @@ export class ComputerExecutor {
     return r;
   }
 
+  // Container evidence: only docker's own "no such object/container"
+  // proves absence. Every other inspect failure (daemon down/restarting,
+  // socket permission, missing binary, timeout) is UNKNOWN evidence —
+  // lifecycle treats "absent" as definitive truth (frees the slot,
+  // journals phase absent, skips orphan reconcile), so misclassifying a
+  // daemon error as absent orphans a live container and lets the next
+  // ensure start a second writer on the same workspace.
   async inspectName(name) {
     try {
       const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Status}}", name]);
       return { exists: true, status: String(stdout).trim(), containerName: name };
     } catch (e) {
-      if (e.code === "DOCKER_UNCERTAIN") return { exists: null, status: "uncertain", containerName: name };
-      return { exists: false, status: "absent", containerName: name };
+      if (/no such (object|container)/i.test(String(e.stderr || e.message || ""))) {
+        return { exists: false, status: "absent", containerName: name };
+      }
+      return { exists: null, status: "uncertain", containerName: name, error: String(e.stderr || e.message || e).trim() };
     }
   }
 
   async inspect(session) {
     const name = this.live.get(session.id)?.containerName || `winkit-computer-${session.id}`;
-    try {
-      const { stdout } = await this.#docker(["inspect", "-f", "{{.State.Status}}", name]);
-      return { exists: true, status: String(stdout).trim(), containerName: name, hostPort: this.live.get(session.id)?.hostPort ?? null };
-    } catch (e) {
-      if (e.code === "DOCKER_UNCERTAIN") return { exists: null, status: "uncertain", containerName: name };
-      return { exists: false, status: "absent", containerName: name };
-    }
+    const seen = await this.inspectName(name);
+    return seen.exists
+      ? { ...seen, hostPort: this.live.get(session.id)?.hostPort ?? null }
+      : seen;
   }
 }
