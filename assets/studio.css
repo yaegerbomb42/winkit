@@ -105,7 +105,7 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 .pp-tag{font-style:normal;font-size:10px;text-transform:uppercase;letter-spacing:.06em;padding:2px 7px;border-radius:999px;width:max-content;background:#ffffff14}
 .pp-tag.free{background:#14532d}.pp-tag.local{background:#1e3a5f}.pp-tag.paid{background:#4a2c14}.pp-tag.on{background:#0f766e}
 #pp-body label{display:block;margin:12px 0;font-size:13px;color:#c4cddc}
-#pp-body input,#pp-body select{width:100%;margin-top:5px;padding:11px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:inherit;font-size:15px}
+#pp-body input,#pp-body select{width:100%;margin-top:5px;padding:11px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff08;color:inherit;font-size:16px;min-height:48px}
 .pp-keyrow{display:flex;gap:6px}.pp-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .pp-actions button,#pp-back,#pp-close,.pp-keyrow button{min-height:44px;padding:12px 16px;border-radius:10px;border:1px solid #ffffff22;background:#ffffff0a;color:inherit;cursor:pointer}
 .pp-actions .go{background:#7c3aed;color:#fff;font-weight:600}.pp-note{color:#9aa6ba;font-size:12px}
@@ -317,3 +317,23 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 @media(max-width:767px){:root{--wk-tap:44px}}
 #studio .bar button:not([hidden]),#studio .bar #studio-runs:not([hidden]),#studio .bar .square:not([hidden]),.wrap>header :is(button,a):not([hidden]),.wrap>footer a:not([hidden]){display:inline-flex;align-items:center;min-height:var(--wk-tap)}
 :is(#studio,.wrap) summary{min-height:var(--wk-tap);align-content:center;cursor:pointer}
+
+/* Fleet lane 5 mobile onboarding (390x844 / 360px audit 2026-12-22):
+   dialog was viewport-centered, so the on-screen keyboard could cover
+   the paste box + Connect; anchor to top with dvh + safe areas so
+   paste -> Connect stays above the keyboard. Icon squares were
+   44px tall but ~41px wide. Picker logic untouched (lanes 1-2). */
+@media(max-width:700px){
+ #provider-picker{width:calc(100vw - 20px);max-width:calc(100vw - 20px);
+  max-height:calc(100dvh - 20px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+  margin:calc(10px + env(safe-area-inset-top,0px)) auto auto;
+  overflow-y:auto;overscroll-behavior:contain;padding:16px}
+ #provider-picker .pp-paste input{min-width:0}
+ #provider-picker .pp-actions button{flex:1 1 auto;min-height:52px}
+ #provider-picker #pp-probe{flex-basis:100%}
+ .pp-keyrow input{min-width:0}
+ .pp-keyrow button{flex:0 0 auto;min-width:64px}
+ #studio .bar .square,#studio .bar #studio-runs{min-width:44px;justify-content:center}
+ #studio #compose .square{min-width:44px;justify-content:center}
+ html,body{overflow-x:hidden}
+}
