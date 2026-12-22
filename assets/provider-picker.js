@@ -11,28 +11,43 @@
     "google-gemini-cli": "Sign in with Google, then paste the token.",
     "anthropic": "Use a Claude Console API key, or sign in there to create one."
   };
-  let catalog = null, filter = "all", query = "", selected = null;
+  let catalog = null, catalogNote = "", filter = "all", query = "", selected = null;
 
   const isLocal = (p) => LOCAL.test(p.id + " " + p.name) || /localhost|127\.0\.0\.1/.test(p.api || "");
   const hasFree = (p) => p.models.some((m) => (m.in === 0 && m.out === 0) || /:free$/.test(m.id));
   const kind = (p) => isLocal(p) ? "local" : hasFree(p) ? "free" : "paid";
   const connected = (p) => !!(settings.keys[p.id] || (settings.customProviders && settings.customProviders[p.id]));
 
+  /* Catalog pipeline: live models.dev is untrusted. Validate it, canary it
+     against the bundled last-good snapshot, and roll back to last-good on
+     drift (see assets/catalog-pipeline.js). Bounded fetch: timeout + size cap. */
+  async function fetchJsonCapped(url, maxBytes) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const r = await fetch(url, { signal: ctl.signal });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const text = await r.text();
+      if (text.length > maxBytes) throw new Error("catalog payload too large");
+      return JSON.parse(text);
+    } finally { clearTimeout(timer); }
+  }
+
   async function loadCatalog() {
     if (catalog) return catalog;
-    try {
-      const r = await fetch("https://models.dev/api.json");
-      if (r.ok) {
-        const d = await r.json();
-        catalog = Object.values(d).map((p) => ({
-          id: p.id, name: p.name, api: p.api || "", env: p.env || [], doc: p.doc || "",
-          models: Object.values(p.models || {}).map((m) => ({ id: m.id, name: m.name, in: m.cost?.input, out: m.cost?.output, ctx: m.limit?.context }))
-        })).sort((a, b) => a.name.localeCompare(b.name));
-        return catalog;
-      }
-    } catch { /* offline: bundled snapshot below */ }
-    const r = await fetch("./assets/providers-catalog.json");
-    catalog = (await r.json()).providers;
+    const pipe = window.WinkitCatalog;
+    const [liveRaw, bundledRaw] = await Promise.allSettled([
+      fetchJsonCapped("https://models.dev/api.json", 16 * 1024 * 1024),
+      fetchJsonCapped("./assets/providers-catalog.json", 8 * 1024 * 1024),
+    ]);
+    const live = liveRaw.status === "fulfilled" ? pipe.validateModelsDev(liveRaw.value) : null;
+    const bundled = bundledRaw.status === "fulfilled" ? pipe.validateSnapshot(bundledRaw.value) : null;
+    const choice = pipe.chooseCatalog({ live, bundled });
+    if (choice.source === "none") throw new Error(choice.reason);
+    catalog = choice.providers;
+    catalogNote = choice.source === "live"
+      ? "Live catalog from models.dev, validated against the bundled snapshot."
+      : "Serving the bundled catalog snapshot. " + choice.reason + ".";
     return catalog;
   }
 
@@ -73,7 +88,7 @@
   function renderList() {
     const body = document.getElementById("pp-body");
     const list = catalog.filter(matches);
-    body.innerHTML = `<p class="pp-note">${list.length} providers</p><div class="pp-grid">` +
+    body.innerHTML = `<p class="pp-note">${list.length} providers${catalogNote ? " · " + esc(catalogNote) : ""}</p><div class="pp-grid">` +
       list.slice(0, 400).map((p) => `<button type="button" class="pp-card" data-pp-id="${esc(p.id)}">
         <strong>${esc(p.name)}</strong><span>${p.models.length} models</span>
         <em class="pp-tag ${kind(p)}">${kind(p)}</em>${connected(p) ? '<em class="pp-tag on">connected</em>' : ""}

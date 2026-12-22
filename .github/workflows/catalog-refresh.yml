@@ -1,0 +1,52 @@
+name: catalog-refresh
+# Scheduled models.dev catalog pipeline: fetch -> schema-validate -> canary
+# vs bundled last-good -> diff report -> PR for human diff review. A canary
+# rejection fails the job loudly and writes nothing (rollback = last-good
+# stays; reverting a merged refresh PR also rolls back). SHA-pin policy
+# matches winkit-ci.yml. Note: PRs opened with GITHUB_TOKEN do not trigger
+# other workflows, so the reviewer runs gates before merging — stated in
+# the PR body, not hidden.
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays 06:17 UTC
+  workflow_dispatch:
+concurrency:
+  group: catalog-refresh
+  cancel-in-progress: false
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Validate + canary + refresh snapshot
+        run: node ops/scripts/catalog-refresh.mjs --write --report /tmp/catalog-diff.md
+      - name: Open diff-review PR if the snapshot changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- assets/providers-catalog.json; then
+            echo "Catalog unchanged; no PR."
+            exit 0
+          fi
+          branch="catalog/refresh-$(date -u +%Y%m%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add assets/providers-catalog.json
+          git commit -m "chore(catalog): scheduled models.dev refresh"
+          git push origin "$branch"
+          {
+            cat /tmp/catalog-diff.md
+            echo
+            echo "Automated by catalog-refresh workflow. Schema validation + canary passed before writing."
+            echo "GITHUB_TOKEN PRs do not trigger CI: reviewer, run \`node --test tests/catalog-pipeline.test.mjs tests/winkit-v2-ui.test.mjs\` before merging."
+            echo "Rollback: revert this PR (bundled snapshot is the last-good catalog)."
+          } > /tmp/catalog-pr.md
+          gh pr create --title "chore(catalog): scheduled models.dev refresh" --body-file /tmp/catalog-pr.md
