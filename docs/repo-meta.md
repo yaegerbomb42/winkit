@@ -1,6 +1,23 @@
 # Repo meta — paste-ready (owner click, PAT cannot set these)
-GitHub repo → About (gear) / Settings:
-- Description: `Give AI a computer. Winkit runs a local agent workspace on your hardware — paste a task or GitHub link, watch it work, keep the result. Free local execution; Pro continuity waitlist.`
+
+Verified 2026-12-21: About still says "Personal landing page", homepage
+points at the dead `yaegerbomb42.github.io/winkit/`, topics are empty,
+0 stars. The agent PAT gets `403 Resource not accessible by personal
+access token` on topics/description — this is a 2-minute owner tap.
+
+GitHub repo → About (gear icon, top right of repo home):
+
+- Description: `Type what you want. Watch the robot work. Walk away. Come back. Done. Winkit is a 24/7 agent harness: free providers or your own compute, verified output or honest UNCERTAIN.`
 - Website: `https://winkit.live`
-- Topics: `ai-agent`, `local-llm`, `ollama`, `claude-code`, `computer-use`, `browser-use`, `agent-harness`, `local-first`
-- Social preview (Settings → Social preview): upload `assets/og-card.png` (also served at https://winkit.live/og.png)
+- Topics (type each, press Enter): `ai-agent`, `local-llm`, `ollama`,
+  `claude-code`, `computer-use`, `browser-use`, `agent-harness`,
+  `local-first`
+- Uncheck "Releases" / "Packages" if empty; check nothing else.
+
+Settings → General → Social preview → Edit → upload `assets/og-card.png`
+(1200×630, also served at https://winkit.live/og.png). Without this,
+every shared link renders a blank card.
+
+Why it matters: topics + description are how strangers find the repo in
+GitHub search; the social preview is what every HN/Reddit/X share shows.
+README first screen (done, lane/stranger-readme) does the rest.
