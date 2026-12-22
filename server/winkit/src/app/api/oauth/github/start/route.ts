@@ -28,7 +28,7 @@ export async function POST(req: Request) {
   if (loginLimited("oauth-github-start|" + o.owner, 10)) {
     return jsonResponse(429, { error: "too many sign-in attempts; wait a few minutes and try again" });
   }
-  const result = await startGitHubDeviceFlow({ scopes: body.scopes });
+  const result = await startGitHubDeviceFlow({ scopes: body.scopes, owner: o.owner });
   switch (result.status) {
     case "started":
       return jsonResponse(200, result);

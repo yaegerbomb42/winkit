@@ -39,7 +39,7 @@ const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
  * widening this list is a deliberate, reviewed change. The default asks
  * for identity only.
  */
-export const ALLOWED_GITHUB_SCOPES = ["read:user", "user:email", "read:org", "public_repo"] as const;
+export const ALLOWED_GITHUB_SCOPES = ["read:user", "user:email", "read:org"] as const;
 export const DEFAULT_GITHUB_SCOPES: readonly string[] = ["read:user"];
 
 /** Hard bounds so a misbehaving upstream or caller cannot loop forever. */
@@ -55,7 +55,7 @@ const MAX_BODY_BYTES_CAP = 1024 * 1024;
 
 export type FetchLike = (
   input: string,
-  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal },
+  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal; redirect: string },
 ) => Promise<{
   status: number;
   headers?: { get(name: string): string | null };
@@ -218,6 +218,7 @@ async function postGitHub(url: string, params: Record<string, string>, opts: Com
       headers: { accept: "application/json", "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params).toString(),
       signal: controller.signal,
+      redirect: "error", // never re-POST device_code to a redirect target
     });
     const text = await readBodyCapped(res, maxBodyBytes);
     if (text === null) return { ok: false, error: flowError("response_too_large", "GitHub returned an oversized response; refusing it.") };
@@ -250,9 +251,24 @@ const boundedInt = (value: unknown): number | null => {
   return Number.isFinite(n) ? Math.floor(n) : null;
 };
 
+/* Owner binding: a device code is redeemable only by the owner who
+   started the flow. In-memory, expiry-pruned, never logged/persisted;
+   a server restart drops bindings and poll honestly says start again. */
+const deviceCodeOwners = new Map<string, { owner: string; expiresAt: number }>();
+function bindDeviceCodeOwner(deviceCode: string, owner: string, expiresInSec: number) {
+  const now = Date.now();
+  for (const [k, v] of deviceCodeOwners) if (v.expiresAt <= now) deviceCodeOwners.delete(k);
+  if (deviceCodeOwners.size >= 1000) deviceCodeOwners.delete(deviceCodeOwners.keys().next().value as string);
+  deviceCodeOwners.set(deviceCode, { owner, expiresAt: now + expiresInSec * 1000 });
+}
+function deviceCodeOwnerOk(deviceCode: string, owner: string): boolean {
+  const b = deviceCodeOwners.get(deviceCode);
+  return !!b && b.owner === owner && b.expiresAt > Date.now();
+}
+
 /** Step 1 (RFC 8628 §3.1): request a device code + short user code. */
 export async function startGitHubDeviceFlow(
-  opts: CommonOpts & { scopes?: unknown } = {},
+  opts: CommonOpts & { scopes?: unknown; owner?: string } = {},
 ): Promise<DeviceFlowStart> {
   const clientId = resolveClientId(opts);
   if (!clientId) return unconfigured();
@@ -277,6 +293,7 @@ export async function startGitHubDeviceFlow(
   ) {
     return flowError("bad_response", "GitHub returned a malformed device-flow response; refusing it.");
   }
+  if (opts.owner) bindDeviceCodeOwner(b.device_code, opts.owner, clamp(expiresIn, 1, MAX_EXPIRES_IN_SEC));
   return {
     status: "started",
     deviceCode: b.device_code,
@@ -291,13 +308,16 @@ export async function startGitHubDeviceFlow(
 
 /** One poll (RFC 8628 §3.4). The caller owns timing between polls. */
 export async function pollGitHubDeviceFlowOnce(
-  opts: CommonOpts & { deviceCode: string; intervalSec?: number },
+  opts: CommonOpts & { deviceCode: string; intervalSec?: number; owner?: string },
 ): Promise<DeviceFlowPoll> {
   const clientId = resolveClientId(opts);
   if (!clientId) return unconfigured();
   const intervalSec = clamp(Math.floor(opts.intervalSec ?? 5) || 5, MIN_INTERVAL_SEC, MAX_INTERVAL_SEC);
   if (typeof opts.deviceCode !== "string" || opts.deviceCode.length < 8 || opts.deviceCode.length > 256 || /\s/.test(opts.deviceCode)) {
     return { status: "incorrect_device_code", error: "That device code is not valid; start sign-in again." };
+  }
+  if (opts.owner && !deviceCodeOwnerOk(opts.deviceCode, opts.owner)) {
+    return { status: "incorrect_device_code", error: "That device code was not started by this session; start sign-in again." };
   }
 
   const up = await postGitHub(GITHUB_ACCESS_TOKEN_URL, {
@@ -350,6 +370,7 @@ export async function pollGitHubDeviceFlow(
   opts: CommonOpts & {
     deviceCode: string;
     intervalSec?: number;
+    owner?: string;
     expiresInSec?: number;
     sleep?: (ms: number) => Promise<void>;
     now?: () => number;

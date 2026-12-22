@@ -273,3 +273,15 @@ test("routes: bad scope and malformed device code are 400 before any upstream ca
     delete process.env.WINKIT_GITHUB_OAUTH_CLIENT_ID;
   }
 });
+
+test("owner binding: another owner cannot redeem the device code (CEO1 audit)", async () => {
+  const start = mockFetch([jsonResponse(200, START_OK)]);
+  const r = await oauth.startGitHubDeviceFlow({ clientId: "Iv1.x", owner: "owner-a", fetchImpl: start.fetchImpl });
+  assert.equal(r.status, "started");
+  const poll = mockFetch([jsonResponse(200, { access_token: "gho_testtoken123", token_type: "bearer", scope: "read:user" })]);
+  const bad = await oauth.pollGitHubDeviceFlowOnce({ clientId: "Iv1.x", deviceCode: r.deviceCode, owner: "owner-b", fetchImpl: poll.fetchImpl });
+  assert.equal(bad.status, "incorrect_device_code");
+  assert.equal(poll.calls.length, 0, "cross-owner poll never reaches GitHub");
+  const goodPoll = await oauth.pollGitHubDeviceFlowOnce({ clientId: "Iv1.x", deviceCode: r.deviceCode, owner: "owner-a", fetchImpl: poll.fetchImpl });
+  assert.equal(goodPoll.status, "authorized");
+});

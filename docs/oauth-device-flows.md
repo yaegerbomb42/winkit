@@ -47,7 +47,7 @@ in both trees, tests in `server/winkit/tests/oauth-device.test.mjs`
 - Client id only from `WINKIT_GITHUB_OAUTH_CLIENT_ID`; never hardcoded.
   Device flow needs no client secret.
 - Scope allowlist in code: `read:user`, `user:email`, `read:org`,
-  `public_repo`. Broader scopes (`repo`, `workflow`, `admin:*`,
+  Broader scopes (`repo`, `workflow`, `admin:*`,
   `delete_repo`, …) are rejected before any upstream call, and a token
   granted broader scopes than the allowlist is discarded, not returned.
 - Session-authenticated via the existing `resolveOwner` convention

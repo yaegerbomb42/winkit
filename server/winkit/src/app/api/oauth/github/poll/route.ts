@@ -32,7 +32,7 @@ export async function POST(req: Request) {
     return jsonResponse(429, { error: "polling too fast; wait and try again", code: "slow_down" });
   }
   const intervalSec = typeof body.intervalSec === "number" ? body.intervalSec : undefined;
-  const result = await pollGitHubDeviceFlowOnce({ deviceCode, intervalSec });
+  const result = await pollGitHubDeviceFlowOnce({ deviceCode, intervalSec, owner: o.owner });
   switch (result.status) {
     case "authorized":
     case "pending":
