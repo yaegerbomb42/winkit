@@ -307,9 +307,14 @@ export class RunJournal {
       // Cap estimate matches adapters.ts MAX_USAGE_TOKENS.
       const tok = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 && n <= 100_000_000 ? Math.floor(n) : 0; };
       const cacheTokens = tok(u.cache_read_input_tokens) + tok(u.cache_creation_input_tokens);
-      const tokensUsed = tok(u.input_tokens) + tok(u.output_tokens) + cacheTokens;
+      // Input split is provider-reported and cache-inclusive (same total
+      // trajectory/agent surfaces use): without it an input-token budget
+      // (tiny-proof <1k) is unmeasurable from replay/status after the run.
+      const inputTokens = tok(u.input_tokens) + cacheTokens;
+      const outputTokens = tok(u.output_tokens);
+      const tokensUsed = inputTokens + outputTokens;
       const costKnown = event.total_cost_usd != null && Number.isFinite(Number(event.total_cost_usd)) && Number(event.total_cost_usd) >= 0;
-      this.meta.accounting = { cacheTokens, tokensUsed, costKnown, costUsd: costKnown ? Number(event.total_cost_usd) : 0 };
+      this.meta.accounting = { inputTokens, outputTokens, cacheTokens, tokensUsed, costKnown, costUsd: costKnown ? Number(event.total_cost_usd) : 0 };
     }
     if (durable !== frame) this.writeMeta(); // persist recordingDegraded + tombstone head
     const slim = slimRingPayload(durable);

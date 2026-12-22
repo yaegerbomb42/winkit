@@ -25,6 +25,7 @@ import {
   createDeadline, runChecksIsolated, formatCheckTable,
   isTerminalRunStatus, isAmbiguousRunStatus, parseQuotaHeaders,
   reconcileQuota, reconcileRecovery, formatRecoveryReport,
+  evaluateReplayEvidence, evaluateTokenBudget,
 } from "./lib/proof-core.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -254,27 +255,33 @@ function buildRunChecks(ctx) {
       if (r.status === 404) return { verdict: VERDICT.UNCERTAIN, detail: "replay endpoint missing or run pruned; the proof cannot be re-read" };
       if (!r.ok) return { verdict: VERDICT.FAIL, detail: `GET replay failed: ${brief(r)}` };
       const payload = r.json || {};
-      const integrity = payload.integrity;
-      if (integrity && integrity.ok === false) {
-        return {
-          verdict: VERDICT.UNCERTAIN,
-          detail: `replay integrity unverified (gaps=${(integrity.gaps || []).length}, corrupt=${integrity.corrupt ?? 0}, truncatedTail=${!!integrity.truncatedTail}, invalidAt=${integrity.invalidAt ?? "?"})`,
-        };
-      }
-      const steps = Array.isArray(payload.steps) ? payload.steps : [];
-      if (!steps.length) return { verdict: VERDICT.UNCERTAIN, detail: "replay has no steps; nothing to verify" };
-      const blob = JSON.stringify(payload);
-      if (!blob.includes(nonce)) return { verdict: VERDICT.FAIL, detail: `replay does not contain the proof token ${nonce}; evidence does not match this run` };
-      if (!/\b111\b/.test(blob)) return { verdict: VERDICT.FAIL, detail: "replay does not contain the expected task answer 111" };
+      ctx.replaySummary = payload.summary || null;
+      // Default task has a fixed answer; a custom --task only proves the
+      // nonce came back in model output unless --expect pins an answer.
+      const expected = typeof opts.expect === "string" ? opts.expect
+        : (typeof opts.task === "string" && opts.task.trim() ? null : "111");
+      const graded = evaluateReplayEvidence(payload, { nonce, expected });
+      if (graded.verdict !== VERDICT.PASS) return graded;
       const replayStatus = String(payload.summary?.status || "").toLowerCase();
       if (ctx.runStatus?.status && replayStatus && replayStatus !== String(ctx.runStatus.status).toLowerCase() && !isTerminalRunStatus(replayStatus)) {
         return { verdict: VERDICT.UNCERTAIN, detail: `replay summary status (${replayStatus}) disagrees with live status (${ctx.runStatus.status})` };
       }
-      return {
-        verdict: VERDICT.PASS,
-        detail: `replay verified: ${steps.length} steps, integrity ok, proof token present`,
-        evidence: { steps: steps.length, integrity: integrity || { ok: true } },
-      };
+      return graded;
+    },
+  };
+
+  const tokenBudget = {
+    id: "token-budget",
+    required: false,
+    run: async () => {
+      if (!ctx.runId) return { verdict: VERDICT.SKIP, detail: "no run id (real-task did not start)" };
+      const maxInput = Number(opts["max-input-tokens"]);
+      const graded = evaluateTokenBudget(ctx.replaySummary, {
+        maxInputTokens: Number.isFinite(maxInput) && maxInput >= 0 ? maxInput : null,
+        requireTokens: flag(opts, "require-tokens"),
+      });
+      ctx.tokens = graded.evidence?.tokens ?? null;
+      return graded;
     },
   };
 
@@ -362,7 +369,7 @@ function buildRunChecks(ctx) {
 
   // The unused helper keeps `blocked()` honest for future checks; it is not
   // a check itself. (No-op reference avoids exporting dead code.)
-  return [health, auth, task, replay, computer, quota, deadlineCheck];
+  return [health, auth, task, replay, tokenBudget, computer, quota, deadlineCheck];
 }
 
 function proofArtifact({ ctx, result, deadline }) {
@@ -376,7 +383,7 @@ function proofArtifact({ ctx, result, deadline }) {
     verdict: result.verdict,
     nonce: ctx.nonce,
     prompt: ctx.prompt ?? null,
-    run: { runId: ctx.runId, status: ctx.runStatus?.status ?? null },
+    run: { runId: ctx.runId, status: ctx.runStatus?.status ?? null, tokens: ctx.tokens ?? null },
     summary: {
       pass: count(VERDICT.PASS),
       fail: count(VERDICT.FAIL),
@@ -447,7 +454,7 @@ async function cmdRun(opts) {
       token: { present: !!tokenState.token, source: tokenState.source },
       deadlineMs: deadline.budgetMs,
       nonce,
-      checks: ["health", "auth", "real-task", "replay", ...(flag(opts, "computer") ? ["computer-session"] : []), "quota-headers", "deadline"],
+      checks: ["health", "auth", "real-task", "replay", "token-budget", ...(flag(opts, "computer") ? ["computer-session"] : []), "quota-headers", "deadline"],
     };
     console.log(JSON.stringify(plan, null, 2));
     process.exitCode = EXIT.UNCERTAIN; // a plan proves nothing
@@ -565,7 +572,8 @@ const USAGE = `Winkit live-proof harness
   node ops/scripts/proof.mjs run [--target local|vps|<url>] [--url URL]
       [--token T | --token-file F] [--deadline-min 10] [--task TEXT]
       [--model M] [--provider JSON] [--computer] [--ledger FILE]
-      [--require-quota] [--poll-ms N] [--keep-running] [--json]
+      [--require-quota] [--max-input-tokens N] [--require-tokens] [--expect TEXT]
+      [--poll-ms N] [--keep-running] [--json]
       [--out DIR] [--dry-run]
 
   node ops/scripts/proof.mjs recover [--input FILE | --target ... [--token ...]]
