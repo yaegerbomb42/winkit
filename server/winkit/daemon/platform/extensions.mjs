@@ -310,7 +310,15 @@ export class ExtensionStore {
     const granted = Array.isArray(record.grantedScopes)
       ? record.grantedScopes
       : record.connected ? entry.scopes.map((s) => s.id) : null;
-    if (!granted) return { allowed: true, known: false };
+    if (!granted) {
+      // A record exists (install/connect was attempted) but carries neither
+      // a grant nor a connection: fail closed. Returning allowed/unknown
+      // here let a never-connected connector enqueue any action, and let a
+      // lost grant record silently widen a narrow grant to everything.
+      // Keyless/local installs materialize their grant at install/enable,
+      // so this only fires on crafted, corrupt, or half-written state.
+      return { allowed: false, known: true, code: "connector_not_connected", requiredScope: null, reason: entry.name + " is not connected and has no recorded scope grant; connect it before running connector actions" };
+    }
     const verdict = authorizeConnectorAction(connectorId, action, granted);
     if (verdict.allowed) return { allowed: true, known: true, requiredScope: verdict.requiredScope, risk: verdict.risk };
     return { allowed: false, known: true, code: "scope_not_granted", requiredScope: verdict.requiredScope, risk: verdict.risk, reason: verdict.reason };
@@ -442,7 +450,15 @@ export class ExtensionStore {
       const record = {
         id, version: entry.version, installed: true, enabled: true, planned: false,
         connected: !!existing?.connected, ...this._approvalFields(entry, approvedScopes),
-        ...(Array.isArray(existing?.grantedScopes) ? { grantedScopes: existing.grantedScopes, manifestVersion: existing.manifestVersion || entry.version } : {}),
+        // Keyless/local connectors have no connect step to record a grant,
+        // so install itself is the explicit grant act: persist the manifest
+        // scopes (approval scopes already asserted above). An existing
+        // narrower grant from the connect route is preserved, never widened.
+        ...(Array.isArray(existing?.grantedScopes)
+          ? { grantedScopes: existing.grantedScopes, manifestVersion: existing.manifestVersion || entry.version }
+          : !needsConnect
+            ? { grantedScopes: entry.scopes.map((s) => s.id), manifestVersion: entry.version }
+            : {}),
         installedBy: by, installedAt: existing?.installedAt || now, enabledAt: now, updatedAt: now,
       };
       data.entries[id] = record;
@@ -548,6 +564,12 @@ export class ExtensionStore {
     const now = this.now();
     const next = {
       ...record,
+      // Legacy keyless/local record enabled by explicit user action with no
+      // recorded grant: materialize the manifest grant (same rule as
+      // install) so the action gate has a real grant to enforce.
+      ...(enabled && entry.kind === "connector" && entry.connectKind !== "token" && entry.connectKind !== "oauth" && !Array.isArray(record.grantedScopes)
+        ? { grantedScopes: entry.scopes.map((s) => s.id), manifestVersion: entry.version }
+        : {}),
       enabled,
       enabledAt: enabled ? now : record.enabledAt,
       ...(approvedScopes ? this._approvalFields(entry, approvedScopes) : {}),
