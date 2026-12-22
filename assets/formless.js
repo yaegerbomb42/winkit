@@ -49,9 +49,16 @@
       routeTier:"strong", contexts:["task","output"], checkpoint:true, independent:true },
   ];
   const REVIEW_ROLES = ["critics","mathematicians","security","economists","synthesizers"];
+  /* Catalogs are shared by every morph in the page: freeze them deep so
+     one caller (or injected task text reaching a tool) cannot mutate
+     WORKERS/ROLES to permanently escalate tools/contexts for later morphs. */
+  const deepFreeze = (v) => { if (v && typeof v === "object") { Object.values(v).forEach(deepFreeze); Object.freeze(v); } return v; };
+  deepFreeze(WORKERS); deepFreeze(ROLES); deepFreeze(REVIEW_ROLES);
+  const EFFORTS = ["fast","balanced","max"];
+  const normEffort = (e) => { const v = typeof e === "string" ? e.trim().toLowerCase() : ""; return EFFORTS.includes(v) ? v : "balanced"; };
   function rolePlan(task, opts) {
     const t = String(task || "");
-    const effort = (opts && opts.effort) || "balanced";
+    const effort = normEffort(opts && opts.effort);
     const want = new Set(["architect","engineers","synthesizers","validators"]);
     if (effort === "max") ROLES.forEach((r) => want.add(r.id));
     if (/\b(research|compare|investigate|survey|market|sources|alternatives|unknown)\b/i.test(t)) want.add("researchers");
@@ -66,44 +73,59 @@
      state = { completed:[roleId], engineerDone:bool } — checkpointed so
      a resumed run continues in the right role without re-executing. */
   function nextRole(plan, state) {
-    const done = new Set((state && state.completed) || []);
+    if (!plan || !Array.isArray(plan.roles)) return null;
+    const completed = state && Array.isArray(state.completed) ? state.completed.filter((x) => typeof x === "string") : [];
+    const done = new Set(completed);
     for (const role of plan.roles) {
+      if (!role || typeof role.id !== "string") continue;
+      /* Engineers repeat until the boolean done signal: a checkpoint that
+         lists engineers completed without it (lost/corrupt flag on resume)
+         re-enters engineers instead of stalling at null or unlocking review. */
+      if (role.id === "engineers" && !(done.has(role.id) && state && state.engineerDone === true)) return role;
       if (done.has(role.id)) continue;
-      if (REVIEW_ROLES.includes(role.id) && !(state && state.engineerDone)) continue;
+      if (REVIEW_ROLES.includes(role.id) && !(state && state.engineerDone === true)) continue;
       if (role.id === "validators" && plan.roles.some((r) => r.id !== "validators" && !done.has(r.id))) continue;
       return role;
     }
     return null;
   }
   function rolePrompt(role) {
-    if (!role) return "";
+    if (!role || typeof role.label !== "string" || typeof role.responsibility !== "string") return "";
     return "Current intelligence role: " + role.label + " — " + role.responsibility + ". " +
       "You are one formless agent morphing through roles inside a single trajectory; stay in this role for this step, " +
       "build on earlier role notes, and leave a checkpointable note for the next role.";
   }
   function roleLine(plan) {
-    return "Roles: " + plan.roles.map((r) => r.label + (r.independent ? " (independent)" : "")).join(" → ");
+    const roles = plan && Array.isArray(plan.roles) ? plan.roles.filter((r) => r && typeof r.label === "string") : [];
+    return "Roles: " + (roles.length ? roles.map((r) => r.label + (r.independent ? " (independent)" : "")).join(" → ") : "none");
   }
-  function morph(task) {
-    const t = String(task || "").trim();
+  /* Approval gate: spend, external, destructive, credential, and
+     privilege morphs ask first. Verb list, conservative on purpose —
+     a false ask costs one tap, a missed gate costs the action. */
+  const RISKY = /\b(delete|send|publish|pay|buy|post|email|deploy|drop|remove|wire|transfer|charge|refund|grant|revoke|chmod|chown|rm|merge|push|purchase|checkout|cancel|exfiltrate|leak|disable|wipe|erase|destroy|terminate|unsubscribe)\b|\b(share|reveal|rotate)\b[^.]{0,40}\b(password|token|secret|credential|key)\b/i;
+  function morph(task, opts) {
+    const t = (typeof task === "string" ? task : "").trim();
     const w = WORKERS.find((x) => x.re.test(t)) || WORKERS[WORKERS.length - 1];
-    const risky = /\b(delete|send|publish|pay|buy|post|email|deploy|drop|remove)\b/i.test(t);
+    const risky = !t || RISKY.test(t);
     return { worker:w.id, persona:w.persona, contexts:[...w.contexts], tools:[...w.tools],
       skills:[...w.skills], route:w.route, verify:w.verify, budget:w.budget,
       approvals: risky ? "ask before external/destructive step" : "auto within budget",
       checkpoint:"every completed step + role boundary", reversible:true,
-      roles: rolePlan(t).roles.map((r) => r.id) };
+      roles: rolePlan(t, opts).roles.map((r) => r.id) };
   }
   function morphLine(m) {
+    if (!m || typeof m.persona !== "string" || !Array.isArray(m.contexts) || !Array.isArray(m.tools)) return "";
     return `Formless → ${m.persona} · contexts ${m.contexts.join("+")} · tools ${m.tools.join(", ")} · route ${m.route} · verify ${m.verify} · approvals ${m.approvals}`;
   }
   // Brand tools (pure math/text, honest estimates labeled as such)
   const estTokens = (s) => Math.ceil(String(s || "").length / 4);
   function tokenCost({ inputTokens=0, outputTokens=0, inputPerM=0, outputPerM=0 }) {
-    const n = (v) => Math.max(0, Number(v) || 0);
-    return (n(inputTokens)/1e6)*n(inputPerM) + (n(outputTokens)/1e6)*n(outputPerM);
+    const n = (v) => { const x = Number(v); return Number.isFinite(x) ? Math.max(0, x) : 0; };
+    const total = (n(inputTokens)/1e6)*n(inputPerM) + (n(outputTokens)/1e6)*n(outputPerM);
+    return Number.isFinite(total) ? total : Number.MAX_VALUE;
   }
   function compact(text, maxChars=1200) {
+    maxChars = Number.isFinite(Number(maxChars)) ? Math.max(0, Math.floor(Number(maxChars))) : 1200;
     const s = String(text || "").replace(/\s+/g, " ").trim();
     if (s.length <= maxChars) return { text:s, saved:0 };
     const sentences = s.match(/[^.!?]+[.!?]+/g) || [s];
