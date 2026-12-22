@@ -1,6 +1,6 @@
 import { adapterFor, fromAnthropicRequest, type AdapterProfile } from "@/lib/providers/adapters";
 import { EXTRACTED_PROVIDER_JSON_SCHEMA, providerDefaults } from "@/lib/providers/detect";
-import { cancelResponseBody, checkProbeUrlResolved, readJsonCapped } from "@/lib/providers/probe";
+import { cancelResponseBody, checkProbeUrlResolved, pinnedProviderFetch, readJsonCapped } from "@/lib/providers/probe";
 import { activeProfileId, getProfile, getProfileSecret } from "@/lib/server/profiles";
 import { jsonResponse, readJson, resolveOwner } from "@/lib/server/http";
 
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
   const spec = adapter.buildRequest({ ...canonical, temperature: 0 }, ap);
   let text = "";
   try {
-    const r = await fetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(30_000) });
+    const r = await pinnedProviderFetch(spec.url, { method: "POST", headers: spec.headers, body: JSON.stringify(spec.body), redirect: "manual", signal: AbortSignal.timeout(30_000) }, check);
     if (!r.ok) {
       await cancelResponseBody(r);
       return jsonResponse(502, { error: "extraction model returned HTTP " + r.status });
