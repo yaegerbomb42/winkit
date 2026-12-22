@@ -576,3 +576,5 @@ assert.ok(/function home\(\) \{[^}]*replayState\(\)/.test(studioJs), "home() ref
    gets told what to type, not just a focus jump. */
 assert.ok(studioJs.includes("Type what you want done first"), "empty Start explains itself");
 console.log("replay-fresh + empty-start checks passed");
+assert.ok(studioJs.includes('<form id="compose" novalidate>'), "compose form novalidate so empty-Start note is reachable (native required bubble must not intercept)");
+console.log("empty-start novalidate check passed");
