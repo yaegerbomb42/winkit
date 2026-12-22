@@ -16,11 +16,75 @@ export const MAX_PENDING_QUEUE = 500;
 export const MAX_PENDING_PER_WORKSPACE = 50;
 export const MAX_TERMINAL_QUEUE = 1000;
 
-/** Priority desc, FIFO within priority, stable ID tie-break. */
-export function compareQueueItems(a, b) {
-  return (b.priority || 0) - (a.priority || 0)
+/* Anti-starvation aging + deadline urgency (Step 57). Strict priority
+ * starves a low-priority job forever under continuous higher-priority
+ * arrivals, and a near-deadline job queues behind fresh work until the
+ * deadline is already missed. Aging is bounded (+1 per 10 min waited,
+ * capped +8) so a fresh near-max priority still preempts an aged normal
+ * job; a deadline inside the urgency window claims first, earliest
+ * deadline first. Without `now`, ordering is the legacy strict priority. */
+export const QUEUE_AGING_STEP_MS = 10 * 60_000;
+export const QUEUE_AGING_MAX_BONUS = 8;
+export const QUEUE_DEADLINE_URGENCY_MS = 15 * 60_000;
+export const QUEUE_DEADLINE_MAX_AHEAD_MS = 30 * 24 * 60 * 60_000;
+
+/** Sanitize a caller/persisted deadline: finite epoch ms, clamped to +30d. */
+export function normalizeDeadlineAt(value, now = Date.now()) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.min(Math.round(n), now + QUEUE_DEADLINE_MAX_AHEAD_MS);
+}
+
+export function effectiveQueuePriority(item, now) {
+  const base = Math.max(-10, Math.min(10, Math.round(Number(item?.priority) || 0)));
+  if (!Number.isFinite(now)) return base;
+  const enq = Number(item?.enqueuedAt);
+  const waited = Math.max(0, now - (Number.isFinite(enq) && item?.enqueuedAt != null ? enq : now));
+  return base + Math.min(QUEUE_AGING_MAX_BONUS, Math.floor(waited / QUEUE_AGING_STEP_MS));
+}
+
+const deadlineUrgency = (item, now) => {
+  const d = Number(item?.deadlineAt);
+  return Number.isFinite(now) && Number.isFinite(d) && d > 0 && d - now <= QUEUE_DEADLINE_URGENCY_MS ? d : null;
+};
+
+/** Deadline-urgent first (earliest deadline), then aged priority desc, FIFO, ID. */
+export function compareQueueItems(a, b, now = null) {
+  const da = deadlineUrgency(a, now);
+  const db = deadlineUrgency(b, now);
+  if (da !== null || db !== null) {
+    if (da === null) return 1;
+    if (db === null) return -1;
+    if (da !== db) return da - db;
+  }
+  return effectiveQueuePriority(b, now) - effectiveQueuePriority(a, now)
     || (a.enqueuedAt || 0) - (b.enqueuedAt || 0)
     || String(a.id).localeCompare(String(b.id));
+}
+
+/** Honest queued-wait metrics for one workspace (Step 57 queue service). */
+export function queueWaitStats(store, workspaceId, now = Date.now()) {
+  const waits = [];
+  let overdue = 0;
+  let dueSoon = 0;
+  for (const q of store?.queue || []) {
+    if (q.workspaceId !== workspaceId || q.status !== "queued") continue;
+    const enq = Number(q.enqueuedAt);
+    waits.push(Math.max(0, now - (Number.isFinite(enq) && q.enqueuedAt != null ? enq : now)));
+    const d = Number(q.deadlineAt);
+    if (Number.isFinite(d) && d > 0) {
+      if (d <= now) overdue++;
+      else if (d - now <= QUEUE_DEADLINE_URGENCY_MS) dueSoon++;
+    }
+  }
+  waits.sort((x, y) => x - y);
+  return {
+    queued: waits.length,
+    oldestWaitMs: waits.length ? waits[waits.length - 1] : 0,
+    p95WaitMs: waits.length ? waits[Math.min(waits.length - 1, Math.ceil(0.95 * waits.length) - 1)] : 0,
+    overdue,
+    dueSoon,
+  };
 }
 
 export const isDue = (q, now) => q.status === "queued" && (!q.retryAt || q.retryAt <= now);
@@ -35,7 +99,7 @@ export function queueCandidates(store, workspaceId, now, { eligible = null, read
     .filter((q) => q.workspaceId === workspaceId && isDue(q, now))
     .filter((q) => !eligible || eligible(q))
     .filter((q) => !ready || ready(q))
-    .sort(compareQueueItems);
+    .sort((a, b) => compareQueueItems(a, b, now));
 }
 
 /** Why admission is currently blocked, or null. Explicit, user-surfacable. */
