@@ -78,6 +78,11 @@ const ACCOUNT_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 const PROVIDER_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const WINDOW_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const HEX64_RE = /^[0-9a-f]{64}$/;
+const MAX_PLAIN_KEYS = 1024;
+const REPORT_FIELDS = new Set([
+  "requests.limit", "requests.remaining", "requests.reset",
+  "tokens.limit", "tokens.remaining", "tokens.reset", "retryAfter",
+]);
 
 export class QuotaError extends Error {
   constructor(code, message) {
@@ -93,29 +98,46 @@ function plainObject(v, code = "INVALID_INPUT") {
   if (!v || typeof v !== "object" || Array.isArray(v)) {
     throw new QuotaError(code, "expected a plain object");
   }
-  // Bounded depth + no proto keys anywhere shallow enough to matter.
+  // Bounded depth, bounded total key count (breadth is a DoS vector too:
+  // a 1e6-entry windows/headers object must fail before we walk it all),
+  // and no proto keys anywhere shallow enough to matter. Hostile getters
+  // that throw on access are converted to a clean refusal.
   const seen = new Set();
+  let keys = 0;
   const walk = (o, depth) => {
     if (depth > 6) throw new QuotaError(code, "input nested too deep");
     if (!o || typeof o !== "object") return;
     if (seen.has(o)) throw new QuotaError(code, "cyclic input");
     seen.add(o);
     for (const k of Object.keys(o)) {
+      if (++keys > MAX_PLAIN_KEYS) throw new QuotaError(code, "input has too many keys");
       if (PROTO_IDS.has(k)) throw new QuotaError(code, "forbidden key");
       walk(o[k], depth + 1);
     }
     seen.delete(o);
   };
-  walk(v, 0);
+  try { walk(v, 0); } catch (e) {
+    if (e instanceof QuotaError) throw e;
+    throw new QuotaError(code, "input could not be inspected");
+  }
   return v;
 }
 
-function checkCount(v, name, { required = false } = {}) {
+function checkCount(v, name, { required = false, max = QUOTA_LIMITS.maxCount } = {}) {
   if (v === undefined && !required) return 0;
-  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > QUOTA_LIMITS.maxCount) {
-    throw new QuotaError("INVALID_COUNT", `${name} must be an integer 0..${QUOTA_LIMITS.maxCount}`);
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > max) {
+    throw new QuotaError("INVALID_COUNT", `${name} must be an integer 0..${max}`);
   }
   return v;
+}
+
+// Header values must be strings/numbers. Anything else (objects with a
+// throwing toString, arrays, symbols, booleans) is rejected per-field,
+// never coerced through an unguarded String(raw).
+function safeHeaderString(raw) {
+  if (typeof raw === "string") return raw;
+  if (typeof raw === "number" && Number.isFinite(raw)) return String(raw);
+  return null;
 }
 
 function headerGetter(headers) {
@@ -124,10 +146,17 @@ function headerGetter(headers) {
     return (name) => { try { return headers.get(name); } catch { return null; } };
   }
   if (typeof headers === "object") {
+    // Map storage: a "__proto__"/"constructor" header name is inert data,
+    // never a prototype write and never a throw. Bounded scan; hostile
+    // getters degrade to "no headers" instead of crashing ingestion.
     const lower = new Map();
-    for (const [k, v] of Object.entries(headers)) {
-      if (typeof k === "string" && k.length <= 128) lower.set(k.toLowerCase(), v);
-    }
+    try {
+      let scanned = 0;
+      for (const [k, v] of Object.entries(headers)) {
+        if (++scanned > 512) break;
+        if (typeof k === "string" && k.length <= 128) lower.set(k.toLowerCase(), v);
+      }
+    } catch { return () => null; }
     return (name) => lower.get(name) ?? null;
   }
   return () => null;
@@ -148,7 +177,9 @@ const HEADER_NAMES = {
 
 function parseHeaderCount(raw) {
   if (raw == null) return undefined;
-  const s = String(raw).trim();
+  const rawStr = safeHeaderString(raw);
+  if (rawStr === null) return null;
+  const s = rawStr.trim();
   if (!/^\d+(\.\d+)?$/.test(s) || s.length > 20) return null;
   const n = Math.floor(Number(s));
   return Number.isSafeInteger(n) && n >= 0 && n <= QUOTA_LIMITS.maxCap ? n : null;
@@ -156,7 +187,9 @@ function parseHeaderCount(raw) {
 
 function parseResetAt(raw, now) {
   if (raw == null) return undefined;
-  const s = String(raw).trim();
+  const rawStr = safeHeaderString(raw);
+  if (rawStr === null) return null;
+  const s = rawStr.trim();
   if (s.length > 64) return null;
   const dur = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h)$/.exec(s);
   if (dur) {
@@ -183,6 +216,7 @@ function parseResetAt(raw, now) {
  * Missing fields are null (unknown), never invented.
  */
 export function parseRateLimitHeaders(headers, now = Date.now()) {
+  if (!Number.isFinite(now)) now = Date.now();
   const get = headerGetter(headers);
   const out = {
     requests: { limit: null, remaining: null, resetAt: null },
@@ -205,9 +239,11 @@ export function parseRateLimitHeaders(headers, now = Date.now()) {
   }
   const retry = get("retry-after");
   if (retry != null) {
-    const s = String(retry).trim();
+    const retryStr = safeHeaderString(retry);
+    const s = retryStr === null ? "" : retryStr.trim();
     let ms = null;
-    if (/^\d+(\.\d+)?$/.test(s) && s.length <= 20) ms = Math.floor(Number(s) * 1000);
+    if (retryStr === null) ms = null;
+    else if (/^\d+(\.\d+)?$/.test(s) && s.length <= 20) ms = Math.floor(Number(s) * 1000);
     else { const t = Date.parse(s); if (Number.isFinite(t)) ms = t - now; }
     if (ms == null || !Number.isFinite(ms)) out.rejected.push("retryAfter");
     else {
@@ -227,17 +263,34 @@ export class QuotaService {
     }
     this.integrityKey = integrityKey;
     this.limits = { ...QUOTA_LIMITS };
+    // Caller-supplied limits may only tighten, never raise past the
+    // QUOTA_LIMITS ceilings (a maxAccounts of 1e12 would void every
+    // capacity bound). Two keys have a different natural ceiling:
+    // minWindowMs may rise up to maxWindowMs, defaultHoldTtlMs up to
+    // maxHoldTtlMs.
+    const ceilings = {
+      ...QUOTA_LIMITS,
+      minWindowMs: QUOTA_LIMITS.maxWindowMs,
+      defaultHoldTtlMs: QUOTA_LIMITS.maxHoldTtlMs,
+    };
     for (const [k, v] of Object.entries(plainObject(limits ?? {}))) {
-      if (k in QUOTA_LIMITS && Number.isSafeInteger(v) && v > 0) this.limits[k] = v;
+      if (k in QUOTA_LIMITS && Number.isSafeInteger(v) && v > 0) {
+        this.limits[k] = Math.min(v, ceilings[k]);
+      }
     }
+    this.limits.minWindowMs = Math.min(this.limits.minWindowMs, this.limits.maxWindowMs);
+    this.limits.defaultHoldTtlMs = Math.min(this.limits.defaultHoldTtlMs, this.limits.maxHoldTtlMs);
     this.accounts = new Map(); // accountHash -> account state
     this.audit = [];
     this.auditHead = "0".repeat(64);
+    this.auditSeq = 0; // monotonic, never reused after truncation
+    this.auditAnchor = { seq: -1, hash: "0".repeat(64) }; // last truncated entry
+    this.auditTruncated = 0;
     this.counters = {
       defined: 0, reserved: 0, denied: 0, settled: 0, released: 0,
       recorded: 0, alertsFired: 0, oneKeyViolations: 0,
       capacityRefused: 0, clockSkewClamped: 0, reportsIngested: 0,
-      exhaustedReports: 0, eventsPruned: 0, holdsExpired: 0,
+      exhaustedReports: 0, eventsPruned: 0, holdsExpired: 0, settleConflicts: 0,
     };
   }
 
@@ -265,7 +318,7 @@ export class QuotaService {
 
   #audit(op, accountHash, providerId, detail = "") {
     const entry = {
-      seq: this.audit.length, at: this.#now(), op,
+      seq: this.auditSeq++, at: this.#now(), op,
       account: accountHash ? accountHash.slice(0, 16) : null,
       provider: providerId ?? null, detail: String(detail).slice(0, 64),
       prev: this.auditHead,
@@ -273,20 +326,33 @@ export class QuotaService {
     entry.hash = sha256Hex(JSON.stringify(entry));
     this.auditHead = entry.hash;
     this.audit.push(entry);
-    if (this.audit.length > this.limits.maxAuditEntries) this.audit.shift();
+    while (this.audit.length > this.limits.maxAuditEntries) {
+      const removed = this.audit.shift();
+      // Truncation anchor: the retained chain must start exactly after
+      // this entry, so a truncated log is still verifiable end-to-end
+      // and seq numbers are never reused.
+      this.auditAnchor = { seq: removed.seq, hash: removed.hash };
+      this.auditTruncated++;
+    }
   }
 
   auditLog() { return structuredClone(this.audit); }
 
+  auditAnchorInfo() {
+    return { ...this.auditAnchor, truncated: this.auditTruncated, nextSeq: this.auditSeq };
+  }
+
   verifyAudit() {
-    let prev = null;
+    let prev = this.auditAnchor.hash;
+    let expectedSeq = this.auditAnchor.seq + 1;
     for (const e of this.audit) {
       const { hash, ...rest } = e;
+      if (e.seq !== expectedSeq++) return false;
+      if (e.prev !== prev) return false;
       if (sha256Hex(JSON.stringify(rest)) !== hash) return false;
-      if (prev !== null && e.prev !== prev) return false;
       prev = hash;
     }
-    return prev === null || prev === this.auditHead || this.audit.length >= this.limits.maxAuditEntries;
+    return prev === this.auditHead;
   }
 
   #accountState(accountHash, create) {
@@ -337,8 +403,14 @@ export class QuotaService {
       ids.add(id);
       let anchorAt = 0;
       if (w.anchorAt !== undefined) {
-        if (!Number.isSafeInteger(w.anchorAt) || w.anchorAt < 0) {
-          throw new QuotaError("INVALID_WINDOWS", "anchorAt must be a non-negative integer");
+        // Bounded future: an anchor is a billing-cycle start, at most one
+        // window ahead. An anchor years out would push resetAt years out
+        // and make instance math meaningless. (Past anchors, incl. the
+        // epoch default 0, are fine.)
+        if (!Number.isSafeInteger(w.anchorAt) || w.anchorAt < 0
+            || w.anchorAt > this.#now() + w.windowMs) {
+          throw new QuotaError("INVALID_WINDOWS",
+            "anchorAt must be a non-negative integer at most one window in the future");
         }
         anchorAt = w.anchorAt;
       }
@@ -346,6 +418,70 @@ export class QuotaService {
       return { id, metric: w.metric, cap: w.cap, windowMs: w.windowMs, kind: w.kind, anchorAt };
     });
   }
+
+  // --- usage indexes (running sums) -------------------------------------
+  // Events are kept sorted by `at` with parallel prefix-sum arrays, so a
+  // window view is two binary searches + O(1) arithmetic instead of a
+  // full scan per window per operation (which made filling the event
+  // cap quadratic). `eventHead` is a prune watermark: events before it
+  // are outside every window; prefix values stay cumulative-absolute
+  // (base* = sum before events[0] after compaction) so range sums are
+  // prefix[hi] - prefix[lo-1] regardless of the watermark. Per-metric
+  // timestamp lists give oldest-positive / sample counts in O(log n).
+  // Held totals are counters maintained on reserve/settle/release/expire.
+  #rebuildIndexes(p) {
+    p.events.sort((a, b) => a.at - b.at);
+    p.eventHead = 0;
+    p.baseRequests = 0; p.baseTokens = 0;
+    p.prefixRequests = []; p.prefixTokens = [];
+    p.metricAt = {
+      requests: { list: [], head: 0 },
+      tokens: { list: [], head: 0 },
+    };
+    let req = 0; let tok = 0;
+    for (const e of p.events) {
+      req += e.requests; tok += e.tokens;
+      p.prefixRequests.push(req); p.prefixTokens.push(tok);
+      if (e.requests > 0) p.metricAt.requests.list.push(e.at);
+      if (e.tokens > 0) p.metricAt.tokens.list.push(e.at);
+    }
+    p.heldRequests = 0; p.heldTokens = 0;
+    for (const h of p.holds.values()) {
+      p.heldRequests += h.requests; p.heldTokens += h.tokens;
+    }
+    return p;
+  }
+
+  // First index in [lo, hi) with events[i].at >= at (lower) or > at (upper).
+  #eventBound(p, at, upper) {
+    let lo = p.eventHead; let hi = p.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (upper ? p.events[mid].at <= at : p.events[mid].at < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  #metricBound(m, at, upper) {
+    let lo = m.head; let hi = m.list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (upper ? m.list[mid] <= at : m.list[mid] < at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  // Sum of `metric` over events with index in [lo, hiExclusive).
+  #rangeSum(p, metric, lo, hiExclusive) {
+    if (lo >= hiExclusive) return 0;
+    const prefix = metric === "requests" ? p.prefixRequests : p.prefixTokens;
+    const base = metric === "requests" ? p.baseRequests : p.baseTokens;
+    return prefix[hiExclusive - 1] - (lo > 0 ? prefix[lo - 1] : base);
+  }
+
+  #eventCount(p) { return p.events.length - p.eventHead; }
 
   defineQuota(account, input) {
     plainObject(input);
@@ -373,11 +509,11 @@ export class QuotaService {
         this.counters.capacityRefused++;
         throw new QuotaError("CAPACITY", "provider capacity reached for account");
       }
-      p = {
+      p = this.#rebuildIndexes({
         providerId, keyFingerprintHash: fingerprint, windows,
         events: [], holds: new Map(), settledHolds: new Map(),
         alertsFired: new Set(), providerReport: null, exhaustedUntil: null,
-      };
+      });
       st.providers.set(providerId, p);
     } else {
       // Re-define: new caps/windows, usage history kept, alerts re-armed
@@ -391,35 +527,40 @@ export class QuotaService {
     return this.status(account, providerId);
   }
 
+  #currentInstance(w, now) {
+    return w.kind === "fixed"
+      ? Math.floor((now - w.anchorAt) / w.windowMs)
+      : Math.floor(now / w.windowMs);
+  }
+
   #windowView(p, w, now) {
     let start; let resetAt; let instance;
+    let lo; let hiExclusive;
     if (w.kind === "fixed") {
-      const idx = Math.floor((now - w.anchorAt) / w.windowMs);
-      start = w.anchorAt + idx * w.windowMs;
+      instance = this.#currentInstance(w, now);
+      start = w.anchorAt + instance * w.windowMs;
       resetAt = start + w.windowMs;
-      instance = idx;
+      lo = this.#eventBound(p, start, false);
+      hiExclusive = this.#eventBound(p, start + w.windowMs, false);
     } else {
       start = now - w.windowMs;
-      instance = Math.floor(now / w.windowMs);
-      let oldest = null;
-      for (const e of p.events) {
-        if (e.at > start && e[w.metric] > 0 && (oldest === null || e.at < oldest)) oldest = e.at;
-      }
+      instance = this.#currentInstance(w, now);
+      lo = this.#eventBound(p, start, true);
+      hiExclusive = p.events.length;
+      const m = p.metricAt[w.metric];
+      const mi = this.#metricBound(m, start, true);
+      let oldest = mi < m.list.length ? m.list[mi] : null;
       for (const h of p.holds.values()) {
         if (h.expiresAt > now && h[w.metric] > 0
             && (oldest === null || h.createdAt < oldest)) oldest = h.createdAt;
       }
       resetAt = oldest === null ? null : oldest + w.windowMs;
     }
-    let used = 0;
-    for (const e of p.events) {
-      const inWindow = w.kind === "fixed" ? (e.at >= start && e.at < start + w.windowMs) : e.at > start;
-      if (inWindow) used += e[w.metric];
-    }
-    let held = 0;
-    for (const h of p.holds.values()) {
-      if (h.expiresAt > now) held += h[w.metric];
-    }
+    const used = this.#rangeSum(p, w.metric, lo, hiExclusive);
+    // Held counters are maintained on reserve/settle/release and
+    // corrected for expiry in #prune, which every public path runs
+    // before viewing.
+    const held = w.metric === "requests" ? p.heldRequests : p.heldTokens;
     const remaining = Math.max(0, w.cap - used - held);
     return {
       id: w.id, metric: w.metric, kind: w.kind, cap: w.cap, windowMs: w.windowMs,
@@ -429,14 +570,63 @@ export class QuotaService {
     };
   }
 
+  // alertsFired keys are per window-instance; without pruning the set
+  // grows one entry per threshold per instance forever. Keep only the
+  // current and previous instance per window (previous guards a small
+  // backwards clock step re-firing), drop keys for windows that no
+  // longer exist, and hard-cap the size.
+  #pruneAlertsFired(p, now) {
+    if (p.alertsFired.size === 0) return;
+    const current = new Map(p.windows.map((w) => [w.id, this.#currentInstance(w, now)]));
+    for (const key of p.alertsFired) {
+      const parts = key.split("|");
+      const inst = parts.length === 3 ? Number(parts[1]) : NaN;
+      const cur = current.get(parts[0]);
+      if (cur === undefined || !Number.isSafeInteger(inst) || inst < cur - 1) {
+        p.alertsFired.delete(key);
+      }
+    }
+    const cap = p.windows.length * ALERT_THRESHOLDS.length * 2;
+    if (p.alertsFired.size > cap) {
+      // Excess can only be far-future instances (clock jumps); drop the
+      // furthest-out keys first.
+      const keys = [...p.alertsFired].sort((a, b) =>
+        Number(b.split("|")[1]) - Number(a.split("|")[1]));
+      for (const key of keys.slice(0, p.alertsFired.size - cap)) p.alertsFired.delete(key);
+    }
+  }
+
   #prune(p, now) {
     const maxWindow = Math.max(...p.windows.map((w) => w.windowMs));
-    const before = p.events.length;
-    p.events = p.events.filter((e) => e.at > now - maxWindow);
-    this.counters.eventsPruned += before - p.events.length;
-    for (const [id, h] of p.holds) {
-      if (h.expiresAt <= now) { p.holds.delete(id); this.counters.holdsExpired++; }
+    const cutoff = now - maxWindow;
+    const idx = this.#eventBound(p, cutoff, true);
+    if (idx > p.eventHead) {
+      this.counters.eventsPruned += idx - p.eventHead;
+      p.eventHead = idx;
+      if (p.eventHead >= 1024 && p.eventHead * 2 >= p.events.length) {
+        p.baseRequests = p.prefixRequests[p.eventHead - 1];
+        p.baseTokens = p.prefixTokens[p.eventHead - 1];
+        p.events = p.events.slice(p.eventHead);
+        p.prefixRequests = p.prefixRequests.slice(p.eventHead);
+        p.prefixTokens = p.prefixTokens.slice(p.eventHead);
+        p.eventHead = 0;
+      }
     }
+    for (const metric of ["requests", "tokens"]) {
+      const m = p.metricAt[metric];
+      m.head = this.#metricBound(m, cutoff, true);
+      if (m.head >= 1024 && m.head * 2 >= m.list.length) {
+        m.list = m.list.slice(m.head); m.head = 0;
+      }
+    }
+    for (const [id, h] of p.holds) {
+      if (h.expiresAt <= now) {
+        p.holds.delete(id);
+        p.heldRequests -= h.requests; p.heldTokens -= h.tokens;
+        this.counters.holdsExpired++;
+      }
+    }
+    this.#pruneAlertsFired(p, now);
   }
 
   #checkAlerts(st, p, now) {
@@ -459,23 +649,26 @@ export class QuotaService {
         }
       }
     }
-    return fired;
+    // Clones: callers mutating newAlerts must not corrupt stored alerts.
+    return structuredClone(fired);
   }
 
-  #idem(st, key, fingerprint) {
+  #idemPrior(st, key, fingerprint) {
     if (key === undefined || key === null) return null;
     if (typeof key !== "string" || key.length === 0
         || key.length > this.limits.maxIdempotencyKeyChars || PROTO_IDS.has(key)) {
       throw new QuotaError("INVALID_IDEMPOTENCY_KEY", "invalid idempotency key");
     }
     const prior = st.idempotency.get(key);
-    if (prior) {
-      if (prior.fingerprint !== fingerprint) {
-        throw new QuotaError("IDEMPOTENCY_CONFLICT", "idempotency key reused with different payload");
-      }
-      return structuredClone(prior.result);
+    if (prior && prior.fingerprint !== fingerprint) {
+      throw new QuotaError("IDEMPOTENCY_CONFLICT", "idempotency key reused with different payload");
     }
-    return null;
+    return prior ?? null;
+  }
+
+  #idem(st, key, fingerprint) {
+    const prior = this.#idemPrior(st, key, fingerprint);
+    return prior ? structuredClone(prior.result) : null;
   }
 
   #remember(st, key, fingerprint, result) {
@@ -489,8 +682,8 @@ export class QuotaService {
   reserve(account, input) {
     plainObject(input);
     const { hash, st, p } = this.#providerState(account, input.providerId);
-    const requests = checkCount(input.requests);
-    const tokens = checkCount(input.tokens);
+    const requests = checkCount(input.requests, "requests", { max: this.limits.maxCount });
+    const tokens = checkCount(input.tokens, "tokens", { max: this.limits.maxCount });
     if (requests === 0 && tokens === 0) {
       throw new QuotaError("INVALID_COUNT", "reserve needs requests and/or tokens > 0");
     }
@@ -502,22 +695,46 @@ export class QuotaService {
       ttlMs = input.ttlMs;
     }
     const fp = sha256Hex(JSON.stringify(["reserve", p.providerId, requests, tokens]));
-    const replay = this.#idem(st, input.idempotencyKey, fp);
-    if (replay) return { ...replay, idempotentReplay: true };
+    const prior = this.#idemPrior(st, input.idempotencyKey, fp);
     const now = this.#now();
     this.#prune(p, now);
-    let result;
-    if (p.exhaustedUntil !== null && p.exhaustedUntil > now) {
+    if (prior) {
+      const prev = prior.result;
+      // Replay only a still-live outcome. A replayed hold that has
+      // expired/been released is dead — handing it back would let the
+      // caller dispatch against nothing. A replayed denial must be
+      // revalidated: the window may have reset since. Either way fall
+      // through and evaluate fresh (denials have no side effect to
+      // double-apply; a settled hold still replays, its settle does too).
+      if (prev && prev.allowed === true && typeof prev.holdId === "string"
+          && (p.holds.has(prev.holdId) || p.settledHolds.has(prev.holdId))) {
+        return { ...structuredClone(prev), idempotentReplay: true };
+      }
+      st.idempotency.delete(input.idempotencyKey);
+    }
+    let result = null;
+    // A metric with no window is unmetered, not unlimited: deny rather
+    // than silently allow usage no cap covers.
+    for (const [metric, amount] of [["requests", requests], ["tokens", tokens]]) {
+      if (amount > 0 && !p.windows.some((w) => w.metric === metric)) {
+        this.counters.denied++;
+        result = {
+          allowed: false, reason: "no-window-for-metric", providerId: p.providerId,
+          windowId: null, metric, cap: null, remaining: 0, resetAt: null, retryAfterMs: null,
+        };
+        break;
+      }
+    }
+    if (!result && p.exhaustedUntil !== null && p.exhaustedUntil > now) {
       this.counters.denied++;
       result = {
         allowed: false, reason: "provider-exhausted", providerId: p.providerId,
         retryAfterMs: p.exhaustedUntil - now, resetAt: p.exhaustedUntil,
       };
-    } else if (p.holds.size >= this.limits.maxHoldsPerProvider) {
+    } else if (!result && p.holds.size >= this.limits.maxHoldsPerProvider) {
       this.counters.capacityRefused++; this.counters.denied++;
       result = { allowed: false, reason: "capacity", providerId: p.providerId, retryAfterMs: null, resetAt: null };
-    } else {
-      result = null;
+    } else if (!result) {
       for (const w of p.windows) {
         const amount = w.metric === "requests" ? requests : tokens;
         if (amount === 0) continue;
@@ -536,6 +753,7 @@ export class QuotaService {
       if (!result) {
         const holdId = crypto.randomUUID();
         p.holds.set(holdId, { holdId, requests, tokens, createdAt: now, expiresAt: now + ttlMs });
+        p.heldRequests += requests; p.heldTokens += tokens;
         this.counters.reserved++;
         result = { allowed: true, providerId: p.providerId, holdId, expiresAt: now + ttlMs };
       }
@@ -548,20 +766,39 @@ export class QuotaService {
   settle(account, input) {
     plainObject(input);
     const { hash, st, p } = this.#providerState(account, input.providerId);
-    const actualRequests = checkCount(input.actualRequests, "actualRequests", { required: true });
-    const actualTokens = checkCount(input.actualTokens, "actualTokens", { required: true });
-    if (typeof input.holdId !== "string" || input.holdId.length > 128) {
+    const actualRequests = checkCount(input.actualRequests, "actualRequests",
+      { required: true, max: this.limits.maxCount });
+    const actualTokens = checkCount(input.actualTokens, "actualTokens",
+      { required: true, max: this.limits.maxCount });
+    if (typeof input.holdId !== "string" || input.holdId.length === 0 || input.holdId.length > 128) {
       throw new QuotaError("INVALID_HOLD", "invalid holdId");
     }
     const prior = p.settledHolds.get(input.holdId);
-    if (prior) return { ...structuredClone(prior), idempotentReplay: true };
-    const hold = p.holds.get(input.holdId);
-    if (!hold) throw new QuotaError("NOT_FOUND", "unknown hold");
+    if (prior) {
+      // Same actuals = idempotent replay. Different actuals for an
+      // already-settled hold is a conflict, never a silent replay of
+      // the first numbers (that would misstate usage).
+      if (prior.actualRequests !== actualRequests || prior.actualTokens !== actualTokens) {
+        this.counters.settleConflicts++;
+        this.#audit("settle-conflict", hash, p.providerId);
+        throw new QuotaError("IDEMPOTENCY_CONFLICT",
+          "hold already settled with different actuals");
+      }
+      return { ...structuredClone(prior), idempotentReplay: true };
+    }
+    if (!p.holds.has(input.holdId)) throw new QuotaError("NOT_FOUND", "unknown hold");
     const now = this.#now();
     this.#prune(p, now);
-    if (!p.holds.has(input.holdId)) throw new QuotaError("NOT_FOUND", "hold expired before settle");
+    const hold = p.holds.get(input.holdId);
+    if (!hold) throw new QuotaError("NOT_FOUND", "hold expired before settle");
+    // Capacity is checked BEFORE the hold is destroyed: at event
+    // capacity the settle fails closed and the hold survives for a
+    // retry after pruning, instead of vanishing with usage unrecorded.
+    this.#assertEventCapacity(p);
     p.holds.delete(input.holdId);
-    this.#appendEvent(p, { at: now, requests: actualRequests, tokens: actualTokens });
+    p.heldRequests -= hold.requests; p.heldTokens -= hold.tokens;
+    this.#appendEvent(p, { at: now, requests: actualRequests, tokens: actualTokens },
+      { capacityChecked: true });
     const overCap = p.windows.some((w) => this.#windowView(p, w, now).used > w.cap);
     const result = {
       settled: true, providerId: p.providerId, holdId: input.holdId,
@@ -582,28 +819,63 @@ export class QuotaService {
   release(account, input) {
     plainObject(input);
     const { hash, p } = this.#providerState(account, input.providerId);
-    if (typeof input.holdId !== "string" || input.holdId.length > 128) {
+    if (typeof input.holdId !== "string" || input.holdId.length === 0 || input.holdId.length > 128) {
       throw new QuotaError("INVALID_HOLD", "invalid holdId");
     }
+    const hold = p.holds.get(input.holdId);
     const released = p.holds.delete(input.holdId);
-    if (released) this.counters.released++;
+    if (released) {
+      p.heldRequests -= hold.requests; p.heldTokens -= hold.tokens;
+      this.counters.released++;
+    }
     this.#audit("release", hash, p.providerId, released ? "" : "unknown-hold");
     return { released, providerId: p.providerId, holdId: input.holdId };
   }
 
-  #appendEvent(p, event) {
-    if (p.events.length >= this.limits.maxEventsPerProvider) {
+  #assertEventCapacity(p) {
+    if (this.#eventCount(p) >= this.limits.maxEventsPerProvider) {
       this.counters.capacityRefused++;
       throw new QuotaError("CAPACITY", "usage event capacity reached for provider");
     }
-    p.events.push(event);
+  }
+
+  #appendEvent(p, event, { capacityChecked = false } = {}) {
+    if (!capacityChecked) this.#assertEventCapacity(p);
+    // Sorted insert (append in the common at=now case, O(1)); prefix
+    // sums are recomputed from the insertion point, which is one step
+    // for appends and bounded by the event cap for past-dated inserts.
+    const idx = this.#eventBound(p, event.at, true);
+    p.events.splice(idx, 0, event);
+    p.prefixRequests.splice(idx, 0, 0);
+    p.prefixTokens.splice(idx, 0, 0);
+    for (let i = idx; i < p.events.length; i++) {
+      const prevReq = i > 0 ? p.prefixRequests[i - 1] : p.baseRequests;
+      const prevTok = i > 0 ? p.prefixTokens[i - 1] : p.baseTokens;
+      p.prefixRequests[i] = prevReq + p.events[i].requests;
+      p.prefixTokens[i] = prevTok + p.events[i].tokens;
+    }
+    for (const metric of ["requests", "tokens"]) {
+      if (event[metric] > 0) {
+        const m = p.metricAt[metric];
+        m.list.splice(this.#metricBound(m, event.at, true), 0, event.at);
+      }
+    }
   }
 
   recordUsage(account, input) {
     plainObject(input);
     const { hash, st, p } = this.#providerState(account, input.providerId);
-    const requests = checkCount(input.requests);
-    const tokens = checkCount(input.tokens);
+    const requests = checkCount(input.requests, "requests", { max: this.limits.maxCount });
+    const tokens = checkCount(input.tokens, "tokens", { max: this.limits.maxCount });
+    if (requests === 0 && tokens === 0) {
+      throw new QuotaError("INVALID_COUNT", "recordUsage needs requests and/or tokens > 0");
+    }
+    for (const [metric, amount] of [["requests", requests], ["tokens", tokens]]) {
+      if (amount > 0 && !p.windows.some((w) => w.metric === metric)) {
+        throw new QuotaError("NO_WINDOW_FOR_METRIC",
+          `no ${metric} window defined; usage would be unmetered and invisible`);
+      }
+    }
     const fp = sha256Hex(JSON.stringify(["record", p.providerId, requests, tokens, input.at ?? null]));
     const replay = this.#idem(st, input.idempotencyKey, fp);
     if (replay) return { ...replay, idempotentReplay: true };
@@ -631,33 +903,67 @@ export class QuotaService {
   }
 
   ingestProviderReport(account, input) {
-    plainObject(input);
-    const { hash, st, p } = this.#providerState(account, input.providerId);
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+      throw new QuotaError("INVALID_INPUT", "expected a plain object");
+    }
+    // Headers are extracted before plainObject validation: a header
+    // literally named "__proto__"/"constructor" is inert data for the
+    // Map-based header reader, not a forbidden key that throws.
+    let headers; let rest;
+    try { ({ headers, ...rest } = input); } catch {
+      throw new QuotaError("INVALID_INPUT", "input could not be inspected");
+    }
+    plainObject(rest);
+    const { hash, p } = this.#providerState(account, rest.providerId);
     const now = this.#now();
-    const parsed = parseRateLimitHeaders(input.headers ?? {}, now);
+    const parsed = parseRateLimitHeaders(headers ?? {}, now);
     let statusCode = null;
-    if (input.statusCode !== undefined) {
-      if (!Number.isSafeInteger(input.statusCode) || input.statusCode < 100 || input.statusCode > 599) {
+    if (rest.statusCode !== undefined) {
+      if (!Number.isSafeInteger(rest.statusCode) || rest.statusCode < 100 || rest.statusCode > 599) {
         throw new QuotaError("INVALID_STATUS", "statusCode must be an HTTP status integer");
       }
-      statusCode = input.statusCode;
+      statusCode = rest.statusCode;
     }
-    p.providerReport = { ...parsed, statusCode, observedAt: now };
+    p.providerReport = structuredClone({ ...parsed, statusCode, observedAt: now });
     this.counters.reportsIngested++;
-    let exhaustedUntil = null;
-    if (statusCode === 429) {
-      const resetAt = parsed.requests.resetAt ?? parsed.tokens.resetAt;
-      exhaustedUntil = now + (parsed.retryAfterMs ?? (resetAt ? Math.max(0, resetAt - now) : 60000));
-      p.exhaustedUntil = exhaustedUntil;
+    const zeroMetrics = ["requests", "tokens"].filter((m) => parsed[m].remaining === 0);
+    if (statusCode === 429 || zeroMetrics.length > 0) {
+      // Exhaustion horizon: explicit retry-after wins; otherwise the
+      // latest future reset among the exhausted metrics (429: either).
+      // A past/absent reset or retry-after of 0 floors at 60s — a 429
+      // whose reset already passed must not read as "not exhausted".
+      let durationMs = 0;
+      if (statusCode === 429 && parsed.retryAfterMs !== null) {
+        durationMs = parsed.retryAfterMs;
+      } else {
+        const metrics = zeroMetrics.length > 0 ? zeroMetrics : ["requests", "tokens"];
+        for (const m of metrics) {
+          const resetAt = parsed[m].resetAt;
+          if (resetAt !== null && resetAt > now) {
+            durationMs = Math.max(durationMs, resetAt - now);
+          }
+        }
+      }
+      if (!(durationMs > 0)) durationMs = 60000;
+      const until = now + durationMs;
+      // Never shorten an existing longer exhaustion.
+      if (p.exhaustedUntil === null || until > p.exhaustedUntil) p.exhaustedUntil = until;
       this.counters.exhaustedReports++;
+    } else if (statusCode !== null && statusCode >= 200 && statusCode < 300
+        && (parsed.requests.remaining > 0 || parsed.tokens.remaining > 0)) {
+      // Fresh success with quota remaining clears a prior exhaustion
+      // (remaining:0 above takes precedence and marks instead).
+      p.exhaustedUntil = null;
     }
     this.#audit("provider-report", hash, p.providerId, statusCode === 429 ? "429" : "");
-    void st;
     return {
       providerId: p.providerId, statusCode, observedAt: now,
-      requests: parsed.requests, tokens: parsed.tokens,
-      retryAfterMs: parsed.retryAfterMs, parsed: parsed.parsed, rejected: parsed.rejected,
-      exhaustedUntil, certainty: "provider-reported",
+      requests: structuredClone(parsed.requests), tokens: structuredClone(parsed.tokens),
+      retryAfterMs: parsed.retryAfterMs,
+      parsed: [...parsed.parsed], rejected: [...parsed.rejected],
+      exhaustedUntil: p.exhaustedUntil !== null && p.exhaustedUntil > now
+        ? p.exhaustedUntil : null,
+      certainty: "provider-reported",
     };
   }
 
@@ -675,7 +981,8 @@ export class QuotaService {
       const ageMs = Math.max(0, now - p.providerReport.observedAt);
       const stale = ageMs > this.limits.providerReportStaleMs;
       providerReport = {
-        requests: p.providerReport.requests, tokens: p.providerReport.tokens,
+        requests: structuredClone(p.providerReport.requests),
+        tokens: structuredClone(p.providerReport.tokens),
         retryAfterMs: p.providerReport.retryAfterMs, statusCode: p.providerReport.statusCode,
         observedAt: p.providerReport.observedAt, ageMs, stale,
         certainty: stale ? "UNCERTAIN" : "provider-reported",
@@ -701,19 +1008,22 @@ export class QuotaService {
     const base = { providerId: p.providerId, windowId: w.id, metric: w.metric, remaining: view.remaining };
     if (view.remaining === 0) return { ...base, etaMs: 0, certainty: "local-estimate", samples: 0 };
     const horizon = Math.min(w.windowMs, 24 * 60 * 60 * 1000);
-    const events = p.events.filter((e) => e.at > now - horizon && e[w.metric] > 0);
-    const spanMs = events.length ? now - Math.min(...events.map((e) => e.at)) : 0;
-    if (events.length < 3 || spanMs < 60000) {
-      return { ...base, etaMs: null, certainty: "UNCERTAIN", reason: "thin-data", samples: events.length };
+    const m = p.metricAt[w.metric];
+    const mi = this.#metricBound(m, now - horizon, true);
+    const samples = m.list.length - mi;
+    const spanMs = samples ? now - m.list[mi] : 0;
+    if (samples < 3 || spanMs < 60000) {
+      return { ...base, etaMs: null, certainty: "UNCERTAIN", reason: "thin-data", samples };
     }
-    const burned = events.reduce((sum, e) => sum + e[w.metric], 0);
+    const lo = this.#eventBound(p, now - horizon, true);
+    const burned = this.#rangeSum(p, w.metric, lo, p.events.length);
     const ratePerMs = burned / spanMs;
     if (!(ratePerMs > 0)) {
-      return { ...base, etaMs: null, certainty: "UNCERTAIN", reason: "no-burn", samples: events.length };
+      return { ...base, etaMs: null, certainty: "UNCERTAIN", reason: "no-burn", samples };
     }
     return {
       ...base, etaMs: Math.floor(view.remaining / ratePerMs),
-      certainty: "local-estimate", samples: events.length, spanMs,
+      certainty: "local-estimate", samples, spanMs,
     };
   }
 
@@ -727,7 +1037,11 @@ export class QuotaService {
   stats() {
     let providers = 0;
     for (const st of this.accounts.values()) providers += st.providers.size;
-    return { ...this.counters, accounts: this.accounts.size, providers, countersScope: "global" };
+    return {
+      ...this.counters, accounts: this.accounts.size, providers, countersScope: "global",
+      auditEntries: this.audit.length, auditTruncated: this.auditTruncated,
+      auditAnchorSeq: this.auditAnchor.seq,
+    };
   }
 
   #integrity(payloadJson) {
@@ -741,22 +1055,100 @@ export class QuotaService {
   }
 
   snapshot() {
+    const now = this.#now();
     const accounts = [];
     for (const [hash, st] of this.accounts) {
       accounts.push({
         accountHash: hash,
         alerts: structuredClone(st.alerts),
-        providers: [...st.providers.values()].map((p) => ({
-          providerId: p.providerId, keyFingerprintHash: p.keyFingerprintHash,
-          windows: structuredClone(p.windows), events: structuredClone(p.events),
-          holds: [...p.holds.values()], alertsFired: [...p.alertsFired],
-          providerReport: structuredClone(p.providerReport),
-          exhaustedUntil: p.exhaustedUntil,
+        // Idempotency + settled holds persist: without them a restart
+        // would double-count replays and lose double-settle detection.
+        idempotency: [...st.idempotency.entries()].map(([key, v]) => ({
+          key, fingerprint: v.fingerprint, result: structuredClone(v.result),
         })),
+        providers: [...st.providers.values()].map((p) => {
+          this.#prune(p, now);
+          return {
+            providerId: p.providerId, keyFingerprintHash: p.keyFingerprintHash,
+            windows: structuredClone(p.windows),
+            events: structuredClone(p.events.slice(p.eventHead)),
+            holds: structuredClone([...p.holds.values()]),
+            settledHolds: [...p.settledHolds.entries()].map(([holdId, result]) => ({
+              holdId, result: structuredClone(result),
+            })),
+            alertsFired: [...p.alertsFired],
+            providerReport: structuredClone(p.providerReport),
+            exhaustedUntil: p.exhaustedUntil,
+          };
+        }),
       });
     }
-    const payload = { version: 1, createdAt: this.#now(), accounts };
+    const payload = { version: 1, createdAt: now, accounts };
     return { ...payload, integrity: this.#integrity(JSON.stringify(payload)) };
+  }
+
+  #snapFail(message) { throw new QuotaError("INVALID_SNAPSHOT", message); }
+
+  // Field-by-field alert validation; returns a fresh object with only
+  // known fields (nothing arbitrary rides through restore).
+  #validateAlert(row, now) {
+    plainObject(row, "INVALID_SNAPSHOT");
+    const providerId = this.#checkProvider(row.providerId);
+    if (typeof row.windowId !== "string" || row.windowId.length > this.limits.maxWindowIdChars
+        || PROTO_IDS.has(row.windowId) || !WINDOW_ID_RE.test(row.windowId)
+        || !METRICS.has(row.metric) || !ALERT_THRESHOLDS.includes(row.threshold)
+        || typeof row.percentUsed !== "number" || !Number.isFinite(row.percentUsed)
+        || row.percentUsed < 0 || row.percentUsed > 10 ** 16
+        || !Number.isSafeInteger(row.cap) || row.cap <= 0 || row.cap > this.limits.maxCap
+        || !Number.isSafeInteger(row.remaining) || row.remaining < 0
+        || row.remaining > this.limits.maxCap
+        || !(row.resetAt === null || (Number.isSafeInteger(row.resetAt) && row.resetAt >= 0
+          && row.resetAt <= now + this.limits.maxWindowMs))
+        || !Number.isSafeInteger(row.at) || row.at < 0
+        || row.at > now + this.limits.clockSkewMs) {
+      this.#snapFail("bad alert row");
+    }
+    return {
+      providerId, windowId: row.windowId, metric: row.metric,
+      threshold: row.threshold, percentUsed: row.percentUsed, cap: row.cap,
+      remaining: row.remaining, resetAt: row.resetAt, at: row.at,
+    };
+  }
+
+  #validateProviderReport(row, now) {
+    if (row === null) return null;
+    plainObject(row, "INVALID_SNAPSHOT");
+    const metricRow = (m) => {
+      plainObject(m, "INVALID_SNAPSHOT");
+      for (const f of ["limit", "remaining"]) {
+        if (!(m[f] === null || (Number.isSafeInteger(m[f]) && m[f] >= 0
+            && m[f] <= this.limits.maxCap))) this.#snapFail("bad provider report count");
+      }
+      if (!(m.resetAt === null || (Number.isSafeInteger(m.resetAt) && m.resetAt >= 0
+          && m.resetAt <= now + this.limits.maxWindowMs))) {
+        this.#snapFail("bad provider report resetAt");
+      }
+      return { limit: m.limit, remaining: m.remaining, resetAt: m.resetAt };
+    };
+    const fieldList = (v) => {
+      if (!Array.isArray(v) || v.length > REPORT_FIELDS.size
+          || v.some((f) => !REPORT_FIELDS.has(f))) this.#snapFail("bad provider report fields");
+      return [...v];
+    };
+    if (!(row.retryAfterMs === null || (Number.isSafeInteger(row.retryAfterMs)
+          && row.retryAfterMs >= 0 && row.retryAfterMs <= this.limits.maxRetryAfterMs))
+        || !(row.statusCode === null || (Number.isSafeInteger(row.statusCode)
+          && row.statusCode >= 100 && row.statusCode <= 599))
+        || !Number.isSafeInteger(row.observedAt) || row.observedAt < 0
+        || row.observedAt > now + this.limits.clockSkewMs) {
+      this.#snapFail("bad provider report row");
+    }
+    return {
+      requests: metricRow(row.requests), tokens: metricRow(row.tokens),
+      retryAfterMs: row.retryAfterMs, parsed: fieldList(row.parsed),
+      rejected: fieldList(row.rejected),
+      statusCode: row.statusCode, observedAt: row.observedAt,
+    };
   }
 
   restore(snap) {
@@ -767,7 +1159,11 @@ export class QuotaService {
       throw new QuotaError("INVALID_SNAPSHOT", "snapshot not cloneable");
     }
     const { integrity, ...payload } = snap;
-    const expected = this.#integrity(JSON.stringify(payload));
+    let payloadJson;
+    try { payloadJson = JSON.stringify(payload); } catch {
+      throw new QuotaError("INVALID_SNAPSHOT", "snapshot not serializable");
+    }
+    const expected = this.#integrity(payloadJson);
     if (!integrity || integrity.alg !== expected.alg
         || typeof integrity.value !== "string"
         || integrity.value.length !== expected.value.length
@@ -775,89 +1171,161 @@ export class QuotaService {
       throw new QuotaError("INTEGRITY", "snapshot integrity check failed");
     }
     // Full re-validation into fresh state; swap only on success (atomic).
-    if (payload.accounts.length > this.limits.maxAccounts) {
-      throw new QuotaError("INVALID_SNAPSHOT", "snapshot exceeds account cap");
-    }
+    // Integrity alone is not validation: a forgeable-checksum snapshot,
+    // or one written by a buggy/older writer, must not smuggle in
+    // unbounded times, malformed alerts, or oversized collections.
     const now = this.#now();
+    if (payload.accounts.length > this.limits.maxAccounts
+        || !Number.isSafeInteger(payload.createdAt) || payload.createdAt < 0
+        || payload.createdAt > now + this.limits.maxWindowMs) {
+      throw new QuotaError("INVALID_SNAPSHOT", "snapshot exceeds account cap or bad createdAt");
+    }
     const accounts = new Map();
-    for (const a of payload.accounts) {
-      plainObject(a, "INVALID_SNAPSHOT");
-      if (typeof a.accountHash !== "string" || !HEX64_RE.test(a.accountHash)
-          || accounts.has(a.accountHash) || !Array.isArray(a.providers)
-          || a.providers.length > this.limits.maxProvidersPerAccount
-          || !Array.isArray(a.alerts) || a.alerts.length > this.limits.maxAlertsPerAccount) {
-        throw new QuotaError("INVALID_SNAPSHOT", "bad account row");
-      }
-      const st = { providers: new Map(), alerts: [], idempotency: new Map() };
-      for (const alert of a.alerts) {
-        plainObject(alert, "INVALID_SNAPSHOT");
-        this.#checkProvider(alert.providerId);
-        if (!ALERT_THRESHOLDS.includes(alert.threshold)) {
-          throw new QuotaError("INVALID_SNAPSHOT", "bad alert row");
+    try {
+      for (const a of payload.accounts) {
+        if (!a || typeof a !== "object" || Array.isArray(a)
+            || typeof a.accountHash !== "string" || !HEX64_RE.test(a.accountHash)
+            || accounts.has(a.accountHash) || !Array.isArray(a.providers)
+            || a.providers.length > this.limits.maxProvidersPerAccount
+            || !Array.isArray(a.alerts) || a.alerts.length > this.limits.maxAlertsPerAccount
+            || !(a.idempotency === undefined || (Array.isArray(a.idempotency)
+              && a.idempotency.length <= this.limits.maxIdempotencyEntries))) {
+          this.#snapFail("bad account row");
         }
-        st.alerts.push(structuredClone(alert));
-      }
-      for (const row of a.providers) {
-        plainObject(row, "INVALID_SNAPSHOT");
-        const providerId = this.#checkProvider(row.providerId);
-        if (st.providers.has(providerId)) {
-          throw new QuotaError("INVALID_SNAPSHOT", "duplicate provider row");
-        }
-        if (row.keyFingerprintHash !== null
-            && (typeof row.keyFingerprintHash !== "string" || !HEX64_RE.test(row.keyFingerprintHash))) {
-          throw new QuotaError("INVALID_SNAPSHOT", "bad fingerprint");
-        }
-        const windows = this.#checkWindows(row.windows);
-        if (!Array.isArray(row.events) || row.events.length > this.limits.maxEventsPerProvider
-            || !Array.isArray(row.holds) || row.holds.length > this.limits.maxHoldsPerProvider
-            || !Array.isArray(row.alertsFired)) {
-          throw new QuotaError("INVALID_SNAPSHOT", "bad provider collections");
-        }
-        const events = row.events.map((e) => {
-          plainObject(e, "INVALID_SNAPSHOT");
-          if (!Number.isSafeInteger(e.at) || e.at < 0 || e.at > now + this.limits.clockSkewMs) {
-            throw new QuotaError("INVALID_SNAPSHOT", "bad event time");
+        const st = { providers: new Map(), alerts: [], idempotency: new Map() };
+        for (const entry of a.idempotency ?? []) {
+          plainObject(entry, "INVALID_SNAPSHOT");
+          if (typeof entry.key !== "string" || entry.key.length === 0
+              || entry.key.length > this.limits.maxIdempotencyKeyChars
+              || PROTO_IDS.has(entry.key) || st.idempotency.has(entry.key)
+              || typeof entry.fingerprint !== "string" || !HEX64_RE.test(entry.fingerprint)) {
+            this.#snapFail("bad idempotency row");
           }
-          return {
-            at: e.at,
-            requests: checkCount(e.requests, "requests", { required: true }),
-            tokens: checkCount(e.tokens, "tokens", { required: true }),
-          };
-        });
-        const holds = new Map();
-        for (const h of row.holds) {
-          plainObject(h, "INVALID_SNAPSHOT");
-          if (typeof h.holdId !== "string" || h.holdId.length > 128 || holds.has(h.holdId)
-              || !Number.isSafeInteger(h.expiresAt)) {
-            throw new QuotaError("INVALID_SNAPSHOT", "bad hold row");
+          plainObject(entry.result, "INVALID_SNAPSHOT");
+          if (JSON.stringify(entry.result).length > 65536) {
+            this.#snapFail("idempotency result too large");
           }
-          holds.set(h.holdId, {
-            holdId: h.holdId,
-            requests: checkCount(h.requests, "requests", { required: true }),
-            tokens: checkCount(h.tokens, "tokens", { required: true }),
-            createdAt: Number.isSafeInteger(h.createdAt) ? h.createdAt : now,
-            expiresAt: h.expiresAt,
+          st.idempotency.set(entry.key, {
+            fingerprint: entry.fingerprint, result: structuredClone(entry.result),
           });
         }
-        const alertsFired = new Set();
-        for (const key of row.alertsFired) {
-          if (typeof key !== "string" || key.length > 128) {
-            throw new QuotaError("INVALID_SNAPSHOT", "bad alertsFired row");
+        for (const row of a.providers) {
+          if (!row || typeof row !== "object" || Array.isArray(row)) {
+            this.#snapFail("bad provider row");
           }
-          alertsFired.add(key);
+          const providerId = this.#checkProvider(row.providerId);
+          if (st.providers.has(providerId)) this.#snapFail("duplicate provider row");
+          if (row.keyFingerprintHash !== null
+              && (typeof row.keyFingerprintHash !== "string" || !HEX64_RE.test(row.keyFingerprintHash))) {
+            this.#snapFail("bad fingerprint");
+          }
+          const windows = this.#checkWindows(row.windows);
+          if (!Array.isArray(row.events) || row.events.length > this.limits.maxEventsPerProvider
+              || !Array.isArray(row.holds) || row.holds.length > this.limits.maxHoldsPerProvider
+              || !Array.isArray(row.alertsFired)
+              || row.alertsFired.length > windows.length * ALERT_THRESHOLDS.length * 2
+              || !(row.settledHolds === undefined || (Array.isArray(row.settledHolds)
+                && row.settledHolds.length <= this.limits.maxHoldsPerProvider))) {
+            this.#snapFail("bad provider collections");
+          }
+          const events = row.events.map((e) => {
+            plainObject(e, "INVALID_SNAPSHOT");
+            if (!Number.isSafeInteger(e.at) || e.at < 0 || e.at > now + this.limits.clockSkewMs) {
+              this.#snapFail("bad event time");
+            }
+            return {
+              at: e.at,
+              requests: checkCount(e.requests, "requests",
+                { required: true, max: this.limits.maxCount }),
+              tokens: checkCount(e.tokens, "tokens",
+                { required: true, max: this.limits.maxCount }),
+            };
+          });
+          const holds = new Map();
+          for (const h of row.holds) {
+            plainObject(h, "INVALID_SNAPSHOT");
+            const requests = checkCount(h.requests, "requests",
+              { required: true, max: this.limits.maxCount });
+            const tokens = checkCount(h.tokens, "tokens",
+              { required: true, max: this.limits.maxCount });
+            if (typeof h.holdId !== "string" || h.holdId.length === 0 || h.holdId.length > 128
+                || holds.has(h.holdId) || requests + tokens === 0
+                || !Number.isSafeInteger(h.createdAt) || h.createdAt < 0
+                || h.createdAt > now + this.limits.clockSkewMs
+                || !Number.isSafeInteger(h.expiresAt) || h.expiresAt < 0
+                || h.expiresAt > now + this.limits.maxWindowMs) {
+              this.#snapFail("bad hold row");
+            }
+            holds.set(h.holdId, {
+              holdId: h.holdId, requests, tokens,
+              createdAt: h.createdAt, expiresAt: h.expiresAt,
+            });
+          }
+          const settledHolds = new Map();
+          for (const entry of row.settledHolds ?? []) {
+            plainObject(entry, "INVALID_SNAPSHOT");
+            const r = entry.result;
+            plainObject(r, "INVALID_SNAPSHOT");
+            if (typeof entry.holdId !== "string" || entry.holdId.length === 0
+                || entry.holdId.length > 128 || settledHolds.has(entry.holdId)
+                || holds.has(entry.holdId)
+                || r.settled !== true || r.providerId !== providerId
+                || r.holdId !== entry.holdId || typeof r.overCap !== "boolean"
+                || !Array.isArray(r.newAlerts)
+                || r.newAlerts.length > windows.length * ALERT_THRESHOLDS.length) {
+              this.#snapFail("bad settled hold row");
+            }
+            settledHolds.set(entry.holdId, {
+              settled: true, providerId, holdId: entry.holdId,
+              actualRequests: checkCount(r.actualRequests, "actualRequests",
+                { required: true, max: this.limits.maxCount }),
+              actualTokens: checkCount(r.actualTokens, "actualTokens",
+                { required: true, max: this.limits.maxCount }),
+              releasedRequests: checkCount(r.releasedRequests, "releasedRequests",
+                { required: true, max: this.limits.maxCount }),
+              releasedTokens: checkCount(r.releasedTokens, "releasedTokens",
+                { required: true, max: this.limits.maxCount }),
+              overCap: r.overCap,
+              newAlerts: r.newAlerts.map((al) => this.#validateAlert(al, now)),
+            });
+          }
+          const windowIds = new Set(windows.map((w) => w.id));
+          const alertsFired = new Set();
+          for (const key of row.alertsFired) {
+            const parts = typeof key === "string" ? key.split("|") : [];
+            if (parts.length !== 3 || !windowIds.has(parts[0])
+                || !/^-?\d+$/.test(parts[1]) || !Number.isSafeInteger(Number(parts[1]))
+                || !ALERT_THRESHOLDS.includes(Number(parts[2]))) {
+              this.#snapFail("bad alertsFired row");
+            }
+            alertsFired.add(key);
+          }
+          if (!(row.exhaustedUntil === null || (Number.isSafeInteger(row.exhaustedUntil)
+              && row.exhaustedUntil >= 0
+              && row.exhaustedUntil <= now + this.limits.maxWindowMs))) {
+            this.#snapFail("bad exhaustedUntil");
+          }
+          const p = this.#rebuildIndexes({
+            providerId, keyFingerprintHash: row.keyFingerprintHash, windows,
+            events, holds, settledHolds, alertsFired,
+            providerReport: this.#validateProviderReport(row.providerReport, now),
+            exhaustedUntil: row.exhaustedUntil,
+          });
+          this.#prune(p, now); // drops expired holds/old instances on entry
+          st.providers.set(providerId, p);
         }
-        if (row.exhaustedUntil !== null && !Number.isSafeInteger(row.exhaustedUntil)) {
-          throw new QuotaError("INVALID_SNAPSHOT", "bad exhaustedUntil");
+        for (const alert of a.alerts) {
+          const validated = this.#validateAlert(alert, now);
+          if (!st.providers.has(validated.providerId)) this.#snapFail("alert for unknown provider");
+          st.alerts.push(validated);
         }
-        st.providers.set(providerId, {
-          providerId, keyFingerprintHash: row.keyFingerprintHash, windows,
-          events, holds, settledHolds: new Map(), alertsFired,
-          providerReport: row.providerReport === null ? null
-            : structuredClone(plainObject(row.providerReport, "INVALID_SNAPSHOT")),
-          exhaustedUntil: row.exhaustedUntil,
-        });
+        accounts.set(a.accountHash, st);
       }
-      accounts.set(a.accountHash, st);
+    } catch (e) {
+      if (e instanceof QuotaError && e.code !== "INVALID_SNAPSHOT") {
+        throw new QuotaError("INVALID_SNAPSHOT", e.message);
+      }
+      throw e;
     }
     this.accounts = accounts;
     this.#audit("restore", null, null, `${accounts.size} accounts`);
