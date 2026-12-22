@@ -112,7 +112,7 @@ import { transition, queueStatus, QUEUE_FINAL_STATUS } from "../daemon/runs/sche
 import { createRecurringTask, addTask as addRecurringTask, getTask as getRecurringTask, removeTask as removeRecurringTask, pauseTask as pauseRecurringTask, resumeTask as resumeRecurringTask } from "../daemon/runs/recurring.mjs";
 import { createRecurringPump, loadRecurringStoreFile, saveRecurringStoreFile } from "../daemon/runs/recurring-pump.mjs";
 import { sendNotification, notifySenderConfig, notifySenderEnabled, createDedupeStore } from "../daemon/runs/notify-sender.mjs";
-import { AdmissionGate, MAX_PENDING_QUEUE, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
+import { AdmissionGate, admissionBlockReason, budgetDayKey, canTransition, claimQueueItemById, compareQueueItems, normalizeUsageLedger, pendingCount, pruneQueue, queueAdmission, queueCandidates, reconcileInterrupted, recordUsage, usageForDay } from "../daemon/runs/scheduler.mjs";
 export { AdmissionGate, budgetDayKey, canTransition, compareQueueItems };
 export { resolveModelCapabilities, perceptionTier };
 export { DesktopBroker, FrameArtifactStore };
@@ -12048,7 +12048,7 @@ export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger 
   if (!store || !schedule) return null;
   // Capacity is checked before advancing: a full queue must not consume a
   // one-off (it would be disabled with its run silently dropped).
-  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
+  if (!queueAdmission(store, schedule.workspaceId).ok) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && ["queued", "running", "paused"].includes(q.status));
   if (advance) {
     schedule.nextRunAt = nextRunAt(schedule, now);
@@ -12331,7 +12331,7 @@ export function inQuietHours(settings, now = Date.now()) {
 
 /** Enqueues a proactive agent run; dedupes active items with the same dedupeKey. */
 export function enqueueProactiveRun(store, workspaceId, { prompt, trigger, name = "", reason = "", tier = "grunt", tokenCap = 0, spendCapUsd = 0, watcherId = null, profileId = null, dedupeKey = null } = {}, now = Date.now()) {
-  if (pendingCount(store) >= MAX_PENDING_QUEUE) return null;
+  if (!queueAdmission(store, workspaceId).ok) return null;
   if (dedupeKey) {
     const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === dedupeKey && (q.status === "queued" || q.status === "running" || q.status === "paused"));
     if (active) return null;
@@ -12617,7 +12617,12 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
       const active = store.queue.find((q) => q.workspaceId === workspaceId && q.dedupeKey === request.dedupeKey && ["queued", "running", "paused"].includes(q.status));
       if (active) return active;
     }
-    if (pendingCount(store) >= MAX_PENDING_QUEUE) throw new HttpError(429, "queue full: pending job limit reached", { code: "queue-full" });
+    const admission = queueAdmission(store, workspaceId);
+    if (!admission.ok) throw new HttpError(429,
+      admission.reason === "workspace-queue-full"
+        ? `queue full: workspace pending job limit reached (${admission.workspacePending}/${admission.workspaceLimit}); drain or cancel queued work first`
+        : "queue full: pending job limit reached",
+      { code: admission.reason });
     const item = { id: schedulerId("q"), workspaceId, scheduleId: null, watcherId: null, trigger: "manual", reason: "", ...request, status: "queued", runId: null, pid: null, bootId: null, attemptId: null, reconciliationRequired: false, cacheTokens: 0, costKnown: true, attempts: 0, retryAt: null, error: null, tokensUsed: 0, costUsd: 0, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
