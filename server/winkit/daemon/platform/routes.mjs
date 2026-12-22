@@ -215,6 +215,14 @@ export function createPlatformRoutes({
         if (risk === "unknown") {
           return { status: 400, body: { error: "unrecognized action for connector (default-deny)", connector: String(body.connector), action: String(body?.action || "").slice(0, 120) } };
         }
+        // Grant gate: a known grant that does not cover this action (or a
+        // disabled/uninstalled connector) is refused before a human is
+        // asked to approve something they never granted. Re-checked at
+        // dispatch, since the grant can narrow after approval.
+        const gate = extensionStore?.connectorActionGate(userId, String(body.connector), body?.action);
+        if (gate && !gate.allowed) {
+          return { status: 403, body: { error: gate.reason, code: gate.code, requiredScope: gate.requiredScope, connector: String(body.connector), action: String(body?.action || "").slice(0, 120) } };
+        }
       }
       try {
         const res = approvalQueue.enqueue(userId, { ...(body || {}), risk });
@@ -265,6 +273,17 @@ export function createPlatformRoutes({
         }
       }
       if (action === "dispatch" && method === "POST") {
+        // Dispatch-time grant gate: approval does not widen the scope grant,
+        // and disable/uninstall after approval revokes dispatch. Refusal
+        // leaves the approval approved (not consumed) so fixing the
+        // grant/enable state lets the same approval dispatch.
+        const pending = approvalQueue.get(userId, id);
+        if (pending?.status === "approved" && pending.connector && connectorById(String(pending.connector))) {
+          const gate = extensionStore?.connectorActionGate(userId, String(pending.connector), pending.action);
+          if (gate && !gate.allowed) {
+            return { status: 403, body: { error: gate.reason, code: gate.code, requiredScope: gate.requiredScope, connector: String(pending.connector), action: String(pending.action || "").slice(0, 120) } };
+          }
+        }
         try {
           const entry = await approvalQueue.dispatch(userId, id, async (approval) => {
             const result = await dispatchAction({ userId, approval, workspaceId });
@@ -335,7 +354,7 @@ export function createPlatformRoutes({
           });
           // Extensions registry: record the (secret-free) fact of connection
           // so credential gates know this credential name is present.
-          try { extensionStore?.markConnected(userId, id); } catch { /* registry is best-effort vs the vault write that already landed */ }
+          try { extensionStore?.markConnected(userId, id, { grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion }); } catch { /* registry is best-effort vs the vault write that already landed */ }
         }
         return { status: saved?.ok ? 200 : 400, body: saved?.ok ? { ...saved, grantedScopes: valid.grantedScopes, manifestVersion: valid.manifestVersion } : saved || { error: "connect failed" } };
       }

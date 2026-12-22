@@ -153,9 +153,15 @@ test("routes: connect rejects scope escalation; approvals default-deny unknown r
   assert.equal(r.body.approval.risk, "unknown", "custom connector risk honestly unknown");
   r = await call("POST", "/platform/approvals", { idempotencyKey: "k2", action: "totally_new_action", connector: "gmail" });
   assert.equal(r.status, 400, "unknown action on a registry connector is default-denied");
+  // The readonly grant persisted at connect now gates enqueue: a send the
+  // user never granted is refused before approval is even requested.
   r = await call("POST", "/platform/approvals", { idempotencyKey: "k3", action: "email.send", connector: "gmail", title: "Send" });
+  assert.equal(r.status, 403);
+  assert.equal(r.body.code, "scope_not_granted");
+  assert.equal(r.body.requiredScope, "gmail.send");
+  r = await call("POST", "/platform/approvals", { idempotencyKey: "k3b", action: "email.search", connector: "gmail", title: "Search" });
   assert.equal(r.status, 201);
-  assert.equal(r.body.approval.risk, "approval", "risk recorded on the approval entry");
+  assert.equal(r.body.approval.risk, "read", "risk recorded on the approval entry");
   // Generic (connector-less) approvals still work.
   r = await call("POST", "/platform/approvals", { idempotencyKey: "k4", action: "shell.exec", title: "Run" });
   assert.equal(r.status, 201);
