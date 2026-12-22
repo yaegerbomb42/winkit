@@ -536,3 +536,58 @@ test("sweep disk-quota stop vs suspend: serialized+journaled, phase not stale su
   assert.equal(manager.get(session.id).state, "stopped");
   assert.equal(deriveDurableState(rootDir, "u1").phase, "absent", "quota stop journaled, durable phase not stale suspended");
 });
+
+test("POST /sessions after restart stops the previous-life orphan before the fresh start", async () => {
+  const h1 = harness();
+  const a = await h1.lifecycle.ensure("u1");
+  const orphan = `winkit-computer-${a.session.id}`;
+  // New daemon life: same durable root + same docker containers, no
+  // in-memory session. POST /sessions used to skip ensure's orphan
+  // reconcile and start a SECOND writer beside the orphan.
+  const h2 = harness({ rootDir: h1.rootDir, runImpl: fakeDocker(h1.containers, h1.calls) });
+  const before = h1.calls.length;
+  const r = await h2.routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.session.state, "running");
+  assert.equal(h1.containers.size, 1, "exactly one container on the workspace");
+  assert.ok(!h1.containers.has(orphan), "orphan stopped, not left running beside the fresh session");
+  const after = h1.calls.slice(before);
+  const stopAt = after.findIndex((args) => (args[0] === "stop" || args[0] === "rm") && args.includes(orphan));
+  const runAt = after.findIndex((args) => args[0] === "run");
+  assert.ok(stopAt !== -1 && runAt !== -1 && stopAt < runAt, "orphan stop lands before the fresh container starts");
+  assert.equal(deriveDurableState(h1.rootDir, "u1").phase, "running");
+  assert.equal(new UserJournal(h1.rootDir, "u1").read().corruptAt, null);
+});
+
+test("POST /sessions with unknown orphan state refuses UNCERTAIN and starts nothing", async () => {
+  const h1 = harness();
+  await h1.lifecycle.ensure("u1");
+  const calls2 = [];
+  const base = fakeDocker(h1.containers, calls2);
+  const h2 = harness({ rootDir: h1.rootDir, runImpl: async (cmd, args) => {
+    if (args[0] === "inspect") throw Object.assign(new Error("timeout"), { code: "DOCKER_UNCERTAIN" });
+    return base(cmd, args);
+  } });
+  const r = await h2.routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  assert.equal(r.status, 503);
+  assert.equal(r.body.error, "UNCERTAIN");
+  assert.equal(calls2.filter((args) => args[0] === "run").length, 0, "no second writer started on unknown orphan state");
+  assert.equal(h1.containers.size, 1, "orphan untouched while its state is unknown");
+  assert.equal(r.body.session.state, "starting", "session stays retryable (sweep/ensure re-drive admit), not wedged uncertain");
+});
+
+test("POST /sessions on a corrupt durable journal refuses JOURNAL_CORRUPT and starts nothing", async () => {
+  const h = harness();
+  const j = new UserJournal(h.rootDir, "u1");
+  j.append("lifecycle.intent", { action: "start" });
+  j.append("lifecycle.outcome", { action: "start", phase: "running" });
+  const file = path.join(userStateDir(h.rootDir, "u1"), "journal.ndjson");
+  const lines = fs.readFileSync(file, "utf8").trim().split("\n");
+  const rec = JSON.parse(lines[0]); rec.action = "suspend"; lines[0] = JSON.stringify(rec);
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  const r = await h.routes.handle({ method: "POST", pathname: "/computer/sessions", userId: "u1", body: {} });
+  assert.equal(r.status, 503);
+  assert.equal(r.body.error, "JOURNAL_CORRUPT", "same coded refusal ensure gives, not a generic append failure");
+  assert.equal(h.calls.filter((args) => args[0] === "run").length, 0, "never start on unverified durable state");
+  assert.equal(r.body.session.state, "starting", "session stays retryable once the journal is repaired");
+});

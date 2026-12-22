@@ -187,7 +187,7 @@ export function createComputerRoutes({ service, executor, lifecycle = null } = {
       if (!r.ok) return { status: r.code === "QUEUE_FULL" ? 429 : 409, body: { error: r.code, sessionId: r.sessionId, state: r.state } };
       if (r.session.state === "starting") {
         const a = await admit(r.session);
-        if (a.error) return { status: a.error.code === "DISK_QUOTA" ? 507 : 503, body: { error: a.error.code || "start_failed", session: a.session } };
+        if (a.error) return { status: a.error.code === "DISK_QUOTA" ? 507 : 503, body: { error: a.error.code || "start_failed", detail: a.error.message ?? null, session: a.session } };
         return { status: a.queued ? 202 : 201, body: { session: a.session } };
       }
       return { status: 202, body: { session: view(r.session) } };
