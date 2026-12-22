@@ -180,6 +180,8 @@
   }
   /* Life migration: imported contexts live only in this browser. */
   let migration = storage.get("migration", null);
+  let memoryVault = storage.get("memoryVault", null);
+  let pendingMemory = null;
   let migrateNotice = "";
   const migrationSummary = () => window.WinkitMigration ? WinkitMigration.summarize(migration) : { total: 0, byKind: {}, sources: [] };
   function renderFirstRun() {
@@ -208,18 +210,93 @@
     });
   }
   async function importFiles(files) {
-    const batches = [], notes = [];
+    const batches = [], notes = [], memEntries = [];
     for (const f of [...files].slice(0, 20)) {
       try {
-        const r = WinkitMigration.parseImport({ name: f.name, text: await f.text() });
+        const body = await f.text();
+        const r = WinkitMigration.parseImport({ name: f.name, text: body });
         batches.push(r);
         notes.push(r.label + ": " + r.items.length + " imported" + (r.warnings.length ? " — " + r.warnings.join(" ") : ""));
+        if (window.WinkitMemoryVault) {
+          const m = WinkitMemoryVault.extract({ name: f.name, text: body });
+          if (m.entries.length) { memEntries.push(...m.entries);
+            notes.push("Memory preview: " + m.entries.length + " entries from " + m.source +
+              (m.warnings.length ? " — " + m.warnings.join(" ") : "") + ". Review below, nothing saved yet."); }
+        }
       } catch (e) { notes.push(f.name + ": could not read (" + e.message + ")"); }
     }
+    if (memEntries.length) pendingMemory = { entries: memEntries };
     migration = WinkitMigration.mergeImports(migration, batches);
     storage.set("migration", migration);
     migrateNotice = notes.join(" · ") || "Nothing imported.";
     render(); renderFirstRun();
+  }
+  function memoryHtml() {
+    if (!window.WinkitMemoryVault) return "";
+    let html = "";
+    if (pendingMemory && pendingMemory.entries.length) {
+      const s = WinkitMemoryVault.previewSummary(pendingMemory);
+      html += `<div id="memory-preview"><h3>Memory preview — nothing saved yet</h3>` +
+        `<p class="metric">Found ${s.total} memory entries (${text(Object.entries(s.byCategory).map(([k, v]) => v + " " + k).join(" · "))}). ` +
+        `Uncheck anything wrong or private. Secrets/cards redacted; health excluded.</p>` +
+        pendingMemory.entries.slice(0, 100).map((e, i) =>
+          `<label class="metric"><input type="checkbox" data-mem-keep="${i}" checked> ${text(e.text)} <small>${text(e.provenance)} · ${text(e.source)} · ${text(e.category)}</small></label>`).join("") +
+        `<div class="row"><button type="button" id="memory-commit" class="go">Save checked memory</button>` +
+        `<button type="button" id="memory-discard">Discard preview</button></div></div>`;
+    }
+    const entries = (memoryVault && memoryVault.entries) || [];
+    html += `<div id="memory-panel"><h3>Portable memory vault</h3>` +
+      (entries.length
+        ? `<p class="metric"><b>${entries.length} entries</b> — yours, hand-editable, git-committable. MCP: <code>node server/winkit/memory-vault-mcp.mjs</code></p>` +
+          entries.slice(0, 60).map((e) =>
+            `<p class="metric">${text(e.text)} <small>${text(e.provenance)} · ${text(e.source)}</small> ` +
+            `<button type="button" data-mem-edit="${text(e.id)}">Edit</button> <button type="button" data-mem-del="${text(e.id)}">Delete</button></p>`).join("") +
+          `<div class="row"><button type="button" id="memory-knows" class="go">What do you know about me?</button>` +
+          `<button type="button" id="memory-download">Download portable vault</button>` +
+          `<button type="button" id="memory-paste">Copy paste-ready export</button></div>` +
+          `<p class="metric">Next: ${text(WinkitMemoryVault.secondTaskHook(memoryVault))}</p>`
+        : empty("No memory saved yet. Import a ChatGPT/Claude export or Cursor rules and review the preview.")) +
+      `</div>`;
+    return html;
+  }
+  function wireMemory() {
+    if (!window.WinkitMemoryVault) return;
+    const commit = $("memory-commit");
+    if (commit) commit.onclick = () => {
+      const keep = [...document.querySelectorAll("[data-mem-keep]")].filter((c) => c.checked)
+        .map((c) => pendingMemory.entries[Number(c.dataset.memKeep)]);
+      memoryVault = WinkitMemoryVault.mergeVault(memoryVault, keep);
+      storage.set("memoryVault", memoryVault); pendingMemory = null;
+      migrateNotice = keep.length + " memory entries saved to your portable vault.";
+      render(); renderFirstRun();
+    };
+    const discard = $("memory-discard");
+    if (discard) discard.onclick = () => { pendingMemory = null; render(); };
+    document.querySelectorAll("[data-mem-del]").forEach((b) => b.onclick = () => {
+      memoryVault = WinkitMemoryVault.deleteEntry(memoryVault, b.dataset.memDel);
+      storage.set("memoryVault", memoryVault); render();
+    });
+    document.querySelectorAll("[data-mem-edit]").forEach((b) => b.onclick = () => {
+      const cur = (memoryVault.entries || []).find((e) => e.id === b.dataset.memEdit);
+      const next = prompt("Edit memory entry", cur ? cur.text : "");
+      if (next == null) return;
+      memoryVault = WinkitMemoryVault.updateEntry(memoryVault, b.dataset.memEdit, next);
+      storage.set("memoryVault", memoryVault); render();
+    });
+    const knows = $("memory-knows");
+    if (knows) knows.onclick = () => {
+      $("prompt").value = WinkitMemoryVault.knowsMePrompt(memoryVault) + "\n\nMy imported memory:\n" +
+        WinkitMemoryVault.pasteExport(memoryVault).slice(0, 6000);
+      $("prompt").focus(); $("prompt").dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const dl = $("memory-download");
+    if (dl) dl.onclick = () => saveBlob(new Blob([WinkitMemoryVault.vaultBundle(memoryVault)], { type: "text/markdown" }), "winkit-memory-vault.md");
+    const paste = $("memory-paste");
+    if (paste) paste.onclick = async () => {
+      try { await navigator.clipboard.writeText(WinkitMemoryVault.pasteExport(memoryVault)); migrateNotice = "Paste-ready memory copied (for Claude import)."; }
+      catch { migrateNotice = "Clipboard blocked — use Download portable vault instead."; }
+      render();
+    };
   }
   const mobile = matchMedia("(max-width:700px)");
   let panes = storage.get("panes", []).filter((k) => keys.includes(k)),
@@ -1230,7 +1307,9 @@
       put("migrate-list",
         (sum.total ? `<p class="metric"><b>${sum.total} imported</b> · ${text(Object.entries(sum.byKind).map(([k, v]) => v + " " + k).join(" · "))}<br>Sources: ${text(sum.sources.join(", "))}</p>` : empty("Nothing imported yet.")) +
         ((migration && migration.items) || []).slice(0, 60).map((x) =>
-          `<p class="metric"><b>${text(x.kind)}</b> · ${x.url ? `<a href="${text(x.url)}" target="_blank" rel="noopener noreferrer">${text(x.title)}</a>` : text(x.title)}<br>${text(x.detail)}</p>`).join(""));
+          `<p class="metric"><b>${text(x.kind)}</b> · ${x.url ? `<a href="${text(x.url)}" target="_blank" rel="noopener noreferrer">${text(x.title)}</a>` : text(x.title)}<br>${text(x.detail)}</p>`).join("") +
+        memoryHtml());
+      wireMemory();
     }
     if (visible("l")) renderExtList("l");
     if (visible("g")) { renderGraph(); void ensureGraph(false); }
