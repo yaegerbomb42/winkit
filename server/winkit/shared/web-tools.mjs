@@ -14,9 +14,11 @@
  *   - web search needs an explicit Brave Search API key; absent means "not configured"
  *     (never a default key, never scraping)
  *
- * Residual risk: hostname checks cannot see DNS answers, so a name that resolves to a
- * private address can still slip past. Callers doing real network I/O should also
- * check resolved addresses with isBlockedIpAddress() before connecting.
+ * Residual risk: hostname checks cannot see DNS answers. Callers doing real
+ * network I/O must not check-then-re-resolve (TOCTOU): the daemon passes
+ * daemon/tools/pinned-fetch.mjs as fetchImpl, which resolves once, validates
+ * every answer, and pins the socket to a validated address. The resolveHost
+ * veto below remains for injected-fetch callers.
  */
 
 export const BRAVE_SEARCH_KEY_ENV = "BRAVE_SEARCH_API_KEY";
