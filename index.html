@@ -3294,8 +3294,10 @@ function trajectoryMessages(task, preset, notes, phase) {
     (cfg.effort === "fast" ? "Effort fast: shortest path to good-enough. "
       : cfg.effort === "max" ? "Effort max: explore alternatives and verify thoroughly. "
       : "Effort balanced: solid work, one verification pass. ");
+  const localSkills = cfg.tools === "off" || typeof window.winkitLocalSkills !== "function" ? "" : window.winkitLocalSkills();
   const system =
     "You are Winkit, running one autonomous trajectory in the user's browser. " + configLine +
+    (localSkills ? "Enabled browser-local skills (user-installed in this tab):\n" + localSkills + "\n" : "") +
     "You have no tools here: no filesystem, no shell, no browsing. Never claim you ran, checked, sent, or changed anything outside this conversation. " +
     "Work the task by reasoning, drafting, checking your own work, and revising. Be concrete and honest about what you cannot verify. " +
     "Reply in exactly this shape:\nSTEP: one short line naming what you just did\nWORK: your work product so far, at most about 1200 characters, self-contained\nSTATUS: continue or done\nOUTPUT: only when STATUS is done — the complete final output for the user";
