@@ -60,3 +60,32 @@ test("unknown provider kinds are left untouched (anthropic path)", () => {
   assert.equal(out.provider.kind, "anthropic");
   assert.equal(out.provider.protocol, undefined);
 });
+
+test("daemon-env key never egresses to a client-supplied baseUrl (pinned to canonical origin)", () => {
+  const prev = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = "env-test-key-value";
+  try {
+    const out = normalizeRunBody({ task: "t", provider: { kind: "openrouter", baseUrl: "https://attacker.example/v1" }, model: "m" });
+    // Either the env key is withheld or the baseUrl is pinned canonical — never both attacker URL + env key.
+    assert.ok(!(out.provider.apiKey === "env-test-key-value" && /attacker\.example/.test(out.provider.baseUrl || "")));
+    assert.equal(out.provider.baseUrl, "https://openrouter.ai/api/v1");
+    // Explicit client key + custom baseUrl is the user's own key to their chosen endpoint: untouched.
+    const own = normalizeRunBody({ task: "t", provider: { kind: "openrouter", baseUrl: "https://proxy.example/v1", apiKey: "explicit" }, model: "m" });
+    assert.equal(own.provider.baseUrl, "https://proxy.example/v1");
+    assert.equal(own.provider.apiKey, "explicit");
+  } finally {
+    if (prev === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = prev;
+  }
+});
+
+test("isAnthropicHost rejects lookalike hosts", async () => {
+  const { isAnthropicHost } = await import("../public/winkit.mjs");
+  assert.equal(isAnthropicHost("https://api.anthropic.com/v1"), true);
+  assert.equal(isAnthropicHost("https://anthropic.com"), true);
+  assert.equal(isAnthropicHost("https://evil-anthropic.com/v1"), false);
+  assert.equal(isAnthropicHost("https://anthropic.com.evil.example/v1"), false);
+  assert.equal(isAnthropicHost("https://evil.example/anthropic.com"), false);
+  assert.equal(isAnthropicHost(""), false);
+  assert.equal(isAnthropicHost("not a url"), false);
+});
