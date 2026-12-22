@@ -33,7 +33,7 @@ function payloadFingerprint(action, connector, args) {
   const canonical = (v) => {
     if (Array.isArray(v)) return v.map(canonical);
     if (v && typeof v === "object")
-      return Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])]));
+      return Object.fromEntries(Object.keys(v).sort((a, b) => a.localeCompare(b)).map((k) => [k, canonical(v[k])]));
     return v;
   };
   return crypto.createHash("sha256")
