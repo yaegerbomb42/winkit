@@ -16,8 +16,127 @@
   const CATALOG_CACHE_KEY = "winkit.catalog.v1", CATALOG_DECLINED_KEY = "winkit.catalog.declined.v1";
 
   const isLocal = (p) => LOCAL.test(p.id + " " + p.name) || /localhost|127\.0\.0\.1/.test(p.api || "");
-  const hasFree = (p) => p.models.some((m) => (m.in === 0 && m.out === 0) || /:free$/.test(m.id));
+  const hasFree = (p) => freeModelCount(p) > 0;
   const kind = (p) => isLocal(p) ? "local" : hasFree(p) ? "free" : "paid";
+
+  /* --- Lane A onboarding: dead-simple connect -------------------------
+     Paste anything (key / env line / base URL / provider name), we detect
+     the provider, probe, auto-pick the best model, close, focus the task.
+     Pure helpers first so tests can extract and prove them. */
+  function freeModelCount(p) {
+    return ((p && p.models) || []).filter((m) =>
+      m && ((m.in === 0 && m.out === 0) || /:free$/.test(String(m.id || "")))).length;
+  }
+  function bestModel(models) {
+    const list = (models || []).map((m) =>
+      typeof m === "string" ? { id: m } : m).filter((m) => m && m.id);
+    if (!list.length) return null;
+    const free = (m) => (m.in === 0 && m.out === 0) || /:free$/.test(m.id) ? 1 : 0;
+    const preview = (m) => /preview|experimental|beta/i.test(m.id) ? 1 : 0;
+    return list.slice().sort((a, b) =>
+      free(b) - free(a) || preview(a) - preview(b) ||
+      (Number(b.ctx) || 0) - (Number(a.ctx) || 0) ||
+      String(a.id).localeCompare(String(b.id)))[0];
+  }
+  function rankProviders(list, opts) {
+    const connectedIds = new Set((opts && opts.connectedIds) || []);
+    const recentIds = (opts && opts.recentIds) || [];
+    const recommended = ["groq", "openrouter", "google", "cerebras", "mistral", "deepseek", "nvidia", "huggingface"];
+    const localish = (p) => /ollama|lmstudio|lm-studio|llama\.cpp|localai|vllm|sglang/i.test(p.id + " " + p.name) ||
+      /localhost|127\.0\.0\.1/.test(p.api || "");
+    const tier = (p) => connectedIds.has(p.id) ? 0
+      : recentIds.includes(p.id) ? 1
+      : recommended.includes(p.id) && freeModelCount(p) > 0 ? 2
+      : localish(p) ? 3
+      : freeModelCount(p) > 0 ? 4 : 5;
+    return (list || []).slice().sort((a, b) =>
+      tier(a) - tier(b) ||
+      (tier(a) === 1 ? recentIds.indexOf(a.id) - recentIds.indexOf(b.id) : 0) ||
+      String(a.name).localeCompare(String(b.name)));
+  }
+  function searchScore(p, q) {
+    const query = String(q || "").trim().toLowerCase();
+    if (!query) return 1;
+    const id = String(p.id || "").toLowerCase(), name = String(p.name || "").toLowerCase();
+    let score = 0;
+    if (id === query || name === query) score = Math.max(score, 100);
+    if (id.startsWith(query) || name.startsWith(query)) score = Math.max(score, 80);
+    if (id.includes(query) || name.includes(query) ||
+        id.replace(/[^a-z0-9]/g, "").includes(query.replace(/[^a-z0-9]/g, "")))
+      score = Math.max(score, 50);
+    if ((p.env || []).some((e) => String(e).toLowerCase() === query)) score = Math.max(score, 90);
+    else if ((p.env || []).some((e) => String(e).toLowerCase().includes(query))) score = Math.max(score, 60);
+    if (query === "free" && freeModelCount(p) > 0) score = Math.max(score, 40);
+    if ((p.models || []).some((m) => String(m.id).toLowerCase().includes(query)))
+      score = Math.max(score, 30);
+    return score;
+  }
+  function detectPaste(raw, catalogList) {
+    const none = { kind: "none", providerId: null, key: "", base: "" };
+    let text = String(raw || "").trim();
+    if (!text || text.length > 4096) return none;
+    const list = catalogList || [];
+    const byId = (id) => list.find((p) => p.id === id) || null;
+    const unwrap = (v) => {
+      let k = String(v || "").trim();
+      for (let i = 0; i < 2; i++) {
+        if (k.length > 1 && ((k[0] === '"' && k.endsWith('"')) || (k[0] === "'" && k.endsWith("'"))))
+          k = k.slice(1, -1).trim();
+        k = k.replace(/^bearer\s+/i, "").trim();
+      }
+      return k;
+    };
+    /* env assignment: GROQ_API_KEY=... / export X="..." */
+    const envMatch = text.match(/^(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.+)$/s);
+    if (envMatch) {
+      const owner = list.find((p) => (p.env || []).includes(envMatch[1]));
+      if (owner) return { kind: "env", providerId: owner.id, key: unwrap(envMatch[2]), base: "" };
+    }
+    text = unwrap(text);
+    /* base URL / host: exact catalog host match only — a lookalike host
+       (api.groq.com.evil.example) must never inherit a provider route. */
+    const looksUrl = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ||
+      /^[a-z0-9.-]+\.[a-z]{2,}(:[0-9]+)?(\/\S*)?$/i.test(text) ||
+      /^(localhost|127\.[0-9.]+|192\.168\.[0-9.]+|10\.[0-9.]+)(:[0-9]+)?(\/\S*)?$/i.test(text);
+    if (looksUrl && !/\s/.test(text)) {
+      let base = text.replace(/\/+$/, "");
+      if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(base)) {
+        const host0 = base.split("/")[0].split(":")[0].toLowerCase();
+        const priv = host0 === "localhost" || host0.startsWith("127.") ||
+          host0.startsWith("192.168.") || host0.startsWith("10.") || host0.endsWith(".local");
+        base = (priv ? "http://" : "https://") + base;
+      }
+      base = base.replace(/\/(chat\/completions|models)$/i, "");
+      let host = "";
+      try { host = new URL(base).host.toLowerCase(); } catch { return none; }
+      const owner = list.find((p) => {
+        try { return p.api && new URL(p.api).host.toLowerCase() === host; } catch { return false; }
+      });
+      return { kind: "base", providerId: owner ? owner.id : null, key: "", base };
+    }
+    /* key shapes: distinctive prefixes only; generic sk- is OpenAI's
+       convention and is labeled as a guess in the UI via change escape. */
+    const shapes = [
+      [/^gsk_[A-Za-z0-9_-]+$/, "groq"], [/^sk-or-[A-Za-z0-9_-]+$/, "openrouter"],
+      [/^AIza[A-Za-z0-9_-]+$/, "google"], [/^xai-[A-Za-z0-9_-]+$/, "xai"],
+      [/^hf_[A-Za-z0-9_-]+$/, "huggingface"], [/^sk-ant-[A-Za-z0-9_-]+$/, "anthropic"],
+      [/^pplx-[A-Za-z0-9_-]+$/, "perplexity"], [/^sk-[A-Za-z0-9_-]+$/, "openai"]
+    ];
+    if (!/\s/.test(text) && text.length >= 12) {
+      for (const pair of shapes) {
+        if (pair[0].test(text) && byId(pair[1]))
+          return { kind: "key", providerId: pair[1], key: text, base: "" };
+      }
+    }
+    /* provider name, fuzzy on squashed text ("open router") */
+    const squash = (v) => String(v).toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (text.length <= 40) {
+      const hit = list.find((p) => squash(p.id) === squash(text) || squash(p.name) === squash(text));
+      if (hit) return { kind: "name", providerId: hit.id, key: "", base: "" };
+    }
+    return none;
+  }
+
   const connected = (p) => !!(settings.keys[p.id] || (settings.customProviders && settings.customProviders[p.id]));
 
   /* The live catalog is third-party data: sanitize every entry before it
@@ -342,8 +461,12 @@
     dlg = document.createElement("dialog");
     dlg.id = "provider-picker";
     dlg.innerHTML = `<div class="pp-head"><div><h2>Add a provider</h2>
-      <p>330+ providers. Click one, paste a key, done. Keys never leave this browser except to that provider.</p></div>
+      <p>Paste a key and you're done. Keys never leave this browser except to that provider.</p></div>
       <button type="button" id="pp-close" aria-label="Close">✕</button></div>
+      <div class="pp-paste"><input id="pp-paste" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+        placeholder="Paste an API key, GROQ_API_KEY=…, a base URL, or a provider name" aria-label="Paste API key or provider">
+      <button type="button" id="pp-paste-go" class="go">Connect</button></div>
+      <p class="pp-note" id="pp-paste-note" role="status"></p>
       <input id="pp-search" type="search" placeholder="Search providers or models… (e.g. groq, claude, free)" aria-label="Search providers">
       <div class="pp-filters" role="tablist">${["all","free","local","paid","connected"].map((f) =>
         `<button type="button" data-pp-filter="${f}" class="${f === "all" ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}
@@ -360,6 +483,43 @@
       dlg.querySelectorAll("[data-pp-filter]").forEach((x) => x.classList.toggle("on", x === b));
       renderList();
     });
+    const pasteGo = () => {
+      const note = dlg.querySelector("#pp-paste-note");
+      if (!catalog) { note.textContent = "Catalog still loading — one second, then Connect again."; return; }
+      const d = detectPaste(dlg.querySelector("#pp-paste").value, catalog);
+      if (d.providerId) {
+        const prov = catalog.find((x) => x.id === d.providerId);
+        note.textContent = "";
+        renderDetail(prov, false, { key: d.key, base: d.base, autoProbe: !!d.key,
+          detected: d.kind === "key" || d.kind === "env" ? prov.name : "" });
+      } else if (d.kind === "base") {
+        note.textContent = "";
+        renderDetail({ id: "custom-" + Date.now().toString(36), name: "Custom endpoint", api: "", env: [], doc: "", models: [] },
+          true, { base: d.base, autoProbe: true });
+      } else {
+        note.textContent = "Couldn't tell what that is. Search below, or paste a key / env line / base URL.";
+        const q = dlg.querySelector("#pp-paste").value.trim();
+        if (q && q.length <= 40) { dlg.querySelector("#pp-search").value = q; query = q.toLowerCase(); renderList(); }
+      }
+    };
+    dlg.querySelector("#pp-paste-go").onclick = pasteGo;
+    dlg.querySelector("#pp-paste").addEventListener("keydown", (e) => { if (e.key === "Enter") pasteGo(); });
+    dlg.addEventListener("keydown", (e) => {
+      const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+      if (e.key === "/" && !typing) { e.preventDefault(); dlg.querySelector("#pp-search").focus(); }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const cards = [...dlg.querySelectorAll(".pp-card")];
+        if (!cards.length) return;
+        const i = cards.indexOf(document.activeElement);
+        if (i < 0 && typing) return;
+        e.preventDefault();
+        const next = cards[Math.min(cards.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)))];
+        if (next) next.focus();
+      }
+      if (e.key === "Escape" && document.getElementById("pp-back")) {
+        e.preventDefault(); renderList();
+      }
+    });
     dlg.querySelector("#pp-custom").onclick = () => renderDetail({ id: "custom-" + Date.now().toString(36), name: "Custom endpoint", api: "", env: [], doc: "", models: [] }, true);
     return dlg;
   }
@@ -368,39 +528,50 @@
     if (filter === "connected" && !connected(p)) return false;
     if (["free","local","paid"].includes(filter) && kind(p) !== filter) return false;
     if (!query) return true;
-    return (p.id + " " + p.name).toLowerCase().includes(query) ||
-      p.models.some((m) => m.id.toLowerCase().includes(query));
+    return searchScore(p, query) > 0;
   }
 
   function renderList() {
     const body = document.getElementById("pp-body");
-    const list = catalog.filter(matches);
-    body.innerHTML = `<p class="pp-note">${list.length} providers</p><div class="pp-grid">` +
+    const filtered = catalog.filter(matches);
+    const recentIds = Object.entries(settings.customProviders || {})
+      .filter((e) => e[1] && e[1].recentAt).sort((a, b) => b[1].recentAt - a[1].recentAt)
+      .map((e) => e[0]);
+    const list = query
+      ? filtered.slice().sort((a, b) => searchScore(b, query) - searchScore(a, query) ||
+          a.name.localeCompare(b.name))
+      : rankProviders(filtered, {
+          connectedIds: filtered.filter(connected).map((p) => p.id), recentIds });
+    const tag = (p) => kind(p) === "free"
+      ? `<em class="pp-tag free">free · ${freeModelCount(p)} free model${freeModelCount(p) === 1 ? "" : "s"}</em>`
+      : `<em class="pp-tag ${kind(p)}">${kind(p)}</em>`;
+    body.innerHTML = `<p class="pp-note">${list.length} providers${query ? "" : " — connected, recent and recommended free first"}</p><div class="pp-grid">` +
       list.slice(0, 400).map((p) => `<button type="button" class="pp-card" data-pp-id="${esc(p.id)}">
         <strong>${esc(p.name)}</strong><span>${p.models.length} models</span>
-        <em class="pp-tag ${kind(p)}">${kind(p)}</em>${connected(p) ? '<em class="pp-tag on">connected</em>' : ""}
+        ${tag(p)}${connected(p) ? '<em class="pp-tag on">connected</em>' : ""}
       </button>`).join("") + "</div>";
     body.querySelectorAll("[data-pp-id]").forEach((b) => b.onclick = () =>
       renderDetail(catalog.find((p) => p.id === b.dataset.ppId)));
   }
 
-  function renderDetail(p, custom) {
+  function renderDetail(p, custom, prefill) {
     selected = p;
     const body = document.getElementById("pp-body");
     const saved = (settings.customProviders || {})[p.id] || {};
-    const base = saved.base || p.api || "";
+    const base = (prefill && prefill.base) || saved.base || p.api || "";
     const models = p.models.slice(0, 500);
     body.innerHTML = `<button type="button" id="pp-back">← All providers</button>
       <h3>${esc(p.name)} <em class="pp-tag ${custom ? "on" : kind(p)}">${custom ? "custom" : kind(p)}</em></h3>
+      ${(prefill && prefill.detected) ? `<p class="pp-note">Looks like ${esc(prefill.detected)} — testing it now. Wrong provider? <button type="button" id="pp-detected-back">Pick another</button></p>` : ""}
       ${OAUTH[p.id] ? `<p class="pp-note">${esc(OAUTH[p.id])}</p>` : ""}
       ${p.doc ? `<p><a href="${esc(p.doc)}" target="_blank" rel="noopener">Sign in / get a key at ${esc(p.name)} ↗</a></p>` : ""}
       ${custom ? `<label>Name <input id="pp-name" value="Custom endpoint"></label>` : ""}
       <label>API key ${isLocal(p) ? "(not needed for local)" : custom ? "(not needed for a loopback/LAN base)" : ""}<span class="pp-keyrow">
-        <input id="pp-key" type="password" autocomplete="off" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc(settings.keys[p.id] || "")}">
+        <input id="pp-key" type="password" autocomplete="off" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc((prefill && prefill.key) || settings.keys[p.id] || "")}">
         <button type="button" id="pp-show">Show</button></span></label>
       <label>Base URL (OpenAI-compatible)<input id="pp-base" value="${esc(base)}" placeholder="https://api.example.com/v1"></label>
-      <label>Model<select id="pp-model">${models.map((m) =>
-        `<option value="${esc(m.id)}">${esc(m.id)}${m.in === 0 && m.out === 0 ? " · free" : m.in != null ? ` · $${m.in}/$${m.out} per 1M` : ""}${m.ctx ? ` · ${Math.round(m.ctx/1000)}k ctx` : ""}</option>`).join("")}
+      <label>Model (best auto-picked — change only if you want)<select id="pp-model">${models.map((m) =>
+        `<option value="${esc(m.id)}"${bestModel(models) && m.id === bestModel(models).id ? " selected" : ""}>${esc(m.id)}${m.in === 0 && m.out === 0 ? " · free" : m.in != null ? ` · $${m.in}/$${m.out} per 1M` : ""}${m.ctx ? ` · ${Math.round(m.ctx/1000)}k ctx` : ""}</option>`).join("")}
         <option value="__custom">Type a model id…</option></select></label>
       <input id="pp-model-custom" placeholder="model id" hidden>
       <div class="pp-actions"><button type="button" id="pp-probe" class="go">Probe &amp; save</button>
@@ -409,6 +580,7 @@
       <p id="pp-status" role="status"></p>`;
     const $id = (i) => document.getElementById(i);
     $id("pp-back").onclick = renderList;
+    const db = $id("pp-detected-back"); if (db) db.onclick = renderList;
     $id("pp-show").onclick = () => { const k = $id("pp-key"); k.type = k.type === "password" ? "text" : "password"; };
     $id("pp-model").onchange = (e) => { $id("pp-model-custom").hidden = e.target.value !== "__custom"; };
     const collect = () => ({
@@ -422,7 +594,7 @@
       /* Persist local/notFree with the entry: rehydration after a reload
          must not turn a keyless local provider into a key-demanding
          cloud one, or a paid provider into a free one. */
-      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id), local: c.local, notFree: c.notFree };
+      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id), local: c.local, notFree: c.notFree, recentAt: Date.now() };
       PROVIDERS[p.id] = Object.assign({}, PROVIDERS[p.id], { name: c.name, tagline: c.local ? "local" : kind(p), base: c.base, keyUrl: p.doc || "", defaultModel: c.model, local: c.local, notFree: c.notFree });
       if (c.key) settings.keys[p.id] = c.key; else delete settings.keys[p.id];
       settings.providerId = p.id;
@@ -441,6 +613,15 @@
       if (typeof settingsPersistFailed !== "undefined" && settingsPersistFailed)
         $id("pp-status").textContent += " Warning: this browser could not save settings (storage full or blocked), so the connection will not survive a reload.";
       if (typeof refreshModelLink === "function") refreshModelLink();
+      /* Connected (probe-proven): close and put the user back on the
+         task bar, Start ready. Save-without-probe stays open — it is
+         not a verified connection yet. */
+      if (offered) {
+        const dlg = document.getElementById("provider-picker");
+        if (dlg && dlg.open) dlg.close();
+        const task = document.getElementById("task");
+        if (task) task.focus();
+      }
     };
     const guard = (c, probe) => {
       if (!c.base) { $id("pp-status").textContent = "Add a base URL first — https for cloud providers, or your loopback/LAN server address for a local one."; return null; }
@@ -492,7 +673,10 @@
         /* Never silently save a different model than the user picked:
            disclose the substitution in the same status line. */
         const picked = c.model;
-        if (picked && !offered.includes(picked)) c.model = offered[0];
+        if (!picked || !offered.includes(picked)) {
+          const known = p.models.filter((m) => offered.includes(m.id));
+          c.model = (bestModel(known.length ? known : offered) || {}).id || offered[0];
+        }
         save(c, offered);
         $id("pp-status").textContent += " Probe OK — " + offered.length + " models live." +
           (picked && picked !== c.model
@@ -520,6 +704,7 @@
       if (typeof refreshModelLink === "function") refreshModelLink();
       renderList();
     };
+    if (prefill && prefill.autoProbe) $id("pp-probe").click();
   }
 
   window.openProviderPicker = async () => {
