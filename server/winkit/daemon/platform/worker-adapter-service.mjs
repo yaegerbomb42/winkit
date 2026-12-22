@@ -81,8 +81,15 @@ const ENV_ALLOW_SET = new Set(ENV_ALLOWLIST);
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 const PROVIDER_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const VAULT_REF_RE = /^vault:\/\/[A-Za-z0-9][A-Za-z0-9._/-]*$/;
-const SECRET_VALUE_RE =
-  /(sk-ant-|sk-proj-|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[bap]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{16,})/;
+const SECRET_VALUE_RES = [
+  /sk-ant-|sk-proj-|sk-\w{20,}/,
+  /ghp_\w{20,}|gho_\w{20,}|github_pat_\w{20,}/,
+  /xox[bap]-[A-Za-z0-9-]{10,}/,
+  /AKIA[0-9A-Z]{16}|AIza[\w-]{20,}/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /Bearer\s+[\w.-]{16,}/,
+];
+const hasSecretValue = (value) => SECRET_VALUE_RES.some((re) => re.test(value));
 const EVENT_TYPES = new Set(
   ["message", "tool_call", "tool_result", "error", "usage", "unknown"]);
 
@@ -145,76 +152,89 @@ function checkedAbsPath(value, label) {
   return path.resolve(value);
 }
 
-export function buildLaunchPlan(input) {
-  const {
-    adapterId, prompt, workspaceRoot, cwd, deadlineMs, model, env, keyRefs,
-  } = input ?? {};
-  const d = BY_ID.get(adapterId);
-  if (!d) fail("UNKNOWN_ADAPTER", `unknown worker adapter: ${String(adapterId)}`);
+function checkedPrompt(prompt) {
   if (typeof prompt !== "string" || !prompt.trim()
       || prompt.length > WORKER_ADAPTER_LIMITS.maxPromptChars || prompt.includes("\0")) {
     fail("INVALID_PROMPT", "prompt must be non-empty and bounded");
   }
-  if (SECRET_VALUE_RE.test(prompt)) {
+  if (hasSecretValue(prompt)) {
     fail("SECRET_VALUE_REFUSED", "prompt contains a secret-shaped value");
   }
+}
+
+function checkedDeadline(deadlineMs) {
   if (!Number.isInteger(deadlineMs)
       || deadlineMs < WORKER_ADAPTER_LIMITS.minDeadlineMs
       || deadlineMs > WORKER_ADAPTER_LIMITS.maxDeadlineMs) {
     fail("INVALID_DEADLINE", "deadlineMs is required and must be within bounds");
   }
+}
+
+function checkedCwd(workspaceRoot, cwd) {
   const root = checkedAbsPath(workspaceRoot, "workspaceRoot");
   const dir = checkedAbsPath(cwd, "cwd");
   if (dir !== root && !dir.startsWith(root + path.sep)) {
     fail("CWD_OUTSIDE_WORKSPACE", "cwd must resolve inside workspaceRoot");
   }
+  return { root, dir };
+}
+
+function checkedModel(model) {
   if (model !== undefined
       && (typeof model !== "string" || model.length > WORKER_ADAPTER_LIMITS.maxModelChars
-        || !MODEL_RE.test(model) || SECRET_VALUE_RE.test(model))) {
+        || !MODEL_RE.test(model) || hasSecretValue(model))) {
     fail("INVALID_MODEL", "model id failed charset validation");
   }
+}
+
+function checkedEnvKeys(env) {
   const envKeys = [];
-  if (env !== undefined) {
-    if (!env || typeof env !== "object" || Array.isArray(env)) {
-      fail("INVALID_ENV", "env must be an object of name -> value");
-    }
-    const names = Object.keys(env);
-    if (names.length > WORKER_ADAPTER_LIMITS.maxEnvKeys) {
-      fail("INVALID_ENV", "too many env keys");
-    }
-    for (const name of names) {
-      if (isSecretKey(name)) fail("SECRET_ENV_REFUSED", `secret env key refused: ${name}`);
-      if (!ENV_ALLOW_SET.has(name)) fail("ENV_NOT_ALLOWLISTED", `env key not allowlisted: ${name}`);
-      const value = env[name];
-      if (typeof value !== "string" || value.includes("\0")) {
-        fail("INVALID_ENV", `env value must be a string: ${name}`);
-      }
-      if (SECRET_VALUE_RE.test(value)) {
-        fail("SECRET_VALUE_REFUSED", `secret-shaped env value refused: ${name}`);
-      }
-      envKeys.push(name);
-    }
-    envKeys.sort();
+  if (env === undefined) return envKeys;
+  if (!env || typeof env !== "object" || Array.isArray(env)) {
+    fail("INVALID_ENV", "env must be an object of name -> value");
   }
+  const names = Object.keys(env);
+  if (names.length > WORKER_ADAPTER_LIMITS.maxEnvKeys) {
+    fail("INVALID_ENV", "too many env keys");
+  }
+  for (const name of names) {
+    if (isSecretKey(name)) fail("SECRET_ENV_REFUSED", `secret env key refused: ${name}`);
+    if (!ENV_ALLOW_SET.has(name)) fail("ENV_NOT_ALLOWLISTED", `env key not allowlisted: ${name}`);
+    const value = env[name];
+    if (typeof value !== "string" || value.includes("\0")) {
+      fail("INVALID_ENV", `env value must be a string: ${name}`);
+    }
+    if (hasSecretValue(value)) {
+      fail("SECRET_VALUE_REFUSED", `secret-shaped env value refused: ${name}`);
+    }
+    envKeys.push(name);
+  }
+  return envKeys.sort((a, b) => a.localeCompare(b));
+}
+
+function checkedKeyRefs(keyRefs) {
   const refs = [];
-  if (keyRefs !== undefined) {
-    if (!Array.isArray(keyRefs) || keyRefs.length > WORKER_ADAPTER_LIMITS.maxKeyRefs) {
-      fail("INVALID_KEY_REF", "keyRefs must be a bounded array");
-    }
-    const seenProviders = new Set();
-    for (const ref of keyRefs) {
-      if (!ref || typeof ref.provider !== "string" || !PROVIDER_RE.test(ref.provider)
-          || typeof ref.vaultRef !== "string" || !VAULT_REF_RE.test(ref.vaultRef)
-          || SECRET_VALUE_RE.test(ref.vaultRef)) {
-        fail("INVALID_KEY_REF", "keyRef must be {provider, vaultRef: vault://...}");
-      }
-      if (seenProviders.has(ref.provider)) {
-        fail("DUPLICATE_PROVIDER_KEY", `one key per provider: ${ref.provider}`);
-      }
-      seenProviders.add(ref.provider);
-      refs.push(Object.freeze({ provider: ref.provider, vaultRef: ref.vaultRef }));
-    }
+  if (keyRefs === undefined) return refs;
+  if (!Array.isArray(keyRefs) || keyRefs.length > WORKER_ADAPTER_LIMITS.maxKeyRefs) {
+    fail("INVALID_KEY_REF", "keyRefs must be a bounded array");
   }
+  const seenProviders = new Set();
+  for (const ref of keyRefs) {
+    if (!ref || typeof ref.provider !== "string" || !PROVIDER_RE.test(ref.provider)
+        || typeof ref.vaultRef !== "string" || !VAULT_REF_RE.test(ref.vaultRef)
+        || hasSecretValue(ref.vaultRef)) {
+      fail("INVALID_KEY_REF", "keyRef must be {provider, vaultRef: vault://...}");
+    }
+    if (seenProviders.has(ref.provider)) {
+      fail("DUPLICATE_PROVIDER_KEY", `one key per provider: ${ref.provider}`);
+    }
+    seenProviders.add(ref.provider);
+    refs.push(Object.freeze({ provider: ref.provider, vaultRef: ref.vaultRef }));
+  }
+  return refs;
+}
+
+function buildArgv(d, prompt, model) {
   const argv = [d.binary];
   for (const part of d.argvTemplate) {
     if (part === "{prompt}") {
@@ -224,9 +244,24 @@ export function buildLaunchPlan(input) {
       argv.push(part);
     }
   }
+  return argv;
+}
+
+export function buildLaunchPlan(input) {
+  const {
+    adapterId, prompt, workspaceRoot, cwd, deadlineMs, model, env, keyRefs,
+  } = input ?? {};
+  const d = BY_ID.get(adapterId);
+  if (!d) fail("UNKNOWN_ADAPTER", `unknown worker adapter: ${String(adapterId)}`);
+  checkedPrompt(prompt);
+  checkedDeadline(deadlineMs);
+  const { root, dir } = checkedCwd(workspaceRoot, cwd);
+  checkedModel(model);
+  const envKeys = checkedEnvKeys(env);
+  const refs = checkedKeyRefs(keyRefs);
   return Object.freeze({
     adapterId: d.id,
-    argv: Object.freeze(argv),
+    argv: Object.freeze(buildArgv(d, prompt, model)),
     shell: false,
     stdinPrompt: d.promptDelivery === "stdin",
     cwd: dir,
@@ -291,6 +326,19 @@ function jsonlEvent(obj) {
   return { type: "unknown", toolCallId: null, text: boundedText(rawType) };
 }
 
+function lineEvent(d, body, counts) {
+  if (d.outputFormat === "jsonl") {
+    try {
+      return jsonlEvent(JSON.parse(body));
+    } catch {
+      counts.malformed += 1;
+      return { type: "unknown", toolCallId: null, text: boundedText(body) };
+    }
+  }
+  const type = /^\s*(error|fatal)[:\s]/i.test(body) ? "error" : "message";
+  return { type, toolCallId: null, text: boundedText(body) };
+}
+
 export function parseWorkerOutput(adapterId, text) {
   const d = BY_ID.get(adapterId);
   if (!d) fail("UNKNOWN_ADAPTER", `unknown worker adapter: ${String(adapterId)}`);
@@ -309,20 +357,7 @@ export function parseWorkerOutput(adapterId, text) {
       counts.dropped += 1;
       continue;
     }
-    let ev;
-    if (d.outputFormat === "jsonl") {
-      try {
-        ev = jsonlEvent(JSON.parse(body));
-      } catch {
-        counts.malformed += 1;
-        ev = { type: "unknown", toolCallId: null, text: boundedText(body) };
-      }
-    } else if (/^\s*(error|fatal)[:\s]/i.test(body)) {
-      ev = { type: "error", toolCallId: null, text: boundedText(body) };
-    } else {
-      ev = { type: "message", toolCallId: null, text: boundedText(body) };
-    }
-    events.push(Object.freeze({ seq: events.length, ...ev }));
+    events.push(Object.freeze({ seq: events.length, ...lineEvent(d, body, counts) }));
   }
   return Object.freeze({ events: Object.freeze(events), counts: Object.freeze(counts) });
 }
@@ -364,6 +399,44 @@ export function checkAdapterConformance(descriptor) {
 
 const TERMINAL = new Set(["CompletedUnverified", "Failed", "Uncertain", "Cancelled"]);
 const NOT_FOUND = Object.freeze({ ok: false, error: "NOT_FOUND" });
+
+function trackInFlight(session, type, toolCallId) {
+  if (type === "tool_call") {
+    if (toolCallId) session.inFlight.add(toolCallId);
+    else session.inFlightAnonymous += 1;
+  } else if (type === "tool_result") {
+    if (toolCallId) session.inFlight.delete(toolCallId);
+    else if (session.inFlightAnonymous > 0) session.inFlightAnonymous -= 1;
+  }
+}
+
+function isDuplicateEvent(session, raw) {
+  const clientEventId = typeof raw?.clientEventId === "string"
+    && raw.clientEventId.length <= WORKER_ADAPTER_LIMITS.maxClientEventIdChars
+    ? raw.clientEventId : null;
+  if (!clientEventId) return false;
+  if (session.seenClientIds.has(clientEventId)) return true;
+  if (session.seenClientIds.size < WORKER_ADAPTER_LIMITS.maxDedupeIds) {
+    session.seenClientIds.add(clientEventId);
+  }
+  return false;
+}
+
+function acceptEvent(session, raw) {
+  const type = EVENT_TYPES.has(raw?.type) ? raw.type : "unknown";
+  const toolCallId = typeof raw?.toolCallId === "string" && raw.toolCallId
+    ? raw.toolCallId.slice(0, WORKER_ADAPTER_LIMITS.maxClientEventIdChars) : null;
+  trackInFlight(session, type, toolCallId);
+  session.events.push(Object.freeze({
+    seq: session.nextSeq++, type, toolCallId,
+    text: boundedText(raw?.text),
+  }));
+  if (session.events.length > WORKER_ADAPTER_LIMITS.maxRetainedEvents) {
+    session.events.splice(
+      0, session.events.length - WORKER_ADAPTER_LIMITS.maxRetainedEvents);
+  }
+  session.totalEvents += 1;
+}
 
 export function createWorkerSupervisor({ now = Date.now, maxSessions } = {}) {
   const cap = Number.isInteger(maxSessions) && maxSessions > 0
@@ -433,39 +506,13 @@ export function createWorkerSupervisor({ now = Date.now, maxSessions } = {}) {
       let accepted = 0;
       let duplicates = 0;
       for (const raw of Array.isArray(events) ? events : []) {
-        const clientEventId = typeof raw?.clientEventId === "string"
-          && raw.clientEventId.length <= WORKER_ADAPTER_LIMITS.maxClientEventIdChars
-          ? raw.clientEventId : null;
-        if (clientEventId) {
-          if (session.seenClientIds.has(clientEventId)) {
-            duplicates += 1;
-            session.duplicateEvents += 1;
-            counters.duplicateEvents += 1;
-            continue;
-          }
-          if (session.seenClientIds.size < WORKER_ADAPTER_LIMITS.maxDedupeIds) {
-            session.seenClientIds.add(clientEventId);
-          }
+        if (isDuplicateEvent(session, raw)) {
+          duplicates += 1;
+          session.duplicateEvents += 1;
+          counters.duplicateEvents += 1;
+          continue;
         }
-        const type = EVENT_TYPES.has(raw?.type) ? raw.type : "unknown";
-        const toolCallId = typeof raw?.toolCallId === "string" && raw.toolCallId
-          ? raw.toolCallId.slice(0, WORKER_ADAPTER_LIMITS.maxClientEventIdChars) : null;
-        if (type === "tool_call") {
-          if (toolCallId) session.inFlight.add(toolCallId);
-          else session.inFlightAnonymous += 1;
-        } else if (type === "tool_result") {
-          if (toolCallId) session.inFlight.delete(toolCallId);
-          else if (session.inFlightAnonymous > 0) session.inFlightAnonymous -= 1;
-        }
-        session.events.push(Object.freeze({
-          seq: session.nextSeq++, type, toolCallId,
-          text: boundedText(raw?.text),
-        }));
-        if (session.events.length > WORKER_ADAPTER_LIMITS.maxRetainedEvents) {
-          session.events.splice(
-            0, session.events.length - WORKER_ADAPTER_LIMITS.maxRetainedEvents);
-        }
-        session.totalEvents += 1;
+        acceptEvent(session, raw);
         accepted += 1;
       }
       return { ok: true, accepted, duplicates, totalEvents: session.totalEvents };
