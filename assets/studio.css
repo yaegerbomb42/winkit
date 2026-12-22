@@ -25,7 +25,7 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 #studio .rail-btn:hover{border-color:#a78bfa88}
 #studio #task-col{min-width:0;padding-top:16px}
 #studio .eyebrow{font-size:11px;letter-spacing:.24em;color:#a78bfa;font-weight:800}
-#studio h1{font-size:clamp(36px,4vw,56px);line-height:1.02;letter-spacing:-.04em;margin:12px 0 16px}
+#studio h1{font-size:clamp(34px,3.4vw,48px);line-height:1.02;letter-spacing:-.04em;margin:12px 0 16px}
 #studio h1 em{font-style:normal;background:linear-gradient(90deg,#c4b5fd,#a78bfa);-webkit-background-clip:text;background-clip:text;color:transparent}
 #studio #tagline{font-size:16px;line-height:1.55;color:#b9b4d0;max-width:42em}
 #studio #compose{margin-top:24px;padding:16px;border:1px solid #ffffff22;border-radius:16px;background:#10101add;box-shadow:0 30px 80px #000a}
@@ -227,3 +227,31 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
  #studio #deck{padding:16px 14px}
 }
 @media(prefers-reduced-motion:reduce){#studio .skeleton{animation:none}.pp-card:hover{transform:none}}
+
+/* Deep polish pass 2 2026-12-22 (screenshot matrix deep2): compose above
+   the fold, dialog density, first-run head never orphans its dismiss. */
+#studio #landing{padding-top:24px}
+#studio #task-col{padding-top:8px}
+#studio h1{margin:10px 0 12px}
+#studio #tagline{max-width:38em}
+#studio #compose{margin-top:20px}
+#studio #prompt{min-height:64px}
+#studio .rail{opacity:.92}
+#studio .rail h3{font-size:17px}
+#studio dialog{width:min(520px,92vw)}
+#studio dialog button{display:block;width:100%;min-height:44px;margin:8px 0;text-align:left;padding:12px 16px;border-radius:12px}
+#studio dialog button:hover{border-color:#a78bfa88;background:#ffffff10}
+#studio #first-run .card-head{display:grid;grid-template-columns:1fr auto;align-items:start;gap:6px 12px}
+#studio #first-run .card-head span{grid-column:1}
+#studio #first-run-dismiss{grid-row:1/span 2;grid-column:2}
+#studio #first-run .row button{min-height:44px}
+#studio .chip kbd,#studio kbd{font-family:ui-monospace,monospace;font-size:11px;border:1px solid #ffffff2a;border-bottom-width:2px;border-radius:6px;padding:1px 5px;color:#cdc7e6}
+@media(max-width:700px){
+ #studio h1{font-size:34px;line-height:1.05}
+ #studio #tagline{font-size:15px}
+ #studio #agent-state{max-width:34vw}
+ #studio #first-run{padding:16px}
+ #studio #first-run .row{flex-direction:column;align-items:stretch}
+ #studio #first-run .row button{width:100%}
+}
+@media(max-width:480px){#studio #agent-state{font-size:0;max-width:none}#studio #agent-state i{width:10px;height:10px}}
