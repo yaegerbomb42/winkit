@@ -12,6 +12,7 @@ import {
   RETIRED_PROVIDERS,
   resolveProviderBaseUrl,
 } from "../../../shared/providers.mjs";
+import { redactPreservingPlaceholders } from "../../../shared/redact.mjs";
 
 export type BuiltInProviderId =
   | "anthropic"
@@ -425,7 +426,10 @@ export function preParseProviderInput(input: string): PreParseResult {
       label: defaults.label,
     },
     confidence,
-    redactedInput: redacted,
+    // Final sweep through the one shared redactor: this module's own shape
+    // list drifted behind it and leaked pplx-/ya29./glpat-/whsec_/wks_
+    // shapes, signed-URL params and Token/ApiKey auth to Stage B.
+    redactedInput: redactPreservingPlaceholders(redacted),
     secretMap,
     notes,
   };
