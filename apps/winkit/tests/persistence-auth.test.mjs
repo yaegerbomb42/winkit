@@ -40,16 +40,16 @@ test("run journal persists NDJSON and replays from ring or disk without gaps", (
   assert.equal(ended, true);
   const meta = JSON.parse(fs.readFileSync(path.join(dir, "run-1.meta.json"), "utf8"));
   assert.equal(meta.status, "completed");
-  assert.equal(meta.lastSeq, 11);
+  assert.equal(meta.lastSeq, 12); // 11 appends + run:finished frame
   unsub();
 
   // journal from a "previous process": disk-only replay ends immediately
   const disk = [];
   let diskEnded = false;
   const old = Object.create(daemon.RunJournal.prototype);
-  Object.assign(old, { runId: "run-1", dir, ring: new daemon.RingBuffer(), seq: 11, listeners: new Set(), meta });
+  Object.assign(old, { runId: "run-1", dir, ring: new daemon.RingBuffer(), seq: 12, listeners: new Set(), meta });
   old.replay(8, (f) => disk.push(f.seq), () => { diskEnded = true; });
-  assert.deepEqual(disk, [9, 10, 11]);
+  assert.deepEqual(disk, [9, 10, 11, 12]);
   assert.equal(diskEnded, true);
 });
 
@@ -96,7 +96,7 @@ test("finished journals are deleted from memory but stay replayable from disk", 
   assert.equal(daemon.runJournals.has("release-me"), false);
   const got = [];
   j.replay(0, (f) => got.push(f.seq), () => {});
-  assert.deepEqual(got, [1], "the finished object can still drain its listeners/disk history");
+  assert.deepEqual(got, [1, 2], "the finished object can still drain its listeners/disk history");
 });
 
 test("ring buffer strips oversized images while the NDJSON journal keeps them", () => {
