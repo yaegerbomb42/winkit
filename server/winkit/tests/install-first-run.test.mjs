@@ -15,7 +15,7 @@ const { createClock, elapsed, roundMs } = await import("../scripts/lib/timing.mj
 const { ensureOllama } = await import("../scripts/lib/helper.mjs");
 const { runHelper } = await import("../scripts/helper.mjs");
 
-const ROOT = process.cwd();
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 
 /* ── timing primitives (pure) ── */
 
