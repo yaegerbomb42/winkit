@@ -217,7 +217,11 @@
       for (const m of q.models) if (!prevModels.has(m.id)) diff.modelsAdded++;
     }
     // Env-name ownership is key routing: env paste resolves to the first
-    // claimant and auto-probes it, so a new/changed claimant for a
+    // claimant and auto-probes it, so owner ORDER is routing too — a
+    // reorder-only swap of duplicate claimants (or a rename that moves a
+    // claimant first in the name-sorted list) redirects the key with an
+    // unchanged owner set. Compare ordered claimant lists, never sorted.
+    // A new/changed claimant for a
     // pre-existing env name can redirect a user's key to a new host even
     // though no existing provider changed. Name every owner-set drift.
     const ownersOf = (list) => {
@@ -226,7 +230,6 @@
         if (!map.has(e)) map.set(e, []);
         map.get(e).push(p.id);
       }
-      for (const ids of map.values()) ids.sort();
       return map;
     };
     const prevOwners = ownersOf(prev), nextOwners = ownersOf(next);

@@ -38,7 +38,7 @@ assert.match(css, /#studio \.bar button:not\(\[hidden\]\)/,
   "hidden studio header buttons excluded");
 
 /* SW cache bumped from current version */
-assert.match(sw, /provider-onboarding-tap-targets-env-claim-guard-mobile-onboarding"/,
+assert.match(sw, /provider-onboarding-tap-targets-env-claim-guard-mobile-onboarding-env-owner-order"/,
   "sw VERSION appends -tap-targets-env-claim-guard-mobile-onboarding to current version");
 
 assert.ok(!/[“”]/.test(sw), "sw.js has no smart quotes");
