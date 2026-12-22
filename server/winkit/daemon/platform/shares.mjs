@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { writeFileAtomicSync } from "../core/atomic-files.mjs";
+import { writeFileAtomicSync, readJsonStoreSync, storeCorruptError } from "../core/atomic-files.mjs";
 import { reconstructReplay, redactTelemetryValue } from "../../shared/telemetry-events.mjs";
 
 export const SHARE_TTL_DEFAULT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -32,12 +32,11 @@ export class PlatformShareStore {
   }
 
   read() {
-    try {
-      const data = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      return Array.isArray(data?.shares) ? data.shares.filter((s) => s && typeof s === "object") : [];
-    } catch {
-      return [];
-    }
+    const data = readJsonStoreSync(this.file, { maxBytes: 128 * 1024 * 1024, label: "shares store" });
+    if (data === null) return [];
+    if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.shares) ||
+        !data.shares.every((s) => s && typeof s === "object" && !Array.isArray(s))) throw storeCorruptError("shares store");
+    return data.shares;
   }
 
   write(shares) {
