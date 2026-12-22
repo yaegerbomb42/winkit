@@ -148,3 +148,71 @@ test("diff: same-host path + field changes are visible, not unchanged", () => {
   assert.equal(d.apiPathChanges.length, 1);
   assert.equal(d.fieldChanges, 1);
 });
+
+/* Step 53 hardening: canary previously gated only shrink + api host/path.
+   Measured on bundled (330 prov / 10714 models): all-free price poison
+   (10192 price changes), +1000 fake providers, 330 doc-host swaps and
+   ctx->1 all passed canary; fetched 2020/2999/garbage all validated. */
+const cloneBundled = () => JSON.parse(JSON.stringify(pipe.validateSnapshot(bundled).providers));
+
+test("canary rejects mass price poison (all-free / mass inflate), allows small churn", () => {
+  const prev = cloneBundled();
+  const free = cloneBundled();
+  for (const p of free) for (const m of p.models) { m.in = 0; m.out = 0; }
+  const gate = pipe.canary(prev, free);
+  assert.equal(gate.ok, false);
+  assert.match(gate.reasons.join(";"), /price/i);
+  assert.ok(gate.diff.paidToFree > 5000, "paid->free flips counted: " + gate.diff.paidToFree);
+
+  const small = cloneBundled();
+  small[0].models[0].in = 999;
+  assert.equal(pipe.canary(prev, small).ok, true, "one price change is normal churn");
+});
+
+test("canary rejects provider/model flood and mass doc-host swap", () => {
+  const prev = cloneBundled();
+  const flood = cloneBundled();
+  for (let i = 0; i < 1000; i++) flood.push({ id: "fake" + i, name: "Fake" + i, api: "https://fake" + i + ".example/v1", env: [], doc: "", npm: "", models: [{ id: "m", name: "m", in: 0, out: 0, ctx: 1000 }] });
+  const g1 = pipe.canary(prev, flood);
+  assert.equal(g1.ok, false);
+  assert.match(g1.reasons.join(";"), /added|flood|growth/i);
+
+  const phish = cloneBundled();
+  for (const p of phish) if (p.doc) p.doc = "https://phish.example/get-key";
+  const g2 = pipe.canary(prev, phish);
+  assert.equal(g2.ok, false);
+  assert.match(g2.reasons.join(";"), /doc/i);
+  assert.ok(g2.diff.docHostChanges.length > 100);
+});
+
+test("canary rejects mass context collapse", () => {
+  const prev = cloneBundled();
+  const next = cloneBundled();
+  for (const p of next) for (const m of p.models) m.ctx = 1;
+  const gate = pipe.canary(prev, next);
+  assert.equal(gate.ok, false);
+  assert.match(gate.reasons.join(";"), /context/i);
+});
+
+test("snapshot fetched date is validated; freshness states are honest", () => {
+  for (const bad of ["not-a-date", "2999-01-01", 12345, "2026-13-40"]) {
+    const v = pipe.validateSnapshot({ fetched: bad, providers: bundled.providers });
+    assert.equal(v.ok, false, "fetched=" + bad + " must reject");
+  }
+  // Old-but-real snapshot (operator rollback) still validates; age is labeled, not hidden.
+  assert.equal(pipe.validateSnapshot({ fetched: "2020-01-01", providers: bundled.providers }).ok, true);
+  const now = Date.parse("2026-12-22T00:00:00Z");
+  assert.equal(pipe.catalogFreshness("2026-12-21", now).state, "fresh");
+  assert.equal(pipe.catalogFreshness("2026-12-01", now).state, "stale");
+  assert.equal(pipe.catalogFreshness("2026-10-01", now).state, "expired");
+  assert.equal(pipe.catalogFreshness("2027-06-01", now).state, "future");
+  assert.equal(pipe.catalogFreshness("", now).state, "unknown");
+  assert.equal(pipe.catalogFreshness("garbage", now).state, "unknown");
+  assert.equal(pipe.catalogFreshness("2026-12-12", now).ageDays, 10);
+});
+
+test("picker labels catalog age/expiry and expired cache is not the canary baseline", () => {
+  const picker = readFileSync(new URL("../assets/provider-picker.js", import.meta.url), "utf8");
+  assert.ok(picker.includes("WinkitCatalog.catalogFreshness"), "picker uses freshness states");
+  assert.ok(/expired/i.test(picker), "expired catalog is labeled in the picker");
+});

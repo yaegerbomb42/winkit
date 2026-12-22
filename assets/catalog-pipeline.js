@@ -25,6 +25,16 @@
     maxProviderShrinkRatio: 0.2,
     maxModelShrinkRatio: 0.2,
     maxApiHostChanges: 5,
+    maxDocHostChanges: 5,     // get-key doc links: mass swap = phishing
+    // Mass-change canary: legit weekly churn is small; beyond these ratios
+    // a refresh needs human diff review (operator PR), never auto-accept.
+    maxPriceChangeRatio: 0.1, maxPriceChangesFloor: 50,
+    maxProviderGrowthRatio: 0.1, maxProviderGrowthFloor: 20,
+    maxModelGrowthRatio: 0.25, maxModelGrowthFloor: 100,
+    maxContextCollapseRatio: 0.1, maxContextCollapseFloor: 50,
+    // Freshness vs the weekly scheduled refresh: >10d missed a cycle,
+    // >30d expired (label loudly; not a canary baseline).
+    staleAfterDays: 10, expiredAfterDays: 30, futureSkewDays: 2,
   };
   const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
   const ENV_RE = /^[A-Za-z0-9_]+$/; // catalog lists e.g. 302AI_API_KEY
@@ -125,12 +135,39 @@
     return validateEntries(entries, "models.dev");
   }
 
-  /* Bundled snapshot shape: {source, fetched, providers:[...normalized]} */
+  /* Freshness of a catalog date: honest state, never silently "current".
+     fresh <=10d (weekly refresh cadence), stale <=30d, expired >30d,
+     future = dated ahead beyond clock skew, unknown = missing/garbage. */
+  function catalogFreshness(fetched, nowMs) {
+    const now = typeof nowMs === "number" && Number.isFinite(nowMs) ? nowMs : Date.now();
+    if (typeof fetched !== "string" || !/^\d{4}-\d{2}-\d{2}([T ].*)?$/.test(fetched)) {
+      return { state: "unknown", ageDays: null, fetched: typeof fetched === "string" ? fetched : "" };
+    }
+    const t = Date.parse(fetched.length === 10 ? fetched + "T00:00:00Z" : fetched);
+    if (!Number.isFinite(t)) return { state: "unknown", ageDays: null, fetched };
+    const ageDays = Math.floor((now - t) / 86400000);
+    if (ageDays < -LIMITS.futureSkewDays) return { state: "future", ageDays, fetched };
+    if (ageDays > LIMITS.expiredAfterDays) return { state: "expired", ageDays, fetched };
+    if (ageDays > LIMITS.staleAfterDays) return { state: "stale", ageDays, fetched };
+    return { state: "fresh", ageDays: Math.max(0, ageDays), fetched };
+  }
+
+  /* Bundled snapshot shape: {source, fetched, providers:[...normalized]}.
+     A present-but-garbage or future-dated `fetched` is poisoned provenance
+     and rejects; an old-but-real date validates (operator rollback) and is
+     labeled via catalogFreshness instead of hidden. */
   function validateSnapshot(json) {
     if (!isObj(json) || !Array.isArray(json.providers)) {
       return { ok: false, errors: ["snapshot: missing providers list"], warnings: [], providers: [], stats: { providers: 0, models: 0 } };
     }
-    return validateEntries(json.providers, "snapshot");
+    const v = validateEntries(json.providers, "snapshot");
+    if (json.fetched != null && json.fetched !== "") {
+      const f = catalogFreshness(json.fetched);
+      if (f.state === "unknown") v.errors.push("snapshot: fetched date is not a valid ISO date");
+      else if (f.state === "future") v.errors.push("snapshot: fetched date " + json.fetched + " is in the future (poisoned provenance)");
+      v.ok = v.errors.length === 0;
+    }
+    return v;
   }
 
   const hostOf = (api) => { try { return api ? new URL(api).host : ""; } catch { return ""; } };
@@ -139,8 +176,10 @@
     const prevById = new Map(prev.map((p) => [p.id, p]));
     const nextById = new Map(next.map((p) => [p.id, p]));
     const diff = {
-      providersAdded: [], providersRemoved: [], apiHostChanges: [], apiPathChanges: [], fieldChanges: 0,
+      providersAdded: [], providersRemoved: [], apiHostChanges: [], apiPathChanges: [],
+      docHostChanges: [], fieldChanges: 0,
       modelsAdded: 0, modelsRemoved: 0, priceChanges: 0,
+      paidToFree: 0, freeToPaid: 0, contextCollapses: 0,
       providersBefore: prev.length, providersAfter: next.length,
       modelsBefore: prev.reduce((n, p) => n + p.models.length, 0),
       modelsAfter: next.reduce((n, p) => n + p.models.length, 0),
@@ -154,13 +193,24 @@
       // arbitrary https host would redirect user keys just like a swap.
       if (from !== to) diff.apiHostChanges.push({ id: p.id, from: from || "(none)", to: to || "(none)" });
       else if (from && p.api !== q.api) diff.apiPathChanges.push({ id: p.id, from: p.api, to: q.api });
+      const docFrom = hostOf(p.doc), docTo = hostOf(q.doc);
+      if (docFrom && docTo && docFrom !== docTo) diff.docHostChanges.push({ id: p.id, from: docFrom, to: docTo });
       if (p.name !== q.name || p.doc !== q.doc || p.npm !== q.npm ||
           JSON.stringify(p.env || []) !== JSON.stringify(q.env || [])) diff.fieldChanges++;
       const nextModels = new Map(q.models.map((m) => [m.id, m]));
       for (const m of p.models) {
         const n = nextModels.get(m.id);
         if (!n) diff.modelsRemoved++;
-        else if (n.in !== m.in || n.out !== m.out) diff.priceChanges++;
+        else {
+          if (n.in !== m.in || n.out !== m.out) {
+            diff.priceChanges++;
+            const wasFree = m.in === 0 && m.out === 0, nowFree = n.in === 0 && n.out === 0;
+            if (!wasFree && nowFree) diff.paidToFree++;
+            else if (wasFree && !nowFree) diff.freeToPaid++;
+          }
+          if (typeof m.ctx === "number" && m.ctx > 0 &&
+              (typeof n.ctx !== "number" || n.ctx < m.ctx / 2)) diff.contextCollapses++;
+        }
       }
       const prevModels = new Set(p.models.map((m) => m.id));
       for (const m of q.models) if (!prevModels.has(m.id)) diff.modelsAdded++;
@@ -186,6 +236,25 @@
     if (diff.apiPathChanges.length > LIMITS.maxApiHostChanges) {
       reasons.push(diff.apiPathChanges.length + " API path changes on same host (cap " + LIMITS.maxApiHostChanges + "): mass endpoint move needs human diff review");
     }
+    if (diff.docHostChanges.length > LIMITS.maxDocHostChanges) {
+      reasons.push(diff.docHostChanges.length + " doc host changes (cap " + LIMITS.maxDocHostChanges + "): mass get-key link swap is a phishing signal; needs human diff review");
+    }
+    const priceCap = Math.max(LIMITS.maxPriceChangesFloor, Math.floor(diff.modelsBefore * LIMITS.maxPriceChangeRatio));
+    if (diff.priceChanges > priceCap) {
+      reasons.push(diff.priceChanges + " model price changes (cap " + priceCap + ", " + diff.paidToFree + " paid->free, " + diff.freeToPaid + " free->paid): mass price poison or unit drift needs human diff review");
+    }
+    const provCap = Math.max(LIMITS.maxProviderGrowthFloor, Math.floor(prev.length * LIMITS.maxProviderGrowthRatio));
+    if (diff.providersAdded.length > provCap) {
+      reasons.push(diff.providersAdded.length + " providers added (cap " + provCap + "): provider flood needs human diff review");
+    }
+    const modelCap = Math.max(LIMITS.maxModelGrowthFloor, Math.floor(diff.modelsBefore * LIMITS.maxModelGrowthRatio));
+    if (diff.modelsAdded > modelCap) {
+      reasons.push(diff.modelsAdded + " models added (cap " + modelCap + "): model flood needs human diff review");
+    }
+    const ctxCap = Math.max(LIMITS.maxContextCollapseFloor, Math.floor(diff.modelsBefore * LIMITS.maxContextCollapseRatio));
+    if (diff.contextCollapses > ctxCap) {
+      reasons.push(diff.contextCollapses + " model context windows collapsed >50% (cap " + ctxCap + "): mass context drift needs human diff review");
+    }
     return { ok: reasons.length === 0, reasons, diff };
   }
 
@@ -206,5 +275,5 @@
     return { source: "none", providers: [], reason: "no valid catalog: live and bundled both unavailable/invalid" };
   }
 
-  return { LIMITS, validateModelsDev, validateSnapshot, diffCatalogs, canary, chooseCatalog };
+  return { LIMITS, validateModelsDev, validateSnapshot, diffCatalogs, canary, chooseCatalog, catalogFreshness };
 });
