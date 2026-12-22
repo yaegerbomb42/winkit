@@ -26,6 +26,9 @@ export type RunSummary = {
   };
   detached: boolean;
   lastSeq: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheTokens: number | null;
   tokensUsed: number | null;
   costUsd: number | null;
 };
@@ -53,7 +56,7 @@ export type ReplayPayload = {
   summary: RunSummary;
   steps: ReplayStep[];
   artifacts: RunArtifact[];
-  integrity?: { ok: boolean; gaps: { from: number; to: number }[]; corrupt: number; truncatedTail: boolean; invalidAt: number | null; lastSeq?: number };
+  integrity?: null | { ok: boolean; gaps: { from: number; to: number }[]; corrupt: number; truncatedTail: boolean; invalidAt: number | null; lastSeq?: number };
   shared?: boolean;
   readOnly?: boolean;
   expiresAt?: number;

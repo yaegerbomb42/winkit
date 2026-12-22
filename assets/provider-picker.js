@@ -357,8 +357,11 @@
     });
     const save = (c, offered) => {
       settings.customProviders = settings.customProviders || {};
-      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id) };
-      PROVIDERS[p.id] = { name: c.name, tagline: kind(p), base: c.base, keyUrl: p.doc || "", keyHint: "", note: "", freeModels: [], defaultModel: c.model, paceMs: 0, local: isLocal(p), notFree: kind(p) === "paid" };
+      /* Persist local/notFree with the entry: rehydration after a reload
+         must not turn a keyless local provider into a key-demanding
+         cloud one, or a paid provider into a free one. */
+      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id), local: isLocal(p), notFree: kind(p) === "paid" };
+      PROVIDERS[p.id] = Object.assign({}, PROVIDERS[p.id], { name: c.name, tagline: kind(p), base: c.base, keyUrl: p.doc || "", defaultModel: c.model, local: isLocal(p), notFree: kind(p) === "paid" });
       if (c.key) settings.keys[p.id] = c.key; else delete settings.keys[p.id];
       settings.providerId = p.id;
       settings.model = c.model;

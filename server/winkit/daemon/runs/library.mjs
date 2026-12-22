@@ -66,6 +66,11 @@ export function summarizeRunMeta(meta, now = Date.now()) {
     },
     detached: !!meta.detached,
     lastSeq: num(meta.lastSeq) ?? 0,
+    // Provider-reported split (input cache-inclusive); null on legacy runs
+    // recorded before the split existed — never derived from the total.
+    inputTokens: num(accounting.inputTokens),
+    outputTokens: num(accounting.outputTokens),
+    cacheTokens: num(accounting.cacheTokens),
     tokensUsed: num(accounting.tokensUsed),
     costUsd: accounting.costKnown ? num(accounting.costUsd) : null,
   };
@@ -229,7 +234,8 @@ export function replayPayload(meta, frames, { now = Date.now(), integrity = null
     summary,
     steps: buildReplaySteps(frames),
     artifacts: extractArtifacts(frames),
-    integrity: integrity || { ok: true, gaps: [], corrupt: 0, truncatedTail: false, invalidAt: null },
+    // No caller verdict = unverified (null), never a fabricated ok:true.
+    integrity: integrity || null,
   };
 }
 
