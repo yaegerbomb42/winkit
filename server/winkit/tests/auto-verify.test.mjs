@@ -166,3 +166,83 @@ test("repair prompt carries exact trace and bounds; trace trimming is bounded", 
   const long = "x".repeat(20000);
   assert.ok(trimVerifyTrace(long).length <= 6000);
 });
+
+const CMD2 = { id: "package:test", label: "npm test", command: "npm", args: ["test"] };
+
+test("all detected checks run: first pass + second fail is failed, never passed", async () => {
+  const ran = [];
+  const prompts = [];
+  const loop = new AutoVerifyLoop({
+    config: { enabled: true, maxRepairs: 0 },
+    deps: {
+      execCheck: async (c) => { ran.push(c.label); return c.label === "npm test" ? { ok: false, output: "1 failing" } : { ok: true, output: "" }; },
+      repairTurn: async (p) => { prompts.push(p); },
+      now: () => Date.parse("2026-12-22T00:00:00Z"),
+    },
+  });
+  const badge = await loop.run({ changedFiles: ["src/a.ts"], commands: [CMD, CMD2] });
+  assert.deepEqual(ran, ["npm run typecheck", "npm test"]);
+  assert.equal(badge.status, "failed");
+  assert.match(badge.command, /npm test/);
+  assert.equal(prompts.length, 0);
+});
+
+test("passed only when every detected check passes; badge names all", async () => {
+  const ran = [];
+  const loop = new AutoVerifyLoop({
+    config: { enabled: true },
+    deps: { execCheck: async (c) => { ran.push(c.label); return { ok: true, output: "" }; } },
+  });
+  const badge = await loop.run({ changedFiles: ["src/a.ts"], commands: [CMD, CMD2] });
+  assert.equal(badge.status, "passed");
+  assert.deepEqual(ran, ["npm run typecheck", "npm test"]);
+  assert.match(badge.command, /npm run typecheck/);
+  assert.match(badge.command, /npm test/);
+  assert.match(badge.message, /2 checks passed/);
+});
+
+test("one unavailable check blocks passed even when the rest pass; no repair spent", async () => {
+  const prompts = [];
+  const loop = new AutoVerifyLoop({
+    config: { enabled: true },
+    deps: {
+      execCheck: async (c) => c.label === "npm test" ? { ok: false, unavailable: true, output: "timed out" } : { ok: true, output: "" },
+      repairTurn: async (p) => { prompts.push(p); },
+    },
+  });
+  const badge = await loop.run({ changedFiles: ["src/a.ts"], commands: [CMD, CMD2] });
+  assert.equal(badge.status, "unavailable");
+  assert.match(badge.message, /npm test/);
+  assert.equal(prompts.length, 0);
+});
+
+test("repair re-runs every check from the start, not only the failing one", async () => {
+  const ran = [];
+  let testRuns = 0;
+  const loop = new AutoVerifyLoop({
+    config: { enabled: true },
+    deps: {
+      execCheck: async (c) => {
+        ran.push(c.label);
+        if (c.label === "npm test") { testRuns++; return testRuns === 1 ? { ok: false, output: "boom" } : { ok: true, output: "" }; }
+        return { ok: true, output: "" };
+      },
+      repairTurn: async () => {},
+    },
+  });
+  const badge = await loop.run({ changedFiles: ["src/a.ts"], commands: [CMD, CMD2] });
+  assert.equal(badge.status, "passed");
+  assert.equal(badge.repairs, 1);
+  assert.deepEqual(ran, ["npm run typecheck", "npm test", "npm run typecheck", "npm test"]);
+});
+
+test("duplicate detected checks run once", async () => {
+  const ran = [];
+  const loop = new AutoVerifyLoop({
+    config: { enabled: true },
+    deps: { execCheck: async (c) => { ran.push(c.label); return { ok: true, output: "" }; } },
+  });
+  const badge = await loop.run({ changedFiles: ["src/a.ts"], commands: [CMD, { ...CMD }] });
+  assert.equal(badge.status, "passed");
+  assert.deepEqual(ran, ["npm run typecheck"]);
+});
