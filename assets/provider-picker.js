@@ -107,7 +107,11 @@
     try {
       const raw = JSON.parse(localStorage.getItem(CATALOG_CACHE_KEY) || "null");
       if (!raw || !Array.isArray(raw.providers) || !raw.providers.length) return null;
-      const providers = raw.providers.slice(0, 1000).map(sanitizeCatalogProvider).filter(Boolean);
+      // A pre-pipeline truncated/host-swapped cache must not survive as
+      // fallback or canary baseline: same schema gate as live/bundled.
+      const v = window.WinkitCatalog.validateSnapshot({ providers: raw.providers });
+      if (!v.ok) { try { localStorage.removeItem(CATALOG_CACHE_KEY); } catch { /* blocked storage: ignore */ } return null; }
+      const providers = v.providers.map(sanitizeCatalogProvider).filter(Boolean);
       return providers.length ? { fetchedAt: String(raw.fetchedAt || ""), providers } : null;
     } catch { return null; }
   }
@@ -119,29 +123,43 @@
     } catch { /* quota/blocked: diff baseline falls back to bundled snapshot */ }
   }
 
+  /* Whole-payload gate (assets/catalog-pipeline.js): per-entry sanitizing
+     alone would auto-accept a truncated 3-provider catalog and cache it as
+     the new last-good. Schema-validate first, canary vs baseline in
+     loadCatalog, roll back to the accepted copy on rejection. */
+  async function fetchJsonCapped(url, maxBytes) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const r = await fetch(url, { signal: ctl.signal });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const text = await r.text();
+      if (text.length > maxBytes) throw new Error("catalog payload too large");
+      return JSON.parse(text);
+    } finally { clearTimeout(timer); }
+  }
   async function fetchLiveCatalog() {
-    const r = await fetch("https://models.dev/api.json");
-    if (!r.ok) throw new Error("HTTP " + r.status);
-    const d = await r.json();
-    return Object.values(d).slice(0, 1000).map((p) => sanitizeCatalogProvider({
-      id: p && p.id, name: p && p.name, api: (p && p.api) || "", env: (p && p.env) || [], doc: (p && p.doc) || "",
-      models: Object.values((p && p.models) || {}).map((m) => ({ id: m && m.id, name: m && m.name, in: m && m.cost && m.cost.input, out: m && m.cost && m.cost.output, ctx: m && m.limit && m.limit.context }))
-    })).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+    const d = await fetchJsonCapped("https://models.dev/api.json", 16 * 1024 * 1024);
+    const v = window.WinkitCatalog.validateModelsDev(d);
+    if (!v.ok) throw new Error("live catalog failed schema validation: " + v.errors[0]);
+    return v.providers.map(sanitizeCatalogProvider).filter(Boolean);
   }
   async function fetchBundledCatalog() {
-    const r = await fetch("./assets/providers-catalog.json");
-    const j = await r.json();
-    return { fetchedAt: String(j.fetched || ""), providers: (j.providers || []).slice(0, 1000).map(sanitizeCatalogProvider).filter(Boolean) };
+    const j = await fetchJsonCapped("./assets/providers-catalog.json", 8 * 1024 * 1024);
+    const v = window.WinkitCatalog.validateSnapshot(j);
+    if (!v.ok) throw new Error("bundled catalog failed schema validation: " + v.errors[0]);
+    return { fetchedAt: String(j.fetched || ""), providers: v.providers.map(sanitizeCatalogProvider).filter(Boolean) };
   }
   async function loadCatalog() {
     if (catalog) return catalog;
     const cached = readCachedCatalog();
-    let live = null;
-    try { live = await fetchLiveCatalog(); } catch { /* offline: accepted copy below */ }
+    let live = null, liveError = "";
+    try { live = await fetchLiveCatalog(); } catch (e) { liveError = String(e && e.message || e); }
     if (!live || !live.length) {
       const fallback = cached || await fetchBundledCatalog();
       catalog = fallback.providers;
-      catalogNote = "Live catalog unreachable — showing " + (cached ? "your saved catalog from " : "the bundled catalog from ") +
+      catalogNote = (liveError ? "Live catalog rejected (" + liveError + ") — showing " : "Live catalog unreachable — showing ") +
+        (cached ? "your saved catalog from " : "the bundled catalog from ") +
         (fallback.fetchedAt ? fallback.fetchedAt.slice(0, 10) : "an unknown date") + ". Prices may be stale.";
       return catalog;
     }
@@ -149,6 +167,16 @@
     if (!baseline || !baseline.providers.length) {
       catalog = live; cacheCatalog(live);
       catalogNote = "Catalog: models.dev live, fetched today.";
+      return catalog;
+    }
+    // Canary: catalog collapse or mass API-host swap never auto-accepts and
+    // is not user-acceptable here — the accepted copy stays until an
+    // operator snapshot refresh (ops/scripts/catalog-refresh.mjs) lands.
+    const gate = window.WinkitCatalog.canary(baseline.providers, live);
+    if (!gate.ok) {
+      catalog = baseline.providers;
+      catalogNote = "Live catalog rejected by canary (" + gate.reasons.join("; ") +
+        ") — showing the previous catalog. Nothing was sent anywhere new.";
       return catalog;
     }
     const connectedIds = [...new Set([...Object.keys(settings.keys || {}), ...Object.keys(settings.customProviders || {})])];

@@ -34,6 +34,7 @@ import { CONTEXT_STATE_FILE, applyContextStateChange, contextStatePayload, conte
 import { aggregateMetrics, sanitizeMetricBatch, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification } from "../shared/notify-hooks.mjs";
 import { evaluateRegistry } from "../shared/experiments.mjs";
+import { queueAdmission } from "../daemon/runs/scheduler.mjs";
 
 const VERSION = "0.2.0";
 
@@ -4257,37 +4258,179 @@ const CONNECTOR_STDIO_COMMANDS = new Set(["npx", "node", "python", "python3", "u
 const CONNECTOR_CATEGORIES = new Set(["Productivity", "Developer", "Communication", "Data & Web", "Custom"]);
 const BUILTIN_MCP_NAMES = new Set(["computer", "playwright", "browser-local", "browser-cloud", "winkit-plugins", "winkit-contexts", "winkit-library", "winkit-models"]);
 
-/** Host SecretVault writer sharing the on-disk format of src/lib/server/vault.ts. */
-export function vaultSet(owner, name, value, home = HOME) {
-  if (!value) throw new HttpError(400, "secret value is empty");
-  const data = readVault(home);
-  data.secrets[owner + ":" + name] = { value: String(value), updatedAt: new Date().toISOString() };
-  writeVaultData(data, home);
+/* Vault v2 envelope helpers — same on-disk format as src/lib/server/vault.ts:
+   per-entry DEK wrapped by a versioned KEK (kekId), keyring current+previous,
+   AAD bound to "<owner>:<name>", v1 readable + migrated on write, audit log
+   without secret material, keyed HMAC fingerprints. Keep in lockstep. */
+function vaultKekId(key) {
+  return Buffer.from(crypto.hkdfSync("sha256", key, "winkit-vault-v2", "kek-id", 8)).toString("hex");
 }
-export function vaultDelete(owner, name, home = HOME) {
-  const data = readVault(home);
-  const id = owner + ":" + name;
-  if (!data.secrets[id]) return false;
-  delete data.secrets[id];
-  writeVaultData(data, home);
-  return true;
+function vaultParseKey(raw) {
+  const s = String(raw).trim();
+  if (/^[0-9a-f]{64}$/i.test(s)) return Buffer.from(s, "hex");
+  const b = Buffer.from(s, "base64");
+  return b.length === 32 ? b : null;
 }
-function writeVaultData(data, home) {
-  const key = vaultMasterKey(home, true);
+function vaultReadKeyFile(file) {
+  try {
+    const k = fs.readFileSync(file);
+    if (k.length !== 32) throw new Error(path.basename(file) + " is corrupt (" + k.length + " bytes, expected 32); refusing to overwrite it");
+    return k;
+  } catch (e) {
+    if (e.code === "ENOENT") return null;
+    throw e;
+  }
+}
+function vaultKeyring(home, create) {
+  const ring = [];
+  const current = vaultMasterKey(home, create);
+  if (current.length === 32) ring.push({ kekId: vaultKekId(current), key: current });
+  let previous = null;
+  if (process.env.WINKIT_VAULT_KEY_PREVIOUS) {
+    previous = vaultParseKey(process.env.WINKIT_VAULT_KEY_PREVIOUS);
+    if (!previous) throw new Error("WINKIT_VAULT_KEY_PREVIOUS must be 32 bytes (base64 or hex)");
+  } else if (!process.env.WINKIT_VAULT_KEY) {
+    previous = vaultReadKeyFile(path.join(home, "vault.key.previous"));
+  }
+  if (previous && !ring.some((r) => r.kekId === vaultKekId(previous))) ring.push({ kekId: vaultKekId(previous), key: previous });
+  return ring;
+}
+function vaultSeal(key, plaintext, aad) {
   const iv = crypto.randomBytes(12);
   const c = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([c.update(JSON.stringify(data), "utf8"), c.final()]);
-  const env = { v: 1, alg: "aes-256-gcm", iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: enc.toString("base64") };
+  c.setAAD(Buffer.from(aad, "utf8"));
+  const data = Buffer.concat([c.update(plaintext), c.final()]);
+  return { iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: data.toString("base64") };
+}
+function vaultUnseal(key, sealed, aad) {
+  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "base64"));
+  d.setAAD(Buffer.from(aad, "utf8"));
+  d.setAuthTag(Buffer.from(sealed.tag, "base64"));
+  return Buffer.concat([d.update(Buffer.from(sealed.data, "base64")), d.final()]);
+}
+const vaultValueAad = (id) => "winkit-vault:v2:value:" + id;
+const vaultWrapAad = (kekId, id) => "winkit-vault:v2:wrap:" + kekId + ":" + id;
+function vaultEncryptEntry(id, value, updatedAt, current) {
+  const dek = crypto.randomBytes(32);
+  return {
+    ...vaultSeal(dek, Buffer.from(String(value), "utf8"), vaultValueAad(id)),
+    kekId: current.kekId,
+    wrappedDek: vaultSeal(current.key, dek, vaultWrapAad(current.kekId, id)),
+    updatedAt,
+  };
+}
+function vaultDecryptEntry(id, record, ring) {
+  const kek = ring.find((r) => r.kekId === record.kekId);
+  if (!kek) throw new Error("vault entry " + id + " is wrapped under unknown kek " + record.kekId + "; set WINKIT_VAULT_KEY_PREVIOUS to the previous master key to read/rewrap it");
+  const dek = vaultUnseal(kek.key, record.wrappedDek, vaultWrapAad(record.kekId, id));
+  return vaultUnseal(dek, record, vaultValueAad(id)).toString("utf8");
+}
+function vaultAudit(home, action, fields = {}) {
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  const file = path.join(home, "vault-audit.jsonl");
+  const fd = fs.openSync(file, "a", 0o600);
+  try {
+    fs.writeSync(fd, JSON.stringify({ ts: new Date().toISOString(), action, ...fields }) + "\n");
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  try { fs.chmodSync(file, 0o600); } catch (e) { if (typeof logCatch === "function") logCatch("vault:audit-chmod", e); }
+}
+function vaultFingerprint(home, value) {
+  const key = vaultMasterKey(home, false);
+  if (key.length !== 32) return crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 12);
+  const fpKey = Buffer.from(crypto.hkdfSync("sha256", key, "winkit-vault-v2", "fingerprint", 32));
+  return crypto.createHmac("sha256", fpKey).update(String(value)).digest("hex").slice(0, 12);
+}
+function readVaultRecords(home) {
+  let raw;
+  try { raw = fs.readFileSync(path.join(home, "vault.enc"), "utf8"); } catch (e) {
+    if (e.code === "ENOENT") return { entries: {}, legacy: null };
+    throw e;
+  }
+  const parsed = JSON.parse(raw);
+  if (parsed.alg !== "aes-256-gcm") throw new Error("unsupported vault format");
+  if (parsed.v === 2) {
+    if (!parsed.entries || typeof parsed.entries !== "object") throw new Error("unsupported vault format");
+    return { entries: parsed.entries, legacy: null };
+  }
+  if (parsed.v !== 1) throw new Error("unsupported vault format");
+  const ring = vaultKeyring(home, false);
+  if (!ring.length) throw new Error("vault key missing");
+  let lastError = null;
+  for (const { key } of ring) {
+    try {
+      const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
+      d.setAuthTag(Buffer.from(parsed.tag, "base64"));
+      const plain = Buffer.concat([d.update(Buffer.from(parsed.data, "base64")), d.final()]);
+      return { entries: {}, legacy: JSON.parse(plain.toString("utf8")).secrets || {} };
+    } catch (e) { lastError = e; }
+  }
+  throw lastError || new Error("vault decrypt failed");
+}
+function writeVaultRecords(entries, legacy, home) {
+  const ring = vaultKeyring(home, true);
+  const current = ring[0];
+  let migrated = 0;
+  let rewrapped = 0;
+  const out = { ...entries };
+  if (legacy) {
+    for (const [id, entry] of Object.entries(legacy)) {
+      if (!out[id]) out[id] = vaultEncryptEntry(id, entry.value, entry.updatedAt, current);
+      migrated++;
+    }
+  }
+  for (const [id, record] of Object.entries(out)) {
+    if (record.kekId === current.kekId) continue;
+    const old = ring.find((r) => r.kekId === record.kekId);
+    if (!old) continue; // unknown KEK: preserve verbatim, fail closed on read
+    try {
+      const dek = vaultUnseal(old.key, record.wrappedDek, vaultWrapAad(record.kekId, id));
+      out[id] = { ...record, kekId: current.kekId, wrappedDek: vaultSeal(current.key, dek, vaultWrapAad(current.kekId, id)) };
+      rewrapped++;
+    } catch (e) {
+      // Corrupt wrapped DEK: preserve verbatim; reads of this entry fail closed.
+      if (typeof logCatch === "function") logCatch("vault:rewrap-preserve-corrupt", e);
+    }
+  }
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const file = path.join(home, "vault.enc");
   const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
+  fs.writeFileSync(tmp, JSON.stringify({ v: 2, alg: "aes-256-gcm", kekId: current.kekId, entries: out }), { mode: 0o600 });
   fs.renameSync(tmp, file);
-  try { fs.chmodSync(file, 0o600); } catch (e) { logCatch("b1:writeVaultData", e); }
+  try { fs.chmodSync(file, 0o600); } catch (e) { if (typeof logCatch === "function") logCatch("vault:enc-chmod", e); }
+  return { migrated, rewrapped, kekId: current.kekId };
+}
+
+/** Host SecretVault writer sharing the on-disk format of src/lib/server/vault.ts. */
+export function vaultSet(owner, name, value, home = HOME) {
+  if (!value) throw new HttpError(400, "secret value is empty");
+  const id = owner + ":" + name;
+  const { entries, legacy } = readVaultRecords(home);
+  const ring = vaultKeyring(home, true);
+  entries[id] = vaultEncryptEntry(id, String(value), new Date().toISOString(), ring[0]);
+  if (legacy) delete legacy[id];
+  const { migrated, rewrapped, kekId } = writeVaultRecords(entries, legacy, home);
+  if (migrated) vaultAudit(home, "migrate", { count: migrated, kekId });
+  if (rewrapped) vaultAudit(home, "rewrap", { count: rewrapped, kekId });
+  vaultAudit(home, "set", { owner, name, fingerprint: vaultFingerprint(home, value), kekId });
+}
+export function vaultDelete(owner, name, home = HOME) {
+  const id = owner + ":" + name;
+  const { entries, legacy } = readVaultRecords(home);
+  if (!entries[id] && !(legacy && legacy[id])) return false;
+  delete entries[id];
+  if (legacy) delete legacy[id];
+  const { migrated, rewrapped, kekId } = writeVaultRecords(entries, legacy, home);
+  if (migrated) vaultAudit(home, "migrate", { count: migrated, kekId });
+  if (rewrapped) vaultAudit(home, "rewrap", { count: rewrapped, kekId });
+  vaultAudit(home, "delete", { owner, name, kekId });
+  return true;
 }
 
 const connectorVaultOwner = (workspaceId) => "connectors:" + workspaceId;
-const secretFingerprint = (v) => crypto.createHash("sha256").update(String(v)).digest("hex").slice(0, 12);
+const secretFingerprint = (v) => vaultFingerprint(HOME, v);
 
 function readConnectorStore() {
   const j = readJsonFile(CONNECTORS_FILE());
@@ -9199,6 +9342,8 @@ export function schedulerSnapshot(store, workspaceId, now = Date.now()) {
  */
 export function enqueueScheduleRun(store, schedule, now = Date.now(), { trigger = "schedule", id = null, advance = true } = {}) {
   if (!store || !schedule) return null;
+  // Capacity before advancing: a full queue must not consume a one-off.
+  if (!queueAdmission(store, schedule.workspaceId).ok) return null;
   const active = store.queue.find((q) => q.scheduleId === schedule.id && (q.status === "queued" || q.status === "running"));
   if (advance) schedule.nextRunAt = nextRunAt(schedule, now);
   if (active) return null;
@@ -9331,6 +9476,12 @@ export function enqueueManualRun(workspaceId, input, now = Date.now()) {
   if (!isValidWorkspaceId(workspaceId)) throw new HttpError(400, "invalid workspace id");
   const request = normalizeRunRequest(input);
   return updateSchedulerStore((store) => {
+    const admission = queueAdmission(store, workspaceId);
+    if (!admission.ok) throw new HttpError(429,
+      admission.reason === "workspace-queue-full"
+        ? `queue full: workspace pending job limit reached (${admission.workspacePending}/${admission.workspaceLimit}); drain or cancel queued work first`
+        : "queue full: pending job limit reached",
+      { code: admission.reason });
     const item = { id: schedulerId("q"), workspaceId, scheduleId: null, trigger: "manual", ...request, status: "queued", runId: null, pid: null, attempts: 0, retryAt: null, error: null, enqueuedAt: now, startedAt: null, finishedAt: null };
     store.queue.push(item);
     return item;
@@ -11009,37 +11160,33 @@ export function vaultMasterKey(home = HOME, create = true) {
 }
 
 export function readVault(home = HOME) {
-  let raw;
-  try { raw = fs.readFileSync(path.join(home, "vault.enc"), "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return { v: 1, secrets: {} };
-    throw e;
+  const { entries, legacy } = readVaultRecords(home);
+  if (legacy) return { v: 1, secrets: legacy };
+  const ring = vaultKeyring(home, false);
+  const secrets = {};
+  for (const [id, record] of Object.entries(entries)) {
+    secrets[id] = { value: vaultDecryptEntry(id, record, ring), updatedAt: record.updatedAt };
   }
-  const env = JSON.parse(raw);
-  const key = vaultMasterKey(home, false);
-  if (key.length !== 32) throw new Error("vault key missing");
-  const d = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(env.iv, "base64"));
-  d.setAuthTag(Buffer.from(env.tag, "base64"));
-  const plain = Buffer.concat([d.update(Buffer.from(env.data, "base64")), d.final()]);
-  const data = JSON.parse(plain.toString("utf8"));
-  return { v: 1, secrets: data.secrets || {} };
+  return { v: 2, secrets };
 }
 
 export function vaultGet(owner, name, home = HOME) {
-  return readVault(home).secrets[owner + ":" + name]?.value ?? null;
+  const id = owner + ":" + name;
+  const { entries, legacy } = readVaultRecords(home);
+  if (legacy) return legacy[id]?.value ?? null;
+  const record = entries[id];
+  if (!record) return null;
+  return vaultDecryptEntry(id, record, vaultKeyring(home, false));
 }
 
-/** Encrypts the vault with the same AES-256-GCM envelope as src/lib/server/vault.ts. */
+/** Encrypts the vault with the same v2 envelope as src/lib/server/vault.ts. */
 export function writeVault(data, home = HOME) {
-  const key = vaultMasterKey(home, true);
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const enc = Buffer.concat([c.update(JSON.stringify({ v: 1, secrets: data.secrets || {} }), "utf8"), c.final()]);
-  const env = { v: 1, alg: "aes-256-gcm", iv: iv.toString("base64"), tag: c.getAuthTag().toString("base64"), data: enc.toString("base64") };
-  const file = path.join(home, "vault.enc");
-  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-  const tmp = file + "." + crypto.randomBytes(6).toString("hex") + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(env), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  const ring = vaultKeyring(home, true);
+  const entries = {};
+  for (const [id, entry] of Object.entries(data.secrets || {})) {
+    entries[id] = vaultEncryptEntry(id, entry.value, entry.updatedAt || new Date().toISOString(), ring[0]);
+  }
+  writeVaultRecords(entries, null, home);
 }
 
 /** Stores one secret (used by the agent-managed winkit-models MCP tool). */
@@ -11067,7 +11214,7 @@ export function listDaemonProfiles() {
   const vault = readVault();
   return Object.values(data.profiles).map((p) => {
     const secret = vault.secrets[p.owner + ":profile:" + p.id]?.value;
-    return { id: p.id, label: p.label, providerId: p.providerId, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: Array.isArray(p.models) ? p.models : [], tierModels: p.tierModels || {}, enabled: p.enabled !== false, modelStates: p.modelStates || {}, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? crypto.createHash("sha256").update(secret).digest("hex").slice(0, 12) : null } };
+    return { id: p.id, label: p.label, providerId: p.providerId, protocol: p.protocol, authScheme: p.authScheme, baseUrl: p.baseUrl, model: p.model, models: Array.isArray(p.models) ? p.models : [], tierModels: p.tierModels || {}, enabled: p.enabled !== false, modelStates: p.modelStates || {}, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? vaultFingerprint(HOME, secret) : null } };
   });
 }
 

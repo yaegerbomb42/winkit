@@ -25,6 +25,7 @@
     "compose:check": "docker compose -f deploy/selfhost/docker-compose.yml config -q",
     "seed:admin": "node scripts/seed-admin.mjs",
     "import:keys": "node scripts/import-provider-keys.mjs",
+    "vault:rotate": "node --import ./tests/register-ts-loader.mjs scripts/vault-rotate.mjs",
     "ollama:harness": "node scripts/ollama-tool-harness.mjs",
     "gauntlet": "node --import ./tests/register-ts-loader.mjs scripts/gauntlet.mjs",
     "gauntlet:desktop": "node --import ./tests/register-ts-loader.mjs scripts/desktop-gauntlet.mjs",

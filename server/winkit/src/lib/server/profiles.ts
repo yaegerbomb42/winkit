@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { fingerprintSecret, getVault, winkitHome, writePrivateFile } from "./vault";
+import { getVault, winkitHome, writePrivateFile } from "./vault";
 import { normalizeCapabilityMeta, type CapabilityMeta } from "../../../shared/model-capabilities.mjs";
 
 export type ProfileProtocol = "anthropic" | "openai-chat" | "openai-responses" | "gemini-native";
@@ -69,7 +69,7 @@ export function toPublic(p: StoredProfile): PublicProfile {
   const secret = getVault().get(p.owner, vaultName(p.id));
   const { owner: _owner, ...rest } = p;
   void _owner;
-  return { ...rest, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? fingerprintSecret(secret) : null } };
+  return { ...rest, credentialMeta: { hasSecret: !!secret, fingerprint: secret ? getVault().fingerprint(secret) : null } };
 }
 
 export function listProfiles(owner: string): PublicProfile[] {

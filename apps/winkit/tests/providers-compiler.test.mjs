@@ -305,7 +305,9 @@ test("SecretVault encrypts at rest, round-trips, and is private", () => {
   assert.equal(daemon.vaultGet("local", "profile:p1", home), secret);
   // tampering is detected
   const env = JSON.parse(raw);
-  env.data = Buffer.from("tampered").toString("base64");
+  const entry = Object.values(env.entries || {})[0];
+  if (entry) entry.data = Buffer.from("tampered").toString("base64");
+  else env.data = Buffer.from("tampered").toString("base64");
   fs.writeFileSync(path.join(home, "vault.enc"), JSON.stringify(env));
   assert.throws(() => v.get("local", "profile:p1"));
   void os;
