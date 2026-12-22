@@ -12,7 +12,8 @@ import { MODEL_CATALOG, recommendSetup } from "../shared/hardware.mjs";
 import { parseHelperArgs, planHelper, pairingDeepLink, ollamaInstallCommand, runHelper, runUninstall, DEFAULT_WEB_URL } from "../scripts/helper.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const tmpPrefix = () => fs.mkdtempSync(path.join(os.tmpdir(), "winkit-helper-"));
+// macOS os.tmpdir() is under /var/folders, which validatePrefix refuses (see tests/helpers.mjs).
+const tmpPrefix = () => fs.mkdtempSync(path.join(process.platform === "darwin" ? "/tmp" : os.tmpdir(), "winkit-helper-"));
 
 /* Hardware parsing, tier recommendation, detectHardware and ensureOllama are
  * covered by helper-installer-focus.test.mjs against the one implementation
@@ -38,7 +39,7 @@ test("planHelper: ollama states and fail-closed installers", () => {
   assert.equal(online.ok, true);
   assert.equal(online.model.id, "qwen3:8b"); // shared/hardware tier for 16 GB
   assert.equal(online.steps.find((s) => s.id === "pull").status, "skip"); // idempotent
-  assert.match(online.steps.find((s) => s.id === "pair").detail, /yaegerbomb42\.github\.io\/#pair=/);
+  assert.match(online.steps.find((s) => s.id === "pair").detail, /winkit\.live\/#pair=/);
   // macOS/Linux install Ollama user-locally: no Homebrew requirement anymore
   const macFresh = planHelper({ platform: "darwin", hardware: hw, ollama: { binary: false, online: false, models: [] } });
   assert.equal(macFresh.ok, true);

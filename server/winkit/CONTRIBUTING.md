@@ -27,7 +27,7 @@ Requirements: **Node.js 22+** (22 LTS or newer; the installer enforces this),
 
 ```bash
 git clone https://github.com/yaegerbomb42/winkit.git
-cd yaegerbomb42.github.io/server/winkit
+cd winkit/server/winkit
 npm install
 npm run dev        # daemon + Next dev server together
 ```

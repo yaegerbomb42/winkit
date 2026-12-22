@@ -37,6 +37,19 @@ per commit — see `git log -- server/winkit` for the full record.
 - Browser agent: SSRF-gated navigate, forms, structured extraction,
   jailed download/upload, credential-free login handoff, anti-flake retries
   with screenshot evidence, and origin-scoped site memory.
+### Fixed
+
+- Helper/install: an explicit `--model` outside the catalog is now honored as a
+  custom model (plan, pull, and disk preflight) instead of silently falling
+  back to the recommended model; install text no longer prints an undefined
+  download size for custom models.
+- Onboarding: the Escape-to-skip handler now depends on `explicitSetup`, so it
+  cannot act on a stale closure after the user starts typing a prompt.
+- Test suite: characterization updated for the current export surface and
+  canonical `winkit.live` URLs; installer tests use a prefix the `/var` guard
+  accepts on macOS; runner MCP fixture materializes its `vmDir`; mount-jail
+  terminal tests skip where `unshare` is unavailable. Full suite green.
+
 ## [0.3.0] - 2026-12-19
 
 Pillars era: 24/7 operation, token efficiency, model routing, and the

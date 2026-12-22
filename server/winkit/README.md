@@ -5,7 +5,7 @@ agent works on it in a private VM on your own computer, with the live VM,
 full trajectory, saved work, and replays in view. Two clicks to first task.
 No API key, no account, no config files.**
 
-Try it: <https://winkit.live/apps/winkit/> (mirror: <https://yaegerbomb42.github.io/apps/winkit/>) — or install the
+Try it: <https://winkit.live/apps/winkit/> — or install the
 helper below and it opens the app already paired.
 
 ## Two clicks to your first task

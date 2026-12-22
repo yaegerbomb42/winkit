@@ -238,7 +238,7 @@ export function planInstall(input = {}) {
     if (input.hardware) {
       setup = recommendSetup(input.hardware, { vmSize, modelId: input.model || null });
       add("hardware", "ok", "hardware", describeHardware(setup.hardware));
-      add("model", "plan", "model", `ensure Ollama at ${OLLAMA_DEFAULT_HOST} and pull ${setup.model.id} (~${setup.model.downloadGb} GB download) — ${setup.modelReason}`,
+      add("model", "plan", "model", `ensure Ollama at ${OLLAMA_DEFAULT_HOST} and pull ${setup.model.id}${setup.model.downloadGb ? ` (~${setup.model.downloadGb} GB download)` : ""} — ${setup.modelReason}`,
         setup.warnings.length ? setup.warnings.join(" ") : undefined);
       if (setup.vm) add("vm", input.hasDocker ? "plan" : "warn", "vm",
         `create VM ${setup.vm.label.toLowerCase()} (${setup.vm.cpus} vCPU / ${setup.vm.memGb} GB / ${setup.vm.diskGb} GB disk) via the daemon — ${setup.vmReason}`,

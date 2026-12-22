@@ -215,7 +215,7 @@ if (!existsSync(join(OUT, "index.html"))) fail(`build succeeded but ${join(OUT, 
 
 console.log(`export-pages: OK -> ${OUT}`);
 console.log("Next steps:");
-console.log("  1. Sync src/ + package.json/lock and overlay out/ into yaegerbomb42.github.io apps/winkit/");
+console.log("  1. Sync src/ + package.json/lock and overlay out/ into the winkit repo apps/winkit/");
 console.log("     (preserve repo-only: smoke/, docs/notes/, README deploy section, and the");
 console.log("      catchgate script in apps/winkit/package.json + scripts/catch*.mjs — winkit-ci");
 console.log("      runs it in apps/winkit and it does not exist in the source tree; update VERSION stamp).");
@@ -225,4 +225,4 @@ console.log("     daemon/ + shared/). Syncing the bundle is NOT a copy: the expo
 console.log("     carries logCatch hardening the source bundle lacks, so a raw sync takes");
 console.log("     catchgate HIGH 12 -> 145. Port logCatch / triage findings first; never");
 console.log("     rubber-stamp with catchgate update --force-new or raise --max-high.");
-console.log("  3. Commit, push main, verify https://yaegerbomb42.github.io/apps/winkit/ after Pages rebuild.");
+console.log("  3. Commit, push main, verify https://winkit.live/apps/winkit/ after Pages rebuild.");
