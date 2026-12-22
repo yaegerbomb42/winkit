@@ -167,3 +167,23 @@ assert.ok(html.includes("winkitLocalSkills"), "browser runs inject enabled local
 assert.ok(sw.includes("entity-graph"), "service worker cache bumped for graph shell");
 
 console.log("extensions-registry: all checks passed");
+
+/* ACL mirror: approval bound to exact scope ids, same as the daemon store.
+ * A scope added after approval re-prompts; legacy boolean grandfathers
+ * only the version it approved. */
+{
+  const v1 = { ...mcpGithub, scopes: [{ id: "auth:user", label: "u", approval: "required" }] };
+  let a = fns.localExtensionAct({}, v1, "install", { now: 1, approveScopes: true });
+  assert.deepEqual(a.state["mcp-github"].approvedScopes, ["auth:user"]);
+  const v2 = { ...v1, version: "1.1.0", scopes: [...v1.scopes, { id: "network:open", label: "n", approval: "required" }] };
+  const st2 = { "mcp-github": { ...a.state["mcp-github"], installed: true, enabled: false } };
+  a = fns.localExtensionAct(st2, v2, "enable", { now: 2 });
+  assert.equal(a.error, "approval-required");
+  assert.deepEqual(a.scopes, ["network:open"]);
+  a = fns.localExtensionAct(st2, v2, "enable", { now: 3, approveScopes: ["network:open"] });
+  assert.equal(a.outcome, "enabled");
+  assert.deepEqual([...a.state["mcp-github"].approvedScopes].sort(), ["auth:user", "network:open"]);
+  const legacy = { "mcp-github": { id: "mcp-github", installed: true, enabled: false, version: "1.0.0", scopesApproved: true } };
+  assert.equal(fns.localExtensionAct(legacy, v1, "enable", { now: 4 }).outcome, "enabled", "legacy same-version");
+  assert.equal(fns.localExtensionAct(legacy, { ...v1, version: "2.0.0" }, "enable", { now: 5 }).error, "approval-required", "legacy version bump re-prompts");
+}
