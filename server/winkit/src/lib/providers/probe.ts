@@ -235,7 +235,12 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
       const { json: j, oversized } = await readJsonCapped(r);
       if (oversized) return fail("provider returned an oversized model list", r.status);
       const models = /:11434(\/|$)/.test(baseUrl) && j && Array.isArray((j as { models?: unknown[] }).models) ? ((j as { models: { name?: string }[] }).models.map((m) => String(m.name ?? "")).filter(Boolean)) : adapter.parseModels(j);
-      return { ok: true, protocol, authScheme, baseUrl, models: models.slice(0, 500), method: "models", status, latencyMs: Date.now() - t0 };
+      if (models.length) return { ok: true, protocol, authScheme, baseUrl, models: models.slice(0, 500), method: "models", status, latencyMs: Date.now() - t0 };
+      // A 200 with zero usable models (wrong endpoint/protocol serving some
+      // other JSON, malformed body, empty catalog) proves nothing usable.
+      // Never report it verified; with a model hint, fall through to the
+      // completion probe, which can still prove that model works.
+      if (!input.model) return fail("provider returned no usable models; check the endpoint URL and protocol, or pull a model first", r.status);
     }
     if (r.status === 401 || r.status === 403) return fail("credential rejected by provider", r.status);
     if (r.status === 402) return fail("payment required by provider", r.status);
@@ -279,7 +284,7 @@ export async function probeProvider(input: ProbeInput, opts: { fetchImpl?: Fetch
 
 /* ───────────── model discovery + latency probing ───────────── */
 
-export type ModelProbe = { id: string; ok: boolean; latencyMs: number; status?: number; error?: string };
+export type ModelProbe = { id: string; ok: boolean; checked: boolean; latencyMs: number; status?: number; error?: string };
 export type ModelsProbeResult = {
   ok: boolean;
   baseUrl: string;
@@ -336,7 +341,10 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
   const max = Math.max(1, opts.maxModels ?? 12);
   ids = ids.slice(0, max);
   if (!ids.length) return fail("no models found; provide a model id");
-  if (opts.listOnly) return { ok: true, baseUrl, protocol, models: ids.map((id) => ({ id, ok: true, latencyMs: 0 })), best: ids[0], latencyMs: Date.now() - t0 };
+  // Listed is not healthy: no completion ping ran, so models are unchecked
+  // (ok:false, checked:false) and there is no proven best. Callers must not
+  // fold these into routing health.
+  if (opts.listOnly) return { ok: true, baseUrl, protocol, models: ids.map((id) => ({ id, ok: false, checked: false, latencyMs: 0, error: "listed, not pinged" })), latencyMs: Date.now() - t0 };
 
   const results: ModelProbe[] = new Array(ids.length);
   const ping = async (id: string, i: number) => {
@@ -350,9 +358,9 @@ export async function probeProfileModels(input: ModelsProbeInput, opts: ModelsPr
       const latencyMs = Date.now() - t;
       // Drain the body (bounded) so the connection is released.
       await drainCapped(r);
-      results[i] = { id, ok: r.ok, latencyMs, status: r.status, error: r.ok ? undefined : "HTTP " + r.status };
+      results[i] = { id, ok: r.ok, checked: true, latencyMs, status: r.status, error: r.ok ? undefined : "HTTP " + r.status };
     } catch (e) {
-      results[i] = { id, ok: false, latencyMs: Date.now() - t, error: (e as Error).name === "TimeoutError" ? "timeout" : "network error" };
+      results[i] = { id, ok: false, checked: true, latencyMs: Date.now() - t, error: (e as Error).name === "TimeoutError" ? "timeout" : "network error" };
     }
   };
   const concurrency = Math.max(1, Math.min(opts.concurrency ?? 2, ids.length));

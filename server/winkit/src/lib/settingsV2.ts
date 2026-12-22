@@ -105,7 +105,7 @@ export async function setModelActive(profileId: string, model: string, active: b
   return !r.error;
 }
 
-export type SavedProbeResult = { ok: boolean; baseUrl: string; protocol: string; models: { id: string; ok: boolean; latencyMs: number; status?: number; error?: string }[]; best?: string; latencyMs: number; error?: string };
+export type SavedProbeResult = { ok: boolean; baseUrl: string; protocol: string; models: { id: string; ok: boolean; checked?: boolean; latencyMs: number; status?: number; error?: string }[]; best?: string; latencyMs: number; error?: string };
 
 /** Probes saved profiles (vault keys stay on the host) and returns live model status + latency. */
 export async function probeSavedProfiles(ids?: string[], opts: { listOnly?: boolean; maxModels?: number } = {}): Promise<Record<string, SavedProbeResult>> {
@@ -118,6 +118,7 @@ export async function probeSavedProfiles(ids?: string[], opts: { listOnly?: bool
   const health: RoutingHealth = { ...(getSettingsV2().health ?? {}) };
   for (const [profileId, probe] of Object.entries(results)) {
     for (const m of probe.models) {
+      if (m.checked === false) continue; // listed only, never pinged: no health verdict
       const key = routeKey({ profileId, model: m.id });
       health[key] = m.ok
         ? { status: "ok", latencyMs: m.latencyMs, checkedAt: now, cooldownUntil: 0, failures: 0 }
