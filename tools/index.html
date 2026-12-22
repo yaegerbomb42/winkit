@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Free agent tools — Winkit</title>
+<meta name="description" content="Free tools for AI agents: token cost calculator, context compactor, prompt improver, task planner, provider finder. No signup.">
+<link rel="canonical" href="https://winkit.live/tools/">
+<style>body{margin:0;background:#0a0a09;color:#f5eeda;font:16px/1.55 system-ui}main{max-width:860px;margin:auto;padding:32px 20px 80px}
+h1{font-size:40px}h2{color:#ffc43d;margin-top:44px}textarea,input{width:100%;background:#171712;color:#fff;border:1px solid #3a382c;border-radius:10px;padding:12px;box-sizing:border-box}
+button{background:#ffc43d;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer;margin-top:10px}
+pre{white-space:pre-wrap;background:#12120e;border:1px solid #2c2a20;border-radius:10px;padding:14px}a{color:#ffc43d}.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}</style>
+</head><body><main>
+<p><a href="/">;) Winkit</a> · <a href="/seo/providers/">Providers</a> · <a href="/seo/">Model catalog</a></p>
+<h1>Free agent tools</h1>
+<p>Real utility, no signup, runs in your browser. Built by the <a href="/">formless one-agent platform</a> — connect your models and get work done without staying to watch.</p>
+
+<h2>Token cost calculator</h2>
+<div class="grid">
+<label>Input tokens<input id="it" type="number" value="100000"></label>
+<label>Output tokens<input id="ot" type="number" value="20000"></label>
+<label>Input $ / 1M<input id="ip" type="number" step="0.01" value="3"></label>
+<label>Output $ / 1M<input id="op" type="number" step="0.01" value="15"></label></div>
+<button id="calc">Calculate</button><pre id="calc-out"></pre>
+<p>Compare real model prices in the <a href="/seo/">catalog</a>.</p>
+
+<h2>Context compactor</h2>
+<textarea id="ctx" rows="7" placeholder="Paste long context…"></textarea>
+<button id="compact">Compact</button><pre id="ctx-out"></pre>
+
+<h2>Prompt improver + task planner</h2>
+<textarea id="task" rows="3" placeholder="What do you want done?"></textarea>
+<button id="improve">Improve + plan</button><pre id="task-out"></pre>
+<p>Then run it on <a href="/">Winkit</a> — the agent morphs into the worker the task needs.</p>
+
+<h2>Provider finder</h2>
+<p>330 providers, thousands of models, free/local/paid filters: <a href="/#providers">open the picker</a> or browse <a href="/seo/providers/">provider pages</a>.</p>
+</main>
+<script src="../assets/formless.js"></script>
+<script>
+const $=id=>document.getElementById(id),F=window.WinkitFormless;
+$("calc").onclick=()=>{const c=F.tokenCost({inputTokens:+$("it").value,outputTokens:+$("ot").value,inputPerM:+$("ip").value,outputPerM:+$("op").value});
+$("calc-out").textContent="Estimated cost: $"+c.toFixed(4)+"  (estimate — provider billing is authoritative)";};
+$("compact").onclick=()=>{const r=F.compact($("ctx").value,1200);
+$("ctx-out").textContent=r.text+"\n\n— saved "+r.saved+" chars (~"+F.estTokens("x".repeat(r.saved))+" tokens est.)";};
+$("improve").onclick=()=>{const t=$("task").value;
+$("task-out").textContent=F.improvePrompt(t)+"\n\nPlan:\n"+F.planTask(t).map((s,i)=>(i+1)+". "+s).join("\n")+"\n\n"+F.morphLine(F.morph(t));};
+</script></body></html>

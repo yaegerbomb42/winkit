@@ -1477,7 +1477,9 @@
   $("direct-form").onsubmit=(e)=>{e.preventDefault();const v=$("direct-input").value.trim();if(!v)return;$("prompt").value=v;$("direct-input").value="";$("mission-objective").textContent=v;note(running?"Saved as your next mission — live steering is not available yet; it will not interrupt this run.":"Saved as your next mission. Press Start mission when ready.");$("studio-start").focus();};
   listen("mission-history",()=>$("studio-runs").click());
   listen("home-history",()=>$("studio-runs").click());
-  $("prompt").addEventListener("input",()=>{const v=$("prompt").value.trim();$("mission-objective").textContent=v||"No task yet.";});
+  $("prompt").addEventListener("input",()=>{const v=$("prompt").value.trim();$("mission-objective").textContent=v||"No task yet.";
+    const plan=$("home-plan"); if(plan&&window.WinkitFormless&&v){const m=window.WinkitFormless.morph(v);
+      plan.children[0].querySelector("span").textContent=window.WinkitFormless.morphLine(m);}});
   document.addEventListener("click",(e)=>{if(e.target.dataset?.artifact!=null)pane("o",true);});
   $("compose").onsubmit = async (e) => {
     e.preventDefault();
