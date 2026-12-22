@@ -345,6 +345,7 @@ export const identityKey = (i: EventIdentity): string => `${i.runId}\u0000${i.se
 export class SeqGate {
   private seen = new Set<number>();
   private ackedSet = new Set<number>();
+  private gapKeys = new Set<string>();
   contiguous: number;
   acked: number;
   constructor(base = 0) {
@@ -359,6 +360,18 @@ export class SeqGate {
     const gap = seq > this.contiguous + 1;
     while (this.seen.has(this.contiguous + 1)) this.contiguous++;
     return { duplicate: false, gap, contiguous: this.contiguous };
+  }
+  /**
+   * Synthetic journal-gap notice (dropped append / replay hole): anchored
+   * at the cursor seq, so accept() would misread it as a duplicate and the
+   * hole would stay silent. Accept it once per key without marking the
+   * seq seen or advancing contiguous — the reused/missing seq must still
+   * be accepted (or re-replayed) when it arrives.
+   */
+  acceptGap(key: string): { duplicate: boolean; gap: boolean; contiguous: number } {
+    if (this.gapKeys.has(key)) return { duplicate: true, gap: true, contiguous: this.contiguous };
+    this.gapKeys.add(key);
+    return { duplicate: false, gap: true, contiguous: this.contiguous };
   }
   /** Records durable persistence of seqs; acked only advances contiguously. */
   markAcked(seqs: Iterable<number>): number {
