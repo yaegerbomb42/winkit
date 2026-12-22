@@ -91,7 +91,7 @@ function canonical(value, depth = 0, seen = new Set()) {
   seen.add(value);
   try {
     if (Array.isArray(value)) return `[${value.map((v) => canonical(v, depth + 1, seen)).join(",")}]`;
-    const keys = Object.keys(value).sort();
+    const keys = Object.keys(value).sort((a, b) => a.localeCompare(b));
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k], depth + 1, seen)}`).join(",")}}`;
   } finally { seen.delete(value); }
 }
@@ -466,7 +466,7 @@ export class PortabilityService {
       fail("LIMIT_EXCEEDED", "record cap exceeded (existing + bundle)");
     }
     if (bundle.manifest.totalRecords !== total) fail("CHECKSUM_MISMATCH", "manifest totalRecords mismatch");
-    const manifestBytes = bundle.manifest.stores.reduce((a, m) => a + (Number.isFinite(m?.bytes) ? m.bytes : NaN), 0);
+    const manifestBytes = bundle.manifest.stores.reduce((a, m) => a + (Number.isFinite(m?.bytes) ? m.bytes : Number.NaN), 0);
     if (bundle.manifest.totalBytes !== manifestBytes) fail("CHECKSUM_MISMATCH", "manifest totalBytes mismatch");
     let expectBundle = null;
     try { expectBundle = sha256(canonical({ stores: bundle.stores, manifest: bundle.manifest.stores })); }
@@ -556,7 +556,7 @@ export class PortabilityService {
       receiptId: `del_${sha256(`${owner}\0${this._time()}\0${++this._seq}`).slice(0, 24)}`,
       ownerHash: sha256(owner), deletedAt: this._time(),
       perStore, totalDeleted: deleted.length,
-      idHashes: deleted.map((d) => sha256(`${d.store}\0${d.id}`)).sort(),
+      idHashes: deleted.map((d) => sha256(`${d.store}\0${d.id}`)).sort((a, b) => a.localeCompare(b)),
       prevHash: prior.length ? prior[prior.length - 1].hash : "genesis",
     };
     receipt.hash = sha256(canonical(receipt));
