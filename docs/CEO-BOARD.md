@@ -38,7 +38,7 @@ Status: **NO-GO for marketing until all P0 items below are checked and live-veri
 - [ ] Update GitHub repo description/homepage/topics/social preview (PAT 403), record/post demo once P0 gate is green, and Paddle/Stripe account when ready for paid seats.
 
 ## In progress
-- CEO1: lane/replay-firstpaint — replay/checkpoint strip inside first-paint VM card (honest saved-run count, opens real past-runs/replay view); bar+VM primary, no setup; tests/PR merge/screenshot live
+- CEO1: lane/replay-fresh-empty-start — replay strip recounts on home() (no stale 'No runs yet' after a run), empty Start explains itself; bar+VM primary, no setup; tests/PR merge/screenshot live (#407 replay-firstpaint merged 6061eaf5, live-verified)
 - CEO1: lane/multi-context — plug/play multi-context manager, hard 32k/64k turn cap, frequent compaction, dedupe/memo, telemetry/bench; tests/PR merge
 - CEO1: lane/persistent-computer — persistent mode better than ChatGPT 24/7 (durable MEMORY accumulation across chains/restarts, always-on self-prompt improvement with idle-pause) + computer control exactly-once UNCERTAIN/no-retry gated, act/screenshot error honesty, merged-grounding verify; tests/screenshot/PR merge
 - CEO1 lane C: lane/c-paired-vm-proof — one-command paired VM/companion proof (detect daemon/companion/Ollama/Claude, start container, screen/action verify, honest blockers, Mac operator prompt); no deploy, #360/#365 held

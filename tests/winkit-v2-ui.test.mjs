@@ -568,3 +568,11 @@ assert.ok(studioJs.includes('"winkit.v2.runs"'), "replay state counts runs saved
 assert.ok(studioJs.includes("No runs yet"), "honest empty replay state, no fake history");
 assert.ok(studioCss.includes("#replay-strip"), "replay strip styled");
 console.log("replay first-paint checks passed");
+
+/* Replay strip must not go stale: returning home (incl. after a run
+   finishes) recounts saved runs, so "No runs yet" never lies. */
+assert.ok(/function home\(\) \{[^}]*replayState\(\)/.test(studioJs), "home() refreshes replay strip count");
+/* Empty Start is not silent: a stranger pressing Start with an empty bar
+   gets told what to type, not just a focus jump. */
+assert.ok(studioJs.includes("Type what you want done first"), "empty Start explains itself");
+console.log("replay-fresh + empty-start checks passed");
