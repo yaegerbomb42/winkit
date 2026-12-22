@@ -317,3 +317,64 @@ body:has(#studio:not([hidden])){background:#07080d;padding:0;color-scheme:dark;o
 @media(max-width:767px){:root{--wk-tap:44px}}
 #studio .bar button:not([hidden]),#studio .bar #studio-runs:not([hidden]),#studio .bar .square:not([hidden]),.wrap>header :is(button,a):not([hidden]),.wrap>footer a:not([hidden]){display:inline-flex;align-items:center;min-height:var(--wk-tap)}
 :is(#studio,.wrap) summary{min-height:var(--wk-tap);align-content:center;cursor:pointer}
+/* Fleet lane 3 trajectory (2026-12-22): run/output phase strip,
+   journal honesty (seq gaps stay UNCERTAIN), distinct node classes,
+   violet-only accent for the run view (amber is wink/CTA only),
+   44px targets, tabular telemetry. Scoped to the run/output views
+   and the approval cards; the run view sits outside #studio so the
+   --wk-* tokens carry inline fallbacks. */
+#view-run #run-phases, #view-output #output-phases{display:flex;flex-wrap:wrap;gap:8px;list-style:none;margin:16px 0;padding:0}
+#view-run #run-phases li, #view-output #output-phases li{flex:1 1 auto;min-height:44px;padding:8px 16px;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--wk-muted,#b9b4d0);background:var(--wk-panel,#10101a);border:1px solid var(--wk-line,#ffffff1c);border-radius:12px;font-size:14px;font-weight:500}
+#view-run #run-phases [aria-current="step"], #view-output #output-phases [aria-current="step"]{border-color:var(--wk-accent,#a78bfa);color:var(--wk-accent,#a78bfa);background:#a78bfa14;font-weight:700}
+#view-run #run-phases li[data-done="true"], #view-output #output-phases li[data-done="true"]{opacity:0.78}
+#view-run #run-phases li[data-done="true"]::before, #view-output #output-phases li[data-done="true"]::before{content:"✓ ";color:var(--wk-ok,#34d399)}
+@media (max-width:560px){
+  #view-run #run-phases li, #view-output #output-phases li{padding:8px 4px;font-size:13px}
+}
+#view-run .traj-filter, #view-output .traj-filter{min-height:44px;padding:8px 16px}
+#view-run .traj-filter[aria-pressed="true"], #view-output .traj-filter[aria-pressed="true"]{background:var(--wk-accent-strong,#7c3aed);border-color:var(--wk-accent-strong,#7c3aed);color:#fff;font-weight:600}
+#view-run .traj-head h2, #view-output .traj-head h2{font-size:16px;margin:0;letter-spacing:-.01em}
+#view-run .tnode.checkpoint, #view-output .tnode.checkpoint{border-left:3px solid var(--wk-accent,#a78bfa)}
+#view-run .tnode.checkpoint::before, #view-output .tnode.checkpoint::before{border-color:var(--wk-accent,#a78bfa);background:var(--wk-accent,#a78bfa)}
+#view-run .tnode.plan::before, #view-output .tnode.plan::before{border-color:var(--wk-accent,#a78bfa);background:transparent}
+#view-run .tnode.approval, #view-output .tnode.approval{border-color:var(--wk-err,#fda4af)}
+#view-run .tnode.approval::before, #view-output .tnode.approval::before{border-color:var(--wk-err,#fda4af);background:var(--wk-err,#fda4af)}
+#view-run .tnode.gap, #view-output .tnode.gap{border:1px dashed var(--wk-line,#ffffff1c)}
+#view-run .tnode.gap .body, #view-output .tnode.gap .body{font-style:italic;color:var(--wk-muted,#b9b4d0)}
+#view-run .tnode.gap .kind, #view-output .tnode.gap .kind{color:var(--wk-err,#fda4af)}
+#view-run .tnode.routing::before, #view-output .tnode.routing::before{border-color:var(--wk-accent,#a78bfa);background:transparent}
+#view-run .tnode .kind, #view-output .tnode .kind{color:var(--wk-accent,#a78bfa)}
+#view-run .tnode.error .kind, #view-output .tnode.error .kind{color:var(--wk-err,#fda4af)}
+#view-run .traj-empty, #view-output .traj-empty{border:1px dashed var(--wk-line,#ffffff1c);border-radius:12px;padding:16px;margin:0;color:var(--wk-muted,#b9b4d0)}
+#view-run .traj-hud .card, #view-output .traj-hud .card{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#view-run .traj-hud .card b, #view-output .traj-hud .card b{letter-spacing:-.02em}
+@media (max-width:560px){
+  #view-run .traj-hud, #view-output .traj-hud{grid-template-columns:1fr 1fr}
+  #view-run .traj-hud .card:last-child, #view-output .traj-hud .card:last-child{grid-column:span 2}
+}
+#view-run #budget-fill{background:var(--wk-accent,#a78bfa)}
+#view-run .live-dot, #view-run .pulse{background:var(--wk-accent,#a78bfa)}
+#view-output .tag.unverified{color:#fda4af;border:1px solid #fda4af66;background:#fda4af14;padding:4px 10px}
+#view-output .tag.verified{color:var(--wk-ok,#34d399);border:1px solid #34d39966}
+#view-output .tag{padding:4px 10px}
+#view-output .output-checkpoint{border:1px solid var(--wk-line,#ffffff1c);border-left:3px solid var(--wk-accent,#a78bfa);border-radius:12px;padding:12px 16px;font-variant-numeric:tabular-nums;color:var(--wk-muted,#b9b4d0);margin:8px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#studio #content-a details{border:1px solid var(--wk-line,#ffffff1c);border-radius:12px;padding:14px;margin:8px 0;background:var(--wk-panel,#10101a)}
+#studio #content-a details summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600}
+#studio #content-a button{min-height:44px;padding:8px 16px;border:1px solid var(--wk-line,#ffffff1c);border-radius:999px}
+#studio #content-a button[data-resolve="Approve"]{background:var(--wk-accent-strong,#7c3aed);border-color:var(--wk-accent-strong,#7c3aed);color:#fff;font-weight:600}
+#studio #content-a pre{overflow:auto;max-height:240px}
+#view-run :focus-visible, #view-output :focus-visible{outline:2px solid var(--wk-accent,#a78bfa);outline-offset:2px}
+#view-run .run-controls .ghost{white-space:nowrap}
+@media (max-width:560px){#view-run .run-controls .ghost{flex:1 1 auto}}
+#view-run .clock, #view-output .clock, #view-run .replay-pos, #view-output .replay-pos{font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){
+  #view-run #run-phases, #view-output #output-phases,
+  #view-run .tnode, #view-output .tnode,
+  #view-run #budget-fill, #view-run .pulse, #view-run .live-dot{transition:none;animation:none}
+}
+#view-run .tnode.step::before, #view-output .tnode.step::before{border-color:var(--wk-accent,#a78bfa);background:#a78bfa26}
+#view-run .tnode.current, #view-output .tnode.current{border-color:var(--wk-accent,#a78bfa);box-shadow:0 0 0 2px #a78bfa33}
+#view-output .replay-bar input[type=range]{accent-color:var(--wk-accent,#a78bfa)}
+#view-run .ghost:hover, #view-output .ghost:hover{border-color:var(--wk-accent,#a78bfa);color:var(--wk-accent,#a78bfa)}
+#view-output .primary{background:var(--wk-accent-strong,#7c3aed)}
+#view-output .primary:hover{background:#8b5cf6}

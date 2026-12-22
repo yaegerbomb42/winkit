@@ -478,6 +478,7 @@
       <p class="run-task view-title" id="run-task" data-focus></p>
       <p class="clock" id="run-clock"></p>
       <div class="step-line"><span class="pulse" id="run-pulse"></span><span id="run-step" aria-live="polite">Starting…</span></div>
+      <ol id="run-phases" aria-label="Run phase"><li data-phase="plan">Plan</li><li data-phase="work">Work</li><li data-phase="checkpoint">Checkpoint</li><li data-phase="proof">Proof</li></ol>
       <div class="view-toggles" id="view-toggles" role="group" aria-label="Show or hide views"></div>
       <div class="traj-hud" id="traj-hud" aria-label="Live trajectory metrics"></div>
       <div class="budget-bar" role="progressbar" aria-label="Time budget used" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="budget-bar"><div class="budget-fill" id="budget-fill"></div><div class="budget-reserve" id="budget-reserve" hidden></div></div>
@@ -507,6 +508,7 @@
     <section id="view-output" hidden>
       <p class="shared-banner" id="shared-banner" hidden></p>
       <p class="output-label view-title" data-focus>Output<span class="tag unverified" id="output-verification">unverified</span></p>
+      <ol id="output-phases" aria-label="Run phase"><li data-phase="plan">Plan</li><li data-phase="work">Work</li><li data-phase="checkpoint">Checkpoint</li><li data-phase="proof">Proof</li></ol>
       <div id="output-body"></div>
       <div class="traj-hud" id="output-hud" aria-label="Trajectory metrics"></div><p class="output-meta" id="output-meta"></p>
       <p class="output-checkpoint" id="output-checkpoint" hidden></p>
@@ -2235,8 +2237,11 @@ let trajFollow = true;
 function trajKindClass(kind) {
   const k = String(kind || "").toLowerCase();
   if (k.includes("error") || k.includes("uncertain")) return "error";
+  if (k.includes("checkpoint")) return "checkpoint";
   if (/^(step|output|verification)/.test(k)) return "step";
   if (/model|fallback|retry|routing|brain|society|daemon|reasoning/.test(k)) return "routing";
+  if (k.includes("approval")) return "approval";
+  if (k.includes("plan")) return "plan";
   return "";
 }
 function trajMatches(kind) {
@@ -2300,6 +2305,38 @@ function trajHudHtml(run, elapsedMs) {
     card(String(steps), "steps taken · " + t.calls + " model calls") +
     card(run.model || "—", "model route · " + (run.engine || ""));
 }
+/* Phase strip: current phase is derived from the real journal kinds
+   only — no fake state (an empty journal leaves the strip on Plan).
+   forcePhase "proof" is used by the output view, where the run actually
+   finished. Both #run-phases and #output-phases are updated when
+   present; earlier phases are marked done, the current one carries
+   aria-current="step". */
+function renderRunPhases(journal, forcePhase) {
+  const list = normalizeJournal(journal || []);
+  let current = "plan";
+  if (forcePhase === "proof") {
+    current = "proof";
+  } else if (list.some((e) => String(e.kind || "").toLowerCase().includes("checkpoint"))) {
+    current = "checkpoint";
+  } else if (list.some((e) => /^step/.test(String(e.kind || "").toLowerCase()) || String(e.kind || "").toLowerCase().includes("routing"))) {
+    current = "work";
+  }
+  const order = ["plan", "work", "checkpoint", "proof"];
+  const lists = document.querySelectorAll("#run-phases, #output-phases");
+  lists.forEach((listEl) => {
+    if (!listEl || typeof listEl.querySelectorAll !== "function") return;
+    listEl.querySelectorAll("li[data-phase]").forEach((li) => {
+      const phase = li.getAttribute("data-phase");
+      li.removeAttribute("aria-current");
+      li.removeAttribute("data-done");
+      if (phase === current) {
+        li.setAttribute("aria-current", "step");
+      } else if (order.indexOf(phase) >= 0 && order.indexOf(phase) < order.indexOf(current)) {
+        li.setAttribute("data-done", "true");
+      }
+    });
+  });
+}
 function renderTrajHud() {
   if (!active) return;
   $("traj-hud").innerHTML = trajHudHtml(active.run, active.elapsedMs);
@@ -2319,6 +2356,7 @@ function renderTrajHud() {
     reserveEl.hidden = true;
     $("budget-note").textContent = "No fixed budget — runs until verifiably done, step limit, or you kill it.";
   }
+  renderRunPhases(active.run.journal);
 }
 
 function normalizeJournalEntry(e, i) {
@@ -2360,25 +2398,40 @@ function reconstructReplay(run, cursor) {
     tokens: runTokens(run)
   };
 }
+function journalGapHtml(a, b) {
+  return '<div class="tnode gap" role="note"><div class="meta"><span class="kind">Journal gap</span></div><div class="body">Entries #' + esc(String(a)) + '–#' + esc(String(b)) + ' were not recorded — UNCERTAIN what happened there; Winkit does not invent steps.</div></div>';
+}
 function journalHtml(journal, cursor) {
   const list = normalizeJournal(journal);
-  if (!list.length) return '<p class="quiet">No trajectory entries yet — the first step lands here live.</p>';
+  if (!list.length) return '<p class="traj-empty">No trajectory entries yet — the first step lands here live.</p>';
   const shown = list.filter((e) => trajMatches(e.kind));
-  if (!shown.length) return '<p class="quiet">Nothing in this filter yet.</p>';
+  if (!shown.length) return '<p class="traj-empty">Nothing in this filter yet.</p>';
   const cur = cursor == null ? null : Math.trunc(Number(cursor));
-  return shown.map((e, idx) => {
+  let out = "";
+  let prevFullIdx = -1;
+  let prevSeq = null;
+  shown.forEach((e) => {
+    const fullIdx = list.indexOf(e);
+    /* A seq jump between two shown entries that are also adjacent in the
+       full list is a real gap: say so, never bridge it with invented
+       entries (filtering alone never fabricates a gap). */
+    if (prevFullIdx >= 0 && fullIdx === prevFullIdx + 1 && typeof prevSeq === "number" && typeof e.seq === "number" && e.seq > prevSeq + 1) {
+      out += journalGapHtml(prevSeq + 1, e.seq - 1);
+    }
+    prevFullIdx = fullIdx;
+    prevSeq = typeof e.seq === "number" ? e.seq : null;
     const text = String(e.text || "");
     const head = text.split("\n")[0].slice(0, 240);
     const rest = text.slice(head.length).trim();
-    const fullIdx = list.indexOf(e);
     const mark = cur == null ? "" : (fullIdx === cur ? " current" : (fullIdx > cur ? " ahead" : ""));
-    return '<div class="tnode ' + trajKindClass(e.kind) + mark + '" data-replay-idx="' + fullIdx + '">' +
+    out += '<div class="tnode ' + trajKindClass(e.kind) + mark + '" data-replay-idx="' + fullIdx + '">' +
       '<div class="meta"><span class="kind">' + esc(e.kind) + "</span><span>+" +
       esc(fmtDuration(e.atMs)) + "</span>" + (e.seq ? "<span>#" + esc(String(e.seq)) + "</span>" : "") + "</div>" +
       '<div class="body">' + esc(head) + "</div>" +
       (rest ? "<details><summary>Full step detail</summary><div class=\"body\">" + esc(rest.slice(0, 6000)) + "</div></details>" : "") +
       "</div>";
-  }).join("");
+  });
+  return out;
 }
 
 /* ---------- qualified tasks, free allowance, ranked next action ----------
@@ -2619,6 +2672,7 @@ function showOutput(run) {
   renderNextActions(run, "output-next");
   renderAllowanceNote("output-allowance");
   refreshResultLink();
+  renderRunPhases(runJournal(run), "proof");
   show("output");
 }
 let replayCursor = 0;
