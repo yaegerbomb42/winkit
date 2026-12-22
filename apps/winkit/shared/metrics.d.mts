@@ -66,6 +66,13 @@ export declare function sanitizePublicMetricBatch(
   maxBatch?: number,
 ): { accepted: MetricEvent[]; rejected: number };
 export declare const METRICS_RETENTION_DAYS: number;
+export declare const RESERVED_ANON_IDS: string[];
+export declare const PUBLIC_METRIC_MAX_AGE_DAYS: number;
+export declare function hasOptOutSignal(input: unknown): boolean;
+export declare function cleanStoredMetricEvents(
+  events: MetricEvent[],
+  now?: number,
+): { kept: MetricEvent[]; dropped: number; duplicates: number };
 export declare function pruneMetricEvents(
   events: MetricEvent[],
   now?: number,

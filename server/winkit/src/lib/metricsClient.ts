@@ -41,6 +41,7 @@ export type MetricsSummary = {
 };
 
 const ANON_KEY = "winkit-metrics-anon-id";
+let ephemeralAnonId: string | null = null;
 const UTM_KEY = "winkit-metrics-utm";
 
 /** Stable per-browser anonymous id; random, rotatable by clearing storage. */
@@ -52,7 +53,11 @@ export function metricsAnonId(): string {
     localStorage.setItem(ANON_KEY, id);
     return id;
   } catch {
-    return "anon-ephemeral";
+    // Storage blocked: per-page-load random id held in memory only. Never
+    // a shared constant — that bucket would merge every blocked browser
+    // into one publicly erasable/countable identity.
+    ephemeralAnonId ??= "anon-" + crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+    return ephemeralAnonId;
   }
 }
 
@@ -83,6 +88,7 @@ export function emitMetric(
   extra: { outcome?: string; durationMs?: number; timeToFirstOutputMs?: number; experiment?: string; variant?: string; rating?: number; category?: string } = {},
 ): void {
   if (link !== "online") return;
+  if (typeof navigator !== "undefined" && navigator.doNotTrack === "1") return;
   const event = { type, anonId: metricsAnonId(), ts: Date.now(), ...captureUtm(), ...extra };
   fetch(`${daemonBase(s)}/metrics/events`, {
     method: "POST",

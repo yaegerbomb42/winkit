@@ -10,10 +10,14 @@
 //   `empty: true` — never placeholder/fake figures.
 // - North star: second_task (a user who came back and ran a second task).
 // - Retention/deletion (Step 89): events live at most METRICS_RETENTION_DAYS
-//   (the same window ingestion accepts); appends physically prune expired
-//   events, aggregation excludes and counts them, and a holder of an anon id
-//   can erase every event for that id. An explicit consent opt-out signal
-//   (consent:false / optOut:true) is rejected, never stored.
+//   (the same window ingestion accepts); every store touch (append, summary,
+//   erasure — even with collection flags off or all-rejected traffic)
+//   physically drops expired/poisoned/reserved rows, and a holder of an anon
+//   id can erase every event for that id. An explicit consent opt-out signal
+//   (per-event or batch-level; boolean, numeric, or string forms; DNT) is
+//   rejected, never stored. The legacy shared fallback id "anon-ephemeral"
+//   is reserved: ingestion rejects it and stored rows under it are purged,
+//   so storage-blocked browsers never share one publicly erasable bucket.
 
 export const METRIC_EVENT_TYPES = [
   "visit",
@@ -45,6 +49,44 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Matches the ingestion acceptance window so nothing accepted can outlive it. */
 export const METRICS_RETENTION_DAYS = 400;
 const MAX_DURATION_MS = 7 * DAY_MS;
+/** Shared fallback id older clients emitted when storage was blocked. It is
+ * not a person: never accepted, never counted, purged from stored rows. */
+export const RESERVED_ANON_IDS = ["anon-ephemeral"];
+/** Public (anonymous) ingestion only accepts near-realtime events, so a
+ * backdated first_run/second_task pair cannot fabricate ST7/cohorts.
+ * Authenticated ingestion keeps the full retention window for backfill. */
+export const PUBLIC_METRIC_MAX_AGE_DAYS = 7;
+
+const OPT_OUT_STRINGS = new Set(["false", "no", "off", "0"]);
+const OPT_IN_STRINGS = new Set(["true", "yes", "on", "1"]);
+function signalValue(v) {
+  if (typeof v === "string") {
+    const s = v.trim().toLowerCase();
+    if (OPT_OUT_STRINGS.has(s)) return false;
+    if (OPT_IN_STRINGS.has(s)) return true;
+    return undefined;
+  }
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0) return false;
+  return undefined;
+}
+/** Explicit opt-out in any common encoding: consent off, optOut on, or DNT. */
+export function hasOptOutSignal(input) {
+  if (!input || typeof input !== "object") return false;
+  return signalValue(input.consent) === false
+    || signalValue(input.optOut) === true
+    || signalValue(input.doNotTrack) === true
+    || input.doNotTrack === "1";
+}
+/** Batch input is an array or {events:[...]}; batch-level opt-out applies
+ * to every event in the batch. Returns null for non-batch input. */
+function unwrapBatch(input) {
+  if (Array.isArray(input)) return { list: input, batchOptOut: false };
+  if (input && typeof input === "object" && Array.isArray(input.events)) {
+    return { list: input.events, batchOptOut: hasOptOutSignal(input) };
+  }
+  return null;
+}
 
 function cleanUtm(value) {
   if (typeof value !== "string") return null;
@@ -69,8 +111,9 @@ export function sanitizeMetricEvent(input, now = Date.now()) {
   if (!METRIC_EVENT_TYPES.includes(input.type)) return null;
   // Explicit opt-out is honored at the door: never stored, never counted.
   // Absent consent = legacy client; the operator opt-in flags still gate.
-  if (input.consent === false || input.optOut === true) return null;
+  if (hasOptOutSignal(input)) return null;
   if (typeof input.anonId !== "string" || !ANON_ID_RE.test(input.anonId)) return null;
+  if (RESERVED_ANON_IDS.includes(input.anonId)) return null;
   const ts = Number(input.ts ?? now);
   if (!Number.isFinite(ts) || ts > now + 5 * 60 * 1000 || ts < now - METRICS_RETENTION_DAYS * DAY_MS) return null;
   const event = { type: input.type, anonId: input.anonId, ts: Math.round(ts) };
@@ -107,9 +150,12 @@ export function sanitizeMetricEvent(input, now = Date.now()) {
 
 /** Sanitize a batch; returns { accepted, rejected } with counts for honesty. */
 export function sanitizeMetricBatch(input, now = Date.now(), maxBatch = 100) {
-  const list = Array.isArray(input) ? input.slice(0, maxBatch) : [];
+  const batch = unwrapBatch(input);
+  if (!batch) return { accepted: [], rejected: 0 };
+  if (batch.batchOptOut) return { accepted: [], rejected: batch.list.length };
+  const list = batch.list.slice(0, maxBatch);
   const accepted = [];
-  let rejected = Array.isArray(input) ? Math.max(0, input.length - maxBatch) : 0;
+  let rejected = Math.max(0, batch.list.length - maxBatch);
   for (const raw of list) {
     const event = sanitizeMetricEvent(raw, now);
     if (event) accepted.push(event);
@@ -121,15 +167,46 @@ export function sanitizeMetricBatch(input, now = Date.now(), maxBatch = 100) {
 /** Public batch: funnel types only, small cap. Non-public types are rejected
  * (counted), never silently downgraded. */
 export function sanitizePublicMetricBatch(input, now = Date.now(), maxBatch = 10) {
-  const list = Array.isArray(input) ? input.slice(0, maxBatch) : [];
-  let rejected = Array.isArray(input) ? Math.max(0, input.length - maxBatch) : 0;
+  const batch = unwrapBatch(input);
+  if (!batch) return { accepted: [], rejected: 0 };
+  if (batch.batchOptOut) return { accepted: [], rejected: batch.list.length };
+  const list = batch.list.slice(0, maxBatch);
+  let rejected = Math.max(0, batch.list.length - maxBatch);
   const accepted = [];
   for (const raw of list) {
     if (!raw || !PUBLIC_METRIC_EVENT_TYPES.includes(raw.type)) { rejected += 1; continue; }
     const event = sanitizeMetricEvent(raw, now);
-    if (event) accepted.push(event); else rejected += 1;
+    // Near-realtime only: backdated public events would let anonymous
+    // traffic fabricate cohort/ST7 history in one request.
+    if (event && event.ts >= now - PUBLIC_METRIC_MAX_AGE_DAYS * DAY_MS) accepted.push(event);
+    else rejected += 1;
   }
   return { accepted, rejected };
+}
+
+/**
+ * Physically clean a stored event list: re-sanitize every row through the
+ * ingestion allowlist (dropping expired, poisoned/PII-shaped, and reserved
+ * shared-bucket rows) and collapse exact replays. Callers rewrite the store
+ * with `kept` on every touch so bad rows do not merely hide from summaries
+ * while persisting on disk.
+ */
+export function cleanStoredMetricEvents(events, now = Date.now()) {
+  const raw = Array.isArray(events) ? events : [];
+  const kept = [];
+  const seen = new Set();
+  let dropped = 0;
+  let duplicates = 0;
+  for (const e of raw) {
+    if (!e || typeof e !== "object" || !Number.isFinite(e.ts)) { dropped += 1; continue; }
+    const event = sanitizeMetricEvent(e, now);
+    if (!event) { dropped += 1; continue; }
+    const key = JSON.stringify(event);
+    if (seen.has(key)) { duplicates += 1; continue; }
+    seen.add(key);
+    kept.push(event);
+  }
+  return { kept, dropped, duplicates };
 }
 
 /**
@@ -152,13 +229,17 @@ export function pruneMetricEvents(events, now = Date.now(), retentionDays = METR
 }
 
 /**
- * Erasure by anon id: removes every event for exactly that id. The id must
- * match the anonymous-id shape — a PII-shaped or malformed id deletes
- * nothing (deleted: 0), so this can never become a wildcard wipe.
+ * Erasure by anon id: removes every event for exactly that id. Exact match
+ * only (bounded, no control characters), so this can never become a
+ * wildcard wipe — but a legacy poisoned row stored under a PII-shaped id
+ * stays erasable by whoever presents that exact id, instead of being
+ * retained forever because ingestion would reject its shape today.
  */
 export function deleteMetricEventsForAnon(events, anonId) {
   if (!Array.isArray(events)) return { kept: [], deleted: 0 };
-  if (typeof anonId !== "string" || !ANON_ID_RE.test(anonId)) return { kept: events, deleted: 0 };
+  if (typeof anonId !== "string" || anonId.length < 1 || anonId.length > 128 || /[\u0000-\u001f\u007f]/.test(anonId)) {
+    return { kept: events, deleted: 0 };
+  }
   const kept = events.filter((e) => !e || e.anonId !== anonId);
   return { kept, deleted: events.length - kept.length };
 }
@@ -188,20 +269,8 @@ export function aggregateMetrics(events, now = Date.now()) {
   // surface in a summary. Exact replays (same id/type/ts/fields) collapse to
   // one so a retried batch cannot inflate run/feedback counts. Both drops
   // are counted in the output, never silent.
-  const raw = Array.isArray(events) ? events : [];
-  const clean = [];
-  const seen = new Set();
-  let droppedEvents = 0;
-  let duplicatesDropped = 0;
-  for (const e of raw) {
-    if (!e || typeof e !== "object" || !Number.isFinite(e.ts)) { droppedEvents += 1; continue; }
-    const event = sanitizeMetricEvent(e, now);
-    if (!event) { droppedEvents += 1; continue; }
-    const key = JSON.stringify(event);
-    if (seen.has(key)) { duplicatesDropped += 1; continue; }
-    seen.add(key);
-    clean.push(event);
-  }
+  const { kept: clean, dropped: droppedEvents, duplicates: duplicatesDropped } =
+    cleanStoredMetricEvents(events, now);
   const byAnon = new Map();
   for (const e of clean) {
     if (!byAnon.has(e.anonId)) byAnon.set(e.anonId, []);

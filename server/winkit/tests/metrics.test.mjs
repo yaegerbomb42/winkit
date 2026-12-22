@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { tmp } from "./helpers.mjs";
-import { aggregateMetrics, deleteMetricEventsForAnon, METRICS_RETENTION_DAYS, pruneMetricEvents, sanitizeMetricBatch, sanitizeMetricEvent } from "../shared/metrics.mjs";
+import { aggregateMetrics, deleteMetricEventsForAnon, METRICS_RETENTION_DAYS, pruneMetricEvents, sanitizeMetricBatch, sanitizeMetricEvent, sanitizePublicMetricBatch } from "../shared/metrics.mjs";
 import { notifyFlags, planNotification, validateNotifyEmail, validatePushSubscription } from "../shared/notify-hooks.mjs";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -359,7 +359,12 @@ test("privacy: per-anon deletion removes only that id, validates id shape", () =
   const out = deleteMetricEventsForAnon(events, "anon-aaaaaaaa");
   assert.equal(out.deleted, 2);
   assert.deepEqual(out.kept.map((e) => e.anonId), ["anon-bbbbbbbb"]);
+  // Exact-match erasure: a legacy PII-shaped id is erasable, never a wildcard.
   assert.deepEqual(deleteMetricEventsForAnon(events, "user@example.com"), { kept: events, deleted: 0 });
+  const poisoned = [...events, ev("visit", "user@example.com", NOW)];
+  assert.equal(deleteMetricEventsForAnon(poisoned, "user@example.com").deleted, 1);
+  assert.equal(deleteMetricEventsForAnon(poisoned, "").deleted, 0);
+  assert.equal(deleteMetricEventsForAnon(poisoned, "x".repeat(129)).deleted, 0);
   assert.deepEqual(deleteMetricEventsForAnon("nope", "anon-aaaaaaaa"), { kept: [], deleted: 0 });
 });
 
@@ -381,5 +386,71 @@ test("daemon store: append prunes expired, delete-by-anon erases", async () => {
   stored = JSON.parse(fs.readFileSync(file, "utf8")).events;
   assert.deepEqual(stored.map((e) => e.anonId), ["anon-bbbbbbbb"]);
   assert.deepEqual(daemon.deleteMetricsForAnon("anon-aaaaaaaa", { file, now: NOW }), { deleted: 0 }); // idempotent
-  assert.throws(() => daemon.deleteMetricsForAnon("user@example.com", { file, now: NOW }), /anonId/);
+  assert.deepEqual(daemon.deleteMetricsForAnon("user@example.com", { file, now: NOW }), { deleted: 0 }); // exact-match, unknown id
+  assert.throws(() => daemon.deleteMetricsForAnon("", { file, now: NOW }), /anonId/);
+  assert.throws(() => daemon.deleteMetricsForAnon("anon-ephemeral", { file, now: NOW, publicOnly: true }), /anonId/); // shared bucket not publicly erasable
+});
+
+test("privacy: opt-out encodings + batch-level opt-out + reserved shared id rejected", () => {
+  for (const extra of [{ consent: "false" }, { consent: 0 }, { optOut: "true" }, { optOut: 1 }, { doNotTrack: "1" }]) {
+    assert.equal(sanitizeMetricEvent(ev("visit", "anon-aaaaaaaa", NOW, extra), NOW), null, JSON.stringify(extra));
+  }
+  assert.ok(sanitizeMetricEvent(ev("visit", "anon-aaaaaaaa", NOW, { consent: "true" }), NOW));
+  const batch = sanitizeMetricBatch({ consent: false, events: [ev("visit", "anon-aaaaaaaa", NOW)] }, NOW);
+  assert.deepEqual(batch, { accepted: [], rejected: 1 });
+  const pub = sanitizePublicMetricBatch({ optOut: "yes", events: [ev("visit", "anon-aaaaaaaa", NOW)] }, NOW);
+  assert.deepEqual(pub, { accepted: [], rejected: 1 });
+  assert.equal(sanitizeMetricEvent(ev("visit", "anon-ephemeral", NOW), NOW), null);
+});
+
+test("privacy: public ingestion rejects backdated history fabrication", () => {
+  const batch = sanitizePublicMetricBatch([
+    ev("first_run", "anon-aaaaaaaa", NOW - 30 * DAY),
+    ev("second_task", "anon-aaaaaaaa", NOW - 29 * DAY),
+    ev("visit", "anon-aaaaaaaa", NOW - DAY),
+  ], NOW);
+  assert.deepEqual(batch.accepted.map((e) => e.type), ["visit"]);
+  assert.equal(batch.rejected, 2);
+  // Authenticated backfill keeps the retention window.
+  assert.equal(sanitizeMetricBatch([ev("first_run", "anon-aaaaaaaa", NOW - 30 * DAY)], NOW).accepted.length, 1);
+});
+
+test("daemon store: cleaning on rejected traffic, summary-off prune, dedupe, public caps", async () => {
+  const daemon = await import("../public/winkit.mjs");
+  const dir = tmp("metrics-clean-");
+  const file = path.join(dir, "metrics.json");
+  fs.mkdirSync(dir, { recursive: true });
+  const seed = () => fs.writeFileSync(file, JSON.stringify({ version: 1, events: [
+    ev("visit", "anon-oldoldold", NOW - 500 * DAY), // expired
+    ev("visit", "user@example.com", NOW), // poisoned PII id
+    ev("visit", "anon-ephemeral", NOW), // reserved shared bucket
+    ev("visit", "anon-aaaaaaaa", NOW - DAY),
+    ev("visit", "anon-aaaaaaaa", NOW - DAY), // exact replay
+  ] }));
+  const stored = () => JSON.parse(fs.readFileSync(file, "utf8")).events;
+
+  seed();
+  // All-rejected (opt-out) traffic still physically cleans the store.
+  assert.deepEqual(daemon.appendPublicMetricEvents({ consent: false, events: [ev("visit", "anon-bbbbbbbb", NOW)] }, { file, now: NOW }),
+    { accepted: 0, rejected: 1 });
+  assert.deepEqual(stored().map((e) => e.anonId), ["anon-aaaaaaaa"]);
+
+  seed();
+  // Summary with collection OFF still prunes on disk (no resurrection).
+  const off = daemon.metricsSummary({ file, now: NOW, env: {} });
+  assert.equal(off.enabled, false);
+  assert.deepEqual(stored().map((e) => e.anonId), ["anon-aaaaaaaa"]);
+
+  // Exact replay of a stored event is rejected, not double-stored.
+  assert.deepEqual(daemon.appendMetricEvents([ev("visit", "anon-aaaaaaaa", NOW - DAY)], { file, now: NOW }),
+    { accepted: 0, rejected: 1 });
+  assert.equal(stored().length, 1);
+
+  // Public per-anon cap: 50 stored events for one id, further public
+  // events for that id are rejected (funnel legit volume is far below).
+  const many = Array.from({ length: 50 }, (_, i) => ev("visit", "anon-floodflood", NOW - i * 1000));
+  fs.writeFileSync(file, JSON.stringify({ version: 1, events: many }));
+  assert.deepEqual(daemon.appendPublicMetricEvents([ev("connect", "anon-floodflood", NOW)], { file, now: NOW }),
+    { accepted: 0, rejected: 1 });
+  assert.equal(stored().length, 50);
 });
