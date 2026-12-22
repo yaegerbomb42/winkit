@@ -123,6 +123,7 @@ export class ApprovalQueue {
       idempotencyKey: key,
       action,
       connector: typeof input.connector === "string" ? input.connector.slice(0, 60) : null,
+      risk: ["read", "write", "approval", "unknown"].includes(input.risk) ? input.risk : (typeof input.connector === "string" && input.connector ? "unknown" : null),
       title: redactTelemetryString(String(input.title || action)).slice(0, 160),
       detail: redactTelemetryString(String(input.detail || "")).slice(0, 600),
       args: redactTelemetryValue(input.args && typeof input.args === "object" ? input.args : {}),

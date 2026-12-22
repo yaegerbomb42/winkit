@@ -16,6 +16,7 @@ const scope = (id, label, approval = "none") => Object.freeze({ id, label, appro
 export const CONNECTOR_REGISTRY = Object.freeze([
   Object.freeze({
     id: "github",
+    version: "1.0.0",
     name: "GitHub",
     description: "Repositories, issues and pull requests. Merging, creating issues/PRs and other mutations need your approval.",
     scopes: Object.freeze([
@@ -27,6 +28,7 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "gmail",
+    version: "1.0.0",
     name: "Gmail",
     description: "Search and read mail, draft messages; sending and deleting need your approval.",
     scopes: Object.freeze([
@@ -39,6 +41,7 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "calendar",
+    version: "1.0.0",
     name: "Calendar",
     description: "Read and create calendar events; deleting or cancelling events needs your approval.",
     scopes: Object.freeze([
@@ -50,6 +53,7 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "drive",
+    version: "1.0.0",
     name: "Google Drive",
     description: "Search, read and upload files; permanent deletion needs your approval.",
     scopes: Object.freeze([
@@ -61,6 +65,7 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "slack",
+    version: "1.0.0",
     name: "Slack",
     description: "Read channels; posting messages needs your approval.",
     scopes: Object.freeze([
@@ -71,6 +76,7 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "search",
+    version: "1.0.0",
     name: "Search",
     description: "Fetch public web pages (SSRF-filtered, no key required) and web search with an optional Brave Search key.",
     scopes: Object.freeze([
@@ -81,6 +87,7 @@ export const CONNECTOR_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     id: "media",
+    version: "1.0.0",
     name: "Media",
     description: "Generate, edit and transcribe media with local/free pipelines.",
     scopes: Object.freeze([
@@ -124,13 +131,84 @@ export function connectorConnectPlan(id) {
   };
 }
 
+/** Versioned permission manifest for one connector (install-time contract). */
+export function connectorPermissionManifest(id) {
+  const c = connectorById(id);
+  if (!c) return null;
+  return {
+    id: c.id,
+    name: c.name,
+    version: c.version,
+    connectKind: c.connect.kind,
+    scopes: c.scopes.map((s) => ({ id: s.id, label: s.label, approval: s.approval })),
+  };
+}
+
+/**
+ * Validate a requested scope grant against the manifest. A grant may only
+ * ever be a subset of the declared scopes — anything else is escalation and
+ * is named, never silently dropped or accepted.
+ */
+export function validateGrantedScopes(id, requested) {
+  const c = connectorById(id);
+  if (!c) return { ok: false, granted: [], unknown: [], approvalScopes: [], error: "unknown connector" };
+  if (!Array.isArray(requested)) return { ok: false, granted: [], unknown: [], approvalScopes: [], error: "scopes must be an array" };
+  const declared = new Map(c.scopes.map((s) => [s.id, s]));
+  const granted = [];
+  const unknown = [];
+  for (const raw of requested) {
+    if (typeof raw !== "string" || !raw.trim()) { unknown.push(String(raw)); continue; }
+    const scopeId = raw.trim();
+    if (!declared.has(scopeId)) { if (!unknown.includes(scopeId)) unknown.push(scopeId); continue; }
+    if (!granted.includes(scopeId)) granted.push(scopeId);
+  }
+  return {
+    ok: unknown.length === 0,
+    granted,
+    unknown,
+    approvalScopes: granted.filter((g) => declared.get(g).approval === "required"),
+  };
+}
+
 /** Validate a connect request's payload shape. Returns { ok, missing } — never echoes secrets. */
 export function validateConnectRequest(id, payload) {
   const c = connectorById(id);
   if (!c) return { ok: false, missing: [], error: "unknown connector" };
   const input = payload && typeof payload === "object" ? payload : {};
   const missing = c.connect.required.filter((field) => typeof input[field] !== "string" || !input[field].trim());
-  return { ok: missing.length === 0, missing };
+  // Scope grant: explicit subset, or the full manifest when omitted
+  // (back-compat) — either way the grant is stated, never implied.
+  let grantedScopes = c.scopes.map((s) => s.id);
+  let unknownScopes = [];
+  if (input.scopes !== undefined) {
+    const grant = validateGrantedScopes(id, input.scopes);
+    grantedScopes = grant.granted;
+    unknownScopes = grant.unknown;
+    if (!grant.ok && unknownScopes.length === 0) unknownScopes = ["<invalid scopes>"];
+  }
+  return { ok: missing.length === 0 && unknownScopes.length === 0, missing, grantedScopes, unknownScopes, manifestVersion: c.version };
+}
+
+/**
+ * Authorize one connector action against the scopes the user actually
+ * granted at connect time. Unknown connector/action is default-denied;
+ * approval-risk actions additionally require an approval-required scope in
+ * the grant (a read-only grant cannot send/delete/merge even via the
+ * approval queue); an empty grant authorizes nothing.
+ */
+export function authorizeConnectorAction(id, action, grantedScopes) {
+  const c = connectorById(id);
+  if (!c) return { allowed: false, risk: "unknown", reason: "unknown connector" };
+  const risk = connectorActionRisk(id, action);
+  if (risk === "unknown") return { allowed: false, risk, reason: "unrecognized action for " + id + " (default-deny)" };
+  const grant = validateGrantedScopes(id, Array.isArray(grantedScopes) ? grantedScopes : []);
+  if (!grant.ok) return { allowed: false, risk, reason: "grant contains scopes outside the manifest: " + grant.unknown.join(", ") };
+  if (grant.granted.length === 0) return { allowed: false, risk, reason: "no scopes granted for " + id };
+  if (risk === "approval" && grant.approvalScopes.length === 0) {
+    const needed = c.scopes.filter((s) => s.approval === "required").map((s) => s.id).join(", ");
+    return { allowed: false, risk, reason: "approval action requires an approval scope granted (" + needed + ")" };
+  }
+  return { allowed: true, risk, reason: "granted scopes cover " + risk + " action" };
 }
 
 export function connectorScopeSummary() {
