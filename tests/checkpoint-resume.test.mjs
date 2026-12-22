@@ -60,6 +60,7 @@ for (const bad of [
   { ...base, status: "failed" },
   { ...base, daemonId: "d1" },
   { ...base, shared: true },
+  { ...base, imported: true },
   { ...base, task: "  " },
   { ...base, checkpoint: null },
   { ...base, checkpoint: { v: 2, step: 1, notes: [] } },

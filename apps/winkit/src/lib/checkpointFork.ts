@@ -342,13 +342,25 @@ export class GitShadowStore implements ShadowProvider {
   /**
    * Materializes the exact tree at `sha` into `destDir` (created if needed).
    * Refuses path traversal and symlinks; never touches the parent work tree.
+   * A pre-existing symlink anywhere in the destination (itself, any ancestor
+   * dir of a checkpoint file, or the target file) refuses the materialize
+   * instead of writing through it outside destDir — mirrors the daemon's
+   * ShadowCheckpointEngine.forkRestoreInto (O_NOFOLLOW open + real-parent
+   * re-verification after mkdir).
    */
   async materialize(sha: string, destDir: string): Promise<{ filesRestored: number }> {
     const commit = await this.resolveSha(sha);
     const fs = await import("node:fs");
     const path = await import("node:path");
     const dest = path.resolve(destDir);
+    try {
+      if (fs.lstatSync(dest).isSymbolicLink()) throw new Error("checkpoint path escapes destination through symlink: " + dest);
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith("checkpoint path escapes")) throw e;
+      if (!(e as NodeJS.ErrnoException)?.code || (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
     fs.mkdirSync(dest, { recursive: true });
+    const destReal = fs.realpathSync(dest);
     const listing = (await this.git(["ls-tree", "-r", "-z", commit])).toString("utf8").split("\0").filter(Boolean);
     if (listing.length > MAX_MATERIALIZE_FILES) throw new Error("checkpoint tree too large to materialize");
     let filesRestored = 0;
@@ -360,11 +372,48 @@ export class GitShadowStore implements ShadowProvider {
       if (type !== "blob" || mode === "120000") continue; // skip symlinks/submodules
       const abs = path.resolve(dest, rel);
       if (abs !== dest && !abs.startsWith(dest + path.sep)) throw new Error("checkpoint path escapes destination: " + rel);
+      // Refuse pre-existing symlink components between dest and the file
+      // (and a symlinked/non-regular final path) before any write.
+      const parts = path.relative(dest, abs).split(path.sep).filter(Boolean);
+      let cur = dest;
+      for (const part of parts.slice(0, -1)) {
+        cur = path.join(cur, part);
+        let st;
+        try { st = fs.lstatSync(cur); } catch { break; }
+        if (st.isSymbolicLink()) throw new Error("checkpoint path escapes destination through symlink: " + rel);
+        if (!st.isDirectory()) throw new Error("checkpoint path escapes destination (non-directory in the way): " + rel);
+      }
+      try {
+        const st = fs.lstatSync(abs);
+        if (st.isSymbolicLink()) throw new Error("checkpoint path escapes destination through symlink: " + rel);
+        if (!st.isFile()) throw new Error("checkpoint path escapes destination (not a regular file): " + rel);
+      } catch (e) {
+        if (e instanceof Error && e.message.startsWith("checkpoint path escapes")) throw e;
+        if (!(e as NodeJS.ErrnoException)?.code || (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      }
       const content = await this.git(["cat-file", "blob", blob]);
       bytes += content.length;
       if (bytes > MAX_MATERIALIZE_BYTES) throw new Error("checkpoint tree too large to materialize");
       fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, content, { mode: mode === "100755" ? 0o755 : 0o644 });
+      // Re-verify the real parent directory after mkdir against symlinks
+      // swapped in mid-materialize.
+      const parentReal = fs.realpathSync(path.dirname(abs));
+      const expectedParent = path.join(destReal, path.relative(dest, path.dirname(abs)));
+      if (parentReal !== expectedParent) throw new Error("checkpoint path escapes destination through symlink: " + rel);
+      const writeMode = mode === "100755" ? 0o755 : 0o644;
+      let fd: number;
+      try {
+        fd = fs.openSync(abs, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0), writeMode);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException)?.code === "ELOOP") throw new Error("checkpoint path escapes destination through symlink: " + rel);
+        throw e;
+      }
+      try {
+        fs.writeFileSync(fd, content);
+        fs.fchmodSync(fd, writeMode);
+      } finally {
+        fs.closeSync(fd);
+      }
       filesRestored++;
     }
     return { filesRestored };

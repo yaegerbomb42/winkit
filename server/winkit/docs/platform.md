@@ -41,6 +41,31 @@ stays local.
   credentials in the user's workspace connector vault via
   `daemon/platform/executor.mjs` — secrets are never returned or logged).
 
+## Extensions registry (connectors / MCP / skills)
+
+- Catalog (`daemon/platform/extensions.mjs`): the connector registry and the
+  capability catalog (MCP, markdown skills, bundles, reference-only entries)
+  normalized into one entry shape with `version`, permission `scopes`
+  (connector scopes verbatim; capability scopes derived from declared
+  auth/risk/sandbox facts), credential **names** only, and honest `health`.
+  Skill bodies never leave the daemon in catalog responses.
+- `GET /platform/extensions?q=…` — searchable catalog + per-user state +
+  health (`available|needs-credential|planned|disabled|ready|unavailable|
+  blocked`). `ready` means installed+enabled here, never "probed live";
+  live connector probing stays with the daemon's `/connectors/test` verify.
+- `POST /platform/extensions/:id/install|enable|disable|uninstall` — gates in
+  order: invalid/elevated manifests blocked; approval-required scopes need
+  `{approveScopes:true}` (428 `approval_required`); missing credentials
+  refuse (409 `needs_credential`, names + why only — presence derives from
+  connectors connected via the connect route above, never from secret
+  values); reference-only entries refuse with their reason. Markdown skills
+  install as real workspace skill files via the injected executor; MCP
+  entries without an installer are recorded `planned` (202), never installed.
+  `POST /platform/extensions/plan {task}` runs the capability auto-install
+  planner (agent self-managed; prompts only for missing credentials).
+  State persists per user under `platform/extensions/` with a capped journal;
+  credential entry itself stays in the connect flow/vault above.
+
 ## Approvals
 
 - Queue (`daemon/platform/approvals.mjs`): per-user store keyed by
