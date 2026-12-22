@@ -36,6 +36,7 @@
 // audit ring (hash-anchored).
 
 import { createHash } from "node:crypto";
+import { redactString } from "../../shared/redact.mjs";
 
 export const SYNC_LIMITS = Object.freeze({
   maxDevicesPerAccount: 16,
@@ -46,6 +47,7 @@ export const SYNC_LIMITS = Object.freeze({
   maxIdempotencyEntries: 10000,
   maxAuditEntries: 10000,
   maxLabelChars: 80,
+  maxAccounts: 100000,
 });
 
 export const SYNC_COLLECTIONS = Object.freeze(["settings", "contexts", "history", "artifacts"]);
@@ -82,6 +84,7 @@ export class SyncService {
     }
     let a = this.#accounts.get(accountId);
     if (!a && create) {
+      if (this.#accounts.size >= SYNC_LIMITS.maxAccounts) fail("capacity", "account capacity");
       a = { devices: new Map(), records: new Map(), seq: 0, retainedBytes: 0,
             idempotency: new Map(), audit: [], auditAnchor: "genesis" };
       this.#accounts.set(accountId, a);
@@ -105,7 +108,7 @@ export class SyncService {
     if (!validId(deviceId)) fail("invalid_device", "deviceId must match [A-Za-z0-9._-], 1-128 chars");
     if (a.devices.has(deviceId)) fail("device_exists", `device ${deviceId} already registered`);
     if (a.devices.size >= SYNC_LIMITS.maxDevicesPerAccount) fail("device_limit", "device limit reached; revoke one first");
-    const dev = { deviceId, label: String(label ?? "").slice(0, SYNC_LIMITS.maxLabelChars),
+    const dev = { deviceId, label: redactString(String(label ?? "").slice(0, 8192)).slice(0, SYNC_LIMITS.maxLabelChars),
                   registeredAt: this.#now(), revokedAt: null };
     a.devices.set(deviceId, dev);
     this.#audit(a, "device.register", { deviceId });
@@ -157,7 +160,9 @@ export class SyncService {
     const a = this.#acct(accountId, true);
     this.#writer(a, deviceId);
     this.#checkCollectionRecord(collection, recordId);
-    if (typeof ciphertext !== "string" || !ciphertext || !B64_RE.test(ciphertext)) {
+    if (typeof ciphertext !== "string" || !ciphertext ||
+        ciphertext.length > Math.ceil(SYNC_LIMITS.maxBlobBytes / 3) * 4 + 4 ||
+        !B64_RE.test(ciphertext)) {
       fail("invalid_ciphertext", "ciphertext must be non-empty base64");
     }
     const bytes = Buffer.from(ciphertext, "base64");
@@ -264,10 +269,10 @@ export class SyncService {
     const a = this.#acct(accountId);
     const body = {
       accountId, seq: a ? a.seq : 0, retainedBytes: a ? a.retainedBytes : 0,
-      devices: a ? [...a.devices.values()] : [],
-      records: a ? [...a.records.values()] : [],
+      devices: a ? [...a.devices.values()].map((d) => ({ ...d })) : [],
+      records: a ? [...a.records.values()].map((r) => ({ ...r })) : [],
       auditAnchor: a ? a.auditAnchor : "genesis",
-      audit: a ? a.audit : [],
+      audit: a ? a.audit.map((e) => ({ ...e })) : [],
     };
     return { ...body, integrity: hash(JSON.stringify(body)) };
   }
@@ -279,16 +284,66 @@ export class SyncService {
     if (typeof integrity !== "string" || hash(JSON.stringify(body)) !== integrity) {
       fail("snapshot_integrity", "snapshot integrity hash mismatch");
     }
+    const bad = (m) => fail("snapshot_integrity", m);
     if (!Array.isArray(body.devices) || !Array.isArray(body.records) || !Array.isArray(body.audit)
         || body.devices.length > SYNC_LIMITS.maxDevicesPerAccount
-        || body.records.length > SYNC_LIMITS.maxRecordsPerAccount) {
-      fail("snapshot_integrity", "snapshot shape/bounds invalid");
+        || body.records.length > SYNC_LIMITS.maxRecordsPerAccount
+        || body.audit.length > SYNC_LIMITS.maxAuditEntries
+        || body.audit.some((e) => !e || typeof e !== "object" || Array.isArray(e))
+        || typeof body.auditAnchor !== "string" || body.auditAnchor.length > 64
+        || !Number.isSafeInteger(body.seq) || body.seq < 0) {
+      bad("snapshot shape/bounds invalid");
     }
+    // Integrity is an unkeyed hash (corruption check, not authenticity):
+    // validate every field, recompute bytes from the ciphertext itself
+    // (a lying bytes:0 must not bypass the retained-bytes quota), and
+    // refuse seq regression (new writes would reuse cursors pullers
+    // already passed, silently dropping changes).
+    const devices = new Map();
+    for (const d of body.devices) {
+      if (!d || typeof d !== "object" || !validId(d.deviceId) || devices.has(d.deviceId)
+          || typeof d.label !== "string" || d.label.length > SYNC_LIMITS.maxLabelChars
+          || !Number.isFinite(d.registeredAt)
+          || !(d.revokedAt === null || Number.isFinite(d.revokedAt))) bad("device shape");
+      devices.set(d.deviceId, { deviceId: d.deviceId, label: redactString(d.label),
+        registeredAt: d.registeredAt, revokedAt: d.revokedAt });
+    }
+    const records = new Map();
+    let retained = 0, maxSeq = 0;
+    for (const r of body.records) {
+      if (!r || typeof r !== "object" || !SYNC_COLLECTIONS.includes(r.collection)
+          || !validId(r.recordId) || records.has(`${r.collection}/${r.recordId}`)
+          || !Number.isSafeInteger(r.version) || r.version < 1
+          || !Number.isSafeInteger(r.seq) || r.seq < 1 || r.seq > body.seq
+          || typeof r.deleted !== "boolean" || !validId(r.updatedBy)
+          || !Number.isFinite(r.updatedAt)) bad("record shape");
+      let bytes = 0;
+      if (r.deleted) {
+        if (r.ciphertext !== null || r.sha256 !== null) bad("tombstone shape");
+      } else {
+        if (typeof r.ciphertext !== "string" || !r.ciphertext
+            || r.ciphertext.length > Math.ceil(SYNC_LIMITS.maxBlobBytes / 3) * 4 + 4
+            || !B64_RE.test(r.ciphertext)
+            || typeof r.sha256 !== "string" || !SHA_RE.test(r.sha256)) bad("ciphertext shape");
+        const decoded = Buffer.from(r.ciphertext, "base64");
+        if (decoded.length > SYNC_LIMITS.maxBlobBytes
+            || createHash("sha256").update(decoded).digest("hex") !== r.sha256) bad("ciphertext hash");
+        bytes = decoded.length;
+        retained += bytes;
+        if (retained > SYNC_LIMITS.maxRetainedBytesPerAccount) bad("retained quota");
+      }
+      maxSeq = Math.max(maxSeq, r.seq);
+      records.set(`${r.collection}/${r.recordId}`, { collection: r.collection,
+        recordId: r.recordId, ciphertext: r.ciphertext, sha256: r.sha256, bytes,
+        version: r.version, seq: r.seq, deleted: r.deleted,
+        updatedBy: r.updatedBy, updatedAt: r.updatedAt });
+    }
+    if (body.seq < maxSeq) bad("seq regression");
     const a = this.#acct(accountId, true);
-    a.devices = new Map(body.devices.map((d) => [d.deviceId, { ...d }]));
-    a.records = new Map(body.records.map((r) => [`${r.collection}/${r.recordId}`, { ...r }]));
+    a.devices = devices;
+    a.records = records;
     a.seq = body.seq;
-    a.retainedBytes = [...a.records.values()].reduce((n, r) => n + (r.deleted ? 0 : r.bytes || 0), 0);
+    a.retainedBytes = retained;
     a.audit = body.audit.map((e) => ({ ...e }));
     a.auditAnchor = body.auditAnchor;
     a.idempotency = new Map(); // keys do not survive restore; CAS still guards writes

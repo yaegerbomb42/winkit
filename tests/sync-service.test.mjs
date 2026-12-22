@@ -106,3 +106,44 @@ test("snapshot/restore roundtrip with integrity; tamper refused", () => {
   assert.equal(code(() => svc().restore("alice", tampered)), "snapshot_integrity");
   assert.equal(code(() => svc().restore("bob", snap)), "snapshot_account");
 });
+
+test("audit-fix: snapshot copy, label redacted, restore validates quota/seq/shapes", () => {
+  const s = svc();
+  s.registerDevice("alice", { deviceId: "mac", label: "key sk-ant-" + "x".repeat(30) });
+  assert.ok(!s.listDevices("alice")[0].label.includes("sk-ant-"));
+  put(s);
+  const snap = s.snapshot("alice");
+  snap.records[0].ciphertext = "TAMPERED";
+  snap.devices[0].revokedAt = 123;
+  snap.audit.push({ forged: true });
+  assert.notEqual(s.get("alice", "settings", "prefs").ciphertext, "TAMPERED");
+  assert.equal(s.listDevices("alice")[0].revokedAt, null);
+  assert.ok(!s.auditLog("alice").some((e) => e.forged));
+
+  // Forged snapshots with recomputed integrity: bytes lie + seq regression.
+  const forge = (body) => ({ ...body,
+    integrity: createHash("sha256").update(JSON.stringify(body)).digest("hex") });
+  const big = Buffer.alloc(SYNC_LIMITS.maxBlobBytes, 7);
+  const bigCt = big.toString("base64");
+  const bigSha = createHash("sha256").update(big).digest("hex");
+  const device = { deviceId: "mac", label: "", registeredAt: 0, revokedAt: null };
+  const rec = (i, over = {}) => ({ collection: "settings", recordId: "r" + i,
+    ciphertext: bigCt, sha256: bigSha, bytes: 0, version: 1, seq: 1,
+    deleted: false, updatedBy: "mac", updatedAt: 0, ...over });
+  assert.equal(code(() => svc().restore("alice", forge({
+    accountId: "alice", seq: 1, retainedBytes: 0, devices: [device],
+    records: Array.from({ length: 100 }, (_, i) => rec(i)),
+    auditAnchor: "genesis", audit: [],
+  }))), "snapshot_integrity"); // 100MiB claimed as bytes:0
+  const ct = blob("hello");
+  assert.equal(code(() => svc().restore("alice", forge({
+    accountId: "alice", seq: 0, retainedBytes: 5, devices: [device],
+    records: [rec(1, { ciphertext: ct, sha256: sha(ct), bytes: 5, seq: 99 })],
+    auditAnchor: "genesis", audit: [],
+  }))), "snapshot_integrity"); // seq regression drops future pulls
+  assert.equal(code(() => svc().restore("alice", forge({
+    accountId: "alice", seq: 1, retainedBytes: 0, devices: [device, device],
+    records: [], auditAnchor: "genesis",
+    audit: Array(SYNC_LIMITS.maxAuditEntries + 1).fill({}),
+  }))), "snapshot_integrity");
+});
