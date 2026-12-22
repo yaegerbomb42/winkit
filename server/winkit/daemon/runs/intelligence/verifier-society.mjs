@@ -555,9 +555,15 @@ export class VerifierSociety {
     const base = { verifierId: verifier.id, kind: verifier.kind ?? "custom", phase };
     if (appliesError) {
       entry.record.errors++;
+      // appliesError is a { error } wrapper: appliesTo may throw null /
+      // undefined / a string, and a falsy throw must still abstain, never
+      // fall through to running the verifier (fail-open).
+      const thrown = appliesError.error;
+      const message = thrown instanceof Error ? thrown.message : String(thrown);
       return { ...base, verdict: "abstain", tier: tierOf(verifier.kind),
         confidence: 0, weight: this.weightOf(verifier.id),
-        reasons: [`appliesTo error: ${appliesError.message}`], evidence: [] };
+        reasons: [`appliesTo error: ${message.slice(0, MAX_REASON_CHARS)}`],
+        evidence: [] };
     }
     try {
       const fn = phase === "challenge" && typeof verifier.challenge === "function"
@@ -644,7 +650,7 @@ export class VerifierSociety {
         } catch (err) {
           // A crashing eligibility check abstains visibly; it neither
           // crashes the verdict nor silently drops the verifier.
-          appliesErrors.set(entry, err);
+          appliesErrors.set(entry, { error: err });
         }
       }
       eligible.push(entry);

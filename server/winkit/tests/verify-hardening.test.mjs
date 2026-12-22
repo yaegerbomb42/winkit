@@ -125,6 +125,20 @@ test("appliesTo throwing abstains visibly instead of crashing verify", async () 
   assert.match(r.votes[0].reasons.join(" "), /boom/);
 });
 
+test("appliesTo throwing a falsy/non-Error value still abstains (no fail-open)", async () => {
+  for (const thrown of [null, undefined, "boom-str", 42]) {
+    const s = society();
+    s.register({
+      id: "broken", kind: "model",
+      appliesTo: () => { throw thrown; },
+      verify: () => ({ verdict: "accept", confidence: 1 }),
+    });
+    const r = await s.verify({ text: "x" });
+    assert.notEqual(r.decision, "accept", `thrown=${String(thrown)}`);
+    assert.equal(r.votes[0].verdict, "abstain", `thrown=${String(thrown)}`);
+  }
+});
+
 // ---- stakes fail closed ------------------------------------------------------
 
 test("garbled stakes fail closed to human, never downgrade to low", async () => {
