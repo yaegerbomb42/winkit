@@ -161,6 +161,26 @@ export class VmLifecycle {
   }
 
   async #startContainer(userId, session) {
+    // Every fresh container start passes the same gate ensure() applies
+    // before requesting: corrupt durable journal refuses, and a
+    // previous-life orphan on this workspace is stopped (or unknown
+    // state refuses) before a second writer starts. POST /sessions,
+    // sweep admit, resume-from-yielded and ensure-driving-`starting`
+    // all land here; only ensure's no-session path checked before, so
+    // the others started beside a live orphan. Refusal leaves the
+    // session `starting`: sweep/ensure re-drive admit once docker or
+    // the journal is repaired, and idle expiry is the backstop —
+    // `uncertain` would wedge the slot forever (it never expires).
+    // One live session per user (manager.request) means a durable
+    // container name here is never another live session's container.
+    const durable = deriveDurableState(this.rootDir, userId);
+    if (durable.journalCorruptAt != null) {
+      return { ok: false, code: "JOURNAL_CORRUPT", corruptAt: durable.journalCorruptAt,
+        error: "durable journal failed verification; refusing to start on unverified state",
+        session: this.manager.get(session.id) };
+    }
+    const reconciled = await this.#reconcileOrphan(userId, durable);
+    if (!reconciled.ok) return { ...reconciled, session: this.manager.get(session.id) };
     const containerName = `winkit-computer-${session.id}`;
     const { journal, intent, error } = this.#intent(userId,
       { action: "start", sessionId: session.id, containerName });
