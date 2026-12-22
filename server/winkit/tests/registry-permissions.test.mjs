@@ -70,6 +70,59 @@ test("authorize: unknown connector/action denied; approval actions need an appro
   assert.match(r.reason, /gmail\.send|approval/);
 });
 
+test("authorize: grant must cover the action's own scope, not just any scope", () => {
+  // Wrong-scope grants: an approval scope for one action must not
+  // authorize a different approval/write/read action.
+  const denied = [
+    ["gmail", "email.send", ["gmail.delete"], "gmail.send"],
+    ["gmail", "email.delete", ["gmail.send"], "gmail.delete"],
+    ["gmail", "email.search", ["gmail.send"], "gmail.readonly"],
+    ["gmail", "draft.create", ["gmail.readonly"], "gmail.compose"],
+    ["github", "pr.merge", ["issues:write"], "pull_requests:write"],
+    ["github", "issue.create", ["pull_requests:write"], "issues:write"],
+    ["github", "repo.list", ["issues:write"], "repo:read"],
+    ["drive", "file.upload", ["drive.delete"], "drive.file"],
+    ["drive", "file.delete", ["drive.file"], "drive.delete"],
+    ["calendar", "event.create", ["calendar.delete"], "calendar.events"],
+    ["calendar", "event.delete", ["calendar.events"], "calendar.delete"],
+    ["slack", "channel.list", ["chat:write"], "channels:read"],
+    ["slack", "chat.postMessage", ["channels:read"], "chat:write"],
+    ["search", "web.fetch", ["web.search"], "web.fetch"],
+    ["search", "web.search", ["web.fetch"], "web.search"],
+    ["media", "image.generate", ["media:transcribe"], "media:generate"],
+    ["media", "audio.transcribe", ["media:generate"], "media:transcribe"],
+  ];
+  for (const [id, action, grant, needed] of denied) {
+    const r = authorizeConnectorAction(id, action, grant);
+    assert.equal(r.allowed, false, `${id} ${action} with ${grant} must deny`);
+    assert.equal(r.requiredScope, needed, `${id} ${action} names its scope`);
+    assert.match(r.reason, new RegExp(needed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  }
+  // Exact-scope grants still authorize.
+  const allowed = [
+    ["gmail", "email.send", ["gmail.send"]],
+    ["gmail", "draft.create", ["gmail.compose"]],
+    ["github", "pr.merge", ["pull_requests:write"]],
+    ["github", "issue.create", ["issues:write"]],
+    ["drive", "file.upload", ["drive.file"]],
+    ["calendar", "event.create", ["calendar.events"]],
+    ["slack", "chat.postMessage", ["chat:write"]],
+    ["search", "web.fetch", ["web.fetch"]],
+    ["media", "audio.transcribe", ["media:transcribe"]],
+  ];
+  for (const [id, action, grant] of allowed) {
+    assert.equal(authorizeConnectorAction(id, action, grant).allowed, true, `${id} ${action} with ${grant}`);
+  }
+  // Unmappable mutation on a registry connector default-denies even with a
+  // full grant (no scope can be proven to cover it).
+  const full = ["repo:read", "issues:write", "pull_requests:write"];
+  assert.equal(authorizeConnectorAction("github", "repo.create", full).allowed, false);
+  assert.equal(authorizeConnectorAction("calendar", "event.publish",
+    ["calendar.readonly", "calendar.events", "calendar.delete"]).allowed, false);
+  assert.equal(authorizeConnectorAction("drive", "file.publish",
+    ["drive.readonly", "drive.file", "drive.delete"]).allowed, false);
+});
+
 test("routes: connect rejects scope escalation; approvals default-deny unknown registry actions and record risk", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-regperm-"));
   const connected = [];
