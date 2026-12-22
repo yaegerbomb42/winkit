@@ -14,7 +14,11 @@ export const DESTRUCTIVE_COMMAND =
 // already cover the payment cases.
 export const HIGH_STAKES_ACTION = /\b(pay|payment|purchase|buy now|checkout\s+(?:page|cart|order|payment|now)|place order|delete account|transfer|send email|send message|publish|wire funds)\b/i;
 
-const EXTERNAL_SIDE_EFFECT_WORDS = new Set(["send", "publish", "post", "email", "deploy"]);
+const EXTERNAL_SIDE_EFFECT_WORDS = new Set([
+  "send", "publish", "post", "email", "deploy", "merge", "pay", "payment",
+  "purchase", "charge", "transfer", "wire", "refund", "submit", "upload",
+  "invite", "share", "revoke", "remove", "trash", "wipe",
+]);
 
 /**
  * Classifies a tool call into read / write / execute / destructive_or_external.
@@ -31,7 +35,8 @@ const EXTERNAL_SIDE_EFFECT_WORDS = new Set(["send", "publish", "post", "email", 
  * model-controlled and must never lower risk. */
 const ACTION_RISK = new Map([
   ...["send", "publish", "post", "deploy", "schedule", "share", "invite", "transfer", "pay",
-      "delete", "remove", "trash", "restore", "reset", "wipe", "revoke", "kill"]
+      "delete", "remove", "trash", "restore", "reset", "wipe", "revoke", "kill",
+      "merge", "submit", "upload", "charge", "refund"]
     .map((a) => [a, "destructive_or_external"]),
   ...["create", "update", "upsert", "edit", "write", "draft", "add", "generate", "checkpoint", "resume", "tick", "deadline"]
     .map((a) => [a, "write"]),
@@ -61,7 +66,7 @@ export function classifyToolRisk(name, input = {}) {
   // approval-gated as external actions. A strong verb (send/delete/publish/…)
   // anywhere in the name still wins over the safe verb.
   const SAFE_VERBS = new Set(["draft", "read", "search", "list", "get", "fetch"]);
-  const STRONG_VERBS = new Set(["send", "publish", "post", "deploy", "delete", "remove", "trash"]);
+  const STRONG_VERBS = new Set(["send", "publish", "post", "deploy", "delete", "remove", "trash", "merge", "pay", "payment", "charge", "transfer", "submit", "upload", "invite", "revoke", "wipe"]);
   if (words.some((w) => SAFE_VERBS.has(w)) && !words.some((w) => STRONG_VERBS.has(w))) return "read";
   if (words.some((w) => EXTERNAL_SIDE_EFFECT_WORDS.has(w))) return "destructive_or_external";
   return "read";
