@@ -179,9 +179,14 @@ const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit", "Crea
 export function extractArtifacts(frames) {
   const files = new Map();
   let output = null;
-  const ordered = [...(Array.isArray(frames) ? frames : [])]
-    .filter((f) => f && Number.isSafeInteger(f.seq))
-    .sort((a, b) => a.seq - b.seq);
+  // Same seq-dedupe as buildReplaySteps (first frame wins): a re-appended
+  // journal frame must not inflate edit counts in the replay view.
+  const bySeq = new Map();
+  for (const f of Array.isArray(frames) ? frames : []) {
+    if (!f || !Number.isSafeInteger(f.seq)) continue;
+    if (!bySeq.has(f.seq)) bySeq.set(f.seq, f);
+  }
+  const ordered = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   for (const f of ordered) {
     if (f.type === "assistant" && Array.isArray(f.message?.content)) {
       for (const block of f.message.content) {
@@ -317,11 +322,26 @@ export function replayPayload(meta, frames, { now = Date.now(), integrity = null
  * derived steps/artifacts (never raw frames), then deep-redacted. The prompt
  * itself is not included beyond its derived title.
  */
+// Public share payload bounds (estimates): a 50k-frame run otherwise
+// serializes to ~33MB through the unauthenticated share route. Totals stay
+// honest so a truncated share never pretends to be the whole trajectory.
+export const SHARED_STEPS_MAX = 2000;
+export const SHARED_ARTIFACTS_MAX = 500;
+
 export function sharedRunPayload(meta, frames, { now = Date.now() } = {}) {
   const payload = replayPayload(meta, frames, { now });
   if (!payload) return null;
-  const { integrity, ...rest } = payload;
-  return redactForShare({ ...rest, shared: true, readOnly: true });
+  const { integrity, steps, artifacts, ...rest } = payload;
+  return redactForShare({
+    ...rest,
+    steps: steps.slice(0, SHARED_STEPS_MAX),
+    stepsTotal: steps.length,
+    artifacts: artifacts.slice(0, SHARED_ARTIFACTS_MAX),
+    artifactsTotal: artifacts.length,
+    truncated: steps.length > SHARED_STEPS_MAX || artifacts.length > SHARED_ARTIFACTS_MAX,
+    shared: true,
+    readOnly: true,
+  });
 }
 
 /* ───────────────────────── share tokens ───────────────────────── */
@@ -338,13 +358,17 @@ const hashToken = (token) => crypto.createHash("sha256").update(String(token)).d
  * semantics inherited from the runs dir). Records hold only the token hash,
  * the single run they scope to, and expiry/revocation state.
  */
+export const SHARE_MAX_PER_RUN = 50; // estimate: live links per run
+
 export class ShareStore {
-  constructor({ dir, now = Date.now, randomBytes = crypto.randomBytes } = {}) {
+  constructor({ dir, now = Date.now, randomBytes = crypto.randomBytes, maxSharesPerRun = SHARE_MAX_PER_RUN } = {}) {
     if (!dir) throw new Error("ShareStore requires a dir");
     this.dir = dir;
     this.file = path.join(dir, "shares.json");
     this.now = now;
     this.randomBytes = randomBytes;
+    const cap = Math.floor(Number(maxSharesPerRun));
+    this.maxSharesPerRun = Number.isFinite(cap) && cap >= 1 ? Math.min(1000, cap) : SHARE_MAX_PER_RUN;
   }
   read() {
     try {
@@ -375,7 +399,15 @@ export class ShareStore {
       expiresAt: this.now() + ttl,
       revokedAt: null,
     };
-    this.write([...this.live(), record]);
+    // Bound live links per run (oldest evicted first; other runs untouched):
+    // create() rewrites the whole store, so unbounded links are quadratic
+    // write/parse cost plus unbounded disk. Evicted tokens resolve null,
+    // exactly like revoked/expired ones.
+    const live = this.live();
+    const mine = live.filter((s) => s.runId === runId)
+      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+    const evict = new Set(mine.slice(0, Math.max(0, mine.length + 1 - this.maxSharesPerRun)).map((s) => s.id));
+    this.write([...live.filter((s) => !evict.has(s.id)), record]);
     return { id: record.id, token, runId, createdAt: record.createdAt, expiresAt: record.expiresAt };
   }
   /** Public listing for one run — ids and dates only, never token material. */

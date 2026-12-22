@@ -430,6 +430,11 @@
         <div class="key-row"><input id="api-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key"><button class="ghost" id="key-toggle" type="button" aria-pressed="false">Show</button></div>
         <p class="hint" id="key-hint"></p>
       </div>
+      <div class="field" id="vault-field">
+        <label for="vault-pass">Encrypted vault (optional)</label>
+        <div class="key-row"><input id="vault-pass" type="password" autocomplete="off" spellcheck="false" placeholder="Vault passphrase (8+ chars)"><button class="ghost" id="vault-action" type="button">Enable vault</button></div>
+        <p class="hint" id="vault-status">Keys are stored in this browser. Enable the vault to encrypt them at rest with a passphrase; a forgotten passphrase cannot be recovered.</p>
+      </div>
       <div class="field" id="account-field" hidden>
         <label for="account-id">Cloudflare account id</label>
         <input id="account-id" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Your Cloudflare account id">
@@ -875,7 +880,89 @@ for (const [id, c] of Object.entries(settings.customProviders || {})) {
   if (base) PROVIDERS[id] = { name: c.name || id, tagline: "", base, keyUrl: (typeof c.doc === "string" && c.doc.startsWith("https://")) ? c.doc : "", keyHint: "", note: "", freeModels: [], defaultModel: "", paceMs: 0 };
 }
 let strangerAssignment = { experiment: "", variant: "" };
-function saveSettings() { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* storage full/blocked: run still works this session */ } }
+const VAULT_KEY = "winkit.v2.browserVault";
+let vaultSession = null;
+function vaultBlob() { try { return JSON.parse(localStorage.getItem(VAULT_KEY) || "null"); } catch { return null; } }
+function persistSettings() {
+  try {
+    const persisted = vaultBlob() ? { ...settings, keys: {}, daemonToken: "" } : settings;
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(persisted));
+  } catch { /* storage full/blocked: run still works this session */ }
+}
+function saveSettings() {
+  if (vaultSession) {
+    // Vault first, scrubbed settings second: a crash mid-save leaves the
+    // previous consistent vault+settings pair, never scrubbed settings
+    // pointing at a vault that lacks the new key.
+    syncVaultFromSettings().then(persistSettings, persistSettings);
+    return;
+  }
+  persistSettings();
+  if (vaultBlob() && (Object.values(settings.keys || {}).some(Boolean) || settings.daemonToken)) {
+    // Locked vault cannot encrypt a newly pasted key. Never persist it in
+    // plaintext and never drop it silently: it works this session, and
+    // unlocking merges it into the vault (see unlock handler).
+    const st = document.getElementById("vault-status");
+    if (st) st.textContent = "Vault locked: new key works this session only. Unlock the vault to save it encrypted.";
+  }
+}
+let vaultSyncChain = Promise.resolve();
+function syncVaultFromSettings() {
+  // Serialize syncs instead of dropping concurrent saves: each queued run
+  // re-reads settings, so the last save always lands in the vault blob.
+  vaultSyncChain = vaultSyncChain.then(async () => {
+    if (!vaultSession) return;
+    const session = vaultSession;
+    const want = {};
+    for (const [id, v] of Object.entries(settings.keys || {})) if (v) want["provider:" + id] = v;
+    if (settings.daemonToken) want["daemon:token"] = settings.daemonToken;
+    for (const name of session.names()) if (!(name in want)) await session.delete(name);
+    for (const [name, v] of Object.entries(want)) if (session.get(name) !== v) await session.set(name, v);
+    if (vaultSession === session) localStorage.setItem(VAULT_KEY, JSON.stringify(session.blob()));
+  }).catch(() => { /* vault stays as last persisted; keys remain in memory */ });
+  return vaultSyncChain;
+}
+function renderVaultState() {
+  const btn = document.getElementById("vault-action"), st = document.getElementById("vault-status");
+  if (!btn || !st) return;
+  if (vaultSession) { btn.textContent = "Lock vault"; st.textContent = "Vault unlocked: keys encrypted at rest, held in memory only this session."; }
+  else if (vaultBlob()) { btn.textContent = "Unlock vault"; st.textContent = "Vault locked: saved keys are encrypted. Enter your passphrase to unlock."; }
+  else { btn.textContent = "Enable vault"; }
+}
+document.addEventListener("DOMContentLoaded", () => {
+  renderVaultState();
+  const btn = document.getElementById("vault-action");
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    const pass = document.getElementById("vault-pass").value;
+    const st = document.getElementById("vault-status");
+    try {
+      if (vaultSession) { vaultSession.lock(); vaultSession = null; settings.keys = {}; settings.daemonToken = ""; }
+      else if (vaultBlob()) {
+        vaultSession = await WinkitBrowserVault.unlockVault(vaultBlob(), pass);
+        // Keys pasted while locked (session-only) win over vault entries
+        // and are merged in below, not overwritten by the unlock.
+        const pendingKeys = { ...(settings.keys || {}) }, pendingToken = settings.daemonToken;
+        settings.keys = {};
+        for (const name of vaultSession.names()) {
+          if (name.startsWith("provider:")) settings.keys[name.slice(9)] = vaultSession.get(name);
+          if (name === "daemon:token") settings.daemonToken = vaultSession.get(name);
+        }
+        for (const [id, v] of Object.entries(pendingKeys)) if (v) settings.keys[id] = v;
+        if (pendingToken) settings.daemonToken = pendingToken;
+        saveSettings();
+      } else {
+        const { blob, scrubbed } = await WinkitBrowserVault.migrateSettings(settings, pass);
+        localStorage.setItem(VAULT_KEY, JSON.stringify(blob));
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(scrubbed));
+        vaultSession = await WinkitBrowserVault.unlockVault(blob, pass);
+      }
+      document.getElementById("vault-pass").value = "";
+      renderVaultState();
+      if (typeof renderSetup === "function") renderSetup();
+    } catch (e) { st.textContent = "Vault: " + (e && e.message ? e.message : "failed"); }
+  });
+});
 
 /* Provider health: evidence from this browser only — validation and run
    outcomes with timestamps/latency. No provider balance is claimed. */
@@ -916,7 +1003,7 @@ function saveRun(run) {
    prompt can use are kept (last 12, capped), and never any key material.
    The in-flight step at interruption is UNCERTAIN and is redone from the
    last completed note; completed steps are not. */
-function makeCheckpoint(step, notes, providerId, model) {
+function makeCheckpoint(step, notes, providerId, model, roleState) {
   const n = Math.trunc(Number(step));
   return {
     v: 1,
@@ -926,7 +1013,12 @@ function makeCheckpoint(step, notes, providerId, model) {
       .slice(-12)
       .map((x) => x.slice(0, 4000)),
     providerId: String(providerId || ""),
-    model: String(model || "")
+    model: String(model || ""),
+    roleState: roleState && typeof roleState === "object" ? {
+      completed: (Array.isArray(roleState.completed) ? roleState.completed : [])
+        .filter((x) => typeof x === "string").slice(0, 9),
+      engineerDone: !!roleState.engineerDone
+    } : { completed: [], engineerDone: false }
   };
 }
 function resumableCheckpoint(run) {
@@ -936,7 +1028,7 @@ function resumableCheckpoint(run) {
   const cp = run.checkpoint;
   if (!cp || typeof cp !== "object" || cp.v !== 1) return null;
   if (!Number.isFinite(Number(cp.step)) || !Array.isArray(cp.notes)) return null;
-  return makeCheckpoint(cp.step, cp.notes, cp.providerId, cp.model);
+  return makeCheckpoint(cp.step, cp.notes, cp.providerId, cp.model, cp.roleState);
 }
 
 /* ---------- analytics (local log + anonymous funnel counts) ----------
@@ -1852,7 +1944,7 @@ function verifyMessages(task, output, level) {
         : "Check each factual claim is supported inside the output itself; unsupported claims are issues.";
   return [
     { role: "system", content:
-      "You are Winkit's verifier, a separate context from the agent that produced the output. " +
+      "You are Winkit's Validators role, an independent context from the agent that produced the output. " +
       "You have no tools and cannot check anything outside the text below. " + strict + " " +
       "Reply in exactly this shape:\nVERDICT: verified or uncertain\nISSUES: none, or a short list of blocking problems. " +
       "Say verified only if the output fully satisfies the task with no blocking issues. " +
@@ -3353,7 +3445,7 @@ function parseStep(text) {
     output: get("OUTPUT")
   };
 }
-function trajectoryMessages(task, preset, notes, phase) {
+function trajectoryMessages(task, preset, notes, phase, role) {
   const budget = preset.ms;
   const left = budget == null ? "no fixed budget; finish when verifiably done" : fmtDuration(Math.max(0, budget - active.elapsedMs)) + " left";
   const cfg = runConfig();
@@ -3369,8 +3461,12 @@ function trajectoryMessages(task, preset, notes, phase) {
       : cfg.effort === "max" ? "Effort max: explore alternatives and verify thoroughly. "
       : "Effort balanced: solid work, one verification pass. ");
   const localSkills = cfg.tools === "off" || typeof window.winkitLocalSkills !== "function" ? "" : window.winkitLocalSkills();
+  const roleLine = role && window.WinkitFormless ? window.WinkitFormless.rolePrompt(role) + " " +
+    (role.id === "engineers" ? "STATUS: done means implementation is complete; review roles still follow before delivery. "
+      : role.id === "synthesizers" ? "STATUS: done with the complete final OUTPUT. "
+      : "Always reply STATUS: continue; later roles still follow. ") : "";
   const system =
-    "You are Winkit, running one autonomous trajectory in the user's browser. " + configLine +
+    "You are Winkit, running one autonomous trajectory in the user's browser. " + roleLine + configLine +
     (localSkills ? "Enabled browser-local skills (user-installed in this tab):\n" + localSkills + "\n" : "") +
     "You have no tools here: no filesystem, no shell, no browsing. Never claim you ran, checked, sent, or changed anything outside this conversation. " +
     "Work the task by reasoning, drafting, checking your own work, and revising. Be concrete and honest about what you cannot verify. " +
@@ -3414,7 +3510,15 @@ function fallbackCandidates(primaryId) {
   }
   return out.slice(0, 2);
 }
-async function chatWithRetries(id, key, model, messages, deadlineMs) {
+function roleModel(id, baseModel, role) {
+  if (!role) return baseModel;
+  const known = (Array.isArray(settings.validated[id]) ? settings.validated[id] : [])
+    .filter((m) => m && m !== "openrouter/free");
+  if (known.length < 2) return baseModel;
+  const sorted = [...known].sort((a, b) => modelScore(b) - modelScore(a));
+  return role.routeTier === "fast" ? sorted[sorted.length - 1] : sorted[0];
+}
+async function chatWithRetries(id, key, model, messages, deadlineMs, opts) {
   let attempt = 0;        /* 429/5xx retries on the last candidate */
   let emptyRetries = 0;   /* empty answers: max 2 retries, then fallback */
   const knownHere = Array.isArray(settings.validated[id]) ? settings.validated[id] : [];
@@ -3466,7 +3570,7 @@ async function chatWithRetries(id, key, model, messages, deadlineMs) {
         const cfg = runConfig(), p = PROVIDERS[cand.id];
         const powerMatches = cfg.power === "ollama" ? !!p.local
           : cfg.power === "paid" ? !!p.notFree : (!p.local && !p.notFree);
-        if (powerMatches && (settings.providerId !== cand.id || settings.model !== cand.model)) {
+        if (!(opts && opts.noSaveRoute) && powerMatches && (settings.providerId !== cand.id || settings.model !== cand.model)) {
           settings.providerId = cand.id;
           settings.model = cand.model;
           saveSettings();
@@ -3559,11 +3663,21 @@ async function runInBrowser(task, preset, resume) {
   if (resume) journal("resumed", "Resumed from checkpoint at step " + resume.step + " on " + p.name + " (" + model + "): " +
     resume.notes.length + " completed step note(s) restored, " + fmtTokens(runTokens(run).total) +
     " tokens already spent stay counted, and completed steps are not re-executed. The step in flight when the tab closed is UNCERTAIN and is redone from the last completed note.");
-  else run.checkpoint = makeCheckpoint(0, [], id, model);
+  else run.checkpoint = makeCheckpoint(0, [], id, model, { completed: [], engineerDone: false });
   if (!resume) journal("start", "Config: " + configSummaryText() + (runConfig().vm === "on" ? ". Local VM is on but no paired daemon answered, so this run has no computer — pair a daemon for the VM." : ".") + " Trajectory started in this tab on " + p.name + " (" + model + "), budget " + preset.label +
     (budget == null ? "." : ", with the last " + fmtDuration(reserve) + " reserved to write the output.") +
     " Closing this tab stops the run; pair a local daemon for runs that outlive the tab.");
   const notes = resume ? resume.notes.slice() : [];
+  const rolePlan = window.WinkitFormless
+    ? window.WinkitFormless.rolePlan(task, { effort: runConfig().effort })
+    : { roles: [] };
+  const roleState = resume && resume.roleState
+    ? { completed: [...(resume.roleState.completed || [])], engineerDone: !!resume.roleState.engineerDone }
+    : { completed: [], engineerDone: false };
+  let lastRoleId = "";
+  if (rolePlan.roles.length) journal("role-plan",
+    window.WinkitFormless.roleLine(rolePlan) +
+    ". One agent morphing through intelligence roles in a single trajectory; checkpoint at every role boundary; Validators see task + output only.");
   const maxSteps = (budget == null ? 120 : 400) * (runConfig().effort === "fast" ? 0.5 : runConfig().effort === "max" ? 1.5 : 1);
   let step = resume ? resume.step : 0, lastCallAt = -Infinity, finalOutput = null, failure = null, modelDone = false;
   try {
@@ -3575,23 +3689,46 @@ async function runInBrowser(task, preset, resume) {
       if (pace > 0 && step > 0) { setStep("Pacing requests to stay inside the free tier…"); await paceWait(pace); }
       if (!active || active.killed) break;
       if (budget != null && active.elapsedMs >= budget - reserve) break;
+      const role = window.WinkitFormless ? window.WinkitFormless.nextRole(rolePlan, roleState) : null;
+      if (role && role.id === "validators") break; /* validators = verify pass below */
       step++;
-      setStep("Step " + step + ": working…");
+      if (role && role.id !== lastRoleId) {
+        journal("role", "Morph: " + (lastRoleId || "formless") + " → " + role.label +
+          " (" + role.responsibility + ") · route tier " + role.routeTier +
+          " · contexts " + role.contexts.join("+") + " · checkpoint at boundary.");
+        lastRoleId = role.id;
+      }
+      setStep("Step " + step + (role ? " · " + role.label : "") + ": working…");
       lastCallAt = active.elapsedMs;
-      const text = await chatWithRetries(id, key, model,
-        trajectoryMessages(task, preset, notes, "work"),
-        budget == null ? null : budget - reserve);
+      const stepModel = roleModel(id, model, role);
+      const text = await chatWithRetries(id, key, stepModel,
+        trajectoryMessages(task, preset, notes, "work", role),
+        budget == null ? null : budget - reserve,
+        stepModel !== model ? { noSaveRoute: true } : null);
       if (!active || active.killed) break;
       const parsed = parseStep(text);
       setStep(parsed.step);
-      notes.push(parsed.work);
-      run.checkpoint = makeCheckpoint(step, notes, id, model);
-      journal("step " + step, parsed.step + "\n" + parsed.work.slice(0, 3000));
-      if (parsed.done) {
+      notes.push((role ? "[" + role.label + "] " : "") + parsed.work);
+      journal("step " + step, (role ? role.label + " · " : "") + parsed.step + "\n" + parsed.work.slice(0, 3000));
+      if (role && role.id !== "engineers" && !roleState.completed.includes(role.id)) {
+        roleState.completed.push(role.id);
+        journal("checkpoint", "Role boundary checkpoint: " + role.label + " complete at step " + step + ".");
+      }
+      if (parsed.done && (!role || role.id === "synthesizers")) {
         modelDone = true;
         if (parsed.output) { finalOutput = parsed.output; }
+        run.checkpoint = makeCheckpoint(step, notes, id, model, roleState);
         break;
       }
+      if (parsed.done && role && role.id === "engineers") {
+        roleState.engineerDone = true;
+        if (!roleState.completed.includes("engineers")) roleState.completed.push("engineers");
+        if (parsed.output) finalOutput = parsed.output; /* draft; review roles + synthesizers refine it */
+        journal("checkpoint", "Role boundary checkpoint: Engineers complete at step " + step +
+          "; review roles follow before delivery. Draft output held, not delivered yet.");
+      }
+      run.checkpoint = makeCheckpoint(step, notes, id, model, roleState);
+      if (role && role.id === "synthesizers") { finalOutput = null; break; } /* synthesizer final-output call below */
     }
   } catch (err) {
     if (active && !active.killed && !(err && err.name === "AbortError")) failure = err;
@@ -3616,7 +3753,7 @@ async function runInBrowser(task, preset, resume) {
       const pace = p.paceMs - (active.elapsedMs - lastCallAt);
       if (pace > 0) await paceWait(Math.min(pace, Math.max(0, (budget == null ? pace : budget - active.elapsedMs - 5000))));
       const text = await chatWithRetries(id, key, model,
-        trajectoryMessages(task, preset, notes, "final"), budget);
+        trajectoryMessages(task, preset, notes, "final", rolePlan.roles.find((r) => r.id === "synthesizers") || null), budget);
       const parsed = parseStep(text);
       finalOutput = parsed.output || parsed.work || text;
       journal("output", "Output written (" + finalOutput.length + " characters).");
@@ -3639,7 +3776,8 @@ async function runInBrowser(task, preset, resume) {
   if (budget != null && !modelDone && active.elapsedMs > budget) {
     journal("verification", "Verify pass skipped: the deadline is already spent, so this output is unverified — UNCERTAIN until checked.");
   } else {
-    setStep("Verifying the output…");
+    journal("role", "Morph: " + (lastRoleId || "formless") + " → Validators (independent context) — task + output only, never work notes.");
+    setStep("Validators (independent context): verifying the output…");
     try {
       const pace = p.paceMs - (active.elapsedMs - lastCallAt);
       if (pace > 0) await paceWait(Math.min(pace, 7000));
@@ -4506,6 +4644,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 </script>
+<script src="./assets/browser-vault.js"></script>
 <script src="./assets/catalog-pipeline.js"></script>
 <script src="./assets/provider-picker.js"></script>
 <script src="./assets/entity-graph.js"></script>

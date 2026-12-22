@@ -22,6 +22,68 @@
       contexts:["task","memory"], tools:["files","web search"], skills:["planning"],
       route:"auto (many models)", verify:"separate-context verify", budget:"balanced" },
   ];
+
+  /* Nine intelligence roles: one agent morphing through phases inside a
+     single trajectory/context, not nine separate agents. Each role gets
+     its own model-routing tier, context plugs, and a checkpoint at its
+     boundary. Validators run in an independent context (task + output
+     only) so they cannot rubber-stamp the work. */
+  const ROLES = [
+    { id:"architect", label:"Architect", responsibility:"develop the overall solution, decompose the task, name done conditions and risks",
+      routeTier:"strong", contexts:["task","memory","docs"], checkpoint:true },
+    { id:"researchers", label:"Researchers", responsibility:"investigate independent approaches and evidence in parallel contexts",
+      routeTier:"fast", contexts:["task","web","docs"], checkpoint:true },
+    { id:"engineers", label:"Engineers", responsibility:"implement the components and make concrete progress",
+      routeTier:"strong", contexts:["task","repo","files","tools"], checkpoint:true },
+    { id:"critics", label:"Critics", responsibility:"find weaknesses, contradictions, and missing requirements",
+      routeTier:"reasoning", contexts:["task","work"], checkpoint:true },
+    { id:"mathematicians", label:"Mathematicians", responsibility:"verify calculations, algorithms, and quantitative claims",
+      routeTier:"reasoning", contexts:["task","work","files"], checkpoint:true },
+    { id:"security", label:"Security specialists", responsibility:"search for vulnerabilities, unsafe actions, and credential leakage",
+      routeTier:"reasoning", contexts:["task","work","repo"], checkpoint:true },
+    { id:"economists", label:"Economists", responsibility:"evaluate cost, token spend, and viability against alternatives",
+      routeTier:"fast", contexts:["task","work"], checkpoint:true },
+    { id:"synthesizers", label:"Synthesizers", responsibility:"combine the strongest findings into the final output",
+      routeTier:"strong", contexts:["task","work"], checkpoint:true },
+    { id:"validators", label:"Validators", responsibility:"independently test the final output against the task",
+      routeTier:"strong", contexts:["task","output"], checkpoint:true, independent:true },
+  ];
+  const REVIEW_ROLES = ["critics","mathematicians","security","economists","synthesizers"];
+  function rolePlan(task, opts) {
+    const t = String(task || "");
+    const effort = (opts && opts.effort) || "balanced";
+    const want = new Set(["architect","engineers","synthesizers","validators"]);
+    if (effort === "max") ROLES.forEach((r) => want.add(r.id));
+    if (/\b(research|compare|investigate|survey|market|sources|alternatives|unknown)\b/i.test(t)) want.add("researchers");
+    if (/\b(code|bug|fix|build|app|api|repo|design|plan|refactor|deploy)\b/i.test(t) || t.length > 160) want.add("critics");
+    if (/\b(calculate|math|numbers|data|metrics|pricing|price|cost|budget|statistics|formula)\b/i.test(t)) want.add("mathematicians");
+    if (/\b(security|auth|password|token|secret|deploy|delete|api|payment|privacy)\b/i.test(t)) want.add("security");
+    if (/\b(cost|price|pricing|buy|business|market|revenue|budget|viable|economics)\b/i.test(t)) want.add("economists");
+    return { roles: ROLES.filter((r) => want.has(r.id)).map((r) => ({ ...r, contexts:[...r.contexts] })), effort };
+  }
+  /* Phase state machine: architect/researchers once, engineers repeat
+     until they signal done, then review roles in order, validators last.
+     state = { completed:[roleId], engineerDone:bool } — checkpointed so
+     a resumed run continues in the right role without re-executing. */
+  function nextRole(plan, state) {
+    const done = new Set((state && state.completed) || []);
+    for (const role of plan.roles) {
+      if (done.has(role.id)) continue;
+      if (REVIEW_ROLES.includes(role.id) && !(state && state.engineerDone)) continue;
+      if (role.id === "validators" && plan.roles.some((r) => r.id !== "validators" && !done.has(r.id))) continue;
+      return role;
+    }
+    return null;
+  }
+  function rolePrompt(role) {
+    if (!role) return "";
+    return "Current intelligence role: " + role.label + " — " + role.responsibility + ". " +
+      "You are one formless agent morphing through roles inside a single trajectory; stay in this role for this step, " +
+      "build on earlier role notes, and leave a checkpointable note for the next role.";
+  }
+  function roleLine(plan) {
+    return "Roles: " + plan.roles.map((r) => r.label + (r.independent ? " (independent)" : "")).join(" → ");
+  }
   function morph(task) {
     const t = String(task || "").trim();
     const w = WORKERS.find((x) => x.re.test(t)) || WORKERS[WORKERS.length - 1];
@@ -29,7 +91,8 @@
     return { worker:w.id, persona:w.persona, contexts:[...w.contexts], tools:[...w.tools],
       skills:[...w.skills], route:w.route, verify:w.verify, budget:w.budget,
       approvals: risky ? "ask before external/destructive step" : "auto within budget",
-      checkpoint:"every completed step", reversible:true };
+      checkpoint:"every completed step + role boundary", reversible:true,
+      roles: rolePlan(t).roles.map((r) => r.id) };
   }
   function morphLine(m) {
     return `Formless → ${m.persona} · contexts ${m.contexts.join("+")} · tools ${m.tools.join(", ")} · route ${m.route} · verify ${m.verify} · approvals ${m.approvals}`;
@@ -63,7 +126,7 @@
       "Gather context, dedupe, compact", "Execute in checkpointed steps",
       `Verify: ${m.verify}`, "Deliver result + replay link"];
   }
-  const api = { WORKERS, morph, morphLine, estTokens, tokenCost, compact, improvePrompt, planTask };
+  const api = { WORKERS, ROLES, REVIEW_ROLES, rolePlan, nextRole, rolePrompt, roleLine, morph, morphLine, estTokens, tokenCost, compact, improvePrompt, planTask };
   global.WinkitFormless = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);
