@@ -85,6 +85,121 @@ export class VmLifecycle {
     return null;
   }
 
+  // Container evidence for a claimed state. The real executor always
+  // inspects; a shapeless/missing inspect (test doubles) is no evidence
+  // either way and callers fall back to the prior claim. Definitive or
+  // uncertain evidence always wins over the claim: already/running/
+  // paused without a container behind it is a lie callers act on.
+  async #evidence(session) {
+    const containerName = `winkit-computer-${session.id}`;
+    let seen;
+    try {
+      if (typeof this.executor.inspectName === "function") seen = await this.executor.inspectName(containerName);
+      else if (typeof this.executor.inspect === "function") seen = await this.executor.inspect(session);
+      else return null;
+    } catch (e) {
+      return { status: "uncertain", exists: null, containerName, error: String(e?.message || e) };
+    }
+    if (!seen || typeof seen.status !== "string" || !seen.status) return null;
+    return { ...seen, status: seen.status.toLowerCase(), containerName };
+  }
+
+  // Journaled reconcile transition driven by container evidence.
+  // Intent failure refuses without transitioning (honest coded refusal,
+  // never an unjournaled state change on a corrupt journal).
+  #reconcileIntent(userId, sessionId, observed) {
+    return this.#intent(userId, { action: "reconcile-state", sessionId,
+      containerName: `winkit-computer-${sessionId}`, observed });
+  }
+
+  // Remove a container evidence says exists but is not usable
+  // (exited/created/dead, or live behind a yielded session).
+  async #removeContainer(session) {
+    const name = `winkit-computer-${session.id}`;
+    if (typeof this.executor.stopName === "function") await this.executor.stopName(name);
+    else await this.executor.stop(session);
+  }
+
+  // Verify a session claiming `running` against its container.
+  // Evidenced running -> already; paused -> unpause; absent/dead ->
+  // yield + recreate on the same workspace; unknown -> park uncertain.
+  async #verifyRunning(session) {
+    const ev = await this.#evidence(session);
+    if (!ev || ev.status === "running") return { ok: true, session: this.manager.get(session.id), already: true };
+    const { journal, intent, error } = this.#reconcileIntent(session.userId, session.id, ev.status);
+    if (error) return { ...error, session: this.manager.get(session.id) };
+    const containerName = ev.containerName;
+    if (ev.status === "paused") {
+      this.manager.transition(session.id, "paused");
+      this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "paused", sessionId: session.id, containerName });
+      return this.#resume(session.id);
+    }
+    if (["absent", "exited", "created", "dead"].includes(ev.status)) {
+      if (ev.exists) {
+        try { await this.#removeContainer(session); } catch (e) {
+          try { this.manager.transition(session.id, "uncertain"); } catch {}
+          this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId: session.id, containerName, error: String(e?.message || e) });
+          return { ok: false, code: "UNCERTAIN", error: String(e?.message || e), session: this.manager.get(session.id) };
+        }
+      }
+      this.manager.transition(session.id, "yielded", { lastActivityAt: this.now() });
+      this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "suspended", sessionId: session.id, containerName });
+      return this.#resume(session.id);
+    }
+    try { this.manager.transition(session.id, "uncertain"); } catch {}
+    this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId: session.id, containerName,
+      error: ev.error || `container state ${ev.status} does not evidence running` });
+    return { ok: false, code: "UNCERTAIN", session: this.manager.get(session.id),
+      error: "computer container state is unknown; not claiming running" };
+  }
+
+  // Recover an `uncertain` session to truth from container evidence:
+  // running -> evidenced already; paused -> unpause; absent/dead ->
+  // end it and let the caller fresh-start; still unknown -> stay.
+  // Returns a result object, or { fresh: true } when the session ended.
+  async #reconcileUncertain(session) {
+    const ev = await this.#evidence(session);
+    if (!ev || ev.status === "uncertain") {
+      return { ok: false, code: "UNCERTAIN", session: this.manager.get(session.id),
+        error: "computer container state is unknown; not claiming running or paused" };
+    }
+    const { journal, intent, error } = this.#reconcileIntent(session.userId, session.id, ev.status);
+    if (error) return { ...error, session: this.manager.get(session.id) };
+    const containerName = ev.containerName;
+    if (ev.status === "running") {
+      this.manager.transition(session.id, "running", { lastActivityAt: this.now() });
+      const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "running", sessionId: session.id, containerName });
+      return { ok: true, session: this.manager.get(session.id), already: true, recovered: true,
+        ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
+    }
+    if (ev.status === "paused") {
+      try { await this.executor.resume(this.manager.get(session.id)); } catch (e) {
+        this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId: session.id, containerName, error: String(e?.message || e) });
+        return { ok: false, code: e.code === "DOCKER_UNCERTAIN" ? "UNCERTAIN" : (e.code || "RESUME_FAILED"),
+          error: String(e?.message || e), session: this.manager.get(session.id) };
+      }
+      this.manager.transition(session.id, "running", { lastActivityAt: this.now() });
+      const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "running", sessionId: session.id, containerName });
+      return { ok: true, session: this.manager.get(session.id), recovered: true,
+        ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
+    }
+    if (["absent", "exited", "created", "dead"].includes(ev.status)) {
+      if (ev.exists) {
+        try { await this.#removeContainer(session); } catch (e) {
+          this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId: session.id, containerName, error: String(e?.message || e) });
+          return { ok: false, code: "UNCERTAIN", error: String(e?.message || e), session: this.manager.get(session.id) };
+        }
+      }
+      this.manager.transition(session.id, "stopped", { endReason: "container_absent" });
+      this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "absent", sessionId: session.id, containerName });
+      return { fresh: true };
+    }
+    this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId: session.id, containerName,
+      error: `container state ${ev.status} does not evidence running or paused` });
+    return { ok: false, code: "UNCERTAIN", session: this.manager.get(session.id),
+      error: "computer container state is unknown; not claiming running or paused" };
+  }
+
   state(userId) {
     return { durable: deriveDurableState(this.rootDir, userId), session: this.#liveSession(userId) };
   }
@@ -113,10 +228,19 @@ export class VmLifecycle {
       // yet (nobody drove it): ensure is the driver.
       if (existing.state === "starting") return this.#startContainer(userId, existing);
       if (existing.state === "queued") return { ok: true, session: existing, queued: true };
-      if (existing.state === "running") return { ok: true, session: existing, already: true };
-      // snapshotting/uncertain (only reachable if transitioned outside
-      // the serialized ops): not ready, and "already" would be a lie.
-      return { ok: false, code: existing.state === "uncertain" ? "UNCERTAIN" : "SNAPSHOTTING", session: existing };
+      // already:true only with container evidence behind it; a vanished
+      // container recreates, unknown evidence parks uncertain.
+      if (existing.state === "running") return this.#verifyRunning(existing);
+      if (existing.state === "uncertain") {
+        const reconciled = await this.#reconcileUncertain(existing);
+        if (!reconciled.fresh) return reconciled;
+        // Container evidenced absent/dead and the session ended:
+        // fall through to the fresh-start path below.
+      } else {
+        // snapshotting (only reachable if transitioned outside the
+        // serialized ops): not ready, and "already" would be a lie.
+        return { ok: false, code: "SNAPSHOTTING", session: existing };
+      }
     }
     const durable = deriveDurableState(this.rootDir, userId);
     if (durable.journalCorruptAt != null) {
@@ -228,9 +352,27 @@ export class VmLifecycle {
   async #suspend(sessionId, reason) {
     const s = this.manager.get(sessionId);
     if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
-    if (s.state === "yielded") return { ok: true, already: true, session: s };
+    if (s.state === "yielded") {
+      // already only if no container is actually live behind the yield.
+      const ev = await this.#evidence(s);
+      if (!ev || ev.status === "absent") return { ok: true, already: true, session: s };
+      const { journal, intent, error } = this.#reconcileIntent(s.userId, sessionId, ev.status);
+      if (error) return { ...error, session: this.manager.get(sessionId) };
+      if (ev.status === "uncertain") {
+        this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId, containerName: ev.containerName });
+        return { ok: false, code: "UNCERTAIN", session: this.manager.get(sessionId),
+          error: "computer container state is unknown; not claiming suspended" };
+      }
+      try { await this.#removeContainer(s); } catch (e) {
+        this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId, containerName: ev.containerName, error: String(e?.message || e) });
+        return { ok: false, code: "UNCERTAIN", error: String(e?.message || e), session: this.manager.get(sessionId) };
+      }
+      this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "suspended", sessionId, containerName: ev.containerName });
+      return { ok: true, session: this.manager.get(sessionId), suspended: true, recovered: true };
+    }
     if (!["running", "paused"].includes(s.state)) return { ok: false, code: "NOT_SUSPENDABLE", state: s.state };
     const wasPaused = s.state === "paused";
+    let stopAttempted = false;
     const journal = this.#journal(s.userId);
     const containerName = `winkit-computer-${sessionId}`;
     this.manager.transition(sessionId, "snapshotting");
@@ -243,13 +385,29 @@ export class VmLifecycle {
         status: "paused", journal,
         state: { phase: "suspended", sessionId, containerName, workspace: "work", reason },
       });
+      stopAttempted = true;
       await this.executor.stop(this.manager.get(sessionId));
-    } catch (e) {
-      try { this.manager.transition(sessionId, wasPaused ? "paused" : "running"); } catch {}
-      if (intent) {
-        try { journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: wasPaused ? "paused" : "running", sessionId, containerName, error: String(e?.message || e) }); } catch {}
+      // Post-effect evidence: a stop that swallowed "no such" or left
+      // the container live must not yield the slot claiming suspended.
+      const ev = await this.#evidence(this.manager.get(sessionId));
+      if (ev && ev.status !== "absent") {
+        throw Object.assign(new Error(ev.status === "uncertain"
+          ? "container state unknown after suspend stop"
+          : `container still ${ev.status} after suspend stop`),
+          { code: ev.status === "uncertain" ? "DOCKER_UNCERTAIN" : "SUSPEND_FAILED" });
       }
-      return { ok: false, code: e.code === "DOCKER_UNCERTAIN" ? "UNCERTAIN" : (e.code || "SUSPEND_FAILED"), error: String(e?.message || e), session: this.manager.get(sessionId) };
+    } catch (e) {
+      // DOCKER_UNCERTAIN from the stop: it may have landed, so restoring
+      // running/paused would claim a state nobody evidenced. Park
+      // uncertain (slot held); a later ensure reconciles to truth.
+      // Failures before the stop (intent/checkpoint) and definite stop
+      // refusals keep the container in its prior evidenced state.
+      const uncertain = stopAttempted && e.code === "DOCKER_UNCERTAIN";
+      try { this.manager.transition(sessionId, uncertain ? "uncertain" : wasPaused ? "paused" : "running"); } catch {}
+      if (intent) {
+        try { journal.append("lifecycle.outcome", { intentSeq: intent.seq, action: "suspend", phase: uncertain ? "uncertain" : wasPaused ? "paused" : "running", sessionId, containerName, error: String(e?.message || e) }); } catch {}
+      }
+      return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "SUSPEND_FAILED"), error: String(e?.message || e), session: this.manager.get(sessionId) };
     }
     this.manager.transition(sessionId, "yielded", { lastActivityAt: this.now() });
     // Container is stopped and the slot yielded: recording failures
@@ -272,18 +430,61 @@ export class VmLifecycle {
   async #pause(sessionId) {
     const s = this.manager.get(sessionId);
     if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
-    if (s.state === "paused") return { ok: true, already: true, session: s };
+    if (s.state === "paused") {
+      const ev = await this.#evidence(s);
+      if (!ev || ev.status === "paused") return { ok: true, already: true, session: s };
+      if (ev.status === "running") {
+        // Claim was paused, container is running: pause it for real.
+        const { journal, intent, error } = this.#reconcileIntent(s.userId, sessionId, ev.status);
+        if (error) return { ...error, session: this.manager.get(sessionId) };
+        this.manager.transition(sessionId, "running");
+        this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "running", sessionId, containerName: ev.containerName });
+        return this.#pause(sessionId);
+      }
+      const { journal, intent, error } = this.#reconcileIntent(s.userId, sessionId, ev.status);
+      if (error) return { ...error, session: this.manager.get(sessionId) };
+      if (["absent", "exited", "created", "dead"].includes(ev.status)) {
+        if (ev.exists) { try { await this.#removeContainer(s); } catch {} }
+        this.manager.transition(sessionId, "stopped", { endReason: "container_absent" });
+        this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "absent", sessionId, containerName: ev.containerName });
+        return { ok: false, code: "CONTAINER_ABSENT", session: this.manager.get(sessionId),
+          error: "computer container no longer exists; not claiming paused" };
+      }
+      try { this.manager.transition(sessionId, "uncertain"); } catch {}
+      this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId, containerName: ev.containerName });
+      return { ok: false, code: "UNCERTAIN", session: this.manager.get(sessionId),
+        error: "computer container state is unknown; not claiming paused" };
+    }
     if (s.state !== "running") return { ok: false, code: "NOT_PAUSABLE", state: s.state, session: s };
-    const { journal, intent, error } = this.#intent(s.userId, { action: "pause", sessionId });
+    const containerName = `winkit-computer-${sessionId}`;
+    const { journal, intent, error } = this.#intent(s.userId, { action: "pause", sessionId, containerName });
     if (error) return { ...error, session: this.manager.get(sessionId) };
     try {
       await this.executor.pause(this.manager.get(sessionId));
+      // Post-effect evidence: docker pause of a vanished container is
+      // swallowed as "no such" by the executor — never claim paused
+      // on nothing, and never claim running if pause actually landed.
+      const ev = await this.#evidence(this.manager.get(sessionId));
+      if (ev && ev.status !== "paused") {
+        if (["absent", "exited", "created", "dead"].includes(ev.status)) {
+          if (ev.exists) { try { await this.#removeContainer(s); } catch {} }
+          this.manager.transition(sessionId, "stopped", { endReason: "container_absent" });
+          this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: "absent", sessionId, containerName });
+          return { ok: false, code: "CONTAINER_ABSENT", session: this.manager.get(sessionId),
+            error: "computer container no longer exists; not claiming paused" };
+        }
+        throw Object.assign(new Error(ev.status === "uncertain"
+          ? "container state unknown after pause" : `container still ${ev.status} after pause`),
+          { code: ev.status === "uncertain" ? "DOCKER_UNCERTAIN" : "PAUSE_FAILED" });
+      }
     } catch (e) {
-      this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: "running", sessionId, error: String(e?.message || e) });
-      return { ok: false, code: e.code || "PAUSE_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
+      const uncertain = e.code === "DOCKER_UNCERTAIN";
+      if (uncertain) { try { this.manager.transition(sessionId, "uncertain"); } catch {} }
+      this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: uncertain ? "uncertain" : "running", sessionId, containerName, error: String(e?.message || e) });
+      return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "PAUSE_FAILED"), error: String(e?.message || e), session: this.manager.get(sessionId) };
     }
     this.manager.transition(sessionId, "paused", { lastActivityAt: this.now() });
-    const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: "paused", sessionId });
+    const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "pause", phase: "paused", sessionId, containerName });
     return { ok: true, session: this.manager.get(sessionId),
       ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
   }
@@ -298,23 +499,73 @@ export class VmLifecycle {
   async #resume(sessionId) {
     const s = this.manager.get(sessionId);
     if (!s) return { ok: false, code: "SESSION_UNKNOWN" };
-    if (s.state === "running" || s.state === "starting") return { ok: true, session: s, already: true };
+    if (s.state === "running") return this.#verifyRunning(s);
+    // Admitted but container not started: resume drives the start
+    // (serialized) instead of claiming already on a non-running VM.
+    if (s.state === "starting") return this.#startContainer(s.userId, s);
     if (s.state === "queued") return { ok: true, session: s, queued: true };
+    if (s.state === "uncertain") {
+      const reconciled = await this.#reconcileUncertain(s);
+      if (!reconciled.fresh) return reconciled;
+      const req = this.manager.request({ userId: s.userId, tier: s.tier });
+      if (!req.ok) return req;
+      if (req.session.state !== "starting") return { ok: true, session: req.session, queued: true };
+      return this.#startContainer(s.userId, req.session);
+    }
     if (s.state === "paused") {
-      const { journal, intent, error } = this.#intent(s.userId, { action: "unpause", sessionId });
+      const containerName = `winkit-computer-${sessionId}`;
+      const { journal, intent, error } = this.#intent(s.userId, { action: "unpause", sessionId, containerName });
       if (error) return { ...error, session: this.manager.get(sessionId) };
       try {
         await this.executor.resume(this.manager.get(sessionId));
+        // Post-effect evidence: unpause of a vanished container is
+        // swallowed as "no such" — recreate instead of claiming
+        // running on nothing; unknown evidence parks uncertain.
+        const ev = await this.#evidence(this.manager.get(sessionId));
+        if (ev && ev.status !== "running") {
+          if (["absent", "exited", "created", "dead"].includes(ev.status)) {
+            if (ev.exists) { try { await this.#removeContainer(s); } catch {} }
+            this.manager.transition(sessionId, "stopped", { endReason: "container_absent" });
+            this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: "absent", sessionId, containerName });
+            const req = this.manager.request({ userId: s.userId, tier: s.tier });
+            if (!req.ok) return req;
+            if (req.session.state !== "starting") return { ok: true, session: req.session, queued: true };
+            return this.#startContainer(s.userId, req.session);
+          }
+          throw Object.assign(new Error(ev.status === "uncertain"
+            ? "container state unknown after unpause" : `container still ${ev.status} after unpause`),
+            { code: ev.status === "uncertain" ? "DOCKER_UNCERTAIN" : "RESUME_FAILED" });
+        }
       } catch (e) {
-        this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: "paused", sessionId, error: String(e?.message || e) });
-        return { ok: false, code: e.code || "RESUME_FAILED", error: String(e?.message || e), session: this.manager.get(sessionId) };
+        const uncertain = e.code === "DOCKER_UNCERTAIN";
+        if (uncertain) { try { this.manager.transition(sessionId, "uncertain"); } catch {} }
+        this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: uncertain ? "uncertain" : "paused", sessionId, containerName, error: String(e?.message || e) });
+        return { ok: false, code: uncertain ? "UNCERTAIN" : (e.code || "RESUME_FAILED"), error: String(e?.message || e), session: this.manager.get(sessionId) };
       }
       this.manager.transition(sessionId, "running", { lastActivityAt: this.now() });
-      const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: "running", sessionId });
+      const recordingError = this.#outcome(journal, { intentSeq: intent.seq, action: "unpause", phase: "running", sessionId, containerName });
       return { ok: true, session: this.manager.get(sessionId),
         ...(recordingError ? { recordingDegraded: true, recordingError } : {}) };
     }
     if (s.state === "yielded") {
+      // A container still live behind the yield would collide with the
+      // recreate (same name) or become a second writer: remove it on
+      // evidence first; unknown evidence refuses honestly.
+      const ev = await this.#evidence(s);
+      if (ev && ev.status !== "absent") {
+        const { journal, intent, error } = this.#reconcileIntent(s.userId, sessionId, ev.status);
+        if (error) return { ...error, session: this.manager.get(sessionId) };
+        if (ev.status === "uncertain") {
+          this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId, containerName: ev.containerName });
+          return { ok: false, code: "UNCERTAIN", session: this.manager.get(sessionId),
+            error: "computer container state is unknown; not starting a second writer on the same workspace" };
+        }
+        try { await this.#removeContainer(s); } catch (e) {
+          this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "uncertain", sessionId, containerName: ev.containerName, error: String(e?.message || e) });
+          return { ok: false, code: "UNCERTAIN", error: String(e?.message || e), session: this.manager.get(sessionId) };
+        }
+        this.#outcome(journal, { intentSeq: intent.seq, action: "reconcile-state", phase: "suspended", sessionId, containerName: ev.containerName });
+      }
       this.manager.requeueYielded(sessionId);
       const after = this.manager.get(sessionId);
       if (after.state !== "starting") return { ok: true, session: after, queued: true };
@@ -356,6 +607,12 @@ export class VmLifecycle {
       await this.executor.stop(this.manager.get(sessionId));
     } catch (e) {
       const uncertain = e.code === "DOCKER_UNCERTAIN";
+      // Stop may have landed: park uncertain instead of keeping a
+      // running/paused claim nobody evidenced (yielded/terminal
+      // sessions have no uncertain transition and claim no compute).
+      if (uncertain && ["starting", "running", "paused", "snapshotting"].includes(s.state)) {
+        try { this.manager.transition(sessionId, "uncertain"); } catch {}
+      }
       if (intent) {
         this.#outcome(journal, { intentSeq: intent.seq, action: "stop",
           phase: uncertain ? "uncertain"
@@ -394,7 +651,7 @@ export class VmLifecycle {
     return this.#serialized(s.userId, async () => {
       const cur = this.manager.get(sessionId);
       if (!cur) return { ok: false, code: "SESSION_UNKNOWN" };
-      if (cur.state === "running") return { ok: true, already: true, session: cur };
+      if (cur.state === "running") return this.#verifyRunning(cur);
       if (cur.state === "queued") return { ok: true, queued: true, session: cur };
       if (cur.state !== "starting") return { ok: false, code: "NOT_ADMITTABLE", state: cur.state, session: cur };
       return this.#startContainer(cur.userId, cur);

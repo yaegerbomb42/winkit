@@ -30,8 +30,10 @@ function fakeDocker(containers, calls) {
       if (!containers.has(name)) throw Object.assign(new Error("no such"), { stderr: "No such container" });
       return { stdout: containers.get(name) + "\n" };
     }
-    if (args[0] === "pause") containers.set(args.at(-1), "paused");
-    if (args[0] === "unpause") containers.set(args.at(-1), "running");
+    if (args[0] === "pause" || args[0] === "unpause") {
+      if (!containers.has(args.at(-1))) throw Object.assign(new Error("no such"), { stderr: "No such container" });
+      containers.set(args.at(-1), args[0] === "pause" ? "paused" : "running");
+    }
     if (args[0] === "rm") containers.delete(args.at(-1));
     return { stdout: "" };
   };
@@ -590,4 +592,153 @@ test("POST /sessions on a corrupt durable journal refuses JOURNAL_CORRUPT and st
   assert.equal(r.body.error, "JOURNAL_CORRUPT", "same coded refusal ensure gives, not a generic append failure");
   assert.equal(h.calls.filter((args) => args[0] === "run").length, 0, "never start on unverified durable state");
   assert.equal(r.body.session.state, "starting", "session stays retryable once the journal is repaired");
+});
+
+const uncertainErr = () => Object.assign(new Error("docker timeout"), { code: "DOCKER_UNCERTAIN" });
+
+test("suspend DOCKER_UNCERTAIN parks uncertain (never restores running), ensure recovers to truth", async () => {
+  const containers = new Map(), calls = [];
+  const base = fakeDocker(containers, calls);
+  let uncertainStop = false;
+  const h = harness({ runImpl: async (cmd, args) => {
+    if (args[0] === "stop" && uncertainStop) { containers.delete(args.at(-1)); throw uncertainErr(); }
+    return base(cmd, args);
+  } });
+  const a = await h.lifecycle.ensure("u1");
+  uncertainStop = true;
+  const r = await h.lifecycle.suspend(a.session.id, "user");
+  assert.equal(r.ok, false); assert.equal(r.code, "UNCERTAIN");
+  assert.equal(h.service.manager.get(a.session.id).state, "uncertain", "stop may have landed; running would be a lie");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "uncertain");
+  uncertainStop = false;
+  const recovered = await h.lifecycle.ensure("u1");
+  assert.equal(recovered.ok, true, "later ensure reconciles uncertain against the real container");
+  assert.equal(recovered.session.state, "running");
+  assert.equal(containers.size, 1);
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("pause DOCKER_UNCERTAIN parks uncertain (never claims running), ensure unpauses to truth", async () => {
+  const containers = new Map(), calls = [];
+  const base = fakeDocker(containers, calls);
+  let uncertainPause = false;
+  const h = harness({ runImpl: async (cmd, args) => {
+    const out = await base(cmd, args);
+    if (args[0] === "pause" && uncertainPause) throw uncertainErr();
+    return out;
+  } });
+  const a = await h.lifecycle.ensure("u1");
+  uncertainPause = true;
+  const r = await h.lifecycle.pause(a.session.id);
+  assert.equal(r.ok, false); assert.equal(r.code, "UNCERTAIN");
+  assert.equal(h.service.manager.get(a.session.id).state, "uncertain", "pause may have landed; running would be a lie");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "uncertain");
+  uncertainPause = false;
+  const recovered = await h.lifecycle.ensure("u1");
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.session.state, "running");
+  assert.equal(containers.get(`winkit-computer-${a.session.id}`), "running");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("resume DOCKER_UNCERTAIN parks uncertain (never restores paused), ensure recovers evidenced running", async () => {
+  const containers = new Map(), calls = [];
+  const base = fakeDocker(containers, calls);
+  let uncertainUnpause = false;
+  const h = harness({ runImpl: async (cmd, args) => {
+    const out = await base(cmd, args);
+    if (args[0] === "unpause" && uncertainUnpause) throw uncertainErr();
+    return out;
+  } });
+  const a = await h.lifecycle.ensure("u1");
+  assert.equal((await h.lifecycle.pause(a.session.id)).session.state, "paused");
+  uncertainUnpause = true;
+  const r = await h.lifecycle.resume(a.session.id);
+  assert.equal(r.ok, false); assert.equal(r.code, "UNCERTAIN");
+  assert.equal(h.service.manager.get(a.session.id).state, "uncertain", "unpause may have landed; paused would be a lie");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "uncertain");
+  uncertainUnpause = false;
+  const recovered = await h.lifecycle.ensure("u1");
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.session.state, "running");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("ensure already:true is evidenced: vanished container recreates instead of lying", async () => {
+  const h = harness();
+  const a = await h.lifecycle.ensure("u1");
+  h.containers.delete(`winkit-computer-${a.session.id}`); // docker rm / crash outside lifecycle
+  const r = await h.lifecycle.ensure("u1");
+  assert.equal(r.ok, true);
+  assert.notEqual(r.already, true, "no container existed, so already would be a lie");
+  assert.equal(r.session.state, "running");
+  assert.equal(h.containers.size, 1, "exactly one recreated container");
+  assert.equal(mounts(h.calls).length, 2);
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("ensure with unknown container evidence refuses UNCERTAIN, then recovers when evidence returns", async () => {
+  const containers = new Map(), calls = [];
+  const base = fakeDocker(containers, calls);
+  let blindInspect = false;
+  const h = harness({ runImpl: async (cmd, args) => {
+    if (args[0] === "inspect" && blindInspect) throw uncertainErr();
+    return base(cmd, args);
+  } });
+  const a = await h.lifecycle.ensure("u1");
+  blindInspect = true;
+  const r = await h.lifecycle.ensure("u1");
+  assert.equal(r.ok, false); assert.equal(r.code, "UNCERTAIN");
+  assert.equal(h.service.manager.get(a.session.id).state, "uncertain", "unknown evidence must not keep claiming running");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "uncertain");
+  blindInspect = false;
+  const recovered = await h.lifecycle.ensure("u1");
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.already, true, "container evidenced running again");
+  assert.equal(recovered.session.state, "running");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("resume of a paused session whose container vanished recreates, never claims running on nothing", async () => {
+  const h = harness();
+  const a = await h.lifecycle.ensure("u1");
+  assert.equal((await h.lifecycle.pause(a.session.id)).session.state, "paused");
+  h.containers.delete(`winkit-computer-${a.session.id}`);
+  const r = await h.lifecycle.resume(a.session.id);
+  assert.equal(r.ok, true);
+  assert.equal(r.session.state, "running");
+  assert.equal(h.containers.size, 1, "a real container backs the running claim");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "running");
+});
+
+test("pause of a vanished container is honest absent, never paused on nothing", async () => {
+  const h = harness();
+  const a = await h.lifecycle.ensure("u1");
+  h.containers.delete(`winkit-computer-${a.session.id}`);
+  const r = await h.lifecycle.pause(a.session.id);
+  assert.equal(r.ok, false);
+  assert.equal(r.code, "CONTAINER_ABSENT");
+  assert.equal(h.service.manager.get(a.session.id).state, "stopped");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "absent");
+});
+
+test("stop DOCKER_UNCERTAIN parks uncertain (never keeps claiming running), ensure recovers", async () => {
+  const containers = new Map(), calls = [];
+  const base = fakeDocker(containers, calls);
+  let uncertainStop = false;
+  const h = harness({ runImpl: async (cmd, args) => {
+    if (args[0] === "stop" && uncertainStop) { containers.delete(args.at(-1)); throw uncertainErr(); }
+    return base(cmd, args);
+  } });
+  const a = await h.lifecycle.ensure("u1");
+  uncertainStop = true;
+  const r = await h.lifecycle.stop(a.session.id, "user");
+  assert.equal(r.ok, false); assert.equal(r.code, "UNCERTAIN");
+  assert.equal(h.service.manager.get(a.session.id).state, "uncertain", "stop may have landed; running would be a lie");
+  assert.equal(deriveDurableState(h.rootDir, "u1").phase, "uncertain");
+  uncertainStop = false;
+  const recovered = await h.lifecycle.ensure("u1");
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.session.state, "running");
+  assert.equal(containers.size, 1);
 });
