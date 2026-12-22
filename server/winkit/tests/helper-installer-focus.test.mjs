@@ -26,7 +26,8 @@ import { detectHardware, ensureOllama, ollamaDownload, startVmViaDaemon } from "
 import * as install from "../scripts/install.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const tmp = (label) => fs.mkdtempSync(path.join(os.tmpdir(), label));
+// macOS os.tmpdir() is under /var/folders, which validatePrefix refuses (see tests/helpers.mjs).
+const tmp = (label) => fs.mkdtempSync(path.join(process.platform === "darwin" ? "/tmp" : os.tmpdir(), label));
 const hw = (over = {}) => ({ platform: "linux", arch: "x64", cores: 8, ramGb: 16, diskFreeGb: 200, gpu: null, ...over });
 
 /* ───────────────────────── model tiers ───────────────────────── */

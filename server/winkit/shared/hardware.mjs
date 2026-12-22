@@ -162,7 +162,10 @@ export function fitVmSize(rawHw, { requested = "auto", model = null, modelOnGpu 
 export function recommendSetup(rawHw, { vmSize = "auto", modelId = null } = {}) {
   const hw = normalizeHardware(rawHw);
   const rec = recommendModel(hw);
-  const model = (modelId && catalogModel(modelId)) || rec.model;
+  // An explicit --model outside the catalog is honored as a custom model
+  // (unknown size/runtime) instead of silently falling back to the pick.
+  const model = (modelId && catalogModel(modelId))
+    || (modelId ? { id: String(modelId), label: String(modelId), tier: "custom", runtimeGb: 0, downloadGb: null, paramsB: null, minRamGb: 0 } : rec.model);
   const custom = !!modelId && model.id !== rec.model.id;
   const modelOnGpu = !custom && rec.basis === "vram";
   const vm = vmSize === "none" ? null : fitVmSize(hw, { requested: vmSize, model, modelOnGpu });

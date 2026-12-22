@@ -13,13 +13,13 @@ test("facade re-exports extracted modules identically", () => {
   assert.equal(daemon.RUNS_DIR, journal.RUNS_DIR);
 });
 
-test("export surface characterized (635 names: foundation ledger lifecycle + build info)", () => {
+test("export surface characterized (647 names: foundation ledger lifecycle + build info)", () => {
   const names = Object.keys(daemon);
-  assert.equal(names.length, 635);
+  assert.equal(names.length, 647);
   for (const k of ["buildSha", "normalizeBuildSha"]) assert.ok(k in daemon, k);
   for (const k of ["ensureDaemonLedger", "shutdownDaemonLedger", "daemonLedgerConfigured"])
     assert.ok(k in daemon, k);
-  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages", "PersistentRunEngine", "normalizePersistentSpec", "reducePersistentEvents", "readPersistentStore", "persistentStatus", "persistentActiveFor", "startPersistent", "stopPersistent", "pausePersistent", "resumePersistent", "persistentBoot", "PresenceTracker", "NotificationHub", "deriveResumeState", "resumePlan", "pauseLiveRun", "resumeLiveRun", "presence", "notifications", "notifyRunEvent", "pauseWorkspaceRuns", "resumeWorkspaceRuns", "resumeRunById", "sessionSnapshot", "sweepContinuity", "consumeApprovalGrant", "recordApprovalGrant", "daemonHitlMode", "proxyApprovalAction", "readHelperProfile", "machinePresenceEnabled", "machinePresenceTick", "MACHINE_DEVICE_ID"])
+  for (const k of ["sanitizeProxyPath", "hitlTakeOver", "ShadowCheckpointEngine", "clampCompute", "validateRequest", "resolveWorkspace", "dockerfileText", "entrypointText", "EMBEDDED_VM_FILES", "resolveModelCapabilities", "perceptionTier", "stripAnthropicImages", "PersistentRunEngine", "normalizePersistentSpec", "reducePersistentEvents", "readPersistentStore", "persistentStatus", "persistentActiveFor", "startPersistent", "stopPersistent", "pausePersistent", "resumePersistent", "persistentBoot", "PresenceTracker", "NotificationHub", "deriveResumeState", "resumePlan", "pauseLiveRun", "resumeLiveRun", "presence", "notifications", "notifyRunEvent", "pauseWorkspaceRuns", "resumeWorkspaceRuns", "resumeRunById", "sessionSnapshot", "sweepContinuity", "consumeApprovalGrant", "recordApprovalGrant", "daemonHitlMode", "proxyApprovalAction", "readHelperProfile", "machinePresenceEnabled", "machinePresenceTick", "MACHINE_DEVICE_ID", "TURN_CAP_TOKENS", "brainStateSnapshot", "claudeRoutes", "cleanGeminiSchema", "cleanGeminiToolParameters", "computerScreenRoute", "proxyApprovalNeedsBody", "tokenPreflightCompact", "turnCapTokens", "vmLifecycle", "vncViewAllowed", "writeAttachmentFile"])
     assert.ok(k in daemon, k);
 });
 

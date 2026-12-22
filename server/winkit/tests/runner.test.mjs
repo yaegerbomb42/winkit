@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { daemon } from "./helpers.mjs";
 
 const {
@@ -66,6 +69,10 @@ test("runner host cwd maps /workspace into the host workspace and cannot escape"
 });
 
 test("runner MCP set drops computer-use, rewrites built-ins and proxy URLs", () => {
+  // runnerMcpServers drops servers whose script is absent on the host, so the
+  // rewritten contexts script must exist under vmDir for it to survive.
+  const vmDir = fs.mkdtempSync(path.join(os.tmpdir(), "winkit-runner-vm-"));
+  fs.writeFileSync(path.join(vmDir, "contexts-mcp.cjs"), "// test stub\n");
   const out = runnerMcpServers(
     {
       computer: { command: "node", args: ["/opt/winkit/computer-mcp.cjs"], env: { DISPLAY: ":1" } },
@@ -75,12 +82,12 @@ test("runner MCP set drops computer-use, rewrites built-ins and proxy URLs", () 
       "browser-cloud": { type: "http", url: "http://127.0.0.1:8787/browseruse/v3/mcp" },
       custom: { command: "npx", args: ["some-mcp"] },
     },
-    { workspaceDir: "/tmp/ws/work", proxyPort: 49152, vmDir: "/repo/vm" },
+    { workspaceDir: "/tmp/ws/work", proxyPort: 49152, vmDir },
   );
   assert.equal(out.computer, undefined);
   assert.equal(out.playwright, undefined);
   assert.equal(out["browser-local"], undefined);
-  assert.deepEqual(out["winkit-contexts"].args, ["/repo/vm/contexts-mcp.cjs"]);
+  assert.deepEqual(out["winkit-contexts"].args, [path.join(vmDir, "contexts-mcp.cjs")]);
   assert.equal(out["winkit-contexts"].env.WINKIT_WORKSPACE, "/tmp/ws/work");
   assert.equal(out["browser-cloud"].url, "http://127.0.0.1:49152/browseruse/v3/mcp");
   assert.deepEqual(out.custom, { command: "npx", args: ["some-mcp"] });

@@ -27,7 +27,7 @@ test("setup wizard recommends the install script, not dev commands", () => {
     assert.doesNotMatch(cmd, /npm run dev|git clone|npm ci/);
   }
   assert.match(machines.setupCommand("vps"), /--runner/);
-  for (const os of ["macos", "linux", "vps"]) assert.match(machines.setupCommand(os), /yaegerbomb42\.github\.io\/winkit-source\/scripts\/install\.sh/, "wizard points at the winkit-source branch");
+  for (const os of ["macos", "linux", "vps"]) assert.match(machines.setupCommand(os), /raw\.githubusercontent\.com\/yaegerbomb42\/winkit\/winkit-source\/scripts\/install\.sh/, "wizard points at the winkit-source branch");
   assert.equal(install.DEFAULT_REF, "winkit-source");
   assert.match(machines.setupHint("macos"), /Docker.*optional/i);
   assert.match(machines.setupHint("vps"), /no VM|headless/i);

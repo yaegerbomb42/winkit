@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +11,12 @@ import { createToolRegistry } from "../daemon/tools/index.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "winkit-tdd-"));
 
-test("terminal: wall-clock limit kills a long sleep", async () => {
+// The mount jail needs Linux unshare (see canUnshare in daemon/tools/terminal.mjs);
+// skip — don't fail — on platforms without it (e.g. macOS).
+const sandboxSkip = spawnSync("unshare", ["--mount", "--map-root-user", "true"], { encoding: "utf8" }).status === 0
+  ? false : "unshare mount jail unavailable on this platform";
+
+test("terminal: wall-clock limit kills a long sleep", { skip: sandboxSkip }, async () => {
   const root = tmp();
   const box = new TerminalSandbox({ jailRoot: root, limits: { timeoutMs: 400, cpuSeconds: 4 } });
   const r = await box.run({ argv: ["/bin/sleep", "8"], timeoutMs: 400 });
@@ -19,7 +25,7 @@ test("terminal: wall-clock limit kills a long sleep", async () => {
   await box.close();
 });
 
-test("terminal: CPU limit stops a busy loop", async () => {
+test("terminal: CPU limit stops a busy loop", { skip: sandboxSkip }, async () => {
   const root = tmp();
   const box = new TerminalSandbox({ jailRoot: root, limits: { cpuSeconds: 1, timeoutMs: 8000, memBytes: 256 * 1024 * 1024 } });
   const r = await box.run({ argv: ["python3", "-c", "x=0\nwhile True: x+=1"] });
@@ -28,7 +34,7 @@ test("terminal: CPU limit stops a busy loop", async () => {
   await box.close();
 });
 
-test("terminal: memory limit fails a large allocation", async () => {
+test("terminal: memory limit fails a large allocation", { skip: sandboxSkip }, async () => {
   const root = tmp();
   const box = new TerminalSandbox({ jailRoot: root, limits: { memBytes: 32 * 1024 * 1024, timeoutMs: 8000, cpuSeconds: 6 } });
   const r = await box.run({ argv: ["python3", "-c", "x='a'*(80*1024*1024); print(len(x))"] });
@@ -36,7 +42,7 @@ test("terminal: memory limit fails a large allocation", async () => {
   await box.close();
 });
 
-test("terminal: fs jail blocks host path escape and symlink escape", async () => {
+test("terminal: fs jail blocks host path escape and symlink escape", { skip: sandboxSkip }, async () => {
   const root = tmp();
   fs.writeFileSync(path.join(root, "ok.txt"), "inside\n");
   const outside = tmp();
@@ -79,7 +85,7 @@ test("terminal: checkpoint restore brings mutated files back", async () => {
   await box.close();
 });
 
-test("terminal: journaled local install + long job log stream", async () => {
+test("terminal: journaled local install + long job log stream", { skip: sandboxSkip }, async () => {
   const root = tmp();
   fs.writeFileSync(path.join(root, "pkg.marker"), "ok\n");
   const box = new TerminalSandbox({ jailRoot: root, limits: { timeoutMs: 8000 } });

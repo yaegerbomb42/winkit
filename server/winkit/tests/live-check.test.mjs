@@ -114,8 +114,8 @@ test("summarize: exit 0 only with no FAIL; --strict also fails on WARN", () => {
 
 test("parseArgs: defaults, env, flags, and loud errors", () => {
   const d = parseArgs([], {});
-  assert.match(d.pagesUrl, /yaegerbomb42\.github\.io\/apps\/winkit/);
-  assert.match(d.runnerUrl, /\/winkit\/health$/);
+  assert.match(d.pagesUrl, /winkit\.live\/apps\/winkit/);
+  assert.match(d.runnerUrl, /api\.winkit\.live\/health$/);
   assert.equal(d.daemonUrl, null);
 
   const o = parseArgs(
