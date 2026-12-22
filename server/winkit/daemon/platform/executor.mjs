@@ -47,15 +47,29 @@ async function slackPost({ secrets, args, fetchImpl = fetch }) {
   const channel = String(args?.channel || "").trim();
   const text = String(args?.text || "").trim();
   if (!channel || !text) throw new Error("slack.post needs channel and text");
-  const res = await fetchImpl("https://slack.com/api/chat.postMessage", {
-    method: "POST",
-    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
-    body: JSON.stringify({ channel, text }),
-    redirect: "manual",
-  });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || body?.ok === false) throw new Error("slack: " + (body?.error || "HTTP " + res.status));
-  return { ok: true, channel: body.channel || channel, ts: body.ts || null };
+  let res;
+  try {
+    res = await fetchImpl("https://slack.com/api/chat.postMessage", {
+      method: "POST",
+      headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+      body: JSON.stringify({ channel, text }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e) {
+    // Timeout/abort after the request was sent: the post may have landed.
+    if (e?.name === "TimeoutError" || e?.name === "AbortError")
+      throw Object.assign(new Error("slack: request timed out; post may or may not have landed"), { code: "UNCERTAIN" });
+    throw e;
+  }
+  const body = await res.json().catch(() => null);
+  if (body?.ok === false) throw new Error("slack: " + (body.error || "HTTP " + res.status));
+  if (!res.ok) throw new Error("slack: HTTP " + res.status);
+  // Slack's proof of posting is ok:true + ts. A 200 without them is not
+  // success — recording succeeded would fake done and never resend.
+  if (body?.ok !== true || typeof body.ts !== "string" || !body.ts)
+    throw Object.assign(new Error("slack: 200 without ok/ts proof; post may or may not have landed"), { code: "UNCERTAIN" });
+  return { ok: true, channel: body.channel || channel, ts: body.ts };
 }
 
 /**
