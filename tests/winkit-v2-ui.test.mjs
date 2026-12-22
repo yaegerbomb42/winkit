@@ -597,3 +597,13 @@ assert.ok(js.includes("DEGRADED · not live"), "degraded session header says not
 assert.ok(js.includes("Paired · state UNCERTAIN"), "uncertain computer state header is honest");
 assert.ok(/running[\s\S]{0,300}novncPath[\s\S]{0,300}setVmCardState\("Live", true\)/.test(js), "Live label only for running session with real screen");
 console.log("vm card honest-live checks passed");
+
+/* H Techguide Mission is the primary first-paint layout (James pick):
+   left objective/plan/history, center input+VM, right telemetry/
+   artifacts/approvals, choices preserved, honest idle states. */
+assert.ok(studioJs.includes('id="home-mission-left"') && studioJs.includes('id="home-objective"') && studioJs.includes('id="home-plan"') && studioJs.includes('id="home-history"'), "H mission left column first paint");
+assert.ok(studioJs.includes('id="home-mission-right"') && studioJs.includes('id="home-telemetry"') && studioJs.includes('id="home-artifacts"') && studioJs.includes('id="home-approvals"'), "H mission right column first paint");
+assert.ok(studioJs.indexOf('id="home-mission-left"') < studioJs.indexOf('id="prompt"') && studioJs.indexOf('id="prompt"') < studioJs.indexOf('id="vm-card"') && studioJs.indexOf('id="vm-card"') < studioJs.indexOf('id="home-mission-right"'), "H order: objective | input+VM | telemetry");
+assert.ok(studioJs.includes("Idle — no run yet, nothing counted."), "honest idle telemetry, no fake numbers");
+assert.ok(studioCss.includes("grid-template-columns:240px minmax(0,1fr) 260px"), "H 3-column grid");
+console.log("H techguide primary checks passed");
