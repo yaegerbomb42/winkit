@@ -11412,6 +11412,59 @@ export function pruneRunJournals({ dir = RUNS_DIR, retentionMs = RUN_RETENTION_M
     journals.delete(id);
     removed++;
   }
+  // Orphan sweep: the meta loop above can never see a journal whose meta
+  // never landed (crash between first append and meta persist), a corrupt
+  // meta (loadRunMeta -> null -> skipped forever), checkpoints of pruned
+  // runs, or atomic-write temp leftovers from a crash mid-rename. Left
+  // alone each class grows disk without bound. Same retention threshold
+  // as meta'd runs, judged by mtime (last write): a fresh orphan may be
+  // an in-flight run whose meta write lags, so it is kept. A run still
+  // live in this process (running/paused in memory) is never swept, and
+  // unknown filenames are never touched.
+  const liveInMemory = (id) => {
+    const j = journals.get(id);
+    return !!j && (j.meta?.status === "running" || j.meta?.status === "paused");
+  };
+  const staleFile = (f) => {
+    try {
+      const st = fs.lstatSync(path.join(dir, f));
+      return st.isFile() && now - st.mtimeMs >= retentionMs;
+    } catch { return false; }
+  };
+  const drop = (f) => { try { fs.unlinkSync(path.join(dir, f)); return true; } catch { return false; } };
+  let remaining = [];
+  try { remaining = fs.readdirSync(dir); } catch { return removed; }
+  const remainingSet = new Set(remaining);
+  const metaIds = new Set(remaining.filter((f) => f.endsWith(".meta.json")).map((f) => f.slice(0, -".meta.json".length)));
+  for (const f of remaining) {
+    if (f.startsWith(".tmp-") || f.endsWith(".tmp")) {
+      if (staleFile(f)) drop(f);
+      continue;
+    }
+    if (f.endsWith(".ndjson")) {
+      const id = f.slice(0, -".ndjson".length);
+      if (!RUN_ID_RE.test(id) || liveInMemory(id)) continue;
+      if (!metaIds.has(id)) {
+        if (staleFile(f) && drop(f)) { journals.delete(id); removed++; }
+      } else if (!loadRunMeta(id, dir) && staleFile(f) && staleFile(id + ".meta.json")) {
+        // Corrupt-meta pair: both files past retention, or neither goes.
+        drop(id + ".meta.json");
+        if (drop(f)) { journals.delete(id); removed++; }
+      }
+      continue;
+    }
+    if (f.endsWith(".meta.json")) {
+      const id = f.slice(0, -".meta.json".length);
+      if (RUN_ID_RE.test(id) && !liveInMemory(id) && !remainingSet.has(id + ".ndjson") &&
+          !loadRunMeta(id, dir) && staleFile(f) && drop(f)) {
+        journals.delete(id);
+        removed++;
+      }
+      continue;
+    }
+    const ck = /^([A-Za-z0-9-]{1,80})\.checkpoint-\d+\.json$/.exec(f);
+    if (ck && !metaIds.has(ck[1]) && !liveInMemory(ck[1]) && staleFile(f)) drop(f);
+  }
   return removed;
 }
 
