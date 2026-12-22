@@ -1,8 +1,10 @@
 /**
  * Session timeline export: pure serializers over the agent activity entries
  * (src/lib/agent.ts Entry shape, kept structural so this stays import-free and
- * unit-testable). The ActivityLog header wires these to download buttons.
+ * unit-testable; only import is the shared redactor). The ActivityLog header
+ * wires these to download buttons.
  */
+import { redactString as sharedRedactString, redactValue as sharedRedactValue } from "../../shared/redact.mjs";
 
 export type TimelineEntry = {
   id: number;
@@ -478,47 +480,13 @@ export function stepSnapshot(frames: readonly TimelineFrame[], stepIndex: number
 }
 
 /* ── secret redaction for shareable traces ── */
-
-const SECRET_PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\b(?:sk-ant-|sk-or-v1-|sk-proj-|sk-)[A-Za-z0-9_-]{8,}/g,
-  /\bAIza[A-Za-z0-9_-]{10,}/g,
-  /\b(?:gsk_|xai-|nvapi-|fw_|vck_|csk-|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{8,}/g,
-  /\bAKIA[A-Z0-9]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
-  /((?:api[_-]?key|access[_-]?token|secret|password|passwd|authorization)\s*[:=]\s*)[^\s"',}]+/gi,
-  // Header form (x-api-key: …) and bare token= assignments.
-  /((?:x-api-key|api-key|token)\s*[:=]\s*)[^\s"',}]+/gi,
-  // URL userinfo credentials: https://user:pass@host
-  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:"']+:[^\s/@"]+(?=@)/gi,
-  // Query-string secrets (Gemini-style ?key=…, signed ?access_token=…).
-  /([?&](?:key|api[_-]?key|access[_-]?token|token|secret|password)=)[^&\s"',}]+/gi,
-];
-
+// Step 61: the one shared redactor (shared/redact.mjs) — the local copy
+// here had drifted and leaked Stripe/Slack/Winkit tokens, cookies and
+// home paths into exported traces.
 export const REDACTED = "[redacted]";
-
-export function redactSecrets(text: string): string {
-  let out = String(text ?? "");
-  for (const re of SECRET_PATTERNS) {
-    out = out.replace(re, (m, prefix) => (typeof prefix === "string" && prefix ? prefix + REDACTED : REDACTED));
-  }
-  return out;
-}
-
+export const redactSecrets: (text: string) => string = sharedRedactString;
 /** Deep-redacts every string in a JSON-shaped value (keys named like secrets too). */
-export function redactDeep<T>(value: T): T {
-  if (typeof value === "string") return redactSecrets(value) as T;
-  if (Array.isArray(value)) return value.map((v) => redactDeep(v)) as T;
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = /^(api[_-]?key|access[_-]?token|secret|password|authorization|cookie)$/i.test(k) && typeof v === "string" ? REDACTED : redactDeep(v);
-    }
-    return out as T;
-  }
-  return value;
-}
+export const redactDeep: <T>(value: T) => T = sharedRedactValue;
 
 /* ── replay trace export (redacted, self-contained) ── */
 

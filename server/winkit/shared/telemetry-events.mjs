@@ -14,6 +14,8 @@
  *   the same steps/summary/integrity regardless of input order.
  */
 
+import { redactString, redactValue } from "./redact.mjs";
+
 export const TELEMETRY_EVENT_TYPES = Object.freeze([
   "run.started",
   "run.finished",
@@ -49,81 +51,9 @@ const ROUTE_RE = /^[A-Za-z0-9_.:/-]{1,80}$/;
 const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
 
 /* ───────────────────────── redaction ───────────────────────── */
-
-const SECRET_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /\bsk-ant-[A-Za-z0-9_-]{8,}/g,
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}/g,
-  /\bwhsec_[A-Za-z0-9]{16,}/g,
-  /\bgsk_[A-Za-z0-9]{20,}/g,
-  /\bAIza[0-9A-Za-z_-]{20,}/g,
-  /\bhf_[A-Za-z0-9]{20,}/g,
-  /\bnpm_[A-Za-z0-9]{20,}/g,
-  /\bxai-[A-Za-z0-9]{20,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{16,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
-  /\bwks_[A-Za-z0-9_-]{16,}/g,
-  /\bwkr_[A-Za-z0-9_-]{16,}/g,
-  /\bwkt_[A-Za-z0-9_-]{16,}/g,
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-  /(?:\b|bot)\d{8,10}:[A-Za-z0-9_-]{35}\b/g,
-  /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]+/g,
-  /https:\/\/(?:discord\.com|discordapp\.com)\/api\/webhooks\/[A-Za-z0-9/_-]+/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
-  /(\bAuthorization\s*:\s*(?:Basic|Bearer|Token)\s+)[A-Za-z0-9._~+/-]+=*/gi,
-  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+(?::[^\s/@]*)?(@)/gi,
-  /([?&](?:api[_-]?key|key|token|secret|password|auth)=)[^&\s"']+/gi,
-  /((?:^|[\s{,;"'])(?:[A-Za-z0-9_-]*?(?:api[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token|auth|cookie|session[_-]?id))["']?\s*[:=]\s*["']?)[^\s"',}]+/gi,
-];
-
-export function redactTelemetryString(value) {
-  let out = String(value ?? "");
-  for (const re of SECRET_PATTERNS) {
-    out = out.replace(re, (m, prefix, at) => (prefix ? prefix + "[redacted]" + (at === "@" ? "@" : "") : "[redacted]"));
-  }
-  // Host home paths leak the owner's username; keep the shape, drop the name.
-  out = out.replace(/\/(?:home|Users)\/[^/\s"']+/g, "~");
-  out = out.replace(/\/root(?=\/|$)/g, "~");
-  out = out.replace(/[A-Za-z]:\\Users\\[^\\\s"']+/g, "~");
-  return out;
-}
-
-const DROP_KEY_RE = /^(journalHash|journalPrev|fingerprint|pid|cwd|apiKey|anthropic|openai)$/i;
-
-function isSecretKey(key) {
-  const words = String(key)
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean);
-  if (!words.length) return false;
-  if (words.length === 1 && ["token", "auth", "vault", "apikey"].includes(words[0])) return true;
-  const nouns = new Set(["secret", "secrets", "password", "passwd", "authorization", "cookie", "credential", "credentials", "bearer"]);
-  if (words.some((w) => nouns.has(w))) return true;
-  if (words[words.length - 1] === "token") return true;
-  for (let i = 0; i + 1 < words.length; i++) {
-    if (words[i + 1] === "key" && ["api", "private", "access"].includes(words[i])) return true;
-  }
-  return false;
-}
-
-/** Deep-redact any JSON-shaped value (fresh structure; never mutates input). */
-export function redactTelemetryValue(value, depth = 0) {
-  if (typeof value === "string") return redactTelemetryString(value);
-  if (!value || typeof value !== "object") return value;
-  if (depth > 12) return "[redacted]";
-  if (Array.isArray(value)) return value.map((v) => redactTelemetryValue(v, depth + 1));
-  const out = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (DROP_KEY_RE.test(k)) continue;
-    out[k] = isSecretKey(k) ? "[redacted]" : redactTelemetryValue(v, depth + 1);
-  }
-  return out;
-}
+// Step 61: one shared redactor (shared/redact.mjs) — no per-surface copies.
+export const redactTelemetryString = redactString;
+export const redactTelemetryValue = redactValue;
 
 /* ───────────────────────── schema ───────────────────────── */
 
