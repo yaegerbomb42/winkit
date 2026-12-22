@@ -565,3 +565,19 @@ console.log("empty-start novalidate check passed");
 
 assert.ok(studioJs.includes("Idle — no run yet, nothing counted."), "honest idle telemetry");
 console.log("one-agent checks passed");
+
+/* Provider picker: models.dev catalog, no demo provider. */
+const picker = read("assets/provider-picker.js");
+const catalog = JSON.parse(read("assets/providers-catalog.json"));
+assert.ok(catalog.providers.length >= 300, "huge provider catalog bundled");
+assert.ok(catalog.providers.reduce((n, p) => n + p.models.length, 0) >= 5000, "thousands of models");
+assert.ok(picker.includes("models.dev/api.json"), "catalog refreshes live from models.dev");
+assert.ok(picker.includes("openProviderPicker"), "picker entry point");
+for (const f of ["free", "local", "paid", "connected"]) assert.ok(picker.includes('"' + f + '"'), "filter " + f);
+assert.ok(picker.includes('type="password"'), "key field masked");
+assert.ok(picker.includes("/models"), "probe via models endpoint");
+assert.ok(picker.includes("Custom endpoint"), "custom endpoint supported");
+assert.ok(!/demo/i.test(picker.replace("No demo provider", "")), "no demo provider in picker");
+assert.ok(js.includes("customProviders"), "custom providers persist in settings");
+assert.ok(studioJs.includes("add-provider"), "Models pane opens picker");
+console.log("provider picker checks passed");

@@ -1,0 +1,163 @@
+/* Winkit provider picker. Catalog: models.dev (MIT), snapshot in
+   assets/providers-catalog.json, refreshed live when reachable.
+   Keys stay in this browser (localStorage settings) and go only to the
+   provider the user picked. No demo provider: live keys or nothing. */
+(() => {
+  "use strict";
+  const LOCAL = /ollama|lmstudio|lm-studio|llama\.cpp|localai|jan|kobold|text-generation|vllm|sglang/i;
+  const OAUTH = {
+    "github-copilot": "Sign in with GitHub Copilot, then paste the token it gives you.",
+    "openai-codex": "Sign in with your ChatGPT plan, then paste the token.",
+    "google-gemini-cli": "Sign in with Google, then paste the token.",
+    "anthropic": "Use a Claude Console API key, or sign in there to create one."
+  };
+  let catalog = null, filter = "all", query = "", selected = null;
+
+  const isLocal = (p) => LOCAL.test(p.id + " " + p.name) || /localhost|127\.0\.0\.1/.test(p.api || "");
+  const hasFree = (p) => p.models.some((m) => (m.in === 0 && m.out === 0) || /:free$/.test(m.id));
+  const kind = (p) => isLocal(p) ? "local" : hasFree(p) ? "free" : "paid";
+  const connected = (p) => !!(settings.keys[p.id] || (settings.customProviders && settings.customProviders[p.id]));
+
+  async function loadCatalog() {
+    if (catalog) return catalog;
+    try {
+      const r = await fetch("https://models.dev/api.json");
+      if (r.ok) {
+        const d = await r.json();
+        catalog = Object.values(d).map((p) => ({
+          id: p.id, name: p.name, api: p.api || "", env: p.env || [], doc: p.doc || "",
+          models: Object.values(p.models || {}).map((m) => ({ id: m.id, name: m.name, in: m.cost?.input, out: m.cost?.output, ctx: m.limit?.context }))
+        })).sort((a, b) => a.name.localeCompare(b.name));
+        return catalog;
+      }
+    } catch { /* offline: bundled snapshot below */ }
+    const r = await fetch("./assets/providers-catalog.json");
+    catalog = (await r.json()).providers;
+    return catalog;
+  }
+
+  function ensureDialog() {
+    let dlg = document.getElementById("provider-picker");
+    if (dlg) return dlg;
+    dlg = document.createElement("dialog");
+    dlg.id = "provider-picker";
+    dlg.innerHTML = `<div class="pp-head"><div><h2>Add a provider</h2>
+      <p>330+ providers. Click one, paste a key, done. Keys never leave this browser except to that provider.</p></div>
+      <button type="button" id="pp-close" aria-label="Close">✕</button></div>
+      <input id="pp-search" type="search" placeholder="Search providers or models… (e.g. groq, claude, free)" aria-label="Search providers">
+      <div class="pp-filters" role="tablist">${["all","free","local","paid","connected"].map((f) =>
+        `<button type="button" data-pp-filter="${f}" class="${f === "all" ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}
+        <button type="button" id="pp-custom">+ Custom endpoint</button></div>
+      <div id="pp-body"><p class="pp-note">Loading catalog…</p></div>
+      <p class="pp-note">Catalog data: <a href="https://models.dev" target="_blank" rel="noopener">models.dev</a> (MIT), the same list OpenCode uses. Free/paid labels come from listed model prices — verify at the provider.</p>`;
+    document.body.appendChild(dlg);
+    dlg.querySelector("#pp-close").onclick = () => dlg.close();
+    dlg.querySelector("#pp-search").oninput = (e) => { query = e.target.value.toLowerCase(); renderList(); };
+    dlg.querySelectorAll("[data-pp-filter]").forEach((b) => b.onclick = () => {
+      filter = b.dataset.ppFilter;
+      dlg.querySelectorAll("[data-pp-filter]").forEach((x) => x.classList.toggle("on", x === b));
+      renderList();
+    });
+    dlg.querySelector("#pp-custom").onclick = () => renderDetail({ id: "custom-" + Date.now().toString(36), name: "Custom endpoint", api: "", env: [], doc: "", models: [] }, true);
+    return dlg;
+  }
+
+  function matches(p) {
+    if (filter === "connected" && !connected(p)) return false;
+    if (["free","local","paid"].includes(filter) && kind(p) !== filter) return false;
+    if (!query) return true;
+    return (p.id + " " + p.name).toLowerCase().includes(query) ||
+      p.models.some((m) => m.id.toLowerCase().includes(query));
+  }
+
+  function renderList() {
+    const body = document.getElementById("pp-body");
+    const list = catalog.filter(matches);
+    body.innerHTML = `<p class="pp-note">${list.length} providers</p><div class="pp-grid">` +
+      list.slice(0, 400).map((p) => `<button type="button" class="pp-card" data-pp-id="${esc(p.id)}">
+        <strong>${esc(p.name)}</strong><span>${p.models.length} models</span>
+        <em class="pp-tag ${kind(p)}">${kind(p)}</em>${connected(p) ? '<em class="pp-tag on">connected</em>' : ""}
+      </button>`).join("") + "</div>";
+    body.querySelectorAll("[data-pp-id]").forEach((b) => b.onclick = () =>
+      renderDetail(catalog.find((p) => p.id === b.dataset.ppId)));
+  }
+
+  function renderDetail(p, custom) {
+    selected = p;
+    const body = document.getElementById("pp-body");
+    const saved = (settings.customProviders || {})[p.id] || {};
+    const base = saved.base || p.api || "";
+    const models = p.models.slice(0, 500);
+    body.innerHTML = `<button type="button" id="pp-back">← All providers</button>
+      <h3>${esc(p.name)} <em class="pp-tag ${kind(p)}">${kind(p)}</em></h3>
+      ${OAUTH[p.id] ? `<p class="pp-note">${esc(OAUTH[p.id])}</p>` : ""}
+      ${p.doc ? `<p><a href="${esc(p.doc)}" target="_blank" rel="noopener">Sign in / get a key at ${esc(p.name)} ↗</a></p>` : ""}
+      ${custom ? `<label>Name <input id="pp-name" value="Custom endpoint"></label>` : ""}
+      <label>API key ${isLocal(p) ? "(not needed for local)" : ""}<span class="pp-keyrow">
+        <input id="pp-key" type="password" autocomplete="off" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc(settings.keys[p.id] || "")}">
+        <button type="button" id="pp-show">Show</button></span></label>
+      <label>Base URL (OpenAI-compatible)<input id="pp-base" value="${esc(base)}" placeholder="https://api.example.com/v1"></label>
+      <label>Model<select id="pp-model">${models.map((m) =>
+        `<option value="${esc(m.id)}">${esc(m.id)}${m.in === 0 && m.out === 0 ? " · free" : m.in != null ? ` · $${m.in}/$${m.out} per 1M` : ""}${m.ctx ? ` · ${Math.round(m.ctx/1000)}k ctx` : ""}</option>`).join("")}
+        <option value="__custom">Type a model id…</option></select></label>
+      <input id="pp-model-custom" placeholder="model id" hidden>
+      <div class="pp-actions"><button type="button" id="pp-probe" class="go">Probe &amp; save</button>
+      <button type="button" id="pp-save">Save without probe</button>
+      ${connected(p) ? '<button type="button" id="pp-remove">Disconnect</button>' : ""}</div>
+      <p id="pp-status" role="status"></p>`;
+    const $id = (i) => document.getElementById(i);
+    $id("pp-back").onclick = renderList;
+    $id("pp-show").onclick = () => { const k = $id("pp-key"); k.type = k.type === "password" ? "text" : "password"; };
+    $id("pp-model").onchange = (e) => { $id("pp-model-custom").hidden = e.target.value !== "__custom"; };
+    const collect = () => ({
+      name: custom ? ($id("pp-name").value.trim() || p.name) : p.name,
+      key: $id("pp-key").value.trim(),
+      base: $id("pp-base").value.trim().replace(/\/+$/, ""),
+      model: $id("pp-model").value === "__custom" ? $id("pp-model-custom").value.trim() : $id("pp-model").value
+    });
+    const save = (c, offered) => {
+      settings.customProviders = settings.customProviders || {};
+      settings.customProviders[p.id] = { name: c.name, base: c.base, doc: p.doc || "", models: offered || p.models.map((m) => m.id) };
+      PROVIDERS[p.id] = { name: c.name, tagline: kind(p), base: c.base, keyUrl: p.doc || "", keyHint: "", note: "", freeModels: [], defaultModel: c.model, paceMs: 0, local: isLocal(p), notFree: kind(p) === "paid" };
+      if (c.key) settings.keys[p.id] = c.key; else delete settings.keys[p.id];
+      settings.providerId = p.id;
+      settings.model = c.model;
+      if (offered) settings.validated[p.id] = offered;
+      saveSettings();
+      $id("pp-status").textContent = "Connected: " + c.name + " · " + c.model + ". It is now the active provider.";
+      if (typeof refreshModelLink === "function") refreshModelLink();
+    };
+    $id("pp-save").onclick = () => { const c = collect(); if (!c.base) return $id("pp-status").textContent = "Add a base URL first."; save(c); };
+    $id("pp-probe").onclick = async () => {
+      const c = collect();
+      if (!c.base) return $id("pp-status").textContent = "Add a base URL first (see provider docs).";
+      $id("pp-status").textContent = "Probing " + c.base + "/models …";
+      try {
+        const r = await fetch(c.base + "/models", { headers: c.key ? { Authorization: "Bearer " + c.key } : {} });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const j = await r.json();
+        const offered = (j.data || []).map((m) => m.id).filter(Boolean);
+        if (!offered.length) throw new Error("no models returned");
+        if (!offered.includes(c.model)) c.model = offered[0];
+        save(c, offered.slice(0, 200));
+        $id("pp-status").textContent += " Probe OK — " + offered.length + " models live.";
+      } catch (e) {
+        $id("pp-status").textContent = "Probe failed (" + redact(String(e.message || e), c.key) + "). Key not saved. Check base URL/key, or Save without probe if this provider blocks browser calls (CORS).";
+      }
+    };
+    const rm = $id("pp-remove");
+    if (rm) rm.onclick = () => {
+      delete settings.keys[p.id];
+      if (settings.customProviders) delete settings.customProviders[p.id];
+      saveSettings(); renderList();
+    };
+  }
+
+  window.openProviderPicker = async () => {
+    const dlg = ensureDialog();
+    if (!dlg.open) dlg.showModal();
+    try { await loadCatalog(); renderList(); }
+    catch { document.getElementById("pp-body").innerHTML = '<p class="pp-note">Catalog failed to load. Check connection and reopen.</p>'; }
+  };
+})();
+if (location.hash === "#providers") addEventListener("load", () => setTimeout(() => openProviderPicker(), 300));
