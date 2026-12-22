@@ -15635,26 +15635,52 @@ function serveWorkspaceFile(w, url, res) {
 
 /* ───────────────────────── 05: detached run journal, ring buffer & replay ───────────────────────── */
 
-/** Bounded SSE writer: queues under backpressure, terminal chunk never dropped. */
-export function createSseWriter(res, { maxQueue = 1024 } = {}) {
+/**
+ * Bounded SSE writer: queues under backpressure, terminal chunk never dropped.
+ * Bounded by count AND bytes (a slow consumer must not pin unbounded memory).
+ * Evicted frames are counted and signalled with an explicit `event: gap`
+ * frame before the next delivered chunk — a seq gap is never silent, so the
+ * client knows to re-replay from its last seq instead of trusting a hole.
+ */
+export function createSseWriter(res, { maxQueue = 1024, maxQueueBytes = 4 * 1024 * 1024 } = {}) {
   const queue = [];
-  let blocked = false, ended = false;
+  let blocked = false, ended = false, queuedBytes = 0, dropped = 0, gapPending = 0;
   const flush = () => {
-    while (queue.length && !res.writableEnded) {
+    while (!res.writableEnded && (queue.length || gapPending)) {
+      if (gapPending) {
+        const n = gapPending; gapPending = 0;
+        if (!res.write("event: gap\ndata: " + JSON.stringify({ dropped: n, reason: "backpressure" }) + "\n\n")) {
+          blocked = true; res.once("drain", () => { blocked = false; flush(); }); return;
+        }
+        continue;
+      }
       const chunk = queue.shift();
+      queuedBytes -= Buffer.byteLength(chunk);
       if (!res.write(chunk)) { blocked = true; res.once("drain", () => { blocked = false; flush(); }); return; }
     }
     if (ended && !queue.length && !res.writableEnded) res.end();
   };
   return {
-    write(chunk, terminal = false) {
+    write(chunk, terminal = false, { droppable = false } = {}) {
       if (res.writableEnded) return;
-      if (!terminal && queue.length >= maxQueue) queue.splice(0, queue.length - maxQueue + 1);
+      // Keepalives etc.: never evict real frames, never grow a blocked queue.
+      if (droppable && (blocked || queue.length)) return;
+      if (!terminal) {
+        const bytes = Buffer.byteLength(chunk);
+        while (queue.length && (queue.length >= maxQueue || queuedBytes + bytes > maxQueueBytes)) {
+          queuedBytes -= Buffer.byteLength(queue.shift());
+          dropped++; gapPending++;
+        }
+        if (bytes > maxQueueBytes && queue.length === 0 && blocked) { dropped++; gapPending++; return; }
+      }
       queue.push(chunk);
+      queuedBytes += Buffer.byteLength(chunk);
       if (!blocked) flush();
     },
     end(chunk) { if (chunk) this.write(chunk, true); ended = true; if (!blocked) flush(); },
     get queued() { return queue.length; },
+    get queuedBytes() { return queuedBytes; },
+    get dropped() { return dropped; },
   };
 }
 function sseWrite(writer, frame) {
@@ -15673,7 +15699,7 @@ function streamRun(req, res, runId, url) {
   const unsubscribe = journal.replay(after, (f) => sseWrite(writer, f), () => {
     writer.end("event: end\ndata: " + JSON.stringify({ status: journal.meta.status, lastSeq: journal.seq }) + "\n\n");
   });
-  const ka = setInterval(() => { if (!res.writableEnded) res.write(": keepalive\n\n"); }, 15000);
+  const ka = setInterval(() => { if (!res.writableEnded) writer.write(": keepalive\n\n", false, { droppable: true }); }, 15000);
   req.on("close", () => { clearInterval(ka); unsubscribe(); });
 }
 
@@ -19213,7 +19239,7 @@ const server = http.createServer(async (req, res) => {
       writer.write(": connected\n\n");
       for (const n of notifications.since(target.id, after)) writer.write("id: " + n.id + "\ndata: " + JSON.stringify(n) + "\n\n");
       const unsub = notifications.subscribe((n) => { if (n.workspaceId === target.id) writer.write("id: " + n.id + "\ndata: " + JSON.stringify(n) + "\n\n"); });
-      const ka = setInterval(() => { if (!res.writableEnded) res.write(": keepalive\n\n"); }, 15000);
+      const ka = setInterval(() => { if (!res.writableEnded) writer.write(": keepalive\n\n", false, { droppable: true }); }, 15000);
       req.on("close", () => { clearInterval(ka); unsub(); });
       return;
     }
@@ -19752,9 +19778,10 @@ const server = http.createServer(async (req, res) => {
     if (sub === "/events" && req.method === "GET") {
       const target = w || workspaceFrom(req, url, null, auth);
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-      const fn = (ev) => res.write("data: " + JSON.stringify(ev) + "\n\n");
+      const writer = createSseWriter(res);
+      const fn = (ev) => writer.write("data: " + JSON.stringify(ev) + "\n\n");
       target.listeners.add(fn);
-      const ka = setInterval(() => res.write(": keepalive\n\n"), 20000);
+      const ka = setInterval(() => writer.write(": keepalive\n\n", false, { droppable: true }), 20000);
       req.on("close", () => { clearInterval(ka); target.listeners.delete(fn); });
       return;
     }
