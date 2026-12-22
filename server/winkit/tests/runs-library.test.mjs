@@ -76,6 +76,9 @@ test("library lists fixture journals: title, status, duration, model, context; n
   // 6 frames × 1s + 5s to finish.
   assert.equal(old.durationMs, 11_000);
   assert.equal(old.tokensUsed, 150);
+  assert.equal(old.inputTokens, 100);
+  assert.equal(old.outputTokens, 50);
+  assert.equal(old.cacheTokens, 0);
   assert.equal(old.lastSeq, 6);
   // Allowlist: host internals never reach the library view.
   const raw = JSON.stringify(all);
@@ -106,7 +109,7 @@ test("replay is deterministic: same frames → deep-equal steps, order-insensiti
 
   const payload = replayPayload(j.meta, frames, { now: 1_700_300_000_000 });
   assert.equal(payload.summary.model, "llama3.1:8b");
-  assert.equal(payload.integrity.ok, true);
+  assert.equal(payload.integrity, null); // no caller verdict = unverified, never fabricated ok
 });
 
 test("artifacts: write-tool files deduped with edit counts + final output", () => {
