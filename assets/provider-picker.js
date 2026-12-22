@@ -240,6 +240,31 @@
     const material = [];
     const hostOf = (u) => { try { return new URL(u).host; } catch { return ""; } };
     const price = (m) => (typeof m.in === "number" && typeof m.out === "number") ? [m.in, m.out] : null;
+    // Env-name ownership is key routing: env paste resolves to the first
+    // claimant and auto-probes it with the pasted key. A new/changed
+    // claimant for a pre-existing env name is material even if nothing is
+    // connected yet — otherwise a poisoned refresh auto-accepts and the
+    // next env paste sends the key to the claimant's host.
+    const ownersOf = (list) => {
+      const map = new Map();
+      for (const p of list || []) for (const e of p.env || []) {
+        if (!map.has(e)) map.set(e, []);
+        map.get(e).push(p);
+      }
+      return map;
+    };
+    const prevOwners = ownersOf(prev), nextOwners = ownersOf(next);
+    let envNotes = 0;
+    for (const [env, before] of prevOwners) {
+      const after = nextOwners.get(env) || [];
+      const beforeIds = before.map((p) => p.id).sort().join(",");
+      const afterIds = after.map((p) => p.id).sort().join(",");
+      if (beforeIds === afterIds || envNotes >= 5) continue;
+      envNotes++;
+      const claimants = after.map((p) => p.name + " (" + (hostOf(p.api) || "no host") + ")").join(", ") || "nobody";
+      material.push("Env name " + env + " now routes to " + claimants + " (was " +
+        before.map((p) => p.name).join(", ") + "). Pasting " + env + "=... would send that key to the first claimant — review before accepting.");
+    }
     for (const id of removed) {
       if (connectedSet.has(id)) material.push(prevById.get(id).name + " (" + id + ") was removed from the catalog — your saved key stays, but it will no longer be listed or refreshed.");
     }
@@ -463,11 +488,11 @@
     dlg.innerHTML = `<div class="pp-head"><div><h2>Add a provider</h2>
       <p>Paste a key and you're done. Keys never leave this browser except to that provider.</p></div>
       <button type="button" id="pp-close" aria-label="Close">✕</button></div>
-      <div class="pp-paste"><input id="pp-paste" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+      <div class="pp-paste"><input id="pp-paste" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"
         placeholder="Paste an API key, GROQ_API_KEY=…, a base URL, or a provider name" aria-label="Paste API key or provider">
       <button type="button" id="pp-paste-go" class="go">Connect</button></div>
       <p class="pp-note" id="pp-paste-note" role="status"></p>
-      <input id="pp-search" type="search" placeholder="Search providers or models… (e.g. groq, claude, free)" aria-label="Search providers">
+      <input id="pp-search" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" placeholder="Search providers or models… (e.g. groq, claude, free)" aria-label="Search providers">
       <div class="pp-filters" role="tablist">${["all","free","local","paid","connected"].map((f) =>
         `<button type="button" data-pp-filter="${f}" class="${f === "all" ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}
         <button type="button" id="pp-custom">+ Custom endpoint</button></div>
@@ -565,15 +590,15 @@
       ${(prefill && prefill.detected) ? `<p class="pp-note">Looks like ${esc(prefill.detected)} — testing it now. Wrong provider? <button type="button" id="pp-detected-back">Pick another</button></p>` : ""}
       ${OAUTH[p.id] ? `<p class="pp-note">${esc(OAUTH[p.id])}</p>` : ""}
       ${p.doc ? `<p><a href="${esc(p.doc)}" target="_blank" rel="noopener">Sign in / get a key at ${esc(p.name)} ↗</a></p>` : ""}
-      ${custom ? `<label>Name <input id="pp-name" value="Custom endpoint"></label>` : ""}
+      ${custom ? `<label>Name <input id="pp-name" value="Custom endpoint" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></label>` : ""}
       <label>API key ${isLocal(p) ? "(not needed for local)" : custom ? "(not needed for a loopback/LAN base)" : ""}<span class="pp-keyrow">
-        <input id="pp-key" type="password" autocomplete="off" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc((prefill && prefill.key) || settings.keys[p.id] || "")}">
+        <input id="pp-key" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" placeholder="${esc((p.env && p.env[0]) || "Paste key")}" value="${esc((prefill && prefill.key) || settings.keys[p.id] || "")}">
         <button type="button" id="pp-show">Show</button></span></label>
-      <label>Base URL (OpenAI-compatible)<input id="pp-base" value="${esc(base)}" placeholder="https://api.example.com/v1"></label>
+      <label>Base URL (OpenAI-compatible)<input id="pp-base" type="url" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" value="${esc(base)}" placeholder="https://api.example.com/v1"></label>
       <label>Model (best auto-picked — change only if you want)<select id="pp-model">${models.map((m) =>
         `<option value="${esc(m.id)}"${bestModel(models) && m.id === bestModel(models).id ? " selected" : ""}>${esc(m.id)}${m.in === 0 && m.out === 0 ? " · free" : m.in != null ? ` · $${m.in}/$${m.out} per 1M` : ""}${m.ctx ? ` · ${Math.round(m.ctx/1000)}k ctx` : ""}</option>`).join("")}
         <option value="__custom">Type a model id…</option></select></label>
-      <input id="pp-model-custom" placeholder="model id" hidden>
+      <input id="pp-model-custom" placeholder="model id" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" hidden>
       <div class="pp-actions"><button type="button" id="pp-probe" class="go">Probe &amp; save</button>
       <button type="button" id="pp-save">Save without probe</button>
       ${connected(p) ? '<button type="button" id="pp-remove">Disconnect</button>' : ""}</div>
@@ -709,7 +734,20 @@
 
   window.openProviderPicker = async () => {
     const dlg = ensureDialog();
-    if (!dlg.open) dlg.showModal();
+    if (!dlg.open) {
+      /* Mobile onboarding: remember invoker for focus return, and land
+         focus in the paste box so paste is the next tap (saves one tap;
+         dialog is top-anchored on mobile so keyboard covers neither
+         paste box nor Connect). Connected flow refocuses task itself. */
+      const invoker = document.activeElement;
+      dlg.addEventListener("close", () => {
+        if (invoker && invoker.isConnected && document.activeElement === document.body)
+          invoker.focus();
+      }, { once: true });
+      dlg.showModal();
+      const paste = dlg.querySelector("#pp-paste");
+      if (paste) paste.focus({ preventScroll: true });
+    }
     try { await loadCatalog(); renderDiff(); renderList(); }
     catch { document.getElementById("pp-body").innerHTML = '<p class="pp-note">Catalog failed to load. Check connection and reopen.</p>'; }
   };

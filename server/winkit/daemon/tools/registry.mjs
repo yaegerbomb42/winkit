@@ -226,14 +226,21 @@ export class ToolRegistry {
       const controller = new AbortController();
       const deadline = started + timeoutMs;
       let timer;
+      const timeoutError = () => Object.assign(new Error("tool timeout"), { code: "TOOL_TIMEOUT" });
       const timedOut = new Promise((_, rej) => {
-        timer = setTimeout(() => { controller.abort(); rej(new Error("tool timeout")); }, timeoutMs);
+        timer = setTimeout(() => { controller.abort(); rej(timeoutError()); }, timeoutMs);
       });
+      // The slot is held until the handler promise actually settles, not
+      // until the timeout race settles: abort is cooperative, and freeing
+      // the slot early lets a retry re-act a destructive/external step
+      // concurrently with the still-running original.
+      const handlerPromise = Promise.resolve().then(() =>
+        tool.handler(input, { runId, invocationId, signal: controller.signal, timeoutMs }));
+      let slotHeld = true;
+      const releaseSlot = () => { if (slotHeld) { slotHeld = false; this.inFlight--; } };
+      handlerPromise.then(releaseSlot, releaseSlot);
       try {
-        const result = await Promise.race([
-          Promise.resolve().then(() => tool.handler(input, { runId, invocationId, signal: controller.signal, timeoutMs })),
-          timedOut,
-        ]);
+        const result = await Promise.race([handlerPromise, timedOut]);
         const outMeasured = measureToolValue(result, { maxBytes: TOOL_RUNTIME_LIMITS.maxResultBytes });
         resultBytes = outMeasured.bytes;
         if (outMeasured.error)
@@ -243,21 +250,25 @@ export class ToolRegistry {
         let verified = null;
         if (typeof tool.verify === "function") {
           const remaining = deadline - this.now();
-          if (remaining <= 0) return settle("error", { error: "tool timeout", risk });
+          if (remaining <= 0) return settle("uncertain", { error: "tool timeout during verification (handler already ran; outcome uncertain, do not auto-retry)", risk, honest: true });
           let vTimer;
           try {
             verified = !!(await Promise.race([
               Promise.resolve().then(() => tool.verify(result, input)),
-              new Promise((_, rej) => { vTimer = setTimeout(() => { controller.abort(); rej(new Error("tool timeout")); }, remaining); }),
+              new Promise((_, rej) => { vTimer = setTimeout(() => { controller.abort(); rej(timeoutError()); }, remaining); }),
             ]));
           } finally { clearTimeout(vTimer); }
         }
         return settle("ok", { result, verified, risk });
       } catch (e) {
+        // Timeout after handler start: the handler may still land its side
+        // effect. That is UNCERTAIN (never auto-re-act), not plain error.
+        if (e?.code === "TOOL_TIMEOUT")
+          return settle("uncertain", { error: "tool timeout (handler may still complete; outcome uncertain, do not auto-retry)", risk, honest: true });
         return settle("error", { error: String(e?.message || e), risk });
       } finally {
         clearTimeout(timer);
-        this.inFlight--;
+        // inFlight released by handlerPromise settlement (see above).
       }
     } catch (e) {
       return settle("error", { error: String(e?.message || e) });

@@ -80,7 +80,7 @@ test("step65 verify() runs under the same deadline as the handler", async () => 
   const { reg } = mk(async () => ({ ok: 1 }), { verify: () => new Promise(() => {}) });
   const t0 = Date.now();
   const env = await reg.invoke("probe.tool", {}, { granted: G, timeoutMs: 120 });
-  assert.equal(env.outcome, "error"); assert.match(env.error, /timeout/);
+  assert.equal(env.outcome, "uncertain"); assert.match(env.error, /timeout/);
   assert.ok(Date.now() - t0 < 1500, "verify hang bounded");
 });
 
@@ -88,7 +88,7 @@ test("step65 timeout aborts the handler signal (cooperative cancellation)", asyn
   let seen = null;
   const { reg } = mk(async (_input, ctx) => { seen = ctx.signal; await new Promise((s) => setTimeout(s, 300)); return { ok: 1 }; });
   const env = await reg.invoke("probe.tool", {}, { granted: G, timeoutMs: 50 });
-  assert.equal(env.outcome, "error");
+  assert.equal(env.outcome, "uncertain");
   assert.ok(seen && seen.aborted === true, "signal aborted on timeout");
 });
 
@@ -137,4 +137,21 @@ test("step65 schema validation is depth/node bounded (no stack overflow)", () =>
   schema.properties.n.properties = { n: schema.properties.n };
   const err = validateAgainstSchema(v, schema);
   assert.equal(typeof err, "string");
+});
+
+test("tool timeout settles UNCERTAIN and holds the concurrency slot until the handler actually settles", async () => {
+  let effects = 0, release;
+  const gate = new Promise((s) => { release = s; });
+  const { reg } = mk(async () => { await gate; effects++; return { ok: 1 }; }, {}, { maxConcurrent: 1 });
+  const first = await reg.invoke("probe.tool", { command: "rm -rf /tmp/x" }, { granted: G, approval: true, timeoutMs: 30 });
+  assert.equal(first.outcome, "uncertain", "timeout after handler start is UNCERTAIN, never plain error");
+  assert.match(first.error, /timeout/);
+  assert.equal(effects, 0, "handler still running at settle");
+  const second = await reg.invoke("probe.tool", { command: "rm -rf /tmp/x" }, { granted: G, approval: true, timeoutMs: 30 });
+  assert.equal(second.outcome, "denied", "slot held while timed-out handler runs: no concurrent re-act");
+  assert.match(second.error, /concurrency/);
+  release();
+  await new Promise((s) => setTimeout(s, 20));
+  assert.equal(effects, 1, "original landed exactly once");
+  assert.equal((await reg.invoke("probe.tool", {}, { granted: G })).outcome, "ok", "slot frees after handler settles");
 });
